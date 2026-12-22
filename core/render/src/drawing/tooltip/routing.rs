@@ -180,7 +180,7 @@ pub fn resolve_hover_route(host_name: &[u8]) -> HoverRoute {
     }
 }
 
-fn modifiers() -> HeldModifiers {
+pub(super) fn modifiers() -> HeldModifiers {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
     let held = crate::input::modifiers_held();
     HeldModifiers {
@@ -389,18 +389,26 @@ fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>
     Ok(SnapshotHover::Ready(content.into()))
 }
 
-/// L1 can submit only for a projected scripted element or a confirmed
-/// top-bar control. Eligibility affects clicks, never tooltip visibility.
+/// Resolve published controls and ordered scripts before ordinary names.
 pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover> {
+    if !panels::uses_ordered_inputs() {
+        return Ok(SnapshotHover::Unmanaged);
+    }
+    if hit.is_null() {
+        return crate::input::game_cursor(m).map_or(Ok(SnapshotHover::Dismiss), |pos| super::demands::map(m, pos));
+    }
     let changed = coordinator::leave_unless(hit);
     if panels::economy_war_taxes_button(m, hit)?.is_some() {
+        super::demands::clear();
         return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
     }
     if let Some(content) = panels::tooltips::lookup(hit) {
+        super::demands::clear();
         coordinator::leave_hover();
         return Ok(SnapshotHover::Ready(content));
     }
     let current = if let Some(bound) = scripted::bound_scripted_control(hit) {
+        super::demands::clear();
         if !bound.visible {
             coordinator::leave_hover();
             return Ok(SnapshotHover::Dismiss);
@@ -416,8 +424,10 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
         topbar_hit(m, hit)?
     };
     let Some(current) = current else {
-        return Ok(if coordinator::leave_hover() || changed { SnapshotHover::Dismiss } else { SnapshotHover::Unmanaged });
+        coordinator::leave_hover();
+        return super::demands::control(m, hit);
     };
+    super::demands::clear();
     let outcome = settled(m, hit, coordinator::resolve(current))?;
     Ok(if changed && outcome == SnapshotHover::Pending { SnapshotHover::Dismiss } else { outcome })
 }

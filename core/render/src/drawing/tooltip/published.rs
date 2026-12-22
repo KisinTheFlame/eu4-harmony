@@ -247,14 +247,14 @@ fn inside(cursor: GameCursor, size: FrameSize) -> bool {
     !size.is_empty() && x >= 0 && y >= 0 && x as f32 <= size.width as f32 && y as f32 <= size.height as f32
 }
 
-fn on_screen(m: &Memory, cursor: usize) -> Result<bool> {
+fn on_screen(m: &Memory, cursor: usize) -> Result<Option<GameCursor>> {
     let graphics = m.ptr(m.at(SCALE))?;
     if graphics == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let size = m.u64(graphics + FRAME_SIZE)?;
     let cursor = GameCursor::from_raw([m.i32(cursor)?, m.i32(cursor + 4)?]);
-    Ok(inside(cursor, FrameSize::new(size as u32, (size >> 32) as u32)))
+    Ok(inside(cursor, FrameSize::new(size as u32, (size >> 32) as u32)).then_some(cursor))
 }
 
 fn write_aggregate_string(m: &Memory, string_addr: usize, bytes: &[u8]) -> Result<()> {
@@ -286,12 +286,12 @@ pub(super) fn replace_aggregate(m: &Memory, aggregate: usize, content: &crate::d
 }
 
 fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipRequest>) -> Result<Option<bool>> {
-    let Some(request) = request.filter(|request| hit != 0 && request.target == hit) else {
+    let Some(request) = request.filter(|request| request.target == hit && (hit != 0 || request.from_snapshot)) else {
         return Ok(None);
     };
     let from_snapshot = request.from_snapshot;
     let mut main = request.content.main;
-    if request.append_shortcut {
+    if hit != 0 && request.append_shortcut {
         let shortcut = super::routing::read_element_shortcut_line(m, crate::drawing::panels::types::DisplayedObjectId::from_addr(hit))?;
         super::routing::append_shortcut_before_commit(&mut main, shortcut.as_deref());
     }
@@ -305,7 +305,7 @@ fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipReque
 }
 
 fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
-    if !in_bounds || hit == 0 {
+    if !in_bounds {
         STAGE.set(Stage::Rejected);
         return false;
     }
@@ -323,37 +323,60 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
 
 /// A native presentation can also run outside a staged frame. Always
 /// start a new pass before the hit branches, including map hits.
-fn native_provider(m: &Memory, aggregate: usize, hit: usize) -> Result<Option<bool>> {
+fn native_provider(m: &Memory, aggregate: usize, hit: usize, cursor: usize) -> Result<Option<bool>> {
     use crate::drawing::panels::{self, DisplayedObjectId, GuiPassGuard};
     let _guard = GuiPassGuard::enter(m, None);
     let element = DisplayedObjectId::from_addr(hit);
     super::routing::begin_pass(element);
-    if hit == 0 {
+    if !panels::uses_ordered_inputs() {
         return Ok(None);
     }
-    if panels::economy_war_taxes_button(m, element)?.is_some() {
-        let request = super::routing::war_taxes().map(|content| TooltipRequest::snapshot(hit, content));
-        return Ok(Some(supply(m, aggregate, hit, request)?.is_some()));
+    let Some(request) = exact_request(m, hit, on_screen_if_map(m, hit, cursor)?)? else { return Ok(Some(false)) };
+    Ok(Some(supply(m, aggregate, hit, Some(request))?.is_some()))
+}
+
+fn on_screen_if_map(m: &Memory, hit: usize, cursor: usize) -> Result<Option<GameCursor>> {
+    if hit == 0 {
+        on_screen(m, cursor)
+    } else {
+        Ok(None)
     }
-    if let Some(content) = panels::tooltips::lookup(element) {
-        return Ok(Some(supply(m, aggregate, hit, Some(TooltipRequest::snapshot(hit, content)))?.is_some()));
-    }
-    Ok(None)
+}
+
+// Both presentation paths must use the precise hit. A map hit has no
+// element address and must be picked again even if the last hit was zero.
+fn exact_request(m: &Memory, hit: usize, pos: Option<GameCursor>) -> Result<Option<TooltipRequest>> {
+    let hover = if hit == 0 {
+        let Some(pos) = pos else {
+            super::demands::clear();
+            return Ok(None);
+        };
+        super::demands::map(m, pos)?
+    } else {
+        super::routing::snapshot_hover(m, crate::drawing::panels::DisplayedObjectId::from_addr(hit))?
+    };
+    Ok(match hover {
+        super::SnapshotHover::Ready(content) => Some(TooltipRequest::snapshot(hit, content)),
+        _ => None,
+    })
+}
+
+fn exact_candidate(hit: usize, candidate: Option<TooltipRequest>, resolve: impl FnOnce() -> Option<TooltipRequest>) -> Option<TooltipRequest> {
+    candidate.filter(|c| hit != 0 && c.target == hit).or_else(resolve)
 }
 
 mid_hook! {
     PROVIDER(ctx) -> Discard = RELEASE, Native = PROVIDERS, Present = COMMIT, Cancel = CANCEL => {
         ctx.r15 = usize::MAX;
+        if !crate::drawing::panels::uses_ordered_inputs() || eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) {
+            return Exit::Native;
+        }
         match STAGE.get() {
             Stage::Native => {
-                if eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) {
-                    return Exit::Native;
-                }
                 let m = eu4_harmony_core_native::hooked_memory();
-                match native_provider(&m, ctx.stack_addr(0x50), ctx.r14) {
-                    Ok(None) => Exit::Native,
+                match native_provider(&m, ctx.stack_addr(0x50), ctx.r14, ctx.r12) {
                     Ok(Some(true)) => Exit::Present,
-                    Ok(Some(false)) => {
+                    _ => {
                         // 0x1415703 is the call itself. Supply the two arguments
                         // normally set at COMMIT so empty content hides the prior
                         // tooltip. RELEASE alone would preserve the old pixels.
@@ -361,16 +384,21 @@ mid_hook! {
                         ctx.rdx = ctx.stack_addr(0x50);
                         Exit::Cancel
                     }
-                    Err(_) => Exit::Discard,
                 }
             },
             Stage::Selecting { .. } => {
                 let m = eu4_harmony_core_native::hooked_memory();
-                let in_bounds = on_screen(&m, ctx.r12) == Ok(true);
+                let cursor = on_screen(&m, ctx.r12).ok().flatten();
+                let in_bounds = cursor.is_some();
                 // The hit list can round to a neighbor. Retire any request
                 // for the old candidate as soon as the exact hit is known.
                 let hit = if in_bounds { ctx.r14 } else { 0 };
                 super::coordinator::leave_unless(crate::drawing::panels::DisplayedObjectId::from_addr(hit));
+                if !in_bounds {
+                    super::demands::clear();
+                } else {
+                    REQUEST.set(exact_candidate(hit, REQUEST.take(), || exact_request(&m, hit, cursor).ok().flatten()));
+                }
                 if select(&m, ctx.stack_addr(0x50), ctx.r14, in_bounds) {
                     Exit::Present
                 } else {
@@ -477,7 +505,7 @@ fn local_target(previous: usize, request: Option<&TooltipRequest>, was_local: im
 /// Recheck its binding using only the precise hit from this presentation.
 fn keep_deferred(m: &Memory, idler: usize, previous: usize, prior: Option<&super::Retained>) -> bool {
     let Stage::Deferred { hit } = STAGE.get() else { return false };
-    hit == previous && prior.is_none_or(|old| matches!(old.continuation(m, idler, hit), Ok(Some(_))))
+    hit != 0 && hit == previous && prior.is_none_or(|old| matches!(old.continuation(m, idler, hit), Ok(Some(_))))
 }
 
 /// RELEASE skips the commit but 0x1415171 still advances the holder's
@@ -508,7 +536,12 @@ pub fn display_tooltip(
     was_local: impl FnOnce(usize) -> bool,
     progress: &mut Progress,
 ) -> Result<bool> {
-    if STAGE.get() != Stage::Native || !main_owns_presentation() || !flags::input_active() || m.u8(m.at(OTHER_CAMERA))? != 0 {
+    if !crate::drawing::panels::uses_ordered_inputs()
+        || STAGE.get() != Stage::Native
+        || !main_owns_presentation()
+        || !flags::input_active()
+        || m.u8(m.at(OTHER_CAMERA))? != 0
+    {
         return Ok(false);
     }
     let owner = m.ptr(idler + IDLER_TOOLTIPS)?;
@@ -520,7 +553,7 @@ pub fn display_tooltip(
     let previous = m.ptr(owner + TARGET)?;
     let prior = retained.filter(|hit| hit.owns(previous));
     let local = prior.is_some() || local_target(previous, request.as_ref(), was_local);
-    if request.is_none() && !local {
+    if request.is_none() && !local && !(can_hit && crate::drawing::panels::uses_ordered_inputs()) {
         return Ok(false);
     }
     let Some(holder) = readiness::holder(m, owner)? else {
@@ -654,6 +687,18 @@ mod tests {
         reset();
     }
 
+    #[test]
+    fn exact_map_or_changed_control_requires_a_new_answer() {
+        for hit in [0, 9] {
+            let answer = exact_candidate(hit, Some(request()), || Some(TooltipRequest::snapshot(hit, request().content))).unwrap();
+            assert!(answer.from_snapshot);
+            assert_eq!(answer.target, hit);
+            assert!(exact_candidate(hit, Some(request()), || None).is_none());
+        }
+        assert!(exact_candidate(0, Some(TooltipRequest::snapshot(0, request().content)), || None).is_none());
+        assert!(exact_candidate(7, Some(request()), || panic!("same control")).is_some());
+    }
+
     fn request() -> TooltipRequest {
         TooltipRequest::local(7, TooltipContent { main: Vec::new(), delayed: Vec::new(), flags: [1, 1, 0, 1], position: GuiPos::new(320, -45) })
     }
@@ -684,13 +729,14 @@ mod tests {
             .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + 32).string(GuiButton::SHORTCUT, "W"));
         let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
         let page = Object::new(0x600).u64(0, m.at(0x1d38d68usize) as u64).u64(0xa0, root.at() as u64);
-        let idler = Object::new(0x1120).vector(0x1110, &[page.at() as u64]);
+        // GuiPassGuard also reads the top bar and multiplayer flag.
+        let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8).vector(0x1110, &[page.at() as u64]);
         let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
         let bus = world_executor();
         let actor = Tag(0x0100_0001_0041_5246);
         bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
         let hit = DisplayedObjectId::from_addr(button.at());
-        let native = || native_provider(m, aggregate.at(), hit.addr()).unwrap();
+        let native = || native_provider(m, aggregate.at(), hit.addr(), 0).unwrap();
         {
             let _pass = GuiPassGuard::enter(m, Some(idler.at()));
             assert_eq!(native(), Some(false));
@@ -728,6 +774,18 @@ mod tests {
         for xy in [[-1, 5], [5, -1], [1921, 1], [1, 1081]] {
             assert!(!inside(GameCursor::from_raw(xy), screen));
         }
+    }
+
+    #[test]
+    fn map_content_requires_a_snapshot_and_never_retains_another_province() {
+        let _scope = Scope;
+        let m = Memory { base: 0 };
+        let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+        let content = request().content;
+        assert_eq!(supply(&m, aggregate.at(), 0, Some(TooltipRequest::local(0, content))).unwrap(), None);
+        assert_eq!(supply(&m, aggregate.at(), 0, Some(TooltipRequest::snapshot(0, request().content))).unwrap(), Some(true));
+        STAGE.set(Stage::Deferred { hit: 0 });
+        assert!(!keep_deferred(&m, 0, 0, None));
     }
 
     #[test]

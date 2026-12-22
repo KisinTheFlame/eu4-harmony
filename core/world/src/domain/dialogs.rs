@@ -1,45 +1,130 @@
-//! War overview, peace negotiation, diplomatic offer, confirmation, and remaining hover reads and commands.
+//! Values exchanged with the in-game dialogs. No native object survives evaluation.
 use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};
-use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{campaign::functions, Country, GameSession},
+    points::Point,
+};
+
+pub mod finder;
+mod hover;
+mod offers;
+pub mod outgoing;
+pub mod peace;
+pub mod rename;
+pub mod war;
+pub use hover::{Hover, MapTarget, Modifiers};
+pub use offers::{Check, Decision, Offer, OfferId, Rule};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
-    Empty,
+    Action(outgoing::Action),
+    Wars,
+    Find { input: GameText, exact: bool },
+    Offers(Box<[Check]>),
+    Peace(peace::Draft),
+    Suggest { target: u64, demand: bool },
+    War { enemy: u64 },
+    Hover { target: Hover, modifiers: Modifiers },
 }
 
 impl Query {
     pub fn variable_bytes(&self) -> usize {
-        0
+        match self {
+            Self::Action(_) => 0,
+            Self::Find { input, .. } => len(input),
+            Self::Offers(keys) => size_of_val(keys.as_ref()),
+            Self::Wars | Self::War { .. } | Self::Suggest { .. } => 0,
+            Self::Peace(draft) => draft.variable_bytes(),
+            Self::Hover { target: Hover::Control(name), .. } => len(name),
+            Self::Hover { .. } => 0,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
-    Empty,
+    Action(outgoing::Verdict),
+    Wars(Box<[war::Shield]>),
+    Find(finder::Results),
+    Offers(Box<[Offer]>),
+    Peace(Box<peace::Evaluation>),
+    Suggested(peace::Draft),
+    War(Box<war::Overview>),
+    Hover { main: GameText, delayed: GameText },
 }
 
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
-        0
+        match self {
+            Self::Action(value) => value.variable_bytes(),
+            Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.name)).sum::<usize>(),
+            Self::Find(value) => value.variable_bytes(),
+            Self::Offers(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.sender)).sum::<usize>(),
+            Self::Peace(value) => size_of::<peace::Evaluation>() + value.variable_bytes(),
+            Self::Suggested(draft) => draft.variable_bytes(),
+            Self::War(value) => size_of::<war::Overview>() + value.variable_bytes(),
+            Self::Hover { main, delayed } => len(main) + len(delayed),
+        }
     }
+}
+
+fn len(text: &GameText) -> usize {
+    text.as_bytes().len()
+}
+
+fn text(bytes: Vec<u8>) -> GResult<GameText> {
+    GameText::from_vec(bytes).map_err(|_| "dialog text too long".to_owned().into())
+}
+
+fn country_name(m: &Memory, ctx: &World, tag: Tag) -> GResult<GameText> {
+    let country = crate::country(m, ctx, tag)?;
+    let at = functions::COUNTRY_NAME.call(m, [country.addr() + Country::TAG, 0, 0, 0])?;
+    text(game_string::read(m, at)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Written(GameText),
+    RenameUnit(rename::UnitChange),
+    Confirm(outgoing::Action, Option<GameText>),
+    RenameSubunit(rename::Subunit),
+    Rename(rename::Rename),
+    Answer { offer: OfferId, accept: bool, automatic: bool },
+    Send(peace::Draft),
 }
 
 pub fn points() -> Vec<Point> {
-    Vec::new()
+    let mut points = offers::points();
+    points.push(hover::MODE_TEXT.point());
+    points.extend(outgoing::points());
+    points.extend(rename::points());
+    points.extend(peace::points());
+    points.extend(war::points());
+    points
 }
 
-pub fn evaluate(_m: &Memory, _ctx: &World, _query: &Query) -> GResult<Snapshot> {
-    Ok(Snapshot::Empty)
+pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
+    match query {
+        Query::Action(key) => outgoing::evaluate(m, ctx, *key),
+        Query::Wars => war::shields(m, ctx),
+        Query::Find { input, exact } => finder::search(m, ctx, input, *exact),
+        Query::Offers(keys) => offers::read(m, ctx, keys).map(Snapshot::Offers),
+        Query::Peace(draft) => peace::evaluate(m, ctx, draft),
+        Query::Suggest { target, demand } => peace::suggest(m, ctx, Tag(*target), *demand),
+        Query::War { enemy } => war::read(m, ctx, Tag(*enemy)),
+        Query::Hover { target, modifiers } => hover::read(m, ctx, target, *modifiers),
+    }
 }
 
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
-    let _actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
+    let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
-        Command::Written(text) => NativeCommand::from_written(m, std::str::from_utf8(text.as_bytes()).ok()?).ok(),
+        Command::RenameUnit(change) => change.build(m, ctx, actor),
+        Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),
+        Command::Rename(change) => change.build(m, ctx, actor),
+        Command::RenameSubunit(change) => change.build(m, ctx, actor),
+        Command::Answer { offer, accept, automatic } => offers::answer(m, ctx, actor, *offer, *accept, *automatic).ok().flatten(),
+        Command::Send(draft) => peace::send(m, ctx, draft),
     }
 }

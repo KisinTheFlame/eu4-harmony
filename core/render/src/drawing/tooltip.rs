@@ -7,6 +7,7 @@
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
 mod coordinator;
+mod demands;
 mod published;
 mod readiness;
 mod retained;
@@ -107,6 +108,7 @@ pub(super) fn points() -> Vec<Point> {
     all.extend(published::points());
     all.extend(readiness::points());
     all.extend(routing::points());
+    all.push(demands::mode_point());
     all
 }
 
@@ -218,6 +220,7 @@ pub(super) fn clear() {
 pub(super) fn reset() {
     retained::invalidate();
     published::reset();
+    demands::clear();
     coordinator::reset();
     clear();
 }

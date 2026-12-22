@@ -33,6 +33,10 @@ const COLOR: u8 = 0xa7;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        // In the full build Unicode text handling owns this entry. Standalone
+        // render tests install only the drawing and native dependency points.
+        #[cfg(test)]
+        Point::keep(EDITOR_FIT_PREFIX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line fit"),
         Point::keep(0x14147a6, "48 8d 05 db ef 96 00 48 89 01", "tooltip owner class").uses(&[OWNER]),
         Point::keep(0x15a0d50, "48 8d 05 d9 84 7f 00 48 89 01 4c 89 91 c8 00 00 00", "tooltip holder class and graphics").uses(&[HOLDER, GRAPHICS]),
         Point::keep(0x15a1166, "48 8d 96 00 01 00 00 48 8b 8e c8 00 00 00 e8 47 a2 f3 ff 48 89 86 e8 01 00 00", "cache the tooltip font by name")
