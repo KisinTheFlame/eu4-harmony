@@ -251,9 +251,9 @@ fn drain(m: &Memory, generation: u64) {
                     tooltip::hover_settled(r.ticket);
                 }
             },
-            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::EconomySliders(wb), .. }) => {
-                let current_seen_as = bus.acquire().map(|l| l.root().viewer.seen_as()).or_else(|| bus.active_context().map(|c| c.viewer.seen_as()));
-                if Some(wb.actor()) == current_seen_as && idler() != 0 {
+            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::EconomySliders(wb), root }) => {
+                if root.is_some_and(|r| r.viewer.seen_as() == wb.actor() && bus.active_context().is_some_and(|ctx| ctx.root().same_context(&r))) && idler() != 0
+                {
                     let _ = sliders::writeback(m, idler(), *wb);
                 }
             }

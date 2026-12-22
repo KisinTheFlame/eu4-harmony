@@ -683,14 +683,40 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         assert_eq!(DESTROYED.take(), [cmd.at()]);
         assert!(world.ordered_inputs_drained());
         assert_eq!(world.pause_snapshot().active_window_holds(), 0);
+
+        // Only the GUI owns the first release when the native command arrives.
+        use crate::drawing::panels::{Admission, GuiInputs};
+        let slots = world.saturate_events();
+        let op = PauseInput::ReleaseWindowHold(world.reserve_window_hold().unwrap());
+        let input = OrderedInput::new(world.next_input_serial(), context.session, context.incarnation, context.viewer_serial, InputPayload::Pause(op));
+        let serial = input.serial;
+        assert_eq!(GuiInputs::batch(context.root(), vec![input]), Ok(Admission::Deferred));
+        assert_eq!(world.pending_input_count(), 0);
+        let later = command();
+        native_commands::simulate_local_post(SESSION.get(), later.at());
+        assert!(REPLAY.get().is_none());
+        world.release_events(slots);
+        let last = submit();
+        assert!(!world.sim_active());
+        GuiInputs::retry(image.memory(), 0);
+        dispatch_test_inputs(image.memory(), |batch| {
+            assert_eq!(batch.inputs[0].serial, serial);
+            assert_eq!(batch.inputs[1].ticket, last);
+        });
+        assert_eq!(REPLAY.take(), Some((later.at(), 1, true)));
+        assert_eq!(DESTROYED.take(), [later.at()]);
+        assert_eq!(world.pause_snapshot().active_window_holds(), 0);
+
         submit();
-        let commands: Vec<_> = (0..257).map(|_| command()).collect();
+        use crate::drawing::world::MAX_DEFERRED_NATIVE_POSTS;
+
+        let commands: Vec<_> = (0..=MAX_DEFERRED_NATIVE_POSTS).map(|_| command()).collect();
         for cmd in &commands {
             native_commands::simulate_local_post(SESSION.get(), cmd.at());
         }
-        assert_eq!(DESTROYED.take(), [commands[256].at()]);
+        assert_eq!(DESTROYED.take(), [commands[MAX_DEFERRED_NATIVE_POSTS].at()]);
         world.reset_world(true);
-        assert_eq!(DESTROYED.take(), commands[..256].iter().map(Object::at).collect::<Vec<_>>());
+        assert_eq!(DESTROYED.take(), commands[..MAX_DEFERRED_NATIVE_POSTS].iter().map(Object::at).collect::<Vec<_>>());
         *ACTIVE_SESSION.lock().unwrap() = old;
     });
 }
@@ -891,7 +917,7 @@ fn transport_prompts_and_posted_cancellations_share_a_ticket_beyond_the_writebac
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     let destination = ProvinceId::new(1).unwrap();
     let count = MAX_TASK_WRITEBACKS + 1;
-    for _ in 0..=count {
+    let input = || {
         let command = OrderedCommand::ConfirmMissionCancelMove(MissionMoveConfirmation {
             actor: ACTOR,
             moving_unit: ARMY,
@@ -900,8 +926,11 @@ fn transport_prompts_and_posted_cancellations_share_a_ticket_beyond_the_writebac
             shift: false,
         });
         let payload = InputPayload::Command { command, binding: world.next_binding_lifetime() };
-        world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
-    }
+        OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)
+    };
+    // A single movement group may exceed the usual dispatch prefix.
+    world.submit_batch((0..count).map(|_| input()).collect()).unwrap();
+    world.submit(input()).unwrap();
     let slots = world.saturate_events();
     let available = MAX_TASK_WRITEBACKS + 2 * count;
     world.release_events(available);
@@ -990,6 +1019,18 @@ fn full_callback_table_preserves_live_orders_and_reclaims_destroyed_addresses() 
         clone_callback(src, reused);
         assert_eq!(submit(reused).unwrap().len(), 2);
         assert_eq!(submit(src).unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn mission_confirmation_remains_available_when_the_gui_queue_is_full() {
+    use crate::drawing::panels::GuiInputs;
+    with_mission_callback(|addr| {
+        GuiInputs::fill_for_test(WORLD_EXECUTOR.active_context().unwrap().root());
+        assert!(confirmation::submit(addr).is_none());
+        GuiInputs::retry(&Memory { base: 0 }, 0);
+        assert_eq!(confirmation::submit(addr).unwrap().len(), 2);
+        assert!(confirmation::submit(addr).is_none());
     });
 }
 

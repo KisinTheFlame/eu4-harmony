@@ -500,7 +500,7 @@ pub(super) fn drain() -> bool {
 
 fn before_reset(_: &mut Call) {
     probes::device_reset();
-    drawing::device_reset();
+    let _hold = drawing::begin_device_reset();
     d3d9::extras::before_reset();
     if !drain() {
         return;

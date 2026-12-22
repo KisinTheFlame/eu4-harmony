@@ -6,6 +6,8 @@ impl Mailbox {
         Self {
             owner: Owner::Idle,
             next_admission_order: 0,
+            pending_gui_head_order: None,
+            retired_receipts: VecDeque::new(),
             refused_full_inputs: 0,
             native_cleanups_in_flight: 0,
             due_paused_commands: None,
@@ -137,7 +139,7 @@ impl Mailbox {
     }
 
     pub(super) fn has_ordered_work(&self) -> bool {
-        !self.inputs.is_empty() || !self.deferred_native_posts.is_empty()
+        self.pending_gui_head_order.is_some() || !self.inputs.is_empty() || !self.deferred_native_posts.is_empty()
     }
 
     pub(super) fn arm_paused_commands(&mut self, session: Session, through_admission: u64) {
@@ -150,7 +152,8 @@ impl Mailbox {
     pub(super) fn ordered_cutoff(&self) -> u64 {
         let step = self.due_time_step.as_ref().filter(|_| !self.is_paused()).map(|due| due.through_admission);
         let paused = self.due_paused_commands.as_ref().map(|due| due.through_admission);
-        step.into_iter().chain(paused).min().unwrap_or(u64::MAX)
+        let gui = self.pending_gui_head_order.map(|head| head.saturating_sub(1));
+        step.into_iter().chain(paused).chain(gui).min().unwrap_or(u64::MAX)
     }
 
     pub(super) fn has_ordered_prefix(&self) -> bool {
@@ -192,7 +195,8 @@ impl Mailbox {
             return false;
         }
         self.ordered_head_ready()
-            || (!self.has_ordered_prefix()
+            || (self.pending_gui_head_order.is_none()
+                && !self.has_ordered_prefix()
                 && !self.awaiting_dirty_capture()
                 && (self.pending_save.is_some() || self.due_session_ready() || self.autonomous_time_step_due(Instant::now())))
             || ((self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build())

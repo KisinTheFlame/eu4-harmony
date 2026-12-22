@@ -474,6 +474,8 @@ fn capped_frames_keep_the_existing_deadline_after_handoff() {
         assert_eq!(h.submitted, 1);
         h.events.clear();
         h.step();
+        assert_eq!(h.submitted, 1);
+        assert!(!h.turn.take_paced_frame());
         assert!(h.events.ends_with(&["finish_uploads", "release_pres"]));
         h.queue_nonempty = true;
         h.events.clear();

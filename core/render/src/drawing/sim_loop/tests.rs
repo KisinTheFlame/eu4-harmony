@@ -595,6 +595,26 @@ fn spending_uses_the_country_in_view_and_keeps_original_values_in_sequence() {
     ];
     assert!(take_writebacks().into_iter().map(|w| w.kind).eq(expected.map(WritebackKind::EconomySliders)));
     assert!(take_writebacks().is_empty());
+
+    arm_sink(None, MAX_TASK_WRITEBACKS);
+    for (kind, value) in [(Spending::Colonial, 200i32), (Spending::Missionary, 600), (Spending::Colonial, 800)] {
+        cmd.set(CMD_PERMILLE, &value.to_le_bytes());
+        writeback(m, world.at(), cmd.at(), kind).unwrap();
+    }
+    let expected = [
+        EconomySliderWriteback::Colonial { actor, permille: Permille::new(200) },
+        EconomySliderWriteback::Missionary { actor, permille: Permille::new(600) },
+        EconomySliderWriteback::Colonial { actor, permille: Permille::new(800) },
+    ];
+    assert!(take_writebacks().into_iter().map(|w| w.kind).eq(expected.map(WritebackKind::EconomySliders)));
+
+    arm_sink(None, MAX_TASK_WRITEBACKS);
+    for value in 0i32..100 {
+        cmd.set(CMD_PERMILLE, &value.to_le_bytes());
+        writeback(m, world.at(), cmd.at(), Spending::Colonial).unwrap();
+    }
+    let last = EconomySliderWriteback::Colonial { actor, permille: Permille::new(99) };
+    assert!(take_writebacks().into_iter().map(|w| w.kind).eq([WritebackKind::EconomySliders(last)]));
 }
 
 #[test]

@@ -1,10 +1,50 @@
 //! Quiesce and revoke the appropriate resources for each kind of transition.
 use super::*;
 
+/// Keeps simulation dispatch suspended through the final device resource release.
+#[must_use]
+pub struct DeviceResetHold<'a> {
+    executor: Option<&'a Executor>,
+    generation: DeviceGeneration,
+}
+
+impl DeviceResetHold<'_> {
+    pub fn generation(&self) -> DeviceGeneration {
+        self.generation
+    }
+}
+
+impl Drop for DeviceResetHold<'_> {
+    fn drop(&mut self) {
+        if let Some(executor) = self.executor {
+            let mut m = executor.lock();
+            m.drains -= 1;
+            executor.sync_wake(&m);
+            executor.worker.notify_all();
+        }
+    }
+}
+
 impl Mailbox {
+    fn retire_events(&mut self, stop: bool) {
+        let revoked = self.tickets.revoke_all_for_world_reset();
+        if stop {
+            self.retired_receipts = VecDeque::new();
+        } else {
+            for receipt in self.events.unread_receipts().chain(revoked.into_iter().map(|s| s.receipt)) {
+                if self.retired_receipts.len() == MAX_OUTPUT_EVENTS {
+                    self.retired_receipts.pop_front();
+                }
+                self.retired_receipts.push_back(receipt);
+            }
+        }
+        self.events.revoke_and_release(self.ring.epoch());
+    }
+
     /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
     pub(super) fn reset_session_fields(&mut self) -> Option<crate::drawing::Autosave> {
         self.active_session = None;
+        self.pending_gui_head_order = None;
         self.pending_scene_sync = false;
         self.pending_completion = None;
         self.next_day_due = None;
@@ -37,7 +77,7 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
-        m = self.quiesce_locked(m, on_main, true);
+        m = self.quiesce_locked(m, on_main);
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
@@ -47,11 +87,9 @@ impl Executor {
         let dropped_save = m.reset_session_fields();
         let worker_active = m.owner.busy();
         m.ring.revoke_all_and_release_storage(worker_active);
-        let next_epoch = m.ring.epoch();
         m.demands.revoke_and_release();
         m.inputs.clear_and_release();
-        m.tickets.revoke_all_for_world_reset();
-        m.events.revoke_and_release(next_epoch);
+        m.retire_events(false);
         let ctx = WorldContext { session, incarnation: m.incarnation, viewer, viewer_serial: m.viewer_serial, revision: Revision::new(0) };
         m.context = Some(ctx);
         self.sync_wake(&m);
@@ -70,7 +108,7 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
-        m = self.quiesce_locked(m, on_main, true);
+        m = self.quiesce_locked(m, on_main);
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
@@ -95,6 +133,7 @@ impl Executor {
         ctx.viewer = new_viewer;
         ctx.viewer_serial = m.viewer_serial;
         m.context = Some(ctx);
+        m.pending_gui_head_order = None;
         m.last_pure_attempt = None;
 
         let worker_active = m.owner.busy();
@@ -108,7 +147,7 @@ impl Executor {
         m.pause_settled_through = None;
         m.last_executed_pause_ticket = None;
         m.native_resumed_after_ticket = None;
-        let _ = m.events.discard_all_hovers();
+        m.events.discard_viewer_outputs(ctx.root());
         let revoked_receipts = m.tickets.revoke_unposted_for_viewer_switch();
         if !revoked_receipts.is_empty() {
             for settled in revoked_receipts {
@@ -124,8 +163,18 @@ impl Executor {
     /// advancing [`DeviceGeneration`] while preserving same-world undispatched
     /// work, pending saves, and unconsumed session completion receipts.
     pub fn device_reset(&self, on_main: bool) -> DeviceGeneration {
-        self.drain(on_main, false, false);
-        self.device_generation()
+        self.begin_device_reset(on_main).generation()
+    }
+
+    pub fn begin_device_reset(&self, on_main: bool) -> DeviceResetHold<'_> {
+        let m = self.lock();
+        if matches!(m.owner, Owner::Stopped) {
+            return DeviceResetHold { executor: None, generation: m.device_generation };
+        }
+        let mut m = self.begin_drain_locked(m, on_main);
+        m.device_generation = m.device_generation.next();
+        self.sync_wake(&m);
+        DeviceResetHold { executor: Some(self), generation: m.device_generation }
     }
 
     /// Quiesces active simulation work and revokes all readers, presses,
@@ -157,7 +206,7 @@ impl Executor {
         self.drain(on_main, true, true);
     }
 
-    pub(super) fn quiesce_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool, revoke_posts: bool) -> MutexGuard<'a, Mailbox> {
+    fn begin_drain_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool) -> MutexGuard<'a, Mailbox> {
         m.drains += 1;
         self.sync_wake(&m);
         #[cfg(feature = "dev")]
@@ -175,7 +224,12 @@ impl Executor {
                 _ => m = self.wait(m),
             }
         }
-        if revoke_posts && !m.deferred_native_posts.is_empty() {
+        m
+    }
+
+    fn quiesce_locked<'a>(&'a self, m: MutexGuard<'a, Mailbox>, on_main: bool) -> MutexGuard<'a, Mailbox> {
+        let mut m = self.begin_drain_locked(m, on_main);
+        if !m.deferred_native_posts.is_empty() {
             let posts = std::mem::take(&mut m.deferred_native_posts);
             self.destroy_posts(m, posts);
             m = self.lock();
@@ -196,34 +250,31 @@ impl Executor {
     ///   any enclosing main-thread [`NormalLease`] until its stack frame unwinds);
     /// - `stop = true`: shutdown — performs full revocation and enters `Stopped`.
     pub fn drain(&self, on_main: bool, reset_world: bool, stop: bool) {
+        if !reset_world && !stop {
+            self.device_reset(on_main);
+            return;
+        }
         let mut m = self.lock();
         if matches!(m.owner, Owner::Stopped) {
             return;
         }
-        m = self.quiesce_locked(m, on_main, reset_world || stop);
-
-        let dropped_save = if reset_world || stop {
-            m.incarnation = m.incarnation.next();
-            m.viewer_serial = m.viewer_serial.next();
-            self.clear_context_callbacks();
-            let dropped_save = m.reset_session_fields();
-            m.context = None;
-            let worker_active = m.owner.busy();
-            m.ring.revoke_all_and_release_storage(worker_active);
-            let next_epoch = m.ring.epoch();
-            m.demands.revoke_and_release();
-            m.inputs.clear_and_release();
-            m.tickets.revoke_all_for_world_reset();
-            m.events.revoke_and_release(next_epoch);
-            if stop {
-                m.owner = Owner::Stopped;
-            }
-            dropped_save
-        } else {
-            m.device_generation = m.device_generation.next();
-            None
-        };
-
+        m = self.quiesce_locked(m, on_main);
+        if matches!(m.owner, Owner::Stopped) {
+            return;
+        }
+        m.incarnation = m.incarnation.next();
+        m.viewer_serial = m.viewer_serial.next();
+        self.clear_context_callbacks();
+        let dropped_save = m.reset_session_fields();
+        m.context = None;
+        let worker_active = m.owner.busy();
+        m.ring.revoke_all_and_release_storage(worker_active);
+        m.demands.revoke_and_release();
+        m.inputs.clear_and_release();
+        m.retire_events(stop);
+        if stop {
+            m.owner = Owner::Stopped;
+        }
         self.sync_wake(&m);
         self.worker.notify_all();
         drop(m);

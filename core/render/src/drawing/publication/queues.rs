@@ -233,44 +233,39 @@ impl TicketLedger {
     /// tickets and returning the terminal receipts to emit into their reserved
     /// slots.
     pub fn revoke_unposted_for_viewer_switch(&mut self) -> Vec<SettledTicket> {
-        let mut receipts = Vec::new();
-        for entry in &mut self.entries {
-            if entry.status.outcome.is_none() && !matches!(entry.status.delivery, TicketDelivery::Posted { .. }) {
-                let had_slot = std::mem::replace(&mut entry.holds_terminal_slot, false);
-                self.unsettled_count = self.unsettled_count.saturating_sub(1);
-                entry.status.delivery = TicketDelivery::RefusedBeforePost;
-                entry.status.outcome = Some(TicketOutcome::Revoked);
-                receipts.push(SettledTicket {
-                    receipt: CommandReceipt {
-                        ticket: entry.ticket,
-                        serial: entry.serial,
-                        transition: ReceiptTransition::Settled {
-                            outcome: TicketOutcome::Revoked,
-                            postponed_count: 0,
-                            applied_revision: None,
-                            settled_speed: None,
-                        },
-                    },
-                    had_terminal_slot: had_slot,
-                });
-            }
-        }
-        receipts
+        self.revoke(false)
     }
 
-    /// Settles every unsettled ticket (including `Posted`) as [`TicketOutcome::Revoked`]
-    /// on world reset, in-game load, idler replacement, or shutdown.
-    pub fn revoke_all_for_world_reset(&mut self) {
+    pub fn revoke_all_for_world_reset(&mut self) -> Vec<SettledTicket> {
+        self.revoke(true)
+    }
+
+    fn revoke(&mut self, include_posted: bool) -> Vec<SettledTicket> {
+        let mut receipts = Vec::new();
         for entry in &mut self.entries {
-            if entry.status.outcome.is_none() {
-                entry.holds_terminal_slot = false;
-                if matches!(entry.status.delivery, TicketDelivery::Queued | TicketDelivery::Dispatched) {
-                    entry.status.delivery = TicketDelivery::RefusedBeforePost;
-                }
-                entry.status.outcome = Some(TicketOutcome::Revoked);
+            if entry.status.outcome.is_some() {
+                continue;
             }
+            let postponed_count = match entry.status.delivery {
+                TicketDelivery::Posted { .. } if !include_posted => continue,
+                TicketDelivery::Posted { postponed_count } => postponed_count,
+                _ => {
+                    entry.status.delivery = TicketDelivery::RefusedBeforePost;
+                    0
+                }
+            };
+            self.unsettled_count -= 1;
+            entry.status.outcome = Some(TicketOutcome::Revoked);
+            receipts.push(SettledTicket {
+                receipt: CommandReceipt {
+                    ticket: entry.ticket,
+                    serial: entry.serial,
+                    transition: ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count, applied_revision: None, settled_speed: None },
+                },
+                had_terminal_slot: std::mem::take(&mut entry.holds_terminal_slot),
+            });
         }
-        self.unsettled_count = 0;
+        receipts
     }
 }
 
@@ -282,6 +277,7 @@ pub(crate) struct OrderedInputQueue {
 }
 
 pub(crate) struct Admission<'a> {
+    pub first_order: Option<u64>,
     pub in_flight_speed_tickets: &'a mut std::collections::BTreeSet<Ticket>,
     pub context: Option<WorldContext>,
     pub binding_epoch: BindingEpoch,
@@ -339,7 +335,7 @@ impl OrderedInputQueue {
         ledger: &mut TicketLedger,
         events: &mut OutputEventQueue,
     ) -> Result<Vec<Ticket>, SubmitRefusal> {
-        let Admission { context, binding_epoch, through_hold, in_flight_speed_tickets } = admission;
+        let Admission { first_order, context, binding_epoch, through_hold, in_flight_speed_tickets } = admission;
         let Some(ctx) = context else {
             return Err(SubmitRefusal::Expired);
         };
@@ -411,7 +407,12 @@ impl OrderedInputQueue {
         });
         let mut tickets = Vec::with_capacity(count);
         let mut first_ticket = None;
-        for input in inputs {
+        let first = first_order.unwrap_or_else(|| {
+            *next_admission_order += count as u64;
+            *next_admission_order - count as u64 + 1
+        });
+        let start = self.pending.partition_point(|item| item.admission_order < first);
+        for (offset, input) in inputs.into_iter().enumerate() {
             let ticket = ledger.issue_with_terminal_slot(input.serial);
             if matches!(input.payload, InputPayload::Command { command: OrderedCommand::ChangeSpeed(_), .. }) {
                 in_flight_speed_tickets.insert(ticket);
@@ -421,16 +422,10 @@ impl OrderedInputQueue {
             }
             self.recent_serials.push_back(input.serial);
             let submission_group = *first_ticket.get_or_insert(ticket.get());
-            *next_admission_order += 1;
-            self.pending.push_back(QueuedInput {
-                admission_order: *next_admission_order,
-                through_hold,
-                submission_group,
-                keep_together,
-                ticket,
-                input,
-                display_obsolete: false,
-            });
+            self.pending.insert(
+                start + offset,
+                QueuedInput { admission_order: first + offset as u64, through_hold, submission_group, keep_together, ticket, input, display_obsolete: false },
+            );
             tickets.push(ticket);
         }
         Ok(tickets)
@@ -779,9 +774,25 @@ impl OutputEventQueue {
         self.discard_hovers(|h| h.binding == binding)
     }
 
-    /// Preserve unread receipts and writebacks on a viewer switch.
-    pub fn discard_all_hovers(&mut self) -> usize {
-        self.discard_hovers(|_| true)
+    pub fn discard_viewer_outputs(&mut self, root: PublicationRoot) {
+        self.unread.retain(|(_, ev)| {
+            let keep = match ev {
+                PublicationEvent::Receipt(_) => true,
+                PublicationEvent::HoverResolved(_) => false,
+                PublicationEvent::Writeback(w) => w.root.is_some_and(|r| r.same_context(&root)),
+            };
+            if !keep {
+                self.variable_bytes -= ev.variable_bytes();
+            }
+            keep
+        });
+    }
+
+    pub fn unread_receipts(&self) -> impl Iterator<Item = CommandReceipt> + '_ {
+        self.unread.iter().filter_map(|(_, ev)| match ev {
+            PublicationEvent::Receipt(r) => Some(*r),
+            _ => None,
+        })
     }
 
     pub fn revoke_and_release(&mut self, next_epoch: BindingEpoch) {

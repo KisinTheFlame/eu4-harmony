@@ -143,6 +143,138 @@ fn finish_omitted_war_taxes(world: &Executor) {
 }
 
 #[test]
+fn idle_session_checks_can_read_the_mailbox_under_temporary_ownership() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.set_active_session(Some(SESSION));
+    let mut checked = false;
+    assert!(!world.idle_session_needs_sync(|session, active| {
+        checked = true;
+        assert_eq!(session, SESSION);
+        assert_eq!(active, ctx);
+        assert_eq!(world.active_context(), Some(ctx));
+        assert!(!world.pause_snapshot().is_paused());
+        assert!(world.active_normal_lease_id().is_some());
+        false
+    }));
+    assert!(checked && !world.main_owns());
+}
+
+#[test]
+fn device_reset_holds_queued_input_until_resource_release() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+    let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+    let generation = world.device_generation().next();
+    let hold = world.begin_device_reset(true);
+    assert_eq!(hold.generation(), generation);
+    assert_eq!(world.pending_input_count(), 1);
+    assert!(!world.sim_active());
+    thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let executor = &world;
+        scope.spawn(move || {
+            let m = executor.lock();
+            tx.send(()).unwrap();
+            let dispatch = executor.receive_simulation_locked(m).unwrap();
+            let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+            assert_eq!(batch.inputs[0].ticket, ticket);
+            executor.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+        });
+        rx.recv().unwrap();
+        // Reacquiring the lock means the simulation reached its wait.
+        assert_eq!(world.pending_input_count(), 1);
+        drop(hold);
+    });
+    assert_eq!(world.device_generation(), generation);
+    assert_eq!(world.pending_input_count(), 0);
+}
+
+#[test]
+fn world_transitions_retire_unread_receipts_before_revocations() {
+    let world = Executor::new();
+    let mut expected = Vec::new();
+    for session in [SessionId::FIRST, SessionId::FIRST.next()] {
+        let ctx = world.install_world(true, session, Viewer::Player(FRA)).unwrap();
+        let submit = || {
+            let payload = InputPayload::Command {
+                binding: world.next_binding_lifetime(),
+                command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
+            };
+            world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
+        };
+        let posted = submit();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        let report = OrderedInputReport::CommandPosted { ticket: posted, postponements: 2, settled: None };
+        world.complete_simulation(dispatch.token, SimulationCompletion { input_reports: vec![report], build: batch.build, ..Default::default() });
+        let queued = submit();
+        if session == SessionId::FIRST {
+            world.reset_world(true);
+        } else {
+            world.load_world(true, session.next(), Viewer::Player(HAB)).unwrap();
+        }
+        assert!(world.can_pace_idle());
+        assert_eq!(world.metrics().occupied_event_slots, 0);
+        expected.push((posted, ReceiptTransition::Posted));
+        for (ticket, postponed_count) in [(posted, 2), (queued, 0)] {
+            expected
+                .push((ticket, ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count, applied_revision: None, settled_speed: None }));
+        }
+    }
+    assert_eq!(world.take_retired_receipts().into_iter().map(|r| (r.ticket, r.transition)).collect::<Vec<_>>(), expected);
+    assert!(world.take_retired_receipts().is_empty());
+}
+
+#[test]
+fn retired_receipts_keep_the_latest_bounded_history_and_clear_on_shutdown() {
+    let world = Executor::new();
+    let mut last = None;
+    for _ in 0..=MAX_OUTPUT_EVENTS / MAX_ORDERED_INPUTS {
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        for _ in 0..MAX_ORDERED_INPUTS {
+            let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+            last = Some(world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap());
+        }
+        world.reset_world(true);
+    }
+    {
+        let m = world.lock();
+        assert_eq!(m.retired_receipts.len(), MAX_OUTPUT_EVENTS);
+        assert_eq!(m.retired_receipts.back().map(|r| r.ticket), last);
+    }
+    world.shutdown(true);
+    assert!(world.take_retired_receipts().is_empty());
+    let generation = world.device_generation();
+    assert_eq!(world.device_reset(true), generation);
+    assert_eq!(world.lock().drains, 0);
+}
+
+#[test]
+fn viewer_change_discards_unread_slider_updates_even_for_the_same_country() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+    let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    let update = EconomySliderWriteback::Colonial { actor: FRA, permille: Permille::new(200) };
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
+            build: batch.build,
+            writebacks: vec![SimulationWriteback { root: Some(ctx.root()), kind: WritebackKind::EconomySliders(update) }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.metrics().occupied_event_slots, 2);
+    world.switch_viewer(true, ctx.viewer).unwrap();
+    assert!(matches!(world.take_events().events(), [PublicationEvent::Receipt(r)] if r.ticket == ticket));
+}
+
+#[test]
 fn normal_lease_raii_drop_wakes_worker_and_reentrant_device_reset_keeps_normal_held() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
@@ -4199,6 +4331,42 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         ]
     );
     assert_eq!(world.ticket_status(tickets[1]).unwrap().outcome, Some(TicketOutcome::Rejected));
+}
+
+#[test]
+fn pending_gui_allows_earlier_inputs_and_pure_reads_but_blocks_saves_and_sessions() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let input = || {
+        OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)))
+    };
+    let earlier = world.submit(input()).unwrap();
+    let first = world.reserve_admission_orders(2).unwrap();
+    let later = world.submit(input()).unwrap();
+    world.defer_time_step(SESSION, 0.25);
+    world.request_paused_commands_after_ordered(SESSION);
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    assert_eq!(batch.inputs.len(), 1);
+    assert_eq!(batch.inputs[0].ticket, earlier);
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+    assert!(!world.sim_active());
+    assert!(Executor::try_dispatch_idle(&mut world.lock()).is_none());
+    let binding = world.next_binding_lifetime();
+    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+    finish_omitted_war_taxes(&world);
+
+    let mut expected = world.submit_batch_with_first_order(vec![input(), input()], Some(first)).unwrap();
+    expected.push(later);
+    assert!(!world.sim_active());
+    world.set_pending_gui_head_order(None);
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    assert!(batch.inputs.iter().map(|item| item.ticket).eq(expected));
+    assert!(batch.inputs.iter().map(|item| item.admission_order).eq(first..first + 3));
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
 }
 
 #[test]

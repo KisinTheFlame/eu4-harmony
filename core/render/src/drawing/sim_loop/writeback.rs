@@ -71,12 +71,15 @@ pub(super) fn writeback(m: &Memory, world: usize, cmd: usize, kind: Spending) ->
     };
     SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
         let sink = slot.as_mut()?;
-        sink.entries.retain(|entry| {
-            !matches!(entry.kind, WritebackKind::EconomySliders(old)
+        let same_slider = |entry: &SimulationWriteback| {
+            matches!(entry.kind, WritebackKind::EconomySliders(old)
             if std::mem::discriminant(&old) == std::mem::discriminant(&value))
-        });
-        if sink.entries.len() >= sink.limit {
-            return None;
+        };
+        if sink.entries.len() == sink.limit {
+            let oldest = sink.entries.iter().position(same_slider)?;
+            sink.entries.remove(oldest);
+        } else if sink.entries.last().is_some_and(same_slider) {
+            sink.entries.pop();
         }
         sink.entries.push(SimulationWriteback { root: sink.root, kind: WritebackKind::EconomySliders(value) });
         Some(())

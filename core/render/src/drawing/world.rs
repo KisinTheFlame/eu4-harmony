@@ -17,10 +17,10 @@ use super::publication::demand::{handle_demand_request, DemandEvaluation, Demand
 use super::publication::queues::{Admission, DispatchedInput, DispatchedPrefix, EventAck, EventBatch, OrderedInputQueue, OutputEventQueue, TicketLedger};
 use super::publication::ring::{AcquiredSlot, CheckedOutBuild, LeaseOwner, PinnedHoverItem, PublicationLease, PublicationRing, SlotIndex};
 use super::publication::{
-    BindingEpoch, BindingLifetime, DemandError, DemandKey, DemandOutcome, DemandRequest, DeviceGeneration, GameSpeedStep, HoverRouteOutcome, HoverTargetId,
-    InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationEvent, PublicationRoot, PublicationSeq, Revision,
-    SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer, ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation,
-    MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
+    BindingEpoch, BindingLifetime, CommandReceipt, DemandError, DemandKey, DemandOutcome, DemandRequest, DeviceGeneration, GameSpeedStep, HoverRouteOutcome,
+    HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationEvent, PublicationRoot,
+    PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer, ViewerSerial, WindowHoldId,
+    WorldContext, WorldIncarnation, MAX_OUTPUT_EVENTS, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -35,6 +35,7 @@ mod completion;
 mod dispatch;
 mod exclusive;
 mod lifecycle;
+pub use lifecycle::DeviceResetHold;
 mod mailbox;
 mod pause;
 pub(in crate::drawing) use exclusive::{ExplicitAccess, NormalLease};
@@ -80,7 +81,7 @@ pub(in crate::drawing) struct PureDemandTask {
     pub queries: Vec<DemandKey>,
 }
 
-const MAX_DEFERRED_NATIVE_POSTS: usize = 256;
+pub(in crate::drawing) const MAX_DEFERRED_NATIVE_POSTS: usize = 4096;
 
 pub(super) struct DeferredNativePost {
     pub admission_order: u64,
@@ -294,6 +295,8 @@ pub(super) struct ResumeState {
 struct Mailbox {
     refused_full_inputs: u64,
     next_admission_order: u64,
+    pending_gui_head_order: Option<u64>,
+    retired_receipts: VecDeque<CommandReceipt>,
     native_cleanups_in_flight: usize,
     due_paused_commands: Option<DuePausedCommands>,
     owner: Owner,
@@ -555,10 +558,39 @@ impl Executor {
         Ok(outcome)
     }
 
+    /// Reserve the GUI head and its contiguous range together so dispatch
+    /// cannot pass it while native code runs or the GUI waits for capacity.
+    pub(in crate::drawing) fn reserve_admission_orders(&self, count: usize) -> Option<u64> {
+        let mut m = self.lock();
+        if count == 0 || m.drains != 0 || matches!(m.owner, Owner::Stopped) || m.context.is_none() {
+            return None;
+        }
+        let last = m.next_admission_order.checked_add(count as u64)?;
+        let first = m.next_admission_order + 1;
+        m.next_admission_order = last;
+        m.pending_gui_head_order.get_or_insert(first);
+        self.sync_wake(&m);
+        Some(first)
+    }
+
+    pub(in crate::drawing) fn set_pending_gui_head_order(&self, order: Option<u64>) {
+        let mut m = self.lock();
+        if m.pending_gui_head_order != order {
+            m.pending_gui_head_order = order;
+            self.sync_wake(&m);
+            self.worker.notify_all();
+        }
+    }
+
     /// Admits one ordered input into the bounded FIFO stream or refuses it
     /// explicitly (`Full`, `Duplicate`, or `Expired`).
     pub fn submit(&self, input: OrderedInput) -> Result<Ticket, SubmitRefusal> {
-        let mut tickets = self.submit_batch(vec![input])?;
+        let order = if std::ptr::eq(self, &super::WORLD_EXECUTOR) { super::panels::GuiInputs::reserved_order(input.serial) } else { None };
+        self.submit_with_order(input, order)
+    }
+
+    pub(in crate::drawing) fn submit_with_order(&self, input: OrderedInput, reserved_order: Option<u64>) -> Result<Ticket, SubmitRefusal> {
+        let mut tickets = self.submit_batch_with_first_order(vec![input], reserved_order)?;
         Ok(tickets.pop().expect("single input admitted"))
     }
 
@@ -567,6 +599,14 @@ impl Executor {
     /// order, giving each item its own 1:1 [`Ticket`] and permanent terminal
     /// receipt slot, or refusing the entire batch without partial admission.
     pub fn submit_batch(&self, inputs_batch: Vec<OrderedInput>) -> Result<Vec<Ticket>, SubmitRefusal> {
+        self.submit_batch_with_first_order(inputs_batch, None)
+    }
+
+    pub(in crate::drawing) fn submit_batch_with_first_order(
+        &self,
+        inputs_batch: Vec<OrderedInput>,
+        first_order: Option<u64>,
+    ) -> Result<Vec<Ticket>, SubmitRefusal> {
         let mut m = self.lock();
         if matches!(m.owner, Owner::Stopped) {
             return Err(SubmitRefusal::Expired);
@@ -575,7 +615,7 @@ impl Executor {
         let epoch = m.ring.epoch();
         let through_hold = WindowHoldId::new(m.next_window_hold);
         let Mailbox { inputs, next_admission_order, tickets, events, in_flight_speed_tickets, .. } = &mut *m;
-        let admission = Admission { context: ctx, binding_epoch: epoch, through_hold, in_flight_speed_tickets };
+        let admission = Admission { first_order, context: ctx, binding_epoch: epoch, through_hold, in_flight_speed_tickets };
         let issued = inputs.admit_batch(inputs_batch, next_admission_order, admission, tickets, events).inspect_err(|reason| {
             if *reason == SubmitRefusal::Full {
                 m.refused_full_inputs += 1;
@@ -586,6 +626,11 @@ impl Executor {
             self.worker.notify_all();
         }
         Ok(issued)
+    }
+
+    /// Take the most recent outgoing worlds' receipts independently of live event capacity.
+    pub fn take_retired_receipts(&self) -> Vec<CommandReceipt> {
+        std::mem::take(&mut self.lock().retired_receipts).into()
     }
 
     /// Consumes all currently unread FIFO notifications, command receipts, and

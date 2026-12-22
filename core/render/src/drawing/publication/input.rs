@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 pub const MAX_INPUT_BATCH_PREFIX: usize = 32;
 
 /// Maximum number of writeback notifications one simulation task may emit.
-pub const MAX_TASK_WRITEBACKS: usize = 16;
+pub const MAX_TASK_WRITEBACKS: usize = 64;
 
 /// Maximum number of unread, unacknowledged, and pre-reserved output event
 /// slots in the FIFO event queue.

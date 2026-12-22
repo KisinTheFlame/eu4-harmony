@@ -18,6 +18,31 @@ fn button() -> Object {
 }
 
 #[test]
+fn deferred_receiver_requires_a_live_enabled_button_and_host() {
+    let _guard = panels::test_publication_lock();
+    let live = button();
+    let host = Object::new(0x400);
+    let owner = DisplayedObjectId::from_addr(live.at());
+    let command = DomainCommand::Development(development::Command::Written(GameText::from_bytes(b"test={ }").unwrap()));
+    let _receiver = PublishedReceiver::publish(HostWindowId::from_addr(host.at()), owner, Some(ACTOR), command).unwrap();
+    let bus = world_executor();
+    let order = published(owner).unwrap();
+    for (object, field) in [(&live, BUTTON_DISABLED), (&live, GuiElement::DEAD), (&live, panels::scripted::BUTTON_PROHIBIT_SHOW), (&host, GuiWindow::DEAD)] {
+        let slots = bus.saturate_events();
+        order.clone().submit_receiver_with_slot(&M, owner, bus.capture_press(order.lifetime()), 0, None);
+        assert!(panels::GuiInputs::has_pending());
+        object.set(field, &[1]);
+        bus.release_events(slots);
+        panels::GuiInputs::retry(&M, 0);
+        assert!(!panels::GuiInputs::has_pending());
+        assert_eq!(bus.pending_input_count(), 0);
+        object.set(field, &[0]);
+    }
+    order.clone().submit_receiver(&M, owner, bus.capture_press(order.lifetime()), 0);
+    assert_eq!(bus.pending_input_count(), 1);
+}
+
+#[test]
 fn panel_orders_are_bound_to_a_press_and_only_admitted_once() {
     let _guard = panels::test_publication_lock();
     let live = button();

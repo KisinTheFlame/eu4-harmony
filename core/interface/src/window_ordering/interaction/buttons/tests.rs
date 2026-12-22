@@ -135,8 +135,8 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
             |_| Ok(release.clone()),
             consume,
             |order| {
-                assert_eq!(consumed.get(), 2);
-                assert!(!held());
+                assert_eq!(consumed.get(), 1);
+                assert!(held());
                 assert!(order.action == original);
                 sent = true;
                 Ok(ApplyOutcome::Handled)
@@ -402,6 +402,9 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
         }
         let resolve = |owner| Ok(Action::resolve(0, owner));
         assert!(dispatch_with(m, &scene, Input::Press, resolve, || Ok(()), |_| unreachable!()).unwrap());
+        assert!(!dispatch_with(m, &scene, Input::Release, resolve, || unreachable!("retain the release"), |_| Ok(ApplyOutcome::Full)).unwrap());
+        assert!(held());
+        assert_eq!(m.i32(btn.at() + GuiButton::STATE).unwrap(), 1);
         let consumed = Cell::new(false);
         assert!(dispatch_with(
             m,

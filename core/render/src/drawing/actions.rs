@@ -25,7 +25,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
     memory::Memory,
-    objects::{campaign::Tag, GuiButton},
+    objects::{campaign::Tag, gui::classes, GuiButton, GuiElement, GuiWindow},
     points::Point,
 };
 
@@ -244,6 +244,12 @@ impl BoundAction {
                 }
                 if idler != 0 && live != idler
                     || !retry.accepts_native(retry.current(m, owner.addr()).as_ref())
+                    || m.u8(owner.addr() + GuiElement::DEAD) != Ok(0)
+                    || (m.ptr(owner.addr()) == Ok(m.at(classes::BUTTON))
+                        && (m.u8(owner.addr() + panels::scripted::BUTTON_PROHIBIT_SHOW) != Ok(0)
+                            || m.u8(owner.addr() + BUTTON_DISABLED) != Ok(0)
+                            || m.i32(owner.addr() + GuiButton::STATE) == Ok(GuiButton::STATE_DISABLED)))
+                    || retry.target.binding().is_some_and(|b| m.u8(b.host.addr() + GuiWindow::DEAD) != Ok(0))
                     || province_slot.is_some_and(|slot| m.ptr(slot).unwrap_or(0) == 0)
                 {
                     return Err(Refusal::Expired);

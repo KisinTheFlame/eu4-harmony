@@ -148,6 +148,9 @@ unsafe extern "C" fn invoke(this: *const Callback) {
     let answer = unsafe { (*this).answer.clone() };
     if on_gui_thread() && !answer.used.swap(true, Ordering::AcqRel) {
         if let Err(reason) = answer.prompt.accept(answer.root) {
+            if reason == SubmitRefusal::Full {
+                answer.used.store(false, Ordering::Release);
+            }
             eu4_harmony_core_base::log_once!("drawing: map confirmation refused: {reason:?}");
         }
     }
@@ -240,6 +243,10 @@ mod tests {
         };
         let expected: Vec<_> = OrderedCommand::confirmed_mission_move(&prompt).collect();
         let source = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt: Prompt::Mission(prompt), used: AtomicBool::new(false) }) };
+        GuiInputs::fill_for_test(root);
+        unsafe { (TABLE.invoke)(&source) };
+        assert!(!source.answer.used.load(Ordering::Acquire));
+        GuiInputs::retry(&Memory { base: 0 }, 0);
         let slots = bus.saturate_events();
         bus.release_events(1);
         let mut storage = std::mem::MaybeUninit::uninit();

@@ -51,7 +51,14 @@ pub(super) struct FuncObjAddr(pub(super) usize);
 struct CapturedBatch {
     context: WorldContext,
     entries: Vec<MissionMoveConfirmation>,
-    consumed: bool,
+    state: Submission,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submission {
+    Ready,
+    Submitting(crate::drawing::publication::BindingLifetime),
+    Consumed,
 }
 
 const MAX_CONFIRMATIONS: usize = 256;
@@ -103,7 +110,7 @@ pub(super) fn bind(m: &Memory, dst_array: usize, src_array: usize) {
         return;
     }
     let Some(context) = WORLD_EXECUTOR.active_context() else { return };
-    insert(&mut CAPTURED_FUNCS.lock().unwrap(), addr, CapturedBatch { context, entries, consumed: false });
+    insert(&mut CAPTURED_FUNCS.lock().unwrap(), addr, CapturedBatch { context, entries, state: Submission::Ready });
 }
 
 fn after_confirm_built(call: &mut Call) {
@@ -152,16 +159,16 @@ pub(super) fn capture(m: &Memory, array: usize) -> Option<()> {
 pub(super) fn submit(addr: FuncObjAddr) -> Option<Vec<Ticket>> {
     // Never lock the executor while holding the callback table during a viewer switch.
     let active = WORLD_EXECUTOR.active_context();
+    let binding = WORLD_EXECUTOR.next_binding_lifetime();
     let (ctx, entries) = {
         let mut table = CAPTURED_FUNCS.lock().unwrap();
         let batch = table.get_mut(&addr)?;
-        if batch.consumed || !active.is_some_and(|active| active.root().same_context(&batch.context.root())) {
+        if batch.state != Submission::Ready || !active.is_some_and(|active| active.root().same_context(&batch.context.root())) {
             return None;
         }
-        batch.consumed = true;
-        (batch.context, std::mem::take(&mut batch.entries))
+        batch.state = Submission::Submitting(binding);
+        (batch.context, batch.entries.clone())
     };
-    let binding = WORLD_EXECUTOR.next_binding_lifetime();
     let inputs = entries
         .into_iter()
         .map(|request| {
@@ -170,7 +177,17 @@ pub(super) fn submit(addr: FuncObjAddr) -> Option<Vec<Ticket>> {
         })
         .collect();
     use crate::drawing::panels::{Admission, GuiInputs};
-    match GuiInputs::batch(ctx.root(), inputs) {
+    let admission = GuiInputs::batch(ctx.root(), inputs);
+    // A destroyed dialog's address may already belong to another move.
+    if let Some(batch) = CAPTURED_FUNCS.lock().unwrap().get_mut(&addr).filter(|b| b.state == Submission::Submitting(binding)) {
+        if matches!(admission, Err(SubmitRefusal::Full)) {
+            batch.state = Submission::Ready;
+        } else {
+            batch.state = Submission::Consumed;
+            batch.entries.clear();
+        }
+    }
+    match admission {
         Ok(Admission::Accepted(tickets)) => Some(tickets),
         Ok(Admission::Deferred) => Some(Vec::new()),
         Err(reason) => {

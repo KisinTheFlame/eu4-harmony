@@ -77,6 +77,43 @@ fn project_publication() -> PublicationRoot {
 }
 
 #[test]
+fn reentrant_gui_retry_keeps_the_original_serial_ahead_of_later_submissions() {
+    let _guard = test_publication_lock();
+    let bus = world_executor();
+    let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
+    let input =
+        || OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
+    let first = input();
+    let second = input();
+    let third = input();
+    let expected = [first.serial, second.serial, third.serial];
+    let retry = first.clone();
+    let slots = bus.saturate_events();
+    let result = GuiInputs::submit(
+        root,
+        first.serial,
+        || {
+            assert!(bus.has_pending_ordered_or_deferred_session());
+            assert_eq!(GuiInputs::batch(root, vec![second]), Ok(Admission::Deferred));
+            bus.submit(first)
+        },
+        move |_, _, _| {
+            assert!(bus.has_pending_ordered_or_deferred_session());
+            bus.submit(retry.clone()).map(drop)
+        },
+    );
+    assert_eq!(result, Ok(Admission::Deferred));
+    bus.release_events(slots);
+    bus.submit(third).unwrap();
+    assert!(!bus.sim_active());
+    GuiInputs::retry(&Memory { base: 0 }, 0);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    assert!(batch.inputs.iter().map(|item| item.serial).eq(expected));
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+}
+
+#[test]
 fn retired_economy_page_expires_a_deferred_war_taxes_click() {
     use eu4_harmony_core_native::test_image::Image;
     let _lock = test_publication_lock();
@@ -99,7 +136,8 @@ fn retired_economy_page_expires_a_deferred_war_taxes_click() {
     .unwrap();
     let _pass = GuiPassGuard::enter(m, None);
     let host = HostWindowId::from_addr(1);
-    let button = DisplayedObjectId::from_addr(2);
+    let control = eu4_harmony_core_native::test_image::Object::new(0x400);
+    let button = DisplayedObjectId::from_addr(control.at());
     let lifetime = actions::war_binding(host, button, &snap);
     let order = actions::war_taxes_order(&snap, lifetime);
     for retired in [true, false] {

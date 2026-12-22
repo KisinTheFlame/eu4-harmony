@@ -684,10 +684,24 @@ fn dispatch_with(
             None
         }
         Input::Release => {
-            let Some(press) = PRESS.take() else { return Ok(false) };
+            let Some(press) = PRESS.with_borrow(Clone::clone) else { return Ok(false) };
             // The press address may already have been freed. Only read it
             // after the fresh hit and its credential confirm the binding.
             let same_credential = binding.as_ref() == Some(&press) && press.credential.valid_stamp() && button_visible_and_eligible(m, press.key, true, true)?;
+            if same_credential && press.action.receiver_order().is_some() && !press.action.is_local_gui() {
+                let can_release = scene.owners(m)?.into_iter().any(|node| m.ptr(node + OWNER) == Ok(press.key))
+                    && m.ptr(press.key)? == m.at(classes::BUTTON)
+                    && m.i32(press.key + pointer::STATE)? == 1;
+                if can_release && apply(&press)? == ApplyOutcome::Full {
+                    return Ok(false);
+                }
+                PRESS.take();
+                let released_picture = release(m, scene, &press, can_release)?;
+                press.trace("release", if released_picture { "local" } else { "cancelled" });
+                consume()?;
+                return Ok(true);
+            }
+            PRESS.take();
             let released_picture = release(m, scene, &press, same_credential)?;
             let send = released_picture && same_credential;
             press.trace("release", if send { "local" } else { "cancelled" });

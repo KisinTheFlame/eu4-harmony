@@ -129,6 +129,7 @@ impl Executor {
                     let deadline = m.next_day_due.filter(|_| {
                         !m.awaiting_scene()
                             && !m.awaiting_dirty_capture()
+                            && m.pending_gui_head_order.is_none()
                             && !m.has_ordered_prefix()
                             && m.pending_save.is_none()
                             && !m.is_paused()
@@ -245,7 +246,7 @@ impl Executor {
         }
 
         // 2. Pending autosave.
-        let can_advance = !ordered_prefix_blocked && !m.awaiting_scene() && !m.awaiting_dirty_capture();
+        let can_advance = m.pending_gui_head_order.is_none() && !ordered_prefix_blocked && !m.awaiting_scene() && !m.awaiting_dirty_capture();
         if can_advance && m.pending_save.is_some() {
             let save = m.pending_save.take().expect("checked is_some");
             let number = m.issue();

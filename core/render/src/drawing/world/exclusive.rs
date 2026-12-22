@@ -115,15 +115,27 @@ impl Executor {
         self.acquire_normal_if(true)
     }
 
-    // Keep dispatch out of the short native identity check. The check must
-    // read fields only and must never reenter the mailbox.
+    // Native pause queries may reenter the mailbox while we own the world.
     pub(in crate::drawing) fn idle_session_needs_sync(&self, check: impl FnOnce(Session, WorldContext) -> bool) -> bool {
-        let m = self.lock();
+        let mut m = self.lock();
         if !matches!(m.owner, Owner::Idle) || m.drains != 0 || m.exclusive_pending() {
             return false;
         }
         let Some((session, context)) = m.active_session.zip(m.context) else { return true };
-        m.awaiting_scene() || check(session, context)
+        if m.awaiting_scene() || m.worker_wake {
+            return true;
+        }
+        if m.has_ready_sim_only_work() {
+            return false;
+        }
+        let id = m.issue();
+        m.owner = Owner::Normal(id);
+        self.sync_wake(&m);
+        let lease = NormalLease::new(self, id);
+        drop(m);
+        let needs = check(session, context);
+        drop(lease);
+        needs
     }
 
     pub(in crate::drawing) fn acquire_normal_if(&self, needs_normal: bool) -> ExplicitAccess<'_> {

@@ -122,7 +122,10 @@ fn queue_writebacks(m: &Memory, page: usize) -> usize {
     let input_reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
     let writebacks = SETTINGS
         .into_iter()
-        .map(|permille| SimulationWriteback { root: None, kind: WritebackKind::EconomySliders(EconomySliderWriteback::Colonial { actor: ACTOR, permille }) })
+        .map(|permille| SimulationWriteback {
+            root: Some(task.root),
+            kind: WritebackKind::EconomySliders(EconomySliderWriteback::Colonial { actor: ACTOR, permille }),
+        })
         .collect();
     bus.complete_simulation(
         dispatch.token,
@@ -210,7 +213,10 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
         EconomySliderWriteback::Colonial { actor: SENDER, permille: Permille::ZERO },
     ]
     .into_iter()
-    .map(|wb| SimulationWriteback { root: None, kind: WritebackKind::EconomySliders(wb) })
+    .map(|wb| SimulationWriteback { root: Some(task.root), kind: WritebackKind::EconomySliders(wb) })
+    .chain([None, Some(crate::drawing::publication::PublicationRoot { viewer_serial: task.root.viewer_serial.next(), ..task.root })].map(|root| {
+        SimulationWriteback { root, kind: WritebackKind::EconomySliders(EconomySliderWriteback::Colonial { actor: ACTOR, permille: Permille::ZERO }) }
+    }))
     .collect();
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, writebacks, ..Default::default() });
     drop(GuiPassGuard::enter(m, Some(idler.at())));
@@ -252,8 +258,10 @@ fn buttons_shortcuts_and_slider_commits_share_one_fifo_at_every_capacity_cut() {
             publish();
             let root = bus.active_context().unwrap().root();
             let pass = GuiPassGuard::enter(m, None);
-            let owners = [1, 2].map(DisplayedObjectId::from_addr);
-            let _buttons = owners.map(|owner| actions::test_decision_binding(HostWindowId::from_addr(10), owner));
+            let host = Object::new(0x400);
+            let controls = [Object::new(0x400), Object::new(0x400)];
+            let owners = controls.each_ref().map(|button| DisplayedObjectId::from_addr(button.at()));
+            let _buttons = owners.map(|owner| actions::test_decision_binding(HostWindowId::from_addr(host.at()), owner));
             let press = |owner| {
                 let order = actions::published(owner).unwrap();
                 let binding = order.lifetime();

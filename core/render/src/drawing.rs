@@ -1440,8 +1440,11 @@ pub fn quiesce_for_transition() {
 }
 
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
-pub(super) fn device_reset() {
+pub(super) fn begin_device_reset() -> world::DeviceResetHold<'static> {
+    let main = on_main();
+    let hold = PRESENTATION.with_main_presentation_suspended(main, || WORLD_EXECUTOR.begin_device_reset(main));
     quiesce_simulation(DeferredCleanup::Keep);
+    hold
 }
 
 /// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.

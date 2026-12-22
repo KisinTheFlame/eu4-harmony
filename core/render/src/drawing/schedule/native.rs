@@ -371,9 +371,6 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
-        if cleanup != DeferredCleanup::Keep {
-            actions::reset();
-        }
         PRESENTATION.with_main_presentation_suspended(on_main, || {
             sim_loop::transition(on_main, cleanup);
             // No further world writes can enter the old stream. Complete
@@ -387,6 +384,9 @@ impl FrameHost for LiveHost<'_> {
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: schedule::DeferredCleanup) {
         if on_main {
             let _pres = PRESENTATION.acquire_presentation();
+            if deferred_cleanup != DeferredCleanup::Keep {
+                actions::reset();
+            }
             gui::release_projection(self.m);
         }
         if on_main && matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {

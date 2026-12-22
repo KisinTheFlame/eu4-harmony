@@ -210,6 +210,25 @@ fn outside_a_game_requests_that_need_one_wait_or_are_answered() {
 }
 
 #[test]
+fn extension_reload_waits_for_a_known_place() {
+    use eu4_harmony_remote::extensions::ExtensionRequest;
+    let outside = Error::new(Code::NotInGame, "no player");
+    for place in [Place::Outside(Some(outside.clone())), Place::Game, Place::Unplayable(outside)] {
+        let engine = Engine::new(fake::quiet);
+        let mut game = Scripted::default();
+        let reply = engine.submit(Request::Extension(ExtensionRequest::Reload { id: "example".into() }));
+        assert!(engine.needs_game_safe_point());
+        engine.run(&mut game, &Place::Outside(None), PLENTY);
+        assert!(game.ran.is_empty() && answer(&reply).is_null());
+        assert!(engine.needs_game_safe_point());
+        engine.run(&mut game, &place, PLENTY);
+        assert_eq!(game.ran, ["extension.reload"]);
+        assert!(!answer(&reply).is_null());
+        assert!(!engine.needs_game_safe_point());
+    }
+}
+
+#[test]
 fn waiting_requests_keep_their_order_and_run_at_the_game_frame() {
     let engine = Engine::new(remember);
     let mut game = Scripted::default();

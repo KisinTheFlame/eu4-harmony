@@ -251,10 +251,8 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
     #[cfg(feature = "dev")]
     let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
     match cleanup {
-        DeferredCleanup::Keep => {
-            WORLD_EXECUTOR.device_reset(on_main);
-            return;
-        }
+        // The caller holds dispatch through the entire device reset.
+        DeferredCleanup::Keep => return,
         DeferredCleanup::ReplaceIdler => {
             WORLD_EXECUTOR.replace_idler(on_main);
         }
@@ -454,7 +452,7 @@ fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Op
     let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
-    arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);
+    arm_sink(build.as_ref().map(CheckedOutBuild::root).or_else(|| WORLD_EXECUTOR.active_context().map(|c| c.root())), max_writebacks);
     run_session_update(m, session);
     let mut completion =
         SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
