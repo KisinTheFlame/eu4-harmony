@@ -1501,7 +1501,6 @@ pub fn stop() {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
-    ui::log_stats();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
         let _ = handle.join();
@@ -1603,7 +1602,6 @@ fn maybe_log_stats(base: usize) {
             rate => format!("{rate}"),
         };
         let crossings_log = crossings::logged(base);
-        ui::log_stats();
         let (sim_waited, draw_waited) = PRESENTATION.swap_presentation_waits();
         let metrics = WORLD_EXECUTOR.metrics();
         let other = if crossings_log.other_by_count.is_empty() {

@@ -27,6 +27,8 @@ pub mod globals {
 /// Classes, by vtable RVA.
 pub mod classes {
     pub const GOVERNMENT_VIEW: usize = 0x1d41a48;
+    pub const DOMESTIC_VIEW: usize = 0x1d47778;
+    pub const REFORM_SELECT: usize = 0x1d52598;
     pub const BUTTON: usize = 0x1d58218;
     /// What a window builds the button its definition names by `backGround`
     /// as: a button of its own input (`+0x48`, `0x1571570`) with a button's
@@ -818,6 +820,8 @@ pub mod functions {
     pub const PLACED: GameFunction<2> = GameFunction::at(0x1571dc0);
     /// Sets viewport, blend, and rasterizer state for a GUI scene pass (`0x14dcf90`).
     pub const SETUP_RENDER_STATE: GameFunction<1> = GameFunction::at(0x14dcf90);
+    /// `(papacy)`: closes the papacy window (`0x12d0a80`).
+    pub const CLOSE_PAPACY: GameFunction<1> = GameFunction::at(0x12d0a80);
     /// `(sprite type)`: unloads a sprite type with its group of graphics (`0x156d730`).
     pub const SPRITE_TYPE_UNLOAD: usize = 0x156d730;
 }
@@ -1155,5 +1159,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x15f45a1usize, "80 bf 70 02 00 00 00", "text renderer alwaystransparent flag").uses(&[GuiTextRenderer::TRANSPARENT]),
         Point::keep(0x15937a6usize, "83 b9 24 01 00 00 03", "button disabled state").uses(&[GuiButton::STATE, GuiButton::STATE_DISABLED as usize]),
         Point::keep(0x15aeff1usize, "80 bb 89 02 00 00 00", "button ignores input flag").uses(&[GuiButton::TRANSPARENT]),
+        Point::keep(CLOSE_PAPACY, "40 53 48 83 ec 20 48 8b 05 eb f3 06 01 48 8b d9 48 89 5c 24 30", "close the papacy"),
     ]
 }

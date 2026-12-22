@@ -73,11 +73,6 @@ struct Test {
 static TEST: OnceLock<Test> = OnceLock::new();
 static SAVE: OnceLock<Test> = OnceLock::new();
 
-/// GUI scenarios check the refresh source both before and after the hold.
-pub(super) fn trace_samples() -> bool {
-    TEST.get().is_some_and(|test| test.kind == Kind::Gui) || SAVE.get().is_some()
-}
-
 pub(super) fn install(folder: PathBuf, kind: Kind, stops: usize, route: impl Route + 'static) {
     let slot = if kind == Kind::Save { &SAVE } else { &TEST };
     let _ = slot.set(Test { folder, kind, stops, gate: Mutex::new(Gate::Ready(Box::new(route))), resume: Condvar::new() });

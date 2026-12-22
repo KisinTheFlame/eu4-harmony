@@ -8,7 +8,6 @@ use std::{cell::Cell, marker::PhantomData, rc::Rc};
 #[derive(Clone, Copy)]
 enum Source {
     Normal,
-    Initial(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +59,6 @@ impl Owner {
             return World::current(&self.m) == Ok(Some(self.world));
         }
         let owns = match source {
-            Source::Initial(_) => self.idler == 0 && WORLD_EXECUTOR.can_pace_idle(),
             Source::Normal => self.idler != 0 && drawing::main_holds(),
         };
         owns && Self::acquire(&self.m, self.idler).is_some_and(|now| now.world == self.world && now.generation == self.generation)
@@ -132,17 +130,6 @@ pub(in crate::drawing) fn frame(idler: usize) -> Scope {
     begin(Source::Normal)
 }
 
-// A constructor is identified by its verified return address. A display
-// turn, an unmediated update or another constructor must not inherit it.
-pub(super) fn initial(m: &Memory, page: usize) -> Option<Scope> {
-    if !matches!(ACCESS.get(), Access::Outside) || page == 0 {
-        return None;
-    }
-    let owner = Owner::acquire(m, 0)?;
-    let source = Source::Initial(page);
-    owner.valid(source).then(|| enter(Access::Sampling(owner, source)))
-}
-
 fn active() -> Option<Owner> {
     let Access::Sampling(owner, source) = ACCESS.get() else { return None };
     if !owner.valid(source) {
@@ -162,21 +149,8 @@ pub(super) struct Refresh {
 
 impl Refresh {
     pub(super) fn scheduled() -> Option<Self> {
-        Self::start(None)
-    }
-
-    pub(super) fn assimilation(page: usize) -> Option<Self> {
-        Self::start(Some(page))
-    }
-
-    fn start(page: Option<usize>) -> Option<Self> {
         let revision = advance();
         active()?;
-        if let Access::Sampling(_, Source::Initial(expected)) = ACCESS.get() {
-            if page != Some(expected) {
-                return None;
-            }
-        }
         Some(Self { revision, _main: PhantomData })
     }
 
@@ -205,17 +179,6 @@ impl Refresh {
     pub(super) fn world(&self, m: &Memory) -> Result<World> {
         let owner = self.owner().ok_or("page refresh expired")?;
         (owner.m.base == m.base).then_some(owner.world).ok_or_else(|| "page image changed".into())
-    }
-}
-
-#[cfg(feature = "dev")]
-pub(super) fn source() -> &'static str {
-    match ACCESS.get() {
-        Access::Sampling(_, source) => match source {
-            Source::Normal => "normal",
-            Source::Initial(_) => "initial",
-        },
-        _ => "outside",
     }
 }
 
@@ -295,9 +258,7 @@ mod tests {
         {
             let _display = suspend();
             assert!(!walk.valid());
-            assert!(initial(m, 17).is_none());
             let _nested = frame(1);
-            assert!(Refresh::assimilation(17).is_none());
             assert!(Refresh::scheduled().is_none());
         }
         assert!(walk.check_read().is_err());
@@ -330,20 +291,5 @@ mod tests {
         }
         let _scope = frame(1);
         assert!(Refresh::scheduled().is_none());
-    }
-
-    #[test]
-    fn only_the_constructing_page_can_sample_before_the_first_frame() {
-        let (image, _world) = image();
-        let _owner = test_owner(image.memory(), 0);
-        let Access::Owner(owner) = ACCESS.get() else { unreachable!() };
-        let _constructor = enter(Access::Sampling(owner, Source::Initial(17)));
-        assert!(Refresh::scheduled().is_none());
-        assert!(Refresh::assimilation(18).is_none());
-        let initial = Refresh::assimilation(17).unwrap();
-        assert!(initial.valid());
-        drop(suspend());
-        assert!(!initial.valid());
-        assert!(Refresh::assimilation(17).is_none());
     }
 }
