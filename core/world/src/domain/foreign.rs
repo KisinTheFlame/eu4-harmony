@@ -1,11 +1,43 @@
-use crate::{commands::NativeCommand, economy::GameText, Tag, World};
+//! The three country pages share a viewer but have independent demand lifetimes.
+//! Only owned values cross the publication boundary.
+pub mod acts;
+mod commerce;
+mod countries;
+mod dependencies;
+pub mod diplomacy;
+pub mod merchants;
+mod relations;
+pub mod subjects;
+pub mod trade;
+
+use crate::{commands::NativeCommand, country, economy::GameText, Ctx, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Target(u64);
+impl Target {
+    pub fn new(tag: Tag) -> Self {
+        Self(tag.0)
+    }
+    pub fn tag(self) -> Tag {
+        Tag(self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tab {
+    Actions,
+    Opinions,
+    Feedback,
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
     Empty,
+    Diplomacy { target: Target, tab: Tab, rivals: bool },
+    Trade,
+    Subjects { selected: Option<Target> },
+    SubjectProvinces { subject: Target, interaction: u32 },
 }
-
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         0
@@ -15,29 +47,226 @@ impl Query {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
     Empty,
+    Diplomacy(Box<countries::Diplomacy>),
+    Trade(Box<commerce::Trade>),
+    Subjects(Box<dependencies::Subjects>),
 }
-
+pub use commerce::{Node, Trade};
+pub use countries::{Action, Diplomacy, Opinion, OpinionValue};
+pub use dependencies::{Interaction, Subject, Subjects};
+// The common tab strip asks these questions even while opening a single
+// country page. Keep both answers in the same publication as that page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tabs {
+    pub subjects: bool,
+    pub estates: bool,
+}
+const COMPANIES: usize = 0x1a78;
+fn tabs(m: &Memory, ctx: &Ctx) -> GResult<Tabs> {
+    let c = ctx.country;
+    Ok(Tabs {
+        subjects: c.overlord(m)?.valid() || c.subjects().len(m, 32768)? != 0 || m.ptr(c.addr() + COMPANIES)? != m.ptr(c.addr() + COMPANIES + 8)?,
+        estates: c.estates().len(m, 32768)? != 0,
+    })
+}
 impl Snapshot {
+    pub fn tabs(&self) -> Option<Tabs> {
+        match self {
+            Self::Empty => None,
+            Self::Trade(s) => Some(s.tabs),
+            Self::Diplomacy(s) => Some(s.tabs),
+            Self::Subjects(s) => Some(s.tabs),
+        }
+    }
     pub fn variable_bytes(&self) -> usize {
-        0
+        match self {
+            Self::Empty => 0,
+            Self::Diplomacy(d) => size_of::<Diplomacy>() + d.bytes(),
+            Self::Trade(t) => size_of::<Trade>() + t.bytes(),
+            Self::Subjects(s) => size_of::<Subjects>() + s.bytes(),
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
+pub struct Command {
+    actor: Tag,
+    subject: Option<Tag>,
+    order: Order,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Order {
     Written(GameText),
+    Interaction(GameText),
+    Diplomatic { token: u32, offer: bool, key: GameText },
+}
+impl Command {
+    fn subject(actor: Tag, subject: Tag, written: String) -> GResult<Self> {
+        Ok(Self { actor, subject: Some(subject), order: Order::Interaction(text(written)?) })
+    }
+    fn bytes(&self) -> usize {
+        match &self.order {
+            Order::Written(s) | Order::Interaction(s) | Order::Diplomatic { key: s, .. } => len(s),
+        }
+    }
+    fn new(actor: Tag, subject: Option<Tag>, written: String) -> GResult<Self> {
+        Ok(Self { actor, subject, order: Order::Written(text(written)?) })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub tooltip: GameText,
+    pub command: Option<Command>,
+}
+impl Choice {
+    fn bytes(&self) -> usize {
+        len(&self.tooltip) + self.command.as_ref().map_or(0, Command::bytes)
+    }
+}
+
+fn text(raw: impl AsRef<[u8]>) -> GResult<GameText> {
+    GameText::from_bytes(raw).map_err(|_| "foreign page text too long".to_string().into())
+}
+fn len(t: &GameText) -> usize {
+    t.as_bytes().len()
+}
+fn rows<T>(items: &[T], bytes: impl Fn(&T) -> usize) -> usize {
+    size_of_val(items) + items.iter().map(bytes).sum::<usize>()
 }
 
 pub fn points() -> Vec<Point> {
-    Vec::new()
+    let mut points = trade::points();
+    points.extend(merchants::points());
+    points.extend(subjects::points());
+    points.extend(diplomacy::points());
+    points.extend(countries::points());
+    points.extend(relations::points());
+    points.extend(dependencies::points());
+    points.extend(commerce::points());
+    points
+        .push(Point::keep(0x821c32, "48 8b 86 80 1a 00 00 48 2b 86 78 1a 00 00", "trade companies enable the subjects tab").uses(&[COMPANIES, COMPANIES + 8]));
+    points
+}
+pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
+    if query == &Query::Empty {
+        return Ok(Snapshot::Empty);
+    }
+    let player = world.player.seen_as();
+    let ctx = Ctx { world: world.world, date: world.date, countries: world.countries, player, country: country(m, world, player)? };
+    match *query {
+        Query::Empty => Ok(Snapshot::Empty),
+        Query::Diplomacy { target, tab, rivals } => countries::read(m, &ctx, target.tag(), tab, rivals).map(Box::new).map(Snapshot::Diplomacy),
+        Query::Trade => commerce::read(m, &ctx).map(Box::new).map(Snapshot::Trade),
+        Query::SubjectProvinces { subject, interaction } => {
+            dependencies::read(m, &ctx, Some(subject.tag()), Some(interaction)).map(Box::new).map(Snapshot::Subjects)
+        }
+        Query::Subjects { selected } => dependencies::read(m, &ctx, selected.map(Target::tag), None).map(Box::new).map(Snapshot::Subjects),
+    }
 }
 
-pub fn evaluate(_m: &Memory, _ctx: &World, _query: &Query) -> crate::GResult<Snapshot> {
-    Ok(Snapshot::Empty)
+pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
+    if actor != Some(command.actor) || ctx.player.acting() != actor {
+        return None;
+    }
+    let source = country(m, ctx, command.actor).ok()?;
+    if let Some(tag) = command.subject {
+        let target = country(m, ctx, tag).ok()?;
+        if matches!(command.order, Order::Interaction(_)) && target.overlord(m).ok()? != command.actor {
+            return None;
+        }
+    }
+    match &command.order {
+        Order::Interaction(s) | Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
+        Order::Diplomatic { token, offer, key } => {
+            let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
+            let written = countries::make(m, &view, command.subject?, *token, *offer, key).ok()??;
+            NativeCommand::from_written(m, &written).ok()
+        }
+    }
 }
 
-pub fn build_command<'m>(m: &'m Memory, _ctx: &World, _session: GameSession, _actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
-    match command {
-        Command::Written(text) => NativeCommand::from_written(m, std::str::from_utf8(text.as_bytes()).ok()?).ok(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_remote::merchants::Mission;
+
+    const FRA: Tag = Tag(u64::from_le_bytes(*b"FRA\0\x01\0\0\0"));
+    const ENG: Tag = Tag(u64::from_le_bytes(*b"ENG\0\x02\0\0\0"));
+
+    #[test]
+    fn queries_own_no_buffers_even_with_a_target() {
+        for q in [
+            Query::Empty,
+            Query::Trade,
+            Query::Subjects { selected: Some(Target::new(ENG)) },
+            Query::SubjectProvinces { subject: Target::new(ENG), interaction: 21 },
+            Query::Diplomacy { target: Target::new(FRA), tab: Tab::Feedback, rivals: true },
+        ] {
+            assert_eq!(q.variable_bytes(), 0);
+        }
+        assert_eq!(Snapshot::Empty.variable_bytes(), 0);
+    }
+
+    #[test]
+    fn nested_arrays_commands_and_native_text_are_charged_once() {
+        let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()) };
+        let subject = Subjects {
+            tabs: Tabs::default(),
+            selected: Some(ENG),
+            focus: Box::new([]),
+            entries: Box::new([]),
+            interactions: Box::new([Interaction { provinces: None, token: 21, name: text("action").unwrap(), active: true, choice: choice.clone() }]),
+            tribute: Box::new([choice]),
+        };
+        assert_eq!(
+            Snapshot::Subjects(Box::new(subject)).variable_bytes(),
+            size_of::<Subjects>() + size_of::<Interaction>() + size_of::<Choice>() + 6 + 2 * (3 + 5)
+        );
+    }
+
+    #[test]
+    fn trade_counts_empty_labels_and_the_promote_order() {
+        let empty = GameText::empty;
+        let trade = Trade {
+            tabs: Tabs::default(),
+            inland: empty(),
+            efficiency: empty(),
+            range: empty(),
+            steering: empty(),
+            global: empty(),
+            privateer: empty(),
+            goods: empty(),
+            embargo: empty(),
+            income: text("5.01").unwrap(),
+            mercantilism: empty(),
+            nodes: Box::new([]),
+            promote: Choice { tooltip: text("cost").unwrap(), command: Some(Command::new(FRA, None, "promote".into()).unwrap()) },
+        };
+        assert_eq!(Snapshot::Trade(Box::new(trade)).variable_bytes(), size_of::<Trade>() + 4 + 4 + 7);
+    }
+
+    #[test]
+    fn scripted_actions_with_the_same_token_are_distinct() {
+        let action = |key| Command { actor: FRA, subject: Some(ENG), order: Order::Diplomatic { token: acts::SCRIPTED, offer: true, key: text(key).unwrap() } };
+        assert_ne!(action("action_a"), action("action_b"));
+        assert_eq!(action("action_a").bytes(), 8);
+        assert!(acts::immediate(0x293d, true));
+        assert!(!acts::immediate(0x3028, true)); // Requires ship selection.
+        assert!(!acts::immediate(0x2948, true)); // Requires a gift amount.
+    }
+
+    #[test]
+    fn merchant_orders_identify_the_mission_and_tribute_identifies_the_subject() {
+        for (mission, code) in [(Mission::Collect, 0), (Mission::Steer, 1)] {
+            assert_eq!(merchants::send_written(FRA, 183, 8, mission), format!(r#"send_merchant={{ province=183 country="FRA" name=8 type={code} }}"#));
+        }
+        for code in 0..=5 {
+            assert_eq!(
+                subjects::set_tribute_written(ENG, subjects::tribute_from_code(code).unwrap()),
+                format!(r#"set_tribute_type={{ tribute_type={code} subject_country="ENG" }}"#)
+            );
+        }
+        assert!(subjects::tribute_from_code(6).is_none());
     }
 }

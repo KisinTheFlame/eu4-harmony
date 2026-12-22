@@ -58,7 +58,7 @@ const WAR_GOAL_LIST_DESTROY: GameFunction<2> = GameFunction::at(0x114b80);
 const CARRY_OUT: usize = 0x4e7c50;
 /// The command's destructor, its vtable's [`DiplomaticCommand::DESTROY`]: (command,
 /// flags), flag 1 freeing it.
-const COMMAND_DESTROY: GameFunction<2> = GameFunction::at(0x4e7470);
+use eu4_harmony_core_world::domain::foreign::diplomacy::COMMAND_DESTROY;
 const FREE: usize = 1;
 /// The keys of the descriptions the checks append after their reasons.
 const ALLIANCE_DESCRIPTION: usize = 0x1c83dc0;
@@ -327,8 +327,8 @@ pub fn remove_rival(session: Session, args::RemoveRival { country }: args::Remov
 /// Whether a country may rival another, and drop it as a rival: (country,
 /// other's tag, reasons), the reasons appended to a `std::string` or null; the
 /// rivals list asks them, and so do the commands' checks.
-const CAN_RIVAL: GameFunction<3> = GameFunction::at(0x3d2760);
-const CAN_DROP_RIVAL: GameFunction<3> = GameFunction::at(0x3d2970);
+use eu4_harmony_core_world::domain::foreign::diplomacy::CAN_RIVAL;
+use eu4_harmony_core_world::domain::foreign::diplomacy::CAN_DROP_RIVAL;
 
 fn rival_command(Session { m, ctx, commands, .. }: Session, kind: &str, check: GameFunction<3>, rival: CountryTag, doing: &str) -> GResult<()> {
     let rival = countries::named(m, &ctx, rival)?;
@@ -1139,12 +1139,7 @@ pub fn points() -> Vec<Point> {
         Point::observe(CARRY_OUT, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83", "diplomatic action carried out", 1, Some(carry_out_before), None),
         method(ACTION_COMMAND, DiplomaticCommand::CARRY_OUT, CARRY_OUT, "diplomatic action command execution"),
         method(ACTION_COMMAND, DiplomaticCommand::DESTROY, COMMAND_DESTROY.rva(), "diplomatic action command destructor"),
-        Point::keep(
-            COMMAND_DESTROY,
-            "48 89 5c 24 08 57 48 83 ec 20 8b fa 48 8b d9 48 8d 05 2a a0 79 01 48 89 01 48 8b 49 50",
-            "diplomatic action command destructor",
-        )
-        .uses(&[ACTION_COMMAND, DiplomaticCommand::ACTION]),
+
         // Making the command, which every kind inherits.
         Point::keep(0x4e9930usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b 01 48 8b fa ff 90 b0 00 00 00", "diplomatic action command maker"),
         method(ALLIANCE, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "alliance command"),
@@ -1205,8 +1200,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(WAR_GOAL_LIST_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8 bc 14 00 00", "war goal list destructor"),
     ];
     points.extend([
-        Point::keep(CAN_RIVAL, "48 89 5c 24 08 48 89 54 24 10 55 56 57 48 83 ec 70 49 8b e8", "whether a country may rival another"),
-        Point::keep(CAN_DROP_RIVAL, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41", "whether a country may drop a rival"),
+
+
         // The commands' checks ask them, with no reasons.
         Point::keep(0x2ab7b1usize, "48 8b 51 58 45 33 c0 49 8b c9 e8 a0 6f 12 00", "rival command check"),
         Point::keep(0x2ad425usize, "45 33 c0 49 8b 51 58 e8 3f 55 12 00", "rival dropped command check"),
