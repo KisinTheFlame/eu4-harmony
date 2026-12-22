@@ -340,15 +340,17 @@ pub(super) fn populate_publication(
             .ok()
     });
     builder.set_panels(crate::drawing::alerts::evaluate(m, ctx.world, viewer.acting_country().is_some()), outliner)?;
+    // In observe mode the sender still supplies the top bar when no country is in view.
+    let displayed = match viewer.acting_country() {
+        Some(actor) => Some(game::country(m, ctx, actor).map_err(|_| DemandWriteError::WorldRead)?),
+        None if viewer.seen_as().valid() => game::country(m, ctx, viewer.seen_as()).ok(),
+        None => None,
+    };
     builder.set_player(PublishedPlayerState {
         map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
-        topbar: viewer
-            .acting_country()
-            .map(|actor| domain::topbar(m, ctx, game::country(m, ctx, actor)?, &tags))
-            .transpose()
-            .map_err(|_| DemandWriteError::WorldRead)?,
+        topbar: displayed.map(|country| domain::topbar(m, ctx, country, &tags)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
         war_taxes: war_taxes.clone(),
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;

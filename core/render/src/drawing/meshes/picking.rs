@@ -257,20 +257,29 @@ pub(in crate::drawing) fn landing(m: &Memory, from: ProvinceId, to: ProvinceId) 
     }
     Ok(false)
 }
-pub(in crate::drawing) fn hits(m: &Memory, idler: usize, start: GameCursor, end: GameCursor, drag: bool, p: &Publication) -> Result<HashSet<MapUnitId>> {
+pub(in crate::drawing) fn hits(
+    m: &Memory,
+    idler: usize,
+    start: GameCursor,
+    end: GameCursor,
+    drag: bool,
+    p: &Publication,
+) -> Result<Option<HashSet<MapUnitId>>> {
+    let Some(models) = staged::picking_models(idler, p.root()) else { return Ok(None) };
     let views = CameraSet::read(m, idler)?;
-    let Some(models) = staged::picking_models(idler, p.root()) else { return Ok(HashSet::new()) };
     let (rays, planes) = if drag { (vec![], views.planes(m, start, end)?) } else { (views.rays(m, end)?, vec![]) };
-    Ok(p.map_units()
-        .iter()
-        .filter_map(|unit| {
-            let id = unit.id;
-            let model = models.get(&id).filter(|model| model.province == unit.province)?;
-            let bounds = &model.bounds;
-            let hit = rays.iter().any(|r| bounds.local.as_ref().map_or_else(|| r.hits(bounds.world), |b| b.hits(r)));
-            (hit || planes.iter().any(|f| inset(f, bounds.world))).then_some(id)
-        })
-        .collect())
+    Ok(Some(
+        p.map_units()
+            .iter()
+            .filter_map(|unit| {
+                let id = unit.id;
+                let model = models.get(&id).filter(|model| model.province == unit.province)?;
+                let bounds = &model.bounds;
+                let hit = rays.iter().any(|r| bounds.local.as_ref().map_or_else(|| r.hits(bounds.world), |b| b.hits(r)));
+                (hit || planes.iter().any(|f| inset(f, bounds.world))).then_some(id)
+            })
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

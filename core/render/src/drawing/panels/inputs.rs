@@ -40,6 +40,11 @@ fn current(root: PublicationRoot) -> bool {
 }
 
 impl GuiInputs {
+    pub(in crate::drawing) fn has_pending() -> bool {
+        // A native callback can reenter while the head is outside the queue.
+        BUSY.get() || PENDING.with_borrow(|queue| !queue.is_empty())
+    }
+
     pub(in crate::drawing) fn clear() {
         PENDING.take();
     }

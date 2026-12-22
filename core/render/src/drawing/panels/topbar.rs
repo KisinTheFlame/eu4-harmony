@@ -578,7 +578,8 @@ pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &Publicatio
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
     let p = lease.publication();
     let player = p.player();
-    let (Some(bar), Some(actor)) = (&player.topbar, player.actor_country) else {
+    let seen_as = p.root().viewer.seen_as();
+    let (Some(bar), true) = (&player.topbar, seen_as.valid()) else {
         DISPLAY.take();
         CURSORS.take();
         return Ok(());
@@ -613,13 +614,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         if v.sequence.is_none() && uses_ordered_inputs() {
             pass.widgets.check()?;
             // Enter the same replace_hook as every other scripted host on first binding.
-            UPDATE_SCRIPTED_WINDOW.call(m, [main, actor.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
+            UPDATE_SCRIPTED_WINDOW.call(m, [main, seen_as.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
         }
         v.missing_text = pass.widgets.missing_text.get();
         v.sequence = Some(p.sequence());
     }
-    if v.shield != Some(actor) && pass.shield(actor)? {
-        v.shield = Some(actor);
+    if v.shield != Some(seen_as) && pass.shield(seen_as)? {
+        v.shield = Some(seen_as);
     }
     pass.widgets.check()?;
     if pass.widgets.changed.get() {
@@ -799,6 +800,48 @@ mod tests {
         assert_eq!(m.u32(main.at() + 24), Ok(19));
         assert_eq!(m.u32(speed.at() + 8), Ok(3));
         assert_eq!(values.texts[c"text_score"], b"\xa7G0");
+    }
+
+    #[test]
+    fn observe_without_a_country_projects_the_sender_without_an_actor() {
+        extern "C" fn find_none(_: usize, _: usize) -> usize {
+            0
+        }
+        extern "C" fn refresh(main: usize, tag: u64, _: usize, _: usize) {
+            (Memory { base: 0 }).write(main + 8, &tag.to_le_bytes()).unwrap();
+        }
+        let _lock = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        image.function(UPDATE_SCRIPTED_WINDOW.rva(), refresh as *const ());
+        let observer = Tag(0x0107_0384_0030_304f);
+        let bus = panels::world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Observe { session_sender: observer, country_in_view: None }).unwrap();
+        let root = bus
+            .publish_initial(Revision::new(1), |b| {
+                b.set_player(panels::PublishedPlayerState { session_sender: observer, topbar: Some(PublishedTopbar::default()), ..Default::default() })?;
+                Ok(())
+            })
+            .unwrap();
+        let main = Object::new(16).points_to(
+            0,
+            Object::new(0x100)
+                .u64(GuiWindow::FIND_ICON, find_none as *const () as u64)
+                .u64(GuiWindow::FIND_TEXT, find_none as *const () as u64)
+                .u64(GuiWindow::FIND_BUTTON, find_none as *const () as u64),
+        );
+        let idler = Object::new(0x2000);
+        let top = Object::new(0x700).u64(IDLER, idler.at() as u64).u64(TOP_WINDOW, main.at() as u64);
+        idler.set(TOP, &top.at().to_le_bytes());
+        // Keep age sprites and child windows bound, as in the setter test.
+        let mut values = Values { golden: Some(false), subject: Some(Subject::Projection(0)), ..Default::default() };
+        values.texts.insert(c"text_powerprojection", Vec::new());
+        DISPLAY.set(Some(Display { binding: Binding::new(top.at(), root), main: main.at(), speed: 0, values }));
+        let lease = bus.acquire().unwrap();
+        update(m, idler.at(), &lease).unwrap();
+        assert_eq!(m.u64(main.at() + 8), Ok(observer.0));
+        assert_eq!(m.u8(top.at() + INITIALIZED), Ok(1));
+        assert_eq!(DISPLAY.take().unwrap().values.sequence, Some(lease.sequence()));
     }
 
     #[test]

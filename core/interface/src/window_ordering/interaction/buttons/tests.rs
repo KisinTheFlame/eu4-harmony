@@ -21,6 +21,7 @@ fn image() -> Image {
     let image = Image::new();
     let m = image.memory();
     image
+        .u64(globals::MANAGER, 0)
         .u64(classes::BUTTON, m.at(0x10b3b40usize) as u64)
         .u64(classes::BUTTON + 8, m.at(0x15528d0usize) as u64)
         .u64(classes::BUTTON + scroll::DISPATCH, m.at(ELEMENT_INPUT) as u64)
@@ -263,7 +264,7 @@ fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_
         (0, 4, 1, false),
         (0, MouseInput::DOUBLE, 1, false),
         (0, MouseInput::DOUBLE, 2, true),
-        (1, 0, 0, false),
+        (1, 0, 0, true),
     ] {
         let event = Object::new(0x80).u32(MouseInput::DEVICE, device).u32(MouseInput::KIND, kind).u32(MouseInput::BUTTON, mouse_button);
         assert_eq!(native_allowed(m, btn.at(), event.at()).unwrap(), allowed);
@@ -275,11 +276,42 @@ fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_
 }
 
 #[test]
+fn only_a_matching_shortcut_is_rejected_for_an_ineligible_scripted_button() {
+    if !scripted_clicks::in_child() {
+        return;
+    }
+    let _lock = panels::test_publication_lock();
+    let image = scripted_clicks::hooked_image();
+    let m = image.memory();
+    let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
+    image.u64(globals::MANAGER, manager.at() as u64);
+    let btn = control(m, &manager).string(0x38, "preview_branch").u32(OTHER_KEY, 42).i32(OTHER_KEY + GuiButton::MODIFIER, 2);
+    let host = scripted_clicks::window(&btn, "preview_branch");
+    scripted_clicks::project(
+        m,
+        &host,
+        ScriptedHostScope::player(scripted_clicks::FRA),
+        "preview_branch",
+        ScriptedButtonEval::Visible { enabled: false, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
+    );
+    let _pass = GuiPassGuard::enter(m, None);
+    for (code, modifier) in [(0x1b, 0), (42, -1), (42, 0), (42, 2)] {
+        let key = Object::new(0x58).u32(MouseInput::DEVICE, 1).u32(0, code).i32(MODIFIER, modifier);
+        let result = native_handler(m, btn.at(), key.at()).unwrap();
+        let rejected = modifier == 2;
+        assert!(matches!((result, rejected), (Dispatch::Pass, false) | (Dispatch::Reject, true)));
+        assert_eq!(m.u16(key.at() + native::HANDLED), Ok(if rejected { u16::MAX } else { 0 }));
+    }
+    scripted_window_destroyed(HostWindowId::from_addr(host.at()));
+}
+
+#[test]
 fn native_decision_shortcuts_use_the_same_credential_and_a_rebuilt_row_cancels_release() {
     let _guard = panels::test_publication_lock();
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
+    image.u64(globals::MANAGER, manager.at() as u64);
     let btn = control(m, &manager).u32(GuiButton::KEY, 42);
     let owner = btn.at();
     let btn_node = node(&btn);

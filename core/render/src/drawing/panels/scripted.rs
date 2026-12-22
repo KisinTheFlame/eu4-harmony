@@ -437,6 +437,27 @@ fn receiver_order(m: &Memory, button: DisplayedObjectId, province_slot: Option<u
     Ok(live_button_name(m, button)?.map(|name| custom_button_order(w.scope.click_payload(name), w.lifetime)))
 }
 
+pub(in crate::drawing) fn current_receiver_order(
+    m: &Memory,
+    button: DisplayedObjectId,
+    lifetime: BindingLifetime,
+    command: &ClickCustomButton,
+) -> Option<BoundAction> {
+    // Resolve the registration before touching a possibly retired address.
+    let current = if let Some(bound) = bound_scripted_control(button) { bound.lifetime } else { projected_window(registered_window(button)?)?.lifetime };
+    let addr = button.addr();
+    if current != lifetime
+        || m.u8(addr + gui::GuiElement::DEAD).ok()? != 0
+        || m.u8(addr + gui::GuiElement::VISIBLE).ok()? == 0
+        || m.u8(addr + BUTTON_PROHIBIT_SHOW).ok()? != 0
+        || m.u8(addr + gui::GuiButton::TRANSPARENT).ok()? != 0
+        || m.i32(addr + gui::GuiButton::STATE).ok()? == gui::GuiButton::STATE_DISABLED
+    {
+        return None;
+    }
+    receiver_order(m, button, None).ok()?.filter(|order| order.lifetime() == lifetime && order.custom_button_command() == Some(command))
+}
+
 fn live_button_name(m: &Memory, button: DisplayedObjectId) -> Result<Option<ScriptedControlName>> {
     let name_ptr = m.call(m.vslot(button.addr(), gui::GuiElement::NAME)?, &[button.addr()])?;
     if name_ptr == 0 || m.u64(name_ptr + game_string::SIZE)? > MAX_SCRIPTED_NAME_LEN as u64 {
@@ -463,12 +484,12 @@ fn scripted_click(button: usize, province_slot: Option<usize>) -> Replace {
     match admitted_signal(|order, c| c.object == button && order.custom_button_command().is_some()) {
         ReceiverState::Consumed => {}
         ReceiverState::Admitted(press) => {
-            press.order.submit_receiver(&m, button, press.credential.press_stamp, 0);
+            press.order.submit_receiver_with_slot(&m, button, press.credential.press_stamp, 0, province_slot);
         }
         ReceiverState::Standalone => match receiver_order(&m, button, province_slot) {
             Ok(Some(order)) => {
                 let stamp = super::world_executor().capture_press(order.lifetime());
-                order.submit_receiver(&m, button, stamp, 0);
+                order.submit_receiver_with_slot(&m, button, stamp, 0, province_slot);
             }
             Ok(None) => {}
             Err(error) => log_once!("drawing: scripted click validation failed: {error}"),

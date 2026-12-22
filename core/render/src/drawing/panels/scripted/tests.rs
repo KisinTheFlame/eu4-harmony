@@ -197,12 +197,45 @@ fn a_scripted_receiver_is_guarded_even_before_the_first_snapshot() {
     assert!(!missing_scripted_button_snapshot(button));
 }
 
+fn retry_scripted_click(m: &Memory, button: DisplayedObjectId, order: BoundAction) {
+    use super::super::GuiInputs;
+    let bus = world_executor();
+    let binding = order.lifetime();
+    let command = OrderedCommand::CustomButton(order.custom_button_command().unwrap().clone());
+    let province = Object::new(8).u64(0, 1);
+    for (live, slot) in [(false, Some(province.at())), (false, None), (true, None)] {
+        let slots = bus.saturate_events();
+        order.clone().submit_receiver_with_slot(m, button, bus.capture_press(binding), 0, slot);
+        let serial = GuiInputs::pending_serial().unwrap();
+        if slot.is_some() {
+            province.set(0, &0usize.to_le_bytes());
+        } else if !live {
+            m.write(button.addr() + gui::GuiElement::VISIBLE, &[0]).unwrap();
+        }
+        bus.release_events(slots);
+        GuiInputs::retry(m, 0);
+        assert!(!GuiInputs::has_pending());
+        assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(live));
+        m.write(button.addr() + gui::GuiElement::VISIBLE, &[1]).unwrap();
+        if live {
+            let dispatch = bus.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered input") };
+            assert_eq!(task.inputs.len(), 1);
+            assert_eq!(task.inputs[0].serial, serial);
+            assert_eq!(task.inputs[0].payload, InputPayload::Command { binding, command: command.clone() });
+            bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
+        }
+    }
+}
+
 #[test]
 fn scripted_gui_receiver_without_a_definition_uses_projected_child_scope() {
     let _publication = super::super::test_publication_lock();
     let m = Memory { base: 0 };
-    let receiver =
-        Object::new(0x80).points_to(0, Object::new(0xa8).u64(gui::GuiElement::NAME, button_name as *const () as usize as u64)).string(0x38, "nested_btn");
+    let receiver = Object::new(0x300)
+        .u8(gui::GuiElement::VISIBLE, 1)
+        .points_to(0, Object::new(0xa8).u64(gui::GuiElement::NAME, button_name as *const () as usize as u64))
+        .string(0x38, "nested_btn");
     let button = DisplayedObjectId::from_addr(receiver.at());
     let child = Object::new(0x100)
         .points_to(0, Object::new(0x78).u64(WIN_FIND_BUTTON_SLOT, win_find_button as *const () as usize as u64))
@@ -234,8 +267,7 @@ fn scripted_gui_receiver_without_a_definition_uses_projected_child_scope() {
     assert!(bound_scripted_control(button).is_none());
     let order = receiver_order(&m, button, None).unwrap().unwrap();
     assert_eq!(order.custom_button_command(), Some(&p.scope.click_payload("nested_btn")));
-    order.enqueue().unwrap();
-    assert_eq!(world_executor().metrics().pending_ordered_inputs, 1);
+    retry_scripted_click(&m, button, order);
     assert_eq!(scripted_control_at(&m, host, button).unwrap().unwrap().name.as_bytes(), b"nested_btn");
     assert!(scripted_control_at(&m, host, DisplayedObjectId::from_addr(0xabc)).unwrap().is_none());
     receiver.set(0x38 + game_string::SIZE, &0u64.to_le_bytes());
@@ -606,6 +638,7 @@ fn custom_shield_projects_pure_visuals_onto_masked_node_and_preserves_receiver_o
     let node1 = Object::new(0x20).u64(SIGNAL_NODE_RECEIVER, open_recv as u64).u64(SIGNAL_NODE_NEXT, node2.at() as u64);
 
     let shield = Object::new(0x300)
+        .u8(gui::GuiElement::VISIBLE, 1)
         .u64(0, ctrl_vtable.at() as u64)
         .string(0x38, "shield_b")
         .u64(SHIELD_BUTTON_MAIN_NODE, shield_node.at() as u64)
@@ -664,6 +697,7 @@ fn custom_shield_projects_pure_visuals_onto_masked_node_and_preserves_receiver_o
     assert!(action.still_bound(&m, shield.at(), &credential).unwrap());
     let order = receiver_order(&m, shield_id, None).unwrap().unwrap();
     assert_eq!(order.custom_button_command(), bound_scripted_control(shield_id).unwrap().click.as_ref());
+    retry_scripted_click(&m, shield_id, order);
     shield.set(0x38, b"shield_c");
     assert!(receiver_order(&m, shield_id, None).unwrap().is_none());
     shield.set(0x38, b"shield_b");

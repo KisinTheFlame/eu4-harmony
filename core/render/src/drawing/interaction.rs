@@ -469,10 +469,16 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
             MAP_INPUT.with_borrow_mut(|s| s.left = Some(pos));
             return Ok(true);
         }
-        let Some(start) = MAP_INPUT.with_borrow_mut(|s| s.left.take()) else { return Ok(false) };
-        m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
+        let Some(start) = MAP_INPUT.with_borrow(|s| s.left) else { return Ok(false) };
         let drag = drag_distance(start, pos);
         let hits = picking::hits(m, idler, start, pos, drag, p)?;
+        if hits.is_none() && !panels::world_executor().main_owns() {
+            return Ok(false);
+        }
+        m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
+        cancel_map_press();
+        // A missing model set says nothing about what was under the cursor.
+        let Some(hits) = hits else { return Ok(true) };
         let province = if drag { None } else { picking::province(m, idler, pos)? };
         let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
         MAP_INPUT.with_borrow_mut(|s| s.select(&live, &hits, province, drag, mods));
@@ -701,8 +707,7 @@ mod map_tests {
         assert_eq!(m.u8(selection.at() + InGameIdler::SELECTION_ACTIVE).unwrap(), 0);
     }
 
-    #[test]
-    fn orphan_right_release_is_consumed_without_a_move() {
+    fn with_selected_army(test: impl FnOnce(&Memory, usize, MapUnitId)) {
         use eu4_harmony_core_native::test_image::{Image, Object};
         let _guard = panels::test_publication_lock();
         let image = Image::new();
@@ -729,13 +734,43 @@ mod map_tests {
             s.context(root);
             s.selected.units = vec![id];
         });
-        assert!(map_mouse(m, idler.at(), GameCursor::from_raw([4, 6]), 2, true, MapModifiers::default()).unwrap());
-        assert!(map_held(2));
-        assert!(clear_map(m, idler.at(), root).unwrap());
-        MAP_INPUT.with_borrow_mut(|s| s.selected.units.push(id));
-        assert!(map_mouse(m, idler.at(), GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
-        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        test(m, idler.at(), id);
         MAP_INPUT.take();
+    }
+
+    #[test]
+    fn missing_picking_models_defer_release_then_preserve_the_selected_army() {
+        with_selected_army(|m, idler, id| {
+            let bus = panels::world_executor();
+            let active = m.ptr(idler + InGameIdler::SELECTION).unwrap() + InGameIdler::SELECTION_ACTIVE;
+            let mouse = |press| map_mouse(m, idler, GameCursor::from_raw([4, 6]), 1, press, MapModifiers::default()).unwrap();
+            assert!(mouse(true));
+            assert!(!bus.main_owns());
+            assert!(!mouse(false));
+            assert!(map_held(1));
+            assert_eq!(m.u8(active), Ok(1));
+            MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
+            let _access = bus.acquire_normal();
+            assert!(bus.main_owns());
+            assert!(mouse(false));
+            assert!(!map_held(1));
+            assert_eq!(m.u8(active), Ok(0));
+            MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
+        });
+    }
+
+    #[test]
+    fn orphan_right_release_is_consumed_without_a_move() {
+        with_selected_army(|m, idler, id| {
+            let bus = panels::world_executor();
+            let root = panels::with_active_lease(|lease| lease.root()).unwrap();
+            assert!(map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, true, MapModifiers::default()).unwrap());
+            assert!(map_held(2));
+            assert!(clear_map(m, idler, root).unwrap());
+            MAP_INPUT.with_borrow_mut(|s| s.selected.units.push(id));
+            assert!(map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
+            assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        });
     }
 
     #[test]

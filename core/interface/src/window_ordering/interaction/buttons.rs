@@ -20,7 +20,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{NO_OP, YES},
-        gui::classes,
+        gui::{classes, globals},
         GuiButton, GuiEditBox, GuiElement, GuiManager, MouseInput,
     },
     points::Point,
@@ -34,9 +34,9 @@ use panels::{Admission, GuiInputs, SubmitRefusal};
 use std::cell::RefCell;
 
 const MASK: usize = 0xa8;
-const LEFT: usize = 0x160;
+pub(super) const LEFT: usize = 0x160;
 const KEYBOARD: usize = 0x8d;
-const ENABLE_SHORTCUTS: usize = 0x18;
+pub(super) const ENABLE_SHORTCUTS: usize = 0x18;
 const OTHER_KEY: usize = 0x114;
 const CAPTURE: usize = 0x230;
 const CAPTURE_TARGET: usize = 0x248;
@@ -286,8 +286,12 @@ pub(super) fn native_allowed(m: &Memory, owner: usize, event: usize) -> Result<b
 }
 
 fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
-    let reserved = super::events::reserved(owner, event);
     let device = m.u32(event + MouseInput::DEVICE)?;
+    // The reverse scene walk visits every button, even for unrelated keys.
+    if device == 1 && !Shortcut::activates(m, owner, event)? {
+        return Ok(Dispatch::Pass);
+    }
+    let reserved = super::events::reserved(owner, event);
     let kind = if device == MouseInput::MOUSE { m.u32(event + MouseInput::KIND)? } else { 0 };
     let release_edge = kind == 4;
     let secondary = release_edge && m.u32(event + MouseInput::BUTTON)? == MouseInput::RIGHT;
@@ -382,14 +386,32 @@ struct Shortcut {
 }
 
 impl Shortcut {
-    fn read(m: &Memory, manager: usize, event: usize) -> Result<Option<Self>> {
+    fn enabled(m: &Memory, manager: usize, event: usize) -> Result<Option<Self>> {
         let key = m.u32(event)?;
         let modifier = m.i32(event + MODIFIER)?;
-        // 0x1560b60 excludes the console binding before shortcut matching.
-        if key == 0 || modifier == -1 || (modifier == 3 && key == 0x63) || m.u32(event + SCAN)? == 0x35 || m.u8(manager + ENABLE_SHORTCUTS)? == 0 {
+        if key == 0 || modifier == -1 || manager == 0 || m.u8(manager + ENABLE_SHORTCUTS)? == 0 {
             return Ok(None);
         }
         Ok(Some(Self { key, modifier }))
+    }
+
+    fn read(m: &Memory, manager: usize, event: usize) -> Result<Option<Self>> {
+        // 0x1560b60 excludes the console binding before shortcut matching.
+        let Some(key) = Self::enabled(m, manager, event)? else { return Ok(None) };
+        Ok((!(key.modifier == 3 && key.key == 0x63) && m.u32(event + SCAN)? != 0x35).then_some(key))
+    }
+
+    fn activates(m: &Memory, owner: usize, event: usize) -> Result<bool> {
+        let Some(key) = Self::enabled(m, m.ptr(m.at(globals::MANAGER))?, event)? else { return Ok(false) };
+        if !key.matches(m, owner)?
+            || m.u8(owner + pointer::DISABLED)? != 0
+            || m.i32(owner + pointer::STATE)? == 3
+            || (m.u8(owner + LEFT)? == 0 && m.u8(owner + GuiButton::RIGHT_CLICK)? == 0)
+        {
+            return Ok(false);
+        }
+        let parent = m.ptr(owner + prefix::BUTTON_PARENT)?;
+        Ok(parent == 0 || m.call(m.vslot(parent, 0x270)?, &[parent])? as u8 != 0)
     }
 
     fn matches(self, m: &Memory, owner: usize) -> Result<bool> {

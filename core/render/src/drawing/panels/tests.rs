@@ -77,6 +77,65 @@ fn project_publication() -> PublicationRoot {
 }
 
 #[test]
+fn retired_economy_page_expires_a_deferred_war_taxes_click() {
+    use eu4_harmony_core_native::test_image::Image;
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let snap = WarTaxesSnapshot {
+        actor: ACTOR,
+        raised: false,
+        eligible: true,
+        frame: SpriteFrame::new(1),
+        main_tooltip: Default::default(),
+        delayed_tooltip: Default::default(),
+    };
+    bus.publish_initial(Revision::new(1), |b| {
+        b.set_player(PublishedPlayerState { actor_country: Some(ACTOR), session_sender: ACTOR, war_taxes: Some(snap.clone()), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    let _pass = GuiPassGuard::enter(m, None);
+    let host = HostWindowId::from_addr(1);
+    let button = DisplayedObjectId::from_addr(2);
+    let lifetime = actions::war_binding(host, button, &snap);
+    let order = actions::war_taxes_order(&snap, lifetime);
+    for retired in [true, false] {
+        test_war_taxes_page(host, button, order.clone());
+        let slots = bus.saturate_events();
+        order.clone().submit_receiver(m, button, bus.capture_press(lifetime), 0);
+        assert!(GuiInputs::has_pending());
+        if retired {
+            scene::bindings::retire(host);
+        }
+        bus.release_events(slots);
+        GuiInputs::retry(m, 0);
+        assert!(!GuiInputs::has_pending());
+        assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(!retired));
+    }
+}
+
+#[test]
+fn failed_controls_invalidate_an_already_projected_sequence() {
+    use eu4_harmony_core_native::test_image::{Image, Object};
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let idler = Object::new(0x3000);
+    project_publication();
+    {
+        let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+        assert!(pass::projection_ready(idler.at()));
+    }
+    // A broken top bar link makes the time controls fail on the same lease.
+    idler.set(TOP, &1usize.to_le_bytes());
+    let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+    assert!(!pass::projection_ready(idler.at()));
+}
+
+#[test]
 fn discarding_a_frame_keeps_the_projected_sequence_and_root() {
     let _lock = test_publication_lock();
     let root = project_publication();

@@ -67,6 +67,9 @@ impl HoverCoordinator {
             }
         }
         self.invalidate(executor, |_| true);
+        if panels::GuiInputs::has_pending() {
+            return None;
+        }
         self.sequence = self.sequence.checked_add(1)?;
         let id = HoverTargetId::new(self.sequence);
         let intent = panels::next_intent_serial();
@@ -177,6 +180,35 @@ mod tests {
             scope: DemandScope::Viewer,
             modifiers: HeldModifiers::default(),
         }
+    }
+
+    #[test]
+    fn a_hover_waits_for_deferred_player_input_to_take_the_first_free_slot() {
+        use eu4_harmony_core_native::memory::Memory;
+        let _lock = panels::test_publication_lock();
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let mut gui = HoverCoordinator::new();
+        let slots = bus.saturate_events();
+        let serial = panels::next_input_serial();
+        let player = OrderedInput::new(serial, root.session, root.incarnation, root.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true)));
+        assert!(matches!(panels::GuiInputs::batch(root, vec![player]), Ok(panels::Admission::Deferred)));
+        bus.release_events(1);
+        gui.resolve(bus, root, target());
+        assert_eq!(gui.sequence, 0);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        panels::GuiInputs::retry(&Memory { base: 0 }, 0);
+        assert!(!panels::GuiInputs::has_pending());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        bus.release_events(slots - 1);
+        gui.resolve(bus, root, target());
+        assert!(gui.current.is_some());
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
+        assert_eq!(task.inputs[0].serial, serial);
+        assert!(matches!(task.inputs[1].payload, InputPayload::HoverScript(_)));
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
     }
 
     #[test]

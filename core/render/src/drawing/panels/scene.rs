@@ -11,6 +11,7 @@ mod walk;
 use super::{Roots, Selection, TABS};
 use crate::drawing::actions::CurrentBinding;
 use crate::input::GuiPos;
+pub(in crate::drawing) use bindings::current_page_action;
 pub(super) use bindings::live_entry;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point};

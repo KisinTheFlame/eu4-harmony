@@ -378,7 +378,11 @@ mod tests {
     use crate::window_ordering::interaction::pointer;
     use eu4_harmony_core_native::{
         game_heap,
-        objects::{campaign::Tag, gui::classes},
+        objects::{
+            campaign::Tag,
+            gui::{classes, globals},
+            GuiButton, GuiElement,
+        },
         test_image::{Image, Object},
     };
     use eu4_harmony_core_render::drawing::{
@@ -394,7 +398,9 @@ mod tests {
         let m = image.memory();
         let player = Tag(0x0100_0001_0041_5246);
         let other_player = Tag(0x0100_0002_0047_4e45);
-        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(eu4_harmony_core_native::objects::gui::GuiElement::VISIBLE, 1);
+        let manager = Object::new(0x250).u8(buttons::ENABLE_SHORTCUTS, 1);
+        image.u64(globals::MANAGER, manager.at() as u64);
+        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(GuiElement::VISIBLE, 1).u8(buttons::LEFT, 1).u32(GuiButton::KEY, 42);
         let owner = control.at();
         let node = Object::new(0x120).u64(OWNER, owner as u64);
         control.set(native::BUTTON_NODE, &node.at().to_le_bytes());
@@ -423,13 +429,14 @@ mod tests {
             })
             .unwrap();
             guard.replace(Some(GuiPassGuard::enter(m, None)));
+            panels::test_war_taxes_page(panels::HostWindowId::from_addr(node.at()), panels::DisplayedObjectId::from_addr(owner), war_taxes(snap_actor, raised));
         };
         let capture = |key, order: eu4_harmony_core_render::drawing::interaction::BoundAction| Some(buttons::Press::capture(m, key, order.into()).unwrap());
         for mode in ["unchanged", "late", "wrong player", "release", "missing snapshot", "queued"] {
             forget_input();
             set_war_taxes_root(player, player, false);
             let order = war_taxes(player, false);
-            let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1)];
+            let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1).u32(0, 42)];
             let queue = list_of(&nodes);
             let mut pending = Pending::default();
             let destination = |e: Event| if e.kind == 0 { key.clone() } else { mouse.clone() };

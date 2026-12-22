@@ -1,7 +1,7 @@
 //! Page projections own the meaning of each button. The scene selects a
 //! host and accepts only bindings published for the active GUI pass.
-use super::super::{with_active_lease, DisplayedObjectId, HostWindowId, PublicationSeq, Roots, Selection};
-use crate::drawing::actions::CurrentBinding;
+use super::super::{with_active_lease, BindingLifetime, DisplayedObjectId, HostWindowId, PublicationSeq, Roots, Selection};
+use crate::drawing::actions::{BoundAction, Command, CurrentBinding};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use std::{cell::RefCell, collections::BTreeMap};
@@ -51,11 +51,34 @@ pub(super) fn entry(root: usize, owner: usize) -> Option<CurrentBinding> {
     Some(displayed(root, owner)?.binding)
 }
 
+fn still_live(m: &Memory, action: &DisplayedAction) -> Result<bool> {
+    let host = action.binding.host;
+    Ok((action.live)(m, host, action.button)? && entry(host.addr(), action.button.addr()).as_ref() == Some(&action.binding))
+}
+
+pub(in crate::drawing) fn current_page_action(m: &Memory, owner: DisplayedObjectId, lifetime: BindingLifetime) -> Option<BoundAction> {
+    let sequence = with_active_lease(|lease| lease.sequence())?;
+    let action = PAGES.with_borrow(|pages| {
+        pages
+            .values()
+            .filter(|page| page.sequence == sequence)
+            .filter_map(|page| page.buttons.get(&owner))
+            .find(|action| action.binding.lifetime == lifetime)
+            .cloned()
+    })?;
+    // The live lookup can reenter the GUI and retire this very page.
+    if !still_live(m, &action).ok()? {
+        return None;
+    }
+    let Command::Ready(order) = action.binding.command else { return None };
+    Some(order)
+}
+
 pub(in crate::drawing::panels) fn live_entry(m: &Memory, roots: &Roots, selected: Selection, owner: usize) -> Result<Option<CurrentBinding>> {
     let Some(index) = selected.selected() else { return Ok(None) };
     let root = roots.pages[index];
     let Some(action) = displayed(root, owner) else { return Ok(None) };
-    if !(action.live)(m, action.binding.host, action.button)? || entry(root, owner).as_ref() != Some(&action.binding) {
+    if !still_live(m, &action)? {
         return Ok(None);
     }
     Ok(Some(action.binding))

@@ -301,13 +301,12 @@ impl GuiPassGuard {
             let root = lease.root();
             actions::time::published(root);
             let projected_idler = idler();
-            if projected_idler != 0 && ordered_root().is_some() {
-                if !projection::controls(m, IdlerId::from_addr(projected_idler), lease) {
-                    return;
-                }
-                if generation != GENERATION.get() || lease.is_revoked() {
-                    return;
-                }
+            if projected_idler != 0
+                && ordered_root().is_some()
+                && (!projection::controls(m, IdlerId::from_addr(projected_idler), lease) || generation != GENERATION.get() || lease.is_revoked())
+            {
+                invalidate_projection();
+                return;
             }
             if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
                 return;
@@ -334,6 +333,8 @@ impl GuiPassGuard {
                 LAST_PROJECTED_SEQ.set(Some(lease.sequence()));
                 LAST_PROJECTED_ROOT.set(Some(root));
                 LAST_PROJECTED_IDLER.set(projected_idler);
+            } else {
+                invalidate_projection();
             }
         });
         if generation == GENERATION.get() && with_active_lease(|_| ()).is_some() {

@@ -159,6 +159,10 @@ impl BoundAction {
     /// The original native signal runs once. On capacity pressure only
     /// its owned order may be retried, never the signal or its siblings.
     pub(super) fn submit_receiver(self, m: &Memory, owner: DisplayedObjectId, stamp: Option<PressStamp>, idler: usize) {
+        self.submit_receiver_with_slot(m, owner, stamp, idler, None);
+    }
+
+    pub(super) fn submit_receiver_with_slot(self, m: &Memory, owner: DisplayedObjectId, stamp: Option<PressStamp>, idler: usize, province_slot: Option<usize>) {
         let Some(root) = panels::ordered_root() else { return };
         let serial = panels::next_input_serial();
         let retry = self.clone();
@@ -170,7 +174,10 @@ impl BoundAction {
                 if idler != 0 && live == 0 {
                     return Err(Refusal::Full);
                 }
-                if idler != 0 && live != idler || !retry.accepts_native(retry.current(owner.addr()).as_ref()) {
+                if idler != 0 && live != idler
+                    || !retry.accepts_native(retry.current(m, owner.addr()).as_ref())
+                    || province_slot.is_some_and(|slot| m.ptr(slot).unwrap_or(0) == 0)
+                {
                     return Err(Refusal::Expired);
                 }
                 retry.submit_serial(m, idler, stamp, serial)
@@ -181,16 +188,13 @@ impl BoundAction {
         }
     }
 
-    pub(super) fn current(&self, owner: usize) -> Option<Self> {
+    pub(super) fn current(&self, m: &Memory, owner: usize) -> Option<Self> {
         match &self.target {
-            Target::WarTaxes { lifetime, .. } => active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal()).map(|s| war_taxes_order(&s, *lifetime)),
-            Target::CustomButton { command, lifetime } => {
-                let bound = panels::bound_scripted_control(DisplayedObjectId::from_addr(owner))?;
-                if !bound.visible || !bound.eligible || bound.lifetime != *lifetime || bound.click.as_ref() != Some(command) {
-                    return None;
-                }
-                Some(self.clone())
+            Target::WarTaxes { lifetime, .. } => {
+                let snap = active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal())?;
+                panels::current_page_action(m, DisplayedObjectId::from_addr(owner), *lifetime).filter(|order| *order == war_taxes_order(&snap, *lifetime))
             }
+            Target::CustomButton { command, lifetime } => panels::scripted::current_receiver_order(m, DisplayedObjectId::from_addr(owner), *lifetime, command),
             Target::Time { .. } | Target::Native(_) | Target::EventOption { .. } | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
         }
     }
@@ -390,7 +394,7 @@ impl Action {
                     if !bound.visible || !bound.eligible || bound.open_country != self.native_receivers {
                         None
                     } else {
-                        order.current(owner).map(|cmd| CurrentBinding {
+                        order.current(m, owner).map(|cmd| CurrentBinding {
                             command: Command::Ready(cmd),
                             host: bound.host_window,
                             lifetime: bound.lifetime,
@@ -399,7 +403,7 @@ impl Action {
                         })
                     }
                 } else {
-                    order.current(owner).map(|cmd| CurrentBinding {
+                    order.current(m, owner).map(|cmd| CurrentBinding {
                         command: Command::Ready(cmd),
                         host: self.host,
                         lifetime: self.lifetime,

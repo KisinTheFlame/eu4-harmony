@@ -50,6 +50,16 @@ use std::{
 pub use super::tooltip::*;
 #[cfg(feature = "testing")]
 pub use actions::test_decision_binding;
+
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order: BoundAction) {
+    let action = Action::from(order.clone());
+    let binding =
+        CurrentBinding { host, lifetime: action.lifetime(), scope: action.scope(), intended: action.intended().clone(), command: Command::Ready(order) };
+    scene::bindings::publish(host, [scene::bindings::DisplayedAction { button, binding, live: |_, _, _| Ok(true) }]);
+}
+
 pub use actions::{
     active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange, PressCredential,
     TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
@@ -63,7 +73,7 @@ pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
 pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
 pub(super) use pass::{on_gui_thread, ordered_mode, ordered_root};
-pub(super) use scene::tab_frame;
+pub(super) use scene::{current_page_action, tab_frame};
 pub use scene::{projected, visible};
 pub use scripted::{
     bound_scripted_control, extract_diplomacy_host_scope, extract_missions_host_scope, extract_scripted_window_tree_spec, replace_shield_script_receiver,
