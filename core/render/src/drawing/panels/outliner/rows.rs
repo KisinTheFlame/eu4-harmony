@@ -66,7 +66,7 @@ struct Detached<'a> {
 impl Drop for Detached<'_> {
     fn drop(&mut self) {
         for row in self.rows.values() {
-            let interface = row.native + 0x38;
+            let interface = row.native + ENTRY_INTERFACE;
             if let Ok(destroy) = self.m.vslot(interface, 0) {
                 let _ = self.m.call(destroy, &[interface, 1]);
             }
@@ -74,12 +74,48 @@ impl Drop for Detached<'_> {
     }
 }
 
-pub(super) fn apply(m: &Memory, list: usize, manager: usize, root: PublicationRoot, wanted: Vec<Desired<'_>>) -> Result<()> {
-    reconcile(m, list, root, wanted, |pass, id| create(pass, list, manager, id))
+// Detach frees the nodes, but the native buckets keep the windows alive.
+fn detach_native(pass: &WidgetPass, list: usize) -> Result<()> {
+    let m = pass.m;
+    let first = m.ptr(list + GuiListBox::ROWS)?;
+    for node in eu4_harmony_core_native::containers::chain(m, first, list::NEXT, 4096)? {
+        let interface = m.ptr(node)?;
+        pass.set(interface, HIDE_ENTRY, &[interface])?;
+    }
+    DETACH.call(m, [list])?;
+    pass.check()
+}
+
+fn resize(pass: &WidgetPass, owner: usize, list: usize, total: i32) -> Result<()> {
+    let m = pass.m;
+    pass.check()?;
+    let limit = m.i32(owner + MAX_HEIGHT)?;
+    let height = total.min(limit);
+    let mut size = [0i32; 2];
+    CONTENT_SIZE.call(m, [list, size.as_mut_ptr() as usize])?;
+    pass.check()?;
+    RESIZE.call(m, [list, size[0] as u32 as usize | ((height as u32 as usize) << 32)])?;
+    pass.check()?;
+    let footer = m.ptr(owner + FOOTER)?;
+    if footer != 0 {
+        let element = list + GuiListBox::ELEMENT;
+        let mut pos = [0i32; 2];
+        pass.call(element, LIST_POSITION, &[element, pos.as_mut_ptr() as usize])?;
+        // Relink overlaps the footer only when the list reaches its limit.
+        let y = pos[1].wrapping_add(height).wrapping_sub(if total < limit { 0 } else { 6 });
+        MOVE_FOOTER.call(m, [footer, (y as u32 as usize) << 32])?;
+        pass.set(footer, REFRESH_FOOTER, &[footer])?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(m: &Memory, owner: usize, list: usize, manager: usize, root: PublicationRoot, wanted: Vec<Desired<'_>>) -> Result<()> {
+    reconcile(m, owner, list, root, wanted, |pass, id| create(pass, list, manager, id))
 }
 
 fn reconcile(
     m: &Memory,
+    owner: usize,
     list: usize,
     root: PublicationRoot,
     wanted: Vec<Desired<'_>>,
@@ -91,7 +127,8 @@ fn reconcile(
         || display.entries.len() != wanted.len()
         || display.entries.iter().zip(&wanted).any(|(entry, w)| matches!(entry.identity, Identity::Header(_)) != matches!(w.identity, Identity::Header(_)));
     let generation = super::super::actions::generation();
-    let valid = || OWNED.load(Ordering::Acquire) == list && super::super::actions::generation() == generation;
+    let current = || super::super::actions::generation() == generation;
+    let valid = || OWNED.load(Ordering::Acquire) == list && current();
     let pass = WidgetPass::new(m, &valid);
     if rebuild {
         let scroll = m.ptr(list + SCROLLBAR)?;
@@ -106,23 +143,28 @@ fn reconcile(
             HELD.take();
             detached.rows = display.entries.drain(..).map(|row| (row.identity, row)).collect();
         } else if !retire(m, list)? {
-            DETACH.call(m, [list])?;
+            detach_native(&WidgetPass::new(m, &current), list)?;
         }
         OWNED.store(list, Ordering::Release);
         display = Display { list, root: Some(root), entries: Vec::with_capacity(wanted.len()) };
+        let mut total = 0i32;
         for want in &wanted {
             pass.check()?;
-            if let Some(old) = detached.rows.get(&want.identity) {
+            let entry = if let Some(old) = detached.rows.get(&want.identity) {
                 functions::LIST_ADD.call(m, [list, old.native, 0])?;
-                display.entries.push(detached.rows.remove(&want.identity).unwrap());
+                detached.rows.remove(&want.identity).unwrap()
             } else {
-                display.entries.push(insert(&pass, want.identity)?);
-            }
+                insert(&pass, want.identity)?
+            };
+            let interface = entry.native + ENTRY_INTERFACE;
+            display.entries.push(entry);
+            let mut size = [0i32; 2];
+            pass.call(interface, ENTRY_SIZE, &[interface, size.as_mut_ptr() as usize])?;
+            total = total.wrapping_add(size[1]);
         }
-        m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
-        pass.check()?;
+        resize(&pass, owner, list, total)?;
         if let Some(value) = position {
-            // Layout computes a new range. Restore only the value, allowing
+            // Resize computes a new range. Restore only the value, allowing
             // the native setter to clamp it and reposition the thumb.
             let slider = scroll + SLIDER;
             // SAFETY: CScrollbar's value interface takes the requested value
@@ -131,9 +173,8 @@ fn reconcile(
                 let set: unsafe extern "C" fn(usize, f32, usize, u8) = std::mem::transmute(m.vslot(slider, 0x38)?);
                 set(slider, value, 0, 0);
             }
-            pass.check()?;
-            m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
         }
+        pass.set(list, GuiListBox::LAYOUT, &[list])?;
     }
     for (entry, want) in display.entries.iter_mut().zip(wanted) {
         entry.update(&pass, &want)?;
@@ -159,6 +200,38 @@ mod tests {
     #[test]
     fn insertion_reuses_rows_and_removal_destroys_once_and_restores_clamped_scroll() {
         extern "C" fn noop() {}
+        extern "C" fn hide(interface: usize) {
+            unsafe { *((interface + 8) as *mut u32) += 1 };
+        }
+        extern "C" fn detach(list: usize) {
+            // Record how many windows were already hidden when their nodes went away.
+            unsafe {
+                let head = (list + GuiListBox::ROWS) as *mut usize;
+                let mut node = head.read();
+                while node != 0 {
+                    let interface = (node as *const usize).read();
+                    if interface != 0 && ((interface + 8) as *const u32).read() == 1 {
+                        *((list + 0x20) as *mut u32) += 1;
+                    }
+                    node = ((node + list::NEXT) as *const usize).read();
+                }
+                head.write(0);
+            }
+        }
+        extern "C" fn measure(_: usize, out: *mut [i32; 2]) -> *mut [i32; 2] {
+            unsafe { out.write([140, 18]) };
+            out
+        }
+        extern "C" fn position(_: usize, out: *mut [i32; 2]) -> *mut [i32; 2] {
+            unsafe { out.write([5, 12]) };
+            out
+        }
+        extern "C" fn record(object: usize, packed: u64) {
+            unsafe { ((object + 0x10) as *mut u64).write(packed) };
+        }
+        extern "C" fn refresh(footer: usize) {
+            unsafe { *((footer + 8) as *mut u32) += 1 };
+        }
         extern "C" fn destroy(interface: usize, _: usize) {
             unsafe {
                 *((interface + 8) as *mut u32) += 1;
@@ -172,18 +245,31 @@ mod tests {
         let _guard = panels::test_publication_lock();
         register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
-        image.function(DETACH.rva(), noop as *const ()).function(functions::LIST_ADD.rva(), noop as *const ());
+        image
+            .function(DETACH.rva(), detach as *const ())
+            .function(functions::LIST_ADD.rva(), noop as *const ())
+            .function(CONTENT_SIZE.rva(), measure as *const ())
+            .function(RESIZE.rva(), record as *const ())
+            .function(MOVE_FOOTER.rva(), record as *const ());
         let m = image.memory();
         let root = world_executor().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
         let scroll = Object::new(SLIDER + VALUE + 8).points_to(SLIDER, Object::new(64).u64(0x38, clamp as *const () as u64));
-        let list =
-            Object::new(SCROLLBAR + 8).u64(SCROLLBAR, scroll.at() as u64).points_to(0, Object::new(0x300).u64(GuiListBox::LAYOUT, noop as *const () as u64));
-        let rows = [(); 2].map(|_| Object::new(80).points_to(0x38, Object::new(8).u64(0, destroy as *const () as u64)));
+        let native = || Object::new(16).points_to(0, Object::new(0x68).u64(HIDE_ENTRY, hide as *const () as u64));
+        let list = Object::new(SCROLLBAR + 8)
+            .u64(SCROLLBAR, scroll.at() as u64)
+            .points_to(0, Object::new(0x300).u64(GuiListBox::LAYOUT, noop as *const () as u64))
+            .points_to(GuiListBox::ELEMENT, Object::new(0xa0).u64(LIST_POSITION, position as *const () as u64))
+            .list(GuiListBox::ROWS, vec![(native(), false), (native(), false)]);
+        let footer = Object::new(24).points_to(0, Object::new(0x110).u64(REFRESH_FOOTER, refresh as *const () as u64));
+        let owner = Object::new(LIST + 8).i32(MAX_HEIGHT, 36).u64(FOOTER, footer.at() as u64);
+        let rows = [(); 2].map(|_| {
+            Object::new(80).points_to(ENTRY_INTERFACE, Object::new(0x30).u64(0, destroy as *const () as u64).u64(ENTRY_SIZE, measure as *const () as u64))
+        });
         let title = GameText::empty();
         let mut new = rows.iter();
         let mut show = |ids: &[usize]| {
             let wanted = ids.iter().map(|&i| Desired { identity: Identity::Header(CATEGORIES[i]), position: 0, title: &title, row: None }).collect();
-            reconcile(m, list.at(), root, wanted, |_, identity| {
+            reconcile(m, owner.at(), list.at(), root, wanted, |_, identity| {
                 Ok(Entry {
                     native: new.next().unwrap().at(),
                     root: 0,
@@ -199,13 +285,29 @@ mod tests {
             .unwrap();
             DISPLAY.with_borrow(|d| d.entries.iter().map(|e| e.native).collect::<Vec<_>>())
         };
+        let check_layout = |height: i32, y: i32, refreshes| {
+            assert_eq!(m.i32(list.at() + 0x10), Ok(140));
+            assert_eq!(m.i32(list.at() + 0x14), Ok(height));
+            assert_eq!(m.i32(footer.at() + 0x10), Ok(0));
+            assert_eq!(m.i32(footer.at() + 0x14), Ok(y));
+            assert_eq!(m.u32(footer.at() + 8), Ok(refreshes));
+        };
+        assert!(show(&[]).is_empty());
+        assert_eq!(m.u32(list.at() + 0x20), Ok(2));
+        check_layout(0, 12, 1);
         assert_eq!(show(&[0]), [rows[0].at()]);
+        check_layout(18, 30, 2);
         assert_eq!(show(&[1, 0]), [rows[1].at(), rows[0].at()]);
+        check_layout(36, 42, 3);
         assert_eq!(show(&[0, 1]), [rows[1].at(), rows[0].at()]);
+        check_layout(36, 42, 3);
+        owner.set(MAX_HEIGHT, &15i32.to_ne_bytes());
         scroll.set(SLIDER + VALUE, &5f32.to_ne_bytes());
         assert_eq!(show(&[1]), [rows[0].at()]);
+        check_layout(15, 21, 4);
         assert_eq!(m.u32(scroll.at() + SLIDER + VALUE), Ok(2f32.to_bits()));
         show(&[]);
+        check_layout(0, 12, 5);
         for row in rows {
             assert_eq!(m.u32(row.at() + 0x40), Ok(1));
         }

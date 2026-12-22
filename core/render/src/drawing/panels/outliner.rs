@@ -18,7 +18,7 @@ use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
     mid_hook,
-    objects::{campaign::globals::WORLD, gui::functions, GuiListBox, GuiListEntry, GuiWindow},
+    objects::{campaign::globals::WORLD, gui::functions, list, GuiListBox, GuiListEntry, GuiWindow},
     points::{GameFunction, Point},
     replace_hook,
 };
@@ -30,7 +30,17 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+const MAX_HEIGHT: usize = 8;
+const FOOTER: usize = 0x4a8;
 const LIST: usize = 0x4b0;
+const ENTRY_INTERFACE: usize = 0x38;
+const ENTRY_SIZE: usize = 0x28;
+const HIDE_ENTRY: usize = 0x60;
+const LIST_POSITION: usize = 0x98;
+const REFRESH_FOOTER: usize = 0x108;
+const CONTENT_SIZE: GameFunction<2> = GameFunction::at(0x10c0320);
+const RESIZE: GameFunction<2> = GameFunction::at(0x6ed370);
+const MOVE_FOOTER: GameFunction<2> = GameFunction::at(0x1585d10);
 const DETACH: GameFunction<1> = GameFunction::at(0x1532310);
 pub(super) const OUTLINER: usize = 0x1418;
 const MANAGER: usize = 0x58;
@@ -241,7 +251,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
             }
         }
     }
-    rows::apply(m, list, manager, p.root(), wanted)
+    rows::apply(m, owner, list, manager, p.root(), wanted)
 }
 
 pub(in crate::drawing) fn press(button: usize, right: bool) {
@@ -391,7 +401,19 @@ pub(in crate::drawing) fn tooltips(p: &Publication, mut add: impl FnMut(usize, T
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x152df2c, "48 8b 01 ba 01 00 00 00 ff 10", "Destroy the detached list entry"),
-        Point::keep(0x1290bab, "48 8b 43 38 48 8d 4b 38 48 8d 54 24 58 ff 50 28", "List entry interface").uses(&[0x38]),
+        Point::keep(0x1290bab, "48 8b 43 38 48 8d 4b 38 48 8d 54 24 58 ff 50 28", "Measure an outliner entry").uses(&[ENTRY_INTERFACE, ENTRY_SIZE]),
+        Point::keep(0x15319a7, "4c 8b 37", "Read the row interface from the list node"),
+        Point::keep(0x15319c5, "49 8b 06 49 8b ce ff 50 60 48 8b 7f 10", "Hide a row and advance to the next node").uses(&[HIDE_ENTRY, list::NEXT]),
+        Point::keep(CONTENT_SIZE, "40 55 57 41 56 48 83 ec 20 33 ff 4c 8b f2 48 8b e9", "Measure list contents"),
+        Point::keep(RESIZE, "48 89 5c 24 18 48 89 54 24 10 57 48 83 ec 30", "Resize the list and update its scroll range"),
+        Point::keep(MOVE_FOOTER, "48 89 54 24 10 53 48 83 ec 20 8b 44 24 38 48 8b d9", "Position the outliner footer"),
+        Point::keep(0x1290c48, "48 8b 9e a8 04 00 00 48 83 c1 08 48 8b 01 ff 90 98 00 00 00", "Read the footer and list position").uses(&[
+            FOOTER,
+            GuiListBox::ELEMENT,
+            LIST_POSITION,
+        ]),
+        Point::keep(0x1290c95, "8b 46 08 83 c0 fa 03 d0", "Inset the footer by six at maximum height").uses(&[MAX_HEIGHT]),
+        Point::keep(0x1290ca9, "48 8b 8e a8 04 00 00 48 8b 01 ff 90 08 01 00 00", "Refresh the repositioned footer").uses(&[FOOTER, REFRESH_FOOTER]),
         Point::method(eu4_harmony_core_native::objects::gui::classes::LIST_BOX, 0x48, DETACH.rva(), "Detach outliner entries without destroying them"),
         Point::replace_hook(0x128cd30, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "Project the published outliner", &REFRESH),
         Point::replace_hook(0x1290aa0, "48 89 5c 24 20 55 56 57 41 56 41 57 48 83 ec 20", "Keep native buckets out of the projected list", &RELINK),

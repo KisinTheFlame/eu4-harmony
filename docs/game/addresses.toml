@@ -2189,7 +2189,7 @@
 "0x6ecbd0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecc80" = { kind = "function", name = "take a window off the map manager's windows", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecd10" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
-"0x6ed370" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x6ed370" = { kind = "function", name = "resize a list box and update its scroll range", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6edfb0" = { kind = "function", name = "event description key", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x6ee110" = { kind = "function", name = "format event text for the window", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x6ee1d0" = { kind = "function", notes = ["game/countries/empires.md"] }
@@ -6005,6 +6005,7 @@
 "0x10bc860" = { kind = "function", name = "event text", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bfe40" = { kind = "function", name = "build a Go to tooltip in the event window", notes = ["game/scripts/content-windows.md"] }
 "0x10c0210" = { kind = "function", name = "handle a Go to click in the event window", notes = ["game/scripts/content-windows.md"] }
+"0x10c0320" = { kind = "function", name = "measure list box contents", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10c22c0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10c2b70" = { kind = "function", name = "bind scripted buttons in *_faction_view", notes = ["game/countries/mechanic-windows.md", "game/scripts/scripted-gui.md"] }
 "0x10c3380" = { kind = "function", name = "scripted tooltip lookup in *_faction_view", notes = ["game/scripts/scripted-gui.md"] }
@@ -6449,7 +6450,7 @@
 "0x12900dc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12905f0" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/main-menu.md"] }
 "0x1290640" = { kind = "code", name = "outliner entries deleted", notes = ["game/interface/main-menu.md"] }
-"0x1290aa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1290aa0" = { kind = "function", name = "relink outliner headers and rows", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x1290e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12914b4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12915b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7953,7 +7954,7 @@
 "0x1531ce0" = { kind = "function", name = "update a list after a scrollbar change", notes = ["game/interface/window-input-refresh.md"] }
 "0x1531e00" = { kind = "function", name = "list mouse input", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
 "0x15320f0" = { kind = "function", name = "list clear", notes = ["game/interface/window-elements.md"] }
-"0x1532310" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1532310" = { kind = "function", name = "detach list box entries without deleting them", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x1532680" = { kind = "function", name = "recalculate list capacity", notes = ["game/interface/window-input-refresh.md"] }
 "0x1532830" = { kind = "function", name = "list box remove item", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15328f0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -8420,6 +8421,7 @@
 "0x15857d0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x15857fc" = { kind = "code", notes = ["game/interface/window-elements.md"] }
 "0x1585c80" = { kind = "function", name = "icon place", notes = ["game/interface/extension-windows.md", "game/interface/window-placement.md"] }
+"0x1585d10" = { kind = "function", name = "set icon position with optional centering", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1585e80" = { kind = "leaf", name = "icon show", notes = ["game/interface/gui-drawing.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1585eb0" = { kind = "leaf", name = "icon hide", notes = ["game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1585ed0" = { kind = "leaf", name = "icon frame", notes = ["game/interface/window-elements.md"] }
