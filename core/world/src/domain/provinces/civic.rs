@@ -1,0 +1,183 @@
+use super::*;
+use crate::domain::{
+    mechanics::parliament::{PARLIAMENT, PROVINCE_SEAT},
+    CheckedCall,
+};
+const RUNTIME_AREAS: usize = 0x1c88;
+const AREA_NUMBER: usize = 0x10;
+const AREA_STRIDE: usize = 0x98;
+const AREA_BASE: usize = 0x18;
+const RUNTIME: usize = 0x38;
+const CONTENT: usize = 0x48;
+const PASHA: usize = 0x31;
+static CONCENTRATE: CheckedCall<8> = CheckedCall::direct(0x134a258, "e8 a3 8d 77 ff", "concentrate development eligibility");
+static REFORMS: CheckedCall<1> = CheckedCall::direct(0x134ef32, "e8 99 b7 0b ff", "state government reforms");
+static MAY_APPOINT: CheckedCall<1> = CheckedCall::direct(0x134ef3a, "e8 b1 e2 45 ff", "government permits a pasha");
+const ADD_SEAT: usize = 0x258;
+const REMOVE_SEAT: usize = 0x268;
+const MODIFIER_LIST: usize = 8;
+const MAY_REMOVE: usize = 0x249;
+static HRE: CheckedCall<1> = CheckedCall::direct(0x137c02a, "e8 e1 c7 d1 fe", "imperial province");
+static JOIN: CheckedCall<4> = CheckedCall::direct(0x137c0bd, "e8 7e b0 03 ff", "join empire requirements");
+static LEAVE: CheckedCall<3> = CheckedCall::direct(0x137c075, "e8 06 b8 03 ff", "leave empire requirements");
+static ACTIVE: CheckedCall<1> = CheckedCall::direct(0x1349a1e, "e8 7d 89 61 ff", "parliament active");
+static RULES: CheckedCall<0> = CheckedCall::direct(0x1349a30, "e8 6b 39 78 ff", "parliament script rules");
+static CHECK: CheckedCall<4> = CheckedCall::direct(0x1349a4c, "e8 9f 32 78 ff", "parliament seat script");
+static MODIFIERS: CheckedCall<1> = CheckedCall::direct(0x1349bea, "e8 61 3b 5f ff", "parliament country modifiers");
+static HAS: CheckedCall<2> = CheckedCall::direct(0x1349bf8, "e8 63 df 59 ff", "parliament seat removal modifier");
+static EXPAND: CheckedCall<3> = CheckedCall::direct(0x139410a, "e8 01 89 69 ff", "expand infrastructure requirements");
+static REDUCE: CheckedCall<3> = CheckedCall::direct(0x1394208, "e8 93 8b 69 ff", "reduce infrastructure requirements");
+static CENTRALIZE: CheckedCall<2> = CheckedCall::direct(0x134c88f, "e8 ec 90 f2 fe", "centralize a state");
+static CONSECRATE: CheckedCall<2> = CheckedCall::direct(0x134f90e, "e8 4d f7 76 ff", "metropolitan requirements");
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        CONCENTRATE.point(),
+        REFORMS.point(),
+        MAY_APPOINT.point(),
+        Point::keep(0x134a20a, "48 8b 90 88 1c 00 00", "world area manager").uses(&[RUNTIME_AREAS]),
+        Point::keep(0x134a216, "48 63 41 10 48 69 c8 98 00 00 00 48 8b 42 18 48 8b 4c 01 38", "area record by definition").uses(&[
+            AREA_NUMBER,
+            AREA_STRIDE,
+            AREA_BASE,
+            RUNTIME,
+        ]),
+        Point::keep(0x5dd04e, "ba c9 2c 00 00", "concentration area key"),
+        Point::keep(0x5dd056, "48 83 c3 48", "concentration area name").uses(&[CONTENT]),
+        Point::keep(0x5dd08f, "ba 82 32 00 00", "concentration owner key"),
+        Point::keep(0x134ee8a, "0f b6 46 31", "state pasha").uses(&[PASHA]),
+        Point::keep(0xab1110, "ba 52 2d 00 00", "pasha appointment key"),
+        HRE.point(),
+        JOIN.point(),
+        LEAVE.point(),
+        ACTIVE.point(),
+        RULES.point(),
+        CHECK.point(),
+        MODIFIERS.point(),
+        HAS.point(),
+        EXPAND.point(),
+        REDUCE.point(),
+        CENTRALIZE.point(),
+        CONSECRATE.point(),
+        Point::keep(0x1349a35, "48 8b 88 58 02 00 00", "give a seat").uses(&[ADD_SEAT]),
+        Point::keep(0x1349c28, "48 8b 88 68 02 00 00", "take a seat").uses(&[REMOVE_SEAT]),
+        Point::keep(0x1349bef, "48 8d 48 08 ba 49 02 00 00", "seat removal permission").uses(&[MODIFIER_LIST, MAY_REMOVE]),
+    ]
+}
+fn concentrate(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    let Some(geometry) = p.geometry(m)? else { return Ok(()) };
+    let definition = m.ptr(geometry.addr() + reads::AREA)?;
+    let manager = m.ptr(ctx.world.addr() + RUNTIME_AREAS)?;
+    if definition == 0 || manager == 0 {
+        return Ok(());
+    }
+    let number = m.i32(definition + AREA_NUMBER)?;
+    let records = m.ptr(manager + AREA_BASE)?;
+    if records == 0 || !(0..65536).contains(&number) {
+        return Ok(());
+    }
+    let area = m.ptr(records + number as usize * AREA_STRIDE + RUNTIME)?;
+    if area == 0 {
+        return Ok(());
+    }
+    let (allowed, tip) = game_string::written(m, |out| CONCENTRATE.target().call(m, [area, page.actor.0 as usize, page.owner.0 as usize, 0, 0, 0, 0, out]))?;
+    let key = game_string::key(m, definition + CONTENT)?;
+    let verb = if let (Some(region), Some(owner)) = (crate::commands::type_name(m, 0x2cc9), crate::commands::type_name(m, 0x3282)) {
+        (allowed as u8 != 0).then(|| {
+            write("concentrate_development_command", Block::new().quoted(&region, key).tag("country", page.actor.letters()).tag(&owner, page.owner.letters()))
+        })
+    } else {
+        None
+    };
+    page.choice(Action::Concentrate, tip, verb)
+}
+fn pasha(m: &Memory, ctx: &Ctx, at: usize, page: &mut Page) -> GResult<()> {
+    let reforms = REFORMS.target().call(m, [ctx.country.addr()])?;
+    if reforms == 0 || MAY_APPOINT.target().call(m, [reforms])? as u8 == 0 {
+        return Ok(());
+    }
+    let appointed = m.u8(at + PASHA)? != 0;
+    let key = if appointed { c"REMOVE_PASHA_TOOLTIP" } else { c"ADD_PASHA_TOOLTIP" };
+    let order = crate::commands::type_name(m, 0x2d52).map(|field| {
+        write(
+            "add_pasha_command",
+            Block::new().tag("country", page.actor.letters()).word("province", page.province.get()).word(&field, if appointed { "no" } else { "yes" }),
+        )
+    });
+    page.choice(Action::Pasha(appointed), game_string::localized(m, key.as_ptr() as usize)?, order)
+}
+fn country_order(page: &Page, verb: &str) -> String {
+    write(verb, Block::new().tag("country", page.actor.letters()).word("province", page.province.get()))
+}
+fn infrastructure(verb: &str, id: ProvinceId, actor: Tag) -> String {
+    // Both writers visit the province at +0x58 before the country at +0x50.
+    let members = Block::new().word("dummy", id.get()).tag("dummy", actor.letters());
+    write(verb, Block::new().block("members", members))
+}
+pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    if page.owner != ctx.player {
+        return Ok(());
+    }
+    let country = ctx.country.addr();
+    let member = HRE.target().call(m, [p.addr()])? as u8 != 0;
+    let verb = if member { "remove_province_from_hre" } else { "add_province_to_hre" };
+    let (allowed, tip) =
+        game_string::written(
+            m,
+            |out| if member { LEAVE.target().call(m, [country, p.addr(), out]) } else { JOIN.target().call(m, [country, p.addr(), out, 0x3f]) },
+        )?;
+    page.choice(Action::Empire(member), tip, (allowed as u8 != 0).then(|| country_order(page, verb)))?;
+    let state = p.state(m)?;
+    if page.query.detail == Detail::Buildings {
+        for (action, verb, check) in [(Action::Expand, "upgrade_infrastructure", &EXPAND), (Action::Reduce, "reduce_infrastructure", &REDUCE)] {
+            let (allowed, tip) = game_string::written(m, |out| check.target().call(m, [p.addr(), ctx.player.0 as usize, out]))?;
+            page.choice(action, tip, (allowed as u8 != 0).then(|| infrastructure(verb, page.province, ctx.player)))?;
+        }
+    }
+    if page.query.detail == Detail::State {
+        concentrate(m, ctx, p, page)?;
+        if let Some(state) = state {
+            pasha(m, ctx, state.addr(), page)?;
+            let (allowed, tip) = game_string::written(m, |out| CENTRALIZE.target().call(m, [state.addr(), out]))?;
+            page.choice(Action::Centralize, tip, (allowed as u8 != 0).then(|| write("centralize_state", Block::new().word("province", page.province.get()))))?;
+            let (allowed, tip) = game_string::written(m, |out| CONSECRATE.target().call(m, [state.addr(), out]))?;
+            page.choice(Action::Metropolitan, tip, (allowed as u8 != 0).then(|| country_order(page, "consecrate_patriarch_command")))?;
+        }
+    }
+    let parliament = m.ptr(country + PARLIAMENT)?;
+    if parliament == 0 || ACTIVE.target().call(m, [parliament])? as u8 == 0 {
+        return Ok(());
+    }
+    let seat = m.ptr(p.addr() + PROVINCE_SEAT)? != 0;
+    let (offset, verb, key) = if seat {
+        let data = MODIFIERS.target().call(m, [ctx.country.modifiers().addr()])?;
+        if data == 0 || HAS.target().call(m, [data + MODIFIER_LIST, MAY_REMOVE])? as u8 == 0 {
+            return Ok(());
+        }
+        (REMOVE_SEAT, "remove_from_parliament_command", c"CONFIRM_REMOVE_SEAT_IN_PARLIAMENT_TITLE")
+    } else {
+        if state.is_none() {
+            return Ok(());
+        }
+        (ADD_SEAT, "add_to_parliament_command", c"ADD_SEAT_IN_PARLIAMENT_LONG")
+    };
+    let rules = RULES.target().call(m, [])?;
+    if rules == 0 {
+        return Ok(());
+    }
+    let rule = m.ptr(rules + offset)?;
+    let allowed = rule == 0 || CHECK.target().call(m, [rule, ctx.player.0 as usize, page.province.get() as usize, 0])? as u8 != 0;
+    let tip = game_string::localized(m, key.as_ptr() as usize)?;
+    page.choice(Action::Seat(seat), tip, allowed.then(|| country_order(page, verb)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn infrastructure_writes_the_location_before_the_country() {
+        let actor = Tag(u32::from_le_bytes(*b"FRA\0") as u64);
+        let id = ProvinceId::new(183).unwrap();
+        assert_eq!(infrastructure("upgrade_infrastructure", id, actor), r#"upgrade_infrastructure={ members={ dummy=183 dummy="FRA" } }"#);
+    }
+}
