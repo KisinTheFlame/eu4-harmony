@@ -21,6 +21,7 @@ const TRADE_ROOT: usize = 0xa0;
 const NODE_WINDOW: usize = 0xa8;
 const COMPANY_WINDOW: usize = 0xb0;
 const TRADE_SELECTION: usize = 0xf8;
+const TRADE_SLIDE_CLOSE: usize = 0x50e;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -55,7 +56,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x13d6125, "48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57", "trade envoy rows", &TRADE_ENVOYS),
         Point::mid_hook_after_call(0x13cd647, "48 8b 8b a0 00 00 00", "trade opening before node name and charts", &OPEN_TRADE).uses(&[TRADE_ROOT]),
         Point::keep(0x13cd64e, "48 8d 15 f3 a3 8e 00", "trade opening looks up cancel"),
-        Point::keep(0x13cd6b3, "c6 83 0e 05 00 00 00 48 83 c4 20 5b c3", "trade opening return"),
+        Point::keep(0x13cd6b3, "c6 83 0e 05 00 00 00 48 83 c4 20 5b c3", "trade opening return").uses(&[TRADE_SLIDE_CLOSE]),
         Point::replace_hook(0x13d46a0, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 98 f0 ff ff", "trade country rows", &TRADE_COUNTRIES),
         Point::replace_hook(0x134df00, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20", "state selection refresh", &STATE_SELECTION),
         Point::replace_hook(0x1376420, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20", "province status refresh", &PROVINCE_STATUS),
@@ -91,36 +92,70 @@ pub(super) fn cancel_open() {
 }
 pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
     if OPENING.get() == Some(live.query) {
-        w.window(live.root.addr(), true)?;
+        let root = live.root.addr();
+        match live.query.view {
+            View::Province => w.slide_show_root(root)?,
+            View::Colony | View::Trade => w.slide_show(root)?,
+            View::Siege => {
+                w.slide_show(root)?;
+                w.call(root, GuiWindow::RAISE_NODE, &[root])?;
+            }
+        }
         cancel_open();
     }
     Ok(())
+}
+pub(super) fn close(w: &WidgetPass, live: Live) -> Result<()> {
+    let root = live.root.addr();
+    if root == 0 {
+        return Ok(());
+    }
+    match live.query.view {
+        View::Province => w.set(root, GuiWindow::SLIDE_HIDE_ROOT, &[root, 1]),
+        View::Colony => w.set(root, GuiWindow::SLIDE_HIDE, &[root, 1]),
+        View::Siege => {
+            w.m.write(live.owner + SIEGE_COMBAT, &0usize.to_ne_bytes())?;
+            Query::select_siege(0);
+            w.set(root, GuiWindow::SLIDE_HIDE_ROOT, &[root, 1])
+        }
+        View::Trade => {
+            if w.m.u8(live.owner + TRADE_SLIDE_CLOSE)? != 0 {
+                w.set(root, GuiWindow::SLIDE_HIDE, &[root, 1])
+            } else {
+                w.window(root, false)
+            }
+        }
+    }
 }
 pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<()> {
     if live.query.view == View::Province {
         panels::dialogs::rename::flush_places(w.m)?;
     }
-    w.window(live.root.addr(), false)?;
+    close(w, live)?;
     OPENING.set(Some(live.query.with_view(destination)));
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();
     Ok(())
 }
-fn select(owner: usize, reference: usize, show: bool) -> Result<()> {
+pub(super) fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Result<()> {
     if !panels::on_gui_thread() {
         return Ok(());
     }
-    let m = hooked_memory();
     let changed = m.ptr(owner + PROVINCE_SELECTION)? != reference;
     let colony = m.ptr(owner + COLONY_VIEW)?;
-    if changed || reference == 0 {
-        panels::dialogs::rename::flush_places(&m)?;
+    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
+    let province_root = m.ptr(owner + PROVINCE_ROOT)?;
+    let colony_root = if colony != 0 { m.ptr(colony + COLONY_ROOT)? } else { 0 };
+    if reference == 0 || !show {
+        panels::dialogs::rename::flush_places(m)?;
         cancel_open();
-        let w = WidgetPass::new(&m, &panels::uses_ordered_inputs);
-        w.window(m.ptr(owner + PROVINCE_ROOT)?, false)?;
-        if colony != 0 {
-            w.window(m.ptr(colony + COLONY_ROOT)?, false)?;
-        }
+        w.slide_hide_root(province_root)?;
+        w.slide_hide(colony_root)?;
+    } else if changed {
+        panels::dialogs::rename::flush_places(m)?;
+        cancel_open();
+        w.hide_root(province_root)?;
+        w.slide_hide(colony_root)?;
     }
     // The reference is copied only between the GUI controllers. No world
     // object is read while deciding whether to request a new page.
@@ -128,17 +163,21 @@ fn select(owner: usize, reference: usize, show: bool) -> Result<()> {
     if colony != 0 {
         m.write(colony + COLONY_SELECTION, &reference.to_ne_bytes())?;
     }
-    if show && reference != 0 && OPENING.get().is_none() {
-        let open = |at: usize| -> Result<bool> { Ok(at != 0 && m.u8(at + GuiWindow::OPEN)? != 0) };
-        if !open(m.ptr(owner + PROVINCE_ROOT)?)? && (colony == 0 || !open(m.ptr(colony + COLONY_ROOT)?)?) {
-            OPENING.set(Query::selected(View::Province, reference));
-        }
+    if show && reference != 0 && OPENING.get().is_none() && !w.is_sliding_open(province_root)? && !w.is_sliding_open(colony_root)? {
+        OPENING.set(Query::selected(View::Province, reference));
     }
     if changed || OPENING.get().is_some() {
         panels::pass::invalidate_projection();
         panels::staged::bump_gui_reuse_epoch();
     }
     Ok(())
+}
+fn select(owner: usize, reference: usize, show: bool) -> Result<()> {
+    if !panels::on_gui_thread() {
+        return Ok(());
+    }
+    let m = hooked_memory();
+    select_province(&m, owner, reference, show)
 }
 fn choose_siege(owner: usize, combat: usize) -> Result<()> {
     if !panels::on_gui_thread() {
@@ -154,7 +193,16 @@ fn choose_siege(owner: usize, combat: usize) -> Result<()> {
     }
     m.write(owner + SIEGE_COMBAT, &combat.to_ne_bytes())?;
     Query::select_siege(combat);
-    WidgetPass::new(&m, &panels::uses_ordered_inputs).window(m.ptr(owner + SIEGE_ROOT)?, combat != 0)?;
+    let root = m.ptr(owner + SIEGE_ROOT)?;
+    let w = WidgetPass::new(&m, &panels::uses_ordered_inputs);
+    if combat == 0 {
+        if OPENING.get().is_some_and(|q| q.view == View::Siege) {
+            cancel_open();
+        }
+        w.slide_hide_root(root)?;
+    } else if !w.is_sliding_open(root)? {
+        OPENING.set(Query::selected(View::Siege, combat));
+    }
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();
     Ok(())
@@ -210,7 +258,7 @@ pub(super) fn route_trade(m: &Memory, live: Live, company: bool, valid: &dyn Fn(
     pass.window(live.root.addr(), false)?;
     pass.check()?;
     m.write(live.owner + TRADE_ROOT, &root.to_ne_bytes())?;
-    pass.window(root, true)?;
+    pass.slide_show(root)?;
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();
     Ok(true)
@@ -307,7 +355,8 @@ pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>>
         Query::select_siege(reference);
     }
     let Some(query) = Query::selected(view, reference) else { return Ok(None) };
-    if OPENING.get() != Some(query) && !panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
+    let native_open = m.u8(root + GuiWindow::OPEN)? != 0 && m.i32(root + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING;
+    if OPENING.get() != Some(query) && !panels::displayed_open(root, native_open) {
         return Ok(None);
     }
     Ok(Some(Live { owner, root: HostWindowId::from_addr(root), query }))

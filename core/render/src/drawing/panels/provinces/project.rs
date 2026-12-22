@@ -39,13 +39,14 @@ pub(super) fn points() -> Vec<Point> {
 struct Pass<'a> {
     w: &'a WidgetPass<'a>,
     idler: usize,
+    lease: &'a PublicationLease<'a>,
     page: &'a Page,
     wanted: BTreeMap<DisplayedObjectId, Intent>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     windows: Vec<HostWindowId>,
 }
 pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, host: &mut Host, page: &Page) -> Result<()> {
-    let mut pass = Pass { w, idler, page, wanted: BTreeMap::new(), tips: BTreeMap::new(), windows: vec![] };
+    let mut pass = Pass { w, idler, lease, page, wanted: BTreeMap::new(), tips: BTreeMap::new(), windows: vec![] };
     let root = host.live.root.addr();
     if matches!(page.query.view, View::Province | View::Colony) {
         pass.geography(host, root)?
@@ -234,8 +235,8 @@ impl Pass<'_> {
             }
         }
         self.local(top, c"close_button", Local::Close)?;
-        for (name, active) in [(c"states_tab_button", true), (c"province_tab_button", false)] {
-            self.local(top, name, Local::State(active))?;
+        for (name, active, action) in [(c"states_tab_button", true, Local::ToggleState), (c"province_tab_button", false, Local::State(false))] {
+            self.local(top, name, action)?;
             if let Some(b) = self.w.button(top, name)? {
                 self.w.button_frame(b, if state == active { 1 } else { 2 })?
             }
@@ -382,6 +383,9 @@ impl Pass<'_> {
             self.icon_tip(province, icon, field)?;
         }
         self.local(province, c"buildings_button", Local::Buildings)?;
+        if let Some(b) = self.w.button(province, c"buildings_button")? {
+            self.w.scripted(b.0, !local.buildings && !local.institutions)?;
+        }
         self.local(province, c"resource_icon", Local::Goods)?;
         if let Some(button) = self.w.button(province, c"resource_icon")? {
             self.w.button_frame(button, self.page.good_frame)?;
@@ -521,6 +525,23 @@ impl Pass<'_> {
         self.orders(recall, &[(c"cancel_colonist", Action::RecallColonist)])
     }
     fn siege(&mut self, root: usize) -> Result<()> {
+        let attacker = self.page.controller == self.page.actor;
+        for (name, show) in [(c"siege_bg", attacker), (c"siege_attacker_bg", !attacker)] {
+            if let Some(icon) = self.w.icon(root, name)? {
+                self.w.scripted(icon.0, show)?;
+            }
+        }
+        for (name, show) in [
+            (b"siege_default".as_slice(), true),
+            (b"siege_native", false),
+            (b"siege_asian", false),
+            (b"siege_muslim", false),
+            (b"siege_indian", false),
+            (b"siege_polynesian", false),
+            (b"siege_african", false),
+        ] {
+            self.show(root, name, show)?;
+        }
         self.local(root, c"closebutton", Local::Close)?;
         self.siege_timer(root)?;
         self.values(root, &[(c"label_siegename", Name), (c"fort_def_value", FortDefense)])?;

@@ -59,18 +59,31 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-/// Formats a `SHORTCUT` localisation template by replacing `$KEY$` with `key`.
+/// Formats a `SHORTCUT` localisation template by replacing `$KEY$` or `$KEY|C$`
+/// with `key` (wrapping colored `$KEY|C$` placeholders in `\x15C...\x15!`).
 pub fn format_shortcut_template(template: &[u8], key: &[u8]) -> Vec<u8> {
     if key.is_empty() {
         return Vec::new();
     }
-    const PLACEHOLDER: &[u8] = b"$KEY$";
-    let mut out = Vec::with_capacity(template.len() + key.len());
+    const PREFIX: &[u8] = b"$KEY";
+    let mut out = Vec::with_capacity(template.len() + key.len() + 4);
     let mut rest = template;
-    while let Some(pos) = rest.windows(PLACEHOLDER.len()).position(|w| w == PLACEHOLDER) {
-        out.extend_from_slice(&rest[..pos]);
-        out.extend_from_slice(key);
-        rest = &rest[pos + PLACEHOLDER.len()..];
+    while let Some(pos) = rest.windows(PREFIX.len()).position(|w| w == PREFIX) {
+        let after = &rest[pos + PREFIX.len()..];
+        if let Some(stripped) = after.strip_prefix(b"$") {
+            out.extend_from_slice(&rest[..pos]);
+            out.extend_from_slice(key);
+            rest = stripped;
+        } else if after.len() >= 3 && after[0] == b'|' && after[2] == b'$' {
+            out.extend_from_slice(&rest[..pos]);
+            out.extend_from_slice(&[0x15, after[1]]);
+            out.extend_from_slice(key);
+            out.extend_from_slice(b"\x15!");
+            rest = &after[3..];
+        } else {
+            out.extend_from_slice(&rest[..pos + PREFIX.len()]);
+            rest = after;
+        }
     }
     out.extend_from_slice(rest);
     out
@@ -145,9 +158,9 @@ pub fn read_element_shortcut_line(m: &Memory, hit: DisplayedObjectId) -> Result<
         return Ok(None);
     }
     if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
-        let template = game_string::unformatted(m, "SHORTCUT")?;
-        if !template.is_empty() {
-            return Ok(Some(format_shortcut_template(&template, &key)));
+        let line = game_string::localized_with(m, c"SHORTCUT".as_ptr() as usize, &[(c"KEY", &key)])?;
+        if !line.is_empty() {
+            return Ok(Some(line));
         }
     }
     Ok(Some(format_shortcut_template(b"Shortcut: $KEY$", &key)))
@@ -397,7 +410,7 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
     if hit.is_null() {
         return crate::input::game_cursor(m).map_or(Ok(SnapshotHover::Dismiss), |pos| super::demands::map(m, pos));
     }
-    let changed = coordinator::leave_unless(hit);
+    let _changed = coordinator::leave_unless(hit);
     if panels::economy_war_taxes_button(m, hit)?.is_some() {
         super::demands::clear();
         return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
@@ -434,6 +447,5 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
         return super::demands::control(m, hit);
     };
     super::demands::clear();
-    let outcome = settled(m, hit, coordinator::resolve(current))?;
-    Ok(if changed && outcome == SnapshotHover::Pending { SnapshotHover::Dismiss } else { outcome })
+    settled(m, hit, coordinator::resolve(current))
 }

@@ -123,7 +123,7 @@ fn failed_controls_invalidate_an_already_projected_sequence() {
     let _lock = test_publication_lock();
     let image = Image::new();
     let m = image.memory();
-    let idler = Object::new(0x3000);
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8);
     project_publication();
     {
         let _pass = GuiPassGuard::enter(m, Some(idler.at()));

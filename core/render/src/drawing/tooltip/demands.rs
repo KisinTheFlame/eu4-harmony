@@ -46,8 +46,10 @@ fn resolve(m: &Memory, hit: DisplayedObjectId, lease: &PublicationLease<'_>, tar
         return Ok(SnapshotHover::Dismiss);
     }
     let Some(ResolvedDemand::Dialogs(data)) = ACTIVE.read(&(), lease) else {
-        // Holding the previous hit's text here could show a different province.
-        return Ok(SnapshotHover::Dismiss);
+        // Holding the previous hit's text here could show a different province;
+        // report `Pending` while awaiting publication so the prior tooltip hides
+        // without discarding its active fade clock.
+        return Ok(if ACTIVE.awaiting_publication(&(), lease) { SnapshotHover::Pending } else { SnapshotHover::Dismiss });
     };
     let Snapshot::Hover { main, delayed } = data.as_ref() else { return Ok(SnapshotHover::Dismiss) };
     if main.as_bytes().is_empty() && delayed.as_bytes().is_empty() && super::routing::read_element_shortcut_key(m, hit)?.is_empty() {

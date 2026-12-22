@@ -9,7 +9,7 @@ use crate::drawing::{
 
 use eu4_harmony_core_native::{
     hooks::HookFrame,
-    objects::campaign::Tag,
+    objects::{campaign::Tag, InGameIdler},
     points::register_checked,
     test_image::{Image, Object},
 };
@@ -62,7 +62,7 @@ fn projection_uses_only_the_open_live_page_and_its_current_actor() {
     let button = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64);
     let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
     let page = Object::new(PAGE_WAR_TAXES_INVERSE + 8).u64(0, m.at(CLASS) as u64).u64(ROOT, root.at() as u64).u8(PAGE_WAR_TAXES_INVERSE, 1);
-    let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64]);
+    let idler = Object::new(InGameIdler::SELECTION + 8).vector(FIRST, &[page.at() as u64]);
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     let project_latest = || {
@@ -115,7 +115,7 @@ fn pricing_observers_enqueue_recreation_seed_rows_and_balance_even_with_a_missin
         .u64(0, m.at(CLASS) as u64)
         .points_to(ROOT, Object::new(0x100).points_to(0, Object::new(0x80)).u8(GuiWindow::OPEN, 1))
         .points_to(sliders::LAND_SLIDER, slider);
-    let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64; 14]);
+    let idler = Object::new(InGameIdler::SELECTION + 8).vector(FIRST, &[page.at() as u64; 14]);
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     publish(ACTOR, false, 1);

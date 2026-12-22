@@ -111,8 +111,8 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1047918, "48 8b 4e 28 48 8b 01 48 8d 15 6a f5 c6 00 ff 50 68", "Combat close receiver"),
         Point::keep(0x1047bee, "4c 8d 9c 24 a0 00 00 00 49 8b 5b 38 49 8b 73 40 49 8b e3 41 5f 41 5e 41 5c 5f 5d c3", "Return after combat window setup"),
-        Point::mid_hook(0x10473aa, "48 8b 4e 30 48 8b 01", "Defer battle layout to the displayed sides", &BATTLE_OPEN),
-        Point::mid_hook(0x1047942, "48 8b 4e 30 48 8b 01", "Defer battle details to the displayed sides", &BATTLE_LAYOUT),
+        Point::mid_hook_after_call(0x10473aa, "48 8b 4e 30 48 8b 01", "Defer battle layout to the displayed sides", &BATTLE_OPEN),
+        Point::mid_hook_after_call(0x1047942, "48 8b 4e 30 48 8b 01", "Defer battle details to the displayed sides", &BATTLE_LAYOUT),
         Point::replace_hook(0x10489a0, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "Refresh naval battle rosters", &NAVAL_ROWS),
         Point::replace_hook(0x1048240, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Refresh naval combat row", &SHIP),
         Point::replace_hook(0x1051a90, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "Refresh combat header", &BATTLE_HEADER),

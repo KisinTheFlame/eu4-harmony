@@ -10,8 +10,10 @@ use eu4_harmony_core_native::{
 };
 
 const ENQUEUE: usize = 0x81f9c7;
-const DEVICE_BRANCH: usize = 0x14e9c75;
 const DISPATCH: usize = 0x14e9c80;
+const CHAR_BRANCH: usize = 0x14e9c9b;
+const FOCUS_CHECK: usize = 0x14e9ca7;
+const SCENE_BRANCH: usize = 0x14e9cc1;
 const CONSUMED: usize = 0x14e9cf5;
 const POST_FILTERS: usize = 0x14e9cfc;
 const EDIT_DEVICE: usize = 0x1534211;
@@ -35,8 +37,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14ea1f3, "83 7f 50 01", "keyboard device").uses(&[MouseInput::DEVICE]),
         Point::keep(0x14ea24b, "66 83 7f 54 00", "keyboard consumption").uses(&[HANDLED]),
         Point::keep(0x14ea256, "48 8b 01 4d 8b c4 48 8b d7 ff 50 48", "deliver a key to an element").uses(&[GuiElement::INPUT]),
-        Point::mid_hook(0x14e9c6e, "0f b7 4b 54 8b 43 50", "check focus before character input", &CHAR).uses(&[HANDLED, MouseInput::DEVICE]),
-        Point::keep(DEVICE_BRANCH, "83 f8 01 75 0d", "choose the input device"),
+        Point::keep(0x14e9c6e, "0f b7 4b 54 8b 43 50 83 f8 01 75 0d", "choose the input device").uses(&[HANDLED, MouseInput::DEVICE]),
+        Point::mid_hook(CHAR_BRANCH, "83 f8 02 75 21", "check focus before character input", &CHAR),
+        Point::keep(FOCUS_CHECK, "48 85 c9 74 49", "skip character without a focused listener"),
+        Point::keep(SCENE_BRANCH, "83 f8 03 75 2f", "scene pointer branch"),
         Point::keep(0x14e9caf, "48 8d 53 10 ff 50 08 b8 ff ff 00 00", "focused character input").uses(&[CHARACTER, ON_CHAR]),
         Point::mid_hook(0x14e9c7a, "48 8b d3 48 8b ce", "route keys after an earlier pointer event", &KEY),
         Point::keep(DISPATCH, "e8 cb 04 00 00", "ordinary keyboard input"),
@@ -161,15 +165,15 @@ mid_hook! { KEY(ctx)->Native=DISPATCH,Consumed=CONSUMED=>{
 
 // An input method can deliver a character without a preceding key.
 // Preserve the game's character dispatch and Unicode support.
-mid_hook! { CHAR(ctx)->Native=DEVICE_BRANCH,Consumed=CONSUMED=>{
+mid_hook! { CHAR(ctx)->Native=FOCUS_CHECK,Other=SCENE_BRANCH,Consumed=CONSUMED=>{
+    if ctx.eax()!=2{return Exit::Other;}
     let m=&eu4_harmony_core_native::hooked_memory();
-    ctx.rcx=usize::from(m.u16(ctx.rbx+HANDLED).unwrap_or_default());
-    ctx.rax=m.u32(ctx.rbx+MouseInput::DEVICE).unwrap_or_default() as usize;
-    if ctx.rax==2 && active(){
-        if let Ok(iface)=m.ptr(ctx.rsi+GuiManager::FOCUSED_LISTENER){
-            if iface!=0 && m.ptr(iface)==Ok(m.at(classes::EDIT_BOX_LISTENER)) && (ctx.rcx!=0 || !matches!(focused(m),Ok(Some(_)))) {
-                return Exit::Consumed
-            }
+    let iface=m.ptr(ctx.rsi+GuiManager::FOCUSED_LISTENER).unwrap_or_default();
+    ctx.rcx=iface;
+    if active() && iface!=0 && m.ptr(iface)==Ok(m.at(classes::EDIT_BOX_LISTENER)) {
+        let handled=m.u16(ctx.rbx+HANDLED).unwrap_or_default();
+        if handled!=0 || !matches!(focused(m),Ok(Some(_))) {
+            return Exit::Consumed;
         }
     }
     Exit::Native

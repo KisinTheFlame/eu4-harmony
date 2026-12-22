@@ -3,6 +3,7 @@ use crate::domain::{self, ProvinceId, ProvinceVisibility};
 use eu4_harmony_core_native::objects::ProvinceGeometry;
 
 pub(super) static MODE_TEXT: domain::CheckedCall<3> = domain::CheckedCall::direct(0x82395f, "e8 1c ec ff ff", "map mode title or description");
+pub(super) static RANK_TEXT: domain::CheckedCall<3> = domain::CheckedCall::direct(0xb83d01, "e8 4a b4 83 ff", "country rank and government tooltip");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Modifiers {
@@ -110,8 +111,17 @@ fn control(m: &Memory, ctx: &World, name: &GameText) -> GResult<Snapshot> {
     if name.len() > 256 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return answer(vec![], vec![]);
     }
+    if name == "player_shield" {
+        let main = game_string::unformatted(m, "OPEN_COUNTRY_VIEW")?;
+        let delayed = if let Ok(country) = crate::country(m, ctx, ctx.player.seen_as()) {
+            game_string::written(m, |out| RANK_TEXT.target().call(m, [country.addr(), out, 1]))?.1
+        } else {
+            Vec::new()
+        };
+        return answer(main, delayed);
+    }
     if let Some(tag) = ctx.player.acting() {
-        if matches!(name, "player_shield" | "PlayerNationText") {
+        if name == "PlayerNationText" {
             return answer(country_name(m, ctx, tag)?.as_bytes().to_vec(), vec![]);
         }
         let field = name.strip_prefix("icon_").or_else(|| name.strip_prefix("text_"));

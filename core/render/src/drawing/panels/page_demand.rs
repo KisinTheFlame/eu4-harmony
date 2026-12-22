@@ -74,7 +74,7 @@ impl<K: Ord> PageDemands<K> {
         }
     }
 
-    pub(super) fn awaiting_publication(&self, owner: &K, lease: &PublicationLease<'_>) -> bool {
+    pub(in crate::drawing) fn awaiting_publication(&self, owner: &K, lease: &PublicationLease<'_>) -> bool {
         self.0.lock().unwrap().get(owner).is_some_and(|entry| lease.awaiting_publication(entry))
     }
 }

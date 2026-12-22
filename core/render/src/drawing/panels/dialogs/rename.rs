@@ -17,7 +17,7 @@ const ROW_OBJECT: usize = 0x60;
 const LOOKUP: usize = 0x144c72d;
 const RELEASE: usize = 0x144c91f;
 const ROW_UNIT: usize = 0x58;
-const LOAD_NAME: usize = 0x1464ece;
+const LOAD_NAME: usize = 0x1464ed1;
 const FINISH_NAME: usize = 0x1465058;
 
 pub(super) fn points() -> Vec<Point> {
@@ -25,8 +25,8 @@ pub(super) fn points() -> Vec<Point> {
         REFRESH.point(),
         edit_box_view::observe_blur(Some(before_blur), None),
         edit_box_view::observe_destroy(before_destroy),
-        Point::mid_hook(0x1464ec9, "90 48 8b 4e 58", "commit army or fleet name", &UNIT).uses(&[ROW_UNIT]),
-        Point::keep(LOAD_NAME, "48 8b 11 ff 52 40", "read the army or fleet name"),
+        Point::mid_hook_after_call(0x1464ec9, "90 48 8b 4e 58 48 8b 11", "commit army or fleet name", &UNIT).uses(&[ROW_UNIT]),
+        Point::keep(LOAD_NAME, "ff 52 40", "read the army or fleet name"),
         Point::keep(FINISH_NAME, "49 8b 06 49 8b ce ff 90 c0 00 00 00", "release army or fleet editor focus"),
         Point::mid_hook(0x144c724, "4d 85 db 0f 84 f2 01 00 00", "release the subunit row without resolving a live unit", &ROW),
         Point::keep(LOOKUP, "48 83 c1 60 e8 fa 2f 08 00", "row regiment or ship identity").uses(&[ROW_OBJECT]),
@@ -176,7 +176,9 @@ replace_hook! {COMMIT(ctx)=>{
 mid_hook! {
     UNIT(ctx)->Native=LOAD_NAME,Finish=FINISH_NAME=>{
         if !panels::uses_ordered_inputs(){
-            ctx.rcx=eu4_harmony_core_native::hooked_memory().ptr(ctx.rsi+ROW_UNIT).unwrap_or_default();
+            let m=eu4_harmony_core_native::hooked_memory();
+            ctx.rcx=m.ptr(ctx.rsi+ROW_UNIT).unwrap_or_default();
+            ctx.rdx=m.ptr(ctx.rcx).unwrap_or_default();
             return Exit::Native;
         }
         if panels::on_gui_thread(){

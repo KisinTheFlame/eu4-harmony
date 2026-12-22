@@ -105,7 +105,7 @@ pub(crate) fn advance(m: &Memory, idler: usize, input: &SceneInput, available: b
 
     let _pass = snapshot_mode.then(|| GuiPassGuard::enter(m, Some(idler)));
     let target = if can_hit && progress.wheel == 0 { window_ordering::hit_list_top_owner(m)? } else { None };
-    if snapshot_mode && target.is_none() && panels::leave_hover() && dismiss_tooltip_now(m, idler)? {
+    if snapshot_mode && (!can_hit || progress.wheel != 0) && panels::leave_hover() && dismiss_tooltip_now(m, idler)? {
         progress.tooltip_hidden = true;
     }
     let request = match target {

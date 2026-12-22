@@ -203,4 +203,5 @@ fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visibl
             }
         }
     }
+    assert_eq!(format_shortcut_template(b"Shortcut: $KEY|Y$", b"F1"), b"Shortcut: \x15YF1\x15!");
 }

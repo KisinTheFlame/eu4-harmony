@@ -10,7 +10,7 @@ use panels::{GuiPassGuard, PauseSnapshot, Revision, SessionId, TicketOutcome, Vi
 pub(super) const PLAYER: Tag = Tag(0x0100_0001_0041_5246);
 
 pub(super) fn local_idler() -> Object {
-    Object::new(0x2000)
+    Object::new(InGameIdler::SELECTION + 8)
         .points_to(InGameIdler::APPLICATION, Object::new(APP_SESSION + 8).points_to(APP_SESSION, Object::new(SESSION_ACTIVE_A.max(SESSION_ACTIVE_B) + 1)))
 }
 

@@ -234,11 +234,10 @@ fn state_members(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult
     }
     for id in members {
         let Some(member) = provinces.get(id as usize) else { continue };
-        if member.owner(m)? != page.owner {
-            continue;
+        if member.owner(m)? == page.owner {
+            total += i64::from(governing(m, member, page.owner)?);
+            annual += reads::annual_income(m, member)?;
         }
-        total += i64::from(governing(m, member, page.owner)?);
-        annual += reads::annual_income(m, member)?;
         if page.query.detail == Detail::State && super::super::visibility(m, member, Some(page.actor))? != super::super::ProvinceVisibility::TerraIncognita {
             let Some(geometry) = member.geometry(m)? else { continue };
             let d = super::super::development(m, member)?;

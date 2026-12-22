@@ -103,6 +103,7 @@ pub fn points() -> Vec<Point> {
     let mut points = offers::points();
     points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
+    points.push(hover::RANK_TEXT.point());
     points.extend(outgoing::points());
     points.extend(rename::points());
     points.extend(peace::points());

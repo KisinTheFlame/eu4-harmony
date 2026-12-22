@@ -214,6 +214,12 @@ impl PublishedProvinces {
         self.get(id).map(|p| p.id)
     }
 
+    pub fn reference(&self, id: ProvinceId) -> Option<usize> {
+        let _ = self.get(id)?;
+        let offset = (id.get() as usize).checked_mul(eu4_harmony_core_native::objects::Province::SIZE)?;
+        self.origin?.get().checked_add(offset)
+    }
+
     pub fn entries(&self) -> &[ProvinceSummary] {
         &self.provinces
     }

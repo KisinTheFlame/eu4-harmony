@@ -115,13 +115,19 @@ impl Pass<'_> {
                         }
                     }
                 }
-                let members = self.page.rows.iter().filter(|row| !matches!(row.choice, Some(Action::HolyOrder(_))));
-                let keys = members.clone().map(|r| r.identity).collect::<Vec<_>>();
+                let mut members = self.page.rows.iter().filter(|row| !matches!(row.choice, Some(Action::HolyOrder(_)))).collect::<Vec<_>>();
+                members.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()).then_with(|| a.identity.cmp(&b.identity)));
+                let keys = members.iter().map(|r| r.identity).collect::<Vec<_>>();
                 self.values(state, &[(c"governing_capacity_value", StateCost)])?;
                 for (at, row) in self.list(host, state, b"provinces_listbox", b"state_province_entry", &keys)?.into_iter().zip(members) {
+                    let id = u32::try_from(row.identity).ok().and_then(ProvinceId::new);
+                    let owner = id.and_then(|id| self.lease.publication().provinces().get(id)).and_then(|p| p.owner).unwrap_or_default();
                     self.label(at, c"name", row.name.as_bytes())?;
                     self.label(at, c"development", row.amount.as_bytes())?;
-                    self.shield(at, c"owner", self.page.owner)?;
+                    self.shield(at, c"owner", owner)?;
+                    if let Some(id) = id {
+                        self.local(at, c"name_overlay", Local::SelectProvince(id))?;
+                    }
                 }
             }
             Detail::Institutions => {

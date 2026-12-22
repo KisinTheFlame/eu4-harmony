@@ -287,10 +287,15 @@ struct LivePage {
     owner: usize,
     root: usize,
 }
+fn live_window(m: &Memory, root: usize) -> Result<bool> {
+    let Some(dead_at) = root.checked_add(GuiWindow::DEAD) else { return Ok(false) };
+    Ok(root != 0 && m.u8(dead_at)? == 0)
+}
+
 fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
     let mut roots = vec![];
     let strip = m.ptr(idler + STRIP)?;
-    if strip != 0 && m.u8(strip + GuiWindow::DEAD)? == 0 {
+    if live_window(m, strip)? {
         roots.push(LivePage { open: true, query: Query::Strip, owner: idler, root: strip })
     }
     for v in VIEWS {
@@ -299,15 +304,19 @@ fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
         if owner == 0 {
             continue;
         }
-        let root = m.ptr(owner + v.root)?;
-        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 {
-            roots.push(LivePage { open: panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0), query: Query::Window(window), owner, root })
+        let Some(root_slot) = owner.checked_add(v.root) else { continue };
+        let root = m.ptr(root_slot)?;
+        if live_window(m, root)? {
+            let Some(open_at) = root.checked_add(GuiWindow::OPEN) else { continue };
+            roots.push(LivePage { open: panels::displayed_open(root, m.u8(open_at)? != 0), query: Query::Window(window), owner, root })
         }
     }
     if let Some(owner) = popup(m, idler)? {
-        let root = m.ptr(owner + AGE_ROOT)?;
-        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 {
-            roots.push(LivePage { open: true, query: Query::Window(Window::Ages), owner, root })
+        if let Some(root_slot) = owner.checked_add(AGE_ROOT) {
+            let root = m.ptr(root_slot)?;
+            if live_window(m, root)? {
+                roots.push(LivePage { open: true, query: Query::Window(Window::Ages), owner, root })
+            }
         }
     }
     Ok(roots)

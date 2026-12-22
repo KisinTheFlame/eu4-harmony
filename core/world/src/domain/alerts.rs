@@ -28,6 +28,7 @@ pub const SHOW_WINDOW: GameFunction<2> = GameFunction::at(0xe0cf40);
 pub const HIDE_WINDOW: GameFunction<2> = GameFunction::at(0xe0cf80);
 pub const SET_ICON: GameFunction<6> = GameFunction::at(0xe0cfb0);
 pub const SET_BANNER: GameFunction<4> = GameFunction::at(0xe0d180);
+pub const REBUILD_TOOLTIP: GameFunction<2> = GameFunction::at(0xe02260);
 const UPDATE: GameFunction<1> = GameFunction::at(0xdf5860);
 const MAX_TARGETS: usize = 16384;
 const MAX_BYTES: usize = 1 << 20;
@@ -263,6 +264,19 @@ replace_hook! {
         SHOWN.set(SHOWN.get() | 1u128 << ctx.edx());
         // False means already visible. The caller builds the tooltip itself.
         ctx.rax = 0;
+        Replace::Return
+    }
+}
+replace_hook! {
+    CREATE(ctx) => {
+        if !private(ctx.rcx) {
+            return Replace::Original;
+        }
+        let slot = ctx.edx();
+        if (slot as usize) < COUNT {
+            SHOWN.set(SHOWN.get() | 1u128 << slot);
+            let _ = REBUILD_TOOLTIP.call(&hooked_memory(), [ctx.rcx, slot as usize]);
+        }
         Replace::Return
     }
 }
@@ -546,6 +560,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0xdf6e72, "44 8b 74 24 60", "Keep private sweeps out of the live alert cache", &FINISH).uses(&[0x60]),
         Point::keep(0xdf6e77, "0f 8c 33 f0 ff ff", "Next alert"),
         Point::replace_hook(0xe0cf40, "48 83 ec 28 48 63 c2 4c 69 c0 a8 00 00 00", "Collect visible alert IDs", &SHOW),
+        Point::replace_hook(0xe06fb0, "48 89 5c 24 18 89 54 24 10 55 56 57 41 54 41", "Collect inlined alert window creations", &CREATE),
         Point::replace_hook(0xe0cf80, "40 53 48 83 ec 20 48 63 c2 48 69 d8 a8 00 00 00", "Remove inactive alert IDs", &HIDE),
         Point::replace_hook(0xe0cfb0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Capture the alert icon", &ICON),
         Point::replace_hook(0xe0d180, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Capture the alert banner", &BANNER),

@@ -86,6 +86,7 @@ impl TooltipRequest {
 enum Stage {
     Native,
     Selecting { cached_owner: Option<CachedOwner> },
+    Pending { hit: usize },
     Deferred { hit: usize },
     Rejected,
     Supplied { hit: usize, cached_owner: Option<CachedOwner>, from_snapshot: bool },
@@ -139,6 +140,20 @@ impl Fade {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PendingFade {
+    hit: usize,
+    base_elapsed: f32,
+    since: Instant,
+}
+
+impl PendingFade {
+    fn elapsed_at(self, now: Instant) -> f32 {
+        let base = if self.base_elapsed.is_finite() && self.base_elapsed > 0. { self.base_elapsed } else { 0. };
+        base + now.saturating_duration_since(self.since).as_secs_f32().min(1.)
+    }
+}
+
 /// The holder can be hidden or lose its cached placement while the owner
 /// still owes only the time since the last display turn.
 struct Timing {
@@ -146,11 +161,12 @@ struct Timing {
     clock: WallClockDt,
     spent: bool,
     local: Option<Fade>,
+    pending_fade: Option<PendingFade>,
 }
 
 impl Timing {
     const fn new(owner: usize) -> Self {
-        Self { owner, clock: WallClockDt::new(0., 0.25), spent: false, local: None }
+        Self { owner, clock: WallClockDt::new(0., 0.25), spent: false, local: None, pending_fade: None }
     }
 
     fn select(&mut self, owner: usize) {
@@ -167,6 +183,35 @@ impl Timing {
     fn dismiss(&mut self, now: Instant) {
         self.display(now);
         self.local = None;
+        self.pending_fade = None;
+    }
+
+    fn dismiss_keeping_pending(&mut self, now: Instant) {
+        self.display(now);
+        self.local = None;
+    }
+
+    fn note_pending(&mut self, hit: usize, holder_visible: bool, owner_elapsed: f32, now: Instant) {
+        if self.pending_fade.is_some_and(|pending| pending.hit == hit) {
+            return;
+        }
+        let base_elapsed = if holder_visible && owner_elapsed.is_finite() && owner_elapsed > 0. {
+            owner_elapsed
+        } else if let Some(pending) = self.pending_fade {
+            pending.elapsed_at(now)
+        } else {
+            0.
+        };
+        self.pending_fade = Some(PendingFade { hit, base_elapsed, since: now });
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending_fade = None;
+    }
+
+    fn take_pending_for(&mut self, hit: usize, now: Instant) -> Option<f32> {
+        let pending = self.pending_fade.take()?;
+        (pending.hit == hit).then(|| pending.elapsed_at(now))
     }
 
     fn full(&mut self, now: Instant, native: f32) -> f32 {
@@ -187,6 +232,7 @@ thread_local! {
     static REQUEST: Cell<Option<TooltipRequest>> = const { Cell::new(None) };
     static STAGE: Cell<Stage> = const { Cell::new(Stage::Native) };
     static TIMING: RefCell<Timing> = const { RefCell::new(Timing::new(0)) };
+    static RESTORED_ELAPSED: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 pub(super) fn reset() {
@@ -194,6 +240,7 @@ pub(super) fn reset() {
         STAGE.set(Stage::Cancelled);
         REQUEST.set(None);
     }
+    RESTORED_ELAPSED.set(None);
     TIMING.replace(Timing::new(0));
 }
 
@@ -304,9 +351,14 @@ fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipReque
     Ok(Some(from_snapshot))
 }
 
-fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
+fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool, pending: bool) -> bool {
     if !in_bounds {
         STAGE.set(Stage::Rejected);
+        return false;
+    }
+    if pending {
+        REQUEST.set(None);
+        STAGE.set(Stage::Pending { hit });
         return false;
     }
     // An ellipsized overlay needs the full pass. Rounding in the prepared
@@ -321,9 +373,59 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
     tooltip_supplied()
 }
 
+fn note_pending_fade(m: &Memory, owner: usize, hit: usize) {
+    if owner == 0 {
+        return;
+    }
+    let holder_visible = readiness::holder(m, owner).ok().flatten().and_then(|holder| m.u8(holder + GuiElement::VISIBLE).ok()).is_some_and(|v| v != 0);
+    let owner_elapsed = m.u32(owner + ELAPSED).map(f32::from_bits).unwrap_or(0.);
+    TIMING.with_borrow_mut(|timing| {
+        timing.select(owner);
+        timing.note_pending(hit, holder_visible, owner_elapsed, Instant::now());
+    });
+}
+
+fn clear_pending_fade(owner: usize) {
+    if owner == 0 {
+        return;
+    }
+    TIMING.with_borrow_mut(|timing| {
+        if timing.owner == owner {
+            timing.clear_pending();
+        }
+    });
+}
+
+fn restore_pending_fade(m: &Memory, owner: usize, hit: usize) {
+    if owner == 0 {
+        return;
+    }
+    let Some(holder) = readiness::holder(m, owner).ok().flatten() else { return };
+    if m.u8(holder + GuiElement::VISIBLE).unwrap_or(0) == 0 {
+        return;
+    }
+    let Some(restored) = TIMING.with_borrow_mut(|timing| {
+        timing.select(owner);
+        timing.take_pending_for(hit, Instant::now())
+    }) else {
+        return;
+    };
+    let current = m.u32(owner + ELAPSED).map(f32::from_bits).unwrap_or(0.);
+    let applied = if current.is_finite() { current.max(restored) } else { restored };
+    if m.write(owner + ELAPSED, &applied.to_le_bytes()).is_ok() {
+        RESTORED_ELAPSED.set(Some(applied));
+    }
+}
+
+enum ExactHover {
+    Ready(TooltipRequest),
+    Pending,
+    Dismiss,
+}
+
 /// A native presentation can also run outside a staged frame. Always
 /// start a new pass before the hit branches, including map hits.
-fn native_provider(m: &Memory, aggregate: usize, hit: usize, cursor: usize) -> Result<Option<bool>> {
+fn native_provider(m: &Memory, owner: usize, aggregate: usize, hit: usize, cursor: usize) -> Result<Option<bool>> {
     use crate::drawing::panels::{self, DisplayedObjectId, GuiPassGuard};
     let _guard = GuiPassGuard::enter(m, None);
     let element = DisplayedObjectId::from_addr(hit);
@@ -331,7 +433,7 @@ fn native_provider(m: &Memory, aggregate: usize, hit: usize, cursor: usize) -> R
     if !panels::uses_ordered_inputs() {
         return Ok(None);
     }
-    let Some(request) = exact_request(m, hit, on_screen_if_map(m, hit, cursor)?)? else { return Ok(Some(false)) };
+    let ExactHover::Ready(request) = exact_outcome(m, owner, hit, on_screen_if_map(m, hit, cursor)?)? else { return Ok(Some(false)) };
     Ok(Some(supply(m, aggregate, hit, Some(request))?.is_some()))
 }
 
@@ -345,19 +447,27 @@ fn on_screen_if_map(m: &Memory, hit: usize, cursor: usize) -> Result<Option<Game
 
 // Both presentation paths must use the precise hit. A map hit has no
 // element address and must be picked again even if the last hit was zero.
-fn exact_request(m: &Memory, hit: usize, pos: Option<GameCursor>) -> Result<Option<TooltipRequest>> {
+fn exact_outcome(m: &Memory, owner: usize, hit: usize, pos: Option<GameCursor>) -> Result<ExactHover> {
     let hover = if hit == 0 {
         let Some(pos) = pos else {
             super::demands::clear();
-            return Ok(None);
+            clear_pending_fade(owner);
+            return Ok(ExactHover::Dismiss);
         };
         super::demands::map(m, pos)?
     } else {
         super::routing::snapshot_hover(m, crate::drawing::panels::DisplayedObjectId::from_addr(hit))?
     };
     Ok(match hover {
-        super::SnapshotHover::Ready(content) => Some(TooltipRequest::snapshot(hit, content)),
-        _ => None,
+        super::SnapshotHover::Ready(content) => ExactHover::Ready(TooltipRequest::snapshot(hit, content)),
+        super::SnapshotHover::Pending => {
+            note_pending_fade(m, owner, hit);
+            ExactHover::Pending
+        }
+        super::SnapshotHover::Dismiss | super::SnapshotHover::Unmanaged => {
+            clear_pending_fade(owner);
+            ExactHover::Dismiss
+        }
     })
 }
 
@@ -374,7 +484,7 @@ mid_hook! {
         match STAGE.get() {
             Stage::Native => {
                 let m = eu4_harmony_core_native::hooked_memory();
-                match native_provider(&m, ctx.stack_addr(0x50), ctx.r14, ctx.r12) {
+                match native_provider(&m, ctx.rsi, ctx.stack_addr(0x50), ctx.r14, ctx.r12) {
                     Ok(Some(true)) => Exit::Present,
                     _ => {
                         // 0x1415703 is the call itself. Supply the two arguments
@@ -394,12 +504,20 @@ mid_hook! {
                 // for the old candidate as soon as the exact hit is known.
                 let hit = if in_bounds { ctx.r14 } else { 0 };
                 super::coordinator::leave_unless(crate::drawing::panels::DisplayedObjectId::from_addr(hit));
+                let mut pending = false;
                 if !in_bounds {
                     super::demands::clear();
+                    clear_pending_fade(ctx.rsi);
+                } else if let Some(existing) = exact_candidate(hit, REQUEST.take(), || None) {
+                    REQUEST.set(Some(existing));
                 } else {
-                    REQUEST.set(exact_candidate(hit, REQUEST.take(), || exact_request(&m, hit, cursor).ok().flatten()));
+                    match exact_outcome(&m, ctx.rsi, hit, cursor) {
+                        Ok(ExactHover::Ready(req)) => REQUEST.set(Some(req)),
+                        Ok(ExactHover::Pending) => pending = true,
+                        Ok(ExactHover::Dismiss) | Err(_) => {}
+                    }
                 }
-                if select(&m, ctx.stack_addr(0x50), ctx.r14, in_bounds) {
+                if select(&m, ctx.stack_addr(0x50), ctx.r14, in_bounds, pending) {
                     Exit::Present
                 } else {
                     Exit::Discard
@@ -477,6 +595,8 @@ fn can_place() -> bool {
 mid_hook! {
     AFTER_COMMIT(ctx) -> Place = PLACE, Discard = RELEASE => {
         if can_place() {
+            let m = eu4_harmony_core_native::hooked_memory();
+            restore_pending_fade(&m, ctx.rsi, ctx.r14);
             ctx.rdi = ctx.rax & 0xff;
             ctx.rcx = unsafe { (ctx.r12 as *const u32).read_unaligned() } as usize;
             Exit::Place
@@ -491,6 +611,7 @@ struct Scope;
 impl Drop for Scope {
     fn drop(&mut self) {
         REQUEST.set(None);
+        RESTORED_ELAPSED.set(None);
         STAGE.set(Stage::Native);
     }
 }
@@ -575,16 +696,26 @@ pub fn display_tooltip(
         if STAGE.get() == Stage::Cancelled {
             return Ok(false);
         }
+        if let Stage::Pending { hit } = STAGE.get() {
+            if hit != 0 && hit == previous && prior.is_none_or(|old| matches!(old.continuation(m, idler, hit), Ok(Some(_)))) {
+                advance_deferred(visible, elapsed, || Holder::read(m, holder), progress)?;
+            } else {
+                dismiss_keeping_pending(m, owner)?;
+                progress.tooltip_hidden = visible;
+            }
+            return Ok(false);
+        }
         if keep_deferred(m, idler, previous, prior) {
             advance_deferred(visible, elapsed, || Holder::read(m, holder), progress)?;
             return Ok(false);
         }
         if let Stage::Placed { changed, moved } = STAGE.get() {
+            let applied_elapsed = RESTORED_ELAPSED.take().map_or(elapsed, |restored| elapsed.max(restored));
             let holder = Holder::read(m, holder)?;
             progress.tooltip_motion = moved;
             TIMING.with_borrow_mut(|timing| {
                 let fade = timing.local.unwrap_or(Fade::Settled);
-                timing.local = Some(fade.advance(elapsed, visible, holder, changed, progress));
+                timing.local = Some(fade.advance(applied_elapsed, visible, holder, changed, progress));
             });
             return Ok(holder == Holder::Textured && previous != 0 && m.ptr(owner + TARGET)? == previous);
         }
@@ -645,12 +776,23 @@ fn dismiss(m: &Memory, owner: usize) -> Result<()> {
     Ok(())
 }
 
+fn dismiss_keeping_pending(m: &Memory, owner: usize) -> Result<()> {
+    TIMING.with_borrow_mut(|timing| {
+        timing.select(owner);
+        timing.dismiss_keeping_pending(Instant::now());
+    });
+    super::clear();
+    m.write(owner + ELAPSED, &0f32.to_le_bytes())?;
+    HIDE.call(m, [owner])?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(in crate::drawing) fn assert_projected_hover(m: &Memory, hit: usize, expected: TooltipContent) {
     use crate::drawing::panels::{self, DisplayedObjectId, SnapshotHover};
     use eu4_harmony_core_native::test_image::Object;
     let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
-    assert_eq!(native_provider(m, aggregate.at(), hit, 0).unwrap(), Some(true));
+    assert_eq!(native_provider(m, 0, aggregate.at(), hit, 0).unwrap(), Some(true));
     assert_eq!(game_string::read(m, aggregate.at()).unwrap(), expected.main);
     assert_eq!(game_string::read(m, aggregate.at() + game_string::OBJECT).unwrap(), expected.delayed);
     assert_eq!(m.u32(aggregate.at() + FLAGS).unwrap().to_le_bytes(), expected.flags);
@@ -748,7 +890,7 @@ mod tests {
         let actor = Tag(0x0100_0001_0041_5246);
         bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
         let hit = DisplayedObjectId::from_addr(button.at());
-        let native = || native_provider(m, aggregate.at(), hit.addr(), 0).unwrap();
+        let native = || native_provider(m, 0, aggregate.at(), hit.addr(), 0).unwrap();
         {
             let _pass = GuiPassGuard::enter(m, Some(idler.at()));
             assert_eq!(native(), Some(false));
@@ -1030,7 +1172,7 @@ mod tests {
             if truncated {
                 defer_truncated_tooltip();
             }
-            assert!(!select(&m, 0, hit, in_bounds));
+            assert!(!select(&m, 0, hit, in_bounds, false));
             let mut turn = Progress::default();
             assert_eq!(keep_deferred(&m, 0, 7, None), keep);
             if keep {
@@ -1052,7 +1194,7 @@ mod tests {
         super::super::Retained::with_test_button(|prior, idler, button| {
             REQUEST.set(Some(request()));
             STAGE.set(Stage::Selecting { cached_owner: None });
-            assert!(!select(&m, 0, button.at(), true));
+            assert!(!select(&m, 0, button.at(), true, false));
             let keep = || keep_deferred(&m, idler, button.at(), Some(prior));
             assert!(keep());
             button.set(GuiButton::KEY, &[1]);
@@ -1073,5 +1215,26 @@ mod tests {
             assert_eq!(turn.tooltip, first);
         }
         reset();
+    }
+
+    #[test]
+    fn pending_hover_preserves_prior_fade_until_resolved_or_dismissed() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut timing = Timing::new(11);
+        timing.note_pending(42, true, 0.30, start);
+        // Subsequent pending polls while the holder is temporarily hidden must
+        // not overwrite the captured 0.30s fade progress with zero.
+        timing.dismiss_keeping_pending(at(6));
+        timing.note_pending(42, false, 0.0, at(6));
+        let restored = timing.take_pending_for(42, at(14)).unwrap();
+        assert!((restored - 0.314).abs() < 1e-4, "expected 0.314, got {restored}");
+        assert!(timing.take_pending_for(42, at(20)).is_none());
+
+        // An actual empty/dismissed hover clears the pending fade credit.
+        timing.note_pending(99, true, 0.25, at(30));
+        timing.dismiss(at(40));
+        assert!(timing.take_pending_for(99, at(45)).is_none());
     }
 }

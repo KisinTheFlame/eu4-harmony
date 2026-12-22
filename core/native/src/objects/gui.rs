@@ -343,6 +343,8 @@ native_object! {
         open: bool @ 0xf5,
         /// Background button (`backGround` in `.gui`), or null when none.
         background: Option<GuiButton> @ 0x520,
+        /// Active slide direction (`0` idle, `1` opening, [`Self::SLIDE_CLOSING`] closing).
+        slide_state: i32 @ 0x564,
         /// Window position `[x, y]` in GUI units from screen top-left (`[i32; 2]`).
         sub position: InlineArray<i32, 2> @ 0x598,
         /// Subwindow table (`std::vector<SubwindowEntry>`).
@@ -355,9 +357,17 @@ native_object! {
 impl GuiWindow {
     /// Offset of `subwindows` vector end pointer (`Self::SUBWINDOWS + 8`).
     pub const SUBWINDOWS_END: usize = Self::SUBWINDOWS + 8;
+    /// Value of [`Self::SLIDE_STATE`] while the window is sliding to its hidden position.
+    pub const SLIDE_CLOSING: i32 = 2;
 
     /// Vtable offset setting window position (`i64`, `x | (y << 32)`).
     pub const SET_POSITION: usize = 0x30;
+    /// Vtable offset showing the root window without visiting child controls (`0x1547cc0`).
+    pub const SHOW_ROOT: usize = 0x40;
+    /// Vtable offset hiding the root window without visiting child controls (`0x1547a50`).
+    pub const HIDE_ROOT: usize = 0x48;
+    /// Vtable offset raising the window's container node in the GUI scene (`0x1546560`).
+    pub const RAISE_NODE: usize = 0x60;
     pub const FIND_GRID: usize = 0x1b8;
     pub const FIND_OVERLAPPING_BOX: usize = 0xe8;
     /// Vtable offset finding a button by NUL-terminated name.
@@ -374,6 +384,16 @@ impl GuiWindow {
     pub const FIND_LIST_BOX: usize = 0x1a8;
     /// Vtable offset finding a subwindow by `std::string*` name.
     pub const FIND_WINDOW: usize = 0x1c0;
+    /// Vtable offset showing the window and sliding to `show_position` (`0x1547e70`).
+    pub const SLIDE_SHOW: usize = 0x280;
+    /// Vtable offset showing only the root window and sliding to `show_position` (`0x1547ec0`).
+    pub const SLIDE_SHOW_ROOT: usize = 0x288;
+    /// Vtable offset sliding to `hide_position` and hiding the window on completion (`0x1547c00`).
+    pub const SLIDE_HIDE: usize = 0x290;
+    /// Vtable offset sliding to `hide_position` and hiding only the root window (`0x1547c60`).
+    pub const SLIDE_HIDE_ROOT: usize = 0x298;
+    /// Vtable offset testing whether [`Self::SLIDE_STATE`] equals [`Self::SLIDE_CLOSING`] (`0x10a10f0`).
+    pub const IS_SLIDE_CLOSING: usize = 0x2f0;
 }
 
 /// A window's interface, [`classes::WINDOW_GUI`], at [`GuiWindow::GUI`]: its
@@ -1128,8 +1148,16 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[GuiWindow::SUBWINDOWS, GuiWindow::SUBWINDOWS_END, SubwindowEntry::WINDOW, GuiWindow::GUI, window_gui::HIDE, SubwindowEntry::SIZE]),
         Point::method(classes::WINDOW, GuiWindow::SET_POSITION, SET_POSITION.rva(), "window position method"),
+        Point::method(classes::WINDOW, GuiWindow::RAISE_NODE, 0x1546560, "window raise node method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_LIST_BOX, FIND_LIST_BOX.rva(), "window list box method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_WINDOW, FIND_WINDOW.rva(), "window subwindow method"),
+        Point::method(classes::WINDOW, GuiWindow::SLIDE_SHOW, 0x1547e70, "window slide show method"),
+        Point::method(classes::WINDOW, GuiWindow::SLIDE_SHOW_ROOT, 0x1547ec0, "window slide show root method"),
+        Point::method(classes::WINDOW, GuiWindow::SLIDE_HIDE, 0x1547c00, "window slide hide method"),
+        Point::method(classes::WINDOW, GuiWindow::SLIDE_HIDE_ROOT, 0x1547c60, "window slide hide root method"),
+        Point::method(classes::WINDOW, GuiWindow::IS_SLIDE_CLOSING, 0x10a10f0, "window slide closing method"),
+        Point::keep(0x10a10f0usize, "83 b9 64 05 00 00 02 0f 94 c0 c3", "window slide closing check")
+            .uses(&[GuiWindow::SLIDE_STATE, GuiWindow::SLIDE_CLOSING as usize]),
         Point::keep(0x1570eaausize, "48 8d 05 ff 45 82 00 48 89 07", "window background constructor's vtable").uses(&[classes::BACKGROUND]),
         Point::method(classes::BACKGROUND, GuiElement::ENABLE, 0xfaab30, "window background enable method"),
         // The root's show takes its background and marks itself open.

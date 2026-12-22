@@ -131,6 +131,7 @@ struct State {
     root: usize,
     page: usize,
     context: Option<super::PublicationRoot>,
+    balanced_root: Option<super::PublicationRoot>,
     actor: Option<Tag>,
     local: Local,
     visible: bool,
@@ -175,6 +176,7 @@ impl State {
             self.receivers.clear();
             self.local = Local::default();
             self.sample = None;
+            self.balanced_root = None;
             self.visible = false;
         }
     }
@@ -282,10 +284,18 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
             expenses = project::maintenance(&widgets, &mut state, settings, seed)?;
             let sample = Sample { controls: sliders::read_control_slots(m, page)?, sliders: sliders::read_slider_values(m, page)? };
             if let Some(step) = pricing {
-                economy::price(m, page, step)?;
+                if step != Pricing::Balance || state.sample != Some(sample) || state.balanced_root != Some(lease.root()) {
+                    economy::price(m, page, step)?;
+                    state.balanced_root = (step == Pricing::Balance).then_some(lease.root());
+                }
             } else if !super::is_reconciling_l1_navigation() && !sliders::applying_writeback() {
+                let mut balanced = false;
                 for action in sample.projection(actor, state.sample) {
+                    balanced |= matches!(action, EconomyPricingAction::BalanceUpdate { .. });
                     super::preview(super::Selection { last: Page::Economy as usize, open: true }, action)?;
+                }
+                if balanced {
+                    state.balanced_root = Some(lease.root());
                 }
             }
             state.sample = Some(sample);
@@ -334,6 +344,19 @@ fn refresh(kind: Page, page: usize, pricing: Option<Pricing>) {
     let m = hooked_memory();
     let _pass = GuiPassGuard::enter(&m, None);
     if !m.ptr(page + ROOT).is_ok_and(|root| super::displayed_open(root, true)) {
+        return;
+    }
+    if pricing == Some(Pricing::Balance)
+        && super::with_active_lease(|lease| {
+            PAGES.with_borrow(|pages| {
+                let Some(state) = pages.get(&Page::Economy).filter(|s| s.visible && s.page == page) else { return false };
+                state.balanced_root == Some(lease.root())
+                    && state.sample.is_some_and(|prev| {
+                        sliders::read_control_slots(&m, page) == Ok(prev.controls) && sliders::read_slider_values(&m, page) == Ok(prev.sliders)
+                    })
+            })
+        }) == Some(true)
+    {
         return;
     }
     super::with_active_lease(|lease| {

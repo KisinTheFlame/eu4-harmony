@@ -60,12 +60,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xdf5bba, "48 85 db 0f 84 a8 02 00 00", "Check pending offers"),
         Point::mid_hook(0xdf5e66, "44 8b 74 24 60", "Stop before native conditions after the last offer", &AFTER_OFFERS).uses(&[0x60]),
         Point::keep(0xdf5df6, "e8 f5 a7 28 00", "Preserve diplomatic offer timers"),
-        Point::replace_hook(0xe02260, "89 54 24 10 48 89 4c 24 08", "Keep the projected tooltip during window creation", &TOOLTIP_BUILD),
+        Point::replace_hook(REBUILD_TOOLTIP, "89 54 24 10 48 89 4c 24 08", "Keep the projected tooltip during window creation", &TOOLTIP_BUILD),
         Point::replace_hook(0xe0ab40, "48 89 5c 24 10 48 89 74 24 18", "Keep the published fleet tooltip on hover", &DYNAMIC_BUILD),
         Point::replace_hook(0xe01070, "48 89 5c 24 18 48 89 54 24 10", "Dispatch the displayed alert", &LEFT),
         Point::replace_hook(0xe02120, "48 89 74 24 20 57 41 54 41 57 48 83 ec 20", "Validate dismissal of the displayed alert", &RIGHT),
         Point::keep(0xe0d650, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Drop a dismissed alert"),
-        Point::keep(0xe06fb0, "48 89 5c 24 18 89 54 24 10 55 56 57 41 54 41", "Create the alert in the effective top bar"),
         Point::mid_hook_after_call(0x1593c1f, "48 8d 8f c8 00 00 00", "Remember the displayed banner on left press", &PRESS_LEFT).uses(&[0xc8]),
         Point::keep(0x1593c26, "e8 75 f7 ff ff", "Continue button press"),
         Point::mid_hook_after_call(0x1592e1d, "c6 87 02 01 00 00 01", "Remember the displayed banner on right press", &PRESS_RIGHT).uses(&[0x102]),
@@ -247,7 +246,7 @@ use std::{
     sync::Mutex,
 };
 
-use alerts::{HIDE_WINDOW as HIDE, SET_BANNER, SET_ICON as ICON, SHOW_WINDOW as SHOW};
+use alerts::{HIDE_WINDOW as HIDE, REBUILD_TOOLTIP, SET_BANNER, SET_ICON as ICON, SHOW_WINDOW as SHOW};
 use game::domain::CheckedCall;
 static SAVE: CheckedCall<1> = CheckedCall::direct(0xe0221f, "e8 6c 83 75 00", "Save changed alert settings");
 static CLOSE: CheckedCall<1> = CheckedCall::direct(0xe01729, "e8 52 69 a1 ff", "Close panels before unit selection");

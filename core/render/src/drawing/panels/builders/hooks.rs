@@ -40,7 +40,7 @@ fn show(m: &Memory, owner: usize, index: u32) -> Result<()> {
     if root != 0 {
         m.write(owner + TAB, &index.to_le_bytes())?;
         let valid = || panels::uses_ordered_inputs() && m.ptr(owner + Kind::Builder.root()) == Ok(root);
-        WidgetPass::new(m, &valid).window(root, true)?;
+        WidgetPass::new(m, &valid).slide_show(root)?;
         invalidate();
     }
     Ok(())
@@ -290,6 +290,7 @@ pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &Public
             || m.ptr(idler + MACRO) != Ok(host.owner)
             || m.ptr(host.owner + Kind::Builder.root()) != Ok(host.root.addr())
             || m.u8(host.root.addr() + GuiWindow::OPEN) != Ok(1)
+            || m.i32(host.root.addr() + GuiWindow::SLIDE_STATE) == Ok(GuiWindow::SLIDE_CLOSING)
             || m.u32(host.owner + TAB) != Ok(construction::tab(query)? as u32)
         {
             return None;

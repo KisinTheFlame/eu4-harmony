@@ -226,7 +226,11 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
     })?;
     if changed {
         if matches!(action, Local::Close | Local::Diplomacy(_)) {
-            WidgetPass::new(m, &panels::uses_ordered_inputs).window(root.addr(), false)?
+            let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+            match kind {
+                Kind::Builder => pass.slide_hide(root.addr())?,
+                Kind::Ledger => pass.window(root.addr(), false)?,
+            }
         }
         invalidate();
     }
@@ -292,7 +296,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                 }
             }
         }
-        if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 || !panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
+        let native_open =
+            root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 && (kind != Kind::Builder || m.i32(root + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING);
+        if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 || !panels::displayed_open(root, native_open) {
             if let Some(old) = hosts.get_mut(&kind) {
                 old.hide(kind)
             }

@@ -225,6 +225,47 @@ impl<'a> WidgetPass<'a> {
         Ok(())
     }
 
+    pub fn is_sliding_open(&self, window: usize) -> Result<bool> {
+        self.check()?;
+        Ok(window != 0 && self.m.u8(window + GuiWindow::OPEN)? != 0 && self.m.i32(window + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING)
+    }
+
+    pub fn hide_root(&self, window: usize) -> Result<()> {
+        self.check()?;
+        if window != 0 && self.m.u8(window + GuiWindow::OPEN)? != 0 {
+            self.set(window, GuiWindow::HIDE_ROOT, &[window])?;
+        }
+        Ok(())
+    }
+
+    pub fn slide_show(&self, window: usize) -> Result<()> {
+        if window != 0 && !self.is_sliding_open(window)? {
+            self.set(window, GuiWindow::SLIDE_SHOW, &[window])?;
+        }
+        Ok(())
+    }
+
+    pub fn slide_show_root(&self, window: usize) -> Result<()> {
+        if window != 0 && !self.is_sliding_open(window)? {
+            self.set(window, GuiWindow::SLIDE_SHOW_ROOT, &[window])?;
+        }
+        Ok(())
+    }
+
+    pub fn slide_hide(&self, window: usize) -> Result<()> {
+        if window != 0 && self.is_sliding_open(window)? {
+            self.set(window, GuiWindow::SLIDE_HIDE, &[window, 1])?;
+        }
+        Ok(())
+    }
+
+    pub fn slide_hide_root(&self, window: usize) -> Result<()> {
+        if window != 0 && self.is_sliding_open(window)? {
+            self.set(window, GuiWindow::SLIDE_HIDE_ROOT, &[window, 1])?;
+        }
+        Ok(())
+    }
+
     pub fn enabled(&self, button: Button, enabled: bool) -> Result<()> {
         self.set(button.0, GuiElement::ENABLE, &[button.0, usize::from(enabled)])
     }

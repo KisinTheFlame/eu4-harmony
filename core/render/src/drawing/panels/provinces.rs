@@ -12,7 +12,7 @@ use super::{
     widgets::WidgetPass,
     DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand,
 };
-use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation, ScriptedHostScope, ScriptedProvince};
+use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, ProvinceId, PureOperation, ScriptedHostScope, ScriptedProvince};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooked_memory, memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_world::domain::provinces::{Action, Command, CountryRow, Detail, Field, Page, ProgressBar, Query, Snapshot, View};
@@ -46,6 +46,8 @@ enum Column {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Local {
     State(bool),
+    ToggleState,
+    SelectProvince(ProvinceId),
     Buildings,
     BuildingList,
     Institutions,
@@ -59,7 +61,7 @@ enum Local {
     Sort(Column),
     Close,
 }
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Settings {
     state: bool,
     buildings: bool,
@@ -74,13 +76,44 @@ struct Settings {
     column: Column,
     ascending: bool,
 }
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            state: false,
+            buildings: true,
+            building_list: false,
+            institutions: false,
+            goods: false,
+            cultures: false,
+            edicts: false,
+            confirm: None,
+            transfer: false,
+            charter: None,
+            column: Column::default(),
+            ascending: false,
+        }
+    }
+}
 impl Settings {
+    fn preserved_across_selection(self) -> Self {
+        Self { state: self.state, buildings: self.buildings, building_list: self.building_list, institutions: self.institutions, ..Self::default() }
+    }
     fn apply(&mut self, action: Local) {
         self.confirm = None;
         match action {
             Local::State(on) => {
                 self.charter = None;
                 self.state = on;
+                self.edicts = false
+            }
+            Local::ToggleState => {
+                self.charter = None;
+                self.state = !self.state;
+                self.edicts = false
+            }
+            Local::SelectProvince(_) => {
+                self.charter = None;
+                self.state = false;
                 self.edicts = false
             }
             Local::Edicts => self.edicts = !self.edicts,
@@ -261,6 +294,7 @@ impl Host {
                     )
                 }
                 Intent::Local(change) => {
+                    let context = self.context;
                     b._local = Some(
                         local_actions::register(live.root, button, move |m, idler| {
                             if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
@@ -274,11 +308,28 @@ impl Host {
                             if !changed {
                                 return Ok(ApplyOutcome::Handled);
                             }
-                            if change == Local::Close {
-                                if live.query.view == View::Province {
-                                    panels::dialogs::rename::flush_places(m)?;
+                            match change {
+                                Local::Close => {
+                                    if live.query.view == View::Province {
+                                        panels::dialogs::rename::flush_places(m)?;
+                                    }
+                                    controllers::close(&WidgetPass::new(m, &panels::uses_ordered_inputs), live)?;
                                 }
-                                WidgetPass::new(m, &panels::uses_ordered_inputs).window(live.root.addr(), false)?;
+                                Local::SelectProvince(id) => {
+                                    if let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) {
+                                        crate::drawing::interaction::select_map_province(root, id);
+                                    }
+                                    let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
+                                    let reference = panels::with_interface_session(
+                                        |p| p.root().same_context(&context).then(|| p.provinces().reference(id)).flatten(),
+                                        || None,
+                                    )
+                                    .flatten();
+                                    if let Some(reference) = reference {
+                                        controllers::select_province(m, live.owner, reference, true)?;
+                                    }
+                                }
+                                _ => {}
                             }
                             panels::pass::invalidate_projection();
                             panels::staged::bump_gui_reuse_epoch();
@@ -352,8 +403,12 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         let live = controllers::live(m, idler, view)?;
         let mut old = HOSTS.with_borrow_mut(|hosts| hosts.remove(&view));
+        let mut preserved_local = None;
         if old.as_ref().is_some_and(|h| Some(h.live) != live || !h.context.same_context(&lease.root())) {
             let mut stale = old.take().unwrap();
+            if view == View::Province && live.is_some() && stale.context.same_context(&lease.root()) {
+                preserved_local = Some(stale.local.preserved_across_selection());
+            }
             DEMANDS.remove(&view);
             stale.retire();
             if live.is_some_and(|v| v.root == stale.live.root) {
@@ -369,7 +424,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             DEMANDS.remove(&view);
             continue;
         };
-        let mut host = old.unwrap_or_else(|| Host::new(live, lease.root()));
+        let mut host = old.unwrap_or_else(|| {
+            let mut fresh = Host::new(live, lease.root());
+            if let Some(local) = preserved_local {
+                fresh.local = local;
+            }
+            fresh
+        });
         let current = || valid() && controllers::live(m, idler, view) == Ok(Some(live));
         let result = (|| {
             let mut query = live.query;
@@ -386,8 +447,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                             host.retire();
                             return Ok(());
                         }
+                        if view != View::Province {
+                            controllers::reveal(&pass, live)?;
+                        }
                         project::run(&pass, idler, lease, &mut host, page)?;
-                        controllers::reveal(&pass, live)?;
+                        if view == View::Province {
+                            controllers::reveal(&pass, live)?;
+                        }
                         return pass.check();
                     }
                     Snapshot::Redirect(destination) if matches!(view, View::Province | View::Colony) => {
@@ -402,7 +468,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                             controllers::cancel_open();
                         }
                         host.retire();
-                        WidgetPass::new(m, valid).window(live.root.addr(), false)?;
+                        controllers::close(&WidgetPass::new(m, valid), live)?;
                         return Ok(());
                     }
                     _ => {}
@@ -439,15 +505,18 @@ mod tests {
     #[test]
     fn tabs_preserve_the_province_subwindow_until_close() {
         let mut ui = Settings::default();
+        assert_eq!(ui.detail(), Detail::Buildings);
+        ui.apply(Local::Buildings);
+        assert_eq!(ui.detail(), Detail::Main);
         ui.apply(Local::Buildings);
         assert_eq!(ui.detail(), Detail::Buildings);
         ui.apply(Local::Confirm(Action::Destroy(4)));
-        ui.apply(Local::State(true));
+        ui.apply(Local::ToggleState);
         assert_eq!(ui.confirm, None);
         assert_eq!(ui.detail(), Detail::State);
         ui.apply(Local::Edicts);
         assert_eq!(ui.detail(), Detail::Edicts);
-        ui.apply(Local::State(false));
+        ui.apply(Local::ToggleState);
         assert_eq!(ui.detail(), Detail::Buildings);
         ui.apply(Local::Institutions);
         assert_eq!(ui.detail(), Detail::Institutions);
