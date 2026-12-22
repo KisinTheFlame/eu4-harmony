@@ -1,0 +1,89 @@
+use super::*;
+
+const FRA: Tag = Tag(0x0100_0007_0041_5246);
+
+#[test]
+fn fixed_requests_and_empty_results_have_no_dynamic_storage() {
+    for request in [Query::Empty, Query::Court, Query::Government, Query::Estates] {
+        assert_eq!(request.variable_bytes(), 0);
+    }
+    assert_eq!(Snapshot::Empty.variable_bytes(), 0);
+}
+
+#[test]
+fn nested_list_storage_includes_text_and_the_written_command_once() {
+    let order = estates::written("grant_privilege", FRA, 4, 71);
+    let entry = Privilege {
+        effects: GameText::empty(),
+        id: 71,
+        sprite: GameText::empty(),
+        name: text("entry").unwrap(),
+        granted: false,
+        action: action(true, text("reason").unwrap(), order.clone()).unwrap(),
+    };
+    let estate = Estate {
+        id: 4,
+        icon: 2,
+        name: text("noble").unwrap(),
+        land: text("50%").unwrap(),
+        loyalty: text("41").unwrap(),
+        influence: text("39").unwrap(),
+        effects: Box::new([]),
+        count: GameText::empty(),
+        privileges: Box::new([entry]),
+    };
+    let snapshot = Snapshot::Estates(Box::new(Estates {
+        effects: Box::new([]),
+        crown: text("50%").unwrap(),
+        agenda: GameText::empty(),
+        requirements: GameText::empty(),
+        agenda_icon: None,
+        interactions: Box::new([]),
+        estates: Box::new([estate]),
+    }));
+    assert_eq!(snapshot.variable_bytes(), size_of::<Estates>() + size_of::<Estate>() + size_of::<Privilege>() + 3 + 5 + 3 + 2 + 2 + 5 + 6 + order.len());
+}
+
+#[test]
+fn court_storage_counts_optional_people_and_native_text_bytes() {
+    let action = Action { enabled: true, tooltip: text([0xa3]).unwrap(), command: Command::Focus { before: 3, after: 1 } };
+    let person = Person {
+        name: text("Ana").unwrap(),
+        age: text("30").unwrap(),
+        skills: std::array::from_fn(|_| text("4").unwrap()),
+        claim: GameText::empty(),
+        traits: Box::new([text("just").unwrap()]),
+    };
+    let snapshot = Snapshot::Court(Box::new(Court {
+        family: [Some(person), None, None],
+        succession: std::array::from_fn(|_| action.clone()),
+        confirm: text("OK").unwrap(),
+        current_focus: 3,
+        focus: std::array::from_fn(|_| action.clone()),
+        advisors: Box::new([]),
+        power: std::array::from_fn(|_| GameText::empty()),
+    }));
+    assert_eq!(snapshot.variable_bytes(), size_of::<Court>() + size_of::<GameText>() + 3 + 2 + 3 + 4 + 6 + 2);
+}
+
+#[test]
+fn country_index_and_tag_have_different_native_writers() {
+    assert_eq!(RoyalAction::Abdicate.written(FRA), "abdicate_command={ country=7 }");
+    assert_eq!(RoyalAction::Disinherit.written(FRA), "disinherit_command={ country=7 }");
+    assert_eq!(RoyalAction::Introduce.written(FRA), r#"assign_heir={ members={ dummy="FRA" } }"#);
+    assert_eq!(focus::written(FRA.letters(), focus::NONE), r#"set_national_focus_command={ country="FRA" power=3 }"#);
+    assert_eq!(court::dismiss(FRA, 79), r#"dismiss_advisor={ country="FRA" advisor={ id=79 type=51 } }"#);
+}
+
+#[test]
+fn command_indices_are_definition_ids_in_native_tuple_order() {
+    assert_eq!(estates::written("revoke_privilege", FRA, 9, 83), r#"revoke_privilege={ members={ dummy="FRA" dummy=9 dummy=83 } }"#);
+    assert_eq!(estates::written_interaction(FRA, 4), r#"crown_land_interaction={ members={ dummy="FRA" dummy=4 } }"#);
+}
+#[test]
+fn power_bar_uses_whole_points_and_clamps_after_subtracting_the_minimum() {
+    assert_eq!(government::percent(16_900, 10_500, 30_100), 30);
+    assert_eq!(government::percent(-30_000, -10_000, 10_000), 0);
+    assert_eq!(government::percent(600_000, 0, 100_000), 100);
+    assert_eq!(government::percent(10_000, 20_000, 20_000), 0);
+}
