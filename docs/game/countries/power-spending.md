@@ -91,6 +91,17 @@ The [country page switch](../interface/message-pop-up-actions.md)
 calls `+0x38` on each open page at `0x820aa4`, and the country window
 toggle calls it on the selected page at `0x820645` when closing.
 
+The total labels have distinct formatting rules. The row refresh passes
+the income total directly to `0x14bd200` with two decimals and positive
+amounts green. At `0xeb446e`, the balance update first rounds expenses to
+two decimals through `0x17128a0` (ties away from zero), then uses the same
+formatter with positive amounts red. The formatter truncates excess digits
+and colors zero yellow. The difference uses the original totals. At an
+absolute difference of 1,000 ducats or more the update divides by 1,000
+and supplies the suffix `k`. The call at `0xeb4540` to `0x14bca50` includes a
+plus sign even for zero. When borrowing is enabled, the refresh formats
+`take_loan_sum` with `TAKE_LOAN_SUM` and argument `SUM`.
+
 The five sliders get their initial values before subscribing the
 page's listener at `+0xc0`. On later refreshes `0xeb4aa0` sets them
 only if the country index differs from the one cached at `+0x57c`.

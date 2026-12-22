@@ -45,7 +45,7 @@ pub(super) fn points() -> Vec<Point> {
 
 static DEMANDS: PageDemands = PageDemands::new();
 thread_local! {
-    static ACTIVE:RefCell<Option<State>>=const{RefCell::new(None)};
+    static VISITED:RefCell<BTreeMap<usize, State>>=const{RefCell::new(BTreeMap::new())};
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +106,7 @@ struct Group {
     roots: Vec<usize>,
 }
 struct State {
+    visible: bool,
     teaching_picker: usize,
     military_page: Option<usize>,
     memory: Memory,
@@ -120,6 +121,7 @@ struct State {
 impl State {
     fn new(memory: Memory, context: PublicationRoot, host: HostWindowId) -> Self {
         Self {
+            visible: false,
             teaching_picker: 0,
             military_page: None,
             memory,
@@ -132,15 +134,29 @@ impl State {
             grid: Default::default(),
         }
     }
-    fn forget(&mut self) {
-        DEMANDS.remove(&self.host);
+    fn hide(&mut self, live: bool) {
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        self.selection.popup = None;
         tooltips::retire_host(self.host);
         self.bindings.clear();
         let m = &self.memory;
-        if panels::on_gui_thread() && m.u8(self.host.addr() + GuiWindow::DEAD) == Ok(0) {
+        if live && panels::on_gui_thread() {
             if let Some(page) = self.military_page.take() {
                 controls::close_pickers(m, page, self.host);
             }
+            if self.teaching_picker != 0 {
+                let _ = WidgetPass::new(m, &panels::on_gui_thread).window(self.teaching_picker, false);
+            }
+        }
+    }
+    fn forget(&mut self, live: bool) {
+        DEMANDS.remove(&self.host);
+        self.hide(live);
+        let m = &self.memory;
+        if live && panels::on_gui_thread() {
             for list in self.lists.values_mut() {
                 let _ = list.retire(m);
             }
@@ -150,8 +166,8 @@ impl State {
 }
 
 pub(super) fn reset() {
-    if let Some(mut old) = ACTIVE.take() {
-        old.forget()
+    for mut old in VISITED.take().into_values() {
+        old.forget(old.memory.u8(old.host.addr() + GuiWindow::DEAD) == Ok(0))
     }
     DEMANDS.reset();
 }
@@ -160,59 +176,60 @@ fn demand(query: Query) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Internal(query))
 }
 
-fn selected(m: &Memory, idler: usize) -> Option<(&'static Page, usize, HostWindowId)> {
-    let first = panels::pages(m, idler).ok()?;
-    for page in &PAGES {
-        let at = m.ptr(first + 8 * page.index).ok()?;
-        if at == 0 || m.ptr(at).ok() != Some(m.at(page.class)) {
-            continue;
-        }
-        let root = m.ptr(at + panels::ROOT).ok()?;
-        if root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0) && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
-            return Some((page, at, HostWindowId::from_addr(root)));
-        }
-    }
-    None
-}
-
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
-    if !valid() {
-        return false;
-    }
-    let mut previous = ACTIVE.take();
-    let Some((page, at, host)) = selected(m, idler) else {
-        if let Some(mut old) = previous {
-            old.forget()
-        }
+    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
         return valid();
-    };
-    let Some(viewer) = lease.root().viewer.acting_country() else {
-        if let Some(mut old) = previous {
-            old.forget()
+    }
+    let first = panels::pages(m, idler).unwrap_or(0);
+    let mut success = true;
+    for page in &PAGES {
+        if !valid() {
+            return false;
         }
-        return valid();
-    };
-    if previous.as_ref().is_some_and(|s| s.host != host || !s.context.same_context(&lease.root())) {
-        if let Some(mut old) = previous.take() {
-            old.forget()
+        let at = if first == 0 { 0 } else { m.ptr(first + 8 * page.index).unwrap_or(0) };
+        let root = if at != 0 && m.ptr(at) == Ok(m.at(page.class)) { m.ptr(at + panels::ROOT).unwrap_or(0) } else { 0 };
+        let live = root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0);
+        let mut previous = VISITED.with_borrow_mut(|pages| pages.remove(&page.index));
+        if let Some(old) = previous.as_mut() {
+            let same = live && old.host.addr() == root;
+            if !same || !old.context.same_context(&lease.root()) {
+                old.forget(same);
+                previous = None;
+            }
         }
+        let viewer = lease.root().viewer.acting_country().filter(|_| live && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)));
+        let Some(viewer) = viewer else {
+            if let Some(mut state) = previous {
+                state.hide(true);
+                if !valid() {
+                    return false;
+                }
+                VISITED.with_borrow_mut(|pages| pages.insert(page.index, state));
+            }
+            continue;
+        };
+        let host = HostWindowId::from_addr(root);
+        let mut state = previous.unwrap_or_else(|| State::new(*m, lease.root(), host));
+        state.visible = true;
+        let current =
+            || valid() && m.ptr(at) == Ok(m.at(page.class)) && m.ptr(at + panels::ROOT) == Ok(host.addr()) && m.u8(host.addr() + GuiWindow::DEAD) == Ok(0);
+        let mut pass = Pass { widgets: WidgetPass::new(m, &current), idler, viewer, state: &mut state, bindings: BTreeMap::new(), tips: BTreeMap::new() };
+        let result = pass.project(page.index, at, lease);
+        if !current() {
+            state.forget(false);
+            return false;
+        }
+        if let Err(error) = result {
+            log_once!("drawing: country page projection failed: {error}");
+            state.hide(true);
+            success = false;
+        }
+        if !valid() {
+            return false;
+        }
+        VISITED.with_borrow_mut(|pages| pages.insert(page.index, state));
     }
-    let mut state = previous.unwrap_or_else(|| State::new(*m, lease.root(), host));
-    let current =
-        || valid() && m.ptr(at) == Ok(m.at(page.class)) && m.ptr(at + panels::ROOT) == Ok(host.addr()) && m.u8(host.addr() + GuiWindow::DEAD) == Ok(0);
-    let mut pass = Pass { widgets: WidgetPass::new(m, &current), idler, viewer, state: &mut state, bindings: BTreeMap::new(), tips: BTreeMap::new() };
-    let result = pass.project(page.index, at, lease);
-    if !current() {
-        state.forget();
-        return false;
-    }
-    if let Err(error) = result {
-        log_once!("drawing: country page projection failed: {error}");
-        state.forget();
-        return false;
-    }
-    ACTIVE.replace(Some(state));
-    true
+    success && valid()
 }
 
 trait RowKey {
@@ -312,8 +329,8 @@ impl Pass<'_> {
             Action::Local(change) => {
                 binding._local = Some(
                     local_actions::register(host, id, move |_, _| {
-                        ACTIVE.with_borrow_mut(|current| {
-                            if let Some(s) = current.as_mut().filter(|s| s.host == host) {
+                        VISITED.with_borrow_mut(|current| {
+                            if let Some(s) = current.values_mut().find(|s| s.visible && s.host == host) {
                                 s.selection.apply(change)
                             }
                         });
@@ -402,6 +419,62 @@ impl Pass<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reopening_missions_reads_the_same_publication_until_the_host_dies() {
+        use crate::drawing::publication::{world_executor, Revision, SessionId, Viewer};
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use eu4_harmony_core_world::domain::internal::Tree;
+        const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
+        extern "C" fn refresh(host: usize, viewer: usize, target: usize, _: usize) -> usize {
+            unsafe {
+                *((host + 8) as *mut usize) = viewer;
+                *((host + 16) as *mut usize) = target;
+            }
+            0
+        }
+        extern "C" fn empty(_: usize, _: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let _guard = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        image.function(scripted::UPDATE_SCRIPTED_WINDOW.rva(), refresh as *const ());
+        let root =
+            Object::new(0x400).points_to(0, Object::new(0x200).u64(GuiWindow::FIND_OVERLAPPING_BOX, empty as *const () as usize as u64)).u8(GuiWindow::OPEN, 1);
+        let page = Object::new(0x300).u64(0, m.at(PAGES[1].class) as u64).u64(panels::ROOT, root.at() as u64);
+        let mut slots = [0; 14];
+        slots[7] = page.at() as u64;
+        let idler = Object::new(0x1300).vector(panels::FIRST, &slots);
+        let bus = world_executor();
+        let context = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
+        let host = HostWindowId::from_addr(root.at());
+        let query = demand(Query::Missions(MissionTarget::new(ACTOR)));
+        let binding = DEMANDS.request(host, context, query.clone()).unwrap();
+        bus.publish_initial(Revision::new(1), |b| {
+            b.insert_demand(
+                query.clone(),
+                ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree { target: ACTOR, countries: Box::default(), nodes: Box::default() }))),
+            )
+        })
+        .unwrap();
+        let lease = bus.acquire().unwrap();
+        for open in [true, false, true] {
+            root.set(GuiWindow::OPEN, &[open as u8]);
+            root.set(8, &[0; 16]);
+            assert!(reproject(m, idler.at(), &lease, &|| true));
+            assert_eq!(DEMANDS.request(host, context, query.clone()), Ok(binding));
+            assert!(DEMANDS.read(&host, &lease).is_some());
+            assert_eq!(VISITED.with_borrow(|pages| pages[&7].visible), open);
+            for offset in [8, 16] {
+                assert_eq!(m.u64(root.at() + offset).unwrap(), if open { ACTOR.0 } else { 0 });
+            }
+        }
+        root.set(GuiWindow::DEAD, &[1]);
+        assert!(reproject(m, idler.at(), &lease, &|| true));
+        assert!(DEMANDS.read(&host, &lease).is_none());
+        assert!(VISITED.with_borrow(BTreeMap::is_empty));
+    }
     #[test]
     fn pages_and_distinct_mission_targets_never_alias() {
         let keys = [

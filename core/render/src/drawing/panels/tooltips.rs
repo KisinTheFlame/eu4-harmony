@@ -3,6 +3,10 @@ use super::{on_gui_thread, pass, DisplayedObjectId, HostWindowId, PublicationSeq
 use crate::drawing::publication::{HoverContent, MAX_PUBLICATION_VARIABLE_BYTES};
 use std::{cell::RefCell, collections::BTreeMap};
 
+pub(super) fn empty(out: usize) -> usize {
+    use eu4_harmony_core_native::{hooked_memory, objects::gui::functions::EMPTY_TOOLTIP};
+    EMPTY_TOOLTIP.call(&hooked_memory(), [out]).unwrap_or(out)
+}
 const MAX_HOSTS: usize = 256;
 const MAX_ELEMENTS: usize = 16384;
 

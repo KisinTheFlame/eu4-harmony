@@ -3,9 +3,6 @@
 use super::*;
 use eu4_harmony_core_native::hooked_memory;
 
-use eu4_harmony_core_native::points::GameFunction;
-const INIT_HOVER: GameFunction<1> = GameFunction::at(0x8daa0);
-
 // The published hover route supplies the text. A direct native fallback must
 // still construct both strings in the caller's result buffer, even on a miss.
 macro_rules! hover {
@@ -13,7 +10,7 @@ macro_rules! hover {
         replace_hook! {
             $name(ctx) => {
                 if !panels::uses_ordered_inputs() { return Replace::Original }
-                ctx.rax = INIT_HOVER.call(&hooked_memory(), [ctx.rdx]).unwrap_or(ctx.rdx);
+                ctx.rax = panels::tooltips::empty(ctx.rdx);
                 Replace::Return
             }
         }
@@ -72,7 +69,7 @@ fn refresh(page: usize) {
     // The next outer pass also handles a new window at the same revision.
     let m = hooked_memory();
     if let Ok(root) = m.ptr(page + panels::ROOT) {
-        if root != 0 && m.u8(root + GuiWindow::OPEN) == Ok(1) && !ACTIVE.with_borrow(|s| s.as_ref().is_some_and(|s| s.host.addr() == root)) {
+        if root != 0 && m.u8(root + GuiWindow::OPEN) == Ok(1) && !VISITED.with_borrow(|s| s.values().any(|s| s.visible && s.host.addr() == root)) {
             panels::pass::invalidate_projection();
         }
     }
@@ -112,7 +109,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0xfc54c0, "40 53 48 83 ec 20 48 8b d9", "Close the published mission tree", &CLOSE_MISSIONS),
         Point::keep(0xfc54c9, "48 8b 89 a0 00 00 00 48 8b 01 ff 50 48", "Hide the mission page root").uses(&[HIDE]),
         Point::keep(0xfee1b5, "48 8b 8b a0 00 00 00 b2 01 48 8b 01 48 83 c4 20 5b 48 ff a0 90 02 00 00", "Dismiss the religion page root").uses(&[DISMISS]),
-        Point::keep(INIT_HOVER, "33 c0 48 c7 41 18 0f 00 00 00 48 89 01 48 89 41 10", "Initialize an empty tooltip result"),
         Point::mid_hook(0xfc501d, "48 8b 81 90 01 00 00", "Use published mission hover content", &MISSIONS_HOVER).uses(&[super::grid::GRID]),
         Point::keep(0xfc5024, "4c 8b b8 98 01 00 00", "Read the end of the native mission grid"),
         Point::keep(0xfc5343, "0f 28 45 e7 0f 11 03 0f 28 4d f7 0f 11 4b 10", "Return the initialized mission tooltip"),

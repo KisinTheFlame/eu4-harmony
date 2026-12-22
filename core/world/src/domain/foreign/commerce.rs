@@ -39,7 +39,6 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trade {
-    pub tabs: super::Tabs,
     pub efficiency: GameText,
     pub range: GameText,
     pub steering: GameText,
@@ -230,7 +229,6 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
     let modifier = |index: usize| percent(modifiers::value(m, set, index as i32)?);
     let income = i64::from(m.i32(country + BASE_INCOME)?) * i64::from(efficiency) / 1000;
     Ok(Trade {
-        tabs: super::tabs(m, ctx)?,
         nodes: nodes.into(),
         efficiency: percent(efficiency)?,
         range: text((range / 1000).to_string())?,

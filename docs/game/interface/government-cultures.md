@@ -89,11 +89,13 @@ signed matching sum divided by 1000. The share is that sum multiplied by
 1000 in signed 64 bits and divided by the signed country total, truncated
 toward zero and stored as the low 32 bits.
 
-[Harmony](../../../core/render/src/drawing/ui/culture/development.rs)
-samples these three getters once per contributing province on the first
+With ordered input the [simulation](../../../core/world/src/domain/governance/cultures.rs)
+supplies the government page with published culture data.
+
+The former native refresh path (removed in `9ced902b`) samples these three getters once per contributing province on the first
 row of each walk. The two existing lists share a walk. Construction gets
 a fresh walk after the ordinary list inputs have been installed. Either
-walk can be empty. The [row calculation](../../../core/render/src/drawing/ui/culture/rows.rs)
+walk can be empty. The row calculation
 uses copied values and dense culture ordinals. The address lookup lasts
 only for the scheduled page update. An unexpected caller, a changed
 country, a nested page update or an expired refresh discards the walk.
@@ -157,7 +159,7 @@ the inline storage through `0x17394f0`.
   `0xf3a4e6` reloads count, data and page before comparing the lists.
 
 Native object identity matters only through equality during collection.
-At either consumer the [main thread](../../../core/render/src/drawing/ui/culture.rs)
+In the former native refresh path, the main thread at either consumer
 assigns ordinals to cultures and groups in the current capture. It
 computes both ordered lists from these ordinals and eligibility flags,
 reusing the last pair for equal input. Even on a cache hit it resolves

@@ -58,7 +58,6 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subjects {
-    pub tabs: super::Tabs,
     pub focus: Box<[Focus]>,
     pub entries: Box<[Subject]>,
     pub selected: Option<Tag>,
@@ -317,14 +316,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option
             tribute = tributes(m, ctx, tag, c)?;
         }
     }
-    Ok(Subjects {
-        tabs: super::tabs(m, ctx)?,
-        focus: focus.into(),
-        entries: entries.into(),
-        selected,
-        interactions: interactions.into(),
-        tribute: tribute.into(),
-    })
+    Ok(Subjects { focus: focus.into(), entries: entries.into(), selected, interactions: interactions.into(), tribute: tribute.into() })
 }
 
 fn kind_name(m: &Memory, button: &GameText, subject: &GameText) -> GResult<GameText> {

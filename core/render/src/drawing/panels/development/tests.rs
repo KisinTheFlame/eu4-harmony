@@ -80,7 +80,7 @@ fn local_economy_open_prices_rows_before_balance_and_does_not_feed_back() {
 }
 
 #[test]
-fn picker_replaces_its_own_binding_and_hiding_retires_the_result() {
+fn a_drag_and_a_picker_keep_the_base_page_on_a_frozen_publication() {
     use crate::drawing::{
         panels::test_publication_lock,
         publication::{world_executor, Revision, SessionId, Viewer},
@@ -88,25 +88,31 @@ fn picker_replaces_its_own_binding_and_hiding_retires_the_result() {
     let _lock = test_publication_lock();
     let bus = world_executor();
     let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
-    let mut state = State { visible: true, root: 17, ..Default::default() };
-    let kind = Page::Ideas;
-    let query = key(kind.query(&state));
-    let old = DEMANDS.request(kind, root, query.clone()).unwrap();
+    let mut ideas = State { visible: true, root: 17, ..Default::default() };
+    let mut budget = State { visible: true, root: 18, ..Default::default() };
+    let pages = [(Page::Ideas, key(Page::Ideas.query(&ideas))), (Page::Economy, key(Page::Economy.query(&budget)))];
+    let bindings = pages.each_ref().map(|(kind, q)| DEMANDS.request(*kind, root, q.clone()).unwrap());
     bus.publish_initial(Revision::new(1), |b| {
-        b.insert_demand(query.clone(), ResolvedDemand::Development(Box::new(Snapshot::Empty)))?;
+        for (_, q) in &pages {
+            b.insert_demand(q.clone(), ResolvedDemand::Development(Box::new(Snapshot::Empty)))?;
+        }
         Ok(())
     })
     .unwrap();
     let lease = bus.acquire().unwrap();
-    assert!(DEMANDS.read(&kind, &lease).is_some());
-    state.local.apply(Toggle::Open);
-    let picker = DEMANDS.request(kind, root, key(kind.query(&state))).unwrap();
-    assert_ne!(old, picker);
-    assert!(DEMANDS.read(&kind, &lease).is_none());
-    state.hide(kind);
-    assert!(!state.visible);
-    assert_eq!(state.local, Local::default());
-    assert!(DEMANDS.read(&kind, &lease).is_none());
-    assert_ne!(DEMANDS.request(kind, root, query).unwrap(), old);
-    DEMANDS.remove(&kind);
+    ideas.local.apply(Toggle::Open);
+    assert!(ideas.answer(Page::Ideas, &lease).unwrap().is_none());
+    budget.preview = Some(EconomySliders { armies: Permille::new(250), ..Default::default() }.into());
+    assert!(budget.answer(Page::Economy, &lease).unwrap().is_some());
+    ideas.hide();
+    budget.hide();
+    assert_eq!(ideas.local, Local::default());
+    assert!(budget.preview.is_some());
+    budget.preview = None; // The commit caught up with the thumb position.
+    assert!(ideas.answer(Page::Ideas, &lease).unwrap().is_some());
+    assert!(budget.answer(Page::Economy, &lease).unwrap().is_some());
+    for ((kind, q), binding) in pages.into_iter().zip(bindings) {
+        assert_eq!(DEMANDS.request(kind, root, q).unwrap(), binding);
+        DEMANDS.remove(&kind);
+    }
 }

@@ -13,7 +13,7 @@ fn only_governance_tabs_create_viewer_requests() {
 }
 
 #[test]
-fn switching_pages_invalidates_the_old_lease_binding() {
+fn replacing_a_query_on_the_same_host_invalidates_the_old_binding() {
     let _guard = panels::test_publication_lock();
     let bus = world_executor();
     let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
@@ -43,7 +43,7 @@ fn a_page_under_construction_or_a_hidden_root_is_never_projected() {
     assert_eq!(selected(m, 0), None);
     for index in [2, 3, 13] {
         let root = Object::new(0x400).u8(GuiWindow::OPEN, 1);
-        let page = Object::new(0x600).u64(panels::ROOT, root.at() as u64);
+        let page = Object::new(0x600).u64(0, m.at(class(query(index).unwrap())) as u64).u64(panels::ROOT, root.at() as u64);
         let len = panels::TABS.len() * 8;
         let pages = Object::new(len).u64(8 * index, page.at() as u64);
         let idler = Object::new(0x1300).u64(panels::FIRST, pages.at() as u64).i32(panels::CURRENT, index as i32);

@@ -81,7 +81,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xef9a5a, "49 8b 9c 24 c0 01 00 00", "resume diplomacy layout"),
         Point::mid_hook(0xef9c42, "48 8b 0d 2f 62 44 01", "diplomacy scaling height", &DIP_HEIGHT),
         Point::keep(0xef9c61, "41 c6 85 bf 09 00 00 00", "apply diplomacy layout"),
-        Point::mid_hook(0x821bc1, "48 8b 05 b0 e2 b1 01", "defer country tab eligibility for foreign pages", &TAB_STATUS),
+        Point::mid_hook(0x821bc1, "48 8b 05 b0 e2 b1 01", "use published country tab eligibility", &TAB_STATUS),
         Point::keep(0x821cef, "48 8b 5c 24 50 48 8b 74 24 58 48 83 c4 40 5f c3", "tab strip exit"),
         Point::keep(0x821c04, "80 bf eb 12 00 00 00", "subjects tab lock").uses(&[super::SUBJECTS_LOCKED]),
         SCRIPTED.point(),
@@ -262,7 +262,7 @@ mid_hook! { DIP_HEIGHT(ctx)->Native=0xef9c49,Local=0xef9c61=>{
 }}
 mid_hook! { TAB_STATUS(ctx)->Native=0x821bc8,Local=0x821cef=>{
     let m=hooked_memory();
-    if panels::uses_ordered_inputs()&&panels::on_gui_thread()&&matches!(m.u32(ctx.rdi+panels::CURRENT),Ok(4|5|12)){return Exit::Local}
+    if panels::uses_ordered_inputs(){return Exit::Local}
     ctx.rax=m.ptr(m.at(globals::WORLD)).unwrap_or_default();
     Exit::Native
 }}

@@ -1,36 +1,25 @@
 //! The page owns the smooth list and its single row. Only replace grid
 //! entries. A base grid entry has no mission scope or native click listener.
 use super::*;
+use eu4_harmony_core_native::objects::gui::grid;
 use eu4_harmony_core_native::{game_heap, game_string, points::GameFunction};
 use eu4_harmony_core_world::domain::internal::{Cell, Tree};
 pub(super) const GRID: usize = 0x190;
 const LIST: usize = 0x198;
 const ROW: usize = 0x1a0;
-const ENTRY_SIZE: usize = 0x18;
-const ROOT: usize = 0x10;
-const FIND_GRID: usize = 0x1b8;
 const DIMENSIONS: usize = 0x160;
 const LOCATION: usize = 0x168;
 const FRONT: usize = 0x60;
 const RELEASE: usize = 0x78;
-const BUILD: GameFunction<3> = GameFunction::at(0x158ef10);
-const ADD: GameFunction<4> = GameFunction::at(0xf2c130);
-const CLEAR: GameFunction<1> = GameFunction::at(0xf4cfb0);
 const HEIGHT: GameFunction<2> = GameFunction::at(0x158fb80);
 const PITCH: GameFunction<3> = GameFunction::at(0x158fd70);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-    Point::keep(0x10600a8,"4c 8b 81 b8 01 00 00","Find the teaching grid").uses(&[FIND_GRID]),
     Point::keep(0x1060247,"48 8b 87 60 01 00 00 48 8b d8 48 c1 eb 20 0f af d8","Live teaching grid dimensions").uses(&[DIMENSIONS]),
     Point::keep(0x105e4c1,"ff 90 68 01 00 00 49 8b 8e d0 02 00 00 48 8b 01 48 8b 55 40 ff 50 30","Anchor the teaching picker to the add button").uses(&[LOCATION,GuiWindow::SET_POSITION]),
     Point::keep(0x105e634,"ff 50 60","Raise the teaching picker").uses(&[FRONT]),
     Point::keep(0x105e36f,"ff 50 78","Release the teaching picker").uses(&[RELEASE]),
-    Point::keep(BUILD,"48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20","Build a generic grid entry"),
-    Point::keep(ADD,"48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20","Add an entry at an explicit grid slot"),
-    Point::keep(CLEAR,"48 89 5c 24 08 57 48 83 ec 20 48 8b d9 33 ff","Clear a grid and destroy its entries"),
-    Point::keep(0x158ef7b,"48 89 43 10","Grid entry window").uses(&[ROOT]),
-    Point::keep(0x116a4e9,"ba 18 00 00 00","Grid entry size").uses(&[ENTRY_SIZE]),
     Point::keep(HEIGHT,"f6 41 04 02 4c 8b c1 0f bf 41 02","Grid height"),
     Point::keep(PITCH,"48 89 5c 24 08 0f bf 41 02 45 0f b7 d8","Grid slot height"),
     Point::keep(0xfc3d32,"49 8b 8f 98 01 00 00 48 8b 01 ff 50 48 49 8b 8f 90 01 00 00","Detach the smooth list row before rebuilding the grid").uses(&[GRID,LIST]),
@@ -96,16 +85,17 @@ fn create(w: &WidgetPass, manager: GuiManager, grid: usize, slot: Cell, last: bo
     let m = w.m;
     game_string::with_string(m, template, |name| {
         w.check()?;
-        let entry = game_heap::new(m, ENTRY_SIZE)?;
+        let entry = game_heap::new(m, grid::SIZE)?;
         if entry == 0 {
             return Err("cannot allocate mission entry".into());
         }
-        if let Err(e) = BUILD.call(m, [entry, manager.addr(), name]) {
-            game_heap::delete(m, entry, ENTRY_SIZE)?;
+        if let Err(e) = grid::CREATE.call(m, [entry, manager.addr(), name]) {
+            game_heap::delete(m, entry, grid::SIZE)?;
             return Err(e);
         }
-        let root = m.ptr(entry + ROOT)?;
-        if root == 0 || !matches!(w.check().and_then(|_|ADD.call(m,[grid,entry,std::ptr::from_ref(&slot) as usize,last as usize])),Ok(value) if value as u8!=0)
+        let root = m.ptr(entry + grid::ROOT)?;
+        if root == 0
+            || !matches!(w.check().and_then(|_|grid::ADD_AT.call(m,[grid,entry,std::ptr::from_ref(&slot) as usize,last as usize])),Ok(value) if value as u8!=0)
         {
             m.call(m.vslot(entry, 0)?, &[entry, 1])?;
             return Err("cannot insert mission entry".into());
@@ -141,7 +131,7 @@ impl Pass<'_> {
         let w = &self.widgets;
         let m = w.m;
         let parent = w.subwindow(window, b"teachings")?;
-        let grid = game_string::with_string(m, b"gridbox", |name| w.call(parent, FIND_GRID, &[parent, name]))?;
+        let grid = w.grid(parent, b"gridbox")?;
         if grid == 0 {
             return Ok(());
         }
@@ -152,7 +142,7 @@ impl Pass<'_> {
         let group = self.state.groups.entry(grid).or_default();
         if group.roots.len() != count as usize || group.ids != [columns as u64] {
             w.check()?;
-            CLEAR.call(m, [grid])?;
+            grid::CLEAR.call(m, [grid])?;
             group.roots.clear();
             for i in 0..count {
                 let cell = Cell { column: i % columns, row: i / columns };
@@ -247,7 +237,7 @@ impl Pass<'_> {
         if cache.grid != grid || cache.target != tree.target || cache.keys != keys {
             let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
             w.set(list, 0x48, &[list])?;
-            CLEAR.call(w.m, [grid])?;
+            grid::CLEAR.call(w.m, [grid])?;
             *cache = Grid::default();
             for (i, &slot) in keys.keys().enumerate() {
                 let window = create(w, manager, grid, slot, i + 1 == keys.len(), b"countrymissionsview_missions_entry")?;

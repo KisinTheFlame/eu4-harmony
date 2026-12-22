@@ -39,6 +39,8 @@ pub mod classes {
     pub const TEXT_BOX: usize = 0x1d8fd10;
     /// The ordinary list root, separate from its input element.
     pub const LIST_BOX: usize = 0x1d90ea0;
+    pub const GRID_BOX: usize = 0x1d97ef0;
+    pub const GRID_ENTRY: usize = 0x1d62628;
     pub const OVERLAPPING_BOX: usize = 0x1da4910;
     pub const SCROLLBAR: usize = 0x1d93748;
     /// The prepared sprite node and the resource it uses to draw.
@@ -285,6 +287,25 @@ impl GuiCallback {
     pub const RIGHT: usize = 0x68;
 }
 
+pub mod grid {
+    use crate::points::GameFunction;
+    pub const SIZE: usize = 0x18;
+    pub const ROOT: usize = 0x10;
+    pub const ENTRIES: usize = 0x190;
+    pub const END: usize = 0x198;
+    pub const CREATE: GameFunction<3> = GameFunction::at(0x158ef10);
+    pub const DELETE: GameFunction<2> = GameFunction::at(0x116a4b0);
+    pub const ADD: GameFunction<3> = GameFunction::at(0xf2bed0);
+    pub const ADD_AT: GameFunction<4> = GameFunction::at(0xf2c130);
+    pub const CLEAR: GameFunction<1> = GameFunction::at(0xf4cfb0);
+}
+pub mod overlapping {
+    pub const ADD: usize = 0x260;
+    pub const CLEAR: usize = 0x278;
+    pub const ENTRIES: usize = 0xf0;
+    pub const CONTENTS: usize = 0x58;
+    pub const NEXT: usize = 0x10;
+}
 /// The game's input: an object that records SDL's events and one that the
 /// characters typed are posted to, by vtable offset of their methods
 /// (docs/game/interface/text-input.md §1).
@@ -337,6 +358,8 @@ impl GuiWindow {
 
     /// Vtable offset setting window position (`i64`, `x | (y << 32)`).
     pub const SET_POSITION: usize = 0x30;
+    pub const FIND_GRID: usize = 0x1b8;
+    pub const FIND_OVERLAPPING_BOX: usize = 0xe8;
     /// Vtable offset finding a button by NUL-terminated name.
     pub const FIND_BUTTON: usize = 0x68;
     /// Vtable offset finding a text box by NUL-terminated name.
@@ -747,6 +770,7 @@ impl GuiEditBox {
 pub mod functions {
     use crate::points::GameFunction;
 
+    pub const EMPTY_TOOLTIP: GameFunction<1> = GameFunction::at(0x8daa0);
     pub const GOVERNMENT_CULTURES: GameFunction<1> = GameFunction::at(0xf37b30);
     pub const GOVERNMENT_CONTROLS: GameFunction<1> = GameFunction::at(0xf35910);
     pub const FIND_BUTTON: GameFunction<2> = GameFunction::at(0x1548700);
@@ -829,6 +853,42 @@ pub mod functions {
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
     vec![
+        Point::method(classes::GRID_BOX, 0, super::campaign::functions::YES, "grid class"),
+        Point::method(classes::WINDOW, GuiWindow::FIND_GRID, 0x1548480, "grid lookup"),
+        Point::method(classes::GRID_ENTRY, 0, grid::DELETE.rva(), "destroy grid row"),
+        Point::keep(grid::CREATE, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20 48", "Create a grid entry"),
+        Point::keep(grid::ADD, "48 83 ec 38 33 c0 45 0f b6 d0 4c 8b da 48 89 44", "Attach and lay out a grid entry"),
+        Point::keep(grid::CLEAR, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 33 ff 48", "Destroy grid entries"),
+        Point::keep(grid::DELETE, "48 89 5c 24 08 57 48 83 ec 20 8b fa 48 8b d9 48", "Delete an unattached generic grid entry"),
+        Point::keep(0x115dd5a, "48 8b 98 b8 01 00 00", "Find a grid by name").uses(&[GuiWindow::FIND_GRID]),
+        Point::keep(0x115de71, "b9 18 00 00 00", "Generic grid entry size").uses(&[grid::SIZE]),
+        Point::keep(0x158ef7b, "48 89 43 10", "Grid entry window").uses(&[grid::ROOT]),
+        Point::keep(0x158ef1f, "48 8d 05 02 37 7d 00", "Generic grid entry class").uses(&[classes::GRID_ENTRY]),
+        Point::keep(0xf4cfbf, "48 8b 89 90 01 00 00 48 8b 83 98 01 00 00", "Grid entries").uses(&[grid::ENTRIES, grid::END]),
+        Point::keep(0x10600a8, "4c 8b 81 b8 01 00 00", "Find the teaching grid").uses(&[GuiWindow::FIND_GRID]),
+        Point::keep(grid::ADD_AT, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20", "Add an entry at an explicit grid slot"),
+        Point::keep(0x116a4e9, "ba 18 00 00 00", "Grid entry size").uses(&[grid::SIZE]),
+        Point::keep(0x163cd07, "48 8d 05 02 7c 76 00", "Overlapping box class").uses(&[classes::OVERLAPPING_BOX]),
+        Point::keep(0x115c46e, "ff 90 e8 00 00 00", "Overlapping elements by name").uses(&[GuiWindow::FIND_OVERLAPPING_BOX]),
+        Point::keep(0x115c49e, "ff 92 78 02 00 00", "Clear overlapping elements").uses(&[overlapping::CLEAR]),
+        Point::keep(0x115c58c, "48 8b b8 60 02 00 00", "Attach overlapping element").uses(&[overlapping::ADD]),
+        Point::keep(0x163d7b4, "48 8b 81 f0 00 00 00 48 81 c1 f0 00 00 00 ff 50 58 48 8b 18", "Overlapping entry signal").uses(&[overlapping::ENTRIES]),
+        Point::keep(0x163d801, "48 8b 43 10", "Next overlapping entry").uses(&[overlapping::NEXT]),
+        Point::method(classes::OVERLAPPING_BOX, overlapping::ADD, 0x163d9e0, "Add a window holder"),
+        Point::method(classes::OVERLAPPING_BOX, overlapping::CLEAR, 0x163d790, "Delete overlapping window holders"),
+        Point::keep(0xfc4bb2, "ff 90 e8 00 00 00", "Find overlapping elements by name").uses(&[GuiWindow::FIND_OVERLAPPING_BOX]),
+        Point::keep(0xfc4be0, "ff 92 78 02 00 00", "Clear overlapping elements").uses(&[overlapping::CLEAR]),
+        Point::keep(0xfc4f1a, "41 b0 01 49 8b d4 48 8b ce ff 90 60 02 00 00", "Append an ordinary row to overlapping elements").uses(&[overlapping::ADD]),
+        Point::keep(0x163ce5ausize, "48 8d 05 af 7a 76 00 48 8b d9 48 89 01", "Overlapping box class").uses(&[classes::OVERLAPPING_BOX]),
+        Point::keep(0xfa6f70usize, "ff 90 e8 00 00 00", "Find overlapping idea icons").uses(&[GuiWindow::FIND_OVERLAPPING_BOX]),
+        Point::keep(0xfa7e49usize, "ff 90 60 02 00 00", "Add an idea icon").uses(&[overlapping::ADD]),
+        Point::keep(0x1014e62usize, "ff 92 78 02 00 00", "Clear the institution icons").uses(&[overlapping::CLEAR]),
+        Point::keep(0x836030usize, "48 81 c1 f0 00 00 00 48 8b 01 48 ff 60 58", "Read entries in an overlapping box").uses(&[overlapping::ENTRIES, overlapping::CONTENTS]),
+        Point::keep(
+            EMPTY_TOOLTIP,
+            "33 c0 48 c7 41 18 0f 00 00 00 48 89 01 48 89 41 10 48 89 41 20 48 89 41 30 48 89 41 44 48 8b c1 48 c7 41 38 0f 00 00 00 c7 41 40 01 00 00 01 c3",
+            "Initialize an empty page tooltip",
+        ),
         Point::keep(0x15464b0, "49 8b 86 30 0a 00 00 49 8d 4e 30 48 89 88 18 01 00 00", "window container GUI owner").uses(&[GuiWindow::NODE, GuiWindow::GUI, GuiTextRenderer::OWNER]),
         Point::keep(0x14dd098, "49 8d 9e 10 01 00 00", "first GUI scene root").uses(&[GuiScene::ROOT]),
         Point::keep(0x831005usize, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[super::InGameIdler::EVENTS]),

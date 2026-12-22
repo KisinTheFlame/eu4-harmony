@@ -58,6 +58,46 @@ fn debase(m: &Memory, c: Country, n: i32) -> GResult<Offer> {
     let tooltip = lines(&[&loc(m, "CV_DEBASE_CURRENCY")?, &description])?;
     Ok(Offer { enabled: may_debase(m, c, n)?, tooltip, command: Command::Debase(n) })
 }
+#[derive(Clone, Copy)]
+enum Total {
+    Income,
+    Expenses,
+    Balance,
+}
+
+// The page rounds expenses before formatting. Income and balance truncate
+// the third decimal, and the balance alone has an explicit positive sign.
+fn total_text(kind: Total, raw: i32) -> GResult<GameText> {
+    let balance = matches!(kind, Total::Balance);
+    let expense = matches!(kind, Total::Expenses);
+    let compact = balance && raw.unsigned_abs() >= 1_000_000;
+    let value = if compact {
+        raw / 1000
+    } else if expense {
+        let n = raw.wrapping_add(raw.signum() * 5);
+        n - n % 10
+    } else {
+        raw
+    };
+    let color = if value == 0 {
+        b'Y'
+    } else if (value > 0) != expense {
+        b'G'
+    } else {
+        b'R'
+    };
+    let sign = if value < 0 {
+        "-"
+    } else if balance {
+        "+"
+    } else {
+        ""
+    };
+    let n = value.unsigned_abs();
+    let suffix = if compact { "k" } else { "" };
+    let digits = format!("{sign}{}.{:02}{suffix}", n / 1000, n / 10 % 100);
+    text([&[0xa7, color][..], digits.as_bytes(), b"\xa7!"].concat())
+}
 fn money(value: i64) -> GResult<GameText> {
     text(format!("{:.2}", value as f64 / 1000.))
 }
@@ -236,7 +276,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
         let until = crate::domain::date_text(m, m.i32(c.addr() + economy::RUIN_BLOCKED_UNTIL)?)?;
         format_text(m, c"NO_NATION_RUINING_LOANS", &[(c"DATE", until.as_bytes()), (c"OPTION", loc(m, "FE_BLOCK_NATION_RUINING")?.as_bytes())])?
     } else {
-        lines(&[&loc(m, "TAKE_LOAN")?, &size])?
+        format_text(m, c"TAKE_BANK_LOAN", &[(c"AMOUNT", size.as_bytes())])?
     };
     let take = Offer { enabled: can & 255 != 0 && !blocked, tooltip, command: Command::TakeLoan };
     let (can, why) = game_string::written(m, |out| economy::MAY_GO_BANKRUPT.call(m, [c.addr(), out]))?;
@@ -266,12 +306,12 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
         confirm: loc(m, "CONFIRM")?,
         income: rows(if income[12].1 == 0 { &income[..12] } else { &income })?,
         expenses: rows(&expenses)?,
-        income_total: money(inc)?,
-        expense_total: money(exp)?,
-        balance: money(inc - exp)?,
+        income_total: total_text(Total::Income, inc as i32)?,
+        expense_total: total_text(Total::Expenses, exp as i32)?,
+        balance: total_text(Total::Balance, (inc - exp) as i32)?,
         war_exhaustion: money(m.i32(c.addr() + WAR_EXHAUSTION)?.into())?,
         treasury: money(cash)?,
-        loan_size: size,
+        loan_size: format_text(m, c"TAKE_LOAN_SUM", &[(c"SUM", size.as_bytes())])?,
         inflation_history,
         inflation_trend: trend(rate),
         inflation_tooltip: lines(&[&inflation, &text(breakdown)?])?,
@@ -300,6 +340,19 @@ fn trend(monthly: i32) -> i32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn totals_keep_native_colors_signs_and_decimal_rules() {
+        for (kind, raw, want) in [
+            (Total::Income, 12999, b"\xa7G12.99\xa7!".as_slice()),
+            (Total::Expenses, 12995, b"\xa7R13.00\xa7!"),
+            (Total::Expenses, 4, b"\xa7Y0.00\xa7!"),
+            (Total::Balance, 0, b"\xa7Y+0.00\xa7!"),
+            (Total::Balance, -12999, b"\xa7R-12.99\xa7!"),
+            (Total::Balance, 1_001_999, b"\xa7G+1.00k\xa7!"),
+        ] {
+            assert_eq!(total_text(kind, raw).unwrap().as_bytes(), want);
+        }
+    }
     #[test]
     fn trend_compares_annual_change_to_one_percentage_point() {
         assert_eq!([-84, -83, 0, 83, 84].map(trend), [1, 2, 3, 4, 5]);

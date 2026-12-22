@@ -14,9 +14,9 @@ use eu4_harmony_core_native::objects::{
         globals::WORLD,
     },
     world::scope,
-    Application, Camera, InGameIdler, World,
+    Application, Camera, GuiWindow, InGameIdler, World,
 };
-use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
@@ -113,6 +113,7 @@ impl DeferredLog {
 fn is_live_for_replay(d: &Deferred, idx: usize, last_flag_models: &HashMap<(usize, usize), usize>, live: LiveTargets) -> bool {
     match *d {
         // These requests validate the receiver again immediately before dispatch.
+        Deferred::TradeEnvoys { idler } => idler != 0 && idler == live.idler,
         Deferred::Minimap(_) | Deferred::LedgerRefresh { .. } => true,
         Deferred::MapText { idler, .. } | Deferred::MapMode { idler, .. } => idler == live.idler,
         Deferred::OwnerTold { map, .. } | Deferred::PortModel { map, .. } => map == live.map,
@@ -252,8 +253,59 @@ impl<T> DeferredLog<T> {
 
 mod minimap;
 
+const TRADE_VIEW: GameFunction<1> = GameFunction::at(0x802590);
+const TRADE_ENVOYS: GameFunction<1> = GameFunction::at(0x13d6120);
+
+// These command tails only refresh the interface. The next publication
+// refreshes country pages. The separate trade view still owns its envoy list,
+// so replay that update with exclusive world access before native GUI work.
+macro_rules! command_refresh {
+    ($name:ident,$from:ident,$to:ident,$native:literal,$done:literal,$trade:literal) => {
+        mid_hook! {
+            $name(ctx) -> Native = $native, Done = $done => {
+                let m = eu4_harmony_core_native::hooked_memory();
+                let idler = m.ptr(ctx.$from + World::MAP_MANAGER).unwrap_or_default();
+                if deferring() && super::panels::uses_ordered_inputs() {
+                    if $trade && idler != 0 {
+                        defer(Deferred::TradeEnvoys { idler });
+                    }
+                    return Exit::Done;
+                }
+                ctx.$to = idler;
+                Exit::Native
+            }
+        }
+    };
+}
+command_refresh!(SEND_MERCHANT, rdx, rcx, 0x27437c, 0x2743b9, true);
+command_refresh!(RECALL_MERCHANT, rcx, rcx, 0x274995, 0x2749d2, true);
+command_refresh!(SUBJECT_UPDATE, rax, rbx, 0xaf3b14, 0xaf3b5c, false);
+command_refresh!(REFORM_UPDATE, rax, rbx, 0x2c09f9, 0x2c0a0e, false);
+
+fn refresh_trade_envoys(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+    let view = TRADE_VIEW.call(m, [idler])?;
+    if view != 0 {
+        let root = m.ptr(view + super::panels::ROOT)?;
+        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
+            TRADE_ENVOYS.call(m, [view])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::mid_hook(0x274375, "48 8b 8a 00 1e 00 00", "Defer the envoy list after sending a merchant", &SEND_MERCHANT).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0x27498e, "48 8b 89 00 1e 00 00", "Defer the envoy list after recalling a merchant", &RECALL_MERCHANT).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0xaf3b0d, "48 8b 98 00 1e 00 00", "Publish subject interaction results without inspecting the page", &SUBJECT_UPDATE).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0x2c09f2, "48 8b 98 00 1e 00 00", "Publish reform results without inspecting country tabs", &REFORM_UPDATE).uses(&[World::MAP_MANAGER]),
+        Point::keep(TRADE_VIEW, "48 8b 81 28 12 00 00 c3", "Trade view of the in-game idler"),
+        Point::keep(0x27438a, "48 8b 88 a0 00 00 00 80 b9 f5 00 00 00 00", "Check the trade view before refreshing envoys").uses(&[super::panels::ROOT, GuiWindow::OPEN]),
+        Point::keep(TRADE_ENVOYS, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Refresh the trade view envoy list"),
+        Point::keep(0x2743b9, "48 8b 5c 24 38 48 8b 74 24 40", "Return after sending a merchant"),
+        Point::keep(0x2749d2, "48 8b 5c 24 30 48 8b 74 24 38", "Return after recalling a merchant"),
+        Point::keep(0xaf3b5c, "48 83 c4 20 5b c3", "Return after the subject interaction"),
+        Point::keep(0x2c0a0e, "48 8b 5d 37 48 85 db", "Release the government reform scope"),
         Point::replace(
             MESH_LET_GO,
             "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18",
@@ -399,7 +451,15 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
 
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
 pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
-    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32), super::canals::GUARDED, minimap::GUARDED]
+    &[
+        (SAVE_POST_UI as u32, SAVE_POST_SKIP as u32),
+        (0x274375, 0x2743b9),
+        (0x27498e, 0x2749d2),
+        (0xaf3b0d, 0xaf3b5c),
+        (0x2c09f2, 0x2c0a0e),
+        super::canals::GUARDED,
+        minimap::GUARDED,
+    ]
 }
 
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
@@ -715,6 +775,7 @@ enum Deferred {
     DailyRefresh { interface: usize },
     MonthlyRefresh { interface: usize },
     LedgerRefresh { idler: usize },
+    TradeEnvoys { idler: usize },
     OwnerTold { map: usize, province: i32 },
     ProvinceNames { map: usize },
     Minimap(minimap::Request),
@@ -1243,6 +1304,13 @@ impl ReplayTarget for NativeReplay<'_> {
             Deferred::MonthlyRefresh { interface: of } => unsafe {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
+            Deferred::TradeEnvoys { idler } => {
+                if is_current_idler(m, idler) {
+                    if let Err(e) = refresh_trade_envoys(m, idler) {
+                        log_once!("drawing: trade envoy refresh failed: {e}");
+                    }
+                }
+            }
             Deferred::LedgerRefresh { idler } if is_current_idler(m, idler) => unsafe {
                 let refresh: unsafe extern "C" fn(usize) = LEDGER_REFRESH_HOOK.original();
                 refresh(idler);
@@ -1688,6 +1756,7 @@ mod tests {
                 Deferred::ProvinceNames { map } => format!("names:{map:#x}"),
                 Deferred::Minimap(_) => "minimap".into(),
                 Deferred::LedgerRefresh { .. } => "ledger".into(),
+                Deferred::TradeEnvoys { .. } => "trade".into(),
                 Deferred::MapMode { mode, .. } => format!("map_mode:{mode}"),
                 Deferred::PortModel { entry, .. } => format!("port:{entry:#x}"),
                 Deferred::FlagModel { entry, owner_index, .. } => format!("flag:{entry:#x}:{owner_index}"),

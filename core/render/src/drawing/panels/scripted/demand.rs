@@ -133,6 +133,7 @@ fn reproject_one(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) -
         return Some(false);
     }
     if !displayed_open(host.addr(), m.u8(host.addr() + GuiWindow::OPEN).unwrap_or(0) != 0) {
+        expire_bindings(host);
         return Some(false);
     }
     match project(m, host, &entry, lease) {

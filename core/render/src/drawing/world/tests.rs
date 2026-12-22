@@ -385,6 +385,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 session_sender: OBSERVE_SENDER,
                 actor_country: Some(HAB),
                 war_taxes: Some(sample_war_taxes(HAB, false)),
+                country_tabs: None,
                 economy_sliders: EconomySliders::default(),
             })?;
             Ok(())

@@ -111,7 +111,7 @@ pub(super) fn projection_ready(idler: usize) -> bool {
         }) == Some(true)
 }
 
-/// Force the next GUI pass to reproject after device resources are lost.
+/// Force the next GUI pass to reproject after navigation or device resource loss.
 pub(super) fn invalidate_projection() {
     LAST_PROJECTED_SEQ.set(None);
 }
@@ -318,7 +318,11 @@ impl GuiPassGuard {
                 invalidate_projection();
                 return;
             }
-            if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
+            if LAST_PROJECTED_SEQ.get() == Some(lease.sequence())
+                && LAST_PROJECTED_ROOT.get() == Some(root)
+                && LAST_PROJECTED_IDLER.get() == projected_idler
+                && !super::development::maintenance_changed(m, projected_idler)
+            {
                 return;
             }
             if projection::pages(m, projected_idler, lease, || generation == GENERATION.get() && !lease.is_revoked()) {

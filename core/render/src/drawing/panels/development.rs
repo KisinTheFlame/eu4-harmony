@@ -65,6 +65,7 @@ struct Local {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Confirmation {
     Debase(i32),
+    TakeLoan,
     Bankruptcy,
     Abandon(i32),
 }
@@ -129,10 +130,12 @@ impl Sample {
 struct State {
     root: usize,
     page: usize,
+    context: Option<super::PublicationRoot>,
     actor: Option<Tag>,
     local: Local,
     visible: bool,
     preview: Option<Preview>,
+    detail: PageDemands<()>,
     sample: Option<Sample>,
     chart: Option<(usize, Vec<i32>)>,
     rows: rows::Rows,
@@ -140,13 +143,37 @@ struct State {
     receivers: BTreeMap<DisplayedObjectId, Receiver>,
 }
 impl State {
-    fn hide(&mut self, kind: Page) {
+    // Keep the ordinary budget registered while pricing a drag. The next
+    // publication may already contain the committed settings when the user
+    // returns. Closing the idea picker also needs its ordinary page back.
+    fn answer<'a>(&self, kind: Page, lease: &'a PublicationLease<'_>) -> Result<Option<&'a ResolvedDemand>> {
+        let base = match kind {
+            Page::Economy => Query::Economy { preview: None },
+            Page::Ideas => Query::Ideas { picker: false },
+            Page::Technology => Query::Technology,
+        };
+        let query = kind.query(self);
+        let detailed = query != base;
+        DEMANDS.request(kind, lease.root(), key(base)).map_err(|e| format!("country demand failed: {e:?}"))?;
+        if detailed {
+            self.detail.request((), lease.root(), key(query)).map_err(|e| format!("country detail demand failed: {e:?}"))?;
+            if let Some(answer) = self.detail.read(&(), lease) {
+                return Ok(Some(answer));
+            }
+            if kind == Page::Ideas {
+                return Ok(None);
+            }
+        } else {
+            self.detail.reset();
+        }
+        Ok(DEMANDS.read(&kind, lease))
+    }
+
+    fn hide(&mut self) {
         if self.visible {
-            DEMANDS.remove(&kind);
             tooltips::retire_host(HostWindowId::from_addr(self.root));
             self.receivers.clear();
             self.local = Local::default();
-            self.preview = None;
             self.sample = None;
             self.visible = false;
         }
@@ -233,22 +260,24 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
         return Ok(());
     }
     let mut state = PAGES.with_borrow_mut(|p| p.remove(&kind)).unwrap_or_default();
-    if state.root != root || state.page != page {
-        state.hide(kind);
-        state = State { root, page, ..Default::default() };
+    let new_host = state.root != root || !state.context.is_some_and(|c| c.same_context(&lease.root()));
+    if new_host {
+        if state.root != 0 {
+            state.hide();
+            DEMANDS.remove(&kind);
+        }
+        state = State { root, context: Some(lease.root()), actor: Some(actor), ..Default::default() };
     }
-    if state.actor != Some(actor) {
-        state.hide(kind);
-        state.actor = Some(actor)
-    }
-    let first = !state.visible;
+    state.page = page;
     state.visible = true;
     let result = (|| {
         let widgets = WidgetPass::new(m, &current);
         state.rows.begin();
         let mut expenses = Vec::new();
         if kind == Page::Economy {
-            let seed = first || pricing == Some(Pricing::Seed);
+            // Pricing seeds the simulation. Only new controls or a new
+            // viewer seed the thumb positions (including on a held day).
+            let seed = new_host;
             let settings = lease.player().economy_sliders;
             expenses = project::maintenance(&widgets, &mut state, settings, seed)?;
             let sample = Sample { controls: sliders::read_control_slots(m, page)?, sliders: sliders::read_slider_values(m, page)? };
@@ -262,9 +291,7 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
             state.sample = Some(sample);
             state.preview = (sample.controls.all_present() && sample.sliders != settings).then(|| sample.sliders.into());
         }
-        let query = kind.query(&state);
-        DEMANDS.request(kind, lease.root(), key(query)).map_err(|e| format!("country demand failed: {e:?}"))?;
-        let Some(ResolvedDemand::Development(snapshot)) = DEMANDS.read(&kind, lease) else {
+        let Some(ResolvedDemand::Development(snapshot)) = state.answer(kind, lease)? else {
             state.receivers.clear();
             tooltips::retire_host(HostWindowId::from_addr(root));
             widgets.refresh_scripted_host(root, actor, actor)?;
@@ -294,7 +321,8 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
     if current() {
         PAGES.with_borrow_mut(|p| p.insert(kind, state));
     } else {
-        state.hide(kind)
+        state.hide();
+        DEMANDS.remove(&kind);
     }
     result
 }
@@ -305,6 +333,9 @@ fn refresh(kind: Page, page: usize, pricing: Option<Pricing>) {
     }
     let m = hooked_memory();
     let _pass = GuiPassGuard::enter(&m, None);
+    if !m.ptr(page + ROOT).is_ok_and(|root| super::displayed_open(root, true)) {
+        return;
+    }
     super::with_active_lease(|lease| {
         if let Err(error) = show(&m, kind, page, lease, &|| true, pricing) {
             eu4_harmony_core_base::log_once!("drawing: country page refresh failed: {error}");
@@ -316,11 +347,32 @@ pub(super) fn pricing(page: usize, step: Pricing) {
     refresh(Page::Economy, page, Some(step))
 }
 
+// A drag can move a thumb between GUI passes without a native balance
+// callback or a new publication. Recheck only the currently displayed page.
+pub(super) fn maintenance_changed(m: &Memory, idler: usize) -> bool {
+    if idler == 0 || BUSY.get() || sliders::applying_writeback() {
+        return false;
+    }
+    let Some((page, root, previous)) = PAGES.with_borrow(|pages| {
+        let state = pages.get(&Page::Economy).filter(|s| s.visible)?;
+        Some((state.page, state.root, state.sample?))
+    }) else {
+        return false;
+    };
+    if economy::page0(m, idler) != Ok(page) || m.ptr(page + ROOT) != Ok(root) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+        return true;
+    }
+    sliders::read_control_slots(m, page) != Ok(previous.controls) || sliders::read_slider_values(m, page) != Ok(previous.sliders)
+}
+
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     if !super::uses_ordered_inputs() || !super::on_gui_thread() || BUSY.get() {
         return valid();
     }
-    let Ok(first) = super::pages(m, idler) else { return valid() };
+    let Ok(first) = super::pages(m, idler) else {
+        reset();
+        return valid();
+    };
     for kind in [Page::Economy, Page::Technology, Page::Ideas] {
         if !valid() {
             return false;
@@ -330,7 +382,11 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
             PAGES.with_borrow_mut(|pages| {
                 if let Some(state) = pages.get_mut(&kind) {
-                    state.hide(kind)
+                    state.hide();
+                    if state.root != root || m.u8(root + GuiWindow::DEAD) != Ok(0) || !state.context.is_some_and(|c| c.same_context(&lease.root())) {
+                        DEMANDS.remove(&kind);
+                        pages.remove(&kind);
+                    }
                 }
             });
             continue;
@@ -385,7 +441,6 @@ replace_hook! {
 
 // A missing or expired published hover must not fall back to a live
 // country read. The native return buffer also includes placement flags.
-const EMPTY_TOOLTIP: GameFunction<1> = GameFunction::at(0x8daa0);
 macro_rules! hover_hook {
     ($hook:ident) => {
         replace_hook! {
@@ -393,9 +448,7 @@ macro_rules! hover_hook {
                 if !super::uses_ordered_inputs() {
                     return Replace::Original;
                 }
-                let m = hooked_memory();
-                let _ = EMPTY_TOOLTIP.call(&m, [ctx.rdx]);
-                ctx.rax = ctx.rdx;
+                ctx.rax = super::tooltips::empty(ctx.rdx);
                 Replace::Return
             }
         }
@@ -407,11 +460,6 @@ hover_hook!(ECONOMY_HOVER);
 
 pub(super) fn points() -> Vec<Point> {
     let mut p = vec![
-        Point::keep(
-            EMPTY_TOOLTIP,
-            "33 c0 48 c7 41 18 0f 00 00 00 48 89 01 48 89 41 10 48 89 41 20 48 89 41 30 48 89 41 44 48 8b c1 48 c7 41 38 0f 00 00 00 c7 41 40 01 00 00 01 c3",
-            "Initialize an empty page tooltip",
-        ),
         Point::keep(0x10146deusize, "48 8d 05 4b a1 d3 00 48 89 07", "Technology page class").uses(&[TECHNOLOGY]),
         Point::keep(0xfa631cusize, "48 8d 05 75 0b da 00 48 89 06", "Ideas page class").uses(&[IDEAS]),
         Point::keep(0x1015105usize, "ff 90 80 02 00 00", "Show technology on tab switch").uses(&[OPEN]),

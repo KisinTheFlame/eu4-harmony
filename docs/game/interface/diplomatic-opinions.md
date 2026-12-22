@@ -135,6 +135,15 @@ can hide and show its row windows during a refresh. Check for
 
 ## Ownership in Harmony
 
+With ordered input, the [simulation](../../../core/world/src/domain/foreign/countries.rs)
+captures both opinion values and filter data for each candidate. The
+[diplomacy page](../../../core/render/src/drawing/panels/foreign/diplomacy.rs)
+builds its rows from that publication.
+
+### Former native refresh path
+
+The following describes the row sampling removed in `9ced902b`.
+
 At each [scheduled refresh](frame-lifecycle.md#page-values-during-a-native-refresh)
 the OS main thread reads the target, normalized query and filter. It
 samples discovery, localized names, filter records and both opinion
@@ -142,8 +151,7 @@ values again, even within the same frame. The selected country's
 opinion vector supplies one whole column. Only filter 3 requires a
 separate military access check for each eligible country.
 
-The [main thread](../../../core/render/src/drawing/ui/opinions/native.rs)
-reuses the last [country table](../../../core/render/src/drawing/ui/opinions/rows.rs)
+The main thread reuses the last country table
 only when the fresh country data matches. The table holds search keys,
 filter membership, formatted columns and sort ranks. An edit or filter
 change can reuse the table while computing a new selection, including
@@ -152,7 +160,7 @@ The last selection also remains valid if the table, normalized query,
 filter and any access results match in the current generation. A nested
 refresh retires the outer row cursor and takes the native path.
 
-The [row cursor](../../../core/render/src/drawing/ui/opinions/native.rs) at
+The row cursor at
 `0xefc230` checks the viewer (`0xefc182`), target and remaining span
 (`0xefc209`, cursor at `[rbp-0x79]`, end at `[rbp-0x11]`). It skips to
 the next selected ordinal and puts its full tag in native scratch storage

@@ -159,6 +159,15 @@ The same acceptance method is called at `0x1289ad8` from the offer window. That 
 | Rename a province by command or script | The command `0x2a6440` and effect `0x66a620` clear `+0x704` in the graphical map entry for an in-range index before the [name mesh rebuild](../interface/font-textures.md) at `0x2a64c6` and `0x66a99a`. On a local owner match, idler slot `+0x340` (`0x817e30`) checks a window at `+0x1418` and can call `0x12905f0`. The effect also reaches the [visible province check](../interface/frame-lifecycle.md#panel-reads-before-a-crossing) through `0x139bff0`. |
 | Rename a country | `set_country_name` (`0x2aff50`) marks the graphical map at `+0x25a0` if present, requests color refreshes for modes 0 and 1 via `0x6ea0b0`, and directly stores one at `GUI manager+0x518` at `0x2b016e`. `0x10b4f00` clears this byte after input dispatch. Its full meaning remains open. |
 
+On the simulation thread with ordered input, the subject command skips
+the page check at `0xaf3b0d` and returns through `0xaf3b5c`. Government reform
+skips the country tab refresh at `0x2c09f2` but resumes scope destruction at
+`0x2c0a0e`. Both pages consume the resulting publication. The merchant
+commands defer the separate trade view update at `0x274375` and `0x27498e`,
+after checking the local tag, returning through `0x2743b9` and `0x2749d2`
+respectively. The main thread checks the current idler
+and the open window before rebuilding the envoy list during deferred replay.
+
 The spending commands execute through slot `+0x48`. At `0x5d988a`
 the army and fleet command reads the tag at `command+0x50`. The sequence
 at `0x5d98a7` takes both settings from `+0x58/+0x5c` without clamping.

@@ -119,6 +119,7 @@ struct Binding {
 }
 #[derive(Default)]
 struct Display {
+    state: State,
     owner: Option<(HostWindowId, PublicationRoot)>,
     buttons: BTreeMap<DisplayedObjectId, Binding>,
     lists: BTreeMap<usize, ManagedList<usize>>,
@@ -127,19 +128,28 @@ struct Display {
     external: Option<usize>,
 }
 impl Display {
-    fn retire(&mut self, m: &Memory) {
-        if let Some((host, _)) = self.owner.take() {
-            DEMANDS.remove(&host);
+    fn hide(&mut self, m: &Memory, live: bool) {
+        self.buttons.clear();
+        self.state.menu = Menu::Closed;
+        self.state.pending = None;
+        if let Some((host, _)) = self.owner {
             tooltips::retire_host(host);
         }
-        self.buttons.clear();
-        self.templates.clear();
-        self.children.clear();
         if let Some(window) = self.external.take() {
-            let _ = WidgetPass::new(m, &|| true).window(window, false);
+            if live && m.u8(window + GuiWindow::DEAD) == Ok(0) {
+                let _ = WidgetPass::new(m, &panels::on_gui_thread).window(window, false);
+            }
         }
-        for (_, mut list) in std::mem::take(&mut self.lists) {
-            let _ = list.retire(m);
+    }
+    fn retire(&mut self, m: &Memory, live: bool) {
+        self.hide(m, live);
+        if let Some((host, _)) = self.owner.take() {
+            DEMANDS.remove(&host);
+        }
+        if live {
+            for list in self.lists.values_mut() {
+                let _ = list.retire(m);
+            }
         }
     }
     fn retire_children(&mut self, m: &Memory, roots: &[usize]) {
@@ -154,17 +164,16 @@ impl Display {
 }
 static DEMANDS: PageDemands = PageDemands::new();
 thread_local! {
-    static DISPLAY: RefCell<Display> = RefCell::new(Display::default());
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    static DISPLAYS: RefCell<BTreeMap<usize,Display>>=const{RefCell::new(BTreeMap::new())};
 }
 pub(super) fn reset() {
     DEMANDS.reset();
     if panels::on_gui_thread() {
-        let mut display = DISPLAY.take();
-        if display.owner.is_some() {
-            display.retire(&eu4_harmony_core_native::hooked_memory());
+        for mut display in DISPLAYS.take().into_values() {
+            let m = eu4_harmony_core_native::hooked_memory();
+            let live = display.owner.is_some_and(|(host, _)| m.u8(host.addr() + GuiWindow::DEAD) == Ok(0));
+            display.retire(&m, live);
         }
-        STATE.take();
         rows::reset();
     }
 }
@@ -207,9 +216,14 @@ impl View<'_> {
             let mut b = Binding { intent: intent.clone(), _local: None, _order: None };
             match intent {
                 Intent::Local(local) => {
+                    let host = self.host;
                     b._local = Some(
                         local_actions::register(self.host, key, move |_, _| {
-                            STATE.with_borrow_mut(|s| s.apply(local));
+                            DISPLAYS.with_borrow_mut(|pages| {
+                                if let Some(d) = pages.values_mut().find(|d| d.owner.is_some_and(|(h, _)| h == host)) {
+                                    d.state.apply(local)
+                                }
+                            });
                             Ok(ApplyOutcome::Rebuild)
                         })
                         .ok_or("cannot register governance control")?,
@@ -283,41 +297,52 @@ struct Selection {
     page: usize,
     root: usize,
 }
-fn selected(m: &Memory, idler: usize) -> Option<Selection> {
+fn class(query: Query) -> usize {
+    match query {
+        Query::Court => hooks::COURT,
+        Query::Government => eu4_harmony_core_native::objects::gui::classes::GOVERNMENT_VIEW,
+        Query::Estates => hooks::ESTATES,
+        Query::Empty => unreachable!(),
+    }
+}
+fn lookup(m: &Memory, idler: usize, index: usize) -> Option<Selection> {
     let first = panels::pages(m, idler).ok()?;
-    let index = m.u32(idler + panels::CURRENT).ok()? as usize;
     let query = query(index)?;
     let page = m.ptr(first + 8 * index).ok()?;
-    if page == 0 {
+    if page == 0 || m.ptr(page).ok() != Some(m.at(class(query))) {
         return None;
     }
     let root = m.ptr(page + panels::ROOT).ok()?;
-    if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !panels::visible(root + GuiWindow::GUI).unwrap_or_else(|| m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+    if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) {
         return None;
     }
     Some(Selection { query, page, root })
 }
 
-fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, display: &mut Display) -> Result<()> {
-    let selected = selected(m, idler);
+fn selected(m: &Memory, idler: usize) -> Option<Selection> {
+    [2, 3, 13].into_iter().filter_map(|index| lookup(m, idler, index)).find(|s| panels::displayed_open(s.root, m.u8(s.root + GuiWindow::OPEN) == Ok(1)))
+}
+
+fn project(
+    m: &Memory,
+    idler: usize,
+    lease: &PublicationLease<'_>,
+    valid: &dyn Fn() -> bool,
+    display: &mut Display,
+    selection: Selection,
+    viewer: Tag,
+) -> Result<()> {
+    let Selection { query: q, page, root } = selection;
     let context = lease.root();
-    let active = selected.zip(context.viewer.acting_country());
-    if let Some((host, old)) = display.owner {
-        if !active.is_some_and(|(selection, _)| host.addr() == selection.root && old.same_context(&context)) {
-            display.retire(m);
-            STATE.take();
-        }
-    }
-    let Some((Selection { query: q, page, root }, viewer)) = active else {
-        return Ok(());
-    };
     let host = HostWindowId::from_addr(root);
     display.owner = Some((host, context));
     DEMANDS.request(host, context, key(q)).map_err(|_| "governance demand refused")?;
     let Some(ResolvedDemand::Governance(snapshot)) = DEMANDS.read(&host, lease) else {
+        display.buttons.clear();
+        tooltips::retire_host(host);
         return Ok(());
     };
-    let live = || valid() && self::selected(m, idler) == selected;
+    let live = || valid() && self::selected(m, idler) == Some(selection);
     let mut view = View {
         widgets: WidgetPass::new(m, &live),
         host,
@@ -325,8 +350,8 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
         manager: GuiManager::current(m)?.ok_or("missing GUI manager")?,
         tips: BTreeMap::new(),
         old: std::mem::take(&mut display.buttons),
+        state: display.state,
         display,
-        state: STATE.with_borrow(|s| *s),
     };
     match snapshot.as_ref() {
         Snapshot::Court(values) => view.court(root, values)?,
@@ -344,16 +369,43 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     if !valid() || !panels::uses_ordered_inputs() {
         return valid();
     }
-    // Keep row ownership even if a setter interrupts the pass. Invalidate
-    // partial input bindings before another signal can reach the page.
-    let mut display = DISPLAY.take();
-    let success = project(m, idler, lease, valid, &mut display).is_ok() && valid();
-    if !success {
-        display.buttons.clear();
-        if let Some((host, _)) = display.owner {
-            tooltips::retire_host(host);
+    let active = selected(m, idler);
+    let mut success = true;
+    for index in [2, 3, 13] {
+        if !valid() {
+            return false;
         }
+        let current = lookup(m, idler, index);
+        let mut previous = DISPLAYS.with_borrow_mut(|pages| pages.remove(&index));
+        if let Some(d) = previous.as_mut() {
+            if let Some((host, context)) = d.owner {
+                let live = current.is_some_and(|s| s.root == host.addr());
+                if !live || !context.same_context(&lease.root()) {
+                    d.retire(m, live);
+                    previous = None;
+                }
+            }
+        }
+        let mut display = if let Some((selection, viewer)) = current.filter(|s| Some(*s) == active).zip(lease.root().viewer.acting_country()) {
+            let mut d = previous.unwrap_or_default();
+            if let Err(error) = project(m, idler, lease, valid, &mut d, selection, viewer) {
+                log_once!("drawing: governance projection failed: {error}");
+                d.buttons.clear();
+                tooltips::retire_host(HostWindowId::from_addr(selection.root));
+                success = false;
+            }
+            d
+        } else if let Some(mut d) = previous {
+            d.hide(m, true);
+            d
+        } else {
+            continue;
+        };
+        if !valid() {
+            display.retire(m, false);
+            return false;
+        }
+        DISPLAYS.with_borrow_mut(|pages| pages.insert(index, display));
     }
-    DISPLAY.set(display);
-    success
+    success && valid()
 }

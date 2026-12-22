@@ -77,8 +77,8 @@ No single save supplied all three counts.
 Total storage is 277,632 bytes (271.125 KiB). A dense
 [opinion table](../game/program/world-storage.md#tables-for-pairs-of-countries)
 alone would hold `2T²` bytes (3,808,800). Names, variable-length lists and
-rule evaluation are excluded. For example, the [access filter](../../core/render/src/drawing/ui/opinions/capture.rs)
-can call the game for each visible candidate. [Culture development](../../core/render/src/drawing/ui/culture/development.rs)
+rule evaluation are excluded. For example, the [access filter](../game/interface/diplomatic-opinions.md)
+can call the game for each visible candidate. [Culture development](../game/interface/government-cultures.md)
 uses three getters per contributing province to include tribal development.
 
 ### Memory timing outside the game

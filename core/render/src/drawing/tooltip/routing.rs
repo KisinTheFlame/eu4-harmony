@@ -7,7 +7,6 @@ use super::{
 use crate::drawing::{
     panels::{self, scripted, DisplayedObjectId, GuiPassGuard, HostWindowId},
     publication::*,
-    SPEED_UP,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -15,7 +14,6 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{campaign::Tag, gui::classes, GuiButton, GuiElement},
     points::{GameFunction, Point},
-    speed_up,
 };
 
 use std::cell::Cell;
@@ -328,7 +326,7 @@ fn write_answer(m: &Memory, out: usize, answer: Option<HoverRouteOutcome>, windo
 
 replace_hook! {
     WINDOW_HOVER(ctx) => {
-        if speed_up::game_path(&SPEED_UP) {
+        if !panels::uses_ordered_inputs() {
             return Replace::Original;
         }
         let m = eu4_harmony_core_native::hooked_memory();
@@ -345,7 +343,7 @@ replace_hook! {
 
 replace_hook! {
     PLAYER_HOVER(ctx) => {
-        if speed_up::game_path(&SPEED_UP) {
+        if !panels::uses_ordered_inputs() {
             return Replace::Original;
         }
         // The general player fallback at 0xb7f54d uses the lease's viewer.

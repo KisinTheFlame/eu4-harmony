@@ -163,6 +163,8 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>) 
         let root = m.ptr(page + ROOT)?;
         if super::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
             project(m, page, root, snapshot)?;
+        } else {
+            bindings::retire(HostWindowId::from_addr(root));
         }
     }
     Ok(())
@@ -223,7 +225,9 @@ fn project_row(m: &Memory, page: usize) {
     let _pass = GuiPassGuard::enter(m, None);
     if let Some(snapshot) = active_war_taxes_snapshot() {
         if let Ok(root) = live_root(m, page) {
-            let _ = project(m, page, root, &snapshot);
+            if super::displayed_open(root, true) {
+                let _ = project(m, page, root, &snapshot);
+            }
         }
     }
 }

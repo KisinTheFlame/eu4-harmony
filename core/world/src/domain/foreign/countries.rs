@@ -83,7 +83,6 @@ pub struct Interest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diplomacy {
     pub interests: Box<[Interest]>,
-    pub tabs: super::Tabs,
     pub feedback: Box<[Feedback]>,
     pub target: Tag,
     pub rank: i32,
@@ -375,7 +374,6 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
     SCORE.target().call(m, [c.addr(), std::ptr::addr_of_mut!(score) as usize])?;
     Ok(Diplomacy {
         interests: if tab == Tab::Feedback && ctx.player == target { interests(m, ctx, provinces)? } else { Box::new([]) },
-        tabs: super::tabs(m, ctx)?,
         feedback: if tab == Tab::Feedback && ctx.player != target { feedback(m, ctx, c, target)? } else { Box::new([]) },
         rank: m.i32(c.addr() + GOVERNMENT_RANK)?,
         score: text((score / 1000).to_string())?,

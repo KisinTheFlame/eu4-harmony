@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        gui::{functions, window_gui},
+        gui::{classes, functions, window_gui},
         GuiButton, GuiElement, GuiWindow,
     },
 };
@@ -90,6 +90,14 @@ impl<'a> WidgetPass<'a> {
         game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_WINDOW, &[window, at, 0]))
     }
 
+    pub fn grid(&self, window: usize, name: &[u8]) -> Result<usize> {
+        self.check()?;
+        game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_GRID, &[window, at]))
+    }
+    pub fn overlapping_box(&self, window: usize, name: &CStr) -> Result<usize> {
+        let at = self.call(window, GuiWindow::FIND_OVERLAPPING_BOX, &[window, name.as_ptr() as usize])?;
+        Ok(if at != 0 && self.m.ptr(at)? == self.m.at(classes::OVERLAPPING_BOX) { at } else { 0 })
+    }
     pub fn listbox(&self, window: usize, name: &[u8]) -> Result<usize> {
         self.check()?;
         game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_LIST_BOX, &[window, at]))

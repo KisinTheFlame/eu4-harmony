@@ -30,7 +30,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 pub(super) fn points() -> Vec<Point> {
     let mut all = hooks::points();
     all.extend(grid::points());
-    all.extend(overlap::points());
+
     all
 }
 
@@ -98,19 +98,11 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
     let pass = WidgetPass::new(m, &valid);
     if !show {
         if let Some(q) = v.window.map(Query::Window) {
-            let retired = HOSTS.with_borrow_mut(|h| h.remove(&q));
-            if let Some(mut host) = retired {
-                DEMANDS.remove(&q);
-                if host.root.addr() == root {
-                    for list in host.lists.values_mut() {
-                        list.retire(m)?;
-                    }
-                    for (&at, rows) in &mut host.overlaps {
-                        rows.clear(&pass, at)?;
-                    }
+            HOSTS.with_borrow_mut(|hosts| {
+                if let Some(host) = hosts.get_mut(&q) {
+                    host.hide()
                 }
-                host.retire();
-            }
+            });
         }
     }
     pass.window(root, show)?;
@@ -254,6 +246,10 @@ impl Host {
         }
         Ok(())
     }
+    fn hide(&mut self) {
+        self.bindings.clear();
+        tooltips::retire_host(self.root);
+    }
     fn retire(self) {
         tooltips::retire_host(self.root);
         // Attached rows are destroyed by the list's owner. Dropping these
@@ -278,16 +274,17 @@ pub(super) fn reset() {
     DEMANDS.reset()
 }
 
-struct OpenPage {
+struct LivePage {
+    open: bool,
     query: Query,
     owner: usize,
     root: usize,
 }
-fn roots(m: &Memory, idler: usize) -> Result<Vec<OpenPage>> {
+fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
     let mut roots = vec![];
     let strip = m.ptr(idler + STRIP)?;
-    if strip != 0 {
-        roots.push(OpenPage { query: Query::Strip, owner: idler, root: strip })
+    if strip != 0 && m.u8(strip + GuiWindow::DEAD)? == 0 {
+        roots.push(LivePage { open: true, query: Query::Strip, owner: idler, root: strip })
     }
     for v in VIEWS {
         let Some(window) = v.window else { continue };
@@ -296,14 +293,14 @@ fn roots(m: &Memory, idler: usize) -> Result<Vec<OpenPage>> {
             continue;
         }
         let root = m.ptr(owner + v.root)?;
-        if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
-            roots.push(OpenPage { query: Query::Window(window), owner, root })
+        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 {
+            roots.push(LivePage { open: panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0), query: Query::Window(window), owner, root })
         }
     }
     if let Some(owner) = popup(m, idler)? {
         let root = m.ptr(owner + AGE_ROOT)?;
-        if root != 0 {
-            roots.push(OpenPage { query: Query::Window(Window::Ages), owner, root })
+        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 {
+            roots.push(LivePage { open: true, query: Query::Window(Window::Ages), owner, root })
         }
     }
     Ok(roots)
@@ -314,7 +311,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     let mut old = HOSTS.take();
     let mut active = Hosts::new();
     let result = (|| {
-        for OpenPage { query, owner, root } in live {
+        for LivePage { query, owner, root, open } in live {
             let id = HostWindowId::from_addr(root);
             if let Some(mut host) = old.remove(&query) {
                 if id == host.root && host.context.same_context(&lease.root()) {
@@ -329,9 +326,16 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     host.retire()
                 }
             }
+            if !open {
+                if let Some(host) = active.get_mut(&query) {
+                    host.hide()
+                }
+                continue;
+            }
             let host = active.entry(query.clone()).or_insert_with(|| Host::new(id, lease.root()));
             let still_live = || {
                 valid()
+                    && m.u8(root + GuiWindow::DEAD) == Ok(0)
                     && match query {
                         Query::Strip => m.ptr(idler + STRIP) == Ok(root),
                         Query::Window(Window::Ages) => m.ptr(owner + AGE_ROOT) == Ok(root),
@@ -351,6 +355,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         Ok(())
     })();
+    if result.is_err() && valid() {
+        active.append(&mut old);
+    }
     retire(old);
     if valid() {
         if result.is_err() {

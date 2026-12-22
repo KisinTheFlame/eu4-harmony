@@ -62,22 +62,13 @@ pub struct Tabs {
     pub estates: bool,
 }
 const COMPANIES: usize = 0x1a78;
-fn tabs(m: &Memory, ctx: &Ctx) -> GResult<Tabs> {
-    let c = ctx.country;
+pub fn tabs(m: &Memory, c: crate::Country) -> GResult<Tabs> {
     Ok(Tabs {
         subjects: c.overlord(m)?.valid() || c.subjects().len(m, 32768)? != 0 || m.ptr(c.addr() + COMPANIES)? != m.ptr(c.addr() + COMPANIES + 8)?,
         estates: c.estates().len(m, 32768)? != 0,
     })
 }
 impl Snapshot {
-    pub fn tabs(&self) -> Option<Tabs> {
-        match self {
-            Self::Empty => None,
-            Self::Trade(s) => Some(s.tabs),
-            Self::Diplomacy(s) => Some(s.tabs),
-            Self::Subjects(s) => Some(s.tabs),
-        }
-    }
     pub fn variable_bytes(&self) -> usize {
         match self {
             Self::Empty => 0,
@@ -212,7 +203,6 @@ mod tests {
     fn nested_arrays_commands_and_native_text_are_charged_once() {
         let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()) };
         let subject = Subjects {
-            tabs: Tabs::default(),
             selected: Some(ENG),
             focus: Box::new([]),
             entries: Box::new([]),
@@ -229,7 +219,6 @@ mod tests {
     fn trade_counts_empty_labels_and_the_promote_order() {
         let empty = GameText::empty;
         let trade = Trade {
-            tabs: Tabs::default(),
             inland: empty(),
             efficiency: empty(),
             range: empty(),
@@ -253,6 +242,7 @@ mod tests {
         assert_eq!(action("action_a").bytes(), 8);
         assert!(acts::immediate(0x293d, true));
         assert!(!acts::immediate(0x3028, true)); // Requires ship selection.
+        assert!(!acts::immediate(0x294d, true)); // Requires choosing which wars to join.
         assert!(!acts::immediate(0x2948, true)); // Requires a gift amount.
     }
 

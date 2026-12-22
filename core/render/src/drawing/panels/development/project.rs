@@ -271,7 +271,7 @@ impl<'a, 'm> Projection<'a, 'm> {
         if let Command::Debase(n) = debase.command {
             self.confirm(root, c"debase_currency", Confirmation::Debase(n), debase, &b.confirm)?;
         }
-        self.offer(root, c"take_loan", &b.take)?;
+        self.confirm(root, c"take_loan", Confirmation::TakeLoan, &b.take, &b.confirm)?;
         self.offer(root, c"repay_all_loans", &b.repay_all)?;
         self.offer(root, c"combat_inflation", &b.reduce)?;
         self.confirm(root, c"go_bankrupt", Confirmation::Bankruptcy, &b.bankrupt, &b.confirm)?;

@@ -1,5 +1,5 @@
-//! One registration per live page or caller key. Owners remove closed pages
-//! and reset their table on world reset.
+//! One registration per live page or caller key. A hidden page keeps its
+//! binding until the host or viewer changes, including across a frozen publication.
 use super::{next_intent_serial, on_gui_thread, world_executor, BindingLifetime, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand};
 use crate::drawing::publication::{CapacityError, DemandError, DemandHandle, DemandKey, MAX_DEMAND_CONSUMERS};
 use std::{collections::BTreeMap, sync::Mutex};

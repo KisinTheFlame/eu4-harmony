@@ -1,18 +1,13 @@
 use super::*;
+use eu4_harmony_core_native::objects::gui::overlapping;
 use eu4_harmony_core_world::domain::internal::{Decisions, Military, Religion, Stability};
 
-const FIND_GROUP: usize = 0xe8;
-const CLEAR: usize = 0x278;
-const ADD: usize = 0x260;
 const UNIT_PICKER: usize = 0x660;
 const DOCTRINES: usize = 0x668;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xfb2f2b, "48 8b b9 90 02 00 00", "Set the land unit button caption"),
         Point::keep(0xfb2f4d, "ff 92 98 02 00 00", "Preserve the land unit button font"),
-        Point::keep(0xfc4bb2, "ff 90 e8 00 00 00", "Find overlapping elements by name").uses(&[FIND_GROUP]),
-        Point::keep(0xfc4be0, "ff 92 78 02 00 00", "Clear overlapping elements").uses(&[CLEAR]),
-        Point::keep(0xfc4f1a, "41 b0 01 49 8b d4 48 8b ce ff 90 60 02 00 00", "Append an ordinary row to overlapping elements").uses(&[ADD]),
         Point::keep(0xfba625, "48 8b 89 60 06 00 00", "Military unit selection window").uses(&[UNIT_PICKER]),
         Point::keep(0xfaf650, "48 8b 8b 68 06 00 00 48 8b 01", "Military doctrine chooser back button").uses(&[DOCTRINES]),
     ]
@@ -56,18 +51,18 @@ impl Pass<'_> {
     // standard list uses its embedded interface.
     pub(super) fn group(&mut self, window: usize, name: &CStr, ids: Vec<u64>, template: impl Fn(u64) -> &'static [u8]) -> Result<Vec<usize>> {
         let w = &self.widgets;
-        let group = w.call(window, FIND_GROUP, &[window, name.as_ptr() as usize])?;
+        let group = w.overlapping_box(window, name)?;
         if group == 0 {
             return Ok(Vec::new());
         }
         let view = self.state.groups.entry(group).or_default();
         if view.ids != ids || view.roots.is_empty() {
             let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
-            w.set(group, CLEAR, &[group])?;
+            w.set(group, overlapping::CLEAR, &[group])?;
             view.roots.clear();
             for &id in &ids {
                 let row = lists::create(w, manager.addr(), template(id))?;
-                w.set(group, ADD, &[group, row.entry.addr(), 1])?;
+                w.set(group, overlapping::ADD, &[group, row.entry.addr(), 1])?;
                 view.roots.push(row.root.addr());
             }
             view.ids = ids;

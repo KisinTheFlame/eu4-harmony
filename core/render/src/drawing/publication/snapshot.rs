@@ -115,6 +115,7 @@ pub struct PublishedPlayerState {
     pub topbar: Option<PublishedTopbar>,
     pub map_units: Box<[super::PublishedMapUnit]>,
     pub war_taxes: Option<WarTaxesSnapshot>,
+    pub country_tabs: Option<eu4_harmony_core_world::domain::foreign::Tabs>,
     pub economy_sliders: EconomySliders,
 }
 

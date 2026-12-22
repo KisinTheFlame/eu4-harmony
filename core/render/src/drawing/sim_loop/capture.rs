@@ -352,6 +352,7 @@ pub(super) fn populate_publication(
         actor_country: viewer.acting_country(),
         topbar: displayed.map(|country| domain::topbar(m, ctx, country, &tags)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
         war_taxes: war_taxes.clone(),
+        country_tabs: displayed.map(|c| domain::foreign::tabs(m, c)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;

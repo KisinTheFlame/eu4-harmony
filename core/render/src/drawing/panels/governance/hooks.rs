@@ -11,8 +11,8 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_world::domain::CheckedCall;
 const IDLER: usize = 0xb0;
-const COURT: usize = 0x1d3a168;
-const ESTATES: usize = 0x1d3ff50;
+pub(super) const COURT: usize = 0x1d3a168;
+pub(super) const ESTATES: usize = 0x1d3ff50;
 const COURT_REFRESH: usize = 0xed2be0;
 const COURT_UPDATE: usize = 0xed1ad0;
 const ESTATE_REFRESH: usize = 0xf295f0;
@@ -75,12 +75,15 @@ fn before_rebuild(page: usize) {
         return;
     }
     let m = hooked_memory();
-    let mut display = DISPLAY.take();
-    if display.owner.is_some_and(|(host, _)| m.ptr(page + panels::ROOT) == Ok(host.addr())) {
-        display.retire(&m);
-        STATE.take();
+    let Ok(root) = m.ptr(page + panels::ROOT) else { return };
+    let removed = DISPLAYS.with_borrow_mut(|pages| {
+        let index = *pages.iter().find(|(_, d)| d.owner.is_some_and(|(host, _)| host.addr() == root))?.0;
+        pages.remove(&index)
+    });
+    if let Some(mut d) = removed {
+        d.retire(&m, true);
     }
-    DISPLAY.set(display);
+    panels::pass::invalidate_projection();
 }
 macro_rules! rebuild {
     ($($hook:ident),*) => {$(
@@ -193,6 +196,9 @@ replace_hook! {REFORM_DIRTY(ctx) => {
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(0xed0abb, "48 8d 05 a6 96 e6 00", "Court page class").uses(&[COURT]),
+        Point::keep(0xf24886, "48 8d 05 c3 b6 e1 00", "Estates page class").uses(&[ESTATES]),
+        Point::keep(0xf32e1e, "48 8d 05 23 ec e0 00", "Government page class").uses(&[classes::GOVERNMENT_VIEW]),
         Point::keep(0x10546c1, "48 89 9e b0 00 00 00", "page idler argument").uses(&[IDLER]),
         REGISTER.point(),
         Point::replace_hook(0xed18d0, "48 89 5c 24 08 48 89 74 24 10", "retire the court before rebuilding", &REBUILD_COURT),

@@ -2,6 +2,7 @@
 //! grids. Reuse only matching base entries and leave their windows owned
 //! by the container. The estates page supplies its own smooth grid proxy.
 use super::*;
+use eu4_harmony_core_native::objects::gui::grid;
 use eu4_harmony_core_native::{
     containers, game_heap, game_string, hooked_memory,
     objects::{gui::classes, list},
@@ -9,21 +10,12 @@ use eu4_harmony_core_native::{
 };
 const SMOOTH: usize = 0x1d967d0;
 const SMOOTH_ROW: usize = 0x1d96508;
-const GRID: usize = 0x1d97ef0;
-const GRID_ROW: usize = 0x1d62628;
-const GRID_NEW: GameFunction<3> = GameFunction::at(0x158ef10);
 const SMOOTH_NEW: GameFunction<3> = GameFunction::at(0x1582ae0);
-const GRID_ADD: GameFunction<3> = GameFunction::at(0xf2bed0);
-const GRID_CLEAR: GameFunction<1> = GameFunction::at(0xf4cfb0);
 const SMOOTH_ADD: GameFunction<3> = GameFunction::at(0x1583c30);
 const SMOOTH_CLEAR: GameFunction<1> = GameFunction::at(0x1584340);
-const GRID_FIRST: usize = 0x190;
-const GRID_END: usize = 0x198;
-const GRID_WINDOW: usize = 0x10;
 const SMOOTH_FIRST: usize = 0xe0;
 const SMOOTH_WINDOW: usize = 0x60;
 const SMOOTH_SIZE: usize = 0x68;
-const FIND_GRID: usize = 0x1b8;
 const FIND_SMOOTH: usize = 0x1a0;
 pub(super) const ESTATE_GRID: usize = 0x168;
 pub(super) const SHARE_GRID: usize = 0x188;
@@ -31,20 +23,11 @@ const LIMIT: usize = 4096;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::method(GRID, 0, eu4_harmony_core_native::objects::campaign::functions::YES, "grid class"),
-        Point::method(classes::WINDOW, FIND_GRID, 0x1548480, "grid lookup"),
         Point::method(classes::WINDOW, FIND_SMOOTH, 0x1548490, "smooth list lookup"),
         Point::method(SMOOTH, GuiListBox::ADD, SMOOTH_ADD.rva(), "add smooth row"),
         Point::method(SMOOTH, GuiListBox::CLEAR, SMOOTH_CLEAR.rva(), "clear smooth rows"),
         Point::method(SMOOTH_ROW, 0, 0x1582be0, "destroy smooth row"),
-        Point::method(GRID_ROW, 0, 0x116a4b0, "destroy grid row"),
-        Point::keep(GRID_NEW, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20", "create grid entry"),
         Point::keep(SMOOTH_NEW, "48 89 5c 24 18 48 89 74 24 20 48 89 4c 24 08", "create smooth entry"),
-        Point::keep(GRID_ADD, "48 83 ec 38 33 c0 45 0f b6 d0 4c 8b da", "add grid entry"),
-        Point::keep(GRID_CLEAR, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 33 ff", "clear grid"),
-        Point::keep(0xf4cfbf, "48 8b 89 90 01 00 00", "grid begin").uses(&[GRID_FIRST]),
-        Point::keep(0xf4cfc6, "48 8b 83 98 01 00 00", "grid end").uses(&[GRID_END]),
-        Point::keep(0x158ef7b, "48 89 43 10", "grid entry window").uses(&[GRID_WINDOW]),
         Point::keep(0x1582b80, "48 89 43 60", "smooth entry window").uses(&[SMOOTH_WINDOW]),
         Point::keep(0xf28072, "b9 68 00 00 00", "smooth entry allocation").uses(&[SMOOTH_SIZE]),
         Point::keep(0x1583cba, "48 89 83 e0 00 00 00", "smooth list head").uses(&[SMOOTH_FIRST]),
@@ -64,12 +47,12 @@ replace_hook! { DETACH(ctx) => {
     let m = hooked_memory();
     let grid = ctx.rcx;
     if GRIDS.with_borrow(|s| s.contains(&grid))
-        && m.ptr(grid) == Ok(m.at(GRID))
+        && m.ptr(grid) == Ok(m.at(classes::GRID_BOX))
         && entries(&m, grid, false).is_ok_and(|rows| {
-            !rows.is_empty() && rows.iter().all(|&r| m.ptr(r) == Ok(m.at(GRID_ROW)))
+            !rows.is_empty() && rows.iter().all(|&r| m.ptr(r) == Ok(m.at(classes::GRID_ENTRY)))
         })
     {
-        let _ = GRID_CLEAR.call(&m, [grid]);
+        let _ = grid::CLEAR.call(&m, [grid]);
         return Replace::Return;
     }
     Replace::Original
@@ -88,15 +71,18 @@ fn entries(m: &Memory, at: usize, smooth: bool) -> Result<Vec<usize>> {
             .map(|node| m.ptr(node)?.checked_sub(lists::ENTRY_INTERFACE).ok_or_else(|| "invalid smooth list entry".into()))
             .collect()
     } else {
-        let start = m.ptr(at + GRID_FIRST)?;
-        let n = containers::span(start, m.ptr(at + GRID_END)?, 8, LIMIT)?;
+        let start = m.ptr(at + grid::ENTRIES)?;
+        let n = containers::span(start, m.ptr(at + grid::END)?, 8, LIMIT)?;
         (0..n).map(|i| m.ptr(start + 8 * i)).collect()
     }
 }
 
 impl View<'_> {
     pub(super) fn special(&self, root: usize, name: &[u8], smooth: bool) -> Result<usize> {
-        game_string::with_string(self.widgets.m, name, |n| self.widgets.call(root, if smooth { FIND_SMOOTH } else { FIND_GRID }, &[root, n]))
+        if !smooth {
+            return self.widgets.grid(root, name);
+        }
+        game_string::with_string(self.widgets.m, name, |n| self.widgets.call(root, FIND_SMOOTH, &[root, n]))
     }
 
     pub(super) fn windows(&mut self, at: usize, smooth: bool, template: &[u8], count: usize) -> Result<Vec<usize>> {
@@ -119,7 +105,7 @@ impl View<'_> {
         let (class, entry, size, offset, create, clear, add) = if smooth {
             (SMOOTH, SMOOTH_ROW, SMOOTH_SIZE, SMOOTH_WINDOW, SMOOTH_NEW, SMOOTH_CLEAR, SMOOTH_ADD)
         } else {
-            (GRID, GRID_ROW, 0x18, GRID_WINDOW, GRID_NEW, GRID_CLEAR, GRID_ADD)
+            (classes::GRID_BOX, classes::GRID_ENTRY, grid::SIZE, grid::ROOT, grid::CREATE, grid::CLEAR, grid::ADD)
         };
         if m.ptr(at)? != m.at(class) || count > LIMIT {
             return Err("unexpected governance container".into());

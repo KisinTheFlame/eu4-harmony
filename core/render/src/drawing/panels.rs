@@ -572,13 +572,22 @@ pub(super) fn enter(m: &Memory, idler: usize, panels: &Panels) -> Result<Guard> 
 }
 
 // A standalone provider can pick up a publication outside the GUI walk.
+fn projected_scene() -> Option<Arc<Prepared>> {
+    ACTIVE.with_borrow(|a| a.0.clone()).or_else(previous).filter(|p| p.scene.has_projection())
+}
+
 fn displayed_open(root: usize, native: bool) -> bool {
-    if let Some(shown) = visible(root + GuiWindow::GUI) {
-        return shown;
-    }
-    let Some(p) = previous().filter(|p| p.scene.has_projection()) else { return native };
+    // A closing animation may still draw the old page after input has left it.
+    let Some(p) = projected_scene() else { return native };
     let c = &p.navigation.controls;
     c.roots.pages.iter().position(|&addr| addr == root).map_or(native, |index| p.scene.selection(c.selection()).selected() == Some(index))
+}
+
+fn displayed_selection(m: &Memory, idler: usize) -> Result<Selection> {
+    if let Some(p) = ACTIVE.with_borrow(|a| a.0.clone()).filter(|p| p.navigation.controls.roots.idler == idler && p.scene.has_projection()) {
+        return Ok(p.scene.selection(p.navigation.controls.selection()));
+    }
+    selection(m, idler)
 }
 
 // Native dispatch can outlive the publication. Keep only the immutable
@@ -697,11 +706,11 @@ pub(super) fn apply(m: &Memory, idler: usize, intent: Intent, action: BoundActio
         ticket.cancel_navigation();
         return Err(error);
     }
+    // Local navigation changes the displayed hosts even on a pinned publication.
+    pass::invalidate_projection();
     if let Some(index) = intent.after.selected() {
         let host = HostWindowId::from_addr(roots.pages[index]);
-        if with_active_lease(|lease| scripted::reproject_host(m, host, lease)).is_none() {
-            pass::invalidate_projection();
-        }
+        with_active_lease(|lease| scripted::reproject_host(m, host, lease));
     }
     Ok(())
 }
@@ -778,8 +787,11 @@ fn after_visibility(call: &mut Call) {
     if pass::input_root().is_none() {
         return;
     }
+    // Reconciliation was excluded above. This transition was made by the
+    // game and may supersede the last locally projected selection.
     if let Ok(now) = selection(&m, idler) {
         if LAST_VISIBILITY.get() != Some(now.selected()) {
+            pass::invalidate_projection();
             let _ = preview(now, EconomyPricingAction::VisibilityOnly);
         }
     }
@@ -787,7 +799,7 @@ fn after_visibility(call: &mut Call) {
 
 fn submit_preview(m: &Memory, action: EconomyPricingAction) -> Result<()> {
     let idler = gui_idler_addr();
-    let now = selection(m, idler).unwrap_or(Selection { last: 0, open: false });
+    let now = displayed_selection(m, idler).unwrap_or(Selection { last: 0, open: false });
     preview(now, action)
 }
 

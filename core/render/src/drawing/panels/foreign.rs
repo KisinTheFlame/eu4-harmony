@@ -152,6 +152,7 @@ enum Row {
 struct Display {
     host: HostWindowId,
     owner: usize,
+    context: Option<panels::PublicationRoot>,
     viewer: Tag,
     state: State,
     lists: BTreeMap<usize, ManagedList<Row>>,
@@ -190,7 +191,6 @@ fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
         m.write(page + diplomacy_page::TARGET, &tag.0.to_le_bytes())?;
         let tab = if viewer == tag { Tab::Opinions } else { Tab::Actions };
         m.write(page + diplomacy_page::TAB, &(tab as i32).to_le_bytes())?;
-        DEMANDS.remove(&Page::Diplomacy);
         DISPLAYS.with_borrow_mut(|map| {
             if let Some(d) = map.get_mut(&Page::Diplomacy) {
                 d.buttons.clear();
@@ -388,15 +388,16 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
     let viewer = lease.root().viewer.seen_as();
     let host = HostWindowId::from_addr(root);
     let mut d = DISPLAYS.with_borrow_mut(|map| map.remove(&page)).unwrap_or_default();
-    if d.host != host || d.owner != owner || d.viewer != viewer {
+    if d.host != host || !d.context.is_some_and(|c| c.same_context(&lease.root())) {
         if d.host == host {
             d.retire(m)
         } else {
             tooltips::retire_host(d.host);
         }
         DEMANDS.remove(&page);
-        d = Display { host, viewer, owner, ..Default::default() };
+        d = Display { host, viewer, owner, context: Some(lease.root()), ..Default::default() };
     }
+    d.owner = owner;
     let current = || valid() && m.ptr(owner + panels::ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
     let result = (|| {
         let mut target = viewer;
@@ -435,19 +436,6 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             Page::Trade => {}
         }
         if let Some(ResolvedDemand::Foreign(data)) = DEMANDS.read(&page, lease) {
-            if let Some(status) = data.tabs() {
-                let common = m.ptr(idler + panels::COMMON)?;
-                if common != 0 {
-                    let strip = panels::tabs(m, common)?;
-                    let strip = if strip == 0 { common } else { strip };
-                    let subjects = status.subjects && m.u8(idler + SUBJECTS_LOCKED)? == 0;
-                    for (name, enable) in [(c"tab_subjects", subjects), (c"tab_estates", status.estates)] {
-                        if let Some(b) = paint.widgets.button(strip, name)? {
-                            paint.widgets.enabled(b, enable)?;
-                        }
-                    }
-                }
-            }
             match (&query, data.as_ref()) {
                 (Query::Diplomacy { tab, .. }, Snapshot::Diplomacy(s)) if s.target == target => paint.diplomacy(root, *tab, s)?,
                 (Query::Trade, Snapshot::Trade(s)) => paint.trade(root, s)?,
@@ -470,10 +458,27 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             tooltips::retire_host(host);
         }
         DISPLAYS.with_borrow_mut(|map| map.insert(page, d));
+    } else {
+        tooltips::retire_host(host);
+        DEMANDS.remove(&page);
     }
     result
 }
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
+    let widgets = WidgetPass::new(m, valid);
+    if let Some(status) = lease.player().country_tabs {
+        let common = m.ptr(idler + panels::COMMON)?;
+        if common != 0 {
+            let strip = panels::tabs(m, common)?;
+            let strip = if strip == 0 { common } else { strip };
+            let subjects = status.subjects && m.u8(idler + SUBJECTS_LOCKED)? == 0;
+            for (name, enable) in [(c"tab_subjects", subjects), (c"tab_estates", status.estates)] {
+                if let Some(b) = widgets.button(strip, name)? {
+                    widgets.enabled(b, enable)?;
+                }
+            }
+        }
+    }
     let first = m.ptr(idler + panels::FIRST)?;
     let bytes = m.ptr(idler + panels::END)?.saturating_sub(first);
     for page in [Page::Diplomacy, Page::Trade, Page::Subjects] {
@@ -486,11 +491,17 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let live = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0;
         if live && lease.root().viewer.seen_as().normal() && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
             project(m, idler, lease, valid, page, owner, root)?;
-        } else {
-            DEMANDS.remove(&page);
-            if let Some(mut old) = DISPLAYS.with_borrow_mut(|map| map.remove(&page)) {
-                tooltips::retire_host(old.host);
-                if live && old.host.addr() == root {
+        } else if let Some(mut old) = DISPLAYS.with_borrow_mut(|map| map.remove(&page)) {
+            old.buttons.clear();
+            tooltips::retire_host(old.host);
+            let same = live && old.host.addr() == root;
+            if same && old.context.is_some_and(|c| c.same_context(&lease.root())) {
+                old.state.release = None;
+                old.state.merchant = None;
+                DISPLAYS.with_borrow_mut(|map| map.insert(page, old));
+            } else {
+                DEMANDS.remove(&page);
+                if same {
                     old.retire(m)
                 }
             }

@@ -340,7 +340,7 @@ impl Pass<'_> {
         }
     }
     fn grid<'a>(&mut self, h: &mut Host, root: usize, name: &[u8], template: &[u8], rows: impl Iterator<Item = &'a Row>) -> Result<()> {
-        let grid = grid::find(self.w, root, name)?;
+        let grid = self.w.grid(root, name)?;
         if grid == 0 {
             return Ok(());
         }
@@ -415,7 +415,7 @@ impl Pass<'_> {
         Ok(())
     }
     fn overlap(&mut self, h: &mut Host, root: usize, p: &Page, group: Group, name: &CStr, template: &[u8]) -> Result<()> {
-        let at = overlap::find(self.w, root, name)?;
+        let at = self.w.overlapping_box(root, name)?;
         if at == 0 {
             return Ok(());
         }

@@ -5,6 +5,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 const ROOM: usize = 512;
+const DESTROY_LIST: GameFunction<2> = GameFunction::at(0xf19cc0);
 /// The panel's list maker: (the player's country, the other country's tag,
 /// the [`ActionList`]), adding each action the panel shows, made for the
 /// player toward the other country.
@@ -48,12 +49,13 @@ impl<'a> Panel<'a> {
         Ok(panel)
     }
 
-    /// Where the list's actions are, and how many: inline, as it has room.
+    /// A mod can supply enough actions for the native list to grow.
     fn items(&self) -> GResult<(usize, usize)> {
         let at = self.list.as_ptr() as usize;
         let (items, count) = (self.list[ActionList::ITEMS / 8] as usize, (self.list[ActionList::COUNT / 8] >> 32) as usize);
-        if items != at + ActionList::INLINE || count > ROOM {
-            return Err("the diplomacy panel's list of actions grew".to_string().into());
+        let capacity = self.list[ActionList::CAPACITY / 8] as u32 as usize;
+        if items == 0 || count > capacity || capacity > i32::MAX as usize || (items == at + ActionList::INLINE && capacity > ROOM) {
+            return Err("invalid diplomacy action list".to_string().into());
         }
         Ok((items, count))
     }
@@ -69,6 +71,13 @@ impl Drop for Panel<'_> {
             });
             if let Err(e) = destroyed {
                 log!("diplomacy: destroying the panel's action: {e}");
+            }
+        }
+        // Flag zero releases only an expanded buffer. Rust owns the list itself.
+        let at = self.list.as_mut_ptr() as usize;
+        if items != at + ActionList::INLINE {
+            if let Err(e) = DESTROY_LIST.call(self.m, [at, 0]) {
+                log!("diplomacy: releasing the action list: {e}");
             }
         }
     }
@@ -88,6 +97,8 @@ pub fn points() -> Vec<Point> {
         // the trust of a press.
         Point::keep(0xeebc39usize, "8b 1d 41 1f 45 01 48 89 6c 24 38 48 8b a9 c0 01 00 00 48 89 7c 24 40 8b 3d 26 1f 45 01", "favors for trust's step")
             .uses(&[TRUST_STEP_TRUST, TRUST_STEP_FAVORS]),
+        Point::method(classes::ACTION_LIST, 0, DESTROY_LIST.rva(), "Diplomatic action list destructor"),
+        Point::keep(DESTROY_LIST, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 c7 41 14", "Release expanded diplomatic action storage"),
         Point::keep(PANEL_ACTIONS, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56 41 57 48 83 ec 40 48 8b c2 49 8b e8", "diplomacy panel's actions"),
         Point::keep(THREAD_BREAKDOWN, "40 53 55 57 41 54 41 56 48 83 ec 30 4c 8b f1 48 8b da", "thread's factors"),
         Point::keep(0xef2a0ausize, "48 8d 0d 27 f2 0d 01 e8 0a c9 1e ff 48 8b f8 48 8b c8 e8 7f be 6b ff", "panel's factors").uses(&[BREAKDOWN_KEY]),
