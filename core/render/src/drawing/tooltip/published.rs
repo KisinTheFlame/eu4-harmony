@@ -15,7 +15,6 @@ use eu4_harmony_core_native::{
 
 use std::{
     cell::{Cell, RefCell},
-    hash::{DefaultHasher, Hash, Hasher},
     time::Instant,
 };
 
@@ -28,7 +27,7 @@ const COMPARE: usize = 0x1415d45;
 const RELEASE_TEXT: usize = 0x1416425;
 const HIDE: GameFunction<1> = GameFunction::at(0x1415340);
 pub(super) const TARGET: usize = 0xa8;
-const ELAPSED: usize = 0xcc;
+pub(super) const ELAPSED: usize = 0xcc;
 pub(super) const FLAGS: usize = 2 * game_string::OBJECT;
 pub(super) const POSITION: usize = FLAGS + 4;
 const FRAME_SIZE: usize = 0x488;
@@ -66,8 +65,7 @@ pub struct TooltipRequest {
     /// appends the localized `SHORTCUT` line before jumping to `COMMIT`
     /// (`0x14156fb`).
     pub append_shortcut: bool,
-    /// A published hover can reuse the game's matching text texture or
-    /// prepare glyphs locally before requesting native composition.
+    /// A snapshot can reuse the matching owner's pixels without a retained button.
     pub from_snapshot: bool,
 }
 
@@ -231,9 +229,6 @@ thread_local! {
     static REQUEST: Cell<Option<TooltipRequest>> = const { Cell::new(None) };
     static STAGE: Cell<Stage> = const { Cell::new(Stage::Native) };
     static NATIVE_HIT: Cell<Option<usize>> = const { Cell::new(None) };
-    static DEFERRED_NATIVE_COMPOSITION: Cell<bool> = const { Cell::new(false) };
-    static LAST_NATIVE_ATTEMPT: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
-    static LAST_DEFERRED_ATTEMPT: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
     static TIMING: RefCell<Timing> = const { RefCell::new(Timing::new(0)) };
     static RESTORED_ELAPSED: Cell<Option<f32>> = const { Cell::new(None) };
 }
@@ -244,15 +239,8 @@ pub(super) fn reset() {
         REQUEST.set(None);
     }
     NATIVE_HIT.set(None);
-    DEFERRED_NATIVE_COMPOSITION.set(false);
-    LAST_NATIVE_ATTEMPT.set(None);
-    LAST_DEFERRED_ATTEMPT.set(None);
     RESTORED_ELAPSED.set(None);
     TIMING.replace(Timing::new(0));
-}
-
-pub fn needs_native_composition() -> bool {
-    DEFERRED_NATIVE_COMPOSITION.get()
 }
 
 pub(super) fn owner_invalidated(owner: usize) {
@@ -273,14 +261,6 @@ pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
 pub(super) fn placed(changed: bool, moved: bool) {
     if tooltip_supplied() {
         STAGE.set(Stage::Placed { changed, moved });
-    }
-}
-
-/// Truncated text above a banner would be merged into its main text.
-/// Defer that combination to the normal pass with the full text available.
-pub fn defer_truncated_tooltip() {
-    if matches!(STAGE.get(), Stage::Selecting { .. }) {
-        REQUEST.set(None);
     }
 }
 
@@ -372,8 +352,7 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool, pending: bo
         STAGE.set(Stage::Pending { hit });
         return false;
     }
-    // An ellipsized overlay needs the full pass. Rounding in the prepared
-    // list can also suggest a neighbor while the precise hit is unchanged.
+    // Rounding can suggest a neighbor while the precise hit is unchanged.
     let result = supply(m, aggregate, hit, REQUEST.take());
     let Stage::Selecting { cached_owner } = STAGE.get() else { return false };
     STAGE.set(match result {
@@ -490,21 +469,18 @@ mid_hook! {
     PROVIDER(ctx) -> Discard = RELEASE, Native = PROVIDERS, Present = COMMIT, Cancel = CANCEL => {
         ctx.r15 = usize::MAX;
         if !crate::drawing::panels::uses_ordered_inputs() || eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) {
+            NATIVE_HIT.set(None);
             return Exit::Native;
         }
         match STAGE.get() {
             Stage::Native => {
                 let m = eu4_harmony_core_native::hooked_memory();
+                // The final content observer can supply managed text even
+                // when the snapshot is empty. Check both selections.
+                NATIVE_HIT.set(Some(ctx.r14));
                 match native_provider(&m, ctx.rsi, ctx.stack_addr(0x50), ctx.r14, ctx.r12) {
-                    Ok(Some(true)) => {
-                        // At 0x1415d2f r14 becomes the cached string address.
-                        // Save the precise hit here while it still names the element.
-                        NATIVE_HIT.set(Some(ctx.r14));
-                        Exit::Present
-                    }
+                    Ok(Some(true)) => Exit::Present,
                     _ => {
-                        NATIVE_HIT.set(None);
-                        DEFERRED_NATIVE_COMPOSITION.set(false);
                         // 0x1415703 is the call itself. Supply the two arguments
                         // normally set at COMMIT so empty content hides the prior
                         // tooltip. RELEASE alone would preserve the old pixels.
@@ -551,17 +527,27 @@ mid_hook! {
 
 /// 0x1415bf0 has trimmed the main text and applied the game's delay.
 /// The temporary string is complete but the cached text and texture have
-/// not changed. Let the game dispose of it if layout needs a full pass.
+/// not changed. Release the selection if recording has to wait.
 fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>, bool) -> Result<bool>) -> bool {
     match STAGE.get() {
-        Stage::Native => true,
+        Stage::Native => {
+            let Some(hit) = NATIVE_HIT.get() else { return true };
+            // Only an accepted selection may reach placement. A declined
+            // selection leaves the hit for AFTER_COMMIT to discard.
+            if ready(hit, None, true) == Ok(true) && NATIVE_HIT.get() == Some(hit) {
+                NATIVE_HIT.set(None);
+                true
+            } else {
+                false
+            }
+        }
         Stage::Supplied { hit, cached_owner, from_snapshot } => {
             let supported = ready(hit, cached_owner, from_snapshot) == Ok(true) && cached_owner.is_none_or(CachedOwner::current);
             if !tooltip_supplied() {
                 return false;
             }
             if !supported {
-                STAGE.set(Stage::Deferred { hit });
+                STAGE.set(Stage::Pending { hit });
             }
             supported
         }
@@ -569,41 +555,33 @@ fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>, bool) -> Result<boo
     }
 }
 
-fn hash_selected_text(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn commit_selected_text(m: &Memory, owner: usize, text: &[u8]) -> bool {
-    if STAGE.get() == Stage::Native {
-        if let Some(hit) = NATIVE_HIT.take() {
-            LAST_NATIVE_ATTEMPT.set(Some((hit, hash_selected_text(text))));
-            DEFERRED_NATIVE_COMPOSITION.set(false);
-        }
-        return true;
-    }
-    can_commit(|hit, cached_owner, from_snapshot| {
-        let defer = || {
-            LAST_DEFERRED_ATTEMPT.set(Some((hit, hash_selected_text(text))));
-            Ok(false)
-        };
+    let accepted = can_commit(|hit, cached_owner, from_snapshot| {
         if let Some(cached) = cached_owner {
             if !cached.same_hit(m, owner, hit)? {
-                return defer();
+                return Ok(false);
             }
         }
-        let Some(holder) = readiness::holder(m, owner)? else { return defer() };
-        // A published answer includes its shortcut only after supply. Compare
-        // the selected bytes, including any delayed text, against the owner.
-        let owner_for_cache = if from_snapshot { (m.ptr(owner + TARGET)? == hit).then_some(owner) } else { cached_owner.map(|_| owner) };
-        if readiness::check(m, holder, text, owner_for_cache)?.ready()
-            || (from_snapshot && readiness::prepare_local_from_result(m, holder, text)?.is_some_and(|prep| prep.ready_to_compose))
-        {
+        let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
+        // An empty selection only hides the holder.
+        if text.is_empty() {
             return Ok(true);
         }
-        defer()
-    })
+        let owner_for_cache = if from_snapshot { (m.ptr(owner + TARGET)? == hit).then_some(owner) } else { cached_owner.map(|_| owner) };
+        Ok(readiness::check(m, holder, text, owner_for_cache)?.ready())
+    });
+    if !accepted {
+        match STAGE.get() {
+            Stage::Pending { hit } => note_pending_fade(m, owner, hit),
+            Stage::Native => {
+                if let Some(hit) = NATIVE_HIT.get() {
+                    note_pending_fade(m, owner, hit);
+                }
+            }
+            _ => {}
+        }
+    }
+    accepted
 }
 
 mid_hook! {
@@ -619,10 +597,14 @@ mid_hook! {
     }
 }
 
-/// A false result can also mean unchanged text. Only a rejected local
-/// commit skips placement and the writes to the owner's strings and hit.
+/// A false result can also mean unchanged text. Only a rejected
+/// selection skips placement and the writes to the owner's strings and hit.
 fn can_place() -> bool {
-    matches!(STAGE.get(), Stage::Native | Stage::Supplied { .. })
+    match STAGE.get() {
+        Stage::Native => NATIVE_HIT.take().is_none(),
+        Stage::Supplied { .. } => true,
+        _ => false,
+    }
 }
 
 mid_hook! {
@@ -658,24 +640,8 @@ fn local_target(previous: usize, request: Option<&TooltipRequest>, was_local: im
 /// A rounded candidate may have skipped the copied button entirely.
 /// Recheck its binding using only the precise hit from this presentation.
 fn keep_deferred(m: &Memory, idler: usize, previous: usize, prior: Option<&super::Retained>) -> bool {
-    let Stage::Deferred { hit } = STAGE.get() else { return false };
+    let (Stage::Deferred { hit } | Stage::Pending { hit }) = STAGE.get() else { return false };
     hit != 0 && hit == previous && prior.is_none_or(|old| matches!(old.continuation(m, idler, hit), Ok(Some(_))))
-}
-
-/// Return the target whose selected text was deferred, including a repeat of a
-/// native attempt. A missing request has no selected text to retry.
-fn finish_composition() -> Option<usize> {
-    match STAGE.get() {
-        Stage::Deferred { hit } => {
-            if let Some(attempt) = LAST_DEFERRED_ATTEMPT.take() {
-                DEFERRED_NATIVE_COMPOSITION.set(LAST_NATIVE_ATTEMPT.get() != Some(attempt));
-                return Some(hit);
-            }
-        }
-        Stage::Placed { .. } => DEFERRED_NATIVE_COMPOSITION.set(false),
-        _ => {}
-    }
-    None
 }
 
 /// RELEASE skips the commit but 0x1415171 still advances the holder's
@@ -741,31 +707,16 @@ pub fn display_tooltip(
         REQUEST.set(request);
         STAGE.set(Stage::Selecting { cached_owner });
         let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
-        LAST_DEFERRED_ATTEMPT.set(None);
         unsafe { update(idler, dt) };
-        let deferred_hit = finish_composition();
         if STAGE.get() == Stage::Cancelled {
-            return Ok(false);
-        }
-        if let Stage::Pending { hit } = STAGE.get() {
-            if hit != 0 && hit == previous && prior.is_none_or(|old| matches!(old.continuation(m, idler, hit), Ok(Some(_)))) {
-                advance_deferred(visible, elapsed, || Holder::read(m, holder), progress)?;
-            } else {
-                DEFERRED_NATIVE_COMPOSITION.set(false);
-                LAST_NATIVE_ATTEMPT.set(None);
-                dismiss_keeping_pending(m, owner)?;
-                progress.tooltip_hidden = visible;
-            }
             return Ok(false);
         }
         if keep_deferred(m, idler, previous, prior) {
             advance_deferred(visible, elapsed, || Holder::read(m, holder), progress)?;
             return Ok(false);
         }
-        if let Some(deferred_hit) = deferred_hit {
-            // A new hit cannot keep the previous pixels. Hiding them must
-            // leave the new hit's request and fade clock for a normal frame intact.
-            note_pending_fade(m, owner, deferred_hit);
+        if matches!(STAGE.get(), Stage::Pending { .. }) {
+            // Hide stale pixels without consuming the new hit's fade.
             dismiss_keeping_pending(m, owner)?;
             progress.tooltip_hidden = visible;
             return Ok(false);
@@ -825,12 +776,6 @@ pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
 }
 
 fn dismiss(m: &Memory, owner: usize) -> Result<()> {
-    DEFERRED_NATIVE_COMPOSITION.set(false);
-    LAST_NATIVE_ATTEMPT.set(None);
-    hide_previous(m, owner)
-}
-
-fn hide_previous(m: &Memory, owner: usize) -> Result<()> {
     // The native hide helper skips 0x1415253, where an ordinary
     // hidden update zeroes the timer. Keep the wall-clock boundary.
     TIMING.with_borrow_mut(|timing| {
@@ -925,81 +870,62 @@ mod tests {
     }
 
     #[test]
-    fn deferred_icons_request_one_native_attempt_per_hit_and_selected_text() {
+    fn every_source_retries_the_same_selection_locally_with_its_fade() {
         let _scope = Scope;
         reset();
         readiness::with_active_tooltip(|m, owner, _, _, _, _| {
-            let element = Object::new(8);
-            let hit = element.at();
-            let main = b"\xa3adm\xa3";
-            let expanded = b"\xa3adm\xa3\n--------------\nmore";
-            let defer = |hit, text: &[u8]| {
-                let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
-                let content = TooltipContent { main: main.to_vec(), delayed: b"more".to_vec(), ..request().content };
-                REQUEST.set(Some(TooltipRequest::snapshot(hit, content)));
-                STAGE.set(Stage::Selecting { cached_owner: None });
-                assert!(select(m, aggregate.at(), hit, true, false));
+            let text = b"\xa3adm\xa3\n--------------\n@FRA\xa4";
+            for from_snapshot in [false, true] {
+                let supplied = Stage::Supplied { hit: 7, cached_owner: None, from_snapshot };
+                STAGE.set(supplied);
                 assert!(!commit_selected_text(m, owner.at(), text));
-                assert!(STAGE.get() == Stage::Deferred { hit });
-                assert_eq!(finish_composition(), Some(hit));
-                needs_native_composition()
-            };
-            let compose = |hit, text: &[u8]| {
-                STAGE.set(Stage::Native);
-                NATIVE_HIT.set(Some(hit));
+                assert!(STAGE.get() == Stage::Pending { hit: 7 });
+                assert!(!can_place());
+                let since = TIMING.with_borrow(|t| t.pending_fade.unwrap().since);
+                STAGE.set(supplied);
+                assert!(!commit_selected_text(m, owner.at(), text));
+                assert_eq!(TIMING.with_borrow(|t| t.pending_fade.unwrap().since), since);
+                let _flags = flags::activate_for_input(&flags::Snapshot::default());
+                STAGE.set(supplied);
                 assert!(commit_selected_text(m, owner.at(), text));
-                assert!(!needs_native_composition());
-            };
-            assert!(defer(hit, main));
-            compose(hit, main);
-            assert!(!defer(hit, main));
-            // A pending transition that hides the owner zeroes `TARGET`; clearing
-            // the prior native attempt allows the re-resolved text to compose again.
-            DEFERRED_NATIVE_COMPOSITION.set(false);
-            LAST_NATIVE_ATTEMPT.set(None);
-            assert!(defer(hit, main));
-            compose(hit, main);
-            assert!(!defer(hit, main));
-            assert!(defer(hit, expanded));
-            compose(hit, expanded);
-            assert!(!defer(hit, expanded));
-            assert!(defer(0, expanded));
-            compose(0, expanded);
-            assert!(!defer(0, expanded));
-            assert!(!defer(0, expanded));
-            reset();
-            assert!(!needs_native_composition());
-            assert!(LAST_NATIVE_ATTEMPT.get().is_none());
+                assert!(can_place());
+                restore_pending_fade(m, owner.at(), 7);
+                assert!(TIMING.with_borrow(|t| t.pending_fade.is_none()));
+            }
+            STAGE.set(Stage::Native);
+            NATIVE_HIT.set(Some(7));
+            assert!(!commit_selected_text(m, owner.at(), text));
+            assert!(!can_place());
+            let _flags = flags::activate(&flags::Snapshot::default(), false);
+            NATIVE_HIT.set(Some(7));
+            assert!(commit_selected_text(m, owner.at(), text));
+            assert!(can_place());
         });
+        reset();
     }
 
     #[test]
     fn a_snapshot_can_reuse_matching_inline_icons_without_a_retained_button() {
         let _scope = Scope;
         reset();
-        readiness::with_active_tooltip(|m, owner, holder, _, _, _| {
+        readiness::with_active_tooltip(|m, owner, _, _, _, _| {
             let text = b"\xa3adm\xa3\nShortcut: X";
             owner.set(readiness::CACHED_TEXT, &(text.as_ptr() as usize).to_le_bytes());
             owner.set(readiness::CACHED_TEXT + game_string::SIZE, &text.len().to_le_bytes());
             owner.set(readiness::CACHED_TEXT + game_string::CAPACITY, &text.len().to_le_bytes());
-            assert!(!readiness::check(m, holder.at(), text, None).unwrap().ready());
             for hit in [7usize, 0] {
                 let stage = Stage::Supplied { hit, cached_owner: None, from_snapshot: true };
                 owner.set(TARGET, &8usize.to_le_bytes());
                 STAGE.set(stage);
                 assert!(!commit_selected_text(m, owner.at(), text));
-                assert_eq!(finish_composition(), Some(hit));
-                assert!(needs_native_composition());
+                assert!(!can_place());
                 owner.set(TARGET, &hit.to_le_bytes());
                 STAGE.set(stage);
                 assert!(commit_selected_text(m, owner.at(), text));
                 assert!(can_place());
-                placed(false, true);
-                assert_eq!(finish_composition(), None);
-                assert!(!needs_native_composition());
             }
-            reset();
         });
+        reset();
     }
 
     #[test]
@@ -1148,14 +1074,9 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_overlay_or_retired_owner_cannot_reopen_dispatch() {
+    fn a_retired_owner_cannot_reopen_dispatch() {
         {
             let _scope = Scope;
-            REQUEST.set(Some(request()));
-            STAGE.set(Stage::Selecting { cached_owner: None });
-            defer_truncated_tooltip();
-            assert!(REQUEST.take().is_none());
-            assert!(STAGE.get() == Stage::Selecting { cached_owner: None });
             STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
             assert!(tooltip_supplied());
             reset();
@@ -1166,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn only_local_updates_check_the_games_selected_text_before_placement() {
+    fn a_native_update_without_an_ordered_hit_keeps_its_own_layout() {
         assert!(can_commit(|_, _, _| panic!("full update owns layout")));
         assert!(can_place());
         let _scope = Scope;
@@ -1184,7 +1105,7 @@ mod tests {
         assert!(!can_commit(|_, _, _| Ok(false)));
         assert!(!can_place());
         placed(true, false);
-        assert!(STAGE.get() == Stage::Deferred { hit: 7 });
+        assert!(STAGE.get() == Stage::Pending { hit: 7 });
         TIMING.with_borrow_mut(|timing| timing.local = Some(Fade::AwaitingPixels));
         let mut turn = Progress::default();
         let m = Memory { base: 0 };
@@ -1302,21 +1223,17 @@ mod tests {
     #[test]
     fn a_deferred_pass_keeps_only_the_previous_precise_hit() {
         let m = Memory { base: 0 };
-        for (candidate, truncated, hit, in_bounds, keep) in [
-            (Some(7), true, 7, true, true),
-            (Some(7), true, 8, true, false),
-            (Some(8), false, 7, true, true),
-            (None, false, 7, true, true),
-            (None, false, 8, true, false),
-            (None, false, 0, true, false),
-            (Some(7), true, 7, false, false),
+        for (candidate, hit, in_bounds, keep) in [
+            (Some(7), 8, true, false),
+            (Some(8), 7, true, true),
+            (None, 7, true, true),
+            (None, 8, true, false),
+            (None, 0, true, false),
+            (Some(7), 7, false, false),
         ] {
             let _scope = Scope;
             REQUEST.set(candidate.map(|target| TooltipRequest { target, ..request() }));
             STAGE.set(Stage::Selecting { cached_owner: None });
-            if truncated {
-                defer_truncated_tooltip();
-            }
             assert!(!select(&m, 0, hit, in_bounds, false));
             let mut turn = Progress::default();
             assert_eq!(keep_deferred(&m, 0, 7, None), keep);
@@ -1384,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn deferred_inline_icon_composition_preserves_pending_fade_for_native_commit() {
+    fn pending_composition_preserves_fade_across_a_hidden_frame() {
         use super::super::TOOLTIPS_WINDOW;
         use eu4_harmony_core_native::test_image::Image;
 
@@ -1399,7 +1316,7 @@ mod tests {
         let image = Image::new();
         image.function(HIDE.rva(), hide as *const ());
         let m = image.memory();
-        let node = Object::new(8).u64(0, m.at(TextTexture::CLASS) as u64);
+        let node = Object::new(TextTexture::FORMATTING + 1).u64(0, m.at(TextTexture::CLASS) as u64);
         let holder = Object::new(super::super::WINDOW_GUI + 8)
             .u64(0, m.at(readiness::HOLDER) as u64)
             .u8(GuiElement::VISIBLE, 0)
@@ -1409,8 +1326,7 @@ mod tests {
         let text = b"\xa3adm\xa3";
         STAGE.set(Stage::Supplied { hit, cached_owner: None, from_snapshot: true });
         assert!(!commit_selected_text(m, owner.at(), text));
-        assert_eq!(finish_composition(), Some(hit));
-        note_pending_fade(m, owner.at(), hit);
+        assert!(STAGE.get() == Stage::Pending { hit });
         dismiss_keeping_pending(m, owner.at()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(12));
         holder.set(GuiElement::VISIBLE, &[1]);

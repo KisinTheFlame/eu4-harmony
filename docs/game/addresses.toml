@@ -5731,6 +5731,7 @@
 "0x1099f70" = { kind = "function", name = "prepare inline flag resources for a font", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x109a330" = { kind = "function", name = "draw an inline country flag in bitmap text", notes = ["game/interface/gui-drawing.md"] }
 "0x109a38f" = { kind = "code", name = "check the font's inline flag initialization", notes = ["game/interface/gui-drawing.md"] }
+"0x109a3b1" = { kind = "code", name = "skip a short inline flag tag", notes = ["game/interface/gui-drawing.md"] }
 "0x109a3b7" = { kind = "code", name = "look up inline flag after lazy font initialization", notes = ["game/interface/gui-drawing.md", "game/interface/gui-world-reads.md"] }
 "0x109a3d5" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x109a48a" = { kind = "code", name = "test the canonical country's related tag", notes = ["game/interface/gui-drawing.md"] }
@@ -5752,6 +5753,8 @@
 "0x109aa3e" = { kind = "code", notes = ["game/interface/gui-drawing.md", "game/interface/gui-world-reads.md"] }
 "0x109ab62" = { kind = "code", name = "bind the inline flag texture", notes = ["game/interface/gui-drawing.md"] }
 "0x109ac9c" = { kind = "code", name = "select inline flag emblem", notes = ["game/interface/gui-drawing.md"] }
+"0x109acf8" = { kind = "code", name = "destroy the inline flag color vector", notes = ["game/interface/gui-drawing.md"] }
+"0x109acfd" = { kind = "code", name = "return from inline flag drawing after vector cleanup", notes = ["game/interface/gui-drawing.md"] }
 "0x109ad40" = { kind = "function", name = "resolve an inline text icon and load its sprite on demand", notes = ["game/interface/panel-entry-text.md"] }
 "0x109aff0" = { kind = "leaf", name = "horizontal advance for an inline country flag", notes = ["game/interface/gui-drawing.md"] }
 "0x109b000" = { kind = "function", name = "read a named inline icon's width", notes = ["game/interface/panel-entry-text.md"] }

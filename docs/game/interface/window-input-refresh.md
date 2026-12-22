@@ -56,11 +56,11 @@ During an established drag, the checked move can consume a delta at the screen o
 
 ### Resources for local input
 
-The scene supplies the country values and banner strings that require world access. Managed buttons and list rows supply their own saved text. The OS main thread checks the current native controls, fonts, flag atlas and sprites under the presentation lock. The [resource checks](../../../core/render/src/drawing/resources.rs) can report missing system font glyphs. They cannot call a tooltip provider, look up a country or load a missing texture. An unsupported operation stays with the ordinary game update.
+The scene supplies the country values and banner strings that require world access. Managed buttons and list rows supply their own saved text. The OS main thread checks the current native controls, fonts, flag atlas and sprites under the presentation lock. The button [resource checks](../../../core/render/src/drawing/resources.rs) can report missing system font glyphs. They cannot call a tooltip provider, look up a country or load a missing texture. An unsupported operation stays with the ordinary game update.
 
 Requests retain only a font generation and Unicode scalar. The main thread keeps each pair once, in order of first use. It can [prepare glyphs](font-textures.md#preparing-glyphs-for-local-input) at two points.
 
-- During local input, wheel steps, a captured scrollbar and the [selected tooltip](panel-entry-text.md#displaying-copied-content-during-a-day) contribute to the same list. A wheel candidate that missed the hit test can still affect propagation, so Harmony checks it without requesting glyphs. Preparation starts after the input call returns and releases its candidates, provided the same scene is still current.
+- During local input, wheel steps and a captured scrollbar contribute to the same list. The [selected tooltip](panel-entry-text.md#displaying-copied-content-during-a-day) prepares its glyphs directly before composition. A wheel candidate that missed the hit test can still affect propagation, so Harmony checks it without requesting glyphs. Preparation starts after the input call returns and releases its candidates, provided the same scene is still current.
 - At [scene publication](../../../core/render/src/drawing/staged.rs), Harmony first tries any requests left from the immediately preceding scene. They expire after this pass.
 
 Each input turn replaces outstanding requests with current demand. If the same scene still needs the first unserved glyph, preparation resumes there and wraps around the new list. This lets later characters get a turn even when the system has no font for the first one. A reset clears both the requests and the starting position.

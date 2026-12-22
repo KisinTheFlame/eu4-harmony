@@ -24,10 +24,7 @@ use eu4_harmony_core_native::points::Point;
 #[cfg(test)]
 pub(super) use published::assert_projected_hover;
 pub(super) use published::dismiss_map;
-pub use published::{
-    defer_truncated_tooltip, dismiss_tooltip_now, display_tooltip, needs_native_composition, reject_nested_tooltip, tooltip_supplied, TooltipRequest,
-};
-pub use readiness::{scan_local_layout_tokens, InlineFlagTag, LocalTooltipPreparation, TooltipLayoutTokens};
+pub use published::{dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 pub use routing::{
     append_shortcut_before_commit, format_shortcut_template, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line,
@@ -153,6 +150,7 @@ mid_hook! {
             ctx.rcx = ctx.r13;
             let native = eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP);
             let _pass = (!native).then(|| super::panels::GuiPassGuard::enter(&m, Some(ctx.r13)));
+            let _flags = update_flags(ctx.r13);
             let dt = if native { ctx.xmm_f32(1) } else { published::full_delta(&m, ctx.r13, ctx.xmm_f32(1)) };
             unsafe { update(ctx.r13, dt) };
         }
@@ -240,6 +238,12 @@ pub(super) fn font(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Op
     readiness::font(m, holder)
 }
 
+// A normal update precedes capture of the next frame's flags. Use the
+// displayed values until then. Without a first snapshot, layout waits.
+fn update_flags(idler: usize) -> Option<impl Drop> {
+    (super::panels::uses_ordered_inputs() && !super::flags::composition_active()).then(|| super::flags::activate_latest(idler)).flatten()
+}
+
 pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<Retained>> {
     let _pass = super::panels::GuiPassGuard::enter(m, Some(idler));
     if !enabled(m, idler)? {
@@ -247,6 +251,7 @@ pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<
         return Ok(None);
     }
     let time = f32::from_bits(m.u32(idler + IDLER_TOOLTIPS_TIME)?);
+    let _flags = update_flags(idler);
     let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
     Ok(retained::capture(|| unsafe { update(idler, published::full_delta(m, idler, time)) }))
 }

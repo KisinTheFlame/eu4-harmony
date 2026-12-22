@@ -8,7 +8,7 @@ fn packed(letters: &[u8; 3], index: i16, kind: u8) -> Tag {
     Tag(u64::from_le_bytes([a, b, c, 0, lo, hi, kind, 1]))
 }
 
-fn colony(texture: u32) -> Values {
+pub(in crate::drawing::flags) fn colony(texture: u32) -> Values {
     let colony = packed(b"C00", 1, 1);
     let parent = packed(b"FRA", 2, 0);
     let tags = [colony, parent, packed(b"k_s", 3, 0), packed(b"C00", 3, 1)];

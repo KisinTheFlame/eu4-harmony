@@ -118,6 +118,12 @@ thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
 }
 
+/// All drawing scopes own the flag values used by the font, including
+/// scopes that do not accept input.
+pub(super) fn composition_active() -> bool {
+    ACTIVE.with_borrow(Option::is_some)
+}
+
 fn active() -> Option<Arc<Values>> {
     ACTIVE.with_borrow(|slot| slot.as_ref().map(|a| a.values.clone()))
 }
@@ -183,16 +189,19 @@ pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
     }
 }
 
+pub(super) fn activate_latest(idler: usize) -> Option<impl Drop> {
+    let cached = {
+        let state = scratch();
+        state.latest.as_ref().filter(|(saved, _)| *saved == idler).map(|(_, snapshot)| Snapshot(snapshot.0.clone()))
+    }?;
+    Some(activate_for_input(&cached))
+}
+
 pub(in crate::drawing) fn with_shield_flags<R>(m: &Memory, idler: usize, run: impl FnOnce() -> R) -> Option<R> {
     if active().is_some() {
         return Some(run());
     }
-    let cached = {
-        let state = scratch();
-        state.latest.as_ref().filter(|(saved, _)| *saved == idler).map(|(_, snapshot)| Snapshot(snapshot.0.clone()))
-    };
-    if let Some(snapshot) = cached {
-        let _guard = activate_for_input(&snapshot);
+    if let Some(_guard) = activate_latest(idler) {
         return input_active().then(run);
     }
     if super::panels::in_exclusive_normal_pass() {

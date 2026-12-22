@@ -159,7 +159,6 @@ fn hit_after(call: &mut Call) {
                         .and_then(|cursor| truncated_text::find_at(&m, GuiScene::from_addr(call.arg(0)), cursor, GuiElement::from_addr(element)))
                     {
                         hit_truncated(truncated);
-                        drawing::defer_truncated_tooltip();
                     }
                 }
             }
@@ -178,9 +177,9 @@ fn content_before(call: &mut Call) {
     let aggregate = call.arg(1);
     let text = match content {
         Some(Content::Suppress) => Some(Vec::new()),
-        Some(Content::Managed { .. }) if drawing::tooltip_supplied() => return,
         Some(Content::Managed { target, truncated_text_box }) => {
-            let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
+            let supplied = drawing::tooltip_supplied();
+            let managed = if supplied { None } else { hover::managed(target) };
             if managed.is_none() {
                 let mut read_main =
                     || match NativeString::from_addr(aggregate).ok_or_else(|| format!("invalid game string at {aggregate:#x}")).and_then(|s| s.read(&m)) {
@@ -196,7 +195,7 @@ fn content_before(call: &mut Call) {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {
                         log!("tooltip merge failed: {e}");
                     }
-                } else if truncated_text_box.is_none() && hover::unmodified() {
+                } else if !supplied && truncated_text_box.is_none() && hover::unmodified() {
                     drawing::retain_tooltip(&m, call.arg(0), target, aggregate);
                 }
                 return;

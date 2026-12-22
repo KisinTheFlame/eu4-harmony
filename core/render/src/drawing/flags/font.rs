@@ -3,7 +3,10 @@
 //! emblem pass and state restoration. RSI holds the original packed tag
 //! instead of a country pointer until the last shader decision. A retained
 //! button texture keeps its old pixels until the game itself recomposes it.
-use super::{active, capture::Pattern};
+use super::{
+    active,
+    capture::{Inline, Pattern, Values},
+};
 #[cfg(feature = "dev")]
 use super::{note, Use};
 use crate::drawing::resources::texture_ready;
@@ -48,6 +51,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(COMPOSED_RETURN, "48 8b 07 48 8b cf ff 90 f8 00 00 00", "return from a composed text flag"),
         Point::keep(DIRECT_RETURN, "49 8b 46 48", "return from a direct text flag"),
         Point::mid_hook(0x109a3b7, "48 8b 05 12 35 2a 01", "resolve three-byte inline flag after font initialization", &LOOKUP).uses(&[COUNTRY_MANAGER]),
+        Point::keep(0x109acfd, "4c 8d 9c 24 80 02 00 00", "return before constructing the inline flag color vector"),
         Point::keep(0x109a3be, "48 85 c0 75 19", "native country manager check"),
         Point::keep(
             0x109a3e2,
@@ -121,12 +125,26 @@ pub(super) fn ready(m: &Memory, font: usize, atlas: usize) -> Result<bool> {
     Ok(row.get(m, slot % columns, containers::MOST)?.is_some())
 }
 
+fn captured_flag<'a>(frame: &'a Values, letters: [u8; 3], m: &Memory, font: usize) -> Option<Inline<'a>> {
+    let mut flag = frame.inline(frame.find_tag(letters)?);
+    if flag.pattern.is_none() && ready(m, font, flag.atlas) != Ok(true) {
+        if flag.atlas == 0 || ready(m, font, 0) != Ok(true) {
+            return None;
+        }
+        flag.atlas = 0;
+    }
+    Some(flag)
+}
+
 mid_hook! {
-    LOOKUP(ctx) -> Native = 0x109a3be, Captured = 0x109a50b => {
+    LOOKUP(ctx) -> Native = 0x109a3be, Captured = 0x109a50b, Skip = 0x109acfd => {
         if let Some(frame) = active() {
             // The native length check before this hook requires three bytes.
             let letters = unsafe { *(ctx.rbx as *const [u8;3]) };
-            let flag = frame.inline(frame.lookup(letters));
+            let m = eu4_harmony_core_native::hooked_memory();
+            let Some(flag) = captured_flag(&frame, letters, &m, ctx.r12) else { return Exit::Skip };
+            // Both paths construct the local vector before COLORS_FOR_TEXT
+            // dispatches to the atlas or the custom design.
             unsafe { (ctx.stack_addr(TAG as isize) as *mut u64).write_unaligned(flag.tag.0) };
             ctx.rsi = flag.tag.0 as usize;
             ctx.r13 = flag.atlas;
@@ -134,7 +152,6 @@ mid_hook! {
             #[cfg(feature="dev")]
             {
                 let caller = unsafe { *(ctx.frame_addr(0x1b8) as *const usize) };
-                let m = eu4_harmony_core_native::hooked_memory();
                 if caller == m.at(COMPOSED_RETURN) { note(Use::Composed); }
                 else if caller == m.at(DIRECT_RETURN) { note(Use::Direct); }
                 if flag.colonial { note(Use::Colonial); }
@@ -215,6 +232,17 @@ mod tests {
     use eu4_harmony_core_native::test_image::Object;
 
     #[test]
+    fn an_active_frame_skips_unknown_tags_before_reading_the_font() {
+        use super::super::{activate_for_input, Snapshot};
+        assert!(active().is_none());
+        {
+            let _guard = activate_for_input(&Snapshot::default());
+            assert!(captured_flag(&active().unwrap(), *b"XXX", &Memory { base: 0 }, 0).is_none());
+        }
+        assert!(active().is_none());
+    }
+
+    #[test]
     fn the_flag_page_and_selected_coordinates_must_already_exist() {
         let m = Memory { base: 0x140000000 };
         let rows = Object::new(0x30).vector(0, &[0, 0]).vector(0x18, &[0]);
@@ -240,6 +268,16 @@ mod tests {
         assert!(!ready(&m, font.at(), 0).unwrap());
         assert!(!ready(&m, font.at(), 2).unwrap()); // short final row
         assert!(!ready(&m, font.at(), 4).unwrap()); // missing index
+        let frame = super::super::capture::tests::colony(17);
+        let resolve = |tag| captured_flag(&frame, tag, &m, font.at());
+        assert!(resolve(*b"FRA").unwrap().pattern.is_some());
+        assert_eq!(resolve(*b"k_s"), None);
+        let indices = m.ptr(graphics.at() + FLAG_INDICES).unwrap();
+        m.write(indices, &256i32.to_le_bytes()).unwrap();
+        assert_eq!(resolve(*b"k_s").unwrap().atlas, 0);
+        assert_eq!(resolve(*b"XXX"), None);
+        m.write(indices + 12, &257i32.to_le_bytes()).unwrap();
+        assert_eq!(resolve(*b"k_s").unwrap().atlas, 3);
         page.set(UV_WIDTH, &0i32.to_le_bytes());
         assert!(!ready(&m, font.at(), 1).unwrap());
         page.set(UV_WIDTH, &2i32.to_le_bytes());

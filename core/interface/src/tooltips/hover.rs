@@ -29,8 +29,8 @@ fn without_provider_or_shortcut(m: &Memory, target: usize) -> Result<bool> {
     Ok(definition != 0 && eu4_harmony_core_native::game_string::read(m, definition + SHORTCUT)?.is_empty())
 }
 
-fn managed(hit: usize) -> Option<Vec<u8>> {
-    crate::windows::managed_tooltip(hit).or_else(|| crate::ui::managed_tooltip(hit))
+pub(super) fn managed(hit: usize) -> Option<Vec<u8>> {
+    crate::windows::managed_tooltip(hit).or_else(|| crate::ui::managed_tooltip(hit)).or_else(|| super::super::multiplayer_tooltip(hit))
 }
 
 pub(super) fn unmodified() -> bool {

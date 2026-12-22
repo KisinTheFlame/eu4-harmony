@@ -195,7 +195,29 @@ pub fn caption_glyphs(font: usize, scalars: impl Iterator<Item = char>, missing:
     caption_glyphs_in(&FONTS, font, scalars, missing)
 }
 
-fn caption_glyphs_in(fonts: &Fonts, at: usize, scalars: impl Iterator<Item = char>, mut missing: impl FnMut(GlyphRequest)) -> CaptionGlyph {
+fn caption_glyphs_in(fonts: &Fonts, at: usize, scalars: impl Iterator<Item = char>, missing: impl FnMut(GlyphRequest)) -> CaptionGlyph {
+    probe_glyphs(
+        fonts,
+        at,
+        scalars,
+        missing,
+        |scalar| matches!(scalar, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x3001 | 0x3002 | 0xff08 | 0xff09 | 0xff0c | 0xff1a),
+    )
+}
+
+/// Tooltips accept every scalar in formatted game text. The same page
+/// generation and upload checks apply as for button captions.
+pub fn tooltip_glyphs(font: usize, scalars: impl Iterator<Item = char>, missing: impl FnMut(GlyphRequest)) -> CaptionGlyph {
+    probe_glyphs(&FONTS, font, scalars, missing, |_| true)
+}
+
+fn probe_glyphs(
+    fonts: &Fonts,
+    at: usize,
+    scalars: impl Iterator<Item = char>,
+    mut missing: impl FnMut(GlyphRequest),
+    supported: impl Fn(u32) -> bool,
+) -> CaptionGlyph {
     let Ok(fonts) = fonts.try_read() else { return CaptionGlyph::Busy };
     let Some(font) = fonts.get(&at) else { return CaptionGlyph::InvalidFont };
     let Some(set) = &font.set else { return CaptionGlyph::Busy };
@@ -212,7 +234,7 @@ fn caption_glyphs_in(fonts: &Fonts, at: usize, scalars: impl Iterator<Item = cha
     };
     let mut status = CaptionGlyph::Ready;
     for scalar in scalars.map(u32::from) {
-        if !matches!(scalar, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x3001 | 0x3002 | 0xff08 | 0xff09 | 0xff0c | 0xff1a) {
+        if !supported(scalar) {
             return CaptionGlyph::Unsupported;
         }
         if let Some(glyph) = font.added.get(&scalar) {
@@ -369,6 +391,21 @@ mod tests {
         for text in ["中国", "£", "¤", "§", "¿", "😀", "\u{f0000}"] {
             assert_eq!(probe(text), CaptionGlyph::Unsupported);
         }
+    }
+
+    #[test]
+    fn tooltip_uploads_cover_scalars_outside_the_button_repertoire() {
+        let page = Arc::new(Captions::default());
+        let fonts = RwLock::new(HashMap::from([(1, Font::system(Arc::downgrade(&page)))]));
+        let mut requests = Vec::new();
+        let text = "国あ한Ж😀";
+        assert_eq!(probe_glyphs(&fonts, 1, text.chars(), |r| requests.push(r), |_| true), CaptionGlyph::Missing);
+        assert_eq!(requests.len(), text.chars().count());
+        for req in requests {
+            assert_eq!(req.prepare_in(&fonts, |_, _, _| Ok(glyph(1))), CaptionGlyph::Ready);
+        }
+        assert_eq!(probe_glyphs(&fonts, 1, text.chars(), |_| unreachable!(), |_| true), CaptionGlyph::Ready);
+        assert_eq!(caption_glyphs_in(&fonts, 1, text.chars(), |_| unreachable!()), CaptionGlyph::Unsupported);
     }
 
     fn request(fonts: &Fonts, at: usize) -> GlyphRequest {

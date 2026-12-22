@@ -12,7 +12,7 @@ use eu4_harmony_core_world::Tag;
 
 #[cfg(test)]
 #[path = "tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const BUCKETS: usize = 64;
 const BUCKET: usize = 0x18;
@@ -249,10 +249,14 @@ impl Values {
         Ok(())
     }
 
+    pub(super) fn find_tag(&self, text: [u8; 3]) -> Option<Tag> {
+        let i = bucket(text)?;
+        let ends = self.buckets.get(i..=i + 1)?;
+        self.tags[ends[0]..ends[1]].iter().copied().map(Tag).find(|tag| tag.letters() == text)
+    }
+
     pub(super) fn lookup(&self, text: [u8; 3]) -> Tag {
-        let Some(i) = bucket(text) else { return MISSING };
-        let Some(ends) = self.buckets.get(i..=i + 1) else { return MISSING };
-        self.tags[ends[0]..ends[1]].iter().copied().map(Tag).find(|tag| tag.letters() == text).unwrap_or(MISSING)
+        self.find_tag(text).unwrap_or(MISSING)
     }
 
     /// A missing lookup normally paints the placeholder at index zero.

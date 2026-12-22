@@ -110,16 +110,85 @@ pub fn delete_in(text: &[u8], index: usize) -> usize {
     game_text::len_at(text, index).max(1)
 }
 
-/// How many bytes of `line` a multi-line box shows on one line, from the
-/// game's `count` of bytes that fit: never splitting a character, at least
-/// the first character, and, when the text goes on, ending where a line may
-/// break if there is such a place.
-pub fn fit_in(line: &[u8], count: i32) -> i32 {
-    match game_text::floor_boundary(line, count.max(0) as usize) {
-        0 if count > 0 && !line.is_empty() => game_text::len_at(line, 0) as i32,
-        end if end < line.len() => breaks::last_at_or_before(line, end).unwrap_or(end) as i32,
-        end => end as i32,
+fn token_len(line: &[u8], idx: usize) -> usize {
+    match &line[idx..] {
+        [0xa7, _, ..] => 2,
+        [b'@', tag @ ..] if tag.len() >= 3 && tag[..3].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') => 4,
+        [0xa3, name @ ..] => {
+            let mut end = 1;
+            for &byte in name {
+                match byte {
+                    0xa3 => return end + 1,
+                    b' ' | b'\n' => break,
+                    _ => end += 1,
+                }
+            }
+            end
+        }
+        [b'{', a, b, ..] if ![0, b'\n'].contains(a) && ![0, b'\n'].contains(b) => 3,
+        _ => game_text::len_at(line, idx).max(1),
     }
+}
+
+/// Only visible multibyte characters need entries beyond the bitmap
+/// font's single-byte table. An icon name is a sprite key, not text.
+pub fn formatted_scalars(line: &[u8]) -> impl Iterator<Item = char> + '_ {
+    let mut idx = 0;
+    std::iter::from_fn(move || {
+        while idx < line.len() {
+            let start = idx;
+            idx += token_len(line, start);
+            if idx - start > 1 && !matches!(line[start], 0xa7 | 0xa3 | b'@' | b'{') {
+                return Some(game_text::char_at(&line[start..]).0);
+            }
+        }
+        None
+    })
+}
+
+fn floor_token_boundary(line: &[u8], pos: usize) -> usize {
+    if pos >= line.len() {
+        return line.len();
+    }
+    let mut idx = 0;
+    while idx < pos {
+        let next = idx + token_len(line, idx);
+        if next > pos {
+            break;
+        }
+        idx = next;
+    }
+    idx
+}
+
+fn first_progress_end(line: &[u8]) -> usize {
+    let mut idx = 0;
+    while matches!(line[idx..], [0xa7, _, ..]) {
+        idx += 2;
+    }
+    if idx == line.len() {
+        idx
+    } else {
+        idx + token_len(line, idx)
+    }
+}
+
+/// Both the game's fitted byte count and a Unicode line break can land
+/// inside a formatting code. Keep the first visible token on narrow lines.
+pub fn fit_in(line: &[u8], count: i32) -> i32 {
+    if count <= 0 || line.is_empty() {
+        return 0;
+    }
+    let raw_end = game_text::floor_boundary(line, count as usize);
+    let end = floor_token_boundary(line, raw_end);
+    if end >= line.len() {
+        return line.len() as i32;
+    }
+    let min_end = first_progress_end(line);
+    if end < min_end {
+        return min_end as i32;
+    }
+    breaks::last_at_or_before(line, end).map(|b| floor_token_boundary(line, b)).filter(|&b| b >= min_end).unwrap_or(end) as i32
 }
 
 /// `text` without the characters `forbidden` has (read up to its NUL, as the
@@ -564,6 +633,55 @@ mod tests {
         assert_eq!(fit_in(&line, 8), 6);
         // All of it fits.
         assert_eq!(fit_in(&line, line.len() as i32), line.len() as i32);
+    }
+
+    #[test]
+    fn narrow_lines_make_progress_through_complete_codes() {
+        for (line, end) in [("@TAGx", 4), ("@k_1x", 4), ("£icon_name£x", 11), ("£dip x", 4), ("£dip\nx", 4), ("£dip", 4), ("{dd}", 3)] {
+            let bytes = game_text::from_str(line);
+            for count in 1..=3 {
+                assert_eq!(fit_in(&bytes, count), end, "{line} at {count}");
+            }
+        }
+        for (line, end) in [("§Y§G@FRAx", 8), ("§Y§!", 4), ("§Y称号", 5), ("§Y£mil£", 7)] {
+            let bytes = game_text::from_str(line);
+            for count in 1..end {
+                assert_eq!(fit_in(&bytes, count), end, "{line} at {count}");
+            }
+        }
+        assert_eq!(fit_in(b"@TAG", 0), 0);
+        assert_eq!(fit_in(b"@TAG", -1), 0);
+        assert_eq!(fit_in(b"", 1), 0);
+    }
+
+    #[test]
+    fn hard_wraps_preserve_inline_codes_and_multibyte_characters_at_every_cut() {
+        let parts = ["LongUnspacedWord", "称", "§Y", "@ENG", "£icon_name£", "{dd", "}", "国", "§!", "😀", "tail"];
+        let mut line = Vec::new();
+        let mut boundaries = vec![0];
+        for part in parts {
+            let start = line.len();
+            line.extend(game_text::from_str(part));
+            if matches!(part, "LongUnspacedWord" | "tail") {
+                boundaries.extend(start + 1..line.len());
+            }
+            boundaries.push(line.len());
+        }
+        for count in 1..=line.len() {
+            let end = fit_in(&line, count as i32) as usize;
+            assert!(end > 0 && end <= count && boundaries.contains(&end), "{count} gave {end}");
+        }
+        for width in 1..=3 {
+            let mut start = 0;
+            while start < line.len() {
+                let advance = fit_in(&line[start..], width) as usize;
+                assert!(advance > 0 && boundaries.contains(&(start + advance)));
+                start += advance;
+            }
+        }
+        for invalid in [b"@AB".as_slice(), b"@a-b", b"{a\n", b"{\0b", b"{a", b"\xa7"] {
+            assert_eq!(floor_token_boundary(invalid, 1), 1);
+        }
     }
 
     #[test]

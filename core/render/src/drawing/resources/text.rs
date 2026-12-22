@@ -4,7 +4,9 @@
 use super::{flags, report, Batch, Readiness};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_text, memory::Memory, objects::TextTexture, points::Point};
-use eu4_harmony_core_text::unicode::{caption_bytes, caption_font, caption_glyphs, CaptionGlyph, GlyphRequest};
+use eu4_harmony_core_text::unicode::{
+    caption_bytes, caption_font, caption_glyphs, formatted_scalars, prepare_glyph, tooltip_glyphs, CaptionGlyph, GlyphRequest,
+};
 
 const FONT_COLORS: usize = 0x980;
 const GLOBAL_COLORS: usize = 0x2358a60;
@@ -119,20 +121,51 @@ pub fn caption(m: &Memory, node: usize) -> Result<Readiness> {
     Ok(status)
 }
 
-/// Only report from the selected-text hook. When Show can also recompose
-/// the hidden label, a native-only token in either string rules out both.
-pub(in crate::drawing) fn tooltip(m: &Memory, font: usize, selected: &[u8], hidden: Option<&[u8]>) -> Result<Readiness> {
+/// The editor keeps formatting intact and the font resolves flags against
+/// the active frame. Only multibyte glyphs can need a page upload here.
+pub(in crate::drawing) fn tooltip(font: usize, text: &[u8]) -> Readiness {
+    let mut scalars = formatted_scalars(text).peekable();
+    if scalars.peek().is_none() {
+        return Readiness::Ready;
+    }
     let mut missing = Batch::new();
-    let mut status = Readiness::Ready;
-    for bytes in std::iter::once(selected).chain(hidden) {
-        match inspect(m, font, Layout::Editor, bytes, &mut missing, |tag| flags::caption_flag_ready(m, font, tag))? {
-            Readiness::Native => return Ok(Readiness::Native),
-            Readiness::Pending => status = Readiness::Pending,
-            Readiness::Ready => {}
+    let status = tooltip_glyphs(font, scalars, |req| missing.request(req));
+    if missing.pending.is_empty() {
+        return glyph_status(status);
+    }
+    // The probe holds the table read lock. Upload only after it returns,
+    // then check again for placements awaiting the drawing thread.
+    for req in missing.pending {
+        if crate::d3d9::stream::full() {
+            return Readiness::Pending;
+        }
+        match prepare_glyph(req, crate::d3d9::stream::full) {
+            CaptionGlyph::Ready => {
+                missing.seen.remove(&req);
+            }
+            // No face or no possible page growth. Keep this key for the
+            // game's missing-character display and prepare the rest.
+            CaptionGlyph::Unsupported => {}
+            other => return glyph_status(other),
         }
     }
-    report(missing);
-    Ok(status)
+    let mut outstanding = false;
+    let status = tooltip_glyphs(font, formatted_scalars(text), |req| outstanding |= !missing.seen.contains(&req));
+    if status == CaptionGlyph::Missing && !outstanding {
+        Readiness::Ready
+    } else {
+        glyph_status(status)
+    }
+}
+
+fn glyph_status(status: CaptionGlyph) -> Readiness {
+    match status {
+        // A bitmap page cannot grow. Its own missing-character glyph
+        // still lets the rest of the tooltip appear.
+        CaptionGlyph::Ready | CaptionGlyph::Unsupported => Readiness::Ready,
+        CaptionGlyph::Busy | CaptionGlyph::Missing => Readiness::Pending,
+        CaptionGlyph::InvalidFont => Readiness::Native,
+    }
 }
 
 pub(super) fn predict<'a>(
@@ -172,6 +205,21 @@ pub(super) fn predict<'a>(
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn tooltip_glyphs_ignore_codes_and_sprite_names_but_keep_every_visible_script() {
+        let codes = game_text::from_str("§Y@ENG§!£名前£¤{dd}$}\t\r\né ß € £dip ");
+        assert_eq!(tooltip(0, &codes), Readiness::Ready);
+        // Adjacent 1252 bytes can form one valid multibyte character.
+        assert_eq!(formatted_scalars(&game_text::from_str("ß€")).collect::<String>(), "\u{7c0}");
+        let mut mixed = codes;
+        mixed.extend(game_text::from_str("称あ한£icon\nЖ😀@TAG中"));
+        assert_eq!(formatted_scalars(&mixed).collect::<String>(), "称あ한Ж😀中");
+        assert_eq!(tooltip(0, &mixed), Readiness::Native);
+        assert_eq!(glyph_status(CaptionGlyph::Busy), Readiness::Pending);
+        assert_eq!(glyph_status(CaptionGlyph::Missing), Readiness::Pending);
+        assert_eq!(glyph_status(CaptionGlyph::Unsupported), Readiness::Ready);
+    }
 
     #[test]
     fn prediction_skips_oversized_labels_whole_and_bounds_font_work() {

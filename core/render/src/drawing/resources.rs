@@ -1,6 +1,5 @@
-//! GUI demand belongs to a single presentation turn. A probe can run in
-//! the middle of the native editor. Only the outer input and publication
-//! paths may use the recording queue, and neither can enter a world loader.
+//! Button probes collect demand for the outer input and publication passes.
+//! Tooltips prepare glyphs at selection, before the native editor runs.
 pub mod sprite;
 mod text;
 

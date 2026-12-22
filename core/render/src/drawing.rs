@@ -60,8 +60,7 @@ pub use crossings::guard_panel_change;
 pub use icons::{begin_map_icons, retire_map_icon};
 pub use staged::{input_active, SceneInput};
 pub use tooltip::{
-    defer_truncated_tooltip, display_tooltip, finish_tooltip, reject_nested_tooltip, retain_tooltip, tooltip_button_destroyed, tooltip_supplied,
-    TooltipContent, TooltipRequest,
+    display_tooltip, finish_tooltip, reject_nested_tooltip, retain_tooltip, tooltip_button_destroyed, tooltip_supplied, TooltipContent, TooltipRequest,
 };
 
 use crate::d3d9::{stream, uploads::vertices};
