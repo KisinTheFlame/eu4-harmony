@@ -322,6 +322,12 @@ impl MapInput {
     }
 }
 
+fn marquee_end(m: &Memory, selection: usize, pos: GameCursor) -> Result<()> {
+    let [x, y] = pos.xy();
+    m.write(selection + 0x1c, &x.to_le_bytes())?;
+    m.write(selection + 0x20, &y.to_le_bytes())
+}
+
 /// Keep the native marquee in display coordinates without retaining a
 /// pointer to its controller or an event across display turns.
 pub fn map_motion(m: &Memory, idler: usize) -> Result<()> {
@@ -342,9 +348,7 @@ pub fn map_motion(m: &Memory, idler: usize) -> Result<()> {
             if cancel {
                 m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
             } else if let Some(cursor) = crate::input::game_cursor(m) {
-                let [x, y] = cursor.xy();
-                m.write(selection + 0x1c, &x.to_le_bytes())?;
-                m.write(selection + 0x20, &y.to_le_bytes())?;
+                marquee_end(m, selection, cursor)?;
             }
         }
     }
@@ -418,6 +422,18 @@ pub fn cancel_map_press() {
 }
 
 pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: bool, mods: MapModifiers) -> Result<bool> {
+    map_mouse_with(m, idler, pos, button, press, mods, staged::picking_models)
+}
+
+fn map_mouse_with(
+    m: &Memory,
+    idler: usize,
+    pos: GameCursor,
+    button: u32,
+    press: bool,
+    mods: MapModifiers,
+    press_models: impl FnOnce(usize, PublicationRoot) -> Option<std::sync::Arc<picking::Models>>,
+) -> Result<bool> {
     if !panels::uses_ordered_inputs() || !matches!(button, 1 | 2) {
         return Ok(false);
     }
@@ -459,10 +475,14 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
             }
             return Ok(true);
         }
-        let [x, y] = pos.xy();
-        m.write(selection + 0x1c, &x.to_le_bytes())?;
-        m.write(selection + 0x20, &y.to_le_bytes())?;
+        // Paused frames can have no staged scene. Leave both edges and
+        // the native marquee untouched when native picking owns the press.
         if press {
+            if press_models(idler, p.root()).is_none() {
+                return Ok(false);
+            }
+            marquee_end(m, selection, pos)?;
+            let [x, y] = pos.xy();
             m.write(selection + 0x10, &(x as f32).to_le_bytes())?;
             m.write(selection + 0x14, &(y as f32).to_le_bytes())?;
             m.write(selection + InGameIdler::SELECTION_ACTIVE, &[1])?;
@@ -470,6 +490,7 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
             return Ok(true);
         }
         let Some(start) = MAP_INPUT.with_borrow(|s| s.left) else { return Ok(false) };
+        marquee_end(m, selection, pos)?;
         let drag = drag_distance(start, pos);
         let hits = picking::hits(m, idler, start, pos, drag, p)?;
         if hits.is_none() && !panels::world_executor().main_owns() {
@@ -477,8 +498,13 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
         }
         m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
         cancel_map_press();
-        // A missing model set says nothing about what was under the cursor.
-        let Some(hits) = hits else { return Ok(true) };
+        // A newer publication can invalidate the models mid-gesture. Terrain
+        // can still resolve a click, but cannot disprove a unit selection.
+        let hits = match hits {
+            Some(hits) => hits,
+            None if !drag && MAP_INPUT.with_borrow(|s| s.selected.units.is_empty()) => HashSet::new(),
+            None => return Ok(true),
+        };
         let province = if drag { None } else { picking::province(m, idler, pos)? };
         let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
         MAP_INPUT.with_borrow_mut(|s| s.select(&live, &hits, province, drag, mods));
@@ -673,6 +699,10 @@ mod map_tests {
         assert_eq!(eu4_harmony_core_world::commands::movement::identity(m, unit).unwrap(), identity);
     }
 
+    fn press_with_models(m: &Memory, idler: usize) -> bool {
+        map_mouse_with(m, idler, GameCursor::from_raw([4, 6]), 1, true, MapModifiers::default(), |_, _| Some(Default::default())).unwrap()
+    }
+
     #[test]
     fn map_press_survives_a_pass_but_not_escape_or_a_viewer_change() {
         use eu4_harmony_core_native::test_image::{Image, Object};
@@ -685,7 +715,7 @@ mod map_tests {
         let bus = panels::world_executor();
         bus.install_world(true, SessionId::FIRST, Viewer::Player(OWNER)).unwrap();
         let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
-        let press = || map_mouse(m, idler.at(), GameCursor::from_raw([4, 6]), 1, true, MapModifiers::default()).unwrap();
+        let press = || press_with_models(m, idler.at());
         {
             let _pass = GuiPassGuard::enter(m, None);
             assert!(press());
@@ -739,24 +769,91 @@ mod map_tests {
     }
 
     #[test]
+    fn missing_models_leave_both_edges_and_the_marquee_to_native_picking() {
+        with_selected_army(|m, idler, id| {
+            let bus = panels::world_executor();
+            let selection = m.ptr(idler + InGameIdler::SELECTION).unwrap();
+            let mouse = |press| map_mouse(m, idler, GameCursor::from_raw([4, 6]), 1, press, MapModifiers::default()).unwrap();
+            assert!(!bus.main_owns());
+            assert!(!mouse(true));
+            assert!(!map_held(1));
+            let _access = bus.acquire_normal();
+            assert!(!mouse(true));
+            assert!(!map_held(1));
+            assert_eq!(m.u64(selection + 0x10), Ok(0));
+            assert_eq!(m.u8(selection + InGameIdler::SELECTION_ACTIVE), Ok(0));
+            assert_eq!(m.i32(selection + 0x1c), Ok(0));
+            m.write(selection + InGameIdler::SELECTION_ACTIVE, &[1]).unwrap();
+            assert!(!mouse(false));
+            assert_eq!(m.u8(selection + InGameIdler::SELECTION_ACTIVE), Ok(1));
+            assert_eq!(m.i32(selection + 0x20), Ok(0));
+            MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
+        });
+    }
+
+    #[test]
     fn missing_picking_models_defer_release_then_preserve_the_selected_army() {
         with_selected_army(|m, idler, id| {
             let bus = panels::world_executor();
             let active = m.ptr(idler + InGameIdler::SELECTION).unwrap() + InGameIdler::SELECTION_ACTIVE;
-            let mouse = |press| map_mouse(m, idler, GameCursor::from_raw([4, 6]), 1, press, MapModifiers::default()).unwrap();
-            assert!(mouse(true));
+            let release = || map_mouse(m, idler, GameCursor::from_raw([4, 6]), 1, false, MapModifiers::default()).unwrap();
+            assert!(press_with_models(m, idler));
             assert!(!bus.main_owns());
-            assert!(!mouse(false));
+            assert!(!release());
             assert!(map_held(1));
             assert_eq!(m.u8(active), Ok(1));
             MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
             let _access = bus.acquire_normal();
             assert!(bus.main_owns());
-            assert!(mouse(false));
+            assert!(release());
             assert!(!map_held(1));
             assert_eq!(m.u8(active), Ok(0));
             MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
         });
+    }
+
+    #[test]
+    fn captured_click_without_models_can_still_select_a_province() {
+        use eu4_harmony_core_native::{
+            objects::{camera::functions::VIEW_RAY, campaign::globals::MAP, gui::globals::SCALE},
+            test_image::{Image, Object},
+        };
+        extern "C" fn ray(_: usize, _: usize, dir: *mut [f32; 3], eye: *mut [f32; 3]) {
+            unsafe {
+                dir.write([0., -1., 0.]);
+                eye.write([0., 20., 0.]);
+            }
+        }
+        extern "C" fn line(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
+            0
+        }
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let idler = Object::new(0x2000).points_to(InGameIdler::SELECTION, Object::new(0x180)).points_to(InGameIdler::CAMERA, Object::new(0x800));
+        let graphics = Object::new(0x490).u64(0x488, 100 | (100 << 32));
+        let map = Object::new(0x200).i32(Map::GRID_WIDTH, 1).i32(Map::GRID_HEIGHT, 1).points_to(Map::GRID_IDS, Object::new(4).i32(0, 183));
+        image.u64(SCALE, graphics.at() as u64).u64(MAP, map.at() as u64).function(VIEW_RAY.rva(), ray as *const ()).function(0x1570230, line as *const ());
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(OWNER)).unwrap();
+        bus.publish_initial(panels::Revision::new(1), |_| Ok(())).unwrap();
+        {
+            let _pass = panels::GuiPassGuard::enter(m, None);
+            assert!(press_with_models(m, idler.at()));
+        }
+        bus.publish_initial(panels::Revision::new(2), |_| Ok(())).unwrap();
+        let _pass = panels::GuiPassGuard::enter(m, None);
+        let release = |x| map_mouse(m, idler.at(), GameCursor::from_raw([x, 6]), 1, false, MapModifiers::default()).unwrap();
+        assert!(!release(4));
+        assert!(map_held(1));
+        let _access = bus.acquire_normal();
+        assert!(release(4));
+        assert!(!map_held(1));
+        MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.province, ProvinceId::new(183)));
+        assert!(press_with_models(m, idler.at()));
+        assert!(release(60));
+        MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.province, ProvinceId::new(183)));
+        MAP_INPUT.take();
     }
 
     #[test]
