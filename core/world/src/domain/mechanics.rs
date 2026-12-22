@@ -1,11 +1,36 @@
-use crate::{commands::NativeCommand, economy::GameText, Tag, World};
+//! Standalone windows. Identity and presentation data travel together. No
+//! native address or deferred query crosses the publication boundary.
+pub mod ages;
+mod capture;
+pub mod celestial_empire;
+pub mod curia;
+pub mod empire;
+pub mod factions;
+pub mod parliament;
+mod strip;
+pub use strip::{FactionLayout, Slot, StripKind};
+
+use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Window {
+    Ages,
+    Empire,
+    Celestial,
+    Papacy,
+    Parliament,
+    Factions,
+    GreatPowers,
+    Natives,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
     Empty,
+    Strip,
+    Window(Window),
 }
-
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         0
@@ -15,29 +40,206 @@ impl Query {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
     Empty,
+    Strip(Box<[Slot]>),
+    Window(Box<Page>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Group {
+    Objectives,
+    Abilities,
+    Reforms,
+    Decrees,
+    Seats,
+    Issues,
+    Factions,
+    Ranking,
+    Bulls,
+    Actions,
+    Members,
+    FreeCities,
+    League,
+    Heretics,
+    Electors,
+    Cardinals,
+    Tributaries,
+    Incidents,
+    Federation,
+    Advancements,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub group: Group,
+    pub key: u64,
+    pub branch: GameText,
+    pub sprite: GameText,
+    pub country: Option<Tag>,
+    pub target: Option<Tag>,
+    pub name: GameText,
+    pub value: GameText,
+    pub detail: GameText,
+    pub rank: GameText,
+    pub tech: GameText,
+    pub selected: bool,
+    pub progress: u8,
+    pub choice: Choice,
+}
+impl Row {
+    fn new(group: Group, key: u64, name: GameText) -> Self {
+        Self {
+            group,
+            key,
+            name,
+            branch: GameText::empty(),
+            sprite: GameText::empty(),
+            country: None,
+            target: None,
+            value: GameText::empty(),
+            detail: GameText::empty(),
+            rank: GameText::empty(),
+            tech: GameText::empty(),
+            selected: false,
+            progress: 0,
+            choice: Choice::default(),
+        }
+    }
+    fn bytes(&self) -> usize {
+        self.name.byte_len()
+            + self.value.byte_len()
+            + self.tech.byte_len()
+            + self.detail.byte_len()
+            + self.rank.byte_len()
+            + self.branch.byte_len()
+            + self.sprite.byte_len()
+            + self.choice.bytes()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Choice {
+    pub tooltip: GameText,
+    pub command: Option<Command>,
+}
+impl Choice {
+    fn bytes(&self) -> usize {
+        self.tooltip.byte_len() + self.command.as_ref().map_or(0, Command::bytes)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    GoldenEra,
+    Revoke,
+    OfficialLeague,
+    HereticLeague,
+    Invest,
+    Council,
+    Indulgence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Era {
+    Available,
+    Active,
+    Past,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Council {
+    Absent,
+    Active,
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub unified: bool,
+    pub cohesion: u8,
+    pub council: Council,
+    pub era: Era,
+    pub age_key: GameText,
+    pub window: Window,
+    pub actor: Tag,
+    pub title: GameText,
+    pub ruler: Option<Tag>,
+    pub value: GameText,
+    pub growth: GameText,
+    pub secondary: GameText,
+    pub description: GameText,
+    pub breakdown: GameText,
+    pub actions: Vec<(Action, Choice)>,
+    pub rows: Vec<Row>,
 }
 
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
-        0
+        match self {
+            Self::Empty => 0,
+            Self::Strip(slots) => size_of_val(slots.as_ref()) + slots.iter().map(Slot::bytes).sum::<usize>(),
+            Self::Window(p) => {
+                size_of::<Page>()
+                    + p.age_key.byte_len()
+                    + p.title.byte_len()
+                    + p.value.byte_len()
+                    + p.growth.byte_len()
+                    + p.secondary.byte_len()
+                    + p.description.byte_len()
+                    + p.breakdown.byte_len()
+                    + p.actions.capacity() * size_of::<(Action, Choice)>()
+                    + p.actions.iter().map(|(_, c)| c.bytes()).sum::<usize>()
+                    + p.rows.capacity() * size_of::<Row>()
+                    + p.rows.iter().map(Row::bytes).sum::<usize>()
+            }
+        }
     }
 }
 
+/// Recheck the displayed choice, including the issue and bribe behind a
+/// province, before handing the written command to the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
-    Written(GameText),
+pub struct Command {
+    window: Window,
+    actor: Tag,
+    identity: GameText,
+    written: GameText,
+}
+impl Command {
+    fn bytes(&self) -> usize {
+        self.written.byte_len() + self.identity.byte_len()
+    }
+    fn current(&self, page: &Page) -> bool {
+        self.window == page.window
+            && self.actor == page.actor
+            && page.actions.iter().map(|(_, c)| c).chain(page.rows.iter().map(|r| &r.choice)).any(|c| c.command.as_ref() == Some(self))
+    }
 }
 
 pub fn points() -> Vec<Point> {
-    Vec::new()
+    [
+        ages::points(),
+        empire::points(),
+        celestial_empire::points(),
+        curia::points(),
+        parliament::points(),
+        factions::points(),
+        strip::points(),
+        capture::points(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-pub fn evaluate(_m: &Memory, _ctx: &World, _query: &Query) -> crate::GResult<Snapshot> {
-    Ok(Snapshot::Empty)
-}
-
-pub fn build_command<'m>(m: &'m Memory, _ctx: &World, _session: GameSession, _actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
-    match command {
-        Command::Written(text) => NativeCommand::from_written(m, std::str::from_utf8(text.as_bytes()).ok()?).ok(),
+pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
+    match query {
+        Query::Empty => Ok(Snapshot::Empty),
+        Query::Strip => Ok(Snapshot::Strip(strip::read(m, ctx)?)),
+        Query::Window(window) => Ok(Snapshot::Window(Box::new(capture::read(m, ctx, *window)?))),
     }
+}
+
+pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
+    if actor != Some(command.actor) || ctx.player.acting() != actor || !command.current(&capture::read(m, ctx, command.window).ok()?) {
+        return None;
+    }
+    NativeCommand::from_written(m, std::str::from_utf8(command.written.as_bytes()).ok()?).ok()
 }
