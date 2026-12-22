@@ -603,6 +603,31 @@ pub fn session_began() {
 pub fn real(message: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     const WM_MOUSELEAVE: u32 = 0x02a3;
+    const WM_UNICHAR_MSG: u32 = 0x0109;
+    if eu4_harmony_core_base::is_hidden() {
+        return matches!(
+            message,
+            WM_MOUSEMOVE
+                | WM_MOUSELEAVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_RBUTTONDBLCLK
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_MBUTTONDBLCLK
+                | WM_MOUSEWHEEL
+                | 0x020e
+                | WM_KEYDOWN
+                | WM_KEYUP
+                | WM_SYSKEYDOWN
+                | WM_SYSKEYUP
+                | WM_CHAR
+                | WM_UNICHAR_MSG
+        );
+    }
     let mut s = state();
     if s.cursor.is_none() {
         return false;

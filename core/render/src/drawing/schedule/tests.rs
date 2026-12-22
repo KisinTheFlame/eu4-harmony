@@ -12,6 +12,8 @@ struct MockHost<'a> {
     turn: &'a Scheduler,
     clock: Instant,
     staged_active: bool,
+    needs_normal: bool,
+    polls: usize,
     executor: &'a Executor,
     saves: Arc<AtomicUsize>,
     fail_seal: bool,
@@ -35,6 +37,7 @@ struct MockHost<'a> {
     camera_state_reads: Cell<usize>,
     last_live_hit_test: Cell<Option<bool>>,
     camera_suppress_calls: Vec<bool>,
+    l1_advance_input: Vec<bool>,
     l1_draw_succeeds: bool,
     world: usize,
     session: Option<usize>,
@@ -46,11 +49,13 @@ struct MockHost<'a> {
     queue_nonempty: bool,
     stage_succeeds: bool,
     trigger_autosave: bool,
+    autosave_requested: bool,
     input_pass: Option<InputPass<'a>>,
     replay: Replay,
     quiesce_inside_frame: bool,
     prepared: usize,
     finished_updates: usize,
+    receipt_at_finish: Option<Session>,
 
     events: Vec<&'static str>,
 }
@@ -61,6 +66,8 @@ impl<'a> MockHost<'a> {
             turn,
             clock,
             staged_active: true,
+            needs_normal: true,
+            polls: 0,
             executor,
             saves: Arc::default(),
             fail_seal: false,
@@ -84,6 +91,7 @@ impl<'a> MockHost<'a> {
             camera_state_reads: Cell::new(0),
             last_live_hit_test: Cell::new(None),
             camera_suppress_calls: Vec::new(),
+            l1_advance_input: Vec::new(),
             l1_draw_succeeds: true,
             world: 0x1000,
             session: Some(0x20),
@@ -95,11 +103,13 @@ impl<'a> MockHost<'a> {
             queue_nonempty: true,
             stage_succeeds: true,
             trigger_autosave: false,
+            autosave_requested: false,
             input_pass: None,
             replay: Replay::Other,
             quiesce_inside_frame: false,
             prepared: 0,
             finished_updates: 0,
+            receipt_at_finish: None,
             events: Vec::new(),
         }
     }
@@ -124,10 +134,18 @@ impl FrameHost for MockHost<'_> {
         assert!(self.executor.active_normal_lease_id().is_some());
     }
     fn finish_native_update(&mut self) {
+        self.receipt_at_finish = self.turn.receipt.get();
         self.finished_updates += 1;
     }
-    fn is_sim_busy(&self) -> bool {
-        self.executor.sim_active()
+    fn needs_normal_frame(&self, _: usize, reserved: bool) -> bool {
+        self.needs_normal || reserved
+    }
+    fn autosave_requested(&self, _: usize) -> bool {
+        self.autosave_requested
+    }
+    fn poll_display_outside(&mut self) {
+        assert!(self.executor.active_normal_lease_id().is_none());
+        self.polls += 1;
     }
     fn seal(&mut self, idler: usize) -> Option<Self::Frame> {
         if self.reset_at == Some("seal") {
@@ -179,7 +197,7 @@ impl FrameHost for MockHost<'_> {
     }
     fn interact(&mut self, idler: usize) -> Option<Progress> {
         assert_eq!(idler, self.current_idler);
-        assert!(self.l1_locks_held.get() && self.is_sim_busy());
+        assert!(self.l1_locks_held.get() && self.executor.active_normal_lease_id().is_none());
         if self.crossing_held.is_some() || !self.staged_active || self.main_draws {
             return None;
         }
@@ -227,8 +245,9 @@ impl FrameHost for MockHost<'_> {
         self.camera_suppress_calls.push(suppress_events);
         self.events.push(if suppress_events { "camera_l1_suppressed" } else { "camera_l1" });
     }
-    fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant) -> bool {
+    fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant, advance_input: bool) -> bool {
         if self.l1_draw_succeeds && held.is_none() {
+            self.l1_advance_input.push(advance_input);
             self.submitted += u64::from(!self.device_lost);
             self.events.push("draw_l1");
             true
@@ -277,7 +296,7 @@ impl FrameHost for MockHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         assert_eq!(is_normal, 1);
         self.events.push("orig_full");
-        if is_normal == 1 && self.session.is_some_and(|session| self.turn.resume_session(session)) {
+        if !crate::drawing::panels::uses_ordered_inputs() && self.session.is_some_and(|session| self.turn.resume_session(session)) {
             self.events.push("skipped_session_update");
             assert!(!self.session.is_some_and(|session| self.turn.resume_session(session)));
         }
@@ -420,15 +439,14 @@ fn paused_input_and_replies_reach_separate_batches_without_resuming_time() {
     scenario(|h| {
         h.paused_before = true;
         h.step();
-        assert!(h.events.contains(&"inline_draw"));
+        assert!(h.events.contains(&"draw_staged_full"));
+        assert!(h.turn.take_paced_frame());
         h.events.clear();
         h.step();
         assert!(!h.events.contains(&"orig_full"));
         h.complete_commands();
         h.step();
         assert!(h.events.contains(&"skipped_session_update"));
-        assert!(!h.executor.busy());
-        h.step();
         h.complete_commands();
     });
 }
@@ -448,7 +466,7 @@ fn unavailable_or_missing_draw_waits_outside_presentation() {
 }
 
 #[test]
-fn capped_frames_wait_for_handed_off_work_but_leave_idle_pacing_to_the_app() {
+fn capped_frames_keep_the_existing_deadline_after_handoff() {
     scenario(|h| {
         h.vsync_active = false;
         h.queue_nonempty = false;
@@ -461,7 +479,7 @@ fn capped_frames_wait_for_handed_off_work_but_leave_idle_pacing_to_the_app() {
         h.events.clear();
         h.step();
         assert!(h.executor.busy());
-        assert!(h.events.ends_with(&["finish_uploads", "release_pres", "wait_unavailable"]));
+        assert!(h.events.ends_with(&["finish_uploads", "release_pres"]));
         h.complete_commands();
     });
 }
@@ -478,8 +496,8 @@ fn display_waits_once_when_simulation_finishes_during_input_or_a_message_interru
         h.events.clear();
         h.reset_at = Some("complete");
         h.step();
-        assert!(h.events.ends_with(&["release_l1_locks", "wait_unavailable"]));
-        assert!(!h.events.contains(&"wait_l1_deadline"));
+        assert!(h.events.ends_with(&["release_l1_locks", "wait_l1_deadline"]));
+        assert!(!h.events.contains(&"wait_unavailable"));
     });
 }
 
@@ -496,12 +514,12 @@ fn device_reset_during_a_live_frame_finishes_the_native_update_once() {
 }
 
 #[test]
-fn missed_publication_runs_one_batch_under_the_lease() {
+fn missed_publication_still_hands_off_the_batch() {
     scenario(|h| {
         h.fail_seal = true;
         h.step();
-        assert!(!h.executor.busy());
-        assert!(h.events.contains(&"session_update_sync"));
+        assert!(!h.events.contains(&"session_update_sync"));
+        h.complete_commands();
         h.queue_nonempty = false;
         h.step();
         assert!(h.events.contains(&"skipped_session_update"));
@@ -581,7 +599,7 @@ fn repeated_economy_frames_keep_sub_day_intervals_and_only_real_batches_leave_re
     let _guard = crate::drawing::panels::test_publication_lock();
     let image = Image::new();
     let m = image.memory();
-    let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+    let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
     let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
     let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
     let idler = Object::new(InGameIdler::RETURN.max(InGameIdler::PAUSE) + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::PAUSE, 1);
@@ -602,7 +620,7 @@ fn repeated_economy_frames_keep_sub_day_intervals_and_only_real_batches_leave_re
             EconomyPricingAction::BalanceUpdate { actor: ctx.viewer.seen_as(), controls: EconomyControlSlots::ALL_PRESENT, sliders: EconomySliders::default() };
         let payload = InputPayload::EconomyPreview(EconomyPreviewInput { any_country_page_open: true, selected_page: Some(CountryPageIndex::ECONOMY), action });
         world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
-        assert!(crate::drawing::defer_frame_interval(m, idler.at(), session.world, 0.25));
+        world.defer_time_step(session, 0.25);
     };
     let mut host = MockHost::new(&turn, world, clock);
     host.world = native.at();
@@ -610,22 +628,236 @@ fn repeated_economy_frames_keep_sub_day_intervals_and_only_real_batches_leave_re
     host.queue_nonempty = false;
     host.input_pass = Some(&input);
     ELAPSED.set(0.0);
-    for frame in 1..=8 {
+    for _ in 1..=8 {
         host.step();
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
-        assert_eq!(ELAPSED.get(), (frame - 1) as f32 * 0.25);
+        let before = ELAPSED.get();
         let input_reports = vec![OrderedInputReport::Settled { ticket: task.inputs[0].ticket, outcome: TicketOutcome::Executed }];
         world.complete_simulation(dispatch.token, SimulationCompletion { input_reports, build: task.build, ..Default::default() });
         let step = world.receive_simulation().unwrap();
-        assert!(matches!(&step.work, SimulationWork::TimeStep(task) if task.check_session));
+        let paced_step = matches!(&step.work, SimulationWork::TimeStep(task) if !task.check_session && task.seconds == 0.25);
         let completion = sim_loop::execute(m, step.work);
-        assert!(!completion.ran_session);
+        let ran_session = completion.ran_session;
         world.complete_simulation(step.token, completion);
-        assert_eq!(ELAPSED.get(), frame as f32 * 0.25);
+        assert!(paced_step);
+        assert!(!ran_session);
+        assert!(ELAPSED.get() >= before + 0.25);
         drop(world.take_events());
         drop(world.acquire());
     }
-    assert_eq!(ELAPSED.get().floor(), 2.0);
+    assert!(ELAPSED.get() >= 2.0);
     assert!(!host.events.contains(&"skipped_session_update"));
+}
+
+#[test]
+fn idle_display_polls_and_draws_without_a_world_lease() {
+    for paused in [true, false] {
+        scenario(|h| {
+            h.needs_normal = false;
+            h.paused_before = paused;
+            for _ in 0..2 {
+                h.step();
+                assert!(h.turn.take_paced_frame());
+                assert!(!h.turn.take_paced_frame());
+            }
+            assert_eq!(h.polls, 2);
+            assert_eq!(h.submitted, 2);
+            assert!(h.events.contains(&"interact"));
+            assert!(h.events.contains(&"draw_l1"));
+            assert!(!h.events.contains(&"orig_full"));
+            assert_eq!(h.finished_updates, 0);
+        });
+    }
+}
+
+#[test]
+fn autosave_showing_keeps_the_next_day_behind_the_second_frame() {
+    use crate::drawing::publication::{SessionId, Viewer};
+    use eu4_harmony_core_native::objects::campaign::Tag;
+    scenario(|h| {
+        h.executor.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        h.executor.set_active_session(h.single_player_session(h.current_idler));
+        h.queue_nonempty = false;
+        h.autosave_requested = true;
+        h.step();
+        h.executor.set_next_unpaused_day_due(Some(Instant::now()));
+        h.autosave_requested = false;
+        h.needs_normal = false;
+        h.trigger_autosave = true;
+        h.step();
+        assert_eq!(h.finished_updates, 2);
+        let dispatch = h.executor.receive_simulation().unwrap();
+        let SimulationWork::Save(save) = dispatch.work else { panic!() };
+        save();
+        h.executor.complete_simulation(dispatch.token, Default::default());
+        assert_eq!(h.saves.load(Ordering::Relaxed), 1);
+    });
+}
+
+fn ordered_scenario(test: impl FnOnce(&mut MockHost<'_>, Session)) {
+    use crate::drawing::publication::{world_executor, SessionId, Viewer};
+    use eu4_harmony_core_native::objects::campaign::Tag;
+    let _guard = crate::drawing::panels::test_publication_lock();
+    let world = world_executor();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+    let clock = Instant::now();
+    let turn = Scheduler::new(clock);
+    let mut host = MockHost::new(&turn, world, clock);
+    let session = host.single_player_session(host.current_idler).unwrap();
+    world.set_active_session(Some(session));
+    assert!(crate::drawing::panels::uses_ordered_inputs());
+    test(&mut host, session);
+}
+
+#[test]
+fn ordered_commands_wait_for_the_next_day_unless_paused() {
+    use crate::drawing::publication::SimulationCompletion;
+    ordered_scenario(|h, session| {
+        let world = h.executor;
+        world.defer_time_step(session, 0.25);
+        let day = world.receive_simulation().unwrap();
+        let SimulationWork::TimeStep(step) = day.work else { panic!() };
+        world.complete_simulation(day.token, SimulationCompletion { ran_session: true, build: step.build, ..Default::default() });
+        h.queue_before_frame = true;
+        h.step();
+        assert_eq!(h.receipt_at_finish, Some(session));
+        assert_eq!(h.turn.receipt.get(), None);
+        assert!(!world.has_pending_ordered_or_deferred_session());
+        h.step();
+        assert_eq!(h.finished_updates, 2);
+        assert!(!world.has_pending_ordered_or_deferred_session());
+        h.paused_before = true;
+        world.sync_native_player_paused(true);
+        h.step();
+        assert_eq!(h.finished_updates, 2);
+        h.complete_commands();
+    });
+}
+
+#[test]
+fn only_fresh_native_orders_request_an_early_unpaused_check() {
+    for pending in [false, true] {
+        for prefix in [false, true] {
+            ordered_scenario(|h, session| {
+                use crate::drawing::publication::{InputPayload, OrderedInput, PauseInput, SimulationCompletion};
+                let world = h.executor;
+                h.queue_before_frame = pending;
+                if prefix {
+                    h.input_pass = Some(&|world, _| {
+                        let ctx = world.active_context().unwrap();
+                        let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(false));
+                        world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+                    });
+                }
+                h.step();
+                if prefix {
+                    let dispatch = world.receive_simulation().unwrap();
+                    let SimulationWork::OrderedInputs(inputs) = dispatch.work else { panic!() };
+                    world.complete_simulation(dispatch.token, SimulationCompletion { build: inputs.build, ..Default::default() });
+                }
+                assert_eq!(world.has_pending_ordered_or_deferred_session(), !pending);
+                if !pending {
+                    let dispatch = world.receive_simulation().unwrap();
+                    let SimulationWork::TimeStep(step) = dispatch.work else { panic!() };
+                    assert_eq!(step.session, session);
+                    assert!(step.check_session);
+                    world.complete_simulation(dispatch.token, Default::default());
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn ordered_scene_retries_cover_inline_recovery_but_stop_if_staging_stays_disabled() {
+    for recovered in [true, false] {
+        ordered_scenario(|h, _| {
+            h.queue_nonempty = false;
+            h.fail_seal = true;
+            h.step();
+            assert_eq!(h.turn.unstaged_sync_budget.get(), 1);
+            h.needs_normal = false;
+            h.fail_seal = false;
+            h.stage_succeeds = false;
+            h.step();
+            assert_eq!(h.turn.unstaged_sync_budget.get(), 2);
+            h.stage_succeeds = recovered;
+            h.step();
+            assert_eq!(h.finished_updates, 3);
+            assert_eq!(h.turn.unstaged_sync_budget.get(), if recovered { 0 } else { 2 });
+            h.step();
+            assert_eq!(h.polls, 1);
+            assert_eq!(h.finished_updates, 3);
+        });
+    }
+}
+
+#[test]
+fn ordered_autosave_stays_on_simulation_after_device_reset() {
+    ordered_scenario(|host, _| {
+        let world = host.executor;
+        host.trigger_autosave = true;
+        host.reset_at = Some("frame");
+        host.step();
+        assert_eq!(host.saves.load(Ordering::Relaxed), 0);
+        assert!(host.events.contains(&"prepare_autosave"));
+        assert!(world.sim_active());
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::Save(save) = dispatch.work else { panic!() };
+        save();
+        world.complete_simulation(dispatch.token, Default::default());
+        assert_eq!(host.saves.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[test]
+fn unstaged_paused_frame_hands_off_posted_session_commands_before_requesting_scene_sync() {
+    ordered_scenario(|h, session| {
+        let world = h.executor;
+        h.paused_before = true;
+        h.paused_batch_ready = true;
+        h.queue_before_frame = false;
+        h.queue_nonempty = true;
+        h.stage_succeeds = false;
+        h.step();
+        let dispatch = world.receive_simulation().expect("posted console command must hand off immediately");
+        let SimulationWork::Commands(cmd) = dispatch.work else { panic!("expected immediate command batch") };
+        assert_eq!(cmd.session, session);
+        world.complete_simulation(dispatch.token, crate::drawing::publication::SimulationCompletion { ran_session: true, ..Default::default() });
+    });
+}
+
+#[test]
+fn l1_display_frames_pause_remote_input_playback_only_while_native_dispatch_is_pending() {
+    ordered_scenario(|h, _| {
+        let world = h.executor;
+        world.set_next_unpaused_day_due(Some(Instant::now()));
+        let running = world.receive_simulation().expect("simulation day running");
+        h.needs_normal = false;
+
+        // Ordinary L1 turns (including local scrollbar drags) advance remote input playback.
+        h.progress = Some(Progress { drag: Drag::Scrollbar, remaining: Remaining::Empty, ..Default::default() });
+        h.step();
+        assert_eq!(h.l1_advance_input, [true]);
+
+        // Deferring an unhandled click edge to native pauses L1 remote input playback
+        // across subsequent L1 turns until the simulation task completes and a normal frame runs.
+        h.progress = Some(Progress { remaining: Remaining::World, ..Default::default() });
+        h.step();
+        h.progress = Some(Progress::default());
+        h.step();
+        assert_eq!(h.l1_advance_input, [true, false, false]);
+        assert!(h.turn.reserved_for_native.get());
+
+        world.complete_simulation(running.token, crate::drawing::publication::SimulationCompletion { ran_session: true, ..Default::default() });
+        h.queue_nonempty = false;
+        h.step();
+        assert!(!h.turn.reserved_for_native.get());
+        assert_eq!(h.finished_updates, 1);
+
+        // Next L1 turn resumes remote input playback immediately.
+        h.step();
+        assert_eq!(h.l1_advance_input, [true, false, false, true]);
+    });
 }

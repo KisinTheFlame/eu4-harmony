@@ -24,8 +24,52 @@ impl FrameHost for LiveHost<'_> {
         let advanced = eu4_harmony_core_world::commands::executed_commands_seq() != self.executed_before_frame;
         sim_loop::finish_native_update(self.m, advanced);
     }
-    fn is_sim_busy(&self) -> bool {
-        WORLD_EXECUTOR.sim_active()
+    fn poll_display_outside(&mut self) {
+        #[cfg(feature = "dev")]
+        if display_test::is_held() {
+            return;
+        }
+        if let Some(h) = HOOKS.get() {
+            (h.poll_display_outside)();
+        }
+    }
+
+    fn autosave_requested(&self, idler: usize) -> bool {
+        self.m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0
+    }
+
+    fn acknowledge_display_poll(&mut self) {
+        WORLD_EXECUTOR.acknowledge_display_poll();
+    }
+
+    fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool {
+        if !panels::uses_ordered_inputs()
+            || reserved_for_native
+            || self.current_idler() != idler
+            || self.crossing_held_back().is_some()
+            || deferred::has_pending()
+            || interaction::needs_native_selection_mirror()
+            || tooltip::needs_native_composition()
+            || HOOKS.get().is_some_and(|h| (h.needs_safe_point)())
+        {
+            return true;
+        }
+        let check_commands = !WORLD_EXECUTOR.has_pending_ordered_or_deferred_session();
+        let paused = WORLD_EXECUTOR.pause_snapshot().is_paused();
+        if WORLD_EXECUTOR.idle_session_needs_sync(|session, active| {
+            self.main_draws()
+                || self.autosave_requested(idler)
+                || self.single_player_session(idler) != Some(session)
+                || eu4_harmony_core_world::world_context_any(self.m).ok().is_none_or(|ctx| publication::Viewer::from_player(ctx.player) != active.viewer)
+                || (check_commands && (paused || self.game_paused(idler) == Some(true)) && self.session_has_pending_commands(session.session))
+        }) {
+            return true;
+        }
+        let Some(active) = WORLD_EXECUTOR.active_context() else { return true };
+        let expected_id = publication::SessionId::new(CURRENT_SESSION_NUMBER.load(Ordering::Acquire)).unwrap_or(publication::SessionId::FIRST);
+        active.session != expected_id
+            || !WORLD_EXECUTOR.is_active_context_publication_current_or_pending()
+            || !staged::has_matching_frame(idler, active.root(), WORLD_EXECUTOR.device_generation())
     }
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let _pres = PRESENTATION.acquire_presentation();
@@ -150,7 +194,7 @@ impl FrameHost for LiveHost<'_> {
         }
     }
 
-    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool {
+    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant, advance_input: bool) -> bool {
         let Some(frame) = staged::acquire(current, held, must_draw_here(self.m)) else {
             if held.is_some() {
                 STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);
@@ -168,6 +212,13 @@ impl FrameHost for LiveHost<'_> {
         let draw = || display_test::observe(self.m, &frame, draw);
         if !draw() {
             return false;
+        }
+        #[cfg(feature = "dev")]
+        let held_by_tour = display_test::is_held();
+        #[cfg(not(feature = "dev"))]
+        let held_by_tour = false;
+        if !held_by_tour {
+            crate::present::complete_l1_display_frame(advance_input);
         }
         #[cfg(feature = "dev")]
         staged::note_displayed(&frame);
@@ -194,7 +245,7 @@ impl FrameHost for LiveHost<'_> {
                 let result = if crossed {
                     (hooks.reserve_input)(self.m, idler, true)
                 } else {
-                    staged::with_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false))
+                    staged::with_handoff_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false))
                 };
                 if let Err(error) = result {
                     log!("drawing: could not reserve projected input: {error}");
@@ -284,7 +335,9 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn prepare_autosave(&mut self) {
-        self.autosave = HOOKS.get().map(|h| eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(native_autosave)));
+        if self.autosave.is_none() {
+            self.autosave = HOOKS.get().map(|h| eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(native_autosave)));
+        }
     }
 
     fn take_autosave(&mut self) -> Autosave {

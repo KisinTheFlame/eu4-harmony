@@ -41,19 +41,24 @@ pub(super) fn points() -> Vec<Point> {
 
 // The native estate detach hides entries and drops the vector length. Its
 // derived entries have a separate owner. Base entries have only the grid.
+fn clear_projected_grid(m: &Memory, grid: usize) -> bool {
+    if m.ptr(grid) == Ok(m.at(classes::GRID_BOX))
+        && entries(m, grid, false).is_ok_and(|rows| !rows.is_empty() && rows.iter().all(|&r| m.ptr(r) == Ok(m.at(classes::GRID_ENTRY))))
+    {
+        let _ = grid::CLEAR.call(m, [grid]);
+        return true;
+    }
+    false
+}
+
 replace_hook! { DETACH(ctx) => {
-    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
+    if !panels::ordered_mode() || !panels::on_gui_thread() {
         return Replace::Original;
     }
     let m = hooked_memory();
     let grid = ctx.rcx;
-    if GRIDS.with_borrow(|s| s.contains(&grid))
-        && m.ptr(grid) == Ok(m.at(classes::GRID_BOX))
-        && entries(&m, grid, false).is_ok_and(|rows| {
-            !rows.is_empty() && rows.iter().all(|&r| m.ptr(r) == Ok(m.at(classes::GRID_ENTRY)))
-        })
-    {
-        let _ = grid::CLEAR.call(&m, [grid]);
+    if GRIDS.with_borrow(|s| s.contains(&grid)) && clear_projected_grid(&m, grid) {
+        GRIDS.with_borrow_mut(|s| s.retain(|&g| g != grid));
         return Replace::Return;
     }
     Replace::Original
@@ -62,7 +67,12 @@ thread_local! {
     static GRIDS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 pub(super) fn reset() {
-    GRIDS.take();
+    let grids = GRIDS.take();
+    if let Some(m) = eu4_harmony_core_native::memory() {
+        for grid in grids {
+            clear_projected_grid(m, grid);
+        }
+    }
 }
 
 fn entries(m: &Memory, at: usize, smooth: bool) -> Result<Vec<usize>> {

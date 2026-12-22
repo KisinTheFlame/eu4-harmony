@@ -1,5 +1,5 @@
 //! Follow typed GUI element groups without changing the native open state.
-use super::super::{mounts_button_shortcut_method, DisplayedObjectId};
+use super::super::{mounts_button_shortcut_method, widgets::WidgetPass, DisplayedObjectId};
 use super::{Gate, Window, BACK, BUTTON, BUTTON_HIDDEN, ICON_HIDDEN};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
@@ -43,6 +43,31 @@ pub(super) fn elements(m: &Memory, root: usize) -> Result<Vec<usize>> {
     // The background is handled separately before the visitor.
     visitor.elements.push(m.ptr(root + GuiWindow::BACKGROUND)?);
     Ok(visitor.elements)
+}
+
+pub(in crate::drawing::panels) fn show_open_page_elements(pass: &WidgetPass<'_>, page_root: usize) -> Result<()> {
+    fn show(pass: &WidgetPass<'_>, root: usize, depth: usize) -> Result<()> {
+        if depth > 32 {
+            return Err("nested country navigation windows".into());
+        }
+        let m = pass.m;
+        let background = m.ptr(root + GuiWindow::BACKGROUND)?;
+        for owner in elements(m, root)? {
+            if owner == 0 || owner == background || m.u8(owner + GuiElement::DEAD)? != 0 {
+                continue;
+            }
+            if m.ptr(owner)?.wrapping_sub(m.base) == classes::WINDOW_GUI {
+                let child = owner - GuiWindow::GUI;
+                if m.u8(child + GuiWindow::OPEN)? != 0 && m.u8(child + GuiWindow::DEAD)? == 0 && m.u8(child + super::super::PROHIBITED)? == 0 {
+                    show(pass, child, depth + 1)?;
+                }
+            } else if m.vslot(owner, GuiElement::SHOW)? != 0 {
+                pass.visible(owner, true)?;
+            }
+        }
+        Ok(())
+    }
+    show(pass, page_root, 0)
 }
 
 #[derive(Default)]
@@ -148,6 +173,43 @@ mod tests {
         for i in 0..5 {
             apply(visitor, unsafe { *((root + 8 * i) as *const usize) });
         }
+    }
+
+    #[test]
+    fn page_show_reaches_only_controls_in_open_windows_and_skips_the_background() {
+        extern "C" fn show(owner: *mut u8) {
+            unsafe { *owner.add(GuiElement::VISIBLE) += 1 };
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(VISIT.rva(), visit as *const ());
+        let m = image.memory();
+        let methods = Object::new(0x90).u64(GuiElement::SHOW, show as *const () as u64);
+        let control = || Object::new(0x100).u64(0, methods.at() as u64);
+        let direct = control();
+        let nested = control();
+        let hidden = control();
+        let background = control();
+        let dead = control().u8(GuiElement::DEAD, 1);
+        let window = |element: &Object| Object::new(0x528).u64(0, element.at() as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        let open = window(&nested).u8(GuiWindow::OPEN, 1);
+        let closed = window(&hidden);
+        let root = Object::new(0x528)
+            .u64(0, direct.at() as u64)
+            .u64(8, (open.at() + GuiWindow::GUI) as u64)
+            .u64(16, (closed.at() + GuiWindow::GUI) as u64)
+            .u64(24, dead.at() as u64)
+            .u64(GuiWindow::BACKGROUND, background.at() as u64);
+
+        show_open_page_elements(&WidgetPass::new(m, &|| true), root.at()).unwrap();
+        for element in [&direct, &nested] {
+            assert_eq!(m.u8(element.at() + GuiElement::VISIBLE), Ok(1));
+        }
+        for element in [&hidden, &background, &dead] {
+            assert_eq!(m.u8(element.at() + GuiElement::VISIBLE), Ok(0));
+        }
+        assert_eq!(m.u8(open.at() + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.u8(closed.at() + GuiWindow::OPEN), Ok(0));
     }
 
     #[test]

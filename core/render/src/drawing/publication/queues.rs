@@ -301,6 +301,10 @@ impl OrderedInputQueue {
         self.pending.len()
     }
 
+    pub fn has_pending_pause(&self) -> bool {
+        self.pending.iter().any(|item| matches!(item.input.payload, InputPayload::Pause(_)))
+    }
+
     pub fn count_through(&self, cutoff: u64) -> usize {
         self.pending.partition_point(|item| item.admission_order <= cutoff)
     }

@@ -109,7 +109,7 @@ replace_hook! {
 // its hide and flag writes intact, skipping only the world lookup.
 mid_hook! {
     PAPAL_CLOSE(ctx)->Native = 0x12d0a9c,Hide = 0x12d0ab2 => {
-        if panels::uses_ordered_inputs() {
+        if panels::ordered_mode() {
             return Exit::Hide;
         }
         ctx.rcx = unsafe { *((ctx.rax + 0x1e00) as *const usize) };
@@ -236,6 +236,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x814d3a, "49 8b 8d a0 12 00 00 80 39 00", "Great powers view").uses(&[POWERS.slot]),
         Point::keep(0x814d4b, "49 8b 8d c0 12 00 00 80 79 38 00", "Parliament view").uses(&[PARLIAMENT.slot]),
         Point::keep(0x115ef92, "48 8b 4b 28", "Empire root").uses(&[HRE.root]),
+        Point::keep(0x115efa3, "48 8b 83 98 04 00 00 48 8b 88 78 01 00 00", "Empire past incidents window").uses(&[HRE_INCIDENTS, HRE_INCIDENTS_ROOT]),
         Point::keep(0xf4a482, "48 8b 8b a0 00 00 00", "Native root").uses(&[NATIVES.root]),
         Point::keep(0x11532c2, "48 8b 8b 80 00 00 00", "Great powers root").uses(&[POWERS.root]),
         Point::keep(0x12bfa12, "48 8b 4b 30", "Parliament root").uses(&[PARLIAMENT.root]),

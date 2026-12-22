@@ -50,6 +50,7 @@ pub(super) fn check_batch(expected: &[PauseInput], time: PublishedTime) {
 
 pub(super) fn check_payloads(expected: &[InputPayload], time: PublishedTime) {
     let bus = world_executor();
+    bus.test_sync_scene();
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
     assert_eq!(task.inputs.len(), expected.len());
@@ -300,6 +301,7 @@ fn a_thousand_settlements_share_one_prediction_while_the_publication_lags() {
     for i in 0..1000 {
         let control = [TimeControl::Faster, TimeControl::Toggle, TimeControl::Slower, TimeControl::Toggle][i % 4];
         let ticket = enqueue(control, bus.capture_press(panels::BindingLifetime::NONE).unwrap()).unwrap();
+        bus.test_sync_scene();
         let dispatch = bus.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
         let outcome = if i % 3 == 0 { TicketOutcome::ExecutedDisplayDropped } else { TicketOutcome::Executed };

@@ -729,7 +729,7 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         STORAGE.set(storage.at());
         let deferred = Object::new(8);
         let m = image.memory();
-        let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+        let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         m.write(SESSION.get() + SESSION_HANDLER, &handler.at().to_le_bytes()).unwrap();
         image
             .function(game_heap::NEW.rva(), allocate as *const ())
@@ -740,6 +740,12 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         let world = &WORLD_EXECUTOR;
         let root = world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
         let session = Session { session: SESSION.get(), world: ctx.world.addr() };
+        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.session as u64);
+        let idler =
+            Object::new(InGameIdler::RETURN.max(InGameIdler::PAUSE) + 8).u64(0, m.at(MAP_MANAGER) as u64).points_to(InGameIdler::PAUSE, Object::new(128));
+        m.write(session.world + World::MAP_MANAGER, &idler.at().to_le_bytes()).unwrap();
+        extern "C" fn step(_: usize, _: f32) {}
+        image.u64(APP, app.at() as u64).function(PAUSE_QUERY.rva(), unpaused as *const ()).function(crate::drawing::TIME_STEP.rva(), step as *const ());
         let old = ACTIVE_SESSION.lock().unwrap().replace(session);
         let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
         TRACE.take();
@@ -750,24 +756,27 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         world.submit(OrderedInput::new(InputSerial::new(u64::MAX), root.session, root.incarnation, root.viewer_serial, payload)).unwrap();
         native_commands::simulate_local_post(session.session, deferred.at());
         let lease = lease.handoff_commands(session).unwrap_err();
-        world.request_unpaused_session_after_ordered(session);
         lease.release();
         dispatch_test_inputs(image.memory(), |_| {});
         assert_eq!(TRACE.with_borrow(Clone::clone), ['A', 'B', 'C']);
-        let dispatch = world.receive_simulation().unwrap();
-        assert!(matches!(dispatch.work, SimulationWork::TimeStep(ref t) if t.check_session));
-        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.session as u64);
-        let idler = Object::new(InGameIdler::RETURN.max(InGameIdler::PAUSE) + 8).u64(InGameIdler::PAUSE, 1);
-        m.write(session.world + World::MAP_MANAGER, &idler.at().to_le_bytes()).unwrap();
-        // This fixture has no complete country table for publication.
-        image.u64(APP, app.at() as u64).u64(globals::COUNTRY_MANAGER, 0).function(PAUSE_QUERY.rva(), unpaused as *const ());
+        // The input batch omitted its build. The incomplete country table
+        // also prevents the ensuing pure capture from publishing.
+        image.u64(globals::COUNTRY_MANAGER, 0);
         let previous = sim_thread();
         set_sim_thread(thread_id());
+        let capture = world.receive_simulation().unwrap();
+        let pure = matches!(capture.work, SimulationWork::PureDemand(_));
+        let completion = execute(m, capture.work);
+        world.complete_simulation(capture.token, completion);
+        assert!(pure);
+        let dispatch = world.receive_simulation().unwrap();
+        let checks_session = matches!(dispatch.work, SimulationWork::TimeStep(ref t) if t.check_session);
         let completion = execute(m, dispatch.work);
         set_sim_thread(previous);
-        assert!(completion.ran_session);
-        assert_eq!(TRACE.take(), ['A', 'B', 'C', 'U']);
+        let ran_session = completion.ran_session;
         world.complete_simulation(dispatch.token, completion);
+        assert!(checks_session && ran_session);
+        assert_eq!(TRACE.take(), ['A', 'B', 'C', 'U']);
         native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap());
         collect_posted_ticket_updates(None);
         *ACTIVE_SESSION.lock().unwrap() = old;

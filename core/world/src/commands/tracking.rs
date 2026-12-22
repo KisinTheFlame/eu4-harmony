@@ -63,7 +63,8 @@ const SESSION_BATCH_BEGIN: usize = 0x140;
 /// `CSession` setup-command gate tested before postponing (`+0x7d6`).
 const SESSION_ALLOWS_SETUP_CMD: usize = 0x7d6;
 
-/// `CLocalCommandHandler` execution list head (`+0xc8`), node item (`+0x0`), and next (`+0x10`).
+/// `CLocalCommandHandler` vtable (`0x1d96178`), execution list head (`+0xc8`), node item (`+0x0`), and next (`+0x10`).
+pub const LOCAL_HANDLER_VTABLE: usize = 0x1d96178;
 const HANDLER_EXEC_HEAD: usize = 0xc8;
 const EXEC_NODE_ITEM: usize = 0x0;
 const EXEC_NODE_NEXT: usize = 0x10;
@@ -135,6 +136,8 @@ pub(super) fn points() -> Vec<Point> {
         ),
         Point::keep(LOCAL_POST_DESTROYED_RESUME, "48 85 c9 74 31", "after posted command destruction"),
         Point::observe(SESSION_DESTROY, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83 ec 40", "destroy session", 1, Some(before_session_destroy), None),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x38, LOCAL_TRANSFER, "local command handler transfer"),
         Point::observe(
             LOCAL_TRANSFER,
             "48 89 5c 24 18 55 57 41 56 48 83 ec 40 48 8b e9",
@@ -655,7 +658,11 @@ pub unsafe fn replay_deferred_local_post(m: &Memory, handler: usize, raw: usize)
 
 pub fn session_has_pending_commands(m: &Memory, session: GameSession) -> bool {
     let Ok(handler) = m.ptr(session.addr() + SESSION_HANDLER) else { return false };
+    if handler < 0x10000 {
+        return false;
+    }
     with_tracker(|t| t.pending_handler_pushes.get(&handler).copied().unwrap_or(0) > 0)
+        || (m.ptr(handler).ok() == Some(m.at(LOCAL_HANDLER_VTABLE)) && m.ptr(handler + HANDLER_EXEC_HEAD).unwrap_or(0) != 0)
 }
 
 pub fn ticket_object_trace(ticket: CommandTicket) -> Option<CommandObjectTrace> {
@@ -1052,7 +1059,10 @@ pub(crate) fn reset_command_tracking_on_world_reset() -> Vec<CommandReceipt> {
     let receipts = with_tracker(|tracker| {
         let mut receipts = tracker.drain(usize::MAX);
         tracker.revoke_into(None, &mut receipts);
-        *tracker = Tracker::default();
+        let mut pending_handler_pushes = std::mem::take(&mut tracker.pending_handler_pushes);
+        pending_handler_pushes.retain(|_, &mut count| count > 0);
+        pending_handler_pushes.shrink_to_fit();
+        *tracker = Tracker { pending_handler_pushes, ..Tracker::default() };
         receipts
     });
     fn release<T>(stack: &mut Vec<T>) {
@@ -1677,7 +1687,7 @@ mod tests {
         let m = image.memory();
 
         let vtable = TestObject::new(0x60).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
-        let handler = TestObject::new(0x130);
+        let handler = TestObject::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         let session_obj = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
         let session = GameSession::from_addr(session_obj.at()).unwrap();
 
@@ -1851,7 +1861,7 @@ mod tests {
         image.function(SESSION_POST_RAW.rva(), fake_session_post_raw as *const ());
         let m = image.memory();
         let vtable = TestObject::new(0x60).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
-        let handler = TestObject::new(0x130);
+        let handler = TestObject::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         let session_obj = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
         let session = GameSession::from_addr(session_obj.at()).unwrap();
 
@@ -1879,6 +1889,10 @@ mod tests {
         assert!(session_has_pending_commands(m, session));
         before_local_transfer(&mut transfer_call);
         after_local_transfer(&mut transfer_call);
+        assert!(!session_has_pending_commands(m, session));
+        handler.set(HANDLER_EXEC_HEAD, &0x2001usize.to_le_bytes());
+        assert!(session_has_pending_commands(m, session));
+        handler.set(HANDLER_EXEC_HEAD, &0usize.to_le_bytes());
         assert!(!session_has_pending_commands(m, session));
         with_tracker(|tr| assert!(!tr.incoming_to_ticket.contains_key(&0x1001)));
 
@@ -2096,6 +2110,11 @@ mod tests {
         });
         on_transfer_cloned(1, 3, 42);
         on_batch_postponed(42);
+        let handler = TestObject::new(0x130).u64(0, image.memory().at(LOCAL_HANDLER_VTABLE) as u64);
+        let session_obj = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
+        let session = GameSession::from_addr(session_obj.at()).unwrap();
+        on_local_post_pushed(handler.at(), 0x9001);
+        assert!(session_has_pending_commands(image.memory(), session));
         assert_eq!(
             crate::on_world_reset(),
             [
@@ -2104,6 +2123,14 @@ mod tests {
                 CommandReceipt { ticket: c, outcome: CommandOutcome::Revoked, postponements: 1 },
             ]
         );
+        // Same-session world resets neither drain nor destroy the native local
+        // handler's incoming queue, so pending push counts must survive until
+        // transfer or queue destruction.
+        assert!(session_has_pending_commands(image.memory(), session));
+        let mut q_frame = HookFrame::new(&[handler.at() + HANDLER_QUEUE_OBJ]);
+        let mut q_call = Call::new(&mut q_frame, *image.memory());
+        after_destroy_queue(&mut q_call);
+        assert!(!session_has_pending_commands(image.memory(), session));
         assert_eq!(economy::current_economy_snapshot(), economy::EconomyPriceSnapshot::default());
         assert_eq!(with_tracker(|t| t.used_capacity()), 0);
         assert_eq!(TRANSFER_DESTROYED_STACK.with_borrow(Vec::capacity), 0);
@@ -2120,7 +2147,7 @@ mod tests {
         let m = image.memory();
 
         let vtable = TestObject::new(0x60).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
-        let handler = TestObject::new(0x130);
+        let handler = TestObject::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         let session_obj = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
         let session = GameSession::from_addr(session_obj.at()).unwrap();
 

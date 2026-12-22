@@ -308,6 +308,10 @@ pub fn take_popups_pressed() -> Vec<PopupPressed> {
     with(|all| all.wanted.take_pressed())
 }
 
+pub fn has_pending_frame_work() -> bool {
+    crate::bound_element::has_clicks(crate::bound_element::Hears::Windows) || with(|all| !all.clicks.is_empty() || all.wanted.has_pending_frame_work())
+}
+
 /// The extension windows opened and closed since the last frame.
 pub fn take_seen() -> Vec<WindowSeen> {
     with(|all| all.wanted.take_seen())

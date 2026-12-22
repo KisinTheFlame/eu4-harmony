@@ -291,12 +291,19 @@ mid_hook! {
     }
 }
 
+pub fn reserve_window_pause_hold(owner: HostWindowId) {
+    if !owner.is_null() && panels::uses_ordered_inputs() {
+        HOLDS.lock().unwrap().reserve(owner);
+    }
+}
+
 /// Big panels can acquire a native pause directly, outside event registration.
 pub fn defer_native_pause_removal(owner: HostWindowId) {
     if owner.is_null() || !panels::uses_ordered_inputs() {
         return;
     }
     let mut holds = HOLDS.lock().unwrap();
+    holds.close(owner);
     if holds.deferred_native_removals.len() >= MAX_WINDOWS * 2 {
         return;
     }

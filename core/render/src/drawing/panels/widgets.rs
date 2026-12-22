@@ -4,7 +4,7 @@ pub(super) const IMAGE_SIZE: usize = 0x220;
 use super::{
     find_button_direct, scripted,
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
-    staged, Tag,
+    Tag,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -118,9 +118,8 @@ impl<'a> WidgetPass<'a> {
         if button.0 == 0 || idler == 0 {
             return Ok(false);
         }
-        let Some(frame) = staged::acquire(idler, None, false) else { return Ok(false) };
         let mut applied = Ok(());
-        let current = staged::interact(self.m, &frame, |_| {
+        let current = crate::drawing::flags::with_shield_flags(self.m, idler, || {
             applied = (|| {
                 let argument = [tag.0, 1];
                 self.set(button.0, GuiButton::SET_COUNTRY, &[button.0, argument.as_ptr() as usize])?;
@@ -129,7 +128,6 @@ impl<'a> WidgetPass<'a> {
                 }
                 self.scripted(button.0, true)
             })();
-            Default::default()
         });
         applied?;
         self.check()?;

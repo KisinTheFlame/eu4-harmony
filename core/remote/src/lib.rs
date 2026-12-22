@@ -113,6 +113,7 @@ struct Queue {
 
 /// A request that ran and waits to answer.
 struct Waiting {
+    needs_game_place: bool,
     number: u64,
     name: String,
     acting: As,
@@ -161,6 +162,29 @@ impl Engine {
             session: AtomicU64::new(0),
             log,
         }
+    }
+
+    pub fn needs_game_safe_point(&self) -> bool {
+        if !self.recorded.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return true;
+        }
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.waiting.iter().any(|w| !w.slot.released() && w.needs_game_place) {
+            return true;
+        }
+        let queue = self.queue();
+        for q in &queue.requests {
+            if q.slot.released() {
+                continue;
+            }
+            if running.holds.iter().any(|hold| hold.holds(&q.request)) {
+                break;
+            }
+            if q.request.in_game() || q.request.needs_place() {
+                return true;
+            }
+        }
+        false
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -342,7 +366,15 @@ impl Engine {
             }
             catalogue::Outcome::Later(wait) => {
                 (self.log)(&format!("remote #{} {}: answers later", q.number, json(&q.request, q.acting)));
-                running.waiting.push(Waiting { number: q.number, name: q.request.name(), acting: q.acting, started, slot: q.slot, wait });
+                running.waiting.push(Waiting {
+                    needs_game_place: q.request.in_game() || q.request.needs_place(),
+                    number: q.number,
+                    name: q.request.name(),
+                    acting: q.acting,
+                    started,
+                    slot: q.slot,
+                    wait,
+                });
             }
         }
     }
@@ -454,10 +486,23 @@ fn framework_log(line: &str) {
 }
 
 static ENGINE: Engine = Engine::new(framework_log);
+static WAKE_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_wake_hook(wake: fn()) {
+    let _ = WAKE_HOOK.set(wake);
+}
+
+pub fn needs_game_safe_point() -> bool {
+    ENGINE.needs_game_safe_point()
+}
 
 /// Queues a request for the game that acts `acting`, from any thread.
 pub fn submit(request: Request, acting: As) -> Reply {
-    ENGINE.submit_as(request, acting)
+    let reply = ENGINE.submit_as(request, acting);
+    if let Some(wake) = WAKE_HOOK.get() {
+        wake();
+    }
+    reply
 }
 
 /// Kept as a signal; the requests sent from now on belong to the next

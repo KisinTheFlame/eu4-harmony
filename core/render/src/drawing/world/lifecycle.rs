@@ -4,6 +4,8 @@ use super::*;
 impl Mailbox {
     /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
     pub(super) fn reset_session_fields(&mut self) -> Option<crate::drawing::Autosave> {
+        self.active_session = None;
+        self.pending_scene_sync = false;
         self.pending_completion = None;
         self.next_day_due = None;
         self.queued_reserved_events = 0;

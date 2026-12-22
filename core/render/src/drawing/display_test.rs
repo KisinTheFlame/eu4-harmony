@@ -73,6 +73,10 @@ struct Test {
 static TEST: OnceLock<Test> = OnceLock::new();
 static SAVE: OnceLock<Test> = OnceLock::new();
 
+pub(super) fn is_held() -> bool {
+    [SAVE.get(), TEST.get()].into_iter().flatten().any(|t| matches!(*t.lock(), Gate::Held(_)))
+}
+
 pub(super) fn install(folder: PathBuf, kind: Kind, stops: usize, route: impl Route + 'static) {
     let slot = if kind == Kind::Save { &SAVE } else { &TEST };
     let _ = slot.set(Test { folder, kind, stops, gate: Mutex::new(Gate::Ready(Box::new(route))), resume: Condvar::new() });
@@ -95,22 +99,29 @@ pub(super) fn hold() {
     }
 }
 
-fn hold_route(test: &Test) {
+fn hold_route(test: &'static Test) {
     if !test.folder.join("start").is_file() {
         return;
     }
     let Some(sequence) = staged::published_sequence() else { return };
-    let mut gate = test.lock();
-    if !matches!(*gate, Gate::Ready(_)) {
+    // Lock `WORLD_EXECUTOR` before `test.gate` to match `drain -> cancel()`
+    // without losing a running batch to transient main-thread mailbox traffic.
+    let Some((gate, batch, started)) = WORLD_EXECUTOR
+        .with_running_request(test.kind == Kind::Save, |batch| {
+            let mut gate = test.lock();
+            if !matches!(*gate, Gate::Ready(_)) {
+                return None;
+            }
+            let Gate::Ready(route) = std::mem::replace(&mut *gate, Gate::Held(None)) else { unreachable!() };
+            let started = Instant::now();
+            let at = Sample { index: 0, batch, sequence, started };
+            *gate = Gate::Held(Some(Run { route, at, shot: None }));
+            Some((gate, batch, started))
+        })
+        .flatten()
+    else {
         return;
-    }
-    // A concurrent drain either sees the hold and cancels it, or prevents
-    // this nonblocking sample from recognizing a running command.
-    let Some(batch) = test.request() else { return };
-    let Gate::Ready(route) = std::mem::replace(&mut *gate, Gate::Held(None)) else { unreachable!() };
-    let started = Instant::now();
-    let at = Sample { index: 0, batch, sequence, started };
-    *gate = Gate::Held(Some(Run { route, at, shot: None }));
+    };
     let work = if test.kind == Kind::Save { "save" } else { "batch" };
     if test.kind != Kind::Camera {
         log!("gui tour: held {work} {batch}");

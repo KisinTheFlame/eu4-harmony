@@ -362,6 +362,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
         },
     );
 
+    world.test_sync_scene();
     finish_omitted_war_taxes(&world);
     let ExplicitAccess::Normal { lease: third_lease, completion: after_ordered } = world.acquire_normal() else {
         panic!("expected normal");
@@ -421,6 +422,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
     assert!(world.pause_snapshot().player_paused);
     assert_eq!(world.pause_snapshot().active_window_holds(), 1);
 
+    world.test_sync_scene();
     assert!(world.mark_time_step_due(SESSION));
     assert!(world.can_pace_idle(), "a due time step while paused must not wake or spin");
 
@@ -607,6 +609,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             let batch = world.take_events();
             collected.extend_from_slice(batch.events());
             let _ = batch.acknowledge();
+            world.test_sync_scene();
         }
         {
             let lease = world.acquire().unwrap();
@@ -649,6 +652,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         thread::sleep(Duration::from_millis(10));
         assert_eq!(time_steps_ran.load(Ordering::Acquire), 0);
 
+        world.test_sync_scene();
         // Releasing the window hold by identity unpauses play and dispatches the due time step.
         world
             .submit(OrderedInput::new(
@@ -659,6 +663,11 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 InputPayload::Pause(PauseInput::ReleaseWindowHold(hold)),
             ))
             .unwrap();
+        while !world.lock().pending_scene_sync {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        world.test_sync_scene();
         sim.join().unwrap();
     });
 
@@ -753,6 +762,16 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
     assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(3), binding, [key_b.clone()])).unwrap(), DemandOutcome::Pending);
     assert_eq!(world.publish_initial(Revision::new(4), |_| Ok(())), Err(PublishError::NoSlotAvailable));
     world.note_world_dirty(Revision::new(5));
+    world.test_sync_scene();
+    world.defer_time_step(SESSION, 0.25);
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    {
+        let mut m = world.lock();
+        assert!(!m.ring.can_reserve_build());
+        assert!(m.awaiting_dirty_capture());
+        assert!(!m.has_ready_sim_only_work());
+        assert!(Executor::try_dispatch_idle(&mut m).is_none());
+    }
     assert_eq!(world.metrics().tracked_demands, 2, "uncaptured pure demands must merge when build space is blocked");
     assert_eq!(lease_rev1.root().revision, Revision::new(1), "active reader was never overwritten");
 
@@ -850,6 +869,7 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
 
     assert!(world.mark_time_step_due(SESSION));
     let run_pinned_step = |revision| {
+        world.test_sync_scene();
         assert!(world.lock().can_dispatch_now());
         let step = world.receive_simulation().unwrap();
         let SimulationWork::TimeStep(ts) = step.work else { panic!() };
@@ -1076,6 +1096,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
             .unwrap();
     }
     world.complete_simulation(d_recovered.token, SimulationCompletion { build: Some(recovered_task.build), ..Default::default() });
+    world.test_sync_scene();
     let lease = world.acquire().unwrap();
     assert_eq!(lease.root().revision, Revision::new(4));
     assert_eq!(lease.countries().find_by_tag(FRA).unwrap().owned_provinces, 25);
@@ -1118,6 +1139,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     assert_eq!(t_rev5.build.root().revision, Revision::new(5));
     t_rev5.build.builder().insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
     world.complete_simulation(d_rev5.token, SimulationCompletion { build: Some(t_rev5.build), ..Default::default() });
+    world.test_sync_scene();
     assert_eq!(
         world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
         DemandOutcome::Ready { root: world.active_context().unwrap().root() },
@@ -1298,6 +1320,7 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
     assert!(world.metrics().pickup_pinned, "unacknowledged EventBatch still holds event half of hover pin");
 
     // The step can run immediately. Only the follow-up capture waits for the pin.
+    world.test_sync_scene();
     assert!(world.mark_time_step_due(SESSION));
     let entered = Barrier::new(2);
     thread::scope(|scope| {
@@ -1375,6 +1398,7 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
     );
     assert!(world.take_events().acknowledge());
     assert!(world.mark_time_step_due(SESSION));
+    world.test_sync_scene();
     thread::scope(|scope| {
         let sim = scope.spawn(|| {
             let d_day = world.receive_simulation().unwrap();
@@ -1442,6 +1466,7 @@ fn normal_publication_allows_idle_pacing_and_ready_simulation_work_gets_the_next
     let SimulationWork::OrderedInputs(task) = ordered.work else { panic!("expected ordered inputs") };
     let input_reports = vec![OrderedInputReport::Settled { ticket: task.inputs[0].ticket, outcome: TicketOutcome::Executed }];
     world.complete_simulation(ordered.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
+    world.test_sync_scene();
     assert!(world.sim_active());
     assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
     let day = world.receive_simulation().unwrap();
@@ -1459,7 +1484,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     // Leave `publication_ready == true` intentionally!
     assert_ready(&world, true);
 
-    // 1. Complete a `SimulationWork::Save` (which sets `worker_wake = true`), and check that `acquire()` clears it.
+    // A completed save needs a full frame even after publication pickup.
     assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
     assert!(!world.busy());
     assert!(world.sim_active());
@@ -1474,6 +1499,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     world.complete_simulation(save_dispatch.token, SimulationCompletion::default());
     assert_ready(&world, true);
     drop(world.acquire().unwrap());
+    world.test_sync_scene();
     assert_ready(&world, false);
 
     // 2. Post an asynchronous command ticket, then start a `TimeStep` (`Owner::Running`) while also leaving
@@ -1504,6 +1530,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     // Intentionally do NOT call `acquire()` or `take_events()` before the next day starts!
     assert_ready(&world, true);
 
+    world.test_sync_scene();
     assert!(world.mark_time_step_due(SESSION));
     let d_day = world.receive_simulation().unwrap();
     assert!(world.busy());
@@ -1553,6 +1580,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     }
     let _ = world.take_events().acknowledge();
     drop(world.acquire().unwrap());
+    world.test_sync_scene();
     assert_ready(&world, false);
 
     // 4. Capacity-blocked work in `Owner::Idle` (e.g. hover input waiting on an existing pinned `pickup`)
@@ -1756,6 +1784,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
                         tx.send(drained).unwrap();
                         break;
                     }
+                    world.test_sync_scene();
                     next = world.receive_simulation();
                 }
             });
@@ -1772,6 +1801,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
             assert!(ready);
             assert_eq!(drained, tickets);
         });
+        world.test_sync_scene();
         assert_eq!(world.pending_input_count(), 0);
         assert!(world.take_events().acknowledge());
 
@@ -2190,6 +2220,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
 
     // 3. Hold a reader lease and a `Posted` ticket across an in-game load: `WorldIncarnation` advances
     //    and revokes everything (including `Posted` tickets and session holds).
+    world.test_sync_scene();
     world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
     let active_lease = world.acquire().unwrap();
     assert!(!active_lease.is_revoked());
@@ -2484,7 +2515,95 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
 }
 
 #[test]
-fn acquiring_before_the_first_publication_consumes_a_save_wake() {
+fn main_thread_changes_are_published_and_synced_before_saving_or_advancing() {
+    for save in [false, true] {
+        for autonomous in [false, true] {
+            let world = Executor::new();
+            let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+            let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+            let revision = ctx.revision.next();
+            world.note_world_dirty(revision);
+            if save {
+                lease.enqueue_autosave(Box::new(|| {}));
+            }
+            if autonomous {
+                world.set_active_session(Some(SESSION));
+                world.set_next_unpaused_day_due(Some(Instant::now()));
+            } else {
+                world.defer_time_step(SESSION, 0.25);
+            }
+            lease.release();
+            assert!(world.lock().has_ready_sim_only_work());
+            let dispatch = world.receive_simulation().unwrap();
+            let SimulationWork::PureDemand(task) = dispatch.work else { panic!("missed dirty capture") };
+            assert_eq!(task.build.root().revision, revision);
+            world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+            {
+                let mut m = world.lock();
+                assert_eq!(m.ring.dirty_revision(), None);
+                assert!(m.pending_scene_sync);
+                assert!(!m.has_ready_sim_only_work());
+                assert!(Executor::try_dispatch_idle(&mut m).is_none());
+            }
+            world.test_sync_scene();
+            assert!(world.lock().has_ready_sim_only_work());
+            let next = world.receive_simulation().unwrap();
+            match next.work {
+                SimulationWork::Save(run) if save => run(),
+                SimulationWork::TimeStep(step) if !save => assert_eq!(step.session, SESSION),
+                _ => panic!("wrong work after scene sync"),
+            }
+            world.complete_simulation(next.token, Default::default());
+        }
+    }
+}
+
+#[test]
+fn a_failed_dirty_capture_yields_to_the_due_day_at_the_same_root() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.note_world_dirty(ctx.revision.next());
+    world.defer_time_step(SESSION, 0.25);
+    let dispatch = world.receive_simulation().unwrap();
+    assert!(matches!(dispatch.work, SimulationWork::PureDemand(_)));
+    world.complete_simulation(dispatch.token, Default::default());
+    assert!(world.lock().ring.dirty_revision().is_some());
+    assert!(!world.lock().awaiting_dirty_capture());
+    assert!(world.lock().has_ready_sim_only_work());
+    let next = world.receive_simulation().unwrap();
+    assert!(matches!(next.work, SimulationWork::TimeStep(_)));
+    world.complete_simulation(next.token, Default::default());
+}
+
+#[test]
+fn occluded_display_acknowledges_only_wakes_without_a_required_normal_frame() {
+    for (scene, completion) in [(false, None), (true, None), (false, Some(SESSION))] {
+        let world = Executor::new();
+        world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let binding = world.next_binding_lifetime();
+        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(task) = dispatch.work else { panic!() };
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        assert_ready(&world, true);
+        assert_ne!(world.pending_progress_event(), 0);
+        {
+            let mut m = world.lock();
+            assert!(m.unseen_by_main_poll && !m.awaiting_scene());
+            m.pending_scene_sync = scene;
+            m.pending_completion = completion;
+        }
+        world.acknowledge_display_poll();
+        let required = scene || completion.is_some();
+        assert_eq!(world.lock().unseen_by_main_poll, required);
+        assert_eq!(world.pending_progress_event() != 0, required);
+        assert!(world.acquire().is_some());
+        assert_ready(&world, required);
+    }
+}
+
+#[test]
+fn save_wake_requires_scene_sync_even_before_the_first_publication() {
     let world = Executor::new();
     world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     assert_ready(&world, false);
@@ -2495,6 +2614,8 @@ fn acquiring_before_the_first_publication_consumes_a_save_wake() {
     world.complete_simulation(dispatch.token, SimulationCompletion::default());
     assert_ready(&world, true);
     assert!(world.acquire().is_none());
+    assert_ready(&world, true);
+    world.test_sync_scene();
     assert_ready(&world, false);
     assert_eq!(world.pending_progress_event(), 0);
     assert!(world.mark_time_step_due(SESSION));
@@ -2865,6 +2986,7 @@ fn paused_ordered_abort_rebuilds_the_applied_revision_immediately() {
         PureAttempt { epoch: meta.epoch, root: meta.root, generation: meta.demand_generation }
     };
     let first = capture();
+    world.test_sync_scene();
     let ticket = world
         .submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
         .unwrap();
@@ -3636,11 +3758,11 @@ fn a_completed_batch_switches_viewer_before_the_next_capture_and_keeps_the_sessi
 }
 
 #[test]
-fn cached_day_deadline_changes_only_under_ownership_and_expires_with_the_world() {
+fn idle_and_owned_deadlines_expire_with_the_world() {
     let world = Executor::new();
     let due = Instant::now();
     world.set_next_unpaused_day_due(Some(due));
-    assert_eq!(world.next_unpaused_day_due(), None);
+    assert_eq!(world.next_unpaused_day_due(), Some(due));
     let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
     world.set_next_unpaused_day_due(Some(due));
     world.device_reset(true);
@@ -3841,6 +3963,7 @@ fn ordered_release_preserves_other_windows_and_resume_clears_through_admission()
         world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap()
     };
     let finish = |expected: PauseSnapshot| {
+        world.test_sync_scene();
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!("expected ordered pauses") };
         let input_reports = task
@@ -3947,6 +4070,7 @@ fn reported_pauses_and_their_receipts_share_the_same_publication() {
     ] {
         let ticket =
             world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap();
+        world.test_sync_scene();
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
         task.build
@@ -4112,6 +4236,7 @@ fn later_display_inputs_cannot_overtake_or_starve_a_due_session() {
             _ => panic!("later input overtook the due session"),
         };
         world.complete_simulation(due.token, SimulationCompletion { build, ..Default::default() });
+        world.test_sync_scene();
         let next = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(batch) = next.work else { panic!() };
         assert_eq!(batch.inputs.len(), 2);
@@ -4210,4 +4335,137 @@ fn ready_sessions_capture_changing_demands_before_a_pure_read() {
         assert_eq!(demands.len(), 1);
         world.complete_simulation(dispatch.token, SimulationCompletion::default());
     }
+}
+
+#[test]
+fn autonomous_step_uses_the_active_session_and_reserves_the_next_revision() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.set_active_session(Some(SESSION));
+    world.sync_native_player_paused(true);
+    world.set_next_unpaused_day_due(Some(Instant::now()));
+    assert!(!world.lock().can_dispatch_now());
+    assert!(matches!(world.acquire_normal_if(false), ExplicitAccess::Display));
+    let slots = world.saturate_events();
+    world.sync_native_player_paused(false);
+    assert!(!world.lock().can_dispatch_now());
+    assert!(Executor::try_dispatch_idle(&mut world.lock()).is_none());
+    world.release_events(slots);
+    assert!(world.lock().can_dispatch_now());
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::TimeStep(step) = dispatch.work else { panic!() };
+    assert_eq!(step.session, SESSION);
+    assert_eq!(step.seconds, 0.0);
+    assert!(step.check_session);
+    assert_eq!(step.max_writebacks, MAX_TASK_WRITEBACKS);
+    assert_eq!(step.build.as_ref().unwrap().root().revision, ctx.revision.next());
+    world.complete_simulation(dispatch.token, SimulationCompletion { ran_session: true, build: step.build, ..Default::default() });
+    assert!(!world.lock().can_dispatch_now());
+    assert!(matches!(world.acquire_normal_if(false), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+}
+
+#[test]
+fn only_unsettled_posts_in_a_paused_session_schedule_commands_without_a_main_frame() {
+    for (paused, settled) in [(true, None), (true, Some(TicketOutcome::Executed)), (false, None)] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        world.set_active_session(Some(SESSION));
+        world.sync_native_player_paused(paused);
+        let payload = InputPayload::Command {
+            binding: world.next_binding_lifetime(),
+            command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
+        };
+        let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+        let first = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = first.work else { panic!() };
+        assert!(world.lock().due_paused_commands.is_none());
+        let report = OrderedInputReport::CommandPosted { ticket, postponements: 0, settled };
+        world.complete_simulation(first.token, SimulationCompletion { input_reports: vec![report], build: batch.build, ..Default::default() });
+        if !paused || settled.is_some() {
+            assert!(world.lock().due_paused_commands.is_none());
+            continue;
+        }
+        {
+            let mut m = world.lock();
+            let due = m.due_paused_commands.as_ref().unwrap();
+            assert_eq!(due.session, SESSION);
+            assert_eq!(due.through_admission, m.next_admission_order);
+            assert!(m.can_dispatch_now());
+        }
+        let next = world.receive_simulation().unwrap();
+        let SimulationWork::Commands(commands) = next.work else { panic!() };
+        assert!(commands.deferred_from_ordered);
+        assert_eq!(commands.session, SESSION);
+        world.complete_simulation(next.token, SimulationCompletion { ran_session: true, build: commands.build, ..Default::default() });
+        assert!(world.lock().due_paused_commands.is_none());
+    }
+}
+
+#[test]
+fn paused_post_chains_into_commands_before_scene_sync() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.sync_native_player_paused(true);
+    let payload = InputPayload::Command {
+        binding: world.next_binding_lifetime(),
+        command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
+    };
+    let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+    let first = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = first.work else { panic!() };
+    world.request_paused_commands_after_ordered(SESSION);
+    let report = OrderedInputReport::CommandPosted { ticket, postponements: 0, settled: None };
+    world.complete_simulation(first.token, SimulationCompletion { input_reports: vec![report], build: batch.build, ..Default::default() });
+    assert!(!world.lock().awaiting_scene());
+    assert!(matches!(world.acquire_normal_if(false), ExplicitAccess::Display));
+    let next = world.receive_simulation().unwrap();
+    let SimulationWork::Commands(commands) = next.work else { panic!() };
+    assert!(commands.deferred_from_ordered);
+    assert_eq!(commands.session, SESSION);
+    world.complete_simulation(next.token, SimulationCompletion { ran_session: true, build: commands.build, ..Default::default() });
+    assert!(world.lock().pending_scene_sync);
+    assert!(matches!(world.acquire_normal_if(false), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+    assert!(matches!(world.acquire_normal_if(false), ExplicitAccess::Display));
+}
+
+#[test]
+fn autonomous_deadline_wakes_without_a_main_frame() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.set_active_session(Some(SESSION));
+    let due = Instant::now() + Duration::from_millis(25);
+    world.set_next_unpaused_day_due(Some(due));
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Some(dispatch) = world.receive_simulation() {
+                let started = Instant::now();
+                world.set_next_unpaused_day_due(None);
+                world.complete_simulation(dispatch.token, SimulationCompletion::default());
+                tx.send((started, matches!(dispatch.work, SimulationWork::TimeStep(_)))).unwrap();
+            }
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        world.shutdown(false);
+        let (started, stepped) = result.unwrap();
+        assert!(stepped && started >= due);
+    });
+}
+
+#[test]
+fn native_pause_cannot_overtake_a_queued_or_running_pause() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+    let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+    world.sync_native_player_paused(true);
+    assert!(!world.pause_snapshot().player_paused);
+    let dispatch = world.receive_simulation().unwrap();
+    world.sync_native_player_paused(true);
+    assert!(!world.pause_snapshot().player_paused);
+    let report = OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed };
+    world.complete_simulation(dispatch.token, SimulationCompletion { input_reports: vec![report], ..Default::default() });
+    assert!(world.pause_snapshot().player_paused);
+    world.sync_native_player_paused(false);
+    assert!(!world.pause_snapshot().player_paused);
 }

@@ -154,6 +154,10 @@ pub(super) struct FrameDtGuards {
 }
 
 static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
+
+pub(super) fn has_matching_frame(idler: usize, root: super::publication::PublicationRoot, device: super::publication::DeviceGeneration) -> bool {
+    FRAMES.matching(idler, root, device).is_some()
+}
 static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// Only an exclusive owner can establish or compare this witness. A
@@ -663,11 +667,21 @@ pub(super) fn picking_models(idler: usize, root: super::publication::Publication
 /// Wheel ownership is also tested outside the main input walk. Use
 /// the visibility of the scene that supplied the native hit lists.
 pub(super) fn with_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_panels_checked(m, idler, SceneLease::check, read)
+}
+
+/// Deferred native handoff runs right after the simulation thread may have
+/// published a newer revision in the same context without crossing into the GUI.
+pub(super) fn with_handoff_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_panels_checked(m, idler, SceneLease::check_handoff, read)
+}
+
+fn with_panels_checked<T>(m: &Memory, idler: usize, check: fn(&SceneLease, &Draft) -> Result<()>, read: impl FnOnce() -> Result<T>) -> Result<T> {
     let frame = FRAMES.current().filter(|f| f.idler() == idler).ok_or("missing GUI frame")?;
     let scene = SceneLease::acquire()?;
-    scene.check(&frame.data)?;
+    check(&scene, &frame.data)?;
     let _panels = panels::enter(m, idler, &frame.data.input.panels)?;
-    scene.check(&frame.data)?;
+    check(&scene, &frame.data)?;
     if !FRAMES.valid(&frame) {
         return Err("retired before GUI wheel dispatch".into());
     }
@@ -943,7 +957,7 @@ fn with_frame<S: PresentationSubs>(frames: &Publication, subs: &mut S, frame: &F
     let _flags = flags::activate(&frame.data.flags, is_l1);
     let result = action(subs);
     if let Err(e) = result {
-        if frames.retire(frame.data.sequence, true) {
+        if frames.retire(frame.data.sequence, !is_l1) {
             subs.clear_snapshot();
             log!("drawing: invalidated map frame: {e}");
         }
@@ -1263,7 +1277,7 @@ mod tests {
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
-        let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+        let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
         let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
         let idler = Object::new(InGameIdler::RETURN + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
@@ -1640,5 +1654,19 @@ mod tests {
             }
         }
         assert!((cycle_sum - 0.069).abs() < 0.001, "expected exact 69 ms wall time conservation, got {cycle_sum}");
+    }
+
+    #[test]
+    fn retiring_a_stale_l1_draw_allows_the_next_full_frame_to_stage_instead_of_forcing_inline() {
+        let frames = Publication::default();
+        let frame = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+        let mut subs = MockSubs { fail_submit: true, ..Default::default() };
+        assert!(!with_frame(&frames, &mut subs, &frame, true, |s| s.submit(&frame)));
+        assert!(!frames.active());
+        assert!(frames.begin(0x100).is_some(), "L1 retirement must not set retry_inline");
+
+        let full_frame = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+        assert!(!with_frame(&frames, &mut subs, &full_frame, false, |s| s.submit(&full_frame)));
+        assert!(frames.begin(0x100).is_none(), "full-frame prepared draw failure still triggers one inline recovery");
     }
 }

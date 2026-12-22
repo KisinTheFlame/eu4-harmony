@@ -24,7 +24,9 @@ use eu4_harmony_core_native::points::Point;
 #[cfg(test)]
 pub(super) use published::assert_projected_hover;
 pub(super) use published::dismiss_map;
-pub use published::{defer_truncated_tooltip, dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use published::{
+    defer_truncated_tooltip, dismiss_tooltip_now, display_tooltip, needs_native_composition, reject_nested_tooltip, tooltip_supplied, TooltipRequest,
+};
 pub use readiness::{scan_local_layout_tokens, InlineFlagTag, LocalTooltipPreparation, TooltipLayoutTokens};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 pub use routing::{

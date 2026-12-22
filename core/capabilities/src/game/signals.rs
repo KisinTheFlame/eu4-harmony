@@ -120,6 +120,10 @@ fn boundary<T>(f: impl FnOnce(&mut Boundary) -> T) -> T {
     f(guard.get_or_insert_with(Boundary::default))
 }
 
+pub fn has_changes() -> bool {
+    boundary(|b| !b.changes.is_empty())
+}
+
 /// A save begins to be read. Told by the sessions (`eu4_harmony_core_session::sessions`), as
 /// are [`world_reset`] and [`session_forgotten`].
 pub fn load_begin() {

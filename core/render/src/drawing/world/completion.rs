@@ -16,7 +16,11 @@ impl Executor {
 
         let mut dropped_posts = VecDeque::new();
         self.finish_task(&mut m, task, completion, &mut dropped_posts);
+        let wake = m.unseen_by_main_poll;
         self.destroy_posts(m, dropped_posts);
+        if wake && std::ptr::eq(self, &crate::drawing::WORLD_EXECUTOR) {
+            crate::drawing::wake_main_loop();
+        }
     }
 
     pub(super) fn destroy_posts(&self, mut m: MutexGuard<'_, Mailbox>, posts: VecDeque<DeferredNativePost>) {
@@ -47,10 +51,12 @@ impl Executor {
             return;
         }
 
+        let prev_rev = m.context.map(|c| c.revision);
+        let had_dirty_revision = m.ring.dirty_revision().is_some();
         Self::validate_build(m, &task, &mut completion);
         let applied_revision = Self::apply_pause_reports(m, &task, &mut completion);
         Self::recover_missing_build(m, &task, &completion);
-        Self::publish_results(m, &task, &mut completion, applied_revision);
+        let posted_to_session = Self::publish_results(m, &task, &mut completion, applied_revision);
         // Settle native posts before revoking unposted work. The old build
         // cannot represent the new viewer, even at the same revision.
         if let Some(viewer) = completion.switched_viewer {
@@ -65,6 +71,16 @@ impl Executor {
             m.worker_wake = true;
         }
 
+        m.pending_scene_sync |= completion.ran_session
+            || (had_dirty_revision && m.ring.dirty_revision().is_none())
+            || matches!(task.kind, RunningKind::Save)
+            || completion.switched_viewer.is_some()
+            || m.context.map(|c| c.revision) != prev_rev;
+        if posted_to_session && m.is_paused() {
+            if let Some(session) = m.active_session {
+                m.arm_paused_commands(session, m.next_admission_order);
+            }
+        }
         if m.should_signal_wake() {
             m.unseen_by_main_poll = true;
         }
@@ -175,7 +191,8 @@ impl Executor {
         }
     }
 
-    fn publish_results(m: &mut Mailbox, task: &RunningTask, completion: &mut SimulationCompletion, applied_revision: Option<Revision>) {
+    fn publish_results(m: &mut Mailbox, task: &RunningTask, completion: &mut SimulationCompletion, applied_revision: Option<Revision>) -> bool {
+        let mut posted_to_session = task.had_deferred_native_posts;
         // No slot can change while we hold the mailbox. Settle receipts
         // first so the same publication can carry their ticket and hover pins.
         let publishing_root = completion.build.as_ref().filter(|build| m.ring.can_commit(build)).map(CheckedOutBuild::root);
@@ -192,6 +209,7 @@ impl Executor {
                 None => m.tickets.mark_refused_before_post(ticket, TicketOutcome::Discarded),
                 Some(OrderedInputReport::MovementPrompt { writeback, posted: true, .. }) => {
                     let Some(receipt) = m.tickets.mark_posted(ticket) else { continue };
+                    posted_to_session = true;
                     m.events.push_posted_receipt_reserved(receipt);
                     m.events.push_from_in_flight(PublicationEvent::Writeback(writeback));
                     used_in_flight += 2;
@@ -212,6 +230,7 @@ impl Executor {
                     m.events.push_posted_receipt_reserved(receipt);
                     used_in_flight += 1;
                     m.tickets.record_postponed(ticket, postponements);
+                    posted_to_session |= settled.is_none();
                     settled.and_then(|outcome| m.settle_command(ticket, outcome, None))
                 }
                 Some(OrderedInputReport::RefusedBeforePost { outcome, .. }) => m.tickets.mark_refused_before_post(ticket, outcome),
@@ -290,6 +309,7 @@ impl Executor {
         if matches!(task.kind, RunningKind::OrderedInputs) {
             m.inputs.finish_in_flight_batch();
         }
+        posted_to_session
     }
     /// Accumulates one native session-check postponement on an asynchronously
     /// tracked `Posted` command [`Ticket`] without pushing unreserved events
@@ -313,6 +333,9 @@ impl Executor {
             m.unseen_by_main_poll = true;
         }
         self.sync_wake(&m);
+        if m.unseen_by_main_poll && std::ptr::eq(self, &crate::drawing::WORLD_EXECUTOR) {
+            crate::drawing::wake_main_loop();
+        }
         true
     }
 }

@@ -9,6 +9,8 @@ impl Mailbox {
             refused_full_inputs: 0,
             native_cleanups_in_flight: 0,
             due_paused_commands: None,
+            active_session: None,
+            pending_scene_sync: false,
             pending_completion: None,
             queued_reserved_events: 0,
             worker_wake: false,
@@ -87,7 +89,7 @@ impl Mailbox {
         self.drains == 0
             && !self.exclusive_pending()
             && matches!(self.owner, Owner::Idle)
-            && (self.pending_completion.is_some() || self.ring.publication_ready() || self.events.has_unread() || self.worker_wake)
+            && (self.pending_scene_sync || self.pending_completion.is_some() || self.ring.publication_ready() || self.events.has_unread() || self.worker_wake)
     }
 
     /// A failed or incomplete capture must leave room for the next time step.
@@ -101,6 +103,12 @@ impl Mailbox {
         }
         let attempt = PureAttempt { epoch: self.ring.epoch(), root, generation: self.demands.generation() };
         (self.last_pure_attempt != Some(attempt)).then_some(root)
+    }
+
+    // A main-thread change needs a publication before the next save or day.
+    // An unsuccessful attempt at this root and demand generation yields to both.
+    pub(super) fn awaiting_dirty_capture(&self) -> bool {
+        self.ring.dirty_revision().is_some() && self.pending_pure_root().is_some()
     }
 
     pub(super) fn is_active_context_publication_current_or_pending(&self) -> bool {
@@ -166,13 +174,27 @@ impl Mailbox {
                 }))
     }
 
+    pub(super) fn awaiting_scene(&self) -> bool {
+        self.pending_scene_sync || self.pending_completion.is_some()
+    }
+
+    pub(super) fn autonomous_time_step_due(&self, now: Instant) -> bool {
+        !self.is_paused()
+            && self.active_session.is_some()
+            && self.context.is_some()
+            && self.next_day_due.is_some_and(|due| now >= due)
+            && self.events.available_slots() >= MAX_TASK_WRITEBACKS
+    }
+
     // A blocked prefix allows pure reads while holding back saves and days.
     pub(super) fn has_ready_sim_only_work(&mut self) -> bool {
-        if self.drains != 0 || self.exclusive_pending() || !matches!(self.owner, Owner::Idle) || self.pending_completion.is_some() {
+        if self.drains != 0 || self.exclusive_pending() || !matches!(self.owner, Owner::Idle) || self.awaiting_scene() {
             return false;
         }
         self.ordered_head_ready()
-            || (!self.has_ordered_prefix() && (self.pending_save.is_some() || self.due_session_ready()))
+            || (!self.has_ordered_prefix()
+                && !self.awaiting_dirty_capture()
+                && (self.pending_save.is_some() || self.due_session_ready() || self.autonomous_time_step_due(Instant::now())))
             || ((self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build())
     }
 
@@ -183,14 +205,11 @@ impl Mailbox {
     }
 
     pub(super) fn can_dispatch_now(&mut self) -> bool {
-        if matches!(self.owner, Owner::Queued(_)) {
-            return true;
-        }
         if !matches!(self.owner, Owner::Idle) || self.drains != 0 || self.exclusive_pending() {
             return false;
         }
         // Pure reads can run while a session receipt awaits pickup.
-        if self.pending_completion.is_some() {
+        if self.awaiting_scene() {
             return (self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build();
         }
         self.has_ready_sim_only_work()

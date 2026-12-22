@@ -1,7 +1,7 @@
-//! The OS thread owns input, native widgets and the normal frame clock.
-//! Native session work runs on a single consumer that cannot present or
-//! start another command batch on its own. The drawing thread takes ordered
-//! device commands, without owning the world or holding the presentation lock.
+//! In single-player sessions with ordered input, the simulation thread advances time, runs
+//! session batches and writes local autosaves. The main thread serves input
+//! and draws from a staged scene even while paused. A scene change or native
+//! work can require a full frame. The drawing thread executes device commands.
 mod actions;
 pub(crate) use actions::event_retirement_point;
 mod alerts;
@@ -128,7 +128,7 @@ const SESSION_COMMAND_CALLBACK: usize = 0x74c170;
 const SESSION_CALLBACK_CTX: usize = 0x830;
 const SESSION_CALLBACK_FN: usize = 0x838;
 const SESSION_HANDLER: usize = 0x58;
-const LOCAL_HANDLER_VTABLE: usize = 0x1d96178;
+use eu4_harmony_core_world::commands::LOCAL_HANDLER_VTABLE;
 const IDLER_FRAME_INTERVAL: usize = 0x310;
 const IDLER_INPUT_ENABLED: usize = 0x1607;
 const GUI_HOVERED: usize = 0x130;
@@ -158,6 +158,8 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
+    pub needs_safe_point: fn() -> bool,
+    pub poll_display_outside: fn(),
     pub close_extension_panels: fn(),
     pub refresh_army_panel: fn(&Memory, usize),
     /// Submit a diplomatic redraw once the outermost participant batch has
@@ -269,7 +271,6 @@ pub(super) fn frame_pacing_points() -> Vec<Point> {
     vec![
         Point::keep(0x14c2600, "48 8d 77 40", "the application's current idler slot").uses(&[Application::CURRENT_IDLER]),
         Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
-        Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
         Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         Point::keep(0x14c2dd0, "44 38 b6 f8 02 00 00 75 48", "the run's loop, the pump's quit").uses(&[APP_PUMP_QUITS]),
         Point::keep(0x14c2e18, "44 38 b6 83 00 00 00 74 af", "the run's loop, the quit").uses(&[APP_QUITS]),
@@ -919,44 +920,28 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
     }
 }
 
-// Only this call belongs to the normal frame. Leave independent updates
-// (including the one at ironman exit) alone. The caller ignores the result
-// and still restores the callback and random flag before its graphics tail.
 mid_hook! {
     FRAME_SESSION(ctx) -> Resume = 0x20f877 => {
+        if on_main() && panels::uses_ordered_inputs() && WORLD_EXECUTOR.active_normal_lease_id().is_some() {
+            return Exit::Resume;
+        }
         let session = unsafe { *((ctx.rdi + APP_SESSION) as *const usize) };
         let already_ran = on_main() && TURN.with(|turn| turn.resume_session(session));
-        // Replay can admit an input before the native frame reaches its session call.
-        let waiting = on_main() && panels::uses_ordered_inputs()
-            && WORLD_EXECUTOR.active_normal_lease_id().is_some() && WORLD_EXECUTOR.has_pending_ordered_or_deferred_session();
-        if !already_ran && !waiting {
+        if !already_ran {
             execute_session(&eu4_harmony_core_native::hooked_memory(), session);
         }
         Exit::Resume
     }
 }
 
-fn defer_frame_interval(m: &Memory, idler: usize, world: usize, seconds: f32) -> bool {
-    if game_paused(m, idler) == Some(true) || WORLD_EXECUTOR.pause_snapshot().is_paused() {
-        return true;
-    }
-    if WORLD_EXECUTOR.has_pending_ordered_or_deferred_session() {
-        if let Some(session) = single_player_session(m, idler) {
-            WORLD_EXECUTOR.defer_time_step(Session { world, ..session }, seconds);
-            return true;
-        }
-    }
-    false
-}
-
 mid_hook! {
     BEFORE_TIME_STEP_HOOK(ctx) -> Resume = 0x815317 => {
-        let m = eu4_harmony_core_native::hooked_memory();
-        let seconds = f32::from_bits(m.u32(ctx.r13 + IDLER_FRAME_INTERVAL).unwrap_or(0));
-        if on_main() && panels::uses_ordered_inputs() && WORLD_EXECUTOR.active_normal_lease_id().is_some()
-            && defer_frame_interval(&m, ctx.r13, ctx.r15, seconds) {
+        if on_main() && panels::uses_ordered_inputs() && WORLD_EXECUTOR.active_normal_lease_id().is_some() {
             return Exit::Resume;
         }
+        let m = eu4_harmony_core_native::hooked_memory();
+        let seconds = f32::from_bits(m.u32(ctx.r13 + IDLER_FRAME_INTERVAL).unwrap_or(0));
+
         with_session_execution(|| unsafe {
             let step: TimeStep = std::mem::transmute(m.at(TIME_STEP.rva()));
             step(ctx.r15, seconds);
@@ -1346,6 +1331,23 @@ fn wait_for_frame_deadline(until: Instant) {
     }
 }
 
+static MAIN_WAKE_EVENT: OnceLock<isize> = OnceLock::new();
+
+fn main_wake_event() -> isize {
+    *MAIN_WAKE_EVENT.get_or_init(|| unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) as isize })
+}
+
+pub fn wake_main_loop() {
+    let wake = main_wake_event();
+    if wake != 0 {
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(wake as _) };
+    }
+}
+
+pub fn in_staged_game_session() -> bool {
+    drawing_on() && !in_multiplayer_session() && WORLD_EXECUTOR.active_context().is_some()
+}
+
 fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{SetWaitableTimer, INFINITE};
@@ -1358,37 +1360,34 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
         MsgWakeMode::DiscreteInputOnly => (QS_KEY | QS_MOUSEBUTTON | QS_HOTKEY | QS_SENDMESSAGE, 0),
     };
     while Instant::now() < until {
-        if !WORLD_EXECUTOR.sim_active() {
-            return DeadlineWake::SimIdle;
-        }
         let remaining = until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
         let idle_event = WORLD_EXECUTOR.pending_progress_event();
-        // A polled publication can keep the manual-reset event signaled
-        // until the simulation thread takes ownership. Recheck in 1 ms.
-        let delay = if idle_event == 0 { remaining.min(Duration::from_millis(1)) } else { remaining };
-        let due = -((delay.as_nanos() as i64 / 100).max(1));
+        let due = -((remaining.as_nanos() as i64 / 100).max(1));
         let armed = timer != 0 && unsafe { SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) } != 0;
-        let handles = [timer as _, idle_event as _];
-        let count = u32::from(armed) + u32::from(idle_event != 0);
-        let timeout = if armed { INFINITE } else { 1 };
-        let result = unsafe { MsgWaitForMultipleObjectsEx(count, handles[usize::from(!armed)..].as_ptr(), timeout, wake_mask, wait_flags) };
-        if result == WAIT_OBJECT_0 + count {
+        let mut handles: [windows_sys::Win32::Foundation::HANDLE; 3] = [std::ptr::null_mut(); 3];
+        let mut count = 0;
+        for handle in [if armed { timer } else { 0 }, main_wake_event(), idle_event] {
+            if handle != 0 {
+                handles[count] = handle as _;
+                count += 1;
+            }
+        }
+        let timeout = if armed { INFINITE } else { remaining.as_nanos().div_ceil(1_000_000).min((INFINITE - 1) as u128) as u32 };
+        let result = unsafe { MsgWaitForMultipleObjectsEx(count as u32, handles.as_ptr(), timeout, wake_mask, wait_flags) };
+        if result == WAIT_OBJECT_0 + count as u32 {
             return DeadlineWake::MessageArrived;
         }
-        if result == WAIT_OBJECT_0 && armed {
-            if delay == remaining {
-                return DeadlineWake::Reached;
-            }
-            continue;
+        if armed && result == WAIT_OBJECT_0 {
+            return DeadlineWake::Reached;
+        }
+        if result >= WAIT_OBJECT_0 + u32::from(armed) && result < WAIT_OBJECT_0 + count as u32 {
+            return DeadlineWake::SimIdle;
         }
         if !armed && result == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
             continue;
-        }
-        if idle_event != 0 && result == WAIT_OBJECT_0 + u32::from(armed) {
-            return DeadlineWake::SimIdle;
         }
         // `WAIT_FAILED` or unexpected status: yield briefly instead of spinning.
         std::thread::sleep(remaining.min(Duration::from_millis(1)));
@@ -1478,7 +1477,8 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
         }
     }
     let normal = (call.arg(1) & 0xff) != 0;
-    if !normal {
+    let paced_by_scheduler = TURN.with(Scheduler::take_paced_frame);
+    if !normal || paced_by_scheduler {
         return;
     }
     if drawing_on() && !WORLD_EXECUTOR.can_pace_idle() {
@@ -1729,7 +1729,7 @@ mod tests {
             let img = Image::new();
             let m = img.memory();
 
-            let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+            let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
             let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
             let world = Object::new(World::MULTIPLAYER + 8).i32(World::MULTIPLAYER, 0);
             let app = Object::new(0x400).u64(APP_SESSION, session.at() as u64);
@@ -1821,6 +1821,8 @@ mod tests {
     fn prepare_scene_grows_font_pages_before_window_ordering() {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
+            needs_safe_point: || false,
+            poll_display_outside: || {},
             after_participants: |world, generation, submit| submit(world, generation),
             interact: |_, _, _| Default::default(),
             reserve_input: |_, _, _| Ok(()),

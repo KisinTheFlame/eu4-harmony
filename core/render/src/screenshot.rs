@@ -52,6 +52,7 @@ impl Shot {
 
     pub fn finish(&self, result: Result<Image, Error>) {
         *self.taken.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        super::drawing::wake_main_loop();
     }
 
     /// The image, or why there is none, once taken (handed out once).

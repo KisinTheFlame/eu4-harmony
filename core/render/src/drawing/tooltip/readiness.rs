@@ -371,6 +371,9 @@ fn fitted(m: &Memory, font: usize, width: u16, rest: &[u8]) -> Result<usize> {
 }
 
 #[cfg(test)]
+pub(super) use tests::with_active_tooltip;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
@@ -510,12 +513,11 @@ mod tests {
             .string(TextTexture::FONT_NAME, "vic_18")
             .string(TextTexture::LABEL, "@ENG");
         holder.set(WINDOW_GUI, &node.at().to_le_bytes());
-        let owner = Object::new(CACHED_TEXT + game_string::OBJECT).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
+        let owner = Object::new(super::super::published::TARGET + 8).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
         run(m, owner, holder, node, page);
     }
 
-    #[test]
-    fn only_the_same_selected_text_can_keep_an_active_tooltips_pixels() {
+    pub(in crate::drawing::tooltip) fn with_active_tooltip(run: impl FnOnce(&Memory, Object, Object, Object, Object, Object)) {
         with_tooltip(|m, owner, holder, node, page| {
             let texture = Object::new(8).u64(0, 1);
             let node = node
@@ -526,6 +528,13 @@ mod tests {
                 .i32(TextTexture::SIZE + 4, 144)
                 .i32(SAVED_WIDTH, 360);
             holder.set(GuiElement::VISIBLE, &[1]);
+            run(m, owner, holder, node, page, texture);
+        });
+    }
+
+    #[test]
+    fn only_the_same_selected_text_can_keep_an_active_tooltips_pixels() {
+        with_active_tooltip(|m, owner, holder, node, page, texture| {
             let cached = |text: &[u8]| check(m, holder.at(), text, Some(owner.at())).unwrap().ready();
             for example in
                 ["Debase Currency gives §Y172§W¤,", "Monthly Production Income: §G+0.03§!¤", "No Rival selected.\n--------------\n§G-33.0%§!£dip  cost"]

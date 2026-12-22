@@ -7,7 +7,7 @@ macro_rules! listeners {
     ($(($hook:ident,$rva:literal,$bytes:literal,$name:literal)),+ $(,)?)=>{
         $(replace_hook! {
             $hook(_ctx) => {
-                if !super::super::uses_ordered_inputs() {
+                if !super::super::ordered_mode() {
                     return Replace::Original;
                 }
                 Replace::Return

@@ -196,6 +196,9 @@ pub fn resolve_hover_route(host_name: &[u8]) -> HoverRoute {
 pub(super) fn modifiers() -> HeldModifiers {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
     let held = crate::input::modifiers_held();
+    if eu4_harmony_core_base::is_hidden() {
+        return held;
+    }
     HeldModifiers {
         ctrl: held.ctrl || unsafe { GetKeyState(VK_CONTROL as i32) } < 0,
         shift: held.shift || unsafe { GetKeyState(VK_SHIFT as i32) } < 0,

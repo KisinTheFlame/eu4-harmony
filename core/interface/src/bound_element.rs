@@ -134,6 +134,10 @@ extern "system" fn right_click<const Q: usize>(context: usize, button: usize) {
     heard::<Q>(context, button, true)
 }
 
+pub fn has_clicks(hears: Hears) -> bool {
+    !CLICKED[hears as usize].lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// The clicks `hears` heard since they were last taken.
 pub fn take_clicks(hears: Hears) -> Vec<Clicked> {
     std::mem::take(&mut *CLICKED[hears as usize].lock().unwrap_or_else(|e| e.into_inner()))

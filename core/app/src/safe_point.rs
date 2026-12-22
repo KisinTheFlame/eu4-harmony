@@ -80,6 +80,10 @@ impl<L: Listener> Ear<L> {
         Self { listener, missed: Mutex::new(Vec::new()) }
     }
 
+    fn has_missed(&self) -> bool {
+        !self.missed.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
     fn ended(&self, end: End) {
         if !self.listener.can_hear() {
             log!("{}: the session's end ({end:?}) is heard once the call it ended in is done", self.listener.name());
@@ -116,6 +120,10 @@ pub struct Listeners<E, R> {
 impl<E: Listener, R: Listener> Listeners<E, R> {
     pub const fn new(extensions: E, remote: R) -> Self {
         Self { extensions: Ear::new(extensions), remote: Ear::new(remote) }
+    }
+
+    fn has_missed(&self) -> bool {
+        self.extensions.has_missed() || self.remote.has_missed()
     }
 
     /// The session going on ended, for `end`: remote control hears it first.
@@ -203,6 +211,17 @@ pub fn main_menu_frame(frontend: usize) {
     }
 }
 
+pub fn needs_safe_point() -> bool {
+    eu4_harmony_core_session::transition::loading_in_game() || LISTENERS.has_missed() || remote::needs_game_safe_point() || lua::needs_safe_frame()
+}
+
+pub fn poll_display_outside() {
+    eu4_harmony_core_base::log::poll();
+    if eu4_harmony_core_render::drawing::in_staged_game_session() && eu4_harmony_core_native::memory().is_some() {
+        remote::run_outside(None);
+    }
+}
+
 /// After the map manager's frame.
 pub fn game_frame() {
     let Some(m) = eu4_harmony_core_native::memory().copied() else { return };
@@ -266,11 +285,12 @@ enum PresentedAction {
     GameFrameRan,
     /// The main menu ran since the previous present.
     MainMenu(usize),
+    InGameDisplay,
     /// Neither a game frame nor the main menu ran (e.g. loading screen).
     Elsewhere,
 }
 
-fn decide_presented(in_day: bool, game_frame: &AtomicBool, main_menu: &AtomicUsize) -> PresentedAction {
+fn decide_presented(in_day: bool, in_staged_session: bool, game_frame: &AtomicBool, main_menu: &AtomicUsize) -> PresentedAction {
     if in_day {
         return PresentedAction::SkipInDay;
     }
@@ -280,6 +300,8 @@ fn decide_presented(in_day: bool, game_frame: &AtomicBool, main_menu: &AtomicUsi
     }
     if frontend != 0 {
         PresentedAction::MainMenu(frontend)
+    } else if in_staged_session {
+        PresentedAction::InGameDisplay
     } else {
         PresentedAction::Elsewhere
     }
@@ -292,7 +314,21 @@ pub fn presented() {
     // `0x14c25a0(app, 0)`) leave `CWorld::DailyUpdate` live on the stack:
     // wait for the enclosing normal frame instead of running remote requests
     // or flipping `sessions::at` mid-day.
-    match decide_presented(eu4_harmony_core_session::day::in_day(), &GAME_FRAME, &MAIN_MENU) {
+    run_presented(decide_presented(
+        eu4_harmony_core_session::day::in_day(),
+        eu4_harmony_core_render::drawing::in_staged_game_session(),
+        &GAME_FRAME,
+        &MAIN_MENU,
+    ));
+}
+
+fn run_presented(action: PresentedAction) {
+    match action {
+        PresentedAction::InGameDisplay => {
+            if eu4_harmony_core_native::memory().is_some() {
+                remote::run_outside(None);
+            }
+        }
         PresentedAction::SkipInDay | PresentedAction::GameFrameRan => {}
         PresentedAction::MainMenu(frontend) => {
             let Some(m) = eu4_harmony_core_native::memory() else { return };
@@ -419,22 +455,33 @@ mod tests {
         let main_menu = AtomicUsize::new(0x1234);
 
         // Nested frame inside CWorld::DailyUpdate must not run or consume flags.
-        assert_eq!(decide_presented(true, &game_frame, &main_menu), PresentedAction::SkipInDay);
+        assert_eq!(decide_presented(true, false, &game_frame, &main_menu), PresentedAction::SkipInDay);
         assert_eq!(main_menu.load(Ordering::Relaxed), 0x1234);
         assert!(!game_frame.load(Ordering::Relaxed));
 
         // Top-level frame after the daily update consumes MAIN_MENU and runs.
-        assert_eq!(decide_presented(false, &game_frame, &main_menu), PresentedAction::MainMenu(0x1234));
+        assert_eq!(decide_presented(false, false, &game_frame, &main_menu), PresentedAction::MainMenu(0x1234));
         assert_eq!(main_menu.load(Ordering::Relaxed), 0);
-        assert_eq!(decide_presented(false, &game_frame, &main_menu), PresentedAction::Elsewhere);
+        assert_eq!(decide_presented(false, false, &game_frame, &main_menu), PresentedAction::Elsewhere);
 
         // A game frame suppresses MainMenu/Elsewhere and clears both flags.
         game_frame.store(true, Ordering::Relaxed);
         main_menu.store(0x5678, Ordering::Relaxed);
-        assert_eq!(decide_presented(true, &game_frame, &main_menu), PresentedAction::SkipInDay);
+        assert_eq!(decide_presented(true, false, &game_frame, &main_menu), PresentedAction::SkipInDay);
         assert!(game_frame.load(Ordering::Relaxed));
-        assert_eq!(decide_presented(false, &game_frame, &main_menu), PresentedAction::GameFrameRan);
+        assert_eq!(decide_presented(false, false, &game_frame, &main_menu), PresentedAction::GameFrameRan);
         assert!(!game_frame.load(Ordering::Relaxed));
         assert_eq!(main_menu.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn staged_display_preserves_the_game_place() {
+        let previous = sessions::at();
+        sessions::set_at(At::Game);
+        let action = decide_presented(false, true, &AtomicBool::new(false), &AtomicUsize::new(0));
+        assert_eq!(action, PresentedAction::InGameDisplay);
+        run_presented(action);
+        assert_eq!(sessions::at(), At::Game);
+        sessions::set_at(previous);
     }
 }

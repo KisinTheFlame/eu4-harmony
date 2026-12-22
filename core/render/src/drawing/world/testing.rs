@@ -46,6 +46,12 @@ impl Drop for InitialPublish<'_> {
 }
 
 impl Executor {
+    pub(in crate::drawing) fn test_sync_scene(&self) {
+        if self.lock().pending_scene_sync {
+            assert!(matches!(self.acquire_normal_if(false), ExplicitAccess::Normal { completion: None, .. }));
+        }
+    }
+
     /// Builds and commits a publication synchronously under exclusive world
     /// ownership, for example just after setting the world and viewer.
     /// Lifecycle transitions wait for population, so the closure must not
@@ -138,5 +144,8 @@ impl Executor {
         assert_eq!(task.queries.len(), 1);
         task.build.builder().insert_demand(task.queries.pop().unwrap(), answer).unwrap();
         self.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        // A preceding test command can leave its revision uncaptured. Model
+        // the normal frame before the next scripted control is pressed.
+        self.test_sync_scene();
     }
 }

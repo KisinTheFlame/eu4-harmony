@@ -508,3 +508,25 @@ fn what_happens_inside_a_request_is_kept_as_signals() {
     assert_eq!(run, ok(json!("Gold changed by 100")));
     assert_eq!(read["result"]["signals"], json!([{"number": 1, "signal": "session_ended", "reason": "load"}]), "{read}");
 }
+
+#[test]
+fn display_handles_input_and_screenshots_until_a_game_read_can_run() {
+    use eu4_harmony_core_render::screenshot::Shot;
+    use eu4_harmony_remote::{request_from_json, screenshot::ScreenshotRequest, time::TimeRequest};
+    let engine = Engine::new(remember);
+    let shot = Shot::new(100);
+    let mut game = fake::Fake { shot: Some(shot.clone()), ..Default::default() };
+    let _screenshot = engine.submit(Request::Screenshot(ScreenshotRequest::Take { scale: None }));
+    let click = engine.submit(request_from_json(r#"{"capability":"input.click","x":1,"y":2}"#).unwrap());
+    assert!(!engine.needs_game_safe_point());
+    engine.run(&mut game, &Place::Outside(None), PLENTY);
+    assert_eq!(answer(&click), ok(Value::Null));
+    let time = engine.submit(Request::Time(TimeRequest::Get {}));
+    assert!(!engine.needs_game_safe_point());
+    game.inputs_handled = 1;
+    engine.run(&mut game, &Place::Outside(None), PLENTY);
+    assert!(engine.needs_game_safe_point());
+    engine.run(&mut game, &Place::Game, PLENTY);
+    assert_eq!(answer(&time)["ok"], true);
+    assert!(!engine.needs_game_safe_point());
+}

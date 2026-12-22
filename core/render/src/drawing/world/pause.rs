@@ -37,6 +37,25 @@ impl Mailbox {
     }
 }
 impl Executor {
+    pub(in crate::drawing) fn sync_native_player_paused(&self, player_paused: bool) {
+        let mut m = self.lock();
+        if m.drains != 0
+            || matches!(m.owner, Owner::Stopped)
+            || m.context.is_none()
+            || m.inputs.has_pending_pause()
+            || matches!(&m.owner, Owner::Running(task) if task.dispatched_items.iter().any(|i| i.pause_op.is_some()))
+        {
+            return;
+        }
+        if m.player_paused != player_paused {
+            m.player_paused = player_paused;
+            if player_paused {
+                m.discard_paused_interval();
+            }
+            self.worker.notify_all();
+        }
+    }
+
     /// Reserves a sequenced [`WindowHoldId`] before GUI window construction when
     /// a window must pause play, distinct from player pause and speed commands.
     pub fn reserve_window_hold(&self) -> Option<WindowHoldId> {

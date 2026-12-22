@@ -1,9 +1,7 @@
-//! Project navigation into the native GUI walk. Only the walk's normal
-//! outputs (derived transforms, clips and lists) are shared with input.
-//! In particular, a simulation query of a page's open state or slide state
-//! must never observe the main thread's pending choice.
+//! Country window layout, caption preparation and GUI traversal.
 pub(super) mod bindings;
 mod children;
+pub(super) use children::show_open_page_elements;
 #[cfg(test)]
 pub(super) use children::VISIT;
 mod walk;
@@ -30,13 +28,13 @@ use std::{
     time::Instant,
 };
 
-const FRONT: usize = 0x1410;
+pub(super) const FRONT: usize = 0x1410;
 const BACK: usize = 0x168;
 const BUTTON: usize = 0x290;
 const CHILD: usize = 0x100;
 const NEXT: usize = 0xf8;
-const SHOW: usize = 0x52c;
-const HIDE: usize = 0x534;
+pub(super) const SHOW: usize = 0x52c;
+pub(super) const HIDE: usize = 0x534;
 const DURATION: usize = 0x554;
 const CURVE: usize = 0x568;
 const OWN_NODE: usize = 0x18;
@@ -240,15 +238,21 @@ impl Scene {
         bindings::unchanged(m, roots, selected)
     }
 
-    pub(super) fn show(&self, m: &Memory, old: Option<usize>, target: Option<usize>) -> Result<()> {
+    pub(super) fn prepare_captions(&self, m: &Memory, page: usize, common: usize) -> Result<()> {
         if !self.layout.current() {
             return Err("retired country scene".into());
         }
+        self.layout.children.prepare_captions(m, page, common)?;
+        if !self.layout.current() {
+            return Err("retired during country navigation".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn show(&self, m: &Memory, old: Option<usize>, target: Option<usize>) -> Result<()> {
         if let Some(page) = target {
-            self.layout.children.prepare_captions(m, self.layout.pages[page].root, self.layout.common.root)?;
-            if !self.layout.current() {
-                return Err("retired during country navigation".into());
-            }
+            self.prepare_captions(m, self.layout.pages[page].root, self.layout.common.root)?;
         }
         let mut choice = self.choice.lock().unwrap();
         let page = target.or(old).ok_or("no country page to close")?;

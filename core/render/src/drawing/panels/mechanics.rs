@@ -43,6 +43,8 @@ const AGE_CLASS: usize = 0x1d24e30;
 const AGE_ROOT: usize = 0x30;
 const AGE_POINTER: usize = 0x48;
 const DISMISS: usize = 0x38;
+const HRE_INCIDENTS: usize = 0x498;
+const HRE_INCIDENTS_ROOT: usize = 0x178;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
     slot: usize,
@@ -97,7 +99,7 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
     if root == 0 {
         return Ok(());
     }
-    let valid = || panels::uses_ordered_inputs() && m.ptr(owner + v.root) == Ok(root);
+    let valid = || (if show { panels::uses_ordered_inputs() } else { panels::ordered_mode() }) && m.ptr(owner + v.root) == Ok(root);
     let pass = WidgetPass::new(m, &valid);
     if !show {
         if let Some(q) = v.window.map(Query::Window) {
@@ -109,6 +111,12 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
         }
     }
     pass.window(root, show)?;
+    if !show && v == HRE {
+        let incidents = m.ptr(owner + HRE_INCIDENTS)?;
+        if incidents != 0 {
+            pass.window(m.ptr(incidents + HRE_INCIDENTS_ROOT)?, false)?;
+        }
+    }
     pass.check()?;
     if let Some(offset) = v.flag {
         m.write(owner + offset, &[u8::from(show)])?
@@ -500,5 +508,28 @@ mod tests {
         demands.reset();
         assert!(demands.read(&Query::Strip, &lease).is_none());
         drop(lease);
+    }
+
+    extern "C" fn record_hide(gui: usize) -> usize {
+        unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 0 };
+        0
+    }
+
+    #[test]
+    fn closing_empire_view_also_hides_its_past_incidents_window() {
+        use eu4_harmony_core_native::{objects::gui::window_gui, test_image::Object};
+        let _guard = test_publication_lock();
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let m = Memory { base: 0 };
+        let vtable = Object::new(window_gui::HIDE + 8).u64(window_gui::HIDE, record_hide as *const () as usize as u64);
+        let root = Object::new(0x120).u64(GuiWindow::GUI, vtable.at() as u64).u8(GuiWindow::OPEN, 1);
+        let incidents_root = Object::new(0x120).u64(GuiWindow::GUI, vtable.at() as u64).u8(GuiWindow::OPEN, 1);
+        let incidents = Object::new(HRE_INCIDENTS_ROOT + 8).u64(HRE_INCIDENTS_ROOT, incidents_root.at() as u64);
+        let owner = Object::new(HRE_INCIDENTS + 8).u64(HRE.root, root.at() as u64).u64(HRE_INCIDENTS, incidents.at() as u64).u8(0x30, 1);
+        set_view(&m, owner.at(), HRE, false).unwrap();
+        assert_eq!(m.u8(root.at() + GuiWindow::OPEN).unwrap(), 0);
+        assert_eq!(m.u8(incidents_root.at() + GuiWindow::OPEN).unwrap(), 0);
+        assert_eq!(m.u8(owner.at() + 0x30).unwrap(), 0);
     }
 }

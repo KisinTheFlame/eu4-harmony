@@ -369,6 +369,10 @@ pub fn take_lost() -> Vec<usize> {
     with_state(|s| s.coloring.take_lost())
 }
 
+pub fn has_lost() -> bool {
+    with_state(|s| !s.coloring.lost.is_empty())
+}
+
 /// Releases a stopped extension's coloring.
 pub fn release(extension: usize) {
     let Some(m) = eu4_harmony_core_native::memory() else {

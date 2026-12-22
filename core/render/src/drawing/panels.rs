@@ -44,7 +44,7 @@ use eu4_harmony_core_native::{
             functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW},
             Tag,
         },
-        gui::{classes, functions},
+        gui::{classes, functions, window_gui},
         GuiWindow,
     },
     points::{GameFunction, Point},
@@ -164,8 +164,21 @@ const TABS: [&CStr; 14] = [
     c"tab_estates",
 ];
 
+eu4_harmony_core_native::replace_hook! {
+    ANY_COUNTRY_VIEW_OPEN(ctx) => {
+        // Simulation uses the ordered economy preview. A native positive
+        // answer would let government and player commands refresh GUI tabs.
+        if uses_ordered_inputs() && super::on_sim_work() {
+            ctx.rax = 0;
+            return Replace::Return;
+        }
+        Replace::Original
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(0x143ba40, "48 89 54 24 10 48 83 ec 28 48 81 c1 40 01 00 00", "register idler in country window list").uses(&[0x140]),
         Point::keep(0x1aa090, "40 53 48 83 ec 20 4c 8b 09 48 8b d9 4c 8b 41 08", "remove an idler from a GUI list").uses(&[8]),
         Point::keep(
             0x82aeaa,
@@ -176,8 +189,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::observe(OPEN_VIEW, "40 53 55 57 48 83 ec 20 4c 89 7c 24 58 48 8b d9 44 8b fa e8", "open a country page", 2, None, Some(after_visibility)),
         Point::observe(TOGGLE_VIEW, "48 89 5c 24 08 48 89 6c 24 10", "toggle country pages", 1, None, Some(after_visibility)),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "close country panels", 1, None, Some(after_visibility)),
-        Point::keep(OPEN, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 18 11 00 00 48 8b f1 48 2b 81 10 11 00 00", "country page array")
-            .uses(&[FIRST, END]),
+        Point::replace_hook(
+            OPEN.rva(),
+            "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 18 11 00 00 48 8b f1 48 2b 81 10 11 00 00",
+            "country page array",
+            &ANY_COUNTRY_VIEW_OPEN,
+        )
+        .uses(&[FIRST, END]),
         Point::keep(0x8209f0, "44 89 bb 08 11 00 00", "last country page").uses(&[CURRENT]),
         Point::keep(0x820a17, "4c 8b 83 f0 16 00 00", "country window").uses(&[COMMON]),
         Point::keep(0x1054a29, "48 8b 89 a0 00 00 00", "country page window").uses(&[ROOT]),
@@ -422,6 +440,7 @@ pub(in crate::drawing) fn on_world_reset() {
 fn reset_navigation() {
     PREVIOUS.lock().unwrap().take();
     LAST_VISIBILITY.set(None);
+    INITIALIZED_PAGES.replace([0; TABS.len()]);
     reset();
 }
 
@@ -629,7 +648,9 @@ pub(super) fn resolve(idler: usize, owner: usize) -> Option<Action> {
         if idler != p.navigation.controls.roots.idler || player() != Some(p.navigation.player) {
             return None;
         }
-        let before = p.scene.selection(p.navigation.controls.selection());
+        // Several page changes can share one sealed frame.
+        let live_before = selection(&Memory { base: 0 }, idler).unwrap_or_else(|_| p.navigation.controls.selection());
+        let before = p.scene.selection(live_before);
         if let Some(intent) = p.navigation.resolve(before, owner) {
             let host = if owner == p.navigation.controls.shield {
                 p.navigation.controls.roots.topbar
@@ -796,35 +817,133 @@ pub(in crate::drawing) fn clear_map_views(m: &Memory, idler: usize) -> Result<()
     Ok(())
 }
 
+fn move_country_chat(pass: &widgets::WidgetPass<'_>, idler: usize, opening: bool) -> Result<()> {
+    let m = pass.m;
+    let chat = m.ptr(idler + 0x1178)?;
+    if chat != 0 && m.vslot(chat, GuiWindow::FIND_LIST_BOX)? != 0 {
+        let list = pass.listbox(chat, b"chat_list")?;
+        if list != 0 && m.vslot(list, 0x90)? != 0 {
+            let position = if opening {
+                let x = m.i32(idler + 0x1438)?.wrapping_add(0x3b0) as u32;
+                x as usize | ((m.u32(idler + 0x143c)? as usize) << 32)
+            } else {
+                m.u64(idler + 0x1438)? as usize
+            };
+            pass.set(list, 0x90, &[list, position])?;
+        }
+    }
+    Ok(())
+}
+
+// Cancel the slide and keep the controller's destination and the node in sync.
+fn snap_page(pass: &widgets::WidgetPass<'_>, root: usize, position: usize) -> Result<()> {
+    for (slot, value) in [(0x248, 0), (0x250, 0), (0x2e8, position), (GuiWindow::SET_POSITION, position)] {
+        if pass.m.vslot(root, slot)? != 0 {
+            pass.set(root, slot, &[root, value])?;
+        }
+    }
+    if pass.m.vslot(root, 0x2f8)? != 0 && pass.call(root, 0x2f8, &[root])? & 0xff != 0 && pass.m.vslot(root, 0x2c8)? != 0 {
+        pass.set(root, 0x2c8, &[root, 0])?;
+    }
+    Ok(())
+}
+
+fn show_country_page(pass: &widgets::WidgetPass<'_>, p: &Prepared, index: usize, switching: bool) -> Result<()> {
+    let m = pass.m;
+    let roots = &p.navigation.controls.roots;
+    let idler = roots.idler;
+    let target = roots.pages[index];
+    m.write(idler + CURRENT, &(index as u32).to_le_bytes())?;
+    m.write(idler + 0x1144, &[0])?;
+    // Hiding only the root preserves the controls set by the page controller.
+    for (i, &root) in roots.pages.iter().enumerate() {
+        if i != index {
+            pass.hide_root(root)?;
+        }
+    }
+    for (i, &tab) in roots.tabs.iter().enumerate() {
+        if tab != 0 {
+            pass.button_frame(widgets::Button(tab), if i == index { 2 } else { 1 })?;
+        }
+    }
+    p.scene.prepare_captions(m, target, roots.common)?;
+    if switching {
+        snap_page(pass, target, m.u64(target + scene::SHOW)? as usize)?;
+        pass.set(target, GuiWindow::SHOW_ROOT, &[target])?;
+    } else {
+        pass.slide_show_root(target)?;
+    }
+    // The game's initial slide hide also hid the controls. Restore them once
+    // per page so subsequent tab switches preserve projected visibility.
+    if INITIALIZED_PAGES.with_borrow(|init| init[index] != target) {
+        scene::show_open_page_elements(pass, target)?;
+        INITIALIZED_PAGES.with_borrow_mut(|init| init[index] = target);
+    }
+    for window in [target, roots.topbar, roots.common, m.ptr(idler + scene::FRONT)?] {
+        if window != 0 && m.vslot(window, GuiWindow::RAISE_NODE)? != 0 {
+            pass.set(window, GuiWindow::RAISE_NODE, &[window])?;
+        }
+    }
+    if switching {
+        if m.vslot(roots.common, GuiWindow::IS_SLIDE_CLOSING)? != 0 && pass.call(roots.common, GuiWindow::IS_SLIDE_CLOSING, &[roots.common])? & 0xff != 0 {
+            let gui = roots.common + GuiWindow::GUI;
+            pass.set(gui, window_gui::SHOW, &[gui])?;
+        } else {
+            pass.window(roots.common, true)?;
+        }
+    } else {
+        pass.slide_show(roots.common)?;
+        move_country_chat(pass, idler, true)?;
+    }
+    use eu4_harmony_core_native::objects::{application::globals::SETTINGS, gui::globals::OTHER_CAMERA};
+    if m.u8(m.at(OTHER_CAMERA)).unwrap_or(0) != 0 {
+        if !switching && m.ptr(m.at(SETTINGS)).is_ok_and(|s| s != 0 && m.u8(s + 0x257).unwrap_or(0) != 0) {
+            actions::reserve_window_pause_hold(HostWindowId::from_addr(roots.common));
+        }
+        let other = m.ptr(idler + 0x10e8)?;
+        if other != 0 {
+            GameFunction::<2>::at(0x143ba40).call(m, [other, idler])?;
+        }
+    }
+    Ok(())
+}
+
 fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<()> {
     if intent.after == intent.before {
         return Ok(());
     }
     let roots = &p.navigation.controls.roots;
     local_preview(m, idler, intent)?;
-    if intent.after.open && !intent.before.open {
+    let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
+    if intent.after.open {
         clear_map_views(m, idler)?;
         mechanics::close_all_on_gui(m, idler)?;
+        let war = m.ptr(idler + 0x10b8)?;
+        if war != 0 {
+            pass.window(m.ptr(war + 0x30)?, false)?;
+            defer_native_pause_removal(HostWindowId::from_addr(war));
+        }
+        let focus = m.ptr(idler + 0x10d0)?;
+        if focus != 0 && m.vslot(focus + GuiWindow::GUI, 0x108)? != 0 {
+            let gui = focus + GuiWindow::GUI;
+            pass.call(gui, 0x108, &[gui])?;
+        }
     }
-    let _scope = ACTIVE.with_borrow(|active| active.0.is_none()).then(|| scene::enter(&p.scene));
-    p.scene.show(m, intent.before.selected(), intent.after.selected())?;
+    p.scene.native_visibility();
     REBUILD.set(true);
     p.touched.store(u16::MAX, Ordering::Release);
     staged::bump_gui_reuse_epoch();
-    let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
-    for (i, &root) in roots.pages.iter().enumerate() {
-        if root != 0 && Some(i) != intent.after.selected() && m.u8(root + GuiWindow::OPEN)? != 0 {
-            if intent.after.open {
-                pass.window(root, false)?;
-            } else {
-                pass.slide_hide(root)?;
+    if let Some(index) = intent.after.selected() {
+        show_country_page(&pass, p, index, intent.before.open)?;
+    } else {
+        for &root in &roots.pages {
+            if root != 0 {
+                pass.hide_root(root)?;
+                snap_page(&pass, root, m.u64(root + scene::HIDE)? as usize)?;
             }
         }
-    }
-    if !intent.after.open {
-        if m.u8(roots.common + GuiWindow::OPEN)? != 0 {
-            pass.window(roots.common, false)?;
-        }
+        pass.window(roots.common, false)?;
+        move_country_chat(&pass, idler, false)?;
         // This second list belongs to the GUI and stores the idler itself.
         // Only the simulation can remove the common window from PauseState.
         let other = m.ptr(idler + 0x10e8)?;
@@ -847,6 +966,7 @@ fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<
 
 thread_local! {
     static LAST_VISIBILITY: Cell<Option<Option<usize>>> = const { Cell::new(None) };
+    static INITIALIZED_PAGES: RefCell<[usize; TABS.len()]> = const { RefCell::new([0; TABS.len()]) };
 }
 
 fn selection(m: &Memory, idler: usize) -> Result<Selection> {
@@ -869,6 +989,8 @@ fn selection(m: &Memory, idler: usize) -> Result<Selection> {
 }
 
 fn after_visibility(call: &mut Call) {
+    // A native transition can recursively hide even the unselected pages.
+    INITIALIZED_PAGES.replace([0; TABS.len()]);
     if !uses_ordered_inputs() || sliders::applying_writeback() || call.faulted() {
         return;
     }

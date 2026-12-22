@@ -203,7 +203,9 @@ impl Pass<'_> {
         let roots = self.group(root, c"countrymissionsview_country_list", countries, |_| b"countrymissionsview_nation_entry")?;
         for (&tag, window) in tree.countries.iter().zip(roots) {
             if let Some(b) = self.widgets.button(window, c"country_mission_button")? {
-                self.widgets.country_shield(self.idler, b, tag, true)?;
+                if !self.widgets.country_shield(self.idler, b, tag, true)? {
+                    return Err("country shield flags unavailable".into());
+                }
                 self.bind(b, Action::Local(Local::Country(tag)))?;
             }
             if let Some(icon) = self.widgets.icon(window, c"country_higlight")? {

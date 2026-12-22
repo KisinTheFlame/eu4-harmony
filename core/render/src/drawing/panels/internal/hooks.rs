@@ -37,7 +37,8 @@ fn root_operation(page: usize, slot: usize) {
             panels::pass::invalidate_projection();
             let args = [root, 1];
             let len = if slot == DISMISS { 2 } else { 1 };
-            let _ = WidgetPass::new(&m, &|| panels::uses_ordered_inputs()).set(root, slot, &args[..len]);
+            let allow_close = matches!(slot, HIDE | DISMISS);
+            let _ = WidgetPass::new(&m, &|| if allow_close { panels::ordered_mode() } else { panels::uses_ordered_inputs() }).set(root, slot, &args[..len]);
         }
     }
 }
@@ -47,6 +48,18 @@ macro_rules! intercept {
         replace_hook! {
             $name(ctx) => {
                 if !panels::uses_ordered_inputs(){return Replace::Original}
+                if panels::on_gui_thread(){ $run(ctx.rcx); }
+                Replace::Return
+            }
+        }
+    };
+}
+
+macro_rules! intercept_close {
+    ($name:ident, $run:expr) => {
+        replace_hook! {
+            $name(ctx) => {
+                if !panels::ordered_mode(){return Replace::Original}
                 if panels::on_gui_thread(){ $run(ctx.rcx); }
                 Replace::Return
             }
@@ -88,9 +101,9 @@ intercept!(OPEN_STABILITY, |page| root_operation(page, SHOW));
 intercept!(REOPEN_STABILITY, |page| root_operation(page, REOPEN));
 // Religion close otherwise rebuilds the missionary candidates. Mission
 // close would clear map flags that the projected grid never installed.
-intercept!(CLOSE_RELIGION, |page| root_operation(page, HIDE));
-intercept!(DISMISS_RELIGION, |page| root_operation(page, DISMISS));
-intercept!(CLOSE_MISSIONS, |page| root_operation(page, HIDE));
+intercept_close!(CLOSE_RELIGION, |page| root_operation(page, HIDE));
+intercept_close!(DISMISS_RELIGION, |page| root_operation(page, DISMISS));
+intercept_close!(CLOSE_MISSIONS, |page| root_operation(page, HIDE));
 intercept!(DISASTERS, refresh);
 intercept!(RESET_TREE, super::reset_missions_page);
 intercept!(REBUILD_TREE, refresh);

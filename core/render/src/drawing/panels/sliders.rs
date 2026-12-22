@@ -168,18 +168,26 @@ pub(super) fn read_slider_values(m: &Memory, page: usize) -> Result<EconomySlide
     })
 }
 
+fn resolve_commit_hook(m: &Memory, page: usize, ordered_mode: bool, uses_ordered_inputs: bool) -> eu4_harmony_core_native::mid_hook::Replace {
+    use eu4_harmony_core_native::mid_hook::Replace;
+    if !ordered_mode {
+        return Replace::Original;
+    }
+    if !uses_ordered_inputs {
+        return Replace::Return;
+    }
+    match commit(m, page) {
+        Err(SubmitRefusal::Full) => eu4_harmony_core_base::log_once!("drawing: economy slider input queue full"),
+        Err(refusal) => log!("drawing: economy slider commit skipped: {refusal:?}"),
+        Ok(_) => {}
+    }
+    Replace::Return
+}
+
 eu4_harmony_core_native::replace_hook! {
     COMMIT(ctx) => {
-        if !super::uses_ordered_inputs() {
-            return Replace::Original;
-        }
         let m = eu4_harmony_core_native::hooked_memory();
-        match commit(&m, ctx.rcx) {
-            Err(SubmitRefusal::Full) => eu4_harmony_core_base::log_once!("drawing: economy slider input queue full"),
-            Err(refusal) => log!("drawing: economy slider commit skipped: {refusal:?}"),
-            Ok(_) => {}
-        }
-        Replace::Return
+        resolve_commit_hook(&m, ctx.rcx, super::ordered_mode(), super::uses_ordered_inputs())
     }
 }
 

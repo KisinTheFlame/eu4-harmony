@@ -2,6 +2,24 @@
 use super::*;
 
 impl Executor {
+    pub(in crate::drawing) fn set_active_session(&self, session: Option<Session>) {
+        let mut m = self.lock();
+        if !matches!(m.owner, Owner::Stopped) {
+            m.active_session = session;
+            self.worker.notify_all();
+        }
+    }
+
+    pub(in crate::drawing) fn request_scene_sync(&self) {
+        let mut m = self.lock();
+        if m.drains == 0 && !matches!(m.owner, Owner::Stopped) && m.context.is_some() {
+            m.pending_scene_sync = true;
+            self.sync_wake(&m);
+            self.worker.notify_all();
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::drawing) fn defer_time_step(&self, session: Session, seconds: f32) {
         self.arm_time_step(session, seconds, false);
     }
@@ -89,6 +107,7 @@ impl Executor {
                         reserved_in_flight_events: reserved_events,
                         checked_out_build,
                         dispatched_items: Vec::new(),
+                        had_deferred_native_posts: false,
                     };
                     let Owner::Queued(work) = std::mem::replace(&mut m.owner, Owner::Running(task)) else { unreachable!() };
                     self.sync_wake(&m);
@@ -107,6 +126,25 @@ impl Executor {
                         self.sync_wake(&m);
                         return Some(dispatch);
                     }
+                    let deadline = m.next_day_due.filter(|_| {
+                        !m.awaiting_scene()
+                            && !m.awaiting_dirty_capture()
+                            && !m.has_ordered_prefix()
+                            && m.pending_save.is_none()
+                            && !m.is_paused()
+                            && m.active_session.is_some()
+                            && m.context.is_some()
+                    });
+                    if let Some(due) = deadline {
+                        let wait_for = due.saturating_duration_since(Instant::now());
+                        if !wait_for.is_zero() {
+                            m = self.worker.wait_timeout(m, wait_for).unwrap_or_else(|e| e.into_inner()).0;
+                            continue;
+                        }
+                        if m.autonomous_time_step_due(Instant::now()) {
+                            continue;
+                        }
+                    }
                     m = self.wait(m);
                 }
 
@@ -115,9 +153,6 @@ impl Executor {
         }
     }
 
-    /// A day is due only when the time step would run it: `BEFORE_TIME_STEP_HOOK`
-    /// skips `0x757ad0` while paused or while a still-admitted input waits, so
-    /// the main loop then sleeps to its visual deadline instead of spinning.
     pub fn next_unpaused_day_due(&self) -> Option<Instant> {
         let m = self.lock();
         if m.is_paused() || m.has_ordered_work() || m.has_in_flight_ordered_prefix() {
@@ -128,8 +163,9 @@ impl Executor {
 
     pub(in crate::drawing) fn set_next_unpaused_day_due(&self, due: Option<Instant>) {
         let mut m = self.lock();
-        if matches!(m.owner, Owner::Normal(_) | Owner::Running(_)) {
+        if m.drains == 0 && !matches!(m.owner, Owner::Stopped) {
             m.next_day_due = due;
+            self.worker.notify_all();
         }
     }
 
@@ -176,6 +212,12 @@ impl Executor {
             })
             .collect();
 
+        let count = m
+            .deferred_native_posts
+            .iter()
+            .take_while(|post| post.admission_order <= cutoff && m.inputs.head_admission_order().is_none_or(|head| post.admission_order < head))
+            .count();
+        let deferred_native_posts: VecDeque<_> = m.deferred_native_posts.drain(..count).collect();
         let task = RunningTask {
             dispatched_epoch: m.ring.epoch(),
             number: m.issue(),
@@ -184,21 +226,16 @@ impl Executor {
             reserved_in_flight_events: reserved_in_flight,
             checked_out_build: build.as_ref().map(CheckedOutBuildMeta::from),
             dispatched_items,
+            had_deferred_native_posts: !deferred_native_posts.is_empty(),
         };
-        let count = m
-            .deferred_native_posts
-            .iter()
-            .take_while(|post| post.admission_order <= cutoff && m.inputs.head_admission_order().is_none_or(|head| post.admission_order < head))
-            .count();
         let max_writebacks = if batch.is_empty() { 0 } else { MAX_TASK_WRITEBACKS };
-        let deferred_native_posts = m.deferred_native_posts.drain(..count).collect();
         Some((task, OrderedBatchTask { inputs: batch, deferred_native_posts, demands, build, root, max_writebacks }))
     }
 
     pub(super) fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
         // 1. Ordered inputs (when no previous session completion awaits main-thread pickup).
         let mut ordered_prefix_blocked = false;
-        if m.pending_completion.is_none() && m.has_ordered_prefix() {
+        if !m.awaiting_scene() && m.has_ordered_prefix() {
             if let Some((task, batch)) = Self::take_prefix(m) {
                 let token = TaskToken { number: task.number, kind: task.kind };
                 m.owner = Owner::Running(task);
@@ -208,7 +245,8 @@ impl Executor {
         }
 
         // 2. Pending autosave.
-        if !ordered_prefix_blocked && m.pending_completion.is_none() && m.pending_save.is_some() {
+        let can_advance = !ordered_prefix_blocked && !m.awaiting_scene() && !m.awaiting_dirty_capture();
+        if can_advance && m.pending_save.is_some() {
             let save = m.pending_save.take().expect("checked is_some");
             let number = m.issue();
             let kind = RunningKind::Save;
@@ -220,14 +258,22 @@ impl Executor {
                 reserved_in_flight_events: 0,
                 checked_out_build: None,
                 dispatched_items: Vec::new(),
+                had_deferred_native_posts: false,
             });
             return Some(SimulationDispatch { token: TaskToken { number, kind }, work: SimulationWork::Save(save) });
         }
 
         // Due sessions already capture outstanding demands. A changing read
         // must not postpone the session after its ordered prefix drains.
-        if !ordered_prefix_blocked && m.pending_completion.is_none() && m.due_session_ready() {
-            return Self::dispatch_due_session(m);
+        if can_advance {
+            if m.due_session_ready() {
+                return Self::dispatch_due_session(m);
+            }
+            if m.autonomous_time_step_due(Instant::now()) {
+                m.due_time_step =
+                    Some(DueTimeStep { session: m.active_session?, seconds: 0.0, check_session: true, through_admission: m.next_admission_order });
+                return Self::dispatch_due_session(m);
+            }
         }
 
         // 3. Pure-read demand, coalesced dirty-revision capture, or deferred native pause flush.
@@ -248,6 +294,7 @@ impl Executor {
                     reserved_in_flight_events: 0,
                     checked_out_build,
                     dispatched_items: Vec::new(),
+                    had_deferred_native_posts: false,
                 });
                 return Some(SimulationDispatch { token: TaskToken { number, kind }, work: SimulationWork::PureDemand(PureDemandTask { build, queries }) });
             }
@@ -278,6 +325,7 @@ impl Executor {
             reserved_in_flight_events: MAX_TASK_WRITEBACKS,
             checked_out_build: build.as_ref().map(CheckedOutBuildMeta::from),
             dispatched_items: Vec::new(),
+            had_deferred_native_posts: false,
         });
         let work = match due {
             Some(DueTimeStep { seconds, check_session, .. }) => {

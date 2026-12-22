@@ -194,7 +194,7 @@ fn only_the_outer_pass_picks_up_a_new_publication_and_world_reset_retires_old_gu
 }
 
 #[test]
-fn projected_navigation_commits_once_before_leaving_economy_without_a_native_world() {
+fn native_navigation_commits_once_before_leaving_economy_without_a_native_world() {
     use eu4_harmony_core_native::{
         hooks::HookFrame,
         objects::GuiButton,
@@ -215,6 +215,24 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
         1
     }
     extern "C" fn visit(_: usize, _: usize) {}
+    extern "C" fn show(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[1]).unwrap();
+    }
+    extern "C" fn hide(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    }
+    extern "C" fn show_gui(gui: usize) {
+        show(gui - GuiWindow::GUI);
+    }
+    extern "C" fn hide_gui(gui: usize) {
+        hide(gui - GuiWindow::GUI);
+    }
+    thread_local! {
+        static RAISED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn raise(root: usize) {
+        RAISED.with_borrow_mut(|order| order.push(root));
+    }
     extern "C" fn value(_: usize) -> f32 {
         0.75
     }
@@ -222,10 +240,21 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     let image = Image::new();
     let m = image.memory();
     image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ()).function(scene::VISIT.rva(), visit as *const ());
+    image.u64(classes::BUTTON + eu4_harmony_core_native::objects::gui::GuiElement::FRAME, 0);
+    for slot in [GuiWindow::SHOW_ROOT, GuiWindow::SLIDE_SHOW, GuiWindow::SLIDE_SHOW_ROOT] {
+        image.u64(classes::WINDOW + slot, show as *const () as usize as u64);
+    }
+    for slot in [GuiWindow::HIDE_ROOT, GuiWindow::SLIDE_HIDE_ROOT] {
+        image.u64(classes::WINDOW + slot, hide as *const () as usize as u64);
+    }
+    image
+        .u64(classes::WINDOW + GuiWindow::RAISE_NODE, raise as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::SHOW, show_gui as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::HIDE, hide_gui as *const () as usize as u64);
     let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
     let root = || {
         let node = Object::new(0x200);
-        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64);
+        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
         node.set(OWNER, &(w.at() + GuiWindow::GUI).to_le_bytes());
         w.points_to(GuiWindow::NODE, node)
     };
@@ -240,6 +269,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     let economy = button();
     let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
         .points_to(COMMON, root().u64(16, economy.at() as u64).u64(24, missions.at() as u64))
+        .points_to(scene::FRONT, root())
         .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
         .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
     let id = idler.at();
@@ -269,7 +299,20 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
             let sequence = with_active_lease(|l| l.sequence()).unwrap();
             action.apply(m, id, credential.press_stamp).unwrap();
             assert_eq!(displayed_selection(m, id).unwrap().selected(), selected);
-            assert_eq!(selection(m, id).unwrap().selected(), None);
+            assert_eq!(selection(m, id).unwrap().selected(), selected);
+            assert!(!has_projection() && !projected());
+            let roots = &panels.0.as_ref().unwrap().navigation.controls.roots;
+            assert_eq!(m.u8(roots.common + GuiWindow::OPEN).unwrap() != 0, selected.is_some());
+            for (i, &page) in roots.pages.iter().enumerate() {
+                assert_eq!(m.u8(page + GuiWindow::OPEN).unwrap() != 0, selected == Some(i));
+            }
+            let raised = RAISED.take();
+            if let Some(index) = selected.filter(|_| b.at() != war.at()) {
+                assert_eq!(raised, [roots.pages[index], roots.topbar, roots.common, m.ptr(id + scene::FRONT).unwrap()]);
+                assert_eq!(m.i32(roots.tabs[index] + GuiButton::FRAME).unwrap(), 2);
+            } else {
+                assert!(raised.is_empty());
+            }
             let next = capture(m, id, ACTOR).unwrap().0.unwrap();
             assert_eq!(next.scene.selection(next.navigation.controls.selection()).selected(), selected);
             if b.at() != war.at() {
@@ -281,7 +324,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
         assert_eq!(bus.metrics().pending_ordered_inputs, 7);
     }
     reset();
-    assert!(has_projection());
+    assert!(!has_projection());
     let recaptured = prepare(m, id, 2).unwrap();
     let guard = enter(m, id, &recaptured).unwrap();
     assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
@@ -359,6 +402,18 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
     assert!(uses_ordered_inputs());
+    // Use the isolated process to exercise the real trampoline in both roles.
+    let open = points().into_iter().find(|p| p.what == "country page array").unwrap();
+    let Operation::Replace { with, original: slot } = open.action else { panic!() };
+    slot.store(original as *const () as usize, Ordering::Release);
+    assert_eq!(m.call(with, &[0]), Ok(4321));
+    eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
+    crate::drawing::PACING.set_on(true);
+    crate::drawing::PRESENTATION.enter_simulation();
+    assert_eq!(m.call(with, &[0]), Ok(0));
+    crate::drawing::PRESENTATION.leave_simulation();
+    crate::drawing::PACING.set_on(false);
+    eu4_harmony_core_base::set_sim_thread(0);
     crate::drawing::set_disable_sim_offload(true);
     assert!(!uses_ordered_inputs());
     assert!(!TimeControl::Toggle.shortcut(m, IdlerId::from_addr(0)));

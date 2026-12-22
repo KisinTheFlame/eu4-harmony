@@ -789,6 +789,10 @@ enum Deferred {
 }
 
 static DEFERRED: DeferredLog<Deferred> = DeferredLog::new();
+
+pub(super) fn has_pending() -> bool {
+    !DEFERRED.items.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
 fn defer(call: Deferred) {
     DEFERRED.push(call);
 }

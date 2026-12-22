@@ -301,6 +301,7 @@ fn buttons_shortcuts_and_slider_commits_share_one_fifo_at_every_capacity_cut() {
             }
             let mut inputs = Vec::new();
             while bus.pending_input_count() != 0 {
+                bus.test_sync_scene();
                 let dispatch = bus.receive_simulation().unwrap();
                 let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
                 let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
@@ -333,4 +334,26 @@ fn buttons_shortcuts_and_slider_commits_share_one_fifo_at_every_capacity_cut() {
     GuiInputs::retry(m, storage.at());
     assert_eq!(GuiInputs::pending_serial(), None);
     assert_eq!(bus.pending_input_count(), 0);
+}
+
+#[test]
+fn commit_hook_never_falls_back_to_native_during_ordered_session_teardown() {
+    use eu4_harmony_core_native::mid_hook::Replace;
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let page = sliders(m);
+
+    // Ordered single-player teardown (`WORLD_EXECUTOR` already reset before `CInGameIdler::Leave` closes `CEconomyView`)
+    // must suppress `0xeb3e60` instead of falling through to native `CSession` posts.
+    assert_eq!(resolve_commit_hook(m, page.at(), true, false), Replace::Return);
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
+
+    // Game-path / non-ordered fallback leaves the native callback untouched.
+    assert_eq!(resolve_commit_hook(m, page.at(), false, false), Replace::Original);
+
+    // Live ordered session posts all four maintenance inputs and suppresses the native callback.
+    publish();
+    assert_eq!(resolve_commit_hook(m, page.at(), true, true), Replace::Return);
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 4);
 }

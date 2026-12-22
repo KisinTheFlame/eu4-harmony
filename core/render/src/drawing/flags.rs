@@ -30,6 +30,7 @@ pub(super) struct Snapshot(Arc<Values>);
 
 #[derive(Default)]
 struct Scratch {
+    latest: Option<(usize, Snapshot)>,
     spare: Option<Snapshot>,
     retry: bool,
 }
@@ -38,7 +39,7 @@ struct Scratch {
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn scratch() -> MutexGuard<'static, Scratch> {
-    static SCRATCH: Mutex<Scratch> = Mutex::new(Scratch { spare: None, retry: false });
+    static SCRATCH: Mutex<Scratch> = Mutex::new(Scratch { latest: None, spare: None, retry: false });
     SCRATCH.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -62,6 +63,9 @@ impl Snapshot {
         let mut state = scratch();
         if EPOCH.load(Ordering::Acquire) != epoch {
             return Err("GUI reset during flag capture".into());
+        }
+        if result.is_ok() && state.latest.as_ref().is_none_or(|(old_idler, old)| *old_idler != idler || old != self) {
+            state.latest = Some((idler, Snapshot(self.0.clone())));
         }
         state.retry = result.is_err();
         result
@@ -177,6 +181,25 @@ pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
             None
         }
     }
+}
+
+pub(in crate::drawing) fn with_shield_flags<R>(m: &Memory, idler: usize, run: impl FnOnce() -> R) -> Option<R> {
+    if active().is_some() {
+        return Some(run());
+    }
+    let cached = {
+        let state = scratch();
+        state.latest.as_ref().filter(|(saved, _)| *saved == idler).map(|(_, snapshot)| Snapshot(snapshot.0.clone()))
+    };
+    if let Some(snapshot) = cached {
+        let _guard = activate_for_input(&snapshot);
+        return input_active().then(run);
+    }
+    if super::panels::in_exclusive_normal_pass() {
+        let _guard = inline(m, idler);
+        return Some(run());
+    }
+    None
 }
 
 fn native_manager() -> usize {

@@ -254,6 +254,7 @@ struct RunningTask {
     reserved_in_flight_events: usize,
     checked_out_build: Option<CheckedOutBuildMeta>,
     dispatched_items: Vec<DispatchedItemMeta>,
+    had_deferred_native_posts: bool,
 }
 
 enum Owner {
@@ -296,6 +297,8 @@ struct Mailbox {
     native_cleanups_in_flight: usize,
     due_paused_commands: Option<DuePausedCommands>,
     owner: Owner,
+    active_session: Option<Session>,
+    pending_scene_sync: bool,
     pending_completion: Option<Session>,
     queued_reserved_events: usize,
     worker_wake: bool,
@@ -453,6 +456,16 @@ impl Executor {
             self.event(&m)
         } else {
             0
+        }
+    }
+
+    /// An occluded display can skip the GUI pass. Stop waiting on the same
+    /// wake without consuming its publication or a required normal frame.
+    pub(in crate::drawing) fn acknowledge_display_poll(&self) {
+        let mut m = self.lock();
+        if !m.awaiting_scene() && m.unseen_by_main_poll {
+            m.unseen_by_main_poll = false;
+            self.sync_wake(&m);
         }
     }
 
@@ -786,6 +799,7 @@ impl Executor {
         self.lock().owner.busy()
     }
 
+    #[cfg(test)]
     pub fn sim_active(&self) -> bool {
         let mut m = self.lock();
         m.owner.busy() || m.has_ready_sim_only_work()
@@ -797,14 +811,26 @@ impl Executor {
     }
 
     #[cfg(feature = "dev")]
-    pub(super) fn running_request(&self, save: bool) -> Option<u64> {
-        let m = self.mailbox.try_lock().ok()?;
+    fn current_running_request(m: &Mailbox, save: bool) -> Option<u64> {
         let matches_kind = match &m.owner {
             Owner::Running(task) if save => matches!(task.kind, RunningKind::Save),
             Owner::Running(task) => task.session.is_some(),
             _ => false,
         };
         (m.drains == 0 && matches_kind).then_some(m.next)
+    }
+
+    #[cfg(feature = "dev")]
+    pub(super) fn running_request(&self, save: bool) -> Option<u64> {
+        let m = self.lock();
+        Self::current_running_request(&m, save)
+    }
+
+    #[cfg(feature = "dev")]
+    pub(super) fn with_running_request<R>(&self, save: bool, f: impl FnOnce(u64) -> R) -> Option<R> {
+        let m = self.lock();
+        let batch = Self::current_running_request(&m, save)?;
+        Some(f(batch))
     }
 
     pub fn can_pace_idle(&self) -> bool {

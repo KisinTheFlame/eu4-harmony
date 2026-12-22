@@ -588,6 +588,10 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+pub fn has_clicks() -> bool {
+    bound_element::has_clicks(Hears::Panels) || with_ui(|ui| !ui.clicks.is_empty())
+}
+
 pub fn take_clicks() -> Vec<Click> {
     with_ui(|ui| {
         if let Some(m) = eu4_harmony_core_native::memory() {

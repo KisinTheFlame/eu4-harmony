@@ -65,6 +65,7 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
+    remote::set_wake_hook(render::drawing::wake_main_loop);
     world::player::set_after_in_view_change(render::drawing::on_country_in_view_changed);
     world::commands::set_before_untracked_post(render::drawing::ready_for_untracked_session_post);
     world::commands::set_perform_action_interceptor(render::drawing::intercept_perform_action);
@@ -98,6 +99,8 @@ fn wire_all() {
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
+            poll_display_outside: safe_point::poll_display_outside,
+            needs_safe_point: safe_point::needs_safe_point,
             after_participants: speed::after_participants,
             prepare_autosave: session::saves::prepare_autosave,
             prepare_scene: interface::window_ordering::prepare_scene,

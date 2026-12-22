@@ -323,6 +323,9 @@ pub(super) fn execute_dispatched_input(
     if matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))) {
         let ok = WORLD_EXECUTOR.active_context().is_some_and(|active| active.root().same_context(&root))
             && WORLD_EXECUTOR.apply_dispatched_pause(ticket, |_| unreachable!("release is local to the mailbox"));
+        if ok {
+            *LAST_STEP_AT.lock().unwrap() = None;
+        }
         return Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } };
     }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
@@ -420,13 +423,22 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
         }
     }
     replay_before(None);
+    if let Some(session) = current_sp_session() {
+        if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s)) {
+            let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
+            let paused = idler == 0 || game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
+            if !paused {
+                WORLD_EXECUTOR.request_unpaused_session_after_ordered(session);
+            } else if idler != 0 && crate::drawing::owns_paused_session(m, idler, session) && crate::drawing::can_dispatch_paused(m, session.session) {
+                WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
+            }
+        }
+    }
     let mut completion = SimulationCompletion { input_reports, ..Default::default() };
     if let Some(build) = build {
         capture(m, Some(build), &demands, &mut completion);
     }
     completion.writebacks = take_writebacks();
-    if !releases_only {
-        WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
-    }
+    sync_pause_and_deadline(m);
     completion
 }

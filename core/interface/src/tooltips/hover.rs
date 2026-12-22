@@ -35,7 +35,8 @@ fn managed(hit: usize) -> Option<Vec<u8>> {
 
 pub(super) fn unmodified() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-    crate::modifiers_held() == Default::default() && [VK_CONTROL, VK_SHIFT, VK_MENU].iter().all(|&key| unsafe { GetKeyState(key as i32) } >= 0)
+    crate::modifiers_held() == Default::default()
+        && (eu4_harmony_core_base::is_hidden() || [VK_CONTROL, VK_SHIFT, VK_MENU].iter().all(|&key| unsafe { GetKeyState(key as i32) } >= 0))
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -617,6 +617,10 @@ impl Windows {
         self.touch();
     }
 
+    pub fn has_pending_frame_work(&self) -> bool {
+        !self.seen.is_empty() || !self.pressed.is_empty() || !self.shown.is_empty()
+    }
+
     /// The extension windows opened and closed since the last frame.
     pub fn take_seen(&mut self) -> Vec<WindowSeen> {
         std::mem::take(&mut self.seen)

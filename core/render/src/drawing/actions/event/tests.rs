@@ -155,6 +155,7 @@ fn space_pauses_after_off_main_release_of_the_second_hold_and_gui_close_of_the_f
     holds.close(a);
     let idler = Object::new(0x2000);
     assert!(TimeControl::Toggle.shortcut(image.memory(), panels::IdlerId::from_addr(idler.at())));
+    bus.test_sync_scene();
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
     let [release, space] = task.inputs.as_slice() else { panic!() };
@@ -222,6 +223,7 @@ fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
     holds.flush();
     assert!(holds.releases.is_empty());
     assert_eq!(bus.pause_snapshot().active_window_holds(), 2);
+    bus.test_sync_scene();
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
     assert_eq!(task.inputs.len(), 2);
@@ -312,6 +314,28 @@ fn disabled_auto_pause_skips_native_removal_on_an_unowned_gui_pass() {
 }
 
 #[test]
+fn closing_a_country_window_releases_its_ordered_pause_once() {
+    let _guard = panels::test_publication_lock();
+    let _image = setup();
+    let bus = world_executor();
+    let owner = HostWindowId::from_addr(2);
+    reserve_window_pause_hold(owner);
+    reserve_window_pause_hold(owner);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 1);
+    let hold = HOLDS.lock().unwrap().windows[&owner];
+    defer_native_pause_removal(owner);
+    defer_native_pause_removal(owner);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let item = &task.inputs[0];
+    let report = OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed };
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: vec![report], ..Default::default() });
+    assert_eq!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(hold)));
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 0);
+}
+
+#[test]
 fn direct_panel_pause_owners_are_removed_once_without_event_registration() {
     let _guard = panels::test_publication_lock();
     let image = setup();
@@ -368,6 +392,7 @@ fn native_registration_at_a_reused_address_cancels_deferred_removal() {
 fn settle_inputs(m: &Memory) {
     let bus = world_executor();
     while bus.metrics().pending_ordered_inputs != 0 {
+        bus.test_sync_scene();
         let dispatch = bus.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
         let input_reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();

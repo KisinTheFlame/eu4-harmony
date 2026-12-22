@@ -324,11 +324,23 @@ pub(super) fn grow_font_pages() {
 /// remote input playback) for a prepared full frame before the OS thread
 /// publishes it and hands the world to the simulation thread.
 pub(super) fn complete_prepared_full_frame() {
+    complete_display_frame(true);
+}
+
+pub(super) fn complete_l1_display_frame(advance_input: bool) {
+    complete_display_frame(advance_input);
+}
+
+fn complete_display_frame(advance_input: bool) {
     // Keep device identity stable across the cache. Borrow the recording
     // view only for the current frame's logical viewport.
     let device = d3d9::producer(d3d9::last_device());
     let frame = (!device.is_null()).then(|| frame_size_from_d3d9(device));
-    complete_main_frame(HOOKS.get(), frame, |size| eu4_harmony_core_base::guarded("input", || super::input::presenting(size)));
+    complete_main_frame(HOOKS.get(), frame, |size| {
+        if advance_input {
+            eu4_harmony_core_base::guarded("input", || super::input::presenting(size));
+        }
+    });
 }
 
 fn current_thread() -> PresentThread {

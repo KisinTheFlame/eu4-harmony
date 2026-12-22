@@ -34,6 +34,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+static LAST_STEP_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn sync_pause_and_deadline(m: &Memory) {
+    if WORLD_EXECUTOR.active_context().is_none() {
+        return;
+    }
+    if let Ok(state) = game::world_context_any(m).and_then(|ctx| game::pause_state_of(m, &ctx)) {
+        WORLD_EXECUTOR.sync_native_player_paused(m.u8(state + PauseState::PLAYER_PAUSED) == Ok(1));
+    }
+    let due = day_deadline(m);
+    if due.is_some() {
+        LAST_STEP_AT.lock().unwrap().get_or_insert_with(Instant::now);
+    } else {
+        *LAST_STEP_AT.lock().unwrap() = None;
+    }
+    WORLD_EXECUTOR.set_next_unpaused_day_due(due);
+}
+
 static LAST_WORLD_STATE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Earliest wall-clock instant by which the next unpaused single-player day is
 /// due to be posted by `0x757ad0`, or `None` when paused or outside single
@@ -50,7 +68,12 @@ pub(super) fn day_deadline(m: &Memory) -> Option<Instant> {
     if m.ptr(world + World::MAP_MANAGER).ok()? != idler || m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
         return None;
     }
-    let _ = live_single_player_session(m, idler)?;
+    let sp = live_single_player_session(m, idler)?;
+    if super::panels::uses_ordered_inputs()
+        && (!super::owns_paused_session(m, idler, sp) || !super::can_dispatch_paused(m, sp.session) || WORLD_EXECUTOR.pause_snapshot().is_paused())
+    {
+        return None;
+    }
     if game_paused(m, idler) != Some(false) {
         return None;
     }
@@ -65,7 +88,9 @@ pub(super) fn day_deadline(m: &Memory) -> Option<Instant> {
     let remaining = if accum.is_finite() { (threshold - accum).clamp(0.0, threshold) } else { threshold };
     // Add 1 ms slack so EU4's f32 frame delta reliably crosses `threshold` on
     // wake; any tiny overshoot carries over via `tweaks::game_speed`.
-    Some(now + Duration::from_secs_f32(remaining) + Duration::from_millis(1))
+    // Repeated interface work must not postpone a partially elapsed day.
+    let start = if drawing_on() { LAST_STEP_AT.lock().unwrap().unwrap_or(now) } else { now };
+    Some(start + Duration::from_secs_f32(remaining) + Duration::from_millis(1))
 }
 
 const IDLER_SELECTED_COUNTRY_PAGE: usize = 0x1108;
@@ -121,6 +146,8 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
         if WORLD_EXECUTOR.active_context().is_some() {
             economy::set_economy_simulation_authorized(false);
         }
+        WORLD_EXECUTOR.set_active_session(None);
+        *LAST_STEP_AT.lock().unwrap() = None;
         WORLD_EXECUTOR.set_next_unpaused_day_due(None);
         return;
     };
@@ -130,6 +157,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
     let active = WORLD_EXECUTOR.active_context();
     let revision = match active {
         Some(old) if old.session == id && current_sp_session() == Some(session) => {
+            WORLD_EXECUTOR.set_active_session(Some(session));
             let revision = old.revision.max(Revision::new(1));
             if old.viewer != viewer {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
@@ -150,6 +178,8 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
                 WORLD_EXECUTOR.install_world(true, id, viewer);
             }
             *ACTIVE_SESSION.lock().unwrap() = Some(session);
+            *LAST_STEP_AT.lock().unwrap() = None;
+            WORLD_EXECUTOR.set_active_session(Some(session));
             Revision::new(1)
         }
     };
@@ -165,7 +195,7 @@ fn seed_and_request_publication(m: &Memory, idler: usize, ctx: &game::World, rev
     }
     // Initial and viewer changes use the same simulation capture as later writes.
     WORLD_EXECUTOR.note_world_dirty(revision);
-    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    sync_pause_and_deadline(m);
 }
 
 pub fn on_country_in_view_changed(m: &Memory) {
@@ -242,6 +272,8 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
     super::IN_MULTIPLAYER_SESSION.store(false, Ordering::Release);
     *LAST_NATIVE_TIME.lock().unwrap() = None;
     *ACTIVE_SESSION.lock().unwrap() = None;
+    *LAST_STEP_AT.lock().unwrap() = None;
+    WORLD_EXECUTOR.set_active_session(None);
     *SELECTION.lock().unwrap() = CountryPageSelection::CLOSED;
     #[cfg(feature = "dev")]
     {
@@ -283,7 +315,14 @@ fn apply_pause(m: &Memory, ctx: &game::World, ticket: Ticket, op: PauseInput) ->
     if matches!(op, PauseInput::ResumeAll | PauseInput::SetPlayerPaused(false)) && can_unpause(m, ctx.world) != Ok(true) {
         return false;
     }
-    WORLD_EXECUTOR.apply_dispatched_pause(ticket, |input| apply_native_pause(m, ctx, input).is_ok())
+    if WORLD_EXECUTOR.pause_snapshot().is_paused() {
+        *LAST_STEP_AT.lock().unwrap() = None;
+    }
+    let applied = WORLD_EXECUTOR.apply_dispatched_pause(ticket, |input| apply_native_pause(m, ctx, input).is_ok());
+    if applied {
+        sync_pause_and_deadline(m);
+    }
+    applied
 }
 
 fn apply_native_pause(m: &Memory, ctx: &game::World, op: PauseInput) -> game::GResult<()> {
@@ -364,7 +403,9 @@ mid_hook! {
         ctx.rax = m.ptr(ctx.rbx).unwrap_or_default();
         super::actions::clear_deferred_native_removals();
         if ORDERED_TARGET.get().is_none() && super::panels::uses_ordered_inputs() {
+            *LAST_STEP_AT.lock().unwrap() = None;
             WORLD_EXECUTOR.native_resume();
+            sync_pause_and_deadline(&m);
         }
         Exit::Clear
     }
@@ -376,7 +417,7 @@ fn flush_native_pause_removals(m: &Memory, capturing: bool) -> bool {
     let Ok(state) = game::pause_state_of(m, &ctx) else { return false };
     let removed = super::actions::flush_deferred_native_removals(m, state);
     if removed {
-        WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+        sync_pause_and_deadline(m);
         if !capturing {
             if let Some(active) = WORLD_EXECUTOR.active_context() {
                 WORLD_EXECUTOR.note_world_dirty(active.revision.next());
@@ -419,23 +460,32 @@ fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Op
         SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
     capture(m, build, demands, &mut completion);
     completion.writebacks = take_writebacks();
-    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    sync_pause_and_deadline(m);
     completion
 }
 
 fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_session: bool) -> SimulationCompletion {
     let CommandsTask { session, demands, build, max_writebacks, .. } = task;
     let mut completion = SimulationCompletion::default();
-    let Ok(idler) = m.ptr(session.world + World::MAP_MANAGER) else { return completion };
-    if single_player_session(m, idler) != Some(session) {
+    let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
+    if idler == 0 || single_player_session(m, idler) != Some(session) {
+        WORLD_EXECUTOR.set_next_unpaused_day_due(None);
+        *LAST_STEP_AT.lock().unwrap() = None;
         return completion;
     }
     let paused = || game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
-    if let Some(seconds) = step.filter(|&seconds| seconds > 0.0 && !paused()) {
-        super::with_session_execution(|| unsafe {
-            let advance: super::TimeStep = std::mem::transmute(m.at(super::TIME_STEP.rva()));
-            advance(session.world, seconds);
-        });
+    if let Some(seconds) = step {
+        if paused() {
+            *LAST_STEP_AT.lock().unwrap() = None;
+        } else {
+            let now = Instant::now();
+            let previous = LAST_STEP_AT.lock().unwrap().replace(now);
+            let wall_dt = previous.map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32());
+            super::with_session_execution(|| unsafe {
+                let advance: super::TimeStep = std::mem::transmute(m.at(super::TIME_STEP.rva()));
+                advance(session.world, seconds + wall_dt);
+            });
+        }
     }
     if check_session
         && GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
@@ -446,7 +496,13 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
     if WORLD_EXECUTOR.needs_capture() {
         capture(m, build, &demands, &mut completion);
     }
-    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    let mut due = day_deadline(m);
+    let now = Instant::now();
+    if step.is_some() && due.is_some_and(|d| d <= now) {
+        // A native hold can suppress the day even at a zero threshold.
+        due = Some(now + Duration::from_millis(4));
+    }
+    WORLD_EXECUTOR.set_next_unpaused_day_due(due);
     completion
 }
 
@@ -508,6 +564,7 @@ pub(super) fn dispatch_test_inputs(m: &Memory, inspect: impl FnOnce(&OrderedBatc
             set_sim_thread(self.0);
         }
     }
+    WORLD_EXECUTOR.test_sync_scene();
     let dispatch = WORLD_EXECUTOR.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(mut batch) = dispatch.work else { panic!("expected ordered inputs") };
     inspect(&batch);
@@ -521,7 +578,7 @@ pub(super) fn dispatch_test_inputs(m: &Memory, inspect: impl FnOnce(&OrderedBatc
 
 pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
     flush_native_pause_removals(m, false);
-    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    sync_pause_and_deadline(m);
     let Some(ctx) = WORLD_EXECUTOR.active_context() else { return };
     let updates = collect_posted_ticket_updates(current_sp_session().and_then(|session| session_speed(m, session)));
     let state_seq = eu4_harmony_core_native::speed_up::world_state_seq();

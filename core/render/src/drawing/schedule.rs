@@ -1,4 +1,4 @@
-//! Only a completed session batch replaces a normal frame session call.
+//! Serve the staged scene until native work or a new revision requires a full frame.
 mod native;
 use super::deferred::Replay;
 use super::interaction::{Drag, Progress, Remaining};
@@ -60,7 +60,10 @@ pub(super) trait FrameHost {
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
     fn finish_uploads(&mut self, frame: &Self::Frame);
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
-    fn is_sim_busy(&self) -> bool;
+    fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool;
+    fn poll_display_outside(&mut self);
+    fn acknowledge_display_poll(&mut self) {}
+    fn autosave_requested(&self, idler: usize) -> bool;
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
 
     fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
@@ -75,7 +78,7 @@ pub(super) trait FrameHost {
     fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState>;
     fn reset_camera_dt(&mut self);
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool);
-    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool;
+    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant, advance_input: bool) -> bool;
     fn note_l1_skipped(&mut self);
     fn replay_deferred(&mut self) -> Replay;
     fn world_ptr(&self) -> usize;
@@ -114,7 +117,9 @@ pub(super) struct Scheduler {
     native: Cell<NativeFrame>,
     missed: Cell<bool>,
     running: Cell<bool>,
+    paced_frame: Cell<bool>,
     receipt: Cell<Option<Session>>,
+    unstaged_sync_budget: Cell<u8>,
     reserved_for_native: Cell<bool>,
     pacing: RefCell<InputPacingPolicy>,
     resource_deadline: Cell<Instant>,
@@ -131,6 +136,10 @@ struct Reset<'a>(&'a Scheduler);
 impl Drop for Reset<'_> {
     fn drop(&mut self) {
         self.0.native.set(NativeFrame::default());
+        // Ordered frames skip the native session call that consumes this receipt.
+        if super::panels::uses_ordered_inputs() {
+            self.0.receipt.set(None);
+        }
         self.0.running.set(false);
     }
 }
@@ -141,7 +150,9 @@ impl Scheduler {
             native: Cell::default(),
             missed: Cell::new(false),
             running: Cell::new(false),
+            paced_frame: Cell::new(false),
             receipt: Cell::new(None),
+            unstaged_sync_budget: Cell::new(0),
             reserved_for_native: Cell::new(false),
             pacing: RefCell::new(InputPacingPolicy::new(now)),
             resource_deadline: Cell::new(now),
@@ -152,24 +163,29 @@ impl Scheduler {
         self.resource_deadline.get()
     }
 
+    pub(super) fn take_paced_frame(&self) -> bool {
+        self.paced_frame.replace(false)
+    }
+
     pub(super) fn step(&self, executor: &Executor, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize) {
         // Loading and device calls can pump messages recursively.
         // Only the outer invocation can accept a completion or publish.
         if self.running.replace(true) {
             return;
         }
+        self.paced_frame.set(false);
         let _reset = Reset(self);
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
-        match executor.acquire_normal() {
+        let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
+        match executor.acquire_normal_if(needs_normal) {
             ExplicitAccess::Normal { lease, completion } => host.with_presentation_lock(|h| self.normal(h, config, idler, lease, completion)),
-            ExplicitAccess::Display => return self.display(executor, host, config, idler, submitted),
+            ExplicitAccess::Display => return self.display(host, config, idler, submitted),
             ExplicitAccess::Unavailable => host.note_l1_skipped(),
         }
         // The game may skip Present altogether during device loss, even
         // when drawing inline. Sleep outside the presentation ticket.
-        // The app-frame observer can cover a capped draw only while idle.
-        if host.submitted() == submitted && (!self.native.get().skipped_for_cap || !executor.can_pace_idle()) {
+        if host.submitted() == submitted && !self.native.get().skipped_for_cap {
             host.wait_unavailable();
         }
     }
@@ -177,15 +193,15 @@ impl Scheduler {
     // SDL has finished filling the native queue. Service it before any
     // frame deadline, even if the device is full.
     // Do not hold a RefCell borrow or the presentation ticket over a wait.
-    fn local_input(&self, host: &mut impl FrameHost, idler: usize) -> CameraInput {
+    fn local_input(&self, host: &mut impl FrameHost, idler: usize) -> (CameraInput, bool) {
         // Once assigned to native dispatch, a suffix cannot be retargeted
         // by a later cursor position or by an additional display turn.
         if self.reserved_for_native.get() {
-            return CameraInput::SuppressEvents;
+            return (CameraInput::SuppressEvents, false);
         }
         let result = if host.staged_active() && host.crossing_held_back().is_none() {
             host.try_display(|h| {
-                if !h.is_sim_busy() || h.current_idler() != idler {
+                if h.current_idler() != idler {
                     return None;
                 }
                 // The host acquires the exact scene again under the ticket.
@@ -204,39 +220,39 @@ impl Scheduler {
             None
         };
         if self.native.get().cancelled {
-            return CameraInput::Hold;
+            return (CameraInput::Hold, false);
         }
         let Some(progress) = result else {
-            return CameraInput::Hold;
+            return (CameraInput::Hold, false);
         };
         if progress.remaining == Remaining::World {
             self.reserved_for_native.set(true);
-            return CameraInput::SuppressEvents;
+            return (CameraInput::SuppressEvents, false);
         }
-        if progress.drag != Drag::None {
-            CameraInput::Hold
-        } else {
-            CameraInput::Inspect
-        }
+        let camera = if progress.drag != Drag::None { CameraInput::Hold } else { CameraInput::Inspect };
+        (camera, true)
     }
 
     fn begin_native_input(&self) {
         self.reserved_for_native.set(false);
     }
 
-    fn display(&self, executor: &Executor, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, submitted: u64) {
-        let input = self.local_input(host, idler);
+    fn display(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, submitted: u64) {
+        self.paced_frame.set(true);
+        host.poll_display_outside();
+        let (input, inspected_input) = self.local_input(host, idler);
+        host.acknowledge_display_poll();
         match self.plan_l1(host, config) {
             WaitPlan::SkipDraw => {
                 host.note_l1_skipped();
-                if host.submitted() == submitted && !executor.can_pace_idle() {
+                if host.submitted() == submitted {
                     host.wait_unavailable();
                 }
                 return;
             }
             WaitPlan::Wait { until, wake_mode } => {
                 let wake = host.wait_for_l1_deadline(until, wake_mode);
-                if self.pacing.borrow_mut().apply_wake(until, wake_mode, wake, host.is_sim_busy()) == PaceOutcome::SkipDraw {
+                if self.pacing.borrow_mut().apply_wake(until, wake_mode, wake) == PaceOutcome::SkipDraw {
                     host.note_l1_skipped();
                     return;
                 }
@@ -245,7 +261,7 @@ impl Scheduler {
         }
         let started = host.now();
         let drew = host.try_display(|host| {
-            if self.native.get().cancelled || !host.is_sim_busy() {
+            if self.native.get().cancelled {
                 return false;
             }
             let current = host.current_idler();
@@ -273,8 +289,9 @@ impl Scheduler {
             }
             // Input still has to be classified and offered to the live
             // interface even when the drawing thread has no free slot.
+            let advance_input = inspected_input && !self.reserved_for_native.get();
             let submitted = host.submitted();
-            current == idler && !host.drawing_full() && host.draw_l1_staged(current, held, started) && host.submitted() != submitted
+            current == idler && !host.drawing_full() && host.draw_l1_staged(current, held, started, advance_input) && host.submitted() != submitted
         });
         if !drew {
             host.note_l1_skipped();
@@ -285,9 +302,12 @@ impl Scheduler {
     }
 
     fn plan_l1(&self, host: &impl FrameHost, config: &FrameRateConfig) -> WaitPlan {
+        if self.cancelled() {
+            return WaitPlan::SkipDraw;
+        }
         let chosen = config.chosen_limit();
         let held_back = self.missed.get() || !host.staged_active() || host.crossing_held_back().is_some();
-        let (plan, perf_rate) = self.pacing.borrow_mut().plan_wait(chosen, host.now(), host.is_sim_busy(), held_back, || host.display_refresh_rate());
+        let (plan, perf_rate) = self.pacing.borrow_mut().plan_wait(chosen, host.now(), held_back, || host.display_refresh_rate());
         if let Some(rate) = perf_rate {
             config.set_target_rate(rate);
         }
@@ -357,14 +377,21 @@ impl Scheduler {
     // The autosave hook clears the native request. A device reset can
     // cancel drawing anywhere before handoff. Finish that save in the
     // same world on return from native code, ahead of any queued day.
-    fn continue_normal(&self, host: &mut impl FrameHost, idler: usize, world: usize) -> bool {
+    fn continue_normal(&self, host: &mut impl FrameHost, idler: usize, world: usize, lease: &NormalLease<'_>) -> bool {
         let native = self.native.get();
         if (native.cancelled && !native.save) || !host.same_live_world(idler, world) {
             return false;
         }
         if native.cancelled && native.save {
             self.native.set(NativeFrame { save: false, ..native });
-            host.take_autosave()();
+            if super::panels::uses_ordered_inputs() {
+                host.prepare_autosave();
+                if host.same_live_world(idler, world) && super::panels::uses_ordered_inputs() {
+                    lease.enqueue_autosave(host.take_autosave());
+                }
+            } else {
+                host.take_autosave()();
+            }
         }
         !native.cancelled
     }
@@ -385,13 +412,15 @@ impl Scheduler {
         let player = host.single_player_session(idler);
         if self.receipt.get().is_some_and(|r| r.world != world || player.is_some_and(|s| s != r)) {
             self.receipt.set(None);
+            self.unstaged_sync_budget.set(0);
         }
         if self.cancelled() {
             return;
         }
         let paused = player.and_then(|_| host.game_paused(idler));
         let can_dispatch = paused.is_some() && !host.main_draws();
-        let can_async = can_dispatch && paused == Some(false);
+        let ordered = super::panels::uses_ordered_inputs();
+        let can_async = can_dispatch && !ordered && paused == Some(false);
 
         // A paused frame leaves the player's orders queued, just as a
         // save can leave the original day queued. Only hand off the
@@ -400,7 +429,7 @@ impl Scheduler {
         if let Some(session) = player.filter(|s| can_dispatch && self.receipt.get() != Some(*s)) {
             if !host.has_pending_ordered_or_deferred_session()
                 && host.session_has_pending_commands(session.session)
-                && (can_async || host.can_dispatch_paused(idler, session))
+                && (can_async || (paused == Some(true) && host.can_dispatch_paused(idler, session)))
             {
                 let replay = match replay {
                     Replay::SaveCleanup { .. } if !can_async || receipt.is_some() => Replay::Other,
@@ -423,82 +452,135 @@ impl Scheduler {
         if self.native.get().cancelled {
             return;
         }
-        self.native.set(NativeFrame { stage: can_async, ..Default::default() });
+        self.native.set(NativeFrame { stage: can_dispatch, ..Default::default() });
         self.begin_native_input();
+        let had_pending_commands_before = ordered && player.is_some_and(|s| host.session_has_pending_commands(s.session));
         host.run_ingame_frame(idler, 1);
         self.native.set(NativeFrame { stage: false, ..self.native.get() });
         let native = self.native.get();
-        if !self.continue_normal(host, idler, world) {
+        if !self.continue_normal(host, idler, world, &lease) {
             if host.same_live_world(idler, world) {
                 host.finish_native_update();
             }
             return;
         }
         host.finish_native_update();
-        if !self.continue_normal(host, idler, world) {
+        if !self.continue_normal(host, idler, world, &lease) {
             return;
         }
         if native.draft == Some(idler) {
             host.complete_prepared_full_frame();
-            if !self.continue_normal(host, idler, world) {
+            if !self.continue_normal(host, idler, world, &lease) {
                 return;
             }
         }
 
         // Allow input and extension calls to change the mode, pause
         // or post commands before finalizing either the display or work.
-        if native.save && native.draft.is_some() {
+        if native.save && (native.draft.is_some() || super::panels::uses_ordered_inputs()) {
             host.prepare_autosave();
-            if !self.continue_normal(host, idler, world) {
+            if !self.continue_normal(host, idler, world, &lease) {
                 return;
             }
         }
         let frame = self.finish(host, idler);
-        if !self.continue_normal(host, idler, world) {
+        if !self.continue_normal(host, idler, world, &lease) {
             return;
         }
         let paused = host.game_paused(idler);
+        if frame.is_some() {
+            self.unstaged_sync_budget.set(0);
+            self.paced_frame.set(true);
+        }
         let running = can_async && paused == Some(false);
+        let can_cap_full_draw = can_dispatch && paused == Some(false);
         let session = player.filter(|s| self.receipt.get().is_none() && host.single_player_session(idler) == Some(*s));
+        // Leave post-day orders in the session for the next paced time step.
+        // Only an empty queue filled by native input needs an earlier check.
+        let fresh_session =
+            session.filter(|s| ordered && can_cap_full_draw && !native.save && !had_pending_commands_before && host.session_has_pending_commands(s.session));
+        let autosave_requested = can_dispatch && host.autosave_requested(idler);
+        let request_unstaged_sync = |lease: &NormalLease<'_>| {
+            if autosave_requested {
+                lease.request_scene_sync();
+            } else if can_dispatch && ordered && frame.is_none() && self.unstaged_sync_budget.get() < 2 {
+                // A retired draft needs one inline pass and another capture.
+                // Give simulation a turn if staging stays disabled.
+                self.unstaged_sync_budget.set(self.unstaged_sync_budget.get() + 1);
+                lease.request_scene_sync();
+            }
+        };
         // Arm under the mailbox lock before releasing the lease. Later display
         // inputs belong after the session check, even if the worker is delayed.
-        if host.has_pending_ordered_or_deferred_session() {
+        if let Some(session) = fresh_session {
+            host.request_unpaused_session_after_ordered(session);
+            if autosave_requested {
+                lease.request_scene_sync();
+            }
+            lease.release();
+        } else if host.has_pending_ordered_or_deferred_session() {
             if native.save {
                 self.native.set(NativeFrame { save: false, ..self.native.get() });
+                request_unstaged_sync(&lease);
                 lease.enqueue_autosave(host.take_autosave());
             } else if let Some(session) = session {
                 if running {
                     host.request_unpaused_session_after_ordered(session);
-                } else if paused == Some(true) && can_dispatch && frame.is_some() && host.can_dispatch_paused(idler, session) {
+                    request_unstaged_sync(&lease);
+                } else if paused == Some(true) && can_dispatch && host.can_dispatch_paused(idler, session) && host.session_has_pending_commands(session.session)
+                {
                     host.request_paused_commands_after_ordered(session);
+                    if autosave_requested {
+                        lease.request_scene_sync();
+                    }
+                } else {
+                    request_unstaged_sync(&lease);
                 }
+            } else {
+                request_unstaged_sync(&lease);
             }
             lease.release();
         } else if native.save {
             self.native.set(NativeFrame { save: false, ..self.native.get() });
-            drop(lease.handoff_autosave(host.take_autosave(), running && session.is_some() && frame.is_some()));
+            request_unstaged_sync(&lease);
+            if super::panels::uses_ordered_inputs() {
+                lease.enqueue_autosave(host.take_autosave());
+                lease.release();
+            } else {
+                drop(lease.handoff_autosave(host.take_autosave(), running && session.is_some() && frame.is_some()));
+            }
         } else if let Some(session) = session.filter(|s| {
-            host.session_has_pending_commands(s.session)
-                && (running || (paused == Some(true) && can_dispatch && frame.is_some() && host.can_dispatch_paused(idler, *s)))
+            host.session_has_pending_commands(s.session) && (running || (paused == Some(true) && can_dispatch && host.can_dispatch_paused(idler, *s)))
         }) {
-            let retained = if frame.is_some() { lease.handoff_commands(session).err() } else { Some(lease) };
-            if let Some(lease) = retained {
-                if running && host.has_pending_ordered_or_deferred_session() {
-                    host.request_unpaused_session_after_ordered(session);
+            if let Err(lease) = lease.handoff_commands(session) {
+                if super::panels::uses_ordered_inputs() || host.has_pending_ordered_or_deferred_session() {
+                    if running {
+                        host.request_unpaused_session_after_ordered(session);
+                        request_unstaged_sync(&lease);
+                    } else {
+                        host.request_paused_commands_after_ordered(session);
+                        if autosave_requested {
+                            lease.request_scene_sync();
+                        }
+                    }
                 } else if running {
                     self.receipt.set(Some(session));
                     host.run_session_update_sync(session);
+                    request_unstaged_sync(&lease);
+                } else {
+                    request_unstaged_sync(&lease);
                 }
                 lease.release();
             }
         } else {
+            request_unstaged_sync(&lease);
             lease.release();
         }
         if let Some(frame) = frame {
             if self.native.get().cancelled {
                 return;
             }
-            self.submit_frame(host, config, &frame, running);
+            self.submit_frame(host, config, &frame, if ordered { can_cap_full_draw } else { running });
         }
     }
 
@@ -531,6 +613,7 @@ impl Scheduler {
         if on_main {
             if reset {
                 self.receipt.set(None);
+                self.unstaged_sync_budget.set(0);
                 self.reserved_for_native.set(false);
             }
             let save = !reset && self.native.get().save;

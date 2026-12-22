@@ -797,6 +797,21 @@ pub fn session_ended(end: eu4_harmony_core_session::sessions::End) {
     RUNTIME.tell_ended(end);
 }
 
+pub fn needs_safe_frame() -> bool {
+    let state = RUNTIME.state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.loaded.is_empty() {
+        return false;
+    }
+    if state.loaded.iter().any(|loaded| {
+        let e = &loaded.extension;
+        e.stopped().is_none() && (e.waiting() > 0 || e.has_handler("on_frame"))
+    }) {
+        return true;
+    }
+    drop(state);
+    ui::has_clicks() || eu4_harmony_core_interface::windows::has_pending_frame_work() || map::has_lost() || game::signals::has_changes()
+}
+
 pub fn safe_frame(heard: &[game::Heard]) {
     RUNTIME.frame(heard);
 }

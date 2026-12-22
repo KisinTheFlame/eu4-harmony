@@ -53,6 +53,18 @@ impl SceneLease {
             _ => Err("prepared map belongs to another world or device".into()),
         }
     }
+
+    pub fn check_handoff(&self, draft: &Draft) -> eu4_harmony_core_base::Result<()> {
+        match (draft.source, self.source()?) {
+            (None, None) => Ok(()),
+            (Some(source), Some(current))
+                if source.device == current.device && source.root.same_context(&current.root) && current.root.revision >= source.root.revision =>
+            {
+                Ok(())
+            }
+            _ => Err("prepared map belongs to another world or device".into()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -317,5 +329,35 @@ mod tests {
         drop(first);
         drop(frames.commit(frames.begin(6).unwrap()));
         assert_eq!(Arc::as_ptr(&frames.begin(6).unwrap().world), address);
+    }
+
+    #[test]
+    fn handoff_accepts_a_newer_revision_only_within_the_same_context_and_device() {
+        use crate::drawing::panels::test_publication_lock;
+        use crate::drawing::publication::{Revision, SessionId, Viewer};
+        use eu4_harmony_core_world::Tag;
+        let _guard = test_publication_lock();
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let r2 = bus.publish_initial(Revision::new(2), |_| Ok(())).unwrap();
+        let device = bus.device_generation();
+        let mut draft = Draft { source: Some(FrameSource { root: r2, publication: PublicationSeq::new(1), device }), ..Default::default() };
+        assert!(SceneLease::acquire().unwrap().check_handoff(&draft).is_ok());
+
+        bus.publish_initial(Revision::new(3), |_| Ok(())).unwrap();
+        let newer = SceneLease::acquire().unwrap();
+        assert!(newer.check(&draft).is_err());
+        assert!(newer.check_handoff(&draft).is_ok());
+
+        draft.source = Some(FrameSource { root: PublicationRoot { revision: Revision::new(4), ..r2 }, publication: PublicationSeq::new(1), device });
+        assert!(newer.check_handoff(&draft).is_err());
+
+        draft.source = Some(FrameSource { root: r2, publication: PublicationSeq::new(1), device: device.next() });
+        assert!(newer.check_handoff(&draft).is_err());
+
+        bus.switch_viewer(true, Viewer::Player(Tag(2))).unwrap();
+        bus.publish_initial(Revision::new(5), |_| Ok(())).unwrap();
+        draft.source = Some(FrameSource { root: r2, publication: PublicationSeq::new(1), device });
+        assert!(SceneLease::acquire().unwrap().check_handoff(&draft).is_err());
     }
 }

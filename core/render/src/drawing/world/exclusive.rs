@@ -25,6 +25,10 @@ impl<'a> NormalLease<'a> {
         drop(self);
     }
 
+    pub fn request_scene_sync(&self) {
+        self.executor.request_scene_sync();
+    }
+
     /// Hands off `Normal` ownership directly into a queued session command batch.
     ///
     /// On refusal (for example when an unconsumed session completion is still
@@ -106,24 +110,44 @@ impl Executor {
     // Explicit RAII ownership & full simulation dispatch protocol
     // =========================================================================
 
-    /// Acquires main-thread frame access returning an RAII [`NormalLease`] guard
-    /// when `Owner::Idle`. Dropping `NormalLease` automatically releases
-    /// ownership under the mailbox lock and wakes the simulation thread.
+    #[cfg(any(test, feature = "testing"))]
     pub(in crate::drawing) fn acquire_normal(&self) -> ExplicitAccess<'_> {
+        self.acquire_normal_if(true)
+    }
+
+    // Keep dispatch out of the short native identity check. The check must
+    // read fields only and must never reenter the mailbox.
+    pub(in crate::drawing) fn idle_session_needs_sync(&self, check: impl FnOnce(Session, WorldContext) -> bool) -> bool {
+        let m = self.lock();
+        if !matches!(m.owner, Owner::Idle) || m.drains != 0 || m.exclusive_pending() {
+            return false;
+        }
+        let Some((session, context)) = m.active_session.zip(m.context) else { return true };
+        m.awaiting_scene() || check(session, context)
+    }
+
+    pub(in crate::drawing) fn acquire_normal_if(&self, needs_normal: bool) -> ExplicitAccess<'_> {
         let mut m = self.lock();
         if m.drains != 0 || m.exclusive_pending() {
             return ExplicitAccess::Unavailable;
         }
         match m.owner {
             Owner::Idle => {
-                if m.has_ready_sim_only_work() {
+                let must_sync = m.awaiting_scene() || m.worker_wake;
+                if !must_sync && m.has_ready_sim_only_work() {
                     m.unseen_by_main_poll = false;
                     self.worker.notify_all();
+                    return ExplicitAccess::Display;
+                }
+                if !must_sync && !needs_normal {
+                    m.unseen_by_main_poll = false;
+                    self.sync_wake(&m);
                     return ExplicitAccess::Display;
                 }
                 let id = m.issue();
                 m.owner = Owner::Normal(id);
                 let completion = m.pending_completion.take();
+                m.pending_scene_sync = false;
                 m.worker_wake = false;
                 m.unseen_by_main_poll = false;
                 self.sync_wake(&m);
@@ -153,7 +177,7 @@ impl Executor {
             || m.has_ordered_work()
             || m.due_time_step.is_some()
             || m.due_paused_commands.is_some()
-            || m.pending_completion.is_some()
+            || m.awaiting_scene()
             || !matches!(m.owner, Owner::Normal(current) if current == lease_id)
             || !m.events.reserve_in_flight(MAX_TASK_WRITEBACKS)
         {
@@ -161,6 +185,7 @@ impl Executor {
         }
         m.queued_reserved_events = MAX_TASK_WRITEBACKS;
         m.worker_wake = false;
+        m.pending_scene_sync = false;
         m.owner = Owner::Queued(Work::Commands(session));
         self.sync_wake(&m);
         self.worker.notify_all();
@@ -172,12 +197,13 @@ impl Executor {
         if m.drains != 0
             || m.exclusive_pending()
             || m.has_ordered_work()
-            || m.pending_completion.is_some()
+            || m.awaiting_scene()
             || !matches!(m.owner, Owner::Normal(current) if current == lease_id)
         {
             return Err(save);
         }
         m.worker_wake = false;
+        m.pending_scene_sync = false;
         m.owner = Owner::Queued(Work::Save(save));
         self.sync_wake(&m);
         self.worker.notify_all();
@@ -216,6 +242,7 @@ impl Executor {
     }
 
     /// Initial page construction can precede the first single-player frame.
+    #[cfg(test)]
     pub fn main_owns(&self) -> bool {
         let m = self.lock();
         m.drains == 0
