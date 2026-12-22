@@ -33,13 +33,22 @@ pub struct Query {
     pub selected: Box<[MapUnitId]>,
     pub order: Box<[ViewBinding]>,
     /// A local subset expires as soon as the source selection changes.
-    pub basis: Box<[u64]>,
+    pub basis: Box<[MapUnitId]>,
     /// The order of cards retained by the GUI. An empty slice follows the selection.
-    pub cards: Box<[u64]>,
+    pub cards: Box<[MapUnitId]>,
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.order) + size_of_val(&*self.selected)
+    }
+
+    fn select_cards(&self, selected: &mut Vec<(MapUnitId, Unit)>) -> Box<[MapUnitId]> {
+        let selection: Box<[_]> = selected.iter().map(|(id, _)| *id).collect();
+        if self.basis == selection && !self.cards.is_empty() && self.cards.iter().all(|key| selection.contains(key)) {
+            selected.retain(|(id, _)| self.cards.contains(id));
+            selected.sort_by_key(|(id, _)| self.cards.iter().position(|key| key == id));
+        }
+        selection
     }
 
     fn gui_order(&self, mut owned: HashMap<MapUnitId, Unit>) -> Vec<(MapUnitId, Unit)> {
@@ -156,7 +165,7 @@ fn choices_bytes(choices: &[Choice]) -> usize {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
-    pub selection: Box<[u64]>,
+    pub selection: Box<[MapUnitId]>,
     pub cards: Box<[Card]>,
     pub leaders: Box<[Commander]>,
     pub actions: Box<[Choice]>,
@@ -329,11 +338,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         }
         selected.sort_by_key(|(_, u)| ViewBinding::from_binding(u.addr()).and_then(|key| positions.get(&key).copied()));
     }
-    let selection: Box<[_]> = selected.iter().map(|(id, _)| id.id).collect();
-    if query.basis == selection && !query.cards.is_empty() && query.cards.iter().all(|key| selection.contains(key)) {
-        selected.retain(|(id, _)| query.cards.contains(&id.id));
-        selected.sort_by_key(|(id, _)| query.cards.iter().position(|k| *k == id.id));
-    }
+    let selection = query.select_cards(&mut selected);
     let mut remaining = MAX_ROWS;
     let mut cards = vec![];
     let mut bytes = 0;
@@ -396,7 +401,14 @@ fn gui_selection_counts_every_id_and_resolves_each_owned_unit_once_in_order() {
     assert_eq!(query.variable_bytes(), 4 * size_of::<MapUnitId>());
     let a = Unit::from_addr(1).unwrap();
     let b = Unit::from_addr(2).unwrap();
-    assert_eq!(query.gui_order(HashMap::from([(army, a), (fleet, b)])), [(fleet, b), (army, a)]);
+    let mut selected = query.gui_order(HashMap::from([(army, a), (fleet, b)]));
+    assert_eq!(selected, [(fleet, b), (army, a)]);
+    let mut subset = Query { basis: Box::new([army, fleet]), cards: Box::new([army]), ..query };
+    assert_eq!(&*subset.select_cards(&mut selected), &[fleet, army]);
+    assert_eq!(selected, [(fleet, b), (army, a)]);
+    subset.basis = Box::new([fleet, army]);
+    assert_eq!(&*subset.select_cards(&mut selected), &[fleet, army]);
+    assert_eq!(selected, [(army, a)]);
 }
 
 #[cfg(test)]

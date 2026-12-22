@@ -24,10 +24,7 @@ use crate::{
 use eu4_harmony_core_native::{game_string, memory::Memory, objects::GameSession, points::Point};
 use std::{
     hash::{BuildHasher, RandomState},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        LazyLock,
-    },
+    sync::LazyLock,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,20 +55,21 @@ pub enum Detail {
     Buildings,
     Edicts,
 }
-// The siege selection arrives as a combat, outside the province array.
-// Keep only the current weak reference for resolving an incoming demand.
-// Neither a page nor an admitted order owns it. The location must point
-// into this world's map and that slot must still point back to the combat.
-static ACTIVE_COMBAT: AtomicUsize = AtomicUsize::new(0);
-const COMBAT_LOCATION: usize = 0x30;
 const TRADE_COMPANY_NODE: usize = 0x130;
 static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 impl Query {
     pub fn selected(view: View, reference: usize) -> Option<Self> {
         (reference != 0).then(|| Self { view, detail: Detail::Main, charter: None, position: reference as u32, selection: KEYS.hash_one(reference) })
     }
-    pub fn select_siege(reference: usize) {
-        ACTIVE_COMBAT.store(reference, Ordering::Release);
+    // A combat can end between the GUI selection and this read. Only
+    // the simulation's live provinces can supply a siege to inspect.
+    fn siege_province(&self, m: &Memory, array: crate::ProvinceArray) -> GResult<Option<Province>> {
+        for p in (1..array.count).filter_map(|i| array.get(i)) {
+            if self.matches(p.active_siege(m)?) {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
     }
     fn matches(&self, reference: usize) -> bool {
         reference != 0 && self.position == reference as u32 && self.selection == KEYS.hash_one(reference)
@@ -458,10 +456,7 @@ impl Snapshot {
 }
 pub fn points() -> Vec<Point> {
     [
-        vec![
-            Point::keep(0x13acb1b, "48 8b 42 30", "combat location").uses(&[COMBAT_LOCATION]),
-            Point::keep(0x13d1323, "38 98 30 01 00 00", "trade company node").uses(&[TRADE_COMPANY_NODE]),
-        ],
+        vec![Point::keep(0x13d1323, "38 98 30 01 00 00", "trade company node").uses(&[TRADE_COMPANY_NODE])],
         charter::points(),
         hover::points(),
         state::points(),
@@ -503,12 +498,7 @@ fn capture(m: &Memory, world: &World, query: &Query, admitted: Option<ProvinceId
         if let Some(id) = admitted {
             array.get(id.get() as usize)
         } else {
-            let reference = ACTIVE_COMBAT.load(Ordering::Acquire);
-            if !query.matches(reference) {
-                return Ok(Snapshot::Empty);
-            }
-            let Some(location) = reference.checked_add(COMBAT_LOCATION).and_then(|at| m.ptr(at).ok()) else { return Ok(Snapshot::Empty) };
-            Query::selected(View::Province, location).and_then(|q| q.slot(array.first, array.count, Province::SIZE)).and_then(|i| array.get(i))
+            query.siege_province(m, array)?
         }
     } else {
         query.slot(array.first, array.count, Province::SIZE).and_then(|i| array.get(i))
@@ -600,6 +590,42 @@ mod tests {
         assert_eq!(province_view(true, true, 1000), Some(View::Province));
         assert_eq!(province_view(true, false, 0), Some(View::Province));
         assert_eq!(province_view(false, true, 0), None);
+    }
+    #[test]
+    fn only_a_live_province_can_supply_the_selected_siege() {
+        use crate::{player::Player, CountryTable, NativeWorld};
+        use eu4_harmony_core_native::{
+            objects::{campaign::globals, Country, Map},
+            test_image::{Image, Object},
+        };
+        let image = Image::new();
+        let m = image.memory();
+        let actor = Tag(0x0100_0001_0041_5246);
+        let country = Object::new(Country::TAG + 8).u64(Country::TAG, actor.0);
+        let table = Object::new(16).points_to(8, country);
+        let combat = Object::new(8);
+        let slot = 2 * Province::SIZE + Province::ACTIVE_SIEGE;
+        let provinces = Object::new(3 * Province::SIZE)
+            .u64(Province::ACTIVE_SIEGE, combat.at() as u64)
+            .u64(Province::SIZE + Province::ACTIVE_SIEGE, 1)
+            .u64(slot, combat.at() as u64);
+        let first = provinces.at();
+        let map = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, first as u64).u64(Map::PROVINCES + 8, (first + 3 * Province::SIZE) as u64);
+        image.u64(globals::MAP, map.at() as u64);
+        let native = Object::new(NativeWorld::PROVINCES + 8).u64(NativeWorld::PROVINCES, first as u64);
+        let world = World {
+            world: NativeWorld::from_addr(native.at()).unwrap(),
+            countries: CountryTable::from_addr(table.at()).unwrap(),
+            player: Player::Plays(actor),
+            date: 0,
+        };
+        let query = Query::selected(View::Siege, combat.at()).unwrap();
+        let array = crate::province_array(m, world.world).unwrap();
+        assert_eq!(query.siege_province(m, array).unwrap(), array.get(2));
+        provinces.set(slot, &0usize.to_ne_bytes());
+        drop(combat);
+        assert_eq!(query.siege_province(m, array).unwrap(), None);
+        assert_eq!(evaluate(m, &world, &query).unwrap(), Snapshot::Empty);
     }
     #[test]
     fn combat_requires_the_original_reference() {

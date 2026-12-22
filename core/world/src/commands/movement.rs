@@ -251,11 +251,18 @@ pub fn locked(m: &Memory, u: Unit) -> GResult<bool> {
     Ok(m.call(m.vslot(u.addr(), Unit::LOCKED_IN_MOVE_SLOT)?, &[u.addr()])? & 255 != 0)
 }
 pub fn transport_room(m: &Memory, fleet: Unit) -> GResult<u32> {
-    inspect_transport(m, fleet, |_, _| Ok(()))
+    Ok(inspect_transport(m, fleet, |_, _| Ok(()))?.room)
 }
 
-/// Report the armies occupying transport space in list order and return the remaining room.
-pub fn inspect_transport(m: &Memory, fleet: Unit, mut aboard: impl FnMut(MapUnitId, Unit) -> GResult<()>) -> GResult<u32> {
+pub struct TransportInspection {
+    pub room: u32,
+    pub complete: bool,
+}
+
+/// Report armies in cargo order. An oversized army still occupies room
+/// even though it cannot be included in a landing order.
+pub fn inspect_transport(m: &Memory, fleet: Unit, mut aboard: impl FnMut(MapUnitId, Unit) -> GResult<()>) -> GResult<TransportInspection> {
+    let mut complete = true;
     let mut room = 0i64;
     for ship in containers::pointers(m, fleet.addr() + Unit::REGIMENTS, MAX_UNITS)? {
         room += i64::from(SHIP_ROOM.call(m, [ship])? as i32);
@@ -267,7 +274,7 @@ pub fn inspect_transport(m: &Memory, fleet: Unit, mut aboard: impl FnMut(MapUnit
             // Unseen cargo may occupy all remaining room. Confirmation
             // must never rely on the capacity of a partial list.
             log_once!("Truncating fleet cargo after {} nodes", seen.len());
-            return Ok(0);
+            return Ok(TransportInspection { room: 0, complete: false });
         }
         let current = node;
         node = m.ptr(current + list::NEXT)?;
@@ -285,12 +292,13 @@ pub fn inspect_transport(m: &Memory, fleet: Unit, mut aboard: impl FnMut(MapUnit
         let count = army.regiments().len(m, usize::MAX)?;
         room = room.saturating_sub(count as i64);
         if count > MAX_UNITS {
+            complete = false;
             log_once!("movement: skipping cargo with more than {MAX_UNITS} regiments");
         } else if count != 0 {
             aboard(id, army)?;
         }
     }
-    Ok(room.clamp(0, u32::MAX as i64) as u32)
+    Ok(TransportInspection { room: room.clamp(0, u32::MAX as i64) as u32, complete })
 }
 
 // Count removed nodes toward the same prefix as inspect_transport.

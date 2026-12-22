@@ -98,7 +98,7 @@ pub fn entries(m: &Memory, country: Country) -> GResult<Vec<EstateEntry>> {
     Ok(country.estates().read(m, MOST)?)
 }
 
-pub fn privilege_database(m: &Memory) -> GResult<(usize, usize)> {
+fn privilege_database(m: &Memory) -> GResult<(usize, usize)> {
     let database = m.ptr(m.at(PRIVILEGE_DATABASE))?;
     if database == 0 {
         return Err("the privileges are not read yet".to_string().into());

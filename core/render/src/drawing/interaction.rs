@@ -213,6 +213,7 @@ struct MapInput {
     left: Option<GameCursor>,
     right: Option<Vec<MapUnitId>>,
     dirty: bool,
+    mirror_deferred: bool,
 }
 thread_local! {
     static MAP_INPUT: RefCell<MapInput> = RefCell::default();
@@ -235,6 +236,7 @@ impl MapInput {
         self.last_group = None;
         self.right = None;
         self.dirty = true;
+        self.mirror_deferred = false;
     }
 
     fn context(&mut self, root: PublicationRoot) {
@@ -248,12 +250,19 @@ impl MapInput {
             return;
         }
         self.context(p.root());
+        self.mirror_deferred = false;
         if self.selected.units.is_empty() {
             return;
         }
-        let live: HashSet<_> = p.map_units().iter().filter(|u| owned(p, u)).map(|u| u.id).collect();
         let before = self.selected.units.len();
-        self.selected.units.retain(|id| live.contains(id));
+        if p.map_units_complete() {
+            let live: HashSet<_> = p.map_units().iter().filter(|u| owned(p, u)).map(|u| u.id).collect();
+            self.selected.units.retain(|id| live.contains(id));
+        } else {
+            // An omitted unit may still be selectable. Only remove known losses.
+            let lost: HashSet<_> = p.map_units().iter().filter(|u| !owned(p, u)).map(|u| u.id).collect();
+            self.selected.units.retain(|id| !lost.contains(id));
+        }
         self.dirty |= before != self.selected.units.len();
     }
     fn group(&mut self, units: &[&PublishedMapUnit], index: usize, bind: bool) -> Option<ProvinceId> {
@@ -267,6 +276,7 @@ impl MapInput {
         self.selected.units.clone_from(&self.groups[index]);
         self.selected.province = None;
         self.dirty = true;
+        self.mirror_deferred = false;
         let repeat = self.last_group.replace(index) == Some(index);
         if repeat {
             self.selected.units.first().and_then(|id| live.get(id).copied())
@@ -409,7 +419,10 @@ fn movement(
         // The simulation tries docking first. Only a refused fleet move
         // lets the following cargo orders land the armies.
         commands.push(OrderedCommand::MoveUnits { actor, destination, order: UnitMove::Direct { unit: *id, shift: mods.shift, force_transport: mods.ctrl } });
-        if id.kind == MapUnitKind::Navy && !unit.aboard.is_empty() && landing(unit.province, destination)? {
+        if id.kind == MapUnitKind::Navy && (!unit.aboard_complete || !unit.aboard.is_empty()) && landing(unit.province, destination)? {
+            if !unit.aboard_complete {
+                return Ok(vec![]);
+            }
             commands.extend(unit.unload_orders(destination, mods.shift));
         }
     }
@@ -582,7 +595,7 @@ pub(super) fn gui_selected_units(p: &Publication) -> Option<Box<[MapUnitId]>> {
 }
 
 pub(super) fn needs_native_selection_mirror() -> bool {
-    MAP_INPUT.with_borrow(|s| s.dirty)
+    MAP_INPUT.with_borrow(|s| s.dirty && !s.mirror_deferred)
 }
 
 pub(super) fn select_map_unit(root: PublicationRoot, unit: MapUnitId) {
@@ -619,15 +632,27 @@ const CLEAR: GameFunction<1> = GameFunction::at(0xad0af0);
 pub(super) const ADD: GameFunction<2> = GameFunction::at(0xad0930);
 pub(super) const REFRESH: GameFunction<1> = GameFunction::at(0x116cbe0);
 
-// Native selection methods change the selected flag on live units. Only
-// resolve and mirror inside the game's existing owner pass, never acquire
-// world access for a GUI gesture.
+// GUI panels and orders consume MAP_INPUT immediately on display turns.
+// Once simulation is idle, needs_native_selection_mirror requests a normal
+// map-staging pass so 3D highlights and capabilities see the native selection.
 fn mirror(m: &Memory, idler: usize, p: &Publication) -> Result<()> {
     let selection = m.ptr(idler + InGameIdler::SELECTION)?;
     if selection == 0 {
         return Ok(());
     }
-    MAP_INPUT.with_borrow_mut(|s| s.reconcile(p));
+    let deferred = MAP_INPUT.with_borrow_mut(|s| {
+        s.reconcile(p);
+        // Neither direction may replace the selection with a partial list.
+        // Retry on a new publication or gesture without forcing normal frames.
+        if !p.map_units_complete() && !s.selected.units.is_empty() {
+            let present: HashSet<_> = p.map_units().iter().map(|u| u.id).collect();
+            s.mirror_deferred = s.selected.units.iter().any(|id| !present.contains(id));
+        }
+        s.mirror_deferred
+    });
+    if deferred {
+        return Ok(());
+    }
     let pending = needs_native_selection_mirror().then(|| MAP_INPUT.with_borrow(|s| (s.selected.units.clone(), s.selected.province)));
     let Some((ids, province)) = pending else {
         // An icon or a native list row may have selected a new unit since
@@ -732,6 +757,7 @@ pub(super) fn map_points() -> Vec<Point> {
 #[cfg(test)]
 mod map_tests {
     use super::*;
+    use crate::drawing::publication::{PublicationBuilder, PublishedMapUnits, ViewerSerial};
     use eu4_harmony_core_world::Tag;
     const OWNER: Tag = Tag(0x0100_0001_0041_5246);
     fn unit(kind: MapUnitKind, id: u64, count: u32, strength: i32) -> PublishedMapUnit {
@@ -748,6 +774,7 @@ mod map_tests {
             locked: false,
             transport_capacity: 0,
             aboard: Box::default(),
+            aboard_complete: true,
         }
     }
     #[test]
@@ -815,7 +842,7 @@ mod map_tests {
                 p.set_player(panels::PublishedPlayerState {
                     session_sender: OWNER,
                     actor_country: Some(OWNER),
-                    map_units: Box::new([army, unit(MapUnitKind::Army, 2, 5, 100)]),
+                    map_units: PublishedMapUnits { entries: Box::new([army, unit(MapUnitKind::Army, 2, 5, 100)]), complete: true },
                     ..Default::default()
                 })
                 .unwrap();
@@ -1021,6 +1048,88 @@ mod map_tests {
         }
         state.select(&units, &HashSet::from([f]), None, true, MapModifiers::default());
         assert_eq!(state.selected.units, [f]);
+    }
+
+    #[test]
+    fn a_truncated_list_preserves_missing_units_only_in_the_same_context() {
+        let mut root = PublicationRoot {
+            session: panels::SessionId::FIRST,
+            incarnation: panels::WorldIncarnation::new(1),
+            viewer: panels::Viewer::Player(OWNER),
+            viewer_serial: ViewerSerial::new(1),
+            revision: panels::Revision::new(1),
+        };
+        let mut state = MapInput::default();
+        state.context(root);
+        let omitted = unit(MapUnitKind::Army, 1, 1, 100).id;
+        let mut invalid = unit(MapUnitKind::Army, 2, 1, 100);
+        invalid.selectable = false;
+        state.selected.units = vec![omitted, invalid.id];
+        root.revision = root.revision.next();
+        let mut p = Publication::new_placeholder(root, panels::PublicationSeq::new(2));
+        PublicationBuilder::wrap(&mut p)
+            .set_player(panels::PublishedPlayerState {
+                actor_country: Some(OWNER),
+                map_units: PublishedMapUnits { entries: Box::new([invalid]), complete: false },
+                ..Default::default()
+            })
+            .unwrap();
+        state.reconcile(&p);
+        assert_eq!(state.selected.units, [omitted]);
+        root.revision = root.revision.next();
+        state.reconcile(&Publication::new_placeholder(root, panels::PublicationSeq::new(3)));
+        assert!(state.selected.units.is_empty());
+        state.context(PublicationRoot { session: root.session.next(), ..root });
+        state.selected.units.push(omitted);
+        state.reconcile(&p);
+        assert!(state.selected.units.is_empty());
+    }
+
+    #[test]
+    fn a_partial_mirror_waits_for_another_publication_without_requesting_more_normal_frames() {
+        with_selected_army(|m, idler, id| {
+            let root = panels::with_active_lease(|lease| lease.root()).unwrap();
+            let next = PublicationRoot { revision: root.revision.next(), ..root };
+            let mut partial = Publication::new_placeholder(next, panels::PublicationSeq::new(2));
+            PublicationBuilder::wrap(&mut partial)
+                .set_player(panels::PublishedPlayerState {
+                    actor_country: Some(OWNER),
+                    map_units: PublishedMapUnits { entries: Box::default(), complete: false },
+                    ..Default::default()
+                })
+                .unwrap();
+            MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
+            mirror(m, idler, &partial).unwrap();
+            assert_eq!(gui_selected_units(&partial).as_deref(), Some([id].as_slice()));
+            select_map_unit(next, id);
+            assert!(needs_native_selection_mirror());
+            mirror(m, idler, &partial).unwrap();
+            assert!(!needs_native_selection_mirror());
+            assert_eq!(gui_selected_units(&partial).as_deref(), Some([id].as_slice()));
+            panels::with_active_lease(|lease| {
+                let mut full = lease.publication().clone();
+                full.set_root_revision(next.revision.next());
+                assert_eq!(gui_selected_units(&full).as_deref(), Some([id].as_slice()));
+                assert!(needs_native_selection_mirror());
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn incomplete_cargo_refuses_the_entire_landing_but_allows_a_sea_move() {
+        let first = unit(MapUnitKind::Navy, 1, 5, 500);
+        let mut fleet = unit(MapUnitKind::Navy, 2, 5, 500);
+        fleet.aboard_complete = false;
+        let army = unit(MapUnitKind::Army, 3, 1, 100).id;
+        let ids = [first.id, fleet.id];
+        for cargo in [vec![], vec![army]] {
+            fleet.aboard = cargo.into_boxed_slice();
+            let units = [first.clone(), fleet.clone()];
+            let build = |land| movement(&units, &ids, OWNER, ProvinceId::new(9).unwrap(), MapModifiers::default(), |_, _| Ok(land)).unwrap();
+            assert!(build(true).is_empty());
+            assert_eq!(build(false).len(), 2);
+        }
     }
 
     #[test]

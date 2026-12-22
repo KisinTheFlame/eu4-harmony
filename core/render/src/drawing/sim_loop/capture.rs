@@ -427,10 +427,7 @@ pub(super) fn populate_publication(
             PureOperation::Relations { .. } => Unavailable(DemandUnavailable::MissingTarget),
             PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
         };
-        match builder.insert_demand(key.clone(), resolved) {
-            Err(DemandWriteError::Capacity(_)) => builder.insert_demand(key.clone(), Unavailable(DemandUnavailable::BudgetExceeded))?,
-            other => other?,
-        }
+        builder.capture_demand(key, resolved)?;
     }
     *LAST_NATIVE_TIME.lock().unwrap() = Some((builder.root(), time));
     Ok(())

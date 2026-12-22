@@ -520,6 +520,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn counts_nested_allocations_once() {
+    let army = MapUnitId { kind: MapUnitKind::Army, id: 7 };
     let q = Query {
         selected: Box::default(),
         order: Box::new([ViewBinding::from_binding(4).unwrap()]),
@@ -527,10 +528,10 @@ fn counts_nested_allocations_once() {
         leaders: true,
         mission: None,
         areas: Box::new([1, 2]),
-        basis: Box::new([7, 8]),
-        cards: Box::new([7]),
+        basis: Box::new([army, MapUnitId { kind: MapUnitKind::Navy, id: 7 }]),
+        cards: Box::new([army]),
     };
-    assert_eq!(q.variable_bytes(), 2 * size_of::<i32>() + 3 * size_of::<u64>() + size_of::<ViewBinding>());
+    assert_eq!(q.variable_bytes(), 2 * size_of::<i32>() + 3 * size_of::<MapUnitId>() + size_of::<ViewBinding>());
     let name = GameText::from_bytes(b"test").unwrap();
     let mut page = Snapshot::default();
     assert_eq!(page.variable_bytes(), 0);
@@ -560,7 +561,7 @@ fn counts_nested_allocations_once() {
     }));
     assert_eq!(
         page.variable_bytes(),
-        size_of::<u64>()
+        size_of::<MapUnitId>()
             + size_of::<Choice>()
             + size_of::<MapUnitId>()
             + size_of::<Commander>()

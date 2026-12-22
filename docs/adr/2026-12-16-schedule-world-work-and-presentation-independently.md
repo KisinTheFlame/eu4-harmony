@@ -1,6 +1,8 @@
 # Schedule world work and presentation independently
 
-This supersedes the turn protocol of [ADR simulation-runs-off-the-main-thread](2026-12-01-simulation-runs-off-the-main-thread.md). [ADR publish-game-data-for-interface-reads](2026-12-18-publish-game-data-for-interface-reads.md) supersedes its L2 pass and checkpoint loans: the world is not lent to the OS main thread during a day. EU4 has one mutable world. The OS main thread owns the window, live interface and Direct3D 9 device. A third thread computes interface values from copies.
+**Partly superseded.** [ADR publish-game-data-for-interface-reads](2026-12-18-publish-game-data-for-interface-reads.md) supersedes both the L2 checkpoint loans and the proposed third thread for interface calculations. The simulation thread captures each immutable `Publication`. The OS main thread updates the interface and submits ordered inputs. Under [ADR record-device-commands-for-the-drawing-thread](2026-12-16-record-device-commands-for-the-drawing-thread.md), the drawing thread executes recorded Direct3D 9 commands, including `Present`.
+
+This decision superseded the turn protocol of [ADR simulation-runs-off-the-main-thread](2026-12-01-simulation-runs-off-the-main-thread.md). The sections below describe the original division of work.
 
 The [rendering audit](../research/native-render-ownership/README.md) found native draw calls that follow pointers back into that world. A second copy of a pointer list still depends on the lifetimes of its targets. Publishing the map, flags and window placements separately also let a handler repaint one part of a frame after another part had already become visible.
 

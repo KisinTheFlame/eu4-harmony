@@ -4,10 +4,17 @@
 [ADR simulation-runs-off-the-main-thread](2026-12-01-simulation-runs-off-the-main-thread.md)
 (cooperative yield of the world at `0x769ea0` for live interface interaction)
 and of [ADR schedule-world-work-and-presentation-independently](2026-12-16-schedule-world-work-and-presentation-independently.md)
-(the L2 pass and the checkpoint loan offers and returns). It keeps the three owners in [ADR record-device-commands-for-the-drawing-thread](2026-12-16-record-device-commands-for-the-drawing-thread.md),
+(the L2 checkpoint loans and the proposed thread for interface calculations). It keeps the three owners in [ADR record-device-commands-for-the-drawing-thread](2026-12-16-record-device-commands-for-the-drawing-thread.md),
 except that no world loans remain. The change concerns who supplies the inputs to
 the interface. The sections below keep the design's reasoning and its
 description of the code before the change ("At `4fcd922a`", "Today").
+
+**Current 3D map boundary.** GUI reads, panels, tooltips, camera updates and
+ordered inputs run without world loans. Once per completed session batch,
+a normal frame still captures 3D map layers in `WorldSnapshot`, replays
+deferred map graphics and stages native selection rings and arrows.
+These steps still need the normal frame until the map renderer receives
+its inputs by value.
 
 At `4fcd922a`, the [refresh scope](../game/interface/frame-lifecycle.md#page-values-during-a-native-refresh)
 in `core/render/src/drawing/ui/refresh.rs` checks exclusive access so page

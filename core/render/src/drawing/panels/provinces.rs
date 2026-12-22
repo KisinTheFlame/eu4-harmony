@@ -1,7 +1,7 @@
 //! All native window references stay with the GUI. Equal orders retain
 //! their registrations across frames. Changing selection retires the press.
 mod controllers;
-pub(in crate::drawing) use controllers::{close_all_on_gui, fleet_picker_active, open_trade_node_on_gui, select_province_on_gui};
+pub(in crate::drawing) use controllers::{close_all_on_gui, open_trade_node_on_gui, select_province_on_gui};
 pub use controllers::{close_map_panels, close_province_panels};
 pub(super) use controllers::{OPEN_SIEGE, SIEGE_VIEW};
 mod project;
@@ -320,14 +320,7 @@ impl Host {
                                         crate::drawing::interaction::select_map_province(root, id);
                                     }
                                     let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
-                                    let reference = panels::with_interface_session(
-                                        |p| p.root().same_context(&context).then(|| p.provinces().reference(id)).flatten(),
-                                        || None,
-                                    )
-                                    .flatten();
-                                    if let Some(reference) = reference {
-                                        controllers::select_province(m, live.owner, reference, true)?;
-                                    }
+                                    controllers::select_from_page(m, live.owner, context, id)?;
                                 }
                                 _ => {}
                             }
@@ -348,7 +341,6 @@ static DEMANDS: PageDemands<View> = PageDemands::new();
 thread_local! {static HOSTS:RefCell<BTreeMap<View,Host>>=const{RefCell::new(BTreeMap::new())};}
 pub(super) fn reset() {
     controllers::cancel_open();
-    Query::select_siege(0);
     DEMANDS.reset();
     for mut host in HOSTS.take().into_values() {
         host.retire()

@@ -523,7 +523,7 @@ impl DemandHandle {
 }
 
 impl DemandKey {
-    fn variable_bytes(&self) -> usize {
+    pub(super) fn variable_bytes(&self) -> usize {
         fn tree(spec: &ScriptedWindowTreeSpec) -> usize {
             let names = spec.buttons.iter().chain(&spec.icons).chain(&spec.text_boxes);
             names.map(|n| n.byte_len() + size_of::<ScriptedControlName>()).sum::<usize>()

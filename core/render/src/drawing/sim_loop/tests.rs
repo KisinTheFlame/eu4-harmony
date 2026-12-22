@@ -200,6 +200,7 @@ fn oversized_army_and_selectable_lists_preserve_the_live_hover_and_its_publicati
     world.complete_simulation(dispatch.token, completion);
     assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
     let lease = world.acquire().unwrap();
+    assert!(!lease.publication().map_units_complete());
     let [unit] = lease.publication().map_units() else { panic!() };
     assert_eq!(unit.id.id, 2);
     assert_eq!(unit.sort_key.regiment_count, 16_385);

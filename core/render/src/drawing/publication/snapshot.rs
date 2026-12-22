@@ -113,7 +113,7 @@ pub struct PublishedPlayerState {
     pub session_sender: Tag,
     pub actor_country: Option<Tag>,
     pub topbar: Option<PublishedTopbar>,
-    pub map_units: Box<[super::PublishedMapUnit]>,
+    pub map_units: PublishedMapUnits,
     pub war_taxes: Option<WarTaxesSnapshot>,
     pub country_tabs: Option<eu4_harmony_core_world::domain::foreign::Tabs>,
     pub economy_sliders: EconomySliders,
@@ -121,8 +121,8 @@ pub struct PublishedPlayerState {
 
 impl PublishedPlayerState {
     pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.map_units)
-            + self.map_units.iter().map(|unit| size_of_val(&*unit.aboard)).sum::<usize>()
+        size_of_val(&*self.map_units.entries)
+            + self.map_units.entries.iter().map(|unit| size_of_val(&*unit.aboard)).sum::<usize>()
             + self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes)
             + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
     }
@@ -204,7 +204,8 @@ pub struct PublishedProvinces {
 }
 
 impl PublishedProvinces {
-    pub fn identify(&self, reference: usize) -> Option<ProvinceId> {
+    /// Compare an opaque native GUI controller slot without following it.
+    pub(in crate::drawing) fn identify(&self, reference: usize) -> Option<ProvinceId> {
         let offset = reference.checked_sub(self.origin?.get())?;
         let stride = eu4_harmony_core_native::objects::Province::SIZE;
         if !offset.is_multiple_of(stride) {
@@ -214,7 +215,9 @@ impl PublishedProvinces {
         self.get(id).map(|p| p.id)
     }
 
-    pub fn reference(&self, id: ProvinceId) -> Option<usize> {
+    /// Only for writing an opaque selection into a native GUI controller.
+    /// The GUI must never dereference this value.
+    pub(in crate::drawing) fn province_controller_slot(&self, id: ProvinceId) -> Option<usize> {
         let _ = self.get(id)?;
         let offset = (id.get() as usize).checked_mul(eu4_harmony_core_native::objects::Province::SIZE)?;
         self.origin?.get().checked_add(offset)
@@ -341,8 +344,8 @@ impl Publication {
         &self.time
     }
 
-    /// Opaque controller key. Never follow this address from the GUI.
-    pub fn trade_node_reference(&self, id: eu4_harmony_core_world::domain::alerts::TradeNodeId) -> Option<usize> {
+    /// Opaque native GUI controller slot. Never dereference it on the GUI thread.
+    pub(in crate::drawing) fn trade_node_controller_slot(&self, id: eu4_harmony_core_world::domain::alerts::TradeNodeId) -> Option<usize> {
         use eu4_harmony_core_native::objects::world::trade_nodes::NODE_SIZE;
         let index = id.slot_index();
         if !(1..self.trade_node_count).contains(&index) {
@@ -352,7 +355,12 @@ impl Publication {
     }
 
     pub fn map_units(&self) -> &[super::PublishedMapUnit] {
-        &self.player.map_units
+        &self.player.map_units.entries
+    }
+
+    /// An absent unit establishes removal only when the visible list is complete.
+    pub fn map_units_complete(&self) -> bool {
+        self.player.map_units.complete
     }
 
     pub const fn player(&self) -> &PublishedPlayerState {
@@ -523,9 +531,23 @@ impl<'a> PublicationBuilder<'a> {
         Ok(())
     }
 
-    /// Validates the key and answer before changing the publication. If a
-    /// payload exceeds the byte limit, the caller can still insert a zero-byte
-    /// `ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded)`.
+    /// Keep the rest of the publication when an answer exceeds capacity.
+    /// If even the key cannot fit, leave the demand uncaptured for the next revision.
+    pub(in crate::drawing) fn capture_demand(&mut self, key: &DemandKey, value: ResolvedDemand) -> Result<(), DemandWriteError> {
+        match self.insert_demand(key.clone(), value) {
+            Err(DemandWriteError::Capacity(_)) => match self.insert_demand(key.clone(), ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded)) {
+                Err(DemandWriteError::Capacity(_)) => {
+                    log_once!("publication: no room for a demand key");
+                    Ok(())
+                }
+                other => other,
+            },
+            other => other,
+        }
+    }
+
+    /// Validate and charge both the key and its answer before changing the
+    /// publication. An unavailable answer still needs room for its key.
     pub fn insert_demand(&mut self, key: DemandKey, value: ResolvedDemand) -> Result<(), DemandWriteError> {
         key.validate_spec()?;
         match (&key.operation, &value) {
@@ -548,16 +570,18 @@ impl<'a> PublicationBuilder<'a> {
             }
             _ => return Err(DemandWriteError::KindMismatch),
         }
-        let added_bytes = value.variable_bytes();
+        let key = key.compact();
+        let added_bytes = key.variable_bytes().saturating_add(value.variable_bytes());
         match self.target.demands.binary_search_by(|entry| entry.key.cmp(&key)) {
             Ok(idx) => {
-                let prev_bytes = self.target.demands[idx].value.variable_bytes();
+                let previous = &self.target.demands[idx];
+                let prev_bytes = previous.key.variable_bytes().saturating_add(previous.value.variable_bytes());
                 let updated = self.target.variable_bytes.saturating_sub(prev_bytes).saturating_add(added_bytes);
                 if updated > MAX_PUBLICATION_VARIABLE_BYTES {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
                 self.target.variable_bytes = updated;
-                self.target.demands[idx] = CapturedDemand { key: key.compact(), value };
+                self.target.demands[idx] = CapturedDemand { key, value };
                 Ok(())
             }
             Err(idx) => {
@@ -569,7 +593,7 @@ impl<'a> PublicationBuilder<'a> {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
                 self.target.variable_bytes = updated;
-                self.target.demands.insert(idx, CapturedDemand { key: key.compact(), value });
+                self.target.demands.insert(idx, CapturedDemand { key, value });
                 Ok(())
             }
         }
@@ -580,8 +604,7 @@ impl<'a> PublicationBuilder<'a> {
 mod recycling_tests {
     use super::*;
 
-    #[test]
-    fn recycling_releases_burst_storage_before_the_next_checkout() {
+    fn publication() -> Publication {
         let root = PublicationRoot {
             session: SessionId::FIRST,
             incarnation: WorldIncarnation::new(1),
@@ -589,7 +612,77 @@ mod recycling_tests {
             viewer_serial: ViewerSerial::new(1),
             revision: Revision::new(1),
         };
-        let mut data = Publication::new_placeholder(root, PublicationSeq::new(1));
+        Publication::new_placeholder(root, PublicationSeq::new(1))
+    }
+
+    #[test]
+    fn demand_bytes_include_the_key_once_until_recycled() {
+        let mut data = publication();
+        let key = DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("income").unwrap() });
+        let answer = |s: &str| ResolvedDemand::Rule(RuleAnswer::Text(GameText::from_bytes(s.as_bytes()).unwrap()));
+        for text in ["12", "12345", "1"] {
+            PublicationBuilder::wrap(&mut data).insert_demand(key.clone(), answer(text)).unwrap();
+            assert_eq!(data.demands.len(), 1);
+            assert_eq!(data.variable_bytes(), "income".len() + text.len());
+        }
+        PublicationBuilder::wrap(&mut data).insert_demand(key.clone(), ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded)).unwrap();
+        assert_eq!(data.variable_bytes(), "income".len());
+        data.recycle();
+        assert!(data.demands.is_empty());
+        assert_eq!(data.variable_bytes(), 0);
+        PublicationBuilder::wrap(&mut data).insert_demand(key, answer("345")).unwrap();
+        assert_eq!(data.variable_bytes(), "income".len() + 3);
+    }
+
+    #[test]
+    fn a_key_that_cannot_fit_leaves_prior_answers_intact() {
+        let mut data = publication();
+        let key = DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("income").unwrap() });
+        let other = DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("tax").unwrap() });
+        data.variable_bytes = MAX_PUBLICATION_VARIABLE_BYTES - "income".len();
+        let mut builder = PublicationBuilder::wrap(&mut data);
+        builder.capture_demand(&key, ResolvedDemand::Rule(RuleAnswer::Text(GameText::from_bytes(b"1").unwrap()))).unwrap();
+        builder.capture_demand(&other, ResolvedDemand::Rule(RuleAnswer::Integer(1))).unwrap();
+        assert_eq!(data.variable_bytes(), MAX_PUBLICATION_VARIABLE_BYTES);
+        assert_eq!(data.get_demand(&key).unwrap().value, ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded));
+        assert!(data.get_demand(&other).is_none());
+    }
+
+    #[test]
+    fn controller_slots_require_a_published_province_in_the_current_array() {
+        use eu4_harmony_core_native::objects::Province;
+        let mut data = publication();
+        let mut builder = PublicationBuilder::wrap(&mut data);
+        let id = ProvinceId::new(2).unwrap();
+        builder
+            .fill_provinces([ProvinceSummary {
+                id,
+                owner: None,
+                controller: None,
+                base_tax_milli: 0,
+                base_production_milli: 0,
+                base_manpower_milli: 0,
+                culture: ContentKey::default(),
+                state_flags: ProvinceStateFlags::from_bits(0),
+                visibility: ProvinceVisibility::Visible,
+            }])
+            .unwrap();
+        let first = 1usize << 32;
+        builder.bind_provinces(eu4_harmony_core_world::ProvinceArray { first, count: 3 });
+        let slot = first + 2 * Province::SIZE;
+        assert_eq!(data.provinces().province_controller_slot(id), Some(slot));
+        assert_eq!(data.provinces().identify(slot), Some(id));
+        assert_eq!(data.provinces().identify(slot + 1), None);
+        assert_eq!(data.provinces().identify(first + Province::SIZE), None);
+        assert_eq!(data.provinces().province_controller_slot(ProvinceId::new(1).unwrap()), None);
+        data.recycle();
+        assert_eq!(data.provinces().identify(slot), None);
+        assert_eq!(data.provinces().province_controller_slot(id), None);
+    }
+
+    #[test]
+    fn recycling_releases_burst_storage_before_the_next_checkout() {
+        let mut data = publication();
         data.countries.summaries.reserve(MAX_PUBLISHED_COUNTRIES);
         data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
         data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);

@@ -592,7 +592,7 @@ pub fn holy_orders(m: &Memory) -> GResult<Vec<(String, usize)>> {
 }
 
 /// What an order costs the player, in its kind of monarch points.
-pub fn order_cost(m: &Memory, player: Tag, order: usize) -> GResult<(PowerKind, i32)> {
+fn order_cost(m: &Memory, player: Tag, order: usize) -> GResult<(PowerKind, i32)> {
     let power = match m.u32(order + ORDER_POWER)? {
         1 => PowerKind::Dip,
         2 => PowerKind::Mil,

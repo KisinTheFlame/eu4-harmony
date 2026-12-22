@@ -38,6 +38,8 @@ pub struct PublishedMapUnit {
     pub locked: bool,
     pub transport_capacity: u32,
     pub aboard: Box<[MapUnitId]>,
+    /// Visibility filtering is intentional. Only capacity limits prevent a full landing.
+    pub aboard_complete: bool,
 }
 impl PublishedMapUnit {
     /// Preserve the native cargo order for a single atomic submit_batch.
@@ -50,8 +52,21 @@ impl PublishedMapUnit {
     }
 }
 
-pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<Box<[PublishedMapUnit]>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedMapUnits {
+    pub entries: Box<[PublishedMapUnit]>,
+    pub complete: bool,
+}
+
+impl Default for PublishedMapUnits {
+    fn default() -> Self {
+        Self { entries: Box::default(), complete: true }
+    }
+}
+
+pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<PublishedMapUnits> {
     let mut result = Vec::new();
+    let mut complete = true;
     let mut remaining = LIMIT;
     // The world list also contains provinces and trade nodes. Bound its
     // traversal independently of the number of visible units we retain.
@@ -81,6 +96,7 @@ pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> G
             continue;
         }
         if u.regiments().len(m, usize::MAX)? > movement::MAX_UNITS {
+            complete = false;
             log_once!("publication: skipping a unit with more than {} regiments or ships", movement::MAX_UNITS);
             continue;
         }
@@ -103,21 +119,25 @@ pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> G
         }
         let sort_key = UnitSortKey { regiment_count: regiments.len() as u32, strength_milli };
         let mut aboard = Vec::new();
+        let mut aboard_complete = true;
         let mut transport_capacity = 0;
         if id.kind == MapUnitKind::Navy {
-            transport_capacity = movement::inspect_transport(m, u, |id, army| {
-                if remaining == 0 {
-                    log_once!("publication: reached the limit of {LIMIT} visible cargo armies");
+            let transport = movement::inspect_transport(m, u, |id, army| {
+                let Some(location) = army.location(m)? else { return Ok(()) };
+                if location != p && domain::visibility(m, location, root.viewer.acting_country())? != ProvinceVisibility::Visible {
                     return Ok(());
                 }
-                if let Some(location) = army.location(m)? {
-                    if location == p || domain::visibility(m, location, root.viewer.acting_country())? == ProvinceVisibility::Visible {
-                        aboard.push(id);
-                        remaining -= 1;
-                    }
+                if remaining == 0 {
+                    aboard_complete = false;
+                    log_once!("publication: reached the limit of {LIMIT} visible cargo armies");
+                } else {
+                    aboard.push(id);
+                    remaining -= 1;
                 }
                 Ok(())
             })?;
+            transport_capacity = transport.room;
+            aboard_complete &= transport.complete;
         }
         result.push(PublishedMapUnit {
             id,
@@ -132,9 +152,11 @@ pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> G
             locked: movement::locked(m, u)?,
             transport_capacity,
             aboard: aboard.into_boxed_slice(),
+            aboard_complete,
         });
     }
-    Ok(result.into_boxed_slice())
+    complete &= result.len() < LIMIT && scanned < containers::MOST;
+    Ok(PublishedMapUnits { entries: result.into_boxed_slice(), complete })
 }
 
 #[cfg(test)]
@@ -146,11 +168,11 @@ mod tests {
     };
     use game::{player::Player, CountryTable, NativeWorld};
 
-    fn capture_units(image: &Image, units: Vec<Object>) -> Box<[PublishedMapUnit]> {
+    fn capture_units(image: &Image, units: Vec<Object>) -> PublishedMapUnits {
         capture_for(image, units, Player::Observes { own: Tag(0), in_view: None })
     }
 
-    fn capture_for(image: &Image, units: Vec<Object>, player: Player) -> Box<[PublishedMapUnit]> {
+    fn capture_for(image: &Image, units: Vec<Object>, player: Player) -> PublishedMapUnits {
         extern "C" fn unlocked(_: usize) -> usize {
             0
         }
@@ -180,7 +202,8 @@ mod tests {
         let regiment = Object::new(0x80).i32(Regiment::STRENGTH, 900);
         let army = |id| unit(&image, classes::ARMY, id).vector(Unit::REGIMENTS, &[regiment.at() as u64]).u64(Unit::FLEET, 1);
         let moving = army(1).u64(Unit::PATH, first.at() as u64).i32(Unit::PATH + list::COUNT, 1).u64(Unit::BATTLE, 1).u8(Unit::RETREATING + 1, 1);
-        let units = capture_units(&image, vec![moving, army(2), army(3).u64(Unit::FLEET, 0)]);
+        let PublishedMapUnits { entries: units, complete } = capture_units(&image, vec![moving, army(2), army(3).u64(Unit::FLEET, 0)]);
+        assert!(complete);
         assert_eq!(units.len(), 3);
         assert_eq!(units[0].sort_key, UnitSortKey { regiment_count: 1, strength_milli: 900 });
         assert_eq!(units[0].next_path_province, ProvinceId::new(12));
@@ -196,9 +219,19 @@ mod tests {
         let regiment = Object::new(0x80);
         let mut items: Vec<_> = (0..=LIMIT).map(|_| Object::new(8)).collect();
         items.push(unit(&image, classes::ARMY, 42).vector(Unit::REGIMENTS, &[regiment.at() as u64]));
-        let published = capture_units(&image, items);
+        let PublishedMapUnits { entries: published, complete } = capture_units(&image, items);
+        assert!(complete);
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].id.id, 42);
+    }
+
+    #[test]
+    fn skipping_a_visible_oversized_army_marks_the_list_incomplete() {
+        let image = Image::new();
+        let army = unit(&image, classes::ARMY, 1).vector(Unit::REGIMENTS, &vec![1; movement::MAX_UNITS + 1]);
+        let published = capture_units(&image, vec![army]);
+        assert!(published.entries.is_empty());
+        assert!(!published.complete);
     }
 
     #[test]
@@ -216,7 +249,8 @@ mod tests {
                     .vector(Unit::REGIMENTS, &[regiment.at() as u64])
             })
             .collect();
-        let published = capture_units(&image, units);
+        let PublishedMapUnits { entries: published, complete } = capture_units(&image, units);
+        assert!(!complete);
         assert_eq!(published.len(), LIMIT);
         assert_eq!(published.last().unwrap().id.id, LIMIT as u64);
     }
@@ -245,7 +279,11 @@ mod tests {
         let second = fleet(2);
         let hidden = Object::new(Province::SIZE).i32(Province::ID, 8).u8(Province::FOGGED, Province::FOGGED_BIT).u8(Province::HIDDEN, Province::HIDDEN_BIT);
         let cargo = vec![(army(20000, &second).points_to(Unit::LOCATION, hidden), false), (army(20001, &second), false), (army(20002, &second), false)];
-        let published = capture_for(&image, vec![first, second.list(Unit::ABOARD, cargo)], Player::Plays(Tag(0x0100_0001_0041_5246)));
+        let PublishedMapUnits { entries: published, complete } =
+            capture_for(&image, vec![first, second.list(Unit::ABOARD, cargo)], Player::Plays(Tag(0x0100_0001_0041_5246)));
+        assert!(complete);
+        assert!(published[0].aboard_complete);
+        assert!(!published[1].aboard_complete);
         assert_eq!(published[0].aboard.len(), LIMIT - 1);
         assert_eq!(&*published[1].aboard, &[MapUnitId { kind: MapUnitKind::Army, id: 20001 }]);
         assert_eq!(published[1].transport_capacity, 2);
@@ -283,7 +321,8 @@ mod tests {
                 viewer_serial: ViewerSerial::new(1),
                 revision: Revision::new(1),
             };
-            let published = capture(m, &ctx, root).unwrap();
+            let PublishedMapUnits { entries: published, complete } = capture(m, &ctx, root).unwrap();
+            assert!(complete);
             assert_eq!(published.len(), 1);
             assert_eq!(published[0].id.id, 1);
         }
@@ -299,7 +338,8 @@ mod tests {
         let ship = Object::new(0x80);
         let fleet = unit(&image, classes::FLEET, 1).vector(Unit::REGIMENTS, &[ship.at() as u64]);
         let army = unit(&image, classes::ARMY, 2).u64(Unit::FLEET, fleet.at() as u64).vector(Unit::REGIMENTS, &vec![1; movement::MAX_UNITS + 1]);
-        let published = capture_units(&image, vec![fleet.list(Unit::ABOARD, vec![(army, false)])]);
+        let published = capture_units(&image, vec![fleet.list(Unit::ABOARD, vec![(army, false)])]).entries;
+        assert!(!published[0].aboard_complete);
         assert_eq!(published[0].transport_capacity, 1);
         assert!(published[0].aboard.is_empty());
     }
@@ -317,7 +357,8 @@ mod tests {
             nodes.set(i * list::NODE_SIZE + list::NEXT, &(nodes.at() + (i + 1) * list::NODE_SIZE).to_le_bytes());
         }
         let fleet = unit(&image, classes::FLEET, 1).vector(Unit::REGIMENTS, &[ship.at() as u64]).u64(Unit::ABOARD + list::HEAD, nodes.at() as u64);
-        let published = capture_units(&image, vec![fleet]);
+        let published = capture_units(&image, vec![fleet]).entries;
+        assert!(!published[0].aboard_complete);
         assert_eq!(published[0].transport_capacity, 0);
     }
 
@@ -344,7 +385,8 @@ mod tests {
         let fleet = fleet.list(Unit::ABOARD, cargo);
         // Hidden cargo still occupies room but cannot be selected for landing.
         assert_eq!(movement::transport_room(image.memory(), Unit::from_addr(at).unwrap()).unwrap(), 2);
-        let units = capture_for(&image, vec![fleet], Player::Plays(Tag(0x0100_0001_0041_5246)));
+        let units = capture_for(&image, vec![fleet], Player::Plays(Tag(0x0100_0001_0041_5246))).entries;
+        assert!(units[0].aboard_complete);
         assert_eq!(units[0].transport_capacity, 2);
         assert_eq!(&*units[0].aboard, &[MapUnitId { kind: MapUnitKind::Army, id: 2 }]);
         assert_eq!(units[0].unload_orders(ProvinceId::new(7).unwrap(), false).count(), 1);

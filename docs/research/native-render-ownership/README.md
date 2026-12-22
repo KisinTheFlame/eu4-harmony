@@ -2,7 +2,7 @@
 
 **Keep the native renderer and its resources on the OS main thread. The current frame entry cannot run on snapshots alone.** The smallest useful unit to migrate includes the code that builds a visual object, all data it can still look up during a draw, and its destruction. Moving only the final draw call leaves access to objects the simulation can replace.
 
-This is a feasibility audit of EU4 1.37.5 on DX9 and Harmony at `7080d19d`, which used [the two-thread design](../../adr/2026-12-01-simulation-runs-off-the-main-thread.md). It proposes boundaries for single-player campaigns. See [ADR schedule-world-work-and-presentation-independently](../../adr/2026-12-16-schedule-world-work-and-presentation-independently.md) for the subsequent implementation and its limits.
+This is a feasibility audit of EU4 1.37.5 on DX9 and Harmony at `7080d19d`, which used [the two-thread design](../../adr/2026-12-01-simulation-runs-off-the-main-thread.md). It proposes boundaries for single-player sessions. See [ADR schedule-world-work-and-presentation-independently](../../adr/2026-12-16-schedule-world-work-and-presentation-independently.md) for the subsequent implementation and its limits.
 
 ## Where ownership has to change
 
@@ -12,11 +12,11 @@ This is a feasibility audit of EU4 1.37.5 on DX9 and Harmony at `7080d19d`, whic
 | [Entities](entities.md) | Native models, poses, effects and view submission | The province marker selects representative units. A movement arrow reaches back into its unit's place during drawing. Entity updates also emit events, change lifetimes and advance random state. |
 | [GUI](gui.md) | Native types loaded from the effective mod files, layout, clipping, fonts and hit testing | A text run containing `@TAG` can query countries at draw time. Masked shields write shared sprite state. The input lists borrow the same nodes the frame walk updates. |
 | [Device and frame](../../game/interface/rendering-architecture.md) | The original renderer, shaders, device, window and presentation order | One frame can contain several scenes. Other paths can present independently. Invalidations walk object and listener lists even on a path without a device reset. |
-| [Load and exit](../../game/program/loading.md) | Existing loading and front-end paths while campaign workers are quiescent | Loading can create resources and present. [Normal exit](../../game/program/startup.md) may skip the graphics destructor. A worker lifetime tied only to that destructor would be unsafe. |
+| [Load and exit](../../game/program/loading.md) | Existing loading and front-end paths while session workers are quiescent | Loading can create resources and present. [Normal exit](../../game/program/startup.md) may skip the graphics destructor. A worker lifetime tied only to that destructor would be unsafe. |
 
 ### Three responsibilities
 
-1. **Simulation** owns campaign mutations and the native queries that still require them. Export values at a consistent safe point. Keep original command validation and execution here, including side effects formerly performed by dialog handlers. The [alliance dialog](../../game/diplomacy/diplomacy.md#sending-one-as-the-player), for example, writes the last offer before posting.
+1. **Simulation** owns session mutations and the native queries that still require them. Export values at a consistent safe point. Keep original command validation and execution here, including side effects formerly performed by dialog handlers. The [alliance dialog](../../game/diplomacy/diplomacy.md#sending-one-as-the-player), for example, writes the last offer before posting.
 2. **Interface logic** consumes immutable data and owns logical selection, navigation and pending actions. It can return values such as a list's rows, styles, descriptions and enabled states. It cannot call arbitrary native control methods. A query that has not yet been separated must remain on the existing synchronized path. A cached answer for another target or world version is invalid.
 3. **Presentation on the OS main thread** owns the camera, scene, native controls, layout, hit testing, renderer and device. Send stable action and object identifiers with the displayed generation back to interface logic. Keep the hit result paired with the frame the player saw. Native pointers stay local, including pointers from a shared sprite type to its active state. Native worker jobs must join before the owner reuses or retires their inputs.
 
@@ -24,9 +24,9 @@ An interface worker is useful only for logic that can run entirely on values. Th
 
 ### Lifetime rules to test
 
-- Give each campaign a generation. Publish mutually dependent data together, including mode, map colors, borders and legend. Every publication is complete. Reuse unchanged immutable values and bound the number of retained versions.
+- Give each session a generation. Publish mutually dependent data together, including mode, map colors, borders and legend. Every publication is complete. Reuse unchanged immutable values and bound the number of retained versions.
 - Preserve ordered events such as a dialog opening and closing or a one-shot effect separately from replaceable state. Retire an old object only after the final submitted view, hit list and queued event referencing it have finished. A delayed command needs a fresh validity check against the current world.
-- Device invalidation and world replacement are independent. On reset, retain CPU inputs and discard old device handles. Rebuild only after native restoration succeeds. On load, stop publication, drain users of the old scene, clear pending work for that campaign and let the native loader own the transition. Reenter after a complete first publication. Cover restart and shutdown explicitly.
+- Device invalidation and world replacement are independent. On reset, retain CPU inputs and discard old device handles. Rebuild only after native restoration succeeds. On load, stop publication, drain users of the old scene, clear pending work for that session and let the native loader own the transition. Reenter after a complete first publication. Cover restart and shutdown explicitly.
 
 ## Evidence from this checkout
 

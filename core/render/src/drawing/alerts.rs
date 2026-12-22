@@ -710,17 +710,7 @@ pub(super) fn prepare(m: &Memory, idler: usize) -> bool {
 }
 
 pub(super) fn open_trade(m: &Memory, idler: usize, id: alerts::TradeNodeId) -> Result<()> {
-    panels::with_active_lease(|lease| {
-        let Some(node) = lease.publication().trade_node_reference(id) else {
-            return Ok(());
-        };
-        if idler == 0 || panels::provinces::fleet_picker_active(m, idler)? {
-            return Ok(());
-        }
-        panels::close_conflicting_panels(m, idler)?;
-        panels::provinces::open_trade_node_on_gui(m, idler, node)
-    })
-    .unwrap_or(Ok(()))
+    panels::with_active_lease(|lease| panels::provinces::open_trade_node_on_gui(m, idler, lease.publication(), id)).unwrap_or(Ok(()))
 }
 
 fn navigate(m: &Memory, idler: usize, lease: &panels::PublicationLease<'_>, action: AlertAction) -> Result<()> {
@@ -747,12 +737,7 @@ fn navigate(m: &Memory, idler: usize, lease: &panels::PublicationLease<'_>, acti
         AlertAction::MacrobuilderTab(tab) => builders::open_tab_on_gui(m, idler, u32::from(tab)),
         AlertAction::Diplomacy(tag) => diplomacy(tag),
         AlertAction::SelectProvince(id) => {
-            let Some(reference) = lease.provinces().reference(id) else {
-                return Ok(());
-            };
-            panels::close_conflicting_panels(m, idler)?;
-            interaction::select_map_province(lease.root(), id);
-            provinces::select_province_on_gui(m, idler, reference)?;
+            provinces::select_province_on_gui(m, idler, publication, id)?;
             center(id)
         }
         AlertAction::CenterProvince(id) => center(id),

@@ -41,7 +41,7 @@ The ordinary and shadow lists frequently contain the same entries. Comparing the
 
 ## Moving more of the producer
 
-| Published together for a campaign and version | Kept on the presentation side |
+| Published together for a session and version | Kept on the presentation side |
 | --- | --- |
 | Province, slot, representative identity with lifetime, resolved model and material keys, colors, pose inputs, state transitions, visibility facts and aggregate icon values | A persistent entity per occupied slot. Match native type reuse, including the branch that skips material assignment, fallback choice and transition order. Resolve the same effective assets and retain the old resources through their last use. |
 | Selection class, resolved placement and stable target identity, separate from the slot, with a version for each displayed selection | Selection meshes and their active set. Resolve clicks against the displayed version and validate commands against current units. |

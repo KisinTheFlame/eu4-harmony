@@ -213,7 +213,7 @@ struct State {
     context: Option<PublicationRoot>,
     hosts: BTreeMap<usize, Host>,
     selection: Selection,
-    basis: Box<[u64]>,
+    basis: Box<[MapUnitId]>,
     pickers: BTreeMap<Mission, usize>,
 }
 fn retire(root: usize) {
@@ -324,9 +324,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         cards: Box::default(),
         basis: Box::default(),
     };
-    let cards = state.selection.cards.iter().map(|unit| unit.id);
-    if cards.clone().ne(state.basis.iter().copied()) {
-        query.cards = cards.collect();
+    if state.selection.cards.as_slice() != &*state.basis {
+        query.cards = state.selection.cards.as_slice().into();
         query.basis = state.basis.clone();
     }
     DEMAND.request((), lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Units(query))).map_err(|e| format!("unit demand: {e:?}"))?;

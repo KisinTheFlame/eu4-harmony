@@ -1,7 +1,9 @@
 //! The province controller belongs to a wrapper on the map manager. Its
 //! existing update observer must still see the normal function return.
 use super::*;
+use crate::drawing::publication::Publication;
 use eu4_harmony_core_native::{hooked_memory, mid_hook, replace_hook, speed_up};
+use eu4_harmony_core_world::domain::alerts::TradeNodeId;
 
 const FADE: usize = 0x5c31f0;
 const PROVINCE_MANAGER: usize = 0x1220;
@@ -113,7 +115,7 @@ pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
     }
     Ok(())
 }
-pub(in crate::drawing) fn fleet_picker_active(m: &Memory, idler: usize) -> Result<bool> {
+fn fleet_picker_active(m: &Memory, idler: usize) -> Result<bool> {
     let units = m.ptr(idler + 0x5ba0)?;
     if units == 0 {
         return Ok(false);
@@ -126,7 +128,12 @@ pub(in crate::drawing) fn fleet_picker_active(m: &Memory, idler: usize) -> Resul
     Ok(fleet != 0 && matches!(m.u32(fleet + 0x288)?, 1..=3))
 }
 
-pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, node: usize) -> Result<()> {
+pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, publication: &Publication, id: TradeNodeId) -> Result<()> {
+    let Some(node) = publication.trade_node_controller_slot(id) else { return Ok(()) };
+    if idler == 0 || fleet_picker_active(m, idler)? {
+        return Ok(());
+    }
+    panels::close_conflicting_panels(m, idler)?;
     let owner = m.ptr(idler + TRADE_VIEW)?;
     if owner == 0 || node == 0 {
         return Ok(());
@@ -137,7 +144,10 @@ pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, node:
     Ok(())
 }
 
-pub(in crate::drawing) fn select_province_on_gui(m: &Memory, idler: usize, reference: usize) -> Result<()> {
+pub(in crate::drawing) fn select_province_on_gui(m: &Memory, idler: usize, publication: &Publication, id: ProvinceId) -> Result<()> {
+    let Some(reference) = publication.provinces().province_controller_slot(id) else { return Ok(()) };
+    panels::close_conflicting_panels(m, idler)?;
+    crate::drawing::interaction::select_map_province(publication.root(), id);
     let manager = m.ptr(idler + PROVINCE_MANAGER)?;
     if manager != 0 {
         let owner = m.ptr(manager + PROVINCE_VIEW)?;
@@ -229,7 +239,6 @@ fn close(w: &WidgetPass, panel: Controller) -> Result<()> {
         View::Colony => w.set(root, GuiWindow::SLIDE_HIDE, &[root, 1]),
         View::Siege => {
             w.m.write(panel.owner + SIEGE_COMBAT, &0usize.to_ne_bytes())?;
-            Query::select_siege(0);
             w.set(root, GuiWindow::SLIDE_HIDE_ROOT, &[root, 1])
         }
         View::Trade => {
@@ -251,7 +260,16 @@ pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<
     panels::staged::bump_gui_reuse_epoch();
     Ok(())
 }
-pub(super) fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Result<()> {
+pub(super) fn select_from_page(m: &Memory, owner: usize, context: PublicationRoot, id: ProvinceId) -> Result<()> {
+    let slot =
+        panels::with_interface_session(|p| p.root().same_context(&context).then(|| p.provinces().province_controller_slot(id)).flatten(), || None).flatten();
+    if let Some(reference) = slot {
+        select_province(m, owner, reference, true)?;
+    }
+    Ok(())
+}
+
+fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Result<()> {
     if !panels::on_gui_thread() {
         return Ok(());
     }
@@ -306,7 +324,6 @@ fn choose_siege(owner: usize, combat: usize) -> Result<()> {
         m.write(owner + SIEGE_SELECTION, &0usize.to_ne_bytes())?;
     }
     m.write(owner + SIEGE_COMBAT, &combat.to_ne_bytes())?;
-    Query::select_siege(combat);
     let root = m.ptr(owner + SIEGE_ROOT)?;
     let w = WidgetPass::new(&m, &panels::uses_ordered_inputs);
     if combat == 0 {
@@ -493,9 +510,6 @@ pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>>
     };
     // Read the controller field once. Never follow the selected reference.
     let reference = m.ptr(owner + selection)?;
-    if view == View::Siege {
-        Query::select_siege(reference);
-    }
     let Some(query) = Query::selected(view, reference) else { return Ok(None) };
     if OPENING.get().is_some_and(|pending| pending.view == view && pending != query) {
         return Ok(None);

@@ -819,22 +819,20 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
         .map(|i| DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("rule_{i}")).unwrap() }))
         .collect();
     assert!(matches!(world.request(DemandRequest::replace_all(IntentSerial::new(1), binding, too_many_demands)), Err(DemandError::CapacityExceeded(_))));
+    let entry_bytes = MAX_GAME_TEXT_BYTES + "k0000".len();
+    let count = MAX_PUBLICATION_VARIABLE_BYTES / entry_bytes + 1;
     assert_eq!(
         world.publish_initial(Revision::new(0), |b| {
             let chunk = GameText::from_bytes(vec![b'z'; MAX_GAME_TEXT_BYTES]).unwrap();
-            let count = (MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES) + 1;
             for i in 0..count {
                 b.insert_demand(
-                    DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("k{i}")).unwrap() }),
+                    DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("k{i:04}")).unwrap() }),
                     ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())),
                 )?;
             }
             Ok(())
         }),
-        Err(PublishError::Capacity(CapacityError {
-            limit: MAX_PUBLICATION_VARIABLE_BYTES,
-            requested: ((MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES) + 1) * MAX_GAME_TEXT_BYTES,
-        }))
+        Err(PublishError::Capacity(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: count * entry_bytes }))
     );
 
     // Hold `lease_rev1` (`in_use`, Slot 0) and pin a hover root (`pickup`, Slot 1) at Rev 2.
@@ -3141,8 +3139,8 @@ fn oversize_pure_capture_yields_to_time_then_retries_at_a_new_root() {
     let world = Executor::new();
     world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let binding = world.next_binding_lifetime();
-    let capacity = MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES;
-    let keys = (0..=capacity).map(|i| DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("rule_{i}")).unwrap() }));
+    let capacity = MAX_PUBLICATION_VARIABLE_BYTES / (MAX_GAME_TEXT_BYTES + "rule_0000".len());
+    let keys = (0..=capacity).map(|i| DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("rule_{i:04}")).unwrap() }));
     let request = DemandRequest::replace_all(IntentSerial::new(1), binding, keys);
     let chunk = GameText::from_bytes(vec![b'x'; MAX_GAME_TEXT_BYTES]).unwrap();
     let fill = |task: &mut PureDemandTask| {
@@ -3568,7 +3566,8 @@ fn published_tree_charges_names_and_visible_text_but_no_bytes_for_shield_values(
         PureOperation::CustomGuiWindow { spec: Arc::new(spec) },
     );
     world.publish_initial(Revision::new(1), |b| b.insert_demand(key, ResolvedDemand::CustomGuiWindow(eval))).unwrap();
-    assert_eq!(world.acquire().unwrap().variable_bytes(), 20);
+    let key_bytes = "host".len() + "flagiconsublabel".len() + 3 * size_of::<ScriptedControlName>() + size_of::<ScriptedChildWindowSpec>();
+    assert_eq!(world.acquire().unwrap().variable_bytes(), key_bytes + 20);
 }
 
 #[test]
@@ -4254,7 +4253,9 @@ fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
 
 #[test]
 fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_slot() {
-    use crate::drawing::publication::{MapUnitId, MapUnitKind, Publication, PublicationBuilder, PublicationSeq, PublishedMapUnit, UnitMove, UnitSortKey};
+    use crate::drawing::publication::{
+        MapUnitId, MapUnitKind, Publication, PublicationBuilder, PublicationSeq, PublishedMapUnit, PublishedMapUnits, UnitMove, UnitSortKey,
+    };
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let mut slot = Publication::new_placeholder(ctx.root(), PublicationSeq::new(1));
@@ -4274,8 +4275,12 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         retreating: false,
         transport_capacity: 1,
         aboard: Box::new(cargo),
+        aboard_complete: true,
     };
-    PublicationBuilder::wrap(&mut slot).set_player(PublishedPlayerState { map_units: Box::new([unit]), ..Default::default() }).unwrap();
+    PublicationBuilder::wrap(&mut slot)
+        .set_player(PublishedPlayerState { map_units: PublishedMapUnits { entries: Box::new([unit]), complete: false }, ..Default::default() })
+        .unwrap();
+    assert!(!slot.map_units_complete());
     assert_eq!(slot.variable_bytes(), size_of::<PublishedMapUnit>() + size_of_val(&cargo));
     let binding = world.next_binding_lifetime();
     let commands = slot.map_units()[0]
@@ -4288,6 +4293,7 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         .collect();
     slot.recycle();
     assert!(slot.map_units().is_empty());
+    assert!(slot.map_units_complete());
     assert_eq!(slot.variable_bytes(), 0);
     let tickets = world.submit_batch(commands).unwrap();
     assert_eq!(tickets.len(), 2);
