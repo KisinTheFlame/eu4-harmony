@@ -143,6 +143,10 @@ pub(crate) fn points() -> Vec<Point> {
     points.extend(foreign::points());
     points.extend(internal::points());
     points.extend(mechanics::points());
+    points.extend(provinces::points());
+    points.extend(units::points());
+    points.extend(builders::points());
+    points.extend(dialogs::points());
     points.extend(bar::points());
     points.extend([
         Point::keep(0x9dd662, "48 8d 8b d8 05 00 00 8b 90 00 01 00 00 e8 0c 16 05 00", "resize province discovery").uses(&[DISCOVERY]),
@@ -200,12 +204,16 @@ pub struct MapUnitId {
 }
 pub mod alerts;
 mod bar;
+pub mod builders;
 pub mod development;
+pub mod dialogs;
 pub mod foreign;
 pub mod governance;
 pub mod internal;
 pub mod mechanics;
 pub mod outliner;
+pub mod provinces;
+pub mod units;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DomainCommand {
@@ -214,6 +222,10 @@ pub enum DomainCommand {
     Foreign(foreign::Command),
     Internal(internal::Command),
     Mechanic(mechanics::Command),
+    Provinces(provinces::Command),
+    Units(units::Command),
+    Builders(builders::Command),
+    Dialogs(dialogs::Command),
 }
 
 impl DomainCommand {
@@ -224,6 +236,10 @@ impl DomainCommand {
             Self::Foreign(command) => foreign::build_command(m, ctx, session, actor, command),
             Self::Internal(command) => internal::build_command(m, ctx, session, actor, command),
             Self::Mechanic(command) => mechanics::build_command(m, ctx, session, actor, command),
+            Self::Provinces(command) => provinces::build_command(m, ctx, session, actor, command),
+            Self::Units(command) => units::build_command(m, ctx, session, actor, command),
+            Self::Builders(command) => builders::build_command(m, ctx, session, actor, command),
+            Self::Dialogs(command) => dialogs::build_command(m, ctx, session, actor, command),
         }
     }
 }

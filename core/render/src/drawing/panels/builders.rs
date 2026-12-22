@@ -8,6 +8,6 @@ pub(super) fn points() -> Vec<Point> {
 
 pub(super) fn reset() {}
 
-pub(super) fn reproject(_m: &Memory, _idler: usize, _lease: &PublicationLease<'_>, valid: impl Fn() -> bool) -> bool {
+pub(super) fn reproject(_m: &Memory, _idler: usize, _lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     valid()
 }
