@@ -1,12 +1,440 @@
-use super::PublicationLease;
-use eu4_harmony_core_native::{memory::Memory, points::Point};
+//! The country page and each of its child controls belong to the GUI thread.
+//! Keep receivers through equal projections so an outstanding press survives.
+mod callbacks;
+mod chart;
+mod icons;
+mod project;
+mod rows;
+use super::{
+    actions::ApplyOutcome,
+    economy::{self, Pricing},
+    local_actions,
+    page_demand::PageDemands,
+    pass, sliders, staged, tooltips,
+    widgets::WidgetPass,
+    DisplayedObjectId, DomainCommand, GuiPassGuard, HostWindowId, PublicationLease, PublishedReceiver, ResolvedDemand, Tag, ROOT,
+};
+use crate::drawing::publication::{DemandKey, DemandScope, EconomyControlSlots, EconomyPricingAction, EconomySliders, HoverContent, PureOperation};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string, hooked_memory,
+    memory::Memory,
+    objects::GuiWindow,
+    points::{GameFunction, Point},
+    replace_hook,
+};
+use eu4_harmony_core_world::domain::development::{Command, Preview, Query, Snapshot};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+};
 
-pub(super) fn points() -> Vec<Point> {
-    Vec::new()
+const TECHNOLOGY: usize = 0x1d4e830;
+const IDEAS: usize = 0x1d46e98;
+const OPEN: usize = 0x280;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Page {
+    Economy = 0,
+    Technology = 1,
+    Ideas = 9,
+}
+impl Page {
+    fn class(self) -> usize {
+        match self {
+            Self::Economy => economy::CLASS,
+            Self::Technology => TECHNOLOGY,
+            Self::Ideas => IDEAS,
+        }
+    }
+    fn query(self, state: &State) -> Query {
+        match self {
+            Self::Economy => Query::Economy { preview: state.preview },
+            Self::Technology => Query::Technology,
+            Self::Ideas => Query::Ideas { picker: state.local.open },
+        }
+    }
 }
 
-pub(super) fn reproject(_m: &Memory, _idler: usize, _lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Local {
+    open: bool,
+    institution: Option<i32>,
+    confirmation: Option<(Confirmation, std::time::Instant)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirmation {
+    Debase(i32),
+    Bankruptcy,
+    Abandon(i32),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    Confirm(Confirmation),
+    Open,
+    Close,
+    Select(i32),
+}
+impl Local {
+    fn armed(self, action: Confirmation) -> bool {
+        self.confirmation.is_some_and(|(c, when)| c == action && when.elapsed() < std::time::Duration::from_secs(5))
+    }
+    fn apply(&mut self, change: Toggle) {
+        self.confirmation = None;
+        match change {
+            Toggle::Confirm(c) => self.confirmation = Some((c, std::time::Instant::now())),
+            Toggle::Open => self.open = true,
+            Toggle::Close => self.open = false,
+            Toggle::Select(i) => {
+                self.open = true;
+                self.institution = Some(i)
+            }
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Action {
+    Post(Command),
+    Local(Toggle),
+    Origin(eu4_harmony_core_world::domain::ProvinceId),
+}
+enum Registration {
+    Order { _guard: PublishedReceiver },
+    Local { _guard: local_actions::PublishedLocalAction },
+}
+struct Receiver {
+    action: Action,
+    _registration: Registration,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sample {
+    controls: EconomyControlSlots,
+    sliders: EconomySliders,
+}
+impl Sample {
+    // A local tab switch submits the seed in local_preview. There is no
+    // native refresh on that path. Replay the two subsequent observations
+    // once, and only update the balance when controls change thereafter.
+    fn projection(self, actor: Tag, previous: Option<Self>) -> impl Iterator<Item = EconomyPricingAction> {
+        let sliders = self.sliders;
+        [
+            previous.is_none().then_some(EconomyPricingAction::RowRefresh { actor, sliders }),
+            (previous != Some(self)).then_some(EconomyPricingAction::BalanceUpdate { actor, sliders, controls: self.controls }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+#[derive(Default)]
+struct State {
+    root: usize,
+    page: usize,
+    actor: Option<Tag>,
+    local: Local,
+    visible: bool,
+    preview: Option<Preview>,
+    sample: Option<Sample>,
+    chart: Option<(usize, Vec<i32>)>,
+    rows: rows::Rows,
+    images: BTreeMap<usize, super::GameText>,
+    receivers: BTreeMap<DisplayedObjectId, Receiver>,
+}
+impl State {
+    fn hide(&mut self, kind: Page) {
+        if self.visible {
+            DEMANDS.remove(&kind);
+            tooltips::retire_host(HostWindowId::from_addr(self.root));
+            self.receivers.clear();
+            self.local = Local::default();
+            self.preview = None;
+            self.sample = None;
+            self.visible = false;
+        }
+    }
+}
+static DEMANDS: PageDemands<Page> = PageDemands::new();
+thread_local! {
+    static PAGES: RefCell<BTreeMap<Page, State>> = const { RefCell::new(BTreeMap::new()) };
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        BUSY.set(false)
+    }
+}
+pub(super) fn reset() {
+    GENERATION.set(GENERATION.get().wrapping_add(1));
+    DEMANDS.reset();
+    let states = PAGES.take();
+    for state in states.into_values() {
+        tooltips::retire_host(HostWindowId::from_addr(state.root))
+    }
+}
+
+fn bind(kind: Page, host: HostWindowId, button: DisplayedObjectId, actor: Tag, action: Action) -> Result<Receiver> {
+    let registration = match &action {
+        Action::Post(c) => Registration::Order {
+            _guard: PublishedReceiver::publish(host, button, Some(actor), DomainCommand::Development(c.clone()))
+                .ok_or("country command receiver unavailable")?,
+        },
+        Action::Origin(id) => {
+            let id = *id;
+            Registration::Local {
+                _guard: local_actions::register(host, button, move |m, idler| {
+                    use eu4_harmony_core_native::objects::{camera::functions::LOOK_AT_PROVINCE, Map};
+                    // Like the top bar, resolve only against stable CMap geometry.
+                    if let Some(map) = Map::current(m)? {
+                        if let Some(p) = map.provinces().get(m, id.get() as usize, eu4_harmony_core_world::MAX_PROVINCES + 1)? {
+                            if idler.addr() != 0 && p.id(m)? as u32 == id.get() {
+                                LOOK_AT_PROVINCE.call(m, [idler.addr(), p.addr()])?;
+                            }
+                        }
+                    }
+                    Ok(ApplyOutcome::Rebuild)
+                })
+                .ok_or("institution origin receiver unavailable")?,
+            }
+        }
+        Action::Local(change) => {
+            let change = *change;
+            Registration::Local {
+                _guard: local_actions::register(host, button, move |_, _| {
+                    PAGES.with_borrow_mut(|pages| {
+                        if let Some(page) = pages.get_mut(&kind).filter(|s| s.visible && s.root == host.addr() && s.actor == Some(actor)) {
+                            page.local.apply(change);
+                        }
+                    });
+                    Ok(ApplyOutcome::Rebuild)
+                })
+                .ok_or("country toggle receiver unavailable")?,
+            }
+        }
+    };
+    Ok(Receiver { action, _registration: registration })
+}
+
+fn key(query: Query) -> DemandKey {
+    DemandKey::new(DemandScope::Viewer, PureOperation::Development(query))
+}
+
+fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, pricing: Option<Pricing>) -> Result<()> {
+    if page == 0 || m.ptr(page)? != m.at(kind.class()) || BUSY.replace(true) {
+        return Ok(());
+    }
+    let _guard = Guard;
+    let generation = GENERATION.get();
+    let root = m.ptr(page + ROOT)?;
+    let actor = lease.root().viewer.seen_as();
+    let current =
+        || valid() && generation == GENERATION.get() && !lease.is_revoked() && m.ptr(page + ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
+    if root == 0 || !current() || m.ptr(root)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW) {
+        return Ok(());
+    }
+    let mut state = PAGES.with_borrow_mut(|p| p.remove(&kind)).unwrap_or_default();
+    if state.root != root || state.page != page {
+        state.hide(kind);
+        state = State { root, page, ..Default::default() };
+    }
+    if state.actor != Some(actor) {
+        state.hide(kind);
+        state.actor = Some(actor)
+    }
+    let first = !state.visible;
+    state.visible = true;
+    let result = (|| {
+        let widgets = WidgetPass::new(m, &current);
+        state.rows.begin();
+        let mut expenses = Vec::new();
+        if kind == Page::Economy {
+            let seed = first || pricing == Some(Pricing::Seed);
+            let settings = lease.player().economy_sliders;
+            expenses = project::maintenance(&widgets, &mut state, settings, seed)?;
+            let sample = Sample { controls: sliders::read_control_slots(m, page)?, sliders: sliders::read_slider_values(m, page)? };
+            if let Some(step) = pricing {
+                economy::price(m, page, step)?;
+            } else if !super::is_reconciling_l1_navigation() && !sliders::applying_writeback() {
+                for action in sample.projection(actor, state.sample) {
+                    super::preview(super::Selection { last: Page::Economy as usize, open: true }, action)?;
+                }
+            }
+            state.sample = Some(sample);
+            state.preview = (sample.controls.all_present() && sample.sliders != settings).then(|| sample.sliders.into());
+        }
+        let query = kind.query(&state);
+        DEMANDS.request(kind, lease.root(), key(query)).map_err(|e| format!("country demand failed: {e:?}"))?;
+        let Some(ResolvedDemand::Development(snapshot)) = DEMANDS.read(&kind, lease) else {
+            state.receivers.clear();
+            tooltips::retire_host(HostWindowId::from_addr(root));
+            widgets.refresh_scripted_host(root, actor, actor)?;
+            if widgets.changed.get() {
+                staged::bump_gui_reuse_epoch()
+            }
+            return Ok(());
+        };
+        let mut projection = project::Projection::new(&widgets, &mut state, actor);
+        match (kind, snapshot.as_ref()) {
+            (Page::Economy, Snapshot::Economy(b)) => projection.budget(b, &expenses)?,
+            (Page::Technology, Snapshot::Technology(t)) => projection.research(t)?,
+            (Page::Ideas, Snapshot::Ideas(i)) => projection.ideas(i)?,
+            _ => return Err("unexpected country page answer".into()),
+        }
+        projection.finish(kind, lease.sequence())?;
+        widgets.check()?;
+        if widgets.changed.get() {
+            staged::bump_gui_reuse_epoch()
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        state.receivers.clear();
+        tooltips::retire_host(HostWindowId::from_addr(root));
+    }
+    if current() {
+        PAGES.with_borrow_mut(|p| p.insert(kind, state));
+    } else {
+        state.hide(kind)
+    }
+    result
+}
+
+fn refresh(kind: Page, page: usize, pricing: Option<Pricing>) {
+    if !super::on_gui_thread() || BUSY.get() {
+        return;
+    }
+    let m = hooked_memory();
+    let _pass = GuiPassGuard::enter(&m, None);
+    super::with_active_lease(|lease| {
+        if let Err(error) = show(&m, kind, page, lease, &|| true, pricing) {
+            eu4_harmony_core_base::log_once!("drawing: country page refresh failed: {error}");
+        }
+    });
+    pass::invalidate_projection();
+}
+pub(super) fn pricing(page: usize, step: Pricing) {
+    refresh(Page::Economy, page, Some(step))
+}
+
+pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
+    if !super::uses_ordered_inputs() || !super::on_gui_thread() || BUSY.get() {
+        return valid();
+    }
+    let Ok(first) = super::pages(m, idler) else { return valid() };
+    for kind in [Page::Economy, Page::Technology, Page::Ideas] {
+        if !valid() {
+            return false;
+        }
+        let page = m.ptr(first + 8 * kind as usize).unwrap_or(0);
+        let root = if page != 0 && m.ptr(page) == Ok(m.at(kind.class())) { m.ptr(page + ROOT).unwrap_or(0) } else { 0 };
+        if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+            PAGES.with_borrow_mut(|pages| {
+                if let Some(state) = pages.get_mut(&kind) {
+                    state.hide(kind)
+                }
+            });
+            continue;
+        }
+        if let Err(error) = show(m, kind, page, lease, valid, None) {
+            eu4_harmony_core_base::log_once!("drawing: country projection failed: {error}");
+            return false;
+        }
+    }
     valid()
 }
 
-pub(super) fn reset() {}
+macro_rules! page_hook {
+    ($hook:ident, $kind:ident) => {
+        replace_hook! {
+            $hook(ctx) => {
+                if !super::uses_ordered_inputs() {
+                    return Replace::Original;
+                }
+                refresh(Page::$kind, ctx.rcx, None);
+                Replace::Return
+            }
+        }
+    };
+}
+page_hook!(TECH_ROWS, Technology);
+page_hook!(TECH_UPDATE, Technology);
+page_hook!(IDEA_ROWS, Ideas);
+page_hook!(IDEA_UPDATE, Ideas);
+
+// The tab-switch path calls the row updater directly a second time and
+// resolves the selected institution through the idler before opening.
+replace_hook! {
+    TECH_OPEN(ctx) => {
+        if !super::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        if super::on_gui_thread() {
+            let m = hooked_memory();
+            if let Ok(root) = m.ptr(ctx.rcx + ROOT) {
+                if root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0) {
+                    let live = || m.ptr(ctx.rcx + ROOT) == Ok(root);
+                    if WidgetPass::new(&m, &live).call(root, OPEN, &[root]).is_ok() {
+                        refresh(Page::Technology, ctx.rcx, None);
+                    }
+                }
+            }
+        }
+        Replace::Return
+    }
+}
+
+// A missing or expired published hover must not fall back to a live
+// country read. The native return buffer also includes placement flags.
+const EMPTY_TOOLTIP: GameFunction<1> = GameFunction::at(0x8daa0);
+macro_rules! hover_hook {
+    ($hook:ident) => {
+        replace_hook! {
+            $hook(ctx) => {
+                if !super::uses_ordered_inputs() {
+                    return Replace::Original;
+                }
+                let m = hooked_memory();
+                let _ = EMPTY_TOOLTIP.call(&m, [ctx.rdx]);
+                ctx.rax = ctx.rdx;
+                Replace::Return
+            }
+        }
+    };
+}
+hover_hook!(TECH_HOVER);
+hover_hook!(IDEA_HOVER);
+hover_hook!(ECONOMY_HOVER);
+
+pub(super) fn points() -> Vec<Point> {
+    let mut p = vec![
+        Point::keep(
+            EMPTY_TOOLTIP,
+            "33 c0 48 c7 41 18 0f 00 00 00 48 89 01 48 89 41 10 48 89 41 20 48 89 41 30 48 89 41 44 48 8b c1 48 c7 41 38 0f 00 00 00 c7 41 40 01 00 00 01 c3",
+            "Initialize an empty page tooltip",
+        ),
+        Point::keep(0x10146deusize, "48 8d 05 4b a1 d3 00 48 89 07", "Technology page class").uses(&[TECHNOLOGY]),
+        Point::keep(0xfa631cusize, "48 8d 05 75 0b da 00 48 89 06", "Ideas page class").uses(&[IDEAS]),
+        Point::keep(0x1015105usize, "ff 90 80 02 00 00", "Show technology on tab switch").uses(&[OPEN]),
+    ];
+    for (class, slot, rva, bytes, description, hook) in [
+        (TECHNOLOGY, 0x20, 0x1015000usize, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40", "Open technology from another tab", &TECH_OPEN),
+        (TECHNOLOGY, 0x48, 0x10161a0, "40 53 48 83 ec 40 48 8b 89 a0 00 00 00 48 8b 01", "Refresh technology rows", &TECH_ROWS),
+        (TECHNOLOGY, 0x50, 0x1015e50, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "Update technology", &TECH_UPDATE),
+        (IDEAS, 0x48, 0xfa8060, "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57", "Refresh idea groups", &IDEA_ROWS),
+        (IDEAS, 0x50, 0xfa6b90, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "Update idea groups", &IDEA_UPDATE),
+        (TECHNOLOGY, 0x60, 0x1016390, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54", "Technology hover", &TECH_HOVER),
+        (IDEAS, 0x60, 0xfa8b40, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "Ideas hover", &IDEA_HOVER),
+        (economy::CLASS, 0x60, 0xec1aa0, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54", "Economy hover", &ECONOMY_HOVER),
+    ] {
+        p.push(Point::method(class, slot, rva, description));
+        p.push(Point::replace_hook(rva, bytes, description, hook));
+    }
+    p.extend(rows::points());
+    p.extend(icons::points());
+    p.extend(callbacks::points());
+    p.extend(chart::points());
+    p
+}
+
+#[cfg(test)]
+mod tests;

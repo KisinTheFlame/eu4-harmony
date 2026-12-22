@@ -16,7 +16,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{gui::classes, Country, GuiButton, GuiElement, GuiWindow},
+    objects::{gui::classes, GuiButton, GuiElement, GuiWindow},
     points::{GameFunction, Point},
     speed_up,
 };
@@ -27,18 +27,7 @@ pub(super) const CLASS: usize = 0x1d38d68;
 const MAINTENANCE: GameFunction<1> = GameFunction::at(0xeb7840);
 const ROWS: GameFunction<1> = GameFunction::at(0xeb7cb0);
 const BALANCE: GameFunction<1> = GameFunction::at(0xeb4280);
-/// Native helper called at `0xec068e`; invoked *only* when `drawing-thread` is
-/// disabled (`speed_up::game_path(&SPEED_UP)`) for unmodified reference runs.
-const NATIVE_READ_COUNTRY_WAR_TAXES: GameFunction<1> = GameFunction::at(0x33ce40);
 const PAGE_WAR_TAXES_INVERSE: usize = 0x5f4;
-
-const ROW_WAR_TAXES_SITE: usize = 0xec068e;
-const ROW_WAR_TAXES_NATIVE: usize = 0xec0696;
-const ROW_WAR_TAXES_SKIP: usize = 0xec06dc;
-
-const BALANCE_WAR_TAXES_SITE: usize = 0xeb476b;
-const BALANCE_WAR_TAXES_CONTINUE: usize = 0xeb477e;
-const BALANCE_WAR_TAXES_REFRESH: usize = 0xeb47a3;
 
 static WAR_TAXES_REPLACEMENTS: AtomicU64 = AtomicU64::new(0);
 
@@ -60,24 +49,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xeb3d09, "e8 32 3b 00 00 48 8b 03 48 8b cb ff 50 48 48 8b 03 48 8b cb ff 50 50", "economy updates before opening"),
         Point::method(CLASS, 0x48, ROWS.rva(), "economy page refresh"),
         Point::method(CLASS, 0x50, BALANCE.rva(), "economy page update"),
-        Point::observe(MAINTENANCE, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 70", "seed maintenance costs", 1, None, Some(seeded)),
-        Point::observe(
-            ROWS,
-            "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 38 c6 ff ff",
-            "refresh the economy rows and controls",
-            1,
-            None,
-            Some(rows_refreshed),
-        ),
-        Point::observe(BALANCE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "update the economy balance and loans", 1, Some(updating_balance), None),
-        Point::keep(NATIVE_READ_COUNTRY_WAR_TAXES, "0f b6 81 08 0d 00 00 c3", "country war taxes for the economy page").uses(&[Country::WAR_TAXES]),
-        Point::mid_hook(ROW_WAR_TAXES_SITE, "49 8b cd e8 aa c7 47 ff", "economy row refresh war taxes projection", &ROW_WAR_TAXES_HOOK),
-        Point::keep(ROW_WAR_TAXES_NATIVE, "8b df 84 c0 0f 95 c3", "native war taxes frame computation after country read"),
-        Point::keep(ROW_WAR_TAXES_SKIP, "33 d2 49 8b cd", "resume economy row refresh after war taxes"),
-        Point::mid_hook(BALANCE_WAR_TAXES_SITE, "41 80 bf 08 0d 00 00 00", "economy balance war taxes inverse cache check", &BALANCE_WAR_TAXES_HOOK)
-            .uses(&[Country::WAR_TAXES]),
-        Point::keep(BALANCE_WAR_TAXES_CONTINUE, "41 8b 87 d4 0b 00 00", "resume economy balance checks after war taxes"),
-        Point::keep(BALANCE_WAR_TAXES_REFRESH, "48 8b 06 48 8b ce ff 50 48", "economy balance triggers row refresh on state mismatch"),
+        Point::replace_hook(MAINTENANCE.rva(), "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 70", "Seed the economy page", &SEED),
+        Point::replace_hook(ROWS.rva(), "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 38 c6 ff ff", "Refresh economy rows", &REFRESH),
+        Point::replace_hook(BALANCE.rva(), "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "Update economy balance", &UPDATE),
     ]
 }
 
@@ -120,24 +94,61 @@ fn recreated(call: &mut Call) {
     observe_preview(call, |_, _, _| Ok(EconomyPricingAction::PageRecreated));
 }
 
-fn seeded(call: &mut Call) {
-    observe_preview(call, |_, _, root| Ok(EconomyPricingAction::SeedFromCountrySettings { actor: root.viewer.seen_as() }));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pricing {
+    Seed,
+    Rows,
+    Balance,
 }
 
-fn rows_refreshed(call: &mut Call) {
-    observe_preview(call, |m, page, root| {
-        Ok(EconomyPricingAction::RowRefresh { actor: root.viewer.seen_as(), sliders: sliders::read_slider_values(m, page)? })
-    });
+fn sample(m: &Memory, page: usize, root: PublicationRoot, kind: Pricing) -> Result<EconomyPricingAction> {
+    let actor = root.viewer.seen_as();
+    Ok(match kind {
+        Pricing::Seed => EconomyPricingAction::SeedFromCountrySettings { actor },
+        Pricing::Rows => EconomyPricingAction::RowRefresh { actor, sliders: sliders::read_slider_values(m, page)? },
+        Pricing::Balance => {
+            EconomyPricingAction::BalanceUpdate { actor, controls: sliders::read_control_slots(m, page)?, sliders: sliders::read_slider_values(m, page)? }
+        }
+    })
+}
+pub(super) fn price(m: &Memory, page: usize, kind: Pricing) -> Result<()> {
+    if sliders::applying_writeback() || is_reconciling_l1_navigation() {
+        return Ok(());
+    }
+    if let Some(root) = pass::input_root() {
+        submit_preview(m, sample(m, page, root, kind)?)?
+    }
+    Ok(())
 }
 
-fn updating_balance(call: &mut Call) {
-    observe_preview(call, |m, page, root| {
-        let controls = sliders::read_control_slots(m, page)?;
-        // The simulation evaluates the ten-slot guard before pricing.
-        let sliders = sliders::read_slider_values(m, page)?;
-        Ok(EconomyPricingAction::BalanceUpdate { actor: root.viewer.seen_as(), controls, sliders })
-    });
+macro_rules! pricing_hook {
+    ($hook:ident,$observe:ident,$kind:ident) => {
+        #[cfg(test)]
+        fn $observe(call: &mut Call) {
+            observe_preview(call, |m, page, root| sample(m, page, root, Pricing::$kind))
+        }
+        eu4_harmony_core_native::replace_hook! {
+            $hook(ctx) => {
+                if !super::uses_ordered_inputs() {
+                    return Replace::Original;
+                }
+                if super::on_gui_thread() && !sliders::applying_writeback() && !is_reconciling_l1_navigation() {
+                    let m = eu4_harmony_core_native::hooked_memory();
+                    let _pass = GuiPassGuard::enter(&m, None);
+                    let kind = Pricing::$kind;
+                    super::development::pricing(ctx.rcx, kind);
+                    if kind == Pricing::Rows || kind == Pricing::Balance && balance_needs_rows(&m, ctx.rcx, 0) {
+                        project_row(&m, ctx.rcx);
+                    }
+                }
+                Replace::Return
+            }
+        }
+    };
 }
+pricing_hook!(SEED, seeded, Seed);
+pricing_hook!(REFRESH, rows_refreshed, Rows);
+pricing_hook!(UPDATE, updating_balance, Balance);
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
     if !super::uses_ordered_inputs() || lease.is_revoked() {
@@ -208,46 +219,17 @@ fn live_war_button(m: &Memory, host: HostWindowId, owner: DisplayedObjectId) -> 
         && active_war_taxes_snapshot().is_some_and(|s| m.i32(button + GuiButton::FRAME) == Ok(s.frame.raw())))
 }
 
-mid_hook! {
-    ROW_WAR_TAXES_HOOK(ctx) -> Native = ROW_WAR_TAXES_NATIVE, Skip = ROW_WAR_TAXES_SKIP => {
-        let m = eu4_harmony_core_native::hooked_memory();
-        if !super::uses_ordered_inputs() {
-            ctx.rcx = ctx.r13;
-            ctx.rax = NATIVE_READ_COUNTRY_WAR_TAXES.call(&m, [ctx.r13]).unwrap_or(0);
-            return Exit::Native;
-        }
-        project_row(&m, ctx.r15);
-        Exit::Skip
-    }
-}
-
 fn project_row(m: &Memory, page: usize) {
     let _pass = GuiPassGuard::enter(m, None);
     if let Some(snapshot) = active_war_taxes_snapshot() {
-        if let Ok(root) = m.ptr(page + ROOT) {
+        if let Ok(root) = live_root(m, page) {
             let _ = project(m, page, root, &snapshot);
         }
     }
 }
-
-mid_hook! {
-    BALANCE_WAR_TAXES_HOOK(ctx) -> Continue = BALANCE_WAR_TAXES_CONTINUE, Refresh = BALANCE_WAR_TAXES_REFRESH => {
-        let m = eu4_harmony_core_native::hooked_memory();
-        if balance_needs_rows(&m, ctx.rsi, ctx.r15) { Exit::Refresh } else { Exit::Continue }
-    }
+fn balance_needs_rows(m: &Memory, page: usize, _country: usize) -> bool {
+    let _pass = GuiPassGuard::enter(m, None);
+    active_war_taxes_snapshot().is_some_and(|s| m.u8(page + PAGE_WAR_TAXES_INVERSE) != Ok(u8::from(!s.raised)))
 }
-
-fn balance_needs_rows(m: &Memory, page: usize, country: usize) -> bool {
-    let inverse = if !super::uses_ordered_inputs() {
-        u8::from(m.u8(country + Country::WAR_TAXES).unwrap_or(0) == 0)
-    } else {
-        let _pass = GuiPassGuard::enter(m, None);
-        let Some(snapshot) = active_war_taxes_snapshot() else { return false };
-        record_war_taxes_replacement();
-        u8::from(!snapshot.raised)
-    };
-    m.u8(page + PAGE_WAR_TAXES_INVERSE) != Ok(inverse)
-}
-
 #[cfg(test)]
 mod tests;

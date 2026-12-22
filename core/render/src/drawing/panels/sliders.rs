@@ -33,8 +33,13 @@ pub const LISTENER_STEP_DOWN: usize = 0xd8;
 pub const LISTENER_STEP_UP: usize = 0xe0;
 pub const LISTENER_RELEASE_OR_TRACK: usize = 0xf0;
 
+const FIND_SLIDER: usize = 0x128;
+const SUBSCRIBE: usize = 8;
+const LISTENER: usize = 0xc0;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xebc9f3usize, "48 8b 99 28 01 00 00", "Find the slider in its list row").uses(&[FIND_SLIDER]),
+        Point::keep(0xebca79usize, "4c 8b 40 08 49 8d 97 c0 00 00 00 41 ff d0", "Connect the maintenance listener").uses(&[SUBSCRIBE, LISTENER]),
         Point::method(super::economy::CLASS, 0x38, 0xeb3e50, "economy page maintenance commit on leave"),
         Point::keep(0xeb3e50usize, "e9 0b 00 00 00", "economy slider maintenance commit thunk"),
         Point::replace_hook(0xeb3e60usize, "40 53 55 56 57 41 56 48 83 ec 50 0f 29 74 24 40", "post economy maintenance settings in native order", &COMMIT),
@@ -111,6 +116,33 @@ pub(super) fn read_control_slots(m: &Memory, page: usize) -> Result<EconomyContr
         corruption_slider: m.ptr(page + CORRUPTION_SLIDER)? != 0,
         corruption_text: m.ptr(page + CORRUPTION_VALUE)? != 0,
     })
+}
+
+/// A slider and its preceding value row are separate list entries. The
+/// page owns the ten slots used by the native commit and writeback paths.
+pub(super) fn install(pass: &super::widgets::WidgetPass, page: usize, slot: usize, window: usize, value: usize) -> Result<()> {
+    let slider = eu4_harmony_core_native::game_string::with_string(pass.m, b"slider", |at| pass.call(window, FIND_SLIDER, &[window, at]))?;
+    if slider != 0 {
+        let sub = slider + SLIDER_VALUE_SUBOBJECT;
+        pass.call(sub, SUBSCRIBE, &[sub, page + LISTENER])?;
+    }
+    pass.m.write(page + slot, &slider.to_le_bytes())?;
+    pass.m.write(page + slot + 8, &value.to_le_bytes())
+}
+
+pub(super) fn seed(pass: &super::widgets::WidgetPass, page: usize, s: EconomySliders) -> Result<()> {
+    let _guard = WritebackGuard(APPLYING_SLIDER_WRITEBACK.replace(true));
+    for (slot, setting) in [
+        (COLONIAL_SLIDER, s.colonies),
+        (MISSIONARY_SLIDER, s.missionaries),
+        (CORRUPTION_SLIDER, s.corruption),
+        (LAND_SLIDER, s.armies),
+        (NAVAL_SLIDER, s.fleets),
+    ] {
+        pass.check()?;
+        set_value(pass.m, page, slot, setting)?;
+    }
+    pass.check()
 }
 
 fn value(m: &Memory, slider: usize) -> Result<Permille> {
@@ -201,6 +233,21 @@ pub(super) fn commit(m: &Memory, page: usize) -> std::result::Result<Vec<BusTick
     }
 }
 
+fn set_value(m: &Memory, page: usize, offset: usize, setting: Permille) -> Result<()> {
+    let slider = m.ptr(page + offset)?;
+    if slider != 0 {
+        let subobject = slider + SLIDER_VALUE_SUBOBJECT;
+        let method = m.vslot(subobject, SLIDER_SET_VALUE_SLOT)?;
+        if method == 0 {
+            return Err("missing economy slider setter".into());
+        }
+        let setter: unsafe extern "C" fn(usize, f32, u8, u8) = unsafe { std::mem::transmute(method) };
+        unsafe { setter(subobject, setting.raw() as f32 / 1000.0, 0, 1) };
+        staged::bump_gui_reuse_epoch();
+    }
+    Ok(())
+}
+
 /// The simulation already checked the actor. Native commands update any
 /// existing slider even on a closed page and even when the setting was clamped.
 pub(super) fn writeback(m: &Memory, idler: usize, wb: EconomySliderWriteback) -> Result<()> {
@@ -212,20 +259,7 @@ pub(super) fn writeback(m: &Memory, idler: usize, wb: EconomySliderWriteback) ->
         return Ok(());
     }
     let _guard = WritebackGuard(APPLYING_SLIDER_WRITEBACK.replace(true));
-    let set = |offset, setting: Permille| -> Result<()> {
-        let slider = m.ptr(page + offset)?;
-        if slider != 0 {
-            let subobject = slider + SLIDER_VALUE_SUBOBJECT;
-            let method = m.vslot(subobject, SLIDER_SET_VALUE_SLOT)?;
-            if method == 0 {
-                return Err("missing economy slider setter".into());
-            }
-            let setter: unsafe extern "C" fn(usize, f32, u8, u8) = unsafe { std::mem::transmute(method) };
-            unsafe { setter(subobject, setting.raw() as f32 / 1000.0, 0, 1) };
-            staged::bump_gui_reuse_epoch();
-        }
-        Ok(())
-    };
+    let set = |offset, setting| set_value(m, page, offset, setting);
     match wb {
         EconomySliderWriteback::Colonial { permille, .. } => set(COLONIAL_SLIDER, permille),
         EconomySliderWriteback::RootOutCorruption { permille, .. } => set(CORRUPTION_SLIDER, permille),
