@@ -55,6 +55,20 @@ pub(super) fn query(index: u32, current: Option<Query>) -> Option<Query> {
     let active = *Tab::ALL.get(index as usize)?;
     Some(current.filter(|q| tab(*q) == Some(active)).unwrap_or(Query::Tab(active)))
 }
+
+pub(super) fn map_tool(query: Query) -> bool {
+    matches!(
+        query,
+        Query::Tab(Tab::Cores | Tab::Missionaries | Tab::Culture)
+            | Query::Culture(_)
+            | Query::MissionariesWithSubjects
+            | Query::Recruit(_)
+            | Query::Building(_)
+            | Query::BuildingWithSubjects(_)
+            | Query::Hire(_)
+            | Query::Train(_)
+    )
+}
 // The ledger and builder have separate hosts. Each province list keeps
 // its own checkboxes as the player switches tools.
 const BUILD_SUBJECTS: u16 = 1;
@@ -266,7 +280,7 @@ fn content(p: &mut Pass, host: &mut Host, list: usize, active: Tab, rows: &[Row]
             let Some(button) = p.w.button(root, name)? else { continue };
             let key = DisplayedObjectId::from_addr(button.0);
             p.w.enabled(button, choice.order.is_some())?;
-            if matches!(active, Tab::Cores | Tab::Missionaries | Tab::Culture) {
+            if host.query.is_some_and(map_tool) {
                 host.targets.insert(row.province.get(), key);
             }
             if !choice.tooltip.is_empty() || !choice.delayed.is_empty() {
@@ -278,9 +292,6 @@ fn content(p: &mut Pass, host: &mut Host, list: usize, active: Tab, rows: &[Row]
                 p.tips.insert(key, tip);
             }
             if let Some(cmd) = &choice.order {
-                if matches!(host.query, Some(Query::Recruit(_) | Query::Building(_) | Query::Hire(_) | Query::Train(_))) {
-                    host.targets.insert(row.province.get(), key);
-                }
                 p.wanted.insert(key, Intent::Order(p.actor, cmd.clone()));
             }
         }

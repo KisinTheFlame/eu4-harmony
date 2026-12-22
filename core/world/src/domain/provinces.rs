@@ -1,14 +1,18 @@
 //! The GUI supplies only a selection key. Resolve it in the current world
 //! and publish values and orders with the exact same province identity.
 mod actions;
+pub(super) use actions::DEVELOP;
 mod charter;
 mod civic;
+pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
 mod details;
+pub(super) use details::ENACT;
 mod geography;
 mod hover;
 mod reads;
 mod state;
+pub(super) use state::PRICE;
 mod trade;
 
 use super::{foreign::merchants, ProvinceId};
@@ -92,6 +96,7 @@ impl Query {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
+    CapitalName,
     Area,
     Region,
     Tax,

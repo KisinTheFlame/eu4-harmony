@@ -1,5 +1,15 @@
 use super::*;
+use crate::drawing::{
+    icons::province::{MARKERS, MARKER_COUNT, MARKER_SIZE},
+    interaction::PROVINCE_SELECTABLE,
+    publication::{ProvinceId, PublishedProvinces},
+    Application,
+};
 use eu4_harmony_core_native::{hooked_memory, mid_hook, replace_hook};
+use eu4_harmony_core_world::domain::builders::{Choice, Confirmation};
+
+const CONSTRUCTION_MARKER: usize = 0x800;
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x81bec8, "49 89 86 00 11 00 00", "Install construction window").uses(&[MACRO]),
@@ -19,6 +29,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x118c190, "48 89 5c 24 10 48 89 74 24 18", "Ledger page refresh", &REFRESH),
         Point::mid_hook(0x828a63, "4c 8b c2 48 8b d7", "Pick a construction destination", &PICK),
         Point::keep(0x828a69, "e8 82 ec 99 00", "Apply the construction tool"),
+        Point::keep(0x10a4b0c, "49 8b 46 70 48 05 00 08 00 00 48 03 c6", "Pick the province construction marker").uses(&[MARKERS, CONSTRUCTION_MARKER]),
     ]
 }
 fn show(m: &Memory, owner: usize, index: u32) -> Result<()> {
@@ -218,18 +229,104 @@ replace_hook! {MAP_HELP(ctx)=>{
     if ctx.rdx!=0{let _=map_help(&hooked_memory(),ctx.rcx,ctx.rdx);}
     Replace::Return
 }}
-fn pick(m: &Memory, idler: usize, owner: usize) -> Result<bool> {
-    if !HOSTS.with_borrow(|hosts| {
-        matches!(hosts.get(&Kind::Builder).and_then(|h| h.query), Some(Query::Recruit(_) | Query::Building(_) | Query::Hire(_) | Query::Train(_)))
-    }) {
+// Resolve both selectable kinds by address arithmetic. Neither the event
+// reference nor the province at the published origin is dereferenced.
+fn marker_id(selectable: usize, base: usize, count: usize) -> Option<ProvinceId> {
+    let offset = selectable.checked_sub(base)?.checked_sub(CONSTRUCTION_MARKER)?;
+    let index = offset / MARKER_SIZE;
+    if base == 0 || !offset.is_multiple_of(MARKER_SIZE) || index >= count {
+        return None;
+    }
+    ProvinceId::new(u32::try_from(index).ok()?)
+}
+
+fn event_province(m: &Memory, provinces: &PublishedProvinces, selectable: usize) -> Result<Option<ProvinceId>> {
+    let Some(reference) = selectable.checked_sub(PROVINCE_SELECTABLE) else { return Ok(None) };
+    if let Some(id) = provinces.identify(reference) {
+        return Ok(Some(id));
+    }
+    let Some(app) = Application::current(m)? else { return Ok(None) };
+    let Some(map) = app.map(m)? else { return Ok(None) };
+    Ok(marker_id(selectable, m.ptr(map.addr() + MARKERS)?, m.u32(map.addr() + MARKER_COUNT)? as usize).filter(|&id| provinces.get(id).is_some()))
+}
+
+fn confirmation(m: &Memory, request: Confirmation<'_>, row: &Row, choice: &Choice) -> Result<panels::map_prompts::DialogText> {
+    let mut culture = Vec::new();
+    let (title, description, price) = match request {
+        Confirmation::Core => (
+            c"CONFIRMAKECORE",
+            if row.territory { c"CONFIRMAKETERRITORIALCORETEXT" } else { c"CONFIRMAKECORETEXT" },
+            Some((c"CONFIRMAKECORECOST", c"MON_ADM_LONG")),
+        ),
+        Confirmation::Missionary { recall: false } => (c"CONFIRMMISSIONTITLE", c"CONFIRMMISSIONTEXT", None),
+        Confirmation::Missionary { recall: true } => (c"CONFIRMCANCELMISSIONTITLE", c"CONFIRMCANCELMISSIONTEXT", None),
+        Confirmation::Culture(key) => {
+            let name = CString::new(key.as_bytes()).map_err(|_| "invalid culture key")?;
+            culture = game_string::localized(m, name.as_ptr() as usize)?;
+            (c"CONFIRMCHANGECULTURE", c"CONFIRMCHANGECULTURETEXT", Some((c"CONFIRMCHANGECULTURECOST", c"MON_DIP_LONG")))
+        }
+    };
+    let title = game_string::localized(m, title.as_ptr() as usize)?;
+    let mut body = game_string::localized_with(m, description.as_ptr() as usize, &[(c"PROV", row.name.as_bytes()), (c"CULTURE", &culture)])?;
+    if let Some((key, power)) = price {
+        let kind = game_string::localized(m, power.as_ptr() as usize)?;
+        body.push(b'\n');
+        body.extend(game_string::localized_with(m, key.as_ptr() as usize, &[(c"COST", choice.cost.to_string().as_bytes()), (c"TYPE", &kind)])?);
+    }
+    if !choice.delayed.is_empty() && !matches!(request, Confirmation::Missionary { recall: true }) {
+        body.push(b'\n');
+        body.extend_from_slice(choice.delayed.as_bytes());
+    }
+    Ok(panels::map_prompts::DialogText { title, body })
+}
+
+// The native selectable and staged terrain click converge on the same
+// published row. A confirmation keeps the chosen order through resorting.
+pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
+    let target = HOSTS.with_borrow(|hosts| {
+        let host = hosts.get(&Kind::Builder)?;
+        let query = host.query.filter(|&q| construction::map_tool(q))?;
+        if !host.context.same_context(&lease.root())
+            || m.ptr(idler + MACRO) != Ok(host.owner)
+            || m.ptr(host.owner + Kind::Builder.root()) != Ok(host.root.addr())
+            || m.u8(host.root.addr() + GuiWindow::OPEN) != Ok(1)
+            || m.u32(host.owner + TAB) != Ok(construction::tab(query)? as u32)
+        {
+            return None;
+        }
+        let ResolvedDemand::Builders(snapshot) = DEMANDS.read(&Kind::Builder, lease)? else { return None };
+        let Snapshot::Provinces(rows) = snapshot.as_ref() else { return None };
+        let row = rows.get(*host.province_rows.get(&id.get())?).filter(|row| row.province == id)?;
+        let choice = row.choices.first()?;
+        let button = *host.targets.get(&id.get())?;
+        if let Some(order) = choice.order.as_ref() {
+            let Intent::Order(actor, displayed) = &host.bindings.get(&button)?.intent else { return None };
+            if displayed != order || Some(*actor) != lease.root().viewer.acting_country() {
+                return None;
+            }
+        }
+        Some((button, row, choice))
+    });
+    let Some((button, row, choice)) = target else { return Ok(false) };
+    let Some(order) = choice.order.as_ref() else { return Ok(true) };
+    if let Some(request) = order.confirmation() {
+        let text = confirmation(m, request, row, choice)?;
+        panels::map_prompts::construction(m, idler, lease.root(), order.clone(), text)?;
+    } else if let Some(action) = panels::actions::published(button) {
+        action.submit_receiver(m, button, None, idler);
+    }
+    Ok(true)
+}
+
+fn pick(m: &Memory, idler: usize, owner: usize, selectable: usize) -> Result<bool> {
+    if !panels::on_gui_thread() || idler == 0 || owner == 0 || m.ptr(idler + MACRO)? != owner {
         return Ok(false);
     }
-    let Some(button) = destination(m, idler, owner)? else { return Ok(false) };
-    if let Some(action) = panels::actions::published(button) {
-        action.submit_receiver(m, button, None, idler);
-        return Ok(true);
-    }
-    Ok(false)
+    panels::with_active_lease(|lease| {
+        let Some(id) = event_province(m, lease.provinces(), selectable)? else { return Ok(false) };
+        pick_province(m, idler, lease, id)
+    })
+    .unwrap_or(Ok(false))
 }
 mid_hook! {PICK(ctx)->Native=0x828a69,Local=0x828a6e=>{
     if !panels::uses_ordered_inputs(){
@@ -238,6 +335,54 @@ mid_hook! {PICK(ctx)->Native=0x828a69,Local=0x828a6e=>{
         return Exit::Native
     }
     let m=hooked_memory();
-    if ctx.rdx!=0&&pick(&m,ctx.r14,ctx.rcx)==Ok(true){let _=m.write(ctx.rdx,&[1]);}
+    if ctx.rdx!=0&&pick(&m,ctx.r14,ctx.rcx,ctx.rdi)==Ok(true){let _=m.write(ctx.rdx,&[1]);}
     Exit::Local
 }}
+
+#[cfg(test)]
+#[test]
+fn event_matches_the_published_province_or_its_marker_without_reading_the_cursor() {
+    use crate::drawing::publication::{ContentKey, ProvinceStateFlags, ProvinceSummary, ProvinceVisibility, Revision, SessionId, Viewer};
+    use eu4_harmony_core_native::{
+        objects::{application::globals::APP, Province},
+        test_image::{Image, Object},
+    };
+    use eu4_harmony_core_world::ProvinceArray;
+    let _guard = panels::test_publication_lock();
+    let bus = panels::world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+    let array = ProvinceArray { first: 0x10000, count: 5 };
+    let id = ProvinceId::new(3).unwrap();
+    bus.publish_initial(Revision::new(1), |builder| {
+        builder.fill_provinces([ProvinceSummary {
+            id,
+            owner: None,
+            controller: None,
+            base_tax_milli: 0,
+            base_production_milli: 0,
+            base_manpower_milli: 0,
+            culture: ContentKey::new("english").unwrap(),
+            state_flags: ProvinceStateFlags::from_bits(0),
+            visibility: ProvinceVisibility::Visible,
+        }])?;
+        builder.bind_provinces(array);
+        Ok(())
+    })
+    .unwrap();
+    let lease = bus.acquire().unwrap();
+    let image = Image::new();
+    let base = 0x20000;
+    let map = Object::new(0x100).u64(MARKERS, base as u64).u32(MARKER_COUNT, 5);
+    let app = Object::new(0x400).u64(Application::MAP, map.at() as u64);
+    image.u64(APP, app.at() as u64);
+    let resolve = |selectable| event_province(image.memory(), lease.provinces(), selectable).unwrap();
+    let event = array.first + 3 * Province::SIZE + PROVINCE_SELECTABLE;
+    assert_eq!(resolve(event), Some(id));
+    assert_eq!(resolve(event + 1), None);
+    assert_eq!(resolve(event - Province::SIZE), None);
+    let marker = base + 3 * MARKER_SIZE + CONSTRUCTION_MARKER;
+    assert_eq!(resolve(marker), Some(id));
+    assert_eq!(resolve(marker + 1), None);
+    assert_eq!(resolve(marker - MARKER_SIZE), None);
+    assert_eq!(resolve(0), None);
+}

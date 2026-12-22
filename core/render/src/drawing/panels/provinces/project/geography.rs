@@ -4,7 +4,7 @@ use eu4_harmony_core_native::game_heap;
 const TERRAIN_NAME: usize = 0x2b8;
 const SET_TERRAIN: usize = 0x2b0;
 const PROVINCE_IMAGE_DIMENSIONS: usize = 0x488;
-const IMAGE_SIZE: usize = 0x220;
+use crate::drawing::panels::widgets::IMAGE_SIZE;
 const SET_TEXTURE: usize = 0x2a8;
 const RESET_TEXTURE: usize = 0x168;
 static LOOKUP: CheckedCall<2> = CheckedCall::direct(0x1347e68, "e8 13 77 19 00", "resolve terrain sprite");

@@ -231,6 +231,12 @@ fn owned(p: &Publication, u: &PublishedMapUnit) -> bool {
     Some(u.owner) == p.player().actor_country && u.selectable && (!u.embarked || u.next_path_province.is_some())
 }
 impl MapInput {
+    fn selection_changed(&mut self) {
+        self.last_group = None;
+        self.right = None;
+        self.dirty = true;
+    }
+
     fn context(&mut self, root: PublicationRoot) {
         if self.root.is_some_and(|old| !old.same_context(&root)) {
             *self = Self { dirty: true, ..Self::default() };
@@ -269,8 +275,7 @@ impl MapInput {
         }
     }
     fn select(&mut self, units: &[&PublishedMapUnit], hits: &HashSet<MapUnitId>, province: Option<ProvinceId>, drag: bool, mods: MapModifiers) {
-        self.last_group = None;
-        self.dirty = true;
+        self.selection_changed();
         let selected = &mut self.selected;
         let current = selected.units.first().copied();
         let kind = if mods.ctrl {
@@ -506,6 +511,11 @@ fn map_mouse_with(
             None => return Ok(true),
         };
         let province = if drag { None } else { picking::province(m, idler, pos)? };
+        if let Some(id) = province.filter(|_| hits.is_empty()) {
+            if panels::pick_province(m, idler, lease, id)? {
+                return Ok(true);
+            }
+        }
         let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
         MAP_INPUT.with_borrow_mut(|s| s.select(&live, &hits, province, drag, mods));
         Ok(true)
@@ -524,9 +534,7 @@ pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool
         let active = s.left.take().is_some() || !s.selected.units.is_empty() || s.selected.province.is_some() || (native && !s.dirty);
         if active {
             s.selected = Selection::default();
-            s.last_group = None;
-            s.right = None;
-            s.dirty = true;
+            s.selection_changed();
         }
         active
     });
@@ -536,7 +544,50 @@ pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool
     Ok(active)
 }
 
-const PROVINCE_SELECTABLE: usize = 0x10;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UnitSelection {
+    Select(MapUnitId),
+    Remove(MapUnitId),
+}
+
+impl UnitSelection {
+    pub(super) fn apply(self, units: &mut Vec<MapUnitId>) -> bool {
+        let (Self::Select(id) | Self::Remove(id)) = self;
+        if !units.contains(&id) {
+            return false;
+        }
+        match self {
+            Self::Select(_) => units.retain(|&u| u == id),
+            Self::Remove(_) => units.retain(|&u| u != id),
+        }
+        true
+    }
+}
+
+/// A card can narrow the current selection, never restore an old one.
+pub(super) fn edit_map_units(change: UnitSelection) -> bool {
+    panels::with_active_lease(|lease| {
+        MAP_INPUT.with_borrow_mut(|state| {
+            state.reconcile(lease.publication());
+            if !change.apply(&mut state.selected.units) {
+                return false;
+            }
+            state.selection_changed();
+            true
+        })
+    })
+    .unwrap_or(false)
+}
+
+pub(super) fn select_map_province(root: PublicationRoot, province: ProvinceId) {
+    MAP_INPUT.with_borrow_mut(|state| {
+        state.context(root);
+        state.selected = Selection { province: Some(province), units: Vec::new() };
+        state.selection_changed();
+    });
+}
+
+pub(super) const PROVINCE_SELECTABLE: usize = 0x10;
 
 fn native_unit(m: &Memory, unit: Unit) -> Result<Option<MapUnitId>> {
     let class = m.ptr(unit.addr())?;
@@ -639,7 +690,7 @@ pub(super) fn map_points() -> Vec<Point> {
     vec![
         Point::keep(0xad093f, "c6 42 08 01", "selectable enters the selection").uses(&[Unit::SELECTED]),
         Point::keep(0xad0b80, "c6 47 08 00", "selectable leaves the selection").uses(&[Unit::SELECTED]),
-        Point::keep(0x83061f,"80 7b 18 00 75 32 48 8b 05 4c f8 b0 01 48 8b 88 00 1e 00 00 48 8b 01 ff 90 58 02 00 00 48 8b 05 35 f8 b0 01 48 8d 53 10 48 8b 88 00 1e 00 00 48 8b 01 ff 90 30 02 00 00","province selectable subobject").uses(&[PROVINCE_SELECTABLE]),
+        Point::keep(0x83061f,"80 7b 18 00 75 32 48 8b 05 4c f8 b0 01 48 8b 88 00 1e 00 00 48 8b 01 ff 90 58 02 00 00 48 8b 05 35 f8 b0 01 48 8d 53 10 48 8b 88 00 1e 00 00 48 8b 01 ff 90 30 02 00 00","province selectable subobject").uses(&[eu4_harmony_core_native::objects::Province::SELECTED, PROVINCE_SELECTABLE]),
         Point::keep(CLEAR, "40 53 48 83 ec 20 8b 41 10 48 8b d9 85 c0 7e 06", "clear native selection"),
         Point::keep(ADD, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "append a live selectable"),
         Point::keep(REFRESH, "48 89 5c 24 08 57 48 83 ec 20 4c 8b 81 58 01 00 00", "refresh selection windows"),
@@ -752,7 +803,7 @@ mod map_tests {
                 p.set_player(panels::PublishedPlayerState {
                     session_sender: OWNER,
                     actor_country: Some(OWNER),
-                    map_units: Box::new([army]),
+                    map_units: Box::new([army, unit(MapUnitKind::Army, 2, 5, 100)]),
                     ..Default::default()
                 })
                 .unwrap();
@@ -766,6 +817,37 @@ mod map_tests {
         });
         test(m, idler.at(), id);
         MAP_INPUT.take();
+    }
+
+    #[test]
+    fn unit_card_changes_replace_the_next_move_and_cancel_the_previous_press() {
+        with_selected_army(|m, idler, a| {
+            let b = MapUnitId { kind: MapUnitKind::Army, id: 2 };
+            let press = || map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, true, MapModifiers::default()).unwrap();
+            for (change, retained) in [(UnitSelection::Remove(b), a), (UnitSelection::Select(b), b)] {
+                MAP_INPUT.with_borrow_mut(|s| {
+                    s.selected.units = vec![a, b];
+                    s.dirty = false;
+                });
+                assert!(press());
+                assert!(!edit_map_units(UnitSelection::Remove(MapUnitId { kind: MapUnitKind::Navy, id: b.id })));
+                assert!(map_held(2));
+                assert!(edit_map_units(change));
+                assert!(!map_held(2));
+                assert!(map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
+                assert!(press());
+                MAP_INPUT.with_borrow(|s| {
+                    assert!(s.dirty);
+                    assert_eq!(s.right.as_deref(), Some([retained].as_slice()));
+                });
+            }
+            let province = ProvinceId::new(9).unwrap();
+            select_map_province(panels::ordered_root().unwrap(), province);
+            MAP_INPUT.with_borrow(|s| {
+                assert!(s.dirty && s.right.is_none() && s.selected.units.is_empty());
+                assert_eq!(s.selected.province, Some(province));
+            });
+        });
     }
 
     #[test]

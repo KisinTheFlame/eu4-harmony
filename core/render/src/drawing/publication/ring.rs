@@ -606,6 +606,14 @@ impl<'a> PublicationLease<'a> {
         Some(&self.get_demand(&handle.key)?.value)
     }
 
+    /// Wait only for a live registration newer than this publication. A
+    /// retired binding or a missing result in its own generation is final.
+    pub(in crate::drawing) fn awaiting_publication(&self, handle: &DemandHandle) -> bool {
+        self.root().same_context(&handle.context)
+            && !self.owner.accepts_demand(self.epoch, handle, self.demand_generation)
+            && self.owner.accepts_demand(self.epoch, handle, u64::MAX)
+    }
+
     pub fn publication(&self) -> &Publication {
         self.data.as_deref().expect("publication lease alive")
     }

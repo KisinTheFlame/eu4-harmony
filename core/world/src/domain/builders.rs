@@ -28,6 +28,7 @@ use eu4_harmony_core_native::{
 };
 pub use ledger::{Cell, Ledger, Line, Nation};
 pub use templates::{Composition, Template};
+pub(super) use templates::{ARMY_CLASS, NAVY_CLASS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -173,7 +174,23 @@ enum Action {
     Hire(CompanyId),
     Recruit { kind: u8, unit: GameText },
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Confirmation<'a> {
+    Core,
+    Missionary { recall: bool },
+    Culture(&'a GameText),
+}
+
 impl Command {
+    pub fn confirmation(&self) -> Option<Confirmation<'_>> {
+        match &self.action {
+            Action::Core => Some(Confirmation::Core),
+            Action::Missionary(recall) => Some(Confirmation::Missionary { recall: *recall }),
+            Action::Culture(key) => Some(Confirmation::Culture(key)),
+            _ => None,
+        }
+    }
+
     pub fn estate(actor: Tag, choice: &governance::Action) -> Option<Self> {
         choice.enabled.then(|| Self { actor, owner: actor, province: None, action: Action::Estate(choice.command.clone()) })
     }

@@ -1,4 +1,4 @@
-//! Movement dialogs own values until the last native callback copy is destroyed.
+//! Map confirmations retain owned orders until the last native copy is destroyed.
 use super::*;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap;
@@ -40,6 +40,7 @@ pub(in crate::drawing) fn submit(
 enum Prompt {
     Mission(MissionCancelPrompt),
     Transport(AutoTransportPrompt),
+    Construction(Tag, Box<eu4_harmony_core_world::domain::builders::Command>),
 }
 
 impl Prompt {
@@ -47,6 +48,7 @@ impl Prompt {
         let actor = match self {
             Self::Mission(p) => p.actor,
             Self::Transport(p) => p.actor,
+            Self::Construction(actor, _) => *actor,
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
     }
@@ -55,6 +57,9 @@ impl Prompt {
             return Err(SubmitRefusal::Expired);
         }
         match self {
+            Self::Construction(actor, order) => {
+                submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: DomainCommand::Builders((**order).clone()) }])
+            }
             Self::Mission(p) => submit(root, OrderedCommand::confirmed_mission_move(p)),
             Self::Transport(p) => {
                 let Some(order) = ConfirmedTransport::new(&p.armies, &p.candidate_fleets, p.force, p.shift) else { return Err(SubmitRefusal::Expired) };
@@ -67,6 +72,7 @@ impl Prompt {
         // The publication carries stable identities, without the mutable native unit names.
         let labels = |units: &[MapUnitId]| units.iter().map(|u| format!("#{}", u.id >> 32)).collect::<Vec<_>>().join(", ");
         match self {
+            Self::Construction(..) => Err("construction text must accompany its order".into()),
             Self::Mission(p) => {
                 let (key, field) = match p.kind {
                     MissionCancelKind::Drilling => ("CANCEL_DRILLING_MOVE_CONFIRM", c"ARMY"),
@@ -101,9 +107,9 @@ impl Prompt {
     }
 }
 
-struct DialogText {
-    title: Vec<u8>,
-    body: Vec<u8>,
+pub(super) struct DialogText {
+    pub(super) title: Vec<u8>,
+    pub(super) body: Vec<u8>,
 }
 struct Answer {
     root: PublicationRoot,
@@ -142,7 +148,7 @@ unsafe extern "C" fn invoke(this: *const Callback) {
     let answer = unsafe { (*this).answer.clone() };
     if on_gui_thread() && !answer.used.swap(true, Ordering::AcqRel) {
         if let Err(reason) = answer.prompt.accept(answer.root) {
-            eu4_harmony_core_base::log_once!("drawing: movement confirmation refused: {reason:?}");
+            eu4_harmony_core_base::log_once!("drawing: map confirmation refused: {reason:?}");
         }
     }
 }
@@ -162,6 +168,25 @@ pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &Wr
         return Ok(());
     }
     let text = prompt.text(m)?;
+    show(m, idler, root, prompt, text)
+}
+
+pub(super) fn construction(
+    m: &Memory,
+    idler: usize,
+    root: PublicationRoot,
+    order: eu4_harmony_core_world::domain::builders::Command,
+    text: DialogText,
+) -> Result<()> {
+    let Some(actor) = root.viewer.acting_country() else { return Ok(()) };
+    let prompt = Prompt::Construction(actor, Box::new(order));
+    if !prompt.valid_for(root) {
+        return Ok(());
+    }
+    show(m, idler, root, prompt, text)
+}
+
+fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: DialogText) -> Result<()> {
     let callback = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
     let mut agree = [0usize; 8];
     agree[7] = std::ptr::from_ref(&callback) as usize;

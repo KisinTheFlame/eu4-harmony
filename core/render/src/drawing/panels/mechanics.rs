@@ -131,6 +131,13 @@ fn close_others(m: &Memory, idler: usize, except: Option<View>) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn show(m: &Memory, idler: usize, window: Window) -> Result<()> {
+    if let Some(v) = view(StripKind::Panel(window)) {
+        change(m, idler, v, Mode::Show)?;
+    }
+    Ok(())
+}
+
 fn change(m: &Memory, idler: usize, v: View, mode: Mode) -> Result<()> {
     if idler == 0 {
         return Ok(());

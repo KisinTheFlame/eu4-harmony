@@ -29,7 +29,7 @@ static CAN_BUILD: CheckedCall<7> = CheckedCall::direct(0x1389084, "e8 27 1c fa f
 static PRICE: CheckedCall<4> = CheckedCall::direct(0x138909b, "e8 80 13 fa fe", "province building price");
 static EDICTS: CheckedCall<0> = CheckedCall::direct(0x13bce25, "e8 d6 db 6f ff", "state edicts");
 static AVAILABLE: CheckedCall<2> = CheckedCall::direct(0x13bce48, "e8 23 b7 6f ff", "state edict availability");
-static ENACT: CheckedCall<3> = CheckedCall::direct(0x13bc581, "e8 2a 06 70 ff", "state edict requirements");
+pub(in crate::domain) static ENACT: CheckedCall<3> = CheckedCall::direct(0x13bc581, "e8 2a 06 70 ff", "state edict requirements");
 static FACTOR: CheckedCall<4> = CheckedCall::direct(0x1394385, "e8 66 9d 69 ff", "province governing cost factor");
 static GOVERN: CheckedCall<4> = CheckedCall::direct(0x133ee14, "e8 d7 f8 6e ff", "province governing cost");
 

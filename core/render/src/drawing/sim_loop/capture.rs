@@ -383,6 +383,7 @@ pub(super) fn populate_publication(
     if read_error {
         return Err(DemandWriteError::WorldRead);
     }
+    builder.bind_provinces(provinces);
     for key in queries {
         use ResolvedDemand::Unavailable;
         let failed = |e| {

@@ -121,7 +121,7 @@ impl AlertTooltips {
             return Ok(Self::default());
         }
         if ordered() {
-            return projected_tooltips(m, idler);
+            return projected_tooltips(m, idler, None);
         }
         let Some(world) = World::current(m)? else { return Ok(Self::default()) };
         if world.map_manager(m)?.map(|v| v.addr()) != Some(idler) || world.clearing(m)? {
@@ -438,7 +438,22 @@ fn project(m: &Memory, manager: usize, root: PublicationRoot, rows: &PublishedAl
     Ok(())
 }
 
-fn projected_tooltips(m: &Memory, idler: usize) -> Result<AlertTooltips> {
+/// Both the precise native hit and the L1 candidate use the active GUI
+/// pass. A retired or hidden binding cannot fall back to its control name.
+pub(super) fn projected_hover(m: &Memory, hit: usize) -> Result<panels::SnapshotHover> {
+    use panels::SnapshotHover;
+    if !DISPLAY.with_borrow(|d| d.bindings.iter().any(|b| b.banner == Some(Banner(hit)))) && !panels::outliner::owns_button(hit) {
+        return Ok(SnapshotHover::Unmanaged);
+    }
+    let idler = panels::gui_idler_addr();
+    if idler == 0 {
+        return Ok(SnapshotHover::Dismiss);
+    }
+    let tips = projected_tooltips(m, idler, Some(hit))?;
+    Ok(tips.entries.into_iter().next().map_or(SnapshotHover::Dismiss, |(_, content)| SnapshotHover::Ready(content)))
+}
+
+fn projected_tooltips(m: &Memory, idler: usize, only: Option<usize>) -> Result<AlertTooltips> {
     let mut result = AlertTooltips { enabled: true, entries: Vec::new() };
     let overlay = m.ptr(idler + InGameIdler::OVERLAY)?;
     if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + GuiWindow::OPEN)? != 0 {
@@ -447,13 +462,16 @@ fn projected_tooltips(m: &Memory, idler: usize) -> Result<AlertTooltips> {
     let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
     panels::with_interface_session(
         |p| {
-            panels::outliner::tooltips(p, |button, tooltip| result.entries.push((Banner(button), tooltip)));
+            panels::outliner::tooltips(p, only, |button, tooltip| result.entries.push((Banner(button), tooltip)));
             let Some(rows) = p.alerts.as_ref().filter(|r| !r.tutorial) else { return Ok(()) };
             DISPLAY.with_borrow(|display| -> Result<()> {
                 if display.manager != manager || display.root.is_none_or(|r| !r.same_context(&p.root())) {
                     return Ok(());
                 }
                 for b in &display.bindings {
+                    if only.is_some_and(|hit| b.banner != Some(Banner(hit))) {
+                        continue;
+                    }
                     let Some(row) = rows.get(b.row.slot).filter(|r| r.flags[2] == 0 && *r == &b.row) else { continue };
                     let window = m.ptr(manager + row.slot.index() * STRIDE + WINDOW)?;
                     if window == 0 || m.u8(window + GuiWindow::DEAD)? != 0 || m.u8(window + GuiWindow::OPEN)? == 0 {
@@ -728,17 +746,22 @@ pub(super) fn replay(m: &Memory, idler: usize) {
     }
 }
 
+pub(super) fn open_trade(m: &Memory, idler: usize, id: game::domain::alerts::TradeNodeId) -> game::GResult<()> {
+    if idler != 0 && world_executor().main_owns() {
+        let world = game::world_context_any(m)?;
+        if let Some(node) = id.resolve(m, world.world)? {
+            OPEN_TRADE.call(m, [idler, node])?;
+        }
+    }
+    Ok(())
+}
+
 fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> {
     if idler == 0 || !world_executor().main_owns() {
         return Ok(());
     }
     match request.action {
-        AlertAction::OpenTradeNode(id) => {
-            let world = game::world_context_any(m)?;
-            if let Some(node) = id.resolve(m, world.world)? {
-                OPEN_TRADE.call(m, [idler, node])?;
-            }
-        }
+        AlertAction::OpenTradeNode(id) => open_trade(m, idler, id)?,
         AlertAction::Window(slot) => {
             // Only receivers that need no cycling list in the live manager.
             if !matches!(
@@ -821,11 +844,10 @@ fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game::domain::ProvinceId;
 
-    #[test]
-    fn temporary_dismissal_tracks_the_targets_even_at_constant_count() {
-        use game::domain::ProvinceId;
-        let row = Alert {
+    fn province_alert() -> Alert {
+        Alert {
             slot: AlertSlotId::new(0x60).unwrap(),
             priority: 1,
             frame: 0x61,
@@ -836,7 +858,60 @@ mod tests {
             counts: alerts::TargetCounts { provinces: 1, ..Default::default() },
             count_text: GameText::empty(),
             action: AlertAction::SelectProvince(ProvinceId::new(183).unwrap()),
+        }
+    }
+
+    #[test]
+    fn both_hover_paths_take_the_bound_banner_before_its_control_name() {
+        use crate::drawing::{
+            publication::{Revision, SessionId, Viewer},
+            tooltip::assert_projected_hover,
         };
+        use eu4_harmony_core_native::{
+            objects::{campaign::Tag, GuiButton},
+            test_image::{Image, Object},
+        };
+
+        extern "C" fn find(_: usize, _: usize, _: usize, elements: usize) -> usize {
+            Memory { base: 0 }.ptr(elements).unwrap()
+        }
+        let _guard = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(FIND.rva(), find as *const ());
+        let m = image.memory();
+        let idler = Object::new(InGameIdler::SELECTION + 8);
+        let button = Object::new(GuiButton::KEY + 8).u64(0, m.at(classes::BUTTON) as u64).u8(GuiElement::VISIBLE, 1).string(SCOPE, "alert_scope");
+        let window =
+            Object::new(BUTTONS[0].elements + 8).u64(0, m.at(classes::WINDOW) as u64).u8(GuiWindow::OPEN, 1).u64(BUTTONS[0].elements, button.at() as u64);
+        let row =
+            Alert { instant: GameText::from_bytes("Paris").unwrap(), delayed: GameText::from_bytes("Siege").unwrap(), flags: [1, 1, 0, 1], ..province_alert() };
+        let manager = Object::new(COUNT * STRIDE).u64(row.slot.index() * STRIDE + WINDOW, window.at() as u64);
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let root = bus
+            .publish_initial(Revision::new(1), |b| {
+                b.set_panels(Some(PublishedAlerts::for_test(row.clone())), None)?;
+                Ok(())
+            })
+            .unwrap();
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        idler.set(InGameIdler::MESSAGE_ICON_HOLDER, &manager.at().to_le_bytes());
+        let binding = Binding { banner: Some(Banner(button.at())), lifetime: bus.next_binding_lifetime(), row, cursor: 0 };
+        DISPLAY.set(Display { manager: manager.at(), root: Some(root), bindings: vec![binding] });
+        assert_projected_hover(
+            m,
+            button.at(),
+            TooltipContent { main: b"Paris".to_vec(), delayed: b"Siege".to_vec(), flags: [1, 1, 0, 1], position: GuiPos::new(0, 0) },
+        );
+        DISPLAY.with_borrow_mut(|d| d.bindings[0].row.instant = GameText::empty());
+        assert_eq!(panels::snapshot_hover(m, panels::DisplayedObjectId::from_addr(button.at())).unwrap(), panels::SnapshotHover::Dismiss);
+        DISPLAY.take();
+    }
+
+    #[test]
+    fn temporary_dismissal_tracks_the_targets_even_at_constant_count() {
+        let row = province_alert();
         let binding = Binding { banner: None, lifetime: BindingLifetime::new(1), row: row.clone(), cursor: 0 };
         let mut changed = row;
         changed.instant = GameText::from_vec(b"New text".to_vec()).unwrap();
@@ -850,7 +925,6 @@ mod tests {
 
     #[test]
     fn cycling_wraps_and_empty_targets_are_inert() {
-        use game::domain::ProvinceId;
         let first = ProvinceId::new(1).unwrap();
         let second = ProvinceId::new(183).unwrap();
         let action = AlertAction::CycleProvinces(Box::new([first, second]));

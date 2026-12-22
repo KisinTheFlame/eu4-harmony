@@ -134,6 +134,14 @@ pub struct PublishedOutliner {
     buckets: [Bucket; 24],
 }
 impl PublishedOutliner {
+    #[cfg(feature = "testing")]
+    pub fn for_test(row: Row) -> Self {
+        let mut out = Self::default();
+        let bucket = index(row.key.category);
+        out.buckets[bucket].rows = Box::new([row]);
+        out
+    }
+
     pub fn get(&self, category: OutlinerCategory) -> &Bucket {
         &self.buckets[index(category)]
     }

@@ -27,7 +27,6 @@ const SHOW_GROUP: usize = 0x30c;
 const ALTERNATE: usize = 0x30d;
 const SPECIAL_PROVINCE: usize = 0x110;
 const SPECIAL_COLOR: usize = 0x120;
-const PROVINCE_SELECTED: usize = 0x18;
 const INDEX_SPACE: usize = u16::MAX as usize + 1;
 
 pub(super) fn points() -> Vec<Point> {
@@ -40,7 +39,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[COUNTRIES - MARKS, COUNTRY_WORDS - MARKS, 4]),
         Point::keep(0xe1b030, "48 8b 41 08 45 33 d2 4c 63 41 14", "temporary province highlight bit cleared").uses(&[FLAGS - MARKS, FLAG_COUNT - MARKS]),
         Point::keep(0x12dda90, "4c 63 42 20 49 8b c8 49 03 8b c0 00 00 00 80 7a 18 00 0f b6 01 74 0d 0c 01 88 01 45 89 83 08 03 00 00 eb 04 24 fe 88 01 48 81 c2 10 2e 00 00 49 3b d1 75 cc", "selection projected into province marks")
-            .uses(&[Province::ID, FLAGS, PROVINCE_SELECTED, SELECTED_ID, Province::SIZE]),
+            .uses(&[Province::ID, FLAGS, Province::SELECTED, SELECTED_ID, Province::SIZE]),
         Point::keep(0x12ddac7, "41 0f b6 83 0d 03 00 00 41 0f b6 93 0c 03 00 00", "border display flags").uses(&[ALTERNATE, SHOW_GROUP]),
         Point::keep(0x12ddb0c, "49 8b 83 c0 00 00 00 0f b7 39 0f b7 71 02 44 0f b6 34 07 44 0f b6 24 06", "border classifier province flags").uses(&[FLAGS]),
         Point::keep(0xe1ac17, "89 6f 2c 4c 8b 90 f8 06 00 00", "province group count").uses(&[GROUP_COUNT - MARKS]),
@@ -173,7 +172,7 @@ impl Snapshot {
         for index in 0..count {
             let p = Province::at_index(first, index).ok_or("invalid selection province")?;
             let id = p.id(m)? as usize;
-            let selected = m.u8(p.addr() + PROVINCE_SELECTED)? != 0;
+            let selected = p.selected(m)?;
             let mark = self.provinces.get_mut(id).ok_or("invalid province ID in border selection")?;
             let projected = (mark.flags & !1) | u8::from(selected);
             if selected {
@@ -246,7 +245,7 @@ mod tests {
             let offset = i * Province::SIZE;
             field(&mut provinces, offset + Province::ID, id.to_le_bytes());
             field(&mut provinces, offset + Province::OWNER, (((i + 30) as u64) << 32).to_le_bytes());
-            provinces[offset + PROVINCE_SELECTED] = u8::from(i > 0);
+            provinces[offset + Province::SELECTED] = u8::from(i > 0);
         }
         let mut frame = Snapshot::default();
         let at = idler.as_mut_ptr() as usize;

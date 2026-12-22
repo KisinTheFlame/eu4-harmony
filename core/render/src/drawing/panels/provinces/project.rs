@@ -242,14 +242,19 @@ impl Pass<'_> {
         }
         self.values(top, &[(c"area_name", Area), (c"region_name", Region)])?;
         self.orders(top, &[(c"move_capital", Action::MoveCapital), (c"move_trade_port", Action::MovePort)])?;
-        let at = self.w.call(top, GuiWindow::FIND_EDIT_BOX, &[top, c"provincename".as_ptr() as usize])?;
-        if let Some(edit) = GuiEditBox::from_addr(at) {
-            if self.w.m.ptr(at)? == self.w.m.at(classes::EDIT_BOX) && !edit.focused(self.w.m)? {
+        use eu4_harmony_core_world::domain::dialogs::rename::Place;
+        use panels::dialogs::rename::{self, Target};
+        for (key, field, place) in [(c"provincename", Name, Place::Province), (c"capitalname", CapitalName, Place::Capital)] {
+            let at = self.w.call(top, GuiWindow::FIND_EDIT_BOX, &[top, key.as_ptr() as usize])?;
+            let Some(edit) = GuiEditBox::from_addr(at) else { continue };
+            let Some((_, name)) = self.page.values.iter().find(|(f, _)| *f == field) else { continue };
+            if self.w.m.ptr(at)? == self.w.m.at(classes::EDIT_BOX) && rename::bind(self.w, edit, Target::Place(self.page.province, place), name)? {
                 let editor = edit.editor().addr();
-                game_string::with_string(self.w.m, value(self.page, Name), |s| self.w.set(editor, SET_EDITOR_TEXT, &[editor, s]))?;
+                game_string::with_string(self.w.m, name.as_bytes(), |s| self.w.set(editor, SET_EDITOR_TEXT, &[editor, s]))?;
                 DRAW_NAME.target().call(self.w.m, [at])?;
                 self.w.check()?;
                 CARET.target().call(self.w.m, [at])?;
+                self.w.check()?;
             }
         }
         Ok(())

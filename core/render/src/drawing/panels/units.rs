@@ -12,13 +12,14 @@ use super::{
     widgets::WidgetPass,
     DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
 };
+use crate::drawing::interaction::{self, UnitSelection};
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::{log_once, Result};
 use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_world::{
     domain::{
         units::{Action, Card, Choice, Command, Commander, Mission, Query, Snapshot, Subunit, ViewBinding},
-        MapUnitKind,
+        MapUnitId, MapUnitKind,
     },
     economy::GameText,
 };
@@ -44,22 +45,30 @@ enum Skill {
 enum Local {
     Menu(Option<Mission>),
     Area(i32),
-    Select(u64),
-    Remove(u64),
+    Units(UnitSelection),
     Sort(Skill),
-    OpenLeaders(u64),
-    Attachment(u64),
+    OpenLeaders(MapUnitId),
+    Attachment(MapUnitId),
     CloseLeaders,
     Reorganize,
     Confirm(u64),
     Upgrade(u64),
     Clear,
 }
+impl Local {
+    fn selection_change(&self) -> Option<UnitSelection> {
+        match *self {
+            Local::Units(change) => Some(change),
+            Local::OpenLeaders(id) => Some(UnitSelection::Select(id)),
+            _ => None,
+        }
+    }
+}
 #[derive(Default)]
 struct Selection {
     mission: Option<Mission>,
     areas: Vec<i32>,
-    cards: Vec<u64>,
+    cards: Vec<MapUnitId>,
     sort: Skill,
     ascending: bool,
     reorganizing: bool,
@@ -79,6 +88,12 @@ impl Selection {
             self.areas.clear();
             self.mission = None;
         }
+        if let Some(change) = action.selection_change() {
+            if change.apply(&mut self.cards) {
+                self.reorganizing = false;
+            }
+            return;
+        }
         match *action {
             Local::Menu(menu) if self.cards.len() == 1 || menu == Some(Mission::Retreat) => self.mission = menu,
             Local::Area(area) if matches!(self.mission, Some(Mission::Suppress | Mission::Siege)) => {
@@ -87,14 +102,6 @@ impl Selection {
                 } else if self.areas.len() < eu4_harmony_core_world::domain::units::MAX_SELECTED {
                     self.areas.push(area);
                 }
-            }
-            Local::Select(id) | Local::OpenLeaders(id) if self.cards.contains(&id) => {
-                self.cards = vec![id];
-                self.reorganizing = false;
-            }
-            Local::Remove(id) => {
-                self.cards.retain(|&i| i != id);
-                self.reorganizing = false;
             }
             Local::Sort(key) => {
                 self.ascending = self.sort == key && !self.ascending;
@@ -163,21 +170,23 @@ impl Host {
                             if !windows.roots().any(|r| r == root.addr()) {
                                 return Ok(ApplyOutcome::Handled);
                             }
+                            let change = action.selection_change();
+                            if change.is_some_and(|change| !interaction::edit_map_units(change)) {
+                                return Ok(ApplyOutcome::Rebuild);
+                            }
                             if action == Local::Reorganize {
                                 Windows::show_reorg(m, idler.addr(), windows.reorg == 0)?;
-                            } else if matches!(action, Local::Select(_) | Local::OpenLeaders(_) | Local::Remove(_) | Local::Clear) && windows.reorg != 0 {
+                            } else if (change.is_some() || action == Local::Clear) && windows.reorg != 0 {
                                 Windows::show_reorg(m, idler.addr(), false)?;
                             }
                             if matches!(action, Local::OpenLeaders(_)) {
                                 Windows::show_leaders(m, idler.addr())?;
-                            } else if action == Local::CloseLeaders
-                                || (windows.leaders != 0 && matches!(action, Local::Select(_) | Local::Remove(_) | Local::Clear))
-                            {
+                            } else if action == Local::CloseLeaders || (windows.leaders != 0 && matches!(action, Local::Units(_) | Local::Clear)) {
                                 WidgetPass::new(m, &native::ordered).window(windows.leaders, false)?;
                             }
                             if action == Local::Clear {
                                 if let Some(context) = panels::ordered_root() {
-                                    crate::drawing::interaction::clear_map(m, idler.addr(), context)?;
+                                    interaction::clear_map(m, idler.addr(), context)?;
                                 }
                             }
                             STATE.with_borrow_mut(|s| s.selection.apply(&action));
@@ -224,6 +233,13 @@ pub(super) fn reset() {
 }
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, state: &mut State) -> Result<()> {
     let windows = Windows::get(m, idler)?;
+    use panels::dialogs::rename::{self, Target};
+    rename::retire(m, |t| match t {
+        Target::Unit(_) => windows.bar == 0,
+        Target::Subunit(..) => windows.single == 0,
+        Target::Reorganize(_) => windows.reorg == 0,
+        Target::Place(..) => false,
+    })?;
     let changed = state.context.is_some_and(|c| !c.same_context(&lease.root()));
     if changed || state.hosts.keys().any(|root| !windows.roots().any(|w| w == *root)) {
         let existing = Windows::roots_for(m, idler, false)?;
@@ -274,8 +290,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         cards: Box::default(),
         basis: Box::default(),
     };
-    if state.selection.cards != *state.basis {
-        query.cards = state.selection.cards.clone().into_boxed_slice();
+    let cards = state.selection.cards.iter().map(|unit| unit.id);
+    if cards.clone().ne(state.basis.iter().copied()) {
+        query.cards = cards.collect();
         query.basis = state.basis.clone();
     }
     DEMAND.request((), lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Units(query))).map_err(|e| format!("unit demand: {e:?}"))?;
@@ -286,7 +303,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         return Ok(());
     };
-    let ids: Vec<_> = page.cards.iter().map(|c| c.id.id).collect();
+    let ids: Vec<_> = page.cards.iter().map(|c| c.id).collect();
     if state.selection.cards != ids || state.basis != page.selection {
         state.selection = Selection { cards: ids, ..Default::default() };
         state.basis = page.selection.clone();
@@ -295,6 +312,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     if windows.bar != 0 && show != (windows.single != 0) {
         let single = Windows::roots_for(m, idler, false)?.single;
         let live = || valid() && !lease.is_revoked();
+        if !show {
+            rename::retire(m, |t| matches!(t, Target::Subunit(..)))?;
+        }
         WidgetPass::new(m, &live).window(single, show)?;
         if !show {
             if let Some(host) = state.hosts.get_mut(&single) {
@@ -304,6 +324,12 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
     }
     let windows = Windows::get(m, idler)?;
+    rename::prepare_units(m, |target| match target {
+        Target::Unit(id) => windows.bar != 0 && page.cards.iter().any(|card| card.id == id),
+        Target::Subunit(unit, id) => windows.single != 0 && matches!(&*page.cards,[card] if card.id==unit && card.rows.iter().any(|row|row.id==id)),
+        Target::Reorganize(id) => windows.reorg != 0 && page.cards.len() == 2 && page.cards.iter().any(|card| card.id == id),
+        Target::Place(..) => true,
+    })?;
     let current = || valid() && !lease.is_revoked() && Windows::get(m, idler).ok() == Some(windows);
     let pass = WidgetPass::new(m, &current);
     if state.selection.mission == Some(Mission::Retreat) && !page.battle.as_ref().is_some_and(|b| b.may_retreat) {
@@ -354,20 +380,25 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
 }
 
 #[cfg(test)]
+fn army(id: u64) -> MapUnitId {
+    MapUnitId { kind: MapUnitKind::Army, id }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn stack_and_leader_view_control_the_single_panel() {
         let mut windows = Windows { bar: 1, ..Default::default() };
-        let mut selection = Selection { cards: vec![10, 11], ..Default::default() };
+        let mut selection = Selection { cards: vec![army(10), army(11)], ..Default::default() };
         assert!(!selection.single_panel(windows));
-        selection.apply(&Local::Remove(10));
+        selection.apply(&Local::Units(UnitSelection::Remove(army(10))));
         assert!(selection.single_panel(windows));
-        selection.apply(&Local::Attachment(10));
+        selection.apply(&Local::Attachment(army(10)));
         assert!(!selection.attaching);
-        selection.apply(&Local::Attachment(11));
+        selection.apply(&Local::Attachment(army(11)));
         assert!(selection.attaching);
-        selection.apply(&Local::OpenLeaders(11));
+        selection.apply(&Local::OpenLeaders(army(11)));
         assert!(!selection.attaching);
         windows.leaders = 2;
         assert!(!selection.single_panel(windows));
@@ -377,15 +408,15 @@ mod tests {
     }
     #[test]
     fn selecting_one_card_closes_reorganization() {
-        let mut local = Selection { cards: vec![11, 12, 13], ..Default::default() };
-        local.apply(&Local::Remove(12));
+        let mut local = Selection { cards: vec![army(11), army(12), army(13)], ..Default::default() };
+        local.apply(&Local::Units(UnitSelection::Remove(army(12))));
         local.apply(&Local::Reorganize);
         assert!(local.reorganizing);
-        local.apply(&Local::Select(13));
-        assert_eq!(local.cards, [13]);
+        local.apply(&Local::Units(UnitSelection::Select(army(13))));
+        assert_eq!(local.cards, [army(13)]);
         assert!(!local.reorganizing);
-        local.apply(&Local::Select(12));
-        assert_eq!(local.cards, [13]);
+        local.apply(&Local::Units(UnitSelection::Select(army(12))));
+        assert_eq!(local.cards, [army(13)]);
     }
     #[test]
     fn sorting_keeps_leader_identity_and_does_not_mutate_the_page() {
@@ -401,7 +432,7 @@ mod tests {
 
 #[test]
 fn area_choices_belong_to_one_unit_and_mission() {
-    let mut s = Selection { cards: vec![42], ..Default::default() };
+    let mut s = Selection { cards: vec![army(42)], ..Default::default() };
     s.apply(&Local::Menu(Some(Mission::Suppress)));
     for i in [5, 6, 5] {
         s.apply(&Local::Area(i));
@@ -410,6 +441,6 @@ fn area_choices_belong_to_one_unit_and_mission() {
     s.apply(&Local::Menu(Some(Mission::Siege)));
     assert!(s.areas.is_empty());
     s.apply(&Local::Area(8));
-    s.apply(&Local::Remove(42));
+    s.apply(&Local::Units(UnitSelection::Remove(army(42))));
     assert!(s.areas.is_empty() && s.mission.is_none());
 }

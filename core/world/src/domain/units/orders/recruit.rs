@@ -1,9 +1,8 @@
 //! The panel recruits one unit template at the chosen construction site.
 //! Borrow the template only while the native writer serializes the order.
 use super::*;
+use crate::domain::builders::{ARMY_CLASS as ARMY, NAVY_CLASS as NAVY};
 use eu4_harmony_core_native::game_heap;
-const ARMY: usize = 0x1c4e6c8;
-const NAVY: usize = 0x1c4e620;
 const BUILD: usize = 0x1c4dea8;
 static SITES: CheckedCall<5> = CheckedCall::direct(0x1456c61, "e8 ba 1a 92 ff", "Find construction sites and total price");
 pub(crate) fn points() -> Vec<Point> {

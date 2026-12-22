@@ -6,7 +6,7 @@ use crate::{
 use eu4_harmony_core_native::objects::Construction;
 use Action::*;
 
-static DEVELOP: CheckedCall<5> = CheckedCall::direct(0xa28f6a, "e8 51 df 9b ff", "development requirements");
+pub(in crate::domain) static DEVELOP: CheckedCall<5> = CheckedCall::direct(0xa28f6a, "e8 51 df 9b ff", "development requirements");
 static EXPLOIT: CheckedCall<4> = CheckedCall::direct(0x137b2e4, "e8 67 c0 08 ff", "exploit development requirements");
 static CORE: CheckedCall<6> = CheckedCall::direct(0x137b9eb, "e8 40 6f 00 ff", "core requirements");
 static RAISE: CheckedCall<3> = CheckedCall::direct(0x137bdea, "e8 d1 03 06 ff", "raise autonomy");

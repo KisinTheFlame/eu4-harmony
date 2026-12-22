@@ -383,10 +383,14 @@ replace_hook! {
     }
 }
 
-pub(in crate::drawing) fn tooltips(p: &Publication, mut add: impl FnMut(usize, TooltipContent)) {
+pub(in crate::drawing) fn owns_button(hit: usize) -> bool {
+    DISPLAY.with_borrow(|d| d.entries.iter().any(|e| e.button == hit))
+}
+
+pub(in crate::drawing) fn tooltips(p: &Publication, only: Option<usize>, mut add: impl FnMut(usize, TooltipContent)) {
     DISPLAY.with_borrow(|d| {
         for entry in &d.entries {
-            if entry.button == 0 {
+            if entry.button == 0 || only.is_some_and(|hit| entry.button != hit) {
                 continue;
             }
             if let Some(row) = live(p, d, entry) {
@@ -474,6 +478,71 @@ mod tests {
     use super::*;
     use eu4_harmony_core_world::domain::{outliner::Target, ProvinceId};
 
+    fn province_row(id: u32) -> Row {
+        let province = ProvinceId::new(id).unwrap();
+        Row {
+            key: OutlinerRowKey { category: OutlinerCategory::Provinces, target: Target::Province(province) },
+            label: GameText::empty(),
+            info: GameText::empty(),
+            tooltip: GameText::from_bytes("Siege").unwrap(),
+            progress: None,
+            frame: 1,
+            left: Open::Province(province),
+            right: None,
+        }
+    }
+
+    fn bound_entry(button: usize, row: &Row) -> Entry {
+        Entry {
+            native: 0,
+            root: 0,
+            identity: Identity::Item(row.key),
+            position: 0,
+            button,
+            lifetime: world_executor().next_binding_lifetime(),
+            text: None,
+            value: None,
+            action: Some(row.left),
+        }
+    }
+
+    #[test]
+    fn both_hover_paths_take_the_bound_row_before_its_control_name() {
+        use crate::drawing::{
+            panels,
+            publication::{PublishedOutliner, Revision},
+            tooltip::assert_projected_hover,
+        };
+        use eu4_harmony_core_native::{
+            objects::{campaign::Tag, gui::classes, GuiButton, InGameIdler},
+            test_image::{Image, Object},
+        };
+        let _guard = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let idler = Object::new(InGameIdler::SELECTION + 8);
+        let button = Object::new(GuiButton::KEY + 8).u64(0, m.at(classes::BUTTON) as u64);
+        let bus = world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap();
+        let row = province_row(183);
+        let entry = bound_entry(button.at(), &row);
+        let root = bus
+            .publish_initial(Revision::new(1), |b| {
+                b.set_panels(None, Some(Box::new(PublishedOutliner::for_test(row))))?;
+                Ok(())
+            })
+            .unwrap();
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        OWNED.store(1, Ordering::Release);
+        DISPLAY.set(Display { list: 1, root: Some(root), entries: vec![entry] });
+        assert_projected_hover(m, button.at(), TooltipContent { main: b"Siege".to_vec(), delayed: Vec::new(), flags: [0; 4], position: GuiPos::new(0, 0) });
+        DISPLAY.with_borrow_mut(|d| d.entries[0].identity = Identity::Item(province_row(1).key));
+        assert_eq!(panels::snapshot_hover(m, panels::DisplayedObjectId::from_addr(button.at())).unwrap(), panels::SnapshotHover::Dismiss);
+        OWNED.store(0, Ordering::Release);
+        reset();
+    }
+
     #[test]
     fn reusing_a_button_for_another_province_invalidates_the_press() {
         use crate::drawing::panels::{self, DisplayedObjectId, PanelPress};
@@ -482,36 +551,11 @@ mod tests {
         let bus = world_executor();
         let root = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
         let m = Memory { base: 0 };
-        let make = |id| {
-            let province = ProvinceId::new(id).unwrap();
-            Row {
-                key: OutlinerRowKey { category: OutlinerCategory::Provinces, target: Target::Province(province) },
-                label: GameText::empty(),
-                info: GameText::empty(),
-                tooltip: GameText::empty(),
-                progress: None,
-                frame: 1,
-                left: Open::Province(province),
-                right: None,
-            }
-        };
-        let first = make(1);
-        let next = make(183);
-        let mut entry = Entry {
-            native: 0,
-            root: 0,
-            identity: Identity::Item(first.key),
-            position: 0,
-            button: 0,
-
-            lifetime: world_executor().next_binding_lifetime(),
-            text: None,
-            value: None,
-            action: Some(first.left),
-        };
-        let held = entry.lifetime;
+        let first = province_row(1);
+        let next = province_row(183);
         let button = DisplayedObjectId::from_addr(1);
-        entry.button = button.addr();
+        let entry = bound_entry(button.addr(), &first);
+        let held = entry.lifetime;
         let list = 1;
         OWNED.store(list, Ordering::Release);
         DISPLAY.set(Display { list, root: Some(root), entries: vec![entry] });

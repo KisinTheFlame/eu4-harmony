@@ -6,7 +6,7 @@ const LEDGER_IMAGE: usize = 0x2a8;
 const REFIT: usize = 0x300;
 const LEDGER_STATE: usize = 0x1b0;
 const VIEW_SIZE: usize = 0x488;
-const IMAGE_SIZE: usize = 0x220;
+use crate::drawing::panels::widgets::IMAGE_SIZE;
 static FALLBACK: CheckedCall<2> = CheckedCall::direct(0x8efe86, "e8 f5 f6 be 00", "Leader modifier fallback");
 static IMAGE: CheckedCall<5> = CheckedCall::direct(0x8efeb0, "e8 8b 89 c6 00", "Leader modifier graphic");
 use eu4_harmony_core_base::lang;

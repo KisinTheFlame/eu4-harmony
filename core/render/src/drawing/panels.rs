@@ -1,6 +1,7 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
 mod builders;
+pub(super) use builders::pick_province;
 mod development;
 mod dialogs;
 pub mod economy;

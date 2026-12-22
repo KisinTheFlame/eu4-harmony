@@ -407,6 +407,12 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
         coordinator::leave_hover();
         return Ok(SnapshotHover::Ready(content));
     }
+    let projected = crate::drawing::alerts::projected_hover(m, hit.addr())?;
+    if projected != SnapshotHover::Unmanaged {
+        super::demands::clear();
+        coordinator::leave_hover();
+        return Ok(projected);
+    }
     let current = if let Some(bound) = scripted::bound_scripted_control(hit) {
         super::demands::clear();
         if !bound.visible {

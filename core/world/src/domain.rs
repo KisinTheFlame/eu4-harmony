@@ -120,6 +120,10 @@ pub struct Development {
     pub manpower: i32,
 }
 
+fn whole_development(milli: i32) -> i32 {
+    milli / 1000
+}
+
 /// The native getters include the whole units of tribal development at the capital.
 pub fn development(m: &Memory, p: Province) -> GResult<Development> {
     Ok(Development {

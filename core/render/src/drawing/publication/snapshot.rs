@@ -198,9 +198,22 @@ impl ProvinceSummary {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedProvinces {
     provinces: Vec<ProvinceSummary>,
+    // Opaque origin for comparing native event references. The GUI never
+    // follows it, and holes in the array must fail the summary lookup.
+    origin: Option<std::num::NonZeroUsize>,
 }
 
 impl PublishedProvinces {
+    pub fn identify(&self, reference: usize) -> Option<ProvinceId> {
+        let offset = reference.checked_sub(self.origin?.get())?;
+        let stride = eu4_harmony_core_native::objects::Province::SIZE;
+        if !offset.is_multiple_of(stride) {
+            return None;
+        }
+        let id = ProvinceId::new(u32::try_from(offset / stride).ok()?)?;
+        self.get(id).map(|p| p.id)
+    }
+
     pub fn entries(&self) -> &[ProvinceSummary] {
         &self.provinces
     }
@@ -211,6 +224,7 @@ impl PublishedProvinces {
 
     pub fn clear(&mut self) {
         self.provinces.clear();
+        self.origin = None;
     }
 }
 
@@ -443,12 +457,16 @@ impl<'a> PublicationBuilder<'a> {
         Ok(())
     }
 
+    pub(in crate::drawing) fn bind_provinces(&mut self, array: eu4_harmony_core_world::ProvinceArray) {
+        self.target.provinces.origin = std::num::NonZeroUsize::new(array.first);
+    }
+
     /// Populates province summaries in place, reusing the recycled slot's
     /// `Vec<ProvinceSummary>` capacity without reallocating.
     pub fn fill_provinces(&mut self, provinces: impl IntoIterator<Item = ProvinceSummary>) -> Result<(), CapacityError> {
         let old_bytes: usize = self.target.provinces.provinces.iter().map(ProvinceSummary::variable_bytes).sum();
         self.target.variable_bytes = self.target.variable_bytes.saturating_sub(old_bytes);
-        self.target.provinces.provinces.clear();
+        self.target.provinces.clear();
 
         // The live iterator filters the native array. Its upper bound avoids
         // geometric growth without reserving an overhaul map for every save.

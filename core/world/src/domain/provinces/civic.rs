@@ -30,6 +30,8 @@ static REDUCE: CheckedCall<3> = CheckedCall::direct(0x1394208, "e8 93 8b 69 ff",
 static CENTRALIZE: CheckedCall<2> = CheckedCall::direct(0x134c88f, "e8 ec 90 f2 fe", "centralize a state");
 static CONSECRATE: CheckedCall<2> = CheckedCall::direct(0x134f90e, "e8 4d f7 76 ff", "metropolitan requirements");
 
+pub(in crate::domain) const AREA_KEY: u32 = 0x2cc9;
+pub(in crate::domain) const OWNER_KEY: u32 = 0x3282;
 pub(super) fn points() -> Vec<Point> {
     vec![
         CONCENTRATE.point(),
@@ -42,9 +44,9 @@ pub(super) fn points() -> Vec<Point> {
             AREA_BASE,
             RUNTIME,
         ]),
-        Point::keep(0x5dd04e, "ba c9 2c 00 00", "concentration area key"),
+        Point::keep(0x5dd04e, "ba c9 2c 00 00", "concentration area key").uses(&[AREA_KEY as usize]),
         Point::keep(0x5dd056, "48 83 c3 48", "concentration area name").uses(&[CONTENT]),
-        Point::keep(0x5dd08f, "ba 82 32 00 00", "concentration owner key"),
+        Point::keep(0x5dd08f, "ba 82 32 00 00", "concentration owner key").uses(&[OWNER_KEY as usize]),
         Point::keep(0x134ee8a, "0f b6 46 31", "state pasha").uses(&[PASHA]),
         Point::keep(0xab1110, "ba 52 2d 00 00", "pasha appointment key"),
         HRE.point(),
@@ -82,7 +84,7 @@ fn concentrate(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
     }
     let (allowed, tip) = game_string::written(m, |out| CONCENTRATE.target().call(m, [area, page.actor.0 as usize, page.owner.0 as usize, 0, 0, 0, 0, out]))?;
     let key = game_string::key(m, definition + CONTENT)?;
-    let verb = if let (Some(region), Some(owner)) = (crate::commands::type_name(m, 0x2cc9), crate::commands::type_name(m, 0x3282)) {
+    let verb = if let (Some(region), Some(owner)) = (crate::commands::type_name(m, AREA_KEY), crate::commands::type_name(m, OWNER_KEY)) {
         (allowed as u8 != 0).then(|| {
             write("concentrate_development_command", Block::new().quoted(&region, key).tag("country", page.actor.letters()).tag(&owner, page.owner.letters()))
         })

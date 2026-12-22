@@ -97,6 +97,9 @@ pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
     Ok(())
 }
 pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<()> {
+    if live.query.view == View::Province {
+        panels::dialogs::rename::flush_places(w.m)?;
+    }
     w.window(live.root.addr(), false)?;
     OPENING.set(Some(live.query.with_view(destination)));
     panels::pass::invalidate_projection();
@@ -111,6 +114,7 @@ fn select(owner: usize, reference: usize, show: bool) -> Result<()> {
     let changed = m.ptr(owner + PROVINCE_SELECTION)? != reference;
     let colony = m.ptr(owner + COLONY_VIEW)?;
     if changed || reference == 0 {
+        panels::dialogs::rename::flush_places(&m)?;
         cancel_open();
         let w = WidgetPass::new(&m, &panels::uses_ordered_inputs);
         w.window(m.ptr(owner + PROVINCE_ROOT)?, false)?;

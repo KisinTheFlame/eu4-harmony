@@ -13,6 +13,9 @@ const ENQUEUE: usize = 0x81f9c7;
 const DEVICE_BRANCH: usize = 0x14e9c75;
 const DISPATCH: usize = 0x14e9c80;
 const CONSUMED: usize = 0x14e9cf5;
+const POST_FILTERS: usize = 0x14e9cfc;
+const EDIT_DEVICE: usize = 0x1534211;
+const EDIT_DONE: usize = 0x153423d;
 const EDIT_GATE: usize = 0x138;
 const KEY_FILTERS: usize = 0x188;
 const ON_CHAR: usize = 8;
@@ -32,12 +35,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14ea1f3, "83 7f 50 01", "keyboard device").uses(&[MouseInput::DEVICE]),
         Point::keep(0x14ea24b, "66 83 7f 54 00", "keyboard consumption").uses(&[HANDLED]),
         Point::keep(0x14ea256, "48 8b 01 4d 8b c4 48 8b d7 ff 50 48", "deliver a key to an element").uses(&[GuiElement::INPUT]),
-        Point::mid_hook(0x14e9c6e, "0f b7 4b 54 8b 43 50", "remember a new editor before character input", &CHAR).uses(&[HANDLED, MouseInput::DEVICE]),
+        Point::mid_hook(0x14e9c6e, "0f b7 4b 54 8b 43 50", "check focus before character input", &CHAR).uses(&[HANDLED, MouseInput::DEVICE]),
         Point::keep(DEVICE_BRANCH, "83 f8 01 75 0d", "choose the input device"),
         Point::keep(0x14e9caf, "48 8d 53 10 ff 50 08 b8 ff ff 00 00", "focused character input").uses(&[CHARACTER, ON_CHAR]),
         Point::mid_hook(0x14e9c7a, "48 8b d3 48 8b ce", "route keys after an earlier pointer event", &KEY),
-        Point::keep(DISPATCH, "e8 cb 04 00 00", "unfocused keyboard input"),
-        Point::keep(CONSUMED, "48 8b 86 90 01 00 00", "finish the keyboard event"),
+        Point::keep(DISPATCH, "e8 cb 04 00 00", "ordinary keyboard input"),
+        Point::mid_hook(CONSUMED, "48 8b 86 90 01 00 00", "retire a key before the post filters", &FINISH).uses(&[KEY_FILTERS + 8]),
+        Point::keep(POST_FILTERS, "41 8b ec 48 2b 86 88 01 00 00", "post filters"),
+        Point::mid_hook(0x1534208, "80 b9 60 02 00 00 00 74 2c", "avoid offering a key twice to the same editor", &CHECK_FOCUS).uses(&[GuiEditBox::FOCUSED]),
+        Point::keep(EDIT_DEVICE, "83 f8 01 75 27", "edit box keyboard device"),
+        Point::keep(EDIT_DONE, "48 8b 5c 24 38 48 83 c4 20 5f c3", "edit box input return"),
     ]
 }
 
@@ -62,19 +69,74 @@ pub(super) fn focused(m: &Memory) -> Result<Option<GuiEditBox>> {
     Ok(Some(editor))
 }
 
-fn deliver(m: &Memory, editor: GuiEditBox, event: usize, device: u32) -> Result<()> {
+fn deliver(m: &Memory, editor: GuiEditBox, event: usize, device: u32) -> Result<u16> {
     if device == 2 {
         let iface = editor.addr() + GuiEditBox::LISTENER;
         m.call(m.vslot(iface, ON_CHAR)?, &[iface, event + CHARACTER])?;
-    } else if m.u32(event)? == 27 && m.u32(event + 8)? == 0 {
-        rename::cancel(m, editor)?;
-        m.call(editor.vslot(m, GuiEditBox::BLUR)?, &[editor.addr()])?;
+        panels::staged::bump_gui_reuse_epoch();
+        Ok(u16::MAX)
     } else {
-        m.call(editor.vslot(m, GuiElement::INPUT)?, &[editor.addr(), event])?;
+        key(m, editor, event)
     }
-    panels::staged::bump_gui_reuse_epoch();
-    Ok(())
 }
+
+// Local input stops at the first declined key. Keep its identity until
+// the manager finishes with it, even across several display turns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Declined {
+    node: usize,
+    editor: usize,
+}
+
+thread_local! {
+    static DECLINED: std::cell::Cell<Option<Declined>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn reset() {
+    DECLINED.set(None);
+}
+
+fn key(m: &Memory, editor: GuiEditBox, node: usize) -> Result<u16> {
+    let offer = Declined { node, editor: editor.addr() };
+    if DECLINED.get() == Some(offer) {
+        return Ok(0);
+    }
+    m.call(editor.vslot(m, GuiElement::INPUT)?, &[editor.addr(), node])?;
+    panels::staged::bump_gui_reuse_epoch();
+    // The outer method returns void. The inner result is reflected
+    // in the mask, which can be a subset of the available bits.
+    let handled = m.u16(node + HANDLED)?;
+    if handled == 0 {
+        DECLINED.set(Some(offer));
+    } else if m.u32(node)? == 13 && m.u32(node + 8)? == 0 {
+        // A refused rename does not undo acceptance by the editor.
+        if let Err(e) = rename::enter(m, editor) {
+            log_once!("drawing: cannot commit the name on Return: {e}");
+        }
+    }
+    Ok(handled)
+}
+
+// The priority element may also appear in the ordinary scene walk.
+// Suppress only the editor already consulted for this exact key.
+mid_hook! { CHECK_FOCUS(ctx)->Device=EDIT_DEVICE,Done=EDIT_DONE=>{
+    if ctx.rax as u32 == 1 && DECLINED.get() == Some(Declined { node: ctx.rdi, editor: ctx.rbx }) {
+        return Exit::Done
+    }
+    if eu4_harmony_core_native::hooked_memory().u8(ctx.rcx+GuiEditBox::FOCUSED).unwrap_or_default()!=0 {
+        Exit::Device
+    } else {
+        Exit::Done
+    }
+}}
+
+mid_hook! { FINISH(ctx)->Native=POST_FILTERS=>{
+    if DECLINED.get().is_some_and(|key| key.node==ctx.rbx) {
+        reset();
+    }
+    ctx.rax=eu4_harmony_core_native::hooked_memory().ptr(ctx.rsi+KEY_FILTERS+8).unwrap_or_default();
+    Exit::Native
+}}
 
 // A click can establish focus in the same batch. At this point the GUI
 // manager owns the event and will unlink it itself.
@@ -85,9 +147,14 @@ mid_hook! { KEY(ctx)->Native=DISPATCH,Consumed=CONSUMED=>{
     let m=&eu4_harmony_core_native::hooked_memory();
     let Ok(Some(editor))=focused(m) else{return Exit::Native};
     if m.u16(ctx.rbx+HANDLED)==Ok(0){
-        let _=rename::track(m);
-        if let Err(e)=deliver(m,editor,ctx.rbx,1){log_once!("drawing: cannot deliver focused key: {e}");}
-        let _=m.write(ctx.rbx+HANDLED,&u16::MAX.to_le_bytes());
+        match key(m,editor,ctx.rbx) {
+            Ok(0)=>return Exit::Native,
+            Ok(_)=>{},
+            Err(e)=>{
+                log_once!("drawing: cannot deliver focused key: {e}");
+                return Exit::Native
+            }
+        }
     }
     Exit::Consumed
 }}
@@ -100,12 +167,8 @@ mid_hook! { CHAR(ctx)->Native=DEVICE_BRANCH,Consumed=CONSUMED=>{
     ctx.rax=m.u32(ctx.rbx+MouseInput::DEVICE).unwrap_or_default() as usize;
     if ctx.rax==2 && active(){
         if let Ok(iface)=m.ptr(ctx.rsi+GuiManager::FOCUSED_LISTENER){
-            if iface!=0 && m.ptr(iface)==Ok(m.at(classes::EDIT_BOX_LISTENER)){
-                if ctx.rcx!=0 || !matches!(focused(m),Ok(Some(_))){
-                    let _=m.write(ctx.rbx+HANDLED,&u16::MAX.to_le_bytes());
-                    return Exit::Consumed
-                }
-                let _=rename::track(m);
+            if iface!=0 && m.ptr(iface)==Ok(m.at(classes::EDIT_BOX_LISTENER)) && (ctx.rcx!=0 || !matches!(focused(m),Ok(Some(_)))) {
+                return Exit::Consumed
             }
         }
     }
@@ -116,12 +179,27 @@ fn eligible(device: u32, handled: u16, captured: u8, removed: u8) -> bool {
     matches!(device, 1 | 2) && handled == 0 && captured == 0 && removed == 0
 }
 
+// Delivery can pump input, so restore a declined key ahead of the
+// current head, even if the previous successor is no longer there.
+fn restore(m: &Memory, queue: usize, node: usize) -> Result<()> {
+    let head = m.ptr(queue + list::HEAD)?;
+    let count = m.i32(queue + list::COUNT)?;
+    let back = if head == 0 { queue + list::TAIL } else { head + PREVIOUS };
+    m.write(node + NEXT, &head.to_le_bytes())?;
+    m.write(back, &node.to_le_bytes())?;
+    m.write(queue + list::HEAD, &node.to_le_bytes())?;
+    m.write(queue + list::COUNT, &(count + 1).to_le_bytes())
+}
+
 pub(super) fn drain(m: &Memory, idler: InGameIdler, valid: &dyn Fn() -> bool) -> Result<()> {
     // Never unlink a node while the native full pass can be iterating it.
     if panels::world_executor().main_owns() {
         return Ok(());
     }
-    let queue = idler.addr() + InGameIdler::EVENTS;
+    drain_queue(m, idler.addr() + InGameIdler::EVENTS, valid)
+}
+
+fn drain_queue(m: &Memory, queue: usize, valid: &dyn Fn() -> bool) -> Result<()> {
     for _ in 0..256 {
         if !valid() {
             break;
@@ -145,37 +223,101 @@ pub(super) fn drain(m: &Memory, idler: InGameIdler, valid: &dyn Fn() -> bool) ->
         if count <= 0 || (count == 1) != (next == 0) || m.ptr(back)? != node {
             break;
         }
-        rename::track(m)?;
+        if DECLINED.get().is_some_and(|key| key.node == node) {
+            break;
+        }
         // The editor may close a window and pump input. Detach first.
         m.write(back, &0usize.to_le_bytes())?;
         m.write(queue + list::HEAD, &next.to_le_bytes())?;
         m.write(queue + list::COUNT, &(count - 1).to_le_bytes())?;
         let result = deliver(m, editor, node, device);
+        if !matches!(result, Ok(mask) if mask & 1 != 0) {
+            restore(m, queue, node)?;
+            result?;
+            break;
+        }
         game_heap::delete(m, node, NODE_SIZE)?;
-        result?;
     }
     Ok(())
 }
 
 #[cfg(test)]
+pub(super) use tests::editor_with_focus;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::{
+        objects::gui::globals,
+        test_image::{Image, Object},
+    };
+
     #[test]
-    fn a_stale_or_hidden_editor_cannot_take_keyboard_input() {
-        use eu4_harmony_core_native::{
-            objects::gui::globals,
-            test_image::{Image, Object},
-        };
+    fn declined_keys_stay_in_order_for_shortcuts_and_are_offered_only_once() {
+        extern "C" fn edit(editor: usize, node: usize) -> usize {
+            let m = Memory { base: 0 };
+            let count = m.u8(editor + 8).unwrap();
+            m.write(editor + 8, &[count + 1]).unwrap();
+            if m.u32(node) == Ok(8) {
+                m.write(node + HANDLED, &5u16.to_le_bytes()).unwrap();
+                return 0;
+            }
+            // A nonzero return register is not evidence of acceptance.
+            1
+        }
         let _serial = panels::test_publication_lock();
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
-        let editor = Object::new(GuiEditBox::FOCUSED + 1)
+        let (editor, _gui) = editor_with_focus(
+            &image,
+            Object::new(GuiEditBox::FOCUSED + 1).points_to(0, Object::new(GuiElement::INPUT + 8).u64(GuiElement::INPUT, edit as *const () as u64)),
+        );
+        let focused = focused(m).unwrap().unwrap();
+        for (code, count) in [(27, 1), (0x4000_003a, 2)] {
+            let next = Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 2);
+            let tail = if count == 2 { next.at() } else { 0 };
+            let node = Object::new(NODE_SIZE).u32(0, code).u32(MouseInput::DEVICE, 1).u64(NEXT, tail as u64);
+            next.set(PREVIOUS, &node.at().to_le_bytes());
+            let last = if count == 2 { next.at() } else { node.at() };
+            let queue = Object::new(list::SIZE).u64(list::HEAD, node.at() as u64).u64(list::TAIL, last as u64).i32(list::COUNT, count);
+            for _ in 0..2 {
+                drain_queue(m, queue.at(), &|| true).unwrap();
+            }
+            assert_eq!(key(m, focused, node.at()), Ok(0));
+            assert_eq!(m.u8(editor.at() + 8), Ok(count as u8));
+            assert_eq!(m.u16(node.at() + HANDLED), Ok(0));
+            assert_eq!(m.ptr(queue.at() + list::HEAD), Ok(node.at()));
+            assert_eq!(m.ptr(queue.at() + list::TAIL), Ok(last));
+            assert_eq!(m.i32(queue.at() + list::COUNT), Ok(count));
+            assert_eq!(m.ptr(node.at() + NEXT), Ok(tail));
+            assert_eq!(m.ptr(next.at() + PREVIOUS), Ok(node.at()));
+            reset();
+        }
+        let backspace = Object::new(NODE_SIZE).u32(0, 8).u32(MouseInput::DEVICE, 1);
+        assert_eq!(key(m, focused, backspace.at()), Ok(5));
+        assert_eq!(m.u16(backspace.at() + HANDLED), Ok(5));
+    }
+
+    pub(in crate::drawing::panels::dialogs) fn editor_with_focus(image: &Image, editor: Object) -> (Object, Object) {
+        let m = image.memory();
+        let editor = editor
+            .u8(GuiElement::DEAD, 0)
             .u64(GuiEditBox::LISTENER, m.at(classes::EDIT_BOX_LISTENER) as u64)
             .u8(GuiElement::VISIBLE, 1)
             .u8(GuiEditBox::FOCUSED, 1);
         let gui = Object::new(GuiManager::FOCUSED_LISTENER + 8).u64(GuiManager::FOCUSED_LISTENER, (editor.at() + GuiEditBox::LISTENER) as u64);
         image.u64(globals::MANAGER, gui.at() as u64);
+        (editor, gui)
+    }
+
+    #[test]
+    fn a_stale_or_hidden_editor_cannot_take_keyboard_input() {
+        let _serial = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let (editor, _gui) = editor_with_focus(&image, Object::new(GuiEditBox::FOCUSED + 1));
         assert_eq!(focused(m).unwrap().unwrap().addr(), editor.at());
         for field in [GuiEditBox::FOCUSED, GuiElement::VISIBLE] {
             editor.set(field, &[0]);
@@ -187,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unclaimed_keys_and_characters_leave_the_queue() {
+    fn only_unclaimed_keys_and_characters_are_eligible_for_local_delivery() {
         for source in 0..=3 {
             assert_eq!(eligible(source, 0, 0, 0), matches!(source, 1 | 2));
             assert!(!eligible(source, 1, 0, 0));

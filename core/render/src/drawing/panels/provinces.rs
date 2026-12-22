@@ -275,6 +275,9 @@ impl Host {
                                 return Ok(ApplyOutcome::Handled);
                             }
                             if change == Local::Close {
+                                if live.query.view == View::Province {
+                                    panels::dialogs::rename::flush_places(m)?;
+                                }
                                 WidgetPass::new(m, &panels::uses_ordered_inputs).window(live.root.addr(), false)?;
                             }
                             panels::pass::invalidate_projection();
@@ -360,6 +363,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             }
         }
         let Some(live) = live else {
+            if view == View::Province {
+                panels::dialogs::rename::flush_places(m)?;
+            }
             DEMANDS.remove(&view);
             continue;
         };
@@ -389,6 +395,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                         return controllers::redirect(&pass, live, *destination);
                     }
                     Snapshot::Empty => {
+                        if view == View::Province {
+                            panels::dialogs::rename::flush_places(m)?;
+                        }
                         if matches!(view, View::Province | View::Colony) {
                             controllers::cancel_open();
                         }

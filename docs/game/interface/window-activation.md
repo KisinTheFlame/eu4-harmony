@@ -177,6 +177,10 @@ At `0x816ad0`, Escape clears the map selection before closing the macrobuilder. 
 
 The single-object selection path at `0x11706c0` calls `0x828140` before changing the selection. An open macrobuilder receives the selectable through `0x11c76f0`. The unit view at idler offset `+0x5ba0` tests the two area windows at `+0x228` and `+0x230` in `0x1475440`. Its fleet panel at `[[view+0x28]+0x1c8]` owns the naval region picker at `+0x2b0` in map mode `0x26`. The [trade node receiver](alerts.md#dynamic-banner-destinations) tests that panel's mission mode at `+0x288` for values 1 through 3.
 
+The macrobuilder call at `0x828a69` takes the event's selectable from RDI. The picker at `0x10a46c0` returns either the province subobject at `+0x10` (kind 2) or the construction marker at `[graphical map + 0x70] + 0x1400 * province ID + 0x800` (kind 8, returned at `0x10a4b0c`). The marker constructor at `0x13214e0` installs the kind-8 table at that offset. The builder translates the marker's ID back to the province before checking control and the current page.
+
+Pages 3, 4 and 6 enter the shared availability test at `0x11c9050`. Successful choices queue a confirmation for coring (`0x1366070`, territorial wording when the state pointer is null), sending or recalling a missionary (`0x1361750`, including subjects and checking the existing sender), or changing to the selected culture (`0x13674c0`). The constructors retain live province pointers. The handler sets the event's handled byte even when a choice fails the availability test.
+
 ### Earlier opportunities and gates
 
 The order inside the dispatcher is:
@@ -219,6 +223,8 @@ An ordinary window can consume keyboard input without executing a shortcut: the 
 ### Focused text editing
 
 The complete edit-box handler `0x1534190` refuses all input when `edit_box+0x261` is nonzero. For source 1 it requires shown state and focus byte `+0x260`, then calls the inner editor's slot `+0xa8` at `edit_box+0xc8`, implemented by `0x15366c0`. A true result causes the outer handler to OR its mask into the event. It then refreshes displayed text through `0x1534bb0`; that complete body was also read and has no direct event-mask write.
+
+The focus check at `0x1534208` has the edit box in RBX and the input node in RDI. The inner result in AL at `0x1534226` gates the mask write at `0x1534231`. The outer method returns void. After the priority call, `0x14ea262` checks the entire handled word to decide whether to continue to shortcuts. The manager resumes at `0x14e9cf5` for post filters, then checks only bit 0 at `0x14e9d3e` to decide whether to remove the node. A local delivery that leaves the word zero must preserve the node for those shortcuts, including the case where the same edit box appears again among their candidates.
 
 The complete inner key handler recognizes navigation/editing keys and copy/paste/cut combinations; unmatched keys are offered to listeners through slot `+0x48`, and their boolean results are accumulated. Plain Return is a recognized branch which can insert a newline and/or notify listeners and returns handled; Escape has no built-in branch here and can be accepted by those fallback listeners. Editing-operation internals remain covered by [text-input.md](text-input.md), not reimplemented by ordering. The focus setter `0x1535250`, read completely, sets `+0x260` and stores `edit_box+0x1d0` in `manager+0x210`; it does not itself assign `manager+0x140`. Its listener effects do not establish that all focused editors have priority independently of scene order.
 

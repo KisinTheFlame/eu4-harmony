@@ -21,6 +21,7 @@ pub(super) fn lists(m: &Memory, idler: usize) -> bool {
         return false;
     }
     alerts::replay(m, idler);
+    super::dialogs::messages::replay(m, idler);
     true
 }
 

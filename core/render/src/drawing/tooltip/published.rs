@@ -646,6 +646,18 @@ fn dismiss(m: &Memory, owner: usize) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(in crate::drawing) fn assert_projected_hover(m: &Memory, hit: usize, expected: TooltipContent) {
+    use crate::drawing::panels::{self, DisplayedObjectId, SnapshotHover};
+    use eu4_harmony_core_native::test_image::Object;
+    let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+    assert_eq!(native_provider(m, aggregate.at(), hit, 0).unwrap(), Some(true));
+    assert_eq!(game_string::read(m, aggregate.at()).unwrap(), expected.main);
+    assert_eq!(game_string::read(m, aggregate.at() + game_string::OBJECT).unwrap(), expected.delayed);
+    assert_eq!(m.u32(aggregate.at() + FLAGS).unwrap().to_le_bytes(), expected.flags);
+    assert_eq!(panels::snapshot_hover(m, DisplayedObjectId::from_addr(hit)).unwrap(), SnapshotHover::Ready(expected));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::input::GuiPos;

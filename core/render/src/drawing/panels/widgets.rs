@@ -1,5 +1,6 @@
 //! Native handles are valid only inside their owner's projection. Check
 //! both sides of a native call because the call may replace that owner.
+pub(super) const IMAGE_SIZE: usize = 0x220;
 use super::{
     find_button_direct, scripted,
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},

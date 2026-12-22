@@ -44,6 +44,11 @@ pub struct Rename {
     pub after: GameText,
 }
 
+pub(in crate::domain) fn capital_name(m: &Memory, p: eu4_harmony_core_native::objects::Province, geographic: Vec<u8>) -> GResult<Vec<u8>> {
+    let custom = game_string::read(m, p.addr() + CITY)?;
+    Ok(if custom.is_empty() { geographic } else { custom })
+}
+
 impl Rename {
     pub const MAX_BYTES: usize = 256;
     pub fn changed(&self) -> bool {
@@ -59,13 +64,11 @@ impl Rename {
         if !owner.normal() || (actor != owner && crate::country(m, ctx, owner).ok()?.overlord(m).ok()? != actor) {
             return None;
         }
-        let mut previous = match self.place {
-            Place::Province => Vec::new(),
-            Place::Capital => game_string::read(m, p.addr() + CITY).ok()?,
+        let name = p.geometry(m).ok()??.name().read(m).ok()?;
+        let previous = match self.place {
+            Place::Province => name,
+            Place::Capital => capital_name(m, p, name).ok()?,
         };
-        if previous.is_empty() {
-            previous = p.geometry(m).ok()??.name().read(m).ok()?;
-        }
         if previous != self.before.as_bytes() {
             return None;
         }
@@ -120,6 +123,7 @@ impl UnitChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subunit {
+    pub unit: crate::domain::MapUnitId,
     pub id: u64,
     pub before: GameText,
     pub after: GameText,
@@ -134,7 +138,10 @@ impl Subunit {
         }
         let owner = crate::country(m, ctx, actor).ok()?;
         for unit in owner.units().read(m, crate::MAX_UNITS).ok()? {
-            for row in unit.regiments().read(m, crate::MAX_UNITS).ok()? {
+            if commands::movement::identity(m, unit).ok()? != Some(self.unit) || unit.owner(m).ok()? != actor {
+                continue;
+            }
+            for row in unit.regiments().slots(m, crate::MAX_UNITS).ok()?.into_iter().flatten() {
                 let id = u64::from(row.id(m).ok()?) | (u64::from(row.number(m).ok()?) << 32);
                 if self.id != id {
                     continue;
@@ -156,6 +163,16 @@ impl Subunit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_empty_custom_capital_uses_the_geographic_name() {
+        use eu4_harmony_core_native::{objects::Province, test_image::Object};
+        for (custom, expected) in [("", "Paris"), (" ", " "), ("New Town", "New Town")] {
+            let data = Object::new(CITY + game_string::OBJECT).string(CITY, custom);
+            let province = Province::from_addr(data.at()).unwrap();
+            assert_eq!(capital_name(&Memory { base: 0 }, province, b"Paris".to_vec()).unwrap(), expected.as_bytes());
+        }
+    }
+
     #[test]
     fn unchanged_cancelled_and_unrepresentable_names_never_submit() {
         let rename = |name: &[u8]| Rename {

@@ -16,10 +16,10 @@ use std::{cell::RefCell, collections::BTreeMap};
 mod finder;
 mod incoming;
 mod input;
-mod messages;
+pub(super) mod messages;
 mod outgoing;
 mod peace;
-mod rename;
+pub(super) mod rename;
 mod war;
 
 pub(super) fn points() -> Vec<Point> {
@@ -53,6 +53,7 @@ static OFFERS: PageDemands<()> = PageDemands::new();
 
 pub(super) fn reset() {
     finder::reset();
+    input::reset();
     messages::reset();
     outgoing::reset();
     rename::reset();
@@ -155,8 +156,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     if m.ptr(idler.addr()).unwrap_or_default() == 0 {
         return valid();
     }
-    if let Err(e) = rename::track(m)
-        .and_then(|()| input::drain(m, idler, valid))
+    if let Err(e) = input::drain(m, idler, valid)
         .and_then(|()| messages::project(m, idler, lease, valid))
         .and_then(|()| project_offers(m, idler, lease, valid))
         .and_then(|()| outgoing::project(m, idler, lease, valid))

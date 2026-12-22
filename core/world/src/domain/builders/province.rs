@@ -3,7 +3,7 @@ use crate::domain::internal::missionaries;
 use eu4_harmony_core_native::objects::{campaign::classes, Building, Culture, PtrVec};
 use std::ffi::CString;
 
-static DEVELOP: CheckedCall<5> = CheckedCall::direct(0xa28f6a, "e8 51 df 9b ff", "Development eligibility and description");
+use crate::domain::provinces::DEVELOP;
 static CORE: CheckedCall<6> = CheckedCall::direct(0x11c84d7, "e8 54 a4 1b ff", "Coring eligibility");
 static RAISE: CheckedCall<3> = CheckedCall::direct(0x11c8952, "e8 69 38 21 ff", "Raise autonomy");
 static LOWER: CheckedCall<3> = CheckedCall::direct(0x11c89a6, "e8 55 40 21 ff", "Lower autonomy");
@@ -30,7 +30,6 @@ const SAILOR_MONTHS: usize = 0x4065bc;
 const MANPOWER_MONTHS: usize = 0x406917;
 pub(super) fn points() -> Vec<Point> {
     vec![
-        DEVELOP.point(),
         CORE.point(),
         RAISE.point(),
         LOWER.point(),
@@ -364,11 +363,14 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             _ => 0,
         };
         let progress = matches!(q, Query::Tab(Tab::Missionaries)).then(|| p.missionary_progress(m)).transpose()?.filter(|&v| v > 0);
-        let territory = matches!(q, Query::Tab(Tab::Development | Tab::Exploit))
-            && match p.state(m)? {
+        let territory = match q {
+            Query::Tab(Tab::Cores) => p.state(m)?.is_none(),
+            Query::Tab(Tab::Development | Tab::Exploit) => match p.state(m)? {
                 Some(state) => m.u64(state.addr() + 0x1c)? != owner.0,
                 None => true,
-            };
+            },
+            _ => false,
+        };
         rows.push(Row {
             territory,
             province,

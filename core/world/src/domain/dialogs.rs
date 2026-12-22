@@ -8,6 +8,7 @@ use eu4_harmony_core_native::{
 };
 
 pub mod finder;
+pub mod goto;
 mod hover;
 mod offers;
 pub mod outgoing;
@@ -19,6 +20,7 @@ pub use offers::{Check, Decision, Offer, OfferId, Rule};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
+    GoTo(goto::Request),
     Action(outgoing::Action),
     Wars,
     Find { input: GameText, exact: bool },
@@ -32,7 +34,7 @@ pub enum Query {
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         match self {
-            Self::Action(_) => 0,
+            Self::GoTo(_) | Self::Action(_) => 0,
             Self::Find { input, .. } => len(input),
             Self::Offers(keys) => size_of_val(keys.as_ref()),
             Self::Wars | Self::War { .. } | Self::Suggest { .. } => 0,
@@ -45,6 +47,7 @@ impl Query {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
+    GoTo(goto::Navigation),
     Action(outgoing::Verdict),
     Wars(Box<[war::Shield]>),
     Find(finder::Results),
@@ -58,6 +61,7 @@ pub enum Snapshot {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::GoTo(_) => 0,
             Self::Action(value) => value.variable_bytes(),
             Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.name)).sum::<usize>(),
             Self::Find(value) => value.variable_bytes(),
@@ -86,6 +90,7 @@ fn country_name(m: &Memory, ctx: &World, tag: Tag) -> GResult<GameText> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    StopImproving { target: Tag },
     RenameUnit(rename::UnitChange),
     Confirm(outgoing::Action, Option<GameText>),
     RenameSubunit(rename::Subunit),
@@ -96,6 +101,7 @@ pub enum Command {
 
 pub fn points() -> Vec<Point> {
     let mut points = offers::points();
+    points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
     points.extend(outgoing::points());
     points.extend(rename::points());
@@ -106,6 +112,7 @@ pub fn points() -> Vec<Point> {
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
+        Query::GoTo(request) => goto::read(m, ctx, *request).map(Snapshot::GoTo),
         Query::Action(key) => outgoing::evaluate(m, ctx, *key),
         Query::Wars => war::shields(m, ctx),
         Query::Find { input, exact } => finder::search(m, ctx, input, *exact),
@@ -120,6 +127,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
+        Command::StopImproving { target } => goto::stop(m, ctx, actor, *target),
         Command::RenameUnit(change) => change.build(m, ctx, actor),
         Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),
         Command::Rename(change) => change.build(m, ctx, actor),

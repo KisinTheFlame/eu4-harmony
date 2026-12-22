@@ -5,6 +5,7 @@ mod chart;
 mod construction;
 mod diplomacy;
 mod hooks;
+pub(in crate::drawing) use hooks::pick_province;
 mod ledger;
 mod templates;
 use super::{

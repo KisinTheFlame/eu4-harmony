@@ -10,11 +10,11 @@ use eu4_harmony_core_world::domain::{
     units::{BattleView, ShipDeployment, Side},
     CheckedCall,
 };
+use panels::dialogs::rename::{self, Target};
 use panels::widgets::{FrameTarget, Icon};
 use std::ffi::CStr;
 
 static POSITION_COUNTER: CheckedCall<2> = CheckedCall::direct(0x1051076, "e8 95 4c 53 00", "Position the combat counter");
-static UPDATE_NAME: CheckedCall<1> = CheckedCall::direct(0x1465466, "e8 45 f7 0c 00", "Display the unit name");
 pub(super) fn points() -> Vec<Point> {
     vec![
         POSITION_COUNTER.point(),
@@ -22,7 +22,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1050f8f, "48 8b 9f e0 00 00 00", "Combat anchor position").uses(&[0xe0]),
         Point::keep(0x1050fc5, "4c 8b 80 88 00 00 00", "Create combat icon").uses(&[0x88]),
         Point::keep(0x105107f, "48 8b b0 48 01 00 00", "Register combat counter").uses(&[0x148]),
-        UPDATE_NAME.point(),
         Point::keep(0x146543f, "48 8b 88 c8 00 00 00 48 8b 99 80 00 00 00", "Unit name editor and text setter").uses(&[GuiEditBox::EDITOR, 0x80]),
         Point::keep(0x1052a99, "48 8b 98 e8 01 00 00", "Battle counter lookup").uses(&[0x1e8]),
         Point::keep(0x1052b86, "49 8d 4c 24 30 ff d3", "Battle side GUI").uses(&[GuiWindow::GUI]),
@@ -71,17 +70,17 @@ impl<'a> Paint<'a> {
         }
         Ok(())
     }
-    fn name(&mut self, root: usize, key: &CStr, value: &GameText) -> Result<()> {
+    fn name(&mut self, root: usize, key: &CStr, target: Target, value: &GameText) -> Result<()> {
         let m = self.w.m;
         self.w.check()?;
         let edit = functions::FIND_EDIT_BOX.call(m, [root, key.as_ptr() as usize])?;
-        if edit == 0 {
+        let Some(box_view) = GuiEditBox::from_addr(edit) else {
             return self.label(root, key, value.as_bytes());
-        }
-        if m.ptr(edit)? == m.at(classes::EDIT_BOX) && m.u8(edit + GuiEditBox::FOCUSED)? == 0 {
+        };
+        if m.ptr(edit)? == m.at(classes::EDIT_BOX) && rename::bind(self.w, box_view, target, value)? {
             let editor = edit + GuiEditBox::EDITOR;
             game_string::with_string(m, value.as_bytes(), |s| self.w.set(editor, 0x80, &[editor, s]))?;
-            UPDATE_NAME.target().call(m, [edit])?;
+            rename::REFRESH.target().call(m, [edit])?;
             self.tip(edit, value);
         }
         self.w.check()
@@ -202,13 +201,13 @@ impl<'a> Paint<'a> {
     fn card(&mut self, root: usize, c: &Card) -> Result<()> {
         let naval = c.id.kind == MapUnitKind::Navy;
         let t = Totals::of(&c.rows);
-        self.name(root, c"unitname", &c.name)?;
+        self.name(root, c"unitname", Target::Unit(c.id), &c.name)?;
         let drilling = c.choices.iter().any(|a| a.action == Action::Drill && a.active);
         self.bar(root, c"unit_morale", (!drilling).then_some(c.morale))?;
         self.bar(root, c"unit_morale_yellow", drilling.then_some(c.morale))?;
         self.bar(root, c"unit_drill", c.drill)?;
         self.icon(root, c"unit_drill_frame", c.drill.is_some(), &c.name)?;
-        self.local(root, c"leader_button", Local::OpenLeaders(c.id.id))?;
+        self.local(root, c"leader_button", Local::OpenLeaders(c.id))?;
         self.icon(root, c"no_leader_glow_button", c.leader.is_none(), &c.name)?;
         self.label(root, c"unitlocation", c.location.as_bytes())?;
         self.label(root, c"unitattrition", format!("{:.1}%", c.attrition as f64 / 1000.0))?;
@@ -250,8 +249,12 @@ impl<'a> Paint<'a> {
                 }
             }
         }
-        self.local(root, c"select_army_button", Local::Select(c.id.id))?;
-        self.local(root, c"remove_unit_from_selection_button", if self.selection.cards.len() == 1 { Local::Clear } else { Local::Remove(c.id.id) })?;
+        self.local(root, c"select_army_button", Local::Units(UnitSelection::Select(c.id)))?;
+        self.local(
+            root,
+            c"remove_unit_from_selection_button",
+            if self.selection.cards.len() == 1 { Local::Clear } else { Local::Units(UnitSelection::Remove(c.id)) },
+        )?;
         for (name, action) in [
             (c"newunitbutton02", Action::Split),
             (c"detach_siege_button", Action::DetachSiege),
@@ -357,7 +360,7 @@ impl<'a> Paint<'a> {
         self.icon(root, c"enable_carpet_siege_glow", c.mission == Some(Mission::Siege), &c.name)?;
         let rows = self.list(host, root, b"subunitlist", b"subunit_entry", c.rows.iter().map(|r| r.id))?;
         for (window, row) in rows.into_iter().zip(&c.rows) {
-            self.name(window, c"subunit_name", &row.name)?;
+            self.name(window, c"subunit_name", Target::Subunit(c.id, row.id), &row.name)?;
             self.bar(window, c"subunit_drill", row.drill)?;
             self.icon(window, c"subunit_drill_frame", row.drill.is_some(), &row.name)?;
             self.icon(window, c"flagship_icon", row.flagship, &row.name)?;
@@ -383,7 +386,7 @@ impl<'a> Paint<'a> {
                     self.action(root, name, choices, action)?;
                     if action == Action::ChooseAttachment {
                         if offered && window != 0 {
-                            self.local(root, name, Local::Attachment(card.id.id))?;
+                            self.local(root, name, Local::Attachment(card.id))?;
                         } else {
                             self.w.enabled(button, false)?;
                         }
@@ -430,8 +433,8 @@ impl<'a> Paint<'a> {
             (left, b"left_list".as_slice(), b"reorg_entry".as_slice(), c"unitname_1", c"select_button_left"),
             (right, b"right_list", b"reorg_entry_right", c"unitname_2", c"select_button_right"),
         ] {
-            self.name(root, name, &card.name)?;
-            self.local(root, select, Local::Select(card.id.id))?;
+            self.name(root, name, Target::Reorganize(card.id), &card.name)?;
+            self.local(root, select, Local::Units(UnitSelection::Select(card.id)))?;
             let windows = self.list(host, root, list, template, card.rows.iter().map(|r| r.id))?;
             for (window, row) in windows.into_iter().zip(&card.rows) {
                 self.label(window, c"subunit_name", row.name.as_bytes())?;

@@ -4,8 +4,8 @@ use super::*;
 use eu4_harmony_core_native::containers;
 const SYNCED: usize = 0x2300;
 const LOCAL: usize = 0x22e8;
-const ARMY_CLASS: usize = 0x1c4e6c8;
-const NAVY_CLASS: usize = 0x1c4e620;
+pub(in crate::domain) const ARMY_CLASS: usize = 0x1c4e6c8;
+pub(in crate::domain) const NAVY_CLASS: usize = 0x1c4e620;
 static CHECK: CheckedCall<5> = CheckedCall::direct(0x11c7a6a, "e8 e1 d3 ba ff", "Recruit template in a province");
 pub(super) fn points() -> Vec<Point> {
     vec![

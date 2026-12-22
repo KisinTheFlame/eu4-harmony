@@ -73,6 +73,10 @@ impl<K: Ord> PageDemands<K> {
             world_executor().invalidate_binding(old.binding());
         }
     }
+
+    pub(super) fn awaiting_publication(&self, owner: &K, lease: &PublicationLease<'_>) -> bool {
+        self.0.lock().unwrap().get(owner).is_some_and(|entry| lease.awaiting_publication(entry))
+    }
 }
 
 #[cfg(test)]
@@ -120,12 +124,16 @@ mod tests {
         let lease = bus.acquire().unwrap();
         for (i, (_, value)) in cases.iter().enumerate() {
             assert_eq!(demands.read(&i, &lease), Some(value));
+            assert!(!demands.awaiting_publication(&i, &lease));
         }
         let old = demands.0.lock().unwrap().get(&0).unwrap().clone();
         demands.request(0, root, cases[1].0.clone()).unwrap();
         assert!(lease.read(&old).is_none());
+        assert!(!lease.awaiting_publication(&old));
         assert!(demands.read(&0, &lease).is_none());
+        assert!(demands.awaiting_publication(&0, &lease));
         demands.remove(&1);
+        assert!(!demands.awaiting_publication(&1, &lease));
         assert!(demands.read(&1, &lease).is_none());
         let old = demands.0.lock().unwrap().get(&2).unwrap().clone();
         demands.reset();

@@ -37,6 +37,11 @@ fn line(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+fn development_text(d: domain::Development) -> String {
+    use domain::whole_development;
+    format!(" {} / {} / {}", whole_development(d.tax), whole_development(d.production), whole_development(d.manpower))
+}
+
 fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, modifiers: Modifiers) -> GResult<Snapshot> {
     let (id, stack) = match target {
         MapTarget::Province(id) => (id, None),
@@ -85,7 +90,7 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, modifiers: Modifie
         if owner.normal() {
             let d = domain::development(m, p)?;
             let mut dev = game_string::unformatted(m, "DEVELOPMENT")?;
-            dev.extend_from_slice(format!(" {} / {} / {}", d.tax, d.production, d.manpower).as_bytes());
+            dev.extend_from_slice(development_text(d).as_bytes());
             line(if modifiers.shift { &mut main } else { &mut delayed }, &dev);
         }
         if let Some(node) = p.trade_node(m)? {
@@ -198,6 +203,13 @@ pub(super) fn read(m: &Memory, ctx: &World, target: &Hover, modifiers: Modifiers
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn map_hover_uses_whole_development_like_the_province_window() {
+        let d = domain::Development { tax: 3000, production: 2000, manpower: 1000 };
+        assert_eq!(development_text(d), " 3 / 2 / 1");
+        assert_eq!(development_text(domain::Development { production: 2999, manpower: 0, ..d }), " 3 / 2 / 0");
+    }
+
     #[test]
     fn hud_values_use_display_units() {
         let bar = domain::PublishedTopbar { treasury_milli: 12050, stability: -1, manpower: 123, max_manpower: 500, ..Default::default() };

@@ -5,7 +5,7 @@ use eu4_harmony_core_native::{containers, objects::EdictDefinition};
 use std::collections::BTreeMap;
 static MAKE: CheckedCall<3> = CheckedCall::direct(0x11d5c93, "e8 58 d8 21 ff", "Make state");
 static ABANDON: CheckedCall<3> = CheckedCall::direct(0x11d5b43, "e8 88 e0 21 ff", "Abandon state");
-static EDICT: CheckedCall<3> = CheckedCall::direct(0x13bc581, "e8 2a 06 70 ff", "Edict availability");
+use crate::domain::provinces::{AREA_KEY, ENACT as EDICT, OWNER_KEY};
 static INCOME: CheckedCall<3> = CheckedCall::direct(0x11d644b, "e8 f0 6f 6b ff", "Income of owned area provinces");
 static CAPITAL: CheckedCall<1> = CheckedCall::direct(0x1341538, "e8 03 a8 77 ff", "State capital");
 static CENTRALIZE: CheckedCall<2> = CheckedCall::direct(0x11d6cb0, "e8 cb ec 09 ff", "Centralization eligibility");
@@ -18,7 +18,6 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         MAKE.point(),
         ABANDON.point(),
-        EDICT.point(),
         INCOME.point(),
         CAPITAL.point(),
         CENTRALIZE.point(),
@@ -36,9 +35,7 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[AREA_DATA, 0x10, 0x98, 0x18, 0x38]),
         Point::keep(0x1341a4e, "c7 40 44 e7 3b 00 00", "Centralization command"),
         Point::keep(0x1340027, "c7 40 44 ac 3b 00 00", "Concentration command"),
-        Point::keep(0x5dd04e, "ba c9 2c 00 00", "Concentration area"),
         Point::keep(0x5dd07e, "ba 9d 28 00 00", "Concentration country"),
-        Point::keep(0x5dd08f, "ba 82 32 00 00", "Concentration beneficiary"),
     ]
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +150,7 @@ pub(super) fn written(m: &Memory, w: &World, c: Country, p: Province, change: Ch
             if name.contains(['"', '\\', '\n', '\r']) {
                 return None;
             }
-            commands::write(&key(0x3bac)?, Block::new().quoted(&key(0x2cc9)?, name).tag(&key(0x289d)?, actor).tag(&key(0x3282)?, actor))
+            commands::write(&key(0x3bac)?, Block::new().quoted(&key(AREA_KEY)?, name).tag(&key(0x289d)?, actor).tag(&key(OWNER_KEY)?, actor))
         }
     })
 }

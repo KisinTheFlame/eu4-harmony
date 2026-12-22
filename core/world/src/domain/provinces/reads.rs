@@ -110,7 +110,9 @@ pub(super) fn annual_income(m: &Memory, p: Province) -> GResult<i64> {
 }
 pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     if let Some(g) = p.geometry(m)? {
-        page.put(Name, game_string::read(m, g.addr() + ProvinceGeometry::NAME)?)?;
+        let name = g.name().read(m)?;
+        page.put(Name, &name)?;
+        page.put(CapitalName, crate::domain::dialogs::rename::capital_name(m, p, name)?)?;
         let area = m.ptr(g.addr() + AREA)?;
         if area != 0 {
             page.put(Area, game_string::read(m, area + AREA_NAME)?)?;
@@ -123,7 +125,7 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
     let d = crate::domain::development(m, p)?;
     let total = d.tax.saturating_add(d.production).saturating_add(d.manpower);
     for (field, n) in [(Tax, d.tax), (Production, d.production), (Manpower, d.manpower), (Development, total)] {
-        page.put(field, (n / 1000).to_string())?
+        page.put(field, crate::domain::whole_development(n).to_string())?
     }
     if let Some(token) = crate::domain::culture_token(m, p)? {
         page.put(Culture, localized(m, token.0)?)?

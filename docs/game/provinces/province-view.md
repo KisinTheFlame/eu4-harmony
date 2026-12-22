@@ -57,6 +57,12 @@ Each is a function of the game's that answers whether the player may, and append
 
 The building construction (vtable `0x1c4b498`, made by `0x253340`) is finished by its `+0x48`, `0x253810`(construction): it reads the province (`+0x38`) and the building (`+0x80`), takes out what the building replaces (the chain at the building's `+0x20`), puts the building in its slot and tells the owner. The framework observes it and, when someone listens to `building_finished`, keeps the province's ID, the building's index and the province's owner, and names the building by its key at the next safe frame.
 
+## Province and capital edits
+
+The header refresh at `0x13470c0` looks up `capitalname` at `0x134766a`. It uses the string at province `+0x390` when its length at `+0x3a0` is nonzero. Otherwise it uses the same geographic name at `[province + 0x28] + 0x10` as `provincename`. A nonempty custom name consisting of spaces still wins this check.
+
+When switching to a different non-null province, `0x1347a96` calls `0x134a930` while the old selection is still installed. It reads the capital and province editors at view offsets `+0x26b0` and `+0x26a8`, trims each input through `0x17043c0` and posts only changed, nonempty names. The capital comparison repeats the header's fallback.
+
 ## State tab and `top_section_window` header text
 
 Read from `eu4.exe` on 2026-12-13. `CProvinceView` (vtable `0x1d79470`) holds its root window `provinceview` at `+0xa0` and its `top_section_window` subwindow at `+0xa8`. `0x1353790`(view) looks up `"state_window"` on `[view+0xa0]` via `window::FIND_WINDOW` (`+0x1c0`).

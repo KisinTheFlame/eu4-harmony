@@ -295,6 +295,8 @@ native_object! {
 native_object! {
     /// A province (`CProvince`, `Province::SIZE` bytes per element in `World::PROVINCES`).
     pub struct Province (size = 0x2e10) {
+        /// Selected on the map.
+        selected: bool @ 0x18,
         /// Province ID (`i32`).
         id: i32 @ 0x20,
         /// Map geometry data pointer (`ProvinceGeometry*`).

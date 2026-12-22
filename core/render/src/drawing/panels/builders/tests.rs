@@ -8,6 +8,16 @@ fn text(s: &str) -> GameText {
     GameText::from_bytes(s.as_bytes()).unwrap()
 }
 #[test]
+fn map_tools_include_the_core_missionary_and_culture_pages() {
+    for page in [3, 4, 6] {
+        assert!(construction::map_tool(construction::query(page, None).unwrap()));
+    }
+    assert!(construction::map_tool(Query::Culture(7)));
+    assert!(construction::map_tool(Query::MissionariesWithSubjects));
+    assert!(!construction::map_tool(Query::Cultures));
+    assert!(!construction::map_tool(Query::Tab(Tab::Autonomy)));
+}
+#[test]
 fn selecting_another_tab_forgets_the_pending_destination() {
     for (i, &t) in Tab::ALL.iter().enumerate() {
         assert_eq!(construction::query(i as u32, None), Some(Query::Tab(t)));

@@ -22,6 +22,17 @@ fn demands_contain_only_scalar_identities() {
     assert_eq!(menu.variable_bytes(), size_of::<Selection>() + 17);
 }
 #[test]
+fn map_confirmations_keep_the_selected_culture_and_distinguish_recall() {
+    let cmd = |action| Command { actor: Tag(1), owner: Tag(1), province: ProvinceId::new(183), action };
+    assert_eq!(cmd(Action::Core).confirmation(), Some(Confirmation::Core));
+    for recall in [true, false] {
+        assert_eq!(cmd(Action::Missionary(recall)).confirmation(), Some(Confirmation::Missionary { recall }));
+    }
+    let key = text("francien").unwrap();
+    assert_eq!(cmd(Action::Culture(key.clone())).confirmation(), Some(Confirmation::Culture(&key)));
+    assert_eq!(cmd(Action::Build(3)).confirmation(), None);
+}
+#[test]
 fn written_orders_retain_the_destination_and_refuse_invalid_selections() {
     let cmd = |action| Command { actor: Tag(0x415246), owner: Tag(0x415246), province: ProvinceId::new(183), action };
     for action in [

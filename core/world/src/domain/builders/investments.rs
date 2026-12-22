@@ -6,12 +6,11 @@ const INDEX: usize = 0x10;
 pub(super) const AREA: usize = 0x40;
 pub(super) const AREA_NAME: usize = 0x48;
 static MAY: CheckedCall<5> = CheckedCall::direct(0x1343cc7, "e8 54 c8 7f ff", "Investment availability and reasons");
-static PRICE: CheckedCall<5> = CheckedCall::direct(0x1343cfc, "e8 7f b8 7f ff", "Investment price");
+use crate::domain::provinces::PRICE;
 static NAME: CheckedCall<3> = CheckedCall::direct(0xb40b76, "e8 45 d2 ff ff", "Investment title");
 pub(super) fn points() -> Vec<Point> {
     vec![
         MAY.point(),
-        PRICE.point(),
         NAME.point(),
         Point::keep(ROOT, "48 83 ec 20 48 8b 05 ca 95 8e 01", "Investment database load"),
         Point::keep(0xb40b25, "0f 85 65 01 00 00 49 8b be 88 00 00 00 49 63 86 94 00 00 00", "Investment list bounds").uses(&[ITEMS, COUNT]),

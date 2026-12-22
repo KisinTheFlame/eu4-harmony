@@ -49,6 +49,18 @@ impl AlertSlotId {
 pub struct TradeNodeId(usize);
 
 impl TradeNodeId {
+    pub(super) fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
+        let nodes = m.ptr(world.addr() + NODES)?;
+        let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
+        Ok(Self::index(nodes, count, node))
+    }
+
+    fn index(nodes: usize, count: usize, node: usize) -> Option<Self> {
+        let offset = node.checked_sub(nodes)?;
+        let index = offset / NODE_SIZE;
+        (nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index)).then_some(Self(index))
+    }
+
     pub fn resolve(self, m: &Memory, world: World) -> GResult<Option<usize>> {
         let nodes = m.ptr(world.addr() + NODES)?;
         let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
@@ -139,6 +151,11 @@ pub struct PublishedAlerts {
     pub tutorial: bool,
 }
 impl PublishedAlerts {
+    #[cfg(feature = "testing")]
+    pub fn for_test(row: Alert) -> Self {
+        Self { active: Box::new([row]), tutorial: false }
+    }
+
     pub fn active(&self) -> &[Alert] {
         &self.active
     }
@@ -325,10 +342,8 @@ fn trade_targets(m: &Memory, world: World, array: usize) -> GResult<AlertAction>
     let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
     let mut ids = Vec::new();
     for node in containers::array(m, array - containers::ARRAY_DATA, MAX_TARGETS)? {
-        let Some(offset) = node.checked_sub(nodes) else { continue };
-        let index = offset / NODE_SIZE;
-        if nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index) {
-            ids.push(TradeNodeId(index));
+        if let Some(id) = TradeNodeId::index(nodes, count, node) {
+            ids.push(id);
         }
     }
     Ok(AlertAction::CycleTradeNodes(ids.into_boxed_slice()))

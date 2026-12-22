@@ -26,6 +26,12 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 
 The patrol and evade buttons are not toolbar actions but handlers of the single unit panel (below). The fleet's naval missions are chosen in the `naval_missions` window and then on the map (below).
 
+## Names in the unit panel
+
+The card commit at `0x1464e70` looks up `unitname`, trims the text and compares it with the name returned by virtual method `+0x40` of the unit at holder `+0x58`. A changed, nonempty name produces command type `0x29e1` with the unit identity from `+0x20`. The card releases focus through edit box method `+0xc0` even when the name did not change.
+
+The single panel refresh at `0x14563c0` manages the regiment and ship rows. On row destruction `0x144c6f0` resolves the identity at holder `+0x60`, compares the trimmed `subunit_name` against the row object's name at `+0x68` and posts type `0x29e2` for a changed, nonempty name. Both paths need the old target until the comparison is complete.
+
 ## A. Merging, splitting, disbanding, consolidating, drilling
 
 ### `merge_units` (vtable `0x1d1dbd8`, token `0x29cf`)
