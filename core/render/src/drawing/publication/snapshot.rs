@@ -490,6 +490,10 @@ impl<'a> PublicationBuilder<'a> {
             | (PureOperation::Foreign(_), ResolvedDemand::Foreign(_))
             | (PureOperation::Internal(_), ResolvedDemand::Internal(_))
             | (PureOperation::Mechanic(_), ResolvedDemand::Mechanic(_))
+            | (PureOperation::Provinces(_), ResolvedDemand::Provinces(_))
+            | (PureOperation::Units(_), ResolvedDemand::Units(_))
+            | (PureOperation::Builders(_), ResolvedDemand::Builders(_))
+            | (PureOperation::Dialogs(_), ResolvedDemand::Dialogs(_))
             | (PureOperation::WarTaxes, ResolvedDemand::WarTaxes(_))
             | (PureOperation::PureHover { .. }, ResolvedDemand::PureHover(_))
             | (PureOperation::Rule { .. }, ResolvedDemand::Rule(_)) => {}

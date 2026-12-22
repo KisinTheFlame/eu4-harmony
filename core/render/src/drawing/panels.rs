@@ -1,12 +1,16 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
+mod builders;
 mod development;
+mod dialogs;
 pub mod economy;
 mod foreign;
 mod governance;
 mod inputs;
 mod internal;
 mod mechanics;
+mod provinces;
+mod units;
 pub use inputs::{Admission, GuiInputs};
 pub mod lists;
 pub mod local_actions;
@@ -183,6 +187,10 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(foreign::points());
     points.extend(internal::points());
     points.extend(mechanics::points());
+    points.extend(provinces::points());
+    points.extend(units::points());
+    points.extend(builders::points());
+    points.extend(dialogs::points());
     points.extend(economy::points());
     points.extend(topbar::points());
     points.extend(sliders::points());
@@ -397,6 +405,10 @@ pub(in crate::drawing) fn on_world_reset() {
     foreign::reset();
     internal::reset();
     mechanics::reset();
+    provinces::reset();
+    units::reset();
+    builders::reset();
+    dialogs::reset();
     local_actions::reset();
     actions::reset_panel_receivers();
     tooltips::reset();

@@ -395,6 +395,10 @@ pub(super) fn populate_publication(
             PureOperation::Foreign(q) => domain::foreign::evaluate(m, ctx, q).map(|s| ResolvedDemand::Foreign(Box::new(s))).unwrap_or_else(failed),
             PureOperation::Internal(q) => domain::internal::evaluate(m, ctx, q).map(|s| ResolvedDemand::Internal(Box::new(s))).unwrap_or_else(failed),
             PureOperation::Mechanic(q) => domain::mechanics::evaluate(m, ctx, q).map(|s| ResolvedDemand::Mechanic(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Provinces(q) => domain::provinces::evaluate(m, ctx, q).map(|s| ResolvedDemand::Provinces(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Units(q) => domain::units::evaluate(m, ctx, q).map(|s| ResolvedDemand::Units(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Builders(q) => domain::builders::evaluate(m, ctx, q).map(|s| ResolvedDemand::Builders(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Dialogs(q) => domain::dialogs::evaluate(m, ctx, q).map(|s| ResolvedDemand::Dialogs(Box::new(s))).unwrap_or_else(failed),
             PureOperation::WarTaxes => {
                 if war_taxes.is_some() {
                     ResolvedDemand::WarTaxes(war_taxes.clone())

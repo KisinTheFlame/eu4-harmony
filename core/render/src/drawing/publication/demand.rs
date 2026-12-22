@@ -191,6 +191,10 @@ pub enum PureOperation {
     Foreign(domain::foreign::Query),
     Internal(domain::internal::Query),
     Mechanic(domain::mechanics::Query),
+    Provinces(domain::provinces::Query),
+    Units(domain::units::Query),
+    Builders(domain::builders::Query),
+    Dialogs(domain::dialogs::Query),
     WarTaxes,
     Relations {
         target: Tag,
@@ -222,6 +226,10 @@ enum PureOperationKey<'a> {
     Foreign(&'a domain::foreign::Query),
     Internal(&'a domain::internal::Query),
     Mechanic(&'a domain::mechanics::Query),
+    Provinces(&'a domain::provinces::Query),
+    Units(&'a domain::units::Query),
+    Builders(&'a domain::builders::Query),
+    Dialogs(&'a domain::dialogs::Query),
 }
 
 impl PureOperation {
@@ -237,6 +245,10 @@ impl PureOperation {
             Self::Foreign(query) => PureOperationKey::Foreign(query),
             Self::Internal(query) => PureOperationKey::Internal(query),
             Self::Mechanic(query) => PureOperationKey::Mechanic(query),
+            Self::Provinces(query) => PureOperationKey::Provinces(query),
+            Self::Units(query) => PureOperationKey::Units(query),
+            Self::Builders(query) => PureOperationKey::Builders(query),
+            Self::Dialogs(query) => PureOperationKey::Dialogs(query),
         }
     }
 }
@@ -407,6 +419,10 @@ pub enum ResolvedDemand {
     Foreign(Box<domain::foreign::Snapshot>),
     Internal(Box<domain::internal::Snapshot>),
     Mechanic(Box<domain::mechanics::Snapshot>),
+    Provinces(Box<domain::provinces::Snapshot>),
+    Units(Box<domain::units::Snapshot>),
+    Builders(Box<domain::builders::Snapshot>),
+    Dialogs(Box<domain::dialogs::Snapshot>),
     Unavailable(DemandUnavailable),
     /// Resolved war taxes state, or `None` when observe mode currently has no
     /// country in view (allowing the pure demand to settle cleanly without
@@ -431,6 +447,10 @@ impl ResolvedDemand {
             Self::Foreign(snap) => size_of::<domain::foreign::Snapshot>() + snap.variable_bytes(),
             Self::Internal(snap) => size_of::<domain::internal::Snapshot>() + snap.variable_bytes(),
             Self::Mechanic(snap) => size_of::<domain::mechanics::Snapshot>() + snap.variable_bytes(),
+            Self::Provinces(snap) => size_of::<domain::provinces::Snapshot>() + snap.variable_bytes(),
+            Self::Units(snap) => size_of::<domain::units::Snapshot>() + snap.variable_bytes(),
+            Self::Builders(snap) => size_of::<domain::builders::Snapshot>() + snap.variable_bytes(),
+            Self::Dialogs(snap) => size_of::<domain::dialogs::Snapshot>() + snap.variable_bytes(),
             Self::Rule(v) => v.variable_bytes(),
         }
     }
@@ -520,6 +540,10 @@ impl DemandKey {
                 PureOperation::Foreign(query) => query.variable_bytes(),
                 PureOperation::Internal(query) => query.variable_bytes(),
                 PureOperation::Mechanic(query) => query.variable_bytes(),
+                PureOperation::Provinces(query) => query.variable_bytes(),
+                PureOperation::Units(query) => query.variable_bytes(),
+                PureOperation::Builders(query) => query.variable_bytes(),
+                PureOperation::Dialogs(query) => query.variable_bytes(),
                 PureOperation::Rule { key } => key.as_bytes().len(),
                 PureOperation::CustomGuiWindow { spec } => tree(spec),
                 PureOperation::PureHover { hit, .. } => match hit {
