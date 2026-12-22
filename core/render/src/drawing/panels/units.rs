@@ -145,6 +145,13 @@ struct Host {
     lists: BTreeMap<usize, ManagedList<u64>>,
 }
 impl Host {
+    fn retire_lists(&mut self, m: &Memory) -> Result<()> {
+        for list in self.lists.values_mut() {
+            list.retire(m)?;
+        }
+        Ok(())
+    }
+
     fn bind(&mut self, root: HostWindowId, mut desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
         self.bindings.retain(|id, b| {
             if desired.get(id) == Some(&b.intent) && panels::actions::published(*id).is_some() {
@@ -215,6 +222,14 @@ fn retire(root: usize) {
     scripted::scripted_window_destroyed(host);
 }
 impl State {
+    fn retire_host(&mut self, m: &Memory, root: usize) -> Result<()> {
+        if let Some(mut host) = self.hosts.remove(&root) {
+            retire(root);
+            host.retire_lists(m)?;
+        }
+        Ok(())
+    }
+
     fn clear(&mut self) {
         for &popup in self.pickers.values() {
             retire(popup);
@@ -228,41 +243,59 @@ impl State {
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 static DEMAND: PageDemands<()> = PageDemands::new();
-pub(super) fn reset() {
-    STATE.take().clear();
+pub(super) fn reset(known_idler: usize) {
+    let mut state = STATE.take();
+    if crate::drawing::on_main() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
+            native::teardown(m, known_idler, &mut state);
+        }
+    }
+    state.clear();
 }
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, state: &mut State) -> Result<()> {
     let windows = Windows::get(m, idler)?;
+    let host_state = Windows::host_state(m, idler)?;
+    let gui_selected = interaction::gui_selected_units(lease.publication());
+    let fallback_order = if gui_selected.is_none() { Windows::order(m, idler)? } else { Box::default() };
+    let has_wanted_units = !host_state.macrobuilder_open && (gui_selected.as_ref().is_some_and(|u| !u.is_empty()) || !fallback_order.is_empty());
+    let closing = !has_wanted_units && windows.combat == 0;
+    let changed = state.context.is_some_and(|c| !c.same_context(&lease.root()));
+    let live = || valid() && !lease.is_revoked();
+    let visibility = WidgetPass::new(m, &live);
     use panels::dialogs::rename::{self, Target};
     rename::retire(m, |t| match t {
-        Target::Unit(_) => windows.bar == 0,
-        Target::Subunit(..) => windows.single == 0,
-        Target::Reorganize(_) => windows.reorg == 0,
+        Target::Unit(_) => closing || changed || windows.bar == 0,
+        Target::Subunit(..) => closing || changed || windows.single == 0,
+        Target::Reorganize(_) => closing || changed || windows.reorg == 0,
         Target::Place(..) => false,
     })?;
-    let changed = state.context.is_some_and(|c| !c.same_context(&lease.root()));
-    if changed || state.hosts.keys().any(|root| !windows.roots().any(|w| w == *root)) {
+    let retired = |root| closing || changed || !windows.roots().any(|w| w == root);
+    if state.hosts.keys().copied().any(retired) {
         let existing = Windows::roots_for(m, idler, false)?;
         for (&root, host) in &mut state.hosts {
-            if (changed || !windows.roots().any(|w| w == root)) && existing.roots().any(|w| w == root) {
-                for list in host.lists.values_mut() {
-                    list.retire(m)?;
-                }
+            if retired(root) && existing.roots().any(|w| w == root) {
+                host.retire_lists(m)?;
             }
         }
     }
     let picker_parent = if state.selection.mission == Some(Mission::Retreat) { windows.combat } else { windows.single };
-    if picker_parent == 0 || changed {
+    if picker_parent == 0 || changed || closing {
         for &popup in state.pickers.values() {
             if m.u8(popup + GuiWindow::DEAD)? == 0 {
-                WidgetPass::new(m, valid).window(popup, false)?;
+                visibility.window(popup, false)?;
             }
             retire(popup);
         }
         state.selection.mission = None;
         state.selection.areas.clear();
     }
-    if windows == Windows::default() || changed {
+    if closing && windows != Windows::default() {
+        visibility.window(windows.reorg, false)?;
+        visibility.window(windows.leaders, false)?;
+        native::hide_single(&visibility, windows.single)?;
+        visibility.window(windows.bar, false)?;
+    }
+    if closing || changed {
         let pickers = std::mem::take(&mut state.pickers);
         state.clear();
         if !changed {
@@ -270,7 +303,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             state.context = Some(lease.root());
         }
     }
-    if windows == Windows::default() {
+    if closing {
         return Ok(());
     }
     state.context = Some(lease.root());
@@ -284,7 +317,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     let mut query = Query {
         mission: state.selection.mission,
         areas: state.selection.areas.clone().into_boxed_slice(),
-        order: if windows.bar != 0 || windows.single != 0 || windows.leaders != 0 || windows.reorg != 0 { Windows::order(m, idler)? } else { Box::default() },
+        selected: gui_selected.unwrap_or_default(),
+        order: fallback_order,
         combat: windows.binding,
         leaders: windows.leaders != 0,
         cards: Box::default(),
@@ -308,22 +342,38 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         state.selection = Selection { cards: ids, ..Default::default() };
         state.basis = page.selection.clone();
     }
-    let show = state.selection.single_panel(windows);
-    if windows.bar != 0 && show != (windows.single != 0) {
-        let single = Windows::roots_for(m, idler, false)?.single;
-        let live = || valid() && !lease.is_revoked();
-        if !show {
-            rename::retire(m, |t| matches!(t, Target::Subunit(..)))?;
-        }
-        WidgetPass::new(m, &live).window(single, show)?;
-        if !show {
-            if let Some(host) = state.hosts.get_mut(&single) {
-                host.bindings.clear();
-                tooltips::retire_host(HostWindowId::from_addr(single));
+    let show_bar = host_state.interface_shown && !host_state.macrobuilder_open && !page.cards.is_empty();
+    if host_state.bar_root != 0 && show_bar != (windows.bar != 0) {
+        if !show_bar {
+            rename::retire(m, |t| matches!(t, Target::Unit(_) | Target::Reorganize(_)))?;
+            for root in [windows.reorg, windows.leaders, windows.bar] {
+                state.retire_host(m, root)?;
+                visibility.window(root, false)?;
             }
+        } else {
+            visibility.window(host_state.bar_root, true)?;
         }
     }
     let windows = Windows::get(m, idler)?;
+    let show_single = show_bar && host_state.single_allowed && state.selection.single_panel(windows) && windows.combat == 0 && !host_state.siege_open;
+    if host_state.single_root != 0 && show_single != (windows.single != 0) {
+        if show_single {
+            visibility.window(host_state.single_root, true)?;
+        } else {
+            rename::retire(m, |t| matches!(t, Target::Subunit(..)))?;
+            state.retire_host(m, windows.single)?;
+            native::hide_single(&visibility, windows.single)?;
+        }
+    }
+    let windows = Windows::get(m, idler)?;
+    let picker_parent = if state.selection.mission == Some(Mission::Retreat) { windows.combat } else { windows.single };
+    if picker_parent == 0 && state.selection.mission.take().is_some() {
+        state.selection.areas.clear();
+        project::picker(&visibility, &mut state.pickers, None)?;
+    }
+    if windows == Windows::default() {
+        return Ok(());
+    }
     rename::prepare_units(m, |target| match target {
         Target::Unit(id) => windows.bar != 0 && page.cards.iter().any(|card| card.id == id),
         Target::Subunit(unit, id) => windows.single != 0 && matches!(&*page.cards,[card] if card.id==unit && card.rows.iter().any(|row|row.id==id)),
@@ -353,6 +403,10 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             return Err("unit help capacity".into());
         }
         pass.refresh_scripted_host(root, actor, actor)?;
+    }
+    if windows.single != 0 && host_state.army_panel != 0 {
+        pass.check()?;
+        panels::refresh_army_panel(m, host_state.army_panel);
     }
     pass.check()
 }

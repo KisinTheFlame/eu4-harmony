@@ -3,12 +3,9 @@
 use super::*;
 use crate::drawing::{
     alerts, interaction,
-    publication::{world_executor, IntentSerial, OrderedCommand},
+    publication::{IntentSerial, OrderedCommand},
 };
-use eu4_harmony_core_native::{
-    game_string,
-    objects::{camera::functions::LOOK_AT_POSITION, campaign::functions::OPEN_VIEW},
-};
+use eu4_harmony_core_native::{game_string, objects::camera::functions::LOOK_AT_POSITION};
 use eu4_harmony_core_world::{
     domain::{
         dialogs::goto::{Navigation, Request},
@@ -185,7 +182,9 @@ fn navigate(m: &Memory, idler: usize, root: PublicationRoot, action: Navigation)
                 alerts::open_trade(m, idler, id).map_err(|e| format!("trade node unavailable: {e:?}"))?;
             }
             if let Some(index) = page {
-                OPEN_VIEW.call(m, [idler, index as usize])?;
+                if let Some(page) = panels::CountryPageIndex::try_from_usize(index as usize) {
+                    panels::open_country_page(m, idler, page)?;
+                }
             }
         }
         Navigation::None => return Ok(()),
@@ -195,8 +194,7 @@ fn navigate(m: &Memory, idler: usize, root: PublicationRoot, action: Navigation)
     Ok(())
 }
 
-// Trade and country views still have native readers. Only enter those
-// receivers on a normal pass, retaining no message or province address.
+// Follow each published destination in request order.
 pub(in crate::drawing::panels) fn replay(m: &Memory, idler: usize) {
     panels::with_active_lease(|lease| {
         while let Some((root, serial)) = PENDING.with_borrow(|q| q.front().copied()) {
@@ -212,9 +210,6 @@ pub(in crate::drawing::panels) fn replay(m: &Memory, idler: usize) {
                     _ => Navigation::None,
                 }
             };
-            if matches!(action, Navigation::Open { .. }) && !world_executor().main_owns() {
-                break;
-            }
             PENDING.with_borrow_mut(VecDeque::pop_front);
             TRAVEL.remove(&serial);
             if let Err(e) = navigate(m, idler, lease.root(), action) {

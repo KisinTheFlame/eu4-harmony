@@ -81,8 +81,8 @@ pub fn interact(m: &Memory, idler: usize, modal: bool, input: &SceneInput) -> Pr
     progress
 }
 
-/// Remember mouse input left on a projected country page before restoring
-/// the native tree. Check its target again after navigation is replayed.
+/// Remember input left on a projected country page and verify its target
+/// against the current controls before native dispatch.
 pub use window_ordering::{recheck_input, reserve_input};
 
 /// Plans all host-window `.gui` splices for startup: mod interface fragments,

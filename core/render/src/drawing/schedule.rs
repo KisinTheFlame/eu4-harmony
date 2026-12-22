@@ -116,7 +116,6 @@ pub(super) struct Scheduler {
     running: Cell<bool>,
     receipt: Cell<Option<Session>>,
     reserved_for_native: Cell<bool>,
-    navigation_lost: Cell<bool>,
     pacing: RefCell<InputPacingPolicy>,
     resource_deadline: Cell<Instant>,
 }
@@ -144,7 +143,6 @@ impl Scheduler {
             running: Cell::new(false),
             receipt: Cell::new(None),
             reserved_for_native: Cell::new(false),
-            navigation_lost: Cell::new(false),
             pacing: RefCell::new(InputPacingPolicy::new(now)),
             resource_deadline: Cell::new(now),
         }
@@ -328,23 +326,8 @@ impl Scheduler {
         f.stage && !f.cancelled
     }
 
-    #[cfg(test)]
-    pub(super) fn set_test_cancelled(&self, cancelled: bool) {
-        self.native.set(NativeFrame { cancelled, ..self.native.get() });
-    }
-
     pub(super) fn cancelled(&self) -> bool {
         self.native.get().cancelled
-    }
-
-    // A session handoff can separate replay and the next live input
-    // pass. Preserve this even across a device reset, like the suffix.
-    pub(super) fn navigation_lost(&self) {
-        self.navigation_lost.set(true);
-    }
-
-    pub(super) fn take_lost_navigation(&self) -> bool {
-        self.navigation_lost.take()
     }
 
     pub(super) fn record_staged_draw(&self, idler: usize) {
@@ -549,7 +532,6 @@ impl Scheduler {
             if reset {
                 self.receipt.set(None);
                 self.reserved_for_native.set(false);
-                self.navigation_lost.set(false);
             }
             let save = !reset && self.native.get().save;
             self.native.set(NativeFrame { cancelled: true, save, ..Default::default() });

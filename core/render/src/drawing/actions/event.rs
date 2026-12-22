@@ -279,9 +279,7 @@ mid_hook! {
         let queued = holds.deferred_native_removals.len() > before;
         drop(holds);
         if queued {
-            if let Some(active) = world_executor().active_context() {
-                world_executor().note_world_dirty(active.revision.next());
-            }
+            world_executor().request_native_pause_flush();
         }
         if ctx.rcx != 0 {
             let m = hooked_memory();
@@ -290,6 +288,23 @@ mid_hook! {
             }
         }
         Exit::Skip
+    }
+}
+
+/// Big panels can acquire a native pause directly, outside event registration.
+pub fn defer_native_pause_removal(owner: HostWindowId) {
+    if owner.is_null() || !panels::uses_ordered_inputs() {
+        return;
+    }
+    let mut holds = HOLDS.lock().unwrap();
+    if holds.deferred_native_removals.len() >= MAX_WINDOWS * 2 {
+        return;
+    }
+    holds.natively_registered.remove(&owner);
+    let queued = holds.deferred_native_removals.insert(owner);
+    drop(holds);
+    if queued {
+        world_executor().request_native_pause_flush();
     }
 }
 
@@ -304,7 +319,7 @@ pub(in crate::drawing) fn clear_world_event_state() {
 }
 
 // The world owner performs the equivalent of 0x1aa090 for the whole batch.
-// Compare pointer values only. The windows themselves have been destroyed.
+// Compare pointer values only. The windows may already have been destroyed.
 pub(in crate::drawing) fn flush_deferred_native_removals(m: &Memory, pause_state: usize) -> bool {
     use crate::drawing::sim_loop::WINDOWS_END;
     let mut holds = HOLDS.lock().unwrap();

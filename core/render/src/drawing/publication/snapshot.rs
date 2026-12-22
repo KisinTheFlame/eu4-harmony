@@ -267,6 +267,8 @@ pub struct Publication {
     pub(crate) outliner: Option<Box<PublishedOutliner>>,
     countries: PublishedCountries,
     provinces: PublishedProvinces,
+    trade_node_origin: Option<std::num::NonZeroUsize>,
+    trade_node_count: usize,
     pub(super) demand_generation: u64,
     demands: Vec<CapturedDemand>,
     variable_bytes: usize,
@@ -283,6 +285,8 @@ impl Publication {
             outliner: None,
             countries: PublishedCountries::default(),
             provinces: PublishedProvinces::default(),
+            trade_node_origin: None,
+            trade_node_count: 0,
             demand_generation: 0,
             demands: Vec::new(),
             variable_bytes: 0,
@@ -299,6 +303,8 @@ impl Publication {
         self.outliner = None;
         self.countries.clear();
         self.provinces.clear();
+        self.trade_node_origin = None;
+        self.trade_node_count = 0;
         self.demands.clear();
         self.countries.summaries.shrink_to(2048);
         self.countries.active_order.shrink_to(2048);
@@ -333,6 +339,16 @@ impl Publication {
 
     pub const fn time(&self) -> &PublishedTime {
         &self.time
+    }
+
+    /// Opaque controller key. Never follow this address from the GUI.
+    pub fn trade_node_reference(&self, id: eu4_harmony_core_world::domain::alerts::TradeNodeId) -> Option<usize> {
+        use eu4_harmony_core_native::objects::world::trade_nodes::NODE_SIZE;
+        let index = id.slot_index();
+        if !(1..self.trade_node_count).contains(&index) {
+            return None;
+        }
+        self.trade_node_origin?.get().checked_add(index.checked_mul(NODE_SIZE)?)
     }
 
     pub fn map_units(&self) -> &[super::PublishedMapUnit] {
@@ -463,6 +479,11 @@ impl<'a> PublicationBuilder<'a> {
         Ok(())
     }
 
+    pub(in crate::drawing) fn bind_trade_nodes(&mut self, origin: usize, count: usize) {
+        self.target.trade_node_origin = std::num::NonZeroUsize::new(origin);
+        self.target.trade_node_count = count;
+    }
+
     pub(in crate::drawing) fn bind_provinces(&mut self, array: eu4_harmony_core_world::ProvinceArray) {
         self.target.provinces.origin = std::num::NonZeroUsize::new(array.first);
     }
@@ -573,7 +594,10 @@ mod recycling_tests {
         data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
         data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);
         data.demands.reserve(MAX_DEMAND_ENTRIES);
+        PublicationBuilder::wrap(&mut data).bind_trade_nodes(1, 5);
         data.recycle();
+        assert!(data.trade_node_origin.is_none());
+        assert_eq!(data.trade_node_count, 0);
         assert!(data.countries.summaries.capacity() <= 2048);
         assert!(data.countries.active_order.capacity() <= 2048);
         assert!(data.provinces.provinces.capacity() <= RETAINED_PROVINCES);

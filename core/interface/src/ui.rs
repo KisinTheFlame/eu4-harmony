@@ -518,22 +518,26 @@ fn bind_frame(m: &Memory, root: GuiWindow) -> Result<GuiWindow> {
 }
 
 fn panel_after(call: &mut Call) {
-    let m = call.memory();
-    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(&m) {
+    if !call.faulted() {
+        refresh_army_panel(&call.memory(), call.arg(0));
+    }
+}
+
+pub fn refresh_army_panel(m: &Memory, panel_addr: usize) {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(m) {
         return;
     }
-    let panel_addr = call.arg(0);
     with_ui(|ui| {
         if ui.fatal.is_some() {
             return;
         }
-        let mut native = GameHost(&m);
+        let mut native = GameHost(m);
         let result = (|| -> Result<()> {
             let panel = ArmyPanel::from_addr(panel_addr).ok_or("unexpected army panel class")?;
-            if !panel.is_class(&m, classes::ARMY_PANEL)? {
+            if !panel.is_class(m, classes::ARMY_PANEL)? {
                 return Err("unexpected army panel class".into());
             }
-            let root = panel.window(&m)?;
+            let root = panel.window(m)?;
             ui.bind(&mut native, Host::ArmyPanel, panel.addr(), root)?;
             ui.apply(&mut native, Host::ArmyPanel)
         })();

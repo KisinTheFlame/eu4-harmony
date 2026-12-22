@@ -239,6 +239,33 @@ pub(super) fn reset_missions_page(page: usize) {
     panels::pass::invalidate_projection();
 }
 
+pub(in crate::drawing) fn open_naval_doctrine(m: &Memory, idler: usize) -> Result<()> {
+    open_popup(m, idler, 11, Local::Doctrine)
+}
+
+pub(in crate::drawing) fn open_overextension(m: &Memory, idler: usize) -> Result<()> {
+    open_popup(m, idler, 10, Local::Overextension)
+}
+
+fn open_popup(m: &Memory, idler: usize, index: usize, popup: Local) -> Result<()> {
+    let page = m.ptr(panels::pages(m, idler)? + 8 * index)?;
+    if page == 0 {
+        return Ok(());
+    }
+    let host = HostWindowId::from_addr(m.ptr(page + panels::ROOT)?);
+    let context = panels::ordered_root().ok_or("missing country viewer")?;
+    let mut state = VISITED.with_borrow_mut(|pages| pages.remove(&index)).unwrap_or_else(|| State::new(*m, context, host));
+    if state.host != host || !state.context.same_context(&context) {
+        state.forget(state.host == host);
+        state = State::new(*m, context, host);
+    }
+    state.selection.popup = Some(popup);
+    VISITED.with_borrow_mut(|pages| pages.insert(index, state));
+    panels::pass::invalidate_projection();
+    panels::staged::bump_gui_reuse_epoch();
+    Ok(())
+}
+
 fn demand(query: Query) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Internal(query))
 }

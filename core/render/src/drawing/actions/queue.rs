@@ -1,6 +1,6 @@
 use super::{event, Binding};
 use crate::drawing::{
-    self, panels,
+    panels,
     publication::{
         self, world_executor, BindingLifetime, ClickCustomButton, InputPayload, OrderedCommand, OrderedInput, PressStamp, TicketDelivery, TicketOutcome,
         WarTaxesSnapshot,
@@ -10,22 +10,18 @@ use eu4_harmony_core_native::{memory::Memory, objects::campaign::Tag};
 use eu4_harmony_core_world::commands::{DecisionSeed, EventNumber, EventOptionIndex, QuestionId};
 use publication::ScriptedName;
 pub use publication::SubmitRefusal as Refusal;
-use std::{collections::VecDeque, sync::Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
 
 #[cfg(test)]
 mod tests;
 
-const LIMIT: usize = 256;
-
-/// Only these actions require an exclusive pass over native interface state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Order {
-    Navigate(panels::Intent),
-}
+static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
-    Native(Order),
     Domain {
         binding: Binding,
         actor: Option<Tag>,
@@ -71,10 +67,6 @@ pub struct BoundAction {
     pub(super) target: Target,
 }
 
-pub(super) fn bind(order: Order) -> BoundAction {
-    QUEUE.lock().unwrap().bind(order)
-}
-
 pub(in crate::drawing) fn war_taxes_order(snap: &WarTaxesSnapshot, lifetime: BindingLifetime) -> BoundAction {
     BoundAction { generation: generation(), target: Target::WarTaxes { actor: snap.actor, raised: snap.raised, lifetime } }
 }
@@ -88,13 +80,13 @@ pub fn war_taxes(actor: Tag, raised: bool) -> BoundAction {
 }
 
 pub(in crate::drawing) fn generation() -> u64 {
-    QUEUE.lock().unwrap().generation
+    GENERATION.load(Ordering::Acquire)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Pending,
-    /// The native sender returned or navigation was reconciled. Only
+    /// The native sender returned. Only
     /// the simulation's subsequent publication can confirm the effect.
     Posted,
     Rejected,
@@ -104,20 +96,12 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ticket {
-    Native(u64),
     Ordered(publication::Ticket),
 }
 
 impl Ticket {
-    pub(in crate::drawing) fn cancel_navigation(self) -> bool {
-        let mut q = QUEUE.lock().unwrap();
-        let Some(index) = q.pending.iter().position(|r| r.ticket == self && matches!(r.order, Order::Navigate(_))) else { return false };
-        q.pending.remove(index);
-        q.record_receipt(self, Status::Rejected);
-        true
-    }
     pub fn status(self) -> Status {
-        let Self::Ordered(ticket) = self else { return QUEUE.lock().unwrap().status(self) };
+        let Self::Ordered(ticket) = self;
         let Some(status) = world_executor().ticket_status(ticket) else { return Status::Expired };
         match status.outcome {
             Some(TicketOutcome::Revoked) => Status::Expired,
@@ -198,7 +182,6 @@ impl BoundAction {
     pub(in crate::drawing) fn lifetime(&self) -> BindingLifetime {
         match self.target {
             Target::WarTaxes { lifetime, .. } | Target::CustomButton { lifetime, .. } => lifetime,
-            Target::Native(_) => BindingLifetime::NONE,
             Target::Domain { binding, .. }
             | Target::LocalGui { binding, .. }
             | Target::Time { binding, .. }
@@ -219,15 +202,11 @@ impl BoundAction {
         if self.generation != generation() || !self.live() {
             return Err(Refusal::Expired);
         }
-        if matches!(self.target, Target::Native(_)) {
-            return QUEUE.lock().unwrap().enqueue(self.clone());
-        }
         let press = stamp.filter(|s| world_executor().validate_press(*s, self.lifetime())).ok_or(Refusal::Expired)?;
         let command = match &self.target {
             Target::Time { control, .. } => return super::time::enqueue_serial(*control, press, serial).map(Ticket::Ordered),
             Target::LocalGui { .. } => return Err(Refusal::Expired),
             Target::Domain { actor, command, .. } => OrderedCommand::Domain { actor: *actor, command: command.clone() },
-            Target::Native(_) => unreachable!(),
             Target::WarTaxes { actor, raised, .. } => OrderedCommand::WarTaxes { actor: *actor, expected_raised: *raised, target_raised: !*raised },
             Target::EventOption { actor, pending_id, event_id, seed, option, .. } => {
                 OrderedCommand::SelectEventOption { actor: *actor, pending_id: *pending_id, event_id: *event_id, seed: *seed, option: *option }
@@ -252,7 +231,7 @@ impl BoundAction {
                 Target::EventOption { .. } => "event",
                 Target::Decision { .. } => "decision",
                 Target::Domain { .. } => "domain",
-                Target::LocalGui { .. } | Target::Time { .. } | Target::Native(_) => unreachable!(),
+                Target::LocalGui { .. } | Target::Time { .. } => unreachable!(),
             };
             log!("publication: input_refused kind={kind} reason=full");
         }
@@ -266,131 +245,7 @@ impl BoundAction {
     }
 }
 
-#[derive(Clone)]
-struct Request {
-    ticket: Ticket,
-    order: Order,
-}
-
-struct Receipt {
-    ticket: Ticket,
-    status: Status,
-}
-
-struct Queue {
-    generation: u64,
-    last: u64,
-    pending: VecDeque<Request>,
-    sending: Option<Request>,
-    history: VecDeque<Receipt>,
-}
-
-impl Queue {
-    const fn new() -> Self {
-        Self { generation: 0, last: 0, pending: VecDeque::new(), sending: None, history: VecDeque::new() }
-    }
-
-    fn bind(&self, order: Order) -> BoundAction {
-        BoundAction { generation: self.generation, target: Target::Native(order) }
-    }
-
-    fn active_count(&self) -> usize {
-        self.pending.len() + usize::from(self.sending.is_some())
-    }
-
-    fn enqueue(&mut self, action: BoundAction) -> Result<Ticket, Refusal> {
-        if action.generation != self.generation {
-            return Err(Refusal::Expired);
-        }
-        let Target::Native(order) = action.target else { return Err(Refusal::Expired) };
-
-        if self.active_count() >= LIMIT {
-            return Err(Refusal::Full);
-        }
-        self.last += 1;
-        let ticket = Ticket::Native(self.last);
-        self.pending.push_back(Request { ticket, order });
-        Ok(ticket)
-    }
-
-    fn record_receipt(&mut self, ticket: Ticket, status: Status) {
-        if self.history.len() == LIMIT {
-            self.history.pop_front();
-        }
-        self.history.push_back(Receipt { ticket, status });
-    }
-
-    fn status(&self, ticket: Ticket) -> Status {
-        if self.pending.iter().chain(&self.sending).any(|r| r.ticket == ticket) {
-            return Status::Pending;
-        }
-        self.history.iter().find(|r| r.ticket == ticket).map_or(Status::Expired, |r| r.status)
-    }
-
-    fn reset(&mut self) {
-        self.generation += 1;
-        self.pending.clear();
-        self.sending = None;
-        self.history.clear();
-    }
-}
-
-static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
-
 pub(super) fn reset() {
-    QUEUE.lock().unwrap().reset();
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     PENDING.lock().unwrap().clear();
-}
-
-#[derive(Default)]
-pub(in crate::drawing) struct ReplayReport {
-    pub attempted: bool,
-    pub interface_changed: bool,
-    pub lost_navigation: bool,
-}
-
-pub(in crate::drawing) fn replay(m: &Memory) -> ReplayReport {
-    let _pass = panels::GuiPassGuard::enter(m, None);
-    drain(&QUEUE, |Order::Navigate(intent)| panels::reconcile(m, panels::gui_idler_addr(), *intent), || drawing::TURN.with(drawing::Scheduler::cancelled))
-}
-
-fn drain(queue: &Mutex<Queue>, mut post: impl FnMut(&Order) -> eu4_harmony_core_base::Result<()>, cancelled: impl Fn() -> bool) -> ReplayReport {
-    let mut q = queue.lock().unwrap();
-    let mut report = ReplayReport::default();
-    if q.sending.is_some() {
-        return report;
-    }
-    let generation = q.generation;
-    let through = q.last;
-    loop {
-        if !report.lost_navigation && cancelled() {
-            break;
-        }
-        let Some(request) = q.pending.pop_front_if(|r| matches!(r.ticket, Ticket::Native(n) if n <= through)) else { break };
-        report.attempted = true;
-        q.sending = Some(request.clone());
-        drop(q);
-        let Ticket::Native(n) = request.ticket else { unreachable!() };
-        report.interface_changed = true;
-        let outcome = if report.lost_navigation { Err("previous navigation failed".into()) } else { post(&request.order) };
-        let status = match &outcome {
-            Ok(_) => {
-                #[cfg(feature = "dev")]
-                log!("drawing: GUI order {n} (navigation) posted");
-                Status::Posted
-            }
-            Err(e) => {
-                report.lost_navigation = true;
-                log!("drawing: GUI order {n} (navigation) rejected: {e}");
-                Status::Rejected
-            }
-        };
-        q = queue.lock().unwrap();
-        if generation != q.generation {
-            return report;
-        }
-        q.sending = None;
-        q.record_receipt(request.ticket, status);
-    }
-    report
 }

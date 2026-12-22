@@ -188,6 +188,55 @@ fn invalidate() {
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();
 }
+const RESET_BUILDER: eu4_harmony_core_native::points::GameFunction<1> = eu4_harmony_core_native::points::GameFunction::at(0x11ca980);
+
+pub fn close_builder_on_gui(m: &Memory, idler: usize, clearing: bool) -> Result<bool> {
+    let owner = m.ptr(idler + MACRO)?;
+    if owner == 0 {
+        return Ok(false);
+    }
+    let root = m.ptr(owner + Kind::Builder.root())?;
+    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
+    let open = w.is_sliding_open(root)?;
+    if !open && !clearing {
+        return Ok(false);
+    }
+    RESET_BUILDER.call(m, [owner])?;
+    if open {
+        let tools = m.ptr(owner + 8)?;
+        let index = m.u32(owner + TAB)? as usize;
+        if tools != 0 && index < Tab::ALL.len() {
+            let tool = m.ptr(tools + index * 8)?;
+            if tool != 0 {
+                w.set(tool, 0x20, &[tool])?;
+            }
+        }
+        w.slide_hide(root)?;
+        invalidate();
+    }
+    panels::defer_native_pause_removal(HostWindowId::from_addr(owner));
+    Ok(open)
+}
+
+pub(in crate::drawing) fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    close_builder_on_gui(m, idler, false)?;
+    let ledger = m.ptr(idler + Kind::Ledger.owner_offset())?;
+    if ledger != 0 {
+        let root = m.ptr(ledger + Kind::Ledger.root())?;
+        if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
+            WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
+            panels::defer_native_pause_removal(HostWindowId::from_addr(ledger));
+            invalidate();
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::drawing) fn open_tab_on_gui(m: &Memory, idler: usize, tab: u32) -> Result<()> {
+    panels::close_conflicting_panels(m, idler)?;
+    hooks::show(m, m.ptr(idler + MACRO)?, tab)
+}
+
 fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local) -> Result<ApplyOutcome> {
     if !panels::uses_ordered_inputs() || idler == 0 {
         return Ok(ApplyOutcome::Handled);
@@ -228,8 +277,13 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
         if matches!(action, Local::Close | Local::Diplomacy(_)) {
             let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
             match kind {
-                Kind::Builder => pass.slide_hide(root.addr())?,
-                Kind::Ledger => pass.window(root.addr(), false)?,
+                Kind::Builder => {
+                    close_builder_on_gui(m, idler, false)?;
+                }
+                Kind::Ledger => {
+                    pass.window(root.addr(), false)?;
+                    panels::defer_native_pause_removal(HostWindowId::from_addr(owner));
+                }
             }
         }
         invalidate();
@@ -270,6 +324,10 @@ impl Pass<'_> {
 }
 pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
+    p.extend([
+        Point::keep(RESET_BUILDER,"40 53 48 83 ec 30 c6 41 70 00 48 8b d9 48 c7 81 88 00 00 00 00 00 00 00","clear macrobuilder tool").uses(&[0x70,0x88]),
+        Point::keep(0x816faf,"48 8b 47 08 8b 4f 38 48 8b 0c c8 48 8b 01 ff 50 20 48 8b 4f 20 83 79 2c 30 75 0e 8b 51 30 45 33 c9 45 33 c0 e8 18 b0 00 00 48 8b 4f 30 b2 01 48 8b 01 ff 90 90 02 00 00","close active builder tool").uses(&[8,0x38,0x20,0x290,0x2c,0x30]),
+    ]);
     p.extend(areas::points());
     p.extend(diplomacy::points());
     p.extend(ledger::points());

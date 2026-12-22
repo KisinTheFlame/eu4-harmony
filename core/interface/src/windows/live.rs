@@ -44,7 +44,7 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_render::drawing::panels::{world_executor, WorldIncarnation};
+use eu4_harmony_core_render::drawing::panels::{self, world_executor, WorldIncarnation};
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{
     layout::{Kind, Window},
@@ -308,8 +308,9 @@ fn unpack(place: u64) -> (i32, i32) {
 }
 
 fn idler(m: &Memory) -> Result<InGameIdler> {
-    let world = World::current(m)?.ok_or("no world")?;
-    let idler = world.map_manager(m)?.ok_or("no map manager")?;
+    let idler =
+        if panels::uses_ordered_inputs() { InGameIdler::from_addr(panels::gui_idler_addr()) } else { World::current(m)?.ok_or("no world")?.map_manager(m)? }
+            .ok_or("no map manager")?;
     if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("no map manager".into());
     }
@@ -524,7 +525,11 @@ fn clicks(m: &Memory) {
 /// `side` of [`gui::SHIELDS`], as a click on the game's own shields does.
 fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
     let Some(tag) = with_live(|live| live.displayed_shield(number, side)) else { return Ok(()) };
-    OPEN_DIPLOMACY.call(m, [idler(m)?.addr(), tag.0 as usize])?;
+    let idler = idler(m)?.addr();
+    if panels::uses_ordered_inputs() {
+        return panels::open_diplomacy(m, idler, tag);
+    }
+    OPEN_DIPLOMACY.call(m, [idler, tag.0 as usize])?;
     Ok(())
 }
 
@@ -585,6 +590,10 @@ fn panels_closing(call: &mut Call) {
     // A command can open a page directly. Take presentation ownership
     // before the extension windows mutex, even during a nested open.
     eu4_harmony_core_render::drawing::guard_panel_change(call);
+    close_extension_panels();
+}
+
+pub fn close_extension_panels() {
     if !OPENING.load(Ordering::Relaxed) {
         with(|all| all.close_panels());
     }

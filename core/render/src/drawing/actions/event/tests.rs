@@ -312,6 +312,24 @@ fn disabled_auto_pause_skips_native_removal_on_an_unowned_gui_pass() {
 }
 
 #[test]
+fn direct_panel_pause_owners_are_removed_once_without_event_registration() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let entries = Object::new(32).u64(0, 1).u64(8, 2).u64(16, 2).u64(24, 3);
+    let state = Object::new(16).u64(0, entries.at() as u64).u64(8, (entries.at() + 32) as u64);
+    let owner = HostWindowId::from_addr(2);
+    defer_native_pause_removal(owner);
+    defer_native_pause_removal(owner);
+    assert_eq!(m.ptr(state.at() + 8), Ok(entries.at() + 32));
+    assert!(flush_deferred_native_removals(m, state.at()));
+    assert_eq!(m.ptr(state.at() + 8), Ok(entries.at() + 16));
+    assert_eq!(m.ptr(entries.at()), Ok(1));
+    assert_eq!(m.ptr(entries.at() + 8), Ok(3));
+    assert!(!flush_deferred_native_removals(m, state.at()));
+}
+
+#[test]
 fn deferred_native_removal_preserves_neighbors_and_survives_ordered_address_reuse() {
     let _guard = panels::test_publication_lock();
     let image = setup();
@@ -617,4 +635,22 @@ fn switching_country_in_view_cannot_claim_the_same_pending_event_twice() {
     automatic(m, address, || unreachable!()).unwrap().unwrap();
     drop(claim);
     assert!(automatic(m, address, || Ok(0)).unwrap().is_err());
+}
+
+#[test]
+fn deferring_native_pause_removal_keeps_active_revision_until_simulation_flushes() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let bus = world_executor();
+    let root = bus.publish_initial(panels::Revision::new(4), |_| Ok(())).unwrap();
+    let _pass = GuiPassGuard::enter(m, None);
+    let window = HostWindowId::from_addr(0x7000);
+    defer_native_pause_removal(window);
+    assert_eq!(bus.active_context().unwrap().root(), root);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(task) = dispatch.work else { panic!("expected deferred pause flush capture") };
+    assert_eq!(task.build.root(), root);
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    clear_deferred_native_removals();
 }

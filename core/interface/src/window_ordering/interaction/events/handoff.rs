@@ -1,5 +1,4 @@
-//! Keep a native event on the control the player actually saw. A
-//! page can fail to open during replay or still be sliding into position.
+//! Keep a native event on the control the player saw, even while a page slides.
 //! Nested native list changes and unknown event sources remain native.
 use super::{buttons, list, native, remove, MouseInput, Scene, EVENT_NEXT, HANDLED, MAX_EVENTS, PREVIOUS, REMOVED};
 use eu4_harmony_core_base::Result;
@@ -9,26 +8,6 @@ use eu4_harmony_core_render::drawing::{interaction::input_lifetime, panels};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use buttons::Target;
-
-impl Target {
-    fn projected(self, m: &Memory) -> Result<bool> {
-        if panels::visible(self.owner) == Some(true) {
-            return Ok(true);
-        }
-        let mut node = self.node;
-        for _ in 0..128 {
-            if node == 0 {
-                return Ok(false);
-            }
-            let owner = m.ptr(node + OWNER)?;
-            if owner != 0 && panels::visible(owner) == Some(true) {
-                return Ok(true);
-            }
-            node = m.ptr(node + native::PARENT)?;
-        }
-        Ok(false)
-    }
-}
 
 // A text box, icon, or other transparent hit can precede a button. Compare
 // the candidate chain in the same order, including the empty map case.
@@ -43,20 +22,6 @@ impl Destination {
         match self {
             Self::Hits(hits) => hits.iter().filter_map(|hit| resolve(hit.owner)).collect(),
             Self::Retired => Rc::default(),
-        }
-    }
-
-    fn projected(&self, m: &Memory) -> Result<bool> {
-        match self {
-            Self::Retired => Ok(true),
-            Self::Hits(hits) => {
-                for hit in hits.iter() {
-                    if hit.projected(m)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
         }
     }
 }
@@ -123,13 +88,12 @@ struct Pending {
 
 struct Reservation {
     destination: Destination,
-    projected: bool,
     buttons: Rc<[buttons::Press]>,
 }
 
 impl Reservation {
     fn new(destination: Destination) -> Self {
-        Self { destination, projected: false, buttons: Rc::default() }
+        Self { destination, buttons: Rc::default() }
     }
 
     fn trace(&self, event: Event, result: &str) {
@@ -144,10 +108,7 @@ impl Reservation {
         }
     }
 
-    fn valid(&self, m: &Memory, lost_navigation: bool) -> Result<bool> {
-        if self.projected && lost_navigation {
-            return Ok(false);
-        }
+    fn valid(&self, m: &Memory) -> Result<bool> {
         for press in self.buttons.iter() {
             if !press.still_bound(m)? {
                 return Ok(false);
@@ -229,7 +190,7 @@ pub fn reserve_input(m: &Memory, idler: usize, retired: bool) -> Result<()> {
             }
             for event in events {
                 if pending.events.len() < MAX_EVENTS {
-                    pending.events.entry(event).or_insert_with(|| Reservation::new(Destination::Retired));
+                    pending.events.insert(event, Reservation::new(Destination::Retired));
                 }
             }
         });
@@ -241,7 +202,6 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
     let Some(scene) = Scene::capture(m)? else { return Ok(false) };
     let mouse = mouse_target(m, &scene)?;
     let projected = panels::projected();
-    let mouse_projected = projected && mouse.projected(m)?;
     let resolve = |owner| buttons::Press::resolve(m, idler, owner);
     let mut mouse_buttons = None;
     for &event in events {
@@ -256,7 +216,6 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
         if !projected && buttons.is_empty() {
             continue;
         }
-        let on_page = if event.kind == 0 { projected && destination.projected(m)? } else { mouse_projected };
         PENDING.with_borrow_mut(|pending| {
             if pending.idler != idler {
                 *pending = Pending { idler, ..Default::default() };
@@ -264,7 +223,7 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
             // Never let a new cursor retarget an earlier click.
             if pending.events.len() < MAX_EVENTS {
                 pending.events.entry(event).or_insert_with(|| {
-                    let reservation = Reservation { destination, projected: on_page, buttons };
+                    let reservation = Reservation { destination, buttons };
                     reservation.trace(event, "reserved");
                     reservation
                 });
@@ -274,13 +233,13 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
     Ok(true)
 }
 
-pub fn recheck_input(m: &Memory, idler: usize, lost_navigation: bool) -> Result<()> {
+pub fn recheck_input(m: &Memory, idler: usize) -> Result<()> {
     let _pass = panels::GuiPassGuard::enter(m, Some(idler));
     let pending = PENDING.take();
     if pending.idler != idler || pending.events.is_empty() {
         return Ok(());
     }
-    pending.check(m, idler + InGameIdler::EVENTS, lost_navigation, || {
+    pending.check(m, idler + InGameIdler::EVENTS, || {
         let Some(scene) = Scene::capture(m)? else { return Ok(None) };
         scene.rebuild(m)?;
         let mouse = mouse_target(m, &scene)?;
@@ -291,37 +250,24 @@ pub fn recheck_input(m: &Memory, idler: usize, lost_navigation: bool) -> Result<
 impl Pending {
     /// Losing the scene cannot turn an unverified action into a native
     /// click. Retire only reserved nodes before reporting the failure.
-    fn check(&self, m: &Memory, queue: usize, lost_navigation: bool, prepare: impl FnOnce() -> Result<Option<(Scene, Destination)>>) -> Result<()> {
+    fn check(&self, m: &Memory, queue: usize, prepare: impl FnOnce() -> Result<Option<(Scene, Destination)>>) -> Result<()> {
         let check = input_lifetime();
         let prepared = prepare();
         check()?;
         let Ok(Some((scene, mouse))) = &prepared else {
-            self.retain(m, queue, None, |_| Ok(None), true)?;
+            self.retain(m, queue, None, |_| Ok(None))?;
             return prepared.map(|_| ());
         };
-        self.retain(
-            m,
-            queue,
-            Some(scene),
-            |event| {
-                if event.kind == 0 {
-                    Ok(Some(Destination::Hits(buttons::shortcut_targets(m, scene, event.node)?.into())))
-                } else {
-                    Ok(Some(mouse.clone()))
-                }
-            },
-            lost_navigation,
-        )
+        self.retain(m, queue, Some(scene), |event| {
+            if event.kind == 0 {
+                Ok(Some(Destination::Hits(buttons::shortcut_targets(m, scene, event.node)?.into())))
+            } else {
+                Ok(Some(mouse.clone()))
+            }
+        })
     }
 
-    fn retain(
-        &self,
-        m: &Memory,
-        queue: usize,
-        scene: Option<&Scene>,
-        mut current: impl FnMut(Event) -> Result<Option<Destination>>,
-        lost_navigation: bool,
-    ) -> Result<()> {
+    fn retain(&self, m: &Memory, queue: usize, scene: Option<&Scene>, mut current: impl FnMut(Event) -> Result<Option<Destination>>) -> Result<()> {
         let mut error = None;
         let check = input_lifetime();
         let mut presses = HashMap::new();
@@ -331,7 +277,7 @@ impl Pending {
                 if now.as_ref() != Some(&expected.destination) {
                     return Ok(false);
                 }
-                expected.valid(m, lost_navigation)
+                expected.valid(m)
             });
             check()?;
             expected.trace(
@@ -339,7 +285,6 @@ impl Pending {
                 match &valid {
                     Ok(true) => "accepted",
                     Err(_) => "error",
-                    Ok(false) if lost_navigation && expected.projected => "navigation",
                     Ok(false) => "rejected",
                 },
             );
@@ -391,7 +336,7 @@ mod tests {
     };
 
     #[test]
-    fn a_native_click_and_shortcut_keep_the_original_order_across_replay_and_release() {
+    fn a_native_click_and_shortcut_keep_the_original_order_across_handoff_and_release() {
         let _pub_lock = test_publication_lock();
         let image = Image::new();
         image.function(game_heap::DELETE.rva(), release as *const ());
@@ -444,8 +389,7 @@ mod tests {
                 if event.button <= 1 {
                     let destination = destination(event);
                     let buttons = destination.buttons(|key| capture(key, order.clone()));
-                    let projected = mode != "late";
-                    pending.events.insert(event, Reservation { destination, projected, buttons });
+                    pending.events.insert(event, Reservation { destination, buttons });
                 }
             }
             match mode {
@@ -459,7 +403,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let result = pending.retain(m, queue.at(), None, |event| Ok(Some(destination(event))), false);
+            let result = pending.retain(m, queue.at(), None, |event| Ok(Some(destination(event))));
             assert!(result.is_ok(), "{mode}: {result:?}");
             assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[0].at());
             assert_eq!(m.ptr(nodes[0].at() + EVENT_NEXT).unwrap(), nodes[1].at());
@@ -489,8 +433,8 @@ mod tests {
                 let mut pending = Pending::default();
                 let event = input_events(m, queue.at()).unwrap()[0];
                 let buttons = mouse.buttons(|key| capture(key, order.clone()));
-                pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
-                pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
+                pending.events.insert(event, Reservation { destination: mouse.clone(), buttons });
+                pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone()))).unwrap();
                 assert!(buttons::native_allowed(m, owner, right[0].at()).unwrap());
                 control.set(pointer::RELEASING, &[1]);
                 buttons::native_end(m, right[0].at()).unwrap();
@@ -512,8 +456,8 @@ mod tests {
                     let event = input_events(m, queue.at()).unwrap()[0];
                     let buttons = mouse.buttons(|key| capture(key, war_taxes(player, index == 1)));
                     let mut pending = Pending::default();
-                    pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
-                    pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
+                    pending.events.insert(event, Reservation { destination: mouse.clone(), buttons });
+                    pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone()))).unwrap();
                     set_war_taxes_root(player, player, false);
                     assert_eq!(buttons::native_allowed(m, owner, edge.at()).unwrap(), index == 0);
                     buttons::native_end(m, edge.at()).unwrap();
@@ -540,7 +484,7 @@ mod tests {
         for event in input_events(m, queue.at()).unwrap().into_iter().take(2) {
             pending.events.insert(event, Reservation::new(Destination::Hits(Rc::from([]))));
         }
-        let result = pending.check(m, queue.at(), false, || Err("refresh failed".into()));
+        let result = pending.check(m, queue.at(), || Err("refresh failed".into()));
         assert_eq!(result, Err("refresh failed".into()));
         assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 2);
         assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[1].at());
@@ -562,19 +506,13 @@ mod tests {
         pending.events.insert(events[1], Reservation::new(Destination::Hits(Rc::from([Target { owner: 10, node: 1 }]))));
         pending.events.insert(events[2], Reservation::new(Destination::Hits(Rc::from([Target { owner: 11, node: 1 }]))));
         pending
-            .retain(
-                m,
-                queue.at(),
-                None,
-                |event| {
-                    Ok(Some(if event.kind == 0 {
-                        Destination::Hits(Rc::from([Target { owner: 11, node: 1 }]))
-                    } else {
-                        Destination::Hits(Rc::from([Target { owner: 4, node: 3 }]))
-                    }))
-                },
-                false,
-            )
+            .retain(m, queue.at(), None, |event| {
+                Ok(Some(if event.kind == 0 {
+                    Destination::Hits(Rc::from([Target { owner: 11, node: 1 }]))
+                } else {
+                    Destination::Hits(Rc::from([Target { owner: 4, node: 3 }]))
+                }))
+            })
             .unwrap();
         assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 1);
         assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[2].at());
@@ -593,10 +531,11 @@ mod tests {
             let mut pending = Pending::default();
             for event in input_events(m, queue.at()).unwrap() {
                 if event.button != 2 && event.kind != 0 {
-                    pending.events.insert(event, Reservation { destination: Destination::Hits(Rc::from([target])), projected: true, buttons: Rc::default() });
+                    let destination = if lost { Destination::Retired } else { Destination::Hits(Rc::from([target])) };
+                    pending.events.insert(event, Reservation::new(destination));
                 }
             }
-            pending.retain(m, queue.at(), None, |_| Ok(Some(Destination::Hits(Rc::from([target])))), lost).unwrap();
+            pending.retain(m, queue.at(), None, |_| Ok(Some(Destination::Hits(Rc::from([target]))))).unwrap();
             if lost {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 3);
                 assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[1].at());

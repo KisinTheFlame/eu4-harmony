@@ -12,6 +12,7 @@ use eu4_harmony_core_native::{
     objects::{Leader, Province, ProvinceGeometry, Regiment, Unit},
     points::Point,
 };
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_SELECTED: usize = 256;
 const MAX_ROWS: usize = 8192;
@@ -28,6 +29,8 @@ pub struct Query {
     pub leaders: bool,
     pub mission: Option<Mission>,
     pub areas: Box<[i32]>,
+    /// GUI selection takes precedence over the native controller's order.
+    pub selected: Box<[MapUnitId]>,
     pub order: Box<[ViewBinding]>,
     /// A local subset expires as soon as the source selection changes.
     pub basis: Box<[u64]>,
@@ -36,7 +39,11 @@ pub struct Query {
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.order)
+        size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.order) + size_of_val(&*self.selected)
+    }
+
+    fn gui_order(&self, mut owned: HashMap<MapUnitId, Unit>) -> Vec<(MapUnitId, Unit)> {
+        self.selected.iter().filter_map(|&id| owned.remove(&id).map(|unit| (id, unit))).collect()
     }
 }
 
@@ -271,8 +278,13 @@ fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut us
 }
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
+    if query.selected.len() > MAX_SELECTED || query.order.len() > MAX_SELECTED || query.cards.len() > MAX_SELECTED || query.basis.len() > MAX_SELECTED {
+        return Err("too many unit cards".to_string().into());
+    }
     let Some(actor) = ctx.player.acting() else { return Ok(Snapshot::default()) };
     let country = crate::country(m, ctx, actor)?;
+    let wanted: HashSet<_> = query.selected.iter().copied().collect();
+    let mut owned = HashMap::new();
     let mut selected = Vec::new();
     let mut battle = None;
     let mut ambiguous = false;
@@ -288,7 +300,13 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
                 }
             }
         }
-        if !u.selected(m)? {
+        if !wanted.is_empty() {
+            if let Some(id) = movement::identity(m, u)?.filter(|id| wanted.contains(id)) {
+                owned.insert(id, u);
+            }
+            continue;
+        }
+        if query.order.is_empty() || !u.selected(m)? {
             continue;
         }
         if let Some(id) = movement::identity(m, u)? {
@@ -298,18 +316,19 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
             selected.push((id, u));
         }
     }
-    if query.order.len() > MAX_SELECTED || query.cards.len() > MAX_SELECTED || query.basis.len() > MAX_SELECTED {
-        return Err("too many unit cards".to_string().into());
+    if !wanted.is_empty() {
+        selected = query.gui_order(owned);
+    } else {
+        // Preserve stack order for merge. Ignore a stale demand until the selection
+        // controller and the simulation agree on the selected units.
+        let positions: HashMap<_, _> = query.order.iter().copied().zip(0..).collect();
+        if positions.len() != query.order.len()
+            || selected.iter().any(|(_, u)| !ViewBinding::from_binding(u.addr()).is_some_and(|binding| positions.contains_key(&binding)))
+        {
+            selected.clear();
+        }
+        selected.sort_by_key(|(_, u)| ViewBinding::from_binding(u.addr()).and_then(|key| positions.get(&key).copied()));
     }
-    // Preserve stack order for merge. Ignore a stale demand until the selection
-    // controller and the simulation agree on the selected units.
-    let positions: std::collections::HashMap<_, _> = query.order.iter().copied().zip(0..).collect();
-    if positions.len() != query.order.len()
-        || selected.iter().any(|(_, u)| !ViewBinding::from_binding(u.addr()).is_some_and(|binding| positions.contains_key(&binding)))
-    {
-        selected.clear();
-    }
-    selected.sort_by_key(|(_, u)| ViewBinding::from_binding(u.addr()).and_then(|key| positions.get(&key).copied()));
     let selection: Box<[_]> = selected.iter().map(|(id, _)| id.id).collect();
     if query.basis == selection && !query.cards.is_empty() && query.cards.iter().all(|key| selection.contains(key)) {
         selected.retain(|(id, _)| query.cards.contains(&id.id));
@@ -356,6 +375,28 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         return Err("unit publication exceeds limit".to_string().into());
     }
     Ok(page)
+}
+
+#[cfg(test)]
+#[test]
+fn gui_selection_counts_every_id_and_resolves_each_owned_unit_once_in_order() {
+    let army = MapUnitId { kind: MapUnitKind::Army, id: 7 };
+    let fleet = MapUnitId { kind: MapUnitKind::Navy, id: 7 };
+    let missing = MapUnitId { id: 9, ..army };
+    let query = Query {
+        selected: Box::new([fleet, missing, army, fleet]),
+        order: Box::default(),
+        combat: None,
+        leaders: false,
+        mission: None,
+        areas: Box::default(),
+        basis: Box::default(),
+        cards: Box::default(),
+    };
+    assert_eq!(query.variable_bytes(), 4 * size_of::<MapUnitId>());
+    let a = Unit::from_addr(1).unwrap();
+    let b = Unit::from_addr(2).unwrap();
+    assert_eq!(query.gui_order(HashMap::from([(army, a), (fleet, b)])), [(fleet, b), (army, a)]);
 }
 
 #[cfg(test)]

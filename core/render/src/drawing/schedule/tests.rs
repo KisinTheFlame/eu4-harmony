@@ -549,7 +549,7 @@ fn display_reserves_the_native_suffix_and_paces_missed_draws() {
 }
 
 #[test]
-fn replacing_the_idler_during_reconciliation_releases_normal_ownership() {
+fn replacing_the_idler_during_handoff_releases_normal_ownership() {
     scenario(|h| {
         h.queue_before_frame = true;
         h.reset_at = Some("replace idler");

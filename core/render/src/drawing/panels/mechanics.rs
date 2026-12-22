@@ -30,6 +30,9 @@ use std::{cell::RefCell, collections::BTreeMap};
 pub(super) fn points() -> Vec<Point> {
     let mut all = hooks::points();
     all.extend(grid::points());
+    all.push(
+        Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9 48 8b 99 48 06 00 00", "Open the ages popup from the top bar").uses(&[panels::topbar::IDLER]),
+    );
 
     all
 }
@@ -131,7 +134,43 @@ fn close_others(m: &Memory, idler: usize, except: Option<View>) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn show(m: &Memory, idler: usize, window: Window) -> Result<()> {
+const AGES: eu4_harmony_core_native::points::GameFunction<1> = eu4_harmony_core_native::points::GameFunction::at(0x1437e20);
+
+fn dismiss_ages(m: &Memory, idler: usize) -> Result<()> {
+    if let Some(owner) = popup(m, idler)? {
+        m.write(owner + DISMISS, &[1])?;
+        invalidate();
+    }
+    Ok(())
+}
+
+pub(in crate::drawing) fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    close_others(m, idler, None)?;
+    dismiss_ages(m, idler)
+}
+
+pub(in crate::drawing) fn show_religious_reforms(m: &Memory, idler: usize) -> Result<()> {
+    change(m, idler, RELIGION, Mode::Show)
+}
+
+pub(in crate::drawing) fn show_blessings(m: &Memory, idler: usize) -> Result<()> {
+    change(m, idler, BLESSINGS, Mode::Show)
+}
+
+pub(in crate::drawing) fn open_ages_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    let top = m.ptr(idler + panels::TOP)?;
+    if top == 0 {
+        return Ok(());
+    }
+    panels::close_conflicting_panels(m, idler)?;
+    // AGE_OPEN skips both native close calls only in ordered mode.
+    if panels::uses_ordered_inputs() && m.ptr(idler + panels::TOP)? == top {
+        AGES.call(m, [top])?;
+    }
+    Ok(())
+}
+
+pub(in crate::drawing) fn show(m: &Memory, idler: usize, window: Window) -> Result<()> {
     if let Some(v) = view(StripKind::Panel(window)) {
         change(m, idler, v, Mode::Show)?;
     }
@@ -159,6 +198,9 @@ fn change(m: &Memory, idler: usize, v: View, mode: Mode) -> Result<()> {
         return Ok(());
     }
     if show {
+        panels::close_country_pages(m, idler)?;
+        panels::clear_map_views(m, idler)?;
+        dismiss_ages(m, idler)?;
         close_others(m, idler, Some(v))?
     }
     if m.ptr(idler + v.slot)? == owner && m.ptr(owner + v.root)? == root {

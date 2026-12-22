@@ -370,19 +370,25 @@ mid_hook! {
     }
 }
 
-fn flush_native_pause_removals(m: &Memory, capturing: bool) {
-    let Ok(ctx) = game::world_context_any(m) else { return };
-    let Ok(state) = game::pause_state_of(m, &ctx) else { return };
-    if super::actions::flush_deferred_native_removals(m, state) && !capturing {
-        if let Some(active) = WORLD_EXECUTOR.active_context() {
-            WORLD_EXECUTOR.note_world_dirty(active.revision.next());
+fn flush_native_pause_removals(m: &Memory, capturing: bool) -> bool {
+    WORLD_EXECUTOR.clear_native_pause_flush();
+    let Ok(ctx) = game::world_context_any(m) else { return false };
+    let Ok(state) = game::pause_state_of(m, &ctx) else { return false };
+    let removed = super::actions::flush_deferred_native_removals(m, state);
+    if removed {
+        WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+        if !capturing {
+            if let Some(active) = WORLD_EXECUTOR.active_context() {
+                WORLD_EXECUTOR.note_world_dirty(active.revision.next());
+            }
         }
     }
+    removed
 }
 
 fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], completion: &mut SimulationCompletion) {
     debug_assert!(on_sim());
-    flush_native_pause_removals(m, build.is_some());
+    let removed_pause = flush_native_pause_removals(m, build.is_some());
     let Ok(ctx) = game::world_context_any(m) else {
         return;
     };
@@ -392,6 +398,10 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
         let _ = economy::initialize_economy_inputs(m, &ctx, selection);
         completion.switched_viewer = Some(viewer);
     } else if let Some(mut build) = build {
+        if removed_pause && completion.advanced_revision.is_none() && !completion.ran_session {
+            let next = WORLD_EXECUTOR.active_context().map_or_else(|| build.root().revision.next(), |c| c.revision.max(build.root().revision).next());
+            completion.advanced_revision = Some(next);
+        }
         if build.root().viewer == viewer && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries)).is_ok()
         {
             completion.build = Some(build);
@@ -400,7 +410,7 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
 }
 
 fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>, max_writebacks: usize) -> SimulationCompletion {
-    flush_native_pause_removals(m, build.is_some());
+    let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
     arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);

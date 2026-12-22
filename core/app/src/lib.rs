@@ -106,6 +106,8 @@ fn wire_all() {
             hit_list_any_owner_at: interface::window_ordering::hit_list_any_owner_at,
             interact: |m, idler, alerts| interface::interact(m, idler, framework_ui::modal(), alerts),
             reserve_input: interface::reserve_input,
+            close_extension_panels: interface::windows::close_extension_panels,
+            refresh_army_panel: interface::ui::refresh_army_panel,
             recheck_input: interface::recheck_input,
             missing_color_is_silent: repairs::missing_color_is_silent,
         },

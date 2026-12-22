@@ -1,7 +1,7 @@
 //! Read economy controls at native pricing points and project war taxes
 //! from the same publication as the rest of the GUI pass.
 use super::{
-    active_war_taxes_snapshot, is_reconciling_l1_navigation, pass,
+    active_war_taxes_snapshot, pass,
     scene::bindings::{self, DisplayedAction},
     sliders, submit_preview,
     widgets::WidgetPass,
@@ -78,7 +78,7 @@ fn live_root(m: &Memory, page: usize) -> Result<usize> {
 }
 
 fn observe_preview(call: &Call, sample: impl FnOnce(&Memory, usize, PublicationRoot) -> Result<EconomyPricingAction>) {
-    if !super::uses_ordered_inputs() || sliders::applying_writeback() || is_reconciling_l1_navigation() || call.faulted() {
+    if !super::uses_ordered_inputs() || sliders::applying_writeback() || call.faulted() {
         return;
     }
     let m = call.memory();
@@ -112,7 +112,7 @@ fn sample(m: &Memory, page: usize, root: PublicationRoot, kind: Pricing) -> Resu
     })
 }
 pub(super) fn price(m: &Memory, page: usize, kind: Pricing) -> Result<()> {
-    if sliders::applying_writeback() || is_reconciling_l1_navigation() {
+    if sliders::applying_writeback() {
         return Ok(());
     }
     if let Some(root) = pass::input_root() {
@@ -132,7 +132,7 @@ macro_rules! pricing_hook {
                 if !super::uses_ordered_inputs() {
                     return Replace::Original;
                 }
-                if super::on_gui_thread() && !sliders::applying_writeback() && !is_reconciling_l1_navigation() {
+                if super::on_gui_thread() && !sliders::applying_writeback() {
                     let m = eu4_harmony_core_native::hooked_memory();
                     let _pass = GuiPassGuard::enter(&m, None);
                     let kind = Pricing::$kind;

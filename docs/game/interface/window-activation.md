@@ -58,6 +58,15 @@ and list entry table `0x1d3a7e8` at `+0x38`. The list entry's window
 at `+8` links the hit to both tags. A reused row needs an unchanged
 pair. Scrolling still addresses the list itself.
 
+In ordered mode the selected country page and its slide clock belong to the GUI.
+A new scene can reuse them while the player and window identities still match.
+Native visibility changes supersede this choice. Closing the map views through
+`0x818080` would clear live unit selection, refresh map colors and remove a
+pause owner. The builder tool reset at `0x11ca980` clears its local selections
+separately. The simulation removes panel pause owners from the vector at
+`[idler+0x418]`. The separate list at `[idler+0x10e8]+0x140` holds the idler
+itself and belongs to the GUI.
+
 Before offering local navigation, Harmony
 [walks the prepared windows](../../../core/render/src/drawing/panels/scene/children.rs)
 and [binds controls](../../../core/render/src/drawing/panels/scene/bindings.rs).

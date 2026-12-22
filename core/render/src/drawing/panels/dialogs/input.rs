@@ -195,9 +195,35 @@ fn restore(m: &Memory, queue: usize, node: usize) -> Result<()> {
     m.write(queue + list::COUNT, &(count + 1).to_le_bytes())
 }
 
+thread_local! {
+    static IN_NATIVE_INPUT_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static INPUT_PASS: std::cell::Cell<Option<NativeInputPass>> = const { std::cell::Cell::new(None) };
+}
+
+struct NativeInputPass;
+impl Drop for NativeInputPass {
+    fn drop(&mut self) {
+        IN_NATIVE_INPUT_PASS.set(false);
+    }
+}
+
+// Only the outer observer owns the guard. Its paired exit runs even on a native exception.
+pub(in crate::drawing) fn begin_native_input(call: &mut eu4_harmony_core_native::hooks::Call) {
+    if !IN_NATIVE_INPUT_PASS.replace(true) {
+        INPUT_PASS.set(Some(NativeInputPass));
+        call.set_state(1);
+    }
+}
+
+pub(in crate::drawing) fn end_native_input(call: &mut eu4_harmony_core_native::hooks::Call) {
+    if call.state() == 1 {
+        drop(INPUT_PASS.take());
+    }
+}
+
 pub(super) fn drain(m: &Memory, idler: InGameIdler, valid: &dyn Fn() -> bool) -> Result<()> {
     // Never unlink a node while the native full pass can be iterating it.
-    if panels::world_executor().main_owns() {
+    if IN_NATIVE_INPUT_PASS.get() {
         return Ok(());
     }
     drain_queue(m, idler.addr() + InGameIdler::EVENTS, valid)
@@ -255,6 +281,20 @@ mod tests {
         objects::gui::globals,
         test_image::{Image, Object},
     };
+
+    #[test]
+    fn nested_native_input_preserves_the_outer_guard() {
+        use eu4_harmony_core_native::hooks::{Call, HookFrame};
+        let m = Memory { base: 0 };
+        let mut outer = HookFrame::new(&[1]);
+        let mut inner = HookFrame::new(&[1]);
+        begin_native_input(&mut Call::new(&mut outer, m));
+        begin_native_input(&mut Call::new(&mut inner, m));
+        end_native_input(&mut Call::new(&mut inner, m));
+        assert!(IN_NATIVE_INPUT_PASS.get());
+        end_native_input(&mut Call::new(&mut outer, m));
+        assert!(!IN_NATIVE_INPUT_PASS.get());
+    }
 
     #[test]
     fn declined_keys_stay_in_order_for_shortcuts_and_are_offered_only_once() {

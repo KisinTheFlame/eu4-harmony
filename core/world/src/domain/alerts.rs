@@ -50,6 +50,10 @@ impl AlertSlotId {
 pub struct TradeNodeId(usize);
 
 impl TradeNodeId {
+    pub const fn slot_index(self) -> usize {
+        self.0
+    }
+
     pub(super) fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
         let nodes = m.ptr(world.addr() + NODES)?;
         let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
@@ -61,12 +65,6 @@ impl TradeNodeId {
         let index = offset / NODE_SIZE;
         (nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index)).then_some(Self(index))
     }
-
-    pub fn resolve(self, m: &Memory, world: World) -> GResult<Option<usize>> {
-        let nodes = m.ptr(world.addr() + NODES)?;
-        let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
-        Ok((nodes != 0 && self.0 > 0 && self.0 < count).then(|| nodes + self.0 * NODE_SIZE))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +74,8 @@ pub enum AlertAction {
     MacrobuilderTab(u8),
     CycleCountries(Box<[Tag]>),
     CycleProvinces(Box<[ProvinceId]>),
+    CenterProvinces(Box<[ProvinceId]>),
+    CenterProvince(ProvinceId),
     CycleUnits(Box<[MapUnitId]>),
     CycleTradeNodes(Box<[TradeNodeId]>),
     OpenTradeNode(TradeNodeId),
@@ -89,7 +89,7 @@ impl AlertAction {
             Self::CycleCountries(ids) => size_of_val(&**ids),
             Self::CycleTradeNodes(ids) => size_of_val(&**ids),
             Self::CycleUnits(ids) => size_of_val(&**ids),
-            Self::CycleProvinces(ids) => size_of_val(&**ids),
+            Self::CycleProvinces(ids) | Self::CenterProvinces(ids) => size_of_val(&**ids),
             _ => 0,
         }
     }
@@ -363,6 +363,35 @@ fn trade_targets(m: &Memory, world: World, array: usize) -> GResult<AlertAction>
     Ok(AlertAction::CycleTradeNodes(ids.into_boxed_slice()))
 }
 
+const THRESHOLD: usize = 0x233ef7c;
+
+fn unit_targets(m: &Memory, country: usize) -> GResult<AlertAction> {
+    use eu4_harmony_core_native::objects::army_rva::FIND_ID;
+    let first = m.ptr(country + 0x23f0)?;
+    let count = containers::bounded(m.i32(country + 0x23fc)?, MAX_TARGETS)?;
+    let limit = m.i32(m.at(THRESHOLD))?;
+    let mut units = Vec::new();
+    for i in 0..count {
+        let entry = m.ptr(first + i * 8)?;
+        if entry == 0 || m.i32(entry + 0x54)? >= m.i32(entry + 0x50)? {
+            continue;
+        }
+        let denominator = m.i32(entry + 0x5c)?;
+        let ratio = if denominator == 0 { -1 } else { (i64::from(m.i32(entry + 0x58)?) * 1000 / i64::from(denominator)) as i32 };
+        if ratio > limit {
+            continue;
+        }
+        // Only resolve the reference. The native click also caches it in the entry.
+        let object = FIND_ID.call(m, [entry + 0x40])?;
+        if let Some(unit) = object.checked_sub(0x10).and_then(Unit::from_addr) {
+            if let Some(id) = movement::identity(m, unit)? {
+                units.push(id);
+            }
+        }
+    }
+    Ok(AlertAction::CycleUnits(units.into_boxed_slice()))
+}
+
 fn action(m: &Memory, world: World, base: usize, slot: AlertSlotId) -> GResult<AlertAction> {
     use AlertAction::*;
     let index = slot.index();
@@ -372,6 +401,29 @@ fn action(m: &Memory, world: World, base: usize, slot: AlertSlotId) -> GResult<A
         3 | 0x1a => CountryPage(9),
         4 | 0x2c | 0x2e | 0x5e => CountryPage(2),
         0xa => MacrobuilderTab(2),
+        0x14 | 0x57 => {
+            let ctx = crate::world_context_any(m)?;
+            let Some(actor) = ctx.player.acting() else { return Ok(None) };
+            let country = crate::country(m, &ctx, actor)?.addr();
+            if index == 0x14 {
+                let map = crate::province_array(m, world)?;
+                let mut ids = Vec::new();
+                for node in containers::nodes(m, country + 0x1348, MAX_TARGETS)? {
+                    let Some(id) = ProvinceId::new(node.item as u32) else { continue };
+                    let Some(p) = map.get(id.get() as usize) else { continue };
+                    if m.u8(p.addr() + 0x958)? & 0x40 != 0 {
+                        ids.push(id);
+                    }
+                }
+                if ids.is_empty() {
+                    None
+                } else {
+                    CenterProvinces(ids.into_boxed_slice())
+                }
+            } else {
+                unit_targets(m, country)?
+            }
+        }
         0x37 => {
             // The native receiver cycles explorer names, then asks each
             // candidate province for the fleet sailing under that explorer.
@@ -536,6 +588,15 @@ pub fn evaluate(m: &Memory, world: World, priorities: &[u8; COUNT]) -> GResult<P
 pub(super) fn points() -> Vec<Point> {
     vec![
         DROP.point(),
+        Point::keep(0xe00495,"48 8b 9b 48 13 00 00","Alert controlled provinces").uses(&[0x1348]),
+        Point::keep(0xe004b3,"48 8b 5b 10","Next controlled province").uses(&[0x10]),
+        Point::keep(0xe004c7,"f6 80 58 09 00 00 40","Province alert flag").uses(&[0x958]),
+        Point::keep(0xe00998,"4c 8b b2 f0 23 00 00 48 63 82 fc 23 00 00","Unit alert entries").uses(&[0x23f0,0x23fc]),
+        Point::keep(0xe009c3,"8b 46 54 39 46 50 0f 8e f6 00 00 00 4c 63 4e 5c","Unit alert progress and denominator").uses(&[0x54,0x50,0x5c]),
+        Point::keep(0xe009dd,"48 63 4e 58","Unit alert numerator").uses(&[0x58]),
+        Point::keep(0xe00a06,"3b 05 70 e5 53 01","Unit alert threshold").uses(&[THRESHOLD]),
+        Point::keep(0xe00b0d,"48 8d 4f 40 e8 1a ec 6c 00","Resolve the alert unit").uses(&[0x40,0x14cf730]),
+        Point::keep(0xe00b1b,"4c 8d 70 f0","Unit from its registered object").uses(&[(-0x10isize) as usize]),
         Point::keep(0x81ec52, "ba 00 70 00 00", "Size of the alert manager").uses(&[SIZE]),
         Point::keep(0xe006ae, "4d 8b 8a f8 61 00 00 4d 2b 8a f0 61 00 00", "Grouped province targets").uses(&[0x61f0, 0x61f8]),
         Point::keep(0xe00703, "48 8b 74 c8 08", "Province in an alert group").uses(&[8]),
@@ -588,6 +649,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unit_alert_filters_progress_and_uses_a_wide_ratio_before_resolving_units() {
+        use eu4_harmony_core_native::{
+            objects::{army_rva::FIND_ID, campaign::classes},
+            test_image::{Image, Object},
+        };
+        extern "C" fn find(reference: usize) -> usize {
+            unsafe { *(reference as *const usize) }
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image.i32(THRESHOLD, 500).function(FIND_ID.rva(), find as *const ());
+        let first = Object::new(0x50).u64(0, m.at(classes::ARMY) as u64).u64(Unit::ID, 41);
+        let second = Object::new(0x50).u64(0, m.at(classes::ARMY) as u64).u64(Unit::ID, 42);
+        let entry =
+            |unit: &Object, progress, n, d| Object::new(0x60).u64(0x40, (unit.at() + 0x10) as u64).i32(0x50, 1).i32(0x54, progress).i32(0x58, n).i32(0x5c, d);
+        let entries = Object::new(32)
+            .points_to(0, entry(&first, 0, 100, 0))
+            .points_to(8, entry(&first, 1, 0, 1))
+            .points_to(16, entry(&second, 0, 501, 1000))
+            .points_to(24, entry(&second, 0, 5000000, 10000000));
+        let country = Object::new(0x2400).points_to(0x23f0, entries).i32(0x23fc, 4);
+        let AlertAction::CycleUnits(ids) = unit_targets(m, country.at()).unwrap() else { panic!() };
+        assert_eq!(ids.iter().map(|unit| unit.id).collect::<Vec<_>>(), [41, 42]);
+    }
+
+    #[test]
     fn explorer_names_resolve_to_fleet_identities_in_display_order() {
         use eu4_harmony_core_native::{
             objects::campaign::classes,
@@ -609,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_trade_alerts_preserve_order_and_resolve_against_live_storage() {
+    fn dynamic_trade_alerts_publish_only_in_range_node_indices() {
         use eu4_harmony_core_native::test_image::Object;
         let m = &Memory { base: 0 };
         let nodes = Object::new(3 * NODE_SIZE);
@@ -620,9 +707,9 @@ mod tests {
             let base = Object::new(SIZE).u64(at, array.at() as u64).i32(at + 12, 3);
             assert_eq!(action(m, world, base.at(), AlertSlotId(index)).unwrap(), AlertAction::CycleTradeNodes(Box::new([TradeNodeId(2), TradeNodeId(1)])));
         }
-        assert_eq!(TradeNodeId(2).resolve(m, world).unwrap(), Some(nodes.at() + 2 * NODE_SIZE));
+        assert_eq!(TradeNodeId(2).slot_index(), 2);
         data.set(NODE_COUNT, &2i32.to_le_bytes());
-        assert_eq!(TradeNodeId(2).resolve(m, world).unwrap(), None);
+        assert_eq!(TradeNodeId::identify(m, world, nodes.at() + 2 * NODE_SIZE).unwrap(), None);
     }
 
     #[test]

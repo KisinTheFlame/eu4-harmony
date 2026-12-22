@@ -521,6 +521,7 @@ mod tests {
 #[test]
 fn counts_nested_allocations_once() {
     let q = Query {
+        selected: Box::default(),
         order: Box::new([ViewBinding::from_binding(4).unwrap()]),
         combat: ViewBinding::from_binding(1),
         leaders: true,

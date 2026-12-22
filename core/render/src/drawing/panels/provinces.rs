@@ -1,6 +1,9 @@
 //! All native window references stay with the GUI. Equal orders retain
 //! their registrations across frames. Changing selection retires the press.
 mod controllers;
+pub(in crate::drawing) use controllers::{close_all_on_gui, fleet_picker_active, open_trade_node_on_gui, select_province_on_gui};
+pub use controllers::{close_map_panels, close_province_panels};
+pub(super) use controllers::{OPEN_SIEGE, SIEGE_VIEW};
 mod project;
 use super::{
     self as panels,
@@ -310,10 +313,7 @@ impl Host {
                             }
                             match change {
                                 Local::Close => {
-                                    if live.query.view == View::Province {
-                                        panels::dialogs::rename::flush_places(m)?;
-                                    }
-                                    controllers::close(&WidgetPass::new(m, &panels::uses_ordered_inputs), live)?;
+                                    controllers::dismiss(&WidgetPass::new(m, &panels::uses_ordered_inputs), idler.addr(), live)?;
                                 }
                                 Local::SelectProvince(id) => {
                                     if let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) {
@@ -461,14 +461,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                         return controllers::redirect(&pass, live, *destination);
                     }
                     Snapshot::Empty => {
-                        if view == View::Province {
-                            panels::dialogs::rename::flush_places(m)?;
-                        }
-                        if matches!(view, View::Province | View::Colony) {
-                            controllers::cancel_open();
-                        }
                         host.retire();
-                        controllers::close(&WidgetPass::new(m, valid), live)?;
+                        controllers::dismiss(&WidgetPass::new(m, valid), idler, live)?;
                         return Ok(());
                     }
                     _ => {}

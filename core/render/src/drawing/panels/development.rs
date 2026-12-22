@@ -248,6 +248,28 @@ fn key(query: Query) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Development(query))
 }
 
+pub(in crate::drawing) fn open_institutions(m: &Memory, idler: usize) -> Result<()> {
+    let kind = Page::Technology;
+    let page = m.ptr(super::pages(m, idler)? + 8 * kind as usize)?;
+    if page == 0 || m.ptr(page)? != m.at(kind.class()) {
+        return Ok(());
+    }
+    let root = m.ptr(page + ROOT)?;
+    let context = super::ordered_root().ok_or("missing technology viewer")?;
+    PAGES.with_borrow_mut(|pages| {
+        let state = pages.entry(kind).or_default();
+        if state.root != root || !state.context.is_some_and(|c| c.same_context(&context)) {
+            state.hide();
+            DEMANDS.remove(&kind);
+            *state = State { root, page, context: Some(context), actor: Some(context.viewer.seen_as()), ..Default::default() };
+        }
+        state.local.apply(Toggle::Open);
+    });
+    pass::invalidate_projection();
+    staged::bump_gui_reuse_epoch();
+    Ok(())
+}
+
 fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, pricing: Option<Pricing>) -> Result<()> {
     if page == 0 || m.ptr(page)? != m.at(kind.class()) || BUSY.replace(true) {
         return Ok(());
@@ -288,7 +310,7 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
                     economy::price(m, page, step)?;
                     state.balanced_root = (step == Pricing::Balance).then_some(lease.root());
                 }
-            } else if !super::is_reconciling_l1_navigation() && !sliders::applying_writeback() {
+            } else if !sliders::applying_writeback() {
                 let mut balanced = false;
                 for action in sample.projection(actor, state.sample) {
                     balanced |= matches!(action, EconomyPricingAction::BalanceUpdate { .. });

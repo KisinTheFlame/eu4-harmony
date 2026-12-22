@@ -20,13 +20,14 @@ pub(super) fn lists(m: &Memory, idler: usize) -> bool {
     if !alerts::prepare(m, idler) || with_interface_session(|p| outliner::prepare(m, idler, p), || Ok(())) != Some(Ok(())) {
         return false;
     }
-    alerts::replay(m, idler);
-    super::dialogs::messages::replay(m, idler);
     true
 }
 
 pub(super) fn pages(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: impl Fn() -> bool) -> bool {
     let current = || valid() && !lease.is_revoked();
+    if idler != 0 && current() {
+        super::dialogs::messages::replay(m, idler);
+    }
     current()
         && (idler == 0
             || (economy::reproject(m, idler, lease).is_ok()

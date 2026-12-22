@@ -153,7 +153,6 @@ struct Layout {
     generation: u64,
     common: Window,
     pages: Vec<Window>,
-    selected: Option<usize>,
     top: usize,
     front: usize,
     tabs: [usize; TABS.len()],
@@ -169,7 +168,7 @@ struct Gate {
 
 pub(super) struct Scene {
     layout: Arc<Layout>,
-    choice: Mutex<Option<Choice>>,
+    choice: Arc<Mutex<Option<Choice>>>,
 }
 
 pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> Result<Scene> {
@@ -179,7 +178,6 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> 
         generation: GENERATION.load(Ordering::Acquire),
         common,
         pages: roots.pages.iter().map(|&root| if root == 0 { Ok(Window::absent()) } else { Window::capture(m, root) }).collect::<Result<_>>()?,
-        selected: roots.selected,
         top: if roots.topbar == 0 { 0 } else { m.ptr(roots.topbar + NODE)? },
         front: if front == 0 { 0 } else { m.ptr(front + NODE)? },
         tabs: [0; TABS.len()],
@@ -199,7 +197,7 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> 
         }
     }
 
-    Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None) })
+    Ok(Scene { layout: Arc::new(layout), choice: Arc::default() })
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +210,20 @@ struct Choice {
 }
 
 impl Scene {
+    // All captures of one binding share the selection and the slide clock.
+    pub(super) fn inherit(&mut self, prior: &Self) {
+        self.choice = prior.choice.clone();
+    }
+
+    pub(super) fn native_visibility(&self) {
+        *self.choice.lock().unwrap() = None;
+        ACTIVE.take();
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.layout.current()
+    }
+
     pub(super) fn has_projection(&self) -> bool {
         self.choice.lock().unwrap().is_some()
     }
@@ -224,10 +236,11 @@ impl Scene {
         bindings::entry(self.layout.pages.get(page)?.root, owner)
     }
     pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
-        bindings::unchanged(m, roots)
+        let selected = self.choice.lock().unwrap().map_or(roots.selected, |c| (!c.closing).then_some(c.page));
+        bindings::unchanged(m, roots, selected)
     }
 
-    pub(super) fn show(&self, m: &Memory, target: Option<usize>) -> Result<()> {
+    pub(super) fn show(&self, m: &Memory, old: Option<usize>, target: Option<usize>) -> Result<()> {
         if !self.layout.current() {
             return Err("retired country scene".into());
         }
@@ -238,7 +251,6 @@ impl Scene {
             }
         }
         let mut choice = self.choice.lock().unwrap();
-        let old = choice.map_or(self.layout.selected, |c| (!c.closing).then_some(c.page));
         let page = target.or(old).ok_or("no country page to close")?;
         let started = (target.is_none() || old.is_none()).then(Instant::now);
         let next = Choice { page, closing: target.is_none(), started };

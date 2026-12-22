@@ -178,7 +178,7 @@ mod tests {
     use super::*;
     use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, test_image::Object};
     const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     #[test]
     fn sort_subtrees_before_hit_testing_even_when_a_container_is_transparent_or_empty() {
@@ -221,19 +221,18 @@ mod tests {
             generation: super::super::GENERATION.load(std::sync::atomic::Ordering::Acquire),
             common: Window::capture(&m, common.at()).unwrap(),
             pages: vec![window],
-            selected: None,
             top: 0,
             front: 0,
             tabs,
             children: Default::default(),
             tree: 0,
         });
-        let scene = Scene { layout, choice: Mutex::new(None) };
+        let scene = Scene { layout, choice: Arc::default() };
         let owner = root.at() + GuiWindow::GUI;
         {
             let _guard = enter(&scene);
             assert_eq!(visible(owner), None);
-            scene.show(&m, Some(0)).unwrap();
+            scene.show(&m, None, Some(0)).unwrap();
             assert_eq!(visible(owner), Some(true));
             assert_eq!(tab_frame(123), Some(2));
             let mut p = Projection::new(scene.layout.clone(), Choice { page: 0, closing: false, started: None });

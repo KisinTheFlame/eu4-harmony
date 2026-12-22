@@ -230,9 +230,11 @@ impl Executor {
             return Self::dispatch_due_session(m);
         }
 
-        // 3. Pure-read demand or coalesced dirty-revision capture.
-        if let Some(root) = m.pending_pure_root() {
+        // 3. Pure-read demand, coalesced dirty-revision capture, or deferred native pause flush.
+        let target_root = m.pending_pure_root().or_else(|| m.pending_native_pause_flush.then(|| m.context.map(|c| c.root())).flatten());
+        if let Some(root) = target_root {
             if m.ring.can_reserve_build() {
+                m.pending_native_pause_flush = false;
                 let DemandSnapshot { generation: demand_gen, queries } = m.demands.snapshot_queries();
                 let build = m.ring.checkout_build(root, demand_gen).expect("checked can_reserve_build");
                 let checked_out_build = Some(CheckedOutBuildMeta::from(&build));

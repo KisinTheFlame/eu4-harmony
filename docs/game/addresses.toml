@@ -844,6 +844,7 @@
 "0x22a420" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0x22a449" = { kind = "code", name = "combat province", notes = ["game/military/sieges.md"] }
 "0x22a58e" = { kind = "code", notes = ["game/military/sieges.md"] }
+"0x22a720" = { kind = "function", name = "check whether battle or siege participants permit display", notes = ["game/military/units.md"] }
 "0x22acb0" = { kind = "function", notes = ["game/countries/defeat.md", "game/military/battles.md"] }
 "0x22b0af" = { kind = "code", notes = ["game/countries/defeat.md"] }
 "0x22b127" = { kind = "code", notes = ["game/countries/defeat.md"] }
@@ -2742,7 +2743,7 @@
 "0x80c5f5" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x80c610" = { kind = "function", name = "open the Holy Roman Empire window", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x80c670" = { kind = "function", name = "open the papacy window", notes = ["game/interface/extension-windows.md", "game/interface/message-pop-up-actions.md"] }
-"0x80c6e0" = { kind = "function", name = "closing the big panels", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/message-pop-up-actions.md"] }
+"0x80c6e0" = { kind = "function", name = "closing the big panels", notes = ["game/countries/mechanic-windows.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/message-pop-up-actions.md"] }
 "0x80c9f0" = { kind = "function", name = "laying out the panel button strip", notes = ["game/interface/drawing-boundaries.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0x80cdcb" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x80cdf2" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
@@ -2774,7 +2775,7 @@
 "0x812b10" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x812b9b" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x812e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x8137c0" = { kind = "function", name = "map manager frame", notes = ["game/day/frame-and-idlers.md", "game/day/frame-scheduling.md", "game/day/safe-points.md", "game/day/simulation-interface.md", "game/day/time-architecture.md", "game/day/time.md", "game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/minimap.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/military/army-orders.md", "game/military/recruiting.md", "game/program/architecture.md"] }
+"0x8137c0" = { kind = "function", name = "map manager frame", notes = ["game/day/frame-and-idlers.md", "game/day/frame-scheduling.md", "game/day/safe-points.md", "game/day/simulation-interface.md", "game/day/time-architecture.md", "game/day/time.md", "game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/minimap.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/military/army-orders.md", "game/military/recruiting.md", "game/military/units.md", "game/program/architecture.md"] }
 "0x813ac5" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x813c56" = { kind = "code", notes = ["game/military/recruiting.md"] }
 "0x813e3a" = { kind = "code", name = "load the in-game idler's frame clock", notes = ["game/day/frame-scheduling.md"] }
@@ -2803,6 +2804,7 @@
 "0x814b45" = { kind = "code", name = "update hints during the map manager frame", notes = ["game/interface/gui-loading.md"] }
 "0x814b51" = { kind = "code", notes = ["game/day/time.md"] }
 "0x814d69" = { kind = "code", name = "frame calls the unit panel update", notes = ["game/interface/gui-world-reads.md"] }
+"0x814d81" = { kind = "code", notes = ["game/military/units.md"] }
 "0x814e40" = { kind = "code", notes = ["game/day/simulation-interface.md"] }
 "0x814e7e" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0x814e8a" = { kind = "code", name = "call slot +0x48 of the selected country page", notes = ["game/day/simulation-interface.md", "game/interface/gui-world-reads.md"] }
@@ -2836,6 +2838,7 @@
 "0x8154ef" = { kind = "code", name = "call slot +0x38 of the selected country page after input", notes = ["game/day/simulation-interface.md"] }
 "0x815507" = { kind = "code", name = "call slot +0x28 of the selected country page after input", notes = ["game/day/simulation-interface.md"] }
 "0x81551f" = { kind = "code", name = "call slot +0x18 of the selected country page after input", notes = ["game/day/simulation-interface.md"] }
+"0x815538" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8156b1" = { kind = "code", name = "update the tutorial during the map manager frame", notes = ["game/interface/gui-loading.md"] }
 "0x8156ba" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x8156d3" = { kind = "code", notes = ["game/interface/input.md"] }
@@ -2884,7 +2887,7 @@
 "0x81724f" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x817254" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x817e30" = { kind = "function", name = "idler window update after renaming a province", notes = ["game/day/simulation-interface.md"] }
-"0x818080" = { kind = "function", name = "closing the views over the map", notes = ["game/day/simulation-interface.md", "game/interface/extension-windows.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md"] }
+"0x818080" = { kind = "function", name = "closing the views over the map", notes = ["game/countries/mechanic-windows.md", "game/day/simulation-interface.md", "game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md", "game/interface/window-activation.md"] }
 "0x8181d0" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md"] }
 "0x8183b0" = { kind = "function", name = "the in-game frame's drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/stream-locks.md", "game/interface/window-input-refresh.md", "game/program/headless.md", "game/program/saves.md"] }
 "0x818614" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md"] }
@@ -2982,6 +2985,11 @@
 "0x81ffb0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x82007a" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x82008f" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x8201c0" = { kind = "function", name = "update unit combat and siege views", notes = ["game/military/units.md"] }
+"0x8202c0" = { kind = "code", notes = ["game/military/units.md"] }
+"0x8203c8" = { kind = "code", notes = ["game/military/units.md"] }
+"0x8203d1" = { kind = "code", notes = ["game/military/units.md"] }
+"0x8204e4" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8205e0" = { kind = "function", name = "toggle the country view", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
 "0x820645" = { kind = "code", name = "commit the selected page before closing", notes = ["game/countries/power-spending.md"] }
 "0x8208a0" = { kind = "function", name = "check whether any country page is open", notes = ["game/day/simulation-interface.md", "game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
@@ -3066,6 +3074,10 @@
 "0x831137" = { kind = "code", name = "what holds the camera, first", notes = ["game/military/army-orders.md"] }
 "0x83117b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8311b3" = { kind = "code", name = "update the desktop camera", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
+"0x831330" = { kind = "function", name = "select a unit in the in-game idler", notes = ["game/military/units.md"] }
+"0x831572" = { kind = "code", notes = ["game/military/units.md"] }
+"0x8315f0" = { kind = "function", name = "deselect a unit in the in-game idler", notes = ["game/military/units.md"] }
+"0x83162d" = { kind = "code", notes = ["game/military/units.md"] }
 "0x831790" = { kind = "function", name = "open a trade node or assign a fleet mission", notes = ["game/interface/alerts.md", "game/interface/message-pop-up-actions.md"] }
 "0x8317c0" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8318f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -4073,11 +4085,11 @@
 "0xacfae0" = { kind = "function", notes = ["game/program/architecture.md"] }
 "0xacfef2" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xad0880" = { kind = "function", notes = ["game/day/random.md"] }
-"0xad0930" = { kind = "function", name = "append a selectable object to a selection", notes = ["game/interface/map-drawing-reads.md"] }
+"0xad0930" = { kind = "function", name = "append a selectable object to a selection", notes = ["game/interface/map-drawing-reads.md", "game/military/units.md"] }
 "0xad093f" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0xad0a90" = { kind = "function", name = "check whether a selection accepts an object", notes = ["game/interface/map-drawing-reads.md", "game/military/army-orders.md"] }
 "0xad0a9a" = { kind = "code", name = "reject a removed selectable object", notes = ["game/military/army-orders.md"] }
-"0xad0af0" = { kind = "function", name = "clear a selection", notes = ["game/interface/map-drawing-reads.md"] }
+"0xad0af0" = { kind = "function", name = "clear a selection", notes = ["game/interface/map-drawing-reads.md", "game/military/units.md"] }
 "0xad0b80" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0xad0ba0" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/units.md"] }
 "0xad0c29" = { kind = "code", notes = ["game/military/army-orders.md"] }
@@ -4544,6 +4556,7 @@
 "0xd40d30" = { kind = "code", notes = ["game/military/drill.md"] }
 "0xd41870" = { kind = "leaf", notes = ["game/military/armies.md"] }
 "0xd41ae0" = { kind = "function", notes = ["game/military/armies.md"] }
+"0xd41b60" = { kind = "function", name = "notify the idler of unit selection and play the click sound", notes = ["game/military/units.md"] }
 "0xd41e80" = { kind = "function", name = "find a reachable exploration waypoint", notes = ["game/military/army-orders.md"] }
 "0xd42090" = { kind = "function", name = "collect drilling armies that would board a fleet", notes = ["game/military/army-orders.md"] }
 "0xd421b6" = { kind = "code", name = "read attached army count and capacity", notes = ["game/military/army-orders.md"] }
@@ -4961,7 +4974,8 @@
 "0xde7480" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/program/loading.md"] }
 "0xde9a57" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0xdeade0" = { kind = "function", name = "handle a scripted button click in player scope", notes = ["game/scripts/scripted-gui.md"] }
-"0xdeb070" = { kind = "function", name = "bind scripted buttons in ages_view", notes = ["game/interface/gui-loading.md", "game/scripts/scripted-gui.md"] }
+"0xdeaf8c" = { kind = "code", name = "read the world for the current age", notes = ["game/countries/mechanic-windows.md"] }
+"0xdeb070" = { kind = "function", name = "bind scripted buttons in ages_view", notes = ["game/countries/mechanic-windows.md", "game/interface/gui-loading.md", "game/scripts/scripted-gui.md"] }
 "0xdeb776" = { kind = "code", name = "look up a child window by age key", notes = ["game/interface/gui-loading.md"] }
 "0xdeb980" = { kind = "function", name = "refresh scripted controls in ages_view", notes = ["game/scripts/scripted-gui.md"] }
 "0xdeba04" = { kind = "code", name = "repeat the ages view setup after the current age changes", notes = ["game/interface/gui-loading.md"] }
@@ -5020,7 +5034,9 @@
 "0xe00090" = { kind = "function", name = "copy a tooltip aggregate", notes = ["game/interface/alerts.md"] }
 "0xe000ea" = { kind = "code", name = "copy delayed tooltip text", notes = ["game/interface/alerts.md"] }
 "0xe00121" = { kind = "code", name = "copy tooltip flags and position", notes = ["game/interface/alerts.md"] }
+"0xe00420" = { kind = "function", name = "cycle through flagged controlled provinces", notes = ["game/interface/alerts.md"] }
 "0xe006d4" = { kind = "code", notes = ["game/provinces/province-view.md"] }
+"0xe00900" = { kind = "function", name = "cycle through eligible units", notes = ["game/interface/alerts.md"] }
 "0xe01070" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe01888" = { kind = "code", name = "cycle explorer alert targets", notes = ["game/interface/alerts.md"] }
 "0xe01aae" = { kind = "code", name = "cycle trade policy alert targets", notes = ["game/interface/alerts.md"] }
@@ -5446,6 +5462,7 @@
 "0xf8a4d0" = { kind = "function", notes = ["game/countries/power-spending.md", "game/scripts/scripted-gui.md"] }
 "0xf8aa46" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf8ab35" = { kind = "code", name = "stability view's spending", notes = ["game/countries/power-spending.md"] }
+"0xf8f1b0" = { kind = "function", name = "open overextension management", notes = ["game/interface/alerts.md"] }
 "0xf90130" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xf98bd0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0xf9e460" = { kind = "function", notes = ["game/countries/power-spending.md"] }
@@ -6384,6 +6401,7 @@
 "0x11c76f0" = { kind = "function", name = "handle a macrobuilder map selection", notes = ["game/interface/window-activation.md", "game/military/leaders.md"] }
 "0x11c78b9" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0x11c9050" = { kind = "function", name = "check the selected province for a construction tool", notes = ["game/interface/window-activation.md"] }
+"0x11ca980" = { kind = "function", name = "reset the active construction tool", notes = ["game/interface/window-activation.md"] }
 "0x1201380" = { kind = "function", name = "CMacroBuildInterface::UpdateBuildingProvinces", notes = ["game/provinces/province-view.md"] }
 "0x1206de0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x1206e80" = { kind = "code", name = "missionary upkeep factor", notes = ["game/diplomacy/envoys.md"] }
@@ -7195,6 +7213,8 @@
 "0x1418e70" = { kind = "function", notes = ["game/military/units.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x1419470" = { kind = "function", notes = ["game/military/units.md"] }
 "0x14194ca" = { kind = "code", notes = ["game/military/units.md"] }
+"0x142f0b0" = { kind = "function", notes = ["game/military/units.md"] }
+"0x142f6a0" = { kind = "function", notes = ["game/military/units.md"] }
 "0x142f982" = { kind = "code", notes = ["game/military/units.md"] }
 "0x1430120" = { kind = "function", notes = ["game/interface/timeline.md"] }
 "0x1430510" = { kind = "function", notes = ["game/interface/window-construction.md"] }
@@ -7300,6 +7320,9 @@
 "0x1437c5a" = { kind = "code", name = "move the camera to the envoy destination", notes = ["game/interface/gui-world-reads.md"] }
 "0x1437c7f" = { kind = "code", name = "advance the envoy cursor using the full pool size", notes = ["game/interface/gui-world-reads.md"] }
 "0x1437ca3" = { kind = "code", name = "save the wrapped envoy cursor", notes = ["game/interface/gui-world-reads.md"] }
+"0x1437e20" = { kind = "function", name = "open the ages popup from the top bar", notes = ["game/countries/mechanic-windows.md"] }
+"0x1437edb" = { kind = "code", name = "close map views before opening ages", notes = ["game/countries/mechanic-windows.md"] }
+"0x1437eec" = { kind = "code", name = "allocate the ages popup", notes = ["game/countries/mechanic-windows.md"] }
 "0x1438790" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x1447ac0" = { kind = "function", name = "choose a movement arrow type", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x1447cf0" = { kind = "function", name = "update a unit place and its movement arrow", notes = ["game/day/time.md", "game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
@@ -7350,7 +7373,8 @@
 "0x1452ff0" = { kind = "function", notes = ["game/military/units.md"] }
 "0x14531b0" = { kind = "function", notes = ["game/military/units.md"] }
 "0x14531d2" = { kind = "code", notes = ["game/military/units.md"] }
-"0x1453970" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
+"0x1453790" = { kind = "function", name = "show the single unit panel", notes = ["game/military/units.md"] }
+"0x1453970" = { kind = "function", name = "hide the single unit panel", notes = ["game/interface/interface-bindings.md", "game/military/units.md"] }
 "0x1453b70" = { kind = "function", name = "army panel tooltip", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/window-elements.md"] }
 "0x14563c0" = { kind = "function", name = "refresh the single unit panel", notes = ["game/military/units.md"] }
 "0x145b160" = { kind = "function", notes = ["game/interface/window-construction.md"] }
@@ -7374,21 +7398,27 @@
 "0x14710c0" = { kind = "function", notes = ["game/interface/window-ordering.md"] }
 "0x14714d0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1471530" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x1471780" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1471780" = { kind = "function", notes = ["game/interface/main-menu.md", "game/military/units.md"] }
 "0x14719b0" = { kind = "function", name = "unit view deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x1471ee0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md"] }
 "0x1472b0b" = { kind = "code", notes = ["game/military/units.md"] }
-"0x14741c0" = { kind = "function", name = "update the visible unit panel", notes = ["game/interface/gui-world-reads.md"] }
+"0x14741c0" = { kind = "function", name = "update the visible unit panel", notes = ["game/interface/gui-world-reads.md", "game/military/units.md"] }
 "0x1474209" = { kind = "code", name = "call the single unit panel update", notes = ["game/interface/gui-world-reads.md"] }
+"0x1474510" = { kind = "function", name = "choose visibility of the selection bar and single unit panel", notes = ["game/military/units.md"] }
 "0x1474740" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14748f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1474a60" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x1474b50" = { kind = "function", notes = ["game/military/units.md"] }
 "0x1474f80" = { kind = "function", name = "show and refill the army attach picker", notes = ["game/interface/window-ordering.md", "game/military/units.md"] }
 "0x1475021" = { kind = "code", name = "show the existing army attach subwindow", notes = ["game/interface/window-ordering.md"] }
 "0x1475280" = { kind = "function", name = "hide the army attach picker", notes = ["game/interface/window-ordering.md"] }
+"0x1475360" = { kind = "function", name = "read the first unit from native cards", notes = ["game/military/units.md"] }
 "0x1475440" = { kind = "function", name = "dispatch a map selection to a unit mission picker", notes = ["game/interface/window-activation.md", "game/military/units.md"] }
 "0x14756e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1475830" = { kind = "function", name = "clear unit cards and close selection windows", notes = ["game/military/units.md"] }
+"0x1475920" = { kind = "function", name = "remove a unit card and refresh selection windows", notes = ["game/military/units.md"] }
 "0x1475f70" = { kind = "function", notes = ["game/military/units.md"] }
+"0x1476150" = { kind = "function", name = "hide leader windows on unit cards", notes = ["game/military/units.md"] }
 "0x147a360" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x147a40b" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x147a560" = { kind = "function", notes = ["game/interface/interface-bindings.md", "game/military/units.md"] }
@@ -7688,7 +7718,7 @@
 "0x14cf4e1" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x14cf50f" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x14cf540" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/world-storage.md"] }
-"0x14cf730" = { kind = "leaf", name = "object lookup by ID", notes = ["game/countries/advisors.md", "game/countries/power-spending.md", "game/diplomacy/questions-and-offers.md", "game/interface/gui-world-reads.md", "game/interface/main-menu.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/leaders.md", "game/program/saves.md", "game/program/world-storage.md", "game/provinces/provinces.md"] }
+"0x14cf730" = { kind = "leaf", name = "object lookup by ID", notes = ["game/countries/advisors.md", "game/countries/power-spending.md", "game/diplomacy/questions-and-offers.md", "game/interface/alerts.md", "game/interface/gui-world-reads.md", "game/interface/main-menu.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/leaders.md", "game/program/saves.md", "game/program/world-storage.md", "game/provinces/provinces.md"] }
 "0x14cf9b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14cfee0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/startup.md"] }
 "0x14d4c80" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
@@ -9861,7 +9891,7 @@
 "0x1d84250" = { kind = "data", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x1d84880" = { kind = "data", notes = ["game/military/leaders.md"] }
 "0x1d87088" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
-"0x1d87540" = { kind = "data", notes = ["game/interface/main-menu.md"] }
+"0x1d87540" = { kind = "data", notes = ["game/interface/main-menu.md", "game/military/units.md"] }
 "0x1d88850" = { kind = "data", notes = ["game/military/units.md"] }
 "0x1d88940" = { kind = "data", notes = ["game/military/units.md"] }
 "0x1d88ca0" = { kind = "data", notes = ["game/military/units.md"] }
@@ -10207,6 +10237,7 @@
 "0x233eaa0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233eab8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233eac0" = { kind = "data", notes = ["game/interface/map-labels.md"] }
+"0x233ef7c" = { kind = "data", name = "unit alert ratio threshold", notes = ["game/interface/alerts.md"] }
 "0x233effc" = { kind = "data", notes = ["game/military/leaders.md"] }
 "0x233f008" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x233f16c" = { kind = "data", notes = ["game/day/monthly-update.md"] }

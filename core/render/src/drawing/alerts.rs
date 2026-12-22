@@ -22,7 +22,6 @@ const SCOPE: usize = 0x38;
 const FLAGS: usize = 0x40;
 const POSITION: usize = 0x44;
 
-const OPEN_TRADE: GameFunction<2> = GameFunction::at(0x831790);
 const FIND: GameFunction<4> = GameFunction::at(0x154f650);
 const BANNER: &[u8] = b"alerticon_banner";
 struct ButtonList {
@@ -34,24 +33,13 @@ const BUTTONS: [ButtonList; 3] =
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(OPEN_TRADE, "48 89 74 24 20 57 48 83 ec 20 48 8b f9 48 8b f2", "Open a trade node from an alert"),
         SAVE.point(),
-        CLOSE.point(),
-        ACCEPT.point(),
-        CENTER.point(),
         Point::keep(0x1dc3b8, "48 8b 59 08", "Names in the disabled alert array").uses(&[8]),
-        Point::keep(0xe00632, "ff 90 98 03 00 00", "Clear map selection").uses(&[0x398]),
-        Point::keep(0xe00642, "ff 90 58 02 00 00", "Close the selected view").uses(&[0x258]),
-        Point::keep(0xe0064f, "48 8d 57 10", "Province selectable interface").uses(&[0x10]),
-        Point::keep(0xe00660, "ff 90 30 02 00 00", "Select a province").uses(&[0x230]),
-        Point::keep(0xe00673, "ff 90 80 02 00 00", "Center the map").uses(&[0x280]),
         Point::keep(0xe0cf5e, "41 80 7c 08 41 00", "Disabled alert flag").uses(&[0x41]),
         Point::keep(0xe021ed, "48 8d 8b 18 02 00 00 e8 87 a1 3d ff", "Disabled alert settings").uses(&[0x218]),
         Point::keep(0xe021fe, "8b 93 2c 02 00 00 48 8d 8b 18 02 00 00 ff c2 4c 8b c5 e8 0b e9 36 ff", "Disabled alert count").uses(&[0x22c]),
         Point::keep(0x170b20, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 54", "Resize the disabled alert names"),
         Point::keep(0x1dc380, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Look up a disabled alert"),
-        Point::keep(0xe01e63, "48 8b 9b 00 11 00 00", "Macrobuilder window").uses(&[0x1100]),
-        Point::keep(0xe015f5, "48 8b 86 10 11 00 00 48 8b 78 20", "Diplomacy page").uses(&[0x1110, 0x20]),
         Point::keep(0x1593c19, "ff 90 38 03 00 00", "Left button press callback"),
         Point::keep(0x1592e17, "ff 90 20 03 00 00", "Right button press callback"),
         Point::mid_hook(0xdf58ee, "4c 8b 0d 83 a5 54 01", "Resolve standard alerts from the GUI pass", &UPDATE_ROUTE),
@@ -69,14 +57,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1593c26, "e8 75 f7 ff ff", "Continue button press"),
         Point::mid_hook_after_call(0x1592e1d, "c6 87 02 01 00 00 01", "Remember the displayed banner on right press", &PRESS_RIGHT).uses(&[0x102]),
         Point::keep(0x1592e24, "e9 88 01 00 00", "Continue right button press"),
-        Point::keep(0xe01721, "e8 ba 97 a2 ff 48 8b cf e8 52 69 a1 ff 48 85 db 74 2b 48 8b af 80 1b 00 00 48 8b d3 48 8d 4d 28 e8 4a f3 cc ff 84 c0 74 0c 48 8b d3 48 8d 4d 28 e8 da f1 cc ff 48 8b cd e8 82 b4 36 00 48 8b 93 e8 00 00 00 48 8b cf e8 b3 e6 a0 ff", "Select a fleet and move the camera").uses(&[0x1b80, 0x28]),
-        Point::keep(0x82aee0, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 e8 ae", "Clear the previous unit selection"),
-        Point::keep(0xf01870, "48 89 54 24 10 53 57 48 83 ec 58 48 8b f9 48", "Select a diplomacy target"),
-        Point::keep(0x11c42e0, "40 53 48 83 ec 20 48 8b 41 20 48 8b d9 4c 8b", "Open a macrobuilder tab"),
         Point::keep(0x8153c9, "e8 92 04 5e 00", "Refresh alert banners"),
         Point::keep(0xb818c0, "48 8b 05 b1 e5 7b 01 44 38 b0 83 74 00 00", "tutorial overrides GUI tooltips").uses(&[TUTORIAL]),
         Point::keep(0xb81978, "49 8b 8f 78 16 00 00 48 85 c9 74 19 48 8b 41 38 80 b8 f5 00 00 00 00", "window with priority over alert tooltips").uses(&[
-            InGameIdler::OVERLAY, OVERLAY_WINDOW, GuiWindow::OPEN, ]),
+            InGameIdler::OVERLAY,
+            OVERLAY_WINDOW,
+            GuiWindow::OPEN,
+        ]),
         Point::keep(0xb86b81, "49 8b 8f 00 14 00 00 e8 c3 92 27 00", "in-game alert tooltip manager").uses(&[InGameIdler::MESSAGE_ICON_HOLDER]),
         Point::keep(0xdffeb4, "49 8d 48 38 48 83 79 18 10", "alert tooltip scope").uses(&[SCOPE]),
         Point::keep(0xdffed5, "49 8d 7e 48", "first alert window").uses(&[WINDOW]),
@@ -233,10 +220,7 @@ use super::{
     panels,
     publication::{world_executor, AlertAction, AlertSlotId, BindingLifetime, PressStamp, PublicationRoot, PublishedAlerts},
 };
-use eu4_harmony_core_native::{
-    hooked_memory,
-    objects::campaign::{functions::OPEN_VIEW, globals::WORLD},
-};
+use eu4_harmony_core_native::{hooked_memory, objects::campaign::globals::WORLD};
 use eu4_harmony_core_world::{
     self as game,
     domain::alerts::{self, Alert},
@@ -249,9 +233,6 @@ use std::{
 use alerts::{HIDE_WINDOW as HIDE, REBUILD_TOOLTIP, SET_BANNER, SET_ICON as ICON, SHOW_WINDOW as SHOW};
 use game::domain::CheckedCall;
 static SAVE: CheckedCall<1> = CheckedCall::direct(0xe0221f, "e8 6c 83 75 00", "Save changed alert settings");
-static CLOSE: CheckedCall<1> = CheckedCall::direct(0xe01729, "e8 52 69 a1 ff", "Close panels before unit selection");
-static ACCEPT: CheckedCall<2> = CheckedCall::direct(0xe01741, "e8 4a f3 cc ff", "Check the selected unit");
-static CENTER: CheckedCall<2> = CheckedCall::direct(0xe01768, "e8 b3 e6 a0 ff", "Center the selected unit");
 const IDLER: usize = 0x20;
 const DISMISSED: usize = 0x40;
 static PRIORITIES: Mutex<Option<[u8; COUNT]>> = Mutex::new(None);
@@ -351,14 +332,12 @@ impl Binding {
 thread_local! {
     static DISPLAY: RefCell<Display> = RefCell::new(Display::default());
     static HELD: Cell<Option<(PressStamp, bool)>> = const { Cell::new(None) };
-    static PENDING: RefCell<Vec<Navigation>> = const { RefCell::new(Vec::new()) };
     static CREATING: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn reset() {
     DISPLAY.take();
     HELD.take();
-    PENDING.take();
     *PRIORITIES.lock().unwrap() = None;
     DISABLED.lock().unwrap().clear();
 }
@@ -660,6 +639,7 @@ fn cycle(action: &AlertAction, cursor: usize) -> Option<AlertAction> {
     match action {
         CycleTradeNodes(ids) => ids.get(cursor % ids.len().max(1)).copied().map(OpenTradeNode),
         CycleCountries(tags) => tags.get(cursor % tags.len().max(1)).copied().map(Diplomacy),
+        CenterProvinces(ids) => ids.get(cursor % ids.len().max(1)).copied().map(CenterProvince),
         CycleProvinces(ids) => ids.get(cursor % ids.len().max(1)).copied().map(SelectProvince),
         CycleUnits(ids) => ids.get(cursor % ids.len().max(1)).copied().map(|id| CycleUnits(Box::new([id]))),
         _ => Some(action.clone()),
@@ -696,19 +676,16 @@ replace_hook! {
     }
 }
 
-// GUI navigation may need a native receiver that reads the world. Keep
-// only owned targets and the displayed binding until a normal pass.
 pub(super) fn dispatch(m: &Memory, idler: usize, stamp: PressStamp, action: AlertAction) {
-    if !world_executor().main_owns() {
-        PENDING.with_borrow_mut(|queue| {
-            if queue.len() < 16 {
-                queue.push(Navigation { stamp, action });
-            }
-        });
+    if idler == 0 || !ordered() {
         return;
     }
-    if let Err(e) = navigate(m, idler, Navigation { stamp, action }) {
-        log_once!("drawing: navigation unavailable: {e:?}");
+    let _pass = panels::GuiPassGuard::enter(m, Some(idler));
+    if !world_executor().validate_press(stamp, stamp.binding) {
+        return;
+    }
+    if let Some(Err(e)) = panels::with_active_lease(|lease| navigate(m, idler, lease, action)) {
+        log_once!("drawing: navigation unavailable: {e}");
     }
 }
 
@@ -732,112 +709,95 @@ pub(super) fn prepare(m: &Memory, idler: usize) -> bool {
     ready == Some(Ok(()))
 }
 
-pub(super) fn replay(m: &Memory, idler: usize) {
-    if !ordered() || idler == 0 || !world_executor().main_owns() {
-        return;
-    }
-    for request in PENDING.take() {
-        let visible = DISPLAY.with_borrow(|d| d.bindings.iter().any(|b| b.lifetime == request.stamp.binding && b.banner.is_some()))
-            || panels::outliner::bound(request.stamp.binding);
-        if visible && world_executor().validate_press(request.stamp, request.stamp.binding) {
-            dispatch(m, idler, request.stamp, request.action);
+pub(super) fn open_trade(m: &Memory, idler: usize, id: alerts::TradeNodeId) -> Result<()> {
+    panels::with_active_lease(|lease| {
+        let Some(node) = lease.publication().trade_node_reference(id) else {
+            return Ok(());
+        };
+        if idler == 0 || panels::provinces::fleet_picker_active(m, idler)? {
+            return Ok(());
         }
-    }
+        panels::close_conflicting_panels(m, idler)?;
+        panels::provinces::open_trade_node_on_gui(m, idler, node)
+    })
+    .unwrap_or(Ok(()))
 }
 
-pub(super) fn open_trade(m: &Memory, idler: usize, id: game::domain::alerts::TradeNodeId) -> game::GResult<()> {
-    if idler != 0 && world_executor().main_owns() {
-        let world = game::world_context_any(m)?;
-        if let Some(node) = id.resolve(m, world.world)? {
-            OPEN_TRADE.call(m, [idler, node])?;
+fn navigate(m: &Memory, idler: usize, lease: &panels::PublicationLease<'_>, action: AlertAction) -> Result<()> {
+    use super::{interaction, meshes::picking};
+    use game::domain::mechanics::Window;
+    use panels::{builders, development, governance, internal, mechanics, provinces};
+    let publication = lease.publication();
+    let page = |index| {
+        let Some(page) = panels::CountryPageIndex::try_from_usize(index) else {
+            return Ok(());
+        };
+        panels::open_country_page(m, idler, page)
+    };
+    let diplomacy = |target| panels::open_diplomacy(m, idler, target);
+    let center = |id| {
+        if lease.provinces().get(id).is_some() {
+            picking::center(m, idler, id)?;
         }
-    }
-    Ok(())
-}
-
-fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> {
-    if idler == 0 || !world_executor().main_owns() {
-        return Ok(());
-    }
-    match request.action {
-        AlertAction::OpenTradeNode(id) => open_trade(m, idler, id)?,
-        AlertAction::Window(slot) => {
-            // Only receivers that need no cycling list in the live manager.
-            if !matches!(
-                slot.index(),
-                6 | 0x14 | 0x1e | 0x22 | 0x2a | 0x31 | 0x32 | 0x34 | 0x38 | 0x3c | 0x46 | 0x48 | 0x4a | 0x4c
-                    ..=0x4e | 0x51 | 0x52 | 0x54 | 0x56 | 0x57 | 0x59 | 0x5b | 0x5c | 0x62 | 0x63
-            ) {
-                return Ok(());
-            }
-            let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
-            let button = DISPLAY.with_borrow(|d| {
-                if d.manager != manager {
-                    return None;
-                }
-                d.bindings.iter().find(|b| b.lifetime == request.stamp.binding && b.row.slot == slot)?.banner.as_ref().map(|b| b.0)
-            });
-            if let Some(button) = button {
-                m.call(LEFT.original_addr(), &[manager, button])?;
-            }
-        }
-        AlertAction::CountryPage(page) => {
-            OPEN_VIEW.call(m, [idler, page as usize])?;
-        }
-        AlertAction::MacrobuilderTab(tab) => {
-            let builder = m.ptr(idler + 0x1100)?;
-            if builder != 0 {
-                GameFunction::at(0x11c42e0).call(m, [builder, tab as usize])?;
-            }
-        }
-        AlertAction::Diplomacy(tag) => {
-            let world = game::world_context_any(m)?;
-            game::country(m, &world, tag)?;
-            let page = m.ptr(m.ptr(idler + 0x1110)? + 0x20)?;
-            if page != 0 {
-                OPEN_VIEW.call(m, [idler, 4])?;
-                GameFunction::at(0xf01870).call(m, [page, tag.0 as usize])?;
-            }
-        }
+        Ok(())
+    };
+    match action {
+        AlertAction::OpenTradeNode(id) => open_trade(m, idler, id),
+        AlertAction::CountryPage(index) => page(index.into()),
+        AlertAction::MacrobuilderTab(tab) => builders::open_tab_on_gui(m, idler, u32::from(tab)),
+        AlertAction::Diplomacy(tag) => diplomacy(tag),
         AlertAction::SelectProvince(id) => {
-            let world = game::world_context_any(m)?;
-            if let Some(p) = game::province_array(m, world.world)?.get(id.get() as usize) {
-                if p.id(m)? as u32 == id.get() {
-                    for method in [0x398, 0x258] {
-                        m.call(m.vslot(idler, method)?, &[idler])?;
-                    }
-                    m.call(m.vslot(idler, 0x230)?, &[idler, p.addr() + 0x10, 0])?;
-                    m.call(m.vslot(idler, 0x280)?, &[idler, p.addr()])?;
-                }
-            }
+            let Some(reference) = lease.provinces().reference(id) else {
+                return Ok(());
+            };
+            panels::close_conflicting_panels(m, idler)?;
+            interaction::select_map_province(lease.root(), id);
+            provinces::select_province_on_gui(m, idler, reference)?;
+            center(id)
         }
+        AlertAction::CenterProvince(id) => center(id),
+        AlertAction::CenterProvinces(ids) => ids.first().copied().map_or(Ok(()), center),
         AlertAction::CycleUnits(ids) => {
             let Some(&id) = ids.first() else { return Ok(()) };
-            let world = game::world_context_any(m)?;
-            let actor = world.player.seen_as();
-            let country = game::country(m, &world, actor)?;
-            for unit in country.units().read(m, 16384)? {
-                if game::commands::movement::identity(m, unit)? != Some(id) || unit.owner(m)? != actor {
-                    continue;
-                }
-                let Some(location) = unit.location(m)? else { return Ok(()) };
-                let view = m.ptr(idler + 0x1b80)?;
-                if view == 0 {
-                    return Ok(());
-                }
-                GameFunction::at(0x82aee0).call(m, [idler])?;
-                CLOSE.target().call(m, [idler])?;
-                if ACCEPT.target().call(m, [view + 0x28, unit.addr()])? as u8 != 0 {
-                    super::interaction::ADD.call(m, [view + 0x28, unit.addr()])?;
-                    super::interaction::REFRESH.call(m, [view])?;
-                    CENTER.target().call(m, [idler, location.addr()])?;
-                }
-                break;
-            }
+            let Some(unit) = publication.map_units().iter().find(|u| u.id == id && Some(u.owner) == publication.player().actor_country) else {
+                return Ok(());
+            };
+            panels::close_conflicting_panels(m, idler)?;
+            interaction::select_map_unit(lease.root(), unit.id);
+            picking::center(m, idler, unit.province)
         }
-        _ => {}
+        AlertAction::Window(slot) => match slot.index() {
+            0x1e | 0x38 => {
+                page(10)?;
+                internal::open_overextension(m, idler)
+            }
+            0x22 | 0x5c => mechanics::show(m, idler, Window::Papacy),
+            0x2a => diplomacy(lease.root().viewer.seen_as()),
+            0x31 | 0x32 => mechanics::show(m, idler, Window::Parliament),
+            0x34 => mechanics::show_religious_reforms(m, idler),
+            0x3c | 0x52 | 0x56 | 0x59 => {
+                page(3)?;
+                governance::open_reforms(m, idler)
+            }
+            0x46 | 0x62 => mechanics::show(m, idler, Window::GreatPowers),
+            0x48 => {
+                page(1)?;
+                development::open_institutions(m, idler)
+            }
+            0x4a => mechanics::show_blessings(m, idler),
+            0x4c | 0x4d => mechanics::open_ages_on_gui(m, idler),
+            0x4e => mechanics::show(m, idler, Window::Celestial),
+            0x51 => {
+                page(11)?;
+                internal::open_naval_doctrine(m, idler)
+            }
+            0x54 => builders::open_tab_on_gui(m, idler, 10),
+            0x5b => mechanics::show(m, idler, Window::Empire),
+            0x63 => mechanics::show(m, idler, Window::Natives),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -929,6 +889,9 @@ mod tests {
         let action = AlertAction::CycleProvinces(Box::new([first, second]));
         assert_eq!(cycle(&action, 1), Some(AlertAction::SelectProvince(second)));
         assert_eq!(cycle(&action, 2), Some(AlertAction::SelectProvince(first)));
+        let centers = AlertAction::CenterProvinces(Box::new([first, second]));
+        assert_eq!(cycle(&centers, 3), Some(AlertAction::CenterProvince(second)));
+        assert_eq!(cycle(&AlertAction::CenterProvinces(Box::new([])), 0), None);
         assert_eq!(cycle(&AlertAction::CycleUnits(Box::new([])), 0), None);
     }
 

@@ -319,6 +319,28 @@ fn lookup(m: &Memory, idler: usize, index: usize) -> Option<Selection> {
     Some(Selection { query, page, root })
 }
 
+pub(in crate::drawing) fn open_reforms(m: &Memory, idler: usize) -> Result<()> {
+    let Some(selection) = lookup(m, idler, 3) else {
+        return Ok(());
+    };
+    let context = panels::ordered_root().ok_or("missing reform viewer")?;
+    let host = HostWindowId::from_addr(selection.root);
+    let mut display = DISPLAYS.with_borrow_mut(|pages| pages.remove(&3)).unwrap_or_default();
+    if let Some((old, root)) = display.owner {
+        if old != host || !root.same_context(&context) {
+            display.retire(m, old == host);
+            display = Display::default();
+        }
+    }
+    display.owner = Some((host, context));
+    display.state.menu = Menu::Reforms;
+    display.state.pending = None;
+    DISPLAYS.with_borrow_mut(|pages| pages.insert(3, display));
+    panels::pass::invalidate_projection();
+    panels::staged::bump_gui_reuse_epoch();
+    Ok(())
+}
+
 fn selected(m: &Memory, idler: usize) -> Option<Selection> {
     [2, 3, 13].into_iter().filter_map(|index| lookup(m, idler, index)).find(|s| panels::displayed_open(s.root, m.u8(s.root + GuiWindow::OPEN) == Ok(1)))
 }

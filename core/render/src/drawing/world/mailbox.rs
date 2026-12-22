@@ -12,6 +12,7 @@ impl Mailbox {
             pending_completion: None,
             queued_reserved_events: 0,
             worker_wake: false,
+            pending_native_pause_flush: false,
             unseen_by_main_poll: false,
             next: 0,
             drains: 0,
@@ -172,7 +173,7 @@ impl Mailbox {
         }
         self.ordered_head_ready()
             || (!self.has_ordered_prefix() && (self.pending_save.is_some() || self.due_session_ready()))
-            || (self.pending_pure_root().is_some() && self.ring.can_reserve_build())
+            || ((self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build())
     }
 
     pub(super) fn due_session_ready(&self) -> bool {
@@ -190,7 +191,7 @@ impl Mailbox {
         }
         // Pure reads can run while a session receipt awaits pickup.
         if self.pending_completion.is_some() {
-            return self.pending_pure_root().is_some() && self.ring.can_reserve_build();
+            return (self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build();
         }
         self.has_ready_sim_only_work()
     }

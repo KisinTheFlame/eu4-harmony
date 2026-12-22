@@ -177,6 +177,14 @@ pub(super) fn reset() {
         display.retire(&eu4_harmony_core_native::hooked_memory());
     }
 }
+pub(in crate::drawing) fn select_diplomacy_target(m: &Memory, idler: usize, tag: Tag) -> Result<()> {
+    let page = m.ptr(panels::pages(m, idler)? + 4 * 8)?;
+    if page == 0 {
+        return Err("missing diplomacy page".into());
+    }
+    select(m, page, tag)
+}
+
 fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
     if !tag.normal() {
         return Ok(());

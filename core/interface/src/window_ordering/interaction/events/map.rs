@@ -5,7 +5,6 @@ use eu4_harmony_core_native::{
     game_string,
     hooks::Call,
     objects::{gui::window_gui, Camera},
-    points::GameFunction,
 };
 use eu4_harmony_core_render::{
     drawing::{
@@ -14,19 +13,7 @@ use eu4_harmony_core_render::{
     },
     input::GameCursor,
 };
-use std::cell::RefCell;
-
-use crate::window_ordering::KEYS;
-const CLOSE_MENU: GameFunction<1> = GameFunction::at(0x824b00);
-const RELEASE: GameFunction<2> = GameFunction::at(0x1aa090);
-const RESET_BUILDER: GameFunction<1> = GameFunction::at(0x11ca980);
 const BUILDER: usize = 0x1100;
-const PROVINCE: usize = 0x1220;
-const TRADE: usize = 0x1228;
-const SIEGE: usize = 0x11b8;
-const COUNTRY: usize = 0x16f0;
-const HOLDS: usize = 0x418;
-const FADE: usize = 0x5c31f0;
 const X: usize = 0x20;
 const Y: usize = 0x24;
 
@@ -41,87 +28,27 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14ea236,"48 8b 8e 40 01 00 00 48 85 c9 74 20 80 b9 c5 00 00 00 00 74 17 66 83 7f 54 00 0f 85 56 01 00 00 48 8b 01 4d 8b c4 48 8b d7 ff 50 48","priority keyboard dispatch"),
         Point::keep(0x14ea35a,"48 8b 0b 48 8b 01 4d 8b c4 48 8b d7 ff 50 48","reverse scene keyboard dispatch"),
         Point::keep(0x816f86,"48 8b be 00 11 00 00 48 8b 47 30 80 b8 f5 00 00 00 00","open macrobuilder").uses(&[BUILDER,0x30,GuiWindow::OPEN]),
-        Point::keep(RESET_BUILDER,"40 53 48 83 ec 30 c6 41 70 00 48 8b d9 48 c7 81 88 00 00 00 00 00","clear macrobuilder tool"),
-        Point::keep(0x816faf,"48 8b 47 08 8b 4f 38 48 8b 0c c8 48 8b 01 ff 50 20 48 8b 4f 20 83 79 2c 30 75 0e 8b 51 30 45 33 c9 45 33 c0 e8 18 b0 00 00 48 8b 4f 30 b2 01 48 8b 01 ff 90 90 02 00 00","close active builder tool").uses(&[8,0x38,0x20,0x290,0x2c,0x30]),
-        Point::keep(0x816fe7,"48 8b 4f 20 48 8d 54 24 60 48 89 7c 24 60 48 8b 89 18 04 00 00 e8 8f 30 99 ff","macrobuilder pause owner").uses(&[HOLDS]),
-        Point::keep(RELEASE,"40 53 48 83 ec 20 4c 8b 09 48 8b d9 4c 8b 41 08","remove native pause owner"),
-        Point::keep(0x8180a5,"48 8b 8f 28 12 00 00 48 85 c9 74 17 48 8b 81 a0 00 00 00 80 b8 f5 00 00 00 00 74 07 33 d2 e8 f8 55 bb 00","trade window root").uses(&[TRADE,0xa0]),
-        Point::keep(0x13cd6d7,"48 8b 88 10 14 00 00 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 80 bb 0e 05 00 00 00 75 1b 40 84 ff 75 16 48 8b 8b a0 00 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 eb 12 48 8b 8b a0 00 00 00 b2 01 48 8b 01 ff 90 90 02 00 00","reset trade overlay and close trade panel").uses(&[0x1410,0x534,0x50e]),
-        Point::keep(0x818159,"48 8b 01 ff 90 f0 02 00 00 84 c0 75 59 33 ff 83 7b 30 02 74 1c f3 0f 10 0d 8e 94 5a 01 48 8b 4b 28 e8 71 b0 da ff 48 89 7b 28 c7 43 30 02 00 00 00","stop siege sound unless the window retains the siege").uses(&[0x2f0,0x30,0x28]),
-        Point::keep(FADE,"48 8b 05 59 8d e6 01 4c 8b c1 48 8b 90 48 03 00 00","fade an application sound handle"),
-        Point::keep(0x82ae70,"40 53 48 83 ec 20 48 8b d9 48 8b 89 f0 16 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 48 8b 83 f0 16 00 00 48 8d 54 24 30 48 8b 8b 18 04 00 00 48 89 44 24 30 e8 e6 f1 97 ff","country window holds the pause"),
-        Point::keep(0x82aeaa,"48 8b 8b e8 10 00 00 48 85 c9 74 16 48 81 c1 40 01 00 00 48 89 5c 24 30 48 8d 54 24 30 e8 c4 f1 97 ff","country window also holds the idler").uses(&[0x10e8,0x140]),
-        Point::keep(0x81813b,"48 8b 9f b8 11 00 00 48 85 db 74 78 48 8b 4b 38 48 85 c9 74 6f 80 b9 f5 00 00 00 00 74 66","siege panel root").uses(&[SIEGE,0x38]),
-        Point::keep(0x81818a,"48 8b 4b 38 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 48 8b 4b 38 48 83 c1 30 48 8b 01 ff 90 08 01 00 00 48 8b 4b 38 b2 01 48 8b 01 ff 90 98 02 00 00 48 89 7b 40","clear siege target").uses(&[0x298,0x40,0x108,0x534]),
-        Point::keep(0x824822,"48 8b 99 20 12 00 00 48 8b 4b 10 48 85 c9 74 14 48 8b 01 ff 50 40 84 c0 74 0a 48 8b 4b 10 48 8b 01 ff 50 28","province window query and close").uses(&[PROVINCE,0x10,0x40,0x28]),
-        Point::keep(0x824869,"48 8b 87 f0 16 00 00 80 b8 f5 00 00 00 00 74 1f 8b 8f 08 11 00 00 48 8b 87 10 11 00 00 48 8b 0c c8 48 8b 01 ff 50 28 48 8b cf e8 d8 65 00 00","country page close").uses(&[COUNTRY,0x1108,0x1110]),
-        Point::keep(0x824898,"48 8b 9f 78 16 00 00 48 85 db 74 3c 48 8b 4b 38 80 b9 f5 00 00 00 00 74 2f 48 8b 43 28 48 8b b0 18 04 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 48 85 f6 74 12 48 89 5c 24 50 48 8d 54 24 50 48 8b ce e8 b0 57 98 ff","ledger close and hold").uses(&[InGameIdler::OVERLAY,HOLDS,GuiWindow::GUI,window_gui::HIDE]),
+        Point::keep(0x824898,"48 8b 9f 78 16 00 00 48 85 db 74 3c 48 8b 4b 38 80 b9 f5 00 00 00 00 74 2f 48 8b 43 28 48 8b b0 18 04 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 48 85 f6 74 12 48 89 5c 24 50 48 8d 54 24 50 48 8b ce e8 b0 57 98 ff","ledger close and hold").uses(&[InGameIdler::OVERLAY,0x38,GuiWindow::GUI,window_gui::HIDE]),
         Point::keep(0x824944,"48 8b 8f f0 12 00 00 48 83 c1 30 48 8b 01 ff 90 88 00 00 00 48 8b 8f f0 12 00 00 48 8b 01 ff 50 60 48 8b 8f f0 12 00 00 48 8b 01 ff 90 88 01 00 00","show and raise game menu").uses(&[InGameIdler::MENU,window_gui::SHOW,0x60,0x188]),
         Point::keep(0x824ac5,"48 8b 87 00 12 00 00 c6 80 58 07 00 00 01","menu locks camera").uses(&[InGameIdler::CAMERA,Camera::LOCKED]),
         Point::keep(0x824975,"48 8b 8f f0 12 00 00 48 8b 01 4c 8b 88 c0 01 00 00","find menu_panel after hiding the subpanels").uses(&[InGameIdler::MENU, GuiWindow::FIND_WINDOW]),
         Point::keep(0x824a15,"48 8d 4b 30 48 8b 01 ff 90 88 00 00 00","show the main menu buttons").uses(&[GuiWindow::GUI,window_gui::SHOW]),
         Point::keep(0x828846,"49 8b 86 a8 12 00 00 80 78 40 00","province selection mode").uses(&[0x12a8,0x40]),
-        Point::keep(0x8317b9,"48 8b 87 a0 5b 00 00 48 89 5c 24 38 48 8b 58 28 48 85 db 74 4b 48 8b 8b c8 01 00 00 48 85 c9 74 3f 8b 81 88 02 00 00 ff c8 83 f8 02 77 32","fleet trade mission picker").uses(&[0x5ba0,0x28,0x1c8,0x288]),
         Point::keep(0x147547b,"48 8b 89 b0 02 00 00 48 85 c9 0f 84 1e 01 00 00 48 8b 41 28 80 b8 f5 00 00 00 00 0f 84 0d 01 00 00 83 79 08 05 0f 84 03 01 00 00 41 83 f9 26 0f 85 f9 00 00 00","naval region mission picker").uses(&[0x2b0,0x28,GuiWindow::OPEN,8,0x26]),
         Point::keep(0x14755a9,"48 8b 87 28 02 00 00 48 85 c0 0f 84 93 00 00 00 48 8b 48 08 48 85 c9 0f 84 86 00 00 00 80 b9 f5 00 00 00 00","first unit area picker").uses(&[0x228,8,GuiWindow::OPEN]),
         Point::keep(0x147564c,"48 8b 87 30 02 00 00 48 85 c0 74 64 48 8b 48 08 48 85 c9 74 5b 80 b9 f5 00 00 00 00","second unit area picker").uses(&[0x230,8,GuiWindow::OPEN]),
-        Point::keep(CLOSE_MENU,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 40","close game menu"),
+        Point::keep(0x824b1d,"48 8b 81 00 13 00 00 48 8b 50 30","First menu subpanel").uses(&[0x1300,0x30]),
+        Point::keep(0x824b35,"48 8b 81 f8 12 00 00 48 8b 50 30","Second menu subpanel").uses(&[0x12f8,0x30]),
+        Point::keep(0x824bd2,"48 8b 8e 08 14 00 00","Menu controller").uses(&[0x1408]),
+        Point::keep(0x824be1,"ff 50 28","Query menu controller").uses(&[0x28]),
+        Point::keep(0x824cc1,"ff 50 20","Dismiss menu controller").uses(&[0x20]),
+        Point::keep(0x824be8,"48 8b 86 50 14 00 00","Additional menu controller").uses(&[0x1450]),
+        Point::keep(0x824bf4,"48 8b 48 28","Additional menu window").uses(&[0x28]),
         Point::keep(0x810570,"48 89 5c 24 10 55 56 57 48 83 ec 50","game menu pause"),
         Point::keep(0x82493a,"b2 01 48 8b cf e8 2c bc fe ff","pause on opening the game menu"),
     ]
 }
 
-// The pause vector is shared with simulation. Retire its native entries
-// at the next existing owner boundary, without requesting a lease.
-thread_local! {
-    static RELEASES: RefCell<Vec<(PublicationRoot, usize)>> = const { RefCell::new(Vec::new()) };
-}
-fn release(root: PublicationRoot, owner: usize) {
-    RELEASES.with_borrow_mut(|queue| {
-        queue.retain(|(old, _)| old.same_context(&root));
-        if queue.len() < 16 && !queue.iter().any(|&(_, addr)| addr == owner) {
-            queue.push((root, owner));
-        }
-    });
-}
-fn flush(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
-    if !panels::world_executor().main_owns() {
-        return Ok(());
-    }
-    for (old, owner) in RELEASES.take() {
-        if old.same_context(&root) {
-            // A subsequent open owns a fresh hold even when the address is reused.
-            let window = if owner == m.ptr(idler + BUILDER)? {
-                child(m, owner, 0x30)?
-            } else if owner == m.ptr(idler + TRADE)? {
-                child(m, owner, 0xa0)?
-            } else if owner == m.ptr(idler + InGameIdler::OVERLAY)? {
-                child(m, owner, 0x38)?
-            } else if owner == m.ptr(idler + COUNTRY)? {
-                owner
-            } else {
-                continue;
-            };
-            if opened(m, window)? {
-                continue;
-            }
-            if owner == m.ptr(idler + BUILDER)? && m.u32(idler + 0x2c)? == 0x30 {
-                eu4_harmony_core_native::objects::map_rva::REFRESH.call(m, [idler, m.u32(idler + 0x30)? as usize, 0, 0])?;
-            }
-            if owner == m.ptr(idler + COUNTRY)? {
-                let other = m.ptr(idler + 0x10e8)?;
-                if other != 0 {
-                    RELEASE.call(m, [other + 0x140, std::ptr::from_ref(&idler) as usize])?;
-                }
-            }
-            let holds = m.ptr(idler + HOLDS)?;
-            if holds != 0 {
-                RELEASE.call(m, [holds, std::ptr::from_ref(&owner) as usize])?;
-            }
-        }
-    }
-    Ok(())
-}
 fn opened(m: &Memory, window: usize) -> Result<bool> {
     Ok(window != 0 && m.u8(window + GuiWindow::OPEN)? != 0)
 }
@@ -137,98 +64,21 @@ fn hide(m: &Memory, window: usize) -> Result<()> {
     m.call(m.vslot(gui, window_gui::HIDE)?, &[gui])?;
     Ok(())
 }
-fn builder(m: &Memory, idler: usize, root: PublicationRoot, clearing: bool) -> Result<bool> {
-    let manager = m.ptr(idler + BUILDER)?;
-    let window = child(m, manager, 0x30)?;
-    let open = opened(m, window)?;
-    if manager == 0 || !(open || clearing) {
-        return Ok(false);
-    }
-    RESET_BUILDER.call(m, [manager])?;
-    if !open {
-        release(root, manager);
-        return Ok(false);
-    }
-    let tool = m.ptr(m.ptr(manager + 8)? + 8 * m.u32(manager + 0x38)? as usize)?;
-    if tool != 0 {
-        m.call(m.vslot(tool, 0x20)?, &[tool])?;
-    }
-    m.call(m.vslot(window, 0x290)?, &[window, 1])?;
-    release(root, manager);
-    Ok(true)
-}
-
-fn reset_overlay(m: &Memory, panel: usize) -> Result<()> {
-    m.call(m.vslot(panel, 0x30)?, &[panel, m.ptr(panel + 0x534)?])?;
-    Ok(())
-}
-
 fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
-    if interaction::clear_map(m, idler, root)? {
-        let trade = m.ptr(idler + TRADE)?;
-        let panel = child(m, trade, 0xa0)?;
-        if opened(m, panel)? {
-            let overlay = m.ptr(idler + 0x1410)?;
-            if overlay != 0 {
-                reset_overlay(m, overlay)?;
-            }
-            if m.u8(trade + 0x50e)? == 0 {
-                hide(m, panel)?;
-            } else {
-                m.call(m.vslot(panel, 0x290)?, &[panel, 1])?;
-            }
-            release(root, trade);
-        }
-        builder(m, idler, root, true)?;
-        let siege = m.ptr(idler + SIEGE)?;
-        let panel = child(m, siege, 0x38)?;
-        if opened(m, panel)? && m.call(m.vslot(panel, 0x2f0)?, &[panel])? as u8 == 0 {
-            if m.u32(siege + 0x30)? != 2 {
-                let sound = m.u64(siege + 0x28)?;
-                // SAFETY: 0x81816e passes the application sound handle in RCX
-                // and the fade duration in XMM1. The integer bridge cannot pass it.
-                unsafe {
-                    let fade: unsafe extern "C" fn(u64, f32) = std::mem::transmute(m.at(FADE));
-                    fade(sound, 1.0);
-                }
-                m.write(siege + 0x28, &0u64.to_le_bytes())?;
-                m.write(siege + 0x30, &2u32.to_le_bytes())?;
-            }
-            reset_overlay(m, panel)?;
-            let gui = panel + GuiWindow::GUI;
-            m.call(m.vslot(gui, 0x108)?, &[gui])?;
-            m.call(m.vslot(panel, 0x298)?, &[panel, 1])?;
-            m.write(siege + 0x40, &0usize.to_le_bytes())?;
-        }
+    let cleared = interaction::clear_map(m, idler, root)?;
+    let closed = panels::close_map_panels(m, idler)?;
+    if cleared {
+        panels::close_builder_on_gui(m, idler, true)?;
         return Ok(());
     }
-    if builder(m, idler, root, false)? {
-        return Ok(());
-    }
-    let province = child(m, m.ptr(idler + PROVINCE)?, 0x10)?;
-    if province != 0 && m.call(m.vslot(province, 0x40)?, &[province])? as u8 != 0 {
-        m.call(m.vslot(province, 0x28)?, &[province])?;
-        return Ok(());
-    }
-    let country = m.ptr(idler + COUNTRY)?;
-    if opened(m, country)? {
-        let pages = m.ptr(idler + 0x1110)?;
-        let index = m.u32(idler + 0x1108)? as usize;
-        if pages != 0 && pages + index * 8 < m.ptr(idler + 0x1118)? {
-            let page = m.ptr(pages + index * 8)?;
-            if page != 0 {
-                m.call(m.vslot(page, 0x28)?, &[page])?;
-            }
-        }
-        hide(m, country)?;
-        release(root, country);
+    if closed || panels::close_builder_on_gui(m, idler, false)? || panels::close_province_panels(m, idler)? || panels::close_country_pages(m, idler)? {
         return Ok(());
     }
     let ledger = m.ptr(idler + InGameIdler::OVERLAY)?;
     let panel = child(m, ledger, 0x38)?;
     if opened(m, panel)? {
         hide(m, panel)?;
-        release(root, ledger);
+        panels::defer_native_pause_removal(panels::HostWindowId::from_addr(ledger));
         return Ok(());
     }
     let menu = m.ptr(idler + InGameIdler::MENU)?;
@@ -236,9 +86,7 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
         return Ok(());
     }
     if opened(m, menu)? {
-        if panels::world_executor().main_owns() {
-            CLOSE_MENU.call(m, [idler])?;
-        }
+        close_menu(m, idler, menu)?;
         return Ok(());
     }
     let bus = panels::world_executor();
@@ -275,6 +123,44 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
         }
     }
     show_menu(m, idler, menu)
+}
+
+fn close_menu(m: &Memory, idler: usize, menu: usize) -> Result<()> {
+    let first = child(m, m.ptr(idler + 0x1300)?, 0x30)?;
+    let second = child(m, m.ptr(idler + 0x12f8)?, 0x30)?;
+    let controller = m.ptr(idler + 0x1408)?;
+    let extra = child(m, m.ptr(idler + 0x1450)?, 0x28)?;
+    // FIND_WINDOW borrows its string for the duration of this lookup.
+    let settings = c"menu_message_settings";
+    let len = settings.to_bytes().len();
+    let name = [settings.as_ptr() as usize, 0, len, len];
+    let subpanel = opened(m, first)?
+        || opened(m, second)?
+        || opened(m, m.call(m.vslot(menu, GuiWindow::FIND_WINDOW)?, &[menu, name.as_ptr() as usize, 1])?)?
+        || (controller != 0 && m.call(m.vslot(controller, 0x28)?, &[controller])? as u8 != 0)
+        || opened(m, extra)?;
+    if subpanel {
+        for window in [second, first] {
+            if opened(m, window)? {
+                hide(m, window)?;
+            }
+        }
+    }
+    hide(m, menu)?;
+    if controller != 0 {
+        m.call(m.vslot(controller, 0x20)?, &[controller])?;
+    }
+    if opened(m, extra)? {
+        hide(m, extra)?;
+    }
+    if subpanel {
+        return show_menu(m, idler, menu);
+    }
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
+    if camera != 0 {
+        m.write(camera + Camera::LOCKED, &[0])?;
+    }
+    Ok(())
 }
 
 fn show_menu(m: &Memory, idler: usize, menu: usize) -> Result<()> {
@@ -372,22 +258,11 @@ fn key(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>, root: Publi
         // Native input has already walked the keyboard owners. On a
         // display pass inspect only GUI state and leave the node intact
         // whenever a receiver can take precedence over selection.
-        let owns = panels::world_executor().main_owns();
         if matches!(root.viewer, panels::Viewer::Observe { country_in_view: Some(_), .. }) {
             return Ok(false);
         }
-        if !owns && opened(m, m.ptr(idler + InGameIdler::MENU)?)? {
-            return Ok(false);
-        }
         if let Some(scene) = scene {
-            if owns {
-                let alive = interaction::input_lifetime();
-                KEYS.call(m, [scene.manager, node])?;
-                alive()?;
-                if m.u16(node + HANDLED)? != 0 {
-                    return Ok(true);
-                }
-            } else if buttons::native_escape(m, scene, node)? || m.ptr(idler + InGameIdler::POPUPS + list::HEAD)? != 0 {
+            if buttons::native_escape(m, scene, node)? || m.ptr(idler + InGameIdler::POPUPS + list::HEAD)? != 0 {
                 return Ok(false);
             }
         }
@@ -462,7 +337,7 @@ pub(super) fn local(m: &Memory, idler: usize, scene: &Scene, turn: &Navigation, 
 }
 
 fn native_pass(call: &mut Call) {
-    if !panels::uses_ordered_inputs() || !panels::world_executor().main_owns() {
+    if !panels::uses_ordered_inputs() || !panels::in_exclusive_normal_pass() {
         return;
     }
     let m = call.memory();
@@ -490,7 +365,6 @@ fn native_pass(call: &mut Call) {
                 }
             }
         }
-        flush(&m, idler, root)?;
         interaction::reconcile_native(&m, idler);
         Ok(())
     };
@@ -557,14 +431,8 @@ mod tests {
                 0
             }
         }
-        extern "C" fn close(idler: usize) -> usize {
-            let menu = unsafe { *((idler + InGameIdler::MENU) as *const usize) };
-            hide(menu + GuiWindow::GUI)
-        }
-
         let _guard = panels::test_publication_lock();
         let image = Image::new();
-        image.function(CLOSE_MENU.rva(), close as *const ());
         let m = image.memory();
         let bus = panels::world_executor();
         let context = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
@@ -575,7 +443,11 @@ mod tests {
         let menu = Object::new(0x100).u64(8, buttons.at() as u64).u64(0, class.at() as u64).u64(GuiWindow::GUI, gui.at() as u64);
         let panel = Object::new(0x100).u64(GuiWindow::GUI, gui.at() as u64).u8(GuiWindow::OPEN, 1);
         let ledger = Object::new(0x40).u64(0x38, panel.at() as u64);
+        let camera = Object::new(Camera::LOCKED + 1);
+        let submenu = Object::new(0x100).u64(GuiWindow::GUI, gui.at() as u64);
         let idler = Object::new(0x2000)
+            .u64(InGameIdler::CAMERA, camera.at() as u64)
+            .points_to(0x1300, Object::new(0x38).u64(0x30, submenu.at() as u64))
             .points_to(InGameIdler::SELECTION, Object::new(0x180).i32(0x38, 1))
             .u64(InGameIdler::OVERLAY, ledger.at() as u64)
             .u64(InGameIdler::MENU, menu.at() as u64);
@@ -609,19 +481,22 @@ mod tests {
         assert!(!opened(m, menu.at()).unwrap());
         assert_eq!(bus.metrics().pending_ordered_inputs, 0);
         menu.set(GuiWindow::OPEN, &[1]);
-        assert!(!press());
-        assert!(opened(m, menu.at()).unwrap());
-        menu.set(GuiWindow::OPEN, &[0]);
-        let _normal = bus.test_native_frame();
-        assert!(bus.main_owns());
+        assert!(local());
+        assert!(!opened(m, menu.at()).unwrap());
         assert!(press());
         assert!(opened(m, menu.at()).unwrap());
         assert!(opened(m, buttons.at()).unwrap());
+        assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(1));
+        submenu.set(GuiWindow::OPEN, &[1]);
+        assert!(local());
+        assert!(!opened(m, submenu.at()).unwrap());
+        assert!(opened(m, menu.at()).unwrap());
+        assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(1));
 
         assert_eq!(bus.metrics().pending_ordered_inputs, 1);
         assert!(press());
         assert!(!opened(m, menu.at()).unwrap());
+        assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(0));
         assert_eq!(bus.metrics().pending_ordered_inputs, 1);
-        RELEASES.take();
     }
 }

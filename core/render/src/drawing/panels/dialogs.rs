@@ -15,7 +15,7 @@ use eu4_harmony_core_world::domain::dialogs::{Command, OfferId, Query, Snapshot}
 use std::{cell::RefCell, collections::BTreeMap};
 mod finder;
 mod incoming;
-mod input;
+pub(in crate::drawing) mod input;
 pub(super) mod messages;
 mod outgoing;
 mod peace;

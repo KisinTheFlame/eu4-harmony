@@ -8,25 +8,8 @@ pub(super) fn points() -> Vec<Point> {
     vec![Point::keep(0xef3490, "48 8b 00 4c 8b b8 90 02 00 00", "Diplomatic action button text").uses(&[ACTION_CAPTION])]
 }
 pub(super) fn open(m: &Memory, idler: usize, target: Tag) -> Result<()> {
-    use eu4_harmony_core_native::objects::gui::diplomacy_page;
-    let scene = panels::ACTIVE.with_borrow(|active| active.0.clone()).ok_or("missing country scene")?;
-    let nav = &scene.navigation;
-    let before = scene.scene.selection(nav.controls.selection());
-    let owner = m.ptr(panels::pages(m, idler)? + 8 * 4)?;
-    if !target.normal() || owner == 0 || !nav.ready[4] || nav.controls.roots.idler != idler || m.ptr(owner + panels::ROOT)? != nav.controls.roots.pages[4] {
-        return Err("diplomacy page unavailable".into());
-    }
-    let navigate = |button| panels::resolve(idler, button).ok_or("country navigation unavailable")?.apply(m, idler, None);
-    if !before.open {
-        navigate(nav.controls.shield)?;
-    }
-    if before.last != 4 {
-        navigate(nav.controls.roots.tabs[4])?;
-    }
-    m.write(owner + panels::scripted::DIPLOMACY_FROM_COUNTRY, &nav.player.0.to_ne_bytes())?;
-    m.write(owner + diplomacy_page::TARGET, &target.0.to_ne_bytes())?;
-    m.write(owner + diplomacy_page::TAB, &0i32.to_ne_bytes())?;
-    Ok(())
+    panels::open_country_page(m, idler, panels::CountryPageIndex::try_from_usize(4).unwrap())?;
+    panels::foreign::select_diplomacy_target(m, idler, target)
 }
 pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, menu: usize, targets: usize, data: Option<&Snapshot>) -> Result<()> {
     let w = p.w;

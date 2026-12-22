@@ -1,16 +1,15 @@
-//! The GUI projects a country page immediately. The OS main thread reconciles
-//! the window under a normal world lease without repeating input.
-mod builders;
+//! Country navigation belongs to the GUI. The simulation receives only the resulting preview inputs.
+pub(super) mod builders;
 pub(super) use builders::pick_province;
-mod development;
-mod dialogs;
+pub(super) mod development;
+pub(super) mod dialogs;
 pub mod economy;
-mod foreign;
-mod governance;
+pub(super) mod foreign;
+pub(super) mod governance;
 mod inputs;
-mod internal;
-mod mechanics;
-mod provinces;
+pub(super) mod internal;
+pub(super) mod mechanics;
+pub(super) mod provinces;
 mod units;
 pub use inputs::{Admission, GuiInputs};
 pub mod lists;
@@ -32,7 +31,7 @@ pub mod widgets;
 mod tests;
 
 use super::{
-    actions::{self, Action, BoundAction, Command, CurrentBinding},
+    actions::{self, Action, Command, CurrentBinding},
     staged, SPEED_UP,
 };
 use eu4_harmony_core_base::Result;
@@ -67,13 +66,14 @@ pub use actions::test_decision_binding;
 
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
-pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order: BoundAction) {
+pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order: actions::BoundAction) {
     let action = Action::from(order.clone());
     let binding =
         CurrentBinding { host, lifetime: action.lifetime(), scope: action.scope(), intended: action.intended().clone(), command: Command::Ready(order) };
     scene::bindings::publish(host, [scene::bindings::DisplayedAction { button, binding, live: |_, _, _| Ok(true) }]);
 }
 
+pub use actions::defer_native_pause_removal;
 pub use actions::{
     active_war_taxes_snapshot, consume_admitted_domain, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange,
     PressCredential, PublishedReceiver, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
@@ -166,6 +166,13 @@ const TABS: [&CStr; 14] = [
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(0x1aa090, "40 53 48 83 ec 20 4c 8b 09 48 8b d9 4c 8b 41 08", "remove an idler from a GUI list").uses(&[8]),
+        Point::keep(
+            0x82aeaa,
+            "48 8b 8b e8 10 00 00 48 85 c9 74 16 48 81 c1 40 01 00 00 48 89 5c 24 30 48 8d 54 24 30 e8 c4 f1 97 ff",
+            "country window also holds the idler",
+        )
+        .uses(&[0x10e8, 0x140]),
         Point::observe(OPEN_VIEW, "40 53 55 57 48 83 ec 20 4c 89 7c 24 58 48 8b d9 44 8b fa e8", "open a country page", 2, None, Some(after_visibility)),
         Point::observe(TOGGLE_VIEW, "48 89 5c 24 08 48 89 6c 24 10", "toggle country pages", 1, None, Some(after_visibility)),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "close country panels", 1, None, Some(after_visibility)),
@@ -322,13 +329,6 @@ pub struct Intent {
     binding: BindingLifetime,
 }
 
-#[cfg(test)]
-impl Intent {
-    pub(super) fn test() -> Self {
-        Self { player: Tag(0), before: Selection { last: 2, open: false }, after: Selection { last: 2, open: true }, binding: BindingLifetime::new(1) }
-    }
-}
-
 struct Navigation {
     controls: Controls,
     player: Tag,
@@ -378,10 +378,12 @@ pub struct Panels(Option<Arc<Prepared>>);
 // an action binding when publishing a new scene.
 static PREVIOUS: Mutex<Option<Arc<Prepared>>> = Mutex::new(None);
 
-/// Discard staged navigation and visibility while keeping the current GUI projection.
+/// Retire the layout, keeping the choice until capture checks the GUI binding.
+/// Losing a staged frame is not a request to close the player's country page.
 pub(super) fn reset() {
-    reset_navigation();
-    LAST_VISIBILITY.set(None);
+    ACTIVE.replace(Panels::default());
+    REBUILD.set(false);
+    scene::invalidate();
 }
 
 /// Discard staged navigation and force reprojection without retiring the current GUI pass.
@@ -392,6 +394,7 @@ pub(super) fn invalidate_device() {
 
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
+    let known_idler = pass::idler();
     scene::bindings::reset();
     topbar::invalidate();
     super::alerts::reset();
@@ -399,7 +402,7 @@ pub(in crate::drawing) fn on_world_reset() {
     #[cfg(feature = "dev")]
     log!("publication: gui_replacements war_taxes={} scripted={}", economy::war_taxes_projection_replacements(), scripted::scripted_window_replacements());
     pass::reset();
-    reset();
+    reset_navigation();
     super::tooltip::reset();
     development::reset();
     governance::reset();
@@ -407,7 +410,7 @@ pub(in crate::drawing) fn on_world_reset() {
     internal::reset();
     mechanics::reset();
     provinces::reset();
-    units::reset();
+    units::reset(known_idler);
     builders::reset();
     dialogs::reset();
     local_actions::reset();
@@ -418,9 +421,8 @@ pub(in crate::drawing) fn on_world_reset() {
 
 fn reset_navigation() {
     PREVIOUS.lock().unwrap().take();
-    ACTIVE.replace(Panels::default());
-    REBUILD.set(false);
-    scene::invalidate();
+    LAST_VISIBILITY.set(None);
+    reset();
 }
 
 fn previous() -> Option<Arc<Prepared>> {
@@ -431,7 +433,7 @@ pub(super) fn has_projection() -> bool {
     previous().is_some_and(|p| p.scene.has_projection())
 }
 
-pub(super) fn gui_idler_addr() -> usize {
+pub fn gui_idler_addr() -> usize {
     pass::idler()
 }
 
@@ -502,13 +504,16 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     let controls = controls(m, idler)?;
     let roots = &controls.roots;
     let prior = previous().filter(|p| p.navigation.same_binding(player, &controls));
-    let binding = prior.map_or_else(|| world_executor().next_binding_lifetime(), |p| p.navigation.binding);
+    let binding = prior.as_ref().filter(|p| p.scene.current()).map_or_else(|| world_executor().next_binding_lifetime(), |p| p.navigation.binding);
     let mut ready = [false; 14];
     for (i, &root) in roots.pages.iter().enumerate() {
         ready[i] = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + PROHIBITED)? == 0;
     }
-    let scene = scene::capture(m, roots, &ready)?;
-    LAST_VISIBILITY.set(Some(roots.selected));
+    let mut scene = scene::capture(m, roots, &ready)?;
+    if let Some(prior) = prior {
+        scene.inherit(&prior.scene);
+    }
+    LAST_VISIBILITY.set(Some(scene.selection(controls.selection()).selected()));
     let navigation = Arc::new(Navigation { controls, player, ready, binding, generation: actions::generation() });
     Ok(Panels(Some(Arc::new(Prepared { navigation, scene, touched: AtomicU16::new(0) }))))
 }
@@ -597,7 +602,7 @@ fn displayed_open(root: usize, native: bool) -> bool {
 }
 
 fn displayed_selection(m: &Memory, idler: usize) -> Result<Selection> {
-    if let Some(p) = ACTIVE.with_borrow(|a| a.0.clone()).filter(|p| p.navigation.controls.roots.idler == idler && p.scene.has_projection()) {
+    if let Some(p) = projected_scene().filter(|p| p.navigation.controls.roots.idler == idler && Some(p.navigation.player) == player()) {
         return Ok(p.scene.selection(p.navigation.controls.selection()));
     }
     selection(m, idler)
@@ -670,8 +675,7 @@ impl Context {
             return Ok(None);
         }
         let live = controls(m, idler)?;
-        let selected = ACTIVE
-            .with_borrow(|a| a.0.as_ref().filter(|p| p.navigation.binding == nav.binding).map_or(live.selection(), |p| p.scene.selection(live.selection())));
+        let selected = projected_scene().filter(|p| p.navigation.binding == nav.binding).map_or(live.selection(), |p| p.scene.selection(live.selection()));
         if !nav.controls.same_windows(&live) || selected != self.before {
             return Ok(None);
         }
@@ -695,29 +699,139 @@ impl Context {
     }
 }
 
-pub(super) fn apply(m: &Memory, idler: usize, intent: Intent, action: BoundAction) -> Result<()> {
-    let p = ACTIVE.with_borrow(|active| active.0.clone()).ok_or("missing country scene")?;
-    let roots = &p.navigation.controls.roots;
-    if roots.idler != idler
-        || p.navigation.binding != intent.binding
-        || p.navigation.player != intent.player
-        || p.scene.selection(p.navigation.controls.selection()) != intent.before
-    {
+pub use builders::close_builder_on_gui;
+pub use provinces::{close_map_panels, close_province_panels};
+
+pub fn in_exclusive_normal_pass() -> bool {
+    super::WORLD_EXECUTOR.active_normal_lease_id().is_some()
+}
+
+pub(super) fn navigation_changed() -> bool {
+    previous().is_some_and(|p| p.touched.load(Ordering::Acquire) != 0)
+}
+
+fn navigation_scene(m: &Memory, idler: usize) -> Result<Arc<Prepared>> {
+    let player = player().ok_or("missing country viewer")?;
+    if let Some(p) = ACTIVE.with_borrow(|a| a.0.clone()).or_else(previous) {
+        if p.scene.current() && p.navigation.same_binding(player, &controls(m, idler)?) {
+            return Ok(p);
+        }
+    }
+    let p = capture(m, idler, player)?.0.ok_or("missing country scene")?;
+    *PREVIOUS.lock().unwrap() = Some(p.clone());
+    Ok(p)
+}
+
+pub(in crate::drawing) fn open_country_page(m: &Memory, idler: usize, page: CountryPageIndex) -> Result<()> {
+    let _pass = GuiPassGuard::enter(m, Some(idler));
+    let p = navigation_scene(m, idler)?;
+    let nav = &p.navigation;
+    let after = Selection { last: page.as_usize(), open: true };
+    if !nav.ready[after.last] {
+        return Err("country page unavailable".into());
+    }
+    let before = displayed_selection(m, idler)?;
+    transition(m, idler, &p, Intent { player: nav.player, before, after, binding: nav.binding })
+}
+
+pub fn close_country_pages(m: &Memory, idler: usize) -> Result<bool> {
+    if idler == 0 || m.ptr(idler + COMMON)? == 0 {
+        return Ok(false);
+    }
+    let _pass = GuiPassGuard::enter(m, Some(idler));
+    let p = navigation_scene(m, idler)?;
+    let nav = &p.navigation;
+    let mut before = displayed_selection(m, idler)?;
+    if !before.open && m.u8(nav.controls.roots.common + GuiWindow::OPEN)? == 0 {
+        return Ok(false);
+    }
+    before.open = true;
+    transition(m, idler, &p, Intent { player: nav.player, before, after: Selection { open: false, ..before }, binding: nav.binding })?;
+    Ok(true)
+}
+
+pub(super) fn apply(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
+    let p = navigation_scene(m, idler)?;
+    if p.navigation.binding != intent.binding || p.navigation.player != intent.player || displayed_selection(m, idler)? != intent.before {
         return Err("stale country navigation".into());
     }
+    transition(m, idler, &p, intent)
+}
+
+pub fn close_conflicting_panels(m: &Memory, idler: usize) -> Result<()> {
+    let _pass = GuiPassGuard::enter(m, Some(idler));
+    close_country_pages(m, idler)?;
+    clear_map_views(m, idler)?;
+    mechanics::close_all_on_gui(m, idler)
+}
+
+pub fn open_diplomacy(m: &Memory, idler: usize, target: Tag) -> Result<()> {
+    let _pass = GuiPassGuard::enter(m, Some(idler));
+    if with_active_lease(|lease| lease.countries().contains_tag(target)) != Some(true) {
+        return Ok(());
+    }
+    open_country_page(m, idler, CountryPageIndex::try_from_usize(4).unwrap())?;
+    foreign::select_diplomacy_target(m, idler, target)
+}
+
+pub(in crate::drawing) fn refresh_army_panel(m: &Memory, panel_addr: usize) {
+    if let Some(hooks) = super::HOOKS.get() {
+        (hooks.refresh_army_panel)(m, panel_addr);
+    }
+}
+
+pub(in crate::drawing) fn close_extension_panels() {
+    if let Some(hooks) = super::HOOKS.get() {
+        (hooks.close_extension_panels)();
+    }
+}
+
+pub(in crate::drawing) fn clear_map_views(m: &Memory, idler: usize) -> Result<()> {
+    if let Some(root) = pass::input_root() {
+        super::interaction::clear_map(m, idler, root)?;
+    }
+    provinces::close_all_on_gui(m, idler)?;
+    builders::close_all_on_gui(m, idler)?;
+    close_extension_panels();
+    Ok(())
+}
+
+fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<()> {
     if intent.after == intent.before {
         return Ok(());
     }
-    let ticket = action.enqueue().map_err(|error| format!("country navigation skipped: {error:?}"))?;
-    if let Err(error) = local_preview(m, idler, intent) {
-        ticket.cancel_navigation();
-        return Err(error);
+    let roots = &p.navigation.controls.roots;
+    local_preview(m, idler, intent)?;
+    if intent.after.open && !intent.before.open {
+        clear_map_views(m, idler)?;
+        mechanics::close_all_on_gui(m, idler)?;
     }
+    let _scope = ACTIVE.with_borrow(|active| active.0.is_none()).then(|| scene::enter(&p.scene));
+    p.scene.show(m, intent.before.selected(), intent.after.selected())?;
     REBUILD.set(true);
+    p.touched.store(u16::MAX, Ordering::Release);
     staged::bump_gui_reuse_epoch();
-    if let Err(error) = p.scene.show(m, intent.after.selected()) {
-        ticket.cancel_navigation();
-        return Err(error);
+    let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
+    for (i, &root) in roots.pages.iter().enumerate() {
+        if root != 0 && Some(i) != intent.after.selected() && m.u8(root + GuiWindow::OPEN)? != 0 {
+            if intent.after.open {
+                pass.window(root, false)?;
+            } else {
+                pass.slide_hide(root)?;
+            }
+        }
+    }
+    if !intent.after.open {
+        if m.u8(roots.common + GuiWindow::OPEN)? != 0 {
+            pass.window(roots.common, false)?;
+        }
+        // This second list belongs to the GUI and stores the idler itself.
+        // Only the simulation can remove the common window from PauseState.
+        let other = m.ptr(idler + 0x10e8)?;
+        if other != 0 {
+            GameFunction::<2>::at(0x1aa090).call(m, [other + 0x140, std::ptr::from_ref(&idler) as usize])?;
+        }
+        defer_native_pause_removal(HostWindowId::from_addr(roots.common));
     }
     if intent.before.selected() == Some(7) && intent.after.selected() != Some(7) {
         internal::leave_missions(m, idler);
@@ -731,47 +845,8 @@ pub(super) fn apply(m: &Memory, idler: usize, intent: Intent, action: BoundActio
     Ok(())
 }
 
-fn matches(m: &Memory, idler: usize, intent: Intent, expected: Selection) -> Result<bool> {
-    let Some(p) = previous() else { return Ok(false) };
-    let nav = &p.navigation;
-    if nav.binding != intent.binding || nav.player != intent.player || player() != Some(intent.player) {
-        return Ok(false);
-    }
-    let live = controls(m, idler)?;
-    Ok(nav.controls.same_windows(&live) && live.selection() == expected)
-}
-
-pub(super) fn reconcile(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
-    if !matches(m, idler, intent, intent.before)? {
-        return Err("country navigation source changed".into());
-    }
-    REBUILD.set(true);
-    let _reconciling = ReconcilingL1Guard(RECONCILING_L1_NAVIGATION.replace(true));
-    if intent.before.open != intent.after.open {
-        TOGGLE_VIEW.call(m, [idler])?;
-    } else {
-        OPEN_VIEW.call(m, [idler, intent.after.last])?;
-    }
-    if super::TURN.with(super::Scheduler::cancelled) || !matches(m, idler, intent, intent.after)? {
-        return Err("country navigation did not reach the selected page".into());
-    }
-    Ok(())
-}
-
 thread_local! {
-    static RECONCILING_L1_NAVIGATION: Cell<bool> = const { Cell::new(false) };
     static LAST_VISIBILITY: Cell<Option<Option<usize>>> = const { Cell::new(None) };
-}
-
-struct ReconcilingL1Guard(bool);
-impl Drop for ReconcilingL1Guard {
-    fn drop(&mut self) {
-        RECONCILING_L1_NAVIGATION.set(self.0);
-    }
-}
-
-fn is_reconciling_l1_navigation() -> bool {
-    RECONCILING_L1_NAVIGATION.get()
 }
 
 fn selection(m: &Memory, idler: usize) -> Result<Selection> {
@@ -794,7 +869,7 @@ fn selection(m: &Memory, idler: usize) -> Result<Selection> {
 }
 
 fn after_visibility(call: &mut Call) {
-    if !uses_ordered_inputs() || is_reconciling_l1_navigation() || sliders::applying_writeback() || call.faulted() {
+    if !uses_ordered_inputs() || sliders::applying_writeback() || call.faulted() {
         return;
     }
     let m = call.memory();
@@ -803,9 +878,14 @@ fn after_visibility(call: &mut Call) {
     if pass::input_root().is_none() {
         return;
     }
-    // Reconciliation was excluded above. This transition was made by the
-    // game and may supersede the last locally projected selection.
     if let Ok(now) = selection(&m, idler) {
+        if let Some(p) = projected_scene().filter(|p| p.navigation.controls.roots.idler == idler) {
+            p.scene.native_visibility();
+            p.touched.store(u16::MAX, Ordering::Release);
+            pass::invalidate_projection();
+            staged::bump_gui_reuse_epoch();
+            REBUILD.set(true);
+        }
         if LAST_VISIBILITY.get() != Some(now.selected()) {
             pass::invalidate_projection();
             let _ = preview(now, EconomyPricingAction::VisibilityOnly);

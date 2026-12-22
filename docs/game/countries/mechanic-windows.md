@@ -8,6 +8,10 @@ The other examples change entries inside one. None of these paths registers
 an additional independently opened panel. Evidence comes from the shipped
 files and static analysis of `eu4.exe`. All addresses are RVAs.
 
+## Opening the ages pop-up
+
+The top bar method at `0x1437e20` first checks the idler's pop-ups. It can dismiss an existing one and return. On creation, the calls at `0x1437edb` and immediately after it close map views and big panels through `0x818080` and `0x80c6e0`. The allocation path at `0x1437eec` constructs the pop-up and queues it through `0x6ecae0`. In ordered mode the GUI closes conflicting windows itself and skips both native calls. The constructor normally binds the live age at `0xdeaf8c` before building rows at `0xdeb070`.
+
 ## Government powers and interactions
 
 In `common/government_reforms/01_government_reforms_monarchies.txt`,

@@ -8,6 +8,7 @@ impl Mailbox {
         self.next_day_due = None;
         self.queued_reserved_events = 0;
         self.worker_wake = false;
+        self.pending_native_pause_flush = false;
         self.unseen_by_main_poll = false;
         self.last_pure_attempt = None;
         self.due_time_step = None;

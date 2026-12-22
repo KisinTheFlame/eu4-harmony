@@ -3,6 +3,7 @@
 use super::*;
 use eu4_harmony_core_native::{hooked_memory, mid_hook, replace_hook, speed_up};
 
+const FADE: usize = 0x5c31f0;
 const PROVINCE_MANAGER: usize = 0x1220;
 const PROVINCE_VIEW: usize = 0x10;
 const PROVINCE_ROOT: usize = 0xa0;
@@ -10,7 +11,9 @@ const PROVINCE_SELECTION: usize = 0x958;
 const COLONY_VIEW: usize = 0x2f0;
 const COLONY_ROOT: usize = 0x558;
 const COLONY_SELECTION: usize = 0x560;
-const SIEGE_VIEW: usize = 0x11b8;
+pub(in crate::drawing::panels) const SIEGE_VIEW: usize = 0x11b8;
+pub(in crate::drawing::panels) const OPEN_SIEGE: eu4_harmony_core_native::points::GameFunction<2> =
+    eu4_harmony_core_native::points::GameFunction::at(0x13acae0);
 const SIEGE_ROOT: usize = 0x38;
 const SIEGE_IDLER: usize = 0x498;
 const SHOW_SIEGE: usize = 0x368;
@@ -25,6 +28,11 @@ const TRADE_SLIDE_CLOSE: usize = 0x50e;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x13cd6d7,"48 8b 88 10 14 00 00 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 80 bb 0e 05 00 00 00 75 1b 40 84 ff 75 16 48 8b 8b a0 00 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 eb 12 48 8b 8b a0 00 00 00 b2 01 48 8b 01 ff 90 90 02 00 00","reset trade overlay and close trade panel").uses(&[0x1410,0x534,0x50e]),
+        Point::keep(0x818159,"48 8b 01 ff 90 f0 02 00 00 84 c0 75 59 33 ff 83 7b 30 02 74 1c f3 0f 10 0d 8e 94 5a 01 48 8b 4b 28 e8 71 b0 da ff 48 89 7b 28 c7 43 30 02 00 00 00","stop siege sound unless the window retains the siege").uses(&[0x2f0,0x30,0x28]),
+        Point::keep(FADE,"48 8b 05 59 8d e6 01 4c 8b c1 48 8b 90 48 03 00 00","fade an application sound handle").uses(&[0x348]),
+        Point::keep(0x81818a,"48 8b 4b 38 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 48 8b 4b 38 48 83 c1 30 48 8b 01 ff 90 08 01 00 00 48 8b 4b 38 b2 01 48 8b 01 ff 90 98 02 00 00 48 89 7b 40","clear siege target").uses(&[0x298,0x40,0x108,0x534]),
+        Point::keep(0x8317b9,"48 8b 87 a0 5b 00 00 48 89 5c 24 38 48 8b 58 28 48 85 db 74 4b 48 8b 8b c8 01 00 00 48 85 c9 74 3f 8b 81 88 02 00 00 ff c8 83 f8 02 77 32","fleet trade mission picker").uses(&[0x5ba0,0x28,0x1c8,0x288]),
         Point::keep(0x81d465, "49 8b 8e 20 12 00 00 e8 7f e9 b7 00", "province manager").uses(&[PROVINCE_MANAGER]),
         Point::keep(0x139be29, "48 89 47 10", "province view in manager").uses(&[PROVINCE_VIEW]),
         Point::keep(0x13470e8, "48 8b 89 a0 00 00 00", "province root").uses(&[PROVINCE_ROOT]),
@@ -32,7 +40,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe321bf, "48 8b 8e 60 05 00 00", "colonisation selection").uses(&[COLONY_SELECTION]),
         Point::keep(0x814dc9, "49 8b 8d b8 11 00 00 48 85 c9", "siege view").uses(&[SIEGE_VIEW]),
         Point::keep(0x13acac0, "48 8b 41 38", "siege root").uses(&[SIEGE_ROOT]),
-        Point::replace_hook(0x13acae0, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "select combat without following its location", &SELECT_SIEGE),
+        Point::replace_hook(OPEN_SIEGE, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "select combat without following its location", &SELECT_SIEGE),
         Point::keep(0x13acafa, "48 8b 81 98 04 00 00 80 b8 68 03 00 00 00", "map permits siege window").uses(&[SIEGE_IDLER, SHOW_SIEGE]),
         Point::keep(0x13acb0e, "48 89 51 40", "selected combat").uses(&[SIEGE_COMBAT]),
         Point::keep(0x13ad9ff, "48 8b 51 48", "siege location").uses(&[SIEGE_SELECTION]),
@@ -105,21 +113,127 @@ pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn close(w: &WidgetPass, live: Live) -> Result<()> {
-    let root = live.root.addr();
+pub(in crate::drawing) fn fleet_picker_active(m: &Memory, idler: usize) -> Result<bool> {
+    let units = m.ptr(idler + 0x5ba0)?;
+    if units == 0 {
+        return Ok(false);
+    }
+    let view = m.ptr(units + 0x28)?;
+    if view == 0 {
+        return Ok(false);
+    }
+    let fleet = m.ptr(view + 0x1c8)?;
+    Ok(fleet != 0 && matches!(m.u32(fleet + 0x288)?, 1..=3))
+}
+
+pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, node: usize) -> Result<()> {
+    let owner = m.ptr(idler + TRADE_VIEW)?;
+    if owner == 0 || node == 0 {
+        return Ok(());
+    }
+    choose_trade(m, owner, node)?;
+    m.write(owner + TRADE_SLIDE_CLOSE, &[0])?;
+    OPENING.set(Query::selected(View::Trade, node));
+    Ok(())
+}
+
+pub(in crate::drawing) fn select_province_on_gui(m: &Memory, idler: usize, reference: usize) -> Result<()> {
+    let manager = m.ptr(idler + PROVINCE_MANAGER)?;
+    if manager != 0 {
+        let owner = m.ptr(manager + PROVINCE_VIEW)?;
+        if owner != 0 {
+            select_province(m, owner, reference, true)?;
+        }
+    }
+    Ok(())
+}
+
+fn close_views(m: &Memory, idler: usize, views: &[View]) -> Result<bool> {
+    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
+    let mut closed = false;
+    for &view in views {
+        if let Some(panel) = controller(m, idler, view)? {
+            dismiss_controller(&w, idler, panel)?;
+            closed = true;
+        }
+    }
+    if closed {
+        panels::pass::invalidate_projection();
+        panels::staged::bump_gui_reuse_epoch();
+    }
+    Ok(closed)
+}
+
+pub fn close_province_panels(m: &Memory, idler: usize) -> Result<bool> {
+    close_views(m, idler, &[View::Province, View::Colony])
+}
+
+pub fn close_map_panels(m: &Memory, idler: usize) -> Result<bool> {
+    close_views(m, idler, &[View::Trade, View::Siege])
+}
+
+pub(in crate::drawing) fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    close_province_panels(m, idler)?;
+    close_map_panels(m, idler).map(drop)
+}
+
+fn reset_overlay(w: &WidgetPass, root: usize) -> Result<()> {
+    if root != 0 {
+        w.set(root, 0x30, &[root, w.m.ptr(root + 0x534)?])?;
+    }
+    Ok(())
+}
+
+pub(super) fn dismiss(w: &WidgetPass, idler: usize, live: Live) -> Result<()> {
+    dismiss_controller(w, idler, live.into())
+}
+
+fn dismiss_controller(w: &WidgetPass, idler: usize, panel: Controller) -> Result<()> {
+    let m = w.m;
+    match panel.view {
+        View::Province => panels::dialogs::rename::flush_places(m)?,
+        View::Colony => {}
+        View::Trade => {
+            reset_overlay(w, m.ptr(idler + 0x1410)?)?;
+            panels::defer_native_pause_removal(HostWindowId::from_addr(panel.owner));
+        }
+        View::Siege => {
+            if m.u32(panel.owner + 0x30)? != 2 {
+                let sound = m.u64(panel.owner + 0x28)?;
+                // SAFETY: 0x81816e passes the sound in RCX and duration in XMM1.
+                unsafe {
+                    let fade: unsafe extern "C" fn(u64, f32) = std::mem::transmute(m.at(FADE));
+                    fade(sound, 1.0);
+                }
+                m.write(panel.owner + 0x28, &0u64.to_le_bytes())?;
+                m.write(panel.owner + 0x30, &2u32.to_le_bytes())?;
+            }
+            reset_overlay(w, panel.root.addr())?;
+            let gui = panel.root.addr() + GuiWindow::GUI;
+            w.set(gui, 0x108, &[gui])?;
+        }
+    }
+    if OPENING.get().is_some_and(|q| q.view == panel.view) {
+        cancel_open();
+    }
+    close(w, panel)
+}
+
+fn close(w: &WidgetPass, panel: Controller) -> Result<()> {
+    let root = panel.root.addr();
     if root == 0 {
         return Ok(());
     }
-    match live.query.view {
+    match panel.view {
         View::Province => w.set(root, GuiWindow::SLIDE_HIDE_ROOT, &[root, 1]),
         View::Colony => w.set(root, GuiWindow::SLIDE_HIDE, &[root, 1]),
         View::Siege => {
-            w.m.write(live.owner + SIEGE_COMBAT, &0usize.to_ne_bytes())?;
+            w.m.write(panel.owner + SIEGE_COMBAT, &0usize.to_ne_bytes())?;
             Query::select_siege(0);
             w.set(root, GuiWindow::SLIDE_HIDE_ROOT, &[root, 1])
         }
         View::Trade => {
-            if w.m.u8(live.owner + TRADE_SLIDE_CLOSE)? != 0 {
+            if w.m.u8(panel.owner + TRADE_SLIDE_CLOSE)? != 0 {
                 w.set(root, GuiWindow::SLIDE_HIDE, &[root, 1])
             } else {
                 w.window(root, false)
@@ -131,7 +245,7 @@ pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<
     if live.query.view == View::Province {
         panels::dialogs::rename::flush_places(w.m)?;
     }
-    close(w, live)?;
+    close(w, live.into())?;
     OPENING.set(Some(live.query.with_view(destination)));
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();
@@ -216,11 +330,10 @@ replace_hook! {
         Replace::Return
     }
 }
-fn choose_trade(owner: usize, node: usize) -> Result<()> {
+fn choose_trade(m: &Memory, owner: usize, node: usize) -> Result<()> {
     if !panels::on_gui_thread() {
         return Ok(());
     }
-    let m = hooked_memory();
     m.write(owner + TRADE_SELECTION, &node.to_ne_bytes())?;
     if m.ptr(owner + TRADE_ROOT)? == 0 {
         let root = m.ptr(owner + NODE_WINDOW)?;
@@ -233,7 +346,7 @@ fn choose_trade(owner: usize, node: usize) -> Result<()> {
 replace_hook! {
     SELECT_TRADE(ctx)=>{
         if bypass(){return Replace::Original}
-        if let Err(e)=choose_trade(ctx.rcx,ctx.rdx){
+        if let Err(e)=choose_trade(&hooked_memory(),ctx.rcx,ctx.rdx){
             log_once!("drawing: node selection failed: {e}");
         }
         Replace::Return
@@ -319,11 +432,25 @@ provider!(COLONY_HOVER, View::Colony);
 provider!(SIEGE_HOVER, View::Siege);
 provider!(TRADE_HOVER, View::Trade);
 
-pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>> {
+// Closing a controller must also work while its selection is empty.
+#[derive(Clone, Copy)]
+struct Controller {
+    view: View,
+    owner: usize,
+    root: HostWindowId,
+}
+
+impl From<Live> for Controller {
+    fn from(live: Live) -> Self {
+        Self { view: live.query.view, owner: live.owner, root: live.root }
+    }
+}
+
+fn controller(m: &Memory, idler: usize, view: View) -> Result<Option<Controller>> {
     if idler == 0 {
         return Ok(None);
     }
-    let (owner, root, selection) = match view {
+    let (owner, root) = match view {
         View::Province | View::Colony => {
             let manager = m.ptr(idler + PROVINCE_MANAGER)?;
             if manager == 0 {
@@ -334,13 +461,13 @@ pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>>
                 return Ok(None);
             }
             if view == View::Province {
-                (parent, PROVINCE_ROOT, PROVINCE_SELECTION)
+                (parent, PROVINCE_ROOT)
             } else {
-                (m.ptr(parent + COLONY_VIEW)?, COLONY_ROOT, COLONY_SELECTION)
+                (m.ptr(parent + COLONY_VIEW)?, COLONY_ROOT)
             }
         }
-        View::Siege => (m.ptr(idler + SIEGE_VIEW)?, SIEGE_ROOT, SIEGE_COMBAT),
-        View::Trade => (m.ptr(idler + TRADE_VIEW)?, TRADE_ROOT, TRADE_SELECTION),
+        View::Siege => (m.ptr(idler + SIEGE_VIEW)?, SIEGE_ROOT),
+        View::Trade => (m.ptr(idler + TRADE_VIEW)?, TRADE_ROOT),
     };
     if owner == 0 {
         return Ok(None);
@@ -349,22 +476,57 @@ pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>>
     if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 {
         return Ok(None);
     }
+    let native_open = m.u8(root + GuiWindow::OPEN)? != 0 && m.i32(root + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING;
+    if OPENING.get().is_none_or(|query| query.view != view) && !panels::displayed_open(root, native_open) {
+        return Ok(None);
+    }
+    Ok(Some(Controller { view, owner, root: HostWindowId::from_addr(root) }))
+}
+
+pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>> {
+    let Some(Controller { owner, root, .. }) = controller(m, idler, view)? else { return Ok(None) };
+    let selection = match view {
+        View::Province => PROVINCE_SELECTION,
+        View::Colony => COLONY_SELECTION,
+        View::Trade => TRADE_SELECTION,
+        View::Siege => SIEGE_COMBAT,
+    };
     // Read the controller field once. Never follow the selected reference.
     let reference = m.ptr(owner + selection)?;
     if view == View::Siege {
         Query::select_siege(reference);
     }
     let Some(query) = Query::selected(view, reference) else { return Ok(None) };
-    let native_open = m.u8(root + GuiWindow::OPEN)? != 0 && m.i32(root + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING;
-    if OPENING.get() != Some(query) && !panels::displayed_open(root, native_open) {
+    if OPENING.get().is_some_and(|pending| pending.view == view && pending != query) {
         return Ok(None);
     }
-    Ok(Some(Live { owner, root: HostWindowId::from_addr(root), query }))
+    Ok(Some(Live { owner, root, query }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn escape_dismisses_trade_even_when_the_selection_is_empty() {
+        use eu4_harmony_core_native::{objects::gui::window_gui, test_image::Object};
+        extern "C" fn hide(gui: usize) -> usize {
+            let root = gui - GuiWindow::GUI;
+            (Memory { base: 0 }).write(root + GuiWindow::OPEN, &[0]).unwrap();
+            0
+        }
+        let _lock = panels::test_publication_lock();
+        panels::world_executor().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(panels::Tag(1))).unwrap();
+        let m = &Memory { base: 0 };
+        let table = Object::new(window_gui::HIDE + 8).u64(window_gui::HIDE, hide as *const () as usize as u64);
+        let root = Object::new(0xb00).u8(GuiWindow::OPEN, 1).points_to(GuiWindow::GUI, table);
+        let owner = Object::new(0x510).u64(TRADE_ROOT, root.at() as u64);
+        let idler = Object::new(0x1418).points_to(TRADE_VIEW, owner);
+        assert!(live(m, idler.at(), View::Trade).unwrap().is_none());
+        assert!(close_map_panels(m, idler.at()).unwrap());
+        assert_eq!(m.u8(root.at() + GuiWindow::OPEN).unwrap(), 0);
+        assert!(!close_map_panels(m, idler.at()).unwrap());
+    }
+
     #[test]
     fn native_mode_precedes_any_projection() {
         assert!(native(true, true));

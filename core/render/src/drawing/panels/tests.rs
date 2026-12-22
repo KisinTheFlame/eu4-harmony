@@ -218,34 +218,10 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     extern "C" fn value(_: usize) -> f32 {
         0.75
     }
-    extern "C" fn open(idler: usize, page: usize) {
-        let m = Memory { base: 0 };
-        let first = m.ptr(idler + FIRST).unwrap();
-        m.write(idler + CURRENT, &(page as u32).to_le_bytes()).unwrap();
-        for i in 0..14 {
-            let p = m.ptr(first + i * 8).unwrap();
-            let root = m.ptr(p + ROOT).unwrap();
-            m.write(root + GuiWindow::OPEN, &[u8::from(page == i)]).unwrap();
-        }
-        after_visibility(&mut Call::new(&mut HookFrame::new(&[idler, page]), m));
-        assert_eq!(sliders::commit(&m, 0), Ok(Vec::new()));
-    }
-    extern "C" fn toggle(idler: usize) {
-        let m = Memory { base: 0 };
-        let before = selection(&m, idler).unwrap();
-        open(idler, if before.open { 14 } else { before.last });
-        m.write(idler + CURRENT, &(before.last as u32).to_le_bytes()).unwrap();
-    }
-
     let _lock = test_publication_lock();
     let image = Image::new();
     let m = image.memory();
-    image
-        .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
-        .function(BUTTON.rva(), find as *const ())
-        .function(scene::VISIT.rva(), visit as *const ())
-        .function(TOGGLE_VIEW.rva(), toggle as *const ())
-        .function(OPEN_VIEW.rva(), open as *const ());
+    image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ()).function(scene::VISIT.rva(), visit as *const ());
     let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
     let root = || {
         let node = Object::new(0x200);
@@ -262,7 +238,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     let shield = button();
     let missions = button();
     let economy = button();
-    let idler = Object::new(COMMON + 8)
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
         .points_to(COMMON, root().u64(16, economy.at() as u64).u64(24, missions.at() as u64))
         .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
         .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
@@ -286,12 +262,16 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     assert!(panels.0.as_ref().unwrap().navigation.ready.iter().all(|v| *v));
     {
         let _guard = enter(m, id, &panels).unwrap();
-        for b in [&shield, &war, &missions, &economy, &close] {
+        for (b, selected) in [(&shield, Some(0)), (&war, Some(0)), (&missions, Some(7)), (&economy, Some(0)), (&close, None)] {
             let action = resolve(id, b.at()).unwrap();
             let credential = action.credential(m, DisplayedObjectId::from_addr(b.at())).unwrap();
             assert!(action.still_bound(m, b.at(), &credential).unwrap());
             let sequence = with_active_lease(|l| l.sequence()).unwrap();
             action.apply(m, id, credential.press_stamp).unwrap();
+            assert_eq!(displayed_selection(m, id).unwrap().selected(), selected);
+            assert_eq!(selection(m, id).unwrap().selected(), None);
+            let next = capture(m, id, ACTOR).unwrap().0.unwrap();
+            assert_eq!(next.scene.selection(next.navigation.controls.selection()).selected(), selected);
             if b.at() != war.at() {
                 assert_eq!(pass::projected_sequence(), None);
                 assert_eq!(with_active_lease(|l| l.sequence()), Some(sequence));
@@ -300,8 +280,11 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
         assert_eq!(selection(m, id).unwrap().selected(), None);
         assert_eq!(bus.metrics().pending_ordered_inputs, 7);
     }
-    let replay = actions::replay(m);
-    assert!(replay.attempted && !replay.lost_navigation);
+    reset();
+    assert!(has_projection());
+    let recaptured = prepare(m, id, 2).unwrap();
+    let guard = enter(m, id, &recaptured).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
     assert_eq!(bus.metrics().pending_ordered_inputs, 7);
     let mut frame = HookFrame::new(&[id]);
     let mut call = Call::new(&mut frame, *m);
@@ -310,6 +293,10 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     m.write(root + GuiWindow::OPEN, &[1]).unwrap();
     after_visibility(&mut call);
     after_visibility(&mut call);
+    assert!(!has_projection());
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(0));
+    m.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    drop(guard);
     assert_eq!(bus.metrics().pending_ordered_inputs, 8);
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("missing navigation inputs") };
@@ -332,6 +319,16 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     assert!(bus.metrics().unread_events > 0);
     drop(GuiPassGuard::enter(m, None));
     assert_eq!(bus.metrics().occupied_event_slots, 0);
+
+    // A message can navigate between passes. Recapture must retain that choice.
+    open_country_page(m, id, CountryPageIndex::try_from_usize(7).unwrap()).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(7));
+    reset();
+    let next = prepare(m, id, 3).unwrap();
+    let _guard = enter(m, id, &next).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(7));
+    assert!(close_country_pages(m, id).unwrap());
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
 }
 
 // The selected game paths and native trampolines are process-wide.

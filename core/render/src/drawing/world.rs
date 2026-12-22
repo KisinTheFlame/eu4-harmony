@@ -299,6 +299,7 @@ struct Mailbox {
     pending_completion: Option<Session>,
     queued_reserved_events: usize,
     worker_wake: bool,
+    pending_native_pause_flush: bool,
     unseen_by_main_poll: bool,
     next: u64,
     drains: usize,
@@ -685,6 +686,21 @@ impl Executor {
             m.demands.mark_all_uncaptured();
             self.worker.notify_all();
         }
+    }
+
+    /// Wake the simulation thread to flush deferred native window pause removals
+    /// without advancing `WorldContext::revision` on the GUI thread.
+    pub fn request_native_pause_flush(&self) {
+        let mut m = self.lock();
+        if m.drains == 0 && !matches!(m.owner, Owner::Stopped) && m.context.is_some() {
+            m.pending_native_pause_flush = true;
+            self.sync_wake(&m);
+            self.worker.notify_all();
+        }
+    }
+
+    pub(in crate::drawing) fn clear_native_pause_flush(&self) {
+        self.lock().pending_native_pause_flush = false;
     }
 
     pub fn is_active_context_publication_current_or_pending(&self) -> bool {

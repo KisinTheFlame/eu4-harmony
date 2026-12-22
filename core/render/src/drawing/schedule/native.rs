@@ -180,7 +180,6 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn replay_deferred(&mut self) -> deferred::Replay {
-        // Replaying navigation can itself open and refresh a page.
         // The worker may have finished between SDL delivery and polling.
         // In that case the suffix never went through local_input.
         let crossed = self.crossing_held_back().is_some();
@@ -193,14 +192,12 @@ impl FrameHost for LiveHost<'_> {
                 // A crossing can destroy the nodes in the native lists
                 // without retiring the publication that supplied them.
                 let result = if crossed {
-                    TURN.with(Scheduler::navigation_lost);
                     (hooks.reserve_input)(self.m, idler, true)
                 } else {
                     staged::with_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false))
                 };
                 if let Err(error) = result {
                     log!("drawing: could not reserve projected input: {error}");
-                    TURN.with(Scheduler::navigation_lost);
                 }
             }
         }
@@ -214,44 +211,11 @@ impl FrameHost for LiveHost<'_> {
         let replay = minimap::prepare(|| {
             glyphs::prepare(|| {
                 let replay = deferred::done(self.m);
-                // Drain earlier simulation effects first. Submit the local prefix
-                // in input order, before checking the native session queue or
-                // dispatching the untouched suffix in the next interface pass.
-                if !TURN.with(Scheduler::cancelled) {
-                    let report = actions::replay(self.m);
-                    if report.lost_navigation && !TURN.with(Scheduler::cancelled) {
-                        TURN.with(Scheduler::navigation_lost);
-                    }
-                    let cancelled = TURN.with(Scheduler::cancelled);
-                    let invalidated = crossed || replay == deferred::Replay::Invalidated || cancelled;
-                    #[cfg(feature = "dev")]
-                    if report.attempted || crossed {
-                        let local = if report.interface_changed {
-                            "interface"
-                        } else if report.attempted {
-                            "rejected"
-                        } else {
-                            "none"
-                        };
-                        let cause = if cancelled {
-                            "reset"
-                        } else if crossed {
-                            "crossing"
-                        } else if replay == deferred::Replay::Invalidated {
-                            "deferred"
-                        } else {
-                            "local"
-                        };
-                        let effect = if invalidated { "invalidated" } else { local };
-                        let sequence = staged::published_sequence().unwrap_or_default();
-                        log!("drawing: GUI replay effect={effect} sequence={sequence} local={local} cause={cause}");
-                    }
-                    if invalidated {
-                        return deferred::Replay::Invalidated;
-                    }
-                    if report.interface_changed {
-                        return deferred::Replay::InterfaceChanged;
-                    }
+                if crossed || TURN.with(Scheduler::cancelled) {
+                    return deferred::Replay::Invalidated;
+                }
+                if replay == deferred::Replay::Other && panels::navigation_changed() {
+                    return deferred::Replay::InterfaceChanged;
                 }
                 replay
             })

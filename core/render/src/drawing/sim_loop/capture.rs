@@ -384,6 +384,13 @@ pub(super) fn populate_publication(
         return Err(DemandWriteError::WorldRead);
     }
     builder.bind_provinces(provinces);
+    use eu4_harmony_core_native::{
+        containers,
+        objects::world::trade_nodes::{NODES, NODE_COUNT},
+    };
+    let nodes = m.ptr(ctx.world.addr() + NODES).map_err(|_| DemandWriteError::WorldRead)?;
+    let count = m.i32(ctx.world.addr() + NODE_COUNT).and_then(|n| containers::bounded(n, 16384)).map_err(|_| DemandWriteError::WorldRead)?;
+    builder.bind_trade_nodes(nodes, count);
     for key in queries {
         use ResolvedDemand::Unavailable;
         let failed = |e| {

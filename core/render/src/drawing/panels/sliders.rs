@@ -1,6 +1,6 @@
 //! Sample the GUI controls where the economy page prices them. A commit is
 //! separate from pricing and posts even unchanged settings in native order.
-use super::{economy, is_reconciling_l1_navigation, next_input_serial, pass, GuiPassGuard};
+use super::{economy, next_input_serial, pass, GuiPassGuard};
 use crate::drawing::{
     publication::{
         world_executor, EconomyControlSlots, EconomySliderWriteback, EconomySliders, InputPayload, OrderedCommand, OrderedInput, Permille, SubmitRefusal,
@@ -189,7 +189,7 @@ pub(super) fn commit(m: &Memory, page: usize) -> std::result::Result<Vec<BusTick
     if world_executor().active_context().is_none() {
         return Err(SubmitRefusal::Expired);
     }
-    if !super::uses_ordered_inputs() || applying_writeback() || is_reconciling_l1_navigation() {
+    if !super::uses_ordered_inputs() || applying_writeback() {
         return Ok(Vec::new());
     }
     let _pass = GuiPassGuard::enter(m, None);

@@ -6,6 +6,7 @@ mod decision;
 mod event;
 #[cfg(test)]
 mod panel_tests;
+pub use event::defer_native_pause_removal;
 pub(crate) use event::event_retirement_point;
 pub(super) use event::{clear_deferred_native_removals, clear_world_event_state, flush_deferred_native_removals, maintain_windows};
 mod queue;
@@ -28,7 +29,7 @@ use eu4_harmony_core_native::{
 };
 
 use queue::Target;
-pub(super) use queue::{custom_button_order, generation, posted, replay, settled, war_taxes_order};
+pub(super) use queue::{custom_button_order, generation, posted, settled, war_taxes_order};
 pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, BUTTON_DISABLED};
@@ -261,12 +262,9 @@ impl BoundAction {
                 panels::current_page_action(m, DisplayedObjectId::from_addr(owner), *lifetime).filter(|order| *order == war_taxes_order(&snap, *lifetime))
             }
             Target::CustomButton { command, lifetime } => panels::scripted::current_receiver_order(m, DisplayedObjectId::from_addr(owner), *lifetime, command),
-            Target::Domain { .. }
-            | Target::LocalGui { .. }
-            | Target::Time { .. }
-            | Target::Native(_)
-            | Target::EventOption { .. }
-            | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
+            Target::Domain { .. } | Target::LocalGui { .. } | Target::Time { .. } | Target::EventOption { .. } | Target::Decision { .. } => {
+                published(DisplayedObjectId::from_addr(owner))
+            }
         }
     }
 }
@@ -308,17 +306,18 @@ pub(super) struct CurrentBinding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Ready(BoundAction),
+    Navigation(panels::Intent),
     Stale,
 }
 
 impl Command {
     pub(super) fn navigation(intent: panels::Intent) -> Self {
-        Self::Ready(queue::bind(queue::Order::Navigate(intent)))
+        Self::Navigation(intent)
     }
 
     pub(super) fn intent(&self) -> Option<panels::Intent> {
         match self {
-            Self::Ready(BoundAction { target: Target::Native(queue::Order::Navigate(intent)), .. }) => Some(*intent),
+            Self::Navigation(intent) => Some(*intent),
             _ => None,
         }
     }
@@ -353,7 +352,6 @@ impl From<BoundAction> for Action {
             Target::Domain { binding, actor: None, .. } | Target::LocalGui { binding, .. } | Target::Time { binding, .. } => {
                 (binding.stamp.binding, BindingScope::NativeListener, IntendedChange::NativePublished(order.clone()))
             }
-            Target::Native(queue::Order::Navigate(intent)) => (BindingLifetime::NONE, BindingScope::NativeListener, IntendedChange::Navigate(*intent)),
             Target::Domain { binding, actor: Some(actor), .. } | Target::Decision { binding, actor, .. } | Target::EventOption { binding, actor, .. } => {
                 (binding.stamp.binding, BindingScope::Actor { actor: *actor, sender: binding.sender }, IntendedChange::NativePublished(order.clone()))
             }
@@ -411,7 +409,7 @@ impl Action {
     /// Keep the press-time order across earlier receivers in the same native signal.
     pub fn receiver_order(&self) -> Option<&BoundAction> {
         match &self.value {
-            Command::Ready(order) if !matches!(order.target, Target::Native(_)) => Some(order),
+            Command::Ready(order) => Some(order),
             _ => None,
         }
     }
@@ -499,6 +497,9 @@ impl Action {
             _ => None,
         };
         Ok(match (&self.value, now) {
+            (Command::Navigation(intent), Some(CurrentBinding { command: Command::Navigation(current), host, lifetime, scope, intended })) => {
+                *intent == current && host == self.host && lifetime == self.lifetime && scope == self.scope && intended == self.intended
+            }
             (Command::Ready(order), Some(CurrentBinding { command: Command::Ready(current), host, lifetime, scope, intended })) => {
                 host == self.host && lifetime == self.lifetime && scope == self.scope && intended == self.intended && order.accepts_native(Some(&current))
             }
@@ -528,11 +529,11 @@ impl Action {
         if self.native_receivers {
             return Err("shield requires native receiver dispatch".into());
         }
-        let Command::Ready(order) = &self.value else { return Ok(ApplyOutcome::Handled) };
-        if let Some(intent) = self.value.intent() {
-            panels::apply(m, idler, intent, order.clone())?;
+        if let Command::Navigation(intent) = self.value {
+            panels::apply(m, idler, intent)?;
             return Ok(ApplyOutcome::Rebuild);
         }
+        let Command::Ready(order) = &self.value else { return Ok(ApplyOutcome::Handled) };
         if let Target::LocalGui { id, .. } = order.target {
             if !press_stamp.is_some_and(|stamp| world_executor().validate_press(stamp, self.lifetime)) || !order.accepts_native(Some(order)) {
                 return Ok(ApplyOutcome::Handled);

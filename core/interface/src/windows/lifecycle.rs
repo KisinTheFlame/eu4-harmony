@@ -116,6 +116,9 @@ impl Native for Game<'_> {
     fn close_panels(&mut self) -> Result<()> {
         let idler = live::idler(self.m)?.addr();
         let _opening = Opening::new();
+        if live::panels::uses_ordered_inputs() {
+            return live::panels::close_conflicting_panels(self.m, idler);
+        }
         live::CLOSE_VIEWS.call(self.m, [idler]).and_then(|_| live::CLOSE_PANELS.call(self.m, [idler])).map(|_| ())
     }
     fn position(&mut self, root: GuiWindow, at: (i32, i32)) -> Result<()> {

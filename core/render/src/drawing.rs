@@ -158,6 +158,8 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
+    pub close_extension_panels: fn(),
+    pub refresh_army_panel: fn(&Memory, usize),
     /// Submit a diplomatic redraw once the outermost participant batch has
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),
@@ -166,7 +168,7 @@ pub struct DrawingHooks {
     /// Remember the destination of native input still on a projected page.
     pub reserve_input: fn(&Memory, usize, bool) -> eu4_harmony_core_base::Result<()>,
     /// Verify it after navigation, immediately before native dispatch.
-    pub recheck_input: fn(&Memory, usize, bool) -> eu4_harmony_core_base::Result<()>,
+    pub recheck_input: fn(&Memory, usize) -> eu4_harmony_core_base::Result<()>,
     /// Whether a missing color can fall back without entering the game's logger.
     pub missing_color_is_silent: fn(u8) -> bool,
     /// Ask the extensions on the OS main thread before sealing the frame.
@@ -280,7 +282,7 @@ pub(super) fn points() -> Vec<Point> {
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
         Point::keep(TIME_STEP, "40 55 48 83 ec 50 80 b9 10 1e 00 00 00", "advance the frame time and post a day"),
         Point::keep(SESSION_UPDATE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "session update"),
-        Point::observe(IN_GAME_INPUT, IN_GAME_INPUT_BYTES, "verify projected input before native dispatch", 1, Some(recheck_input), None),
+        Point::observe(IN_GAME_INPUT, IN_GAME_INPUT_BYTES, "verify projected input before native dispatch", 1, Some(recheck_input), Some(panels::dialogs::input::end_native_input)),
         Point::keep(0x813fae, "49 8b 8d 30 03 00 00 e8 56 b8 9f ff", "the in-game frame updates its own application's session")
             .uses(&[InGameIdler::APPLICATION]),
         Point::mid_hook(0x20f86b, "48 8b 8f 70 03 00 00", "load the session for the frame update", &FRAME_SESSION).uses(&[APP_SESSION]),
@@ -1204,13 +1206,15 @@ fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
 /// popup in front of it. Recheck at 0x815028, before the dispatcher
 /// copies the queue. Occluded frames may never reach this call.
 fn recheck_input(call: &mut Call) {
+    if on_main() {
+        panels::dialogs::input::begin_native_input(call);
+    }
     if !on_main() || !main_holds() || TURN.with(Scheduler::cancelled) {
         return;
     }
     if let Some(hooks) = HOOKS.get() {
         let m = eu4_harmony_core_native::hooked_memory();
-        let lost = TURN.with(Scheduler::take_lost_navigation);
-        if let Err(error) = (hooks.recheck_input)(&m, call.arg(0), lost) {
+        if let Err(error) = (hooks.recheck_input)(&m, call.arg(0)) {
             log!("drawing: could not verify projected input: {error}");
         }
     }
@@ -1820,7 +1824,9 @@ mod tests {
             after_participants: |world, generation, submit| submit(world, generation),
             interact: |_, _, _| Default::default(),
             reserve_input: |_, _, _| Ok(()),
-            recheck_input: |_, _, _| Ok(()),
+            close_extension_panels: || {},
+            refresh_army_panel: |_, _| {},
+            recheck_input: |_, _| Ok(()),
             missing_color_is_silent: |_| false,
             prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {

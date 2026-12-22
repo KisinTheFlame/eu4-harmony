@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-pub use live::{frame, killed, managed_tooltip, session_ended};
+pub use live::{close_extension_panels, frame, killed, managed_tooltip, session_ended};
 
 #[derive(Default)]
 struct Windows {

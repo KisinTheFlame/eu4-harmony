@@ -84,8 +84,8 @@ pub(in crate::drawing::panels) fn live_entry(m: &Memory, roots: &Roots, selected
     Ok(Some(action.binding))
 }
 
-pub(super) fn unchanged(m: &Memory, roots: &Roots) -> bool {
-    let Some(index) = roots.selected else { return true };
+pub(super) fn unchanged(m: &Memory, roots: &Roots, selected: Option<usize>) -> bool {
+    let Some(index) = selected else { return true };
     let host = HostWindowId::from_addr(roots.pages[index]);
     let actions = PAGES.with_borrow(|pages| pages.get(&host).map(|page| page.buttons.values().cloned().collect::<Vec<_>>()));
     actions.is_none_or(|items| items.iter().all(|a| (a.live)(m, host, a.button) == Ok(true)))

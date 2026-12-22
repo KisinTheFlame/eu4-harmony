@@ -498,9 +498,6 @@ fn map_mouse_with(
         marquee_end(m, selection, pos)?;
         let drag = drag_distance(start, pos);
         let hits = picking::hits(m, idler, start, pos, drag, p)?;
-        if hits.is_none() && !panels::world_executor().main_owns() {
-            return Ok(false);
-        }
         m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
         cancel_map_press();
         // A newer publication can invalidate the models mid-gesture. Terrain
@@ -525,10 +522,7 @@ fn map_mouse_with(
 
 pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool> {
     let selection = m.ptr(idler + InGameIdler::SELECTION)?;
-    if selection == 0 {
-        return Ok(false);
-    }
-    let native = m.i32(selection + 0x38)? > 0;
+    let native = selection != 0 && m.i32(selection + 0x38)? > 0;
     let active = MAP_INPUT.with_borrow_mut(|s| {
         s.context(root);
         let active = s.left.take().is_some() || !s.selected.units.is_empty() || s.selected.province.is_some() || (native && !s.dirty);
@@ -538,7 +532,7 @@ pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool
         }
         active
     });
-    if active {
+    if active && selection != 0 {
         m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
     }
     Ok(active)
@@ -579,6 +573,26 @@ pub(super) fn edit_map_units(change: UnitSelection) -> bool {
     .unwrap_or(false)
 }
 
+/// An empty selection still supersedes the controller until the next mirror.
+pub(super) fn gui_selected_units(p: &Publication) -> Option<Box<[MapUnitId]>> {
+    MAP_INPUT.with_borrow_mut(|s| {
+        s.reconcile(p);
+        (s.dirty || !s.selected.units.is_empty()).then(|| s.selected.units.clone().into_boxed_slice())
+    })
+}
+
+pub(super) fn needs_native_selection_mirror() -> bool {
+    MAP_INPUT.with_borrow(|s| s.dirty)
+}
+
+pub(super) fn select_map_unit(root: PublicationRoot, unit: MapUnitId) {
+    MAP_INPUT.with_borrow_mut(|state| {
+        state.context(root);
+        state.selected = Selection { province: None, units: vec![unit] };
+        state.selection_changed();
+    });
+}
+
 pub(super) fn select_map_province(root: PublicationRoot, province: ProvinceId) {
     MAP_INPUT.with_borrow_mut(|state| {
         state.context(root);
@@ -613,10 +627,8 @@ fn mirror(m: &Memory, idler: usize, p: &Publication) -> Result<()> {
     if selection == 0 {
         return Ok(());
     }
-    let pending = MAP_INPUT.with_borrow_mut(|s| {
-        s.reconcile(p);
-        s.dirty.then(|| (s.selected.units.clone(), s.selected.province))
-    });
+    MAP_INPUT.with_borrow_mut(|s| s.reconcile(p));
+    let pending = needs_native_selection_mirror().then(|| MAP_INPUT.with_borrow(|s| (s.selected.units.clone(), s.selected.province)));
     let Some((ids, province)) = pending else {
         // An icon or a native list row may have selected a new unit since
         // the last pass. Only copy identities present in this publication.
@@ -678,7 +690,7 @@ fn mirror(m: &Memory, idler: usize, p: &Publication) -> Result<()> {
 }
 
 pub fn reconcile_native(m: &Memory, idler: usize) {
-    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || !super::WORLD_EXECUTOR.main_owns() {
+    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || super::WORLD_EXECUTOR.active_normal_lease_id().is_none() {
         return;
     }
     if let Some(Err(e)) = panels::with_active_lease(|lease| mirror(m, idler, lease.publication())) {
@@ -820,6 +832,22 @@ mod map_tests {
     }
 
     #[test]
+    fn pending_clear_overrides_native_selection_until_mirrored() {
+        with_selected_army(|_, _, id| {
+            panels::with_active_lease(|lease| {
+                let p = lease.publication();
+                assert_eq!(gui_selected_units(p).as_deref(), Some([id].as_slice()));
+                select_map_province(p.root(), ProvinceId::new(183).unwrap());
+                assert!(needs_native_selection_mirror());
+                assert_eq!(gui_selected_units(p), Some(Box::default()));
+                MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
+                assert_eq!(gui_selected_units(p), None);
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
     fn unit_card_changes_replace_the_next_move_and_cancel_the_previous_press() {
         with_selected_army(|m, idler, a| {
             let b = MapUnitId { kind: MapUnitKind::Army, id: 2 };
@@ -874,19 +902,13 @@ mod map_tests {
     }
 
     #[test]
-    fn missing_picking_models_defer_release_then_preserve_the_selected_army() {
+    fn missing_picking_models_end_the_gesture_and_preserve_the_selected_army() {
         with_selected_army(|m, idler, id| {
             let bus = panels::world_executor();
             let active = m.ptr(idler + InGameIdler::SELECTION).unwrap() + InGameIdler::SELECTION_ACTIVE;
             let release = || map_mouse(m, idler, GameCursor::from_raw([4, 6]), 1, false, MapModifiers::default()).unwrap();
             assert!(press_with_models(m, idler));
             assert!(!bus.main_owns());
-            assert!(!release());
-            assert!(map_held(1));
-            assert_eq!(m.u8(active), Ok(1));
-            MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.units, [id]));
-            let _access = bus.acquire_normal();
-            assert!(bus.main_owns());
             assert!(release());
             assert!(!map_held(1));
             assert_eq!(m.u8(active), Ok(0));
@@ -926,9 +948,7 @@ mod map_tests {
         bus.publish_initial(panels::Revision::new(2), |_| Ok(())).unwrap();
         let _pass = panels::GuiPassGuard::enter(m, None);
         let release = |x| map_mouse(m, idler.at(), GameCursor::from_raw([x, 6]), 1, false, MapModifiers::default()).unwrap();
-        assert!(!release(4));
-        assert!(map_held(1));
-        let _access = bus.acquire_normal();
+        assert!(!bus.main_owns());
         assert!(release(4));
         assert!(!map_held(1));
         MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.province, ProvinceId::new(183)));
