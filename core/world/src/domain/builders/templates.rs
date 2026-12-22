@@ -62,7 +62,7 @@ impl Template {
         if !self.plan.valid() || safe(&self.name).is_none() {
             return None;
         }
-        Some(Command { actor, province: None, action: Action::Save(self.clone()) })
+        Some(Command { actor, owner: actor, province: None, action: Action::Save(self.clone()) })
     }
 }
 fn safe(name: &GameText) -> Option<&str> {

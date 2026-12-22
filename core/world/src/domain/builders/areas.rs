@@ -193,7 +193,7 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
             Ok(Choice {
                 label,
                 tooltip: text(why)?,
-                order: enabled.then_some(Command { actor, province: Some(province), action: Action::Area(change) }),
+                order: enabled.then_some(Command { actor, owner: actor, province: Some(province), action: Action::Area(change) }),
                 ..Choice::default()
             })
         };
@@ -205,7 +205,7 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
                 row.development += d.tax + d.production + d.manpower;
                 row.company |= item.hidden(m)? & Province::TRADE_COMPANY_BIT != 0;
                 if can_core && !item.cores().read(m, 32768)?.contains(&actor) {
-                    let cmd = Command { actor, province: ProvinceId::new(item.id(m)? as u32), action: Action::Core };
+                    let cmd = Command { actor, owner: actor, province: ProvinceId::new(item.id(m)? as u32), action: Action::Core };
                     if let Some(cmd) = province::choice(m, c, item, cmd)?.order {
                         cores.push(cmd)
                     }

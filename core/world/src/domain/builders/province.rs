@@ -263,7 +263,28 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
     }
     let mut rows = Vec::new();
     let mut areas = std::collections::BTreeSet::new();
-    for p in crate::provinces_owned_by(m, ctx.world, actor)? {
+    let mut owners = std::collections::BTreeMap::from([(actor.0, c)]);
+    let q = match q {
+        Query::BuildingWithSubjects(_) | Query::DevelopmentWithSubjects | Query::MissionariesWithSubjects => {
+            for tag in c.subjects().read(m, 4096)? {
+                if tag.normal() {
+                    owners.insert(tag.0, crate::country(m, ctx, tag)?);
+                }
+            }
+            match q {
+                Query::BuildingWithSubjects(index) => Query::Building(index),
+                Query::DevelopmentWithSubjects => Query::Tab(Tab::Development),
+                _ => Query::Tab(Tab::Missionaries),
+            }
+        }
+        other => other,
+    };
+    // Scan the map once even when many countries contribute rows.
+    let provinces = crate::province_array(m, ctx.world)?;
+    for index in 1..provinces.count {
+        let Some(p) = provinces.get(index) else { continue };
+        let owner = p.owner(m)?;
+        let Some(&local) = owners.get(&owner.0) else { continue };
         let Some(province) = ProvinceId::new(p.id(m)? as u32) else { continue };
         let mut detail = GameText::empty();
         let actions = match q {
@@ -297,7 +318,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             Query::Tab(Tab::Missionaries) => {
                 let active = missionaries::CONSTRUCTION.call(m, [p.addr()])?;
                 let recall = active != 0 && m.u64(active + missionaries::SENDER)? == actor.0;
-                if !recall && p.religion(m)? == c.state_religion(m)? {
+                if !recall && p.religion(m)? == local.state_religion(m)? {
                     continue;
                 }
                 if let Some(religion) = p.religion(m)? {
@@ -325,8 +346,8 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         let choices = actions
             .into_iter()
             .map(|action| {
-                let mut info = choice(m, c, p, Command { actor, province: Some(province), action: action.clone() })?;
-                metrics::province(m, c, p, &action, &mut info)?;
+                let mut info = choice(m, c, p, Command { actor, owner, province: Some(province), action: action.clone() })?;
+                metrics::province(m, c, local, p, &action, &mut info)?;
                 Ok(info)
             })
             .collect::<GResult<Box<[_]>>>()?;
@@ -343,7 +364,13 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             _ => 0,
         };
         let progress = matches!(q, Query::Tab(Tab::Missionaries)).then(|| p.missionary_progress(m)).transpose()?.filter(|&v| v > 0);
+        let territory = matches!(q, Query::Tab(Tab::Development | Tab::Exploit))
+            && match p.state(m)? {
+                Some(state) => m.u64(state.addr() + 0x1c)? != owner.0,
+                None => true,
+            };
         rows.push(Row {
+            territory,
             province,
             icon,
             progress,

@@ -40,7 +40,9 @@ pub(super) fn tab(q: Query) -> Option<Tab> {
                 Tab::Land
             }
         }
-        Query::Building(_) => Tab::Buildings,
+        Query::Building(_) | Query::BuildingWithSubjects(_) => Tab::Buildings,
+        Query::DevelopmentWithSubjects => Tab::Development,
+        Query::MissionariesWithSubjects => Tab::Missionaries,
         Query::Cultures | Query::Culture(_) => Tab::Culture,
         Query::Invest(_) | Query::Investments | Query::Edicts | Query::PickEdict(_) | Query::Estates => Tab::States,
         Query::Diplomacy(_) => Tab::Diplomacy,
@@ -52,6 +54,61 @@ pub(super) fn tab(q: Query) -> Option<Tab> {
 pub(super) fn query(index: u32, current: Option<Query>) -> Option<Query> {
     let active = *Tab::ALL.get(index as usize)?;
     Some(current.filter(|q| tab(*q) == Some(active)).unwrap_or(Query::Tab(active)))
+}
+// The ledger and builder have separate hosts. Each province list keeps
+// its own checkboxes as the player switches tools.
+const BUILD_SUBJECTS: u16 = 1;
+const DEVELOP_SUBJECTS: u16 = 2;
+const MISSION_SUBJECTS: u16 = 4;
+const HIDE_DEVELOP_TERRITORIES: u16 = 8;
+const HIDE_EXPLOIT_TERRITORIES: u16 = 16;
+pub(super) fn demand(q: Query, groups: u16) -> Query {
+    match q {
+        Query::Building(index) if groups & BUILD_SUBJECTS != 0 => Query::BuildingWithSubjects(index),
+        Query::Tab(Tab::Development) if groups & DEVELOP_SUBJECTS != 0 => Query::DevelopmentWithSubjects,
+        Query::Tab(Tab::Missionaries) if groups & MISSION_SUBJECTS != 0 => Query::MissionariesWithSubjects,
+        _ => q,
+    }
+}
+pub(super) fn territories(t: Tab, groups: u16) -> bool {
+    let hide = match t {
+        Tab::Development => HIDE_DEVELOP_TERRITORIES,
+        Tab::Exploit => HIDE_EXPLOIT_TERRITORIES,
+        _ => 0,
+    };
+    groups & hide == 0
+}
+fn filters(p: &mut Pass, at: usize, t: Tab, groups: u16) -> Result<()> {
+    for (tab, name, bit, default) in [
+        (Tab::Buildings, c"show_subjects", BUILD_SUBJECTS, false),
+        (Tab::Development, c"show_subjects", DEVELOP_SUBJECTS, false),
+        (Tab::Missionaries, c"show_subjects", MISSION_SUBJECTS, false),
+        (Tab::Development, c"show_territories", HIDE_DEVELOP_TERRITORIES, true),
+        (Tab::Exploit, c"show_territories", HIDE_EXPLOIT_TERRITORIES, true),
+    ] {
+        if tab != t {
+            continue;
+        }
+        if let Some(button) = p.local(at, name, Local::Filter(bit))? {
+            p.w.button_frame(button, 1 + i32::from(default ^ (groups & bit != 0)))?;
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn province_filters_stay_with_the_selected_tool() {
+    let development = Query::Tab(Tab::Development);
+    let missions = Query::Tab(Tab::Missionaries);
+    let filters = DEVELOP_SUBJECTS | HIDE_EXPLOIT_TERRITORIES;
+    assert_eq!(demand(development, filters), Query::DevelopmentWithSubjects);
+    assert_eq!(demand(missions, filters), missions);
+    assert_eq!(demand(missions, MISSION_SUBJECTS), Query::MissionariesWithSubjects);
+    assert_eq!(demand(Query::Building(9), BUILD_SUBJECTS), Query::BuildingWithSubjects(9));
+    assert_eq!(demand(Query::Tab(Tab::Buildings), BUILD_SUBJECTS), Query::Tab(Tab::Buildings));
+    assert!(territories(Tab::Development, filters));
+    assert!(!territories(Tab::Exploit, filters));
+    assert_eq!(demand(development, HIDE_DEVELOP_TERRITORIES), development);
 }
 fn total(row: &Row) -> i32 {
     let d = &row.development;
@@ -127,6 +184,9 @@ fn content(p: &mut Pass, host: &mut Host, list: usize, active: Tab, rows: &[Row]
     };
     host.province_rows = rows.iter().enumerate().map(|(i, r)| (r.province.get(), i)).collect();
     let mut rows = sorted(rows, host.sort);
+    if !territories(active, host.groups) {
+        rows.retain(|row| !row.territory);
+    }
     if let (Tab::Autonomy, Some(i)) = (active, host.autonomy) {
         rows.retain(|row| row.choices.get(i).is_some_and(|c| c.order.is_some()));
     }
@@ -247,6 +307,7 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
         if !shown || at == 0 {
             continue;
         }
+        filters(p, at, t, host.groups)?;
         if matches!(t, Tab::ArmyTemplate | Tab::FleetTemplate) {
             let back = if t == Tab::ArmyTemplate { Tab::Land } else { Tab::Navy };
             p.local(at, c"back_template_button", Local::Select(Query::Tab(back)))?;

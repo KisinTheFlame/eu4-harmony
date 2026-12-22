@@ -326,6 +326,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         };
         host.select(q);
         let snapshot = if let Some(q) = q {
+            let q = construction::demand(q, host.groups);
             DEMANDS
                 .request(kind, lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Builders(q)))
                 .map_err(|e| format!("builder demand {e:?}"))?;

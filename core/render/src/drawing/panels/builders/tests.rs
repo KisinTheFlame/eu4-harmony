@@ -21,6 +21,7 @@ fn selecting_another_tab_forgets_the_pending_destination() {
 #[test]
 fn province_sorting_keeps_the_order_bound_to_its_province() {
     let row = |id, name, tax| Row {
+        territory: false,
         province: ProvinceId::new(id).unwrap(),
         name: text(name),
         development: Development { tax, production: 0, manpower: 0 },

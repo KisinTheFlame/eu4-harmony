@@ -168,27 +168,32 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Ac
             continue;
         }
         let panel = Panel::list(m, &ctx, target)?;
+        let mut selected = None;
         for &a in &panel.actions {
             let id = identity(m, a)?;
             if let std::collections::btree_map::Entry::Vacant(entry) = offers.entry(id) {
                 entry.insert(offer(m, a, id)?);
             }
-            if q != Query::Diplomacy(id) {
-                continue;
+            if q == Query::Diplomacy(id) && selected.is_none() {
+                selected = Some((a, id));
             }
+        }
+        if let Some((a, id)) = selected {
             let mut help = Vec::new();
             let ready = prepare(m, &ctx, target, a, id)?;
             let ok = eligible(m, a, Some(&mut help))? && ready;
             let score = score(m, a, id, &mut help)?;
             let name = text(game_string::read(m, COUNTRY_NAME.call(m, [c.addr() + Country::TAG, 0, 0, 0])?)?)?;
-            let order =
-                if ok && immediate(id) { Some(Command { actor, province: None, action: Action::Diplomatic { target, id, key: key(m, a)? } }) } else { None };
+            let order = if ok && immediate(id) {
+                Some(Command { actor, owner: actor, province: None, action: Action::Diplomatic { target, id, key: key(m, a)? } })
+            } else {
+                None
+            };
             bytes += help.len() + name.byte_len() + size_of::<Candidate>() + order.as_ref().map_or(0, Command::bytes);
             if bytes > 4 * 1024 * 1024 || candidates.len() >= 4096 {
                 return Err("diplomatic candidates exceed capacity".to_string().into());
             }
             candidates.push(Candidate { target, name, open: !immediate(id), help: text(help)?, score, order });
-            break;
         }
     }
     Ok(ActionMenu { offers: offers.into_values().collect(), candidates: candidates.into_boxed_slice() })

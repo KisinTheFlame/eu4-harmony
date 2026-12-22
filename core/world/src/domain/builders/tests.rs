@@ -23,7 +23,7 @@ fn demands_contain_only_scalar_identities() {
 }
 #[test]
 fn written_orders_retain_the_destination_and_refuse_invalid_selections() {
-    let cmd = |action| Command { actor: Tag(0x415246), province: ProvinceId::new(183), action };
+    let cmd = |action| Command { actor: Tag(0x415246), owner: Tag(0x415246), province: ProvinceId::new(183), action };
     for action in [
         Action::Build(3),
         Action::Core,
@@ -37,6 +37,8 @@ fn written_orders_retain_the_destination_and_refuse_invalid_selections() {
         let written = cmd(action).written().unwrap();
         assert!(written.contains("183"), "{written}");
     }
+    let subject = Command { owner: Tag(0x474e45), ..cmd(Action::Missionary(false)) };
+    assert_eq!(subject.written().unwrap(), r#"send_missionary={ country="ENG" owned_by="FRA" location=183 }"#);
     assert_eq!(cmd(Action::Develop(3)).written(), None);
     assert_eq!(cmd(Action::Exploit(3)).written(), None);
     assert_eq!(cmd(Action::Culture(text("a }").unwrap())).written(), None);
@@ -62,7 +64,7 @@ fn special_cells_include_their_images_shields_and_help_in_the_page_size() {
 }
 #[test]
 fn investment_orders_are_bound_to_one_company_province() {
-    let command = Command { actor: Tag(0x415246), province: ProvinceId::new(183), action: Action::Invest(73) };
+    let command = Command { actor: Tag(0x415246), owner: Tag(0x415246), province: ProvinceId::new(183), action: Action::Invest(73) };
     let order = command.written().unwrap();
     assert!(order.contains("make_trade_company_investment") && order.contains("73") && order.contains("183"));
     assert!(Command { province: None, ..command }.written().is_none());

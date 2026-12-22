@@ -69,6 +69,9 @@ pub enum Query {
     Ledger { table: Table, columns: u16 },
     Tab(Tab),
     Building(u32),
+    BuildingWithSubjects(u32),
+    DevelopmentWithSubjects,
+    MissionariesWithSubjects,
     Investments,
     Edicts,
     PickEdict(u32),
@@ -110,6 +113,7 @@ pub struct Selection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub territory: bool,
     pub province: ProvinceId,
     pub name: GameText,
     pub development: super::Development,
@@ -146,6 +150,7 @@ pub struct Choice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
+    owner: Tag,
     actor: Tag,
     province: Option<ProvinceId>,
     action: Action,
@@ -170,7 +175,7 @@ enum Action {
 }
 impl Command {
     pub fn estate(actor: Tag, choice: &governance::Action) -> Option<Self> {
-        choice.enabled.then(|| Self { actor, province: None, action: Action::Estate(choice.command.clone()) })
+        choice.enabled.then(|| Self { actor, owner: actor, province: None, action: Action::Estate(choice.command.clone()) })
     }
     fn bytes(&self) -> usize {
         match &self.action {
@@ -201,7 +206,7 @@ impl Command {
             Action::Autonomy(raise) => {
                 commands::write(if *raise { "increase_autonomy_command" } else { "decrease_autonomy_command" }, country().word("location", id))
             }
-            Action::Missionary(recall) => super::internal::missionaries::written(self.actor, self.actor, id, *recall),
+            Action::Missionary(recall) => super::internal::missionaries::written(self.owner, self.actor, id, *recall),
             Action::Culture(name) => commands::write("change_culture", Block::new().word("province", id).word("culture", key(name)?)),
             Action::Build(index) => commands::write("constructbuilding", Block::new().word("building", index).word("province", id).tag("builder", tag)),
             Action::Invest(index) => commands::write(
@@ -299,10 +304,16 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     }
     let province = command.province?;
     let p = crate::province_array(m, ctx.world).ok()?.get(province.get() as usize)?;
-    if p.owner(m).ok()? != command.actor || p.id(m).ok()? as u32 != province.get() {
+    if p.owner(m).ok()? != command.owner || p.id(m).ok()? as u32 != province.get() {
         return None;
     }
     let country = crate::country(m, ctx, command.actor).ok()?;
+    if command.owner != command.actor
+        && (!matches!(command.action, Action::Develop(_) | Action::Build(_) | Action::Missionary(_))
+            || !country.subjects().read(m, 4096).ok()?.contains(&command.owner))
+    {
+        return None;
+    }
     if let Action::Area(change) = command.action {
         return NativeCommand::from_written(m, &areas::written(m, ctx, country, p, change)?).ok();
     }

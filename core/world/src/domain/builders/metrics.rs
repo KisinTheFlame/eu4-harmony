@@ -105,7 +105,7 @@ fn unity(m: &Memory, c: Country, p: Province) -> GResult<i32> {
     FACTOR.target().call(m, [c.addr(), std::ptr::from_mut(&mut factor) as usize, p.addr(), religion.addr()])?;
     Ok(unity_change(m.i32(c.addr() + UNITY_SUM)?, m.i32(c.addr() + UNITY_WEIGHT)?, weight, factor))
 }
-pub(super) fn province(m: &Memory, c: Country, p: Province, action: &Action, choice: &mut Choice) -> GResult<()> {
+pub(super) fn province(m: &Memory, c: Country, local: Country, p: Province, action: &Action, choice: &mut Choice) -> GResult<()> {
     match action {
         Action::Develop(kind) => development(m, p, *kind as usize, choice)?,
         Action::Culture(_) => {
@@ -134,7 +134,7 @@ pub(super) fn province(m: &Memory, c: Country, p: Province, action: &Action, cho
                 .target()
                 .call(m, [c.addr(), std::ptr::from_mut(&mut daily) as usize, p.addr(), c.addr() + crate::domain::internal::missionaries::UPKEEP_FACTOR])?;
             choice.modifier = text(format!("{:.1}%", f64::from(daily) * 0.03))?;
-            let delta = format!("{:+.1}%", f64::from(unity(m, c, p)?) / 10.);
+            let delta = format!("{:+.1}%", f64::from(unity(m, local, p)?) / 10.);
             let increase = game_string::localized_with(m, c"UNITY_INCREASE".as_ptr() as usize, &[(c"VAL", delta.as_bytes())])?;
             choice.delayed = text([price.as_slice(), b"\n", &increase, b"\n", &why].concat())?;
             if months > 0 {
