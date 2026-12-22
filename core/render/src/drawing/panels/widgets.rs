@@ -1,8 +1,9 @@
 //! Native handles are valid only inside their owner's projection. Check
 //! both sides of a native call because the call may replace that owner.
 use super::{
-    find_button_direct,
+    find_button_direct, scripted,
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
+    staged, Tag,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -16,18 +17,18 @@ use eu4_harmony_core_native::{
 use std::{cell::Cell, ffi::CStr};
 
 #[derive(Clone, Copy)]
-pub(in crate::drawing) struct Button(pub usize);
+pub struct Button(pub usize);
 #[derive(Clone, Copy)]
-pub(in crate::drawing) struct Label(pub usize);
+pub struct Label(pub usize);
 #[derive(Clone, Copy)]
-pub(in crate::drawing) struct Icon(pub usize);
+pub struct Icon(pub usize);
 
-pub(in crate::drawing) enum FrameTarget {
+pub enum FrameTarget {
     Button(Button),
     Icon(Icon),
 }
 
-pub(in crate::drawing) struct WidgetPass<'a> {
+pub struct WidgetPass<'a> {
     pub m: &'a Memory,
     valid: &'a dyn Fn() -> bool,
     pub changed: Cell<bool>,
@@ -77,6 +78,80 @@ impl<'a> WidgetPass<'a> {
     pub fn find(&self, window: usize, slot: usize, name: &CStr) -> Result<usize> {
         debug_assert!(matches!(slot, GuiWindow::FIND_TEXT | GuiWindow::FIND_ICON | GuiWindow::FIND_BUTTON));
         self.call(window, slot, &[window, name.as_ptr() as usize])
+    }
+
+    pub fn icon(&self, window: usize, name: &CStr) -> Result<Option<Icon>> {
+        let at = self.find(window, GuiWindow::FIND_ICON, name)?;
+        Ok((at != 0).then_some(Icon(at)))
+    }
+
+    pub fn subwindow(&self, window: usize, name: &[u8]) -> Result<usize> {
+        self.check()?;
+        game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_WINDOW, &[window, at, 0]))
+    }
+
+    pub fn listbox(&self, window: usize, name: &[u8]) -> Result<usize> {
+        self.check()?;
+        game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_LIST_BOX, &[window, at]))
+    }
+
+    pub fn refresh_scripted_host(&self, root: usize, from: Tag, target: Tag) -> Result<()> {
+        self.check()?;
+        if root != 0 {
+            scripted::UPDATE_SCRIPTED_WINDOW.call(self.m, [root, from.0 as usize, target.0 as usize, u32::MAX as usize])?;
+        }
+        self.check()
+    }
+
+    // SET_COUNTRY resolves colonial colors and custom patterns through the staged flags.
+    pub fn country_shield(&self, idler: usize, button: Button, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
+        self.check()?;
+        if button.0 == 0 || idler == 0 {
+            return Ok(false);
+        }
+        let Some(frame) = staged::acquire(idler, None, false) else { return Ok(false) };
+        let mut applied = Ok(());
+        let current = staged::interact(self.m, &frame, |_| {
+            applied = (|| {
+                let argument = [tag.0, 1];
+                self.set(button.0, GuiButton::SET_COUNTRY, &[button.0, argument.as_ptr() as usize])?;
+                if detach_diplomacy {
+                    self.detach_diplomacy(idler, button.0)?;
+                }
+                self.scripted(button.0, true)
+            })();
+            Default::default()
+        });
+        applied?;
+        self.check()?;
+        Ok(current.is_some())
+    }
+
+    fn detach_diplomacy(&self, idler: usize, shield: usize) -> Result<()> {
+        self.check()?;
+        let helper = self.m.ptr(idler + scripted::IDLER_SHIELD_HELPER)?;
+        if helper == 0 {
+            return Ok(());
+        }
+        let emitter = shield + scripted::BUTTON_SIGNAL_EMITTER;
+        for offset in [scripted::SHIELD_OPEN_COUNTRY_RECEIVER, scripted::SHIELD_RIGHT_CLICK_RECEIVER] {
+            self.check()?;
+            let mut node = self.m.ptr(shield + scripted::BUTTON_SIGNAL_HEAD)?;
+            for _ in 0..64 {
+                if node == 0 {
+                    break;
+                }
+                if self.m.ptr(node + scripted::SIGNAL_NODE_RECEIVER)? == helper + offset {
+                    self.call(emitter, scripted::SIGNAL_UNSUBSCRIBE_SLOT, &[emitter, helper + offset])?;
+                    if offset == scripted::SHIELD_RIGHT_CLICK_RECEIVER {
+                        self.call(shield, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[shield, 0])?;
+                    }
+                    break;
+                }
+                node = self.m.ptr(node + scripted::SIGNAL_NODE_NEXT)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn label(&self, window: usize, name: &CStr) -> Result<Option<Label>> {

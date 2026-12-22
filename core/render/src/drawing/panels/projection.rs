@@ -25,9 +25,22 @@ pub(super) fn lists(m: &Memory, idler: usize) -> bool {
 }
 
 pub(super) fn pages(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: impl Fn() -> bool) -> bool {
-    valid()
-        && !lease.is_revoked()
-        && (idler == 0 || (economy::reproject(m, idler, lease).is_ok() && valid() && lists(m, idler)))
+    let current = || valid() && !lease.is_revoked();
+    current()
+        && (idler == 0
+            || (economy::reproject(m, idler, lease).is_ok()
+                && current()
+                && super::development::reproject(m, idler, lease, &current)
+                && current()
+                && super::governance::reproject(m, idler, lease, &current)
+                && current()
+                && super::foreign::reproject(m, idler, lease, &current)
+                && current()
+                && super::internal::reproject(m, idler, lease, &current)
+                && current()
+                && super::mechanics::reproject(m, idler, lease, &current)
+                && current()
+                && lists(m, idler)))
         && valid()
         && scripted::reproject(m, lease)
         && valid()

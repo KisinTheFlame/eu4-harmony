@@ -1,6 +1,7 @@
 //! GUI-only list ownership. Native buckets own their entries and detach the
 //! list before deleting them. Projected entries belong to the list itself.
 mod rows;
+use super::lists::{self, DETACH, ENTRY_INTERFACE, HIDE_ENTRY, SCROLLBAR, SLIDER, VALUE};
 use super::{gui_idler_addr, next_input_serial, on_gui_thread, uses_ordered_inputs, widgets::WidgetPass, with_interface_session};
 use crate::{
     drawing::{
@@ -15,10 +16,10 @@ use crate::{
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_heap, game_string, hooked_memory,
+    hooked_memory,
     memory::Memory,
     mid_hook,
-    objects::{campaign::globals::WORLD, gui::functions, list, GuiListBox, GuiListEntry, GuiWindow},
+    objects::{campaign::globals::WORLD, gui::functions, list, GuiListBox, GuiWindow},
     points::{GameFunction, Point},
     replace_hook,
 };
@@ -33,22 +34,16 @@ use std::{
 const MAX_HEIGHT: usize = 8;
 const FOOTER: usize = 0x4a8;
 const LIST: usize = 0x4b0;
-const ENTRY_INTERFACE: usize = 0x38;
 const ENTRY_SIZE: usize = 0x28;
-const HIDE_ENTRY: usize = 0x60;
 const LIST_POSITION: usize = 0x98;
 const REFRESH_FOOTER: usize = 0x108;
 const CONTENT_SIZE: GameFunction<2> = GameFunction::at(0x10c0320);
 const RESIZE: GameFunction<2> = GameFunction::at(0x6ed370);
 const MOVE_FOOTER: GameFunction<2> = GameFunction::at(0x1585d10);
-const DETACH: GameFunction<1> = GameFunction::at(0x1532310);
 pub(super) const OUTLINER: usize = 0x1418;
 const MANAGER: usize = 0x58;
 
 const RIGHT_CLICK: usize = eu4_harmony_core_native::objects::gui::GuiButton::RIGHT_CLICK;
-const SCROLLBAR: usize = 0x1e8;
-const SLIDER: usize = 0xc8;
-const VALUE: usize = 0x424;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Identity {
@@ -367,9 +362,12 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
 
 replace_hook! {
     LEFT(ctx) => {
-        if HELD.get().is_some() {
-            let m = hooked_memory();
-            if let Ok(button) = m.ptr(ctx.rdx) {
+        let m = hooked_memory();
+        if let Ok(button) = m.ptr(ctx.rdx) {
+            if super::actions::panel_signal(super::DisplayedObjectId::from_addr(button)) {
+                return Replace::Return;
+            }
+            if HELD.get().is_some() {
                 release(&m, button, false);
             }
         }
@@ -417,7 +415,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(eu4_harmony_core_native::objects::gui::classes::LIST_BOX, 0x48, DETACH.rva(), "Detach outliner entries without destroying them"),
         Point::replace_hook(0x128cd30, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "Project the published outliner", &REFRESH),
         Point::replace_hook(0x1290aa0, "48 89 5c 24 20 55 56 57 41 56 41 57 48 83 ec 20", "Keep native buckets out of the projected list", &RELINK),
-        Point::replace_hook(0x1532310, "48 89 74 24 10 57 48 83 ec 20 48 8b f9 33 f6", "Release owned entries before the native list detaches", &EMPTY),
+        Point::replace_hook(DETACH, "48 89 74 24 10 57 48 83 ec 20 48 8b f9 33 f6", "Release owned entries before the native list detaches", &EMPTY),
         Point::mid_hook(0x129046f, "48 8b 05 02 fa 0a 01", "Omit existing multiplayer configuration rows", &REMOVE_MP),
         Point::keep(0x1290476, "83 b8 60 0a 00 00 01", "Native multiplayer configuration test"),
         Point::keep(0x129047f, "48 8b 06 48 8b ce", "Remove the multiplayer entry"),
@@ -435,6 +433,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x15935b0, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 48 8b fa", "Dispatch a projected row right click", &RIGHT),
         Point::keep(0x1592db3, "80 bf 61 01 00 00 00", "Button accepts right clicks").uses(&[RIGHT_CLICK]),
         Point::keep(0x1592eac, "e8 ff 06 00 00", "Dispatch the released right button"),
+        Point::keep(0x159327f, "48 8b 13", "Read the button from the click record"),
+        Point::keep(0x1592f9e, "e8 bd 02 00 00", "Dispatch a button shortcut"),
         Point::keep(0x1593e1c, "e8 3f f4 ff ff", "Dispatch the released left button"),
         Point::keep(0x814af0, "e8 3b 82 a7 00", "Regular outliner refresh"),
         Point::keep(0x1290a4e, "e9 dd c2 ff ff", "Outliner refresh on open"),

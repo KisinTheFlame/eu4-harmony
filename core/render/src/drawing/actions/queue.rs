@@ -26,6 +26,15 @@ pub(super) enum Order {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Native(Order),
+    Domain {
+        binding: Binding,
+        actor: Option<Tag>,
+        command: publication::DomainCommand,
+    },
+    LocalGui {
+        binding: Binding,
+        id: panels::local_actions::LocalActionId,
+    },
     Time {
         binding: Binding,
         control: super::TimeControl,
@@ -138,7 +147,11 @@ pub(in crate::drawing) fn settled(ticket: publication::Ticket) {
 impl Target {
     pub(super) fn binding(&self) -> Option<Binding> {
         match self {
-            Self::Time { binding, .. } | Self::EventOption { binding, .. } | Self::Decision { binding, .. } => Some(*binding),
+            Self::Domain { binding, .. }
+            | Self::LocalGui { binding, .. }
+            | Self::Time { binding, .. }
+            | Self::EventOption { binding, .. }
+            | Self::Decision { binding, .. } => Some(*binding),
             _ => None,
         }
     }
@@ -146,7 +159,9 @@ impl Target {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::EventOption { pending_id, .. }, Self::EventOption { pending_id: other, .. }) => pending_id == other,
-            (Self::Decision { binding, .. }, Self::Decision { binding: other, .. }) => binding.stamp.binding == other.stamp.binding,
+            (Self::Domain { binding, .. }, Self::Domain { binding: other, .. }) | (Self::Decision { binding, .. }, Self::Decision { binding: other, .. }) => {
+                binding.stamp.binding == other.stamp.binding
+            }
             (Self::WarTaxes { actor, raised, .. }, Self::WarTaxes { actor: a, raised: r, .. }) => actor == a && raised == r,
             _ => false,
         }
@@ -184,7 +199,11 @@ impl BoundAction {
         match self.target {
             Target::WarTaxes { lifetime, .. } | Target::CustomButton { lifetime, .. } => lifetime,
             Target::Native(_) => BindingLifetime::NONE,
-            Target::Time { binding, .. } | Target::Decision { binding, .. } | Target::EventOption { binding, .. } => binding.stamp.binding,
+            Target::Domain { binding, .. }
+            | Target::LocalGui { binding, .. }
+            | Target::Time { binding, .. }
+            | Target::Decision { binding, .. }
+            | Target::EventOption { binding, .. } => binding.stamp.binding,
         }
     }
 
@@ -206,6 +225,8 @@ impl BoundAction {
         let press = stamp.filter(|s| world_executor().validate_press(*s, self.lifetime())).ok_or(Refusal::Expired)?;
         let command = match &self.target {
             Target::Time { control, .. } => return super::time::enqueue_serial(*control, press, serial).map(Ticket::Ordered),
+            Target::LocalGui { .. } => return Err(Refusal::Expired),
+            Target::Domain { actor, command, .. } => OrderedCommand::Domain { actor: *actor, command: command.clone() },
             Target::Native(_) => unreachable!(),
             Target::WarTaxes { actor, raised, .. } => OrderedCommand::WarTaxes { actor: *actor, expected_raised: *raised, target_raised: !*raised },
             Target::EventOption { actor, pending_id, event_id, seed, option, .. } => {
@@ -230,7 +251,8 @@ impl BoundAction {
                 Target::CustomButton { .. } => "custom_button",
                 Target::EventOption { .. } => "event",
                 Target::Decision { .. } => "decision",
-                Target::Time { .. } | Target::Native(_) => unreachable!(),
+                Target::Domain { .. } => "domain",
+                Target::LocalGui { .. } | Target::Time { .. } | Target::Native(_) => unreachable!(),
             };
             log!("publication: input_refused kind={kind} reason=full");
         }

@@ -6,7 +6,7 @@ use crate::{
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
-    objects::{campaign::globals, CountryManager},
+    objects::{campaign::globals, CountryManager, GameSession},
     points::{GameFunction, Point},
 };
 pub use eu4_harmony_remote::countries::LegitimacyKind;
@@ -134,6 +134,11 @@ pub(crate) fn points() -> Vec<Point> {
     let mut points = development_points();
     points.extend(alerts::points());
     points.extend(outliner::points());
+    points.extend(development::points());
+    points.extend(governance::points());
+    points.extend(foreign::points());
+    points.extend(internal::points());
+    points.extend(mechanics::points());
     points.extend(bar::points());
     points.extend([
         Point::keep(0x9dd662, "48 8d 8b d8 05 00 00 8b 90 00 01 00 00 e8 0c 16 05 00", "resize province discovery").uses(&[DISCOVERY]),
@@ -191,7 +196,34 @@ pub struct MapUnitId {
 }
 pub mod alerts;
 mod bar;
+pub mod development;
+pub mod foreign;
+pub mod governance;
+pub mod internal;
+pub mod mechanics;
 pub mod outliner;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomainCommand {
+    Development(development::Command),
+    Governance(governance::Command),
+    Foreign(foreign::Command),
+    Internal(internal::Command),
+    Mechanic(mechanics::Command),
+}
+
+impl DomainCommand {
+    pub fn build<'m>(&self, m: &'m Memory, ctx: &crate::World, session: GameSession, actor: Option<Tag>) -> Option<crate::commands::NativeCommand<'m>> {
+        match self {
+            Self::Development(command) => development::build_command(m, ctx, session, actor, command),
+            Self::Governance(command) => governance::build_command(m, ctx, session, actor, command),
+            Self::Foreign(command) => foreign::build_command(m, ctx, session, actor, command),
+            Self::Internal(command) => internal::build_command(m, ctx, session, actor, command),
+            Self::Mechanic(command) => mechanics::build_command(m, ctx, session, actor, command),
+        }
+    }
+}
+
 use crate::economy::{GameText, SpriteFrame};
 pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 

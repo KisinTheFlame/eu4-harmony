@@ -386,6 +386,11 @@ pub(super) fn populate_publication(
         use ResolvedDemand::Unavailable;
         let failed = Unavailable(DemandUnavailable::EvaluationFailed);
         let resolved = match &key.operation {
+            PureOperation::Development(q) => domain::development::evaluate(m, ctx, q).map(|s| ResolvedDemand::Development(Box::new(s))).unwrap_or(failed),
+            PureOperation::Governance(q) => domain::governance::evaluate(m, ctx, q).map(|s| ResolvedDemand::Governance(Box::new(s))).unwrap_or(failed),
+            PureOperation::Foreign(q) => domain::foreign::evaluate(m, ctx, q).map(|s| ResolvedDemand::Foreign(Box::new(s))).unwrap_or(failed),
+            PureOperation::Internal(q) => domain::internal::evaluate(m, ctx, q).map(|s| ResolvedDemand::Internal(Box::new(s))).unwrap_or(failed),
+            PureOperation::Mechanic(q) => domain::mechanics::evaluate(m, ctx, q).map(|s| ResolvedDemand::Mechanic(Box::new(s))).unwrap_or(failed),
             PureOperation::WarTaxes => {
                 if war_taxes.is_some() {
                     ResolvedDemand::WarTaxes(war_taxes.clone())

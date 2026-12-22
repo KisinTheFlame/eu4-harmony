@@ -199,7 +199,7 @@ fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visibl
             if shortcut.is_empty() {
                 assert_eq!(result, SnapshotHover::Dismiss);
             } else {
-                assert_eq!(result, SnapshotHover::Ready(tooltip(HoverContent::empty())));
+                assert_eq!(result, SnapshotHover::Ready(HoverContent::empty().into()));
             }
         }
     }

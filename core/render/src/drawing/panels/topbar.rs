@@ -2,8 +2,9 @@
 //! refreshes (including construction before the first publication) cannot
 //! fall through to the country manager while waiting for a pass.
 use super::scripted;
+#[cfg(test)]
 use super::scripted::UPDATE_SCRIPTED_WINDOW;
-use super::widgets::{FrameTarget, Icon, WidgetPass};
+use super::widgets::{Button, FrameTarget, Icon, WidgetPass};
 use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::game_string::with_string;
@@ -471,9 +472,8 @@ impl Pass<'_> {
             }
         }
         if v.gold != Some(b.net_balance_negative) {
-            let icon = self.widgets.find(main, GuiWindow::FIND_ICON, c"icon_gold")?;
-            if icon != 0 {
-                self.widgets.frame(FrameTarget::Icon(Icon(icon)), 1 + i32::from(b.net_balance_negative))?;
+            if let Some(icon) = self.widgets.icon(main, c"icon_gold")? {
+                self.widgets.frame(FrameTarget::Icon(icon), 1 + i32::from(b.net_balance_negative))?;
                 v.gold = Some(b.net_balance_negative);
             }
         }
@@ -515,55 +515,12 @@ impl Pass<'_> {
         Ok(())
     }
 
-    // The player shield opens the player's own pages. Remove only the
-    // generic diplomacy receivers, retaining the native navigation signal.
-    fn detach_diplomacy(&self, shield: usize) -> Result<()> {
-        self.widgets.check()?;
-        let helper = self.m.ptr(self.idler + scripted::IDLER_SHIELD_HELPER)?;
-        if helper == 0 {
-            return Ok(());
-        }
-        let emitter = shield + scripted::BUTTON_SIGNAL_EMITTER;
-        for offset in [scripted::SHIELD_OPEN_COUNTRY_RECEIVER, scripted::SHIELD_RIGHT_CLICK_RECEIVER] {
-            self.widgets.check()?;
-            let mut node = self.m.ptr(shield + scripted::BUTTON_SIGNAL_HEAD)?;
-            for _ in 0..64 {
-                if node == 0 {
-                    break;
-                }
-                if self.m.ptr(node + scripted::SIGNAL_NODE_RECEIVER)? == helper + offset {
-                    self.widgets.call(emitter, scripted::SIGNAL_UNSUBSCRIBE_SLOT, &[emitter, helper + offset])?;
-                    if offset == scripted::SHIELD_RIGHT_CLICK_RECEIVER {
-                        self.widgets.call(shield, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[shield, 0])?;
-                    }
-                    break;
-                }
-                node = self.m.ptr(node + scripted::SIGNAL_NODE_NEXT)?;
-            }
-        }
-        Ok(())
-    }
-
     fn shield(&self, tag: Tag) -> Result<bool> {
-        // SET_COUNTRY also resolves colonial colors and custom patterns.
-        // Its native lookups are redirected only inside the flag snapshot.
-        let Some(frame) = staged::acquire(self.idler, None, false) else { return Ok(false) };
-        let mut applied: Result<bool> = Ok(false);
-        let current = staged::interact(self.m, &frame, |_| {
-            applied = (|| {
-                let shield = self.widgets.find(self.main, GuiWindow::FIND_BUTTON, c"player_shield")?;
-                if shield != 0 {
-                    let argument = [tag.0, 1];
-                    self.widgets.set(shield, GuiButton::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
-                    self.detach_diplomacy(shield)?;
-                    self.widgets.call(shield, scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[shield])?;
-                    self.widgets.visible(shield, true)?;
-                }
-                Ok(shield != 0)
-            })();
-            Default::default()
-        });
-        Ok(applied? && current.is_some())
+        let shield = self.widgets.find(self.main, GuiWindow::FIND_BUTTON, c"player_shield")?;
+        if shield == 0 {
+            return Ok(false);
+        }
+        self.widgets.country_shield(self.idler, Button(shield), tag, true)
     }
 }
 
@@ -614,7 +571,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         if v.sequence.is_none() && uses_ordered_inputs() {
             pass.widgets.check()?;
             // Enter the same replace_hook as every other scripted host on first binding.
-            UPDATE_SCRIPTED_WINDOW.call(m, [main, seen_as.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
+            pass.widgets.refresh_scripted_host(main, seen_as, Tag(RouteOptions::NO_TAG))?;
         }
         v.missing_text = pass.widgets.missing_text.get();
         v.sequence = Some(p.sequence());

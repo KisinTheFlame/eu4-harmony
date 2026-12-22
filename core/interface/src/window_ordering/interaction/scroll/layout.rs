@@ -44,6 +44,7 @@ const VECTORS: [usize; 8] = [0x5b8, 0x618, 0x708, 0x738, 0x648, 0x678, 0x6a8, 0x
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0x15310bf, "48 8d 05 52 f2 85 00 48 89 87 f8 00 00 00", "list row index").uses(&[INDEX_CLASS, ROW_INDEX]),
+        Point::method(ORDINARY_ROW, 0, 0xfd2f98, "Delete a standard list entry through its row interface"),
         Point::method(LIST_CLASS, GuiListBox::ENTRIES, 0x1530610, "list entries via row index"),
         Point::method(INDEX_CLASS, GuiListBox::ENTRIES, 0x9a920, "list row index entries"),
         Point::method(LIST_CLASS, 0x110, 0x1532680, "recompute list capacity"),

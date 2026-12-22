@@ -154,8 +154,8 @@ fn apply(m: &Memory, idler: usize, scene: &Scene, press: &Press) -> Result<Apply
     if !press.still_bound(m)? {
         return Ok(ApplyOutcome::Handled);
     }
-    if press.action.receiver_order().is_none() {
-        // Unmigrated page navigation has its own replay and receipts.
+    if press.action.receiver_order().is_none() || press.action.is_local_gui() {
+        // Local changes can require a fresh candidate walk immediately.
         let outcome = press.action.apply(m, idler, press.credential.press_stamp)?;
         if outcome == ApplyOutcome::Rebuild {
             scene.rebuild(m)?;

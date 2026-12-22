@@ -4,20 +4,13 @@ fn create(pass: &WidgetPass, list: usize, manager: usize, identity: Identity) ->
     let m = pass.m;
     let header = matches!(identity, Identity::Header(_));
     let template: &[u8] = if header { b"outliner_header_entry" } else { b"outliner_standard_entry" };
-    let entry = game_string::with_string(m, template, |name| -> Result<usize> {
-        let entry = game_heap::new(m, GuiListEntry::SIZE)?;
-        if entry == 0 {
-            return Err("cannot allocate outliner entry".into());
-        }
-        functions::LIST_ENTRY.call(m, [entry, manager, name])?;
-        Ok(entry)
-    })?;
-    let root = m.ptr(entry + GuiListEntry::WINDOW)?;
-    if root == 0 {
-        game_heap::delete(m, entry, GuiListEntry::SIZE)?;
-        return Err("missing outliner row template".into());
+    let row = lists::create(pass, manager, template)?;
+    let root = row.root.addr();
+    let entry = row.entry.addr();
+    if let Err(error) = functions::LIST_ADD.call(m, [list, entry, 0]) {
+        lists::destroy(m, entry);
+        return Err(error);
     }
-    functions::LIST_ADD.call(m, [list, entry, 0])?;
     let button = if header { 0 } else { pass.button(root, c"outliner_standard")?.map_or(0, |b| b.0) };
     Ok(Entry { native: entry, root, position: 0, identity, button, text: None, value: None, lifetime: world_executor().next_binding_lifetime(), action: None })
 }
@@ -66,24 +59,9 @@ struct Detached<'a> {
 impl Drop for Detached<'_> {
     fn drop(&mut self) {
         for row in self.rows.values() {
-            let interface = row.native + ENTRY_INTERFACE;
-            if let Ok(destroy) = self.m.vslot(interface, 0) {
-                let _ = self.m.call(destroy, &[interface, 1]);
-            }
+            lists::destroy(self.m, row.native);
         }
     }
-}
-
-// Detach frees the nodes, but the native buckets keep the windows alive.
-fn detach_native(pass: &WidgetPass, list: usize) -> Result<()> {
-    let m = pass.m;
-    let first = m.ptr(list + GuiListBox::ROWS)?;
-    for node in eu4_harmony_core_native::containers::chain(m, first, list::NEXT, 4096)? {
-        let interface = m.ptr(node)?;
-        pass.set(interface, HIDE_ENTRY, &[interface])?;
-    }
-    DETACH.call(m, [list])?;
-    pass.check()
 }
 
 fn resize(pass: &WidgetPass, owner: usize, list: usize, total: i32) -> Result<()> {
@@ -131,8 +109,7 @@ fn reconcile(
     let valid = || OWNED.load(Ordering::Acquire) == list && current();
     let pass = WidgetPass::new(m, &valid);
     if rebuild {
-        let scroll = m.ptr(list + SCROLLBAR)?;
-        let position = if scroll != 0 { Some(f32::from_bits(m.u32(scroll + SLIDER + VALUE)?)) } else { None };
+        let position = lists::scroll_position(m, list)?;
         let mut detached = Detached { m, rows: HashMap::new() };
         if same {
             // Our detach must bypass EMPTY's normal teardown behavior.
@@ -143,7 +120,7 @@ fn reconcile(
             HELD.take();
             detached.rows = display.entries.drain(..).map(|row| (row.identity, row)).collect();
         } else if !retire(m, list)? {
-            detach_native(&WidgetPass::new(m, &current), list)?;
+            lists::detach_native(&WidgetPass::new(m, &current), list)?;
         }
         OWNED.store(list, Ordering::Release);
         display = Display { list, root: Some(root), entries: Vec::with_capacity(wanted.len()) };
@@ -163,17 +140,7 @@ fn reconcile(
             total = total.wrapping_add(size[1]);
         }
         resize(&pass, owner, list, total)?;
-        if let Some(value) = position {
-            // Resize computes a new range. Restore only the value, allowing
-            // the native setter to clamp it and reposition the thumb.
-            let slider = scroll + SLIDER;
-            // SAFETY: CScrollbar's value interface takes the requested value
-            // in XMM1 and the notification flag in R9B. Layout follows here.
-            unsafe {
-                let set: unsafe extern "C" fn(usize, f32, usize, u8) = std::mem::transmute(m.vslot(slider, 0x38)?);
-                set(slider, value, 0, 0);
-            }
-        }
+        lists::restore_scroll(&pass, list, position)?;
         pass.set(list, GuiListBox::LAYOUT, &[list])?;
     }
     for (entry, want) in display.entries.iter_mut().zip(wanted) {

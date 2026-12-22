@@ -271,6 +271,9 @@ pub(super) fn post_command(
             NativeCommand::from_written(m, &written).ok()?
         }
         OrderedCommand::CustomButton(click) if click.from == player => NativeCommand::click_custom_button(m, &click).ok()?,
+        OrderedCommand::Domain { actor, command } if actor.is_none_or(valid) && !eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) => {
+            command.build(m, ctx, session, actor)?
+        }
         OrderedCommand::Written { actor, written } if actor.is_none_or(|a| a == player) => {
             NativeCommand::from_written(m, std::str::from_utf8(written.as_bytes()).ok()?).ok()?
         }

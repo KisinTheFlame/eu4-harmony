@@ -484,6 +484,11 @@ impl<'a> PublicationBuilder<'a> {
         key.validate_spec()?;
         match (&key.operation, &value) {
             (_, ResolvedDemand::Unavailable(_))
+            | (PureOperation::Development(_), ResolvedDemand::Development(_))
+            | (PureOperation::Governance(_), ResolvedDemand::Governance(_))
+            | (PureOperation::Foreign(_), ResolvedDemand::Foreign(_))
+            | (PureOperation::Internal(_), ResolvedDemand::Internal(_))
+            | (PureOperation::Mechanic(_), ResolvedDemand::Mechanic(_))
             | (PureOperation::WarTaxes, ResolvedDemand::WarTaxes(_))
             | (PureOperation::PureHover { .. }, ResolvedDemand::PureHover(_))
             | (PureOperation::Rule { .. }, ResolvedDemand::Rule(_)) => {}

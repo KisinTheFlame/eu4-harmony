@@ -4,6 +4,8 @@
 //! visibility, eligibility, and intended change still match may fire.
 mod decision;
 mod event;
+#[cfg(test)]
+mod panel_tests;
 pub(crate) use event::event_retirement_point;
 pub(super) use event::{clear_deferred_native_removals, clear_world_event_state, flush_deferred_native_removals, maintain_windows};
 mod queue;
@@ -126,6 +128,70 @@ struct Receiver {
     action: BoundAction,
 }
 
+/// A panel owns the button until it drops this registration. Replacing a
+/// button at the same address creates a fresh lifetime, even for the same order.
+#[must_use]
+pub struct PublishedReceiver {
+    _receiver: Receiver,
+}
+
+impl PublishedReceiver {
+    pub fn publish(host: HostWindowId, button: DisplayedObjectId, actor: Option<Tag>, command: panels::DomainCommand) -> Option<Self> {
+        Self::install(host, button, |binding| Target::Domain { binding, actor, command })
+    }
+
+    pub(super) fn local(host: HostWindowId, button: DisplayedObjectId, id: panels::local_actions::LocalActionId) -> Option<Self> {
+        Self::install(host, button, |binding| Target::LocalGui { binding, id })
+    }
+
+    fn install(host: HostWindowId, button: DisplayedObjectId, target: impl FnOnce(Binding) -> Target) -> Option<Self> {
+        if !panels::on_gui_thread() || host.is_null() || button.is_null() {
+            return None;
+        }
+        let binding = Binding::new(button, host, panels::ordered_root()?)?;
+        let action = BoundAction::new(target(binding));
+        let mut receivers = RECEIVERS.lock().unwrap();
+        if receivers.len() >= panels::local_actions::MAX_BUTTONS && !receivers.contains_key(&button) {
+            return None;
+        }
+        let old = receivers.insert(button, action.clone());
+        drop(receivers);
+        if let Some(old) = old {
+            world_executor().invalidate_binding(old.lifetime());
+        }
+        Some(Self { _receiver: Receiver { owner: button, action } })
+    }
+}
+
+impl Target {
+    fn panel_host(&self) -> Option<HostWindowId> {
+        match self {
+            Self::Domain { binding, .. } | Self::LocalGui { binding, .. } => Some(binding.host),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn panel_button_destroyed(button: DisplayedObjectId) {
+    let retired = {
+        let mut receivers = RECEIVERS.lock().unwrap();
+        if receivers.get(&button).and_then(|order| order.target.panel_host()).is_none() {
+            return;
+        }
+        receivers.remove(&button)
+    };
+    if let Some(order) = retired {
+        world_executor().invalidate_binding(order.lifetime());
+    }
+}
+
+pub(super) fn reset_panel_receivers() {
+    let retired: Vec<_> = RECEIVERS.lock().unwrap().extract_if(.., |_, order| order.target.panel_host().is_some()).collect();
+    for (_, order) in retired {
+        world_executor().invalidate_binding(order.lifetime());
+    }
+}
+
 impl Receiver {
     fn publish(owner: DisplayedObjectId, action: BoundAction) -> Self {
         RECEIVERS.lock().unwrap().insert(owner, action.clone());
@@ -195,13 +261,25 @@ impl BoundAction {
                 panels::current_page_action(m, DisplayedObjectId::from_addr(owner), *lifetime).filter(|order| *order == war_taxes_order(&snap, *lifetime))
             }
             Target::CustomButton { command, lifetime } => panels::scripted::current_receiver_order(m, DisplayedObjectId::from_addr(owner), *lifetime, command),
-            Target::Time { .. } | Target::Native(_) | Target::EventOption { .. } | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
+            Target::Domain { .. }
+            | Target::LocalGui { .. }
+            | Target::Time { .. }
+            | Target::Native(_)
+            | Target::EventOption { .. }
+            | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
         }
     }
 }
 
 impl PressCredential {
     pub fn valid_stamp(&self) -> bool {
+        // The executor validates the world epoch. Only the GUI knows whether
+        // the button was destroyed or rebound inside that epoch.
+        if let IntendedChange::NativePublished(order) = &self.intended {
+            if order.target.panel_host().is_some() && RECEIVERS.lock().unwrap().get(&self.object) != Some(order) {
+                return false;
+            }
+        }
         match self.press_stamp {
             Some(stamp) => world_executor().validate_press(stamp, self.lifetime),
             None => world_executor().active_context().is_none(),
@@ -272,9 +350,11 @@ impl From<BoundAction> for Action {
                 BindingScope::Scripted(panels::ScriptedHostScope { from: cmd.from, target_country: cmd.target_country, province: cmd.province }),
                 IntendedChange::ClickCustomButton { button_name: cmd.button_name.clone(), target_country: cmd.target_country, province: cmd.province },
             ),
-            Target::Time { binding, .. } => (binding.stamp.binding, BindingScope::NativeListener, IntendedChange::NativePublished(order.clone())),
+            Target::Domain { binding, actor: None, .. } | Target::LocalGui { binding, .. } | Target::Time { binding, .. } => {
+                (binding.stamp.binding, BindingScope::NativeListener, IntendedChange::NativePublished(order.clone()))
+            }
             Target::Native(queue::Order::Navigate(intent)) => (BindingLifetime::NONE, BindingScope::NativeListener, IntendedChange::Navigate(*intent)),
-            Target::Decision { binding, actor, .. } | Target::EventOption { binding, actor, .. } => {
+            Target::Domain { binding, actor: Some(actor), .. } | Target::Decision { binding, actor, .. } | Target::EventOption { binding, actor, .. } => {
                 (binding.stamp.binding, BindingScope::Actor { actor: *actor, sender: binding.sender }, IntendedChange::NativePublished(order.clone()))
             }
         };
@@ -318,6 +398,10 @@ impl Action {
         let mut action = Self::from(war_taxes_order(&snapshot, war_binding(host, owner, &snapshot)));
         action.host = host;
         Ok(Some(action))
+    }
+
+    pub fn is_local_gui(&self) -> bool {
+        matches!(self.receiver_order().map(|order| &order.target), Some(Target::LocalGui { .. }))
     }
 
     pub fn local(&self) -> bool {
@@ -449,6 +533,12 @@ impl Action {
             panels::apply(m, idler, intent, order.clone())?;
             return Ok(ApplyOutcome::Rebuild);
         }
+        if let Target::LocalGui { id, .. } = order.target {
+            if !press_stamp.is_some_and(|stamp| world_executor().validate_press(stamp, self.lifetime)) || !order.accepts_native(Some(order)) {
+                return Ok(ApplyOutcome::Handled);
+            }
+            return panels::local_actions::invoke(id, m, panels::IdlerId::from_addr(idler));
+        }
         let result = order.submit_serial(m, idler, press_stamp, serial);
         Ok(if result == Err(Refusal::Full) { ApplyOutcome::Full } else { ApplyOutcome::Handled })
     }
@@ -574,6 +664,51 @@ fn choice(host: HostWindowId, button: Option<DisplayedObjectId>, lookup: impl Fn
         order.submit_receiver(&m, credential.object, credential.press_stamp, 0);
     }
     true
+}
+
+/// Consume only the original admission. Neither a second signal nor a
+/// replacement at the same address can turn into a new click.
+pub fn consume_admitted_domain(host: HostWindowId, button: DisplayedObjectId) -> bool {
+    consume_panel(host, button, &hooked_memory())
+}
+
+fn consume_panel(host: HostWindowId, button: DisplayedObjectId, m: &Memory) -> bool {
+    if !panels::ordered_mode() || !panels::on_gui_thread() {
+        return false;
+    }
+    let admitted = admitted_signal(|order, c| order.target.panel_host() == Some(host) && c.host == host && c.object == button);
+    let press = match admitted {
+        ReceiverState::Standalone => return published(button).is_some_and(|order| order.target.panel_host() == Some(host)),
+        ReceiverState::Consumed => return true,
+        ReceiverState::Admitted(press) => press,
+    };
+    let Admission { order, credential } = *press;
+    if panels::ordered_root().is_none() || published(button).as_ref() != Some(&order) {
+        return true;
+    }
+    let action = Action::from(order.clone());
+    if action.still_bound(m, button.addr(), &credential) == Ok(true) {
+        if action.is_local_gui() {
+            if let Err(error) = action.apply(m, panels::gui_idler_addr(), credential.press_stamp) {
+                eu4_harmony_core_base::log_once!("drawing: local button failed: {error}");
+            }
+        } else {
+            order.submit_receiver(m, button, credential.press_stamp, 0);
+        }
+    }
+    true
+}
+
+pub(super) fn panel_signal(button: DisplayedObjectId) -> bool {
+    if !panels::on_gui_thread() || !panels::ordered_mode() {
+        return false;
+    }
+    let admitted = ADMITTED.with_borrow(|state| match state {
+        ReceiverState::Admitted(press) if press.credential.object == button => press.order.target.panel_host(),
+        _ => None,
+    });
+    let host = admitted.or_else(|| RECEIVERS.lock().unwrap().get(&button)?.target.panel_host());
+    host.is_some_and(|host| consume_admitted_domain(host, button))
 }
 
 fn take_decision(row: HostWindowId) -> bool {

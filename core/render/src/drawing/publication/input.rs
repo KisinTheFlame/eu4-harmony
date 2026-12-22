@@ -74,6 +74,10 @@ impl SpeedStepDirection {
 /// `CCommand*` instance its own 1:1 [`Ticket`] lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
+    Domain {
+        actor: Option<Tag>,
+        command: DomainCommand,
+    },
     Outliner {
         actor: Tag,
         key: OutlinerRowKey,

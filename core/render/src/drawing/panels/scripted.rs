@@ -544,6 +544,8 @@ pub fn scripted_control_destroyed(control: DisplayedObjectId) {
     if control.is_null() {
         return;
     }
+    super::actions::panel_button_destroyed(control);
+    super::tooltips::retire_element(control);
     let owner = SCRIPTED_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&control);
     let bound = LIVE_CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).remove(&control);
     // A replacement can have exactly the same address and definition. Retire
@@ -601,6 +603,7 @@ pub fn scripted_window_destroyed(host_window: HostWindowId) {
         true
     });
     for host in removed {
+        super::tooltips::retire_host(host);
         super::scene::bindings::retire(host);
         demand::remove(host);
         crate::drawing::actions::war_host_destroyed(host);

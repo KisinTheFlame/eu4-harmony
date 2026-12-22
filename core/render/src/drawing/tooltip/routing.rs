@@ -355,19 +355,21 @@ replace_hook! {
     }
 }
 
-fn tooltip(content: HoverContent) -> TooltipContent {
-    TooltipContent {
-        main: content.main.into_bytes(),
-        delayed: content.delayed.into_bytes(),
-        flags: content.flags.to_raw(),
-        position: crate::input::GuiPos::new(0, 0),
+impl From<HoverContent> for TooltipContent {
+    fn from(content: HoverContent) -> Self {
+        Self {
+            main: content.main.into_bytes(),
+            delayed: content.delayed.into_bytes(),
+            flags: content.flags.to_raw(),
+            position: crate::input::GuiPos::new(0, 0),
+        }
     }
 }
 
 pub(super) fn war_taxes() -> Option<TooltipContent> {
     panels::record_war_taxes_replacement();
     let snap = panels::active_war_taxes_snapshot()?;
-    Some(tooltip(HoverContent::new(snap.main_tooltip, snap.delayed_tooltip)))
+    Some(HoverContent::new(snap.main_tooltip, snap.delayed_tooltip).into())
 }
 
 /// A pending script must not fall through to a retained native provider.
@@ -388,7 +390,7 @@ fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>
     if content.is_empty() && read_element_shortcut_key(m, hit)?.is_empty() {
         return Ok(SnapshotHover::Dismiss);
     }
-    Ok(SnapshotHover::Ready(tooltip(content)))
+    Ok(SnapshotHover::Ready(content.into()))
 }
 
 /// L1 can submit only for a projected scripted element or a confirmed
@@ -397,6 +399,10 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
     let changed = coordinator::leave_unless(hit);
     if panels::economy_war_taxes_button(m, hit)?.is_some() {
         return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
+    }
+    if let Some(content) = panels::tooltips::lookup(hit) {
+        coordinator::leave_hover();
+        return Ok(SnapshotHover::Ready(content));
     }
     let current = if let Some(bound) = scripted::bound_scripted_control(hit) {
         if !bound.visible {

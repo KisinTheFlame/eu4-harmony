@@ -1,18 +1,27 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
+mod development;
 pub mod economy;
+mod foreign;
+mod governance;
 mod inputs;
+mod internal;
+mod mechanics;
 pub use inputs::{Admission, GuiInputs};
+pub mod lists;
+pub mod local_actions;
 pub(super) mod map_prompts;
 pub(super) mod outliner;
+pub mod page_demand;
 mod pass;
 mod projection;
 mod scene;
 pub mod scripted;
 pub mod sliders;
+pub mod tooltips;
 pub(super) mod topbar;
 pub mod types;
-pub(super) mod widgets;
+pub mod widgets;
 
 #[cfg(test)]
 mod tests;
@@ -61,8 +70,8 @@ pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order:
 }
 
 pub use actions::{
-    active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange, PressCredential,
-    TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
+    active_war_taxes_snapshot, consume_admitted_domain, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange,
+    PressCredential, PublishedReceiver, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
@@ -167,7 +176,13 @@ pub(super) fn points() -> Vec<Point> {
     ];
     points.extend(super::interaction::map_points());
     points.extend(map_prompts::points());
+    points.extend(lists::points());
     points.extend(outliner::points());
+    points.extend(development::points());
+    points.extend(governance::points());
+    points.extend(foreign::points());
+    points.extend(internal::points());
+    points.extend(mechanics::points());
     points.extend(economy::points());
     points.extend(topbar::points());
     points.extend(sliders::points());
@@ -377,6 +392,14 @@ pub(in crate::drawing) fn on_world_reset() {
     pass::reset();
     reset();
     super::tooltip::reset();
+    development::reset();
+    governance::reset();
+    foreign::reset();
+    internal::reset();
+    mechanics::reset();
+    local_actions::reset();
+    actions::reset_panel_receivers();
+    tooltips::reset();
     scripted::reset();
 }
 

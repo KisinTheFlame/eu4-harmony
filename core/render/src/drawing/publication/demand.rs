@@ -1,6 +1,6 @@
 use super::*;
 use eu4_harmony_core_world::scripted_gui::ScriptedTreeError;
-use eu4_harmony_core_world::Tag;
+use eu4_harmony_core_world::{domain, Tag};
 use std::sync::Arc;
 /// Maximum number of active pure-read `(scope, operation)` demand entries kept
 /// across bindings at once.
@@ -186,6 +186,11 @@ impl std::hash::Hash for DemandScope {
 /// Pure read operation requested for a [`DemandScope`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PureOperation {
+    Development(domain::development::Query),
+    Governance(domain::governance::Query),
+    Foreign(domain::foreign::Query),
+    Internal(domain::internal::Query),
+    Mechanic(domain::mechanics::Query),
     WarTaxes,
     Relations {
         target: Tag,
@@ -206,38 +211,32 @@ pub enum PureOperation {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PureOperationKey<'a> {
-    tag_kind: u8,
-    target_tag: u64,
-    spec: Option<&'a ScriptedWindowTreeSpec>,
-    hover_route: Option<HoverRoute>,
-    hover_hit: Option<&'a HoverHitTarget>,
-    modifiers: Option<(bool, bool, bool)>,
-    name: Option<&'a ContentKey>,
+enum PureOperationKey<'a> {
+    WarTaxes,
+    Relations(u64),
+    CustomGuiWindow(&'a ScriptedWindowTreeSpec),
+    PureHover(HoverRoute, &'a HoverHitTarget, bool, bool, bool),
+    Rule(&'a ContentKey),
+    Development(&'a domain::development::Query),
+    Governance(&'a domain::governance::Query),
+    Foreign(&'a domain::foreign::Query),
+    Internal(&'a domain::internal::Query),
+    Mechanic(&'a domain::mechanics::Query),
 }
 
 impl PureOperation {
     fn ord_key(&self) -> PureOperationKey<'_> {
         match self {
-            Self::WarTaxes => PureOperationKey { tag_kind: 0, target_tag: 0, spec: None, hover_route: None, hover_hit: None, modifiers: None, name: None },
-            Self::Relations { target } => {
-                PureOperationKey { tag_kind: 1, target_tag: target.0, spec: None, hover_route: None, hover_hit: None, modifiers: None, name: None }
-            }
-            Self::CustomGuiWindow { spec } => {
-                PureOperationKey { tag_kind: 2, target_tag: 0, spec: Some(spec.as_ref()), hover_route: None, hover_hit: None, modifiers: None, name: None }
-            }
-            Self::PureHover { route, hit, modifiers } => PureOperationKey {
-                tag_kind: 3,
-                target_tag: 0,
-                spec: None,
-                hover_route: Some(*route),
-                hover_hit: Some(hit),
-                modifiers: Some((modifiers.shift, modifiers.ctrl, modifiers.alt)),
-                name: None,
-            },
-            Self::Rule { key } => {
-                PureOperationKey { tag_kind: 4, target_tag: 0, spec: None, hover_route: None, hover_hit: None, modifiers: None, name: Some(key) }
-            }
+            Self::WarTaxes => PureOperationKey::WarTaxes,
+            Self::Relations { target } => PureOperationKey::Relations(target.0),
+            Self::CustomGuiWindow { spec } => PureOperationKey::CustomGuiWindow(spec),
+            Self::PureHover { route, hit, modifiers } => PureOperationKey::PureHover(*route, hit, modifiers.shift, modifiers.ctrl, modifiers.alt),
+            Self::Rule { key } => PureOperationKey::Rule(key),
+            Self::Development(query) => PureOperationKey::Development(query),
+            Self::Governance(query) => PureOperationKey::Governance(query),
+            Self::Foreign(query) => PureOperationKey::Foreign(query),
+            Self::Internal(query) => PureOperationKey::Internal(query),
+            Self::Mechanic(query) => PureOperationKey::Mechanic(query),
         }
     }
 }
@@ -403,6 +402,11 @@ impl From<CapacityError> for DemandWriteError {
 /// Resolved pure-read payload stored inside a [`Publication`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedDemand {
+    Development(Box<domain::development::Snapshot>),
+    Governance(Box<domain::governance::Snapshot>),
+    Foreign(Box<domain::foreign::Snapshot>),
+    Internal(Box<domain::internal::Snapshot>),
+    Mechanic(Box<domain::mechanics::Snapshot>),
     Unavailable(DemandUnavailable),
     /// Resolved war taxes state, or `None` when observe mode currently has no
     /// country in view (allowing the pure demand to settle cleanly without
@@ -422,6 +426,11 @@ impl ResolvedDemand {
             Self::Relations(v) => v.variable_bytes(),
             Self::CustomGuiWindow(v) => v.variable_bytes(),
             Self::PureHover(v) => v.variable_bytes(),
+            Self::Development(snap) => size_of::<domain::development::Snapshot>() + snap.variable_bytes(),
+            Self::Governance(snap) => size_of::<domain::governance::Snapshot>() + snap.variable_bytes(),
+            Self::Foreign(snap) => size_of::<domain::foreign::Snapshot>() + snap.variable_bytes(),
+            Self::Internal(snap) => size_of::<domain::internal::Snapshot>() + snap.variable_bytes(),
+            Self::Mechanic(snap) => size_of::<domain::mechanics::Snapshot>() + snap.variable_bytes(),
             Self::Rule(v) => v.variable_bytes(),
         }
     }
@@ -506,6 +515,11 @@ impl DemandKey {
         };
         scope
             + match &self.operation {
+                PureOperation::Development(query) => query.variable_bytes(),
+                PureOperation::Governance(query) => query.variable_bytes(),
+                PureOperation::Foreign(query) => query.variable_bytes(),
+                PureOperation::Internal(query) => query.variable_bytes(),
+                PureOperation::Mechanic(query) => query.variable_bytes(),
                 PureOperation::Rule { key } => key.as_bytes().len(),
                 PureOperation::CustomGuiWindow { spec } => tree(spec),
                 PureOperation::PureHover { hit, .. } => match hit {

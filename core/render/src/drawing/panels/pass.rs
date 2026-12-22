@@ -84,6 +84,16 @@ pub(super) fn idler() -> usize {
     LAST_KNOWN_IDLER.get()
 }
 
+pub(super) fn display_sequence() -> Option<PublicationSeq> {
+    if !on_gui_thread() {
+        return None;
+    }
+    if DEPTH.get() != 0 {
+        return with_active_lease(|lease| lease.sequence());
+    }
+    LAST_PROJECTED_ROOT.get()?.same_context(&ordered_root()?).then(|| LAST_PROJECTED_SEQ.get()).flatten()
+}
+
 #[cfg(test)]
 pub(super) fn projected_sequence() -> Option<PublicationSeq> {
     LAST_PROJECTED_SEQ.get()
