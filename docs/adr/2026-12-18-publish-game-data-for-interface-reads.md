@@ -9,9 +9,9 @@ except that no world loans remain. The change concerns who supplies the inputs t
 the interface. The sections below keep the design's reasoning and its
 description of the code before the change ("At `4fcd922a`", "Today").
 
-At `4fcd922a`, [Refresh](../../core/render/src/drawing/ui/refresh.rs)
-checks exclusive access so [page reads](../../core/render/src/drawing/ui/data.rs)
-can borrow native indexes. [The scheduler](../../core/render/src/drawing/schedule.rs)
+At `4fcd922a`, the [refresh scope](../game/interface/frame-lifecycle.md#page-values-during-a-native-refresh)
+in `core/render/src/drawing/ui/refresh.rs` checks exclusive access so page
+reads in `ui/data.rs` can borrow native indexes. [The scheduler](../../core/render/src/drawing/schedule.rs)
 still takes a world loan for a native pass during a day. Ordinary paused
 frames run inline. A [prepared frame](../../core/render/src/drawing/staged/publication.rs)
 can serve many camera positions, but contains live bindings. None of

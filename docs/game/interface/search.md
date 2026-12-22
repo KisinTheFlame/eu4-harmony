@@ -1,6 +1,6 @@
 # Search and filter boxes
 
-Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. The game paths below come from static decompilation and disassembly of `eu4.exe`. Search dependency points live in `core/text/src/unicode/search.rs` and the corresponding page adapters under `core/render/src/drawing/ui/`.
+Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. The game paths below come from static decompilation and disassembly of `eu4.exe`. Search dependency points live in `core/text/src/unicode/search.rs` and the corresponding page adapters under `core/render/src/drawing/panels/`.
 
 ## 1. Shared text helpers
 
@@ -88,4 +88,4 @@ The predicate returns true to omit a candidate. It resolves the player or [count
 
 With no boxes checked, every candidate passes the group test. Otherwise at least one checked group must match. At `0x119888f` the game finds `ledger_text_filter` in the window at ledger `+0x38`. It copies the edit text up to its first NUL and lowercases it. A nonempty query searches the lowercased country name from `0x2892a0` with all three flags clear. Neither string undergoes accent folding.
 
-During a [scheduled refresh](frame-lifecycle.md#page-values-during-a-native-refresh) [Harmony](../../../core/render/src/drawing/ui/ledger.rs) reads the boxes and edit text on the first non-viewer candidate, collects the [selected groups](../../../core/render/src/drawing/ui/ledger/rows.rs) once and requests opinion and name values only where they can change the answer. The two province walks reuse decisions for the same owner within the call. Every builder retains its own discovery checks, order, list writes and side effects. A new enumeration, a revoked refresh or a failed read discards the previous filter. The game's original path retains the same pinyin fallback.
+The [ledger reader](../../../core/world/src/domain/builders/ledger.rs) publishes country names and group membership with the rows. During the [interface pass](frame-lifecycle.md#page-values-during-a-native-refresh), the [ledger window](../../../core/render/src/drawing/panels/builders/ledger.rs) applies the selected groups and search text to those values. The viewer always passes. Other countries must match at least one selected group when any are selected, and must match the search when it is active. Simplified Chinese enables pinyin matching.

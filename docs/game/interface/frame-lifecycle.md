@@ -214,10 +214,19 @@ The reader of that last vector is unidentified. The writes establish effects on 
 
 ## Page values during a native refresh
 
+The [publication pass](../../../core/render/src/drawing/panels/pass.rs)
+now projects [page values](../../../core/render/src/drawing/panels/projection.rs)
+from the active publication. The simulation resolves page demands while
+[capturing that publication](../../../core/render/src/drawing/sim_loop/capture.rs).
+
+### Earlier sampling at `4fcd922a`
+
+The following describes the former `core/render/src/drawing/ui.rs` path.
+
 The OS main thread samples [government cultures](government-cultures.md),
 [diplomatic opinions](diplomatic-opinions.md) and the [ledger country
 filter](search.md) during the game's own refresh. The [scheduler](../../../core/render/src/drawing/schedule.rs)
-can enter [UI sampling](../../../core/render/src/drawing/ui.rs) only after
+can enter UI sampling only after
 accepting a normal turn and taking the presentation lock. A display turn
 cannot start a sample, even if simulation finishes while the main thread
 holds the lock. The sole exception before the first pass is the
@@ -231,8 +240,7 @@ from the publication as soon as it opens, and the idler reconciles the
 page's state with the game's own refresh in the next normal turn without
 repeating the player's input.
 
-Each [refresh](../../../core/render/src/drawing/ui/refresh.rs) borrows the
-current world's [indexes](../../../core/render/src/drawing/ui/data.rs).
+Each refresh in `ui/refresh.rs` borrows the current world's indexes through `ui/data.rs`.
 Active country order determines row assignment. A tag indexes the country
 manager's separate table. Province IDs index the current contiguous
 province array. Starting another walk retires its predecessor, even if
