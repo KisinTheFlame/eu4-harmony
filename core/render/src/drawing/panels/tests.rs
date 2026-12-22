@@ -403,7 +403,7 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
         }
     }
     // Include the country pages, mechanic windows and their direct callbacks.
-    assert_eq!(replacements, 167);
+    assert_eq!(replacements, 168);
     assert_eq!(observed, 4);
     assert_eq!(scripted_window_replacements(), 0);
     assert_eq!(war_taxes_projection_replacements(), 0);

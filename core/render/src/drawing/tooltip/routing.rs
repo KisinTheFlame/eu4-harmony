@@ -26,7 +26,6 @@ pub(super) const SHORTCUT_CLASSES: [usize; 5] = [classes::BUTTON, 0x1d99fc8, 0x1
 const FORMAT_KEY_MODIFIERS: GameFunction<2> = GameFunction::at(0x1560190);
 const COUNTRY_VIEW_HOVER_SITE: usize = 0xb7d23b;
 const PLAYER_FALLBACK_HOVER_SITE: usize = 0xb7f53c;
-const MISSIONS_HOVER_FN: usize = 0xfc4fc0;
 const STATE_PROVINCE: usize = 0x134b328;
 const STATE_PLAYER: usize = 0x134b3d7;
 
@@ -51,11 +50,6 @@ pub(super) fn points() -> Vec<Point> {
             PLAYER_FALLBACK_HOVER_SITE,
             "4c 8b 8d 70 02 00 00 4c 8b 00 48 8b d6 48 8d 4d d0 e8 7e c1 91 00",
             "non-country_view general player scripted hover fallback",
-        ),
-        Point::keep(
-            MISSIONS_HOVER_FN,
-            "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55",
-            "countrymissionsview hover checks mission entries before window script",
         ),
     ];
     // The native GUI catalogue already verifies the base button method.
@@ -224,6 +218,10 @@ fn window_handled(hit: DisplayedObjectId) -> bool {
     WINDOW_HANDLED.get() == Some((NATIVE_TOOLTIP_PASS_SEQ.get(), hit))
 }
 
+pub(in crate::drawing) fn host_window_hover(m: &Memory, window: HostWindowId, out: usize, hit: DisplayedObjectId, scope: ScriptedHostScope) -> Result<bool> {
+    window_hover(m, window, out, hit, scope, false)
+}
+
 fn window_hover(m: &Memory, window: HostWindowId, out: usize, hit: DisplayedObjectId, scope: ScriptedHostScope, state_window: bool) -> Result<bool> {
     let Some(mut control) = scripted::scripted_control_at(m, window, hit)? else {
         // Vanilla asks about ordinary controls too. A same-named script
@@ -364,7 +362,7 @@ impl From<HoverContent> for TooltipContent {
     }
 }
 
-pub(super) fn war_taxes() -> Option<TooltipContent> {
+pub(in crate::drawing) fn war_taxes() -> Option<TooltipContent> {
     panels::record_war_taxes_replacement();
     let snap = panels::active_war_taxes_snapshot()?;
     Some(HoverContent::new(snap.main_tooltip, snap.delayed_tooltip).into())

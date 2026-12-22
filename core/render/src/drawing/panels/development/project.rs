@@ -142,8 +142,11 @@ impl<'a, 'm> Projection<'a, 'm> {
         Ok(())
     }
     fn tip(&mut self, at: usize, text: &GameText) {
-        if !text.is_empty() {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(text.clone(), GameText::empty()));
+        self.tip_full(at, text, &GameText::empty());
+    }
+    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
+        if !main.is_empty() || !delayed.is_empty() {
+            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
         }
     }
     fn label(&mut self, root: usize, name: &CStr, text: &GameText, tip: &GameText) -> Result<()> {
@@ -244,10 +247,16 @@ impl<'a, 'm> Projection<'a, 'm> {
         ] {
             self.value(root, name, value)?;
         }
-        self.label(root, c"inflation_info", &b.inflation, &b.inflation_tooltip)?;
-        self.icon(root, c"inflation_dev_icon", Some(b.inflation_trend), &b.inflation_tooltip)?;
+        if let Some(field) = self.w.label(root, c"inflation_info")? {
+            self.w.text(field, b.inflation.as_bytes())?;
+            self.tip_full(field.0, &b.inflation_tooltip, &b.inflation_delayed);
+        }
+        if let Some(icon) = self.w.icon(root, c"inflation_dev_icon")? {
+            self.w.frame(FrameTarget::Icon(icon), b.inflation_trend)?;
+            self.tip_full(icon.0, &b.inflation_tooltip, &b.inflation_delayed);
+        }
         if let Some(icon) = self.w.icon(root, c"inflation_linechart")? {
-            self.tip(icon.0, &b.inflation_tooltip);
+            self.tip_full(icon.0, &b.inflation_tooltip, &b.inflation_delayed);
             if self.state.chart.as_ref().is_none_or(|(id, samples)| *id != icon.0 || *samples != b.inflation_history) {
                 chart::show(self.w, icon.0, &b.inflation_history)?;
                 self.state.chart = Some((icon.0, b.inflation_history.clone()));

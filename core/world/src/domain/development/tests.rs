@@ -127,6 +127,7 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         loan_size: one(),
         inflation: one(),
         inflation_tooltip: one(),
+        inflation_delayed: one(),
         inflation_history: vec![1, 2],
         inflation_trend: 1,
         development: one(),
@@ -143,5 +144,5 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         repay_all: offer(),
         loans: vec![loan],
     };
-    assert_eq!(Snapshot::Economy(Box::new(budget)).variable_bytes(), size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 12 + 12 + 6 + 4 + 9);
+    assert_eq!(Snapshot::Economy(Box::new(budget)).variable_bytes(), size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 12 + 12 + 6 + 4 + 10);
 }

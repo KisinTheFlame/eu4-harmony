@@ -16,7 +16,7 @@ const REQUIRED: usize = 0xe0;
 const PENALTY: usize = 8;
 const NAME: GameFunction<2> = GameFunction::at(0xb701f0);
 const INNOVATION: usize = 0x2438;
-const INNOVATION_ACTIVE: usize = 0x233ff38;
+pub(super) const INNOVATION_ACTIVE: usize = 0x233ff38;
 const DISABLED: usize = 0x233fed6;
 const KEY: usize = 0x10;
 // The database getter initializes on first use. Read only the installed static object.

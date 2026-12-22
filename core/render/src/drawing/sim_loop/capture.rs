@@ -385,29 +385,32 @@ pub(super) fn populate_publication(
     }
     for key in queries {
         use ResolvedDemand::Unavailable;
-        let failed = Unavailable(DemandUnavailable::EvaluationFailed);
+        let failed = |e| {
+            log_once!("publication: demand {:?} failed: {e:?}", key.operation);
+            Unavailable(DemandUnavailable::EvaluationFailed)
+        };
         let resolved = match &key.operation {
-            PureOperation::Development(q) => domain::development::evaluate(m, ctx, q).map(|s| ResolvedDemand::Development(Box::new(s))).unwrap_or(failed),
-            PureOperation::Governance(q) => domain::governance::evaluate(m, ctx, q).map(|s| ResolvedDemand::Governance(Box::new(s))).unwrap_or(failed),
-            PureOperation::Foreign(q) => domain::foreign::evaluate(m, ctx, q).map(|s| ResolvedDemand::Foreign(Box::new(s))).unwrap_or(failed),
-            PureOperation::Internal(q) => domain::internal::evaluate(m, ctx, q).map(|s| ResolvedDemand::Internal(Box::new(s))).unwrap_or(failed),
-            PureOperation::Mechanic(q) => domain::mechanics::evaluate(m, ctx, q).map(|s| ResolvedDemand::Mechanic(Box::new(s))).unwrap_or(failed),
+            PureOperation::Development(q) => domain::development::evaluate(m, ctx, q).map(|s| ResolvedDemand::Development(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Governance(q) => domain::governance::evaluate(m, ctx, q).map(|s| ResolvedDemand::Governance(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Foreign(q) => domain::foreign::evaluate(m, ctx, q).map(|s| ResolvedDemand::Foreign(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Internal(q) => domain::internal::evaluate(m, ctx, q).map(|s| ResolvedDemand::Internal(Box::new(s))).unwrap_or_else(failed),
+            PureOperation::Mechanic(q) => domain::mechanics::evaluate(m, ctx, q).map(|s| ResolvedDemand::Mechanic(Box::new(s))).unwrap_or_else(failed),
             PureOperation::WarTaxes => {
                 if war_taxes.is_some() {
                     ResolvedDemand::WarTaxes(war_taxes.clone())
                 } else {
-                    failed
+                    Unavailable(DemandUnavailable::EvaluationFailed)
                 }
             }
             PureOperation::CustomGuiWindow { spec } => match key.scope {
                 DemandScope::HostWindow { scope, .. } => {
-                    scripted_gui::evaluate_window_tree(m, scope, spec).map(ResolvedDemand::CustomGuiWindow).unwrap_or(failed)
+                    scripted_gui::evaluate_window_tree(m, scope, spec).map(ResolvedDemand::CustomGuiWindow).unwrap_or_else(failed)
                 }
                 _ => Unavailable(DemandUnavailable::MissingTarget),
             },
             PureOperation::PureHover { route, hit, .. } => ResolvedDemand::PureHover(evaluate_hover_route(m, ctx, &key.scope, *route, hit)),
             PureOperation::Relations { target } if target.normal() && active_order.contains(target) => {
-                relations(m, ctx, &active_order, provinces, *target).map(ResolvedDemand::Relations).unwrap_or(failed)
+                relations(m, ctx, &active_order, provinces, *target).map(ResolvedDemand::Relations).unwrap_or_else(failed)
             }
             PureOperation::Relations { .. } => Unavailable(DemandUnavailable::MissingTarget),
             PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),

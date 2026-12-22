@@ -3,35 +3,24 @@
 use super::*;
 use eu4_harmony_core_native::hooked_memory;
 
-// The published hover route supplies the text. A direct native fallback must
-// still construct both strings in the caller's result buffer, even on a miss.
+// The published hover route supplies the text, falling back to scripted
+// window controls before returning an initialized empty result.
 macro_rules! hover {
-    ($name:ident) => {
+    ($name:ident, $scope:expr) => {
         replace_hook! {
             $name(ctx) => {
                 if !panels::uses_ordered_inputs() { return Replace::Original }
-                ctx.rax = panels::tooltips::empty(ctx.rdx);
+                ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, $scope);
                 Replace::Return
             }
         }
     };
 }
-hover!(RELIGION_HOVER);
-hover!(DECISIONS_HOVER);
-hover!(STABILITY_HOVER);
-hover!(MILITARY_HOVER);
-
-// Mission hover inlines the same constructor. Return its initialized local
-// before it tries the mission-only tooltip interface at entry + 0x18.
-mid_hook! {
-    MISSIONS_HOVER(ctx) -> Native = 0xfc5024, Finish = 0xfc5343 => {
-        if !panels::uses_ordered_inputs() {
-            ctx.rax = hooked_memory().ptr(ctx.rcx + super::grid::GRID).unwrap_or(0);
-            return Exit::Native;
-        }
-        Exit::Finish
-    }
-}
+hover!(RELIGION_HOVER, None);
+hover!(MISSIONS_HOVER, Some((panels::scripted::MISSIONS_FROM_COUNTRY, panels::scripted::MISSIONS_TARGET_COUNTRY)));
+hover!(DECISIONS_HOVER, None);
+hover!(STABILITY_HOVER, None);
+hover!(MILITARY_HOVER, None);
 
 const SHOW: usize = 0x40;
 const REOPEN: usize = 0x280;
@@ -87,8 +76,14 @@ intercept!(MILITARY_REFRESH, refresh);
 intercept!(MILITARY_UPDATE, refresh);
 intercept!(OPEN_RELIGION, |page| root_operation(page, SHOW));
 intercept!(REOPEN_RELIGION, |page| root_operation(page, REOPEN));
-intercept!(OPEN_MISSIONS, |page| root_operation(page, SHOW));
-intercept!(REOPEN_MISSIONS, |page| root_operation(page, REOPEN));
+intercept!(OPEN_MISSIONS, |page| {
+    root_operation(page, SHOW);
+    super::reset_missions_page(page);
+});
+intercept!(REOPEN_MISSIONS, |page| {
+    root_operation(page, REOPEN);
+    super::reset_missions_page(page);
+});
 intercept!(OPEN_STABILITY, |page| root_operation(page, SHOW));
 intercept!(REOPEN_STABILITY, |page| root_operation(page, REOPEN));
 // Religion close otherwise rebuilds the missionary candidates. Mission
@@ -97,7 +92,7 @@ intercept!(CLOSE_RELIGION, |page| root_operation(page, HIDE));
 intercept!(DISMISS_RELIGION, |page| root_operation(page, DISMISS));
 intercept!(CLOSE_MISSIONS, |page| root_operation(page, HIDE));
 intercept!(DISASTERS, refresh);
-intercept!(RESET_TREE, |_| panels::pass::invalidate_projection());
+intercept!(RESET_TREE, super::reset_missions_page);
 intercept!(REBUILD_TREE, refresh);
 intercept!(COUNTRIES, refresh);
 intercept!(CONNECTORS, refresh);
@@ -109,9 +104,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0xfc54c0, "40 53 48 83 ec 20 48 8b d9", "Close the published mission tree", &CLOSE_MISSIONS),
         Point::keep(0xfc54c9, "48 8b 89 a0 00 00 00 48 8b 01 ff 50 48", "Hide the mission page root").uses(&[HIDE]),
         Point::keep(0xfee1b5, "48 8b 8b a0 00 00 00 b2 01 48 8b 01 48 83 c4 20 5b 48 ff a0 90 02 00 00", "Dismiss the religion page root").uses(&[DISMISS]),
-        Point::mid_hook(0xfc501d, "48 8b 81 90 01 00 00", "Use published mission hover content", &MISSIONS_HOVER).uses(&[super::grid::GRID]),
-        Point::keep(0xfc5024, "4c 8b b8 98 01 00 00", "Read the end of the native mission grid"),
-        Point::keep(0xfc5343, "0f 28 45 e7 0f 11 03 0f 28 4d f7 0f 11 4b 10", "Return the initialized mission tooltip"),
+        Point::replace_hook(0xfc4fc0, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Use published mission hover content", &MISSIONS_HOVER),
+        Point::method(PAGES[1].class, 0x60, 0xfc4fc0, "Country page hover"),
         Point::replace_hook(0xfee1d0, "48 89 5c 24 18 48 89 54 24 10 55 56 57", "Use published religion hover content", &RELIGION_HOVER),
         Point::replace_hook(0xfce800, "48 89 5c 24 10 55 56 57 41 54 41 55", "Use published decisions hover content", &DECISIONS_HOVER),
         Point::replace_hook(0xf8a4d0, "48 89 5c 24 18 48 89 54 24 10 55 56 57", "Use published stability hover content", &STABILITY_HOVER),

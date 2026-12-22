@@ -24,6 +24,7 @@ const LIMIT: usize = 4096;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::method(classes::WINDOW, FIND_SMOOTH, 0x1548490, "smooth list lookup"),
+        Point::keep(0x158310c, "48 8d 05 bd 36 81 00 48 89 06", "smooth list class").uses(&[SMOOTH]),
         Point::method(SMOOTH, GuiListBox::ADD, SMOOTH_ADD.rva(), "add smooth row"),
         Point::method(SMOOTH, GuiListBox::CLEAR, SMOOTH_CLEAR.rva(), "clear smooth rows"),
         Point::method(SMOOTH_ROW, 0, 0x1582be0, "destroy smooth row"),

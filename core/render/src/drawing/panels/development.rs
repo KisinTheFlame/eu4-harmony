@@ -448,7 +448,7 @@ macro_rules! hover_hook {
                 if !super::uses_ordered_inputs() {
                     return Replace::Original;
                 }
-                ctx.rax = super::tooltips::empty(ctx.rdx);
+                ctx.rax = super::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, None);
                 Replace::Return
             }
         }

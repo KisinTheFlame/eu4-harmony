@@ -3,7 +3,7 @@
 //! registration and layout, without following the world singleton.
 use super::*;
 use eu4_harmony_core_native::{
-    game_string, hooked_memory,
+    hooked_memory,
     objects::{
         campaign::globals::WORLD,
         gui::{classes, functions},
@@ -136,36 +136,16 @@ content!(ADVISOR_POOL, COURT_VALUES, COURT_CONTROLS, GOV_VALUES, GOV_CONTROLS, E
 
 // +0x60 is an aggregate return, not an existing pair of live strings.
 // A miss must still construct the empty result expected by the caller.
-fn hover(out: usize, hit: usize) {
-    let m = hooked_memory();
-    let tip = tooltips::lookup(DisplayedObjectId::from_addr(hit));
-    let mut buf = [0u8; 0x4c];
-    let empty = game_string::empty();
-    for offset in [0, game_string::OBJECT] {
-        for (i, word) in empty.iter().enumerate() {
-            let index = offset + i * 8;
-            buf[index..index + 8].copy_from_slice(&word.to_ne_bytes());
-        }
-    }
-    buf[0x40..0x44].copy_from_slice(&tip.as_ref().map_or([1, 0, 0, 1], |t| t.flags));
-    if m.write(out, &buf).is_ok() {
-        if let Some(tip) = tip {
-            let _ = game_string::append_checked(&m, out, &tip.main);
-            let _ = game_string::append_checked(&m, out + game_string::OBJECT, &tip.delayed);
-        }
-    }
-}
 macro_rules! provider {
-    ($($hook:ident),*) => {$(
+    ($(($hook:ident, $root:expr)),+ $(,)?) => {$(
         replace_hook! { $hook(ctx) => {
             if !panels::uses_ordered_inputs() { return Replace::Original }
-            hover(ctx.rdx, ctx.r8);
-            ctx.rax = ctx.rdx;
+            ctx.rax = tooltips::owner_hover(ctx.rcx, $root, ctx.rdx, ctx.r8, None);
             Replace::Return
         }}
-    )*};
+    )+};
 }
-provider!(COURT_HOVER, GOV_HOVER, ESTATE_HOVER, PRIVILEGE_HOVER);
+provider!((COURT_HOVER, panels::ROOT), (GOV_HOVER, panels::ROOT), (ESTATE_HOVER, panels::ROOT), (PRIVILEGE_HOVER, PICKER_ROOT));
 
 // A signal may arrive before demand resolution or after the published
 // receiver has been retired. Child windows also get native refreshes.

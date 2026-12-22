@@ -99,6 +99,19 @@ fn project(m: &Memory, host: HostWindowId, entry: &DemandHandle, lease: &Publica
     Ok(Outcome::Projected { changed })
 }
 
+pub(in crate::drawing) fn prepare_scope(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) {
+    match request(m, host, scope) {
+        Ok(Some(_)) => expire_bindings(host),
+        result => {
+            if let Err(error) = result {
+                log_once!("drawing: scripted host request failed: {error}");
+            }
+            remove(host);
+            expire_bindings(host);
+        }
+    }
+}
+
 pub(in crate::drawing) fn refresh(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) {
     let entry = match request(m, host, scope) {
         Ok(Some(entry)) => entry,

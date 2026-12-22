@@ -108,6 +108,7 @@ struct Group {
 struct State {
     visible: bool,
     teaching_picker: usize,
+    missions_page: Option<usize>,
     military_page: Option<usize>,
     memory: Memory,
     context: PublicationRoot,
@@ -123,6 +124,7 @@ impl State {
         Self {
             visible: false,
             teaching_picker: 0,
+            missions_page: None,
             military_page: None,
             memory,
             context,
@@ -140,10 +142,16 @@ impl State {
         }
         self.visible = false;
         self.selection.popup = None;
+        if self.missions_page.is_some() {
+            self.selection.target = None;
+        }
         tooltips::retire_host(self.host);
         self.bindings.clear();
         let m = &self.memory;
         if live && panels::on_gui_thread() {
+            if let Some(page) = self.missions_page.take() {
+                reset_missions_target(m, page, self.host, self.context.viewer.acting_country());
+            }
             if let Some(page) = self.military_page.take() {
                 controls::close_pickers(m, page, self.host);
             }
@@ -170,6 +178,65 @@ pub(super) fn reset() {
         old.forget(old.memory.u8(old.host.addr() + GuiWindow::DEAD) == Ok(0))
     }
     DEMANDS.reset();
+}
+
+fn reset_missions_target(m: &Memory, page: usize, host: HostWindowId, viewer: Option<Tag>) {
+    if page == 0 || m.ptr(page) != Ok(m.at(PAGES[1].class)) {
+        return;
+    }
+    let tag = viewer.unwrap_or(Tag(0));
+    let _ = m.write(page + scripted::MISSIONS_FROM_COUNTRY, &tag.0.to_le_bytes());
+    let _ = m.write(page + scripted::MISSIONS_TARGET_COUNTRY, &tag.0.to_le_bytes());
+    let root = host.addr();
+    if root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0) && tag.valid() {
+        if panels::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+            let _ = WidgetPass::new(m, &panels::on_gui_thread).refresh_scripted_host(root, tag, tag);
+        } else {
+            scripted::prepare_host_scope(m, host, crate::drawing::publication::ScriptedHostScope::target_country(tag, tag));
+        }
+    }
+}
+
+pub(super) fn leave_missions(m: &Memory, idler: usize) {
+    if !panels::on_gui_thread() {
+        return;
+    }
+    VISITED.with_borrow_mut(|pages| {
+        if let Some(state) = pages.get_mut(&7) {
+            state.selection.target = None;
+        }
+    });
+    let first = panels::pages(m, idler).unwrap_or(0);
+    let page = if first == 0 { 0 } else { m.ptr(first + 8 * 7).unwrap_or(0) };
+    if page == 0 || m.ptr(page) != Ok(m.at(PAGES[1].class)) {
+        return;
+    }
+    let root = m.ptr(page + panels::ROOT).unwrap_or(0);
+    let viewer = panels::ordered_root()
+        .and_then(|r| r.viewer.acting_country())
+        .or_else(|| m.u64(page + scripted::MISSIONS_FROM_COUNTRY).ok().map(Tag).filter(|t| t.valid()));
+    reset_missions_target(m, page, HostWindowId::from_addr(root), viewer);
+}
+
+pub(super) fn reset_missions_page(page: usize) {
+    if !panels::on_gui_thread() || page == 0 {
+        return;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    if m.ptr(page) != Ok(m.at(PAGES[1].class)) {
+        return;
+    }
+    VISITED.with_borrow_mut(|pages| {
+        if let Some(state) = pages.get_mut(&7) {
+            state.selection.target = None;
+        }
+    });
+    let root = m.ptr(page + panels::ROOT).unwrap_or(0);
+    let viewer = panels::ordered_root()
+        .and_then(|r| r.viewer.acting_country())
+        .or_else(|| m.u64(page + scripted::MISSIONS_FROM_COUNTRY).ok().map(Tag).filter(|t| t.valid()));
+    reset_missions_target(&m, page, HostWindowId::from_addr(root), viewer);
+    panels::pass::invalidate_projection();
 }
 
 fn demand(query: Query) -> DemandKey {
@@ -268,6 +335,7 @@ impl Pass<'_> {
             6 if self.state.selection.subjects => Query::ReligionWithSubjects,
             6 => Query::Religion,
             7 => {
+                self.state.missions_page = Some(at);
                 let from = Tag(m.u64(at + scripted::MISSIONS_FROM_COUNTRY)?);
                 let prior = Tag(m.u64(at + scripted::MISSIONS_TARGET_COUNTRY)?);
                 let target = self.state.selection.target.unwrap_or(if from == viewer && prior.valid() { prior } else { viewer });

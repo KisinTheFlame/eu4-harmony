@@ -1187,6 +1187,10 @@ pub(super) fn reproject_host(m: &Memory, host: HostWindowId, lease: &Publication
     demand::reproject_host(m, host, lease);
 }
 
+pub(super) fn prepare_host_scope(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) {
+    demand::prepare_scope(m, host, scope);
+}
+
 eu4_harmony_core_native::replace_hook! {
     UPDATE_SCRIPTED_WINDOW_HOOK(ctx) => {
         if !super::uses_ordered_inputs() {

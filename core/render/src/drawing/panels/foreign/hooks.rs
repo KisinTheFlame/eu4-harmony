@@ -1,7 +1,6 @@
 use super::{panels, select, Page, CAPTION, QUERY};
-use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string, hooked_memory,
+    hooked_memory,
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
@@ -10,11 +9,7 @@ use eu4_harmony_core_native::{
     },
     points::Point,
 };
-use eu4_harmony_core_world::domain::CheckedCall;
-use panels::DisplayedObjectId;
 
-static SCRIPTED: CheckedCall<6> = CheckedCall::direct(0xf0ef84, "e8 f7 bf 58 00", "scripted country page hover");
-const FLAGS: usize = game_string::OBJECT * 2;
 pub(super) fn points() -> Vec<Point> {
     const DIP: usize = Page::Diplomacy.class();
     const TRADE: usize = Page::Trade.class();
@@ -60,13 +55,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf1611c, "48 8d 9f 78 0a 00 00", "folded opinion search text").uses(&[QUERY]),
         Point::keep(0xef3493, "4c 8b b8 90 02 00 00", "diplomatic action caption").uses(&[CAPTION]),
         Point::keep(0xef3573, "45 33 c0 48 8d 55 f7 48 8b cf 41 ff d7", "set localized category caption"),
-        Point::keep(0x8db19, "48 89 41 20 48 89 41 30 48 89 41 38", "delayed tooltip string").uses(&[game_string::OBJECT]),
-        Point::keep(
-            0x8db44,
-            "0f b6 42 40 88 41 40 0f b6 42 41 88 41 41 0f b6 42 42 88 41 42 0f b6 42 43 88 41 43 48 8b 42 44 48 89 41 44",
-            "tooltip flags and position",
-        )
-        .uses(&[FLAGS, FLAGS + 4]),
         Point::mid_hook(0x101f7d0, "48 8b 05 a1 06 32 01", "initialize trade without the world", &TRADE_INIT),
         Point::keep(0x101f81b, "49 8b 8e a0 00 00 00", "bind trade controls").uses(&[panels::ROOT]),
         Point::mid_hook(0xf4fc2a, "48 8b 05 47 02 3f 01", "initialize subjects without the world", &SUBJECT_INIT),
@@ -84,32 +72,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x821bc1, "48 8b 05 b0 e2 b1 01", "use published country tab eligibility", &TAB_STATUS),
         Point::keep(0x821cef, "48 8b 5c 24 50 48 8b 74 24 58 48 83 c4 40 5f c3", "tab strip exit"),
         Point::keep(0x821c04, "80 bf eb 12 00 00 00", "subjects tab lock").uses(&[super::SUBJECTS_LOCKED]),
-        SCRIPTED.point(),
     ]
-}
-
-fn hover(m: &Memory, page: usize, out: usize, hit: usize) -> Result<()> {
-    // +0x60 returns a new aggregate through RDX. Never call a live provider on a miss.
-    let mut empty = [0u8; FLAGS + 12];
-    empty[game_string::CAPACITY] = game_string::INLINE as u8;
-    empty[game_string::OBJECT + game_string::CAPACITY] = game_string::INLINE as u8;
-    m.write(out, &empty)?;
-    if !panels::on_gui_thread() || hit == 0 {
-        return Ok(());
-    }
-    if let Some(content) = panels::tooltips::lookup(DisplayedObjectId::from_addr(hit)) {
-        game_string::append_checked(m, out, &content.main)?;
-        game_string::append_checked(m, out + game_string::OBJECT, &content.delayed)?;
-        m.write(out + FLAGS, &content.flags)?;
-    } else if let Some(root) = panels::ordered_root() {
-        let viewer = root.viewer.seen_as();
-        let target = if m.ptr(page)? == m.at(Page::Diplomacy.class()) { Tag(m.u64(page + diplomacy_page::TARGET)?) } else { viewer };
-        let window = m.ptr(page + panels::ROOT)?;
-        if window != 0 && target.valid() {
-            SCRIPTED.target().call(m, [window, out, hit, viewer.0 as usize, target.0 as usize, u32::MAX as usize])?;
-        }
-    }
-    Ok(())
 }
 
 replace_hook! { DIP_REFRESH(_ctx)=>{
@@ -159,17 +122,17 @@ replace_hook! { AFTER_ACTION(_ctx)=>{
 }}
 replace_hook! { DIP_HOVER(ctx)=>{
     if !panels::uses_ordered_inputs(){return Replace::Original}
-    let _=hover(&hooked_memory(),ctx.rcx,ctx.rdx,ctx.r8);ctx.rax=ctx.rdx;
+    ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, Some((panels::scripted::DIPLOMACY_FROM_COUNTRY, diplomacy_page::TARGET)));
     Replace::Return
 }}
 replace_hook! { TRADE_HOVER(ctx)=>{
     if !panels::uses_ordered_inputs(){return Replace::Original}
-    let _=hover(&hooked_memory(),ctx.rcx,ctx.rdx,ctx.r8);ctx.rax=ctx.rdx;
+    ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, None);
     Replace::Return
 }}
 replace_hook! { SUBJECT_HOVER(ctx)=>{
     if !panels::uses_ordered_inputs(){return Replace::Original}
-    let _=hover(&hooked_memory(),ctx.rcx,ctx.rdx,ctx.r8);ctx.rax=ctx.rdx;
+    ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, None);
     Replace::Return
 }}
 

@@ -7,6 +7,53 @@ pub(super) fn empty(out: usize) -> usize {
     use eu4_harmony_core_native::{hooked_memory, objects::gui::functions::EMPTY_TOOLTIP};
     EMPTY_TOOLTIP.call(&hooked_memory(), [out]).unwrap_or(out)
 }
+
+pub(super) fn owner_hover(owner: usize, root_offset: usize, out: usize, hit: usize, scope_offsets: Option<(usize, usize)>) -> usize {
+    use crate::drawing::{
+        publication::{ScriptedHostScope, ScriptedProvince},
+        tooltip,
+    };
+    use eu4_harmony_core_native::{game_string, hooked_memory, objects::campaign::Tag};
+    let out = empty(out);
+    if !on_gui_thread() || hit == 0 {
+        return out;
+    }
+    let m = hooked_memory();
+    let hit_id = DisplayedObjectId::from_addr(hit);
+    let content = if super::economy_war_taxes_button(&m, hit_id).ok().flatten().is_some() { tooltip::war_taxes() } else { lookup(hit_id) };
+    if let Some(tip) = content {
+        let _ = game_string::append_checked(&m, out, &tip.main);
+        let _ = game_string::append_checked(&m, out + game_string::OBJECT, &tip.delayed);
+        let _ = m.write(out + 2 * game_string::OBJECT, &tip.flags);
+        let [x, y] = tip.position.xy();
+        let _ = m.write(out + 2 * game_string::OBJECT + 4, &x.to_ne_bytes());
+        let _ = m.write(out + 2 * game_string::OBJECT + 8, &y.to_ne_bytes());
+        return out;
+    }
+    if owner == 0 {
+        return out;
+    }
+    let Ok(window) = m.ptr(owner + root_offset) else { return out };
+    let Some(root) = super::ordered_root() else { return out };
+    let viewer = root.viewer.seen_as();
+    if window == 0 || !viewer.valid() {
+        return out;
+    }
+    let (from, target) = match scope_offsets {
+        Some((from_off, target_off)) => {
+            let from = m.u64(owner + from_off).ok().map(Tag).filter(|t| t.valid()).unwrap_or(viewer);
+            let target = m.u64(owner + target_off).ok().map(Tag).filter(|t| t.valid()).unwrap_or(viewer);
+            (from, target)
+        }
+        None => (viewer, viewer),
+    };
+    let _ = tooltip::host_window_hover(&m, HostWindowId::from_addr(window), out, hit_id, ScriptedHostScope::new(from, target, ScriptedProvince::NONE));
+    out
+}
+
+pub(super) fn country_hover(page: usize, out: usize, hit: usize, scope_offsets: Option<(usize, usize)>) -> usize {
+    owner_hover(page, super::ROOT, out, hit, scope_offsets)
+}
 const MAX_HOSTS: usize = 256;
 const MAX_ELEMENTS: usize = 16384;
 

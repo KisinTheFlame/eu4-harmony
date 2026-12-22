@@ -328,11 +328,17 @@ fn native_provider(m: &Memory, aggregate: usize, hit: usize) -> Result<Option<bo
     let _guard = GuiPassGuard::enter(m, None);
     let element = DisplayedObjectId::from_addr(hit);
     super::routing::begin_pass(element);
-    if hit == 0 || panels::economy_war_taxes_button(m, element)?.is_none() {
+    if hit == 0 {
         return Ok(None);
     }
-    let request = super::routing::war_taxes().map(|content| TooltipRequest::snapshot(hit, content));
-    Ok(Some(supply(m, aggregate, hit, request)?.is_some()))
+    if panels::economy_war_taxes_button(m, element)?.is_some() {
+        let request = super::routing::war_taxes().map(|content| TooltipRequest::snapshot(hit, content));
+        return Ok(Some(supply(m, aggregate, hit, request)?.is_some()));
+    }
+    if let Some(content) = panels::tooltips::lookup(element) {
+        return Ok(Some(supply(m, aggregate, hit, Some(TooltipRequest::snapshot(hit, content)))?.is_some()));
+    }
+    Ok(None)
 }
 
 mid_hook! {

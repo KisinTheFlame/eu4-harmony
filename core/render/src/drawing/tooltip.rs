@@ -28,6 +28,7 @@ pub use routing::{
     append_shortcut_before_commit, format_shortcut_template, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line,
     resolve_hover_route, snapshot_hover, SnapshotHover, ELEMENT_SHORTCUT_SLOT,
 };
+pub(in crate::drawing) use routing::{host_window_hover, war_taxes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 

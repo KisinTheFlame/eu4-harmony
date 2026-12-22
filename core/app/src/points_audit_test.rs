@@ -225,6 +225,76 @@ fn every_game_address_is_named_in_one_file() {
     assert!(twice.is_empty(), "{twice:#?}");
 }
 
+/// Every non-dev `GameFunction`, `CheckedCall` site and target, and local
+/// `.at(CONST)` lookup in core production source is covered by a declared
+/// dependency point so `Memory::at` cannot fail at runtime.
+#[test]
+fn every_runtime_game_address_is_checked_by_a_point() {
+    let checked = Checked::of(&crate::this_build::declared());
+    let hex_val = |token: &str| token.trim().trim_end_matches("usize").strip_prefix("0x").and_then(|d| usize::from_str_radix(&d.replace('_', ""), 16).ok());
+    let mut unchecked = Vec::new();
+    for src in all_core_sources() {
+        if src.prefix == "dev" {
+            continue;
+        }
+        let name = src.rel_display();
+        if name.ends_with("tests.rs") || name.ends_with("_test.rs") {
+            continue;
+        }
+        let code = strip_comments_and_cfg_test(&std::fs::read_to_string(&src.path).unwrap());
+        let mut consts = std::collections::HashMap::new();
+        for line in code.lines().map(str::trim) {
+            for (at, _) in line.match_indices("GameFunction::at(") {
+                if let Some(rva) = line[at + "GameFunction::at(".len()..].split(')').next().and_then(hex_val) {
+                    if !checked.contains(rva) {
+                        unchecked.push(format!("{name}: GameFunction {rva:#x}"));
+                    }
+                }
+            }
+            if let Some((ident, val)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = ")) {
+                if let Some(rva) = hex_val(val.trim_end_matches(';')) {
+                    if rva >= IMAGE {
+                        consts.insert(ident.trim().to_string(), rva);
+                    }
+                }
+            }
+        }
+        for (at, _) in code.match_indices(".at(") {
+            if code[..at].ends_with("GameFunction::") {
+                continue;
+            }
+            let arg = code[at + 4..].split(')').next().unwrap_or("").trim();
+            if let Some(rva) = hex_val(arg).or_else(|| consts.get(arg).copied()) {
+                if !checked.contains(rva) {
+                    unchecked.push(format!("{name}: .at({arg}) -> {rva:#x}"));
+                }
+            }
+        }
+        for (at, _) in code.match_indices("CheckedCall::") {
+            let Some(open) = code[at..].find('(') else { continue };
+            let inside = code[at + open + 1..].trim_start();
+            let mut parts = inside.splitn(3, ',');
+            let site_arg = parts.next().unwrap_or("").trim();
+            let bytes_arg = parts.next().unwrap_or("").trim().trim_matches('"');
+            let site = site_arg.strip_prefix("Rva(").and_then(|s| s.strip_suffix(')')).and_then(hex_val).or_else(|| hex_val(site_arg));
+            if let Some(site) = site {
+                if !checked.contains(site) {
+                    unchecked.push(format!("{name}: CheckedCall site {site:#x}"));
+                }
+                if let Ok(bytes) = hex(bytes_arg) {
+                    if let [0xe8, a, b, c, d] = bytes[..] {
+                        let target = (site + 5).wrapping_add_signed(i32::from_le_bytes([a, b, c, d]) as isize);
+                        if !checked.contains(target) {
+                            unchecked.push(format!("{name}: CheckedCall target {target:#x} from {site:#x}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(unchecked.is_empty(), "unchecked runtime game addresses:\n{unchecked:#?}");
+}
+
 /// Every `Place::Rva` `Action::Keep` dependency point across the build is
 /// declared at most once (ADR framework-succeeds-or-fails-as-a-whole):
 /// shared RVAs belong in `native::objects::points()`, not re-declared by

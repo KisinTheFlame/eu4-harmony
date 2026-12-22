@@ -340,44 +340,24 @@ window_hook!(FACTION_CLOSE, FACTIONS, Hide, false);
 window_hook!(NATIVE_CLOSE, NATIVES, Hide, false);
 window_hook!(CHINA_CLOSE, CHINA, Hide, false);
 // Most providers return a new aggregate in the caller's uninitialized
-// storage. Missing content is an empty result, never a live query.
-fn tooltip(m: &Memory, out: usize, hit: usize) -> Result<()> {
-    use eu4_harmony_core_native::game_string;
-    let mut aggregate = [0u8; 0x4c];
-    for offset in [0, game_string::OBJECT] {
-        aggregate[offset + game_string::CAPACITY] = game_string::INLINE as u8;
-    }
-    aggregate[0x40..0x44].copy_from_slice(&[1, 0, 0, 1]);
-    m.write(out, &aggregate)?;
-    if let Some(tip) = tooltips::lookup(DisplayedObjectId::from_addr(hit)) {
-        game_string::append_checked(m, out, &tip.main)?;
-        game_string::append_checked(m, out + game_string::OBJECT, &tip.delayed)?;
-        m.write(out + 0x40, &tip.flags)?;
-        m.write(out + 0x44, &tip.position.xy()[0].to_ne_bytes())?;
-        m.write(out + 0x48, &tip.position.xy()[1].to_ne_bytes())?;
-    }
-    Ok(())
-}
+// storage. Missing content falls back to scripted controls or an empty result.
 macro_rules! provider {
-    ($name:ident) => {
+    ($name:ident, $root:expr) => {
         replace_hook! {$name(ctx) => {
             if !panels::uses_ordered_inputs() {
                 return Replace::Original;
             }
-            if let Err(e) = tooltip(&hooked_memory(), ctx.rdx, ctx.r8) {
-                log_once!("drawing: mechanic hover failed: {e}");
-            }
-            ctx.rax = ctx.rdx;
+            ctx.rax = tooltips::owner_hover(ctx.rcx, $root, ctx.rdx, ctx.r8, None);
             Replace::Return
         }}
     };
 }
-provider!(AGE_TIP);
-provider!(FACTION_TIP);
-provider!(EMPIRE_TIP);
-provider!(DEBATE_TIP);
-provider!(CURIA_TIP);
-provider!(NATIVE_TIP);
+provider!(AGE_TIP, AGE_ROOT);
+provider!(FACTION_TIP, FACTIONS.root);
+provider!(EMPIRE_TIP, HRE.root);
+provider!(DEBATE_TIP, PARLIAMENT.root);
+provider!(CURIA_TIP, PAPACY.root);
+provider!(NATIVE_TIP, NATIVES.root);
 // The celestial provider receives a live aggregate after the hit and
 // returns a boolean. The shared hover router handles its published text.
 suppress!(CHINA_TIP);

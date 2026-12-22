@@ -706,6 +706,9 @@ pub(super) fn apply(m: &Memory, idler: usize, intent: Intent, action: BoundActio
         ticket.cancel_navigation();
         return Err(error);
     }
+    if intent.before.selected() == Some(7) && intent.after.selected() != Some(7) {
+        internal::leave_missions(m, idler);
+    }
     // Local navigation changes the displayed hosts even on a pinned publication.
     pass::invalidate_projection();
     if let Some(index) = intent.after.selected() {

@@ -86,6 +86,7 @@ pub struct Budget {
     pub inflation_history: Vec<i32>,
     pub inflation_trend: i32,
     pub inflation_tooltip: GameText,
+    pub inflation_delayed: GameText,
     pub development: GameText,
     pub autonomy: GameText,
     pub development_info: GameText,
@@ -268,6 +269,7 @@ impl Snapshot {
                     ])
                     + b.inflation_history.capacity() * size_of::<i32>()
                     + b.inflation_tooltip.byte_len()
+                    + b.inflation_delayed.byte_len()
                     + offer(&b.take)
                     + offer(&b.debase)
                     + offer(&b.debase_all)
