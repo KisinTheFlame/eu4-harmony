@@ -13,6 +13,8 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Country, RebelFaction, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+pub use eu4_harmony_core_world::domain::internal::expansion::harsh_written;
+use eu4_harmony_core_world::domain::internal::expansion::{written, HARSH_TREATMENT, MAY_TREAT_HARSHLY};
 use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 
 /// `(country, province, text or null, _)`: whether the country may move its
@@ -34,9 +36,6 @@ pub(super) const MAY_RAZE: GameFunction<3> = GameFunction::at(0x9fcf90);
 /// `(country, province, text or null)`: whether the country may sortie from
 /// its besieged fort there.
 pub(super) const MAY_SORTIE: GameFunction<3> = GameFunction::at(0x38c3b0);
-/// `(country, rebel faction, text or null, _)`: whether the country may
-/// treat the faction harshly.
-const MAY_TREAT_HARSHLY: GameFunction<4> = GameFunction::at(0x38cbb0);
 /// `(country, unit, text or null)`: whether the country's army may do each
 /// where it is.
 const MAY_SEIZE_COLONY: GameFunction<3> = GameFunction::at(0x3435d0);
@@ -50,7 +49,7 @@ const BURN_COLONY: i32 = 11;
 const ATTACK_NATIVES: i32 = 12;
 const SCORCH_EARTH: i32 = 13;
 const MOVE_CAPITAL: i32 = 16;
-const HARSH_TREATMENT: i32 = 21;
+
 const MOVE_TRADE_PORT: i32 = 28;
 pub const SIEGE_SORTIES: i32 = 30;
 const SIBERIAN_FRONTIER: i32 = 38;
@@ -68,7 +67,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_ADD_TRIBAL_LAND, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55 48 8d 6c 24 e0 48 81 ec 20 01 00 00", "may add tribal land"),
         Point::keep(MAY_RAZE, "48 89 5c 24 18 55 56 57 41 56 41 57 48 8d 6c 24 c9 48 81 ec 00 01 00 00", "may raze"),
         Point::keep(MAY_SORTIE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55 41 54 41 55 41 56 41 57 48 8d ac 24 40 ff ff ff", "may sortie"),
-        Point::keep(MAY_TREAT_HARSHLY, "48 89 5c 24 08 48 89 74 24 10 44 88 4c 24 20 55 57 41 56 48 8d 6c 24 a0", "may treat rebels harshly"),
         Point::keep(MAY_SEIZE_COLONY, "48 89 5c 24 08 48 89 74 24 18 55 57 41 55 41 56 41 57 48 8d ac 24 20 ff ff ff", "may seize a colony"),
         Point::keep(MAY_BURN_COLONY, "48 89 5c 24 08 48 89 74 24 18 55 57 41 55 41 56 41 57 48 8d ac 24 60 ff ff ff", "may burn a colony"),
         Point::keep(
@@ -114,24 +112,6 @@ fn resource(power: PowerKind) -> Resource {
         PowerKind::Dip => Resource::Dip,
         PowerKind::Mil => Resource::Mil,
     }
-}
-
-/// The spend_power command's written form, as the game's writer writes its
-/// values: `data` only when it is not 0, `second` only when it is not −1,
-/// then the kind and the power, then `extra`, a block under its key.
-fn written(tag: Tag, kind: i32, power: PowerKind, data: i32, second: i32, extra: Option<(&str, Block)>) -> String {
-    let mut spent = Block::new();
-    if data != 0 {
-        spent = spent.word("data", data);
-    }
-    if second != -1 {
-        spent = spent.word("second", second);
-    }
-    spent = spent.word("category", kind).word("skill", power as i32);
-    if let Some((key, block)) = extra {
-        spent = spent.block(key, block);
-    }
-    write("spend_power_command", Block::new().tag("country", tag.letters()).block("power", spent))
 }
 
 // ---------- the province view ----------
@@ -353,12 +333,6 @@ pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
 pub fn harsh_treatment(m: &Memory, ctx: &Ctx, faction: &Faction) -> GResult<Choice> {
     let points = power::Spending::new(m, HARSH_TREATMENT, PowerKind::Mil, 0)?.about_id(faction.id).cost(m, ctx.player)?;
     answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_TREAT_HARSHLY.call(m, [ctx.country.addr(), faction.at, t, 0]))
-}
-
-/// The harsh treatment's command: the faction by its ID, `{ id type }`.
-pub fn harsh_written(tag: Tag, faction: u64) -> String {
-    let id = Block::new().word("id", (faction >> 32) as i32).word("type", faction as u32 as i32);
-    written(tag, HARSH_TREATMENT, PowerKind::Mil, 0, -1, Some(("rebel_faction", id)))
 }
 
 #[cfg(test)]
