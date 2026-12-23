@@ -689,6 +689,7 @@ fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut im
 /// Release staged resources and invalidate the GUI projection even when the world survives a device reset.
 fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
     frames.clear();
+    super::scene::reset();
     resources::reset();
     subs.clear_all_icons();
     subs.reset_tooltip();

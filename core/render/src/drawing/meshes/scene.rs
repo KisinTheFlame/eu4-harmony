@@ -165,7 +165,7 @@ struct Capture<'a> {
     visited: usize,
 }
 
-pub(super) fn capture(m: &Memory, map: usize, bound: &mut Resident, values: &mut Values) -> Result<()> {
+pub(super) fn capture(m: &Memory, map: usize, bound: &mut Resident, values: &mut Values, units: Option<&[PublishedMapUnit]>) -> Result<()> {
     bound.clear(values);
     values.scene.clear();
     let manager = m.ptr(m.at(MANAGER))?;
@@ -176,8 +176,15 @@ pub(super) fn capture(m: &Memory, map: usize, bound: &mut Resident, values: &mut
     }
     let mut markers = markers::Markers::capture(m, map)?;
     let prototypes = if crate::drawing::panels::uses_ordered_inputs() {
-        let lease = crate::drawing::WORLD_EXECUTOR.acquire().ok_or("missing unit publication")?;
-        values.scene.models = Arc::new(capture_models(m, map, &markers, lease.map_units())?);
+        // A reconciled marker and its picking volume must use the same publication.
+        let lease;
+        let units = if let Some(units) = units {
+            units
+        } else {
+            lease = crate::drawing::WORLD_EXECUTOR.acquire().ok_or("missing unit publication")?;
+            lease.map_units()
+        };
+        values.scene.models = Arc::new(capture_models(m, map, &markers, units)?);
         values.scene.provinces = std::mem::take(&mut markers.provinces);
         Some(rings::meshes(m, map)?)
     } else {

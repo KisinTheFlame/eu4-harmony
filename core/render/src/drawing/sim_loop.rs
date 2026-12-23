@@ -445,14 +445,20 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
             let next = WORLD_EXECUTOR.active_context().map_or_else(|| build.root().revision.next(), |c| c.revision.max(build.root().revision).next());
             completion.advanced_revision = Some(next);
         }
-        if build.root().viewer == viewer && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries)).is_ok()
+        let mut places = super::scene::PlacePass::default();
+        if build.root().viewer == viewer
+            && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries, &mut places)).is_ok()
         {
             if drawing_on() && super::panels::uses_ordered_inputs() {
-                let layers = with_presentation(|| super::snapshot::capture_layers(m));
+                let layers = with_presentation(|| {
+                    let layers = super::snapshot::capture_layers(m)?;
+                    build.buffer.scene = Some(super::scene::capture(m, &ctx, &build.buffer, places)?);
+                    Ok::<_, String>(layers)
+                });
                 match layers {
                     Ok(layers) => build.buffer.layers = Some(layers),
                     Err(error) => {
-                        log_once!("drawing: could not publish map layers: {error}");
+                        log_once!("drawing: could not publish map layers or scene: {error}");
                         return;
                     }
                 }

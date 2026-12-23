@@ -6,7 +6,7 @@ use scene::{Kind, Root, Sphere};
 
 type Views = [Option<Frustum>; MESH_VIEW_COUNT];
 
-pub(super) fn views(m: &Memory, camera: usize) -> Result<Views> {
+pub(in crate::drawing) fn views(m: &Memory, camera: usize) -> Result<Views> {
     let camera = CameraViews::read(m, camera)?;
     Ok([
         Some(Frustum::read(m, camera.main)?),

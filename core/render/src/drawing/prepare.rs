@@ -6,6 +6,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Application, Camera, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 mod sound;
+pub(super) const CLEAR_LISTS: GameFunction<0> = GameFunction::at(0x10a69e0);
 pub(super) use sound::ambient;
 
 pub(super) fn rebuilding_passes() -> bool {
@@ -53,7 +54,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1540200, "48 89 42 08", "a mesh draw item's mesh pointer").uses(&[MESH_DRAW_ITEM_MESH]),
         Point::keep(0x1540224, "49 83 41 08 50", "a mesh draw item's stride").uses(&[MESH_DRAW_ITEM_SIZE]),
         Point::keep(
-            0x10a69e0,
+            CLEAR_LISTS,
             "48 8b 05 59 1e 2b 01 48 8b 0d 52 15 2c 01 48 89 05 53 1e 2b 01 48 8b 05 d4 1e 2b 01 48 89 05 d5 1e 2b 01",
             "3D mesh opaque and transparent render lists (view 0)",
         )

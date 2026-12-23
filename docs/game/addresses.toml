@@ -1476,7 +1476,7 @@
 "0x374a70" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x374c50" = { kind = "function", notes = ["game/ai/ai.md", "game/military/armies.md", "game/provinces/provinces.md"] }
 "0x374c91" = { kind = "code", notes = ["game/provinces/provinces.md"] }
-"0x3755e0" = { kind = "leaf", notes = ["game/interface/map-drawing-reads.md"] }
+"0x3755e0" = { kind = "leaf", name = "test trade node range", notes = ["game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x375650" = { kind = "function", notes = ["game/interface/timeline.md"] }
 "0x375880" = { kind = "function", name = "write the three country colors for map entities", notes = ["game/interface/frame-lifecycle.md"] }
 "0x375d90" = { kind = "leaf", notes = ["game/interface/gui-drawing.md"] }
@@ -3633,6 +3633,7 @@
 "0x96ce01" = { kind = "code", notes = ["game/military/routes.md"] }
 "0x96ce34" = { kind = "code", notes = ["game/military/routes.md"] }
 "0x96cf00" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
+"0x96ed30" = { kind = "function", name = "find a province path for an envoy", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x96f510" = { kind = "function", notes = ["game/military/routes.md"] }
 "0x96f580" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/provinces/provinces.md"] }
 "0x96f650" = { kind = "function", name = "strait blockade query", notes = ["game/interface/gui-world-reads.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/military/routes.md", "game/provinces/provinces.md"] }
@@ -5752,9 +5753,12 @@
 "0x1088fb0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x1089820" = { kind = "function", notes = ["game/day/time.md"] }
 "0x108b77b" = { kind = "code", notes = ["game/scripts/triggers.md"] }
+"0x1092660" = { kind = "function", name = "build an envoy path and control points", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1092cc0" = { kind = "function", name = "advance traveling envoy entities", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x109315a" = { kind = "code", name = "map for the province grid", notes = ["game/interface/camera.md"] }
 "0x10931c6" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x1094e30" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1094f10" = { kind = "function", name = "sample a map travel spline", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1095870" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1096fa0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x1097be0" = { kind = "code", notes = ["game/scripts/triggers.md"] }
@@ -5900,12 +5904,13 @@
 "0x10a6e57" = { kind = "code", name = "sort projected markers by depth", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6e70" = { kind = "code", name = "check live marker windows before prepending them", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6e95" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
-"0x10a6ec0" = { kind = "function", name = "update trade routes and branch icons", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x10a6ec0" = { kind = "function", name = "update trade routes and branch icons", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x10a71da" = { kind = "code", name = "check source marker eligibility for a trade branch label", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x10a72da" = { kind = "code", name = "place a trade branch label", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a74c0" = { kind = "function", name = "project province shapes", notes = ["game/day/threads.md", "game/interface/frame-lifecycle.md"] }
 "0x10a77a0" = { kind = "function", name = "select province marker view", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a7a90" = { kind = "function", name = "update province markers", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
+"0x10a7d2b" = { kind = "code", name = "test the papal smoke duration", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x10a7e40" = { kind = "code", name = "check province marker activity", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a7e62" = { kind = "code", name = "read marker activity before camera rejection", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a7edb" = { kind = "code", name = "read province shape for icon placement", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6870,6 +6875,7 @@
 "0x1316660" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x131e750" = { kind = "function", name = "apply country flag and colors to an entity", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md"] }
 "0x131ecd0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x131f8b0" = { kind = "function", name = "choose a house within one graphical culture", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x13214e0" = { kind = "function", name = "construct a province marker", notes = ["game/interface/window-activation.md"] }
 "0x1321880" = { kind = "function", name = "update a province marker", notes = ["game/day/frame-scheduling.md", "game/day/time.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
 "0x132194b" = { kind = "code", name = "check province fog and discovery for marker graphics", notes = ["game/interface/scene-mesh-submission.md"] }
@@ -6886,6 +6892,7 @@
 "0x132390a" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1323e50" = { kind = "function", name = "update a province's floating texts", notes = ["game/day/time.md", "game/interface/scene-mesh-submission.md"] }
 "0x1324790" = { kind = "function", name = "rebuild province city and building entities", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1324cca" = { kind = "code", name = "choose an outer city cell", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1326c60" = { kind = "function", name = "choose a stack slot", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x1326fd0" = { kind = "function", name = "update province unit graphics", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
 "0x1327095" = { kind = "code", name = "scan restricted province unit stacks", notes = ["game/interface/scene-mesh-submission.md"] }
@@ -6914,6 +6921,7 @@
 "0x132b23e" = { kind = "code", notes = ["game/provinces/reformation-centers.md"] }
 "0x132b650" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x132c050" = { kind = "function", name = "update a province record for the map mode", notes = ["game/interface/timeline.md", "game/provinces/map-modes.md"] }
+"0x132c3c0" = { kind = "function", name = "update traveling envoys at a province marker", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x132e0c0" = { kind = "function", name = "retire map icon holder", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x132e118" = { kind = "code", name = "read a retiring map icon window", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e210" = { kind = "function", name = "a map icon's projection", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
@@ -7160,7 +7168,7 @@
 "0x13f6220" = { kind = "function", name = "initialize a trade route", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13f6bf0" = { kind = "function", name = "build a trade route's moving entities", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13f7780" = { kind = "function", name = "switch between land and naval trade models", notes = ["game/interface/map-drawing-reads.md"] }
-"0x13f7ee0" = { kind = "function", name = "update a trade route's moving entities", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f7ee0" = { kind = "function", name = "update a trade route's moving entities", notes = ["game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x13f9520" = { kind = "function", name = "draw trade routes for one view", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x13f9587" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13f968f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -10299,6 +10307,8 @@
 "0x233e9e8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233e9ec" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233ea04" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x233ea1c" = { kind = "data", name = "map travel speed", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x233ea20" = { kind = "data", name = "caravan turn speed", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x233ea7c" = { kind = "data", name = "floating text and city distance limit", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x233ea9c" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233eaa0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }

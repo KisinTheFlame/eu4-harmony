@@ -6,7 +6,24 @@ mod entity;
 mod font;
 mod shield;
 
-use capture::Values;
+pub(super) use capture::Values;
+pub(super) use entity::apply_entity_material;
+impl Snapshot {
+    #[cfg(test)]
+    pub(super) fn with_test_colony(texture: u32) -> Self {
+        Self(Arc::new(capture::tests::colony(texture)))
+    }
+    #[cfg(test)]
+    pub(super) fn test_colony(&self) -> eu4_harmony_core_world::Tag {
+        self.0.lookup(*b"C00")
+    }
+    pub(super) fn values(&self) -> &Values {
+        &self.0
+    }
+    pub(super) fn changed(&self, previous: &Self, tag: eu4_harmony_core_world::Tag) -> bool {
+        !Arc::ptr_eq(&self.0, &previous.0) && self.0.entity(tag) != previous.0.entity(tag)
+    }
+}
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::globals::COUNTRY_MANAGER;

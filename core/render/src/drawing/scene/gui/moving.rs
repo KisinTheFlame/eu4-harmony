@@ -1,0 +1,173 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Tracker {
+    pub entity: usize,
+    cursor: Cursor,
+}
+struct Cursor {
+    index: i32,
+    direction: i32,
+    t: f32,
+    pos: [f32; 3],
+    yaw: f32,
+}
+impl Default for Cursor {
+    fn default() -> Self {
+        Self { index: 1, direction: 1, t: 0., pos: [0.; 3], yaw: 0. }
+    }
+}
+impl Cursor {
+    fn advance(&mut self, frame: &Frame, points: &[[f32; 3]]) -> Result<bool> {
+        let m = frame.m;
+        let speed = float(m, m.at(points::TRAVEL_SPEED))?;
+        let mut controls = [0usize; 4];
+        for (slot, k) in controls.iter_mut().zip(-1..=2) {
+            let Some(p) = points.get((self.index + self.direction * k) as usize) else { return Err("invalid spline segment".into()) };
+            *slot = p.as_ptr() as usize;
+        }
+        let sample = |t: f32| -> Result<[f32; 3]> {
+            let mut pos = [0f32; 3];
+            GameFunction::at(points::SPLINE).call(m, [pos.as_mut_ptr() as usize, controls[0], controls[1], controls[2], controls[3], t.to_bits() as usize])?;
+            Ok(pos)
+        };
+        let step = frame.dt * speed;
+        let mut t = (self.t + step).clamp(0., 1.);
+        let mut next = sample(t)?;
+        let distance = (0..3).map(|i| (self.pos[i] - next[i]).powi(2)).sum::<f32>();
+        let limit = (400. * speed).powi(2);
+        if distance > limit {
+            t = (self.t + step * (limit / distance).sqrt()).clamp(0., 1.);
+            next = sample(t)?;
+        }
+        let dx = next[0] - self.pos[0];
+        let dz = next[2] - self.pos[2];
+        if dx != 0. || dz != 0. {
+            self.yaw = dx.atan2(dz);
+        }
+        next[1] = height(m, frame.data, next[0], next[2]).max(19.);
+        self.pos = next;
+        self.t = t;
+        Ok(t >= 1.)
+    }
+}
+impl Frame<'_> {
+    fn province(&self, pos: [f32; 3]) -> Result<Option<&PublishedProvinceScene>> {
+        Ok(pixel(self.m, self.data, pos[0] as i32, pos[2] as i32)?.and_then(|id| self.scene.provinces.get(id.get() as usize)))
+    }
+    pub(super) fn envoys(&self, trackers: &mut HashMap<EnvoyTripKey, Tracker>, active: &[bool]) -> Result<()> {
+        let m = self.m;
+        let keys: HashSet<_> = self.scene.envoys.iter().map(|e| e.key).collect();
+        for (_, old) in trackers.extract_if(|key, _| !keys.contains(key)) {
+            destroy(m, old.entity)?;
+        }
+        for envoy in &self.scene.envoys {
+            let points = &envoy.spline.points;
+            if points.len() < 4 {
+                continue;
+            }
+            let tracker = trackers.entry(envoy.key).or_insert_with(|| Tracker { entity: 0, cursor: Cursor { pos: points[1], ..Default::default() } });
+            let cursor = &mut tracker.cursor;
+            if cursor.advance(self, points)?
+                && cursor.index < points.len() as i32 - 3
+                && cursor.index as f32 / (points.len() as f32) < (envoy.progress as f32 / 1000.)
+            {
+                cursor.index += 1;
+                cursor.t = 0.;
+            }
+            let current = self.province(cursor.pos)?;
+            let desc = current.and_then(|p| if p.land { envoy.models.land } else { envoy.models.naval });
+            let entity = &mut tracker.entity;
+            if *entity != 0 && Some(m.ptr(*entity)?) != desc.map(Address::get) {
+                destroy(m, std::mem::take(entity))?;
+            }
+            if let Some(desc) = desc {
+                let created = *entity == 0;
+                if created {
+                    *entity = create(m, desc)?;
+                    play(m, *entity, UnitAnimState::Move, 0.)?;
+                }
+                if created || self.flags.changed(self.previous, envoy.owner) {
+                    self.material(envoy.owner, *entity)?;
+                }
+                visible(m, *entity, active[envoy.capital.get() as usize] && current.is_some_and(seen))?;
+                transform(m, *entity, cursor.pos, cursor.yaw)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn caravans(&self, prior: &HashMap<usize, Tag>, owners: &mut HashMap<usize, Tag>) -> Result<routes::Snapshot> {
+        let m = self.m;
+        let routes = containers::pointers(m, self.map + 0x4b8, containers::MOST)?;
+        if !routes.is_empty() && routes.len() != self.scene.routes.len() {
+            return Err("trade routes changed".into());
+        }
+        for (route, value) in routes.into_iter().zip(&self.scene.routes) {
+            if route == 0 {
+                continue;
+            }
+            m.write(route + 0x50, &[m.u8(route + 0x50)? & !1 | value.visible as u8])?;
+            m.write(route + 0x58, &value.mode.to_le_bytes())?;
+            m.write(route + 0x70, &value.constants.to_le_bytes())?;
+            let bounds = routes::Bounds::read(m, route)?;
+            let advance = value.visible && value.mode != 0 && self.views.iter().flatten().any(|v| bounds.intersects(v));
+            let points = if advance { span(m, route + 0x88, 12)?.map(|at| position(m, at)).collect::<Result<Vec<_>>>()? } else { vec![] };
+            for at in span(m, route + 0xa0, 0x90)? {
+                if points.len() < 4 {
+                    visible(m, m.ptr(at + 0x78)?, false)?;
+                    continue;
+                }
+                let mut cursor = Cursor {
+                    index: m.i32(at + 0x80)?,
+                    direction: if m.i32(at + 0x84)? > 0 { 1 } else { -1 },
+                    pos: position(m, at + 0x14)?,
+                    t: float(m, at + 0x58)?,
+                    yaw: float(m, at + 0x48)?,
+                };
+                if m.u8(at + 0x88)? != 0 {
+                    cursor.t = (cursor.t + self.dt * float(m, m.at(points::TURN_SPEED))?).clamp(0., 1.);
+                    cursor.yaw = (1. - cursor.t) * float(m, at + 0x4c)? + cursor.t * float(m, at + 0x54)?;
+                    if cursor.t >= 1. {
+                        cursor.t = 0.;
+                        m.write(at + 0x88, &[0])?;
+                    }
+                } else if cursor.advance(self, &points)? {
+                    cursor.t = 0.;
+                    cursor.index += cursor.direction;
+                    if cursor.direction < 0 && cursor.index < 2 || cursor.direction > 0 && cursor.index > points.len() as i32 - 3 {
+                        cursor.direction = -cursor.direction;
+                        cursor.index = if cursor.direction == 1 { 1 } else { points.len() as i32 - 2 };
+                        m.write(at + 0x4c, &cursor.yaw.to_le_bytes())?;
+                        m.write(at + 0x54, &(cursor.yaw + std::f32::consts::PI).to_le_bytes())?;
+                        m.write(at + 0x88, &[1])?;
+                    }
+                }
+                m.write(at + 0x80, &cursor.index.to_le_bytes())?;
+                m.write(at + 0x84, &cursor.direction.to_le_bytes())?;
+                m.write(at + 0x48, &cursor.yaw.to_le_bytes())?;
+                m.write(at + 0x58, &cursor.t.to_le_bytes())?;
+                for (i, f) in cursor.pos.iter().enumerate() {
+                    m.write(at + 0x14 + 4 * i, &f.to_le_bytes())?;
+                }
+                let origin = self.scene.provinces.get(m.u32(at + 0x68)? as usize);
+                let current = self.province(cursor.pos)?;
+                let tag = origin.and_then(|p| p.owner).unwrap_or(Tag(m.u64(at + 0x6c)?));
+                let desc = current.and_then(|p| if p.land { p.caravan.land } else { p.caravan.naval });
+                let model = self.bind(at + 0x78, desc, Some(tag), prior, owners)?;
+                if model.entity != 0 {
+                    if model.created {
+                        play(m, model.entity, UnitAnimState::Move, 0.)?;
+                    }
+                    visible(m, model.entity, current.is_some_and(seen) && origin.is_some_and(seen))?;
+                    let mut pos = cursor.pos;
+                    pos[1] += float(m, at + 0x44)? * 0.5;
+                    transform(m, model.entity, pos, cursor.yaw)?;
+                }
+            }
+        }
+        routes::capture_reconciled(m, self.map)
+    }
+}
+fn seen(p: &PublishedProvinceScene) -> bool {
+    p.discovered && !p.under_fog
+}

@@ -265,6 +265,7 @@ impl TargetRelationsSnapshot {
 /// Immutable publication of world data and demand results for the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Publication {
+    pub(in crate::drawing) scene: Option<std::sync::Arc<crate::drawing::scene::PublishedScene>>,
     pub(in crate::drawing) flags: Option<crate::drawing::flags::Snapshot>,
     arrows: PublishedMovementArrows,
     pub(in crate::drawing) layers: Option<crate::drawing::snapshot::PublishedLayers>,
@@ -288,6 +289,7 @@ impl Publication {
         Self {
             root,
             sequence,
+            scene: None,
             layers: None,
             flags: None,
             arrows: Default::default(),
@@ -308,6 +310,7 @@ impl Publication {
     /// Release nested payloads as soon as the slot is free. Keep room for
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
+        self.scene = None;
         self.layers = None;
         self.flags = None;
         self.arrows = Default::default();

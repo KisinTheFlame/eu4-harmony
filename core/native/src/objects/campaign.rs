@@ -74,6 +74,10 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    pub const RELIGION_TABLE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x99b60);
+    pub const DATE_YEAR_FN: usize = 0xcfd70;
+    pub const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
+    pub const UNIT_HIRED_TAG_FN: usize = 0x1a8b70;
     pub const QUEUE_POPUP: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecae0);
     /// In-game input dispatcher, called with the idler.
     pub const IN_GAME_INPUT: usize = 0x830fd0;
@@ -347,7 +351,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x751b2cusize, "4c 8d 40 50 ba 8a 33 00 00", "completed achievements").uses(&[Achievements::COMPLETED]),
         Point::keep(0x9694dusize, "48 8b 89 80 00 00 00 48 c1 e9 20 66 85 c9", "achievement expected player tag").uses(&[Achievements::PLAYER_TAG]),
         // A religion's saver, which says which of the Empire's religions it is.
-        Point::keep(0x99b60usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 27 22 39 02 48 85 c0", "religions").uses(&[RELIGIONS]),
+        Point::keep(RELIGION_TABLE, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 27 22 39 02 48 85 c0", "religions").uses(&[RELIGIONS]),
         Point::keep(0xa7bdb4usize, "48 39 68 60", "Empire religion").uses(&[ReligionDatabase::HRE]),
         Point::keep(0xa7be0ausize, "48 39 68 68", "Empire heretic religion").uses(&[ReligionDatabase::HRE_HERETIC]),
         Point::keep(0xa7be5ausize, "48 39 68 70", "original Empire religion").uses(&[ReligionDatabase::ORIGINAL_HRE]),

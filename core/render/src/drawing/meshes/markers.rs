@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 const CITIES: usize = 0x728;
 const CITY_COUNT: usize = 5;
-const DETAIL_RANGE: usize = 0x233ea7c;
-const CAPITAL_HEIGHT: usize = 0x233ea54;
+pub(in crate::drawing) const DETAIL_RANGE: usize = 0x233ea7c;
+pub(in crate::drawing) const CAPITAL_HEIGHT: usize = 0x233ea54;
 const CAPITAL: u32 = 10;
 const DIRECT_OBJECT: usize = 0x20;
 const DIRECT_SIZE: usize = 0x30;

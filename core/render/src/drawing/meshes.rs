@@ -2,8 +2,10 @@
 //! thread owns the world. Each draw selects its own three views and detail
 //! levels, using the original geometry, textures and animation resources.
 mod markers;
+pub(super) use markers::{CAPITAL_HEIGHT, DETAIL_RANGE};
+pub(super) use rings::LOOKUP as MESH_TYPE;
 pub(in crate::drawing) mod picking;
-mod projection;
+pub(super) mod projection;
 mod records;
 mod rings;
 mod scene;
@@ -148,6 +150,12 @@ pub(super) fn reset() {
 
 impl Snapshot {
     pub(super) fn capture(&mut self, m: &Memory, map: usize) -> Result<()> {
+        self.collect(m, map, None)
+    }
+    pub(super) fn capture_reconciled(&mut self, m: &Memory, map: usize, units: &[super::publication::PublishedMapUnit]) -> Result<()> {
+        self.collect(m, map, Some(units))
+    }
+    fn collect(&mut self, m: &Memory, map: usize, units: Option<&[super::publication::PublishedMapUnit]>) -> Result<()> {
         // Recycle the last binding and the publication's arrays independently.
         let (epoch, mut next) = {
             let mut state = store();
@@ -163,10 +171,12 @@ impl Snapshot {
         let values = Arc::get_mut(&mut self.0).unwrap();
         #[cfg(feature = "dev")]
         let start = std::time::Instant::now();
-        scene::capture(m, map, resident, values)?;
+        scene::capture(m, map, resident, values, units)?;
         resident.bind(self.0.clone());
         #[cfg(feature = "dev")]
-        validation::check(m, map, resident, start.elapsed())?;
+        if units.is_none() {
+            validation::check(m, map, resident, start.elapsed())?;
+        }
         let mut state = store();
         if state.epoch != epoch {
             return Err("scene reset while binding meshes".into());

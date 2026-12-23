@@ -8,7 +8,7 @@ use crate::drawing::{
 use eu4_harmony_core_native::{objects::Unit, points::GameFunction};
 use std::collections::HashSet;
 
-const LOOKUP: GameFunction<2> = GameFunction::at(0x14db7d0);
+pub(in crate::drawing) const LOOKUP: GameFunction<2> = GameFunction::at(0x14db7d0);
 const PLAY: GameFunction<2> = GameFunction::at(0x1540330);
 const GRAPHICS: usize = 0x18;
 const CREATE: usize = 0x50;

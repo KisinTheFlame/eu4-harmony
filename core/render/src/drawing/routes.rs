@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const ROUTES: usize = 0x4b8;
 const FADE: usize = 0x100;
 const CAMERA: usize = 0x20;
-const CLASS: usize = 0x1d82450;
+pub(super) const CLASS: usize = 0x1d82450;
 const STYLE: usize = 8;
 const STYLE_INDEX: usize = 0x128;
 const FLAGS: usize = 0x50;
@@ -75,7 +75,7 @@ impl Bounds {
         Ok(Self { min: std::array::from_fn(|i| value(4 * i)), max: std::array::from_fn(|i| value(12 + 4 * i)) })
     }
 
-    fn intersects(&self, view: &Frustum) -> bool {
+    pub(super) fn intersects(&self, view: &Frustum) -> bool {
         (0..3).all(|i| self.min[i] <= self.max[i]) && view.intersects_box(self.min, self.max)
     }
 
@@ -287,6 +287,18 @@ replace_hook! {
 pub(super) fn capture() -> Result<Snapshot> {
     let map = graphical_map(&eu4_harmony_core_native::hooked_memory())?;
     let resident = BUILD.take().ok_or("missing trade route update")?.finish(map)?;
+    install(resident)
+}
+pub(super) fn capture_reconciled(m: &Memory, map: usize) -> Result<Snapshot> {
+    let mut builder = Builder::default();
+    for route in containers::pointers(m, map + ROUTES, containers::MOST)? {
+        if route != 0 {
+            builder.append(m, route)?;
+        }
+    }
+    install(builder.finish(map)?)
+}
+fn install(resident: Resident) -> Result<Snapshot> {
     let snapshot = resident.routes.clone();
     *current() = Some(Arc::new(resident));
     Ok(snapshot)

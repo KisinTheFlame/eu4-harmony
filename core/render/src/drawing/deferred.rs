@@ -474,7 +474,7 @@ pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
 /// passed by value: it destroys them as it returns (`0x6e9f68`).
 const MAP_TEXT: usize = 0x6e9860;
 type MapText = unsafe extern "C" fn(usize, u32, usize, usize, usize, usize) -> usize;
-static ORIGINAL_MAP_TEXT: Function<MapText> = Function::new();
+pub(super) static ORIGINAL_MAP_TEXT: Function<MapText> = Function::new();
 /// The interface's daily refresh, its method `+0x2a8`, which the day calls on
 /// the world's interface (`world+0x1e00`) once a day: the windows' values and
 /// the minimap. It answers nothing the day reads.

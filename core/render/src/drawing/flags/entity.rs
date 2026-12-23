@@ -23,6 +23,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::replace_hook(0x131e750, "48 89 5c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08", "set a map entity's flag and colors", &APPLY),
         Point::keep(LOOKUP, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "look up a flag atlas texture by name"),
+        Point::keep(0x14fc0b0usize, "48 89 5c 24 10 48 89 74 24 18 57 48", "upload entity material"),
         Point::keep(SET_TEXTURE, "48 89 74 24 18 57 48 83 ec 20 48 8b f9 48 8b f2", "assign an entity's flag texture"),
         Point::keep(0x131e9c4, "49 8b 83 10 26 03 00 41 80 7c 05 00 01", "atlas availability by country index").uses(&[AVAILABLE]),
         Point::keep(0x10b284f, "48 89 83 10 26 03 00 48 89 83 18 26 03 00", "atlas availability vector bounds").uses(&[AVAILABLE, AVAILABLE + 8]),
@@ -123,6 +124,13 @@ fn apply(m: &Memory, values: &Values, map: usize, tag: Tag, entity: usize, out: 
     Ok(())
 }
 
+pub(in crate::drawing) fn apply_entity_material(m: &Memory, values: &Values, map: usize, tag: Tag, entity: usize) -> Result<()> {
+    let mut material = Material::default();
+    let ptr = std::ptr::from_mut(&mut material) as usize;
+    apply(m, values, map, tag, entity, ptr)?;
+    GameFunction::at(0x14fc0b0).call(m, [entity, ptr, size_of::<Material>()])?;
+    Ok(())
+}
 replace_hook! {
     APPLY(ctx) => {
         if !panels::on_gui_thread() {

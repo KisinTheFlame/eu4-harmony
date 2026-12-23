@@ -1,5 +1,5 @@
 //! World values for unit selection. The GUI supplies the picking geometry.
-mod place;
+pub(in crate::drawing) mod place;
 use super::*;
 use eu4_harmony_core_native::{
     containers,
@@ -111,11 +111,13 @@ fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<Publ
 }
 
 pub(crate) struct MapValues {
+    pub stepped: std::collections::HashSet<usize>,
     pub units: PublishedMapUnits,
     pub arrows: PublishedMovementArrows,
 }
 
 pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, dt: Option<f32>) -> GResult<MapValues> {
+    let mut stepped = std::collections::HashSet::new();
     let mut places = place::Capture::new(m, dt);
     let displayable = |addr| -> GResult<bool> { Ok(addr != 0 && dt.is_some() && CAN_DISPLAY.call(m, [addr])? as u8 != 0) };
     let mut result = Vec::new();
@@ -196,6 +198,9 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
         let battle = u.battle(m)?.map_or(0, |v| v.addr());
         let siege = u.siege(m)?;
         let position = places.advance(u, id, province, owner == root.viewer.seen_as())?;
+        if dt.is_some() {
+            stepped.insert(item);
+        }
         result.push(PublishedMapUnit {
             id,
             province,
@@ -217,7 +222,7 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
         });
     }
     complete &= result.len() < LIMIT && scanned < containers::MOST;
-    Ok(MapValues { units: PublishedMapUnits { entries: result.into_boxed_slice(), complete }, arrows: places.finish() })
+    Ok(MapValues { stepped, units: PublishedMapUnits { entries: result.into_boxed_slice(), complete }, arrows: places.finish() })
 }
 
 #[cfg(test)]

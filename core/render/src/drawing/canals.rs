@@ -200,7 +200,11 @@ pub(super) fn drain(m: &Memory) {
     }
 }
 
+pub(super) fn current_revision() -> u64 {
+    SLOT.lock().revision
+}
 pub(super) fn reset() {
+    super::scene::reset();
     super::ambient::reset();
     SLOT.lock().retire();
 }

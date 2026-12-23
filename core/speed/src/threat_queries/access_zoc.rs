@@ -14,7 +14,7 @@ use eu4_harmony_core_native::objects::{
     Province, Unit,
 };
 
-pub(super) const UNIT_HIRED_TAG_FN: usize = 0x1a8b70;
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::UNIT_HIRED_TAG_FN;
 pub(super) const PROVINCE_HAS_HOSTILE_FORT_FN: usize = 0xa103c0;
 
 pub(super) const UNIT_PREV_PROV: usize = 0xf0;

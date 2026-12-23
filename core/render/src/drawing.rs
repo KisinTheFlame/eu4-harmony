@@ -43,6 +43,7 @@ mod presentation;
 pub mod publication;
 pub mod resources;
 mod routes;
+mod scene;
 mod schedule;
 mod sim_loop;
 pub use sim_loop::{defer_untracked_local_post, intercept_perform_action, on_country_in_view_changed, ready_for_untracked_session_post};
@@ -395,6 +396,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(map::points())
     .chain(meshes::points())
     .chain(ambient::points())
+.chain(scene::points())
     .chain(particles::points())
     .chain(routes::points())
     .chain(minimap::points())

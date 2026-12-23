@@ -12,6 +12,18 @@ An existing entity of the same type keeps its creation-time material on this pat
 
 After the call, `0x10a7a90` walks 59 pointers from marker `+8` through `+0x1d8` (`0x10a7f87` through `0x10a7fa9`). Its call to `0x14fc550` changes entity `+0xe8` and propagates visibility to attached particle objects. The next visibility loop at `0x10a806f` handles five separate vectors. Neither loop covers the 21 slots starting at `+0x1e0`. No direct call to that setter was found in `0x1326fd0`. The final visibility test for the unit models is in [entity traversal](frame-lifecycle.md#entity-update-submission-and-lifetime), along with a submission stamp and per-view frustum tests. The complete set of writers of the visibility byte is unknown.
 
+## City layout and smoke
+
+The search at `0x1324790` starts at the center of a 51 by 51 grid. It expands four neighbors even for rejected cells. Four rotated corners must belong to the province and score at least 100 in both map masks at `+0x2f8` and `+0x300`. A canal can therefore change the layout even at constant development. The house selector at `0x131f8b0` consumes a province-seeded random sequence and deducts the selected house size from the remaining budget. Once the budget runs out, `0x1324cca` takes a cell four places before the last selection, wrapping negative indices to the end and clamping to the unvisited range.
+
+The white smoke test in `0x10a7a90` follows the Catholic religion's papacy at `+0x578`. The holder at papacy `+0x60` selects a record in the world's table at `+0x25a8` or the default record. The date is at `+0xf0` on the object reached through record `+0x40`. The game converts both dates to year times 365 plus day of year and compares the difference with 30 at `0x10a7d2b`. The controller tag at papacy `+0x58` supplies the capital.
+
+## Moving map entities
+
+`0x132c3c0` indexes four bucket pointers through country `+0x1480`. Each bucket holds its envoy vector at `+0x20`. For a traveling action (virtual slot `+0xc0`), the type at slot `+0x70` and the field at `+0xa0` can restrict visibility to the action's country. The caller reads slots `+0xb0` and `+0xa8` in that order, then passes the latter as the first endpoint to `0x1092660`. That routine uses `0x96ed30`, marker centers and shape connections to build two vectors at tracker `+0x18` and `+0x60`. The first step count is at `+0x78`. Slot `+0xb8` supplies progress for `0x1092cc0`.
+
+For a route, `0x10a6ec0` skips the range restriction when the trade state at world `+0x2260` has a negative value at `+0xb0`. Otherwise the first land province at either endpoint can require both nodes to pass `0x3755e0`. The camera box test and the drawing bit at route `+0x50` are separate gates. Both `0x13f7ee0` and `0x1092cc0` sample the spline through `0x1094f10` using speed `0x233ea1c`. The caravan turn uses `0x233ea20`. The native movement routines also maintain membership in the world's selectable list at `+0x2180`, so replaying them for a camera change would write to the world.
+
 ## Selection and other marker meshes
 
 The vector at marker `+0x288` has 0x30-byte entries. A branch in `0x1321880` calls `0x13290d0` to clear each active byte at `+0x28`. For a selected representative, `0x1326fd0` maps the slot to a selection class and calls `0x13293a0` with the class and the unit pointer. A match sets the active byte and repositions the mesh at `+0x20` from `0x1449020` through `0x15a2040`. A miss creates `selection` or `selection_navy` and calls `0x13291e0`, which samples the height grid via `0x890540` and appends the record. Several units sharing a slot need not produce separate rings.

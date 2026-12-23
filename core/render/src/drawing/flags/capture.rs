@@ -149,7 +149,7 @@ pub(super) enum Texture {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct EntityDesign {
+pub(in crate::drawing) struct EntityDesign {
     pub(super) colors: [[u32; 4]; 3],
     pub(super) tint: [u32; 4],
     pub(super) texture: Texture,
@@ -167,7 +167,7 @@ pub(super) struct Inline<'a> {
 // Keep the original order in each of the game's 64 tag buckets. A tag
 // can be absent, case-sensitive, or a different spelling of the same index.
 #[derive(Default, Debug, PartialEq, Eq)]
-pub(super) struct Values {
+pub(in crate::drawing) struct Values {
     entries: Vec<Entry>,
     patterns: Vec<Pattern>,
     tags: Vec<u64>,
@@ -345,7 +345,7 @@ impl Values {
         self.patterns.get(entry.pattern?)
     }
 
-    pub(super) fn entity(&self, tag: Tag) -> Option<EntityDesign> {
+    pub(in crate::drawing) fn entity(&self, tag: Tag) -> Option<EntityDesign> {
         if !tag.valid() {
             return None;
         }

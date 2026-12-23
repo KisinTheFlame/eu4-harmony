@@ -1,6 +1,7 @@
 //! Movement arrows are submitted for all three map cameras, even when
 //! neither wrap is active. Keep native route construction and draw the same
 //! completed mesh from immutable style, bounds, order and progress values.
+pub(super) use scene::published::POSITION as POSITION_MESH;
 mod scene;
 
 use super::publication::{MapUnitId, Publication};

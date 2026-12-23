@@ -166,6 +166,7 @@ impl MapLayersSnapshot {
 }
 
 pub(super) fn reset() {
+    super::scene::reset();
     arrows::reset();
     meshes::reset();
     routes::reset();

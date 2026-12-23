@@ -1,0 +1,500 @@
+use super::*;
+use eu4_harmony_core_native::objects::{application::globals::SETTINGS, CameraViews};
+use units::UnitAnimState;
+mod direct;
+mod moving;
+pub(in crate::drawing) use direct::{FloatingMapTextItem, FloatingMapTextQueue};
+
+#[derive(Default)]
+struct State {
+    lifetime: Option<Lifetime>,
+    flags: flags::Snapshot,
+    markers: Vec<Marker>,
+    trips: HashMap<EnvoyTripKey, moving::Tracker>,
+    owners: HashMap<usize, Tag>,
+}
+#[derive(Default)]
+struct Marker {
+    city: Option<Arc<[CityEntitySpec]>>,
+    smoke: Option<Smoke>,
+}
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+pub(super) fn reset() {
+    direct::clear();
+    let mut state = STATE.lock().unwrap();
+    let mut old = std::mem::take(&mut *state);
+    if !super::super::on_main() {
+        // Only the GUI can retire entities. Its next reset or first frame
+        // consumes these trackers before using the new lifetime.
+        state.trips = std::mem::take(&mut old.trips);
+        return;
+    }
+    drop(state);
+    if !old.trips.is_empty() {
+        old.release(&eu4_harmony_core_native::hooked_memory());
+    }
+}
+impl State {
+    fn release(self, m: &Memory) {
+        for tracker in self.trips.into_values() {
+            if let Err(e) = destroy(m, tracker.entity) {
+                log_once!("drawing: could not retire an envoy: {e}");
+            }
+        }
+    }
+}
+struct Frame<'a> {
+    m: &'a Memory,
+    map: usize,
+    data: usize,
+    scene: &'a PublishedScene,
+    flags: &'a flags::Snapshot,
+    previous: &'a flags::Snapshot,
+    views: [Option<Frustum>; 3],
+    addresses: [usize; 3],
+    dt: f32,
+}
+pub(in crate::drawing) fn reconcile_published_scene(
+    m: &Memory,
+    idler: usize,
+    publication: &Publication,
+    flags: &flags::Snapshot,
+    dt: f32,
+) -> Result<(meshes::Snapshot, routes::Snapshot)> {
+    assert!(panels::on_gui_thread());
+    let scene = publication.scene.as_deref().ok_or("missing scene publication")?;
+    let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
+    let camera = m.ptr(idler + 0x1200)?;
+    let views = meshes::projection::views(m, camera)?;
+    let addresses = CameraViews::read(m, camera)?.all_addrs();
+    if scene.rnw_generating || m.u32(map + MARKER_COUNT)? as usize != scene.provinces.len() {
+        return Err("scene geometry changed".into());
+    }
+    crate::drawing::prepare::CLEAR_LISTS.call(m, [])?;
+    let geometry = refresh_provinces_from_map(m, map)?;
+    let data = m.ptr(map + 0x30)?;
+    let mut state = std::mem::take(&mut *STATE.lock().unwrap());
+    let lifetime = Lifetime::from(publication.root());
+    if state.lifetime != Some(lifetime) {
+        state.release(m);
+        state = State { lifetime: Some(lifetime), ..Default::default() };
+    }
+    let previous = state.flags.clone();
+    let frame = Frame { m, map, data, scene, flags, previous: &previous, views, addresses, dt: dt.clamp(0., 0.1) };
+    let result = frame.apply(idler, &geometry, &mut state, publication.map_units());
+    if result.is_ok() {
+        state.flags = flags.clone();
+    }
+    *STATE.lock().unwrap() = state;
+    result
+}
+fn destroy(m: &Memory, entity: usize) -> Result<()> {
+    if entity != 0 {
+        GameFunction::at(points::DESTROY_ENTITY).call(m, [entity])?;
+        game_heap::delete(m, entity, 0x118)?;
+    }
+    Ok(())
+}
+fn visible(m: &Memory, entity: usize, show: bool) -> Result<()> {
+    if entity != 0 {
+        GameFunction::at(points::SHOW_ENTITY).call(m, [entity, show as usize])?;
+    }
+    Ok(())
+}
+fn create(m: &Memory, desc: Address) -> Result<usize> {
+    let entity = GameFunction::at(points::CREATE_ENTITY).call(m, [desc.get(), 7, 0])?;
+    if entity == 0 {
+        return Err("could not create scene entity".into());
+    }
+    Ok(entity)
+}
+fn transform(m: &Memory, entity: usize, pos: [f32; 3], yaw: f32) -> Result<()> {
+    transform_scaled(m, entity, pos, yaw, 1.)
+}
+fn transform_scaled(m: &Memory, entity: usize, pos: [f32; 3], yaw: f32, scale: f32) -> Result<()> {
+    let (s, c) = yaw.sin_cos();
+    let s = s * scale;
+    let c = c * scale;
+    let [x, y, z] = pos;
+    let matrix = [c, 0., -s, 0., 0., scale, 0., 0., s, 0., c, 0., x, y, z, 1.];
+    GameFunction::at(points::SET_TRANSFORM).call(m, [entity, matrix.as_ptr() as usize])?;
+    Ok(())
+}
+impl UnitAnimState {
+    fn name(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Idle => c"idle",
+            Self::Walk => c"walk",
+            Self::Move => c"move",
+            Self::Retreat => c"retreat",
+            Self::Attack => c"attack",
+            // The siege pair at 0x1327830 names attack and idle.
+            Self::Siege => c"attack",
+        }
+    }
+}
+fn animate(m: &Memory, entity: usize, name: usize, phase: f32) -> Result<bool> {
+    let options = [0u32, 1f32.to_bits(), phase.to_bits(), 0, 0, 0x101];
+    let hash = GameFunction::at(points::ANIMATION_NAME).call(m, [name])?;
+    Ok(GameFunction::at(points::PLAY_ANIMATION).call(m, [entity, hash, options.as_ptr() as usize])? as u8 != 0)
+}
+fn play(m: &Memory, entity: usize, anim: UnitAnimState, phase: f32) -> Result<bool> {
+    animate(m, entity, anim.name().as_ptr() as usize, phase)
+}
+impl Frame<'_> {
+    fn apply(
+        &self,
+        idler: usize,
+        geometry: &[super::super::icons::province::Province],
+        state: &mut State,
+        units: &[crate::drawing::publication::PublishedMapUnit],
+    ) -> Result<(meshes::Snapshot, routes::Snapshot)> {
+        let m = self.m;
+        let markers = m.ptr(self.map + MARKERS)?;
+        let range = float(m, m.at(meshes::DETAIL_RANGE))?;
+        let cities = m.u8(m.ptr(m.at(SETTINGS))? + CITY_SETTING)? != 0;
+        let mut owners = HashMap::new();
+        let mut active = vec![false; geometry.len()];
+        let routes = self.caravans(&state.owners, &mut owners)?;
+        state.markers.resize_with(geometry.len(), Marker::default);
+        direct::drain(idler, geometry.len(), state.lifetime.unwrap())?;
+        for (i, geom) in geometry.iter().enumerate().skip(1) {
+            let proj = geom.project(self.views.iter().enumerate().filter_map(|(i, v)| Some((i, v.as_ref()?))));
+            active[i] = proj.intersects || geom.forced;
+            let detail = proj.distance_squared < range * range;
+            let marker = markers + i * MARKER_SIZE;
+            let id = ProvinceId::new(i as u32).ok_or("invalid marker id")?;
+            let p = &self.scene.provinces[i];
+            let cached = &mut state.markers[i];
+            let show = active[i];
+            let mut bind = |offset, desc, owner| self.bind(marker + offset, desc, owner, &state.owners, &mut owners);
+            let flag = bind(8, self.scene.flag.filter(|_| p.flag_owner.is_some()), p.flag_owner)?;
+            if flag.entity != 0 && flag.created {
+                let mut pos = position(m, marker + 0x2e8)?;
+                pos[0] -= 0.8;
+                pos[2] += 0.8;
+                transform(m, flag.entity, pos, 0.)?;
+                play(m, flag.entity, UnitAnimState::Idle, 0.)?;
+            }
+            for (offset, desc, anchor, rotation) in
+                [(0x10, p.port_desc, 0x2f4, 0x5b0), (0xb8, p.tradepost_desc, 0x3f0, 0x604), (0xd0, p.trade_node_desc, 0x414, 0)]
+            {
+                let model = bind(offset, desc.filter(|_| show), None)?;
+                if model.created {
+                    let yaw = match rotation {
+                        0 => 0.,
+                        0x5b0 => -city_yaw(m, marker, id)?,
+                        _ => -float(m, marker + rotation)?,
+                    };
+                    transform(m, model.entity, position(m, marker + anchor)?, yaw)?;
+                    play(m, model.entity, UnitAnimState::Idle, 0.)?;
+                }
+                if offset == 0x10 {
+                    if model.entity == 0 {
+                        cached.smoke = None;
+                    } else if model.created || cached.smoke != Some(p.smoke) {
+                        smoke(m, model.entity, p.smoke)?;
+                        cached.smoke = Some(p.smoke);
+                    }
+                }
+            }
+            self.city(cached, marker, p, show && cities, detail)?;
+            self.direct(marker, i, p, show, detail, proj.view)?;
+            let mut slots = self.scene.unit_slots(id).iter().peekable();
+            for slot in 0..UNIT_COUNT {
+                let unit = slots.next_if(|u| u.slot as usize == slot).filter(|_| show);
+                let model = bind(UNITS + slot * 8, unit.and_then(|u| u.entity_desc), unit.map(|u| u.owner))?;
+                if let Some(unit) = unit.filter(|_| model.entity != 0) {
+                    let scale = if slot == 19 { float(m, m.at(points::NAVAL_SCALE))? } else { 1. };
+                    transform_scaled(m, model.entity, unit.pos, unit.facing, scale)?;
+                    let mut sample = 0i32;
+                    if (9..=10).contains(&slot) {
+                        GameFunction::at(points::BATTLE_PHASE).call(m, [marker + 0xa28, std::ptr::from_mut(&mut sample) as usize])?;
+                    }
+                    let phase = sample as f32 / 1000. * 2.;
+                    if !play(m, model.entity, unit.primary_anim, phase)? {
+                        play(m, model.entity, unit.fallback_anim, phase)?;
+                    }
+                }
+            }
+            for offset in (FIRST_ENTITY..UNITS).step_by(8) {
+                visible(m, m.ptr(marker + offset)?, show)?;
+            }
+            GameFunction::at(points::SET_MARKER_BIT).call(m, [marker + MARKER_STATE, 5, show as usize])?;
+        }
+        self.envoys(&mut state.trips, &active)?;
+        state.owners = owners;
+        GameFunction::at(points::UPDATE_AMBIENT).call(m, [self.map])?;
+        let mut meshes = meshes::Snapshot::default();
+        meshes.capture_reconciled(m, self.map, units)?;
+        Ok((meshes, routes))
+    }
+    fn material(&self, tag: Tag, entity: usize) -> Result<()> {
+        flags::apply_entity_material(self.m, self.flags.values(), self.map, tag, entity)
+    }
+    fn bind(&self, slot: usize, desc: Option<Address>, owner: Option<Tag>, prior: &HashMap<usize, Tag>, owners: &mut HashMap<usize, Tag>) -> Result<Model> {
+        let m = self.m;
+        let old = m.ptr(slot)?;
+        let mut entity = old;
+        if old != 0 && Some(m.ptr(old)?) != desc.map(Address::get) {
+            m.write(slot, &0usize.to_le_bytes())?;
+            destroy(m, old)?;
+            entity = 0;
+        }
+        let created = entity == 0 && desc.is_some();
+        if let Some(desc) = desc.filter(|_| created) {
+            entity = create(m, desc)?;
+            m.write(slot, &entity.to_le_bytes())?;
+        }
+        if let Some(tag) = owner.filter(|_| entity != 0) {
+            if created || prior.get(&slot) != Some(&tag) || self.flags.changed(self.previous, tag) {
+                self.material(tag, entity)?;
+            }
+            owners.insert(slot, tag);
+        }
+        Ok(Model { entity, created })
+    }
+    fn city(&self, cached: &mut Marker, marker: usize, p: &PublishedProvinceScene, show: bool, detail: bool) -> Result<()> {
+        let m = self.m;
+        let desired = show.then_some(&p.city_entities);
+        let changed = match (&cached.city, desired) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b) || p.owner.is_some_and(|tag| self.flags.changed(self.previous, tag)),
+            (None, None) => false,
+            _ => true,
+        };
+        let lists = marker + 0x728;
+        for i in 0..5 {
+            let list = lists + i * 24;
+            if changed || !show {
+                for slot in span(m, list, 8)?.rev() {
+                    let entity = m.ptr(slot)?;
+                    m.write(list + 8, &slot.to_le_bytes())?;
+                    destroy(m, entity)?;
+                }
+            }
+        }
+        if changed {
+            cached.city = None;
+            if let Some(items) = desired {
+                for spec in items.iter() {
+                    let entity = create(m, spec.desc)?;
+                    let list = lists + spec.list as usize * 24;
+                    if let Err(e) = GameFunction::at(points::APPEND_ENTITY).call(m, [list, std::ptr::from_ref(&entity) as usize]) {
+                        destroy(m, entity)?;
+                        return Err(e);
+                    }
+                    if spec.apply_owner_flag {
+                        self.material(p.owner.unwrap_or_default(), entity)?;
+                    }
+                    transform(m, entity, spec.pos, spec.yaw)?;
+                    if spec.play_idle {
+                        play(m, entity, UnitAnimState::Idle, 0.)?;
+                    }
+                }
+                cached.city = Some(items.clone());
+            }
+        }
+        for i in 0..5 {
+            for slot in span(m, lists + i * 24, 8)? {
+                visible(m, m.ptr(slot)?, show && detail)?;
+            }
+        }
+        Ok(())
+    }
+}
+struct Model {
+    entity: usize,
+    created: bool,
+}
+fn smoke(m: &Memory, entity: usize, state: Smoke) -> Result<()> {
+    let name = match state.siege {
+        1 => c"siege_1",
+        2 => c"siege_2",
+        3 => c"siege_3",
+        4 => c"siege_4",
+        5 => c"siege_breach",
+        _ => c"idle",
+    };
+    animate(m, entity, name.as_ptr() as usize, 0.)?;
+    if let Some(name) = state.devastation {
+        animate(m, entity, name.get(), 0.)?;
+    }
+    if state.white {
+        animate(m, entity, c"white_smoke".as_ptr() as usize, 0.)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{
+        map::{SHAPES, SHAPE_SIZE},
+        publication::PublicationSeq,
+        APP, WORLD,
+    };
+    use eu4_harmony_core_native::test_image::{Image, Object};
+    extern "C" fn noop() -> usize {
+        1
+    }
+    extern "C" fn make(desc: usize) -> usize {
+        desc
+    }
+    extern "C" fn material(entity: usize, data: *const u8, size: usize) -> usize {
+        unsafe {
+            *((entity + 8) as *mut usize) += 1;
+            std::ptr::copy_nonoverlapping(data, (entity + 16) as *mut u8, size);
+        }
+        0
+    }
+    extern "C" fn pose(entity: usize, data: *const f32) -> usize {
+        unsafe {
+            std::ptr::copy_nonoverlapping(data, (entity + 0x78) as *mut f32, 16);
+        }
+        0
+    }
+    extern "C" fn show(entity: usize, value: u8) -> usize {
+        unsafe {
+            *((entity + 0xe8) as *mut u8) = value;
+        }
+        0
+    }
+    extern "C" fn set_bit(bits: *mut u32, bit: u32, value: u32) -> usize {
+        unsafe {
+            *bits = (*bits & !(1 << bit)) | (value << bit);
+        }
+        0
+    }
+    extern "C" fn ground(_: usize, _: f32, _: f32) -> f32 {
+        100.
+    }
+    #[test]
+    fn reconcile_flag_port_unit_and_envoy_without_world_or_country_manager() {
+        let _lock = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let nodes = Object::new(48);
+        let trees = Object::new(4 * 40);
+        for i in 1..4 {
+            trees.set(i * 40 + 16, &nodes.at().to_le_bytes());
+            trees.set(i * 40 + 24, &(nodes.at() + 48).to_le_bytes());
+        }
+        let manager = Object::new(64).u64(24, trees.at() as u64).u64(32, (trees.at() + 160) as u64);
+        let settings = Object::new(0x150).u8(CITY_SETTING, 1);
+        let shapes = Object::new(2 * SHAPE_SIZE);
+        let markers = Object::new(2 * MARKER_SIZE).u64(MARKER_SIZE + 0x2c8, (shapes.at() + SHAPE_SIZE) as u64);
+        let data = Object::new(SHAPES + 24).points_to(0x10, Object::new(8).i32(0, 1)).i32(0x28, 1).i32(0x2c, 1).u64(SHAPES, shapes.at() as u64);
+        let caravan = Object::new(0x90).i32(0x80, 1).i32(0x84, 1).i32(0x68, 1);
+        let route = Object::new(0x100)
+            .u64(0, m.at(routes::CLASS) as u64)
+            .points_to(8, Object::new(0x130))
+            .u64(0x60, 1234)
+            .vector(0x88, &[0; 6])
+            .u64(0xa0, caravan.at() as u64)
+            .u64(0xa8, (caravan.at() + 0x90) as u64);
+        let map = Object::new(0x700).vector(0x4b8, &[route.at() as u64]).u64(0x30, data.at() as u64).u64(MARKERS, markers.at() as u64).u32(MARKER_COUNT, 2);
+        let app = Object::new(0x368).points_to(0x348, Object::new(0x30)).u64(0x360, map.at() as u64);
+        let idler = Object::new(0x1208).u64(0x330, app.at() as u64).points_to(0x1200, Object::new(0x800));
+        image
+            .u64(WORLD, 0)
+            .u64(panels::scripted::FLAG_PATTERN_CATALOG, 0)
+            .u64(0x233d8d0, 0)
+            .u64(APP, app.at() as u64)
+            .u64(SETTINGS, settings.at() as u64)
+            .u64(0x2349518, manager.at() as u64)
+            .u64(0x2367f40, 0)
+            .i32(0x233ea7c, 100f32.to_bits() as i32)
+            .i32(0x233ea1c, 1f32.to_bits() as i32);
+        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
+            image.function(rva, noop as *const ());
+        }
+        image
+            .function(0x14fa340, make as *const ())
+            .function(0x14fc0b0, material as *const ())
+            .function(0x14fb200, pose as *const ())
+            .function(0x14fc550, show as *const ())
+            .function(0x10afea0, set_bit as *const ())
+            .function(0x8905b0, ground as *const ());
+        let entity = || {
+            let e = Object::new(0x118);
+            e.set(0, &e.at().to_le_bytes());
+            e
+        };
+        let flag = entity();
+        let port = entity();
+        let unit = entity();
+        let envoy = entity();
+        let merchant = entity();
+        let design = flags::Snapshot::with_test_colony(1);
+        let owner = design.test_colony();
+        let p = PublishedProvinceScene {
+            owner: Some(owner),
+            flag_owner: Some(owner),
+            port_desc: Address::new(port.at()),
+            caravan: Models { land: Address::new(merchant.at()), naval: None },
+            land: true,
+            discovered: true,
+            units: vec![PublishedUnitSlot {
+                slot: 20,
+                owner,
+                entity_desc: Address::new(unit.at()),
+                pos: [3., 4., 5.],
+                facing: 0.,
+                primary_anim: UnitAnimState::Walk,
+                fallback_anim: UnitAnimState::Move,
+                strengths: [0; 4],
+            }],
+            ..Default::default()
+        };
+        let mut publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
+        publication.scene = Some(Arc::new(PublishedScene {
+            in_game_world: true,
+            rnw_generating: false,
+            map_mode: 0,
+            speed: GameSpeedStep::new(2),
+            trade_nodes_enabled: false,
+            papal_smoke_province: None,
+            flag: Address::new(flag.at()),
+            provinces: vec![Default::default(), p],
+            envoys: vec![travel::trip(owner, ProvinceId::new(1).unwrap(), Address::new(envoy.at()).unwrap())],
+            routes: vec![PublishedTradeRoute { visible: true, mode: 1, constants: 42 }],
+        }));
+        let flags = flags::Snapshot::default();
+        let run = |p: &Publication| reconcile_published_scene(m, idler.at(), p, &flags, 0.05).unwrap();
+        run(&publication);
+        run(&publication);
+        let marker = markers.at() + MARKER_SIZE;
+        assert_eq!(m.ptr(marker + 8).unwrap(), flag.at());
+        assert_eq!(m.ptr(marker + 16).unwrap(), port.at());
+        assert_eq!(m.ptr(marker + UNITS + 160).unwrap(), unit.at());
+        assert_eq!(position(m, unit.at() + 0xa8).unwrap(), [3., 4., 5.]);
+        assert_eq!(m.ptr(caravan.at() + 0x78).unwrap(), merchant.at());
+        assert_eq!(m.u8(caravan.at() + 0x89).unwrap(), 0);
+        assert_eq!(m.u64(route.at() + 0x70).unwrap(), 42);
+        for e in [&flag, &unit, &envoy, &merchant] {
+            assert_eq!(m.ptr(e.at() + 8).unwrap(), 1);
+            assert_eq!(float(m, e.at() + 16).unwrap(), 1.);
+        }
+        assert_eq!(m.u8(envoy.at() + 0xe8).unwrap(), 1);
+        assert_eq!(m.u8(port.at() + 0xe8).unwrap(), 1);
+        reconcile_published_scene(m, idler.at(), &publication, &design, 0.05).unwrap();
+        for e in [&flag, &unit, &envoy, &merchant] {
+            assert_eq!(m.ptr(e.at() + 8).unwrap(), 2);
+            assert_eq!(m.u32(e.at() + 16 + 0x40).unwrap(), 1);
+        }
+        let scene = Arc::get_mut(publication.scene.as_mut().unwrap()).unwrap();
+        scene.envoys.clear();
+        scene.provinces[1] = Default::default();
+        run(&publication);
+        assert_eq!(m.ptr(marker + UNITS + 160).unwrap(), 0);
+        assert_eq!(m.ptr(marker + 8).unwrap(), 0);
+        assert_eq!(m.ptr(marker + 16).unwrap(), 0);
+        assert!(STATE.lock().unwrap().trips.is_empty());
+        let weak = Arc::downgrade(publication.scene.as_ref().unwrap());
+        publication.recycle();
+        assert!(weak.upgrade().is_none());
+        reset();
+        routes::reset();
+        meshes::reset();
+    }
+}

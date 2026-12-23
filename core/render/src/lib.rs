@@ -70,6 +70,7 @@ mod tests {
         let mut all = points();
         all.extend((drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_native::game_string::points());
+        all.extend(eu4_harmony_core_native::game_heap::points());
         all.extend(eu4_harmony_core_native::objects::points());
         all
     }

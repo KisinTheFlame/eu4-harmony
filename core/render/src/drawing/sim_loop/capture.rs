@@ -354,6 +354,7 @@ pub(super) fn populate_publication(
     session: Option<Session>,
     builder: &mut PublicationBuilder<'_>,
     queries: &[DemandKey],
+    places: &mut crate::drawing::scene::PlacePass,
 ) -> Result<(), DemandWriteError> {
     LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
     let time = native_time(m, ctx, session).map_err(|_| DemandWriteError::WorldRead)?;
@@ -410,6 +411,8 @@ pub(super) fn populate_publication(
         log_once!("drawing: could not publish map units: {e:?}");
         DemandWriteError::WorldRead
     })?;
+    places.dt = dt;
+    places.stepped = map.stepped;
     builder.set_visuals(flags, map.arrows)?;
     builder.set_player(PublishedPlayerState {
         ironman: ctx.world.ironman(m).map_err(|_| DemandWriteError::WorldRead)?,

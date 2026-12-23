@@ -7,9 +7,9 @@ use crate::drawing::{
 };
 use eu4_harmony_core_native::{game_heap, game_string, mid_hook, points::GameFunction};
 
-const UPDATE: GameFunction<2> = GameFunction::at(0x1447cf0);
-const SLOT: GameFunction<1> = GameFunction::at(0x1326c60);
-const POSITION: GameFunction<2> = GameFunction::at(0x1449020);
+pub(in crate::drawing) const UPDATE: GameFunction<2> = GameFunction::at(0x1447cf0);
+pub(in crate::drawing) const SLOT: GameFunction<1> = GameFunction::at(0x1326c60);
+pub(in crate::drawing) const POSITION: GameFunction<2> = GameFunction::at(0x1449020);
 const ANCHOR_SLOT: GameFunction<1> = GameFunction::at(0x1329730);
 const STYLE: GameFunction<1> = GameFunction::at(0x1447ac0);
 const PATH_FN: usize = 0x2349650;
