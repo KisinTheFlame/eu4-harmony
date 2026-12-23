@@ -2,6 +2,12 @@
 //! pass again would advance events, create children and enqueue sounds.
 //! The two sphere functions and the state predicate have no such effects.
 use super::*;
+#[cfg(feature = "dev")]
+use crate::drawing::publication::MapUnitId;
+use crate::drawing::{
+    meshes::picking::{Bounds, Model, Models, OrientedBox},
+    publication::PublishedMapUnit,
+};
 use eu4_harmony_core_native::{
     containers::{self, MOST},
     points::GameFunction,
@@ -16,7 +22,7 @@ const VISIBLE: usize = 0xe8;
 const FINISHING: usize = 0xe9;
 const MESH: usize = 0x10;
 pub(super) const FLAGS: usize = 0x50;
-const MESH_CLASS: usize = 0x1d92408;
+pub(super) const MESH_CLASS: usize = 0x1d92408;
 const EMPTY_CLASS: usize = 0x1da1c68;
 const DISTANCE: usize = 0x34;
 const TRANSPARENT: usize = 0x158;
@@ -28,9 +34,7 @@ const PLAYING: GameFunction<1> = GameFunction::at(0x14fcd70);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x132738c,"e8 cf f8 ff ff","classify a unit before comparing stack representatives"),
-        Point::mid_hook_after_call(0x1327391,"89 44 24 68 48 8b 8e e8 00 00 00","associate the unit with its marker slot",&STACK_SLOT).uses(&[0x68,Unit::LOCATION]),
-        Point::keep(0x10a4f2e,"e8 2d 1d 28 00 48 8b 8f e8 00 00 00 48 63 51 20","selection uses the same stack classifier").uses(&[Unit::LOCATION,Province::ID]),
+        Point::method(MESH_CLASS, 0, 0x153e560, "release a selection mesh"),
         Point::keep(0x10a4f46,"48 8d 14 92 48 c1 e2 07 48 98 48 03 d0 49 8b 45 70 48 8b 8c d0 e0 01 00 00","marker and unit slot stride").uses(&[0x70,0x1e0]),
         Point::keep(0x10a4f84,"48 8b 49 10 48 85 c9 0f 84 f1 01 00 00 48 8b 41 08 81 78 08 80 01 00 00 0f 85 e0 01 00 00 48 8b 01 41 b0 01 48 8d 54 24 20 ff 90 88 00 00 00","read the mesh world bounds").uses(&[MESH,8,0x180,0x88]),
         Point::method(MESH_CLASS, 0x88, 0x153fe30, "transformed unit bounds"),
@@ -79,6 +83,7 @@ pub(super) fn points() -> Vec<Point> {
 #[derive(Default)]
 pub(super) struct Scene {
     models: std::sync::Arc<Models>,
+    pub provinces: Vec<crate::drawing::icons::province::Province>,
     pub roots: Vec<Root>,
     pub direct: usize,
     pub trees: [Vec<Node>; MESH_VIEW_COUNT],
@@ -116,6 +121,7 @@ pub(super) struct Sphere {
 
 impl Scene {
     fn clear(&mut self) {
+        self.provinces.clear();
         self.roots.clear();
         self.members.clear();
         self.kinds.clear();
@@ -127,6 +133,7 @@ impl Scene {
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val;
         self.models.capacity() * size_of::<(MapUnitId, Model)>()
+            + size_of_val(&*self.provinces)
             + size_of_val(&*self.roots)
             + size_of_val(&*self.members)
             + size_of_val(&*self.kinds)
@@ -167,10 +174,29 @@ pub(super) fn capture(m: &Memory, map: usize, bound: &mut Resident, values: &mut
     if count < 1 + MESH_VIEW_COUNT {
         return Err("missing map entity trees".into());
     }
-    let markers = markers::Markers::capture(m, map)?;
-    values.scene.models = std::sync::Arc::new(capture_models(m, map, &markers)?);
+    let mut markers = markers::Markers::capture(m, map)?;
+    let prototypes = if crate::drawing::panels::uses_ordered_inputs() {
+        let lease = crate::drawing::WORLD_EXECUTOR.acquire().ok_or("missing unit publication")?;
+        values.scene.models = Arc::new(capture_models(m, map, &markers, lease.map_units())?);
+        values.scene.provinces = std::mem::take(&mut markers.provinces);
+        Some(rings::meshes(m, map)?)
+    } else {
+        values.scene.models = Arc::default();
+        None
+    };
     let buckets = ambient::Buckets::capture(m, map)?;
     let mut capture = Capture { m, markers, buckets, roots: HashMap::new(), kinds: HashMap::new(), bound, values, visited: 0 };
+    if let Some(prototypes) = prototypes {
+        for (index, mesh) in prototypes.into_iter().enumerate() {
+            let mut raw = Object::read(m, mesh)?;
+            raw.transform = rings::transform([0; 3]);
+            let sphere = capture.sphere(std::ptr::from_ref(&raw) as usize, SPHERE)?;
+            let first = capture.values.placements.len();
+            capture.placement(mesh, raw, true)?;
+            let slots = first..capture.values.placements.len();
+            capture.bound.rings[index] = Some(Root { owner: None, bucket: None, sphere: Some(sphere), slots });
+        }
+    }
     for (mesh, owner) in capture.markers.take_rings() {
         capture.direct(mesh, owner)?;
     }
@@ -323,8 +349,8 @@ impl Capture<'_> {
         Ok(())
     }
 
-    fn placement(&mut self, mesh: usize, raw: Object, capital: bool) -> Result<()> {
-        if (!capital && raw.flags & 1 == 0) || raw.levels.start == raw.levels.end {
+    fn placement(&mut self, mesh: usize, raw: Object, dynamic: bool) -> Result<()> {
+        if (!dynamic && raw.flags & 1 == 0) || raw.levels.start == raw.levels.end {
             return Ok(());
         }
         let kind = if let Some(&kind) = self.kinds.get(&raw.kind) {
@@ -378,74 +404,18 @@ fn spatial_membership_limit_is_per_tree_but_root_identity_is_shared() {
     assert!(capture.tree(&[node; 5], 0, 2).is_err());
 }
 
-// The native marker walk alone decides the stack slot. It has already
-// resolved battle, port and graphical route state here. Carry no unit
-// pointer out of this instruction, even for a non-representative army.
-use crate::drawing::{
-    meshes::picking::{Bounds, Model, Models, OrientedBox},
-    panels::{MapUnitId, MapUnitKind, ProvinceId},
-};
-use eu4_harmony_core_native::objects::{campaign::classes, Province, Unit};
-struct StackMember {
-    id: MapUnitId,
-    province: ProvinceId,
-    slot: usize,
-}
-thread_local! {
-    static MEMBERS: std::cell::RefCell<Vec<StackMember>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-eu4_harmony_core_native::mid_hook! {
-    STACK_SLOT(ctx) -> Resume = 0x132739c => {
-        let slot = ctx.rax as u32;
-        // Replay both displaced instructions in the marker's own lifetime.
-        unsafe {
-            (ctx.stack_addr(0x68) as *mut u32).write_unaligned(slot);
-            ctx.rcx = ((ctx.rsi + Unit::LOCATION) as *const usize).read_unaligned();
-        }
-        if slot < crate::drawing::icons::province::UNIT_COUNT as u32 && ctx.rcx != 0
-            && crate::drawing::drawing_on() && crate::drawing::on_main()
-        {
-            // SAFETY: RSI was just passed to the classifier. The following
-            // instruction dereferences this same live province in RCX.
-            unsafe { remember_member(ctx.rsi, ctx.rcx, slot as usize) };
-        }
-        Exit::Resume
-    }
-}
-
-unsafe fn remember_member(unit: usize, location: usize, slot: usize) {
-    let m = eu4_harmony_core_native::hooked_memory();
-    let class = unsafe { *(unit as *const usize) };
-    let kind = if class == m.at(classes::ARMY) {
-        MapUnitKind::Army
-    } else if class == m.at(classes::FLEET) {
-        MapUnitKind::Navy
-    } else {
-        return;
-    };
-    let id = MapUnitId { kind, id: unsafe { *((unit + Unit::ID) as *const u64) } };
-    if let Some(province) = ProvinceId::new(unsafe { *((location + Province::ID) as *const u32) }) {
-        MEMBERS.with_borrow_mut(|members| {
-            if members.len() < MOST {
-                members.push(StackMember { id, province, slot });
-            }
-        });
-    }
-}
-
-fn capture_models(m: &Memory, map: usize, markers: &markers::Markers) -> Result<Models> {
-    use crate::drawing::icons::province::{MARKERS, MARKER_COUNT, MARKER_SIZE, UNITS};
-    let members = MEMBERS.take();
+fn capture_models(m: &Memory, map: usize, markers: &markers::Markers, units: &[PublishedMapUnit]) -> Result<Models> {
+    use crate::drawing::icons::province::{MARKERS, MARKER_COUNT, MARKER_SIZE, UNITS, UNIT_COUNT};
     let base = m.ptr(map + MARKERS)?;
     let count = m.u32(map + MARKER_COUNT)?;
     let mut models = Models::default();
     let mut boxes = HashMap::new();
-    for member in members {
-        if member.province.get() >= count {
+    for member in units {
+        let slot = usize::from(member.stack_slot);
+        if member.province.get() >= count || slot >= UNIT_COUNT {
             continue;
         }
-        let address = base + member.province.get() as usize * MARKER_SIZE + UNITS + member.slot * 8;
+        let address = base + member.province.get() as usize * MARKER_SIZE + UNITS + slot * 8;
         let bounds = boxes.entry(address).or_insert_with(|| model_bounds(m, address, markers).ok().flatten());
         if let Some(bounds) = *bounds {
             models.insert(member.id, Model { province: member.province, bounds });
@@ -476,9 +446,6 @@ fn model_bounds(m: &Memory, address: usize, markers: &markers::Markers) -> Resul
 }
 
 impl Snapshot {
-    pub(in crate::drawing) fn reset_models() {
-        MEMBERS.take();
-    }
     pub(in crate::drawing) fn models(&self) -> Option<std::sync::Arc<Models>> {
         self.current().then(|| self.0.scene.models.clone())
     }

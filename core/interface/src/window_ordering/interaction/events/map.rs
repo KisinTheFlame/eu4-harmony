@@ -356,7 +356,6 @@ fn native_pass(call: &mut Call) {
     let Some(root) = panels::with_active_lease(|l| l.root()) else { return };
     let run = || -> Result<()> {
         interaction::map_motion(&m, idler)?;
-        interaction::reconcile_native(&m, idler);
         let queue = idler + InGameIdler::EVENTS;
         if m.u8(m.at(globals::OTHER_CAMERA))? == 0 {
             let manager = m.ptr(m.at(globals::MANAGER))?;
@@ -375,7 +374,6 @@ fn native_pass(call: &mut Call) {
                 }
             }
         }
-        interaction::reconcile_native(&m, idler);
         Ok(())
     };
     if let Err(e) = run() {
@@ -446,6 +444,7 @@ mod tests {
         let m = image.memory();
         let bus = panels::world_executor();
         let context = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        interaction::select_map_province(context.root(), panels::ProvinceId::new(183).unwrap());
         let gui = Object::new(0x100).u64(window_gui::SHOW, show as *const () as u64).u64(window_gui::HIDE, hide as *const () as u64);
         let buttons = Object::new(0x100).u64(GuiWindow::GUI, gui.at() as u64);
         let class =
@@ -458,7 +457,7 @@ mod tests {
         let idler = Object::new(0x2000)
             .u64(InGameIdler::CAMERA, camera.at() as u64)
             .points_to(0x1300, Object::new(0x38).u64(0x30, submenu.at() as u64))
-            .points_to(InGameIdler::SELECTION, Object::new(0x180).i32(0x38, 1))
+            .points_to(InGameIdler::SELECTION, Object::new(0x180))
             .u64(InGameIdler::OVERLAY, ledger.at() as u64)
             .u64(InGameIdler::MENU, menu.at() as u64);
         let key = Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1).u32(0, 0x1b);
@@ -486,7 +485,8 @@ mod tests {
         assert!(press());
         assert!(!opened(m, panel.at()).unwrap());
         assert!(!opened(m, menu.at()).unwrap());
-        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        // Selecting the province and clearing it precede the menu pause.
+        assert_eq!(bus.metrics().pending_ordered_inputs, 2);
         menu.set(GuiWindow::OPEN, &[1]);
         assert!(local());
         assert!(!opened(m, menu.at()).unwrap());
@@ -500,11 +500,11 @@ mod tests {
         assert!(opened(m, menu.at()).unwrap());
         assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(1));
 
-        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 3);
         assert!(press());
         assert!(!opened(m, menu.at()).unwrap());
         assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(0));
-        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 3);
     }
 
     #[test]

@@ -78,7 +78,7 @@ fn one_frozen_scene_supports_global_jumps_and_both_wraps_without_duplicate_submi
         ([eye(0.), eye(0.), eye(100.)], [Some(0), Some(2)]),
         ([eye(50.), None, None], [None, None]),
     ] {
-        projected.select(&b, &views).unwrap();
+        projected.select(&b, &views, &[]).unwrap();
         assert_eq!(projected.roots, expected);
         assert_eq!(projected.visible, [expected[0].is_some(), expected[0].is_some(), expected[1].is_some()]);
         for view in 0..3 {
@@ -126,7 +126,7 @@ fn detail_and_visibility_compare_exact_thresholds_and_preserve_bound_resources()
     let mut projected = Projected::default();
     assert_eq!(b.values.materials.len(), 3);
     for (x, level) in [(0., 0), (4., 1), (3., 0)] {
-        projected.select(&b, &[eye(x), None, None]).unwrap();
+        projected.select(&b, &[eye(x), None, None], &[]).unwrap();
         let draw = projected.draws[1][0][0];
         assert_eq!(draw.level, level);
         let object = unsafe { &*(draw.object as *const Object) };
@@ -138,7 +138,7 @@ fn detail_and_visibility_compare_exact_thresholds_and_preserve_bound_resources()
         let material = unsafe { *(object.levels.start as *const Span).add(draw.level as usize) };
         assert_eq!(unsafe { *(material.start as *const [u32; 12]) }, [if level == 0 { 3 } else { 5 }; 12]);
     }
-    projected.select(&b, &[eye(10.), None, None]).unwrap();
+    projected.select(&b, &[eye(10.), None, None], &[]).unwrap();
     assert!(projected.roots.iter().all(Option::is_none));
 }
 
@@ -151,15 +151,15 @@ fn clipped_child_nodes_skip_descendants_but_the_root_is_unconditional() {
     let mut projected = Projected::default();
     let mut view = Frustum::default();
     view.planes[0] = [1., 0., 0., 1.];
-    projected.select(&b, &[Some(view), None, None]).unwrap();
+    projected.select(&b, &[Some(view), None, None], &[]).unwrap();
     assert_eq!(projected.roots, [None, None]);
     let scene = &mut Arc::get_mut(&mut b.values).unwrap().scene;
     scene.trees[0][0].min[0] = 5.;
     scene.trees[0][0].members = 0..1;
-    projected.select(&b, &[Some(view), None, None]).unwrap();
+    projected.select(&b, &[Some(view), None, None], &[]).unwrap();
     assert_eq!(projected.roots, [Some(0), None]);
     view.planes[0][3] = 1.001;
-    projected.select(&b, &[Some(view), None, None]).unwrap();
+    projected.select(&b, &[Some(view), None, None], &[]).unwrap();
     assert_eq!(projected.roots, [None, None]);
 }
 
@@ -185,6 +185,43 @@ fn stale_generations_survive_neither_animation_replacement_nor_object_reuse() {
 }
 
 #[test]
+fn selected_stacks_use_the_current_wrap_and_cull_the_translated_sphere() {
+    use crate::drawing::{
+        icons::province::Province,
+        publication::{MapUnitKind, ProvinceId},
+    };
+    let mut bound = capture(false).unwrap();
+    let scene = &mut Arc::get_mut(&mut bound.values).unwrap().scene;
+    scene.trees = Default::default();
+    scene.provinces = vec![Province::default(), Province { center: [100, 0], ..Province::default() }];
+    bound.rings = std::array::from_fn(|i| {
+        Some(Root { owner: None, bucket: None, sphere: Some(Sphere { center: [0.; 3], radius: 1., distance_squared: 100. }), slots: i..i + 1 })
+    });
+    let mut projected = Projected::default();
+    let ring = rings::Ring { kind: MapUnitKind::Navy, province: ProvinceId::new(1).unwrap(), pos: [101f32, 1., 0.].map(f32::to_bits) };
+    for view in [0, 2, 1] {
+        let mut cameras = [eye(0.); 3];
+        cameras[view] = eye(100.);
+        projected.select(&bound, &cameras, &[ring]).unwrap();
+        assert_eq!(projected.draws[0].iter().map(Vec::len).sum::<usize>(), 1);
+        let [draw] = &projected.draws[0][view][..] else { panic!() };
+        assert_eq!(draw.level, 0);
+        assert_eq!(draw.object, std::ptr::from_ref(&bound.objects[1]) as usize);
+        assert_eq!(draw.transform, [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 101., 1., 0., 1.].map(f32::to_bits));
+        assert_eq!(projected.visible, [false, true, false]);
+        let army = rings::Ring { kind: MapUnitKind::Army, pos: [105f32, 0., 0.].map(f32::to_bits), ..ring };
+        projected.select(&bound, &cameras, &[army]).unwrap();
+        assert_eq!(projected.draws[1][view][0].level, 1);
+        assert_eq!(projected.visible, [true, false, false]);
+        projected.select(&bound, &cameras, &[]).unwrap();
+        assert!(projected.draws.iter().flatten().all(Vec::is_empty));
+        cameras[view] = eye(111.);
+        projected.select(&bound, &cameras, &[ring]).unwrap();
+        assert!(projected.draws.iter().flatten().all(Vec::is_empty));
+    }
+}
+
+#[test]
 fn inconsistent_material_table_rejects_the_entire_scene() {
     assert!(capture(true).is_err());
 }
@@ -193,10 +230,10 @@ fn inconsistent_material_table_rejects_the_entire_scene() {
 fn an_empty_scene_replaces_all_nine_lists() {
     let mut b = capture(false).unwrap();
     let mut projected = Projected::default();
-    projected.select(&b, &[eye(0.), None, None]).unwrap();
+    projected.select(&b, &[eye(0.), None, None], &[]).unwrap();
     b.clear(&mut Values::default());
     b.bind(Arc::default());
-    projected.select(&b, &[eye(0.), None, None]).unwrap();
+    projected.select(&b, &[eye(0.), None, None], &[]).unwrap();
     assert!(projected.headers.iter().flatten().all(|s| s.start == s.end));
     assert!(b.objects.is_empty() && projected.visible.is_empty() && b.levels.is_empty());
     assert!(!b.contains(0xbeef));

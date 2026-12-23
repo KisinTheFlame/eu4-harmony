@@ -13,12 +13,11 @@ const PROVINCE_SELECTION: usize = 0x958;
 const COLONY_VIEW: usize = 0x2f0;
 const COLONY_ROOT: usize = 0x558;
 const COLONY_SELECTION: usize = 0x560;
-pub(in crate::drawing::panels) const SIEGE_VIEW: usize = 0x11b8;
-pub(in crate::drawing::panels) const OPEN_SIEGE: eu4_harmony_core_native::points::GameFunction<2> =
-    eu4_harmony_core_native::points::GameFunction::at(0x13acae0);
+pub(in crate::drawing) const SIEGE_VIEW: usize = 0x11b8;
+pub(in crate::drawing) const OPEN_SIEGE: eu4_harmony_core_native::points::GameFunction<2> = eu4_harmony_core_native::points::GameFunction::at(0x13acae0);
 const SIEGE_ROOT: usize = 0x38;
 const SIEGE_IDLER: usize = 0x498;
-const SHOW_SIEGE: usize = 0x368;
+pub(in crate::drawing) const SHOW_SIEGE: usize = 0x368;
 const SIEGE_COMBAT: usize = 0x40;
 const SIEGE_SELECTION: usize = 0x48;
 const TRADE_VIEW: usize = 0x1228;

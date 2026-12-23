@@ -14,6 +14,7 @@ use eu4_harmony_core_native::{
 };
 use std::collections::{HashMap, HashSet};
 
+pub const CAN_DISPLAY: eu4_harmony_core_native::points::GameFunction<1> = eu4_harmony_core_native::points::GameFunction::at(0x22a720);
 pub const MAX_SELECTED: usize = 256;
 const MAX_ROWS: usize = 8192;
 const MAX_BYTES: usize = 4 << 20;
@@ -29,9 +30,8 @@ pub struct Query {
     pub leaders: bool,
     pub mission: Option<Mission>,
     pub areas: Box<[i32]>,
-    /// GUI selection takes precedence over the native controller's order.
+    /// The GUI supplies the entire selection in merge order.
     pub selected: Box<[MapUnitId]>,
-    pub order: Box<[ViewBinding]>,
     /// A local subset expires as soon as the source selection changes.
     pub basis: Box<[MapUnitId]>,
     /// The order of cards retained by the GUI. An empty slice follows the selection.
@@ -39,7 +39,7 @@ pub struct Query {
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.order) + size_of_val(&*self.selected)
+        size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.selected)
     }
 
     fn select_cards(&self, selected: &mut Vec<(MapUnitId, Unit)>) -> Box<[MapUnitId]> {
@@ -287,14 +287,13 @@ fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut us
 }
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
-    if query.selected.len() > MAX_SELECTED || query.order.len() > MAX_SELECTED || query.cards.len() > MAX_SELECTED || query.basis.len() > MAX_SELECTED {
+    if query.selected.len() > MAX_SELECTED || query.cards.len() > MAX_SELECTED || query.basis.len() > MAX_SELECTED {
         return Err("too many unit cards".to_string().into());
     }
     let Some(actor) = ctx.player.acting() else { return Ok(Snapshot::default()) };
     let country = crate::country(m, ctx, actor)?;
     let wanted: HashSet<_> = query.selected.iter().copied().collect();
     let mut owned = HashMap::new();
-    let mut selected = Vec::new();
     let mut battle = None;
     let mut ambiguous = false;
     for u in country.units().read(m, movement::MAX_UNITS)? {
@@ -313,31 +312,9 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
             if let Some(id) = movement::identity(m, u)?.filter(|id| wanted.contains(id)) {
                 owned.insert(id, u);
             }
-            continue;
-        }
-        if query.order.is_empty() || !u.selected(m)? {
-            continue;
-        }
-        if let Some(id) = movement::identity(m, u)? {
-            if selected.len() >= MAX_SELECTED {
-                return Err("too many selected units".to_string().into());
-            }
-            selected.push((id, u));
         }
     }
-    if !wanted.is_empty() {
-        selected = query.gui_order(owned);
-    } else {
-        // Preserve stack order for merge. Ignore a stale demand until the selection
-        // controller and the simulation agree on the selected units.
-        let positions: HashMap<_, _> = query.order.iter().copied().zip(0..).collect();
-        if positions.len() != query.order.len()
-            || selected.iter().any(|(_, u)| !ViewBinding::from_binding(u.addr()).is_some_and(|binding| positions.contains_key(&binding)))
-        {
-            selected.clear();
-        }
-        selected.sort_by_key(|(_, u)| ViewBinding::from_binding(u.addr()).and_then(|key| positions.get(&key).copied()));
-    }
+    let mut selected = query.gui_order(owned);
     let selection = query.select_cards(&mut selected);
     let mut remaining = MAX_ROWS;
     let mut cards = vec![];
@@ -390,7 +367,6 @@ fn gui_selection_counts_every_id_and_resolves_each_owned_unit_once_in_order() {
     let missing = MapUnitId { id: 9, ..army };
     let query = Query {
         selected: Box::new([fleet, missing, army, fleet]),
-        order: Box::default(),
         combat: None,
         leaders: false,
         mission: None,

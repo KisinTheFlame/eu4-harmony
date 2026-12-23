@@ -162,6 +162,7 @@ struct PendingTransport {
 
 #[derive(Default)]
 pub(super) struct MovementBatch {
+    pub(super) selection_changed: bool,
     transports: Vec<PendingTransport>,
     cargo: HashMap<UnloadGroup, Vec<MapUnitId>>,
     pub(super) posted_cancellations: Vec<(Tag, MapUnitId, ArmyMissionKind)>,
@@ -347,6 +348,15 @@ pub(super) fn execute_dispatched_input(
     }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
     match item.payload {
+        InputPayload::SyncMapSelection { units, province } => {
+            let changed = ctx.and_then(|ctx| {
+                let session = current_sp_session().filter(|session| session.world == ctx.world.addr())?;
+                let idler = m.ptr(session.world + World::MAP_MANAGER).ok().filter(|&p| p != 0)?;
+                with_presentation(|| selection::sync(m, idler, root, units, province).ok())
+            });
+            batch.selection_changed |= changed == Some(true);
+            Settled { ticket, outcome: if changed.is_some() { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
+        }
         InputPayload::SetMapMode { mode, arg, force } => {
             let ok = ctx.is_some()
                 && current_sp_session().is_some_and(|session| {
@@ -354,7 +364,15 @@ pub(super) fn execute_dispatched_input(
                     if idler == 0 || single_player_session(m, idler) != Some(session) {
                         return false;
                     }
-                    with_presentation(|| super::super::snapshot::produce(|| super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok()))
+                    with_presentation(|| {
+                        super::super::snapshot::produce(|| {
+                            let applied = super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok();
+                            if applied {
+                                selection::mode_changed(root);
+                            }
+                            applied
+                        })
+                    })
                 });
             Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
         }
@@ -431,14 +449,13 @@ pub(super) fn execute_dispatched_input(
 
 pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletion {
     debug_assert!(on_sim());
-    let OrderedBatchTask { root, inputs, demands, build, max_writebacks, mut deferred_native_posts } = task;
+    let OrderedBatchTask { root, inputs, demands, build, mut deferred_native_posts, .. } = task;
     let releases_only = build.is_none()
         && deferred_native_posts.is_empty()
         && inputs.iter().all(|item| matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))));
     if !releases_only {
         flush_native_pause_removals(m, build.is_some());
     }
-    arm_sink(Some(root), max_writebacks);
     let mut replay_before = |next: Option<u64>| {
         while deferred_native_posts.front().is_some_and(|post| next.is_none_or(|order| post.admission_order < order)) {
             let post = deferred_native_posts.pop_front().unwrap();
@@ -448,9 +465,12 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             }
         }
     };
-    let changes_world = inputs
-        .iter()
-        .any(|i| matches!(i.payload, InputPayload::ConsoleCommand { .. } | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. }));
+    let mut changes_world = inputs.iter().any(|i| {
+        matches!(
+            i.payload,
+            InputPayload::SetMapMode { .. } | InputPayload::ConsoleCommand { .. } | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. }
+        )
+    });
     let mut input_reports = Vec::with_capacity(inputs.len());
     let mut inputs = inputs.into_iter();
     while let Some(first) = inputs.as_slice().first() {
@@ -463,6 +483,7 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             replay_before(Some(item.admission_order));
             input_reports.push(execute_dispatched_input(m, root, item, input_reports.len(), &mut batch));
         }
+        changes_world |= batch.selection_changed;
         for PendingTransport { group, ticket, report_index, armies } in batch.transports {
             let Some(ctx) = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer) else { continue };
             if let Ok(prompt) = group.prompt(m, &ctx, armies) {
@@ -489,7 +510,6 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
     if build.is_some() || changes_world {
         capture(m, build, &demands, &mut completion);
     }
-    completion.writebacks = take_writebacks();
     sync_pause_and_deadline(m);
     completion
 }

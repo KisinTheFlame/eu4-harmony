@@ -145,6 +145,7 @@ impl Object {
 #[derive(Default)]
 pub(super) struct Resident {
     pub particles: particles::Bindings,
+    pub rings: [Option<scene::Root>; 2],
     pub values: Arc<Values>,
     pub objects: Vec<Object>,
     pub levels: Vec<Span>,
@@ -177,6 +178,7 @@ impl Resident {
     }
 
     pub fn clear(&mut self, out: &mut Values) {
+        self.rings = [None, None];
         self.particles.reset();
         self.materials.clear();
         out.placements.clear();

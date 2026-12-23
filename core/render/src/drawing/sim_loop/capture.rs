@@ -108,6 +108,12 @@ fn province_summary(
     };
     let occupied = owner.is_some() && controller.is_some() && owner != controller;
     let dev = domain::development(m, p)?;
+    let visibility = domain::visibility(m, p, actor)?;
+    let displayable_siege = if visibility == ProvinceVisibility::Visible {
+        std::num::NonZeroUsize::new(p.active_siege(m)?).filter(|siege| domain::units::CAN_DISPLAY.call(m, [siege.get()]).is_ok_and(|v| v as u8 != 0))
+    } else {
+        None
+    };
     Ok(ProvinceSummary {
         id,
         owner,
@@ -117,7 +123,8 @@ fn province_summary(
         base_manpower_milli: dev.manpower,
         culture: cultures.key(m, p)?,
         state_flags: ProvinceStateFlags::read(m, p, actor, capital, occupied)?,
-        visibility: domain::visibility(m, p, actor)?,
+        visibility,
+        displayable_siege,
     })
 }
 
@@ -303,6 +310,44 @@ pub(super) fn native_time_changed(m: &Memory, root: PublicationRoot) -> bool {
     game::world_context_any(m).and_then(|ctx| native_time(m, &ctx, current_sp_session())).is_ok_and(|current| current != time)
 }
 
+#[derive(Default)]
+struct PlaceClock(Option<(PublicationRoot, Instant)>);
+
+impl PlaceClock {
+    fn step(&mut self, root: PublicationRoot, paused: bool, now: Instant) -> f32 {
+        let previous = self.0.take();
+        if paused {
+            return 0.0;
+        }
+        self.0 = Some((root, now));
+        previous.filter(|(old, _)| old.same_context(&root)).map_or(0.0, |(_, last)| now.saturating_duration_since(last).as_secs_f32().min(0.1))
+    }
+}
+
+static PLACE_CLOCK: Mutex<PlaceClock> = Mutex::new(PlaceClock(None));
+
+#[test]
+fn places_advance_only_between_running_captures_of_the_same_viewer() {
+    let mut clock = PlaceClock::default();
+    let start = Instant::now();
+    let mut root = PublicationRoot {
+        session: SessionId::FIRST,
+        incarnation: WorldIncarnation::new(1),
+        viewer: Viewer::Player(Tag(1)),
+        viewer_serial: ViewerSerial::new(1),
+        revision: Revision::new(1),
+    };
+    assert_eq!(clock.step(root, false, start), 0.0);
+    root.revision = root.revision.next();
+    let time = |ms| start + Duration::from_millis(ms);
+    assert_eq!(clock.step(root, false, time(25)), 0.025);
+    assert_eq!(clock.step(root, false, time(525)), 0.1);
+    assert_eq!(clock.step(root, true, time(550)), 0.0);
+    assert_eq!(clock.step(root, false, time(575)), 0.0);
+    root.viewer_serial = ViewerSerial::new(2);
+    assert_eq!(clock.step(root, false, time(600)), 0.0);
+}
+
 pub(super) fn populate_publication(
     m: &Memory,
     ctx: &game::World,
@@ -352,10 +397,24 @@ pub(super) fn populate_publication(
     } else {
         None
     };
+    let idler = game::map_manager(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
+    let flags = crate::drawing::flags::Snapshot::publish(m, idler).map_err(|e| {
+        log_once!("drawing: could not publish country flags: {e}");
+        DemandWriteError::WorldRead
+    })?;
+    let dt = session.filter(|_| units::simulating()).map(|_| {
+        let paused = time.pause.is_paused() || WORLD_EXECUTOR.pause_snapshot().is_paused();
+        PLACE_CLOCK.lock().unwrap().step(builder.root(), paused, Instant::now())
+    });
+    let map = units::capture_map(m, ctx, builder.root(), dt).map_err(|e| {
+        log_once!("drawing: could not publish map units: {e:?}");
+        DemandWriteError::WorldRead
+    })?;
+    builder.set_visuals(flags, map.arrows)?;
     builder.set_player(PublishedPlayerState {
         ironman: ctx.world.ironman(m).map_err(|_| DemandWriteError::WorldRead)?,
         ai_preferences,
-        map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
+        map_units: map.units,
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
         topbar: displayed.map(|country| domain::topbar(m, ctx, country, &tags)).transpose().map_err(|_| DemandWriteError::WorldRead)?,

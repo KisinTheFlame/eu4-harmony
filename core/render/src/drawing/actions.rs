@@ -33,7 +33,7 @@ use queue::Target;
 pub(super) use queue::{custom_button_order, generation, posted, settled, war_taxes_order};
 pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
-pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, BUTTON_DISABLED};
+pub use taxes::{active_war_taxes_snapshot, play_named_sound_once, play_war_taxes_sound_once, BUTTON_DISABLED};
 pub(super) use taxes::{war_binding, war_host_destroyed};
 
 const TEXT_LIMIT: u64 = 64 * 1024;

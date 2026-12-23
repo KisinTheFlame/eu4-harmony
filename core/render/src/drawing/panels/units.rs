@@ -211,6 +211,7 @@ impl Host {
 #[derive(Default)]
 struct State {
     context: Option<PublicationRoot>,
+    views: native::SelectionViews,
     hosts: BTreeMap<usize, Host>,
     selection: Selection,
     basis: Box<[MapUnitId]>,
@@ -231,6 +232,7 @@ impl State {
     }
 
     fn clear(&mut self) {
+        set_selected_army_id(None);
         for &popup in self.pickers.values() {
             retire(popup);
         }
@@ -243,6 +245,12 @@ impl State {
 }
 thread_local! {static STATE:RefCell<State>=RefCell::new(State::default());}
 static DEMAND: PageDemands<()> = PageDemands::new();
+fn set_selected_army_id(id: Option<u64>) {
+    if let Some(hooks) = crate::drawing::HOOKS.get() {
+        (hooks.set_selected_army_id)(id);
+    }
+}
+
 pub(super) fn reset(known_idler: usize) {
     let mut state = STATE.take();
     if crate::drawing::on_main() {
@@ -253,11 +261,19 @@ pub(super) fn reset(known_idler: usize) {
     state.clear();
 }
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, state: &mut State) -> Result<()> {
+    native::close_combat(m, idler, lease.root())?;
+    let p = lease.publication();
+    let gui_selected = interaction::gui_selected_units(p);
+    let hosts = Windows::host_state(m, idler)?;
+    native::clear_army_pointer(m, hosts.army_panel)?;
+    let has_wanted_units = !hosts.macrobuilder_open && !gui_selected.is_empty();
+    let views = if has_wanted_units { native::SelectionViews::for_selection(&gui_selected, p.map_units()) } else { native::SelectionViews::default() }.sync(
+        m,
+        idler,
+        state.views,
+    )?;
     let windows = Windows::get(m, idler)?;
     let host_state = Windows::host_state(m, idler)?;
-    let gui_selected = interaction::gui_selected_units(lease.publication());
-    let fallback_order = if gui_selected.is_none() { Windows::order(m, idler)? } else { Box::default() };
-    let has_wanted_units = !host_state.macrobuilder_open && (gui_selected.as_ref().is_some_and(|u| !u.is_empty()) || !fallback_order.is_empty());
     let closing = !has_wanted_units && windows.combat == 0;
     let changed = state.context.is_some_and(|c| !c.same_context(&lease.root()));
     let live = || valid() && !lease.is_revoked();
@@ -306,6 +322,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     if closing {
         return Ok(());
     }
+    state.views = views;
+    let army = match gui_selected.as_slice() {
+        [id] if id.kind == MapUnitKind::Army && p.map_units().iter().any(|unit| unit.id == *id && Some(unit.owner) == p.player().actor_country) => Some(id.id),
+        _ => None,
+    };
+    let displayed = |w: Windows| army.filter(|_| w.single != 0 && w.combat == 0 && !host_state.siege_open);
+    set_selected_army_id(displayed(windows).filter(|_| state.selection.cards == gui_selected));
     state.context = Some(lease.root());
     state.hosts.retain(|&root, _| {
         let live = windows.roots().any(|r| r == root);
@@ -317,9 +340,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     let mut query = Query {
         mission: state.selection.mission,
         areas: state.selection.areas.clone().into_boxed_slice(),
-        selected: gui_selected.unwrap_or_default(),
-        order: fallback_order,
-        combat: windows.binding,
+        selected: gui_selected.into_boxed_slice(),
+        combat: views.battle,
         leaders: windows.leaders != 0,
         cards: Box::default(),
         basis: Box::default(),
@@ -365,6 +387,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
     }
     let windows = Windows::get(m, idler)?;
+    set_selected_army_id(displayed(windows).filter(|_| show_single));
     let picker_parent = if state.selection.mission == Some(Mission::Retreat) { windows.combat } else { windows.single };
     if picker_parent == 0 && state.selection.mission.take().is_some() {
         state.selection.areas.clear();

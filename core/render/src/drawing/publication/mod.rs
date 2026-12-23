@@ -19,6 +19,10 @@ mod snapshot;
 pub mod units;
 pub use units::*;
 
+pub(super) fn points() -> Vec<eu4_harmony_core_native::points::Point> {
+    units::points()
+}
+
 pub use crate::input::HeldModifiers;
 pub use eu4_harmony_core_world::domain::alerts::{AlertAction, AlertSlotId, PublishedAlerts};
 pub use eu4_harmony_core_world::domain::outliner::{Order as OutlinerOrder, OutlinerRowKey, PublishedOutliner};

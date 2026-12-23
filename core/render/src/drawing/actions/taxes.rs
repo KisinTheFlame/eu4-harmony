@@ -160,6 +160,13 @@ pub(super) fn points() -> Vec<Point> {
 /// once on the GUI: looks up `"war_taxes"`, checks `0x5c3070` for an active
 /// matching voice, and plays it via `0x16a7d00` only when no voice is active.
 pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
+    play_named_sound_once(m, b"war_taxes")
+}
+
+pub fn play_named_sound_once(m: &Memory, name: &[u8]) -> Result<bool> {
+    if name.len() > 15 {
+        return Err("sound name exceeds inline capacity".into());
+    }
     let app = m.ptr(m.at(application::globals::APP))?;
     if app == 0 {
         return Ok(false);
@@ -172,7 +179,17 @@ pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
     if system == 0 {
         return Ok(false);
     }
-    let sound = lookup_sound(m, system, b"war_taxes")?;
+    // Vanilla uses boat_click at 0xd41bcb. Probe a mod's navy_click quietly.
+    let mut sound = lookup_sound(m, system, name)?;
+    let name = if sound == 0 && name == b"navy_click" {
+        sound = lookup_sound(m, system, b"boat_click")?;
+        b"boat_click".as_slice()
+    } else {
+        name
+    };
+    if sound == 0 {
+        return Ok(false);
+    }
     let active = ACTIVE_VOICE.call(m, [sound])? as u8 != 0;
     if active {
         return Ok(false);
@@ -185,7 +202,7 @@ pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
     if system == 0 {
         return Ok(false);
     }
-    play_named(m, system, b"war_taxes")?;
+    play_named(m, system, name)?;
     Ok(true)
 }
 
@@ -214,7 +231,7 @@ fn lookup_sound(m: &Memory, system: usize, key: &[u8]) -> Result<usize> {
     let mut name = game_string::empty();
     let at = name.as_mut_ptr() as usize;
     unsafe { game_string::set_inline(at as *mut u8, key) };
-    LOOK_UP_SOUND.call(m, [system, at, 1])
+    LOOK_UP_SOUND.call(m, [system, at, usize::from(key != b"navy_click")])
 }
 
 #[cfg(test)]

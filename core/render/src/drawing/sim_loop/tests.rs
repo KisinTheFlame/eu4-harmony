@@ -64,7 +64,7 @@ fn with_time_world(test: impl FnOnce(&Image, &Object, WorldContext)) {
     eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
     let actor = Tag(0x0100_0001_0041_5246);
     let image = Image::new();
-    let manager = Object::new(TUTORIAL + 8).u64(0, image.memory().at(MAP_MANAGER) as u64);
+    let manager = Object::new(InGameIdler::SELECTION + 8).u64(0, image.memory().at(MAP_MANAGER) as u64);
     let state = Object::new(PauseState::MANAGER + 8).u64(PauseState::MANAGER, manager.at() as u64);
     manager.set(InGameIdler::PAUSE, &state.at().to_le_bytes());
     let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, manager.at() as u64).u64(World::PLAYER, actor.0).i32(World::DATE, 101);
@@ -72,6 +72,135 @@ fn with_time_world(test: impl FnOnce(&Image, &Object, WorldContext)) {
     image.u64(WORLD, world.at() as u64).u64(globals::COUNTRY_MANAGER, countries.at() as u64).u64(APP, 0).i32(END_DATE, 100);
     let context = WORLD_EXECUTOR.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
     test(&image, &world, context);
+}
+
+#[test]
+fn ordered_map_selection_schedules_only_changes_and_scopes_native_items_to_capture() {
+    use crate::drawing::{
+        interaction::{SELECTION_COUNT, SELECTION_LIST},
+        prepare,
+    };
+    use eu4_harmony_core_native::objects::{
+        army_rva::FIND_ID,
+        campaign::{classes, functions::MAKE_NAMES, globals},
+        Map, Province, Unit,
+    };
+    use std::cell::Cell;
+    thread_local! {
+        static MODES: RefCell<Vec<usize>> = const {RefCell::new(Vec::new())};
+        static HOLDERS: Cell<[usize; 3]> = const {Cell::new([0;3])};
+        static NAMES: Cell<usize> = const {Cell::new(0)};
+    }
+    extern "C" fn province_modes(_: usize) -> usize {
+        MODES.with_borrow_mut(|modes| modes.push(0));
+        0
+    }
+    extern "C" fn mode(_: usize, mode: usize) -> usize {
+        MODES.with_borrow_mut(|modes| modes.push(mode));
+        0
+    }
+    extern "C" fn find(id: *const u64) -> usize {
+        HOLDERS.get().get(unsafe { *id } as usize).copied().unwrap_or(0)
+    }
+    extern "C" fn playing(_: usize) -> usize {
+        1
+    }
+    extern "C" fn names(_: usize, level: usize, force: usize) -> usize {
+        NAMES.set(NAMES.get() + usize::from(level == 7 && force == 1));
+        0
+    }
+    with_time_world(|image, world, context| {
+        selection::reset();
+        let m = image.memory();
+        let idler = m.ptr(world.at() + World::MAP_MANAGER).unwrap();
+        let controller = Object::new(0x80);
+        m.write(idler + InGameIdler::SELECTION, &controller.at().to_ne_bytes()).unwrap();
+        m.write(idler + prepare::IDLER_MAP_MODE_ARG, &0x1au32.to_ne_bytes()).unwrap();
+        image
+            .function(0x9f2e80, province_modes as *const ())
+            .function(0x6ea0b0, mode as *const ())
+            .u64(MAP_MANAGER + 0xb8, mode as *const () as u64)
+            .u64(MAP_MANAGER + 0x388, playing as *const () as u64)
+            .function(MAKE_NAMES.rva(), names as *const ())
+            .function(FIND_ID.rva(), find as *const ());
+        let app = Object::new(Application::MAP + 8).points_to(Application::MAP, Object::new(0x700).u32(prepare::MAP_NAMES_LEVEL, 7));
+        image.u64(APP, app.at() as u64);
+        let provinces = Object::new(2 * Province::SIZE).i32(Province::SIZE + Province::ID, 1);
+        let map =
+            Object::new(Map::PROVINCES + 24).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 2 * Province::SIZE) as u64);
+        image.u64(globals::MAP, map.at() as u64);
+        world.set(World::PROVINCES, &provinces.at().to_ne_bytes());
+        let actor = context.viewer.acting_country().unwrap();
+        let army = |id, owner| Object::new(0x100).u64(0, m.at(classes::ARMY) as u64).u64(Unit::ID, id).u64(Unit::OWNER, owner);
+        let armies = [army(0, actor.0), army(1, actor.0), army(2, 0)];
+        HOLDERS.set(armies.each_ref().map(|u| u.at() + Unit::ID_HOLDER));
+        let active = Session { world: world.at(), session: 1 };
+        *ACTIVE_SESSION.lock().unwrap() = Some(active);
+        let dispatch = |units: &[u64], province, changed| {
+            let units = units.iter().map(|&id| MapUnitId { kind: MapUnitKind::Army, id }).collect();
+            let payload = InputPayload::SyncMapSelection { units, province };
+            let ticket = WORLD_EXECUTOR
+                .submit(OrderedInput::new(WORLD_EXECUTOR.next_input_serial(), context.session, context.incarnation, context.viewer_serial, payload))
+                .unwrap();
+            let dispatch = WORLD_EXECUTOR.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
+            let mut batch = MovementBatch::default();
+            let report = execute_dispatched_input(m, context.root(), task.inputs.pop().unwrap(), 0, &mut batch);
+            WORLD_EXECUTOR.complete_simulation(dispatch.token, SimulationCompletion { input_reports: vec![report], build: task.build, ..Default::default() });
+            assert_eq!(WORLD_EXECUTOR.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+            assert_eq!(batch.selection_changed, changed);
+        };
+        let id = ProvinceId::new(1);
+        dispatch(&[], id, true);
+        assert_eq!(MODES.take(), [0]);
+        dispatch(&[], id, false);
+        assert!(MODES.take().is_empty());
+        let list = controller.at() + SELECTION_LIST;
+        let count = controller.at() + SELECTION_COUNT;
+        let empty = || {
+            assert_eq!(m.ptr(list), Ok(0));
+            assert_eq!(m.ptr(list + 8), Ok(0));
+            assert_eq!(m.i32(count), Ok(0));
+        };
+        let item = provinces.at() + Province::SIZE + crate::drawing::interaction::PROVINCE_SELECTABLE;
+        with_scoped_native_selection(m, idler, || {
+            assert_eq!(m.i32(count), Ok(1));
+            assert_eq!(m.ptr(list), m.ptr(list + 8));
+            assert_eq!(m.ptr(m.ptr(list)?), Ok(item));
+            assert_eq!(m.u8(item + 8), Ok(1));
+            Ok(())
+        })
+        .unwrap();
+        empty();
+        assert_eq!(m.u8(item + 8), Ok(0));
+        assert_eq!(NAMES.get(), 1);
+        dispatch(&[0, 1, 2, 3], None, true);
+        assert_eq!(MODES.take(), [0, 0x10, 0x39, 0x3a, 0x42, 0x4b, 0xc, 0x1a]);
+        dispatch(&[0, 1, 2, 3], None, false);
+        assert!(MODES.take().is_empty());
+        armies[1].set(Unit::SELECTED, &[1]);
+        let result: Result<(), String> = with_scoped_native_selection(m, idler, || {
+            let head = m.ptr(list)?;
+            let tail = m.ptr(list + 8)?;
+            assert_eq!(m.i32(count), Ok(2));
+            assert_eq!(m.ptr(head), Ok(armies[0].at()));
+            assert_eq!(m.ptr(tail), Ok(armies[1].at()));
+            assert_eq!(m.ptr(head + 16), Ok(tail));
+            assert_eq!(m.ptr(tail + 8), Ok(head));
+            assert_eq!(m.u8(armies[0].at() + 8), Ok(1));
+            assert_eq!(m.u8(armies[2].at() + 8), Ok(0));
+            Err("capture interrupted".into())
+        });
+        assert_eq!(result.unwrap_err(), "capture interrupted");
+        empty();
+        assert_eq!(m.u8(armies[0].at() + 8), Ok(0));
+        assert_eq!(m.u8(armies[1].at() + 8), Ok(1));
+        assert_eq!(NAMES.get(), 2);
+        dispatch(&[], None, true);
+        assert_eq!(MODES.take(), [0x10, 0x39, 0x3a, 0x42, 0x4b, 0xc, 0x1a]);
+        *ACTIVE_SESSION.lock().unwrap() = None;
+        selection::reset();
+    });
 }
 
 #[test]
@@ -571,7 +700,23 @@ fn reference_drain_reports_expense_observations_and_capture_peaks_reset_together
 }
 
 #[test]
+fn selection_from_parallel_simulation_work_joins_the_same_fifo() {
+    let _guard = crate::drawing::panels::test_publication_lock();
+    let root = WORLD_EXECUTOR.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+    let unit = SelectionTarget::Unit(MapUnitId { kind: MapUnitKind::Navy, id: 9 });
+    let province = SelectionTarget::Province(ProvinceId::new(7).unwrap());
+    arm_sink(Some(root), 3);
+    queue_selection(SelectionTarget::Cleared);
+    std::thread::spawn(move || queue_selection(unit)).join().unwrap();
+    queue_selection(province);
+    let expected =
+        [SelectionTarget::Cleared, unit, province].map(|target| SimulationWriteback { root: Some(root), kind: WritebackKind::SelectionChanged { target } });
+    assert_eq!(take_writebacks(), expected);
+}
+
+#[test]
 fn spending_uses_the_country_in_view_and_keeps_original_values_in_sequence() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let image = Image::new();
     let m = image.memory();
     let actor = Tag(0x0100_0001_0041_5246);

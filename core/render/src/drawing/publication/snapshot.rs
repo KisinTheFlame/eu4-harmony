@@ -188,6 +188,7 @@ pub struct ProvinceSummary {
     pub culture: ContentKey,
     pub state_flags: ProvinceStateFlags,
     pub visibility: ProvinceVisibility,
+    pub displayable_siege: Option<std::num::NonZeroUsize>,
 }
 
 impl ProvinceSummary {
@@ -264,6 +265,8 @@ impl TargetRelationsSnapshot {
 /// Immutable publication of world data and demand results for the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Publication {
+    pub(in crate::drawing) flags: Option<crate::drawing::flags::Snapshot>,
+    arrows: PublishedMovementArrows,
     pub(in crate::drawing) layers: Option<crate::drawing::snapshot::PublishedLayers>,
     root: PublicationRoot,
     sequence: PublicationSeq,
@@ -286,6 +289,8 @@ impl Publication {
             root,
             sequence,
             layers: None,
+            flags: None,
+            arrows: Default::default(),
             time: PublishedTime::default(),
             player: PublishedPlayerState::default(),
             alerts: None,
@@ -304,6 +309,8 @@ impl Publication {
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
         self.layers = None;
+        self.flags = None;
+        self.arrows = Default::default();
         self.time = PublishedTime::default();
         // Replacing the boxed unit slice releases its entire allocation and all cargo.
         self.player = PublishedPlayerState::default();
@@ -368,6 +375,10 @@ impl Publication {
         self.player.map_units.complete
     }
 
+    pub(crate) fn arrows(&self) -> &[PublishedUnitArrow] {
+        &self.arrows.entries
+    }
+
     pub const fn player(&self) -> &PublishedPlayerState {
         &self.player
     }
@@ -429,6 +440,18 @@ impl<'a> PublicationBuilder<'a> {
             PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
             PauseInput::ReleaseWindowHold(_) => time.pause.ordered_window_holds = time.pause.ordered_window_holds.saturating_sub(1),
         }
+    }
+
+    pub(in crate::drawing) fn set_visuals(&mut self, flags: crate::drawing::flags::Snapshot, arrows: PublishedMovementArrows) -> Result<(), CapacityError> {
+        let old = self.target.flags.as_ref().map_or(0, |v| v.variable_bytes()) + self.target.arrows.variable_bytes();
+        let requested = self.target.variable_bytes - old + flags.variable_bytes() + arrows.variable_bytes();
+        if requested > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested });
+        }
+        self.target.variable_bytes = requested;
+        self.target.flags = Some(flags);
+        self.target.arrows = arrows;
+        Ok(())
     }
 
     pub fn set_player(&mut self, player: PublishedPlayerState) -> Result<(), CapacityError> {
@@ -661,6 +684,7 @@ mod recycling_tests {
         let id = ProvinceId::new(2).unwrap();
         builder
             .fill_provinces([ProvinceSummary {
+                displayable_siege: None,
                 id,
                 owner: None,
                 controller: None,

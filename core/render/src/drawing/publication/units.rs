@@ -1,4 +1,5 @@
 //! World values for unit selection. The GUI supplies the picking geometry.
+mod place;
 use super::*;
 use eu4_harmony_core_native::{
     containers,
@@ -6,17 +7,53 @@ use eu4_harmony_core_native::{
     objects::{list, Regiment, Unit},
     points::Point,
 };
+use eu4_harmony_core_world::domain::units::ViewBinding;
 use eu4_harmony_core_world::{self as game, commands::movement, domain, GResult, Tag};
+pub(in crate::drawing) use place::simulating;
+use std::num::NonZeroUsize;
+
+use domain::units::CAN_DISPLAY;
+pub const MAX_PUBLISHED_ARROWS: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedUnitArrow {
+    pub id: MapUnitId,
+    pub style_name: Box<[u8]>,
+    pub path_points: Box<[[u32; 3]]>,
+    pub anchor: [u32; 3],
+    pub total_len: u32,
+    pub place_offset: u32,
+    pub at_origin: bool,
+    pub target_progress: u32,
+    pub raw_advance: u32,
+    pub flag: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedMovementArrows {
+    pub entries: Box<[PublishedUnitArrow]>,
+}
+
+impl PublishedMovementArrows {
+    pub(super) fn variable_bytes(&self) -> usize {
+        size_of_val(&*self.entries) + self.entries.iter().map(|a| a.style_name.len() + size_of_val(&*a.path_points)).sum::<usize>()
+    }
+}
 
 const LIMIT: usize = 16384;
 pub(crate) const SELECTABLES: usize = 0x2180;
-pub(crate) fn unit_points() -> Vec<Point> {
-    vec![
+pub(super) fn points() -> Vec<Point> {
+    let mut points = place::points();
+    points.extend([
+        Point::keep(CAN_DISPLAY, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 54 41 56", "Check battle or siege participants"),
+        Point::keep(0x8202c0, "4c 8b 81 c0 00 00 00 4d 85 c0 74 07 48 85 f6 49 0f 44 f0 4c 8b 81 c8 00 00 00", "Unit battle and siege")
+            .uses(&[Unit::BATTLE, Unit::SIEGE]),
         Point::keep(0x10a4ea3usize, "48 8b 9b 80 21 00 00", "selectable list").uses(&[SELECTABLES]),
         Point::keep(0x10a4f1eusize, "83 bf 10 01 00 00 00", "embarked unit movement").uses(&[Unit::PATH + list::COUNT]),
         Point::keep(0xd42dacusize, "4c 39 a6 c0 00 00 00", "unit in combat").uses(&[Unit::BATTLE]),
         Point::keep(0x11711f4usize, "03 51 28", "selection sort strength").uses(&[Regiment::STRENGTH]),
-    ]
+    ]);
+    points
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +68,10 @@ pub struct PublishedMapUnit {
     pub province: ProvinceId,
     pub next_path_province: Option<ProvinceId>,
     pub in_combat: bool,
+    pub displayable_battle: Option<ViewBinding>,
+    pub displayable_siege: Option<NonZeroUsize>,
+    pub stack_slot: u8,
+    pub world_pos: [u32; 3],
     pub sort_key: UnitSortKey,
     pub selectable: bool,
     pub embarked: bool,
@@ -64,7 +105,19 @@ impl Default for PublishedMapUnits {
     }
 }
 
-pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<PublishedMapUnits> {
+#[cfg(test)]
+fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<PublishedMapUnits> {
+    Ok(capture_map(m, ctx, root, None)?.units)
+}
+
+pub(crate) struct MapValues {
+    pub units: PublishedMapUnits,
+    pub arrows: PublishedMovementArrows,
+}
+
+pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, dt: Option<f32>) -> GResult<MapValues> {
+    let mut places = place::Capture::new(m, dt);
+    let displayable = |addr| -> GResult<bool> { Ok(addr != 0 && dt.is_some() && CAN_DISPLAY.call(m, [addr])? as u8 != 0) };
     let mut result = Vec::new();
     let mut complete = true;
     let mut remaining = LIMIT;
@@ -139,12 +192,20 @@ pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> G
             transport_capacity = transport.room;
             aboard_complete &= transport.complete;
         }
+        let owner = u.owner(m)?;
+        let battle = u.battle(m)?.map_or(0, |v| v.addr());
+        let siege = u.siege(m)?;
+        let position = places.advance(u, id, province, owner == root.viewer.seen_as())?;
         result.push(PublishedMapUnit {
             id,
             province,
-            owner: u.owner(m)?,
+            owner,
             next_path_province,
-            in_combat: u.battle(m)?.is_some(),
+            in_combat: battle != 0,
+            displayable_battle: if displayable(battle)? { ViewBinding::from_binding(battle) } else { None },
+            displayable_siege: if displayable(siege)? { NonZeroUsize::new(siege) } else { None },
+            stack_slot: position.slot,
+            world_pos: position.words,
             sort_key,
             selectable,
             embarked,
@@ -156,7 +217,7 @@ pub(crate) fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> G
         });
     }
     complete &= result.len() < LIMIT && scanned < containers::MOST;
-    Ok(PublishedMapUnits { entries: result.into_boxed_slice(), complete })
+    Ok(MapValues { units: PublishedMapUnits { entries: result.into_boxed_slice(), complete }, arrows: places.finish() })
 }
 
 #[cfg(test)]

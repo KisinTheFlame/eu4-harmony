@@ -31,7 +31,7 @@ use crate::{
     native_gui,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW};
+use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, CLOSE_VIEWS, OPEN_VIEW};
 use eu4_harmony_core_native::{
     game_text,
     hooks::Call,
@@ -62,8 +62,6 @@ pub(super) use lifecycle::Events as ReconcileEvents;
 pub const WINDOWS_FILE: &str = "interface/eu4harmony_windows.gui";
 pub const POPUPS_FILE: &str = "interface/eu4harmony_popups.gui";
 
-/// The idler's views over the map.
-const CLOSE_VIEWS: GameFunction<1> = GameFunction::at(0x818080);
 /// The idler's opening of the diplomacy view on a country `(idler, tag)`,
 /// as a click on one of the game's shields does
 /// (docs/game/interface/message-pop-up-actions.md §3).
@@ -683,7 +681,6 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::TEXT_BOX, TEXT_PLACE_SLOT, TEXT_PLACE.rva(), "entry number position method"),
         Point::method(classes::TEXT_BOX, GuiElement::SHOW, TEXT_SHOW.rva(), "entry number show method"),
         Point::method(classes::TEXT_BOX, GuiElement::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
-        Point::keep(CLOSE_VIEWS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 80 1b 00 00 48 8b f9", "closing the views over the map"),
         Point::keep(OPEN_DIPLOMACY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 10 11", "opening the diplomacy view on a country"),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "closing the big panels", 1, Some(panels_closing), None),
         Point::observe(

@@ -1067,6 +1067,9 @@ static UNHELD_LOGGED: AtomicU32 = AtomicU32::new(0);
 const MOST_UNHELD_LOGGED: u32 = 20;
 
 fn place_reset(call: &mut Call) {
+    if super::publication::units::simulating() {
+        return;
+    }
     let m = call.memory();
     if call.arg(1) as u8 != 0 {
         match m.ptr(call.arg(0) + PLACE_ARROW) {

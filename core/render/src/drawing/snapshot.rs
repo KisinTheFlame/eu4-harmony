@@ -76,8 +76,10 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
         if super::idler_owners(m, idler).is_none() || m.ptr(app + Application::MAP)? == 0 || !super::sim_holds() {
             return Err("no map for simulation capture".into());
         }
-        super::deferred::produce_map(m);
-        super::prepare::frame(m, idler, &mut super::prepare::Completed::None)?;
+        super::sim_loop::with_scoped_native_selection(m, idler, || {
+            super::deferred::produce_map(m);
+            super::prepare::frame(m, idler, &mut super::prepare::Completed::None)
+        })?;
         let mut layers = Arc::<MapLayersSnapshot>::default();
         let data = Arc::get_mut(&mut layers).unwrap();
         data.capture(m, idler)?;
@@ -116,7 +118,9 @@ impl WorldSnapshot {
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
         #[cfg(feature = "dev")]
         super::display_test::world_access("world capture");
-        self.arrows = arrows::snapshot()?;
+        if !super::panels::uses_ordered_inputs() {
+            self.arrows = arrows::snapshot()?;
+        }
         if !repaint {
             let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
             self.meshes.capture(m, map)?;

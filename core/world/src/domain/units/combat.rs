@@ -9,7 +9,7 @@ use std::{
 };
 
 /// A window can name its current binding without following it. This equality
-/// test only matches units and battles already reached through the viewer.
+/// test only matches battles already reached through the viewer.
 /// It never identifies a command target or grants access to a battle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ViewBinding(u64);

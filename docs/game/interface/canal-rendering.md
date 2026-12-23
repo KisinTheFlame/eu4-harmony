@@ -19,6 +19,8 @@ The province pass `0x78f250` uses the map's province records at `+0x6c0` and the
 
 If any removal succeeded, the code at `0x78f1aa` clears the entire destination to `0xff`, including row padding and seven trailing bytes, then reapplies every remaining name in order through `0x8869e0`. This preserves overlap order. If membership changed at least once and the layer's built flag at `+0x20` is set, `0x78f225` through `0x78f22b` dispatches a single rebuild through slot `+0x30`. This decision uses the accumulated changes, even if a later entry in the same list reversed an earlier one.
 
+With ordered input the simulation stages the last hidden value for each name. Before visiting the buckets, the GUI applies those changes and replaces the world check at `0x10a81ad` with the ambient setting and the current idler's mode. At `0x10a8582` the original off-screen path asks the world's map manager for an override. The GUI treats the bucket as hidden and leaves its off-screen preparation to the ambient pass.
+
 ## Geometry and resource lifetime
 
 The canal layer is at `pdxmap + 0x11e8`, vtable `0x1d748c8`. Its getter `0x12e42a0` returns the map's canal bitmap. Initial construction (`0x12e0c50`) allocates the layer's `+0x30` graphics resource. A rebuild (`0x12e0dd0`) reuses it. Both call `0x12e18b0` with the layer, bitmap, renderer from `[[layer + 8] + 0x88]`, batch vector at `+0x68`, vertex-buffer vector at `+0x38` and a vertex limit of 65,536 for mode zero or −1 otherwise.

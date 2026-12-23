@@ -5,10 +5,13 @@ pub(super) use capture::populate_build;
 use capture::*;
 
 mod commands;
+mod selection;
+pub(super) use selection::with_scoped_native_selection;
 mod writeback;
 #[cfg(test)]
 use super::world::ExplicitAccess;
 use commands::*;
+pub(super) use writeback::queue_selection;
 use writeback::{arm_sink, take_writebacks};
 #[cfg(test)]
 use writeback::{writeback, Spending};
@@ -170,6 +173,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
             revision
         }
         _ => {
+            selection::reset();
             confirmation::reset();
             clear_tracked_tickets();
             if active.is_some() {
@@ -458,22 +462,20 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
     }
 }
 
-fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>, max_writebacks: usize) -> SimulationCompletion {
+fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>) -> SimulationCompletion {
     let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
-    arm_sink(build.as_ref().map(CheckedOutBuild::root).or_else(|| WORLD_EXECUTOR.active_context().map(|c| c.root())), max_writebacks);
     run_session_update(m, session);
     let mut completion =
         SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
     capture(m, build, demands, &mut completion);
-    completion.writebacks = take_writebacks();
     sync_pause_and_deadline(m);
     completion
 }
 
 fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_session: bool) -> SimulationCompletion {
-    let CommandsTask { session, demands, build, max_writebacks, .. } = task;
+    let CommandsTask { session, demands, build, .. } = task;
     let mut completion = SimulationCompletion::default();
     let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
     if idler == 0 || single_player_session(m, idler) != Some(session) {
@@ -499,7 +501,7 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
         && GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
         && (!paused() || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)))
     {
-        return commands_batch(m, session, &demands, build, max_writebacks);
+        return commands_batch(m, session, &demands, build);
     }
     if WORLD_EXECUTOR.needs_capture() {
         capture(m, build, &demands, &mut completion);
@@ -515,7 +517,19 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
 }
 
 pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion {
-    match work {
+    // A day can change the selection before the session processes its commands.
+    let collecting = match &work {
+        SimulationWork::OrderedInputs(batch) => {
+            arm_sink(Some(batch.root), batch.max_writebacks);
+            true
+        }
+        SimulationWork::TimeStep(TimeStepTask { build, max_writebacks, .. }) | SimulationWork::Commands(CommandsTask { build, max_writebacks, .. }) => {
+            arm_sink(build.as_ref().map(CheckedOutBuild::root).or_else(|| WORLD_EXECUTOR.active_context().map(|c| c.root())), *max_writebacks);
+            true
+        }
+        _ => false,
+    };
+    let mut completion = match work {
         SimulationWork::PureDemand(PureDemandTask { build, queries }) => {
             let mut completion = SimulationCompletion::default();
             capture(m, Some(build), &queries, &mut completion);
@@ -527,7 +541,7 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
             deferred_batch(m, task, Some(seconds), check_session)
         }
         SimulationWork::Commands(task) if task.deferred_from_ordered => deferred_batch(m, task, None, true),
-        SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks, .. }) => commands_batch(m, session, &demands, build, max_writebacks),
+        SimulationWork::Commands(CommandsTask { session, demands, build, .. }) => commands_batch(m, session, &demands, build),
         SimulationWork::Save(save) => {
             #[cfg(feature = "dev")]
             super::display_test::hold_save();
@@ -535,7 +549,11 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
             STATS.async_saves.fetch_add(1, Ordering::Relaxed);
             SimulationCompletion::default()
         }
+    };
+    if collecting {
+        completion.writebacks = take_writebacks();
     }
+    completion
 }
 
 pub fn ready_for_untracked_session_post(_: &Memory) -> bool {
@@ -634,9 +652,9 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[IDLER_COUNTRY_PAGE_VEC_BEGIN, IDLER_COUNTRY_PAGE_VEC_END]),
         Point::keep(0x8208e0, "48 8b 01 ff 50 40", "check country page open virtual slot").uses(&[COUNTRY_PAGE_OPEN_SLOT]),
     ];
+    points.extend(selection::points());
     points.extend(writeback::points());
     points.extend(confirmation::points());
-    points.extend(units::unit_points());
     points
 }
 

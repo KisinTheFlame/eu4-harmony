@@ -119,6 +119,7 @@ fn sound_uses_geometry_and_the_active_viewers_discovery_and_winter() {
     let bus = panels::world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
     let summary = |index, visibility, flags| ProvinceSummary {
+        displayable_siege: None,
         id: ProvinceId::new(index).unwrap(),
         owner: None,
         controller: None,

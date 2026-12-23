@@ -117,6 +117,10 @@ The marker update (`0x10a7a90`) processes pending province IDs at `map + 0x80` t
 
 The last function returns six progress words. All three map views receive the arrow even when only one camera is active. A change in selection or route can destroy the object or replace the mesh, independently of the lifetime of its place. See [submission and drawing](movement-arrows.md#submission-and-drawing) and [lifetime](movement-arrows.md#lifetime).
 
+With ordered input the simulation publishes the three colors from `0x375880` and the colonial capital tint. The GUI resolves the six vectors at `0x131e750` from those values and the atlas. An ordinary colonial design takes the parent's first two colors and keeps the colony's third color.
+
+The GUI draws rings and [movement arrows](movement-arrows.md#ordered-input) from the same selection. The native ring test at `0x1327dbd` precedes the class lookup at `0x1327dc7`. The table at `0x1327fbc` maps slots 1 through 8 to class 0, 9 to 1, 10 to 2, 11 through 18 to 4 and 20 to 3. Other slots use class 5. The GUI places one ring per province and class at the published unit position. It keeps one mesh per type, created through the graphical map's graphics object at `0x1327e6f`, and starts animation key `0x6fb760ff` with `0x1540330`.
+
 ## Where the map icons are placed (read 2026-11-10)
 
 The flags and numbers above land and naval units belong to the `unit_mapicon` and `navy_mapicon` windows in `interface/mapicons.gui`. The marker update builds those windows and the [unit models](#unit-models-selection-and-movement-arrows) together. A camera change alone does not recompute the windows.

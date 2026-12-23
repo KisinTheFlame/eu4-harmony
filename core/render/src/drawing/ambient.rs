@@ -1,16 +1,26 @@
 //! The game's ambient update owns the instances, including their clocks,
 //! destruction and attached effects. Visit off-screen buckets in that same
 //! update so a later camera change only needs the frozen bounds and meshes.
-use super::{icons::province::Frustum, meshes::MANAGER};
+use super::{icons::province::Frustum, meshes::MANAGER, on_main, on_sim, on_sim_work, panels, producing_layers, SETTINGS, WORLD};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    containers,
+    containers, game_string, hooked_memory,
     memory::Memory,
-    objects::Camera,
+    objects::{Application, Camera, InGameIdler, World},
     points::{GameFunction, Point},
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 
+const BUCKETS: usize = 0x120;
+const BUCKET_COUNT: usize = 16;
+const BUCKET_SIZE: usize = 0x38;
+const OBJECTS: usize = 0x18;
+const OBJECT_NAME: usize = 0x20;
+const HIDDEN: usize = 0x68;
+const SHOW_AMBIENT: usize = 0x145;
+const SAVED_WORLD: usize = 0x148;
+const ENABLED: usize = 0x130;
 const INSTANCES: usize = 0x4a0;
 const ENTITY: usize = 8;
 const BUCKET: usize = 0x20;
@@ -30,6 +40,16 @@ const EVENTS: usize = 0x240;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(0x78ee30, "40 53 56 41 54 41 57 48 83 ec 28 48 8b 05 36 10 bb 01", "set ambient visibility by name", &SET_VISIBILITY).uses(&[WORLD]),
+        Point::keep(0x78ee61, "48 81 c6 20 01 00 00", "start of the ambient buckets").uses(&[BUCKETS]),
+        Point::keep(0x78eebd, "48 8d 4d 20", "name of the ambient object").uses(&[OBJECT_NAME]),
+        Point::keep(0x78eef2, "88 45 68", "hide the first matching object in each bucket").uses(&[HIDDEN]),
+        Point::mid_hook(0x10a81ad, "48 8b 0d c4 7c 29 01 48 89 8d 48 01 00 00", "prepare ambient visibility before visiting buckets", &BEGIN)
+            .uses(&[WORLD, SAVED_WORLD]),
+        Point::keep(0x10a81bb, "48 8b 05 26 3c 38 01 80 b8 45 01 00 00 00", "ambient display setting").uses(&[SETTINGS, SHOW_AMBIENT]),
+        Point::keep(0x10a81db, "83 78 2c 01", "last map mode with ambient objects").uses(&[InGameIdler::MODE]),
+        Point::keep(0x10a81f9, "c6 85 30 01 00 00 01", "enable ambient objects for this update").uses(&[ENABLED]),
+        Point::keep(0x10a8200, "49 8d bc 24 2c 01 00 00 48 89 bd 40 01 00 00 bb 10 00 00 00", "visit each ambient bucket").uses(&[BUCKETS + MAX_CORNER, BUCKET_COUNT]),
         Point::keep(
             0x10a8247,
             "49 8b 44 24 20 80 b8 78 07 00 00 00 74 12 80 b8 78 06 00 00 00 74 09 4c 8d a8 48 02 00 00",
@@ -44,10 +64,14 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[Camera::WRAPS, Camera::RIGHT_WRAP_ACTIVE, Camera::RIGHT_WRAP_VIEW]),
         Point::keep(0x10a82b9, "48 8d 57 f4 0f 2f d7", "minimum corner precedes the maximum corner").uses(const { &[MAX_CORNER.wrapping_neg()] }),
         Point::keep(0x10a8475, "f3 0f 59 73 fc f3 44 0f 59 43 f8 f3 41 0f 58 f0 f3 0f 59 03 f3 0f 58 f0 f3 0f 58 73 04 0f 2f f7 0f 87 da 00 00 00 49 ff c6 48 83 c3 10 49 83 fe 04 0f 8c f6 fd ff ff", "test ambient bounds against four planes in province projection order"),
+        Point::mid_hook(0x10a8582, "48 8b 85 48 01 00 00 48 8b 88 00 1e 00 00", "choose the off-screen ambient visibility check", &OVERRIDE)
+            .uses(&[SAVED_WORLD, World::MAP_MANAGER]),
+        Point::keep(0x10a8590, "48 8b 01 ff 50 58", "ask the native idler about off-screen visibility"),
         Point::keep(0x10a8596, "84 c0 0f 85 0e ff ff ff", "an override makes the bucket visible"),
         Point::mid_hook(0x10a859e, "88 47 24 eb 41", "retain the visibility of an off-screen bucket while preparing its objects", &OFF_SCREEN).uses(&[VISIBLE - MAX_CORNER]),
-        Point::keep(0x10a85e4, "48 8b 9d 38 01 00 00 48 83 c7 38", "advance to the next bucket"),
-        Point::keep(0x10a84b0, "4c 8d 77 f4 49 8b 46 20 49 2b 46 18 48 c1 f8 03", "start the bucket's native object loop").uses(const { &[MAX_CORNER.wrapping_neg()] }),
+        Point::keep(0x10a85e4, "48 8b 9d 38 01 00 00 48 83 c7 38", "advance to the next bucket").uses(&[BUCKET_SIZE]),
+        Point::keep(0x10a84b0, "4c 8d 77 f4 49 8b 46 20 49 2b 46 18 48 c1 f8 03", "start the bucket's native object loop")
+            .uses(const { &[MAX_CORNER.wrapping_neg(), OBJECTS, OBJECTS + 8] }),
         Point::keep(0x10a84e0, "49 8b 46 18 48 8b 0c d8 48 8b 41 58 48 85 c0 74 16", "load the ambient object type").uses(&[OBJECT_TYPE]),
         Point::keep(0x10a84f1, "8b 90 80 00 00 00 85 d2 7e 0c 39 90 88 00 00 00 0f 8f ca 00 00 00", "check the type's active count against its limit").uses(&[LIMIT]),
         Point::keep(0x10a8507, "80 79 60 00 0f 85 c0 00 00 00 80 79 68 00 0f 85 b6 00 00 00", "skip spawned and hidden objects"),
@@ -67,6 +91,115 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14f14ba, "f3 0f 10 87 20 02 00 00 0f 2f c1", "random animation offset").uses(&[RANDOM_OFFSET]),
         Point::keep(0x14f632b, "48 8b 82 48 02 00 00 48 2b 82 40 02 00 00", "animation event list").uses(&[EVENTS, EVENTS + 8]),
     ]
+}
+
+// Only the last change to a name can affect the next spawn or removal.
+// No object or string address crosses from the simulation to the GUI.
+struct Change {
+    hidden: bool,
+    last_bucket: Option<usize>,
+}
+
+#[derive(Default)]
+struct Visibility(Mutex<BTreeMap<Vec<u8>, Change>>);
+
+static PENDING: Visibility = Visibility(Mutex::new(BTreeMap::new()));
+
+impl Visibility {
+    fn stage(&self, name: Vec<u8>, enabled: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(name, Change { hidden: !enabled, last_bucket: None });
+    }
+
+    fn take(&self) -> BTreeMap<Vec<u8>, Change> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn apply(&self, m: &Memory, map: usize) -> Result<()> {
+        let mut changes = self.take();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        for i in 0..BUCKET_COUNT {
+            let bucket = map + BUCKETS + i * BUCKET_SIZE;
+            for object in containers::pointers(m, bucket + OBJECTS, containers::MOST)? {
+                let name = game_string::read(m, object + OBJECT_NAME)?;
+                let Some(change) = changes.get_mut(&name) else { continue };
+                // 0x78ee30 stops at the first match in each bucket.
+                if change.last_bucket != Some(i) {
+                    m.write(object + HIDDEN, &[u8::from(change.hidden)])?;
+                    change.last_bucket = Some(i);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn reset() {
+    drop(PENDING.take());
+}
+
+replace_hook! {
+    SET_VISIBILITY(ctx) => {
+        if producing_layers() || ((on_sim() || on_sim_work()) && panels::uses_ordered_inputs()) {
+            ctx.rax = match game_string::read(&hooked_memory(), ctx.rcx) {
+                Ok(name) => {
+                    PENDING.stage(name, ctx.rdx as u8 != 0);
+                    1
+                }
+                Err(e) => {
+                    log_once!("drawing: cannot stage ambient visibility: {e}");
+                    0
+                }
+            };
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
+fn enabled(m: &Memory) -> Result<bool> {
+    let settings = m.ptr(m.at(SETTINGS))?;
+    if settings == 0 || m.u8(settings + SHOW_AMBIENT)? == 0 {
+        return Ok(false);
+    }
+    let Some(app) = Application::current(m)? else { return Ok(false) };
+    let idler = app.current_idler(m)?;
+    Ok(idler != 0 && m.u32(idler + InGameIdler::MODE)? <= 1)
+}
+
+mid_hook! {
+    BEGIN(ctx) -> Native = 0x10a81bb, Buckets = 0x10a8200 => {
+        let m = hooked_memory();
+        let saved = (ctx.rbp + SAVED_WORLD) as *mut usize;
+        if on_main() && panels::uses_ordered_inputs() {
+            // Keep the same decision for all buckets in this update. Only
+            // the native path has a world to ask about off-screen objects.
+            unsafe { *saved = 0 };
+            if let Err(e) = PENDING.apply(&m, ctx.r12) {
+                log_once!("drawing: cannot apply ambient visibility: {e}");
+            }
+            unsafe { *((ctx.rbp + ENABLED) as *mut u8) = u8::from(enabled(&m).unwrap_or(false)) };
+            Exit::Buckets
+        } else {
+            ctx.rcx = unsafe { *(m.at(WORLD) as *const usize) };
+            unsafe { *saved = ctx.rcx };
+            Exit::Native
+        }
+    }
+}
+
+mid_hook! {
+    OVERRIDE(ctx) -> Native = 0x10a8590, Hidden = 0x10a859e => {
+        ctx.rax = unsafe { *((ctx.rbp + SAVED_WORLD) as *const usize) };
+        if ctx.rax == 0 {
+            Exit::Hidden
+        } else {
+            ctx.rcx = unsafe { *((ctx.rax + World::MAP_MANAGER) as *const usize) };
+            Exit::Native
+        }
+    }
 }
 
 mid_hook! {
@@ -163,7 +296,52 @@ impl Bucket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::test_image::Object;
+    use eu4_harmony_core_native::{
+        objects::application::globals::APP,
+        test_image::{Image, Object},
+    };
+
+    #[test]
+    fn staged_names_change_only_the_first_match_in_each_bucket() {
+        let m = Memory { base: 0 };
+        let object = |name| Object::new(HIDDEN + 1).string(OBJECT_NAME, name);
+        let first = object("canal");
+        let duplicate = object("canal");
+        let other = object("Canal");
+        let last = object("canal");
+        let port = object("port").u8(HIDDEN, 1);
+        let map = Object::new(BUCKETS + BUCKET_COUNT * BUCKET_SIZE)
+            .vector(BUCKETS + OBJECTS, &[other.at() as u64, first.at() as u64, duplicate.at() as u64])
+            .vector(BUCKETS + (BUCKET_COUNT - 1) * BUCKET_SIZE + OBJECTS, &[last.at() as u64, port.at() as u64]);
+        let hidden = |object: &Object| m.u8(object.at() + HIDDEN).unwrap();
+        let pending = Visibility::default();
+        pending.stage(b"canal".to_vec(), true);
+        pending.stage(b"canal".to_vec(), false);
+        pending.stage(b"port".to_vec(), true);
+        assert_eq!((hidden(&first), hidden(&port)), (0, 1));
+        pending.apply(&m, map.at()).unwrap();
+        assert_eq!((hidden(&first), hidden(&last)), (1, 1));
+        assert_eq!((hidden(&other), hidden(&duplicate), hidden(&port)), (0, 0, 0));
+        first.set(HIDDEN, &[0]);
+        pending.apply(&m, map.at()).unwrap();
+        assert_eq!(hidden(&first), 0);
+    }
+
+    #[test]
+    fn ambient_display_depends_only_on_the_setting_and_current_idler_mode() {
+        let image = Image::new();
+        let m = image.memory();
+        let settings = Object::new(SHOW_AMBIENT + 1);
+        let idler = Object::new(InGameIdler::MODE + 4);
+        let app = Object::new(Application::CURRENT_IDLER + 8).u64(Application::CURRENT_IDLER, idler.at() as u64);
+        image.u64(APP, app.at() as u64).u64(SETTINGS, settings.at() as u64);
+        assert!(!enabled(m).unwrap());
+        settings.set(SHOW_AMBIENT, &[1]);
+        for mode in [0u32, 1, 2, u32::MAX] {
+            idler.set(InGameIdler::MODE, &mode.to_le_bytes());
+            assert_eq!(enabled(m).unwrap(), mode <= 1);
+        }
+    }
 
     #[test]
     fn only_unlimited_static_or_single_plain_states_can_be_created_off_screen() {

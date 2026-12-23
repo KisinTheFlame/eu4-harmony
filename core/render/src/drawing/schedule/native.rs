@@ -47,7 +47,6 @@ impl FrameHost for LiveHost<'_> {
             || self.current_idler() != idler
             || self.crossing_held_back().is_some()
             || deferred::has_pending()
-            || interaction::needs_native_selection_mirror()
             || HOOKS.get().is_some_and(|h| (h.needs_safe_point)())
         {
             return true;

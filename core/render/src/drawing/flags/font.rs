@@ -4,8 +4,8 @@
 //! instead of a country pointer until the last shader decision. A retained
 //! button texture keeps its old pixels until the game itself recomposes it.
 use super::{
-    active,
     capture::{Inline, Pattern, Values},
+    draw_values as active,
 };
 #[cfg(feature = "dev")]
 use super::{note, Use};
@@ -99,30 +99,46 @@ pub(super) fn ready(m: &Memory, font: usize, atlas: usize) -> Result<bool> {
     if graphics == 0 || graphics != m.ptr(font + BitmapFont::CONTEXT)? {
         return Ok(false);
     }
+    let Some(cell) = atlas_cell(m, graphics, atlas)? else { return Ok(false) };
+    // The sampler binds the first word of the page wrapper. It can be
+    // null even with a complete coordinate grid.
+    texture_ready(m, cell.page)
+}
+
+pub(super) struct AtlasCell {
+    pub(super) page: usize,
+    pub(super) number: usize,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) uv: u64,
+}
+
+pub(super) fn atlas_cell(m: &Memory, graphics: usize, atlas: usize) -> Result<Option<AtlasCell>> {
     let indices = ValVec::<i32>::from_addr(graphics + FLAG_INDICES).unwrap();
-    let Some(index) = indices.get(m, atlas, containers::MOST)? else { return Ok(false) };
+    let Some(index) = indices.get(m, atlas, containers::MOST)? else { return Ok(None) };
     let per_page = m.i32(graphics + FLAGS_PER_PAGE)?;
     if index < 0 || per_page <= 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let pages = ValVec::<usize>::from_addr(graphics + FLAG_PAGES).unwrap();
-    let Some(page) = pages.get(m, (index / per_page) as usize, containers::MOST)? else { return Ok(false) };
-    // The page holds a wrapper. The sampler binds its first word, which
-    // can be null even with a complete coordinate grid.
-    if page == 0 || !texture_ready(m, page)? || m.i32(page + UV_WIDTH)? <= 0 || m.i32(page + UV_HEIGHT)? <= 0 {
-        return Ok(false);
+    let number = (index / per_page) as usize;
+    let Some(page) = pages.get(m, number, containers::MOST)?.filter(|&p| p != 0) else { return Ok(None) };
+    let width = m.i32(page + UV_WIDTH)?;
+    let height = m.i32(page + UV_HEIGHT)?;
+    if width <= 0 || height <= 0 {
+        return Ok(None);
     }
     // The game divides by the first row's length before reading the
     // selected row, which may be shorter on the last page.
     let rows = StructVec::<ValVec<u64>>::from_addr(page + UV_ROWS).unwrap();
-    let Some(first) = rows.get(m, 0, containers::MOST)? else { return Ok(false) };
+    let Some(first) = rows.get(m, 0, containers::MOST)? else { return Ok(None) };
     let columns = first.len(m, containers::MOST)?;
     if columns == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let slot = (index % per_page) as usize;
-    let Some(row) = rows.get(m, slot / columns, containers::MOST)? else { return Ok(false) };
-    Ok(row.get(m, slot % columns, containers::MOST)?.is_some())
+    let Some(row) = rows.get(m, slot / columns, containers::MOST)? else { return Ok(None) };
+    Ok(row.get(m, slot % columns, containers::MOST)?.map(|uv| AtlasCell { page, number, width, height, uv }))
 }
 
 fn captured_flag<'a>(frame: &'a Values, letters: [u8; 3], m: &Memory, font: usize) -> Option<Inline<'a>> {

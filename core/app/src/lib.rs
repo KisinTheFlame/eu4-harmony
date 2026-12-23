@@ -111,6 +111,7 @@ fn wire_all() {
             reserve_input: interface::reserve_input,
             close_extension_panels: interface::windows::close_extension_panels,
             refresh_army_panel: interface::ui::refresh_army_panel,
+            set_selected_army_id: interface::ui::set_selected_army_id,
             recheck_input: interface::recheck_input,
             missing_color_is_silent: repairs::missing_color_is_silent,
         },

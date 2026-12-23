@@ -9,7 +9,8 @@ pub(super) const CAMERA: usize = 0x20;
 pub(super) fn check(m: &Memory, map: usize, b: &Resident, elapsed: Duration) -> Result<()> {
     let lists = [MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, SHADOW].map(|rva| m.at(rva));
     let mut projected = Projected::default();
-    projected.select(b, &projection::views(m, m.ptr(map + CAMERA)?)?)?;
+    // Only compare records the native marker pass could have submitted.
+    projected.select(b, &projection::views(m, m.ptr(map + CAMERA)?)?, &[])?;
     let mut first = None;
     let mut differences = 0;
     static FRAMES: AtomicUsize = AtomicUsize::new(0);

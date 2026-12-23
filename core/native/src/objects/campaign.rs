@@ -41,6 +41,8 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    pub const PROVINCE: usize = 0x1cd6640;
+    pub const PROVINCE_SELECTABLE: usize = 0x1cd65f8;
     pub const PROVINCE_ARRAY: usize = 0x1c3a638;
     pub const ARMY: usize = 0x1c42540;
     pub const FLEET: usize = 0x1cca7e0;
@@ -121,6 +123,8 @@ pub mod functions {
     /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
     /// (`MAP_MANAGER` vtable slot `+0x20`).
     pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
+    /// `(idler)`: close the views over the map and clear selection.
+    pub const CLOSE_VIEWS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x818080);
     /// `(idler)`: close the game's big panels, including an open country view.
     pub const CLOSE_PANELS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c6e0);
     /// `(idler, page)`: open a country view page by index.
@@ -653,6 +657,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1a20aeusize, "48 8d 05 8b 04 aa 01 48 89 03", "army class").uses(&[classes::ARMY]),
         Point::keep(0x909600usize, "48 8d 05 d9 11 3c 01 48 89 03", "fleet class").uses(&[classes::FLEET]),
         Point::keep(0x8032deusize, "48 8d 05 7b 51 4b 01 48 89 06", "map manager class").uses(&[classes::MAP_MANAGER]),
+        Point::keep(0x9d5a47usize, "48 8d 05 f2 0b 30 01 48 89 01 48 8d 05 a0 0b 30 01 48 89 41 10 89 51 20", "province and selectable classes")
+            .uses(&[classes::PROVINCE, classes::PROVINCE_SELECTABLE, 0x10, Province::ID]),
         // Returning to the main menu: the question's answer sets the flag,
         // the map manager's frame acts on it.
         Point::keep(0x11bde0busize, "48 8b 83 b8 01 00 00 c6 83 14 01 00 00 01 c6 80 e9 12 00 00 01", "return to main menu answer")

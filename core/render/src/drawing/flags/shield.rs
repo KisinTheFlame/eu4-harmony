@@ -1,7 +1,7 @@
 //! The constructor and all six callers of the shield setter can run
 //! without a country table during presentation. Leave writes, virtual
 //! dispatch, texture loading (including a null node) and all draws native.
-use super::{active, native_manager};
+use super::{draw_values as active, native_manager};
 use eu4_harmony_core_native::objects::campaign::{globals::COUNTRY_MANAGER, Tag};
 use eu4_harmony_core_native::points::Point;
 

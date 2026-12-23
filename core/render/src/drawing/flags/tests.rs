@@ -21,12 +21,66 @@ pub(in crate::drawing::flags) fn colony(texture: u32) -> Values {
     let tint = Color { rgba: [1, 2, 3, 4], ..Default::default() };
     result.entries = vec![
         Entry::default(),
-        Entry { country: colony, related: Some(parent), tint: Some(tint), ..Default::default() },
+        Entry { country: colony, related: Some(parent), colonial_parent: Some(parent), tint: Some(tint), ..Default::default() },
         Entry { country: parent, modes: Modes { government: true, ..Default::default() }, pattern: Some(0), ..Default::default() },
         Entry { country: tags[2], ..Default::default() },
     ];
     result.patterns.push(Pattern { texture, ..Default::default() });
     result
+}
+
+#[test]
+fn a_colony_takes_two_parent_colors_and_its_own_third_color_and_capital_tint() {
+    use eu4_harmony_core_base::called_by_game;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+    #[called_by_game]
+    extern "C" fn no(_: usize) -> usize {
+        0
+    }
+    #[called_by_game]
+    extern "C" fn colors(country: usize, output: *mut [[u32; 4]; 3]) -> usize {
+        let index = Tag(unsafe { *((country + Country::TAG) as *const u64) }).index() as u32;
+        unsafe { output.write([[index; 4], [index + 10; 4], [index + 20; 4]]) };
+        0
+    }
+    let image = Image::new();
+    image.function(ENTITY_COLORS.rva(), colors as *const ()).function(GOVERNMENT_FLAG.rva(), no as *const ()).function(SPECIAL_FLAG.rva(), no as *const ());
+    let m = image.memory();
+    let subject = packed(b"C00", 1, 1);
+    let parent = packed(b"FRA", 2, 0);
+    let definition = Object::new(0x58).u32(0x38, 31).u32(0x44, 34);
+    let region = Object::new(0x20).points_to(0x10, definition);
+    let capital = Object::new(0x900).points_to(Province::COLONIAL_REGION, region);
+    let colony = Object::new(0x2700).u64(Country::TAG, subject.0).u64(RELATED, parent.0).points_to(Country::CAPITAL, capital);
+    let overlord = Object::new(0x2700).u64(Country::TAG, parent.0);
+    let countries = [None, Country::from_addr(colony.at()), Country::from_addr(overlord.at())];
+    let mut values = Values::default();
+    values.entries.push(Entry::default());
+    for &country in countries.iter().flatten() {
+        let entry = values.read_entry(m, &countries, country, &mut None).unwrap();
+        values.entries.push(entry);
+    }
+    let ordinary = values.entity(parent).unwrap();
+    assert_eq!(ordinary.colors, [[2; 4], [12; 4], [22; 4]]);
+    let inherited = values.entity(subject).unwrap();
+    assert_eq!(inherited.colors, [[2; 4], [12; 4], [21; 4]]);
+    assert_eq!(inherited.tint, [31, 0, 0, 34]);
+    assert_eq!(inherited.texture, Texture::Atlas(2));
+
+    colony.set(FORCE_CUSTOM, &[1]);
+    let mut forced = values.read_entry(m, &countries, countries[1].unwrap(), &mut None).unwrap();
+    assert_eq!(forced.related, None);
+    assert_eq!(forced.tint.unwrap().rgba, inherited.tint);
+    forced.pattern = Some(0);
+    values.entries[1] = forced;
+    values.patterns.push(Pattern { texture: 7, colors: [Color { rgba: [91; 4], ..Default::default() }; 3], ..Default::default() });
+    assert_eq!(values.entity(subject).unwrap().tint, [0; 4]);
+    values.entries[2].modes.government = true;
+    let custom = values.entity(subject).unwrap();
+    assert_eq!(custom.texture, Texture::Custom(7));
+    assert_eq!(custom.colors, [[91; 4]; 3]);
+    assert_eq!(custom.tint, inherited.tint);
+    assert_eq!(values.inline(subject).tint, None);
 }
 
 #[test]

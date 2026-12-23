@@ -1277,6 +1277,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
             .unwrap();
         builder
             .fill_provinces([ProvinceSummary {
+                displayable_siege: None,
                 id: ProvinceId::new(183).unwrap(),
                 owner: Some(FRA),
                 controller: Some(FRA),
@@ -4024,6 +4025,7 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
         .publish_initial(Revision::new(1), |builder| {
             let culture = ContentKey::from_bytes([b'x'; MAX_CONTENT_KEY_BYTES]).unwrap();
             builder.fill_provinces((1..=50_000).rev().map(|id| ProvinceSummary {
+                displayable_siege: None,
                 id: ProvinceId::new(id).unwrap(),
                 owner: Some(FRA),
                 controller: Some(HAB),
@@ -4332,6 +4334,10 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         province: ProvinceId::new(1).unwrap(),
         next_path_province: None,
         in_combat: false,
+        displayable_battle: None,
+        displayable_siege: None,
+        stack_slot: 0,
+        world_pos: [0; 3],
         sort_key: UnitSortKey { regiment_count: 3, strength_milli: 3000 },
         selectable: false,
         embarked: false,

@@ -6,15 +6,32 @@ struct WritebackSink {
     limit: usize,
     entries: Vec<SimulationWriteback>,
 }
-thread_local! {
-    static SIM_WRITEBACK_SINK: RefCell<Option<WritebackSink>> = const { RefCell::new(None) };
-}
+// One simulation task at a time. Its parallel work joins the same FIFO.
+static SIM_WRITEBACK_SINK: Mutex<Option<WritebackSink>> = Mutex::new(None);
 
 pub(super) fn arm_sink(root: Option<PublicationRoot>, limit: usize) {
-    SIM_WRITEBACK_SINK.replace(Some(WritebackSink { root, limit, entries: Vec::new() }));
+    *SIM_WRITEBACK_SINK.lock().unwrap() = Some(WritebackSink { root, limit, entries: Vec::new() });
 }
 pub(super) fn take_writebacks() -> Vec<SimulationWriteback> {
-    SIM_WRITEBACK_SINK.take().map(|sink| sink.entries).unwrap_or_default()
+    SIM_WRITEBACK_SINK.lock().unwrap().take().map(|sink| sink.entries).unwrap_or_default()
+}
+
+pub(in crate::drawing) fn queue_selection(target: SelectionTarget) {
+    let mut slot = SIM_WRITEBACK_SINK.lock().unwrap();
+    let Some(sink) = slot.as_mut() else { return };
+    // At capacity a replacement can supersede earlier selections in this task.
+    if sink.entries.len() == sink.limit && matches!(target, SelectionTarget::Cleared | SelectionTarget::Province(_)) {
+        sink.entries.retain(|wb| !matches!(wb.kind, WritebackKind::SelectionChanged { .. }));
+    }
+    let kind = WritebackKind::SelectionChanged { target };
+    if sink.entries.len() < sink.limit {
+        if let Some(root) = sink.root {
+            selection::writeback(root, target);
+        }
+        sink.entries.push(SimulationWriteback { root: sink.root, kind });
+    } else {
+        eu4_harmony_core_base::log_once!("drawing: selection writeback queue full");
+    }
 }
 
 pub(super) fn queue_hide(panel: ArmyMissionKind) {
@@ -22,12 +39,11 @@ pub(super) fn queue_hide(panel: ArmyMissionKind) {
         return;
     }
     let kind = WritebackKind::HideMissionStatusPanel(panel);
-    SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
-        let Some(sink) = slot.as_mut() else { return };
-        if sink.entries.len() < sink.limit && !sink.entries.iter().any(|entry| entry.kind == kind) {
-            sink.entries.push(SimulationWriteback { root: sink.root, kind });
-        }
-    });
+    let mut slot = SIM_WRITEBACK_SINK.lock().unwrap();
+    let Some(sink) = slot.as_mut() else { return };
+    if sink.entries.len() < sink.limit && !sink.entries.iter().any(|entry| entry.kind == kind) {
+        sink.entries.push(SimulationWriteback { root: sink.root, kind });
+    }
 }
 
 pub(super) fn points() -> Vec<Point> {
@@ -69,7 +85,8 @@ pub(super) fn writeback(m: &Memory, world: usize, cmd: usize, kind: Spending) ->
         Spending::Missionary => EconomySliderWriteback::Missionary { actor, permille },
         Spending::RootOutCorruption => EconomySliderWriteback::RootOutCorruption { actor, permille },
     };
-    SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
+    {
+        let mut slot = SIM_WRITEBACK_SINK.lock().unwrap();
         let sink = slot.as_mut()?;
         let same_slider = |entry: &SimulationWriteback| {
             matches!(entry.kind, WritebackKind::EconomySliders(old)
@@ -83,7 +100,7 @@ pub(super) fn writeback(m: &Memory, world: usize, cmd: usize, kind: Spending) ->
         }
         sink.entries.push(SimulationWriteback { root: sink.root, kind: WritebackKind::EconomySliders(value) });
         Some(())
-    })
+    }
 }
 
 mid_hook! {

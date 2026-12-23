@@ -6,6 +6,8 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 
 The idler holds the selection at `+0x1b80` and the unit view at `+0x5ba0`. Appending a selectable at `0xad0930` links it into the list at selection `+0x28` before calling its method `+0x20`. Armies and fleets reach idler method `+0x1a8` through `0xd41b60`. Clearing at `0xad0af0` calls each selectable's method `+0x28`, which reaches idler method `+0x1b0`. The bulk clear byte at selection `+0x40` drops before the last removal.
 
+After notifying the idler, `0xd41b60` looks up `army_click` for an army or `boat_click` for a fleet. It skips playback while a matching voice is active. With ordered input the GUI plays one sound when a map release adds a unit. The [map color and label builders](../interface/map-labels.md#rebuilding-a-layer) borrow the selection during capture without invoking the selectables' methods.
+
 | Native entry | Effect |
 | --- | --- |
 | `0x831330` (idler `+0x1a8`) | Unless the macrobuilder is open, creates a 0xbc0-byte card in `unitlist` (unit view `+0x30`). With selection `+0x41` clear, resets the siege target, moves `chat_list` and updates combat for a single unit. |
@@ -16,7 +18,11 @@ The idler holds the selection at `+0x1b80` and the unit view at `+0x5ba0`. Appen
 
 The map frame at `0x814d81`, selection at `0x831572` and deselection at `0x83162d` call `0x8201c0`. It copies card `+0x58` values and dereferences them at `0x8202c0` to find the first battle (unit `+0xc0`) and siege (`+0xc8`). A combat view at idler `+0x11b0` takes priority. **The siege branch only replaces an existing target.** At `0x8203c8` and `0x8203d1` a zero or unchanged previous target skips to `0x8204e4`. A replacement requires a nonzero target accepted by `0x22a720`, one unit and idler `+0x368` set. Finally `0x1474510` reads card owners and controls the selection bar (view `+0x200`, gated by `+0x48`) and single panel (view `+0x18`, gated by `+0x4a`).
 
-With ordered input the GUI owns both lists. Their 0x60-byte `GuiListEntry` rows have no native card binding. Combat and siege follow the selection controller. The GUI requests cards by unit identity in selection order and uses the published cards to show the windows. A pending empty selection suppresses the native order until mirrored. The only native callers of `0x1450660` are `0x14563c0` and `0x14741c0`, both skipped in this mode. The GUI therefore refreshes interface fragments on the visible single panel after projecting its rows.
+The province constructor `0x9d5a20` installs the province vtable `0x1cd6640` and the selectable vtable `0x1cd65f8` at offsets zero and `+0x10`, then stores the province ID at `+0x20`. This distinguishes a selected province from an army or fleet, whose selectable starts at the unit address. The [selection byte](../interface/map-drawing-reads.md#province-selection-and-border-colors) belongs to the selectable in each case.
+
+With ordered input the GUI owns the selection and both lists. Simulation calls to append or clear the active map selection send identities or a clear to the GUI without linking nodes or changing selection bytes. An empty GUI selection stays empty. Combat and siege follow the displayable targets published for the selected units. Closing combat at `0x814d86` tests the view's byte at `+0xc0`, destroys it, clears the idler's pointer and calls `0x818080`, which also clears the selection.
+
+The GUI requests cards by unit identity in selection order. Its 0x60-byte `GuiListEntry` rows have no native card binding. The single panel keeps its army pointer clear and identifies the player's selected army by ID. The only native callers of `0x1450660` are `0x14563c0` and `0x14741c0`, both skipped in this mode. The GUI therefore refreshes interface fragments on the visible single panel after projecting its rows.
 
 ## The unit panel's actions
 

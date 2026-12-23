@@ -3,7 +3,7 @@
 mod controllers;
 pub(in crate::drawing) use controllers::{close_all_on_gui, open_trade_node_on_gui, select_province_on_gui};
 pub use controllers::{close_map_panels, close_province_panels};
-pub(super) use controllers::{OPEN_SIEGE, SIEGE_VIEW};
+pub(in crate::drawing) use controllers::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
 mod project;
 use super::{
     self as panels,

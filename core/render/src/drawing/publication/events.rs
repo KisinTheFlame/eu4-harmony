@@ -36,6 +36,7 @@ pub enum InvalidationKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionTarget {
     Cleared,
+    Unit(MapUnitId),
     Province(ProvinceId),
     Country(Tag),
 }

@@ -580,7 +580,7 @@ static ORIGINAL_SAVE_ERROR_POPUP: Function<SaveErrorPopup> = Function::new();
 const SAVE_POST_UI: usize = 0x5cc055;
 const SAVE_POST_GOES_ON: usize = 0x5cc05c;
 const SAVE_POST_SKIP: usize = 0x5cc095;
-const IDLER_IS_IN_GAME_SLOT: usize = 0x388;
+pub(super) const IDLER_IS_IN_GAME_SLOT: usize = 0x388;
 const SAVE_DIALOG_GUI: usize = 0x30;
 const SAVE_DIALOG_HIDE: usize = 0x90;
 

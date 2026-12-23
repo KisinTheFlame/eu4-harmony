@@ -231,6 +231,10 @@ pub fn stop(session: Session, args::Stop { army: ArmyId(id) }: args::Stop) -> GR
 /// The own land army shown in the open single-army panel.
 pub fn selected(Session { m, ctx, .. }: Session) -> GResult<u64> {
     let army = match eu4_harmony_core_interface::ui::selected_army_ptr(m)? {
+        eu4_harmony_core_interface::ui::SelectedArmyPanel::OpenId(id) => {
+            army::own_land(m, &ctx, id)?;
+            return Ok(id);
+        }
         eu4_harmony_core_interface::ui::SelectedArmyPanel::Open(army) => army,
         eu4_harmony_core_interface::ui::SelectedArmyPanel::NotOpen => return Err(eu4_harmony_remote::checks::armies::panel_not_open().into()),
     };
@@ -381,6 +385,20 @@ mod tests {
     fn refused(result: GResult<()>) -> (Status, String) {
         let Err(Fail { status, message }) = result else { panic!("{result:?} was ordered") };
         (status, message)
+    }
+
+    #[test]
+    fn the_displayed_army_id_must_still_name_an_own_land_army() {
+        use eu4_harmony_core_interface::ui::set_selected_army_id;
+        let units = units(2, false);
+        set_selected_army_id(Some(11));
+        assert_eq!(selected(units.session).unwrap(), 11);
+        for id in [12, 21, 99] {
+            set_selected_army_id(Some(id));
+            assert!(selected(units.session).is_err());
+        }
+        set_selected_army_id(None);
+        assert!(selected(units.session).is_err());
     }
 
     #[test]

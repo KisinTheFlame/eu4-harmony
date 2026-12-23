@@ -4,7 +4,7 @@
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Country, CountryManager, Province, World};
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_world::flags::{
     ShieldFlagColor, ALTERNATE, COLOR_INDICES, FORCE_CUSTOM, GOVERNMENT_FLAG, GOVERNMENT_STATE, PALETTE, RELATED, SPECIAL_FLAG, USUAL, WORLD_OPTIONS,
 };
@@ -20,9 +20,18 @@ const TAGS: usize = 0x148;
 const COUNT: usize = 0x154;
 const MAX_COUNTRIES: usize = i16::MAX as usize + 1;
 const MISSING: Tag = Tag(0x002d_2d2d);
+const ENTITY_COLORS: GameFunction<2> = GameFunction::at(0x375880);
+const THIRD_COLOR: usize = 0x2630;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(ENTITY_COLORS, "48 89 5c 24 10 48 89 6c 24 18 57 48 83 ec 30", "country colors for a map entity"),
+        Point::keep(0x3758b9, "48 8d 83 d0 25 00 00 0f 10 40 10", "first country color").uses(&[0x25d0, 0x10]),
+        Point::keep(0x3758e6, "48 8d 83 f8 25 00 00 0f 10 40 10 0f 11 45 10 0f 10 8b 30 26 00 00", "second and third country colors").uses(&[
+            0x25f8,
+            0x10,
+            THIRD_COLOR,
+        ]),
         Point::keep(0x2861a4, "25 3f 00 00 80", "country tag hash mask"),
         Point::keep(0x2861bb, "48 8d 0c 40 4d 8d 3c ca 4d 63 b7 54 01 00 00", "country tag bucket count").uses(&[COUNT]),
         Point::keep(0x2861d1, "49 8b 87 48 01 00 00 41 b8 03 00 00 00 48 8b 0c d8", "case sensitive three-byte tag search").uses(&[TAGS]),
@@ -89,12 +98,16 @@ const _: () = {
 };
 
 impl Pattern {
+    fn has_colors(m: &Memory, record: usize, count: usize) -> Result<bool> {
+        let first = m.ptr(record + COLOR_INDICES)?;
+        let end = m.ptr(record + COLOR_INDICES + 8)?;
+        Ok(first != 0 && end.saturating_sub(first) >= count * size_of::<u32>())
+    }
+
     fn read(m: &Memory, record: usize) -> Result<Option<Self>> {
         // Unused tag slots can have no design. Never ask the native
         // palette helper for an element past the end of an empty vector.
-        let first = m.ptr(record + COLOR_INDICES)?;
-        let end = m.ptr(record + COLOR_INDICES + 8)?;
-        if first == 0 || end.saturating_sub(first) < 3 * size_of::<u32>() {
+        if !Self::has_colors(m, record, 3)? {
             return Ok(None);
         }
         let mut colors = [Color::default(); 3];
@@ -121,10 +134,25 @@ impl Modes {
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Entry {
     country: Tag,
+    base: [[u32; 4]; 3],
     modes: Modes,
     pattern: Option<usize>,
     related: Option<Tag>,
+    colonial_parent: Option<Tag>,
     tint: Option<Color>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Texture {
+    Atlas(usize),
+    Custom(u32),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct EntityDesign {
+    pub(super) colors: [[u32; 4]; 3],
+    pub(super) tint: [u32; 4],
+    pub(super) texture: Texture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +180,14 @@ fn bucket(tag: [u8; 3]) -> Option<usize> {
 }
 
 impl Values {
+    pub(super) fn variable_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.entries.capacity() * size_of::<Entry>()
+            + self.patterns.capacity() * size_of::<Pattern>()
+            + self.tags.capacity() * size_of::<u64>()
+            + self.buckets.capacity() * size_of::<usize>()
+    }
+
     fn read_tags(&mut self, m: &Memory, manager: CountryManager) -> Result<()> {
         self.tags.clear();
         self.buckets.clear();
@@ -195,20 +231,23 @@ impl Values {
         let special = !always && SPECIAL_FLAG.call(m, [addr])? as u8 != 0;
         let modes = Modes { always, government, special };
         let mut entry = Entry { country: tag, modes, ..Default::default() };
-        if tag.kind() == 1 && !forced {
+        if tag.kind() == 1 {
+            entry.colonial_parent = Some(Tag(m.u64(addr + RELATED)?));
             // 0x375d90 checks the canonical country's relation but takes
             // the source tag and the capital from the original country.
             if let Some(Some(canonical)) = countries.get(tag.index() as usize) {
-                if Tag(m.u64(canonical.addr() + RELATED)?).valid() {
-                    entry.related = Some(Tag(m.u64(addr + RELATED)?));
-                    if let Some(capital) = country.capital(m)? {
-                        let region = capital.colonial_region(m)?;
-                        if region != 0 {
-                            let definition = m.ptr(region + 0x10)?;
-                            if definition != 0 {
-                                entry.tint = Some(Color::read(m, definition + 0x28)?);
-                            }
-                        }
+                if !forced && Tag(m.u64(canonical.addr() + RELATED)?).valid() {
+                    entry.related = entry.colonial_parent;
+                }
+            }
+            // A colony with its own design can still take the capital
+            // tint when its parent uses the government design.
+            if let Some(capital) = country.capital(m)? {
+                let region = capital.colonial_region(m)?;
+                if region != 0 {
+                    let definition = m.ptr(region + 0x10)?;
+                    if definition != 0 {
+                        entry.tint = Some(Color::read(m, definition + 0x28)?);
                     }
                 }
             }
@@ -221,18 +260,32 @@ impl Values {
                 self.patterns.push(pattern);
             }
         }
+        // The native government path reads two unchecked color indices.
+        // Unused countries can have an empty palette.
+        if government && entry.pattern.is_none() && !Pattern::has_colors(m, addr + ALTERNATE, 2)? {
+            entry.base = [ShieldFlagColor::DEFAULT.rgba; 3];
+            for (i, bits) in entry.base[2].iter_mut().enumerate() {
+                *bits = m.u32(addr + THIRD_COLOR + i * 4)?;
+            }
+        } else {
+            ENTITY_COLORS.call(m, [addr, entry.base.as_mut_ptr() as usize])?;
+        }
         Ok(entry)
     }
 
     pub(super) fn capture(&mut self, m: &Memory, idler: usize) -> Result<()> {
         let world = World::current(m)?.ok_or("missing flag world")?;
-        if world.map_manager(m)?.map(|v| v.addr()) != Some(idler) || m.ptr(world.addr() + WORLD_OPTIONS)? == 0 {
+        if world.map_manager(m)?.map(|v| v.addr()) != Some(idler) {
             return Err("flag world changed during capture".into());
         }
         let manager = CountryManager::current(m)?.ok_or("missing flag countries")?;
         let countries = manager.countries(m, MAX_COUNTRIES)?;
         if countries.is_empty() {
-            return Err("empty flag country table".into());
+            *self = Self::default();
+            return Ok(());
+        }
+        if m.ptr(world.addr() + WORLD_OPTIONS)? == 0 {
+            return Err("missing flag world options".into());
         }
         self.read_tags(m, manager)?;
         self.entries.clear();
@@ -292,6 +345,33 @@ impl Values {
         self.patterns.get(entry.pattern?)
     }
 
+    pub(super) fn entity(&self, tag: Tag) -> Option<EntityDesign> {
+        if !tag.valid() {
+            return None;
+        }
+        let entry = |tag: Tag| self.entries.get(tag.index() as usize);
+        let original = entry(tag)?;
+        let display = original.related.unwrap_or(tag);
+        let source = entry(display)?;
+        let mut colors = original.base;
+        let mut tint = [0; 4];
+        if original.related.is_some() {
+            // The colony keeps its third color on the ordinary atlas.
+            colors[..2].copy_from_slice(&source.base[..2]);
+            tint = original.tint.map_or(tint, |color| color.rgba);
+        }
+        let texture = if let Some(pattern) = self.pattern(display, true, false) {
+            colors = pattern.colors.map(|color| color.rgba);
+            if tag.kind() == 1 && original.colonial_parent.and_then(entry).is_some_and(|parent| parent.modes.government) {
+                tint = original.tint.map_or(tint, |color| color.rgba);
+            }
+            Texture::Custom(pattern.texture)
+        } else {
+            Texture::Atlas(display.index() as usize)
+        };
+        Some(EntityDesign { colors, tint, texture })
+    }
+
     pub(super) fn inline(&self, tag: Tag) -> Inline<'_> {
         let related = self.related(tag);
         let display = related.unwrap_or(tag);
@@ -310,7 +390,7 @@ impl Values {
             atlas: if atlas < self.entries.len() { atlas } else { 0 },
             pattern,
             colonial: related.is_some(),
-            tint: if tag.kind() != 0 { self.tint(tag) } else { None },
+            tint: if related.is_some() && tag.kind() != 0 { self.tint(tag) } else { None },
         }
     }
 }

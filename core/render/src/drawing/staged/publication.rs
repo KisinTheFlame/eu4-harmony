@@ -36,6 +36,10 @@ impl SceneLease {
         Ok(Self(Some(lease)))
     }
 
+    pub fn published(&self) -> Option<&crate::drawing::publication::Publication> {
+        self.0.as_ref().map(|lease| lease.publication())
+    }
+
     pub fn source(&self) -> eu4_harmony_core_base::Result<Option<FrameSource>> {
         let Some(lease) = &self.0 else { return Ok(None) };
         let bus = world_executor();

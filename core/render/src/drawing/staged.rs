@@ -295,7 +295,7 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()> {
         if !repaint {
-            draft.origin = Origin::read(self.m, draft.idler);
+            draft.origin = if draft.source.is_some() { None } else { Origin::read(self.m, draft.idler) };
         }
         Arc::get_mut(&mut draft.world).ok_or("borrowed scene draft")?.capture(self.m, draft.idler, repaint)
     }
@@ -309,11 +309,25 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()> {
-        draft.flags.capture(self.m, draft.idler)
+        let scene = SceneLease::acquire()?;
+        if let Some(p) = scene.published() {
+            scene.check(draft)?;
+            draft.flags = p.flags.clone().ok_or("missing country flags")?;
+            flags::install_published(draft.idler, &draft.flags);
+            Ok(())
+        } else {
+            draft.flags.capture(self.m, draft.idler)
+        }
     }
 
     fn same_flags(&mut self, frame: &Frame) -> Result<bool> {
-        frame.data.flags.unchanged(self.m, frame.idler())
+        let scene = SceneLease::acquire()?;
+        if let Some(p) = scene.published() {
+            scene.check(&frame.data)?;
+            Ok(p.flags.as_ref() == Some(&frame.data.flags))
+        } else {
+            frame.data.flags.unchanged(self.m, frame.idler())
+        }
     }
 
     fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips {
@@ -327,11 +341,12 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn same_world(&self, draft: &Draft) -> bool {
-        draft.origin.is_some()
-            && draft.origin == Origin::read(self.m, draft.idler)
-            && draft.world.meshes.current()
-            && draft.icons.active()
-            && crossings::holding_back().is_none()
+        let current = if draft.source.is_some() {
+            SceneLease::acquire().and_then(|scene| scene.check(draft)).is_ok()
+        } else {
+            draft.origin.is_some() && draft.origin == Origin::read(self.m, draft.idler)
+        };
+        current && draft.world.meshes.current() && draft.icons.active() && crossings::holding_back().is_none()
     }
 
     /// Discard staged navigation and tooltips while keeping the GUI projection.
@@ -429,6 +444,17 @@ impl PresentationSubs for LiveSubs<'_> {
         } else {
             snapshot::flush_inline(self.m);
         }
+        let arrows = ordered
+            .then(|| {
+                panels::with_active_lease(|lease| {
+                    let p = lease.publication();
+                    let selected = super::interaction::gui_selected_units(p);
+                    super::arrows::reconcile_published(self.m, idler, p, &selected, 0.0)
+                })
+            })
+            .flatten()
+            .and_then(|result| result.map_err(|e| log_once!("drawing: movement arrows unavailable: {e}")).ok());
+        let _arrows = arrows.as_ref().and_then(|v| super::arrows::activate(v, false));
         let _flags = super::flags::inline(self.m, idler);
         unsafe { direct1(self.m, DRAWING)(idler) };
     }
@@ -483,10 +509,21 @@ impl PresentationSubs for LiveSubs<'_> {
         let idler = lease.idler();
         let frame = &lease.data.world;
         let _routes = super::routes::activate(self.m, &frame.routes)?;
-        let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_l1)?;
+        let scene = SceneLease::acquire()?;
+        scene.check(&lease.data)?;
+        let selected = scene.published().map(super::interaction::gui_selected_units).unwrap_or_default();
+        let units = scene.published().map(|p| p.map_units()).unwrap_or_default();
+        let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_l1, &selected, units)?;
         let layers = frame.layers(idler)?;
         let _names = super::names::activate(&layers.names)?;
-        let _arrows = super::arrows::activate(&frame.arrows, is_l1).ok_or("retired arrow meshes")?;
+        let published;
+        let arrows = if let Some(p) = scene.published() {
+            published = super::arrows::reconcile_published(self.m, idler, p, &selected, length)?;
+            &published
+        } else {
+            &frame.arrows
+        };
+        let _arrows = super::arrows::activate(arrows, is_l1).ok_or("retired arrow meshes")?;
         let _map = map::activate(&layers);
         let _straits = straits::activate(&layers.straits);
         let _trees = vegetation::activate(&layers.vegetation);
@@ -547,6 +584,9 @@ fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs
     };
     let scene = scene_lease.source().and_then(|source| {
         draft.source = source;
+        if let Some(flags) = scene_lease.published().and_then(|p| p.flags.as_ref()) {
+            flags::install_published(idler, flags);
+        }
         subs.prepare_scene()
     });
     if !frames.owns(&draft) {

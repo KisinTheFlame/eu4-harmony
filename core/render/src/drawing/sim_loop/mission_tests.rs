@@ -902,6 +902,7 @@ fn native_confirmation_rejects_a_replacement_at_the_same_address_or_a_changed_mi
 
 #[test]
 fn repeated_mission_cancellations_keep_only_one_hide_per_panel() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     arm_sink(None, MAX_TASK_WRITEBACKS);
     for _ in 0..32 {
         for kind in [ArmyMissionKind::Drilling, ArmyMissionKind::CarpetSiege, ArmyMissionKind::RebelHunt] {

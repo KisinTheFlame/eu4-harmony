@@ -1,18 +1,18 @@
 //! Both providers return a tooltip in caller-owned storage. The unit view
 //! dispatches to the card and single panel before the latter's own provider.
 use super::*;
+use crate::drawing::publication::PublishedMapUnit;
 use eu4_harmony_core_native::{
-    containers, game_heap, game_string, hooked_memory, mid_hook,
+    game_heap, game_string, hooked_memory, mid_hook,
     objects::{
         application::globals::APP,
-        campaign::{classes, functions::CLOSE_PANELS},
-        Application, ArmyPanel, InGameIdler, UnitView,
+        campaign::{classes, functions::CLOSE_VIEWS},
+        Application, ArmyPanel, UnitView,
     },
     points::GameFunction,
     replace_hook,
 };
-use eu4_harmony_core_world::domain::units::MAX_SELECTED;
-use panels::provinces::{OPEN_SIEGE, SIEGE_VIEW};
+use panels::provinces::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
 
 const SELECTION_VIEW: usize = 0x5ba0;
 const BATTLE_VIEW: usize = 0x11b0;
@@ -20,10 +20,8 @@ const MACROBUILDER: usize = 0x1100;
 const SINGLE_PANEL: usize = 0x18;
 const INTERFACE_SHOWN: usize = 0x48;
 const SINGLE_ALLOWED: usize = 0x4a;
-const CAN_DISPLAY: GameFunction<1> = GameFunction::at(0x22a720);
+const CLOSE_REQUESTED: usize = 0xc0;
 const CREATE_COMBAT: GameFunction<3> = GameFunction::at(0x1046850);
-const HIDE_SIEGE: GameFunction<2> = GameFunction::at(0x13ad390);
-const HIDE_TRADE: GameFunction<2> = GameFunction::at(0x13cd6c0);
 const COMMANDERS: usize = 0x220;
 const COMBAT_CLASS: usize = 0x1d51ab0;
 
@@ -43,33 +41,110 @@ fn game_path_does_not_enter_the_publication_pass() {
 }
 
 #[cfg(test)]
-#[test]
-fn controller_binds_one_unit_without_native_cards_or_an_open_bar() {
+mod tests {
+    use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
-    eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
-    let image = Image::new();
-    let m = image.memory();
-    let unit = Object::new(0xd0).u64(0, m.at(classes::FLEET) as u64).u64(0xc8, 1);
-    let fleet = unit.at();
-    let selection = Object::new(0x60).list(0x28, vec![(Object::new(8), false), (unit, false)]);
-    let panel = Object::new(0x50);
-    let bar = Object::new(0x600);
-    let view = Object::new(0x240)
-        .u64(0, m.at(classes::UNIT_VIEW) as u64)
-        .u64(SINGLE_PANEL, panel.at() as u64)
-        .u64(UnitView::SELECTION_BAR, bar.at() as u64)
-        .u8(INTERFACE_SHOWN, 1)
-        .u8(SINGLE_ALLOWED, 1);
-    let idler = Object::new(SELECTION_VIEW + 8).points_to(SELECTION_VIEW, view).u64(InGameIdler::SELECTION, selection.at() as u64);
-    let hosts = Windows::host_state(m, idler.at()).unwrap();
-    assert!(hosts.interface_shown && hosts.single_allowed);
-    assert_eq!(hosts.bar_root, bar.at());
-    assert_eq!(Windows::get(m, idler.at()).unwrap(), Windows::default());
-    sync_selection_views(m, idler.at(), SelectionSync::Frame).unwrap();
-    assert_eq!(m.ptr(panel.at() + ArmyPanel::ARMY).unwrap(), fleet);
-    selection.set(0x40, &[1]);
-    sync_selection_views(m, idler.at(), SelectionSync::Deselect).unwrap();
-    assert_eq!(m.ptr(panel.at() + ArmyPanel::ARMY).unwrap(), 0);
+    use std::{cell::Cell, num::NonZeroUsize};
+
+    fn unit(id: u64, battle: usize, siege: usize) -> PublishedMapUnit {
+        PublishedMapUnit {
+            id: army(id),
+            owner: Tag(1),
+            province: crate::drawing::publication::ProvinceId::new(1).unwrap(),
+            next_path_province: None,
+            in_combat: battle != 0,
+            displayable_battle: ViewBinding::from_binding(battle),
+            displayable_siege: NonZeroUsize::new(siege),
+            stack_slot: 1,
+            world_pos: [0; 3],
+            sort_key: panels::UnitSortKey { regiment_count: 1, strength_milli: 1000 },
+            selectable: true,
+            embarked: false,
+            retreating: false,
+            locked: false,
+            transport_capacity: 0,
+            aboard: Box::default(),
+            aboard_complete: true,
+        }
+    }
+
+    #[test]
+    fn battles_follow_gui_order_and_a_siege_requires_one_unit() {
+        let units = [unit(1, 0, 10), unit(2, 20, 11), unit(3, 30, 0), unit(4, 0, 10)];
+        let views = |selected: &[MapUnitId]| SelectionViews::for_selection(selected, &units);
+        assert_eq!(views(&[]), SelectionViews::default());
+        assert_eq!(views(&[army(1)]).siege, NonZeroUsize::new(10));
+        assert_eq!(views(&[army(1), army(4)]).siege, None);
+        assert_eq!(views(&[army(2)]).siege, None);
+        assert_eq!(views(&[army(1), army(3), army(2)]).battle, units[2].displayable_battle);
+    }
+
+    #[test]
+    fn selection_views_and_combat_close_need_no_native_unit_list() {
+        thread_local! {
+            static VIEW: Cell<usize> = const { Cell::new(0) };
+            static CLOSE_COUNT: Cell<usize> = const { Cell::new(0) };
+        }
+        extern "C" fn allocate(_: usize) -> usize {
+            VIEW.get()
+        }
+        extern "C" fn create(view: usize, battle: usize, _: usize) -> usize {
+            if battle == 0 {
+                view
+            } else {
+                0
+            }
+        }
+        extern "C" fn destroy(view: usize, release: usize) -> usize {
+            if release == 1 && VIEW.get() == view {
+                VIEW.set(0);
+            }
+            0
+        }
+        extern "C" fn close(_: usize) -> usize {
+            CLOSE_COUNT.set(CLOSE_COUNT.get() + 1);
+            0
+        }
+        extern "C" fn open_siege(view: usize, target: usize) -> usize {
+            let _ = (Memory { base: 0 }).write(view + 0x40, &target.to_ne_bytes());
+            0
+        }
+        let _guard = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let root = panels::world_executor().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
+        let image = Image::new();
+        let m = image.memory();
+        image.function(game_heap::NEW.rva(), allocate as *const ());
+        image.function(CREATE_COMBAT.rva(), create as *const ());
+        image.function(CLOSE_VIEWS.rva(), close as *const ());
+        image.function(OPEN_SIEGE.rva(), open_siege as *const ());
+        image.u64(COMBAT_CLASS, destroy as *const () as u64);
+        let combat = Object::new(0x168).u64(0, m.at(COMBAT_CLASS) as u64);
+        VIEW.set(combat.at());
+        CLOSE_COUNT.set(0);
+        let siege = Object::new(0x50);
+        let panel = Object::new(0x50).u64(ArmyPanel::ARMY, 1);
+        let view = Object::new(0x240).u64(0, m.at(classes::UNIT_VIEW) as u64).u64(SINGLE_PANEL, panel.at() as u64);
+        let idler = Object::new(SELECTION_VIEW + 8).points_to(SELECTION_VIEW, view).u8(0x368, 1).u64(SIEGE_VIEW, siege.at() as u64);
+        let idler = idler.at();
+        clear_army_pointer(m, Windows::host_state(m, idler).unwrap().army_panel).unwrap();
+        assert_eq!(m.ptr(panel.at() + ArmyPanel::ARMY), Ok(0));
+        let units = [unit(1, 0, 5), unit(2, 8, 0)];
+        let first = SelectionViews::for_selection(&[army(1)], &units).sync(m, idler, SelectionViews::default()).unwrap();
+        assert_eq!(m.ptr(siege.at() + 0x40), Ok(5));
+        interaction::select_map_unit(root, army(2));
+        let second = SelectionViews::for_selection(&interaction::selected_units(), &units).sync(m, idler, first).unwrap();
+        second.sync(m, idler, second).unwrap();
+        close_combat(m, idler, root).unwrap();
+        assert_eq!(m.ptr(idler + BATTLE_VIEW), Ok(combat.at()));
+        assert_eq!(CLOSE_COUNT.get(), 0);
+        combat.set(CLOSE_REQUESTED, &[1]);
+        close_combat(m, idler, root).unwrap();
+        assert_eq!(VIEW.get(), 0);
+        assert_eq!(m.ptr(idler + BATTLE_VIEW), Ok(0));
+        assert!(interaction::selected_units().is_empty());
+        assert_eq!(CLOSE_COUNT.get(), 1);
+    }
 }
 
 // The selection bar also receives hovers from its child panels. A scripted
@@ -178,6 +253,7 @@ fn window(m: &Memory, owner: usize, offset: usize, only_visible: bool) -> Result
 }
 
 pub(super) fn hide_single(pass: &WidgetPass, single: usize) -> Result<()> {
+    set_selected_army_id(None);
     if single != 0 {
         pass.window(pass.subwindow(single, b"attach_unit_window")?, false)?;
         pass.window(single, false)?;
@@ -185,16 +261,17 @@ pub(super) fn hide_single(pass: &WidgetPass, single: usize) -> Result<()> {
     Ok(())
 }
 
-fn bind_army(m: &Memory, panel: usize, unit: usize) -> Result<()> {
+pub(super) fn clear_army_pointer(m: &Memory, panel: usize) -> Result<()> {
     if panel != 0 {
-        m.write(panel + ArmyPanel::ARMY, &unit.to_le_bytes())?;
+        m.write(panel + ArmyPanel::ARMY, &0usize.to_le_bytes())?;
     }
     Ok(())
 }
 
 fn clear_units_with(m: &Memory, view: usize, pass: &WidgetPass<'_>) -> Result<()> {
     let panel = ptr(m, view, SINGLE_PANEL)?;
-    bind_army(m, panel, 0)?;
+    clear_army_pointer(m, panel)?;
+    set_selected_army_id(None);
     if panels::on_gui_thread() {
         pass.window(window(m, ptr(m, view, 0x10)?, 0, false)?, false)?;
         pass.window(window(m, ptr(m, view, COMMANDERS)?, 8, false)?, false)?;
@@ -235,19 +312,13 @@ pub(super) fn teardown(m: &Memory, known_idler: usize, state: &mut super::State)
 
 replace_hook! {CLEAR_UNITS(ctx)=>{
     if !ordered(){return Replace::Original;}
+    if !panels::on_gui_thread() {ctx.rax=0;return Replace::Return;}
     if let Err(e) = clear_units(&hooked_memory(), ctx.rcx) {
         log_once!("drawing: could not clear unit windows: {e}");
     }
     ctx.rax=0;
     Replace::Return
 }}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SelectionSync {
-    Select,
-    Deselect,
-    Frame,
-}
 
 fn move_chat(m: &Memory, idler: usize, selecting: bool) -> Result<()> {
     let root = m.ptr(idler + 0x1178)?;
@@ -261,126 +332,122 @@ fn move_chat(m: &Memory, idler: usize, selecting: bool) -> Result<()> {
     Ok(())
 }
 
-fn close_trade(m: &Memory, idler: usize) -> Result<()> {
-    let base = ptr(m, m.ptr(idler + 0x1220)?, 8)?;
-    let trade = ptr(m, base, 0x1228)?;
-    if open(m, ptr(m, trade, 0xa0)?)? {
-        HIDE_TRADE.call(m, [trade, 0])?;
-    }
-    Ok(())
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SelectionViews {
+    pub battle: Option<ViewBinding>,
+    siege: Option<std::num::NonZeroUsize>,
+    selecting: bool,
 }
 
-fn close_conflicts(m: &Memory, idler: usize) -> Result<()> {
-    close_trade(m, idler)?;
-    panels::close_country_pages(m, idler)?;
-    CLOSE_PANELS.call(m, [idler])?;
-    Ok(())
-}
-
-fn sync_combat(m: &Memory, idler: usize, units: &[usize]) -> Result<()> {
-    let combat = m.ptr(idler + BATTLE_VIEW)?;
-    let prev_combat = ptr(m, combat, 0x30)?;
-    let siege = m.ptr(idler + SIEGE_VIEW)?;
-    let prev_siege = if open(m, ptr(m, siege, 0x38)?)? { m.ptr(siege + 0x40)? } else { 0 };
-    let mut first_battle = 0;
-    let mut first_siege = 0;
-    for &unit in units {
-        if first_battle == 0 {
-            first_battle = m.ptr(unit + 0xc0)?;
+impl SelectionViews {
+    pub fn for_selection(selected: &[MapUnitId], units: &[PublishedMapUnit]) -> Self {
+        if selected.is_empty() {
+            return Self::default();
         }
-        if first_siege == 0 {
-            first_siege = m.ptr(unit + 0xc8)?;
-        }
+        let battle = units
+            .iter()
+            .filter_map(|u| {
+                let binding = u.displayable_battle?;
+                Some((selected.iter().position(|id| *id == u.id)?, binding))
+            })
+            .min_by_key(|&(rank, _)| rank)
+            .map(|(_, binding)| binding);
+        let siege = match selected {
+            [id] if battle.is_none() => units.iter().find(|u| u.id == *id).and_then(|u| u.displayable_siege),
+            _ => None,
+        };
+        Self { battle, siege, selecting: true }
     }
-    if prev_combat != first_battle {
-        if combat != 0 {
-            m.call(m.vslot(combat, 0)?, &[combat, 1])?;
-            m.write(idler + BATTLE_VIEW, &0usize.to_le_bytes())?;
+
+    pub fn sync(mut self, m: &Memory, idler: usize, previous: Self) -> Result<Self> {
+        let combat = m.ptr(idler + BATTLE_VIEW)?;
+        let change = previous.battle != self.battle;
+        if combat != 0 && (change || self.battle.is_none()) {
+            destroy_combat(m, idler, combat)?;
         }
-        if first_battle != 0 && CAN_DISPLAY.call(m, [first_battle])? as u8 != 0 {
+        let opening_battle = self.battle.is_some() && (change || combat == 0);
+        let siege = m.ptr(idler + SIEGE_VIEW)?;
+        if self.siege.is_some() && (siege == 0 || m.u8(idler + SHOW_SIEGE)? == 0) {
+            self.siege = None;
+        }
+        let opening_siege = self.siege.is_some() && previous.siege != self.siege;
+        if self.selecting && (!previous.selecting || opening_battle || opening_siege) {
+            panels::close_province_panels(m, idler)?;
+            panels::close_map_panels(m, idler)?;
+            panels::close_country_pages(m, idler)?;
+            if opening_battle || opening_siege {
+                panels::mechanics::close_all_on_gui(m, idler)?;
+                panels::close_extension_panels();
+            }
+        } else if previous.siege.is_some() && self.siege.is_none() && crate::drawing::interaction::selected_province().is_none() {
+            panels::close_map_panels(m, idler)?;
+        }
+        if opening_battle {
             let mem = game_heap::new(m, 0x168)?;
             if mem == 0 {
                 return Err("could not allocate combat view".into());
             }
-            let view = CREATE_COMBAT.call(m, [mem, first_battle, idler])?;
+            // Both battle reads during construction are skipped by BATTLE_OPEN
+            // and BATTLE_LAYOUT. Only the page demand needs the opaque binding.
+            let view = CREATE_COMBAT.call(m, [mem, 0, idler])?;
             m.write(idler + BATTLE_VIEW, &view.to_le_bytes())?;
             let root = ptr(m, view, 0x28)?;
             if root != 0 {
                 m.call(m.vslot(root, 0x60)?, &[root])?;
             }
-            close_conflicts(m, idler)?;
         }
-    }
-    let want_siege = if m.ptr(idler + BATTLE_VIEW)? == 0 { first_siege } else { 0 };
-    // At 0x8203c8 the game skips both closing and opening if there was no siege.
-    if prev_siege != 0 && prev_siege != want_siege {
-        let siege = m.ptr(idler + SIEGE_VIEW)?;
-        if siege != 0 {
-            HIDE_SIEGE.call(m, [siege, 1])?;
-            if want_siege != 0 && CAN_DISPLAY.call(m, [want_siege])? as u8 != 0 && units.len() == 1 && m.u8(idler + 0x368)? != 0 {
-                OPEN_SIEGE.call(m, [siege, want_siege])?;
-                close_conflicts(m, idler)?;
-            }
+        if let Some(target) = self.siege.filter(|_| opening_siege) {
+            OPEN_SIEGE.call(m, [siege, target.get()])?;
         }
+        if previous.selecting != self.selecting {
+            move_chat(m, idler, self.selecting)?;
+        }
+        Ok(self)
     }
-    if !units.is_empty() {
-        close_trade(m, idler)?;
-    }
-    Ok(())
 }
 
-// Only the controller carries native unit pointers. Managed rows have no card fields.
-fn sync_selection_views(m: &Memory, idler: usize, mode: SelectionSync) -> Result<()> {
-    let selection = m.ptr(idler + InGameIdler::SELECTION)?;
-    if selection == 0 {
-        return Ok(());
-    }
-    let view = owner(m, idler, SELECTION_VIEW, classes::UNIT_VIEW);
-    let panel = ptr(m, view, SINGLE_PANEL)?;
-    if m.u8(selection + 0x40)? != 0 {
-        return bind_army(m, panel, 0);
-    }
-    let mut units = Vec::new();
-    for node in containers::nodes(m, selection + 0x28, MAX_SELECTED)? {
-        if node.item != 0 {
-            let class = m.ptr(node.item)?;
-            if class == m.at(classes::ARMY) || class == m.at(classes::FLEET) {
-                units.push(node.item);
-            }
-        }
-    }
-    bind_army(m, panel, if let [unit] = units.as_slice() { *unit } else { 0 })?;
-    match mode {
-        SelectionSync::Select => {
-            if m.u8(selection + 0x41)? != 0 {
-                return Ok(());
-            }
-            move_chat(m, idler, true)?;
-            let siege = m.ptr(idler + SIEGE_VIEW)?;
-            if siege != 0 {
-                if units.len() > 1 && open(m, m.ptr(siege + 0x38)?)? {
-                    HIDE_SIEGE.call(m, [siege, 1])?;
-                }
-                m.write(siege + 0x40, &0usize.to_le_bytes())?;
-            }
-            if units.len() != 1 {
-                return Ok(());
-            }
-        }
-        SelectionSync::Deselect if units.is_empty() => move_chat(m, idler, false)?,
-        _ => {}
-    }
-    if view != 0 {
-        sync_combat(m, idler, &units)?;
-    }
-    Ok(())
+fn destroy_combat(m: &Memory, idler: usize, combat: usize) -> Result<()> {
+    m.call(m.vslot(combat, 0)?, &[combat, 1])?;
+    m.write(idler + BATTLE_VIEW, &0usize.to_le_bytes())
 }
 
-fn select_unit(m: &Memory, idler: usize) -> Result<()> {
-    if open(m, ptr(m, m.ptr(idler + MACROBUILDER)?, 0x30)?)? {
-        return Ok(());
+thread_local! {
+    static COMBAT_DISMISSAL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+// Only the combat close carries this scope. Other native callers still
+// own their usual sequence. Consume it before GUI setters can reenter.
+replace_hook! {CLOSE_COMBAT_PANELS(ctx)=>{
+    if COMBAT_DISMISSAL.get() != Some(ctx.rcx) {
+        return Replace::Original;
     }
-    sync_selection_views(m, idler, SelectionSync::Select)
+    COMBAT_DISMISSAL.set(None);
+    let m = hooked_memory();
+    let idler = ctx.rcx;
+    let result = panels::close_province_panels(&m, idler)
+        .and_then(|_| panels::close_map_panels(&m, idler))
+        .and_then(|_| panels::close_builder_on_gui(&m, idler, true));
+    if let Err(e) = result {
+        log_once!("drawing: combat dismissal failed: {e}");
+    }
+    ctx.rax=0;
+    Replace::Return
+}}
+
+pub(super) fn close_combat(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
+    let combat = m.ptr(idler + BATTLE_VIEW)?;
+    if combat != 0 && m.u8(combat + CLOSE_REQUESTED)? != 0 {
+        destroy_combat(m, idler, combat)?;
+        interaction::clear_map(m, idler, root)?;
+        set_selected_army_id(None);
+        COMBAT_DISMISSAL.set(Some(idler));
+        // The call at 0x814db5 closes map views. The separate big-panel
+        // call at 0x8203b2 can reach the world through the blessings window.
+        let result = CLOSE_VIEWS.call(m, [idler]);
+        COMBAT_DISMISSAL.set(None);
+        result?;
+    }
+    Ok(())
 }
 
 macro_rules! gui_update {
@@ -398,12 +465,23 @@ macro_rules! gui_update {
     };
 }
 gui_update!(HIDE_SINGLE, |m: &Memory, panel| hide_single(&WidgetPass::new(m, &ordered), window(m, panel, ArmyPanel::WINDOW, false)?));
-gui_update!(SELECT_UNIT, select_unit);
-gui_update!(DESELECT_UNIT, |m, idler| sync_selection_views(m, idler, SelectionSync::Deselect));
-gui_update!(UNIT_VIEWS, |m, idler| sync_selection_views(m, idler, SelectionSync::Frame));
+// Selection changes are applied together in the GUI pass. Handle close
+// before the map frame can run its native dismissal at 0x814d86.
+refresh!(SELECT_UNIT);
+refresh!(DESELECT_UNIT);
+gui_update!(UNIT_VIEWS, |m, idler| match panels::ordered_root() {
+    Some(root) => close_combat(m, idler, root),
+    None => Ok(()),
+});
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(
+            CLOSE_VIEWS,
+            "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 80 1b 00 00 48 8b f9",
+            "Dismiss map panels after combat without refreshing native selection",
+            &CLOSE_COMBAT_PANELS,
+        ),
         Point::replace_hook(0x1476150, "48 83 ec 28 48 8b 49 30 48 85 c9 74 53 48 8b 01", "Hide native card leader windows", &CARD_LEADERS),
         Point::replace_hook(0x1475360, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 40", "Read the first native unit card", &FIRST_UNIT),
         Point::replace_hook(0x1453790, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40", "Show the single panel from published selection", &SHOW_SINGLE),
@@ -417,22 +495,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x831330, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83 ec 40", "Select a unit without creating a native card", &SELECT_UNIT),
         Point::replace_hook(0x8315f0, "40 53 48 83 ec 40 48 8b d9 48 8b 89 a0 5b 00 00", "Deselect a unit without removing managed rows", &DESELECT_UNIT),
         Point::replace_hook(0x8201c0, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 54 41 56 41 57", "Synchronize combat and siege from selected units", &UNIT_VIEWS),
-        Point::keep(CAN_DISPLAY, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 54 41 56", "Check battle or siege participants"),
         Point::keep(CREATE_COMBAT, "4c 8b dc 49 89 5b 10 49 89 6b 18 49 89 73 20", "Construct the combat view"),
-        Point::keep(HIDE_SIEGE, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 0f b6 fa", "Hide the siege view"),
-        Point::keep(HIDE_TRADE, "48 89 5c 24 10 57 48 83 ec 20 48 8b 81 80 02 00 00", "Hide the trade node view"),
         Point::keep(0x147463d, "80 7e 4a 00", "Single panel allowed").uses(&[SINGLE_ALLOWED]),
         Point::keep(0x1474674, "80 7e 48 00", "Unit interface shown").uses(&[INTERFACE_SHOWN]),
         Point::keep(0x831348, "48 8b 81 00 11 00 00 48 85 c0 74 11 48 8b 40 30", "Macrobuilder window during unit selection").uses(&[MACROBUILDER, 0x30]),
-        Point::keep(0x831472, "80 79 41 00", "Selection in progress").uses(&[0x41]),
-        Point::keep(0x8201f0, "80 78 40 00", "Selection being cleared").uses(&[0x40]),
         Point::keep(0x8314b4, "48 8b 8d 78 11 00 00 48 8b 01 4c 8b 80 a8 01 00 00", "Chat list lookup").uses(&[0x1178, GuiWindow::FIND_LIST_BOX]),
         Point::keep(0x831500, "4c 8b 81 90 00 00 00 8b 8d 3c 14 00 00 c7 44 24 60 5e 01 00 00", "Chat position beside unit windows").uses(&[0x90, 0x143c]),
         Point::keep(0x8316af, "48 8b 93 38 14 00 00", "Original chat position").uses(&[0x1438]),
-        Point::keep(0x8202c0, "4c 8b 81 c0 00 00 00 4d 85 c0 74 07 48 85 f6 49 0f 44 f0 4c 8b 81 c8 00 00 00", "Unit battle and siege").uses(&[0xc0, 0xc8]),
         Point::keep(0x82032b, "b9 68 01 00 00 e8 9f 2f 21 01", "Combat view allocation"),
         Point::keep(0x820350, "48 8b 48 28 48 8b 01 ff 50 60", "Show the combat window").uses(&[0x28, 0x60]),
-        Point::keep(0x8204a6, "48 8b 43 08 48 8b 88 28 12 00 00 48 8b 81 a0 00 00 00", "Trade window through the province manager").uses(&[8, 0x1228, 0xa0]),
         Point::keep(0x1047918, "48 8b 4e 28 48 8b 01 48 8d 15 6a f5 c6 00 ff 50 68", "Combat close receiver"),
         Point::keep(0x1047bee, "4c 8d 9c 24 a0 00 00 00 49 8b 5b 38 49 8b 73 40 49 8b e3 41 5f 41 5e 41 5c 5f 5d c3", "Return after combat window setup"),
         Point::mid_hook_after_call(0x10473aa, "48 8b 4e 30 48 8b 01", "Defer battle layout to the displayed sides", &BATTLE_OPEN),
@@ -459,8 +530,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14741f1, "48 8b 4f 18 48 85 c9 74 14 48 8b 41 38", "Single panel window").uses(&[0x18, ArmyPanel::WINDOW]),
         Point::keep(0x14743bd, "48 8b 8f 20 02 00 00 48 85 c9 74 12 48 8b 41 08", "Leader selection window").uses(&[COMMANDERS, 8]),
         Point::keep(0x814d86, "49 8b 8d b0 11 00 00", "Combat view").uses(&[BATTLE_VIEW]),
+        Point::keep(0x814d92, "80 b9 c0 00 00 00 00", "Combat view close request").uses(&[CLOSE_REQUESTED]),
+        Point::keep(0x814d9b, "48 8b 01 41 bf 01 00 00 00 41 8b d7 ff 10", "Destroy the combat view").uses(&[0]),
         Point::keep(0x1047010, "48 89 46 28", "Combat window").uses(&[0x28]),
-        Point::keep(0x1049740, "48 8b 41 30", "Displayed combat binding").uses(&[0x30]),
         Point::replace_hook(0x14741c0, "48 89 5c 24 18 56 57 41 56 48 83 ec 20 48 8b f9", "Update unit windows from published selection", &UNITS),
         Point::replace_hook(
             0x1474b50,
@@ -481,7 +553,6 @@ pub(super) struct Windows {
     pub single: usize,
     pub leaders: usize,
     pub combat: usize,
-    pub binding: Option<ViewBinding>,
 }
 pub(super) struct HostState {
     pub bar_root: usize,
@@ -507,14 +578,6 @@ impl Windows {
             siege_open: window(m, m.ptr(idler + SIEGE_VIEW)?, 0x38, true)? != 0,
         })
     }
-    pub fn order(m: &Memory, idler: usize) -> Result<Box<[ViewBinding]>> {
-        let controller = m.ptr(idler + InGameIdler::SELECTION)?;
-        if controller == 0 {
-            return Ok(Box::default());
-        }
-        // Read only the controller's list nodes. Never follow an item.
-        Ok(containers::nodes(m, controller + 0x28, MAX_SELECTED)?.into_iter().filter_map(|node| ViewBinding::from_binding(node.item)).collect())
-    }
     pub fn get(m: &Memory, idler: usize) -> Result<Self> {
         Self::roots_for(m, idler, true)
     }
@@ -529,7 +592,6 @@ impl Windows {
             single: visible(ptr(m, view, SINGLE_PANEL)?, ArmyPanel::WINDOW)?,
             leaders: visible(ptr(m, view, COMMANDERS)?, 8)?,
             combat,
-            binding: if combat == 0 { None } else { ViewBinding::from_binding(ptr(m, combat_view, 0x30)?) },
         })
     }
     pub fn roots(self) -> impl Iterator<Item = usize> {

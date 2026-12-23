@@ -101,8 +101,8 @@ pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order:
 
 pub use actions::defer_native_pause_removal;
 pub use actions::{
-    active_war_taxes_snapshot, consume_admitted_domain, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange,
-    PressCredential, PublishedReceiver, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
+    active_war_taxes_snapshot, consume_admitted_domain, play_named_sound_once, play_war_taxes_sound_once, with_admitted_receiver, BindingScope,
+    ButtonFingerprint, IntendedChange, PressCredential, PublishedReceiver, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;

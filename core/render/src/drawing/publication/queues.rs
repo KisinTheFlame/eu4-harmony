@@ -67,7 +67,8 @@ impl QueuedInput {
                     1
                 }
             }
-            InputPayload::SetMapMode { .. }
+            InputPayload::SyncMapSelection { .. }
+            | InputPayload::SetMapMode { .. }
             | InputPayload::EconomyPreview(_)
             | InputPayload::Pause(_)
             | InputPayload::ClearCountryInView
@@ -375,6 +376,7 @@ impl OrderedInputQueue {
                     | InputPayload::Pause(_)
                     | InputPayload::ClearCountryInView
                     | InputPayload::SetCountryInView { .. }
+                    | InputPayload::SyncMapSelection { .. }
                     | InputPayload::SetMapMode { .. }
                     | InputPayload::ConsoleCommand { .. } => None,
                 };

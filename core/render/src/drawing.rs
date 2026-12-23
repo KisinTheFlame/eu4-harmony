@@ -164,6 +164,7 @@ pub struct DrawingHooks {
     pub poll_display_outside: fn(),
     pub close_extension_panels: fn(),
     pub refresh_army_panel: fn(&Memory, usize),
+    pub set_selected_army_id: fn(Option<u64>),
     /// Submit a diplomatic redraw once the outermost participant batch has
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),
@@ -408,6 +409,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(deferred::points())
     .chain(flags::points())
     .chain(sim_loop::points())
+    .chain(publication::points())
     .chain(actions::points())
     .chain(console::points())
     .chain(panels::points())
@@ -1867,6 +1869,7 @@ mod tests {
             reserve_input: |_, _, _| Ok(()),
             close_extension_panels: || {},
             refresh_army_panel: |_, _| {},
+            set_selected_army_id: |_| {},
             recheck_input: |_, _| Ok(()),
             missing_color_is_silent: |_| false,
             prepare_autosave: |save| Box::new(save),

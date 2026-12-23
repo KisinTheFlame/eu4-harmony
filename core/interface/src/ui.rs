@@ -215,6 +215,7 @@ pub struct Click {
 #[derive(Default)]
 struct Ui {
     elements: Elements,
+    selected_army_id: Option<u64>,
     bindings: Vec<Binding>,
     clicks: Vec<Click>,
     reported: HashSet<String>,
@@ -553,11 +554,13 @@ fn retire(m: Memory, which: impl Fn(&Binding) -> bool) {
 }
 
 fn panel_destroy(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && b.holder == panel);
 }
 
 fn panel_recreate(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0).checked_sub(ArmyPanel::INTERFACE);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && Some(b.holder) == panel);
 }
@@ -620,14 +623,26 @@ pub fn hide_extension(extension: usize) {
     with_ui(|ui| ui.elements.hosted.hide(extension));
 }
 
-/// Outcome of reading the native army pointer shown in the open single-army panel.
+/// The GUI identifies the army it displays without retaining a unit pointer.
+pub fn set_selected_army_id(id: Option<u64>) {
+    with_ui(|ui| ui.selected_army_id = id);
+}
+
+/// The army shown in the open single-army panel.
 pub enum SelectedArmyPanel {
     Open(usize),
+    OpenId(u64),
     NotOpen,
 }
 
-/// The native army object shown in the open single-army panel, if open.
+/// Only the native path needs to inspect the window and its controller.
 pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
+    if let Some(id) = with_ui(|ui| ui.selected_army_id) {
+        return Ok(SelectedArmyPanel::OpenId(id));
+    }
+    if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+        return Ok(SelectedArmyPanel::NotOpen);
+    }
     let Some((panel_addr, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };

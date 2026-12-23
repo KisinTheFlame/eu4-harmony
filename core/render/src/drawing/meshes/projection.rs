@@ -24,22 +24,22 @@ impl Sphere {
         dy * dy + dz * dz + dx * dx < self.distance_squared && view.planes.iter().all(|&[nx, ny, nz, d]| y * ny + x * nx + z * nz + d <= self.radius)
     }
 
-    fn capital(self, transform: [u32; 16]) -> Self {
+    fn transformed(self, transform: [u32; 16]) -> Self {
         let scale = f32::from_bits(transform[0]);
         Self { center: std::array::from_fn(|i| self.center[i] * scale + f32::from_bits(transform[i + 12])), radius: self.radius * scale, ..self }
     }
 }
 
 impl Kind {
-    fn detail(&self, view: &Frustum, placement: &Placement, thresholds: &[f32]) -> Result<u32> {
-        let dx = f32::from_bits(placement.transform[12]) - view.eye[0];
-        let dy = f32::from_bits(placement.transform[13]) - view.eye[1];
-        let dz = f32::from_bits(placement.transform[14]) - view.eye[2];
+    fn detail(&self, view: &Frustum, transform: &[u32; 16], levels: usize, thresholds: &[f32]) -> Result<u32> {
+        let dx = f32::from_bits(transform[12]) - view.eye[0];
+        let dy = f32::from_bits(transform[13]) - view.eye[1];
+        let dz = f32::from_bits(transform[14]) - view.eye[2];
         // 0x15401b0 searches backward. When no threshold passes, the
         // original fallback is the last geometry level.
         let squared = dz * dz + dy * dy + dx * dx;
-        let level = thresholds[self.thresholds.clone()].iter().rposition(|&d| squared >= d).unwrap_or(placement.levels.len() - 1);
-        if level >= placement.levels.len() {
+        let level = thresholds[self.thresholds.clone()].iter().rposition(|&d| squared >= d).unwrap_or(levels - 1);
+        if level >= levels {
             return Err("mesh detail level outside material table".into());
         }
         Ok(level as u32)
@@ -59,7 +59,7 @@ pub(super) struct Projected {
 }
 
 impl Projected {
-    pub fn select(&mut self, bound: &Resident, views: &Views) -> Result<()> {
+    pub fn select(&mut self, bound: &Resident, views: &Views, selected: &[rings::Ring]) -> Result<()> {
         let scene = &bound.values.scene;
         for list in self.draws.iter_mut().flatten() {
             list.clear()
@@ -85,9 +85,21 @@ impl Projected {
             }
             let transform = owner.transform(camera, bound.values.placements[root.slots.start].transform);
             let sphere = root.sphere.unwrap();
-            let sphere = if owner.is_capital() { sphere.capital(transform) } else { sphere };
+            let sphere = if owner.is_capital() { sphere.transformed(transform) } else { sphere };
             if sphere.visible(camera) {
                 self.roots[id] = Some(view);
+                self.submit(bound, root, view, camera, Some(transform))?;
+            }
+        }
+
+        for ring in selected {
+            let Some(province) = scene.provinces.get(ring.province.get() as usize) else { continue };
+            let Some(view) = province.choose(views.iter().enumerate().filter_map(|(i, v)| Some((i, v.as_ref()?)))) else { continue };
+            let Some(camera) = &views[view] else { continue };
+            let index = usize::from(ring.kind == crate::drawing::publication::MapUnitKind::Navy);
+            let Some(root) = &bound.rings[index] else { continue };
+            let transform = rings::transform(ring.pos);
+            if root.sphere.is_some_and(|sphere| sphere.transformed(transform).visible(camera)) {
                 self.submit(bound, root, view, camera, Some(transform))?;
             }
         }
@@ -131,9 +143,9 @@ impl Projected {
         for slot in root.slots.clone() {
             let placement = &values.placements[slot];
             let kind = &values.scene.kinds[placement.kind];
-            let level = kind.detail(camera, placement, &values.scene.thresholds)?;
-            let draw =
-                Draw { level, padding: 0, object: std::ptr::from_ref(&bound.objects[slot]) as usize, transform: transform.unwrap_or(placement.transform) };
+            let transform = transform.unwrap_or(placement.transform);
+            let level = kind.detail(camera, &transform, placement.levels.len(), &values.scene.thresholds)?;
+            let draw = Draw { level, padding: 0, object: std::ptr::from_ref(&bound.objects[slot]) as usize, transform };
             if kind.opaque && placement.translucent == 0 {
                 self.draws[0][view].push(draw)
             }

@@ -122,12 +122,14 @@ impl Owner {
 
 #[derive(Default)]
 pub(super) struct Markers {
+    pub(super) provinces: Vec<Province>,
     entities: HashMap<usize, Owner>,
     direct: Vec<(usize, Owner)>,
 }
 
 #[derive(Clone, Copy)]
 struct Detail {
+    gui_selection: bool,
     cities: bool,
     range_squared: f32,
     capital_height: f32,
@@ -146,14 +148,16 @@ impl Markers {
         let base = m.ptr(map + MARKERS)?;
         let range = f32::from_bits(m.u32(m.at(DETAIL_RANGE))?);
         let detail = Detail {
+            gui_selection: crate::drawing::panels::uses_ordered_inputs(),
             cities: m.u8(m.ptr(m.at(SETTINGS))? + CITY_SETTING)? != 0,
             range_squared: range * range,
             capital_height: f32::from_bits(m.u32(m.at(CAPITAL_HEIGHT))?),
         };
         let mut out = Self::default();
-        for (index, province) in provinces.into_iter().enumerate().skip(1) {
+        for (index, &province) in provinces.iter().enumerate().skip(1) {
             out.province(m, base + index * MARKER_SIZE, province, detail)?;
         }
+        out.provinces = provinces;
         Ok(out)
     }
 
@@ -202,6 +206,7 @@ impl Markers {
             let mesh = m.ptr(entry + DIRECT_OBJECT)?;
             if mesh != 0 {
                 let kind = match m.u32(entry)? {
+                    0..=5 if detail.gui_selection => continue,
                     CAPITAL => Kind::Capital { height: detail.capital_height },
                     _ => Kind::Direct,
                 };
@@ -226,7 +231,7 @@ impl Markers {
 mod tests {
     use super::*;
 
-    const DETAIL: Detail = Detail { cities: true, range_squared: 100., capital_height: 100. };
+    const DETAIL: Detail = Detail { gui_selection: false, cities: true, range_squared: 100., capital_height: 100. };
 
     fn camera(x: f32, y: f32) -> Frustum {
         Frustum { eye: [x, y, 0.], ..Default::default() }
@@ -286,6 +291,21 @@ mod tests {
             assert_eq!(owner.view(&[Some(camera(0., 19.)), None, wrapped[2]]), Some(0));
             assert_eq!(owner.view(&away), None);
         }
+    }
+
+    #[test]
+    fn gui_selection_excludes_native_unit_rings_but_keeps_other_marker_classes() {
+        let mut marker = [0usize; MARKER_SIZE / 8];
+        marker[MARKER_STATE / 8] = 0x20;
+        let mut direct = [[0usize; DIRECT_SIZE / 8]; 11];
+        for (class, record) in direct.iter_mut().enumerate() {
+            record[0] = class;
+            record[DIRECT_OBJECT / 8] = 100 + class;
+        }
+        unsafe { marker.as_mut_ptr().byte_add(SELECTION).cast::<Span>().write(Span::of(&direct)) };
+        let mut captured = Markers::default();
+        captured.province(&Memory { base: 0 }, marker.as_ptr() as usize, Province::default(), Detail { gui_selection: true, ..DETAIL }).unwrap();
+        assert_eq!(captured.take_rings().iter().map(|&(mesh, _)| mesh).collect::<Vec<_>>(), [106, 107, 108, 109, 110]);
     }
 
     #[test]

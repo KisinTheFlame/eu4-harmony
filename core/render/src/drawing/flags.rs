@@ -2,6 +2,7 @@
 //! only the owner reads the country table, and the draw consumes colors,
 //! image indices and the original ordered tag buckets.
 mod capture;
+mod entity;
 mod font;
 mod shield;
 
@@ -18,6 +19,7 @@ use std::sync::{
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = capture::points();
+    points.extend(entity::points());
     points.extend(font::points());
     points.extend(shield::points());
     points
@@ -25,7 +27,7 @@ pub(super) fn points() -> Vec<Point> {
 
 /// No address or publication index. The owner of the complete frame
 /// supplies these exact values to both initial and repeated draws.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Snapshot(Arc<Values>);
 
 #[derive(Default)]
@@ -35,7 +37,7 @@ struct Scratch {
     retry: bool,
 }
 
-// Revoke input without taking the scratch lock in a font or tooltip callback.
+// Revoke input without taking the scratch lock while drawing text or tooltips.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn scratch() -> MutexGuard<'static, Scratch> {
@@ -53,7 +55,24 @@ pub(super) fn reset() {
     *state = Scratch::default();
 }
 
+pub(super) fn install_published(idler: usize, flags: &Snapshot) {
+    let mut state = scratch();
+    state.latest = Some((idler, flags.clone()));
+    state.retry = false;
+}
+
 impl Snapshot {
+    /// Only adoption by the GUI makes a completed capture visible to native draws.
+    pub(super) fn publish(m: &Memory, idler: usize) -> Result<Self> {
+        let mut values = Values::default();
+        values.capture(m, idler)?;
+        Ok(Self(Arc::new(values)))
+    }
+
+    pub(super) fn variable_bytes(&self) -> usize {
+        self.0.variable_bytes()
+    }
+
     pub(super) fn capture(&mut self, m: &Memory, idler: usize) -> Result<()> {
         if Arc::get_mut(&mut self.0).is_none() {
             self.0 = Arc::default();
@@ -128,6 +147,16 @@ fn active() -> Option<Arc<Values>> {
     ACTIVE.with_borrow(|slot| slot.as_ref().map(|a| a.values.clone()))
 }
 
+fn latest() -> Option<Arc<Values>> {
+    scratch().latest.as_ref().map(|(_, flags)| flags.0.clone())
+}
+
+// Native constructors can run between GUI passes. Before the first
+// publication or after revocation they may use only the default design.
+fn draw_values() -> Option<Arc<Values>> {
+    active().or_else(|| (super::panels::on_gui_thread() && super::panels::uses_ordered_inputs()).then(|| latest().unwrap_or_default()))
+}
+
 fn scope(values: Arc<Values>, draw: Draw) -> impl Drop {
     struct Restore(Option<Active>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {
@@ -179,6 +208,9 @@ impl Values {
 }
 
 pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
+    if super::panels::uses_ordered_inputs() {
+        return draw_values().map(|values| scope(values, Draw::Inline));
+    }
     // Inline recovery owns the world throughout the native draw.
     match sample(m, idler, |snapshot| scope(snapshot.0.clone(), Draw::Inline)) {
         Ok(guard) => Some(guard),
@@ -192,7 +224,7 @@ pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
 pub(super) fn activate_latest(idler: usize) -> Option<impl Drop> {
     let cached = {
         let state = scratch();
-        state.latest.as_ref().filter(|(saved, _)| *saved == idler).map(|(_, snapshot)| Snapshot(snapshot.0.clone()))
+        state.latest.as_ref().filter(|(saved, _)| *saved == idler).map(|(_, flags)| flags.clone())
     }?;
     Some(activate_for_input(&cached))
 }

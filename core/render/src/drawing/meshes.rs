@@ -5,6 +5,7 @@ mod markers;
 pub(in crate::drawing) mod picking;
 mod projection;
 mod records;
+mod rings;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = scene::points();
     points.extend(picking::points());
     points.extend(markers::points());
+    points.extend(rings::points());
     points.extend([
         #[cfg(feature = "dev")]
         Point::keep(0x10a7c52, "48 8b 4e 20 48 8d 41 30", "camera for comparing native mesh submissions").uses(&[validation::CAMERA]),
@@ -134,11 +136,14 @@ impl Store {
 }
 
 pub(super) fn retire(resource: usize) {
+    rings::retire(resource);
     store().retire(resource);
 }
 
 pub(super) fn reset() {
     store().reset();
+    // Native destruction can reenter retire. Never hold STORE here.
+    rings::reset();
 }
 
 impl Snapshot {
@@ -188,7 +193,14 @@ thread_local! {
     static ACTIVE: Cell<Option<Lists>> = const { Cell::new(None) };
 }
 
-pub(super) fn activate(m: &Memory, idler: usize, frame: &Snapshot, is_l1: bool) -> Result<impl Drop> {
+pub(super) fn activate(
+    m: &Memory,
+    idler: usize,
+    frame: &Snapshot,
+    is_l1: bool,
+    selected: &[super::publication::MapUnitId],
+    units: &[super::publication::PublishedMapUnit],
+) -> Result<impl Drop> {
     if diagnostics(m) {
         #[cfg(feature = "dev")]
         log_once!("drawing: retired mesh lists for native diagnostics");
@@ -200,7 +212,7 @@ pub(super) fn activate(m: &Memory, idler: usize, frame: &Snapshot, is_l1: bool) 
         (bound, state.spare.take().unwrap_or_default(), state.epoch)
     };
     let views = projection::views(m, m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::CAMERA)?)?;
-    projected.select(&bound, &views)?;
+    projected.select(&bound, &views, &rings::selected(selected, units))?;
     if is_l1 {
         animations::advance_visible(
             m,

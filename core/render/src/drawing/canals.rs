@@ -201,6 +201,7 @@ pub(super) fn drain(m: &Memory) {
 }
 
 pub(super) fn reset() {
+    super::ambient::reset();
     SLOT.lock().retire();
 }
 

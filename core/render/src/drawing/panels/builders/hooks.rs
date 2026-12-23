@@ -356,6 +356,7 @@ fn event_matches_the_published_province_or_its_marker_without_reading_the_cursor
     let id = ProvinceId::new(3).unwrap();
     bus.publish_initial(Revision::new(1), |builder| {
         builder.fill_provinces([ProvinceSummary {
+            displayable_siege: None,
             id,
             owner: None,
             controller: None,

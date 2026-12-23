@@ -2,6 +2,14 @@
 
 A movement arrow is a separate object from the [unit model and selection mesh](frame-lifecycle.md#unit-models-selection-and-movement-arrows). The map marker update finishes its geometry before submission. The draw still calls back into the unit's place to obtain progress. There is no corresponding height or path callback in the draw.
 
+## Ordered input
+
+The simulation advances visible places once per publication. At `0x144804e` the selection test precedes the viewer and path checks. Keeping those last two checks lets an unselected unit publish progress before the player selects it. The native sweep reads the arrow pointer at `0x14480cc`, and the graphics branch loads it again at `0x14486d7`. A full place reset can also release it at `0x14488cc`. The simulation skips all three accesses and leaves through `0x144880b` after restoring XMM9.
+
+Path sampling uses its own vector. For the anchor, `0x14487a3` takes the first path province's marker from the graphical map at `0x2340078`. The index returned by `0x1329730` for the stack slot selects the triple at byte offset `12 * (index + 0x3e)`. The GUI can then construct a ribbon without resolving a province. It keeps the native mesh across draws until the style, centerline or anchor changes.
+
+The GUI skips the second place update at `0x132733e` and the player list walk starting at `0x10a6d77`. It owns the sweep and smooths the displayed progress. At the origin, `0x144829b` scales each distance by dividing by the positive sweep, multiplying by the difference between sweep and place offset, then adding the offset. The final approach at `0x144848c` adds elapsed seconds times the rate at `0x2463928` and stops at the target. Deselecting a unit retires its mesh on the GUI thread.
+
 ## Construction and replacement
 
 The unit update calls `0x1447cf0` at `0x132733e` with the place at `[unit + 0x1a8]`. Arrow eligibility includes the selection byte at `unit + 8`, an owner check against the effective player and a nonempty vector of 32-bit province IDs at `place + 0x58`. The place also has a vector of 0x14-byte movement samples at `+8`. The two are distinct from the arrow's own path.

@@ -186,20 +186,23 @@ mod tests {
     }
 }
 
-// Map input never holds a native selectable across an event. The normal
-// idler pass mirrors the latest value selection for native frames.
+// The GUI owns the selection. Native objects never outlive a simulation read.
 use super::panels::{self, MapUnitId, MapUnitKind, OrderedCommand, ProvinceId, Publication, PublicationRoot, PublishedMapUnit, UnitMove};
+use super::publication::SelectionTarget;
 use crate::input::GameCursor;
 use eu4_harmony_core_native::{
-    objects::{campaign::classes, Map, Unit},
-    points::{GameFunction, Point},
+    hooked_memory,
+    mid_hook::Replace,
+    objects::{campaign::classes, Application, Province, Unit},
+    points::Point,
+    replace_hook,
 };
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Selection {
     units: Vec<MapUnitId>,
     province: Option<ProvinceId>,
@@ -208,19 +211,18 @@ struct Selection {
 struct MapInput {
     root: Option<PublicationRoot>,
     selected: Selection,
+    synced: Selection,
     groups: [Vec<MapUnitId>; 10],
     last_group: Option<usize>,
     left: Option<GameCursor>,
     right: Option<Vec<MapUnitId>>,
-    dirty: bool,
-    mirror_deferred: bool,
 }
 thread_local! {
     static MAP_INPUT: RefCell<MapInput> = RefCell::default();
+    static CHANGING_SELECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub(super) fn reset_map() {
     MAP_INPUT.take();
-    super::meshes::Snapshot::reset_models();
 }
 
 #[derive(Clone, Copy, Default)]
@@ -231,17 +233,41 @@ pub struct MapModifiers {
 fn owned(p: &Publication, u: &PublishedMapUnit) -> bool {
     Some(u.owner) == p.player().actor_country && u.selectable && (!u.embarked || u.next_path_province.is_some())
 }
+// Closing conflicting panels may clear the map before the new panel
+// restores its province. Send only the final choice of the outer operation.
+fn change_selection<T>(change: impl FnOnce() -> T) -> T {
+    struct Finish;
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            CHANGING_SELECTION.set(false);
+            MAP_INPUT.with_borrow_mut(MapInput::sync);
+        }
+    }
+    let _finish = (!CHANGING_SELECTION.replace(true)).then(|| Finish);
+    change()
+}
+
 impl MapInput {
+    fn sync(&mut self) {
+        let Some(root) = self.root else { return };
+        if self.selected == self.synced || CHANGING_SELECTION.get() || !panels::on_gui_thread() || !panels::uses_ordered_inputs() {
+            return;
+        }
+        let input = panels::InputPayload::SyncMapSelection { units: self.selected.units.clone().into_boxed_slice(), province: self.selected.province };
+        if panels::submit_input(root, input).is_ok() {
+            self.synced.clone_from(&self.selected);
+        }
+    }
+
     fn selection_changed(&mut self) {
         self.last_group = None;
         self.right = None;
-        self.dirty = true;
-        self.mirror_deferred = false;
+        panels::scene_changed();
     }
 
     fn context(&mut self, root: PublicationRoot) {
         if self.root.is_some_and(|old| !old.same_context(&root)) {
-            *self = Self { dirty: true, ..Self::default() };
+            *self = Self::default();
         }
         self.root = Some(root);
     }
@@ -250,7 +276,6 @@ impl MapInput {
             return;
         }
         self.context(p.root());
-        self.mirror_deferred = false;
         if self.selected.units.is_empty() {
             return;
         }
@@ -263,7 +288,10 @@ impl MapInput {
             let lost: HashSet<_> = p.map_units().iter().filter(|u| !owned(p, u)).map(|u| u.id).collect();
             self.selected.units.retain(|id| !lost.contains(id));
         }
-        self.dirty |= before != self.selected.units.len();
+        if before != self.selected.units.len() {
+            self.selection_changed();
+            self.sync();
+        }
     }
     fn group(&mut self, units: &[&PublishedMapUnit], index: usize, bind: bool) -> Option<ProvinceId> {
         if bind {
@@ -275,8 +303,7 @@ impl MapInput {
         self.groups[index].retain(|id| live.contains_key(id));
         self.selected.units.clone_from(&self.groups[index]);
         self.selected.province = None;
-        self.dirty = true;
-        self.mirror_deferred = false;
+        panels::scene_changed();
         let repeat = self.last_group.replace(index) == Some(index);
         if repeat {
             self.selected.units.first().and_then(|id| live.get(id).copied())
@@ -422,7 +449,9 @@ pub fn map_group(m: &Memory, idler: usize, index: usize, bind: bool) -> Result<b
         let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
         let center = MAP_INPUT.with_borrow_mut(|state| {
             state.reconcile(p);
-            state.group(&live, index, bind)
+            let center = state.group(&live, index, bind);
+            state.sync();
+            center
         });
         if let Some(id) = center {
             picking::center(m, idler, id)?;
@@ -554,23 +583,75 @@ fn map_mouse_with(
                 return Ok(true);
             }
         }
-        let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
-        MAP_INPUT.with_borrow_mut(|s| s.select(&live, &hits, province, drag, mods));
+        change_selection(|| finish_left_release(m, idler, p, &hits, province, drag, mods))?;
         Ok(true)
     })
     .unwrap_or(Ok(false))
 }
 
+fn finish_left_release(
+    m: &Memory,
+    idler: usize,
+    p: &Publication,
+    hits: &HashSet<MapUnitId>,
+    province: Option<ProvinceId>,
+    drag: bool,
+    mods: MapModifiers,
+) -> Result<()> {
+    let live: Vec<_> = p.map_units().iter().filter(|u| owned(p, u)).collect();
+    let (empty, province, added) = MAP_INPUT.with_borrow_mut(|s| {
+        let before: HashSet<_> = s.selected.units.iter().copied().collect();
+        s.select(&live, hits, province, drag, mods);
+        let added = s.selected.units.iter().find(|id| !before.contains(id)).map(|id| id.kind);
+        (s.selected.units.is_empty(), s.selected.province, added)
+    });
+    if let Some(kind) = added {
+        let name = match kind {
+            MapUnitKind::Army => b"army_click",
+            MapUnitKind::Navy => b"navy_click",
+        };
+        let _ = panels::play_named_sound_once(m, name);
+    }
+    if !empty {
+        return Ok(());
+    }
+    let Some(id) = province else {
+        panels::close_province_panels(m, idler)?;
+        panels::close_map_panels(m, idler)?;
+        return Ok(());
+    };
+    let Some(summary) = p.provinces().get(id).filter(|p| p.visibility != super::publication::ProvinceVisibility::TerraIncognita) else {
+        MAP_INPUT.with_borrow_mut(|s| s.selected.province = None);
+        return panels::close_conflicting_panels(m, idler);
+    };
+    use panels::provinces::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
+    if let Some(siege) = summary.displayable_siege {
+        if m.u8(idler + SHOW_SIEGE)? != 0 {
+            panels::close_conflicting_panels(m, idler)?;
+            select_map_province(p.root(), id);
+            let view = m.ptr(idler + SIEGE_VIEW)?;
+            if view != 0 {
+                OPEN_SIEGE.call(m, [view, siege.get()])?;
+            }
+            return Ok(());
+        }
+    }
+    if m.u32(idler + InGameIdler::MODE)? != 0x25 {
+        panels::provinces::select_province_on_gui(m, idler, p, id)?;
+    }
+    Ok(())
+}
+
 pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool> {
     let selection = m.ptr(idler + InGameIdler::SELECTION)?;
-    let native = selection != 0 && m.i32(selection + 0x38)? > 0;
     let active = MAP_INPUT.with_borrow_mut(|s| {
         s.context(root);
-        let active = s.left.take().is_some() || !s.selected.units.is_empty() || s.selected.province.is_some() || (native && !s.dirty);
+        let active = s.left.take().is_some() || !s.selected.units.is_empty() || s.selected.province.is_some();
         if active {
             s.selected = Selection::default();
             s.selection_changed();
         }
+        s.sync();
         active
     });
     if active && selection != 0 {
@@ -608,25 +689,26 @@ pub(super) fn edit_map_units(change: UnitSelection) -> bool {
                 return false;
             }
             state.selection_changed();
+            state.sync();
             true
         })
     })
     .unwrap_or(false)
 }
 
-/// An empty selection still supersedes the controller until the next mirror.
-pub(super) fn gui_selected_units(p: &Publication) -> Option<Box<[MapUnitId]>> {
-    MAP_INPUT.with_borrow_mut(|s| {
-        s.reconcile(p);
-        (s.dirty || !s.selected.units.is_empty()).then(|| s.selected.units.clone().into_boxed_slice())
+pub(super) fn gui_selected_units(p: &Publication) -> Vec<MapUnitId> {
+    MAP_INPUT.with_borrow_mut(|state| {
+        state.reconcile(p);
+        state.selected.units.clone()
     })
 }
 
-pub(super) fn needs_native_selection_mirror() -> bool {
-    MAP_INPUT.with_borrow(|s| s.dirty && !s.mirror_deferred)
+#[cfg(test)]
+pub(super) fn selected_units() -> Vec<MapUnitId> {
+    let Some(root) = panels::ordered_root() else { return Vec::new() };
+    MAP_INPUT.with_borrow(|state| if state.root.is_some_and(|old| old.same_context(&root)) { state.selected.units.clone() } else { Vec::new() })
 }
 
-/// A display turn may draw a selection before the native controller sees it.
 pub(super) fn selected_province() -> Option<ProvinceId> {
     let root = panels::ordered_root()?;
     MAP_INPUT.with_borrow(|state| state.selected.province.filter(|_| state.root.is_some_and(|old| old.same_context(&root))))
@@ -637,124 +719,122 @@ pub(super) fn select_map_unit(root: PublicationRoot, unit: MapUnitId) {
         state.context(root);
         state.selected = Selection { province: None, units: vec![unit] };
         state.selection_changed();
+        state.sync();
     });
 }
 
-pub(super) fn select_map_province(root: PublicationRoot, province: ProvinceId) {
+/// Replace the GUI selection with a province from the current pass.
+pub fn select_map_province(root: PublicationRoot, province: ProvinceId) {
     MAP_INPUT.with_borrow_mut(|state| {
         state.context(root);
         state.selected = Selection { province: Some(province), units: Vec::new() };
         state.selection_changed();
+        state.sync();
     });
 }
 
 pub(super) const PROVINCE_SELECTABLE: usize = 0x10;
 
-fn native_unit(m: &Memory, unit: Unit) -> Result<Option<MapUnitId>> {
-    let class = m.ptr(unit.addr())?;
-    let kind = if class == m.at(classes::ARMY) {
-        MapUnitKind::Army
-    } else if class == m.at(classes::FLEET) {
-        MapUnitKind::Navy
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(MapUnitId { kind, id: unit.id(m)? }))
+pub(super) const SELECTION_LIST: usize = 0x28;
+pub(super) const SELECTION_COUNT: usize = 0x38;
+
+fn map_controller(m: &Memory, list: usize) -> Option<InGameIdler> {
+    let app = Application::current(m).ok()??;
+    let idler = InGameIdler::from_addr(app.current_idler(m).ok()?)?;
+    if m.ptr(idler.addr()).ok()? != m.at(classes::MAP_MANAGER) {
+        return None;
+    }
+    let controller = idler.selection(m).ok()?;
+    (controller != 0 && list == controller + SELECTION_LIST).then_some(idler)
 }
 
-const CLEAR: GameFunction<1> = GameFunction::at(0xad0af0);
-pub(super) const ADD: GameFunction<2> = GameFunction::at(0xad0930);
-pub(super) const REFRESH: GameFunction<1> = GameFunction::at(0x116cbe0);
-
-// GUI panels and orders consume MAP_INPUT immediately on display turns.
-// Once simulation is idle, needs_native_selection_mirror requests a normal
-// map-staging pass so 3D highlights and capabilities see the native selection.
-fn mirror(m: &Memory, idler: usize, p: &Publication) -> Result<()> {
-    let selection = m.ptr(idler + InGameIdler::SELECTION)?;
-    if selection == 0 {
-        return Ok(());
-    }
-    let deferred = MAP_INPUT.with_borrow_mut(|s| {
-        s.reconcile(p);
-        // Neither direction may replace the selection with a partial list.
-        // Retry on a new publication or gesture without forcing normal frames.
-        if !p.map_units_complete() && !s.selected.units.is_empty() {
-            let present: HashSet<_> = p.map_units().iter().map(|u| u.id).collect();
-            s.mirror_deferred = s.selected.units.iter().any(|id| !present.contains(id));
+fn selection_target(m: &Memory, item: usize) -> Option<SelectionTarget> {
+    let selectable = Unit::from_addr(item)?;
+    if m.ptr(item).ok()? == m.at(classes::PROVINCE_SELECTABLE) {
+        let province = Province::from_addr(item.checked_sub(PROVINCE_SELECTABLE)?)?;
+        if m.ptr(province.addr()).ok()? != m.at(classes::PROVINCE) {
+            return None;
         }
-        s.mirror_deferred
-    });
-    if deferred {
-        return Ok(());
+        return ProvinceId::new(u32::try_from(province.id(m).ok()?).ok()?).map(SelectionTarget::Province);
     }
-    let pending = needs_native_selection_mirror().then(|| MAP_INPUT.with_borrow(|s| (s.selected.units.clone(), s.selected.province)));
-    let Some((ids, province)) = pending else {
-        // An icon or a native list row may have selected a new unit since
-        // the last pass. Only copy identities present in this publication.
-        let mut units = Vec::new();
-        let count = m.i32(selection + 0x38)?;
-        if count > 0 {
-            let mut live = None;
-            for node in eu4_harmony_core_native::containers::nodes(m, selection + 0x28, 100_000)? {
-                let Some(unit) = Unit::from_addr(node.item) else { continue };
-                let Some(id) = native_unit(m, unit)? else { continue };
-                let owned_units = live.get_or_insert_with(|| p.map_units().iter().filter(|u| owned(p, u)).map(|u| u.id).collect::<HashSet<_>>());
-                if owned_units.contains(&id) {
-                    units.push(id)
+    eu4_harmony_core_world::commands::movement::identity(m, selectable).ok()?.map(SelectionTarget::Unit)
+}
+
+pub(super) fn apply_selection(m: &Memory, idler: usize, p: &Publication, target: SelectionTarget) -> Result<()> {
+    change_selection(|| {
+        match target {
+            SelectionTarget::Cleared => {
+                clear_map(m, idler, p.root())?;
+            }
+            SelectionTarget::Province(id) => {
+                select_map_province(p.root(), id);
+                panels::provinces::select_province_on_gui(m, idler, p, id)?;
+            }
+            SelectionTarget::Unit(id) => {
+                if p.map_units().iter().any(|u| u.id == id && owned(p, u)) {
+                    MAP_INPUT.with_borrow_mut(|state| {
+                        state.reconcile(p);
+                        if !state.selected.units.contains(&id) {
+                            state.selected.province = None;
+                            state.selected.units.push(id);
+                            state.selection_changed();
+                        }
+                    });
                 }
             }
+            SelectionTarget::Country(_) => return Ok(()),
         }
-        MAP_INPUT.with_borrow_mut(|s| {
-            if s.selected.units != units {
-                s.last_group = None;
-                s.selected.units = units;
-            }
-            if count == 0 || !s.selected.units.is_empty() {
-                s.selected.province = None;
+        // The simulation already applied this writeback. Echoing intermediate
+        // selections would replay a clear and every addition in the next batch.
+        MAP_INPUT.with_borrow_mut(|state| {
+            if state.root.is_some_and(|root| root.same_context(&p.root())) {
+                state.synced.clone_from(&state.selected);
             }
         });
-        return Ok(());
-    };
-    let map = Map::current(m)?.ok_or("missing map")?;
-    let resolve = |id: ProvinceId| map.provinces().get(m, id.get() as usize, 100_000);
-    let mut targets = Vec::new();
-    if let Some(province) = province {
-        if let Some(native) = resolve(province)? {
-            targets.push(native.addr() + PROVINCE_SELECTABLE);
-        }
-    } else if !ids.is_empty() {
-        let wanted: HashSet<_> = ids.iter().copied().collect();
-        let provinces: HashSet<_> = p.map_units().iter().filter(|u| wanted.contains(&u.id)).map(|u| u.province).collect();
-        let mut resolved = HashMap::new();
-        for id in provinces {
-            if let Some(province) = resolve(id)? {
-                for unit in province.units().read(m, 100_000)? {
-                    if let Some(identity) = native_unit(m, unit)? {
-                        if wanted.contains(&identity) && Some(unit.owner(m)?) == p.player().actor_country {
-                            resolved.insert(identity, unit.addr());
-                        }
-                    }
-                }
-            }
-        }
-        targets.extend(ids.iter().filter_map(|id| resolved.get(id).copied()));
-    }
-    CLEAR.call(m, [selection + 0x28])?;
-    for target in targets {
-        ADD.call(m, [selection + 0x28, target])?;
-    }
-    REFRESH.call(m, [selection])?;
-    MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
-    Ok(())
+        Ok(())
+    })
 }
 
-pub fn reconcile_native(m: &Memory, idler: usize) {
-    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || super::WORLD_EXECUTOR.active_normal_lease_id().is_none() {
-        return;
+replace_hook! {
+    ADD(ctx) => {
+        if !panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        let m = hooked_memory();
+        if map_controller(&m, ctx.rcx).is_none() {
+            return Replace::Original;
+        }
+        if super::on_sim() || super::on_sim_work() {
+            if let Some(target) = selection_target(&m, ctx.rdx) {
+                super::sim_loop::queue_selection(target);
+            }
+        } else if !panels::on_gui_thread() {
+            return Replace::Original;
+        }
+        Replace::Return
     }
-    if let Some(Err(e)) = panels::with_active_lease(|lease| mirror(m, idler, lease.publication())) {
-        eu4_harmony_core_base::log_once!("drawing: could not mirror selection: {e}");
+}
+
+fn clear_selection(m: &Memory, list: usize) -> Replace {
+    if !panels::uses_ordered_inputs() {
+        return Replace::Original;
     }
+    let Some(idler) = map_controller(m, list) else { return Replace::Original };
+    if super::on_sim() || super::on_sim_work() {
+        super::sim_loop::queue_selection(SelectionTarget::Cleared);
+        return Replace::Return;
+    }
+    if panels::on_gui_thread() {
+        if let Some(root) = panels::ordered_root() {
+            let _ = clear_map(m, idler.addr(), root);
+        }
+        return Replace::Return;
+    }
+    Replace::Original
+}
+
+replace_hook! {
+    CLEAR(ctx) => { clear_selection(&hooked_memory(), ctx.rcx) }
 }
 
 pub(super) fn map_points() -> Vec<Point> {
@@ -762,12 +842,12 @@ pub(super) fn map_points() -> Vec<Point> {
         Point::keep(0xad093f, "c6 42 08 01", "selectable enters the selection").uses(&[Unit::SELECTED]),
         Point::keep(0xad0b80, "c6 47 08 00", "selectable leaves the selection").uses(&[Unit::SELECTED]),
         Point::keep(0x83061f,"80 7b 18 00 75 32 48 8b 05 4c f8 b0 01 48 8b 88 00 1e 00 00 48 8b 01 ff 90 58 02 00 00 48 8b 05 35 f8 b0 01 48 8d 53 10 48 8b 88 00 1e 00 00 48 8b 01 ff 90 30 02 00 00","province selectable subobject").uses(&[eu4_harmony_core_native::objects::Province::SELECTED, PROVINCE_SELECTABLE]),
-        Point::keep(CLEAR, "40 53 48 83 ec 20 8b 41 10 48 8b d9 85 c0 7e 06", "clear native selection"),
-        Point::keep(ADD, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "append a live selectable"),
-        Point::keep(REFRESH, "48 89 5c 24 08 57 48 83 ec 20 4c 8b 81 58 01 00 00", "refresh selection windows"),
+        Point::replace_hook(0xad0af0, "40 53 48 83 ec 20 8b 41 10 48 8b d9 85 c0 7e 06", "clear map selection", &CLEAR).uses(&[SELECTION_COUNT - SELECTION_LIST]),
+        Point::replace_hook(0xad0930, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "publish selection changes", &ADD),
+        Point::keep(0x116cbe0, "48 89 5c 24 08 57 48 83 ec 20 4c 8b 81 58 01 00 00", "refresh selection windows"),
         Point::keep(0x81808a, "48 8b 99 80 1b 00 00 48 8b f9 48 8d 4b 28 e8 53 8a 2b 00 48 8b cb e8 3b 4b 95 00", "selection list and refresh")
-            .uses(&[InGameIdler::SELECTION, 0x28]),
-        Point::keep(0x816f68, "48 8b 86 80 1b 00 00 83 78 38 00 7e 11 48 8b ce e8 03 11 00 00", "escape checks native selection count").uses(&[0x38]),
+            .uses(&[InGameIdler::SELECTION, SELECTION_LIST]),
+        Point::keep(0x816f68, "48 8b 86 80 1b 00 00 83 78 38 00 7e 11 48 8b ce e8 03 11 00 00", "escape checks native selection count").uses(&[SELECTION_COUNT]),
         Point::keep(0x1170245, "c6 41 18 01", "drag active").uses(&[InGameIdler::SELECTION_ACTIVE]),
         Point::keep(0x117026c, "48 89 41 10", "floating point drag origin").uses(&[0x10]),
         Point::keep(0x117028a, "48 89 43 1c", "integer drag endpoint").uses(&[0x1c]),
@@ -801,6 +881,10 @@ mod map_tests {
             province: ProvinceId::new(7).unwrap(),
             next_path_province: None,
             in_combat: false,
+            displayable_battle: None,
+            displayable_siege: None,
+            stack_slot: 0,
+            world_pos: [0; 3],
             sort_key: panels::UnitSortKey { regiment_count: count, strength_milli: strength },
             selectable: true,
             embarked: false,
@@ -812,15 +896,18 @@ mod map_tests {
         }
     }
     #[test]
-    fn map_native_selection_does_not_remove_the_unit_from_publication() {
+    fn simulation_identifies_units_and_provinces_without_changing_selection_bytes() {
         use eu4_harmony_core_native::test_image::{Image, Object};
         let image = Image::new();
         let m = image.memory();
         let object = Object::new(0x50).u64(0, m.at(classes::ARMY) as u64).u64(Unit::ID, 33).u8(Unit::SELECTED, 1);
-        let unit = Unit::from_addr(object.at()).unwrap();
-        let identity = native_unit(m, unit).unwrap();
-        assert_eq!(identity.unwrap().id, 33);
-        assert_eq!(eu4_harmony_core_world::commands::movement::identity(m, unit).unwrap(), identity);
+        assert_eq!(selection_target(m, object.at()), Some(SelectionTarget::Unit(MapUnitId { kind: MapUnitKind::Army, id: 33 })));
+        assert_eq!(m.u8(object.at() + Unit::SELECTED), Ok(1));
+        let province =
+            Object::new(0x28).u64(0, m.at(classes::PROVINCE) as u64).u64(PROVINCE_SELECTABLE, m.at(classes::PROVINCE_SELECTABLE) as u64).i32(Province::ID, 7);
+        assert_eq!(selection_target(m, province.at() + PROVINCE_SELECTABLE), ProvinceId::new(7).map(SelectionTarget::Province));
+        province.set(0, &0usize.to_le_bytes());
+        assert_eq!(selection_target(m, province.at() + PROVINCE_SELECTABLE), None);
     }
 
     fn press_with_models(m: &Memory, idler: usize) -> bool {
@@ -893,23 +980,91 @@ mod map_tests {
     }
 
     #[test]
-    fn pending_clear_overrides_native_selection_until_mirrored() {
-        with_selected_army(|_, _, id| {
+    fn selection_writebacks_append_once_and_replace_either_kind() {
+        with_selected_army(|m, idler, id| {
             panels::with_active_lease(|lease| {
                 let p = lease.publication();
-                assert_eq!(gui_selected_units(p).as_deref(), Some([id].as_slice()));
-                select_map_province(p.root(), ProvinceId::new(183).unwrap());
-                assert_eq!(selected_province(), ProvinceId::new(183));
-                assert!(needs_native_selection_mirror());
-                assert_eq!(gui_selected_units(p), Some(Box::default()));
-                MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
-                assert_eq!(gui_selected_units(p), None);
-                assert_eq!(selected_province(), ProvinceId::new(183));
-                select_map_unit(p.root(), id);
+                let add = |target| apply_selection(m, idler, p, target).unwrap();
+                let other = MapUnitId { kind: MapUnitKind::Army, id: 2 };
+                add(SelectionTarget::Unit(other));
+                add(SelectionTarget::Unit(other));
+                assert_eq!(selected_units(), [id, other]);
+                let province = ProvinceId::new(183).unwrap();
+                add(SelectionTarget::Province(province));
+                assert_eq!(selected_province(), Some(province));
+                assert!(gui_selected_units(p).is_empty());
+                add(SelectionTarget::Unit(id));
+                assert_eq!(selected_province(), None);
+                assert_eq!(gui_selected_units(p), [id]);
+                add(SelectionTarget::Cleared);
+                assert_eq!(panels::world_executor().metrics().pending_ordered_inputs, 0);
+                assert!(selected_units().is_empty());
                 assert_eq!(selected_province(), None);
             })
             .unwrap();
         });
+    }
+
+    #[test]
+    fn the_gui_applies_queued_selection_in_order_when_the_idler_arrives() {
+        use crate::drawing::publication::{
+            InputPayload, OrderedInput, OrderedInputReport, PauseInput, Revision, SessionId, SimulationCompletion, SimulationWork, SimulationWriteback,
+            TicketOutcome, Viewer, WritebackKind,
+        };
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let selection = Object::new(0x180);
+        let idler = Object::new(0x8000).u64(0, m.at(classes::MAP_MANAGER) as u64).u64(InGameIdler::SELECTION, selection.at() as u64);
+        let app = Object::new(Application::CURRENT_IDLER + 8).u64(Application::CURRENT_IDLER, idler.at() as u64);
+        image.u64(crate::drawing::APP, app.at() as u64);
+        let bus = panels::world_executor();
+        let ctx = bus.install_world(true, SessionId::FIRST, Viewer::Player(OWNER)).unwrap();
+        let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+        let ticket = bus.submit(OrderedInput::new(bus.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(mut batch) = dispatch.work else { panic!() };
+        let army = unit(MapUnitKind::Army, 7, 10, 500);
+        let id = army.id;
+        crate::drawing::sim_loop::populate_build(batch.build.as_mut().unwrap(), |p| {
+            p.set_player(panels::PublishedPlayerState {
+                session_sender: OWNER,
+                actor_country: Some(OWNER),
+                map_units: PublishedMapUnits { entries: Box::new([army]), complete: true },
+                ..Default::default()
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        let province = ProvinceId::new(183).unwrap();
+        let writebacks = [SelectionTarget::Province(province), SelectionTarget::Cleared, SelectionTarget::Unit(id)]
+            .map(|target| SimulationWriteback { root: Some(root), kind: WritebackKind::SelectionChanged { target } });
+        bus.complete_simulation(
+            dispatch.token,
+            SimulationCompletion {
+                build: batch.build,
+                writebacks: writebacks.into(),
+                input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
+                ..Default::default()
+            },
+        );
+        drop(panels::GuiPassGuard::enter(m, None));
+        assert!(selected_units().is_empty());
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        assert_eq!(selected_units(), [id]);
+        assert_eq!(selected_province(), None);
+        let list = selection.at() + SELECTION_LIST;
+        assert_eq!(clear_selection(m, list + 8), Replace::Original);
+        assert_eq!(selected_units(), [id]);
+        assert_eq!(clear_selection(m, list), Replace::Return);
+        assert!(selected_units().is_empty());
+        select_map_province(root, province);
+        selection.set(SELECTION_COUNT, &1i32.to_le_bytes());
+        assert_eq!(clear_selection(m, list), Replace::Return);
+        assert_eq!(m.i32(selection.at() + SELECTION_COUNT), Ok(1));
+        assert_eq!(selected_province(), None);
     }
 
     #[test]
@@ -920,7 +1075,6 @@ mod map_tests {
             for (change, retained) in [(UnitSelection::Remove(b), a), (UnitSelection::Select(b), b)] {
                 MAP_INPUT.with_borrow_mut(|s| {
                     s.selected.units = vec![a, b];
-                    s.dirty = false;
                 });
                 assert!(press());
                 assert!(!edit_map_units(UnitSelection::Remove(MapUnitId { kind: MapUnitKind::Navy, id: b.id })));
@@ -930,14 +1084,13 @@ mod map_tests {
                 assert!(map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
                 assert!(press());
                 MAP_INPUT.with_borrow(|s| {
-                    assert!(s.dirty);
                     assert_eq!(s.right.as_deref(), Some([retained].as_slice()));
                 });
             }
             let province = ProvinceId::new(9).unwrap();
             select_map_province(panels::ordered_root().unwrap(), province);
             MAP_INPUT.with_borrow(|s| {
-                assert!(s.dirty && s.right.is_none() && s.selected.units.is_empty());
+                assert!(s.right.is_none() && s.selected.units.is_empty());
                 assert_eq!(s.selected.province, Some(province));
             });
         });
@@ -983,8 +1136,20 @@ mod map_tests {
 
     #[test]
     fn captured_click_without_models_can_still_select_a_province() {
+        use crate::drawing::publication::{ContentKey, ProvinceStateFlags, ProvinceSummary, ProvinceVisibility};
+        use eu4_harmony_core_native::objects::GuiWindow;
+        use panels::provinces::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
+        extern "C" fn open(view: usize, target: usize) -> usize {
+            let _ = (Memory { base: 0 }).write(view + 0x40, &target.to_ne_bytes());
+            0
+        }
+        extern "C" fn hide(window: usize, _: usize) -> usize {
+            let _ = (Memory { base: 0 }).write(window + GuiWindow::OPEN, &[0]);
+            0
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         use eu4_harmony_core_native::{
-            objects::{camera::functions::VIEW_RAY, campaign::globals::MAP, gui::globals::SCALE},
+            objects::{camera::functions::VIEW_RAY, campaign::globals::MAP, gui::globals::SCALE, Map},
             test_image::{Image, Object},
         };
         extern "C" fn ray(_: usize, _: usize, dir: *mut [f32; 3], eye: *mut [f32; 3]) {
@@ -999,7 +1164,16 @@ mod map_tests {
         let _guard = panels::test_publication_lock();
         let image = Image::new();
         let m = image.memory();
-        let idler = Object::new(0x2000).points_to(InGameIdler::SELECTION, Object::new(0x180)).points_to(InGameIdler::CAMERA, Object::new(0x800));
+        let window = Object::new(0x800).points_to(0, Object::new(0x400).u64(GuiWindow::SLIDE_HIDE_ROOT, hide as *const () as u64));
+        let colony = Object::new(0x570);
+        let province = Object::new(0x960).u64(0xa0, window.at() as u64).u64(0x2f0, colony.at() as u64);
+        let siege = Object::new(0x50);
+        let idler = Object::new(0x8000)
+            .points_to(InGameIdler::SELECTION, Object::new(0x180))
+            .points_to(InGameIdler::CAMERA, Object::new(0x800))
+            .points_to(0x1220, Object::new(0x20).u64(0x10, province.at() as u64))
+            .u64(SIEGE_VIEW, siege.at() as u64);
+        image.function(OPEN_SIEGE.rva(), open as *const ());
         let graphics = Object::new(0x490).u64(0x488, 100 | (100 << 32));
         let map = Object::new(0x200).i32(Map::GRID_WIDTH, 1).i32(Map::GRID_HEIGHT, 1).points_to(Map::GRID_IDS, Object::new(4).i32(0, 183));
         image.u64(SCALE, graphics.at() as u64).u64(MAP, map.at() as u64).function(VIEW_RAY.rva(), ray as *const ()).function(0x1570230, line as *const ());
@@ -1010,8 +1184,27 @@ mod map_tests {
             let _pass = panels::GuiPassGuard::enter(m, None);
             assert!(press_with_models(m, idler.at()));
         }
-        bus.publish_initial(panels::Revision::new(2), |_| Ok(())).unwrap();
-        let _pass = panels::GuiPassGuard::enter(m, None);
+        let publish = |revision, visibility| {
+            bus.publish_initial(panels::Revision::new(revision), |builder| {
+                builder.fill_provinces([ProvinceSummary {
+                    id: ProvinceId::new(183).unwrap(),
+                    owner: None,
+                    controller: None,
+                    base_tax_milli: 0,
+                    base_production_milli: 0,
+                    base_manpower_milli: 0,
+                    culture: ContentKey::default(),
+                    state_flags: ProvinceStateFlags::from_bits(0),
+                    visibility,
+                    displayable_siege: std::num::NonZeroUsize::new(77),
+                }])?;
+                builder.bind_provinces(eu4_harmony_core_world::ProvinceArray { first: 0x10000, count: 184 });
+                Ok(())
+            })
+            .unwrap();
+        };
+        publish(2, ProvinceVisibility::Visible);
+        let pass = panels::GuiPassGuard::enter(m, None);
         let release = |x| map_mouse(m, idler.at(), GameCursor::from_raw([x, 6]), 1, false, MapModifiers::default()).unwrap();
         assert!(!bus.main_owns());
         assert!(release(4));
@@ -1020,7 +1213,92 @@ mod map_tests {
         assert!(press_with_models(m, idler.at()));
         assert!(release(60));
         MAP_INPUT.with_borrow(|s| assert_eq!(s.selected.province, ProvinceId::new(183)));
+        let reference = 0x10000 + 183 * Province::SIZE;
+        assert_eq!(m.ptr(province.at() + 0x958), Ok(reference));
+        assert_eq!(m.ptr(colony.at() + 0x560), Ok(reference));
+        assert_eq!(m.ptr(siege.at() + 0x40), Ok(0));
+        idler.set(SHOW_SIEGE, &[1]);
+        assert!(press_with_models(m, idler.at()));
+        assert!(release(4));
+        assert_eq!(m.ptr(siege.at() + 0x40), Ok(77));
+        assert_eq!(selected_province(), ProvinceId::new(183));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        drop(pass);
+        publish(3, ProvinceVisibility::TerraIncognita);
+        let _pass = panels::GuiPassGuard::enter(m, None);
+        window.set(GuiWindow::OPEN, &[1]);
+        assert!(press_with_models(m, idler.at()));
+        assert!(release(4));
+        assert_eq!(selected_province(), None);
+        assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 2);
         MAP_INPUT.take();
+    }
+
+    #[test]
+    fn left_release_plays_one_sound_only_for_a_new_army_or_fleet() {
+        use eu4_harmony_core_native::{
+            game_string,
+            test_image::{Image, Object},
+        };
+        thread_local! {
+            static PLAYED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            static VANILLA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        extern "C" fn lookup(_: usize, name: usize, _: usize) -> usize {
+            match unsafe { game_string::text(name as *const u8) } {
+                b"army_click" => 1,
+                b"navy_click" if !VANILLA.get() => 2,
+                b"boat_click" => 3,
+                _ => 0,
+            }
+        }
+        extern "C" fn inactive(_: usize) -> usize {
+            0
+        }
+        extern "C" fn play(_: usize, sound: usize, _: usize, _: f32, _: f32) {
+            PLAYED.with_borrow_mut(|v| v.push(sound));
+        }
+        let _lock = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let app = Object::new(0x360).points_to(0x348, Object::new(8).u64(0, 1));
+        image
+            .u64(crate::drawing::APP, app.at() as u64)
+            .function(0x16a32d0, lookup as *const ())
+            .function(0x5c3070, inactive as *const ())
+            .function(0x16a7d00, play as *const ());
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(OWNER)).unwrap();
+        let units = [unit(MapUnitKind::Army, 1, 1, 50), unit(MapUnitKind::Navy, 2, 1, 50)];
+        let [army, fleet] = units.each_ref().map(|u| u.id);
+        bus.publish_initial(panels::Revision::new(1), |builder| {
+            builder
+                .set_player(panels::PublishedPlayerState {
+                    session_sender: OWNER,
+                    actor_country: Some(OWNER),
+                    map_units: PublishedMapUnits { entries: Box::new(units), complete: true },
+                    ..Default::default()
+                })
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let _pass = panels::GuiPassGuard::enter(image.memory(), None);
+        panels::with_active_lease(|lease| {
+            let p = lease.publication();
+            MAP_INPUT.with_borrow_mut(|s| s.reconcile(p));
+            for id in [army, army, fleet, fleet] {
+                change_selection(|| finish_left_release(image.memory(), 0, p, &HashSet::from([id]), None, false, MapModifiers::default())).unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(PLAYED.take(), [1, 2]);
+        VANILLA.set(true);
+        assert!(panels::play_named_sound_once(image.memory(), b"navy_click").unwrap());
+        assert_eq!(PLAYED.take(), [3]);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 2);
+        reset_map();
     }
 
     #[test]
@@ -1121,37 +1399,6 @@ mod map_tests {
         state.selected.units.push(omitted);
         state.reconcile(&p);
         assert!(state.selected.units.is_empty());
-    }
-
-    #[test]
-    fn a_partial_mirror_waits_for_another_publication_without_requesting_more_normal_frames() {
-        with_selected_army(|m, idler, id| {
-            let root = panels::with_active_lease(|lease| lease.root()).unwrap();
-            let next = PublicationRoot { revision: root.revision.next(), ..root };
-            let mut partial = Publication::new_placeholder(next, panels::PublicationSeq::new(2));
-            PublicationBuilder::wrap(&mut partial)
-                .set_player(panels::PublishedPlayerState {
-                    actor_country: Some(OWNER),
-                    map_units: PublishedMapUnits { entries: Box::default(), complete: false },
-                    ..Default::default()
-                })
-                .unwrap();
-            MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
-            mirror(m, idler, &partial).unwrap();
-            assert_eq!(gui_selected_units(&partial).as_deref(), Some([id].as_slice()));
-            select_map_unit(next, id);
-            assert!(needs_native_selection_mirror());
-            mirror(m, idler, &partial).unwrap();
-            assert!(!needs_native_selection_mirror());
-            assert_eq!(gui_selected_units(&partial).as_deref(), Some([id].as_slice()));
-            panels::with_active_lease(|lease| {
-                let mut full = lease.publication().clone();
-                full.set_root_revision(next.revision.next());
-                assert_eq!(gui_selected_units(&full).as_deref(), Some([id].as_slice()));
-                assert!(needs_native_selection_mirror());
-            })
-            .unwrap();
-        });
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! A world reset clears the nesting depth so unwinding an older pass
 //! cannot release a new pass's lease.
 use super::{actions, projection, sliders, types::*, SPEED_UP};
-use crate::drawing::{self, tooltip};
+use crate::drawing::{self, publication::SelectionTarget, tooltip};
 use eu4_harmony_core_native::{memory::Memory, speed_up};
 #[cfg(any(test, feature = "testing", feature = "dev"))]
 use std::sync::Mutex;
@@ -25,6 +25,7 @@ thread_local! {
     static ACTIVE_LEASE: RefCell<Option<Rc<PublicationLease<'static>>>> = const { RefCell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
     static PENDING_MOVEMENT: RefCell<Vec<(PublicationRoot,WritebackKind)>> = const { RefCell::new(Vec::new()) };
+    static PENDING_SELECTION: RefCell<Vec<(PublicationRoot, SelectionTarget)>> = const { RefCell::new(Vec::new()) };
     static PASS_DRAINED: Cell<bool> = const { Cell::new(false) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static LAST_PROJECTED_SEQ: Cell<Option<PublicationSeq>> = const { Cell::new(None) };
@@ -120,6 +121,7 @@ pub(super) fn invalidate_projection() {
 pub(super) fn reset() {
     drawing::interaction::reset_map();
     PENDING_MOVEMENT.take();
+    PENDING_SELECTION.take();
     GENERATION.set(GENERATION.get().wrapping_add(1));
     DEPTH.set(0);
     PASS_DRAINED.set(false);
@@ -266,6 +268,20 @@ fn drain(m: &Memory, generation: u64) {
                     let _ = sliders::writeback(m, idler(), *wb);
                 }
             }
+            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::SelectionChanged { target }, root: Some(root) }) => {
+                // The pass pins its publication after draining. Province
+                // controllers need that same lease and the live idler.
+                if bus.active_context().is_some_and(|ctx| ctx.root().same_context(root)) {
+                    PENDING_SELECTION.with_borrow_mut(|pending| {
+                        pending.retain(|(old, _)| old.same_context(root));
+                        if pending.len() < MAX_OUTPUT_EVENTS {
+                            pending.push((*root, *target));
+                        } else {
+                            eu4_harmony_core_base::log_once!("drawing: pending selection queue full");
+                        }
+                    });
+                }
+            }
             PublicationEvent::Writeback(SimulationWriteback {
                 kind: kind @ (WritebackKind::HideMissionStatusPanel(_) | WritebackKind::MissionCancelPrompt(_) | WritebackKind::AutoTransportPrompt { .. }),
                 root: Some(root),
@@ -320,6 +336,21 @@ impl GuiPassGuard {
             let root = lease.root();
             actions::time::published(root);
             let projected_idler = idler();
+            if projected_idler != 0 {
+                if let Some(flags) = lease.publication().flags.as_ref() {
+                    drawing::flags::install_published(projected_idler, flags);
+                }
+                for (source, target) in PENDING_SELECTION.take() {
+                    if source.same_context(&root) {
+                        if let Err(error) = drawing::interaction::apply_selection(m, projected_idler, lease.publication(), target) {
+                            eu4_harmony_core_base::log_once!("drawing: could not apply selection: {error}");
+                        }
+                        if generation != GENERATION.get() || lease.is_revoked() {
+                            return;
+                        }
+                    }
+                }
+            }
             if projected_idler != 0
                 && ordered_root().is_some()
                 && (!projection::controls(m, IdlerId::from_addr(projected_idler), lease) || generation != GENERATION.get() || lease.is_revoked())

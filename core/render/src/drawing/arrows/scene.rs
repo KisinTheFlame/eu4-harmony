@@ -1,6 +1,7 @@
 //! Freeze the native arrow pass at the end of the map marker update.
 //! A draw needs the results of route construction, including the original
 //! uploaded mesh and both boxes. It never needs to sample terrain again.
+pub(super) mod published;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -13,6 +14,8 @@ pub(super) const GROUP: usize = 0x20;
 pub(super) const MEMBERS: usize = 8;
 pub(super) const TEXTURES: usize = 0x128;
 pub(super) const EFFECT: usize = 0x158;
+pub(super) const STYLE: usize = 8;
+pub(super) const STYLE_INDEX: usize = 0x38;
 pub(super) const VISIBLE: usize = 0x50;
 pub(super) const MESH: usize = 0x58;
 pub(super) const PLACE: usize = 0x60;
@@ -69,6 +72,7 @@ fn word(b: &[u8], at: usize) -> u32 {
 }
 
 #[repr(C)]
+#[derive(Clone)]
 struct Style {
     prefix: [u8; TEXTURES],
     textures: [u32; 4],
@@ -105,6 +109,7 @@ struct Arrow {
     boxes: Boxes,
 }
 
+#[derive(Clone)]
 struct Group {
     style: Style,
     order: Vec<usize>,
@@ -343,7 +348,7 @@ fn verify(m: &Memory, arrow: usize, place: usize, input: &Arrow, trace_route: bo
     };
     let words = input.progress.values();
     if words != native(place)? || words != native(std::ptr::from_ref(&input.progress) as usize)? {
-        return Err("arrow progress differs from the native callback".into());
+        return Err("arrow progress differs from the native reader".into());
     }
     // Check every arrow, but only trace the first route. Alternating
     // between several selected units would log every route on every frame.
