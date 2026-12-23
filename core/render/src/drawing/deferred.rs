@@ -14,7 +14,7 @@ use eu4_harmony_core_native::objects::{
         globals::WORLD,
     },
     world::scope,
-    Application, Camera, GuiWindow, InGameIdler, World,
+    Application, Camera, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::collections::HashMap;
@@ -113,7 +113,6 @@ impl DeferredLog {
 fn is_live_for_replay(d: &Deferred, idx: usize, last_flag_models: &HashMap<(usize, usize), usize>, live: LiveTargets) -> bool {
     match *d {
         // These requests validate the receiver again immediately before dispatch.
-        Deferred::TradeEnvoys { idler } => idler != 0 && idler == live.idler,
         Deferred::Minimap(_) | Deferred::LedgerRefresh { .. } => true,
         Deferred::MapText { idler, .. } | Deferred::MapMode { idler, .. } => idler == live.idler,
         Deferred::OwnerTold { map, .. } | Deferred::PortModel { map, .. } => map == live.map,
@@ -255,55 +254,30 @@ mod minimap;
 mod mode;
 pub(super) use mode::{apply_map_mode, PanelMode};
 
-const TRADE_VIEW: GameFunction<1> = GameFunction::at(0x802590);
-const TRADE_ENVOYS: GameFunction<1> = GameFunction::at(0x13d6120);
-
-// These command tails only refresh the interface. The next publication
-// refreshes country pages. The separate trade view still owns its envoy list,
-// so replay that update with exclusive world access before native GUI work.
+// Publication supplies these pages and the trade envoy rows.
 macro_rules! command_refresh {
-    ($name:ident,$from:ident,$to:ident,$native:literal,$done:literal,$trade:literal) => {
+    ($name:ident,$from:ident,$to:ident,$native:literal,$done:literal) => {
         mid_hook! {
             $name(ctx) -> Native = $native, Done = $done => {
                 let m = eu4_harmony_core_native::hooked_memory();
-                let idler = m.ptr(ctx.$from + World::MAP_MANAGER).unwrap_or_default();
-                if deferring() && super::panels::uses_ordered_inputs() {
-                    if $trade && idler != 0 {
-                        defer(Deferred::TradeEnvoys { idler });
-                    }
-                    return Exit::Done;
-                }
-                ctx.$to = idler;
+                if on_sim_work() && super::panels::uses_ordered_inputs() { return Exit::Done; }
+                ctx.$to = m.ptr(ctx.$from + World::MAP_MANAGER).unwrap_or_default();
                 Exit::Native
             }
         }
     };
 }
-command_refresh!(SEND_MERCHANT, rdx, rcx, 0x27437c, 0x2743b9, true);
-command_refresh!(RECALL_MERCHANT, rcx, rcx, 0x274995, 0x2749d2, true);
-command_refresh!(SUBJECT_UPDATE, rax, rbx, 0xaf3b14, 0xaf3b5c, false);
-command_refresh!(REFORM_UPDATE, rax, rbx, 0x2c09f9, 0x2c0a0e, false);
-
-fn refresh_trade_envoys(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let view = TRADE_VIEW.call(m, [idler])?;
-    if view != 0 {
-        let root = m.ptr(view + super::panels::ROOT)?;
-        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
-            TRADE_ENVOYS.call(m, [view])?;
-        }
-    }
-    Ok(())
-}
+command_refresh!(SEND_MERCHANT, rdx, rcx, 0x27437c, 0x2743b9);
+command_refresh!(RECALL_MERCHANT, rcx, rcx, 0x274995, 0x2749d2);
+command_refresh!(SUBJECT_UPDATE, rax, rbx, 0xaf3b14, 0xaf3b5c);
+command_refresh!(REFORM_UPDATE, rax, rbx, 0x2c09f9, 0x2c0a0e);
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
-        Point::mid_hook(0x274375, "48 8b 8a 00 1e 00 00", "Defer the envoy list after sending a merchant", &SEND_MERCHANT).uses(&[World::MAP_MANAGER]),
-        Point::mid_hook(0x27498e, "48 8b 89 00 1e 00 00", "Defer the envoy list after recalling a merchant", &RECALL_MERCHANT).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0x274375, "48 8b 8a 00 1e 00 00", "Publish the envoy list after sending a merchant", &SEND_MERCHANT).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0x27498e, "48 8b 89 00 1e 00 00", "Publish the envoy list after recalling a merchant", &RECALL_MERCHANT).uses(&[World::MAP_MANAGER]),
         Point::mid_hook(0xaf3b0d, "48 8b 98 00 1e 00 00", "Publish subject interaction results without inspecting the page", &SUBJECT_UPDATE).uses(&[World::MAP_MANAGER]),
         Point::mid_hook(0x2c09f2, "48 8b 98 00 1e 00 00", "Publish reform results without inspecting country tabs", &REFORM_UPDATE).uses(&[World::MAP_MANAGER]),
-        Point::keep(TRADE_VIEW, "48 8b 81 28 12 00 00 c3", "Trade view of the in-game idler"),
-        Point::keep(0x27438a, "48 8b 88 a0 00 00 00 80 b9 f5 00 00 00 00", "Check the trade view before refreshing envoys").uses(&[super::panels::ROOT, GuiWindow::OPEN]),
-        Point::keep(TRADE_ENVOYS, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Refresh the trade view envoy list"),
         Point::keep(0x2743b9, "48 8b 5c 24 38 48 8b 74 24 40", "Return after sending a merchant"),
         Point::keep(0x2749d2, "48 8b 5c 24 30 48 8b 74 24 38", "Return after recalling a merchant"),
         Point::keep(0xaf3b5c, "48 83 c4 20 5b c3", "Return after the subject interaction"),
@@ -318,6 +292,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace(MAP_TEXT, "48 89 5c 24 10 4c 89 4c 24 20", "a text floating on the map", map_text as MapText, &ORIGINAL_MAP_TEXT),
         // mov rcx, rsi; call string destructor: the text's type destroyed.
         Point::keep(0x6e9f68, "48 8b ce e8 f0 b6 9a ff 90 48 8b 8d a8 00 00 00", "a floating text's strings destroyed"),
+        Point::mid_hook(0x833a49, "33 ed 33 f6 0f 1f 00", "Daily panel refreshes", &DAILY_PANELS),
+        Point::keep(0x833a50, "39 af 08 11 00 00", "Daily panel checks"),
+        Point::keep(0x833bd5, "80 bf 88 05 00 00 00 75 07 c6 87 9c 05 00 00 00", "Daily simulation work"),
+        Point::mid_hook(0x81e29c, "e8 cf 62 cc 00 0f 2f 05 fc 36 5a 01 76 05 e8 c1 7e cc 00", "Monthly cache check", &MONTHLY_CACHE),
+        Point::keep(0x81e2af, "41 8b 57 2c 49 8b cf", "Monthly map colors"),
         Point::replace(DAILY_REFRESH, "4c 8b dc 49 89 5b 18 55 56 57", "the interface's daily refresh", daily_refresh as DailyRefresh, &ORIGINAL_DAILY_REFRESH),
         Point::replace(
             MONTHLY_REFRESH,
@@ -456,6 +435,8 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
 pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
     &[
+        (0x833a49, 0x833bd5),
+        (0x81e29c, 0x81e2af),
         (SAVE_POST_UI as u32, SAVE_POST_SKIP as u32),
         (0x274375, 0x2743b9),
         (0x27498e, 0x2749d2),
@@ -602,7 +583,7 @@ type MessageDispatch = unsafe extern "C" fn(usize, usize, usize);
 static ORIGINAL_MESSAGE_DISPATCH: Function<MessageDispatch> = Function::new();
 const MESSAGE_SETTINGS_LOOKUP: usize = 0x8c1d60;
 const MESSAGE_MOVE_CTOR: usize = 0x1af350;
-const MESSAGE_ACTION_CLONE: usize = 0x8d2e20;
+pub(super) const MESSAGE_ACTION_CLONE: usize = 0x8d2e20;
 const MESSAGE_ACTION_DESTROY: usize = 0x9b210;
 const MESSAGE_LIST_DESTROY: usize = 0x1af710;
 const MESSAGE_LOG_FILE_ENABLED: usize = 0x233fc30;
@@ -702,7 +683,7 @@ fn destroy_game_message(msg_ptr: usize) {
     }
 }
 
-fn destroy_game_action(action_ptr: usize) {
+pub(super) fn destroy_game_action(action_ptr: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
     let destroy_action: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(MESSAGE_ACTION_DESTROY)) };
     unsafe { destroy_action(action_ptr) };
@@ -780,7 +761,6 @@ enum Deferred {
     DailyRefresh { interface: usize },
     MonthlyRefresh { interface: usize },
     LedgerRefresh { idler: usize },
-    TradeEnvoys { idler: usize },
     OwnerTold { map: usize, province: i32 },
     ProvinceNames { map: usize },
     Minimap(minimap::Request),
@@ -905,9 +885,35 @@ unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: us
     unsafe { ORIGINAL_MAP_TEXT.get()(idler, province, kind, text, number, last) }
 }
 
+mid_hook! {
+    DAILY_PANELS(ctx) -> Panels = 0x833a50, Tail = 0x833bd5 => {
+        ctx.rbp = 0;
+        ctx.rsi = 0;
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            let m = eu4_harmony_core_native::hooked_memory();
+            if let Ok(Some(world)) = World::current(&m) {
+                minimap::Request::Diplomacy(world).enqueue(&MAP_DIRTY);
+            }
+            Exit::Tail
+        } else {
+            Exit::Panels
+        }
+    }
+}
+mid_hook! {
+    MONTHLY_CACHE(_ctx) -> Continue = 0x81e2af => {
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            super::gui_queue::request_cache_trim();
+        } else {
+            super::gui_queue::trim(&eu4_harmony_core_native::hooked_memory());
+        }
+        Exit::Continue
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
-    if deferring() {
+    if deferring() && !super::panels::uses_ordered_inputs() {
         defer(Deferred::DailyRefresh { interface });
         return 0;
     }
@@ -916,7 +922,7 @@ unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
 
 #[called_by_game]
 unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
-    if deferring() {
+    if deferring() && !super::panels::uses_ordered_inputs() {
         defer(Deferred::MonthlyRefresh { interface });
         return 1;
     }
@@ -937,6 +943,7 @@ fn ledger_refresh(queue: &DeferredLog<Deferred>, idler: usize, on_sim: bool) -> 
 
 replace_hook! {
     LEDGER_REFRESH_HOOK(ctx) => {
+        if deferring() && super::panels::uses_ordered_inputs() { return Replace::Return; }
         ledger_refresh(&DEFERRED, ctx.rcx, on_sim_work())
     }
 }
@@ -1121,7 +1128,11 @@ pub(super) fn free_meshes(m: &Memory) {
 #[called_by_game]
 unsafe extern "C" fn save_error_popup(code: u32) {
     if deferring() {
-        defer(Deferred::SaveErrorPopup { code });
+        if super::panels::uses_ordered_inputs() {
+            super::gui_queue::save_error(code);
+        } else {
+            defer(Deferred::SaveErrorPopup { code });
+        }
         return;
     }
     unsafe { ORIGINAL_SAVE_ERROR_POPUP.get()(code) };
@@ -1215,7 +1226,9 @@ fn save_post_ui() -> usize {
     let world = World::current(&m).ok().flatten();
     if deferring() {
         let interface = world.and_then(|w| w.map_manager(&m).ok().flatten()).map_or(0, |i| i.addr());
-        if interface != 0 {
+        if super::panels::uses_ordered_inputs() {
+            super::gui_queue::post_save(interface);
+        } else if interface != 0 {
             DEFERRED.push_if_absent(Deferred::SavePostUi { interface }, |d| matches!(d, Deferred::SavePostUi { interface: i } if *i == interface));
         }
         return 0;
@@ -1267,8 +1280,11 @@ fn is_current_idler(m: &Memory, idler: usize) -> bool {
 /// Either virtual call can return to a revoked batch. Check the generation
 /// before using the saved interface again, even if its address is unchanged.
 fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: usize) -> bool {
+    finish_save(m, interface, || doing.current())
+}
+pub(super) fn finish_save(m: &Memory, interface: usize, current: impl Fn() -> bool) -> bool {
     let Ok(is_in_game) = m.vslot(interface, IDLER_IS_IN_GAME_SLOT) else { return false };
-    if !m.call(is_in_game, &[interface]).is_ok_and(|r| r as u8 != 0) || !doing.current() {
+    if !m.call(is_in_game, &[interface]).is_ok_and(|r| r as u8 != 0) || !current() {
         return false;
     }
     let mut hidden = false;
@@ -1276,7 +1292,7 @@ fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: 
         let elem = dialog + SAVE_DIALOG_GUI;
         if let Ok(hide) = m.vslot(elem, SAVE_DIALOG_HIDE) {
             hidden = m.call(hide, &[elem]).is_ok();
-            if !doing.current() {
+            if !current() {
                 return false;
             }
         }
@@ -1377,13 +1393,6 @@ impl ReplayTarget for NativeReplay<'_> {
             Deferred::MonthlyRefresh { interface: of } => unsafe {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
-            Deferred::TradeEnvoys { idler } => {
-                if is_current_idler(m, idler) {
-                    if let Err(e) = refresh_trade_envoys(m, idler) {
-                        log_once!("drawing: trade envoy refresh failed: {e}");
-                    }
-                }
-            }
             Deferred::LedgerRefresh { idler } if is_current_idler(m, idler) => unsafe {
                 let refresh: unsafe extern "C" fn(usize) = LEDGER_REFRESH_HOOK.original();
                 refresh(idler);
@@ -1834,7 +1843,6 @@ mod tests {
                 Deferred::ProvinceNames { map } => format!("names:{map:#x}"),
                 Deferred::Minimap(_) => "minimap".into(),
                 Deferred::LedgerRefresh { .. } => "ledger".into(),
-                Deferred::TradeEnvoys { .. } => "trade".into(),
                 Deferred::MapMode { mode, .. } => format!("map_mode:{mode}"),
                 Deferred::PortModel { entry, .. } => format!("port:{entry:#x}"),
                 Deferred::FlagModel { entry, owner_index, .. } => format!("flag:{entry:#x}:{owner_index}"),

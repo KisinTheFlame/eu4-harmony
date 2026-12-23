@@ -185,7 +185,7 @@ fn manual_save_preserves_pending_input_and_device_generation() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let generation = world.device_generation();
-    let hold = world.begin_manual_save();
+    let hold = world.suspend_dispatch();
     world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::ClearCountryInView)).unwrap();
     assert_eq!(world.lock().drains, 1);
     assert_eq!(world.pending_input_count(), 1);
@@ -595,6 +595,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
     world
         .publish_initial(Revision::new(9), |b| {
             b.set_player(PublishedPlayerState {
+                has_player: true,
                 ironman: false,
                 ai_preferences: None,
                 topbar: None,
@@ -1281,6 +1282,8 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
         builder
             .fill_countries(
                 [CountrySummary {
+                    known_to_viewer: true,
+                    capital_position: None,
                     tag: FRA,
                     overlord: None,
                     capital: ProvinceId::new(183),
@@ -4059,6 +4062,8 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
             let tags = (0..MAX_PUBLISHED_COUNTRIES).map(|i| Tag(0x0100_0000_0041_5246 + ((i as u64) << 32)));
             builder.fill_countries(
                 tags.clone().rev().map(|tag| CountrySummary {
+                    known_to_viewer: true,
+                    capital_position: None,
                     tag,
                     overlord: None,
                     capital: None,

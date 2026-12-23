@@ -71,13 +71,22 @@ Through pointers, and so not in the graph, the day also calls the in-game idler'
 
 So the day does not leave the interface and the graphics alone while it runs: it makes and destroys windows, textures and models, sets the map mode and draws a combat result into a texture of its own, in the middle of its phases, from a country's, a province's or a battle's own code. A drawing on another thread meanwhile would read the GUI manager's windows, the textures and the map's scene as they are changed. Which of these places a day of a late game reaches, how often and how far into the day, was not measured.
 
+### Refresh boundaries and window ownership
+
+The daily call initializes two counters at `0x833a49`. The panel calls start at `0x833a50` and include the diplomacy minimap update at `0x833b7d`. The tail at `0x833bd5` still owns save flags, benchmark checks and the day counter. The monthly call checks cache usage at `0x81e29c` and resumes at `0x81e2af` with map colors, autosave scheduling and tax text.
+
+- **Country messages.** `0xe428b0` borrows the fourth argument even when the map manager is absent. The base constructor copies both actions into its own storage at `0x10a0543` and `0x10a0568`. Small actions can point inside their own storage. A queued copy must stay at a stable address until destruction.
+- **New ages.** `0x771a00` starts the definition lookup before registration at `0x14e1f60`. The builder at `0xded0f0` stores the GUI root at `+0x38` at `0xded12f`. The destructor dereferences it unconditionally at `0xded069`, then removes the registration and destroys the name at `0xded09e`. Both objective icons (`0xded4cb`) and the age picture (`0xdedb10`) fetch the map manager through the world.
+- **Loan repayment.** `0x33dda2` selects bank (`0x11bc630`) or country (`0x11bcdc0`) terms. Both windows store the object ID, borrower and deadline at `+0x240`, `+0x248` and `+0x250`. Validity checks at `0x11bcca0` and `0x11bd1c0` compare whole ducats and decline after the deadline. The writers at `0x5d7290` and `0x5ddc30` use the same country and object fields for repayment, bank extension and country refusal.
+- **Save notices.** `0x11bde30` takes the title before the body. At `0x11bdfb3` it checks the world's player flag before requesting pause. The post-save path at `0x5cc055` hides the save window and releases the camera.
+
 ### Ledger refresh from commands
 
 After a [decision's effect](../scripts/triggers.md), the game checks the player table at `world+0x1d48..+0x1d50`. If the table is empty or the country's entry is nonzero, it loads `world+0x1e00` at `0x48a23c` and calls slot `+0x2d8` at `0x48a246`. Building execution (`0x1c4e490` slot `+0x48` → `0x2688f0`) calls this slot at `0x268fdb`. The great project construction check (`0x1c4af88` slot `+0x40` → `0x25eca0`) calls it at `0x25f419`. Even a command check can therefore change the interface.
 
 For the in-game idler (`0x1cb8460`) that slot is `0x8297e0`, also called directly at `0x815d8e` in the interface frame. It requires a ledger at `idler+0x1678` and a visible window (`[ledger+0x38]+0xf5`) before jumping to `0x118c190`. The latter checks the current page and dirty byte (`ledger+0x48/+0x4c`), can rebuild filters, title and page content through GUI calls including `0x152ae10`, and clears the dirty byte.
 
-[Deferred calls](../../../core/render/src/drawing/deferred.rs) intercept `0x8297e0` before the ledger read. Each simulation request carries only the idler identity and keeps its place among messages and events. On regaining the world, the main thread checks that both application and world still have that in-game idler, then lets the original function test visibility and page state. A world change during replay invalidates the remaining calls even if the idler address is reused. Main-thread calls go directly to the original.
+[Deferred calls](../../../core/render/src/drawing/deferred.rs) intercept `0x8297e0` before the ledger read. In single-player sessions with ordered inputs, the GUI projects the open ledger from the publication. Other deferred simulation requests retain the idler identity and their place among messages and events. Main-thread calls go directly to the original.
 
 ## What the drawing reaches of the game state (read 2026-11-09)
 

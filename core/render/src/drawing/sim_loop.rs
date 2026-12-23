@@ -214,6 +214,10 @@ pub fn on_country_in_view_changed(m: &Memory) {
             let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
             if idler != 0 && single_player_session(m, idler) == current_sp_session() {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
+                if super::main_owns_presentation() {
+                    let _ = super::panels::sync_country_view_lock(m, idler, viewer.acting_country().is_none(), &|| true);
+                    super::panels::topbar::invalidate();
+                }
                 seed_and_request_publication(m, idler, &ctx, active.revision.max(Revision::new(1)));
             }
         }

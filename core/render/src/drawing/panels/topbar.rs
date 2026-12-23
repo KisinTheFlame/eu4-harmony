@@ -315,6 +315,7 @@ struct Values {
     subject: Option<Subject>,
     golden: Option<bool>,
     shield: Option<Tag>,
+    country_locked: Option<bool>,
     sequence: Option<super::PublicationSeq>,
     missing_text: bool,
 }
@@ -536,17 +537,23 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     let p = lease.publication();
     let player = p.player();
     let seen_as = p.root().viewer.seen_as();
-    let (Some(bar), true) = (&player.topbar, seen_as.valid()) else {
-        DISPLAY.take();
-        CURSORS.take();
-        return Ok(());
-    };
+    let country_locked = p
+        .root()
+        .viewer
+        .acting_country()
+        .is_none_or(|tag| !p.countries().summaries().is_empty() && p.countries().find_by_tag(tag).is_none_or(|c| c.owned_provinces == 0));
     let top = m.ptr(idler + TOP)?;
     if top == 0 || m.ptr(top + IDLER)? != idler {
         DISPLAY.take();
         CURSORS.take();
         return Ok(());
     }
+    let (Some(bar), true) = (&player.topbar, seen_as.valid()) else {
+        let _ = super::sync_country_view_lock(m, idler, country_locked, &|| !lease.is_revoked());
+        DISPLAY.take();
+        CURSORS.take();
+        return Ok(());
+    };
     let binding = Binding::new(top, p.root());
     let main = m.ptr(top + TOP_WINDOW)?;
     let speed = m.ptr(top + SPEED)?;
@@ -578,6 +585,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     }
     if v.shield != Some(seen_as) && pass.shield(seen_as)? {
         v.shield = Some(seen_as);
+    }
+    if v.country_locked != Some(country_locked) && super::sync_country_view_lock(m, idler, country_locked, &valid)? {
+        v.country_locked = Some(country_locked);
     }
     pass.widgets.check()?;
     if pass.widgets.changed.get() {
@@ -798,6 +808,7 @@ mod tests {
         update(m, idler.at(), &lease).unwrap();
         assert_eq!(m.u64(main.at() + 8), Ok(observer.0));
         assert_eq!(m.u8(top.at() + INITIALIZED), Ok(1));
+        assert_eq!(m.u8(idler.at() + panels::COUNTRY_VIEW_LOCKED), Ok(1));
         assert_eq!(DISPLAY.take().unwrap().values.sequence, Some(lease.sequence()));
     }
 

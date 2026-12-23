@@ -1,8 +1,8 @@
 //! Session controls read the viewer pinned for this GUI pass.
 use super::*;
 use eu4_harmony_core_native::{
-    mid_hook,
     objects::campaign::functions::{EXIT_SAVE, QUEUE_POPUP, TOGGLE_MENU},
+    objects::gui::functions::{SET_FIRST_SHIELD, SET_SECOND_SHIELD},
     points::GameFunction,
     replace_hook,
 };
@@ -10,8 +10,6 @@ use eu4_harmony_core_render::drawing;
 
 const POPULATE_AI_PREFERENCES: GameFunction<2> = GameFunction::at(0x12d9330);
 const CONSTRUCT_CONFIRMATION: GameFunction<3> = GameFunction::at(0x817260);
-const SET_FIRST_SHIELD: GameFunction<5> = GameFunction::at(0x10a21e0);
-const SET_SECOND_SHIELD: GameFunction<5> = GameFunction::at(0x10a24d0);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -29,10 +27,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x8272c4, "b9 d8 01 00 00", "confirmation size"),
         Point::keep(0x12d8e5f, "b9 b0 00 00 00", "AI preferences command size"),
         Point::keep(CONSTRUCT_CONFIRMATION, "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24", "construct menu confirmation"),
-        Point::keep(SET_FIRST_SHIELD, "48 89 5c 24 18 48 89 54 24 10 55 57", "first confirmation shield"),
-        Point::keep(SET_SECOND_SHIELD, "48 89 5c 24 18 48 89 54 24 10 55 57", "second confirmation shield"),
-        Point::mid_hook(0x10a2355, "48 8b 88 00 1e 00 00", "idler for first shield", &FIRST),
-        Point::mid_hook(0x10a2655, "48 8b 88 00 1e 00 00", "idler for second shield", &SECOND),
     ]
 }
 
@@ -145,34 +139,12 @@ fn accept(m: &Memory, view: usize, root: PublicationRoot) -> Result<()> {
     m.write(view + 0x48, &[0])
 }
 
-// Both shield setters fetch the idler through the world before entering
-// the snapshot-aware shield renderer. Substitute only this popup's owner.
-thread_local! { static OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-fn shield_owner(world: usize) -> usize {
-    let owner = OWNER.get();
-    if owner != 0 {
-        owner
-    } else {
-        // SAFETY: reproduce the displaced load for other native callers.
-        unsafe { *((world + 0x1e00) as *const usize) }
-    }
-}
-mid_hook! { FIRST(ctx) -> Next = 0x10a235c => { ctx.rcx = shield_owner(ctx.rax); Exit::Next } }
-mid_hook! { SECOND(ctx) -> Next = 0x10a265c => { ctx.rcx = shield_owner(ctx.rax); Exit::Next } }
-
 fn confirm(m: &Memory, idler: usize, root: PublicationRoot, key: &[u8]) -> Result<()> {
     if m.u8(idler + 0x1680)? != 0 {
         return Ok(());
     }
     let tag = root.viewer.seen_as().0 as usize;
     panels::with_shield_flags(m, idler, || {
-        struct Reset(usize);
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                OWNER.set(self.0);
-            }
-        }
-        let _reset = Reset(OWNER.replace(idler));
         let popup = game_string::with_string(m, key, |name| {
             let raw = game_heap::new(m, 0x1d8)?;
             if raw == 0 {

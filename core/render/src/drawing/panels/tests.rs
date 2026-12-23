@@ -410,6 +410,47 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(7));
     assert!(close_country_pages(m, id).unwrap());
     assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
+
+    // Leaving country view into observe mode closes open pages and disables country tabs and the player shield.
+    extern "C" fn enable_button(button: usize, enabled: usize) {
+        let state: i32 = if enabled != 0 { 0 } else { 3 };
+        Memory { base: 0 }.write(button + 0x124, &state.to_le_bytes()).unwrap();
+    }
+    image.u64(classes::BUTTON + GuiElement::ENABLE, enable_button as *const () as usize as u64);
+    drop(_guard);
+    open_country_page(m, id, CountryPageIndex::try_from_usize(2).unwrap()).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(2));
+    let observer = Tag(0x0107_0384_0030_304f);
+    bus.switch_viewer(true, Viewer::Observe { session_sender: observer, country_in_view: None }).unwrap();
+    bus.publish_initial(Revision::new(2), |b| {
+        b.set_player(PublishedPlayerState { session_sender: observer, ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(sync_country_view_lock(m, id, true, &|| true).unwrap());
+    let observed = prepare(m, id, 4).unwrap();
+    assert!(observed.0.is_none());
+    let _obs_guard = enter(m, id, &observed).unwrap();
+    let common = m.ptr(id + COMMON).unwrap();
+    assert_eq!(m.u8(common + GuiWindow::OPEN).unwrap(), 0);
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
+    assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 1);
+    for b in [&shield, &economy, &missions] {
+        assert_eq!(m.i32(b.at() + 0x124).unwrap(), 3);
+    }
+    assert!(resolve(id, shield.at()).is_none());
+    drop(_obs_guard);
+    bus.switch_viewer(true, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(3), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(sync_country_view_lock(m, id, false, &|| true).unwrap());
+    assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 0);
+    for b in [&shield, &economy, &missions] {
+        assert_eq!(m.i32(b.at() + 0x124).unwrap(), 0);
+    }
 }
 
 // The selected game paths and native trampolines are process-wide.

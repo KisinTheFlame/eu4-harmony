@@ -167,7 +167,7 @@ impl Executor {
     }
 
     // Preserve the device generation, ordered inputs and all outstanding publications.
-    pub(in crate::drawing) fn begin_manual_save(&self) -> DeviceResetHold<'_> {
+    pub(in crate::drawing) fn suspend_dispatch(&self) -> DeviceResetHold<'_> {
         let m = self.begin_drain_locked(self.lock(), true);
         DeviceResetHold { executor: Some(self), generation: m.device_generation }
     }

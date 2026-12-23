@@ -293,6 +293,13 @@ impl FrameHost for LiveHost<'_> {
         }
         let replay = minimap::prepare(|| {
             glyphs::prepare(|| {
+                if panels::uses_ordered_inputs() && gui_queue::needs_gui_pass() {
+                    let idler = self.current_idler();
+                    let _pass = panels::GuiPassGuard::frame(self.m, idler);
+                    if TURN.with(Scheduler::cancelled) {
+                        return deferred::Replay::Invalidated;
+                    }
+                }
                 let replay = deferred::done(self.m);
                 if crossed || TURN.with(Scheduler::cancelled) {
                     return deferred::Replay::Invalidated;
@@ -404,7 +411,24 @@ impl FrameHost for LiveHost<'_> {
 
     fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
         PRESENTATION.with_main_presentation_suspended(on_main, || {
+            // Stop producers before the final drain. The transition revokes
+            // the context, so only the outgoing idler may receive this batch.
+            let hold = (on_main && matches!(cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) && panels::uses_ordered_inputs())
+                .then(|| WORLD_EXECUTOR.suspend_dispatch());
+            if hold.is_some() && gui_queue::needs_gui_pass() {
+                let _pres = PRESENTATION.acquire_presentation();
+                let idler = self.current_idler();
+                if cleanup == DeferredCleanup::ReplaceIdler {
+                    gui_queue::replace_idler(idler, 0);
+                }
+                if idler == panels::gui_idler_addr() {
+                    gui_queue::drain(self.m, idler);
+                }
+            }
             sim_loop::transition(on_main, cleanup);
+            if cleanup != DeferredCleanup::Keep {
+                gui_queue::clear();
+            }
             // No further world writes can enter the old stream. Complete
             // its draws before retiring any native or device resources.
             if on_main {

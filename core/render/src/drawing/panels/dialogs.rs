@@ -16,6 +16,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 mod finder;
 mod incoming;
 pub(in crate::drawing) mod input;
+pub(in crate::drawing) mod loans;
 pub(super) mod messages;
 pub(super) mod outgoing;
 pub(super) mod peace;
@@ -26,6 +27,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = peace::points();
     points.extend(finder::points());
     points.extend(incoming::points());
+    points.extend(loans::points());
     points.extend(input::points());
     points.extend(messages::points());
     points.extend(outgoing::points());
@@ -52,6 +54,7 @@ thread_local! {
 static OFFERS: PageDemands<()> = PageDemands::new();
 
 pub(super) fn reset() {
+    loans::reset();
     finder::reset();
     input::reset();
     messages::reset();
@@ -158,6 +161,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     }
     if let Err(e) = input::drain(m, idler, valid)
         .and_then(|()| messages::project(m, idler, lease, valid))
+        .and_then(|()| loans::project(m, idler, lease, valid))
         .and_then(|()| project_offers(m, idler, lease, valid))
         .and_then(|()| outgoing::project(m, idler, lease, valid))
         .and_then(|()| peace::project(m, idler, lease, valid))

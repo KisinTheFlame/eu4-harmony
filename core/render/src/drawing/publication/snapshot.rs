@@ -110,6 +110,7 @@ impl WarTaxesSnapshot {
 /// Published session sender, actor country, war taxes, and economy settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedPlayerState {
+    pub has_player: bool,
     pub ironman: bool,
     pub ai_preferences: Option<[u8; 0x44]>,
     pub session_sender: Tag,
@@ -133,6 +134,8 @@ impl PublishedPlayerState {
 /// Small shared summary of one country published in full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CountrySummary {
+    pub known_to_viewer: bool,
+    pub capital_position: Option<eu4_harmony_core_world::domain::dialogs::finder::Destination>,
     pub tag: Tag,
     pub overlord: Option<Tag>,
     pub capital: Option<ProvinceId>,
@@ -161,9 +164,11 @@ impl PublishedCountries {
         &self.active_order
     }
 
+    pub fn by_index(&self, index: i16) -> Option<&CountrySummary> {
+        self.summaries.binary_search_by_key(&index, |c| c.tag.index()).ok().map(|i| &self.summaries[i])
+    }
     pub fn find_by_tag(&self, tag: Tag) -> Option<&CountrySummary> {
-        let index = self.summaries.binary_search_by_key(&tag.index(), |c| c.tag.index()).ok()?;
-        self.summaries.get(index).filter(|c| c.tag == tag)
+        self.by_index(tag.index()).filter(|c| c.tag == tag)
     }
 
     pub fn contains_tag(&self, tag: Tag) -> bool {

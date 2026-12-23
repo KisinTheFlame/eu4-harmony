@@ -304,6 +304,14 @@ pub struct GuiPassGuard {
 
 impl GuiPassGuard {
     pub fn enter(m: &Memory, known_idler: Option<usize>) -> Self {
+        Self::begin(m, known_idler, false)
+    }
+
+    pub(in crate::drawing) fn frame(m: &Memory, idler: usize) -> Self {
+        Self::begin(m, Some(idler), true)
+    }
+
+    fn begin(m: &Memory, known_idler: Option<usize>, frame: bool) -> Self {
         let mut guard = Self { generation: None, _main: std::marker::PhantomData };
         if !uses_ordered_inputs() || !on_gui_thread() {
             return guard;
@@ -339,6 +347,14 @@ impl GuiPassGuard {
             if projected_idler != 0 {
                 if let Some(flags) = lease.publication().flags.as_ref() {
                     drawing::flags::install_published(projected_idler, flags);
+                }
+                // The lease and flags must precede window construction, and
+                // construction must precede both projection and GUI reuse.
+                if frame && known_idler == Some(projected_idler) {
+                    drawing::gui_queue::drain(m, projected_idler);
+                }
+                if generation != GENERATION.get() || lease.is_revoked() {
+                    return;
                 }
                 for (source, target) in PENDING_SELECTION.take() {
                     if source.same_context(&root) {

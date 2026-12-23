@@ -44,7 +44,7 @@ use eu4_harmony_core_native::{
             Tag,
         },
         gui::{classes, functions, window_gui},
-        GuiWindow,
+        GuiElement, GuiWindow,
     },
     points::{GameFunction, Point},
     speed_up,
@@ -172,6 +172,7 @@ pub(super) const TOP: usize = 0x12d8;
 const TOP_WINDOW: usize = 0x658;
 pub(super) const ROOT: usize = 0xa0;
 const PROHIBITED: usize = 0xdb;
+pub(super) const COUNTRY_VIEW_LOCKED: usize = 0x12eb;
 const OPEN: GameFunction<1> = GameFunction::at(0x8208a0);
 const BUTTON: GameFunction<3> = GameFunction::at(0x1548920);
 const TABS: [&CStr; 14] = [
@@ -228,6 +229,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1054a29, "48 8b 89 a0 00 00 00", "country page window").uses(&[ROOT]),
         Point::keep(0x1547e76, "80 b9 db 00 00 00 00", "window cannot slide open").uses(&[PROHIBITED]),
         Point::keep(0x820c64, "48 8b 8b d8 12 00 00 48 85 c9 74 12 48 8b 89 58 06 00 00", "country navigation top bar").uses(&[TOP, TOP_WINDOW]),
+        Point::keep(0x81669a, "88 91 eb 12 00 00", "country view lock byte").uses(&[COUNTRY_VIEW_LOCKED]),
+        Point::keep(0x816a13, "40 80 f6 01 40 0f b6 d6 48 8b c8 41 ff 90 80 00 00 00", "player shield follows country view lock").uses(&[GuiElement::ENABLE]),
         Point::method(classes::WINDOW, 0x78, BUTTON.rva(), "optional window button"),
         Point::keep(BUTTON, "4d 8b c8 49 c7 c0 ff ff ff ff 66 0f 1f 44 00 00", "look up a button without a placeholder"),
     ];
@@ -439,6 +442,7 @@ pub(super) fn invalidate_device() {
 
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
+    super::gui_queue::clear();
     let known_idler = pass::idler();
     scene::bindings::reset();
     topbar::invalidate();
@@ -538,12 +542,21 @@ pub(super) fn opened(idler: usize, index: Option<usize>) {
 }
 
 fn player() -> Option<Tag> {
-    let viewer = with_active_lease(|l| l.root().viewer).or_else(|| world_executor().active_context().map(|c| c.viewer));
+    if let Some(tag) = with_active_lease(|l| {
+        let p = l.publication();
+        p.root()
+            .viewer
+            .acting_country()
+            .filter(|&tag| p.countries().summaries().is_empty() || p.countries().find_by_tag(tag).is_some_and(|c| c.owned_provinces > 0))
+    }) {
+        return tag;
+    }
+    let viewer = world_executor().active_context().map(|c| c.viewer);
     #[cfg(test)]
     if viewer.is_none() {
         return Some(Tag(0));
     }
-    viewer.map(|v| v.acting_country().unwrap_or_else(|| v.seen_as()))
+    viewer.and_then(Viewer::acting_country)
 }
 
 fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
@@ -565,7 +578,7 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
 }
 
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
-    let _pass = GuiPassGuard::enter(m, Some(idler));
+    let _pass = GuiPassGuard::frame(m, idler);
     if !pass::projection_ready(idler) || !projection::lists(m, idler) {
         return Err("incomplete GUI projection".into());
     }
@@ -573,6 +586,7 @@ pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels
         return Ok(Panels::default());
     }
     let Some(player) = player() else {
+        let _ = close_country_pages(m, idler);
         reset_navigation();
         return Ok(Panels::default());
     };
@@ -782,11 +796,44 @@ pub(in crate::drawing) fn open_country_page(m: &Memory, idler: usize, page: Coun
     transition(m, idler, &p, Intent { player: nav.player, before, after, binding: nav.binding })
 }
 
+fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) -> Result<bool> {
+    let controls = controls(m, idler)?;
+    let was_open = controls.roots.selected.is_some() || m.u8(controls.roots.common + GuiWindow::OPEN)? != 0;
+    if !was_open {
+        return Ok(false);
+    }
+    let missions_open = controls.selection().selected() == Some(7) || (controls.roots.pages[7] != 0 && m.u8(controls.roots.pages[7] + GuiWindow::OPEN)? != 0);
+    let pass = widgets::WidgetPass::new(m, valid);
+    for &root in &controls.roots.pages {
+        if root != 0 {
+            pass.hide_root(root)?;
+            snap_page(&pass, root, m.u64(root + scene::HIDE)? as usize)?;
+        }
+    }
+    pass.window(controls.roots.common, false)?;
+    move_country_chat(&pass, idler, false)?;
+    let other = m.ptr(idler + 0x10e8)?;
+    if other != 0 {
+        GameFunction::<2>::at(0x1aa090).call(m, [other + 0x140, std::ptr::from_ref(&idler) as usize])?;
+    }
+    defer_native_pause_removal(HostWindowId::from_addr(controls.roots.common));
+    if missions_open {
+        internal::leave_missions(m, idler);
+    }
+    reset_navigation();
+    pass::invalidate_projection();
+    staged::bump_gui_reuse_epoch();
+    Ok(true)
+}
+
 pub fn close_country_pages(m: &Memory, idler: usize) -> Result<bool> {
     if idler == 0 || m.ptr(idler + COMMON)? == 0 {
         return Ok(false);
     }
     let _pass = GuiPassGuard::enter(m, Some(idler));
+    if player().is_none() {
+        return close_open_country_roots(m, idler, &uses_ordered_inputs);
+    }
     let p = navigation_scene(m, idler)?;
     let nav = &p.navigation;
     let mut before = displayed_selection(m, idler)?;
@@ -795,6 +842,46 @@ pub fn close_country_pages(m: &Memory, idler: usize) -> Result<bool> {
     }
     before.open = true;
     transition(m, idler, &p, Intent { player: nav.player, before, after: Selection { open: false, ..before }, binding: nav.binding })?;
+    Ok(true)
+}
+
+pub(in crate::drawing) fn sync_country_view_lock(m: &Memory, idler: usize, locked: bool, valid: &dyn Fn() -> bool) -> Result<bool> {
+    if idler == 0 {
+        return Ok(false);
+    }
+    if locked {
+        let _ = close_country_pages(m, idler);
+        if previous().is_some() {
+            reset_navigation();
+        }
+    }
+    if m.u8(idler + COUNTRY_VIEW_LOCKED)? != u8::from(locked) {
+        m.write(idler + COUNTRY_VIEW_LOCKED, &[u8::from(locked)])?;
+        staged::bump_gui_reuse_epoch();
+    }
+    let pass = widgets::WidgetPass::new(m, valid);
+    let Ok(controls) = controls(m, idler) else {
+        let top = m.ptr(idler + TOP)?;
+        if top != 0 {
+            let topbar = m.ptr(top + TOP_WINDOW)?;
+            let shield = find_button_direct(m, topbar, c"player_shield")?;
+            if shield != 0 && m.vslot(shield, GuiElement::ENABLE)? != 0 {
+                pass.enabled(widgets::Button(shield), !locked)?;
+            }
+        }
+        if pass.changed.get() {
+            staged::bump_gui_reuse_epoch();
+        }
+        return Ok(false);
+    };
+    for button in controls.roots.tabs[..12].iter().copied().chain([controls.shield]) {
+        if button != 0 && m.vslot(button, GuiElement::ENABLE)? != 0 {
+            pass.enabled(widgets::Button(button), !locked)?;
+        }
+    }
+    if pass.changed.get() {
+        staged::bump_gui_reuse_epoch();
+    }
     Ok(true)
 }
 

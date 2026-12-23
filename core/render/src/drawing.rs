@@ -28,6 +28,7 @@ mod deferred;
 mod flags;
 mod glyphs;
 mod gui;
+mod gui_queue;
 mod icons;
 pub mod interaction;
 mod map;
@@ -411,6 +412,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(crossings::points())
     .chain(parallel::points())
     .chain(deferred::points())
+    .chain(gui_queue::points())
     .chain(flags::points())
     .chain(sim_loop::points())
     .chain(publication::points())
@@ -1465,7 +1467,7 @@ pub fn begin_manual_save() {
     let depth = SAVE_DEPTH.get();
     SAVE_DEPTH.set(depth + 1);
     if depth == 0 && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
-        let hold = PRESENTATION.with_main_presentation_suspended(true, || WORLD_EXECUTOR.begin_manual_save());
+        let hold = PRESENTATION.with_main_presentation_suspended(true, || WORLD_EXECUTOR.suspend_dispatch());
         SAVE_HOLD.set(Some(hold));
     }
 }

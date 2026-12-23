@@ -173,7 +173,9 @@ pub(super) fn sync_published_frame(m: &Memory, idler: usize, executor: &super::p
         return;
     }
     let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
-    if (current().is_none_or(|f| f.data.source != Some(source)) || super::scene::has_pending_floating_text()) && prepare_published_frame(m, idler).is_none() {
+    if (current().is_none_or(|f| f.data.source != Some(source)) || super::scene::has_pending_floating_text() || super::gui_queue::needs_gui_pass())
+        && prepare_published_frame(m, idler).is_none()
+    {
         return;
     }
     if current().is_some() {

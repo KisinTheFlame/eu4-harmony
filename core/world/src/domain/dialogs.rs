@@ -8,6 +8,8 @@ use eu4_harmony_core_native::{
 };
 
 pub mod finder;
+pub mod loans;
+pub use loans::{LoanAction, LoanKey, LoanState};
 pub mod goto;
 mod hover;
 mod offers;
@@ -20,6 +22,7 @@ pub use offers::{Check, Decision, Offer, OfferId, Rule};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
+    Loans(Box<[LoanKey]>),
     GoTo(goto::Request),
     Action(outgoing::Action),
     Wars,
@@ -34,6 +37,7 @@ pub enum Query {
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) | Self::Action(_) => 0,
             Self::Find { input, .. } => len(input),
             Self::Offers(keys) => size_of_val(keys.as_ref()),
@@ -47,6 +51,7 @@ impl Query {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
+    Loans(Box<[LoanState]>),
     GoTo(goto::Navigation),
     Action(outgoing::Verdict),
     Wars(Box<[war::Shield]>),
@@ -61,6 +66,7 @@ pub enum Snapshot {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) => 0,
             Self::Action(value) => value.variable_bytes(),
             Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.name)).sum::<usize>(),
@@ -90,6 +96,7 @@ fn country_name(m: &Memory, ctx: &World, tag: Tag) -> GResult<GameText> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Loan { loan_id: u64, action: LoanAction },
     StopImproving { target: Tag },
     RenameUnit(rename::UnitChange),
     Confirm(outgoing::Action, Option<GameText>),
@@ -101,6 +108,7 @@ pub enum Command {
 
 pub fn points() -> Vec<Point> {
     let mut points = offers::points();
+    points.extend(loans::points());
     points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
     points.push(hover::RANK_TEXT.point());
@@ -113,6 +121,7 @@ pub fn points() -> Vec<Point> {
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
+        Query::Loans(keys) => loans::read(m, ctx, keys).map(Snapshot::Loans),
         Query::GoTo(request) => goto::read(m, ctx, *request).map(Snapshot::GoTo),
         Query::Action(key) => outgoing::evaluate(m, ctx, *key),
         Query::Wars => war::shields(m, ctx),
@@ -128,6 +137,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
+        Command::Loan { loan_id, action } => loans::build(m, ctx, actor, *loan_id, *action),
         Command::StopImproving { target } => goto::stop(m, ctx, actor, *target),
         Command::RenameUnit(change) => change.build(m, ctx, actor),
         Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),

@@ -398,6 +398,9 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[SDL_AUDIO_DEVICE_SLOTS, SDL_AUDIO_DEVICES]),
         Point::keep(0x17414b0, "48 8b 8b f0 00 00 00 48 83 c4 20 5b e9 6f 45 01 00", "SDL audio device mixer_lock acquire")
             .uses(&[SDL_AUDIO_DEVICE_MIXER_LOCK]),
+        Point::replace_hook(REFRESH_TABS, "48 89 5c 24 08 48 89 74 24 10", "Refresh country tabs", &TABS),
+        Point::replace_hook(0x139bff0, "40 53 48 83 ec 20 48 8b d9 48 8b 49 10", "Refresh a changed province owner", &OWNER_CHANGE),
+        Point::replace_hook(0xe428b0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Show a country message", &COUNTRY_MESSAGE),
         Point::replace_hook(ANIM_DESTROYED, "48 85 c9 0f 84 9d 00 00 00 53 48 83 ec 20", "an animation instance destroyed", &ANIM_DESTROYED_HOOK),
         Point::replace_hook(ANIM_UPDATED_NOW, "48 85 c9 0f 84 5b 21 00 00 48 89 4c 24 08", "an animation instance updated immediately", &ANIM_UPDATED_NOW_HOOK),
         Point::replace_hook(PARTICLE_DESTROYED, "48 85 c9 0f 84 a6 00 00 00 53 48 83 ec 20", "a particle instance destroyed", &PARTICLE_DESTROYED_HOOK),
@@ -425,8 +428,44 @@ pub(super) fn guarded_rvas() -> Vec<u32> {
         .iter()
         .map(|&(rva, _, _, _)| rva as u32)
         .chain([CLOSE_PANELS.rva() as u32, OPEN_VIEW.rva() as u32, TOGGLE_VIEW.rva() as u32])
+        .chain([REFRESH_TABS as u32, 0xe428b0, 0x139bff0])
         .chain([PLACE_RESET as u32, UNIT_DESTROYED as u32, ANIM_DESTROYED as u32, ANIM_UPDATED_NOW as u32, PARTICLE_DESTROYED as u32, PARTICLE_STOPPED as u32])
         .collect()
+}
+
+replace_hook! {
+    TABS(_ctx) => {
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            return Replace::Return;
+        }
+        crossing(eu4_harmony_core_native::hooked_memory().at(REFRESH_TABS));
+        Replace::Original
+    }
+}
+replace_hook! {
+    OWNER_CHANGE(_ctx) => {
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+replace_hook! {
+    COUNTRY_MESSAGE(ctx) => {
+        if !on_sim_work() {
+            return Replace::Original;
+        }
+        let m = eu4_harmony_core_native::hooked_memory();
+        if !super::panels::uses_ordered_inputs() {
+            crossing(m.at(0xe428b0usize));
+            return Replace::Original;
+        }
+        if let Err(e) = super::gui_queue::country_message(&m, ctx.rcx, ctx.rdx, ctx.r8 as u8, ctx.r9) {
+            log_once!("drawing: country message unavailable: {e}");
+        }
+        Replace::Return
+    }
 }
 
 /// A government reform command can refresh the tabs without changing pages.
@@ -437,13 +476,13 @@ const REFRESH_TABS: usize = 0x8217d0;
 /// late day reaches"): the RVA, its first bytes, what it is, the arguments it
 /// reads.
 const CROSSINGS_AT: [(usize, &str, &str, u32); 13] = [
-    (REFRESH_TABS, "48 89 5c 24 08 48 89 74 24 10", "refresh the country view tabs", 1),
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
     (0xded0f0, "48 89 5c 24 18", "the new age's window", 1),
     (0xde6300, "48 89 5c 24 10", "a combat's result drawn into a texture", 2),
-    (0xe428b0, "48 89 5c 24 08", "a country's window to the player", 4),
+    (0x11bc630, "48 89 5c 24 10", "Bank repayment window", 5),
+    (0x11bcdc0, "48 89 5c 24 10", "Country repayment window", 5),
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
     (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),

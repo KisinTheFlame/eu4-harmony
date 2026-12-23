@@ -824,6 +824,8 @@ pub mod functions {
     /// The accept method ([`super::GuiDialog::ACCEPT`]) of a diplomacy dialog
     /// about a diplomatic action: it sends the action's answer.
     pub const ACTION_DIALOG_ACCEPT: usize = 0x1066a40;
+    pub const SET_FIRST_SHIELD: GameFunction<5> = GameFunction::at(0x10a21e0);
+    pub const SET_SECOND_SHIELD: GameFunction<5> = GameFunction::at(0x10a24d0);
     /// Adds months to a date: `(&date, months)`.
     pub const ADD_MONTHS: GameFunction<2> = GameFunction::at(0x14c8030);
     /// Takes a listener off a signal: `(signal, wrapper)`.
@@ -1114,6 +1116,8 @@ pub fn points() -> Vec<Point> {
         .uses(&[DiplomacyDialog::ACTION, DiplomaticAction::STATE]),
         // Adding months (docs/game/day/dates.md), which the offers do as it
         // does: a year for each twelve, then the rest through the months.
+        Point::keep(SET_FIRST_SHIELD, "48 89 5c 24 18 48 89 54 24 10 55 57", "First pop-up shield"),
+        Point::keep(SET_SECOND_SHIELD, "48 89 5c 24 18 48 89 54 24 10 55 57", "Second pop-up shield"),
         Point::keep(ADD_MONTHS, "85 d2 0f 84 e4 00 00 00 48 89 74 24 20 57 48 83 ec 20 8b fa 48 89 5c 24 30 b8 ab aa aa 2a", "adding months"),
         // A dialog's description: its text box, by name, and the text.
         Point::keep(0x10a286fusize, "48 8b 01 48 8b da 48 8d 15 84 31 bc 00 ff 90 98 00 00 00 48 8b f0 48 8d b8 70 01 00 00", "dialog description")

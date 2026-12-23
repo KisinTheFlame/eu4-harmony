@@ -172,12 +172,32 @@ pub(super) fn relations(m: &Memory, ctx: &game::World, active: &[Tag], provinces
     Ok(TargetRelationsSnapshot { target, entries })
 }
 
-fn country_summary(m: &Memory, ctx: &game::World, tag: Tag) -> game::GResult<CountrySummary> {
+const HAS_PLAYER: usize = 0x7484;
+fn known_to_viewer(m: &Memory, viewer: Option<Country>, tag: Tag, capital: Option<game::Province>) -> game::GResult<bool> {
+    let Some(viewer) = viewer.filter(|_| tag.normal()) else { return Ok(false) };
+    if let Some(record) = viewer.relations().get(m, tag.index() as usize, 32768)? {
+        if let Some(d) = record.diplomacy(m)? {
+            let other = record.other(m)?.index();
+            let base = m.ptr(d.addr() + 0x38)?;
+            if other >= 0 && base != 0 && m.i32(base + other as usize * 24 + 0x14)? > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    match capital {
+        Some(p) => domain::discovered(m, p, viewer.tag(m)?),
+        None => Ok(false),
+    }
+}
+fn country_summary(m: &Memory, ctx: &game::World, tag: Tag, has_player: bool, viewer: Option<Country>) -> game::GResult<CountrySummary> {
     let c = game::country(m, ctx, tag)?;
+    let capital = c.capital(m)?;
     Ok(CountrySummary {
+        known_to_viewer: !has_player || known_to_viewer(m, viewer, tag, capital)?,
+        capital_position: if has_player { None } else { capital.map(|p| domain::dialogs::finder::position(m, ctx, p)).transpose()?.flatten() },
         tag,
         overlord: Some(c.overlord(m)?).filter(|t| t.valid()),
-        capital: c.capital(m)?.map(|p| p.id(m)).transpose()?.and_then(|id| u32::try_from(id).ok()).and_then(ProvinceId::new),
+        capital: capital.map(|p| p.id(m)).transpose()?.and_then(|id| u32::try_from(id).ok()).and_then(ProvinceId::new),
         owned_provinces: c.owned_count(m)?.max(0) as u32,
         prestige_milli: c.prestige(m)?,
         treasury_milli: i64::from(c.treasury(m)?),
@@ -414,7 +434,9 @@ pub(super) fn populate_publication(
     places.dt = dt;
     places.stepped = map.stepped;
     builder.set_visuals(flags, map.arrows)?;
+    let has_player = m.u8(ctx.world.addr() + HAS_PLAYER).map_err(|_| DemandWriteError::WorldRead)? != 0;
     builder.set_player(PublishedPlayerState {
+        has_player,
         ironman: ctx.world.ironman(m).map_err(|_| DemandWriteError::WorldRead)?,
         ai_preferences,
         map_units: map.units,
@@ -427,7 +449,9 @@ pub(super) fn populate_publication(
     })?;
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
     let mut failed = false;
-    let summaries = tags.into_iter().map_while(|tag| country_summary(m, ctx, tag).map_err(|_| failed = true).ok());
+    let summaries = tags
+        .into_iter()
+        .map_while(|tag| country_summary(m, ctx, tag, has_player, displayed.filter(|_| viewer.seen_as().normal())).map_err(|_| failed = true).ok());
     builder.fill_countries(summaries, active_order.iter().copied())?;
     if failed {
         return Err(DemandWriteError::WorldRead);

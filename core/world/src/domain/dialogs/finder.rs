@@ -30,7 +30,7 @@ impl Results {
     }
 }
 
-pub(super) fn position(m: &Memory, ctx: &World, p: Province) -> GResult<Option<Destination>> {
+pub fn position(m: &Memory, ctx: &World, p: Province) -> GResult<Option<Destination>> {
     if domain::visibility(m, p, ctx.player.acting())? == ProvinceVisibility::TerraIncognita {
         return Ok(None);
     }

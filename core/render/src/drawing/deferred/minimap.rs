@@ -37,7 +37,7 @@ pub(super) enum Request {
 }
 
 impl Request {
-    fn enqueue(self, queue: &DeferredLog<Deferred>) {
+    pub(super) fn enqueue(self, queue: &DeferredLog<Deferred>) {
         queue.push_if_absent(Deferred::Minimap(self), |d| matches!(d, Deferred::Minimap(other) if *other == self));
     }
 }
