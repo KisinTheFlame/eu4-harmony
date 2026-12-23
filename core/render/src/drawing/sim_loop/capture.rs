@@ -189,10 +189,19 @@ fn known_to_viewer(m: &Memory, viewer: Option<Country>, tag: Tag, capital: Optio
         None => Ok(false),
     }
 }
+pub(super) const IS_INTERESTING_COUNTRY: GameFunction<2> = GameFunction::at(0x84c080);
+pub(super) const INTEREST: usize = 0x70;
 fn country_summary(m: &Memory, ctx: &game::World, tag: Tag, has_player: bool, viewer: Option<Country>) -> game::GResult<CountrySummary> {
     let c = game::country(m, ctx, tag)?;
     let capital = c.capital(m)?;
+    let interesting_to_viewer = if let Some(viewer) = viewer {
+        let interest = m.ptr(viewer.addr() + INTEREST)?;
+        interest != 0 && IS_INTERESTING_COUNTRY.call(m, [interest, tag.0 as usize])? as u8 != 0
+    } else {
+        false
+    };
     Ok(CountrySummary {
+        interesting_to_viewer,
         known_to_viewer: !has_player || known_to_viewer(m, viewer, tag, capital)?,
         capital_position: if has_player { None } else { capital.map(|p| domain::dialogs::finder::position(m, ctx, p)).transpose()?.flatten() },
         tag,

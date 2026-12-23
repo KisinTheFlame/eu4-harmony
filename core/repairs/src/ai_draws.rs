@@ -28,8 +28,7 @@ use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-/// The generator's step, `(generator) -> u32`, the next tempered number.
-const STEP: usize = 0x14c71b0;
+use eu4_harmony_core_native::objects::campaign::functions::STEP_RNG as STEP;
 /// The AI's phase of the day, on the main thread: it runs the stage.
 const AI_PHASE: usize = 0x75b4b0;
 /// An AI country's task, `(AI)`: the country's tag at `+0x20` of its AI.

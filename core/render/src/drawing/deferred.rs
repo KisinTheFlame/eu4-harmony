@@ -403,8 +403,8 @@ pub(super) fn points() -> Vec<Point> {
             &ORIGINAL_SHOW_EVENT,
         ),
         Point::keep(0x828c20, "48 8b 05 51 72 b1 01 80 b8 e0 74 00 00 00 74 30", "show event world active guard").uses(&[WORLD, WORLD_MESSAGES_ACTIVE]),
-        Point::keep(0x10b9eeb, "48 8b 3d 86 5f 28 01 40 38 b7 84 74 00 00 0f 84 fe 00 00 00", "event window open guard")
-            .uses(&[WORLD, WORLD_EVENT_WINDOW_OPEN]),
+        Point::keep(0x10b9ef2, "40 38 b7 84 74 00 00 0f 84 fe 00 00 00", "event window open guard")
+            .uses(&[WORLD_EVENT_WINDOW_OPEN]),
     ];
     points.extend(minimap::points());
     points.extend(mode::points());
@@ -580,7 +580,7 @@ const SAVE_DIALOG_HIDE: usize = 0x90;
 /// `0x9b210`.
 const MESSAGE_DISPATCH: usize = 0x8c07b0;
 type MessageDispatch = unsafe extern "C" fn(usize, usize, usize);
-static ORIGINAL_MESSAGE_DISPATCH: Function<MessageDispatch> = Function::new();
+pub(super) static ORIGINAL_MESSAGE_DISPATCH: Function<MessageDispatch> = Function::new();
 const MESSAGE_SETTINGS_LOOKUP: usize = 0x8c1d60;
 const MESSAGE_MOVE_CTOR: usize = 0x1af350;
 pub(super) const MESSAGE_ACTION_CLONE: usize = 0x8d2e20;
@@ -591,11 +591,11 @@ const WORLD_OBSERVER_STATE: usize = 0x1e66;
 const WORLD_OBSERVER_MODE: u8 = 7;
 const WORLD_MESSAGES_ACTIVE: usize = 0x74e0;
 const MESSAGE_HANDLER_ENABLED: usize = 0x48;
-const MESSAGE_SETTINGS_MAP: usize = 0x10;
-const MESSAGE_SETTINGS_LOG: usize = 0x11;
-const MESSAGE_SETTINGS_POPUP: usize = 0x12;
-const MESSAGE_SETTINGS_PAUSE: usize = 0x13;
-const MESSAGE_SETTINGS_ICON: usize = 0x14;
+pub(super) const MESSAGE_SETTINGS_MAP: usize = 0x10;
+pub(super) const MESSAGE_SETTINGS_LOG: usize = 0x11;
+pub(super) const MESSAGE_SETTINGS_POPUP: usize = 0x12;
+pub(super) const MESSAGE_SETTINGS_PAUSE: usize = 0x13;
+pub(super) const MESSAGE_SETTINGS_ICON: usize = 0x14;
 const MESSAGE_LIST_OFFSET: usize = 0x10;
 const MESSAGE_STRING_OFFSET: usize = 0x60;
 const MESSAGE_SIZE: usize = 0x90;
@@ -622,7 +622,7 @@ struct RawMessageStorage {
 /// `DeferredMessage` by value through [`DeferredLog`] never reasserts
 /// `noalias` unique provenance over MSVC `std::function`'s self-referential
 /// small-buffer pointer at `action + 0x38`.
-struct DeferredMessage {
+pub(super) struct DeferredMessage {
     storage: std::ptr::NonNull<RawMessageStorage>,
     msg_consumed: bool,
     destroy_msg: fn(usize),
@@ -641,7 +641,7 @@ impl DeferredMessage {
     /// `init` must leave `storage.msg` and `storage.action` in a state valid to
     /// pass to `destroy_msg` / `destroy_action` (and, for `msg`, to replay into
     /// `ORIGINAL_MESSAGE_DISPATCH`).
-    unsafe fn new_pinned(init: impl FnOnce(usize, usize), destroy_msg: fn(usize), destroy_action: fn(usize)) -> Self {
+    pub(super) unsafe fn new_pinned(init: impl FnOnce(usize, usize), destroy_msg: fn(usize), destroy_action: fn(usize)) -> Self {
         let raw = Box::into_raw(Box::new(RawMessageStorage { msg: [0; MESSAGE_SIZE], action: [0; ACTION_SIZE] }));
         let storage = unsafe { std::ptr::NonNull::new_unchecked(raw) };
         let (msg_ptr, action_ptr) = Self::field_ptrs(storage);
@@ -656,7 +656,10 @@ impl DeferredMessage {
         (msg_ptr, action_ptr)
     }
 
-    fn take_for_dispatch(&mut self) -> (usize, usize) {
+    pub(super) fn borrowed_parts(&self) -> (usize, usize) {
+        Self::field_ptrs(self.storage)
+    }
+    pub(super) fn take_for_dispatch(&mut self) -> (usize, usize) {
         self.msg_consumed = true;
         Self::field_ptrs(self.storage)
     }
@@ -673,7 +676,7 @@ impl Drop for DeferredMessage {
     }
 }
 
-fn destroy_game_message(msg_ptr: usize) {
+pub(super) fn destroy_game_message(msg_ptr: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
     let destroy_string: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(game_string::DESTROY_AT.rva())) };
     let destroy_list: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(MESSAGE_LIST_DESTROY)) };
@@ -704,7 +707,7 @@ struct RawEventScopeStorage {
 /// `PREV` at `+0x20`) pointing into the storage itself; moving a `Box` by value
 /// through [`DeferredLog`] would assert `noalias` unique provenance over
 /// those self-pointers.
-struct DeferredEventScope {
+pub(super) struct DeferredEventScope {
     storage: std::ptr::NonNull<RawEventScopeStorage>,
     destroy: fn(usize),
 }
@@ -720,7 +723,7 @@ impl DeferredEventScope {
     /// # Safety
     /// `init` must leave `storage.scope` in a valid state for `destroy` (and
     /// for reading as the `scope` parameter of `CInGameIdler::ShowEvent`).
-    unsafe fn new_pinned(init: impl FnOnce(usize), destroy: fn(usize)) -> Self {
+    pub(super) unsafe fn new_pinned(init: impl FnOnce(usize), destroy: fn(usize)) -> Self {
         let raw = Box::into_raw(Box::new(RawEventScopeStorage { scope: [0; scope::SIZE] }));
         let storage = unsafe { std::ptr::NonNull::new_unchecked(raw) };
         init(Self::raw_ptr(storage));
@@ -733,7 +736,7 @@ impl DeferredEventScope {
         ptr as usize
     }
 
-    fn scope_ptr(&self) -> usize {
+    pub(super) fn scope_ptr(&self) -> usize {
         Self::raw_ptr(self.storage)
     }
 }
@@ -818,7 +821,7 @@ pub(super) fn logged() -> u64 {
 /// Whether at least one simulation-deferred event (`0x828c00`) is waiting to
 /// open a `CEventWindow` on the OS main thread at frame preparation.
 pub(super) fn has_deferred_events() -> bool {
-    DEFERRED.has_open_events()
+    DEFERRED.has_open_events() || super::gui_queue::events::waiting()
 }
 
 /// Mesh frees stay deferred during main-thread replay while drawing is active.
@@ -1004,6 +1007,7 @@ fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -
     {
         return false;
     }
+    super::gui_queue::effects::map_mode();
     map_queue().push(Deferred::MapMode { idler, mode, first: first & 0xff, second: second & 0xff });
     true
 }
@@ -1169,6 +1173,9 @@ fn message_defer_interface(m: &Memory, handler: usize, msg_ptr: usize) -> Option
 #[called_by_game]
 unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr: usize) {
     if deferring() && handler != 0 && msg_ptr != 0 && action_ptr != 0 {
+        if super::panels::uses_ordered_inputs() {
+            return super::gui_queue::messages::dispatch(handler, msg_ptr, action_ptr);
+        }
         let m = eu4_harmony_core_native::hooked_memory();
         if let Some(interface) = message_defer_interface(&m, handler, msg_ptr) {
             let move_msg: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(MESSAGE_MOVE_CTOR)) };
@@ -1214,7 +1221,13 @@ unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pendin
                     destroy_game_scope,
                 )
             };
-            defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
+            if super::panels::uses_ordered_inputs() {
+                if let Err(error) = super::gui_queue::events::queue(&m, event, owned_scope, pending_id, opens_window) {
+                    log_once!("drawing: event window unavailable: {error}");
+                }
+            } else {
+                defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
+            }
             return;
         }
     }

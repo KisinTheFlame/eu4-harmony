@@ -83,6 +83,48 @@ impl EventClaim {
         super::tracking::observe_event_choice(self, pending, send)
     }
 
+    /// Recheck the pending record after earlier player orders have reached
+    /// the session. The window already chose the first visible option.
+    pub fn expire(
+        self,
+        m: &Memory,
+        ctx: &World,
+        session: GameSession,
+        event: eu4_harmony_core_native::objects::Event,
+        option: EventOptionIndex,
+    ) -> GResult<()> {
+        let key = *self.0.as_deref().expect("live claim");
+        let Some(actor) = ctx.player.acting().filter(|tag| tag.normal()) else { return Ok(()) };
+        if key.world != ctx.world || key.pending.get() <= 0 {
+            return Ok(());
+        }
+        let data = ctx.world.pending_events(m)?;
+        if data == 0 {
+            return Ok(());
+        }
+        for index in 0..containers::bounded(ctx.world.pending_event_count(m)?, 10000)? {
+            let Some(record) = PendingEvent::from_addr(data + index * PendingEvent::SIZE) else { break };
+            if record.id(m)? != key.pending.get() {
+                continue;
+            }
+            let scope = record.scope(m)?;
+            if scope == 0 || record.event(m)? != Some(event) || ctx.world.date(m)? <= record.deadline(m)? || scope_actor(m, ctx, scope)? != actor {
+                return Ok(());
+            }
+            return self.observe_choice(|| {
+                let storage = CommandStorage::allocate(m, COMMAND_SIZE).map_err(|e| e.message)?;
+                let raw = MAKE_OPTION.call(m, [storage.raw, event.addr(), scope, option.0 as usize, key.pending.get() as u32 as usize])?;
+                let mut command = storage.constructed(raw).map_err(|e| e.message)?;
+                let result = super::tracking::SESSION_POST_RAW.call(m, [session.addr(), raw])?;
+                if result as u8 != 0 {
+                    command.raw = 0;
+                }
+                Ok(result)
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn post_command(self, m: &Memory, session: GameSession, command: NativeCommand<'_>) -> GResult<PostedEventAnswer> {
         match post_session_command(m, session, command)? {
             CommandSubmission::Posted(ticket) => Ok(PostedEventAnswer { ticket, claim: self }),
@@ -431,5 +473,37 @@ mod tests {
         scope.set(COUNTRY, &FRA.0.to_le_bytes());
         record.set(PendingEvent::DEADLINE, &6i32.to_le_bytes());
         assert!(answer(22, 1).construct(m, &ctx).is_err());
+
+        // A refused automatic answer releases both the native object and
+        // its claim. Neither the deadline itself nor a stale actor may post.
+        static AUTOMATIC: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn refuse(_: usize, raw: usize) -> usize {
+            let command = unsafe { &*(raw as *const [usize; COMMAND_SIZE / 8]) };
+            AUTOMATIC.store(command[2], Ordering::SeqCst);
+            0
+        }
+        image.function(super::super::tracking::SESSION_POST_RAW.rva(), refuse as *const ());
+        let expire = |index| {
+            EventClaim::reserve(ctx.world, QuestionId::new(22)).unwrap().expire(
+                m,
+                &ctx,
+                session,
+                Event::from_addr(event.at()).unwrap(),
+                EventOptionIndex(index),
+            )
+        };
+        world.set(NativeWorld::DATE, &6i32.to_le_bytes());
+        expire(1).unwrap();
+        world.set(NativeWorld::DATE, &7i32.to_le_bytes());
+        scope.set(COUNTRY, &HAB.0.to_le_bytes());
+        expire(1).unwrap();
+        assert_eq!(AUTOMATIC.load(Ordering::SeqCst), 0);
+        scope.set(COUNTRY, &FRA.0.to_le_bytes());
+        let before = DESTROYED.load(Ordering::SeqCst);
+        for index in [1, u32::MAX] {
+            assert!(expire(index).is_err());
+            assert_eq!(AUTOMATIC.load(Ordering::SeqCst), index as usize);
+        }
+        assert_eq!(DESTROYED.load(Ordering::SeqCst), before + 2);
     }
 }

@@ -418,6 +418,10 @@ thread_local! {
 // Only the combat close carries this scope. Other native callers still
 // own their usual sequence. Consume it before GUI setters can reenter.
 replace_hook! {CLOSE_COMBAT_PANELS(ctx)=>{
+    if crate::drawing::gui_queue::effects::close_map(&hooked_memory()){
+        ctx.rax=0;
+        return Replace::Return;
+    }
     if COMBAT_DISMISSAL.get() != Some(ctx.rcx) {
         return Replace::Original;
     }

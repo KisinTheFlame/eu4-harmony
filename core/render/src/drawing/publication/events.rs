@@ -67,9 +67,31 @@ impl std::hash::Hash for EconomySliderWriteback {
     }
 }
 
+use crate::drawing::panels::HostWindowId;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageGuiEffect {
+    CloseMapViews,
+    DismissPanelDialog,
+    CloseSiegeView,
+    Selection(SelectionTarget),
+    LookAt { x: i32, y: i32 },
+    OpenCountryPage(CountryPageIndex),
+    ToggleMechanic(eu4_harmony_core_world::domain::mechanics::Window),
+    Navigate(eu4_harmony_core_world::domain::dialogs::goto::Navigation),
+}
+
 /// Ordered simulation-to-GUI writeback and navigation notifications.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WritebackKind {
+    MessageAction {
+        close_window: Option<HostWindowId>,
+        effects: Box<[MessageGuiEffect]>,
+    },
+    HeirNameSample {
+        window: HostWindowId,
+        name: GameText,
+    },
+    MessageSettingsSaved,
     ConsoleOutput {
         succeeded: bool,
         text: GameText,
@@ -111,6 +133,9 @@ pub enum WritebackKind {
 impl WritebackKind {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::MessageAction { effects, .. } => size_of_val(&**effects),
+            Self::HeirNameSample { name, .. } => name.byte_len(),
+            Self::MessageSettingsSaved => 0,
             Self::ConsoleOutput { text, piped, .. } => text.byte_len() + piped.as_ref().map_or(0, GameText::byte_len),
             Self::MissionCancelPrompt(prompt) => prompt.variable_bytes(),
             Self::AutoTransportPrompt { prompt, .. } => prompt.variable_bytes(),

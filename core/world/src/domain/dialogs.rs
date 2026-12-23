@@ -9,6 +9,7 @@ use eu4_harmony_core_native::{
 
 pub mod finder;
 pub mod loans;
+pub mod names;
 pub use loans::{LoanAction, LoanKey, LoanState};
 pub mod goto;
 mod hover;
@@ -102,6 +103,7 @@ pub enum Command {
     Confirm(outgoing::Action, Option<GameText>),
     RenameSubunit(rename::Subunit),
     Rename(rename::Rename),
+    Name(names::Rename),
     Answer { offer: OfferId, accept: bool, automatic: bool },
     Send(peace::Draft),
 }
@@ -114,6 +116,7 @@ pub fn points() -> Vec<Point> {
     points.push(hover::RANK_TEXT.point());
     points.extend(outgoing::points());
     points.extend(rename::points());
+    points.extend(names::points());
     points.extend(peace::points());
     points.extend(war::points());
     points
@@ -142,6 +145,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         Command::RenameUnit(change) => change.build(m, ctx, actor),
         Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),
         Command::Rename(change) => change.build(m, ctx, actor),
+        Command::Name(change) => change.build(m, ctx, actor),
         Command::RenameSubunit(change) => change.build(m, ctx, actor),
         Command::Answer { offer, accept, automatic } => offers::answer(m, ctx, actor, *offer, *accept, *automatic).ok().flatten(),
         Command::Send(draft) => peace::send(m, ctx, draft),

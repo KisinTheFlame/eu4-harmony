@@ -17,6 +17,12 @@ pub(super) fn take_writebacks() -> Vec<SimulationWriteback> {
 }
 
 pub(in crate::drawing) fn queue_selection(target: SelectionTarget) {
+    if crate::drawing::gui_queue::effects::record(MessageGuiEffect::Selection(target)) {
+        if let Some(root) = WORLD_EXECUTOR.active_context().map(|c| c.root()) {
+            selection::writeback(root, target);
+        }
+        return;
+    }
     let mut slot = SIM_WRITEBACK_SINK.lock().unwrap();
     let Some(sink) = slot.as_mut() else { return };
     // At capacity a replacement can supersede earlier selections in this task.

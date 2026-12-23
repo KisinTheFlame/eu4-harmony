@@ -5,7 +5,7 @@ pub(super) use capture::populate_build;
 use capture::*;
 
 mod commands;
-mod selection;
+pub(super) mod selection;
 pub(super) use selection::with_scoped_native_selection;
 mod writeback;
 #[cfg(test)]
@@ -486,10 +486,21 @@ pub(super) fn initial_scene(m: &Memory) -> eu4_harmony_core_base::Result<Publica
     Ok(p)
 }
 
+fn expire_events(m: &Memory, session: Session) {
+    if on_sim() && super::panels::uses_ordered_inputs() && WORLD_EXECUTOR.ordered_inputs_drained() {
+        if let Some(native) = GameSession::from_addr(session.session) {
+            if let Err(error) = super::gui_queue::events::expire(m, session.world, native) {
+                log_once!("drawing: cannot answer an expired question: {error}");
+            }
+        }
+    }
+}
+
 fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>) -> SimulationCompletion {
     let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
+    expire_events(m, session);
     run_session_update(m, session);
     let mut completion =
         SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
@@ -521,6 +532,7 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
             });
         }
     }
+    expire_events(m, session);
     if check_session
         && GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
         && (!paused() || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)))
@@ -541,6 +553,7 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
 }
 
 pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion {
+    super::gui_queue::stored::drain();
     // A day can change the selection before the session processes its commands.
     let collecting = match &work {
         SimulationWork::OrderedInputs(batch) => {
@@ -660,6 +673,8 @@ pub(super) fn points() -> Vec<Point> {
             "tutorial chapter pause check",
         )
         .uses(&[TUTORIAL, CHAPTER, CHAPTERS, CHAPTER_UNLOCK]),
+        Point::keep(IS_INTERESTING_COUNTRY, "48 c1 ea 20 44 0f bf c2 48 8b 51 08 48 8b ca", "Test interest in a country"),
+        Point::keep(0x1240e87, "4c 8b 48 70", "Country interest list").uses(&[INTEREST]),
         Point::keep(DELAY, "48 89 5c 24 10 48 89 6c 24 18 57 41 56 41 57", "compare other players' dates with the delay limit"),
         Point::keep(0x1432d19, "33 d2 8b 0d 17 cf f0 00 e8 3a 13 40 ff", "speed indicator peer delay check").uses(&[RESUME_LIMIT]),
         Point::keep(0x1432d7c, "33 d2 8b 0d 78 ce f0 00 e8 d7 12 40 ff", "speed increase peer delay check").uses(&[FASTER_LIMIT]),

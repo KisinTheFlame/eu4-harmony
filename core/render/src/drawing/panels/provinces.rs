@@ -1,7 +1,7 @@
 //! All native window references stay with the GUI. Equal orders retain
 //! their registrations across frames. Changing selection retires the press.
 mod controllers;
-pub(in crate::drawing) use controllers::{close_all_on_gui, open_trade_node_on_gui, select_province_on_gui};
+pub(in crate::drawing) use controllers::{close_all_on_gui, close_siege, open_trade_node_on_gui, select_province_on_gui};
 pub use controllers::{close_map_panels, close_province_panels};
 pub(in crate::drawing) use controllers::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
 mod project;

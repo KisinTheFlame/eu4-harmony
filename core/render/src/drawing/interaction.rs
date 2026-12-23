@@ -748,7 +748,7 @@ fn map_controller(m: &Memory, list: usize) -> Option<InGameIdler> {
     (controller != 0 && list == controller + SELECTION_LIST).then_some(idler)
 }
 
-fn selection_target(m: &Memory, item: usize) -> Option<SelectionTarget> {
+pub(super) fn selection_target(m: &Memory, item: usize) -> Option<SelectionTarget> {
     let selectable = Unit::from_addr(item)?;
     if m.ptr(item).ok()? == m.at(classes::PROVINCE_SELECTABLE) {
         let province = Province::from_addr(item.checked_sub(PROVINCE_SELECTABLE)?)?;

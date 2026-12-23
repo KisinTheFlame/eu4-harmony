@@ -70,8 +70,7 @@ const RESET: GameFunction<2> = GameFunction::at(0x826c20);
 use eu4_harmony_core_native::objects::campaign::functions::{EXIT_SAVE, TOGGLE_MENU as AFTER_LOAD};
 /// `(save request) -> u32`: writes a save, 0 when it was written.
 const WRITE_SAVE: usize = 0x5cbde0;
-/// `()`: what the load question puts in [`LoadRequest::CONTEXT`].
-const LOAD_CONTEXT: GameFunction<0> = GameFunction::at(0x8bf160);
+use eu4_harmony_core_native::objects::campaign::functions::LOAD_CONTEXT;
 /// Where the load question looks its text up, `CONFIRMLOADSAVETEXT` with
 /// the save's name, which `rdi` points at; and what follows.
 const QUESTION_TEXT: usize = 0x11be26e;

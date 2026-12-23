@@ -41,7 +41,7 @@ pub enum Navigation {
     None,
 }
 
-pub(super) fn read(m: &Memory, ctx: &World, request: Request) -> GResult<Navigation> {
+pub fn read(m: &Memory, ctx: &World, request: Request) -> GResult<Navigation> {
     let province = |id: ProvinceId| -> GResult<_> {
         let p = crate::province_array(m, ctx.world)?.get(id.get() as usize);
         Ok(p.filter(|p| p.id(m) == Ok(id.get() as i32)))
@@ -90,7 +90,7 @@ pub(super) fn read(m: &Memory, ctx: &World, request: Request) -> GResult<Navigat
     }
 }
 
-pub(super) fn stop<'m>(m: &'m Memory, ctx: &World, actor: Tag, target: Tag) -> Option<NativeCommand<'m>> {
+pub fn stop<'m>(m: &'m Memory, ctx: &World, actor: Tag, target: Tag) -> Option<NativeCommand<'m>> {
     if !actor.normal() || !target.normal() || actor == target {
         return None;
     }

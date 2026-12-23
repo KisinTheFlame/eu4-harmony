@@ -210,11 +210,25 @@ pub enum PauseInput {
     ResumeAll,
 }
 
+use crate::drawing::gui_queue::stored::StoredActionId;
+use crate::drawing::panels::HostWindowId;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuiActionInput {
+    CountryMessage { id: StoredActionId },
+    MessagePopup { id: StoredActionId, window: HostWindowId },
+    MessageLog { id: StoredActionId },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageSettingSlot(pub(in crate::drawing) usize);
+
 /// Payload variants accepted by `submit` and `submit_batch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputPayload {
     SyncMapSelection { units: Box<[MapUnitId]>, province: Option<ProvinceId> },
     SetMapMode { mode: u32, arg: u8, force: u8 },
+    StoredGuiAction(GuiActionInput),
+    SampleHeirName { window: HostWindowId, current: GameText },
+    UpdateMessageSettings { slot: MessageSettingSlot, onmap: bool, log: bool, popup: bool, pause: bool, icon: bool },
     ConsoleCommand { line: GameText },
     SetCountryInView { country: Tag },
     ClearCountryInView,
@@ -236,8 +250,10 @@ impl InputPayload {
         match self {
             // 1 `Posted` receipt + 1 permanent `Settled` receipt slot.
             Self::Command { .. } => 2,
-            // 1 hover or console result + 1 `Settled` receipt slot.
-            Self::HoverScript(_) | Self::ConsoleCommand { .. } => 2,
+            // A message may post a command and also return GUI effects.
+            Self::StoredGuiAction(_) => 3,
+            // 1 input result + 1 `Settled` receipt slot.
+            Self::HoverScript(_) | Self::SampleHeirName { .. } | Self::UpdateMessageSettings { .. } | Self::ConsoleCommand { .. } => 2,
             // 1 `Settled` receipt slot.
             Self::SyncMapSelection { .. }
             | Self::SetMapMode { .. }

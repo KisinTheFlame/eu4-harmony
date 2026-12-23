@@ -231,13 +231,50 @@ fn game_console_output_and_receipt_survive_a_change_of_viewer() {
         dispatch.token,
         SimulationCompletion {
             switched_viewer: Some(Viewer::Player(HAB)),
-            input_reports: vec![OrderedInputReport::Console { ticket, writeback }],
+            input_reports: vec![OrderedInputReport::ResultWriteback { ticket, writeback }],
             ..Default::default()
         },
     );
     assert_eq!(world.metrics().event_variable_bytes, 6);
     let events = world.take_events();
     assert!(matches!(events.events(), [PublicationEvent::Writeback(_), PublicationEvent::Receipt(r)] if r.ticket == ticket));
+    events.acknowledge();
+    assert_eq!(world.metrics().occupied_event_slots, 0);
+}
+
+#[test]
+fn settings_and_heir_results_precede_their_receipts_in_input_order() {
+    use crate::drawing::{panels::HostWindowId, publication::MessageSettingSlot};
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let window = HostWindowId::from_addr(42);
+    let name = GameText::from_bytes(b"Louis").unwrap();
+    let reports = [
+        (
+            InputPayload::UpdateMessageSettings { slot: MessageSettingSlot(1), onmap: true, log: false, popup: true, pause: false, icon: true },
+            WritebackKind::MessageSettingsSaved,
+        ),
+        (
+            InputPayload::SampleHeirName { window, current: GameText::from_bytes(b"Jean").unwrap() },
+            WritebackKind::HeirNameSample { window, name: name.clone() },
+        ),
+    ]
+    .map(|(payload, kind)| {
+        assert_eq!(payload.required_event_slots(), 2);
+        let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+        let writeback = SimulationWriteback { root: Some(ctx.root()), kind };
+        OrderedInputReport::ResultWriteback { ticket, writeback }
+    });
+    let dispatch = world.receive_simulation().unwrap();
+    assert_eq!(world.metrics().occupied_event_slots, MAX_TASK_WRITEBACKS + 4);
+    world.complete_simulation(dispatch.token, SimulationCompletion { input_reports: reports.into(), ..Default::default() });
+    let events = world.take_events();
+    assert!(matches!(events.events(), [
+        PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::MessageSettingsSaved, .. }),
+        PublicationEvent::Receipt(_),
+        PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::HeirNameSample { window: w, name: n }, .. }),
+        PublicationEvent::Receipt(_),
+    ] if *w == window && *n == name));
     events.acknowledge();
     assert_eq!(world.metrics().occupied_event_slots, 0);
 }
@@ -1282,6 +1319,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
         builder
             .fill_countries(
                 [CountrySummary {
+                    interesting_to_viewer: false,
                     known_to_viewer: true,
                     capital_position: None,
                     tag: FRA,
@@ -4062,6 +4100,7 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
             let tags = (0..MAX_PUBLISHED_COUNTRIES).map(|i| Tag(0x0100_0000_0041_5246 + ((i as u64) << 32)));
             builder.fill_countries(
                 tags.clone().rev().map(|tag| CountrySummary {
+                    interesting_to_viewer: false,
                     known_to_viewer: true,
                     capital_position: None,
                     tag,

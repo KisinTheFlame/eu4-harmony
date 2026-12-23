@@ -20,7 +20,7 @@ use panels::{
 use std::collections::VecDeque;
 
 const POPUP_DELETE: usize = 0x8c22a0;
-const AGREE_METHOD: usize = 0x8cc310;
+pub(in crate::drawing) const AGREE_METHOD: usize = 0x8cc310;
 const DECLINE_METHOD: usize = 0x838b20;
 const AGREE_ACTION: usize = 0x170;
 const DECLINE_ACTION: usize = 0x1b0;
@@ -116,10 +116,76 @@ fn classify(key: &[u8], detail: &[u8], sender: Tag, other: Tag, province: Option
     page.map_or(GoTo::None, |index| GoTo::Travel(Request::Country(index)))
 }
 
+use crate::drawing::{
+    gui_queue::effects,
+    publication::{MessageGuiEffect as Effect, SelectionTarget},
+    sim_loop,
+};
+use eu4_harmony_core_world::{self as game, domain::dialogs::goto as destination};
+
+fn simulation_goto(m: &Memory, message: usize) -> Result<bool> {
+    if message == 0 {
+        return Ok(true);
+    }
+    effects::close_map(m);
+    effects::record(Effect::DismissPanelDialog);
+    let settings = m.ptr(message + SETTINGS)?;
+    if settings == 0 {
+        return Ok(true);
+    }
+    let ctx = game::world_context_any(m).map_err(|e| e.message)?;
+    let key = game_string::read(m, settings + KEY)?;
+    let detail = game_string::read(m, message + DETAIL)?;
+    let sender = Tag(m.u64(message + SENDER)?);
+    let other = Tag(m.u64(message + OTHER)?);
+    let location = m.ptr(message + LOCATION)?;
+    let province = if location != 0 {
+        game::Province::from_addr(location)
+    } else if key == b"BUILDING_DONE" {
+        game::country(m, &ctx, if sender.valid() { sender } else { other }).ok().and_then(|c| c.capital(m).ok().flatten())
+    } else {
+        None
+    }
+    .and_then(|p| p.id(m).ok())
+    .and_then(|i| u32::try_from(i).ok())
+    .and_then(ProvinceId::new);
+    let action = classify(&key, &detail, sender, other, province);
+    match action {
+        GoTo::Stop { actor, target } if ctx.player.acting() == Some(actor) => {
+            if let Some(cmd) = destination::stop(m, &ctx, actor, target) {
+                let session = game::command_session(m, &ctx).map_err(|e| e.message)?;
+                if let game::commands::CommandSubmission::Posted(ticket) = game::commands::post_session_command(m, session, cmd).map_err(|e| e.message)? {
+                    effects::posted(ticket);
+                }
+            }
+        }
+        GoTo::Travel(req) => match destination::read(m, &ctx, req).map_err(|e| e.message)? {
+            Navigation::Camera { select, position } => {
+                if let Some(id) = select {
+                    if let Some(prov) = game::province_array(m, ctx.world).map_err(|e| e.message)?.get(id.get() as usize) {
+                        sim_loop::selection::add_active(m, prov.addr() + interaction::PROVINCE_SELECTABLE)?;
+                        sim_loop::queue_selection(SelectionTarget::Province(id));
+                    }
+                }
+                effects::record(Effect::LookAt { x: position.x.into(), y: position.y.into() });
+            }
+            Navigation::Window(window) => {
+                effects::record(Effect::ToggleMechanic(window));
+            }
+            nav => {
+                effects::record(Effect::Navigate(nav));
+            }
+        },
+        _ => {}
+    }
+    Ok(action.keep_open())
+}
 fn goto(m: &Memory, idler: usize, message: usize) -> Result<bool> {
     if message == 0 || idler == 0 || idler != panels::gui_idler_addr() {
         return Ok(true);
     }
+    panels::clear_map_views(m, idler)?;
+    effects::dismiss(m, idler)?;
     let settings = m.ptr(message + SETTINGS)?;
     if settings == 0 {
         return Ok(true);
@@ -144,11 +210,6 @@ fn goto(m: &Memory, idler: usize, message: usize) -> Result<bool> {
     .flatten();
     let action = classify(&key, &detail, sender, other, province);
     if let Some(root) = panels::pass::ordered_root() {
-        if !matches!(action, GoTo::Travel(Request::Building(_))) {
-            if let Err(e) = interaction::clear_map(m, idler, root) {
-                log_once!("drawing: cannot clear selection: {e}");
-            }
-        }
         if let Err(e) = action.apply(root) {
             log_once!("drawing: cannot follow message: {e}");
         }
@@ -156,19 +217,28 @@ fn goto(m: &Memory, idler: usize, message: usize) -> Result<bool> {
     Ok(action.keep_open())
 }
 
-replace_hook! {GOTO(ctx)=>{
-    if !panels::uses_ordered_inputs(){return Replace::Original;}
-    ctx.rax=1;
-    if panels::on_gui_thread(){
-        match goto(&eu4_harmony_core_native::hooked_memory(),ctx.rcx,ctx.rdx){
-            Ok(keep)=>ctx.rax=usize::from(keep),
-            Err(e)=>{log_once!("drawing: message destination unavailable: {e}");}
+replace_hook! {
+    GOTO(ctx) => {
+        if !panels::uses_ordered_inputs() {
+            return Replace::Original;
         }
+        let m = eu4_harmony_core_native::hooked_memory();
+        let result = if effects::active() {
+            simulation_goto(&m, ctx.rdx)
+        } else if panels::on_gui_thread() {
+            goto(&m, ctx.rcx, ctx.rdx)
+        } else {
+            Ok(true)
+        };
+        ctx.rax = usize::from(result.unwrap_or_else(|e| {
+            log_once!("drawing: message destination unavailable: {e}");
+            true
+        }));
+        Replace::Return
     }
-    Replace::Return
-}}
+}
 
-fn navigate(m: &Memory, idler: usize, root: PublicationRoot, action: Navigation) -> Result<()> {
+pub(in crate::drawing) fn navigate(m: &Memory, idler: usize, root: PublicationRoot, action: Navigation) -> Result<()> {
     match action {
         Navigation::Camera { select, position } => {
             if let Some(province) = select {
@@ -176,7 +246,7 @@ fn navigate(m: &Memory, idler: usize, root: PublicationRoot, action: Navigation)
             }
             LOOK_AT_POSITION.call(m, [idler, position.x as usize, position.y as usize])?;
         }
-        Navigation::Window(window) => panels::mechanics::show(m, idler, window)?,
+        Navigation::Window(window) => panels::mechanics::toggle(m, idler, window)?,
         Navigation::Open { trade, page } => {
             if let Some(id) = trade {
                 alerts::open_trade(m, idler, id).map_err(|e| format!("trade node unavailable: {e:?}"))?;
@@ -241,13 +311,17 @@ fn plain(decline: bool, decision: usize, travel: usize) -> bool {
     decision == 0 && (!decline || travel == 0)
 }
 
+pub(in crate::drawing) fn dismissible(decline: bool, decision: usize, travel: usize, window: HostWindowId) -> bool {
+    plain(decline, decision, travel) && (!decline || !crate::drawing::gui_queue::messages::window_has_action(window))
+}
 fn can_dismiss(m: &Memory, dialog: GuiDialog, decline: bool) -> Result<bool> {
     if dialog.done(m)? || dialog.vslot(m, 0)? != m.at(POPUP_DELETE) {
         return Ok(false);
     }
     let (method_offset, method, action) =
         if decline { (GuiDialog::DECLINE, DECLINE_METHOD, DECLINE_ACTION) } else { (GuiDialog::ACCEPT, AGREE_METHOD, AGREE_ACTION) };
-    Ok(dialog.vslot(m, method_offset)? == m.at(method) && plain(decline, m.ptr(dialog.addr() + action)?, m.ptr(dialog.addr() + MESSAGE_ACTION)?))
+    Ok(dialog.vslot(m, method_offset)? == m.at(method)
+        && dismissible(decline, m.ptr(dialog.addr() + action)?, m.ptr(dialog.addr() + MESSAGE_ACTION)?, HostWindowId::from_addr(dialog.addr())))
 }
 
 pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {

@@ -207,7 +207,7 @@ impl Executor {
             let report = reports.iter().position(|report| item.accepts(report)).and_then(|index| reports.remove(index));
             let terminal = match report {
                 None => m.tickets.mark_refused_before_post(ticket, TicketOutcome::Discarded),
-                Some(OrderedInputReport::MovementPrompt { writeback, posted: true, .. }) => {
+                Some(OrderedInputReport::PostedMessage { writeback, .. } | OrderedInputReport::MovementPrompt { writeback, posted: true, .. }) => {
                     let Some(receipt) = m.tickets.mark_posted(ticket) else { continue };
                     posted_to_session = true;
                     m.events.push_posted_receipt_reserved(receipt);
@@ -215,7 +215,7 @@ impl Executor {
                     used_in_flight += 2;
                     None
                 }
-                Some(OrderedInputReport::Console { writeback: wb, .. } | OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
+                Some(OrderedInputReport::ResultWriteback { writeback: wb, .. } | OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
                     let settled = m.tickets.settle_dispatched(ticket, TicketOutcome::Executed, None);
                     if settled.is_some() {
                         m.events.push_from_in_flight(PublicationEvent::Writeback(wb));

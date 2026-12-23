@@ -177,6 +177,9 @@ pub fn close_province_panels(m: &Memory, idler: usize) -> Result<bool> {
     close_views(m, idler, &[View::Province, View::Colony])
 }
 
+pub(in crate::drawing) fn close_siege(m: &Memory, idler: usize) -> Result<()> {
+    close_views(m, idler, &[View::Siege]).map(drop)
+}
 pub fn close_map_panels(m: &Memory, idler: usize) -> Result<bool> {
     close_views(m, idler, &[View::Trade, View::Siege])
 }

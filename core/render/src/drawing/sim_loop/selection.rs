@@ -156,47 +156,105 @@ struct Node {
 }
 const _: () = assert!(size_of::<Node>() == 0x20);
 
-struct NativeSelection<'a> {
-    m: &'a Memory,
+struct NativeSelection {
+    m: Memory,
     list: usize,
     nodes: Vec<Node>,
-    saved: Vec<u8>,
+    saved: Vec<(usize, u8)>,
 }
-
-impl Drop for NativeSelection<'_> {
+impl Drop for NativeSelection {
     fn drop(&mut self) {
-        let _ = self.m.write(self.list + list::COUNT, &0i32.to_ne_bytes());
-        let _ = self.m.write(self.list, &0usize.to_ne_bytes());
-        let _ = self.m.write(self.list + list::TAIL, &0usize.to_ne_bytes());
-        for (node, &byte) in self.nodes.iter().zip(&self.saved).rev() {
-            let _ = self.m.write(node.item + Unit::SELECTED, &[byte]);
+        self.nodes.clear();
+        let _ = self.relink();
+        for &(item, byte) in self.saved.iter().rev() {
+            let _ = self.m.write(item + Unit::SELECTED, &[byte]);
         }
     }
 }
 
-impl<'a> NativeSelection<'a> {
-    fn bind(m: &'a Memory, list: usize, items: Vec<usize>) -> Result<Self> {
-        let count = i32::try_from(items.len()).map_err(|_| "selection too large")?;
-        let mut scope =
-            Self { m, list, nodes: items.into_iter().map(|item| Node { item, ..Default::default() }).collect(), saved: Vec::with_capacity(count as usize) };
-        // The allocation is final before any addresses escape.
-        let base = scope.nodes.as_mut_ptr();
-        let address = |i| if i < count as usize { base.wrapping_add(i) as usize } else { 0 };
-        for (i, node) in scope.nodes.iter_mut().enumerate() {
-            node.previous = address(i.wrapping_sub(1));
-            node.next = address(i + 1);
-            let byte = node.item + Unit::SELECTED;
-            scope.saved.push(m.u8(byte)?);
-            m.write(byte, &[1])?;
+impl NativeSelection {
+    fn bind(m: &Memory, list: usize, items: Vec<usize>) -> Result<Self> {
+        let mut scope = Self { m: *m, list, nodes: Vec::with_capacity(items.len()), saved: Vec::with_capacity(items.len()) };
+        for item in items {
+            scope.append(item)?;
         }
-        m.write(list, &address(0).to_ne_bytes())?;
-        m.write(list + list::TAIL, &address(scope.nodes.len().wrapping_sub(1)).to_ne_bytes())?;
-        m.write(list + list::COUNT, &count.to_ne_bytes())?;
+        scope.relink()?;
         Ok(scope)
     }
+    fn append(&mut self, item: usize) -> Result<()> {
+        if !self.saved.iter().any(|&(at, _)| at == item) {
+            self.saved.push((item, self.m.u8(item + Unit::SELECTED)?));
+        }
+        self.m.write(item + Unit::SELECTED, &[1])?;
+        self.nodes.push(Node { item, ..Default::default() });
+        Ok(())
+    }
+    fn relink(&mut self) -> Result<()> {
+        let count = i32::try_from(self.nodes.len()).map_err(|_| "selection too large")?;
+        let base = self.nodes.as_mut_ptr();
+        let address = |i| if i < count as usize { base.wrapping_add(i) as usize } else { 0 };
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            node.previous = address(i.wrapping_sub(1));
+            node.next = address(i + 1);
+        }
+        self.m.write(self.list, &address(0).to_ne_bytes())?;
+        self.m.write(self.list + list::TAIL, &address(self.nodes.len().wrapping_sub(1)).to_ne_bytes())?;
+        self.m.write(self.list + list::COUNT, &count.to_ne_bytes())
+    }
+}
+thread_local! {
+    static ACTIVE:RefCell<Option<NativeSelection>>=const{RefCell::new(None)};
+}
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        drop(ACTIVE.take());
+    }
+}
+fn active<T>(f: impl FnOnce(&mut NativeSelection) -> Result<T>) -> Result<T> {
+    ACTIVE.with_borrow_mut(|v| f(v.as_mut().ok_or("missing native selection")?))
+}
+pub(in crate::drawing) fn clear_active(m: &Memory) -> Result<()> {
+    active(|s| {
+        for node in &s.nodes {
+            m.write(node.item + Unit::SELECTED, &[0])?;
+        }
+        s.nodes.clear();
+        s.relink()
+    })
+}
+pub(in crate::drawing) fn remove_active(m: &Memory, item: usize) -> Result<bool> {
+    active(|s| {
+        let Some(index) = s.nodes.iter().position(|n| n.item == item) else { return Ok(false) };
+        m.write(item + Unit::SELECTED, &[0])?;
+        s.nodes.remove(index);
+        s.relink()?;
+        Ok(true)
+    })
+}
+pub(in crate::drawing) fn remaining() -> Result<Vec<usize>> {
+    active(|s| Ok(s.nodes.iter().map(|n| n.item).collect()))
+}
+pub(in crate::drawing) fn add_active(m: &Memory, item: usize) -> Result<bool> {
+    if item == 0 || m.u8(item + Unit::SELECTED)? != 0 || m.call(m.vslot(item, 0x10)?, &[item])? as u8 == 0 {
+        return Ok(false);
+    }
+    if let Some(first) = active(|s| Ok(s.nodes.first().map(|n| n.item)))? {
+        if m.call(m.vslot(first, 8)?, &[first])? as u32 != m.call(m.vslot(item, 8)?, &[item])? as u32 {
+            return Ok(false);
+        }
+    }
+    active(|s| {
+        s.append(item)?;
+        s.relink()?;
+        Ok(true)
+    })
 }
 
 pub(in crate::drawing) fn with_scoped_native_selection<T>(m: &Memory, idler: usize, capture: impl FnOnce() -> Result<T>) -> Result<T> {
+    if ACTIVE.with_borrow(Option::is_some) {
+        return capture();
+    }
     let Some(active) = WORLD_EXECUTOR.active_context() else { return capture() };
     let root = active.root();
     let (province, units) = {
@@ -209,7 +267,8 @@ pub(in crate::drawing) fn with_scoped_native_selection<T>(m: &Memory, idler: usi
         return capture();
     }
     let items = resolve(m, root, province, &units)?;
-    let _scope = NativeSelection::bind(m, selection + SELECTION_LIST, items)?;
+    ACTIVE.set(Some(NativeSelection::bind(m, selection + SELECTION_LIST, items)?));
+    let _scope = Guard;
     schedule(m, idler)?;
     let force = std::mem::take(&mut SELECTION.lock().unwrap().force_mode_names);
     if force && m.vslot(idler, IDLER_IS_IN_GAME_SLOT).and_then(|f| m.call(f, &[idler])).is_ok_and(|v| v as u8 != 0) {
@@ -217,4 +276,53 @@ pub(in crate::drawing) fn with_scoped_native_selection<T>(m: &Memory, idler: usi
         MAKE_NAMES.call(m, [map, m.u32(map + prepare::MAP_NAMES_LEVEL)? as usize, 1])?;
     }
     capture()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scoped_selection_relinks_after_growth_and_restores_removed_items() {
+        unsafe extern "C" fn yes(_: usize) -> usize {
+            1
+        }
+        unsafe extern "C" fn kind(at: usize) -> usize {
+            unsafe { *((at + 16) as *const usize) }
+        }
+        let m = Memory { base: 0 };
+        let table = [0, kind as *const () as usize, yes as *const () as usize];
+        let mut list = [0usize; 4];
+        let at = list.as_mut_ptr() as usize;
+        let mut items = [[table.as_ptr() as usize, 0, 1]; 12];
+        items[0][1] = 7;
+        items[11][2] = 2;
+        let ids = items.each_mut().map(|item| item.as_mut_ptr() as usize);
+        {
+            ACTIVE.set(Some(NativeSelection::bind(&m, at, vec![ids[0]]).unwrap()));
+            let _guard = Guard;
+            for &id in &ids[1..11] {
+                assert!(add_active(&m, id).unwrap());
+            }
+            assert!(!add_active(&m, ids[11]).unwrap());
+            assert!(remove_active(&m, ids[3]).unwrap());
+            assert!(!remove_active(&m, ids[3]).unwrap());
+            assert_eq!(items[3][1], 0);
+            assert_eq!(m.i32(at + list::COUNT), Ok(10));
+            let mut node = list[0];
+            let mut previous = 0;
+            for item in remaining().unwrap() {
+                assert_eq!(m.ptr(node), Ok(item));
+                assert_eq!(m.ptr(node + 8), Ok(previous));
+                previous = node;
+                node = m.ptr(node + list::NEXT).unwrap();
+            }
+            assert_eq!(previous, list[1]);
+            assert_eq!(node, 0);
+            clear_active(&m).unwrap();
+            assert!(items.iter().all(|item| item[1] == 0));
+            assert!(add_active(&m, ids[0]).unwrap());
+        }
+        assert_eq!(items[0][1], 7);
+        assert!(items[1..].iter().all(|item| item[1] == 0));
+        assert_eq!(list, [0; 4]);
+    }
 }

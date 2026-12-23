@@ -3,32 +3,22 @@
 //! answered as the player does, by choosing an option in the window.
 //! [`count`] says how many wait, for advancing time too. The evidence is in
 //! docs/game/diplomacy/questions-and-offers.md.
-use super::commands::{before_untracked_post, EventOptionIndex, EventClaim, QuestionId};
+use super::commands::{before_untracked_post, EventClaim, EventOptionIndex, QuestionId};
 use super::{map_manager, Ctx, GResult, Session};
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::classes, Event, EventOption, EventWindow, InGameIdler, PendingEvent, RouteOptions};
-use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{campaign::classes, Event, EventOption, EventWindow, InGameIdler, PendingEvent};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     questions::{args, Question, QuestionOption},
     Date,
 };
 
-/// `(result, scope, key, tag)`: the text of a localisation key, with the
-/// scope's names filled in, as the event window shows it. Returns a
-/// `std::string` in `result`; takes `key`, a `std::string`, by value and
-/// destroys it; `tag` is [`RouteOptions::NO_TAG`] wherever the game calls it.
-const LOCALIZE: GameFunction<4> = GameFunction::at(0x10bc860);
-/// `(event, result, scope)`: the localisation key of the event's description
-/// in the scope, a `std::string` in `result`.
-const DESCRIPTION_KEY: GameFunction<3> = GameFunction::at(0x6edfb0);
-/// `(option, scope)`: whether the player may choose the option, u8.
-const OPTION_OPEN: GameFunction<2> = GameFunction::at(0x6f6b30);
-/// The map manager's method that shows one of the game's events to the
-/// player ([`InGameIdler::SHOW_EVENT`]): the window it makes is
-/// added to the popups, where questions are read from.
-use eu4_harmony_core_native::objects::campaign::functions::SHOW_EVENT;
+use eu4_harmony_core_native::objects::campaign::{
+    event_text,
+    functions::{EVENT_DESCRIPTION_KEY, EVENT_OPTION_OPEN, SHOW_EVENT},
+};
 
 /// More than any game shows.
 const MOST: usize = 10_000;
@@ -147,7 +137,7 @@ pub(super) fn options(m: &Memory, event: Event) -> GResult<Vec<EventOption>> {
 }
 
 fn may_choose(m: &Memory, option: EventOption, scope: usize) -> GResult<bool> {
-    Ok(OPTION_OPEN.call(m, [option.addr(), scope])? as u8 != 0)
+    Ok(EVENT_OPTION_OPEN.call(m, [option.addr(), scope])? as u8 != 0)
 }
 
 fn read(m: &Memory, w: &Window) -> GResult<Question> {
@@ -171,20 +161,14 @@ fn read(m: &Memory, w: &Window) -> GResult<Question> {
 
 fn description(m: &Memory, w: &Window) -> GResult<String> {
     let scope = w.window.scope_addr();
-    let (_, key) = game_string::written(m, |slot| DESCRIPTION_KEY.call(m, [w.event.addr(), slot, scope]))?;
+    let (_, key) = game_string::written(m, |slot| EVENT_DESCRIPTION_KEY.call(m, [w.event.addr(), slot, scope]))?;
     localize(m, scope, &key)
 }
 
 /// The text of the localisation key `key` in `scope`, as the event window
 /// shows it, in plain text (`game_text::plain`).
 pub(super) fn localize(m: &Memory, scope: usize, key: &[u8]) -> GResult<String> {
-    // The key goes by value: a string of the game's own, which it destroys.
-    let mut argument = game_string::empty();
-    if !key.is_empty() {
-        game_string::append_checked(m, argument.as_mut_ptr() as usize, key)?;
-    }
-    let (_, text) = game_string::written(m, |slot| LOCALIZE.call(m, [slot, scope, argument.as_mut_ptr() as usize, RouteOptions::NO_TAG as usize]))?;
-    Ok(game_text::plain(&text))
+    Ok(game_text::plain(&event_text(m, scope, key)?))
 }
 
 /// How the game shows a question, the functions answering and reading
@@ -196,13 +180,6 @@ pub fn points() -> Vec<Point> {
         // It makes the event window (0x10b9a50) and adds it to its own
         // popups (0x6ecae0, this in rcx).
         Point::keep(0x828c43usize, "4c 8b ce 4c 8b c5 48 8b d3 48 8b c8 e8 fc 0d 89 00 90 48 8b d0 48 8b cb e8 80 3e ec ff", "event window shown"),
-        Point::keep(LOCALIZE, "48 8b c4 4c 89 48 20 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "event text"),
-        Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[RouteOptions::NO_TAG as usize]),
-        // The event window's description and options.
-        Point::keep(DESCRIPTION_KEY, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54 41", "event description key"),
-        Point::keep(0x10bac67usize, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[EventWindow::EVENT]),
-        Point::keep(OPTION_OPEN, "48 81 c1 a8 00 00 00 e9 c4 16 4a 00", "event option open").uses(&[EventOption::TRIGGER]),
-        Point::keep(0x10bb5bdusize, "49 8b d4 48 8b cf e8 68 b5 63 ff", "event option shown"),
     ]
 }
 
@@ -214,8 +191,8 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
+    use crate::game::As;
     use crate::game::{
         buffers::{self, Image, Object},
         Caller, Fail, Status, Tag,
@@ -269,7 +246,7 @@ mod tests {
     fn france() -> France {
         let image = Image::new();
         let m = image.memory();
-        image.function(EventWindow::CHOOSE.rva(), choose as *const ()).function(OPTION_OPEN.rva(), option_open as *const ());
+        image.function(EventWindow::CHOOSE.rva(), choose as *const ()).function(EVENT_OPTION_OPEN.rva(), option_open as *const ());
         let options = [Object::new(CLOSED + 8), Object::new(CLOSED + 8).u8(CLOSED, 1)];
         let event = Object::new(Event::OPTIONS + 0x10).vector(Event::OPTIONS, &options.iter().map(|o| o.at() as u64).collect::<Vec<_>>());
         let window = |pending: u32, sticks: bool| {

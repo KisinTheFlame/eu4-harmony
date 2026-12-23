@@ -134,6 +134,7 @@ impl PublishedPlayerState {
 /// Small shared summary of one country published in full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CountrySummary {
+    pub interesting_to_viewer: bool,
     pub known_to_viewer: bool,
     pub capital_position: Option<eu4_harmony_core_world::domain::dialogs::finder::Destination>,
     pub tag: Tag,

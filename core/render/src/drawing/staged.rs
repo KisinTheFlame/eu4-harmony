@@ -1568,6 +1568,8 @@ mod tests {
 
     #[test]
     fn a_rejection_or_interface_refresh_allows_long_batches_on_the_same_world() {
+        // Each draw acquires a scene lease against the shared executor.
+        let _guard = panels::test_publication_lock();
         for layer in ["rejected", "input", "alerts", "panels"] {
             let frames = Publication::default();
             let mut subs = MockSubs::default();

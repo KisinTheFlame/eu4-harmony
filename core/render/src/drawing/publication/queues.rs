@@ -57,9 +57,12 @@ struct QueuedInput {
 impl QueuedInput {
     const fn batch_extra_event_slots(&self) -> usize {
         match &self.input.payload {
-            // A confirmation can post cancellations AND ask about transport.
-            InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } => MAX_EXTRA_EVENTS_PER_INPUT,
-            InputPayload::Command { .. } | InputPayload::ConsoleCommand { .. } => 1,
+            // A movement confirmation or message action can both post and return a result.
+            InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } | InputPayload::StoredGuiAction(_) => MAX_EXTRA_EVENTS_PER_INPUT,
+            InputPayload::Command { .. }
+            | InputPayload::SampleHeirName { .. }
+            | InputPayload::UpdateMessageSettings { .. }
+            | InputPayload::ConsoleCommand { .. } => 1,
             InputPayload::HoverScript(_) => {
                 if self.display_obsolete {
                     0
@@ -378,6 +381,9 @@ impl OrderedInputQueue {
                     | InputPayload::SetCountryInView { .. }
                     | InputPayload::SyncMapSelection { .. }
                     | InputPayload::SetMapMode { .. }
+                    | InputPayload::StoredGuiAction(_)
+                    | InputPayload::SampleHeirName { .. }
+                    | InputPayload::UpdateMessageSettings { .. }
                     | InputPayload::ConsoleCommand { .. } => None,
                 };
                 if press.session != ctx.session

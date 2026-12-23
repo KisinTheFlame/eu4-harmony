@@ -17,7 +17,7 @@ mod finder;
 mod incoming;
 pub(in crate::drawing) mod input;
 pub(in crate::drawing) mod loans;
-pub(super) mod messages;
+pub(in crate::drawing) mod messages;
 pub(super) mod outgoing;
 pub(super) mod peace;
 pub(super) mod rename;

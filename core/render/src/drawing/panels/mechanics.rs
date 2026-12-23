@@ -178,6 +178,12 @@ pub(in crate::drawing) fn open_ages_on_gui(m: &Memory, idler: usize) -> Result<(
     Ok(())
 }
 
+pub(in crate::drawing) fn toggle(m: &Memory, idler: usize, window: Window) -> Result<()> {
+    if let Some(v) = view(StripKind::Panel(window)) {
+        change(m, idler, v, Mode::Toggle)?;
+    }
+    Ok(())
+}
 pub(in crate::drawing) fn show(m: &Memory, idler: usize, window: Window) -> Result<()> {
     if let Some(v) = view(StripKind::Panel(window)) {
         change(m, idler, v, Mode::Show)?;

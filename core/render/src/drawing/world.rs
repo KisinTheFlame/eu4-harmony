@@ -136,20 +136,47 @@ pub(in crate::drawing) struct SimulationDispatch {
 /// [`SimulationCompletion`].
 pub(in crate::drawing) enum OrderedInputReport {
     /// The result and its terminal receipt share the same input reservation.
-    Console { ticket: Ticket, writeback: SimulationWriteback },
+    PostedMessage {
+        ticket: Ticket,
+        writeback: SimulationWriteback,
+    },
+    ResultWriteback {
+        ticket: Ticket,
+        writeback: SimulationWriteback,
+    },
     /// Command pushed into the native local handler queue (settled later via
     /// [`PostedTicketUpdate`] / [`Executor::settle_posted_ticket`] or immediately
     /// within the same batch).
-    CommandPosted { ticket: Ticket, postponements: u32, settled: Option<TicketOutcome> },
+    CommandPosted {
+        ticket: Ticket,
+        postponements: u32,
+        settled: Option<TicketOutcome>,
+    },
     /// A confirmation may already have posted cancellation commands before asking about transport.
-    MovementPrompt { ticket: Ticket, writeback: SimulationWriteback, posted: bool },
+    MovementPrompt {
+        ticket: Ticket,
+        writeback: SimulationWriteback,
+        posted: bool,
+    },
     /// Command or ordered input refused before native push.
-    RefusedBeforePost { ticket: Ticket, outcome: TicketOutcome },
+    RefusedBeforePost {
+        ticket: Ticket,
+        outcome: TicketOutcome,
+    },
     /// Non-command input (economy preview, pause control) or immediate command
     /// settled directly.
-    Settled { ticket: Ticket, outcome: TicketOutcome },
+    Settled {
+        ticket: Ticket,
+        outcome: TicketOutcome,
+    },
     /// Side-effecting ordered hover script evaluated in native order.
-    HoverEvaluated { ticket: Ticket, target: HoverTargetId, intent: IntentSerial, binding: BindingLifetime, outcome: HoverRouteOutcome },
+    HoverEvaluated {
+        ticket: Ticket,
+        target: HoverTargetId,
+        intent: IntentSerial,
+        binding: BindingLifetime,
+        outcome: HoverRouteOutcome,
+    },
 }
 
 /// Asynchronous lifecycle update for a previously `Posted` command ticket
@@ -192,6 +219,14 @@ struct DispatchedHoverMeta {
     binding: BindingLifetime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExpectedResult {
+    Console,
+    Message,
+    Settings,
+    Heir(super::panels::HostWindowId),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct DispatchedItemMeta {
     ticket: Ticket,
@@ -200,7 +235,7 @@ struct DispatchedItemMeta {
     pause_attempted: bool,
     through_hold: WindowHoldId,
     is_command: bool,
-    is_console: bool,
+    expected: Option<ExpectedResult>,
     hover: Option<DispatchedHoverMeta>,
     hover_obsolete_at_dispatch: bool,
 }
@@ -208,8 +243,22 @@ struct DispatchedItemMeta {
 impl DispatchedItemMeta {
     fn accepts(&self, report: &OrderedInputReport) -> bool {
         match *report {
-            OrderedInputReport::Console { ticket, ref writeback } => {
-                self.is_console && ticket == self.ticket && matches!(writeback.kind, super::publication::WritebackKind::ConsoleOutput { .. })
+            OrderedInputReport::PostedMessage { ticket, ref writeback } => {
+                self.expected == Some(ExpectedResult::Message)
+                    && ticket == self.ticket
+                    && matches!(writeback.kind, super::publication::WritebackKind::MessageAction { .. })
+            }
+            OrderedInputReport::ResultWriteback { ticket, ref writeback } => {
+                use super::publication::WritebackKind as W;
+                ticket == self.ticket
+                    && self.expected
+                        == Some(match writeback.kind {
+                            W::ConsoleOutput { .. } => ExpectedResult::Console,
+                            W::MessageAction { .. } => ExpectedResult::Message,
+                            W::HeirNameSample { window, .. } => ExpectedResult::Heir(window),
+                            W::MessageSettingsSaved => ExpectedResult::Settings,
+                            _ => return false,
+                        })
             }
             OrderedInputReport::MovementPrompt { ticket, ref writeback, .. } => {
                 use super::publication::WritebackKind;
@@ -840,7 +889,6 @@ impl Executor {
             || matches!(&m.owner, Owner::Queued(Work::Commands(_)) | Owner::Running(RunningTask { kind: RunningKind::TimeStep | RunningKind::Commands, .. }))
     }
 
-    #[cfg(test)]
     pub(super) fn ordered_inputs_drained(&self) -> bool {
         let m = self.lock();
         !m.has_ordered_work() && !m.has_in_flight_ordered_prefix()

@@ -157,6 +157,7 @@ fn shield_requires_the_published_country_and_viewer() {
     let pos = Destination { x: 10, y: 20 };
     let mut c = panels::CountrySummary {
         tag,
+        interesting_to_viewer: false,
         known_to_viewer: false,
         capital_position: Some(pos),
         capital: panels::ProvinceId::new(1),

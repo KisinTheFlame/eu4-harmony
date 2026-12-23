@@ -347,7 +347,42 @@ pub(super) fn execute_dispatched_input(
         return Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } };
     }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
+    use crate::drawing::gui_queue::{edits, settings, stored};
+    let rejected = || Settled { ticket, outcome: TicketOutcome::Rejected };
+    let writeback = |kind| SimulationWriteback { root: Some(root), kind };
     match item.payload {
+        InputPayload::SampleHeirName { window, current } => {
+            let Some(ctx) = ctx else { return rejected() };
+            let Ok(name) = edits::sample(m, &ctx, &current) else { return rejected() };
+            ResultWriteback { ticket, writeback: writeback(WritebackKind::HeirNameSample { window, name }) }
+        }
+        InputPayload::UpdateMessageSettings { slot, onmap, log, popup, pause, icon } => {
+            if ctx.is_none() {
+                return rejected();
+            }
+            let Ok(kind) = with_presentation(|| settings::save(m, slot, [onmap, log, popup, pause, icon])) else { return rejected() };
+            ResultWriteback { ticket, writeback: writeback(kind) }
+        }
+        InputPayload::StoredGuiAction(input) => {
+            let Some(ctx) = ctx else { return rejected() };
+            let Ok(idler) = game::map_manager(m, &ctx) else { return rejected() };
+            let result = with_presentation(|| {
+                let out = stored::execute(m, idler, input)?;
+                if out.mode {
+                    super::super::snapshot::produce(|| super::super::deferred::produce_map(m));
+                    selection::mode_changed(root);
+                }
+                Ok::<_, String>(out)
+            });
+            let Ok(out) = result else { return rejected() };
+            batch.selection_changed |= out.selection || out.mode;
+            if let Some(cmd) = out.posted {
+                TRACKED_TICKETS.lock().unwrap().insert(cmd, TrackedBusTicket::new(ticket));
+                PostedMessage { ticket, writeback: writeback(out.kind) }
+            } else {
+                ResultWriteback { ticket, writeback: writeback(out.kind) }
+            }
+        }
         InputPayload::SyncMapSelection { units, province } => {
             let changed = ctx.and_then(|ctx| {
                 let session = current_sp_session().filter(|session| session.world == ctx.world.addr())?;
@@ -381,7 +416,7 @@ pub(super) fn execute_dispatched_input(
                 return Settled { ticket, outcome: TicketOutcome::Rejected };
             }
             let kind = with_presentation(|| super::super::console::execute(m, &line));
-            Console { ticket, writeback: SimulationWriteback { root: Some(root), kind } }
+            ResultWriteback { ticket, writeback: SimulationWriteback { root: Some(root), kind } }
         }
         InputPayload::SetCountryInView { country } => {
             let ok = ctx.is_some_and(|ctx| with_presentation(|| game::player::put_in_view(m, &ctx, country).is_ok()));

@@ -26,7 +26,7 @@ const AUTO_PAUSE: usize = 0x256;
 
 const BUTTONS: usize = 0x208;
 const BUTTON: usize = 0x118;
-const OPTION_INDEX: usize = 0x120;
+pub(in crate::drawing) const OPTION_INDEX: usize = 0x120;
 const APPEND: usize = 0x10bb826;
 const CLOSE: GameFunction<1> = GameFunction::at(0x10b9a20);
 const MAX_WINDOWS: usize = 4096;
@@ -49,7 +49,7 @@ pub(super) fn points() -> Vec<Point> {
             None,
         ),
         Point::observe(
-            0x10b9a50,
+            crate::drawing::gui_queue::events::MAKE,
             "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08",
             "reserve an event pause before building its GUI",
             5,
@@ -110,7 +110,7 @@ impl RetiredQuestions {
 
 static RETIRED_QUESTIONS: Mutex<RetiredQuestions> = Mutex::new(RetiredQuestions { incarnation: panels::WorldIncarnation::new(0), ids: VecDeque::new() });
 
-fn is_question_retired(incarnation: panels::WorldIncarnation, pending: QuestionId) -> bool {
+pub(in crate::drawing) fn is_question_retired(incarnation: panels::WorldIncarnation, pending: QuestionId) -> bool {
     RETIRED_QUESTIONS.lock().unwrap().for_world(incarnation).contains(&pending)
 }
 
@@ -250,6 +250,24 @@ fn constructed(call: &mut Call) {
             HOLDS.lock().unwrap().abort(address);
         }
         WINDOWS.lock().unwrap().remove(&address);
+    } else if panels::on_gui_thread() && ordered_events() {
+        // A question without visible options has no button to bind. It
+        // still owns a pause and must close on automatic retirement.
+        let pending = QuestionId::new(call.arg(4) as i32);
+        if pending.get() <= 0 {
+            return;
+        }
+        let Some(root) = panels::ordered_root() else { return };
+        let mut windows = WINDOWS.lock().unwrap();
+        if windows.len() < MAX_WINDOWS {
+            windows.entry(address).or_insert_with(|| Answers {
+                window_lifetime: world_executor().next_binding_lifetime(),
+                pending,
+                actor: root.viewer.seen_as(),
+                retired: is_question_retired(root.incarnation, pending),
+                buttons: BTreeMap::new(),
+            });
+        }
     }
 }
 
@@ -289,6 +307,10 @@ mid_hook! {
         }
         Exit::Skip
     }
+}
+
+pub fn release_window_pause_hold(owner: HostWindowId) {
+    HOLDS.lock().unwrap().close(owner);
 }
 
 pub fn reserve_window_pause_hold(owner: HostWindowId) {

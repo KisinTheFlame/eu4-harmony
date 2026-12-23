@@ -382,6 +382,7 @@ mod tests {
             .publish_initial(Revision::new(revision), |b| {
                 b.set_player(PublishedPlayerState { session_sender: viewer.sender_tag(), actor_country, ..Default::default() })?;
                 let summaries = countries.iter().map(|&tag| CountrySummary {
+                    interesting_to_viewer: false,
                     known_to_viewer: true,
                     capital_position: None,
                     tag,

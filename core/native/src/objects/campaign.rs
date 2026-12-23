@@ -76,6 +76,10 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// The shared message settings and load context.
+    pub const LOAD_CONTEXT: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8bf160);
+    /// Step the supplied random generator.
+    pub const STEP_RNG: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x14c71b0);
     pub const RELIGION_TABLE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x99b60);
     pub const DATE_YEAR_FN: usize = 0xcfd70;
     pub const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
@@ -176,6 +180,16 @@ pub mod functions {
     /// "TriggerEvent"; docs/game/diplomacy/questions-and-offers.md).
     pub const TRIGGER_EVENT: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6f4f40);
     pub const TRIGGER_EVENT_BYTES: &str = "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 30 4d 8b f8 48 8b f2";
+    /// (out, scope, owned key, tag). The game destroys the key.
+    pub(super) const EVENT_TEXT: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x10bc860);
+    /// (event, out, scope) selects the description key.
+    pub const EVENT_DESCRIPTION_KEY: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6edfb0);
+    /// (option, scope) returns a byte indicating visibility.
+    pub const EVENT_OPTION_OPEN: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6f6b30);
+    pub const EVENT_TITLE_SITE: usize = 0x10ba2bf;
+    pub const EVENT_LABEL_SITE: usize = 0x10bb6a8;
+    pub const EVENT_DESCRIPTION_SITE: usize = 0x10bac67;
+    pub const EVENT_OPTION_SITE: usize = 0x10bb5bd;
     /// Frees what a `CEventScope` owns, without freeing the scope itself (`0x947f0`).
     pub const SCOPE_DESTROY: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x947f0);
     /// Deep-copies a `CEventScope` into `dst`: `(dst, src) -> dst` (`0xcf6a0`).
@@ -225,6 +239,18 @@ impl Tag {
 
 pub use super::list;
 use crate::points::Point;
+
+/// Resolve a key with the names in the event scope. The game takes the
+/// argument by value, so only the result needs destruction by the caller.
+pub fn event_text(m: &crate::memory::Memory, scope: usize, key: &[u8]) -> eu4_harmony_core_base::Result<Vec<u8>> {
+    use crate::{game_string, objects::RouteOptions};
+    let mut argument = game_string::empty();
+    let at = argument.as_mut_ptr() as usize;
+    if !key.is_empty() {
+        game_string::append_checked(m, at, key)?;
+    }
+    game_string::written(m, |out| functions::EVENT_TEXT.call(m, [out, scope, at, RouteOptions::NO_TAG as usize])).map(|(_, text)| text)
+}
 
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
@@ -776,9 +802,15 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10bc44cusize, "48 8b 56 48 48 83 c2 20", "event id").uses(&[EventWindow::EVENT, Event::NAME]),
         Point::keep(0x10bc54busize, "c6 86 24 01 00 00 00", "event window closed").uses(&[EventWindow::OPEN]),
         // The event window's title and options.
-        Point::keep(0x10ba2bfusize, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[EventWindow::EVENT, Event::TITLE]),
+        Point::keep(EVENT_TEXT, "48 8b c4 4c 89 48 20 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "event text"),
+        Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[super::RouteOptions::NO_TAG as usize]),
+        Point::keep(EVENT_DESCRIPTION_KEY, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54 41", "event description key"),
+        Point::keep(EVENT_OPTION_OPEN, "48 81 c1 a8 00 00 00 e9 c4 16 4a 00", "event option open").uses(&[EventOption::TRIGGER]),
+        Point::keep(EVENT_DESCRIPTION_SITE, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[EventWindow::EVENT]),
+        Point::keep(EVENT_OPTION_SITE, "49 8b d4 48 8b cf e8 68 b5 63 ff", "event option shown"),
+        Point::keep(EVENT_TITLE_SITE, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[EventWindow::EVENT, Event::TITLE]),
         Point::keep(0x6f2778usize, "48 8b 80 98 07 00 00 48 2b 87 90 07 00 00 48 c1 f8 03", "event options").uses(&[Event::OPTIONS + 8, Event::OPTIONS]),
-        Point::keep(0x10bb6a8usize, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[EventOption::NAME]),
+        Point::keep(EVENT_LABEL_SITE, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[EventOption::NAME]),
         // A popup that goes leaves the open dialogs too.
         Point::keep(0x6ea5deusize, "49 8b 8c 24 70 03 00 00 48 85 c9 74 79 0f 1f 44 00 00 48 39 39 74 0e", "open dialogs").uses(&[InGameIdler::OPEN_DIALOGS]),
         // In-game frame drawing checks whether the in-game menu window is open.

@@ -14,6 +14,7 @@
 use super::{command_session, game, world_context, Fail, GResult};
 mod choices;
 pub mod movement;
+pub(crate) mod names;
 pub use movement::{ConfirmedTransport, UnitMove};
 mod tracking;
 pub use choices::*;
@@ -219,6 +220,7 @@ pub fn points() -> Vec<Point> {
     points.extend(choices::points());
     points.extend(movement::points());
     points.extend(tracking::points());
+    points.extend(names::points());
     points
 }
 

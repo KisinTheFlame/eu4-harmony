@@ -1,5 +1,5 @@
 //! Published text follows the displayed frame, even when a newer publication is available.
-use super::{on_gui_thread, pass, DisplayedObjectId, HostWindowId, PublicationSeq, TooltipContent};
+use super::{on_gui_thread, pass, DisplayedObjectId, HostWindowId, PublicationRoot, PublicationSeq, TooltipContent};
 use crate::drawing::publication::{HoverContent, MAX_PUBLICATION_VARIABLE_BYTES};
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -57,8 +57,13 @@ pub(super) fn country_hover(page: usize, out: usize, hit: usize, scope_offsets: 
 const MAX_HOSTS: usize = 256;
 const MAX_ELEMENTS: usize = 16384;
 
+enum Lifetime {
+    Frame(PublicationSeq),
+    Window(PublicationRoot),
+}
+
 struct Host {
-    sequence: PublicationSeq,
+    lifetime: Lifetime,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
     bytes: usize,
 }
@@ -68,6 +73,14 @@ thread_local! {
 }
 
 pub fn publish_host(host: HostWindowId, sequence: PublicationSeq, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
+    publish(host, Lifetime::Frame(sequence), elements)
+}
+
+pub fn publish_window_host(host: HostWindowId, root: PublicationRoot, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
+    publish(host, Lifetime::Window(root), elements)
+}
+
+fn publish(host: HostWindowId, lifetime: Lifetime, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
     if !on_gui_thread() || host.is_null() {
         return false;
     }
@@ -83,7 +96,7 @@ pub fn publish_host(host: HostWindowId, sequence: PublicationSeq, elements: BTre
         if bytes + hosts.values().map(|h| h.bytes).sum::<usize>() > MAX_PUBLICATION_VARIABLE_BYTES {
             return false;
         }
-        hosts.insert(host, Host { sequence, elements, bytes });
+        hosts.insert(host, Host { lifetime, elements, bytes });
         true
     })
 }
@@ -108,8 +121,21 @@ pub fn reset() {
 }
 
 pub fn lookup(hit: DisplayedObjectId) -> Option<TooltipContent> {
-    let sequence = pass::display_sequence()?;
-    HOSTS.with_borrow(|hosts| hosts.values().filter(|h| h.sequence == sequence).find_map(|h| h.elements.get(&hit).cloned().map(Into::into)))
+    if !on_gui_thread() {
+        return None;
+    }
+    let sequence = pass::display_sequence();
+    let root = pass::projected_root().or_else(super::ordered_root);
+    HOSTS.with_borrow(|hosts| {
+        hosts.values().find_map(|host| {
+            let content = host.elements.get(&hit)?;
+            let visible = match host.lifetime {
+                Lifetime::Frame(seq) => sequence == Some(seq),
+                Lifetime::Window(origin) => root.is_some_and(|r| r.same_context(&origin)),
+            };
+            visible.then(|| content.clone().into())
+        })
+    })
 }
 
 #[cfg(test)]
@@ -117,6 +143,42 @@ mod tests {
     use super::*;
     use crate::drawing::panels::{test_publication_lock, world_executor, GameText, GuiPassGuard, Revision, SessionId, Tag, Viewer};
     use eu4_harmony_core_native::memory::Memory;
+
+    #[test]
+    fn window_text_follows_the_viewer_until_retirement() {
+        let _guard = test_publication_lock();
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let m = Memory { base: 0 };
+        let pass = GuiPassGuard::enter(&m, None);
+        let origin = pass::projected_root().unwrap();
+        let host = HostWindowId::from_addr(7);
+        let hit = DisplayedObjectId::from_addr(8);
+        let content = HoverContent::new(GameText::from_bytes(b"answer").unwrap(), GameText::empty());
+        let publish = |root| assert!(publish_window_host(host, root, BTreeMap::from([(hit, content.clone())])));
+        publish(origin);
+        drop(pass);
+        bus.publish_initial(Revision::new(2), |_| Ok(())).unwrap();
+        let _pass = GuiPassGuard::enter(&m, None);
+        assert_eq!(lookup(hit), Some(content.clone().into()));
+        retire_element(hit);
+        assert!(lookup(hit).is_none());
+        publish(origin);
+        retire_host(host);
+        assert!(lookup(hit).is_none());
+        for other in [
+            PublicationRoot { viewer: Viewer::Player(Tag(2)), ..origin },
+            PublicationRoot { incarnation: origin.incarnation.next(), ..origin },
+            PublicationRoot { session: origin.session.next(), ..origin },
+        ] {
+            publish(other);
+            assert!(lookup(hit).is_none());
+        }
+        publish(origin);
+        reset();
+        assert!(lookup(hit).is_none());
+    }
 
     #[test]
     fn text_is_only_visible_at_its_displayed_sequence() {

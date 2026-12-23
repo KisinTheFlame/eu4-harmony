@@ -21,14 +21,23 @@ use std::{
 };
 
 mod age;
+mod combat;
+mod controls;
+pub(super) mod edits;
+pub(super) mod effects;
+mod evaluate;
+pub(super) mod events;
+pub(super) mod messages;
 mod repayment;
+pub(super) mod settings;
 mod shields;
+pub(super) mod stored;
 
 const MAX_GUI_QUEUE_ITEMS: usize = 256;
 static CACHE_TRIM_REQUESTED: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Queue<Item>> = Mutex::new(Queue(VecDeque::new()));
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Owner {
     session: SessionId,
     incarnation: WorldIncarnation,
@@ -59,9 +68,11 @@ impl<T> Queue<T> {
     }
 }
 enum Item {
+    Event(events::Window),
+    Dispatch(Box<messages::DispatchedMessage>),
     SaveError(u32),
     PostSave(usize),
-    Message { title: Vec<u8>, description: Vec<u8>, flag: u8, action: Action },
+    Message { title: Vec<u8>, description: Vec<u8>, flag: u8, action: Option<stored::StoredActionHandle> },
     Age(age::Window),
     Loan(repayment::Window),
 }
@@ -89,6 +100,10 @@ pub(super) fn clear() {
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
     drop(retired);
+    events::clear();
+    controls::clear();
+    edits::clear();
+    stored::clear();
 }
 // Only a post-save update carries an interface address.
 pub(super) fn replace_idler(old: usize, new: usize) {
@@ -123,6 +138,8 @@ pub(super) fn drain(m: &Memory, idler: usize) {
                 }
                 Ok(())
             }
+            Item::Event(window) => window.show(m, idler),
+            Item::Dispatch(message) => message.show(m, idler),
             Item::SaveError(code) => notice(m, idler, code),
             Item::Message { title, description, flag, action } => message(m, idler, &title, &description, flag, action),
             Item::Age(age) => age.show(m, idler),
@@ -169,7 +186,7 @@ struct Action {
     destroy: fn(usize),
 }
 // SAFETY: `Action` exclusively owns its heap-allocated `Storage` and accesses
-// it only through `&mut self` at creation, GUI window construction, and `Drop`.
+// it only through `&mut self` at creation, simulation execution, and `Drop`.
 unsafe impl Send for Action {}
 impl Action {
     fn new(destroy: fn(usize)) -> Self {
@@ -187,12 +204,20 @@ impl Drop for Action {
     }
 }
 pub(super) fn country_message(m: &Memory, title: usize, description: usize, flag: u8, source: usize) -> Result<()> {
+    if crate::drawing::on_sim() {
+        stored::drain();
+    }
     let Some(world) = World::current(m)? else { return Ok(()) };
     if world.map_manager(m)?.is_none() {
         return Ok(());
     }
-    let mut action = Action::new(deferred::destroy_game_action);
-    CLONE.call(m, [action.addr(), source])?;
+    let action = if m.ptr(source + 0x38)? != 0 {
+        let mut action = Action::new(deferred::destroy_game_action);
+        CLONE.call(m, [action.addr(), source])?;
+        Some(stored::country(action)?)
+    } else {
+        None
+    };
     enqueue(Item::Message { title: game_string::read(m, title)?, description: game_string::read(m, description)?, flag, action });
     Ok(())
 }
@@ -212,16 +237,20 @@ fn construct(m: &Memory, idler: usize, size: usize, make: impl FnOnce(usize) -> 
     }
     Ok(())
 }
-fn message(m: &Memory, idler: usize, title: &[u8], description: &[u8], flag: u8, mut action: Action) -> Result<()> {
+fn message(m: &Memory, idler: usize, title: &[u8], description: &[u8], flag: u8, action: Option<stored::StoredActionHandle>) -> Result<()> {
+    let mut agree = Storage::default();
     let mut empty = Storage::default();
     construct(
         m,
         idler,
         0x1c0,
-        |at| MAKE.call(m, [at, idler, m.at(TEMPLATE), action.addr(), empty.0.as_mut_ptr() as usize]),
+        |at| MAKE.call(m, [at, idler, m.at(TEMPLATE), agree.0.as_mut_ptr() as usize, empty.0.as_mut_ptr() as usize]),
         |at| {
             m.write(at, &m.at(TABLE).to_le_bytes())?;
             m.write(at + FLAG, &[flag])?;
+            if let Some(handle) = action {
+                stored::bind_country(at, handle)?;
+            }
             let window = m.ptr(at + GuiDialog::WINDOW)?;
             for (key, value) in [(c"Title", title), (c"Description", description)] {
                 let field = m.call(m.vslot(window, TEXT_BOX)?, &[window, key.as_ptr() as usize])?;
@@ -297,6 +326,15 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[TABLE, FLAG, GuiDialog::WINDOW, TEXT_BOX]),
         Point::method(TABLE, 0, 0x838b50, "Release country message"),
     ];
+    points.extend(events::points());
+    points.extend(controls::points());
+    points.extend(evaluate::points());
+    points.extend(messages::points());
+    points.extend(stored::points());
+    points.extend(settings::points());
+    points.extend(effects::points());
+    points.extend(edits::points());
+    points.extend(combat::points());
     points.extend(age::points());
     points.extend(repayment::points());
     points.extend(shields::points());
@@ -307,32 +345,6 @@ pub(super) fn points() -> Vec<Point> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pinned_game_action_is_released_once_on_rejection_revocation_and_discard() {
-        use std::sync::atomic::AtomicUsize;
-        static RELEASED: AtomicUsize = AtomicUsize::new(0);
-        fn destroy(at: usize) {
-            // Mimic a small callable whose internal pointer refers to itself.
-            assert_eq!(unsafe { *(at as *const usize) }, at);
-            RELEASED.fetch_add(1, Ordering::Relaxed);
-        }
-        let message = || {
-            let mut action = Action::new(destroy);
-            let at = action.addr();
-            unsafe { (*action.storage.as_ptr()).0[0] = at };
-            Item::Message { title: vec![], description: vec![], flag: 0, action }
-        };
-        let key = Owner { session: SessionId::FIRST, incarnation: WorldIncarnation::new(1) };
-        let mut queue = Queue(VecDeque::new());
-        drop(queue.push(None, message()));
-        assert_eq!(RELEASED.load(Ordering::Relaxed), 1);
-        queue.push(Some(key), message());
-        queue.take().deliver(|| None, |_, _| panic!("revoked window"));
-        assert_eq!(RELEASED.load(Ordering::Relaxed), 2);
-        queue.push(Some(key), message());
-        drop(queue.take());
-        assert_eq!(RELEASED.load(Ordering::Relaxed), 3);
-    }
     #[test]
     fn fifo_rejects_stale_and_excess_and_releases_owned_values() {
         use std::sync::Arc;
