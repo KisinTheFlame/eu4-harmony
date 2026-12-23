@@ -23,9 +23,9 @@ use std::collections::{HashMap, HashSet};
 
 const UNPROJECT: GameFunction<3> = GameFunction::at(0x1582060);
 const LINE: GameFunction<6> = GameFunction::at(0x1570230);
-const HEIGHT: GameFunction<3> = GameFunction::at(0x890540);
+pub(in crate::drawing) const HEIGHT: GameFunction<3> = GameFunction::at(0x890540);
 const VIEWPORT: usize = 0x488;
-const HEIGHTS: usize = 0x1d8;
+pub(in crate::drawing) const HEIGHTS: usize = 0x1d8;
 const CENTER: usize = 0x7c;
 
 pub(in crate::drawing) fn points() -> Vec<Point> {

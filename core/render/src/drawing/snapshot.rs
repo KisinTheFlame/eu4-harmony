@@ -90,6 +90,9 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
 }
 
 impl WorldSnapshot {
+    pub(super) fn reconciled(meshes: meshes::Snapshot, routes: routes::Snapshot) -> Self {
+        Self { meshes, routes, ..Self::default() }
+    }
     pub(super) fn layers(&self, idler: usize) -> Result<Arc<MapLayersSnapshot>> {
         if !super::panels::uses_ordered_inputs() {
             return Ok(self.inline_layers.clone());
@@ -114,7 +117,7 @@ impl WorldSnapshot {
         self.layers(idler)?.submit(m)
     }
 
-    /// The scene still belongs to the main thread until its native lists move.
+    /// Only multiplayer and the reference path consume native marker lists.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
         #[cfg(feature = "dev")]
         super::display_test::world_access("world capture");

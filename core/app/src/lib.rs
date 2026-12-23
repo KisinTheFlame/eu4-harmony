@@ -99,6 +99,8 @@ fn wire_all() {
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
+            map_markers_before: interface::window_ordering::begin_map_markers,
+            map_markers_after: interface::window_ordering::end_map_markers,
             poll_display_outside: safe_point::poll_display_outside,
             needs_safe_point: safe_point::needs_safe_point,
             after_participants: speed::after_participants,

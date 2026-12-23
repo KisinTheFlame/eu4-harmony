@@ -60,6 +60,7 @@ pub(super) trait FrameHost {
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
     fn finish_uploads(&mut self, frame: &Self::Frame);
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
+    fn sync_published_frame(&mut self, _executor: &Executor, _idler: usize) {}
     fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool;
     fn poll_display_outside(&mut self);
     fn acknowledge_display_poll(&mut self) {}
@@ -181,6 +182,9 @@ impl Scheduler {
         let _reset = Reset(self);
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
+        if host.ordered_input() {
+            host.sync_published_frame(executor, idler);
+        }
         let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
         match executor.acquire_normal_if(needs_normal) {
             ExplicitAccess::Normal { lease, completion } => host.with_presentation_lock(|h| self.normal(h, config, idler, lease, completion)),

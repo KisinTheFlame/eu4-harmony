@@ -142,7 +142,7 @@ impl PublishedReceiver {
         Self::install(host, button, |binding| Target::Domain { binding, actor, command })
     }
 
-    pub(super) fn local(host: HostWindowId, button: DisplayedObjectId, id: panels::local_actions::LocalActionId) -> Option<Self> {
+    pub(super) fn local(host: HostWindowId, button: DisplayedObjectId, id: panels::local_actions::LocalAction) -> Option<Self> {
         Self::install(host, button, |binding| Target::LocalGui { binding, id })
     }
 

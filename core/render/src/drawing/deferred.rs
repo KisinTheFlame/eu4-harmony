@@ -880,7 +880,16 @@ unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: us
                     destroy(kind);
                     destroy(text);
                 }
-                defer(Deferred::MapText { idler, province, kind: kind_text, text: text_text, number, last });
+                if super::panels::uses_ordered_inputs() {
+                    if let Some((ctx, province)) = super::WORLD_EXECUTOR.active_context().zip(super::publication::ProvinceId::new(province)) {
+                        let item = super::scene::FloatingMapTextItem { province, kind: kind_text, text: text_text, number, last: last as u32 };
+                        if !super::scene::FloatingMapTextQueue::push(ctx.root(), item) {
+                            log_once!("drawing: floating map text exceeded its limits");
+                        }
+                    }
+                } else {
+                    defer(Deferred::MapText { idler, province, kind: kind_text, text: text_text, number, last });
+                }
                 return 0;
             }
             (k, t) => {
@@ -1020,6 +1029,9 @@ replace_hook! {
 /// inline without crossing since that update already owns the presentation
 /// lock immediately before `frame_draws`.
 fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize) -> bool {
+    if on_sim_work() && super::panels::uses_ordered_inputs() {
+        return true;
+    }
     let base = eu4_harmony_core_native::hooked_memory().base;
     let rva = from.wrapping_sub(base);
     if matches!(rva, PORT_MODEL_FROM_MARKERS_A | PORT_MODEL_FROM_MARKERS_B | PORT_MODEL_FROM_MARKERS_C) {
@@ -1059,6 +1071,9 @@ fn flag_model_policy(rva: usize) -> Option<DeferPolicy> {
 /// (`0x1321880`) run inline without crossing since that update already owns
 /// the presentation lock immediately before `frame_draws`.
 fn flag_model(entry: usize, map: usize, owner_index: i32, country_tag: u64, from: usize) -> bool {
+    if on_sim_work() && super::panels::uses_ordered_inputs() {
+        return true;
+    }
     let base = eu4_harmony_core_native::hooked_memory().base;
     let rva = from.wrapping_sub(base);
     let Some(DeferPolicy::DeferOrCross { caller_matches }) = flag_model_policy(rva) else {

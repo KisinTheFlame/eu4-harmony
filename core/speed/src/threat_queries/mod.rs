@@ -78,7 +78,7 @@ const THREAT_SUM_QUERY: usize = 0x199500;
 const THREAT_QUERY_WITH_FORT_FN: usize = 0x198c70;
 const ARMY_THREAT_AT_PROV_FN: usize = 0x102140;
 /// Pure province highest-fort ZoC neighbor lookup (`0xa273a0(province) -> province_or_null`), read-only during `0x77d8a0`.
-const PROVINCE_FORT_ZOC_FN: usize = 0xa273a0;
+const PROVINCE_FORT_ZOC_FN: usize = eu4_harmony_core_native::objects::campaign::functions::HIGHEST_FORT;
 /// Fort ZoC edge block check (`0xd45250(unit, to_prov, from_prov, check_route_history) -> u8`), read-only during `0x77d8a0`.
 const FORT_ZOC_BLOCKED_FN: usize = 0xd45250;
 /// Read-only hostile-army tag probe at a province and incoming neighbors (`0xedd00`).

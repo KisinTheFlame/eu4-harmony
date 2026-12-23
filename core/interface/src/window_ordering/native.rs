@@ -11,7 +11,7 @@ use eu4_harmony_core_render::input::{GameCursor, GuiPos};
 
 const WALK: GameFunction<5> = GameFunction::at(0x14dd7a0);
 const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
-const INSERT: GameFunction<3> = GameFunction::at(0xcc220);
+use eu4_harmony_core_native::game_heap::INSERT;
 const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
 pub(super) use eu4_harmony_core_native::objects::gui::classes::CONTAINER as SCROLLBAR_CONTAINER_CLASS;
@@ -254,7 +254,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(YES, "b0 01 c3", "unconditional child traversal eligibility"),
         Point::keep(WALK, "4d 85 c0 0f 84 97 02 00 00 4c 8b dc 4d 89 43 18", "GUI traversal without drawing"),
         Point::keep(HITS, "4c 8b dc 55 57 41 54 41 56 41 57 48 83 ec 50", "GUI cursor hit collection"),
-        Point::keep(INSERT, "40 53 55 41 55 41 57 48 83 ec 28 48 8b 41 08", "native pointer vector insertion"),
         Point::keep(QUALIFY, "48 89 5c 24 10 56 48 83 ec 20 48 8d 71 30 48 8b d9", "GUI hit eligibility refresh").uses(&[MOUSE_CANDIDATES]),
         Point::keep(0x14dd8b3usize, "ff 05 17 bc e6 00", "traversal node statistic").uses(&[COUNT]),
         Point::keep(FIRST_SCENE_WALK_START, "49 8b 46 58 49 8d 56 58 48 89 42 08 49 8d be 98 02 00 00 49 8b 46 70", "GUI prepared vector headers")

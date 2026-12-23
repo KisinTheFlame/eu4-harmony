@@ -19,14 +19,69 @@ fn progress(m: &Memory, c: Construction) -> GResult<u8> {
     }
     Ok(((m.i32(returned)?.clamp(0, 1000) + 5) / 10) as u8)
 }
-fn recruitment(m: &Memory, page: &Page, key: &str) -> Option<String> {
+use crate::domain::builders::Tab;
+pub struct MapConstruction {
+    pub index: usize,
+    pub tab: Tab,
+    pub frame: i32,
+    pub percent: u8,
+    pub cancel: Option<Command>,
+}
+
+pub fn map_constructions(m: &Memory, p: Province, actor: Tag) -> GResult<Vec<MapConstruction>> {
+    let mut items = Vec::new();
+    let owner = p.owner(m)?;
+    let controller = p.controller(m)?;
+    let id = p.id(m)? as u32;
+    let Some(province) = ProvinceId::new(id) else { return Ok(items) };
+    let Some(query) = Query::selected(View::Province, p.addr()) else { return Ok(items) };
+    for (index, c) in p.constructions().read(m, 4096)?.into_iter().enumerate() {
+        let start = c.start(m)?;
+        let own = c.country(m)? == actor;
+        let (tab, frame, action, written) = match c.kind(m)? {
+            0x28c8 => {
+                let Some(kind) = UnitType::from_addr(c.makes(m)?) else { continue };
+                let frame = kind.kind(m)? + 1;
+                let key = kind.name().key(m)?;
+                let cancel = if own && controller == actor && !items.iter().any(|i: &MapConstruction| matches!(i.tab, Tab::Land | Tab::Navy)) {
+                    recruitment(m, actor, id, &key)
+                } else {
+                    None
+                };
+                (if frame <= 3 { Tab::Land } else { Tab::Navy }, frame, Action::CancelUnit(start), cancel)
+            }
+            0x28c7 => {
+                let Some(kind) = Building::from_addr(c.makes(m)?) else { continue };
+                let action = Action::Cancel(kind.index(m)?, start);
+                (Tab::Buildings, kind.index(m)? + 1, action, if c.builder(m)? == actor { details::building_order(action, actor, id) } else { None })
+            }
+            0x2dfd | 0x2dfe => {
+                let core = c.kind(m)? == 0x2dfd;
+                let verb = if core { "cancel_build_core" } else { "cancel_change_culture" };
+                let cancel = (own && owner == actor).then(|| write(verb, Block::new().tag("country", actor.letters()).word("province", id)));
+                if core {
+                    (Tab::Cores, 1, Action::StopCore(start), cancel)
+                } else {
+                    (Tab::Culture, 1, Action::StopConversion(start), cancel)
+                }
+            }
+            0x28c9 => (
+                Tab::Missionaries,
+                1,
+                Action::Missionary,
+                (c.makes(m)? as u64 == actor.0).then(|| crate::domain::internal::missionaries::written(owner, actor, id, true)),
+            ),
+            _ => continue,
+        };
+        let cancel = written.map(text).transpose()?.map(|s| Command { actor, owner, controller, province, query, action, combat: 0, order: Order::Cancel(s) });
+        items.push(MapConstruction { index, tab, frame, percent: progress(m, c)?, cancel });
+    }
+    Ok(items)
+}
+fn recruitment(m: &Memory, actor: Tag, province: u32, key: &str) -> Option<String> {
     let token = |n| crate::commands::type_name(m, n);
-    let fields = Block::new()
-        .tag("country", page.actor.letters())
-        .word("province", page.province.get())
-        .quoted(&token(0x28a6)?, key)
-        .word(&token(0x29ed)?, 0)
-        .word(&token(0xe1)?, 12);
+    let fields =
+        Block::new().tag("country", actor.letters()).word("province", province).quoted(&token(0x28a6)?, key).word(&token(0x29ed)?, 0).word(&token(0xe1)?, 12);
     Some(write("cancel_unit", fields))
 }
 pub(super) fn capture(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
@@ -47,7 +102,7 @@ pub(super) fn capture(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
                 let key_c = std::ffi::CString::new(key.as_str()).map_err(|e| e.to_string())?;
                 let mut tip = game_string::localized(m, key_c.as_ptr() as usize)?;
                 tip.extend_from_slice(format!("\n{percent}%").as_bytes());
-                page.choice(action, tip, recruitment(m, page, &key))?;
+                page.choice(action, tip, recruitment(m, page.actor, page.province.get(), &key))?;
                 page.recruitment = Some(ProgressBar { action, percent, icon: kind.kind(m)?.saturating_add(1) });
                 continue;
             }

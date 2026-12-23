@@ -139,6 +139,12 @@ impl FrameHost for MockHost<'_> {
         self.receipt_at_finish = self.turn.receipt.get();
         self.finished_updates += 1;
     }
+    fn sync_published_frame(&mut self, executor: &Executor, idler: usize) {
+        assert_eq!(self.current_idler, idler);
+        if let Some(context) = executor.active_context() {
+            self.needs_normal = !executor.acknowledge_published_scene(context.root());
+        }
+    }
     fn needs_normal_frame(&self, _: usize, reserved: bool) -> bool {
         self.needs_normal || reserved
     }
@@ -556,6 +562,20 @@ fn reset_finishes_a_pending_save_once_and_a_load_revokes_it() {
             assert!(!h.executor.busy());
         });
     }
+}
+
+#[test]
+fn ordered_sync_consumes_a_scene_before_deciding_to_take_a_normal_frame() {
+    scenario(|h| {
+        use crate::drawing::publication::{SessionId, Viewer};
+        h.executor.install_world(true, SessionId::FIRST, Viewer::Player(eu4_harmony_core_world::Tag(1))).unwrap();
+        h.executor.request_scene_sync();
+        h.ordered_input = true;
+        h.step();
+        assert!(!h.needs_normal);
+        assert_eq!(h.finished_updates, 0);
+        assert_eq!(h.polls, 1);
+    });
 }
 
 #[test]

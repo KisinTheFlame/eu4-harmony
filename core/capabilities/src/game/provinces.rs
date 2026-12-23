@@ -133,7 +133,7 @@ const UNREST: GameFunction<3> = GameFunction::at(0x6de660);
 /// int*, flag), as the view calls it with no explanation.
 const LOCAL_MANPOWER: GameFunction<7> = GameFunction::at(0xa0b740);
 /// The institutions' database: its getter, which makes it on first use.
-pub(super) const INSTITUTIONS: GameFunction<0> = GameFunction::at(0x855ad0);
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::INSTITUTIONS;
 
 /// The most kinds of terrain or building believed.
 const MOST_KINDS: usize = 10_000;

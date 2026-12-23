@@ -1,10 +1,9 @@
 //! The simulation resolves game objects to values. Only the GUI turns
-//! definitions into entities. The normal frame still owns map icons until
-//! both passes can switch together.
+//! definitions into entities and places their map icons.
 mod capture;
 mod city;
-#[cfg_attr(not(test), expect(dead_code, reason = "The GUI starts consuming scenes together with published map icons"))]
 mod gui;
+mod map_icons;
 mod points;
 mod travel;
 mod units;
@@ -27,8 +26,7 @@ use eu4_harmony_core_native::{
     points::GameFunction,
 };
 use eu4_harmony_core_world::{self as game, Tag};
-#[expect(unused_imports, reason = "Entry points for the joint map icon and scene transition")]
-pub(super) use gui::{reconcile_published_scene, FloatingMapTextItem, FloatingMapTextQueue};
+pub(super) use gui::{has_pending_floating_text, reconcile_published_scene, FloatingMapTextItem, FloatingMapTextQueue};
 pub(super) use points::points;
 use std::{
     collections::{HashMap, HashSet},
@@ -72,6 +70,7 @@ pub(super) fn reset() {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct PublishedScene {
+    pub(in crate::drawing) icons: super::icons::values::PublishedMapIcons,
     in_game_world: bool,
     rnw_generating: bool,
     map_mode: i32,

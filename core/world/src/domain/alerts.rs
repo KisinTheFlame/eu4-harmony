@@ -54,7 +54,7 @@ impl TradeNodeId {
         self.0
     }
 
-    pub(super) fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
+    pub fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
         let nodes = m.ptr(world.addr() + NODES)?;
         let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
         Ok(Self::index(nodes, count, node))

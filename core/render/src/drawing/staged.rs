@@ -158,6 +158,88 @@ static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
 pub(super) fn has_matching_frame(idler: usize, root: super::publication::PublicationRoot, device: super::publication::DeviceGeneration) -> bool {
     FRAMES.matching(idler, root, device).is_some()
 }
+fn reconcile_world(m: &Memory, idler: usize, p: &super::publication::Publication, flags: &flags::Snapshot) -> Result<Arc<snapshot::WorldSnapshot>> {
+    let dt = f32::from_bits(m.u32(idler + 0x1658)?);
+    let world = super::scene::reconcile_published_scene(m, idler, p, flags, dt)?;
+    super::deferred::free_meshes(m);
+    Ok(Arc::new(world))
+}
+
+pub(super) fn sync_published_frame(m: &Memory, idler: usize, executor: &super::publication::Executor) {
+    let Ok(lease) = SceneLease::acquire() else { return };
+    let Ok(Some(source)) = lease.source() else { return };
+    let Some(p) = lease.published() else { return };
+    if p.scene.is_none() || p.flags.is_none() || p.layers.is_none() {
+        return;
+    }
+    let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
+    if (current().is_none_or(|f| f.data.source != Some(source)) || super::scene::has_pending_floating_text()) && prepare_published_frame(m, idler).is_none() {
+        return;
+    }
+    if current().is_some() {
+        executor.acknowledge_published_scene(source.root);
+    }
+}
+
+pub(super) fn refresh_interface(m: &Memory, idler: usize) -> Option<()> {
+    prepare_published_frame(m, idler)
+}
+
+fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
+    let lease = SceneLease::acquire().ok()?;
+    let source = lease.source().ok()??;
+    let p = lease.published()?;
+    p.layers.as_ref()?;
+    p.scene.as_ref()?;
+    let flags = p.flags.as_ref()?;
+    let old = FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && !super::scene::has_pending_floating_text());
+    let mut draft = if let Some(ref frame) = old { FRAMES.refresh(frame)? } else { FRAMES.begin(idler)? };
+    draft.source = Some(source);
+    let prepare = || -> Result<()> {
+        flags::install_published(idler, flags);
+        if old.is_none() {
+            draft.world = reconcile_world(m, idler, p, flags)?;
+        }
+        if !FRAMES.owns(&draft) {
+            return Err("retired during scene placement".into());
+        }
+        prepare_controls(m, &mut draft, p)?;
+        lease.check(&draft)?;
+        if !FRAMES.owns(&draft) {
+            return Err("retired during GUI preparation".into());
+        }
+        FRAMES.commit(draft).ok_or("retired before frame publication")?;
+        eu4_harmony_core_native::probes::frame_prepared();
+        Ok(())
+    };
+    prepare().map_err(|e| log_once!("drawing: cannot prepare published frame: {e}")).ok()
+}
+
+fn prepare_controls(m: &Memory, draft: &mut Draft, p: &super::publication::Publication) -> Result<()> {
+    let idler = draft.idler;
+    let mut subs = LiveSubs { m };
+    draft.input.panels = subs.prepare_panels(draft)?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during panel preparation".into());
+    }
+    draft.icons = icons::reconcile_published(m, idler, p)?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during icon placement".into());
+    }
+    subs.prepare_scene()?;
+    draft.flags = p.flags.clone().ok_or("missing country flags")?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during GUI list preparation".into());
+    }
+    draft.input.hover = subs.update_tooltips(idler).hover;
+    if !FRAMES.owns(draft) {
+        return Err("reset during hover preparation".into());
+    }
+    draft.input.alerts = subs.capture_alerts(draft);
+    draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
+    Ok(())
+}
+
 static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// Only an exclusive owner can establish or compare this witness. A
@@ -239,6 +321,9 @@ trait PresentationSubs {
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()>;
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
     fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels>;
+    fn refresh_icons(&mut self, _draft: &mut Draft) -> Result<()> {
+        Ok(())
+    }
     fn same_panels(&mut self, frame: &Frame) -> bool;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
@@ -302,6 +387,16 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels> {
         panels::prepare(self.m, draft.idler, draft.sequence)
+    }
+
+    fn refresh_icons(&mut self, draft: &mut Draft) -> Result<()> {
+        if draft.source.is_some() {
+            let scene = SceneLease::acquire()?;
+            scene.check(draft)?;
+            draft.icons = icons::reconcile_published(self.m, draft.idler, scene.published().ok_or("missing icon publication")?)?;
+            scene.check(draft)?;
+        }
+        Ok(())
     }
 
     fn same_panels(&mut self, frame: &Frame) -> bool {
@@ -727,6 +822,11 @@ pub(super) fn published_sequence() -> Option<u64> {
     FRAMES.published_sequence()
 }
 
+#[cfg(feature = "dev")]
+pub(super) fn current_publication_sequence(idler: usize) -> Option<u64> {
+    FRAMES.current().filter(|frame| frame.idler() == idler).map(|frame| frame.publication_sequence())
+}
+
 pub(super) fn current_sequence(idler: usize) -> Option<u64> {
     FRAMES.current().filter(|frame| frame.idler() == idler).map(|frame| frame.data.sequence)
 }
@@ -857,7 +957,53 @@ pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &
 /// Called at the native draw site. Temporary highlights, requests and the
 /// current GUI scene still belong together here. Do not expose the draft.
 pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> bool {
-    let can_stage = allow_stage && (panels::uses_ordered_inputs() || snapshot::ready_for_native_pass()) && !flags::pending() && !super::meshes::diagnostics(m);
+    if panels::uses_ordered_inputs() {
+        let mut subs = LiveSubs { m };
+        let mut stage = || -> Result<bool> {
+            let lease = SceneLease::acquire().ok();
+            let p = lease.as_ref().and_then(SceneLease::published).filter(|p| p.scene.is_some() && p.flags.is_some());
+            let initial;
+            let values = match p {
+                Some(p) => p,
+                None => {
+                    initial = super::sim_loop::initial_scene(m)?;
+                    &initial
+                }
+            };
+            let flags = values.flags.as_ref().ok_or("missing country flags")?;
+            flags::install_published(idler, flags);
+            let world = reconcile_world(m, idler, values, flags)?;
+            if allow_stage && p.is_some() && values.layers.is_some() {
+                if let Some(mut draft) = FRAMES.begin(idler) {
+                    draft.source = lease.as_ref().ok_or("missing scene")?.source()?;
+                    draft.world = world;
+                    if FRAMES.stage(draft) {
+                        crossings::frame_prepared();
+                        tooltip::mark_updated_before_draw(true);
+                        return Ok(true);
+                    }
+                    tooltip::mark_updated_before_draw(true);
+                    return Ok(false);
+                }
+            }
+            FRAMES.clear();
+            let _icons = icons::reconcile_published(m, idler, values)?;
+            super::prepare_scene(m)?;
+            let _routes = super::routes::activate(m, &world.routes)?;
+            let selected = super::interaction::gui_selected_units(values);
+            let _meshes = super::meshes::activate(m, idler, &world.meshes, false, &selected, values.map_units())?;
+            tooltip::mark_updated_before_draw(false);
+            subs.draw_inline_native(idler);
+            Ok(false)
+        };
+        return stage().unwrap_or_else(|e| {
+            log_once!("drawing: cannot stage published scene: {e}");
+            tooltip::mark_updated_before_draw(true);
+            FRAMES.clear();
+            false
+        });
+    }
+    let can_stage = allow_stage && snapshot::ready_for_native_pass() && !flags::pending() && !super::meshes::diagnostics(m);
     stage_or_fallback_with(&FRAMES, &mut LiveSubs { m }, idler, can_stage)
 }
 
@@ -865,6 +1011,19 @@ pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> 
 /// draft in place if needed, without replaying native preparation or
 /// exposing any intermediate combination of layers to the next reader.
 pub(super) fn seal(m: &Memory, idler: usize) -> Option<Frame> {
+    if panels::uses_ordered_inputs() {
+        let mut draft = FRAMES.take()?;
+        let scene = SceneLease::acquire().ok()?;
+        scene.check(&draft).ok()?;
+        if draft.idler != idler {
+            return None;
+        }
+        prepare_controls(m, &mut draft, scene.published()?).map_err(|e| log_once!("drawing: cannot seal published frame: {e}")).ok()?;
+        scene.check(&draft).ok()?;
+        let frame = FRAMES.commit(draft)?;
+        eu4_harmony_core_native::probes::frame_prepared();
+        return Some(frame);
+    }
     seal_with(&FRAMES, &mut LiveSubs { m }, idler)
 }
 
@@ -911,6 +1070,10 @@ fn capture_interface(frames: &Publication, subs: &mut impl PresentationSubs, dra
         return Err("reset while preparing GUI panels".into());
     }
     if previous.is_some() {
+        subs.refresh_icons(draft)?;
+        if !frames.owns(draft) {
+            return Err("reset while rebuilding map windows".into());
+        }
         // Reconciliation can replace the windows that supplied both the
         // native draw and hit lists. Build them after the last page setter.
         subs.prepare_scene()?;

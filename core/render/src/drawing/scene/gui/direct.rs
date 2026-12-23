@@ -15,6 +15,9 @@ pub(in crate::drawing) struct FloatingMapTextQueue {
     items: VecDeque<FloatingMapTextItem>,
 }
 static TEXTS: LazyLock<Mutex<FloatingMapTextQueue>> = LazyLock::new(Default::default);
+pub(in crate::drawing) fn has_pending_floating_text() -> bool {
+    !TEXTS.lock().unwrap().items.is_empty()
+}
 pub(super) fn clear() {
     *TEXTS.lock().unwrap() = Default::default();
 }

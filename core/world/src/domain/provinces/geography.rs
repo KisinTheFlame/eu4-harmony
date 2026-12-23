@@ -13,6 +13,33 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x13754da, "6b 89 c8 08 00 00 64", "loot progress").uses(&[LOOT]),
     ]
 }
+/// The center's own modifier has its own row. Only the seven trade
+/// modifiers considered by the native map filler qualify for extra rows.
+pub fn trade_modifier_images(m: &Memory, p: Province) -> GResult<Vec<Vec<u8>>> {
+    let mut images = Vec::new();
+    let center = match p.center_of_trade(m)? {
+        Some(center) => center.data(m)?.map(|data| data.addr() + 0x18),
+        None => None,
+    };
+    for modifier in p.named_modifiers().read(m, 4096)? {
+        if modifier.hidden(m)? {
+            continue;
+        }
+        let Some(set) = modifier.set(m)? else { continue };
+        if Some(set.addr()) == center {
+            continue;
+        }
+        for index in [0xe, 0x14, 0x15, 0x65, 0x70, 0x10, 0xf] {
+            if crate::modifiers::value(m, set.addr(), index)? != 0 {
+                let (_, image) = game_string::written(m, |out| IMAGE.target().call(m, [set.addr(), out]))?;
+                images.push(image);
+                break;
+            }
+        }
+    }
+    Ok(images)
+}
+
 fn local(m: &Memory, key: &str) -> GResult<Vec<u8>> {
     let key = CString::new(key).map_err(|e| e.to_string())?;
     Ok(game_string::localized(m, key.as_ptr() as usize)?)

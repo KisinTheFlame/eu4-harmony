@@ -187,7 +187,7 @@ enum Step {
 
 impl Run {
     fn before(&mut self, test: &Test, m: &Memory, frame: &Frame) -> Result<Step> {
-        self.at.verify(test.request(), Some(frame.sequence()))?;
+        self.at.verify(test.request(), Some(frame.publication_sequence()))?;
         if let Some(shot) = &self.shot {
             let Some(result) = shot.taken() else { return Ok(Step::Wait) };
             let image = result.map_err(|e| e.message)?;
@@ -235,7 +235,7 @@ pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) ->
     let started = Instant::now();
     let drawn = draw();
     let elapsed = started.elapsed();
-    let result = run.at.verify(test.request(), staged::current_sequence(frame.idler())).and_then(|_| {
+    let result = run.at.verify(test.request(), staged::current_publication_sequence(frame.idler())).and_then(|_| {
         if !drawn {
             Err("L1 draw dropped".into())
         } else if matches!(step, Step::Capture) {

@@ -183,7 +183,7 @@ struct Ranked {
 
 const _: () = assert!(size_of::<Ranked>() == STRIDE && std::mem::offset_of!(Ranked, depth) == 8);
 
-fn repeat(m: &Memory, batch: &Batch, camera: &Camera) -> Result<()> {
+pub(super) fn repeat(m: &Memory, batch: &Batch, camera: &Camera) -> Result<()> {
     let mut order = Vec::new();
     for slot in batch.slots() {
         if let Some(depth) = place(m, batch, slot, camera, Pass::Repeat)? {
@@ -209,6 +209,7 @@ pub(in crate::drawing) fn follow_camera(m: &Memory, idler: usize, snapshot: &Sna
     let camera = Camera::read(m, idler)?;
     let changed = state().frames.begin_follow(batch, &camera);
     if changed {
+        let _scope = crate::drawing::panels::uses_ordered_inputs().then(super::published::MarkerPass::enter);
         repeat(m, batch, &camera)?;
         state().frames.complete(batch, camera);
     }

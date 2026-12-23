@@ -42,6 +42,24 @@ impl FrameHost for LiveHost<'_> {
         WORLD_EXECUTOR.acknowledge_display_poll();
     }
 
+    fn sync_published_frame(&mut self, executor: &publication::Executor, idler: usize) {
+        if !panels::uses_ordered_inputs()
+            || self.current_idler() != idler
+            || self.main_draws()
+            || self.crossing_held_back().is_some()
+            || deferred::has_pending()
+            || HOOKS.get().is_some_and(|h| (h.needs_safe_point)())
+        {
+            return;
+        }
+        self.poll_display_outside();
+        self.try_display(|host| {
+            if host.current_idler() == idler && host.crossing_held_back().is_none() {
+                staged::sync_published_frame(host.m, idler, executor);
+            }
+        });
+    }
+
     fn needs_normal_frame(&self, idler: usize, _reserved_for_native: bool) -> bool {
         if !panels::uses_ordered_inputs()
             || self.current_idler() != idler
@@ -51,15 +69,7 @@ impl FrameHost for LiveHost<'_> {
         {
             return true;
         }
-        let check_commands = !WORLD_EXECUTOR.has_pending_ordered_or_deferred_session();
-        let paused = WORLD_EXECUTOR.pause_snapshot().is_paused();
-        if WORLD_EXECUTOR.idle_session_needs_sync(|session, active| {
-            self.main_draws()
-                || self.autosave_requested(idler)
-                || self.single_player_session(idler) != Some(session)
-                || eu4_harmony_core_world::world_context_any(self.m).ok().is_none_or(|ctx| publication::Viewer::from_player(ctx.player) != active.viewer)
-                || (check_commands && (paused || self.game_paused(idler) == Some(true)) && self.session_has_pending_commands(session.session))
-        }) {
+        if self.main_draws() || self.autosave_requested(idler) || WORLD_EXECUTOR.idle_session_needs_normal_sync(idler) {
             return true;
         }
         let Some(active) = WORLD_EXECUTOR.active_context() else { return true };
@@ -214,7 +224,22 @@ impl FrameHost for LiveHost<'_> {
             s.last_frame = draw_started;
             dt
         });
-        let draw = || run_prepared_draw(self.m, &frame, length, true);
+        let draw = || {
+            let refreshed;
+            let frame = if panels::uses_ordered_inputs() {
+                if staged::refresh_interface(self.m, current).is_none() {
+                    return false;
+                }
+                refreshed = staged::acquire(current, self.crossing_held_back(), must_draw_here(self.m));
+                let Some(next) = refreshed.as_ref() else {
+                    return false;
+                };
+                next
+            } else {
+                &frame
+            };
+            run_prepared_draw(self.m, frame, length, true)
+        };
         #[cfg(feature = "dev")]
         let draw = || display_test::observe(self.m, &frame, draw);
         if !draw() {

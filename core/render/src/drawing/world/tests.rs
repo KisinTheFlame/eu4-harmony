@@ -143,6 +143,26 @@ fn finish_omitted_war_taxes(world: &Executor) {
 }
 
 #[test]
+fn only_an_idle_matching_scene_consumes_the_completion() {
+    let world = Executor::new();
+    let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
+    world.set_active_session(Some(SESSION));
+    world.request_scene_sync();
+    world.lock().pending_completion = Some(SESSION);
+    assert!(!world.idle_session_needs_normal_sync(1));
+    assert!(!world.acknowledge_published_scene(PublicationRoot { revision: root.revision.next(), ..root }));
+    world.lock().worker_wake = true;
+    assert!(world.idle_session_needs_normal_sync(1));
+    assert!(!world.acknowledge_published_scene(root));
+    world.lock().worker_wake = false;
+    assert!(world.lock().awaiting_scene());
+    assert!(world.acknowledge_published_scene(root));
+    assert!(!world.lock().awaiting_scene());
+    let _lease = world.acquire_normal();
+    assert!(!world.acknowledge_published_scene(root));
+}
+
+#[test]
 fn idle_session_checks_can_read_the_mailbox_under_temporary_ownership() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();

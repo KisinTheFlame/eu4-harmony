@@ -31,6 +31,7 @@ struct Candidate {
 }
 #[derive(Default)]
 struct Stack {
+    members: Vec<game::domain::MapUnitId>,
     winner: Option<Candidate>,
     strengths: [i32; 4],
 }
@@ -87,7 +88,7 @@ fn visibility(src: &Source, p: usize, visible: bool) -> Result<u8> {
     }
     Err("invalid unit list".into())
 }
-fn allegiance(src: &Source, u: usize, owner: Tag, army: bool) -> Result<usize> {
+pub(super) fn allegiance(src: &Source, u: usize, owner: Tag, army: bool) -> Result<usize> {
     let m = src.m;
     let viewer = src.viewer;
     if owner.index() == viewer.index() {
@@ -128,7 +129,13 @@ fn allegiance(src: &Source, u: usize, owner: Tag, army: bool) -> Result<usize> {
     }
     Ok(0)
 }
-pub(super) fn select(src: &Source, p: usize, visible: bool, pass: &mut PlacePass) -> Result<Vec<PublishedUnitSlot>> {
+pub(super) fn select(
+    src: &Source,
+    p: usize,
+    visible: bool,
+    pass: &mut PlacePass,
+    icons: &mut crate::drawing::icons::values::PublishedMapIcons,
+) -> Result<Vec<PublishedUnitSlot>> {
     let m = src.m;
     let mut node = m.ptr(p + Province::UNITS)?;
     if node == 0 {
@@ -187,6 +194,19 @@ pub(super) fn select(src: &Source, p: usize, visible: bool, pass: &mut PlacePass
             }
             strength
         };
+        if let Some(id) = game::commands::movement::identity(m, Unit::from_addr(u).ok_or("missing unit")?).map_err(|e| format!("{e:?}"))? {
+            if own && army {
+                let previous = m.ptr(u + 0xf8)?;
+                let location = m.ptr(u + Unit::LOCATION)?;
+                let back = if previous != 0 && location != 0 && functions::PROVINCE_FORT_ZOC.call(m, [location, owner.0 as usize])? != 0 {
+                    ProvinceId::new(m.u32(previous + 0x20)?)
+                } else {
+                    None
+                };
+                icons.armies.insert(id, crate::drawing::icons::values::ArmyPosition { return_province: back });
+            }
+            stack.members.push(id);
+        }
         stack.add(Candidate { unit: u, priority, own, army, moving: moving(m, place)?, progress: float(m, place + 0x30)? }, strength);
     }
     if node != 0 {
@@ -226,6 +246,10 @@ pub(super) fn select(src: &Source, p: usize, visible: bool, pass: &mut PlacePass
             fallback_anim,
             strengths: stack.strengths,
         });
+        let group = map_icons::UnitGroup { army: c.army, progress: c.progress, moving: c.moving, members: stack.members };
+        if let Some(icon) = map_icons::unit(src, p, u, result.last().unwrap(), group)? {
+            icons.items.push(icon);
+        }
     }
     Ok(result)
 }

@@ -90,6 +90,8 @@ mod tests {
         wire(RenderHooks {
             frame: FrameHooks { grow_font_pages: || {}, main_frame_done: || {}, overlay_before_present: |_, _| {}, before_reset: || {} },
             drawing: DrawingHooks {
+                map_markers_before: || {},
+                map_markers_after: || {},
                 needs_safe_point: || false,
                 poll_display_outside: || {},
                 after_participants: |world, generation, submit| submit(world, generation),

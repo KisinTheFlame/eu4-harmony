@@ -31,12 +31,12 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) struct NewRow {
+pub(in crate::drawing) struct NewRow {
     pub entry: GuiListEntry,
     pub root: GuiWindow,
 }
 
-pub(super) fn create(pass: &WidgetPass, manager: usize, template: &[u8]) -> Result<NewRow> {
+pub(in crate::drawing) fn create(pass: &WidgetPass, manager: usize, template: &[u8]) -> Result<NewRow> {
     let m = pass.m;
     game_string::with_string(m, template, |name| {
         pass.check()?;

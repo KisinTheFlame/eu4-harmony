@@ -3,7 +3,7 @@ use eu4_harmony_core_native::objects::{application::globals::SETTINGS, CameraVie
 use units::UnitAnimState;
 mod direct;
 mod moving;
-pub(in crate::drawing) use direct::{FloatingMapTextItem, FloatingMapTextQueue};
+pub(in crate::drawing) use direct::{has_pending_floating_text, FloatingMapTextItem, FloatingMapTextQueue};
 
 #[derive(Default)]
 struct State {
@@ -60,8 +60,19 @@ pub(in crate::drawing) fn reconcile_published_scene(
     publication: &Publication,
     flags: &flags::Snapshot,
     dt: f32,
-) -> Result<(meshes::Snapshot, routes::Snapshot)> {
+) -> Result<crate::drawing::snapshot::WorldSnapshot> {
     assert!(panels::on_gui_thread());
+    let settings = m.ptr(m.at(SETTINGS))?;
+    let app = m.ptr(m.at(crate::drawing::APP))?;
+    if settings != 0 && app != 0 {
+        let graphics = m.ptr(app + 0x348)?;
+        if graphics != 0 {
+            let target = m.ptr(graphics + 0x28)?;
+            if target != 0 {
+                m.write(target + 0xa0, &[m.u8(settings + 0x147)?])?;
+            }
+        }
+    }
     let scene = publication.scene.as_deref().ok_or("missing scene publication")?;
     let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
     let camera = m.ptr(idler + 0x1200)?;
@@ -71,7 +82,11 @@ pub(in crate::drawing) fn reconcile_published_scene(
         return Err("scene geometry changed".into());
     }
     crate::drawing::prepare::CLEAR_LISTS.call(m, [])?;
-    let geometry = refresh_provinces_from_map(m, map)?;
+    let geometry = &scene.icons.geometry;
+    if geometry.len() != scene.provinces.len() {
+        return Err("incomplete province geometry".into());
+    }
+    install_published_geometry(geometry);
     let data = m.ptr(map + 0x30)?;
     let mut state = std::mem::take(&mut *STATE.lock().unwrap());
     let lifetime = Lifetime::from(publication.root());
@@ -81,7 +96,7 @@ pub(in crate::drawing) fn reconcile_published_scene(
     }
     let previous = state.flags.clone();
     let frame = Frame { m, map, data, scene, flags, previous: &previous, views, addresses, dt: dt.clamp(0., 0.1) };
-    let result = frame.apply(idler, &geometry, &mut state, publication.map_units());
+    let result = frame.apply(idler, geometry, &mut state, publication.map_units());
     if result.is_ok() {
         state.flags = flags.clone();
     }
@@ -148,7 +163,7 @@ impl Frame<'_> {
         geometry: &[super::super::icons::province::Province],
         state: &mut State,
         units: &[crate::drawing::publication::PublishedMapUnit],
-    ) -> Result<(meshes::Snapshot, routes::Snapshot)> {
+    ) -> Result<crate::drawing::snapshot::WorldSnapshot> {
         let m = self.m;
         let markers = m.ptr(self.map + MARKERS)?;
         let range = float(m, m.at(meshes::DETAIL_RANGE))?;
@@ -166,7 +181,9 @@ impl Frame<'_> {
             let id = ProvinceId::new(i as u32).ok_or("invalid marker id")?;
             let p = &self.scene.provinces[i];
             let cached = &mut state.markers[i];
-            let show = active[i];
+            // A held publication can cross a seam before the next world update.
+            // Mesh submission performs the per-view sphere and province tests.
+            let show = active[i] || !p.units.is_empty();
             let mut bind = |offset, desc, owner| self.bind(marker + offset, desc, owner, &state.owners, &mut owners);
             let flag = bind(8, self.scene.flag.filter(|_| p.flag_owner.is_some()), p.flag_owner)?;
             if flag.entity != 0 && flag.created {
@@ -227,7 +244,7 @@ impl Frame<'_> {
         GameFunction::at(points::UPDATE_AMBIENT).call(m, [self.map])?;
         let mut meshes = meshes::Snapshot::default();
         meshes.capture_reconciled(m, self.map, units)?;
-        Ok((meshes, routes))
+        Ok(crate::drawing::snapshot::WorldSnapshot::reconciled(meshes, routes))
     }
     fn material(&self, tag: Tag, entity: usize) -> Result<()> {
         flags::apply_entity_material(self.m, self.flags.values(), self.map, tag, entity)
@@ -380,7 +397,7 @@ mod tests {
             trees.set(i * 40 + 24, &(nodes.at() + 48).to_le_bytes());
         }
         let manager = Object::new(64).u64(24, trees.at() as u64).u64(32, (trees.at() + 160) as u64);
-        let settings = Object::new(0x150).u8(CITY_SETTING, 1);
+        let settings = Object::new(0x150).u8(CITY_SETTING, 1).u8(0x147, 7);
         let shapes = Object::new(2 * SHAPE_SIZE);
         let markers = Object::new(2 * MARKER_SIZE).u64(MARKER_SIZE + 0x2c8, (shapes.at() + SHAPE_SIZE) as u64);
         let data = Object::new(SHAPES + 24).points_to(0x10, Object::new(8).i32(0, 1)).i32(0x28, 1).i32(0x2c, 1).u64(SHAPES, shapes.at() as u64);
@@ -393,7 +410,8 @@ mod tests {
             .u64(0xa0, caravan.at() as u64)
             .u64(0xa8, (caravan.at() + 0x90) as u64);
         let map = Object::new(0x700).vector(0x4b8, &[route.at() as u64]).u64(0x30, data.at() as u64).u64(MARKERS, markers.at() as u64).u32(MARKER_COUNT, 2);
-        let app = Object::new(0x368).points_to(0x348, Object::new(0x30)).u64(0x360, map.at() as u64);
+        let graphics = Object::new(0xa8);
+        let app = Object::new(0x368).points_to(0x348, Object::new(0x30).u64(0x28, graphics.at() as u64)).u64(0x360, map.at() as u64);
         let idler = Object::new(0x1208).u64(0x330, app.at() as u64).points_to(0x1200, Object::new(0x800));
         image
             .u64(WORLD, 0)
@@ -448,6 +466,7 @@ mod tests {
         };
         let mut publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
         publication.scene = Some(Arc::new(PublishedScene {
+            icons: crate::drawing::icons::values::PublishedMapIcons { geometry: vec![Default::default(); 2], ..Default::default() },
             in_game_world: true,
             rnw_generating: false,
             map_mode: 0,
@@ -462,6 +481,7 @@ mod tests {
         let flags = flags::Snapshot::default();
         let run = |p: &Publication| reconcile_published_scene(m, idler.at(), p, &flags, 0.05).unwrap();
         run(&publication);
+        assert_eq!(m.u8(graphics.at() + 0xa0).unwrap(), 7);
         run(&publication);
         let marker = markers.at() + MARKER_SIZE;
         assert_eq!(m.ptr(marker + 8).unwrap(), flag.at());

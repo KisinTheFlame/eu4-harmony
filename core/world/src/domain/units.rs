@@ -219,6 +219,14 @@ fn morale_percent(now: i32, maximum: i32) -> i32 {
     ((now.max(0) as f32 / maximum.max(now).max(1) as f32) * 100.0) as i32
 }
 
+pub fn map_morale(m: &Memory, u: Unit) -> GResult<i32> {
+    let mut now = 0i32;
+    let mut maximum = 0i32;
+    eu4_harmony_core_native::objects::army_rva::MORALE.call(m, [u.addr(), &raw mut now as usize, 1])?;
+    MAXIMUM.target().call(m, [u.addr(), &raw mut maximum as usize, 1, 0])?;
+    Ok(morale_percent(now, maximum))
+}
+pub use combat::map_side;
 fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut usize) -> GResult<Card> {
     let mut rows = Vec::new();
     for r in u.regiments().slots(m, *remaining)?.into_iter().flatten() {

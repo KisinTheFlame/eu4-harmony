@@ -149,23 +149,14 @@ mid_hook! {
     }
 }
 
-pub(in crate::drawing) fn refresh_provinces_from_map(m: &Memory, map: usize) -> Result<Vec<Province>> {
-    let count = m.u32(map + MARKER_COUNT)? as usize;
-    if count > eu4_harmony_core_native::containers::MOST {
-        return Err("too many province markers".into());
-    }
-    let mut values = vec![Province::default(); count];
-    for (i, p) in values.iter_mut().enumerate().skip(1) {
-        *p = Province::read(m, map, i)?;
-    }
-    super::state().provinces.clone_from(&values);
-    Ok(values)
+pub(in crate::drawing) fn install_published_geometry(values: &[Province]) {
+    values.clone_into(&mut super::state().provinces);
 }
 pub(in crate::drawing) fn marker_provinces() -> Vec<Province> {
     std::mem::take(&mut super::state().provinces)
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::drawing) struct Province {
     pub center: [i16; 2],
     pub bounds: [i32; 4],
@@ -223,6 +214,9 @@ impl Province {
         }
         let shape = m.ptr(m.ptr(map + MAP_DATA)? + SHAPES)? + index * SHAPE_SIZE;
         let marker = m.ptr(map + MARKERS)? + index * MARKER_SIZE;
+        Self::from_shape(m, shape, marker)
+    }
+    pub(in crate::drawing) fn from_shape(m: &Memory, shape: usize, marker: usize) -> Result<Self> {
         let center = m.u32(shape + CENTER)?;
         let mut bytes = [0; 16];
         m.read_into(shape + BOUNDS, &mut bytes)?;

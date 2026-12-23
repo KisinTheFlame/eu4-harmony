@@ -6,9 +6,11 @@ mod charter;
 mod civic;
 pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
+pub use construction::{map_constructions, MapConstruction};
 mod details;
 pub(super) use details::ENACT;
 mod geography;
+pub use geography::trade_modifier_images;
 mod hover;
 mod reads;
 mod state;
@@ -226,13 +228,14 @@ pub struct Command {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Order {
+    Cancel(GameText),
     Written(GameText),
     Charter,
 }
 impl Order {
     fn bytes(&self) -> usize {
         match self {
-            Self::Written(s) => s.byte_len(),
+            Self::Written(s) | Self::Cancel(s) => s.byte_len(),
             Self::Charter => 0,
         }
     }
@@ -558,11 +561,22 @@ pub fn build_command<'m>(m: &'m Memory, world: &World, _session: GameSession, ac
     if actor != Some(command.actor) || actor != world.player.acting() {
         return None;
     }
+    if let Order::Cancel(written) = &command.order {
+        let p = crate::province_array(m, world.world).ok()?.get(command.province.get() as usize)?;
+        if command.owner != command.actor && crate::country(m, world, command.owner).ok()?.overlord(m).ok()? != command.actor {
+            return None;
+        }
+        if !map_constructions(m, p, command.actor).ok()?.iter().any(|item| item.cancel.as_ref() == Some(command)) {
+            return None;
+        }
+        return NativeCommand::from_written(m, std::str::from_utf8(written.as_bytes()).ok()?).ok();
+    }
     let Snapshot::Page(page) = capture(m, world, &command.query, Some(command.province)).ok()? else { return None };
     if !page.choices.iter().any(|c| c.command.as_ref() == Some(command)) {
         return None;
     }
     match &command.order {
+        Order::Cancel(_) => None,
         Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
         Order::Charter => {
             let ctx = Ctx {

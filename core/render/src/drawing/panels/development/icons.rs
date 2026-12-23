@@ -31,11 +31,11 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn sprite(w: &WidgetPass, object: usize, key: &[u8]) -> Result<()> {
+pub(in crate::drawing) fn sprite(w: &WidgetPass, object: usize, key: &[u8]) -> Result<()> {
     game_string::with_string(w.m, key, |at| w.set(object, INSTITUTION_SPRITE, &[object, at]))
 }
 
-pub(super) fn texture(w: &WidgetPass, object: usize, path: &[u8]) -> Result<()> {
+pub(in crate::drawing) fn texture(w: &WidgetPass, object: usize, path: &[u8]) -> Result<()> {
     if path.is_empty() {
         return sprite(w, object, b"GFX_idea_unknown");
     }

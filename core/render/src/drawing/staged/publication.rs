@@ -98,6 +98,11 @@ impl Frame {
         self.data.sequence
     }
 
+    #[cfg(feature = "dev")]
+    pub(in crate::drawing) fn publication_sequence(&self) -> u64 {
+        self.data.source.map_or(self.data.sequence, |s| s.publication.get())
+    }
+
     pub(in crate::drawing) fn idler(&self) -> usize {
         self.data.idler
     }
@@ -219,7 +224,7 @@ impl Publication {
 
     #[cfg(feature = "dev")]
     pub fn published_sequence(&self) -> Option<u64> {
-        self.state().current.as_ref().map(|frame| frame.sequence)
+        self.current().map(|frame| frame.publication_sequence())
     }
 
     pub fn current(&self) -> Option<Frame> {

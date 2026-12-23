@@ -127,6 +127,22 @@ impl BattleView {
             + self.defender.bytes()
     }
 }
+pub struct MapSide {
+    pub owner: Tag,
+    pub morale: i32,
+    pub leader: Option<eu4_harmony_core_native::objects::Leader>,
+}
+pub fn map_side(m: &Memory, side: BattleSide) -> GResult<MapSide> {
+    let mut tag = 0u64;
+    COUNTRY.target().call(m, [side.addr(), &raw mut tag as usize])?;
+    let commander = COMMANDER.target().call(m, [side.addr()])?;
+    let units = side.addr() + BattleSide::UNITS;
+    let mut limit = 0i32;
+    let mut now = 0i32;
+    LIMIT.target().call(m, [units, &raw mut limit as usize])?;
+    CURRENT.target().call(m, [units, &raw mut now as usize, 0])?;
+    Ok(MapSide { owner: Tag(tag), morale: morale_percent(now, limit), leader: eu4_harmony_core_native::objects::Leader::from_addr(commander) })
+}
 fn side(m: &Memory, ctx: &World, province: Province, s: BattleSide, naval: bool, remaining: &mut usize) -> GResult<Side> {
     use std::ptr::from_mut;
     let mut view = Side { roll: m.i32(s.addr() + 0x18)?, ..Default::default() };

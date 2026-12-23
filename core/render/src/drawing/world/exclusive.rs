@@ -115,6 +115,28 @@ impl Executor {
         self.acquire_normal_if(true)
     }
 
+    pub(in crate::drawing) fn acknowledge_published_scene(&self, root: PublicationRoot) -> bool {
+        let mut m = self.lock();
+        if m.drains != 0 || m.exclusive_pending() || !matches!(m.owner, Owner::Idle) || m.worker_wake || m.context.map(|c| c.root()) != Some(root) {
+            return false;
+        }
+        m.pending_scene_sync = false;
+        m.pending_completion = None;
+        m.unseen_by_main_poll = false;
+        self.sync_wake(&m);
+        self.worker.notify_all();
+        true
+    }
+
+    pub(in crate::drawing) fn idle_session_needs_normal_sync(&self, current_idler: usize) -> bool {
+        let m = self.lock();
+        if !matches!(m.owner, Owner::Idle) || m.drains != 0 || m.exclusive_pending() {
+            return false;
+        }
+        current_idler == 0 || m.worker_wake || m.active_session.is_none() || m.context.is_none()
+    }
+
+    #[cfg(test)]
     // Native pause queries may reenter the mailbox while we own the world.
     pub(in crate::drawing) fn idle_session_needs_sync(&self, check: impl FnOnce(Session, WorldContext) -> bool) -> bool {
         let mut m = self.lock();

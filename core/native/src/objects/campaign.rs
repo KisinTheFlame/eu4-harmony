@@ -112,8 +112,11 @@ pub mod functions {
     pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
     /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
     pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
+    pub const INSTITUTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x855ad0);
     /// `(province, out, tag, explanation, flag) -> out`: a province's supply limit for a country.
     pub const SUPPLY_LIMIT: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x9fbce0);
+    /// The threat query replacement verifies the entry bytes.
+    pub const HIGHEST_FORT: usize = 0xa273a0;
     /// `(province, country_tag) -> fort_province_or_null`: province enemy fort zone-of-control check.
     pub const PROVINCE_FORT_ZOC: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xa275d0);
     /// `(unit, modifier_id, flag) -> u8`: unit boolean modifier check.

@@ -2857,9 +2857,9 @@
 "0x815745" = { kind = "code", name = "load the top bar from the idler", notes = ["game/interface/gui-world-reads.md"] }
 "0x81574c" = { kind = "code", name = "frame calls the top bar update", notes = ["game/interface/gui-world-reads.md"] }
 "0x81575d" = { kind = "code", notes = ["game/countries/achievements.md"] }
-"0x815816" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x815829" = { kind = "code", notes = ["game/interface/canal-rendering.md"] }
-"0x81582e" = { kind = "code", name = "return from updating map markers", notes = ["game/interface/movement-arrows.md"] }
+"0x815816" = { kind = "code", name = "prepare the map marker update", notes = ["game/interface/frame-lifecycle.md"] }
+"0x815829" = { kind = "code", name = "call the map marker update", notes = ["game/interface/canal-rendering.md", "game/interface/frame-lifecycle.md"] }
+"0x81582e" = { kind = "code", name = "return from updating map markers", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x81585c" = { kind = "code", name = "load the entity manager for the in-game frame", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x815914" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
 "0x81591c" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
@@ -5889,7 +5889,7 @@
 "0x10a69e0" = { kind = "leaf", name = "clear the map submission lists", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/scene-mesh-submission.md"] }
 "0x10a6a11" = { kind = "leaf", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a6a3b" = { kind = "leaf", notes = ["game/interface/map-drawing-reads.md"] }
-"0x10a6d00" = { kind = "function", notes = ["game/interface/canal-rendering.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/window-ordering.md"] }
+"0x10a6d00" = { kind = "function", name = "update province markers and map icons", notes = ["game/interface/canal-rendering.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/window-ordering.md"] }
 "0x10a6d11" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6d16" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6d5c" = { kind = "code", name = "update trade routes before province markers", notes = ["game/interface/map-drawing-reads.md"] }
@@ -6455,6 +6455,7 @@
 "0x1219c42" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x1219c4a" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x1219c5e" = { kind = "code", notes = ["game/provinces/provinces.md"] }
+"0x1223160" = { kind = "function", name = "center of trade map sprite name", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1223ee0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1225350" = { kind = "function", name = "construct a combat marker holder", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1225f10" = { kind = "function", name = "bind a combat marker and copy its combat value", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6924,6 +6925,7 @@
 "0x132c3c0" = { kind = "function", name = "update traveling envoys at a province marker", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x132e0c0" = { kind = "function", name = "retire map icon holder", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x132e118" = { kind = "code", name = "read a retiring map icon window", notes = ["game/interface/frame-lifecycle.md"] }
+"0x132e190" = { kind = "function", name = "walk the map icon window pools", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e210" = { kind = "function", name = "a map icon's projection", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
 "0x132e29b" = { kind = "code", name = "substitute map height for icon depth", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e300" = { kind = "function", name = "place a map marker window", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
@@ -6950,10 +6952,12 @@
 "0x133220a" = { kind = "code", name = "test unit icon placement", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1332223" = { kind = "code", name = "bind a unit to its icon holder", notes = ["game/interface/frame-lifecycle.md"] }
 "0x13339cb" = { kind = "code", name = "update the unit strength text", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1335060" = { kind = "function", name = "fill the battle modifier strip", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1335130" = { kind = "function", name = "fill combat map icon", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133524c" = { kind = "code", name = "project the combat icon", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1335251" = { kind = "code", name = "test combat icon placement", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133526a" = { kind = "code", name = "bind the combat to its icon holder", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1336f90" = { kind = "function", name = "fill the trade modifier map window", notes = ["game/interface/frame-lifecycle.md"] }
 "0x13378c0" = { kind = "function", name = "place a trade route branch icon", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x1337989" = { kind = "code", name = "pass the nearest eligible view to a trade branch marker", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133a503" = { kind = "code", notes = ["game/day/dates.md"] }
@@ -10488,7 +10492,8 @@
 "0x2358318" = { kind = "data", notes = ["game/provinces/map-modes.md"] }
 "0x2358340" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2358390" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
-"0x2358400" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
+"0x2358400" = { kind = "data", name = "map icon window pools", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
+"0x2358718" = { kind = "data", name = "end of map icon window pools", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2358730" = { kind = "data", name = "trade route style lists by view", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2358778" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
 "0x2358780" = { kind = "data", notes = ["game/program/localisation-loading.md"] }

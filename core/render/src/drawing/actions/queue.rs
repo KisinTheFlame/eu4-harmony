@@ -29,7 +29,7 @@ pub(super) enum Target {
     },
     LocalGui {
         binding: Binding,
-        id: panels::local_actions::LocalActionId,
+        id: panels::local_actions::LocalAction,
     },
     Time {
         binding: Binding,

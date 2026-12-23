@@ -371,6 +371,13 @@ fn destroyed(call: &mut Call) {
         retire(root);
     }
 }
+pub fn begin_map_markers() {
+    live().map_markers_before();
+}
+pub fn end_map_markers() {
+    live().map_markers_after();
+}
+
 fn map_markers_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         eu4_harmony_core_render::drawing::begin_map_icons(&call.memory(), call.arg(3));

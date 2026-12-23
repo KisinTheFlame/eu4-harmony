@@ -161,6 +161,8 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
+    pub map_markers_before: fn(),
+    pub map_markers_after: fn(),
     pub needs_safe_point: fn() -> bool,
     pub poll_display_outside: fn(),
     pub close_extension_panels: fn(),
@@ -1131,13 +1133,14 @@ fn run_prepared_draw(m: &Memory, frame: &staged::Frame, length: f32, is_l1: bool
 
 /// Hook at `0x815919` (`call 0x8183b0` inside `0x8137c0`).
 ///
-/// Runs after `0x10a6d00` (map markers update), so deferred mesh deletions are
-/// freed here before staging or inline drawing.
+/// Only the native path has already replaced the marker references here.
 fn frame_draws(idler: usize) {
     minimap::before_draw();
     let m = eu4_harmony_core_native::hooked_memory();
     let _arrows = arrows::begin_draw(&m);
-    deferred::free_meshes(&m);
+    if !panels::uses_ordered_inputs() {
+        deferred::free_meshes(&m);
+    }
     // The original device check still runs exactly once. When the saved
     // graphics flag already forbids the map pass, keep its inline path.
     let allow_stage = TURN.with(Scheduler::should_stage_draw)
@@ -1864,6 +1867,8 @@ mod tests {
     fn prepare_scene_grows_font_pages_before_window_ordering() {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
+            map_markers_before: || {},
+            map_markers_after: || {},
             needs_safe_point: || false,
             poll_display_outside: || {},
             after_participants: |world, generation, submit| submit(world, generation),

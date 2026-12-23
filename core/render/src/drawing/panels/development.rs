@@ -2,7 +2,7 @@
 //! Keep receivers through equal projections so an outstanding press survives.
 mod callbacks;
 mod chart;
-mod icons;
+pub(in crate::drawing) mod icons;
 mod project;
 mod rows;
 use super::{

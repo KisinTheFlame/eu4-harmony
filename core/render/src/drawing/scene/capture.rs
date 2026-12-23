@@ -100,6 +100,7 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
         game_string::with_string(m, b"westerngfx", |s| GameFunction::at(points::FIND_CULTURE).call(m, [GameFunction::at(points::CULTURES).call(m, [])?, s]))?;
     let src = Source { m, ctx, map, data: m.ptr(map + 0x30)?, viewer: root.viewer.seen_as(), provinces: provinces.first, count, western };
     let mut scene = PublishedScene {
+        icons: Default::default(),
         in_game_world: m.u8(world + 0x7484)? != 0,
         rnw_generating: m.u8(world + 0x7485)? != 0,
         map_mode: m.i32(idler + 0x2c)?,
@@ -118,6 +119,7 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
     let revision = super::super::canals::current_revision();
     let mut caravans = HashMap::new();
     let markers = m.ptr(map + MARKERS)?;
+    scene.icons.geometry.resize(count, Default::default());
     for i in 1..count {
         let id = ProvinceId::new(i as u32).unwrap();
         let p = src.provinces + i * Province::SIZE;
@@ -129,6 +131,7 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
         if shape == 0 {
             continue;
         }
+        scene.icons.geometry[i] = crate::drawing::icons::province::Province::from_shape(m, shape, marker)?;
         let terrain = m.u8(shape + 0x228)?;
         let discovered = src.discovered(p)?;
         let fog_flag = m.u8(p + 0x959)? & 32 != 0;
@@ -208,11 +211,12 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
             }
         }
         if scene.map_mode != 0x25 {
-            value.units = units::select(&src, p, visible, &mut places)?;
+            value.units = units::select(&src, p, visible, &mut places, &mut scene.icons)?;
         }
         scene.provinces[i] = value;
     }
     scene.routes = travel::routes(&src, scene.map_mode, &mut cache.routes)?;
+    map_icons::capture(&src, &mut scene)?;
     scene.envoys = travel::envoys(&src, publication, &mut cache)?;
     Ok(Arc::new(scene))
 }

@@ -1,8 +1,12 @@
-//! Fill each eligible marker during the world update. Only the position,
-//! visibility, order and depth-dependent sprite effects follow the camera.
+//! Single-player receives icon values and geometry with the scene. The
+//! native path records placement as each marker fills its own controls.
 //! A pooled window loses its binding before the next occupant can use it.
 mod batch;
+mod builder;
 mod presentation;
+mod published;
+pub(super) mod values;
+pub(super) use published::reconcile_published;
 mod projection;
 pub(super) mod province;
 mod scaling;
@@ -40,10 +44,11 @@ const ROUTE: usize = 2;
 pub(super) fn points() -> Vec<Point> {
     let mut points = projection::points();
     points.extend(province::points());
+    points.extend(published::points());
     points.extend(presentation::points());
     points.extend(scaling::points());
     points.extend([
-        Point::keep(0x815816,"4d 8b cd f3 41 0f 10 95 58 16 00 00 48 8b 88 60 03 00 00","in-game idler passed to the marker update"),
+        Point::mid_hook(0x815816,"4d 8b cd f3 41 0f 10 95 58 16 00 00 48 8b 88 60 03 00 00","use published markers in single-player",&SKIP_MARKERS),
         Point::keep(0x132e300,"48 89 5c 24 10 48 89 74 24 18 57 41 56 41 57 48 81 ec 80 00 00 00","map icon placement frame and three saved registers").uses(&[0x80]),
         Point::keep(0x132e32c,"44 8b f9","map icon kind retained in r15d"),
         Point::keep(0x1332200,"b9 06 00 00 00 e8 f6 c0 ff ff","land and naval unit icon kind").uses(&[6]),
@@ -136,6 +141,21 @@ pub fn begin_map_icons(m: &Memory, idler: usize) {
 pub fn retire_map_icon(window: usize) {
     if window != 0 {
         state().frames.retire(Window(window));
+        published::forget(Window(window));
+    }
+}
+
+// The arrows observer checks the call and the seven bytes at the skip
+// destination. Its return hook still runs on both paths.
+mid_hook! {
+    SKIP_MARKERS(ctx) -> Native = 0x815829, Skip = 0x81582e => {
+        if super::on_main() && super::panels::uses_ordered_inputs() {
+            return Exit::Skip;
+        }
+        ctx.r9 = ctx.r13;
+        ctx.set_xmm_f32(2, unsafe { *((ctx.r13 + 0x1658) as *const f32) });
+        ctx.rcx = unsafe { *((ctx.rax + 0x360) as *const usize) };
+        Exit::Native
     }
 }
 
@@ -290,6 +310,7 @@ pub(super) fn discard_placing() {
 }
 
 pub(super) fn clear() {
+    published::clear();
     let mut state = state();
     state.capture = None;
     state.provinces = Vec::new();

@@ -342,6 +342,53 @@ pub(super) fn reset() {
     }
     DEMANDS.reset()
 }
+pub(in crate::drawing) struct MapRows<'a> {
+    pub root: HostWindowId,
+    pub actor: Tag,
+    pub query: Query,
+    pub tab: Tab,
+    pub groups: u16,
+    pub rows: &'a [Row],
+}
+impl MapRows<'_> {
+    pub fn includes(&self, row: &Row) -> bool {
+        !row.territory || construction::territories(self.tab, self.groups)
+    }
+}
+
+pub(in crate::drawing) enum MapBuilder<'a> {
+    Closed,
+    Open(Option<MapRows<'a>>),
+}
+pub(in crate::drawing) fn map_rows<'a>(m: &Memory, idler: usize, lease: Option<&'a PublicationLease<'_>>) -> Result<MapBuilder<'a>> {
+    let owner = m.ptr(idler + MACRO)?;
+    if owner == 0 {
+        return Ok(MapBuilder::Closed);
+    }
+    let root = m.ptr(owner + Kind::Builder.root())?;
+    if !WidgetPass::new(m, &|| lease.is_none_or(|l| !l.is_revoked())).is_sliding_open(root)? {
+        return Ok(MapBuilder::Closed);
+    }
+    let page = HOSTS.with_borrow(|hosts| {
+        let lease = lease?;
+        let host = hosts.get(&Kind::Builder)?;
+        if host.owner != owner || host.root.addr() != root || !host.context.same_context(&lease.root()) {
+            return None;
+        }
+        let query = construction::demand(host.query?, host.groups);
+        let tab = construction::tab(query)?;
+        let rows = match DEMANDS.read(&Kind::Builder, lease) {
+            Some(ResolvedDemand::Builders(data)) => match data.as_ref() {
+                Snapshot::Provinces(rows) => rows.as_ref(),
+                _ => &[],
+            },
+            _ => &[],
+        };
+        Some(MapRows { root: host.root, actor: lease.root().viewer.seen_as(), query, tab, groups: host.groups, rows })
+    });
+    Ok(MapBuilder::Open(page))
+}
+
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Host>) -> Result<()> {
     for kind in [Kind::Builder, Kind::Ledger] {
         let owner = m.ptr(idler + kind.owner_offset())?;

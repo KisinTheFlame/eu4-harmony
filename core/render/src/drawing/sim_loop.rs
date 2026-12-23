@@ -468,6 +468,20 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
     }
 }
 
+/// The first native frame owns the world before simulation can service its first demand.
+pub(super) fn initial_scene(m: &Memory) -> eu4_harmony_core_base::Result<Publication> {
+    if WORLD_EXECUTOR.active_normal_lease_id().is_none() {
+        return Err("initial scene requires exclusive ownership".into());
+    }
+    let ctx = game::world_context_any(m).map_err(|e| format!("{e:?}"))?;
+    let root = WORLD_EXECUTOR.active_context().ok_or("no session for initial scene")?.root();
+    let mut p = Publication::new_placeholder(root, PublicationSeq::new(0));
+    let mut places = super::scene::PlacePass::default();
+    populate_publication(m, &ctx, current_sp_session(), &mut PublicationBuilder::wrap(&mut p), &[], &mut places).map_err(|e| format!("{e:?}"))?;
+    p.scene = Some(super::scene::capture(m, &ctx, &p, places)?);
+    Ok(p)
+}
+
 fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>) -> SimulationCompletion {
     let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
