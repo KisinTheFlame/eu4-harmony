@@ -225,6 +225,7 @@ impl GuiReuseState {
 thread_local! {
     static PRESENTING: Cell<bool> = const { Cell::new(false) };
     static COMPLETED: Cell<Completed> = const { Cell::new(Completed::None) };
+    static PREPARED_EPOCH: Cell<u64> = const { Cell::new(0) };
     static GUI_REUSE: GuiReuseState = const { GuiReuseState::new() };
     static CAMERA_CLOCK: RefCell<CameraClockDt> = const { RefCell::new(CameraClockDt::new()) };
 }
@@ -471,6 +472,11 @@ impl PresentationSubs for LiveSubs<'_> {
         let _guard = DrawGuard;
 
         let _panels = panels::enter(self.m, idler, &lease.data.input.panels)?;
+        if is_l1 && panels::uses_ordered_inputs() {
+            SceneLease::acquire()?.check(&lease.data)?;
+            let moved = GUI_REUSE.with(|r| r.current.get().is_some_and(|(_, _, dirty)| dirty));
+            refresh_scene(self.m, moved)?;
+        }
         if !FRAMES.valid(lease) || SceneLease::acquire()?.check(&lease.data).is_err() {
             return Err("retired while applying panel visibility".into());
         }
@@ -696,9 +702,27 @@ pub(super) fn interact(m: &Memory, frame: &Frame, input: impl FnOnce(&SceneInput
     }
     let scene = SceneLease::acquire().ok()?;
     scene.check(&frame.data).ok()?;
+    let _dispatch = panels::dialogs::input::manager_pass();
+    let _flags = flags::activate_for_input(&frame.data.flags);
     let _panels = panels::enter(m, frame.idler(), &frame.data.input.panels).ok()?;
+    if panels::uses_ordered_inputs() {
+        scene.check(&frame.data).ok()?;
+        refresh_scene(m, false).ok()?;
+    }
     scene.check(&frame.data).ok()?;
     interact_with(&FRAMES, frame, input)
+}
+
+fn refresh_scene(m: &Memory, moved: bool) -> Result<()> {
+    let epoch = GUI_EPOCH.load(Ordering::Acquire);
+    if panels::take_rebuild() || moved || panels::projected() || PREPARED_EPOCH.get() != epoch {
+        PREPARED_EPOCH.set(0);
+        GUI_REUSE.with(|r| r.walked.set(None));
+        super::gui::release_projection(m);
+        super::prepare_scene(m)?;
+        PREPARED_EPOCH.set(epoch);
+    }
+    Ok(())
 }
 
 /// A control setter may pump a nested reset. Recheck the exact borrowed

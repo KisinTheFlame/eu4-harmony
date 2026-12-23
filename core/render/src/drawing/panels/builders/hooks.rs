@@ -32,7 +32,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a4b0c, "49 8b 46 70 48 05 00 08 00 00 48 03 c6", "Pick the province construction marker").uses(&[MARKERS, CONSTRUCTION_MARKER]),
     ]
 }
-pub(super) fn show(m: &Memory, owner: usize, index: u32) -> Result<()> {
+pub fn show(m: &Memory, owner: usize, index: u32) -> Result<()> {
     if owner == 0 || index as usize >= Tab::ALL.len() {
         return Ok(());
     }

@@ -32,7 +32,7 @@ const SHOW_SOUND: usize = 0xa18;
 const HIDE_SOUND: usize = 0xa20;
 const NOTIFY_SHOWN: usize = 0xa8;
 const ON_SHOW: usize = 0x10b4b70;
-const SHOW_CONTEXT: usize = 0x2340088;
+use super::super::SHOW_CONTEXT;
 const TRACK_SHOW: usize = 0x230;
 pub(super) const BUTTON_ATTACHMENT: usize = super::super::pointer::POPUP;
 

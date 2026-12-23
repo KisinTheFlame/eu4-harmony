@@ -13,6 +13,7 @@ struct MockHost<'a> {
     clock: Instant,
     staged_active: bool,
     needs_normal: bool,
+    ordered_input: bool,
     polls: usize,
     executor: &'a Executor,
     saves: Arc<AtomicUsize>,
@@ -67,6 +68,7 @@ impl<'a> MockHost<'a> {
             clock,
             staged_active: true,
             needs_normal: true,
+            ordered_input: false,
             polls: 0,
             executor,
             saves: Arc::default(),
@@ -194,6 +196,14 @@ impl FrameHost for MockHost<'_> {
     }
     fn current_idler(&self) -> usize {
         self.current_idler
+    }
+    fn ordered_input(&self) -> bool {
+        self.ordered_input
+    }
+    fn finish_input(&mut self, idler: usize) {
+        assert_eq!(idler, self.current_idler);
+        assert!(self.l1_locks_held.get());
+        self.events.push("finish_input");
     }
     fn interact(&mut self, idler: usize) -> Option<Progress> {
         assert_eq!(idler, self.current_idler);
@@ -546,6 +556,37 @@ fn reset_finishes_a_pending_save_once_and_a_load_revokes_it() {
             assert!(!h.executor.busy());
         });
     }
+}
+
+#[test]
+fn ordered_display_finishes_before_pacing_even_without_a_draw() {
+    scenario(|h| {
+        h.queue_before_frame = true;
+        h.step();
+        h.events.clear();
+        h.ordered_input = true;
+        h.drawing_full = true;
+        h.progress = Some(Progress { remaining: Remaining::Camera, ..Default::default() });
+        let state = h.camera_state.as_mut().unwrap();
+        state.has_wheel = true;
+        state.gui_blocks_wheel = true;
+        state.edit_box_focused = true;
+        state.has_arrow = true;
+        h.step();
+        assert!(!h.turn.reserved_for_native.get());
+        assert!(h.events.windows(3).any(|w| w == ["interact", "camera_l1_suppressed", "finish_input"]));
+        let state = h.camera_state.as_mut().unwrap();
+        state.gui_blocks_wheel = false;
+        state.edit_box_focused = false;
+        h.progress = Some(Progress { remaining: Remaining::Camera, ..Default::default() });
+        h.step();
+        assert!(h.events.windows(3).any(|w| w == ["interact", "camera_l1", "finish_input"]));
+        h.camera_state.as_mut().unwrap().camera_blocked = true;
+        h.step();
+        assert!(!h.turn.reserved_for_native.get());
+        assert!(h.events.windows(3).any(|w| w == ["interact", "reset_camera_dt", "finish_input"]));
+        h.complete_commands();
+    });
 }
 
 #[test]

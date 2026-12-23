@@ -346,7 +346,15 @@ pub(super) fn populate_publication(
         None if viewer.seen_as().valid() => game::country(m, ctx, viewer.seen_as()).ok(),
         None => None,
     };
+    let ai_preferences = if let Some(actor) = displayed.filter(|_| viewer.acting_country().is_some()) {
+        let prefs = m.ptr(actor.addr() + 0x2458).map_err(|_| DemandWriteError::WorldRead)?;
+        (prefs != 0).then(|| m.bytes(prefs + 0x10, 0x44).ok()?.try_into().ok()).flatten()
+    } else {
+        None
+    };
     builder.set_player(PublishedPlayerState {
+        ironman: ctx.world.ironman(m).map_err(|_| DemandWriteError::WorldRead)?,
+        ai_preferences,
         map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),

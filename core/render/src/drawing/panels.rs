@@ -1,6 +1,5 @@
 //! Country navigation belongs to the GUI. The simulation receives only the resulting preview inputs.
 pub(super) mod builders;
-pub(super) use builders::pick_province;
 pub(super) mod development;
 pub(super) mod dialogs;
 pub mod economy;
@@ -60,6 +59,33 @@ use std::{
     },
 };
 
+pub(super) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: eu4_harmony_core_world::domain::ProvinceId) -> Result<bool> {
+    if builders::pick_province(m, idler, lease, id)? {
+        return Ok(true);
+    }
+    let selected = if m.ptr(idler + COMMON)? == 0 { None } else { displayed_selection(m, idler)?.selected() };
+    match selected {
+        None => dialogs::peace::pick_province(m, idler, lease, id),
+        Some(4) => dialogs::outgoing::pick_province(m, idler, lease, id),
+        _ => Ok(false),
+    }
+}
+
+pub fn submit_input(root: PublicationRoot, payload: InputPayload) -> Result<()> {
+    let input = OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload);
+    GuiInputs::batch(root, vec![input]).map(drop).map_err(|e| format!("input refused: {e:?}"))
+}
+
+pub fn with_shield_flags<T>(m: &Memory, idler: usize, f: impl FnOnce() -> T) -> Option<T> {
+    super::flags::with_shield_flags(m, idler, f)
+}
+
+pub fn scene_changed() {
+    REBUILD.set(true);
+    pass::invalidate_projection();
+    staged::bump_gui_reuse_epoch();
+}
+
 pub use super::tooltip::*;
 #[cfg(feature = "testing")]
 pub use actions::test_decision_binding;
@@ -80,13 +106,14 @@ pub use actions::{
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
+pub(super) use pass::ordered_mode;
 #[cfg(any(feature = "dev", test))]
 pub use pass::set_test_hold_events_file;
 #[cfg(any(test, feature = "testing"))]
 pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
 pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
-pub(super) use pass::{on_gui_thread, ordered_mode, ordered_root};
+pub use pass::{on_gui_thread, ordered_root};
 pub(super) use scene::{current_page_action, tab_frame};
 pub use scene::{projected, visible};
 pub use scripted::{
@@ -720,7 +747,7 @@ impl Context {
     }
 }
 
-pub use builders::close_builder_on_gui;
+pub use builders::{close_builder_on_gui, open_builder_on_gui};
 pub use provinces::{close_map_panels, close_province_panels};
 
 pub fn in_exclusive_normal_pass() -> bool {

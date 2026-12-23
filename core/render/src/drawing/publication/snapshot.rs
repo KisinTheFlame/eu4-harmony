@@ -110,6 +110,8 @@ impl WarTaxesSnapshot {
 /// Published session sender, actor country, war taxes, and economy settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedPlayerState {
+    pub ironman: bool,
+    pub ai_preferences: Option<[u8; 0x44]>,
     pub session_sender: Tag,
     pub actor_country: Option<Tag>,
     pub topbar: Option<PublishedTopbar>,

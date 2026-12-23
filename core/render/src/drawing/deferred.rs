@@ -945,6 +945,32 @@ replace_hook! {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MapRequest {
+    idler: usize,
+    mode: u32,
+    arg: u8,
+    force: u8,
+    root: super::publication::PublicationRoot,
+}
+
+thread_local! { static MAP_REQUEST: std::cell::Cell<Option<MapRequest>> = const {std::cell::Cell::new(None)}; }
+
+pub(super) fn map_pending(idler: usize) -> bool {
+    MAP_REQUEST.get().is_some_and(|r| r.idler == idler)
+}
+
+pub(super) fn apply_map_request(idler: usize) {
+    if let Some(r) = MAP_REQUEST.take().filter(|r| r.idler == idler && super::panels::ordered_root().is_some_and(|root| root.same_context(&r.root))) {
+        // SAFETY: the normal lease owns this idler and the same viewer.
+        unsafe {
+            let set: unsafe extern "C" fn(usize, u32, u8, u8) = MAP_MODE_HOOK.original();
+            set(idler, r.mode, r.arg, r.force);
+        }
+        super::staged::bump_gui_reuse_epoch();
+    }
+}
+
 /// Whether the map mode's set waits for the next frame: from a moved capital.
 fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
     if !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET) {
@@ -956,6 +982,12 @@ fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -
 
 replace_hook! {
     MAP_MODE_HOOK(ctx) => {
+        if super::panels::on_gui_thread() && super::panels::uses_ordered_inputs() && !super::panels::in_exclusive_normal_pass() {
+            if let Some(root) = super::panels::ordered_root() {
+                MAP_REQUEST.set(Some(MapRequest { idler: ctx.rcx, mode: ctx.edx(), arg: ctx.r8 as u8, force: ctx.r9 as u8, root }));
+            }
+            return Replace::Return;
+        }
         let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
         if map_mode_set(ctx.rcx, ctx.edx(), ctx.r8d(), ctx.r9d(), from) {
             Replace::Return

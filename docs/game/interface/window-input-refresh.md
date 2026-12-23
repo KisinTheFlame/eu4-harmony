@@ -40,7 +40,13 @@ The [war taxes binding](../../../core/render/src/drawing/panels/scene/bindings.r
 
 The pass uses the current cursor scaled by `scene+0x4d8/+0x4dc` and truncated to GUI coordinates. When the cursor moves, `0x14dda50` refreshes the hits. Harmony follows the [native candidate order and rank rules](window-activation.md#hit-state-freshness-is-more-than-list-order) in temporary storage. The next native input pass still needs the manager's last hit (`+0x130`) and each control's previous hover state (`+0xaa`). Geometry changes require a new traversal (`0x14dd7a0`) and fresh drawing, hit and owner vectors even if the cursor stayed still. Local changes invalidate drawing list reuse even when no frame can be submitted that turn.
 
-### When motion needs the native update
+### Ordered input
+
+The in-game idler at `0x830fd0` gives the same list at `idler+0x1208` to dismissal (`0x6e9370`), the two touch controllers (`0x15a28c0`) and the manager at `idler+0x58`. Slot `+0xd0` (`0x10b4f00`) forwards the devices at `+0x60` and `+0x68` and the list to `0x14e9a70`. Both arguments are pointers. The keyboard repeat step `0x1560c50` receives frame time separately after camera input. The idler frees the remaining nodes and clears both ends and the count.
+
+The [ordered pass](../../../core/interface/src/window_ordering/interaction/events/ordered.rs) uses this manager even during a simulation batch. It skips the ledger double-click walk at `0x1193b20`, which follows live row pointers. After the manager, `0x816ad0` would resolve the player and the capital through the world. The GUI instead reads the pinned publication and leaves only eligible camera events in the list. A map mode change (`0x821ff0`) still needs the world to prepare colors and names. The next exclusive pass takes the latest request for that idler and viewer.
+
+### Motion outside ordered sessions
 
 During a day the [scheduler](../../../core/render/src/drawing/schedule.rs) does not request a native update for hover or drag: motion the local pass cannot settle stays in the [native queue](input.md#the-in-game-event-list) for the next normal frame. Changing a button picture or placing text cannot by itself satisfy a hover check.
 

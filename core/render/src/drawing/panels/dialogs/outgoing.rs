@@ -219,6 +219,23 @@ pub(super) fn reset() {
     DEMAND.reset();
 }
 
+pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
+    let choice = Choice::Claim(id);
+    let Some(live) = InGameIdler::from_addr(idler) else { return Ok(false) };
+    for dialog in live.open_dialogs().read(m, 1024)?.into_iter().rev() {
+        let Some(window) = dialog.window(m)? else { continue };
+        let host = HostWindowId::from_addr(window.addr());
+        if PAGES.with_borrow(|pages| {
+            pages.get(&host).is_some_and(|p| {
+                p.dialog == dialog && p.root.same_context(&lease.root()) && matches!(p.draft.detail, Detail::Claim(_)) && p.buttons.contains_key(&choice)
+            })
+        }) {
+            return Ok(choose(m, panels::IdlerId::from_addr(idler), host, choice)? == ApplyOutcome::Rebuild);
+        }
+    }
+    Ok(false)
+}
+
 fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice) -> Result<ApplyOutcome> {
     let Some(idler) = InGameIdler::from_addr(idler.addr()) else { return Ok(ApplyOutcome::Handled) };
     if !active() {

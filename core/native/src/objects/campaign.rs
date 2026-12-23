@@ -167,6 +167,10 @@ pub mod functions {
     /// `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`,
     /// `MAP_MANAGER` vtable slot `+0x108`).
     pub const SHOW_EVENT: usize = 0x828c00;
+    /// `()`: writes the ironman exit save when the current session is ironman.
+    pub const EXIT_SAVE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x5cc160);
+    /// `(map_manager)`: toggles the in-game menu and closes conflicting panels.
+    pub const TOGGLE_MENU: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x824810);
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the

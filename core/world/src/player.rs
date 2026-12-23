@@ -165,6 +165,15 @@ pub fn leave_view(m: &Memory, world: &World) -> GResult<()> {
     Ok(())
 }
 
+/// Clears the country in view back to the observer's own tag, as `0x831730`
+/// does when the player leaves a viewed country with Escape.
+pub fn clear_in_view(m: &Memory, world: &World) -> GResult<()> {
+    observing(world)?;
+    SET_IN_VIEW.call(m, [world.world.addr(), world.player.own().0 as usize])?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
+    Ok(())
+}
+
 fn observing(world: &World) -> GResult<()> {
     match world.player {
         Player::Observes { .. } => Ok(()),

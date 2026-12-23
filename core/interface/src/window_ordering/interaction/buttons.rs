@@ -261,8 +261,10 @@ eu4_harmony_core_native::replace_hook! {
             Ok(Dispatch::Pass) => Replace::Original,
             Ok(Dispatch::Reject) => Replace::Return,
             Ok(Dispatch::Receiver(press)) => {
-                if let Some(order)=press.action.receiver_order(){
-                    panels::with_admitted_receiver(order.clone(),press.credential,original);
+                if let Some(order) = press.action.receiver_order().filter(|_| !press.action.is_local_gui()) {
+                    panels::with_admitted_receiver(order.clone(), press.credential, original);
+                } else if let Err(error) = apply_local(&m, ctx.rdx, &press) {
+                    log!("ui: local button failed: {error}");
                 }
                 Replace::Return
             }
@@ -272,6 +274,18 @@ eu4_harmony_core_native::replace_hook! {
             }
         }
     }
+}
+
+fn apply_local(m: &Memory, event: usize, press: &Press) -> Result<()> {
+    // Navigation may destroy the owner. Release the latch before applying it.
+    m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+    m.write(press.key + pointer::RELEASING, &[0])?;
+    if m.i32(press.key + pointer::STATE)? == 1 {
+        m.write(press.key + pointer::STATE, &0i32.to_le_bytes())?;
+    }
+    press.action.apply(m, panels::gui_idler_addr(), press.credential.press_stamp)?;
+    panels::scene_changed();
+    Ok(())
 }
 
 enum Dispatch {
@@ -323,7 +337,7 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     // Native input can restore the old binding after the release has
     // already been reserved for a different row. Require both edges.
     let direct = if !missing && held.is_none() && reserved.is_none() && (down || activates) {
-        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(0, owner).filter(|a| a.receiver_order().is_some()) };
+        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(panels::gui_idler_addr(), owner) };
         action.map(|action| Press::capture(m, owner, action)).transpose()?
     } else {
         None
@@ -342,9 +356,7 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     };
     if matches!(valid, Ok(true)) {
         if let Some(press) = pressed.filter(|_| activates) {
-            if press.action.receiver_order().is_some() {
-                return Ok(Dispatch::Receiver(Box::new(press.clone())));
-            }
+            return Ok(Dispatch::Receiver(Box::new(press.clone())));
         }
         if let Some(press) = direct.filter(|_| down) {
             super::events::remember_press(event, press);

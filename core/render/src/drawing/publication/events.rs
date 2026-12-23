@@ -69,6 +69,11 @@ impl std::hash::Hash for EconomySliderWriteback {
 /// Ordered simulation-to-GUI writeback and navigation notifications.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WritebackKind {
+    ConsoleOutput {
+        succeeded: bool,
+        text: GameText,
+        piped: Option<GameText>,
+    },
     HideMissionStatusPanel(ArmyMissionKind),
     MissionCancelPrompt(MissionCancelPrompt),
     /// The original ticket ends here. Acceptance submits a new confirmed group.
@@ -105,6 +110,7 @@ pub enum WritebackKind {
 impl WritebackKind {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::ConsoleOutput { text, piped, .. } => text.byte_len() + piped.as_ref().map_or(0, GameText::byte_len),
             Self::MissionCancelPrompt(prompt) => prompt.variable_bytes(),
             Self::AutoTransportPrompt { prompt, .. } => prompt.variable_bytes(),
             Self::ListChanged { list } => list.byte_len(),

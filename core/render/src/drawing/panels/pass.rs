@@ -189,13 +189,13 @@ pub(super) fn input_root() -> Option<PublicationRoot> {
     }
 }
 
-pub(in crate::drawing) fn on_gui_thread() -> bool {
+pub fn on_gui_thread() -> bool {
     drawing::on_main() || test_main()
 }
 
 /// A constructor can run before the first publication. A revoked pass
 /// must never fall through to the next viewer's context.
-pub(in crate::drawing) fn ordered_root() -> Option<PublicationRoot> {
+pub fn ordered_root() -> Option<PublicationRoot> {
     if !uses_ordered_inputs() {
         return None;
     }
@@ -251,6 +251,15 @@ fn drain(m: &Memory, generation: u64) {
                     tooltip::hover_settled(r.ticket);
                 }
             },
+            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::ConsoleOutput { succeeded, text, piped }, root: Some(root) }) => {
+                if bus.active_context().is_some_and(|c| c.session == root.session && c.root().incarnation == root.incarnation) {
+                    if let Err(error) = drawing::console::print(m, *succeeded, text, piped.as_ref()) {
+                        eu4_harmony_core_base::log_once!("game console: {error}");
+                    }
+                    super::REBUILD.set(true);
+                    super::staged::bump_gui_reuse_epoch();
+                }
+            }
             PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::EconomySliders(wb), root }) => {
                 if root.is_some_and(|r| r.viewer.seen_as() == wb.actor() && bus.active_context().is_some_and(|ctx| ctx.root().same_context(&r))) && idler() != 0
                 {
@@ -326,6 +335,7 @@ impl GuiPassGuard {
                 return;
             }
             if projection::pages(m, projected_idler, lease, || generation == GENERATION.get() && !lease.is_revoked()) {
+                super::REBUILD.set(true);
                 tooltip::note_gui_displayed_revision(root);
                 #[cfg(feature = "dev")]
                 {

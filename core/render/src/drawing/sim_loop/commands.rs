@@ -1,6 +1,22 @@
 //! Execute ordered inputs and track native command tickets through settlement.
 use super::*;
 
+// A change of player also updates the idler and its graphical map.
+fn with_presentation<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            super::super::PRESENTATION.sim_release_crossing();
+        }
+    }
+    let _guard = if !super::super::sim_holds() && super::super::PRESENTATION.sim_cross_presentation() == super::super::presentation::SimCrossing::Acquired {
+        Some(Guard)
+    } else {
+        None
+    };
+    f()
+}
+
 pub(super) struct TrackedBusTicket {
     bus_ticket: Ticket,
     reported_postponements: u32,
@@ -192,6 +208,7 @@ pub(super) fn post_command(
     let valid = |actor: Tag| actor == player && actor.normal();
     let mut cancellation = None;
     let native = match command {
+        OrderedCommand::AiPreferences { actor, preferences } if valid(actor) => NativeCommand::ai_preferences(m, actor, &preferences).ok()?,
         OrderedCommand::ChangeSpeed(direction) => {
             let pair = current_sp_session()?;
             if pair.session != session.addr() || can_change_speed(m, ctx.world, pair) != Ok(true) {
@@ -330,6 +347,23 @@ pub(super) fn execute_dispatched_input(
     }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
     match item.payload {
+        InputPayload::ConsoleCommand { line } => {
+            if ctx.is_none() {
+                return Settled { ticket, outcome: TicketOutcome::Rejected };
+            }
+            let kind = with_presentation(|| super::super::console::execute(m, &line));
+            Console { ticket, writeback: SimulationWriteback { root: Some(root), kind } }
+        }
+        InputPayload::SetCountryInView { country } => {
+            let ok = ctx.is_some_and(|ctx| with_presentation(|| game::player::put_in_view(m, &ctx, country).is_ok()));
+            Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
+        }
+        InputPayload::ClearCountryInView => {
+            let ok = ctx.is_some_and(|ctx| {
+                matches!(root.viewer, Viewer::Observe { country_in_view: Some(_), .. }) && with_presentation(|| game::player::clear_in_view(m, &ctx).is_ok())
+            });
+            Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
+        }
         InputPayload::Command { command, .. } => {
             // Only the exclusive world owner posts ordered commands. Refuse
             // before handing one to the game if its receipt cannot be tracked.
@@ -403,6 +437,9 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             }
         }
     };
+    let changes_world = inputs
+        .iter()
+        .any(|i| matches!(i.payload, InputPayload::ConsoleCommand { .. } | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. }));
     let mut input_reports = Vec::with_capacity(inputs.len());
     let mut inputs = inputs.into_iter();
     while let Some(first) = inputs.as_slice().first() {
@@ -435,8 +472,11 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
         }
     }
     let mut completion = SimulationCompletion { input_reports, ..Default::default() };
-    if let Some(build) = build {
-        capture(m, Some(build), &demands, &mut completion);
+    if changes_world {
+        completion.advanced_revision = Some(root.revision.next());
+    }
+    if build.is_some() || changes_world {
+        capture(m, build, &demands, &mut completion);
     }
     completion.writebacks = take_writebacks();
     sync_pause_and_deadline(m);

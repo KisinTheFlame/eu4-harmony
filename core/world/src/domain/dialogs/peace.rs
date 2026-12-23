@@ -67,6 +67,10 @@ pub struct Term {
     key: GameText,
 }
 impl Term {
+    pub fn province_id(&self) -> Option<crate::domain::ProvinceId> {
+        crate::domain::ProvinceId::new(self.province.try_into().ok()?)
+    }
+
     fn read(m: &Memory, t: PeaceTerm) -> GResult<Self> {
         let mut out = [0u64; 2];
         let kind = m.i32(m.call(t.vslot(m, PeaceTerm::KIND)?, &[t.addr(), out.as_mut_ptr() as usize])?)?;
@@ -367,6 +371,16 @@ pub(super) fn send<'m>(m: &'m Memory, ctx: &World, draft: &Draft) -> Option<Nati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn province_terms_reject_missing_and_invalid_ids() {
+        let mut term = Term { kind: 3, giver: 7, taker: 0, province: 183, key: GameText::from_bytes("").unwrap() };
+        assert_eq!(term.province_id().unwrap().get(), 183);
+        for missing in [-1, 0, i32::MAX] {
+            term.province = missing;
+            assert!(term.province_id().is_none());
+        }
+    }
+
     #[test]
     fn choices_preserve_order_and_own_the_script_key() {
         let mut draft = Draft::new(Tag(7), true);

@@ -1,6 +1,5 @@
-//! Main-thread work on a live, prepared GUI. Never dispatch the complete
-//! manager update here: it also invokes arbitrary listeners, releases focus
-//! and sweeps nodes whose owners are still in the prepared vectors.
+//! Ordered sessions run the manager on the GUI thread under the presentation lock.
+//! Other sessions retain their limited display pass.
 mod buttons;
 mod caret;
 mod drag;
@@ -33,6 +32,7 @@ const FILTER_OWNERS: usize = 0x1a;
 const INPUT_BLOCKED: usize = 0x138;
 const FOCUS: usize = 0x140;
 const INPUT_LISTENERS: usize = 0x188;
+pub(super) const SHOW_CONTEXT: usize = 0x2340088;
 
 fn trace(args: std::fmt::Arguments<'_>) {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -170,6 +170,16 @@ impl Scene {
 /// The scheduler holds both the presentation lock and a lease on this
 /// idler's prepared frame. Retained keys are for comparison only.
 pub(crate) fn interact(m: &Memory, idler: usize, modal: bool, progress: &mut Progress) -> bool {
+    if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+        if modal || !main_owns_presentation() {
+            return false;
+        }
+        return events::ordered(m, idler, progress).unwrap_or_else(|error| {
+            progress.remaining = Remaining::Empty;
+            eu4_harmony_core_base::log_once!("ui: ordered input failed: {error}");
+            false
+        });
+    }
     if !main_owns_presentation() {
         progress.remaining = Remaining::World;
         return false;

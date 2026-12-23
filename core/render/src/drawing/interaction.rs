@@ -370,6 +370,35 @@ pub fn map_motion(m: &Memory, idler: usize) -> Result<()> {
     Ok(())
 }
 
+pub fn hover_province(m: &Memory, idler: usize, pos: Option<GameCursor>) -> Result<()> {
+    let app = m.ptr(idler + InGameIdler::APPLICATION)?;
+    if app == 0 {
+        return Ok(());
+    }
+    let map = m.ptr(app + 0x360)?;
+    if map == 0 {
+        return Ok(());
+    }
+    let id = pos.map(|p| picking::province(m, idler, p)).transpose()?.flatten().map_or(-1, |id| id.get() as i32);
+    m.write(map + 0x2c, &id.to_le_bytes())
+}
+
+pub fn center_capital(m: &Memory, idler: usize) -> Result<()> {
+    if let Some(id) = panels::with_active_lease(|l| {
+        let p = l.publication();
+        p.countries().find_by_tag(p.player().actor_country?)?.capital
+    })
+    .flatten()
+    {
+        picking::home(m, idler, id)?;
+    }
+    Ok(())
+}
+
+pub fn wheel_blocked(m: &Memory) -> bool {
+    super::gui_blocks_wheel(m) || super::gui_blocks_wheel_at_live_cursor(m)
+}
+
 pub fn map_held(button: u32) -> bool {
     panels::with_active_lease(|lease| {
         MAP_INPUT.with_borrow(|state| {
@@ -457,14 +486,6 @@ fn map_mouse_with(
     }
     panels::with_active_lease(|lease| {
         let p = lease.publication();
-        if mods.ctrl && p.root().viewer.is_observing() {
-            // Leave the native marquee available to the country-in-view handler.
-            MAP_INPUT.with_borrow_mut(|s| {
-                s.left = None;
-                s.right = None;
-            });
-            return Ok(false);
-        }
         let selection = m.ptr(idler + InGameIdler::SELECTION)?;
         if selection == 0 {
             return Ok(false);
@@ -513,6 +534,13 @@ fn map_mouse_with(
         let hits = picking::hits(m, idler, start, pos, drag, p)?;
         m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
         cancel_map_press();
+        if mods.ctrl && p.root().viewer.is_observing() && !drag {
+            let province = picking::province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
+            if let Some(country) = province.filter(|v| v.visibility != super::publication::ProvinceVisibility::TerraIncognita).and_then(|v| v.owner) {
+                panels::submit_input(p.root(), panels::InputPayload::SetCountryInView { country })?;
+            }
+            return Ok(true);
+        }
         // A newer publication can invalidate the models mid-gesture. Terrain
         // can still resolve a click, but cannot disprove a unit selection.
         let hits = match hits {

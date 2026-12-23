@@ -1,5 +1,6 @@
 //! Map edges left over after the GUI. Native input and display-only
 //! passes share one gesture, including a release in a later pass.
+mod menu;
 use super::*;
 use eu4_harmony_core_native::{
     game_string,
@@ -18,7 +19,8 @@ const X: usize = 0x20;
 const Y: usize = 0x24;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = menu::points();
+    points.extend([
         Point::observe(0x816ad0,"40 53 56 41 56 48 83 ec 40 4c 8d b1 08 12 00 00","route unconsumed native map events",1,Some(native_pass),None),
         Point::keep(0x155fd11,"40 84 ed 74 06 83 c9 01 89 4f 08","control sets shortcut modifier bit zero"),
         Point::keep(0x116dee3,"8b 47 14 83 f8 03 75 23 83 7f 18 01 0f 85 de f9 ff ff 48 8d 57 20 48 8b ce e8 2f 23 00 00","map left press").uses(&[MouseInput::KIND,MouseInput::BUTTON,X]),
@@ -46,7 +48,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x824bf4,"48 8b 48 28","Additional menu window").uses(&[0x28]),
         Point::keep(0x810570,"48 89 5c 24 10 55 56 57 48 83 ec 50","game menu pause"),
         Point::keep(0x82493a,"b2 01 48 8b cf e8 2c bc fe ff","pause on opening the game menu"),
-    ]
+    ]);
+    points
 }
 
 fn opened(m: &Memory, window: usize) -> Result<bool> {
@@ -64,7 +67,7 @@ fn hide(m: &Memory, window: usize) -> Result<()> {
     m.call(m.vslot(gui, window_gui::HIDE)?, &[gui])?;
     Ok(())
 }
-fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
+pub(super) fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
     let cleared = interaction::clear_map(m, idler, root)?;
     let closed = panels::close_map_panels(m, idler)?;
     if cleared {
@@ -81,6 +84,13 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
         panels::defer_native_pause_removal(panels::HostWindowId::from_addr(ledger));
         return Ok(());
     }
+    if matches!(root.viewer, panels::Viewer::Observe { country_in_view: Some(_), .. }) {
+        return panels::submit_input(root, InputPayload::ClearCountryInView);
+    }
+    toggle_menu(m, idler, root)
+}
+
+fn toggle_menu(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
     let menu = m.ptr(idler + InGameIdler::MENU)?;
     if menu == 0 {
         return Ok(());
@@ -188,6 +198,9 @@ fn show_menu(m: &Memory, idler: usize, menu: usize) -> Result<()> {
 // The selection walk offers both edges to native tools before normal
 // selection. Never split a tool gesture across two input implementations.
 fn native_picker(m: &Memory, idler: usize) -> Result<bool> {
+    if panels::uses_ordered_inputs() {
+        return Ok(false);
+    }
     if opened(m, child(m, m.ptr(idler + BUILDER)?, 0x30)?)? {
         return Ok(true);
     }
@@ -215,7 +228,7 @@ fn native_picker(m: &Memory, idler: usize) -> Result<bool> {
     Ok(region != 0 && opened(m, m.ptr(region + 0x28)?)? && m.u32(region + 8)? != 5 && m.u32(idler + InGameIdler::MODE)? == 0x26)
 }
 
-fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>) -> Result<bool> {
+pub(super) fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>) -> Result<bool> {
     let kind = m.u32(node + MouseInput::KIND)?;
     let button = m.u32(node + MouseInput::BUTTON)?;
     if !matches!(kind, 3..=5) || !matches!(button, 1 | 2) || minimap_pressed(idler) || buttons::held() || drag::captured() {
@@ -258,9 +271,6 @@ fn key(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>, root: Publi
         // Native input has already walked the keyboard owners. On a
         // display pass inspect only GUI state and leave the node intact
         // whenever a receiver can take precedence over selection.
-        if matches!(root.viewer, panels::Viewer::Observe { country_in_view: Some(_), .. }) {
-            return Ok(false);
-        }
         if let Some(scene) = scene {
             if buttons::native_escape(m, scene, node)? || m.ptr(idler + InGameIdler::POPUPS + list::HEAD)? != 0 {
                 return Ok(false);
@@ -471,9 +481,6 @@ mod tests {
         idler.set(InGameIdler::POPUPS, &panel.at().to_le_bytes());
         assert!(!local());
         idler.set(InGameIdler::POPUPS, &0usize.to_le_bytes());
-        let mut observing = context.root();
-        observing.viewer = panels::Viewer::Observe { session_sender: Tag(0), country_in_view: Some(Tag(1)) };
-        assert!(!route(m, idler.at(), key.at(), Some(&scene), observing).unwrap());
         assert!(local());
         assert!(opened(m, panel.at()).unwrap());
         assert!(press());
@@ -497,6 +504,27 @@ mod tests {
         assert!(press());
         assert!(!opened(m, menu.at()).unwrap());
         assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(0));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+    }
+
+    #[test]
+    fn escape_leaves_the_observed_country_without_opening_the_menu() {
+        use eu4_harmony_core_native::{
+            objects::campaign::Tag,
+            test_image::{Image, Object},
+        };
+        let _guard = panels::test_publication_lock();
+        let bus = panels::world_executor();
+        let viewer = panels::Viewer::Observe { session_sender: Tag(0), country_in_view: Some(Tag(0x0100_0001_0041_5246)) };
+        let context = bus.install_world(true, panels::SessionId::FIRST, viewer).unwrap();
+        let image = Image::new();
+        image.u64(eu4_harmony_core_render::drawing::CONSOLE_WINDOW, 0);
+        let m = image.memory();
+        let menu = Object::new(0x100);
+        let idler = Object::new(0x2000).u64(InGameIdler::MENU, menu.at() as u64);
+        let key = Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1).u32(0, 0x1b);
+        assert!(super::super::ordered::key(m, idler.at(), key.at(), 1, false, context.root()).unwrap());
+        assert!(!opened(m, menu.at()).unwrap());
         assert_eq!(bus.metrics().pending_ordered_inputs, 1);
     }
 }

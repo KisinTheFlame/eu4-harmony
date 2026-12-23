@@ -56,6 +56,8 @@ pub type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()
 /// Callbacks wired once by `app` so `session::transition` never depends on
 /// `render`, `repairs`, or `capabilities`.
 pub struct TransitionHooks {
+    pub begin_manual_save: fn(),
+    pub end_manual_save: fn(),
     pub before_transition: fn(),
     pub hold_present: fn(),
     pub release_present: fn() -> u64,

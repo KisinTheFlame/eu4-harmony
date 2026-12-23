@@ -166,6 +166,12 @@ impl Executor {
         self.begin_device_reset(on_main).generation()
     }
 
+    // Preserve the device generation, ordered inputs and all outstanding publications.
+    pub(in crate::drawing) fn begin_manual_save(&self) -> DeviceResetHold<'_> {
+        let m = self.begin_drain_locked(self.lock(), true);
+        DeviceResetHold { executor: Some(self), generation: m.device_generation }
+    }
+
     pub fn begin_device_reset(&self, on_main: bool) -> DeviceResetHold<'_> {
         let m = self.lock();
         if matches!(m.owner, Owner::Stopped) {

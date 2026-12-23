@@ -2,6 +2,7 @@
 //! original nodes until a native control has actually accepted an event.
 mod handoff;
 mod map;
+mod ordered;
 use super::{
     super::native::{self, HANDLED},
     buttons, drag, pointer, scroll, Scene, Wheel,
@@ -17,6 +18,7 @@ use eu4_harmony_core_native::{
     points::Point,
     probes::wheel_deferred,
 };
+pub(super) use ordered::dispatch as ordered;
 const ALLOWS_WHEEL: usize = eu4_harmony_core_native::objects::gui::GuiElement::ALLOWS_WHEEL;
 use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minimap_pressed, press_minimap, Progress, Remaining, MAX_EVENTS};
 pub(in super::super) use handoff::{batch_end, forget_input};
@@ -86,6 +88,7 @@ const POPUP_ACTIVE: usize = 0x218;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = map::points();
+    points.extend(ordered::points());
     points.extend([
         Point::mid_hook(0x816b10, "8b 43 50 83 f8 01", "route time shortcuts after GUI input", &TIME_KEY).uses(&[MouseInput::DEVICE]),
         Point::keep(0x816b1c, "8b 03 85 c0 74 66 8b 4b 08", "unmodified pause shortcut").uses(&[buttons::MODIFIER]),

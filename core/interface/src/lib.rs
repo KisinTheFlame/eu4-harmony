@@ -75,8 +75,13 @@ pub fn interact(m: &Memory, idler: usize, modal: bool, input: &SceneInput) -> Pr
         return progress;
     }
     if let Err(error) = tooltips::advance(m, idler, input, available, &mut progress) {
-        progress.remaining = Remaining::World;
-        log_once!("tooltip display deferred to the native input pass: {error}");
+        if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+            progress.remaining = Remaining::Empty;
+            log_once!("ui: tooltip update failed: {error}");
+        } else {
+            progress.remaining = Remaining::World;
+            log_once!("tooltip display deferred to the native input pass: {error}");
+        }
     }
     progress
 }

@@ -21,6 +21,8 @@ mod gui_test;
 pub use gui_test::{gui_tour, GuiStop};
 mod canals;
 mod colors;
+mod console;
+pub use console::WINDOW as CONSOLE_WINDOW;
 mod crossings;
 mod deferred;
 mod flags;
@@ -97,7 +99,7 @@ use eu4_harmony_core_native::speed_up::SpeedUp;
 use pacing::{DeadlineWake, FrameRateConfig, MsgWakeMode};
 use presentation::Presentation;
 use schedule::{AutosaveCheckAction, DeferredCleanup, FrameHost, L1CameraState, Scheduler};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -278,6 +280,8 @@ pub(super) fn frame_pacing_points() -> Vec<Point> {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x1560c50, "48 89 5c 24 10 56 48 83 ec 40 4c 8b", "step input devices"),
+        Point::keep(0x831297, "48 8b 05 4a 82 b1 01 f3 41 0f 10 8e 10 03 00 00 48 8b 48 20 e8 a0 f9 d2 00", "input device collection and elapsed seconds").uses(&[eu4_harmony_core_native::objects::gui::globals::INPUT]),
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
         Point::keep(TIME_STEP, "40 55 48 83 ec 50 80 b9 10 1e 00 00 00", "advance the frame time and post a day"),
@@ -404,6 +408,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(flags::points())
     .chain(sim_loop::points())
     .chain(actions::points())
+    .chain(console::points())
     .chain(panels::points())
     .chain(alerts::points())
     .chain(resources::points())
@@ -1436,6 +1441,36 @@ fn idler_switches() {
 /// thread.
 pub fn quiesce_for_transition() {
     quiesce_simulation(DeferredCleanup::Drain);
+}
+
+thread_local! {
+    static SAVE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static SAVE_HOLD: RefCell<Option<world::DeviceResetHold<'static>>> = const { RefCell::new(None) };
+}
+
+// DeferredCleanup::Keep leaves dispatch suspension to its caller. Hold the
+// drain across serialization without retiring the active scene or device.
+pub fn begin_manual_save() {
+    if !on_main() {
+        return;
+    }
+    let depth = SAVE_DEPTH.get();
+    SAVE_DEPTH.set(depth + 1);
+    if depth == 0 && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
+        let hold = PRESENTATION.with_main_presentation_suspended(true, || WORLD_EXECUTOR.begin_manual_save());
+        SAVE_HOLD.set(Some(hold));
+    }
+}
+
+pub fn end_manual_save() {
+    if !on_main() {
+        return;
+    }
+    let depth = SAVE_DEPTH.get().saturating_sub(1);
+    SAVE_DEPTH.set(depth);
+    if depth == 0 {
+        SAVE_HOLD.take();
+    }
 }
 
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.

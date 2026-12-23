@@ -115,6 +115,7 @@ const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x2af6f0, "48 c7 41 30 0f 00 00 00 48 8d 05 a1", "construct AI preferences command"),
         Point::keep(SESSION_POST_RAW, "48 89 5c 24 08 57 48 83 ec 20 48 83 79 58 00 48 8b da 48 8b f9 74 66", "post a command from a raw pointer")
             .uses(&[SESSION_HANDLER]),
         Point::keep(MAKE_CLICK_CUSTOM_BUTTON, "48 89 5c 24 10 4c 89 44 24 18 48 89 4c 24 08 55 56 57 48 83 ec 60", "construct a click_custom_button command"),
@@ -348,6 +349,11 @@ impl Drop for CommandStorage<'_> {
 }
 
 impl<'m> NativeCommand<'m> {
+    pub fn ai_preferences(m: &'m Memory, actor: Tag, preferences: &[u8; 0x54]) -> GResult<Self> {
+        let storage = CommandStorage::allocate(m, 0xb0)?;
+        let cmd = GameFunction::<3>::at(0x2af6f0).call(m, [storage.raw, actor.0 as usize, preferences.as_ptr() as usize])?;
+        storage.constructed(cmd)
+    }
     /// Constructs a native `CCommand*` from its written form through the game's
     /// factory and text reader, verifying every given field round-trips via
     /// `came_back` while skipping `refused`'s extra `+0x40` check.

@@ -252,6 +252,8 @@ fn wire_all() {
     });
     session::transition::set_hooks(session::transition::TransitionHooks {
         before_transition: render::drawing::quiesce_for_transition,
+        begin_manual_save: render::drawing::begin_manual_save,
+        end_manual_save: render::drawing::end_manual_save,
         hold_present: render::present::hold,
         release_present: render::present::let_go,
         around_in_process_reset: repairs::around_in_process_reset,

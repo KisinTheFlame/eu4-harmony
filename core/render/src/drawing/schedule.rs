@@ -68,6 +68,10 @@ pub(super) trait FrameHost {
 
     fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
     fn interact(&mut self, idler: usize) -> Option<Progress>;
+    fn ordered_input(&self) -> bool {
+        false
+    }
+    fn finish_input(&mut self, _idler: usize) {}
     fn current_idler(&self) -> usize;
     fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
@@ -196,7 +200,10 @@ impl Scheduler {
     fn local_input(&self, host: &mut impl FrameHost, idler: usize) -> (CameraInput, bool) {
         // Once assigned to native dispatch, a suffix cannot be retargeted
         // by a later cursor position or by an additional display turn.
-        if self.reserved_for_native.get() {
+        let ordered = host.ordered_input();
+        if ordered {
+            self.reserved_for_native.set(false);
+        } else if self.reserved_for_native.get() {
             return (CameraInput::SuppressEvents, false);
         }
         let result = if host.staged_active() && host.crossing_held_back().is_none() {
@@ -206,6 +213,24 @@ impl Scheduler {
                 }
                 // The host acquires the exact scene again under the ticket.
                 let mut progress = h.interact(idler)?;
+                if ordered {
+                    // The queue cannot cross a pacing wait or a second ticket:
+                    // either may skip drawing or let a fresh batch arrive.
+                    if !self.cancelled() && h.current_idler() == idler {
+                        if let Some(state) = h.read_l1_camera_state(idler, true).filter(|s| !s.camera_blocked && !h.main_draws()) {
+                            // A modal overlay or an interrupted manager pass can
+                            // leave unfiltered events. Never pan through an editor.
+                            let blocked = state.gui_blocks_wheel && state.has_wheel || state.edit_box_focused && state.has_arrow;
+                            h.run_camera_update_l1(idler, blocked || progress.remaining != Remaining::Camera);
+                        } else {
+                            h.reset_camera_dt();
+                        }
+                        if !self.cancelled() && h.current_idler() == idler {
+                            h.finish_input(idler);
+                        }
+                    }
+                    return Some(progress);
+                }
                 if !self.native.get().cancelled && progress.remaining == Remaining::Camera {
                     // Resolve blocked wheels now, before a frame cap can
                     // delay the native pass that owns them.
@@ -225,7 +250,7 @@ impl Scheduler {
         let Some(progress) = result else {
             return (CameraInput::Hold, false);
         };
-        if progress.remaining == Remaining::World {
+        if !ordered && progress.remaining == Remaining::World {
             self.reserved_for_native.set(true);
             return (CameraInput::SuppressEvents, false);
         }
@@ -270,7 +295,7 @@ impl Scheduler {
             if !active {
                 host.reset_camera_dt();
             }
-            if current == idler {
+            if current == idler && !host.ordered_input() {
                 if let Some(state) = host.read_l1_camera_state(idler, active) {
                     if state.camera_blocked || (active && matches!(input, CameraInput::Hold)) {
                         if active {

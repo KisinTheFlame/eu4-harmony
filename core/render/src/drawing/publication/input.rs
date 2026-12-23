@@ -74,6 +74,10 @@ impl SpeedStepDirection {
 /// `CCommand*` instance its own 1:1 [`Ticket`] lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
+    AiPreferences {
+        actor: Tag,
+        preferences: Box<[u8; 0x54]>,
+    },
     Domain {
         actor: Option<Tag>,
         command: DomainCommand,
@@ -209,6 +213,9 @@ pub enum PauseInput {
 /// Payload variants accepted by `submit` and `submit_batch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputPayload {
+    ConsoleCommand { line: GameText },
+    SetCountryInView { country: Tag },
+    ClearCountryInView,
     Command { binding: BindingLifetime, command: OrderedCommand },
     EconomyPreview(EconomyPreviewInput),
     HoverScript(OrderedHoverInput),
@@ -227,10 +234,10 @@ impl InputPayload {
         match self {
             // 1 `Posted` receipt + 1 permanent `Settled` receipt slot.
             Self::Command { .. } => 2,
-            // 1 `HoverResolved` event + 1 `Settled` receipt slot.
-            Self::HoverScript(_) => 2,
+            // 1 hover or console result + 1 `Settled` receipt slot.
+            Self::HoverScript(_) | Self::ConsoleCommand { .. } => 2,
             // 1 `Settled` receipt slot.
-            Self::EconomyPreview(_) | Self::Pause(_) => 1,
+            Self::EconomyPreview(_) | Self::Pause(_) | Self::ClearCountryInView | Self::SetCountryInView { .. } => 1,
         }
     }
 

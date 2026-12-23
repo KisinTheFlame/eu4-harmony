@@ -205,6 +205,7 @@ impl Executor {
                     _ => None,
                 },
                 is_command: matches!(item.payload, InputPayload::Command { .. }),
+                is_console: matches!(item.payload, InputPayload::ConsoleCommand { .. }),
                 hover: match &item.payload {
                     InputPayload::HoverScript(hover) => Some(DispatchedHoverMeta { target: hover.target, intent: hover.intent, binding: hover.binding }),
                     _ => None,

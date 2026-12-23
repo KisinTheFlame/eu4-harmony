@@ -17,8 +17,8 @@ mod finder;
 mod incoming;
 pub(in crate::drawing) mod input;
 pub(super) mod messages;
-mod outgoing;
-mod peace;
+pub(super) mod outgoing;
+pub(super) mod peace;
 pub(super) mod rename;
 mod war;
 

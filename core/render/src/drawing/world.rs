@@ -135,6 +135,8 @@ pub(in crate::drawing) struct SimulationDispatch {
 /// Per-input execution report returned by the simulation thread inside
 /// [`SimulationCompletion`].
 pub(in crate::drawing) enum OrderedInputReport {
+    /// The result and its terminal receipt share the same input reservation.
+    Console { ticket: Ticket, writeback: SimulationWriteback },
     /// Command pushed into the native local handler queue (settled later via
     /// [`PostedTicketUpdate`] / [`Executor::settle_posted_ticket`] or immediately
     /// within the same batch).
@@ -198,6 +200,7 @@ struct DispatchedItemMeta {
     pause_attempted: bool,
     through_hold: WindowHoldId,
     is_command: bool,
+    is_console: bool,
     hover: Option<DispatchedHoverMeta>,
     hover_obsolete_at_dispatch: bool,
 }
@@ -205,6 +208,9 @@ struct DispatchedItemMeta {
 impl DispatchedItemMeta {
     fn accepts(&self, report: &OrderedInputReport) -> bool {
         match *report {
+            OrderedInputReport::Console { ticket, ref writeback } => {
+                self.is_console && ticket == self.ticket && matches!(writeback.kind, super::publication::WritebackKind::ConsoleOutput { .. })
+            }
             OrderedInputReport::MovementPrompt { ticket, ref writeback, .. } => {
                 use super::publication::WritebackKind;
                 self.is_command

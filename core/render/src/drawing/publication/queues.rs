@@ -59,7 +59,7 @@ impl QueuedInput {
         match &self.input.payload {
             // A confirmation can post cancellations AND ask about transport.
             InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } => MAX_EXTRA_EVENTS_PER_INPUT,
-            InputPayload::Command { .. } => 1,
+            InputPayload::Command { .. } | InputPayload::ConsoleCommand { .. } => 1,
             InputPayload::HoverScript(_) => {
                 if self.display_obsolete {
                     0
@@ -67,7 +67,7 @@ impl QueuedInput {
                     1
                 }
             }
-            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => 0,
+            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. } => 0,
         }
     }
 }
@@ -367,7 +367,11 @@ impl OrderedInputQueue {
                 let payload_binding = match &input.payload {
                     InputPayload::Command { binding, .. } => Some(*binding),
                     InputPayload::HoverScript(hover) => Some(hover.binding),
-                    InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => None,
+                    InputPayload::EconomyPreview(_)
+                    | InputPayload::Pause(_)
+                    | InputPayload::ClearCountryInView
+                    | InputPayload::SetCountryInView { .. }
+                    | InputPayload::ConsoleCommand { .. } => None,
                 };
                 if press.session != ctx.session
                     || press.incarnation != ctx.incarnation
@@ -779,7 +783,10 @@ impl OutputEventQueue {
             let keep = match ev {
                 PublicationEvent::Receipt(_) => true,
                 PublicationEvent::HoverResolved(_) => false,
-                PublicationEvent::Writeback(w) => w.root.is_some_and(|r| r.same_context(&root)),
+                PublicationEvent::Writeback(w) => w.root.is_some_and(|r| {
+                    r.same_context(&root)
+                        || (matches!(w.kind, super::WritebackKind::ConsoleOutput { .. }) && r.incarnation == root.incarnation && r.session == root.session)
+                }),
             };
             if !keep {
                 self.variable_bytes -= ev.variable_bytes();

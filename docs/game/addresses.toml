@@ -1098,6 +1098,7 @@
 "0x2af1ec" = { kind = "code", name = "open page one during religious reform", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2af4b0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x2af581" = { kind = "code", name = "reform sponsor's valid byte", notes = ["game/provinces/religion.md"] }
+"0x2af6f0" = { kind = "leaf", name = "construct AI preferences command", notes = ["game/interface/main-menu.md"] }
 "0x2aff50" = { kind = "function", name = "set_country_name command", notes = ["game/day/simulation-interface.md"] }
 "0x2b016e" = { kind = "code", name = "set the GUI manager byte at +0x518 after renaming a country", notes = ["game/day/simulation-interface.md"] }
 "0x2b1260" = { kind = "function", name = "stop improving relations", notes = ["game/interface/message-pop-up-actions.md"] }
@@ -2173,7 +2174,7 @@
 "0x6e90f0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/scripts/game-console.md"] }
 "0x6e9210" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0x6e92b0" = { kind = "function", name = "flag a map manager update", notes = ["game/diplomacy/diplomacy.md", "game/interface/map-vegetation.md"] }
-"0x6e9370" = { kind = "function", name = "check for a window dismissal before GUI dispatch", notes = ["game/interface/input.md"] }
+"0x6e9370" = { kind = "function", name = "check for a window dismissal before GUI dispatch", notes = ["game/interface/input.md", "game/interface/window-input-refresh.md"] }
 "0x6e9860" = { kind = "function", name = "a text floating on the map", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x6e9f68" = { kind = "code", name = "a floating text's strings destroyed", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6ea0b0" = { kind = "function", name = "schedule a color refresh for the current map mode", notes = ["game/day/simulation-interface.md", "game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md", "game/interface/timeline.md"] }
@@ -2481,6 +2482,7 @@
 "0x763470" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x763810" = { kind = "leaf", name = "get the player tag or the country in view", notes = ["game/interface/panel-entry-text.md", "game/scripts/scripted-gui.md"] }
 "0x763840" = { kind = "function", name = "world set player", notes = ["game/interface/main-menu.md"] }
+"0x763a20" = { kind = "function", name = "set country in view", notes = ["game/interface/main-menu.md"] }
 "0x763b70" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x76416c" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x76491b" = { kind = "code", notes = ["game/interface/timeline.md"] }
@@ -2873,7 +2875,7 @@
 "0x816607" = { kind = "code", name = "restore the session posting flag", notes = ["game/military/recruiting.md", "game/scripts/commands.md"] }
 "0x816641" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x816ab0" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
-"0x816ad0" = { kind = "function", name = "dispatch unhandled in-game keys and map input", notes = ["game/interface/camera.md", "game/interface/window-activation.md", "game/military/army-orders.md"] }
+"0x816ad0" = { kind = "function", name = "dispatch unhandled in-game keys and map input", notes = ["game/interface/camera.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md", "game/military/army-orders.md"] }
 "0x816b10" = { kind = "code", name = "separate keyboard and character input in the idler", notes = ["game/day/time.md"] }
 "0x816b1c" = { kind = "code", notes = ["game/day/time.md"] }
 "0x816b5a" = { kind = "code", notes = ["game/day/time.md"] }
@@ -2886,6 +2888,7 @@
 "0x8171e0" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x81724f" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x817254" = { kind = "code", notes = ["game/military/army-orders.md"] }
+"0x817260" = { kind = "function", name = "construct menu confirmation", notes = ["game/interface/main-menu.md"] }
 "0x817e30" = { kind = "function", name = "idler window update after renaming a province", notes = ["game/day/simulation-interface.md"] }
 "0x818080" = { kind = "function", name = "closing the views over the map", notes = ["game/countries/mechanic-windows.md", "game/day/simulation-interface.md", "game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md", "game/interface/window-activation.md"] }
 "0x8181d0" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md"] }
@@ -3008,7 +3011,7 @@
 "0x8218c0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8218dc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x821c64" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x821ff0" = { kind = "function", name = "map mode refresh", notes = ["game/day/time.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md", "game/provinces/map-modes.md"] }
+"0x821ff0" = { kind = "function", name = "map mode refresh", notes = ["game/day/time.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/provinces/map-modes.md"] }
 "0x82205c" = { kind = "code", name = "map mode", notes = ["game/provinces/map-modes.md"] }
 "0x8221e6" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x8222ce" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
@@ -3035,6 +3038,7 @@
 "0x826f6a" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x826f89" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x826fa8" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x827290" = { kind = "function", name = "in-game menu quit button", notes = ["game/interface/main-menu.md"] }
 "0x827400" = { kind = "function", name = "in-game menu resign button", notes = ["game/interface/main-menu.md"] }
 "0x8275e0" = { kind = "function", name = "fog of war refresh", notes = ["game/military/armies.md", "game/program/saves.md", "game/provinces/fog-of-war.md"] }
 "0x827c0c" = { kind = "code", name = "province discovery", notes = ["game/provinces/fog-of-war.md"] }
@@ -3078,6 +3082,7 @@
 "0x831572" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8315f0" = { kind = "function", name = "deselect a unit in the in-game idler", notes = ["game/military/units.md"] }
 "0x83162d" = { kind = "code", notes = ["game/military/units.md"] }
+"0x831730" = { kind = "function", name = "clear country in view", notes = ["game/interface/main-menu.md"] }
 "0x831790" = { kind = "function", name = "open a trade node or assign a fleet mission", notes = ["game/interface/alerts.md", "game/interface/message-pop-up-actions.md"] }
 "0x8317c0" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8318f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -5812,9 +5817,9 @@
 "0x10a1879" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
 "0x10a1cb0" = { kind = "function", notes = ["game/interface/window-construction.md", "game/interface/window-visibility.md"] }
 "0x10a1dd0" = { kind = "function", notes = ["game/interface/window-construction.md", "game/interface/window-visibility.md"] }
-"0x10a21e0" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x10a21e0" = { kind = "function", name = "set first popup shield", notes = ["game/interface/main-menu.md", "game/interface/message-pop-up-actions.md"] }
 "0x10a2361" = { kind = "code", notes = ["game/interface/message-pop-up-actions.md"] }
-"0x10a24d0" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x10a24d0" = { kind = "function", name = "set second popup shield", notes = ["game/interface/main-menu.md", "game/interface/message-pop-up-actions.md"] }
 "0x10a2885" = { kind = "code", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10a29e0" = { kind = "function", name = "set the agreebutton label", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md"] }
 "0x10a2a80" = { kind = "function", name = "set the declinebutton label", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md"] }
@@ -5938,7 +5943,7 @@
 "0x10b4720" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x10b4970" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x10b4b70" = { kind = "function", name = "notify the hints object of a window opening", notes = ["game/interface/window-visibility.md"] }
-"0x10b4f00" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/window-activation.md"] }
+"0x10b4f00" = { kind = "function", name = "update in-game GUI", notes = ["game/day/simulation-interface.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x10b4f09" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x10b4f40" = { kind = "leaf", notes = ["game/interface/extension-windows.md"] }
 "0x10b4f50" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/window-elements.md", "game/interface/window-input-refresh.md"] }
@@ -6338,7 +6343,7 @@
 "0x118a8e0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x118b8b0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x118c190" = { kind = "function", name = "refresh the current ledger page and filters", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-world-reads.md", "game/interface/search.md"] }
-"0x1193b20" = { kind = "function", name = "list double-click processing before GUI dispatch", notes = ["game/interface/input.md"] }
+"0x1193b20" = { kind = "function", name = "list double-click processing before GUI dispatch", notes = ["game/interface/input.md", "game/interface/window-input-refresh.md"] }
 "0x11956c0" = { kind = "function", name = "build ledger rows for the global province overview", notes = ["game/interface/gui-world-reads.md", "game/interface/search.md"] }
 "0x119571c" = { kind = "code", name = "load the ledger's world to find the province count", notes = ["game/interface/gui-world-reads.md"] }
 "0x1195790" = { kind = "code", name = "resolve a province owner for the ledger", notes = ["game/interface/gui-world-reads.md"] }
@@ -6551,6 +6556,9 @@
 "0x12d30e0" = { kind = "function", name = "refresh scripted controls in papacy_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12d5fa0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x12d6240" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x12d8e40" = { kind = "function", name = "accept AI preferences", notes = ["game/interface/main-menu.md"] }
+"0x12d9020" = { kind = "function", name = "refresh AI preferences", notes = ["game/interface/main-menu.md"] }
+"0x12d9330" = { kind = "function", name = "populate AI preferences", notes = ["game/interface/main-menu.md"] }
 "0x12d9b70" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/program/loading.md"] }
 "0x12d9c44" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0x12d9c6a" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
@@ -7855,7 +7863,7 @@
 "0x14e90b2" = { kind = "code", name = "scene size", notes = ["game/interface/window-construction.md"] }
 "0x14e9160" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x14e93b0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
-"0x14e9a70" = { kind = "function", name = "dispatch input and update registered GUI elements", notes = ["game/interface/camera.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md"] }
+"0x14e9a70" = { kind = "function", name = "dispatch input and update registered GUI elements", notes = ["game/interface/camera.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x14e9a9d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9c72" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9c80" = { kind = "code", notes = ["game/interface/window-activation.md"] }
@@ -8346,6 +8354,7 @@
 "0x15601c0" = { kind = "code", name = "check the shortcut key and modifier", notes = ["game/interface/panel-entry-text.md"] }
 "0x156044b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1560b60" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x1560c50" = { kind = "function", name = "step input devices", notes = ["game/interface/window-input-refresh.md"] }
 "0x1561fd0" = { kind = "function", name = "construct a GUI scene node", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/window-ordering.md"] }
 "0x1562094" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x1562120" = { kind = "leaf", name = "GUI scene node base destructor", notes = ["game/interface/window-input-refresh.md"] }
@@ -8683,7 +8692,7 @@
 "0x15a25d0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15a2658" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
 "0x15a26c0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
-"0x15a28c0" = { kind = "function", name = "process source 3 input before GUI dispatch", notes = ["game/interface/input.md"] }
+"0x15a28c0" = { kind = "function", name = "process source 3 input before GUI dispatch", notes = ["game/interface/input.md", "game/interface/window-input-refresh.md"] }
 "0x15a3720" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15a4310" = { kind = "function", name = "read shared GUI definition fields", notes = ["game/interface/gui-loading.md"] }
 "0x15a4610" = { kind = "function", name = "window wheel notification", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
@@ -8892,6 +8901,8 @@
 "0x166d260" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x166d5e0" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x166de20" = { kind = "function", notes = ["game/scripts/game-console.md"] }
+"0x166e141" = { kind = "code", name = "split console input after history", notes = ["game/scripts/game-console.md"] }
+"0x166e922" = { kind = "code", name = "destroy console input line", notes = ["game/scripts/game-console.md"] }
 "0x168dff0" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/program/architecture.md"] }
 "0x1699500" = { kind = "function", notes = ["game/program/architecture.md"] }
 "0x169a200" = { kind = "function", notes = ["game/interface/input.md"] }

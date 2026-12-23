@@ -42,9 +42,9 @@ impl FrameHost for LiveHost<'_> {
         WORLD_EXECUTOR.acknowledge_display_poll();
     }
 
-    fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool {
+    fn needs_normal_frame(&self, idler: usize, _reserved_for_native: bool) -> bool {
         if !panels::uses_ordered_inputs()
-            || reserved_for_native
+            || deferred::map_pending(idler)
             || self.current_idler() != idler
             || self.crossing_held_back().is_some()
             || deferred::has_pending()
@@ -81,6 +81,16 @@ impl FrameHost for LiveHost<'_> {
         };
         let _learn = LearnLocksGuard::enter();
         f(self)
+    }
+
+    fn ordered_input(&self) -> bool {
+        panels::uses_ordered_inputs()
+    }
+
+    fn finish_input(&mut self, idler: usize) {
+        if let Err(error) = finish_input(self.m, idler) {
+            log_once!("drawing: input cleanup failed: {error}");
+        }
     }
 
     fn interact(&mut self, idler: usize) -> Option<interaction::Progress> {
@@ -260,6 +270,7 @@ impl FrameHost for LiveHost<'_> {
         }
         let replay = minimap::prepare(|| {
             glyphs::prepare(|| {
+                deferred::apply_map_request(self.current_idler());
                 let replay = deferred::done(self.m);
                 if crossed || TURN.with(Scheduler::cancelled) {
                     return deferred::Replay::Invalidated;
@@ -416,5 +427,83 @@ impl FrameHost for LiveHost<'_> {
         if matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
             PRESENTATION.with_main_presentation_suspended(true, crate::present::drain);
         }
+    }
+}
+
+fn finish_input(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+    use eu4_harmony_core_native::{
+        game_heap,
+        objects::{gui::globals, list},
+    };
+    thread_local! { static LAST: Cell<Option<Instant>> = const { Cell::new(None) }; }
+    let now = Instant::now();
+    let dt = LAST.replace(Some(now)).map_or(1.0 / 60., |last| now.duration_since(last).as_secs_f32().min(0.1));
+    let alive = interaction::input_lifetime();
+    let input = m.ptr(m.at(globals::INPUT))?;
+    if input != 0 {
+        let devices = m.ptr(input + 0x20)?;
+        if devices != 0 {
+            // SAFETY: the verified native method takes seconds in xmm1.
+            let step: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(0x1560c50usize)) };
+            unsafe { step(devices, dt) };
+        }
+    }
+    alive()?;
+    let queue = idler + InGameIdler::EVENTS;
+    let mut node = m.ptr(queue + list::HEAD)?;
+    m.write(queue + list::HEAD, &0usize.to_le_bytes())?;
+    m.write(queue + list::TAIL, &0usize.to_le_bytes())?;
+    m.write(queue + list::COUNT, &0i32.to_le_bytes())?;
+    while node != 0 {
+        let next = m.ptr(node + EVENT_NEXT)?;
+        game_heap::delete(m, node, 0x70)?;
+        node = next;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod finish_input_tests {
+    use super::*;
+    use eu4_harmony_core_base::called_by_game;
+    use eu4_harmony_core_native::{
+        game_heap,
+        objects::{gui::globals, list},
+        test_image::{Image, Object},
+    };
+
+    #[test]
+    fn input_devices_step_before_the_remaining_nodes_are_freed() {
+        thread_local! { static TRACE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        #[called_by_game]
+        unsafe extern "C" fn step(devices: usize, dt: f32) {
+            if (0.0..=0.1).contains(&dt) {
+                TRACE.with_borrow_mut(|v| v.push(devices));
+            }
+        }
+        #[called_by_game]
+        unsafe extern "C" fn free(node: usize, size: usize) -> usize {
+            if size == 0x70 {
+                TRACE.with_borrow_mut(|v| v.push(node));
+            }
+            0
+        }
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let input = Object::new(0x28).u64(0x20, 37);
+        let second = Object::new(0x70);
+        let first = Object::new(0x70).u64(EVENT_NEXT, second.at() as u64);
+        let idler = Object::new(InGameIdler::EVENTS + list::SIZE)
+            .u64(InGameIdler::EVENTS + list::HEAD, first.at() as u64)
+            .u64(InGameIdler::EVENTS + list::TAIL, second.at() as u64)
+            .i32(InGameIdler::EVENTS + list::COUNT, 2);
+        image.u64(globals::INPUT, input.at() as u64).function(0x1560c50, step as *const ()).function(game_heap::DELETE.rva(), free as *const ());
+        let m = image.memory();
+        finish_input(m, idler.at()).unwrap();
+        let queue = idler.at() + InGameIdler::EVENTS;
+        assert_eq!(TRACE.take(), [37, first.at(), second.at()]);
+        assert_eq!(m.ptr(queue + list::HEAD), Ok(0));
+        assert_eq!(m.ptr(queue + list::TAIL), Ok(0));
+        assert_eq!(m.i32(queue + list::COUNT), Ok(0));
     }
 }

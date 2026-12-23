@@ -97,6 +97,13 @@ Read from `eu4.exe` (`menubar.gui` and Ghidra decompilation) on 2026-11-26:
   - Entering any sub-panel (`menu_load_button` `0x824dd0`, `menu_save_button` `0x824e50`, `menu_options_button` `0x824ee0`, `menu_ai_prefs_button` `0x825160`, `menu_message_button` `0x8254a0`) calls `menu`'s `0x1548570`, clearing `menu_panel+0xf5` while `menu+0xf5` remains non-zero. `menu_resign_button` (`0x827400`) hides `menu` and opens the resign confirmation popup.
   - The map manager's frame checks `menu+0xf5` at `0x81892d` (`mov rax, [r15+0x12f0]; cmp byte ptr [rax+0xf5], 0`). Thus the top-level in-game menu is visible iff the current idler (`world+0x1e00`) is a `MAP_MANAGER`, `menu` at `+0x12f0` has `+0xf4 == 0` and `+0xf5 != 0`, and its `"menu_panel"` subwindow has `+0xf4 == 0` and `+0xf5 != 0`.
 
+The in-game button registration at `0x803270` leads to several world reads.
+
+- Save (`0x824e50`) checks ironman at `world+0x24d0`. Ironman runs `0x5cc160` and toggles the menu. Other saves show the controller at `idler+0x1300` through slot `+0x18`. Serialization at `0x5cbde0` is synchronous.
+- AI preferences (`0x825160`) populate the window at `idler+0x1450` through `0x12d9330`. The source is the country's pointer at `+0x2458`, with 68 bytes beginning at `+0x10`. The window refresh at `0x12d9020` is separate from acceptance at `0x12d8e40`, which constructs a command through `0x2af6f0`.
+- Quit (`0x827290`) and resign (`0x827400`) construct a confirmation at `0x817260`. The two shield setters `0x10a21e0` and `0x10a24d0` read the idler from `world+0x1e00` before setting the flag. The [menu receivers](../../../core/interface/src/window_ordering/interaction/events/map/menu.rs) supply the current idler and published viewer for that operation.
+- The observe-mode button at `0x831730` clears the country in view through `0x763a20`. Escape takes the same path after closing higher priority windows.
+
 ## Loading a save in a game
 
 - **The way in**: `menu_load_button` → `0x824dd0` (the map manager's delegate at `+0x26f0`; it refuses only in multiplayer, `+0x19f1`) hides the in-game menu (`+0x12f0`) and shows the load window (`+0x12f8`, vtable `0x1d62ca8`, made by `0x8318f0`). Its load delegate `0x11756b0` takes the save chosen in its list and asks "CONFIRMLOADSAVETITLE"/"CONFIRMLOADSAVETEXT" (`0x11be0b0`, shown by `0x6ecae0(map manager, window)`), or "SAVEGAME_WARNING_OLD_VERSION" for a save of an older version (`0xb29ca0`). Accepting (`0x11be2d0`, vtable `0x1d65aa0` slot `+0x50`) calls `0x1176020`, which calls `0x5d0580(&request)` and then `0x824810(map manager)`, leaving the in-game menu open in the loaded session. The game console's `savegame_check` (`0xe95610`) calls `0x5d0580` too.

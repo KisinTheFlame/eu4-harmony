@@ -215,7 +215,7 @@ impl Executor {
                     used_in_flight += 2;
                     None
                 }
-                Some(OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
+                Some(OrderedInputReport::Console { writeback: wb, .. } | OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
                     let settled = m.tickets.settle_dispatched(ticket, TicketOutcome::Executed, None);
                     if settled.is_some() {
                         m.events.push_from_in_flight(PublicationEvent::Writeback(wb));

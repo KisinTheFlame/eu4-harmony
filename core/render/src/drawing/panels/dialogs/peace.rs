@@ -151,6 +151,35 @@ pub(super) fn reset() {
     DEMAND.reset();
 }
 
+pub(in crate::drawing) fn pick_province(
+    m: &Memory,
+    idler: usize,
+    lease: &PublicationLease<'_>,
+    id: eu4_harmony_core_world::domain::ProvinceId,
+) -> Result<bool> {
+    use crate::drawing::publication::ProvinceVisibility;
+    let view = m.ptr(idler + VIEW)?;
+    if view == 0 || m.u8(view + OPEN)? == 0 || lease.publication().provinces().get(id).is_none_or(|p| p.visibility == ProvinceVisibility::TerraIncognita) {
+        return Ok(false);
+    }
+    // The peace window owns discovered clicks even while its next evaluation is pending.
+    let window = HostWindowId::from_addr(m.ptr(view + ROOT)?);
+    let target = Tag(m.u64(view + TARGET)?);
+    if let Some(ResolvedDemand::Dialogs(data)) = DEMAND.read(&(), lease) {
+        if let Snapshot::Peace(eval) = data.as_ref() {
+            let action = PAGE.with_borrow(|p| {
+                let p = p.as_ref().filter(|p| p.root.same_context(&lease.root()) && p.window == window && p.opening_target == target)?;
+                let row = eval.terms.iter().find(|e| e.term.kind == 3 && e.term.province_id() == Some(id))?;
+                (row.enabled || p.selection.current().selected(&row.term)).then(|| Edit::Toggle(row.term.clone()))
+            });
+            if let Some(action) = action {
+                edit(window, &action)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn edit(host: HostWindowId, action: &Edit) -> Result<ApplyOutcome> {
     if !active() {
         return Ok(ApplyOutcome::Handled);

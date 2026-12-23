@@ -200,7 +200,15 @@ thread_local! {
     static INPUT_PASS: std::cell::Cell<Option<NativeInputPass>> = const { std::cell::Cell::new(None) };
 }
 
-struct NativeInputPass;
+pub(in crate::drawing) struct NativeInputPass;
+
+pub(in crate::drawing) fn manager_pass() -> Option<NativeInputPass> {
+    if IN_NATIVE_INPUT_PASS.replace(true) {
+        None
+    } else {
+        Some(NativeInputPass)
+    }
+}
 impl Drop for NativeInputPass {
     fn drop(&mut self) {
         IN_NATIVE_INPUT_PASS.set(false);

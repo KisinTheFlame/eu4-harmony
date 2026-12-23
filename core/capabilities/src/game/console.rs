@@ -11,18 +11,14 @@
 //! (docs/game/scripts/game-console.md).
 use super::{fail, GResult, Status, WorldSession};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{console::GLOBAL as CONSOLE, ConsoleResult};
-use eu4_harmony_core_native::points::{GameFunction, Point};
-use eu4_harmony_core_native::game_text;
-
-/// `console() -> console`: the game console ([`CONSOLE`]), made if there is
-/// none.
-const GET: GameFunction<0> = GameFunction::at(0x6e74c0);
-/// `run(console, &result, &words) -> &result`: runs the command the first
-/// word names with the words after it, and fills in the [`ConsoleResult`].
-const RUN: GameFunction<3> = GameFunction::at(0x1721320);
+use eu4_harmony_core_native::objects::{
+    console::{GET, GLOBAL as CONSOLE, RUN},
+    ConsoleResult,
+};
+use eu4_harmony_core_native::points::Point;
 
 pub fn points() -> Vec<Point> {
     vec![

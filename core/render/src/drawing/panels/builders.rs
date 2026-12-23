@@ -6,6 +6,7 @@ mod construction;
 mod diplomacy;
 mod hooks;
 pub(in crate::drawing) use hooks::pick_province;
+pub use hooks::show as open_builder_on_gui;
 mod ledger;
 mod templates;
 use super::{

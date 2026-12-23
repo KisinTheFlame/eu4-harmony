@@ -13,9 +13,9 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
-        camera::functions::{LOOK_AT_POSITION, VIEW_RAY},
+        camera::functions::{LOOK_AT_POSITION, LOOK_FROM, VIEW_RAY},
         gui::globals::SCALE,
-        CameraViews, InGameIdler, Map, ProvinceGeometry,
+        Camera, CameraViews, InGameIdler, Map, ProvinceGeometry,
     },
     points::{GameFunction, Point},
 };
@@ -240,6 +240,16 @@ fn shape(m: &Memory, id: ProvinceId) -> Result<ProvinceGeometry> {
     }
     ProvinceGeometry::from_addr(address).ok_or("missing province shape".into())
 }
+/// Home uses the raw province center and preserves the camera's goal height.
+pub(in crate::drawing) fn home(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
+    let Some(camera) = Camera::from_addr(m.ptr(idler + InGameIdler::CAMERA)?) else { return Ok(()) };
+    let packed = m.u32(shape(m, id)?.addr() + CENTER)?;
+    let [_, height, _] = camera.goal_position().read_array(m)?;
+    let goal = [packed as i16 as f32, height, (packed >> 16) as i16 as f32];
+    LOOK_FROM.call(m, [camera.addr(), goal.as_ptr() as usize])?;
+    Ok(())
+}
+
 pub(in crate::drawing) fn center(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
     let packed = m.u32(shape(m, id)?.addr() + CENTER)?;
     LOOK_AT_POSITION.call(m, [idler, packed as i16 as usize, (packed >> 16) as i16 as usize])?;

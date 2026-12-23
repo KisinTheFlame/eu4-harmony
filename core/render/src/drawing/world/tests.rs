@@ -161,6 +161,49 @@ fn idle_session_checks_can_read_the_mailbox_under_temporary_ownership() {
 }
 
 #[test]
+fn manual_save_preserves_pending_input_and_device_generation() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let generation = world.device_generation();
+    let hold = world.begin_manual_save();
+    world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::ClearCountryInView)).unwrap();
+    assert_eq!(world.lock().drains, 1);
+    assert_eq!(world.pending_input_count(), 1);
+    drop(hold);
+    assert_eq!(world.lock().drains, 0);
+    assert_eq!(world.device_generation(), generation);
+    let dispatch = world.receive_simulation().unwrap();
+    assert!(matches!(dispatch.work, SimulationWork::OrderedInputs(_)));
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+}
+
+#[test]
+fn game_console_output_and_receipt_survive_a_change_of_viewer() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let payload = InputPayload::ConsoleCommand { line: GameText::from_bytes(b"tag HAB").unwrap() };
+    assert_eq!(payload.required_event_slots(), 2);
+    assert_eq!(InputPayload::ClearCountryInView.required_event_slots(), 1);
+    let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let kind = WritebackKind::ConsoleOutput { succeeded: true, text: GameText::from_bytes(b"answer").unwrap(), piped: None };
+    let writeback = SimulationWriteback { root: Some(ctx.root()), kind };
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            switched_viewer: Some(Viewer::Player(HAB)),
+            input_reports: vec![OrderedInputReport::Console { ticket, writeback }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.metrics().event_variable_bytes, 6);
+    let events = world.take_events();
+    assert!(matches!(events.events(), [PublicationEvent::Writeback(_), PublicationEvent::Receipt(r)] if r.ticket == ticket));
+    events.acknowledge();
+    assert_eq!(world.metrics().occupied_event_slots, 0);
+}
+
+#[test]
 fn device_reset_holds_queued_input_until_resource_release() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
@@ -513,6 +556,8 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
     world
         .publish_initial(Revision::new(9), |b| {
             b.set_player(PublishedPlayerState {
+                ironman: false,
+                ai_preferences: None,
                 topbar: None,
                 map_units: Default::default(),
                 session_sender: OBSERVE_SENDER,
