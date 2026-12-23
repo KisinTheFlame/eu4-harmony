@@ -48,6 +48,7 @@ mod sim_loop;
 pub use sim_loop::{defer_untracked_local_post, intercept_perform_action, on_country_in_view_changed, ready_for_untracked_session_post};
 mod slides;
 mod snapshot;
+use snapshot::producing_layers;
 mod staged;
 mod stats;
 mod straits;
@@ -1478,6 +1479,11 @@ pub(super) fn begin_device_reset() -> world::DeviceResetHold<'static> {
     let main = on_main();
     let hold = PRESENTATION.with_main_presentation_suspended(main, || WORLD_EXECUTOR.begin_device_reset(main));
     quiesce_simulation(DeferredCleanup::Keep);
+    // The world remains current, but a paused viewer also needs new layer
+    // bindings. Dispatch stays suspended until the reset hold is released.
+    if let Some(root) = panels::ordered_root() {
+        WORLD_EXECUTOR.note_world_dirty(root.revision);
+    }
     hold
 }
 
@@ -1594,10 +1600,6 @@ pub fn target_interval() -> Option<Duration> {
 
 fn direct1(m: &Memory, function: GameFunction<1>) -> unsafe extern "C" fn(usize) -> usize {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> usize>(m.at(function.rva())) }
-}
-
-fn direct3(m: &Memory, function: GameFunction<3>) -> unsafe extern "C" fn(usize, usize, usize) -> usize {
-    unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize, usize) -> usize>(m.at(function.rva())) }
 }
 
 fn maybe_log_stats(base: usize) {

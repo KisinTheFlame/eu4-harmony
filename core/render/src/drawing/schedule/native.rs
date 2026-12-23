@@ -44,7 +44,6 @@ impl FrameHost for LiveHost<'_> {
 
     fn needs_normal_frame(&self, idler: usize, _reserved_for_native: bool) -> bool {
         if !panels::uses_ordered_inputs()
-            || deferred::map_pending(idler)
             || self.current_idler() != idler
             || self.crossing_held_back().is_some()
             || deferred::has_pending()
@@ -270,7 +269,6 @@ impl FrameHost for LiveHost<'_> {
         }
         let replay = minimap::prepare(|| {
             glyphs::prepare(|| {
-                deferred::apply_map_request(self.current_idler());
                 let replay = deferred::done(self.m);
                 if crossed || TURN.with(Scheduler::cancelled) {
                     return deferred::Replay::Invalidated;

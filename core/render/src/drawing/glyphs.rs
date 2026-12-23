@@ -1,7 +1,10 @@
 //! Both map name builders finish their vertices on the stack. Copy each
 //! partial write before that stack is reused. The game still chooses the
 //! font, layout, page, slot, UVs and indices.
-use super::vertices;
+use super::{
+    crossings::{CREATE_VERTICES, GET_RENDERER, RELEASE_VERTICES},
+    names, producing_layers, vertices,
+};
 use crate::d3d9::uploads::Ticket;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
@@ -23,9 +26,22 @@ const CURVED_DONE: usize = 0xfd6e95;
 const STRAIGHT_CALL: usize = 0xfd77dd;
 const STRAIGHT_DONE: usize = 0xfd77e3;
 const RELEASE_NEXT: usize = 0xfd812e;
+const FIRST_VECTOR: usize = 0x40;
+const ORIGIN: usize = 0x1d4a200;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xfd549e, "48 8d 4b 40", "first page vector within a name layer").uses(&[FIRST_VECTOR]),
+        Point::mid_hook(0xfd5618, "48 89 5c 24 48", "reserve a straight label page before consulting the renderer", &STRAIGHT_PAGE),
+        Point::keep(0xfd561d, "ff 15 5d bc ff 00 4c 8b 15 7e bb ff 00 48 8d 0d cf 4b d7 00 48 89 4c 24 28", "straight label page renderer and source").uses(&[ORIGIN]),
+        Point::keep(0xfd564d, "48 89 44 24 30", "initialize the straight label page"),
+        Point::mid_hook(0xfd6fd8, "48 89 5c 24 48", "reserve a curved label page before consulting the renderer", &CURVED_PAGE),
+        Point::keep(0xfd6fdd, "ff 15 9d a2 ff 00 4c 8b 15 be a1 ff 00 48 8d 0d 0f 32 d7 00 48 89 4c 24 28", "curved label page renderer and source").uses(&[ORIGIN]),
+        Point::keep(0xfd700d, "48 89 44 24 30", "initialize the curved label page"),
+        Point::mid_hook(0xfd6e48, "ff 15 32 a4 ff 00", "omit the renderer for staged curved vertices", &CURVED_RENDERER),
+        Point::keep(0xfd6e4e, "48 8b 15 ab a3 ff 00 48 8b c8 ff d2", "select the curved upload context"),
+        Point::mid_hook(0xfd778e, "ff 15 ec 9a ff 00", "omit the renderer for staged straight vertices", &STRAIGHT_RENDERER),
+        Point::keep(0xfd7794, "48 8b 15 65 9a ff 00 48 8b c8 ff d2", "select the straight upload context"),
         Point::keep(0xfd5636, "c6 44 24 20 01 33 d2 44 8d 4a 14 41 b8 50 46 00 00 48 8b c8 41 ff d2", "straight name page capacity and stride").uses(&[STRIDE, PAGE_VERTICES]),
         Point::keep(0xfd6ff6, "c6 44 24 20 01 33 d2 44 8d 4a 14 41 b8 50 46 00 00 48 8b c8 41 ff d2", "curved name page capacity and stride").uses(&[STRIDE, PAGE_VERTICES]),
         Point::keep(
@@ -52,8 +68,79 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-// At most 28.125 MiB of vertex data in one batch, even for a mod that
-// repeatedly reuses slots. A full batch can be submitted before continuing.
+// Native allocation appends a wrapper followed by a free-slot vector. A
+// null wrapper is an unbacked page that the native release loop skips.
+// The allocation can move, so keep only the header and page number.
+fn reserve(ctx: &mut MidContext) -> bool {
+    unsafe { *(ctx.stack_addr(0x48) as *mut usize) = ctx.rbx };
+    if producing_layers() {
+        ctx.rax = 0;
+        return true;
+    }
+    false
+}
+
+mid_hook! {
+    STRAIGHT_PAGE(ctx) -> Native = 0xfd561d, Append = 0xfd564d => {
+        if reserve(ctx) { Exit::Append } else { Exit::Native }
+    }
+}
+
+mid_hook! {
+    CURVED_PAGE(ctx) -> Native = 0xfd6fdd, Append = 0xfd700d => {
+        if reserve(ctx) { Exit::Append } else { Exit::Native }
+    }
+}
+
+mid_hook! {
+    CURVED_RENDERER(ctx) -> Native = 0xfd6e4e, Stage = 0xfd6e5a => {
+        if producing_layers() { return Exit::Stage; }
+        ctx.rax = GET_RENDERER.call(&eu4_harmony_core_native::hooked_memory(), []).unwrap_or_default();
+        Exit::Native
+    }
+}
+
+mid_hook! {
+    STRAIGHT_RENDERER(ctx) -> Native = 0xfd7794, Stage = 0xfd77a0 => {
+        if producing_layers() { return Exit::Stage; }
+        ctx.rax = GET_RENDERER.call(&eu4_harmony_core_native::hooked_memory(), []).unwrap_or_default();
+        Exit::Native
+    }
+}
+
+fn page_range(m: &Memory, pages: usize) -> Result<std::ops::Range<usize>> {
+    let begin = m.ptr(pages)?;
+    let end = m.ptr(pages + 8)?;
+    eu4_harmony_core_native::containers::span(begin, end, names::GROUP, i16::MAX as usize + 1)?;
+    Ok(begin..end)
+}
+
+fn materialize(m: &Memory, pages: usize, mut create: impl FnMut() -> Result<usize>, mut release: impl FnMut(usize)) -> Result<()> {
+    let range = page_range(m, pages)?;
+    for address in range.clone().step_by(names::GROUP) {
+        if m.ptr(address)? != 0 {
+            continue;
+        }
+        let handle = create()?;
+        if handle == 0 {
+            return Err("map label page allocation failed".into());
+        }
+        let install = || {
+            if vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE || page_range(m, pages)? != range || m.ptr(address)? != 0 {
+                return Err("invalid map label page".into());
+            }
+            m.write_in_process(address, &handle.to_ne_bytes())
+        };
+        if let Err(error) = install() {
+            release(handle);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+// The main thread can submit a full batch before continuing. Simulation
+// instead bounds pending data by the number of live slots.
 const MAX_WRITES: usize = 8192;
 
 struct Write {
@@ -69,15 +156,29 @@ struct Write {
 struct Target {
     pages: usize,
     handle: usize,
-    device: usize,
+    page: usize,
 }
 
 impl Target {
-    fn upload(self, m: &Memory, write: &Write) -> Result<Ticket> {
-        if !super::on_main() || m.ptr(self.handle)? != self.device {
+    fn resolve(self, m: &Memory) -> Result<usize> {
+        let handle = if self.handle == 0 {
+            let span = page_range(m, self.pages)?;
+            let address = span.start + self.page * names::GROUP;
+            if address >= span.end {
+                return Err("missing staged label page".into());
+            }
+            m.ptr(address)?
+        } else {
+            self.handle
+        };
+        if vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE {
             return Err("map name vertex buffer unavailable".into());
         }
-        vertices::update(m, self.handle, write.first_byte, STRIDE, &write.data, 1)
+        Ok(handle)
+    }
+
+    fn upload(self, m: &Memory, write: &Write) -> Result<Ticket> {
+        vertices::update(m, self.resolve(m)?, write.first_byte, STRIDE, &write.data, 1)
     }
 }
 
@@ -104,11 +205,10 @@ impl Upload {
             || !count.is_multiple_of(4)
             || !first_byte.is_multiple_of(SLOT_BYTES)
             || first_byte >= PAGE_VERTICES * STRIDE
-            || vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE
         {
             return Err("invalid map name vertex slot".into());
         }
-        let target = Target { pages, handle, device: m.ptr(handle)? };
+        let target = Target { pages, handle, page: 0 };
         let data = m.bytes(source, count * STRIDE)?;
         #[cfg(feature = "dev")]
         if data != m.bytes(source, count * STRIDE)? {
@@ -137,6 +237,7 @@ struct State {
     queue: VecDeque<Upload>,
     scheduled: usize,
     retry: bool,
+    layers: Vec<usize>,
 }
 
 impl State {
@@ -183,7 +284,27 @@ impl State {
         true
     }
 
+    fn stage(&mut self, upload: Upload) {
+        self.changed();
+        self.queue.push_back(upload);
+        // A skipped publication can leave several fills of the same slot.
+        // Only the last fill is drawn, even if the new label is shorter.
+        if self.queue.len().is_multiple_of(MAX_WRITES) {
+            self.poll();
+            let mut seen = std::collections::HashSet::new();
+            let mut retained = VecDeque::new();
+            for item in self.queue.drain(self.scheduled..).rev() {
+                let target = item.target;
+                if seen.insert((target.pages, target.handle, target.page, item.write.first_byte)) {
+                    retained.push_front(item);
+                }
+            }
+            self.queue.append(&mut retained);
+        }
+    }
+
     fn retire(&mut self, first: usize) {
+        self.layers.retain(|&layer| layer + FIRST_VECTOR != first);
         self.retain(|u| u.target.pages != first && u.target.pages != first + VECTOR_BYTES);
     }
 
@@ -206,7 +327,7 @@ impl State {
 
     fn waiting(&mut self, unpublished_only: bool) -> Option<Snapshot> {
         self.poll();
-        if self.scheduled == self.queue.len() || (unpublished_only && (self.retry || self.published == self.revision)) {
+        if (self.layers.is_empty() && self.scheduled == self.queue.len()) || (unpublished_only && (self.retry || self.published == self.revision)) {
             return None;
         }
         Some(self.snapshot())
@@ -260,7 +381,15 @@ impl Store {
     }
 }
 
-static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), scheduled: 0, retry: false }));
+static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), scheduled: 0, retry: false, layers: Vec::new() }));
+
+pub(super) fn defer_layer(layer: usize) {
+    let mut state = STORE.lock();
+    if !state.layers.contains(&layer) {
+        state.layers.push(layer);
+        state.changed();
+    }
+}
 
 pub(super) fn capture() -> Snapshot {
     STORE.lock().capture()
@@ -268,6 +397,38 @@ pub(super) fn capture() -> Snapshot {
 
 impl Snapshot {
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        if !super::on_main() {
+            return Err("map labels require main thread submission".into());
+        }
+        loop {
+            let layer = {
+                let state = STORE.lock();
+                if self.revision != state.revision {
+                    return Err("retired map label layers".into());
+                }
+                state.layers.last().copied()
+            };
+            let Some(layer) = layer else { break };
+            let pages = names::ensure(m, layer)?;
+            materialize(
+                m,
+                pages,
+                || {
+                    let renderer = GET_RENDERER.call(m, [])?;
+                    CREATE_VERTICES.call(m, [renderer, 0, PAGE_VERTICES, STRIDE, 1, m.at(ORIGIN)])
+                },
+                |handle| {
+                    if let Err(e) = RELEASE_VERTICES.call(m, [handle]) {
+                        log_once!("drawing: releasing map label page failed: {e}");
+                    }
+                },
+            )?;
+            let mut state = STORE.lock();
+            if self.revision != state.revision {
+                return Err("map label layers retired during creation".into());
+            }
+            state.layers.pop();
+        }
         #[cfg(feature = "dev")]
         let (mut curved, mut straight) = (0, 0);
         STORE.submit(self, |target, write| {
@@ -355,11 +516,25 @@ fn collect(ctx: &MidContext, builder: Builder) -> bool {
     let first = unsafe { *(ctx.stack_addr(BYTE_OFFSET as isize) as *const u32) } as usize;
     let mode = unsafe { *(ctx.stack_addr(MODE as isize) as *const u32) };
     let count = ctx.r9d() as usize;
-    if PREPARING.get() && super::on_main() && super::main_holds() && mode == 1 {
+    let staging = producing_layers();
+    if PREPARING.get() && (staging || super::on_main() && super::main_holds()) && mode == 1 {
         let m = eu4_harmony_core_native::hooked_memory();
+        let page = if ctx.rdx == 0 {
+            match builder {
+                Builder::Curved { .. } => unsafe { *((ctx.rdi + 0x20) as *const u16) as usize },
+                Builder::Straight { .. } => ctx.r11 / names::GROUP,
+            }
+        } else {
+            0
+        };
         match Upload::copy(&m, builder, ctx.rdx, ctx.r8, count, first) {
-            Ok(upload) => {
+            Ok(mut upload) => {
+                upload.target.page = page;
                 let mut state = STORE.lock();
+                if staging {
+                    state.stage(upload);
+                    return true;
+                }
                 if state.push(upload) {
                     // Include this write before entering the driver. A
                     // nested release can then retire the entire batch.
@@ -372,10 +547,17 @@ fn collect(ctx: &MidContext, builder: Builder) -> bool {
                 }
             }
             Err(e) => {
+                if staging {
+                    log_once!("drawing: invalid staged map name upload: {e}");
+                    return true;
+                }
                 log_once!("drawing: using native map name upload: {e}");
                 flush_inline(&m);
             }
         }
+    }
+    if staging {
+        return true;
     }
     STORE.lock().native(ctx.rdx, first, count);
     false
@@ -412,7 +594,7 @@ mod tests {
     use super::*;
 
     fn upload(pages: usize, slot: usize, value: u8, count: usize) -> Upload {
-        let target = Target { pages, handle: pages + 1, device: pages + 2 };
+        let target = Target { pages, handle: pages + 1, page: 0 };
         let write = Arc::new(Write {
             first_byte: slot * SLOT_BYTES,
             data: vec![value; count * STRIDE],
@@ -420,6 +602,73 @@ mod tests {
             curved: false,
         });
         Upload { target, write, ticket: None }
+    }
+
+    #[test]
+    fn staged_page_survives_vector_growth_and_only_the_submitter_allocates() {
+        let m = Memory { base: 0 };
+        let old = [0usize; 8];
+        let mut header = [old.as_ptr() as usize, old.as_ptr() as usize + size_of_val(&old)];
+        let pages = header.as_ptr() as usize;
+        let mut source = [23u8; STRIDE * 4];
+        let store = Store::default();
+        let mut staged = Upload::copy(&m, Builder::Straight { pages }, 0, source.as_ptr() as usize, 4, 0).unwrap();
+        staged.target.page = 1;
+        store.lock().stage(staged);
+        source.fill(0);
+        let frame = store.lock().capture();
+        let mut grown = [0usize; 12];
+        let wrapper = [17, STRIDE | (PAGE_VERTICES << 32), 0];
+        let handle = wrapper.as_ptr() as usize;
+        grown[0] = handle;
+        grown[8] = handle;
+        header[0] = grown.as_mut_ptr() as usize;
+        header[1] = header[0] + size_of_val(&grown);
+        std::hint::black_box(&header);
+        let target = store.lock().next(&frame).unwrap().unwrap().0;
+        assert!(target.resolve(&m).is_err());
+        let mut released = 0;
+        let wrong = [99usize, 0, 0];
+        let wrong_handle = wrong.as_ptr() as usize;
+        assert!(materialize(&m, pages, || Ok(wrong_handle), |h| released = h).is_err());
+        assert_eq!(released, wrong_handle);
+        assert_eq!(grown[4], 0);
+        let mut created = 0;
+        materialize(
+            &m,
+            pages,
+            || {
+                created += 1;
+                Ok(handle)
+            },
+            |_| panic!(),
+        )
+        .unwrap();
+        assert_eq!(created, 1);
+        assert_eq!(grown[4], handle);
+        materialize(&m, pages, || panic!(), |_| panic!()).unwrap();
+        store
+            .submit(&frame, |target, write| {
+                assert_eq!(target.resolve(&m)?, handle);
+                assert_eq!(write.data, [23; STRIDE * 4]);
+                Ok(Ticket::default())
+            })
+            .unwrap();
+        assert_eq!(old, [0; 8]);
+    }
+
+    #[test]
+    fn unsubmitted_layers_retire_with_both_page_vectors() {
+        let mut state = State::default();
+        state.layers.extend([32, 192]);
+        state.stage(upload(32 + FIRST_VECTOR, 0, 1, 4));
+        state.stage(upload(32 + FIRST_VECTOR + VECTOR_BYTES, 1, 2, 4));
+        state.retire(32 + FIRST_VECTOR);
+        assert_eq!(state.layers, [192]);
+        assert!(state.queue.is_empty());
+        assert!(state.waiting(false).is_some());
+        state.retire(192 + FIRST_VECTOR);
+        assert!(state.waiting(false).is_none());
     }
 
     #[test]
@@ -435,7 +684,7 @@ mod tests {
             let upload = Upload::copy(&m, builder, handle, scratch.as_ptr() as usize, 180, first).unwrap();
             scratch.fill(0);
             assert_eq!(upload.target.pages, 42);
-            assert_eq!(upload.target.device, 17);
+            assert_eq!(upload.target.resolve(&m).unwrap(), handle);
             assert_eq!(upload.write.first_byte, first);
             assert_eq!(upload.write.data, [31; SLOT_BYTES]);
         }

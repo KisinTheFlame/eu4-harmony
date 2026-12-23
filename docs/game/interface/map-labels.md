@@ -17,6 +17,8 @@ The local builders split their inputs by the absolute value of the float at `+0x
 2. `0xfd58b0` builds a temporary province-to-group array from `0x40`-byte inputs, initializes absent entries to −1 and resizes the record vector with `0xfd8460`. For each eligible nonempty group, it calls `0xfd5b70` at `0xfd59eb` with the next output index. Only a successful fit advances the index. It clears matching group entries, returns the unused tail's slots to the pages and shrinks the vector to the number produced. A zero count can also free the vector's storage.
 3. Both local builders can then call `0xfd7200` (`0x10af641` or `0x10af96c`). On the single-province path, `0x10af670` first searches the resulting records by province ID. For a match it returns the slot through `0xfd5790`, moves the last record into its place and shortens the vector. Each straight name is appended **after** its vertex upload, by `0xfd8ba0` or the growing insert `0xfd8bf0`. Thus the return from `0xfd58b0` alone does not mark the end of local layout.
 
+The mode label builder has one selection read. When the idler's virtual method at `+0x388` returns true, `0x10a9d4e` loads its selection at `+0x1b80`, checks the count at `+0x38`, and follows the first list node at `+0x28`. Only a selectable returning type 2 from slot `+8` can set the optional grouping pointer at `[rbp+0x50]`. The path rejoins at `0x10a9db0`. It does not read the drag coordinates. Native selection mirroring and label production must exclude each other over that entire walk.
+
 ## Records and pages
 
 `0xfd5460` constructs each layer at `0x10a2fb0` and `0x10a2fbd`. The selector at `+8` starts at zero. For selector `i`, the active record pointer at `+0x78` addresses the vector header at `+0x10 + i × 0x18`, and the page pointer at `+0x70` addresses `+0x40 + i × 0x18`. The underlying arrays can move during growth. Existing fitted records can keep a valid page and slot while their contents change.
@@ -30,6 +32,8 @@ The local builders split their inputs by the absolute value of the float at `+0x
 | `+0x26` | Glyph count, sign-extended by the draw |
 
 A page occupies `0x20` bytes. It holds a vertex buffer wrapper and, at `+8`, a vector of free 16-bit slots. The fitted allocator `0xfd6f50` reads the task's page vector. The straight allocator `0xfd5590` reads the layer's. Both choose the last page with a free slot or append a page through a buffer allocation at `0xfd700a` or `0xfd564a` respectively. A new page gets slots 99 through 0, popped from the end. The request to `[0x1fd11a8]` (`0x16d5f20`) is for 18,000 vertices at 20 bytes each. A slot spans 180 vertices or `0xe10` bytes.
+
+The straight and fitted page allocators first ask for the renderer at `0xfd561d` and `0xfd6fdd`. Their results enter the temporary page at `0xfd564d` and `0xfd700d`. The free-slot vector is initialized independently of the returned handle. The release loop tests that handle for null at `0xfd81fa` before calling the renderer. This allows a page with no device storage to survive layout and vector growth until submission. Each upload also has an earlier renderer lookup, at `0xfd6e48` or `0xfd778e`, used only to derive its upload context.
 
 ## From glyphs to the device
 

@@ -626,6 +626,12 @@ pub(super) fn needs_native_selection_mirror() -> bool {
     MAP_INPUT.with_borrow(|s| s.dirty && !s.mirror_deferred)
 }
 
+/// A display turn may draw a selection before the native controller sees it.
+pub(super) fn selected_province() -> Option<ProvinceId> {
+    let root = panels::ordered_root()?;
+    MAP_INPUT.with_borrow(|state| state.selected.province.filter(|_| state.root.is_some_and(|old| old.same_context(&root))))
+}
+
 pub(super) fn select_map_unit(root: PublicationRoot, unit: MapUnitId) {
     MAP_INPUT.with_borrow_mut(|state| {
         state.context(root);
@@ -893,10 +899,14 @@ mod map_tests {
                 let p = lease.publication();
                 assert_eq!(gui_selected_units(p).as_deref(), Some([id].as_slice()));
                 select_map_province(p.root(), ProvinceId::new(183).unwrap());
+                assert_eq!(selected_province(), ProvinceId::new(183));
                 assert!(needs_native_selection_mirror());
                 assert_eq!(gui_selected_units(p), Some(Box::default()));
                 MAP_INPUT.with_borrow_mut(|s| s.dirty = false);
                 assert_eq!(gui_selected_units(p), None);
+                assert_eq!(selected_province(), ProvinceId::new(183));
+                select_map_unit(p.root(), id);
+                assert_eq!(selected_province(), None);
             })
             .unwrap();
         });

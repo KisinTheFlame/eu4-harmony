@@ -5,7 +5,7 @@ mod capture;
 mod classify;
 mod segments;
 
-use super::{is_prepared_draw, snapshot};
+use super::{interaction, is_prepared_draw, snapshot};
 pub(super) use capture::Snapshot;
 use classify::{Lists, Visible};
 use eu4_harmony_core_base::Result;
@@ -15,7 +15,7 @@ use eu4_harmony_core_native::objects::{Map, World};
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const RECORDS: usize = 0xc8;
 const LISTS: usize = 0xe0;
@@ -91,8 +91,11 @@ const _: () = assert!(std::mem::offset_of!(DrawLayer, records) == RECORDS);
 
 #[derive(Default)]
 struct Renderer {
-    frame: Option<Arc<snapshot::WorldSnapshot>>,
+    frame: Option<Arc<snapshot::MapLayersSnapshot>>,
+    palette_source: Weak<snapshot::MapLayersSnapshot>,
     sequence: Option<u64>,
+    idler: usize,
+    marks: capture::Marks,
     table: segments::Table,
     visible: Vec<Visible>,
     lists: Lists,
@@ -114,13 +117,15 @@ thread_local! {
 
 pub(super) struct DrawScope;
 
-pub(super) fn enter(frame: Arc<snapshot::WorldSnapshot>, sequence: u64, _is_l1: bool) -> DrawScope {
+pub(super) fn enter(frame: Arc<snapshot::MapLayersSnapshot>, sequence: u64, _is_l1: bool, idler: usize) -> DrawScope {
     RENDERER.with_borrow_mut(|r| {
         #[cfg(feature = "dev")]
         {
             r.l1 = _is_l1;
         }
-        if r.sequence != Some(sequence) {
+        // A display turn can adopt new map layers without replacing the scene.
+        let changed = if frame.borders.gui_marks { r.palette_source.as_ptr() != Arc::as_ptr(&frame) } else { r.sequence != Some(sequence) };
+        if changed {
             #[cfg(feature = "dev")]
             {
                 r.verified = false;
@@ -128,9 +133,12 @@ pub(super) fn enter(frame: Arc<snapshot::WorldSnapshot>, sequence: u64, _is_l1: 
             // Only the sealed capture reaches this point. Keep its color
             // pointers stable across wrap views and every L1 redraw.
             r.table.rebuild(&frame.borders.segments);
-            r.sequence = Some(sequence);
+            // Exclusive preparation reuses its storage through Arc::get_mut.
+            r.palette_source = if frame.borders.gui_marks { Arc::downgrade(&frame) } else { Weak::new() };
+            r.sequence = (!frame.borders.gui_marks).then_some(sequence);
         }
         r.frame = Some(frame);
+        r.idler = idler;
         r.classified = false;
     });
     DrawScope
@@ -143,6 +151,7 @@ impl Drop for DrawScope {
                 *r = Renderer::default();
             } else {
                 r.frame = None;
+                r.idler = 0;
                 r.classified = false;
             }
         });
@@ -230,7 +239,9 @@ impl Renderer {
             return Err("border geometry changed after capture".into());
         }
         visible_segments(&mut self.visible, visible, count)?;
-        if !classify::classify(&snapshot.inputs(), &self.visible, &mut self.lists) {
+        let inputs =
+            if snapshot.gui_marks { self.marks.for_draw(m, self.idler, layer, snapshot, interaction::selected_province())? } else { snapshot.inputs() };
+        if !classify::classify(&inputs, &self.visible, &mut self.lists) {
             return Err("visible borders outside captured inputs".into());
         }
         let view = self.view.get_or_insert_with(|| Box::new(DrawLayer { resources: [0; RECORDS], records: 0 }));

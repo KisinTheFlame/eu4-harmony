@@ -286,6 +286,10 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()> {
+        if panels::uses_ordered_inputs() {
+            *done = Completed::Names;
+            return Ok(());
+        }
         prepare::frame(self.m, idler, done)
     }
 
@@ -337,15 +341,20 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn superseded(&self) -> Option<&'static str> {
+        if panels::uses_ordered_inputs() {
+            return None;
+        }
         snapshot::superseded_layer()
     }
 
     fn submit(&mut self, frame: &Frame) -> Result<()> {
-        frame.data.world.submit(self.m)
+        frame.data.world.submit(self.m, frame.idler())
     }
 
     fn flush_unpublished(&mut self) {
-        snapshot::flush_unpublished(self.m);
+        if !panels::uses_ordered_inputs() {
+            snapshot::flush_unpublished(self.m);
+        }
     }
 
     fn mark_crossings_prepared(&mut self) {
@@ -399,7 +408,27 @@ impl PresentationSubs for LiveSubs<'_> {
     fn draw_inline_native(&mut self, idler: usize) {
         // Preparation may have consumed the refresh flags and the
         // province rectangles. Finish the transfers without replaying it.
-        snapshot::flush_inline(self.m);
+        let ordered = panels::uses_ordered_inputs();
+        let _pass = ordered.then(|| panels::GuiPassGuard::enter(self.m, Some(idler)));
+        if ordered {
+            // An inline scene still uses the simulation's map. A transient
+            // failure may leave virtual pages, so finish any outstanding
+            // device work before letting the game walk its own draw lists.
+            if let Ok(layers) = snapshot::WorldSnapshot::published_layers(idler) {
+                if let Err(error) = layers.submit(self.m) {
+                    log_once!("drawing: retrying map uploads inline: {error}");
+                    snapshot::flush_inline(self.m);
+                }
+            } else {
+                snapshot::flush_inline(self.m);
+            }
+            if let Err(error) = prepare::ambient(self.m, idler) {
+                log_once!("drawing: ambient sound unavailable: {error}");
+            }
+            COMPLETED.set(Completed::Names);
+        } else {
+            snapshot::flush_inline(self.m);
+        }
         let _flags = super::flags::inline(self.m, idler);
         unsafe { direct1(self.m, DRAWING)(idler) };
     }
@@ -455,12 +484,13 @@ impl PresentationSubs for LiveSubs<'_> {
         let frame = &lease.data.world;
         let _routes = super::routes::activate(self.m, &frame.routes)?;
         let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_l1)?;
-        let _names = super::names::activate(&frame.names)?;
+        let layers = frame.layers(idler)?;
+        let _names = super::names::activate(&layers.names)?;
         let _arrows = super::arrows::activate(&frame.arrows, is_l1).ok_or("retired arrow meshes")?;
-        let _map = map::activate(frame);
-        let _straits = straits::activate(&frame.straits);
-        let _trees = vegetation::activate(&frame.vegetation);
-        let _borders = borders::enter(frame.clone(), lease.data.sequence, is_l1);
+        let _map = map::activate(&layers);
+        let _straits = straits::activate(&layers.straits);
+        let _trees = vegetation::activate(&layers.vegetation);
+        let _borders = borders::enter(layers.clone(), lease.data.sequence, is_l1, idler);
         DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
         struct DrawGuard;
         impl Drop for DrawGuard {
@@ -479,6 +509,9 @@ impl PresentationSubs for LiveSubs<'_> {
         }
         if !FRAMES.valid(lease) || SceneLease::acquire()?.check(&lease.data).is_err() {
             return Err("retired while applying panel visibility".into());
+        }
+        if panels::uses_ordered_inputs() {
+            prepare::ambient(self.m, idler)?;
         }
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
         let _gui = super::gui::enter(is_l1, &FRAMES.generation, lease.data.sequence);
@@ -783,7 +816,7 @@ pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &
 /// Called at the native draw site. Temporary highlights, requests and the
 /// current GUI scene still belong together here. Do not expose the draft.
 pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> bool {
-    let can_stage = allow_stage && snapshot::ready_for_native_pass() && !flags::pending() && !super::meshes::diagnostics(m);
+    let can_stage = allow_stage && (panels::uses_ordered_inputs() || snapshot::ready_for_native_pass()) && !flags::pending() && !super::meshes::diagnostics(m);
     stage_or_fallback_with(&FRAMES, &mut LiveSubs { m }, idler, can_stage)
 }
 

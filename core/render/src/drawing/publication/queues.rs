@@ -67,7 +67,11 @@ impl QueuedInput {
                     1
                 }
             }
-            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. } => 0,
+            InputPayload::SetMapMode { .. }
+            | InputPayload::EconomyPreview(_)
+            | InputPayload::Pause(_)
+            | InputPayload::ClearCountryInView
+            | InputPayload::SetCountryInView { .. } => 0,
         }
     }
 }
@@ -371,6 +375,7 @@ impl OrderedInputQueue {
                     | InputPayload::Pause(_)
                     | InputPayload::ClearCountryInView
                     | InputPayload::SetCountryInView { .. }
+                    | InputPayload::SetMapMode { .. }
                     | InputPayload::ConsoleCommand { .. } => None,
                 };
                 if press.session != ctx.session

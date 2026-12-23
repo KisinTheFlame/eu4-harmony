@@ -347,6 +347,8 @@ native_object! {
         sub constructions: PtrList<Construction> @ 0x4d8,
         /// Port pointer, null for provinces without a port.
         port: usize @ 0x550,
+        /// Current winter severity, positive when winter is present.
+        winter_severity: i32 @ 0x580,
         /// Years of separatism left (`i32`, saved as `nationalism`).
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).

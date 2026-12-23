@@ -252,6 +252,8 @@ impl<T> DeferredLog<T> {
 }
 
 mod minimap;
+mod mode;
+pub(super) use mode::{apply_map_mode, PanelMode};
 
 const TRADE_VIEW: GameFunction<1> = GameFunction::at(0x802590);
 const TRADE_ENVOYS: GameFunction<1> = GameFunction::at(0x13d6120);
@@ -426,18 +428,19 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[WORLD, WORLD_EVENT_WINDOW_OPEN]),
     ];
     points.extend(minimap::points());
+    points.extend(mode::points());
     points
 }
 
 /// Every function RVA guarded by a deferred or crossing-protected hook in this module.
 pub(super) fn guarded_rvas() -> &'static [u32] {
-    &[
+    const GUARDED: &[u32] = &[
         MAP_TEXT as u32,
         DAILY_REFRESH as u32,
         MONTHLY_REFRESH as u32,
         LEDGER_REFRESH as u32,
-        OWNER_TOLD as u32,
-        PROVINCE_NAMES as u32,
+        OWNER_TOLD.rva() as u32,
+        PROVINCE_NAMES.rva() as u32,
         minimap::REDRAW as u32,
         MAP_MODE_SET as u32,
         PORT_MODEL as u32,
@@ -446,7 +449,8 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
         SAVE_ERROR_POPUP as u32,
         MESSAGE_DISPATCH as u32,
         SHOW_EVENT as u32,
-    ]
+    ];
+    GUARDED
 }
 
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
@@ -459,6 +463,7 @@ pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
         (0x2c09f2, 0x2c0a0e),
         super::canals::GUARDED,
         minimap::GUARDED,
+        mode::GUARDED,
     ]
 }
 
@@ -496,7 +501,7 @@ const WORLD_INTERFACE: usize = World::MAP_MANAGER;
 /// callers keep `r10` and `r11` across the call (`0xa0e748`, `0xa0e755`),
 /// which the function does not touch, so it is entered through a stub that
 /// keeps every register, and goes on at its third instruction.
-const OWNER_TOLD: usize = 0x10af990;
+const OWNER_TOLD: GameFunction<2> = GameFunction::at(0x10af990);
 /// The graphical map's province and sea name mesh rebuild (`0x10af270(map)`):
 /// walks every province in `world+0x1cd8`, lazily initializes `map+0x4e8`'s
 /// shared index buffer and render states via `0xfd7f00`, and rebuilds every
@@ -511,7 +516,7 @@ const OWNER_TOLD: usize = 0x10af990;
 /// back L1 frames for the rest of the day. Coalescing and deferring it to
 /// frame preparation eliminates the crossing and collapses multiple discoveries
 /// into one main-thread rebuild.
-const PROVINCE_NAMES: usize = 0x10af270;
+const PROVINCE_NAMES: GameFunction<1> = GameFunction::at(0x10af270);
 /// The in-game idler's map mode set (`0x821ff0`, its slot `+0xc8`: the idler,
 /// the map mode, two flags): the names made again, the colors asked for, the
 /// windows that show the map mode told. Nearly a hundred places call it
@@ -788,6 +793,34 @@ enum Deferred {
     ShowEvent { idler: usize, event: usize, scope: DeferredEventScope, pending_id: u32, opens_window: bool },
 }
 
+// Simulation work can finish without a free publication slot. Leave its map
+// requests here until a capture actually runs, even across a GUI replay.
+static MAP_DIRTY: DeferredLog<Deferred> = DeferredLog::new();
+
+pub(super) fn produce_map(m: &Memory) {
+    MAP_DIRTY.replay(&mut NativeReplay::new(m));
+}
+
+fn map_queue() -> &'static DeferredLog<Deferred> {
+    if super::panels::uses_ordered_inputs() {
+        &MAP_DIRTY
+    } else {
+        &DEFERRED
+    }
+}
+
+fn queue_map_work() -> bool {
+    !super::producing_layers() && (deferring() || (super::on_main() && super::panels::uses_ordered_inputs()))
+}
+
+fn wake_map_capture() {
+    if super::on_main() {
+        if let Some(root) = super::panels::ordered_root() {
+            super::WORLD_EXECUTOR.note_world_dirty(root.revision);
+        }
+    }
+}
+
 static DEFERRED: DeferredLog<Deferred> = DeferredLog::new();
 
 pub(super) fn has_pending() -> bool {
@@ -901,10 +934,12 @@ replace_hook! {
 
 /// Whether the map's owner mark waits for the next frame.
 fn owner_told(map: usize, province: i32) -> bool {
-    if !deferring() {
+    if !queue_map_work() {
         return false;
     }
-    DEFERRED.push_if_absent(Deferred::OwnerTold { map, province }, |d| matches!(d, Deferred::OwnerTold { map: m, province: p } if *m == map && *p == province));
+    map_queue()
+        .push_if_absent(Deferred::OwnerTold { map, province }, |d| matches!(d, Deferred::OwnerTold { map: m, province: p } if *m == map && *p == province));
+    wake_map_capture();
     true
 }
 
@@ -928,10 +963,11 @@ fn queue_province_names(queue: &DeferredLog<Deferred>, map: usize) {
 /// Whether rebuilding every province and sea name mesh on `map` waits for the
 /// next frame; coalesced to once per map.
 fn province_names(map: usize) -> bool {
-    if !deferring() {
+    if !queue_map_work() {
         return false;
     }
-    queue_province_names(&DEFERRED, map);
+    queue_province_names(map_queue(), map);
+    wake_map_capture();
     true
 }
 
@@ -945,46 +981,28 @@ replace_hook! {
     }
 }
 
-#[derive(Clone, Copy)]
-struct MapRequest {
-    idler: usize,
-    mode: u32,
-    arg: u8,
-    force: u8,
-    root: super::publication::PublicationRoot,
-}
-
-thread_local! { static MAP_REQUEST: std::cell::Cell<Option<MapRequest>> = const {std::cell::Cell::new(None)}; }
-
-pub(super) fn map_pending(idler: usize) -> bool {
-    MAP_REQUEST.get().is_some_and(|r| r.idler == idler)
-}
-
-pub(super) fn apply_map_request(idler: usize) {
-    if let Some(r) = MAP_REQUEST.take().filter(|r| r.idler == idler && super::panels::ordered_root().is_some_and(|root| root.same_context(&r.root))) {
-        // SAFETY: the normal lease owns this idler and the same viewer.
-        unsafe {
-            let set: unsafe extern "C" fn(usize, u32, u8, u8) = MAP_MODE_HOOK.original();
-            set(idler, r.mode, r.arg, r.force);
-        }
-        super::staged::bump_gui_reuse_epoch();
-    }
-}
-
 /// Whether the map mode's set waits for the next frame: from a moved capital.
 fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
-    if !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET) {
+    if !(on_sim_work() && super::panels::uses_ordered_inputs())
+        && !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET)
+    {
         return false;
     }
-    defer(Deferred::MapMode { idler, mode, first: first & 0xff, second: second & 0xff });
+    map_queue().push(Deferred::MapMode { idler, mode, first: first & 0xff, second: second & 0xff });
     true
 }
 
 replace_hook! {
     MAP_MODE_HOOK(ctx) => {
-        if super::panels::on_gui_thread() && super::panels::uses_ordered_inputs() && !super::panels::in_exclusive_normal_pass() {
+        if super::producing_layers() || mode::adopting() {
+            return Replace::Original;
+        }
+        if super::panels::on_gui_thread() && super::panels::uses_ordered_inputs() {
             if let Some(root) = super::panels::ordered_root() {
-                MAP_REQUEST.set(Some(MapRequest { idler: ctx.rcx, mode: ctx.edx(), arg: ctx.r8 as u8, force: ctx.r9 as u8, root }));
+                let payload = super::publication::InputPayload::SetMapMode { mode: ctx.edx(), arg: ctx.r8 as u8, force: ctx.r9 as u8 };
+                if let Err(error) = super::panels::submit_input(root, payload) {
+                    log_once!("drawing: map mode request declined: {error}");
+                }
             }
             return Replace::Return;
         }
@@ -1206,10 +1224,12 @@ mid_hook! {
 /// process shutdown where game objects may already be tearing down), dropping
 /// owned `DeferredMessage` and `DeferredEventScope` buffers cleanly.
 pub(super) fn discard_and_free_meshes(m: &Memory) {
+    MAP_DIRTY.discard_and_release_meshes(&mut NativeReplay::new(m));
     DEFERRED.discard_and_release_meshes(&mut NativeReplay::new(m));
 }
 
 pub(super) fn drain_and_free_meshes(m: &Memory, after_replay: impl FnOnce()) {
+    MAP_DIRTY.discard_and_release_meshes(&mut NativeReplay::new(m));
     DEFERRED.drain_and_release_meshes(&mut NativeReplay::new(m), after_replay);
 }
 
@@ -1326,14 +1346,16 @@ impl ReplayTarget for NativeReplay<'_> {
                 game_string::append(text_at, &text);
                 ORIGINAL_MAP_TEXT.get()(of, province, kind_at, text_at, number, last);
             },
-            Deferred::OwnerTold { map: of, province } => unsafe {
-                let told: unsafe extern "C" fn(usize, i32) = OWNER_TOLD_HOOK.original();
-                told(of, province);
-            },
-            Deferred::ProvinceNames { map: of } => unsafe {
-                let rebuild: unsafe extern "C" fn(usize) = PROVINCE_NAMES_HOOK.original();
-                rebuild(of);
-            },
+            Deferred::OwnerTold { map: of, province } => {
+                if let Err(error) = OWNER_TOLD.call(m, [of, province as usize]) {
+                    log_once!("drawing: province ownership refresh failed: {error}");
+                }
+            }
+            Deferred::ProvinceNames { map: of } => {
+                if let Err(error) = PROVINCE_NAMES.call(m, [of]) {
+                    log_once!("drawing: province name refresh failed: {error}");
+                }
+            }
             Deferred::DailyRefresh { interface: of } => unsafe {
                 ORIGINAL_DAILY_REFRESH.get()(of);
             },
@@ -1352,6 +1374,11 @@ impl ReplayTarget for NativeReplay<'_> {
                 refresh(idler);
             },
             Deferred::Minimap(request) => self.redraws.replay(m, idler, request),
+            Deferred::MapMode { idler: of, mode, first, second } if super::producing_layers() => {
+                if let Err(error) = apply_map_mode(m, of, mode, first as u8, second as u8) {
+                    log_once!("drawing: could not refresh the map mode: {error}");
+                }
+            }
             Deferred::MapMode { idler: of, mode, first, second } => unsafe {
                 let set: unsafe extern "C" fn(usize, u32, u32, u32) = MAP_MODE_HOOK.original();
                 set(of, mode, first, second);

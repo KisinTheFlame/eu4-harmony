@@ -5,7 +5,7 @@
 use super::textures::{Extent, Image as _, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE, WEATHER};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::cell::Cell;
 use std::sync::Mutex;
 
@@ -16,6 +16,7 @@ const FOG_PIXELS: usize = 0x2458fd0;
 const MUD_PIXELS: usize = 0x2458fc8;
 const AFTER_FOG: usize = 0x12efe03;
 const AFTER_MUD: usize = 0x12eff21;
+const TRANSFER_TEXTURE: GameFunction<5> = GameFunction::at(0x12ef4e0);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -26,9 +27,21 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x12ef73e, "4c 8b 35 83 98 16 01 4c 89 75 88 4d 85 f6 75 45", "persistent fog and monsoon pixels").uses(&[MUD_PIXELS]),
         Point::keep(0x12efdeb, "48 8b 55 78 45 8b cd 48 8b 4d 70 4d 8b c7 44 89 64 24 20 e8 dd f6 ff ff", "first transfer with both weather images complete"),
         Point::keep(AFTER_FOG, "4c 8b 45 88 45 8b cd 48 8b 95 80 00 00 00 48 8b 4d 70 44 89 a5 90 00 00 00 48 81 c4 28 01 00 00 41 5f 41 5e 41 5d 41 5c 5f 5e 5b 5d e9 ac f6 ff ff", "unconditional tail transfer of the mud image"),
-        Point::replace_hook(0x12ef4e0, "48 89 5c 24 08 48 89 74 24 10", "create or update one weather texture", &TRANSFER),
+        Point::replace_hook(TRANSFER_TEXTURE, "48 89 5c 24 08 48 89 74 24 10", "create or update one weather texture", &TRANSFER),
+        Point::keep(0x12ef507, "44 8b 94 24 a0 00 00 00 8d 48 0b 44 89 4c 24 30 45 33 c9 4c 89 4c 24 48 44 89 54 24 34 c7 44 24 38 01 00 00 00 48 c7 44 24 3c 0b 00 00 00 c6 44 24 44 01", "map texture dimensions and format"),
+        Point::keep(0x12ef579, "48 8b 05 a0 1d ce 00 41 0f 95 c1 ff d0 48 89 06", "create a map texture with initial pixels and store its wrapper"),
         Point::keep(0x12ef59b, "44 8b 8c 24 a0 00 00 00 45 8b c3 48 89 44 24 28 48 8b d3 c7 44 24 20 04 00 00 00 ff 15 bc 1d ce 00", "weather transfer height, width, texture and texel size").uses(&[TEXEL_BYTES, UPDATE_TEXTURE]),
     ]
+}
+
+// The province colors and weather both create format 0xb with one level,
+// initial pixels and the same dimensions in the descriptor and source.
+pub(super) fn create(m: &Memory, slot: usize, renderer: Renderer, size: Extent, pixels: &[u8]) -> Result<()> {
+    if !super::on_main() || size.byte_len()? != pixels.len() {
+        return Err("invalid map texture creation".into());
+    }
+    TRANSFER_TEXTURE.call(m, [renderer.0, slot, pixels.as_ptr() as usize, size.width as usize, size.height as usize])?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +93,14 @@ impl super::textures::Image for Image {
     fn handles(m: &Memory, layers: usize) -> Result<Handles> {
         let base = layers + LAYERS;
         Ok(Handles { fog: Texture::read(m, base + FOG)?, mud: Texture::read(m, base + MUD)? })
+    }
+
+    fn resolve(&self, m: &Memory, layers: usize, renderer: Renderer) -> Result<Handles> {
+        let base = layers + LAYERS;
+        Ok(Handles {
+            fog: Texture::resolve(m, base + FOG, renderer, self.size, &self.fog)?,
+            mud: Texture::resolve(m, base + MUD, renderer, self.size, &self.mud)?,
+        })
     }
 
     fn read(m: &Memory, _layers: usize) -> Result<Self> {
@@ -148,7 +169,7 @@ pub(super) fn preparing() -> bool {
     PASS.get().is_some()
 }
 
-pub(super) fn prepare(layers: usize, run: impl FnOnce()) {
+pub(super) fn prepare<T>(layers: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<Pass>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -156,18 +177,30 @@ pub(super) fn prepare(layers: usize, run: impl FnOnce()) {
         }
     }
     let _restore = Restore(PASS.replace(Some(Pass::Prepare(layers))));
-    run();
+    run()
 }
 
 replace_hook! {
     TRANSFER(ctx) => {
         let m = eu4_harmony_core_native::hooked_memory();
         let caller = unsafe { *(ctx.stack_addr(0) as *const usize) };
+        // Submission may enter the same helper to create a missing texture.
+        if caller != m.at(AFTER_FOG) && caller != m.at(AFTER_MUD) {
+            return Replace::Original;
+        }
         let height = unsafe { *(ctx.stack_addr(0x28) as *const u32) };
         let size = Extent { width: ctx.r9 as u32, height };
         let call = Transfer { renderer: Renderer(ctx.rcx), slot: ctx.rdx, source: ctx.r8, size };
         if caller == m.at(AFTER_FOG) {
             LAYOUT.lock().unwrap_or_else(|e| e.into_inner()).observe(size);
+        }
+        if super::producing_layers() || (super::on_sim() && super::panels::uses_ordered_inputs()) {
+            // Both arrays are complete at the first transfer. The second
+            // helper is a tail call, returning directly to the pass.
+            WEATHER.invalidate_pixels();
+            return Replace::Return;
+        }
+        if caller == m.at(AFTER_FOG) {
             if let Some(Pass::Prepare(layers)) = PASS.get() {
                 match call.stage(&m, layers) {
                     Ok(mud) => {

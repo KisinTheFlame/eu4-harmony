@@ -213,6 +213,7 @@ pub enum PauseInput {
 /// Payload variants accepted by `submit` and `submit_batch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputPayload {
+    SetMapMode { mode: u32, arg: u8, force: u8 },
     ConsoleCommand { line: GameText },
     SetCountryInView { country: Tag },
     ClearCountryInView,
@@ -237,7 +238,7 @@ impl InputPayload {
             // 1 hover or console result + 1 `Settled` receipt slot.
             Self::HoverScript(_) | Self::ConsoleCommand { .. } => 2,
             // 1 `Settled` receipt slot.
-            Self::EconomyPreview(_) | Self::Pause(_) | Self::ClearCountryInView | Self::SetCountryInView { .. } => 1,
+            Self::SetMapMode { .. } | Self::EconomyPreview(_) | Self::Pause(_) | Self::ClearCountryInView | Self::SetCountryInView { .. } => 1,
         }
     }
 

@@ -12,7 +12,7 @@ use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW};
 use eu4_harmony_core_native::objects::Renderer;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -346,6 +346,9 @@ fn is_exempt_leaf_lock(lock: usize, base: usize, exempt_heap: &ExemptHeapLocks) 
 
 pub(super) fn points() -> Vec<Point> {
     [
+        Point::keep(GET_RENDERER, "48 8b 05 41 f5 d7 00 c3", "get the current graphics renderer"),
+        Point::keep(CREATE_VERTICES, "48 89 5c 24 10 44 89 4c 24 20", "create a vertex buffer"),
+        Point::keep(RELEASE_VERTICES, "48 85 c9 74 5b 53 48 83 ec 20", "release a vertex buffer"),
         Point::observe(TOGGLE_VIEW, "48 89 5c 24 08 48 89 6c 24 10", "toggle the country view", 1, Some(guard_panel_change), None),
         Point::observe(PLACE_RESET, "48 8b c4 48 89 58 10 48", "a unit's place worked out again", 2, Some(place_reset), None),
         // test dl, dl; je; call; mov rcx, [rbx + 0x70]; test rcx, rcx; je;
@@ -593,6 +596,10 @@ fn scene_ended(call: &mut Call) {
     }
 }
 
+pub(super) const GET_RENDERER: GameFunction<0> = GameFunction::at(0x16d4da0);
+pub(super) const CREATE_VERTICES: GameFunction<6> = GameFunction::at(0x16d5f20);
+pub(super) const RELEASE_VERTICES: GameFunction<1> = GameFunction::at(0x16d65d0);
+
 /// The graphics back end's table of functions (`0x1fd10f8`, 81 of them;
 /// docs/game/program/architecture.md, "The graphics back end"): the one way the
 /// game reaches Direct3D, through the one renderer both threads draw with. No
@@ -613,12 +620,87 @@ const RENDERER_TABLE_AT: usize = 0x1fd10f8;
 /// elsewhere and named there, and are called far more than the others (the
 /// main thread called the one that answers 0 some 250,000 times a second).
 const RENDERER_TABLE: [usize; 81] = [
-    0x16d75c0, 0x16d8b50, 0x16d7250, 0x16d73d0, 0x16d5d90, 0x16d5d30, 0x16d5c30, 0, 0x16d5220, 0x16d5a20, 0x16d51f0, 0x16d7180, 0x16da460, 0x16d6980,
-    0x16d4f00, 0x16d4e70, 0x16d6990, 0x16d6fc0, 0x16d65d0, 0x16d6640, 0x16d6890, 0x16d5e00, 0x16d5f20, 0x16d79b0, 0x16d76d0, 0x16d7760, 0x16d7930, 0x16d22e0,
-    0x16d73e0, 0x16d70d0, 0x16d71b0, 0x16d8560, 0x16d50e0, 0, 0x16d4e90, 0x16d5f10, 0x16d7110, 0, 0x16dab80, 0x16d8e60, 0x16d8e50, 0x16d8990, 0, 0x16d8080, 0,
-    0x16d7dd0, 0x16d4c50, 0x16d8eb0, 0x16d7030, 0x16d4da0, 0x16d8820, 0x16d4e00, 0x16d4e50, 0x16d8ea0, 0x16d8d30, 0, 0x16d8d70, 0, 0, 0x16d4c10, 0x16d8ed0,
-    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0x16d7f30, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
-    0x16d79c0, 0x16d88c0, 0x16d8ca0, 0x16d4c80, 0x16d82b0, 0x16d7e70,
+    0x16d75c0,
+    0x16d8b50,
+    0x16d7250,
+    0x16d73d0,
+    0x16d5d90,
+    0x16d5d30,
+    0x16d5c30,
+    0,
+    0x16d5220,
+    0x16d5a20,
+    0x16d51f0,
+    0x16d7180,
+    0x16da460,
+    0x16d6980,
+    0x16d4f00,
+    0x16d4e70,
+    0x16d6990,
+    0x16d6fc0,
+    RELEASE_VERTICES.rva(),
+    0x16d6640,
+    0x16d6890,
+    0x16d5e00,
+    CREATE_VERTICES.rva(),
+    0x16d79b0,
+    0x16d76d0,
+    0x16d7760,
+    0x16d7930,
+    0x16d22e0,
+    0x16d73e0,
+    0x16d70d0,
+    0x16d71b0,
+    0x16d8560,
+    0x16d50e0,
+    0,
+    0x16d4e90,
+    0x16d5f10,
+    0x16d7110,
+    0,
+    0x16dab80,
+    0x16d8e60,
+    0x16d8e50,
+    0x16d8990,
+    0,
+    0x16d8080,
+    0,
+    0x16d7dd0,
+    0x16d4c50,
+    0x16d8eb0,
+    0x16d7030,
+    GET_RENDERER.rva(),
+    0x16d8820,
+    0x16d4e00,
+    0x16d4e50,
+    0x16d8ea0,
+    0x16d8d30,
+    0,
+    0x16d8d70,
+    0,
+    0,
+    0x16d4c10,
+    0x16d8ed0,
+    0x16d8e20,
+    0x16d96f0,
+    0x16d4b20,
+    0x16d4a40,
+    0x16d4db0,
+    0x16d4bb0,
+    0x16d8d20,
+    0x16d66f0,
+    0x16d7de0,
+    0x16d7f30,
+    0x16d80f0,
+    0x16d4fa0,
+    0x16d9750,
+    0x16d7770,
+    0x16d79c0,
+    0x16d88c0,
+    0x16d8ca0,
+    0x16d4c80,
+    0x16d82b0,
+    0x16d7e70,
 ];
 static RENDERER_ORIGINALS: [AtomicUsize; 81] = [const { AtomicUsize::new(0) }; 81];
 /// The bytes of each entry of [`renderer_entries`].

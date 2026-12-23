@@ -2,7 +2,7 @@
 use super::*;
 
 // A change of player also updates the idler and its graphical map.
-fn with_presentation<T>(f: impl FnOnce() -> T) -> T {
+pub(in crate::drawing) fn with_presentation<T>(f: impl FnOnce() -> T) -> T {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -347,6 +347,17 @@ pub(super) fn execute_dispatched_input(
     }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
     match item.payload {
+        InputPayload::SetMapMode { mode, arg, force } => {
+            let ok = ctx.is_some()
+                && current_sp_session().is_some_and(|session| {
+                    let Ok(idler) = m.ptr(session.world + World::MAP_MANAGER) else { return false };
+                    if idler == 0 || single_player_session(m, idler) != Some(session) {
+                        return false;
+                    }
+                    with_presentation(|| super::super::snapshot::produce(|| super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok()))
+                });
+            Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
+        }
         InputPayload::ConsoleCommand { line } => {
             if ctx.is_none() {
                 return Settled { ticket, outcome: TicketOutcome::Rejected };

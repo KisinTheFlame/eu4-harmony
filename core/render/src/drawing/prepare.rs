@@ -1,34 +1,20 @@
-//! What the OS main thread prepares before handing the world back to the
-//! simulation thread. This includes the parts of the game's drawing
-//! (and post-draw work) that read the world, draw into an interface texture, or
-//! prepare live GUI lists so subsequent prepared and L1 draws never read
-//! mutable world state concurrently with `CWorld::DailyUpdate`.
-//!
-//! - [`scene`], before tooltips when staging a prepared frame: rebuilds
-//!   the first GUI scene's prepared draw, cursor-hit, and owner lists from the
-//!   live scene tree (`0x14dd010`'s CPU pass), after `0x14e9fa0` and deferred
-//!   calls may have freed GUI elements whose embedded scene nodes (such as
-//!   `CScrollbar+0x528`) bypass `0x14db6a0`.
-//! - [`tooltips`], after the scene lists are fresh: updates tooltips
-//!   ([`super::tooltip`]) so prepared/L1 frames skip the post-draw `0x6eb6e0`
-//!   call (inline/paused frames run `0x6eb6e0` after `0xe1ac80` natively).
-//! - [`frame`], for a prepared frame, in the drawing's order: its two first
-//!   steps (docs/game/interface/frame-lifecycle.md, "The drawing's first
-//!   steps"), the off-screen passes' rebuilds, the map's names when due
-//!   (docs/game/interface/map-drawing-reads.md). Prepared/L1 draws then skip
-//!   the first steps, skip map-name rebuilds, and run off-screen passes with no
-//!   rebuilds requested.
-use super::{colors, direct1, direct3, staged, weather, APP, IDLER_MAP, PDX_MAP, SETTINGS};
+//! World-derived map passes run during simulation publication. Outside an
+//! ordered session, main-thread preparation retains the native order.
+//! The camera suffix and ambient sound always follow presentation.
+use super::{colors, staged, weather, APP, PDX_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Application, Camera, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+mod sound;
+pub(super) use sound::ambient;
 
 pub(super) fn rebuilding_passes() -> bool {
     weather::preparing()
 }
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = sound::points();
+    points.extend([
         Point::mid_hook(
             0x10a5b55,
             "80 bb a0 25 00 00 00 8b 83 40 06 00 00 89 83 fc 00 00 00 74 1c",
@@ -42,9 +28,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(NAMES_SKIP, "4c 8b 4b 60 4d 8b c5", "after the map's names in the drawing"),
         // cmp byte ptr [r15 + 0x34], 0; jne; cmp byte ptr [r15 + 0x44], 0; je
         Point::keep(0x818619, "41 80 7f 34 00 75 07 41 80 7f 44 00 74 3a", "the map mode's colors' flags").uses(&[IDLER_COLORS_DUE, IDLER_COLORS_ASKED]),
-        // comiss xmm0, [floor]: the ambient sound's floor of the master volume.
-        Point::keep(0x8185f6, "0f 2f 05 db 93 5a 01", "the ambient sound's volume floor").uses(&[VOLUME_FLOOR]),
-        Point::keep(AMBIENT, "48 8b c4 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57", "the ambient sound"),
         Point::keep(CLOCK, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9", "the colors' clock"),
         // lea rax, [r15 + 0x33d]; lea r10, [r15 + 0x33c]; lea r11, [r15 + 0x33a];
         // lea r9, [r15 + 0x339]; lea r8, [r15 + 0x338]: the passes' bytes.
@@ -87,7 +70,8 @@ pub(super) fn points() -> Vec<Point> {
             "3D mesh opaque and transparent render lists (view 2)",
         )
         .uses(&[MESH_OPAQUE_LISTS + 2 * MESH_VIEW_STRIDE, MESH_TRANSPARENT_LISTS + 2 * MESH_VIEW_STRIDE]),
-    ]
+    ]);
+    points
 }
 
 /// The graphical map's names' level, which the names are made for.
@@ -119,24 +103,17 @@ mid_hook! {
     }
 }
 
-/// The settings' master volume, and the floor above which the ambient sound
-/// is worked out.
-const MASTER_VOLUME: usize = 0xb4;
-const VOLUME_FLOOR: usize = 0x1dc19d8;
-/// The ambient sound: the idler's sound object, the graphical map, the camera.
-const AMBIENT: GameFunction<3> = GameFunction::at(0x6e7a50);
 /// The map mode's colors: the graphical map, the map mode, a second value.
 const COLORS: GameFunction<3> = GameFunction::at(eu4_harmony_core_native::objects::map_rva::RENDERER);
 /// The clock the colors' refresh is timed by: writes the time at its
 /// argument and returns it.
 const CLOCK: GameFunction<1> = GameFunction::at(0x5bf840);
 /// The in-game idler's fields the first steps read.
-const IDLER_SOUND: usize = 0x5a0;
 const IDLER_COLORS_DUE: usize = 0x34;
 const IDLER_COLORS_ASKED: usize = 0x44;
 const IDLER_COLORS_AT: usize = 0x38;
 const IDLER_MAP_MODE: usize = 0x2c;
-const IDLER_MAP_MODE_ARG: usize = 0x40;
+pub(super) const IDLER_MAP_MODE_ARG: usize = 0x40;
 /// The off-screen passes (`0x10a51e0`: the graphical map, the camera, and
 /// pointers to five of the idler's bytes from `+0x338`: `+0x338`, `+0x339`,
 /// `+0x33a`, `+0x33c`, `+0x33d`), which the drawing calls before its scene:
@@ -148,10 +125,10 @@ const IDLER_MAP_MODE_ARG: usize = 0x40;
 /// appends to that list (`0x9f7a12`), with no crossing: run by the drawing
 /// thread, the rebuild emptied a vector the day was appending to, and read
 /// the provinces as the day changed them (docs/game/interface/map-drawing-reads.md).
-/// The main thread runs the passes at the frame's preparation instead, and the
+/// The world owner runs the passes during preparation, and the
 /// drawing thread's call (`0x81887c`–`0x8188b5`) is given five bytes of the
 /// framework's, never set, so that it asks for no rebuild.
-const PASSES: usize = 0x10a51e0;
+const PASSES: GameFunction<7> = GameFunction::at(0x10a51e0);
 const PASSES_ASKED: usize = 0x81887c;
 const PASSES_ASKED_GO_ON: usize = 0x81889f;
 /// Inside `0x12dab90`, after the flagged rebuilds (`0x12efe40`, trees,
@@ -225,21 +202,17 @@ pub(super) fn frame(m: &Memory, idler: usize, done: &mut Completed) -> eu4_harmo
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
 fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let settings = m.ptr(m.at(SETTINGS))?;
-    let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
-    let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
-    if volume > floor {
-        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + InGameIdler::CAMERA)?);
-        unsafe { direct3(m, AMBIENT)(idler + IDLER_SOUND, map, camera) };
+    if super::on_main() && !super::panels::uses_ordered_inputs() {
+        ambient(m, idler)?;
     }
     if m.u8(idler + IDLER_COLORS_DUE)? != 0 || m.u8(idler + IDLER_COLORS_ASKED)? != 0 {
         let mut now = 0i64;
-        let at = unsafe { direct1(m, CLOCK)(&mut now as *mut i64 as usize) };
+        let at = CLOCK.call(m, [&raw mut now as usize])?;
         let now = if at != 0 { m.u64(at)? as i64 } else { now };
         if now >= m.u64(idler + IDLER_COLORS_AT)? as i64 {
             let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
             let (mode, arg) = (m.u32(idler + IDLER_MAP_MODE)? as usize, m.u32(idler + IDLER_MAP_MODE_ARG)? as usize);
-            colors::prepare(map, || unsafe { direct3(m, COLORS)(map, mode, arg) });
+            colors::prepare(map, || COLORS.call(m, [map, mode, arg]))?;
             m.write(idler + IDLER_COLORS_DUE, &[0])?;
             m.write(idler + IDLER_COLORS_ASKED, &[0])?;
         }
@@ -269,10 +242,8 @@ fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     if !asked {
         return Ok(());
     }
-    let byte = |i: usize| (idler + IDLER_PASSES + i) as *mut u8;
-    type Passes = unsafe extern "C" fn(usize, usize, *mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
-    let run: Passes = unsafe { std::mem::transmute(m.at(PASSES)) };
-    weather::prepare(m.ptr(map + PDX_MAP)?, || unsafe { run(map, camera, byte(0), byte(1), byte(2), byte(4), byte(5)) });
+    let byte = |i: usize| idler + IDLER_PASSES + i;
+    weather::prepare(m.ptr(map + PDX_MAP)?, || PASSES.call(m, [map, camera, byte(0), byte(1), byte(2), byte(4), byte(5)]))?;
     Ok(())
 }
 
@@ -285,7 +256,7 @@ fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
     }
     let level = m.u32(map + MAP_NAMES_LEVEL)?;
     m.write(map + MAP_NAMES_LEVEL, &15u32.to_le_bytes())?;
-    super::glyphs::prepare(|| unsafe { direct3(m, MAKE_NAMES)(map, level as usize, 0) });
+    super::glyphs::prepare(|| MAKE_NAMES.call(m, [map, level as usize, 0]))?;
     m.write(map + GraphicalMap::NAMES_DUE, &[0])?;
     Ok(())
 }

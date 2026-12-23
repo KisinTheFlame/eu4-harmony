@@ -44,7 +44,9 @@ The refresh at `0x12dac18` calls `0x13bd3a0` with the mesh slot and vertex vecto
 - The [blockade query](../military/routes.md) `0x96f650` chooses 0 or 0.5 for the first vertex's texture coordinate at `+0x14`. If changed, the four values alternate between this base and base plus 0.5.
 - Color helper `0x13bd2f0` examines the destination province's list at `+0x1a0` for the source ID and tests `0x96f580` with a valid player tag. A match selects packed color `0xff0000aa` for back-end kinds 2–4 and `0xffaa0000` otherwise. The corresponding defaults are `0xff3c2828` and `0xff28283c`. If the first color differs, all four colors at vertex `+0x10` change.
 
-Even with no changed values the function submits the entire buffer through `[0x1fd1190]` at `0x13bd6f5`, offset and mode zero, count −1. It expects a valid mesh here. The draw gate at `0x12db3bd` separately tests settings `+0x13a` and the mesh pointer, then submits the existing mesh through `0x15bd180` at `0x12db499` for that view.
+At `0x13bd6bb`, R12 still addresses the CPU vector and RSI addresses the mesh slot. The refresh then loads the renderer, calls `[0x1fd1200]` at `0x13bd6c9` to get its context, and calls `[0x1fd12c8]`. Even with no changed values the function submits the entire buffer through `[0x1fd1190]` at `0x13bd6f5`, offset and mode zero, count −1. It expects a valid mesh here. The epilogue at `0x13bd6fb` restores the stack and five registers before a tail jump through `[0x1fd12c0]` at `0x13bd706`. Staging before the context lookup must also bypass that tail call to avoid entering the graphics table on return. Both surrounding slots return immediately in the [initial DX9 table](rendering-architecture.md).
+
+The draw gate at `0x12db3bd` separately tests settings `+0x13a` and the mesh pointer, then submits the existing mesh through `0x15bd180` at `0x12db499` for that view.
 
 ## DX9 vertex buffers
 

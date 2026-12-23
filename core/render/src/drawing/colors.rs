@@ -28,7 +28,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 45 08 33 db 44 8b 8d e0 16 00 00 44 8b 95 e4 16 00 00 45 03 c9 4c 8b 9d d8 16 00 00 4c 8b b0 88 00 00 00",
             "completed color layers, combined height, width, pixels and renderer",
         )
-        .uses(&[LAYER_ROWS, COLUMNS, PIXELS]),
+        .uses(&[LAYER_ROWS, COLUMNS, PIXELS, textures::GRAPHICS, textures::RENDERER]),
         Point::mid_hook(BEFORE_TRANSFER, "48 8b 85 98 16 00 00", "province color texture before creation or update", &TRANSFER).uses(&[COLOR_TEXTURE]),
         Point::keep(TEST_TEXTURE, "48 85 c0 0f 85 80 00 00 00", "create or update the province color texture"),
         Point::keep(
@@ -73,6 +73,10 @@ impl textures::Image for Image {
         Texture::read(m, layers + COLOR_TEXTURE)
     }
 
+    fn resolve(&self, m: &Memory, layers: usize, renderer: Renderer) -> Result<Texture> {
+        Texture::resolve(m, layers + COLOR_TEXTURE, renderer, self.size, &self.pixels)
+    }
+
     fn upload(&self, texture: Texture, mut upload: impl FnMut(Texture, Extent, &[u8]) -> Result<()>) -> Result<()> {
         upload(texture, self.size, &self.pixels)?;
         #[cfg(feature = "dev")]
@@ -90,7 +94,7 @@ thread_local! {
     static PREPARING: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(super) fn prepare(map: usize, render: impl FnOnce() -> usize) {
+pub(super) fn prepare<T>(map: usize, render: impl FnOnce() -> T) -> T {
     struct Restore(usize);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -98,11 +102,17 @@ pub(super) fn prepare(map: usize, render: impl FnOnce() -> usize) {
         }
     }
     let _restore = Restore(PREPARING.replace(map));
-    render();
+    render()
 }
 
 mid_hook! {
     TRANSFER(ctx) -> Native = TEST_TEXTURE, Records = UPDATE_RECORDS => {
+        // A mode change can call the renderer directly before the scheduled
+        // pass. Neither path may even load the live texture on simulation.
+        if super::producing_layers() || (super::on_sim() && super::panels::uses_ordered_inputs()) {
+            COLORS.invalidate_pixels();
+            return Exit::Records;
+        }
         ctx.rax = unsafe { *((ctx.rbp + COLOR_TEXTURE) as *const usize) };
         // Initial creation, explicit mode changes, extension tickets and
         // inline draws must submit the update at its original position.

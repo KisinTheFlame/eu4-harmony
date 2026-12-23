@@ -790,6 +790,7 @@ impl GuiEditBox {
 pub mod functions {
     use crate::points::GameFunction;
 
+    pub const FIND_SPRITE: GameFunction<2> = GameFunction::at(0x14df580);
     pub const EMPTY_TOOLTIP: GameFunction<1> = GameFunction::at(0x8daa0);
     pub const GOVERNMENT_CULTURES: GameFunction<1> = GameFunction::at(0xf37b30);
     pub const GOVERNMENT_CONTROLS: GameFunction<1> = GameFunction::at(0xf35910);
@@ -873,6 +874,7 @@ pub mod functions {
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
     vec![
+        Point::keep(FIND_SPRITE, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20", "Look up a sprite by name"),
         Point::method(classes::GRID_BOX, 0, super::campaign::functions::YES, "grid class"),
         Point::method(classes::WINDOW, GuiWindow::FIND_GRID, 0x1548480, "grid lookup"),
         Point::method(classes::GRID_ENTRY, 0, grid::DELETE.rva(), "destroy grid row"),

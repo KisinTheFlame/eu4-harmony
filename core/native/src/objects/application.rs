@@ -50,6 +50,9 @@ pub mod idler {
 /// when the optional lazy scratch allocation is disabled.
 pub const SCRATCH_ALLOC: usize = 0x14c02e3;
 pub const SCRATCH_BYTES: usize = 0x8c0_0000;
+/// The minimap loads the shared scratch pointer here, unless it provides its own.
+pub const MINIMAP_ACQUIRE: usize = 0x10b6fa6;
+pub const MINIMAP_AFTER_ACQUIRE: usize = 0x10b6fb4;
 
 native_object! {
     /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
@@ -86,6 +89,7 @@ impl Application {
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(SCRATCH_ALLOC, "b9 00 00 c0 08 e8 23 30 57 00", "application scratch allocation size").uses(&[SCRATCH_BYTES]),
+        Point::keep(MINIMAP_AFTER_ACQUIRE, "4c 89 7c 24 70 49 81 c4 20 02 00 00", "minimap redraw saves the scratch pointer before preparing its mask"),
         // The idler switch.
         Point::keep(0x14c2542usize, "c6 41 48 01", "idler switch pending").uses(&[Application::SWITCH_PENDING]),
         // Startup making the main menu.

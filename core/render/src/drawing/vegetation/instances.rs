@@ -3,7 +3,10 @@
 //! A prepared rebuild substitutes null handles only in these private records.
 //! The main thread fills them and exchanges both vectors after the last
 //! successful upload. Until then even an inline draw has the old complete set.
-use super::super::{prepare, vertices};
+use super::super::{
+    crossings::{CREATE_VERTICES, RELEASE_VERTICES},
+    prepare, producing_layers, vertices,
+};
 use super::POLITICAL;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
@@ -33,7 +36,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x12e85ab, "49 8d 9f 48 08 00 00 4d 8d 8f 60 08 00 00 49 8b 4f 08 44 0f b6 80 4a 01 00 00 48 8b d3 48 8b 89 88 00 00 00 e8 0c 51 00 00", "initial tree generation with instance and filter vectors").uses(&[RECORDS, FLAGS, POLITICAL]),
         Point::keep(0x12e8b90, "48 8b 05 51 32 14 01 4c 8d 89 60 08 00 00 48 8d 91 48 08 00 00 44 0f b6 80 4a 01 00 00", "tree rebuild output vectors and political option").uses(&[RECORDS, FLAGS, POLITICAL]),
         Point::mid_hook(0x12e8bad, "49 8b 01 49 89 41 08", "retain the previous tree filter until submission", &CLEAR_FILTER),
-        Point::keep(0x12e8bb4, "48 8b 49 08 48 8b 89 88 00 00 00 e9 1c 4b 00 00", "tree renderer and generation tail call").uses(&[GRAPHICS, RENDERER]),
+        Point::keep(0x12e8bb4, "48 8b 49 08 48 8b 89 88 00 00 00", "tree renderer").uses(&[GRAPHICS, RENDERER]),
+        Point::keep(0x12e8bbf, "e9 1c 4b 00 00", "tree generation tail call"),
         Point::replace_hook(0x12ed6e0, "48 8b c4 4c 89 48 20 44 88 40 18 48 89 50 10", "capture tree instance generation", &GENERATE),
         Point::keep(0x12ed752, "4d 8b e1 4c 8b ea", "tree filter in r12 and batches in r13"),
         Point::keep(0x12ed780, "49 8b 4d 00 48 8b 0c 0b ff 15 fa 39 ce 00 48 8d 5b 10 48 83 ef 01 75 e8 4d 8b 55 00 4d 89 55 08 4d 85 e4 74 09 49 8b 04 24 49 89 44 24 08", "release tree buffers before clearing both vectors").uses(&[RELEASE, RECORD_SIZE]),
@@ -169,9 +173,15 @@ struct Capture {
 thread_local! { static BUILD: RefCell<Option<Capture>> = const { RefCell::new(None) }; }
 
 mid_hook! {
-    CLEAR_FILTER(ctx) -> Continue = 0x12e8bb4 => {
+    CLEAR_FILTER(ctx) -> Continue = 0x12e8bb4, Generate = 0x12e8bbf => {
         // The generator repeats this clear. Delay it until it has selected
         // the real or private vector so a failed build keeps the old mask.
+        if producing_layers() {
+            // The only use of the renderer is the buffer creation in BATCH.
+            // Do not load the live filter header or renderer on this path.
+            ctx.rcx = 0;
+            return Exit::Generate;
+        }
         ctx.rax = unsafe { *(ctx.r9 as *const usize) };
         if !prepare::rebuilding_passes() {
             unsafe { *((ctx.r9+8) as *mut usize) = ctx.rax; }
@@ -209,10 +219,10 @@ replace_hook! {
         let address = ctx.rdx;
         if address == 0 || ctx.r9 != address + FLAGS-RECORDS {
             reset();
-            return Replace::Original;
+            return if producing_layers() { Replace::Return } else { Replace::Original };
         }
         let caller = unsafe { *(ctx.stack_addr(0) as *const usize) };
-        let deferred = prepare::rebuilding_passes() && caller == m.at(REBUILT);
+        let deferred = producing_layers() || (prepare::rebuilding_passes() && caller == m.at(REBUILT));
         let mut private = Pending {pair:Pair::default(), memory:m};
         let (records,flags) = if deferred {
             ((&raw mut private.pair.records) as usize, (&raw mut private.pair.flags) as usize)
@@ -231,9 +241,8 @@ replace_hook! {
                 #[cfg(feature = "dev")]
                 log!("drawing: {} tree batches match native descriptors, deferred {deferred}", batches.groups.len());
                 let mut state = state();
-                state.published = false;
                 let transfer = if deferred { Transfer::Waiting(private) } else { Transfer::Complete };
-                state.current = Some(Resident {address, batches: Arc::new(batches), transfer});
+                state.stage(Resident {address, batches: Arc::new(batches), transfer}, producing_layers());
                 Replace::Return
             }
             Err(e) => {
@@ -241,7 +250,7 @@ replace_hook! {
                 log!("drawing: tree instance capture failed: {e}");
                 // The deferred path touched only private headers. A native
                 // build already ran synchronously in the other case.
-                if deferred { Replace::Original } else { Replace::Return }
+                if deferred && !producing_layers() { Replace::Original } else { Replace::Return }
             }
         }
     }
@@ -252,8 +261,7 @@ replace_hook! {
         let address = ctx.rcx + RECORDS;
         let mut state = state();
         if state.current.as_ref().is_some_and(|r| r.address == address) {
-            state.current = None;
-            state.published = false;
+            *state = State::default();
         }
         Replace::Original
     }
@@ -274,10 +282,11 @@ enum Transfer {
 #[derive(Default)]
 struct State {
     current: Option<Resident>,
+    earlier: Vec<Resident>,
     published: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { current: None, published: false });
+static STATE: Mutex<State> = Mutex::new(State { current: None, earlier: Vec::new(), published: false });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -290,15 +299,34 @@ pub(super) fn capture(m: &Memory, layer: usize) -> Result<Arc<Batches>> {
         if Vector::read(m, address)?.len(RECORD_SIZE)? != 0 {
             return Err("no matching tree instance generation".into());
         }
-        state.current = Some(Resident { address, batches: Arc::default(), transfer: Transfer::Complete });
+        state.stage(Resident { address, batches: Arc::default(), transfer: Transfer::Complete }, false);
     }
     state.published = true;
     Ok(state.current.as_ref().unwrap().batches.clone())
 }
 
 impl State {
+    fn stage(&mut self, next: Resident, ordered: bool) {
+        // An earlier publication may still be leased. Keep its private
+        // headers only until the last reader leaves or a newer set installs.
+        self.published = false;
+        if let Some(previous) = self.current.replace(next) {
+            if ordered && self.current.as_ref().is_some_and(|r| r.address == previous.address) {
+                self.earlier.push(previous);
+                self.earlier.retain(|r| Arc::strong_count(&r.batches) > 1);
+            } else {
+                self.earlier.clear();
+            }
+        }
+    }
+
     fn matching(&mut self, batches: &Arc<Batches>) -> Result<&mut Resident> {
-        self.current.as_mut().filter(|r| Arc::ptr_eq(&r.batches, batches)).ok_or_else(|| "tree instances superseded".into())
+        self.current.iter_mut().chain(&mut self.earlier).find(|r| Arc::ptr_eq(&r.batches, batches)).ok_or_else(|| "tree instances superseded".into())
+    }
+
+    fn installed(&mut self, batches: &Arc<Batches>) {
+        let count = self.earlier.iter().position(|r| Arc::ptr_eq(&r.batches, batches)).unwrap_or(self.earlier.len());
+        self.earlier.drain(..count);
     }
 }
 
@@ -307,13 +335,12 @@ impl State {
 struct Attempt<'a> {
     memory: &'a Memory,
     handles: Vec<usize>,
-    release: usize,
 }
 
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         for handle in self.handles.drain(..) {
-            if let Err(e) = self.memory.call(self.release, &[handle]) {
+            if let Err(e) = RELEASE_VERTICES.call(self.memory, [handle]) {
                 log_once!("drawing: tree instance release failed: {e}");
             }
         }
@@ -326,13 +353,11 @@ impl Pending {
         // current renderer just as the native layer's rebuild does.
         let renderer = m.ptr(m.ptr(layer + GRAPHICS)? + RENDERER)?;
         let managed = m.u8(renderer + MANAGED)? != 0;
-        let create = m.ptr(m.at(CREATE))?;
-        let release = m.ptr(m.at(RELEASE))?;
-        let mut created = Attempt { memory: m, handles: Vec::with_capacity(batches.groups.len()), release };
+        let mut created = Attempt { memory: m, handles: Vec::with_capacity(batches.groups.len()) };
         for group in &batches.groups {
             // Same static-buffer creation as the generator. Supplying the
             // bytes separately makes a failed Lock or Unlock observable.
-            let handle = m.call(create, &[renderer, 0, group.count(), STRIDE, 0, m.at(ORIGIN)])?;
+            let handle = CREATE_VERTICES.call(m, [renderer, 0, group.count(), STRIDE, 0, m.at(ORIGIN)])?;
             if handle == 0 {
                 return Err("tree instance creation failed".into());
             }
@@ -347,7 +372,7 @@ impl Pending {
             m.write_in_process(self.pair.records.begin + i * RECORD_SIZE, &handle.to_ne_bytes())?;
         }
         let mut old = {
-            // Device callbacks can destroy a layer or install a newer
+            // Device calls can destroy a layer or install a newer
             // generation. Resolve the destination only after those calls.
             let mut state = state();
             let address = state.matching(batches)?.address;
@@ -357,6 +382,7 @@ impl Pending {
             // Two adjacent MSVC vector headers, six initialized machine words.
             let headers = unsafe { std::slice::from_raw_parts((&raw const self.pair).cast::<u8>(), std::mem::size_of::<Pair>()) };
             m.write(address, headers)?;
+            state.installed(batches);
             self.pair = Pair::default();
             created.handles.clear();
             old
@@ -364,7 +390,7 @@ impl Pending {
         // The renderer now owns the new buffers. Only retire the old
         // allocations here, even if release itself re-enters a hook.
         for record in (old.records.begin..old.records.end).step_by(RECORD_SIZE) {
-            if let Err(e) = m.ptr(record).and_then(|handle| m.call(release, &[handle])) {
+            if let Err(e) = m.ptr(record).and_then(|handle| RELEASE_VERTICES.call(m, [handle])) {
                 log_once!("drawing: retiring an old tree buffer failed: {e}");
             }
         }
@@ -413,7 +439,9 @@ pub(super) fn superseded() -> bool {
 pub(super) fn unpublish() {
     // The layer can outlive a DX9 reset. Its source vectors are gone
     // after generation, so retain the CPU copy until DESTROY or GENERATE.
-    state().published = false;
+    let mut state = state();
+    state.published = false;
+    state.earlier.clear();
 }
 
 fn reset() {
@@ -455,9 +483,26 @@ mod tests {
     }
 
     #[test]
+    fn leased_tree_batches_survive_new_generation_until_the_gui_installs_it() {
+        let mut state = State::default();
+        let batch = || Resident { address: 5, batches: Arc::default(), transfer: Transfer::Complete };
+        state.stage(batch(), true);
+        let previous = state.current.as_ref().unwrap().batches.clone();
+        state.stage(batch(), true);
+        let skipped = Arc::downgrade(&state.current.as_ref().unwrap().batches);
+        state.stage(batch(), true);
+        assert!(skipped.upgrade().is_none());
+        assert!(state.matching(&previous).is_ok());
+        let current = state.current.as_ref().unwrap().batches.clone();
+        state.installed(&current);
+        assert!(state.matching(&previous).is_err());
+        assert!(state.matching(&current).is_ok());
+    }
+
+    #[test]
     fn rejects_a_late_frame_even_when_the_layer_address_is_reused() {
         let previous = Arc::new(Batches::default());
-        let mut state = State { current: Some(Resident { address: 5, batches: previous.clone(), transfer: Transfer::Complete }), published: false };
+        let mut state = State { current: Some(Resident { address: 5, batches: previous.clone(), transfer: Transfer::Complete }), ..State::default() };
         assert!(state.matching(&previous).is_ok());
         state.current = Some(Resident { address: 5, batches: Arc::default(), transfer: Transfer::Complete });
         assert!(state.matching(&previous).is_err());

@@ -264,6 +264,7 @@ impl TargetRelationsSnapshot {
 /// Immutable publication of world data and demand results for the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Publication {
+    pub(in crate::drawing) layers: Option<crate::drawing::snapshot::PublishedLayers>,
     root: PublicationRoot,
     sequence: PublicationSeq,
     time: PublishedTime,
@@ -284,6 +285,7 @@ impl Publication {
         Self {
             root,
             sequence,
+            layers: None,
             time: PublishedTime::default(),
             player: PublishedPlayerState::default(),
             alerts: None,
@@ -301,6 +303,7 @@ impl Publication {
     /// Release nested payloads as soon as the slot is free. Keep room for
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
+        self.layers = None;
         self.time = PublishedTime::default();
         // Replacing the boxed unit slice releases its entire allocation and all cargo.
         self.player = PublishedPlayerState::default();

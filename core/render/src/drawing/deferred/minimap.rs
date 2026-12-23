@@ -1,14 +1,14 @@
 //! Diplomatic actions know the world before they look up a widget. Other
 //! callers reach the redraw with a widget already selected. Resolve both
-//! requests in order against the current panel on the main thread.
-use super::{deferring, is_current_idler, Application, Deferred, DeferredLog, APP, DEFERRED, WORLD_EVENT_WINDOW_OPEN};
+//! requests against the current panel under presentation access.
+use super::{deferring, is_current_idler, map_queue, Application, Deferred, DeferredLog, APP, WORLD_EVENT_WINDOW_OPEN};
 use crate::drawing::{
     minimap::{current_widget, WIDGET},
     HOOKS,
 };
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{map_rva::DIPLO_MINIMAP_NEXT, InGameIdler, World};
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 
 pub(super) const REDRAW: usize = eu4_harmony_core_native::objects::map_rva::MINIMAP_REDRAW;
 const DIPLOMACY: usize = 0x4eb08f;
@@ -54,11 +54,11 @@ mid_hook! {
     DIPLOMACY_HOOK(ctx) -> Native = PANEL, Done = DIPLO_MINIMAP_NEXT => {
         let Some(world) = World::from_addr(ctx.rdx) else { return Exit::Done };
         if deferring() {
-            let generation = DEFERRED.generation();
+            let generation = map_queue().generation();
             if let Some(hooks) = HOOKS.get() {
-                (hooks.after_participants)(world, generation, |w, g| submit(&DEFERRED, w, g));
+                (hooks.after_participants)(world, generation, |w, g| submit(map_queue(), w, g));
             } else {
-                submit(&DEFERRED, world, generation);
+                submit(map_queue(), world, generation);
             }
             Exit::Done
         } else {
@@ -74,10 +74,11 @@ mid_hook! {
 // Only the low byte of the mask flag is significant to the native redraw.
 replace_hook! {
     MINIMAP_HOOK(ctx) => {
-        if deferring() {
+        if super::queue_map_work() {
             let m = eu4_harmony_core_native::hooked_memory();
             let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
-            Request::Widget { idler, widget: ctx.rcx, flag: ctx.edx() & 0xff }.enqueue(&DEFERRED);
+            Request::Widget { idler, widget: ctx.rcx, flag: ctx.edx() & 0xff }.enqueue(map_queue());
+            super::wake_map_capture();
             Replace::Return
         } else {
             Replace::Original
@@ -110,9 +111,9 @@ impl Redraws {
         }
         let Some(widget) = current_widget(m, idler) else { return };
         if let Some(flag) = self.resolve(request, idler, widget) {
-            unsafe {
-                let draw: unsafe extern "C" fn(usize, u32) = MINIMAP_HOOK.original();
-                draw(widget, flag);
+            const DRAW: GameFunction<2> = GameFunction::at(REDRAW);
+            if let Err(error) = DRAW.call(m, [widget, flag as usize]) {
+                log_once!("drawing: minimap refresh failed: {error}");
             }
         }
     }

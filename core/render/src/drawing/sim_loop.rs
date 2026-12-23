@@ -443,6 +443,16 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
         }
         if build.root().viewer == viewer && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries)).is_ok()
         {
+            if drawing_on() && super::panels::uses_ordered_inputs() {
+                let layers = with_presentation(|| super::snapshot::capture_layers(m));
+                match layers {
+                    Ok(layers) => build.buffer.layers = Some(layers),
+                    Err(error) => {
+                        log_once!("drawing: could not publish map layers: {error}");
+                        return;
+                    }
+                }
+            }
             completion.build = Some(build);
         }
     }

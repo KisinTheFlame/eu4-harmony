@@ -407,6 +407,10 @@ impl ProvinceStateFlags {
     pub const PORT: u8 = 8;
     pub const UNDER_SIEGE: u8 = 16;
     pub const OCCUPIED: u8 = 32;
+    pub const HAS_WINTER: u8 = 64;
+    pub const fn contains(self, flags: u8) -> bool {
+        self.0 & flags == flags
+    }
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -438,6 +442,9 @@ impl ProvinceStateFlags {
         }
         if occupied {
             flags |= Self::OCCUPIED
+        }
+        if p.winter_severity(m)? > 0 {
+            flags |= Self::HAS_WINTER
         }
         Ok(Self(flags))
     }
@@ -518,6 +525,20 @@ mod tests {
     use eu4_harmony_core_native::test_image::{Image, Object};
     const FRA: Tag = Tag(0x0100_0001_0041_5246);
     const HAB: Tag = Tag(0x0100_0002_0042_4148);
+
+    #[test]
+    fn province_summary_packs_positive_winter_severity_in_the_existing_byte() {
+        assert_eq!(size_of::<ProvinceStateFlags>(), 1);
+        let image = Image::new();
+        let province = Object::new(Province::SIZE);
+        let p = Province::from_addr(province.at()).unwrap();
+        for severity in [-1i32, 0, 1, 3] {
+            province.set(Province::WINTER_SEVERITY, &severity.to_le_bytes());
+            let flags = ProvinceStateFlags::read(image.memory(), p, None, true, true).unwrap();
+            assert_eq!(flags.contains(ProvinceStateFlags::HAS_WINTER), severity > 0);
+            assert!(flags.contains(ProvinceStateFlags::CAPITAL | ProvinceStateFlags::OCCUPIED));
+        }
+    }
 
     #[test]
     fn discovery_precedes_fog_and_observe_mode_without_a_country_sees_all() {

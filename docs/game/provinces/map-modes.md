@@ -31,6 +31,12 @@ The labels' switch `0x822580` names each mode by its localisation key and covers
 
 The suppress-rebels window's constructor `0x1462aa0` switches to unrest through the same method, as `(12, 0, 0)`. It is no way to show the unrest map on its own: before that it calls `0x1c7a60`, which gives the selected army a new mission, whenever the army's mission (`army+0x1f8`, its method `+0x50`) is not of type 0xd (suppressing rebels).
 
+### Separating the mode change from its windows
+
+At `0x8220cc`, EDX holds the label level and EBP holds the requested mode. The call through `0x8220d3` builds labels before the base refresh. The store at `0x6ec4dc` is one of the option writes. The option in the idler is a resolved DWORD, distinct from the input's reset byte. The terrain transition at `0x8222d0` finishes before `0x822300`, where the map modes window at idler `+0x2448` is loaded. At `0x822307` the null check precedes `0x1245160`. The minimap shortcut choice uses the tutorial flag at world `+0x7483` at `0x822330` to select a settings list at `0x822341`. A missing shortcut clears the highlight through `0x12498f0`, and a match goes through `0x1249820`. Both return through `0x8223a4`.
+
+In ordered sessions the simulation holds presentation access for the native state change, including the timeline's special window and fog transitions. It skips the final two window updates. GUI adoption enters the same prologue and jumps from the label decision to the window updates, using the published tutorial flag. Replacing either window requires applying the highlight again even when the mode is unchanged.
+
 ## The color texture
 
 Province base colors and secondary colors occupy the top and bottom halves of **one texture**. The game uses a separate full-size map of province IDs to look up these colors. Fog of war and seasonal effects have their own textures.

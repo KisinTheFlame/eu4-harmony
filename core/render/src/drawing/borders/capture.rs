@@ -1,9 +1,9 @@
 //! World-side inputs for 0x12dd610. Only the producer visits provinces and
-//! country colors. Selection is projected here while the world is exclusive.
+//! country colors. Ordered draws add the GUI's marks after camera culling.
 use super::classify::{Inputs, Province as Mark};
 use super::segments::Segments;
 use super::{GEOMETRY_EPOCH, RECORDS};
-use crate::drawing::{map, APP, FRAME_DRAWN, PDX_MAP};
+use crate::drawing::{map, panels::ProvinceId, producing_layers, APP, FRAME_DRAWN, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
@@ -58,9 +58,16 @@ pub(super) fn points() -> Vec<Point> {
 #[derive(Default)]
 pub(in crate::drawing) struct Snapshot {
     pub(super) geometry: Option<u64>,
+    pub(super) gui_marks: bool,
     #[cfg(feature = "dev")]
     pub(super) sampled: bool,
     pub(super) segments: Segments,
+    marks: Marks,
+    map_mode: i32,
+}
+
+#[derive(Default)]
+pub(super) struct Marks {
     provinces: Vec<Mark>,
     countries: Vec<u32>,
     country_limit: u32,
@@ -69,14 +76,13 @@ pub(in crate::drawing) struct Snapshot {
     alternate: bool,
     special_province: i16,
     special_color: u8,
-    map_mode: i32,
 }
 
-impl Snapshot {
-    pub(super) fn inputs(&self) -> Inputs<'_> {
+impl Marks {
+    fn inputs<'a>(&'a self, frame: &'a Snapshot) -> Inputs<'a> {
         Inputs {
             provinces: &self.provinces,
-            segments: self.segments.segments(),
+            segments: frame.segments.segments(),
             countries: &self.countries,
             country_limit: self.country_limit,
             selected: self.selected,
@@ -84,8 +90,42 @@ impl Snapshot {
             alternate: self.alternate,
             special_province: self.special_province,
             special_color: self.special_color,
-            map_mode: self.map_mode,
+            map_mode: frame.map_mode,
         }
+    }
+
+    // Temporary highlights live for one GUI frame. Take them here so they
+    // neither race the producer nor persist through a paused session.
+    pub(super) fn for_draw<'a>(&'a mut self, m: &Memory, idler: usize, layer: usize, frame: &'a Snapshot, selected: Option<ProvinceId>) -> Result<Inputs<'a>> {
+        self.provinces.clone_from(&frame.marks.provinces);
+        self.read(m, idler, self.provinces.len())?;
+        self.flash(m, layer)?;
+        self.select(selected);
+        Ok(self.inputs(frame))
+    }
+
+    fn select(&mut self, selected: Option<ProvinceId>) {
+        self.selected = selected.map_or(0, ProvinceId::get);
+        for mark in &mut self.provinces {
+            mark.flags &= !1;
+        }
+        if let Some(mark) = selected.and_then(|id| self.provinces.get_mut(id.get() as usize)) {
+            mark.flags |= 1;
+        } else {
+            self.selected = 0;
+        }
+    }
+
+    fn flash(&mut self, m: &Memory, layer: usize) -> Result<()> {
+        self.special_province = m.u16(layer + SPECIAL_PROVINCE)? as i16;
+        self.special_color = m.u8(layer + SPECIAL_COLOR)?;
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    pub(super) fn inputs(&self) -> Inputs<'_> {
+        self.marks.inputs(self)
     }
 
     pub(in crate::drawing) fn capture(&mut self, m: &Memory, idler: usize, state: map::State) -> Result<()> {
@@ -112,28 +152,39 @@ impl Snapshot {
             REBUILD.call(m, [layer])?;
         }
         self.map_mode = state.mode;
-        self.special_province = m.u16(layer + SPECIAL_PROVINCE)? as i16;
-        self.special_color = m.u8(layer + SPECIAL_COLOR)?;
         self.segments.capture(m, layer, self.map_mode)?;
         // The culling loop drops segments with a zero endpoint. A nonzero
         // endpoint outside the province array cannot be classified safely.
         if self.segments.segments().iter().any(|s| s.left != 0 && s.right != 0 && usize::from(s.left.max(s.right)) >= count) {
             return Err("border endpoint outside province array".into());
         }
-        let projection = self.capture_marks(m, idler, first, count)?;
+        self.gui_marks = producing_layers();
+        if self.gui_marks {
+            // The native comparison also projects into the idler and uses
+            // the camera. Leave both paths to exclusive preparation.
+            #[cfg(feature = "dev")]
+            {
+                self.sampled = false;
+            }
+            return self.marks.capture_owners(m, first, count);
+        }
+        self.marks.flash(m, layer)?;
+        let projection = self.marks.capture_marks(m, idler, first, count)?;
         // A sampled native pass projects the same selection independently.
         // Compare its side effects before doing any writes of our own.
         #[cfg(feature = "dev")]
         {
             self.sampled = super::reference::verify(m, self, idler, layer)?;
             if self.sampled {
-                return projection.check(m, idler, self);
+                return projection.check(m, idler, &self.marks);
             }
         }
-        projection.apply(m, idler, self)
+        projection.apply(m, idler, &self.marks)
     }
+}
 
-    fn capture_marks(&mut self, m: &Memory, idler: usize, first: usize, count: usize) -> Result<Projection> {
+impl Marks {
+    fn read(&mut self, m: &Memory, idler: usize, count: usize) -> Result<usize> {
         let flags = m.ptr(idler + FLAGS)?;
         let flag_count = m.u32(idler + FLAG_COUNT)? as usize;
         let words = m.u32(idler + COUNTRY_WORDS)? as usize;
@@ -159,16 +210,40 @@ impl Snapshot {
             m.read_into(m.ptr(idler + COUNTRIES)?, bytes)?;
         }
         self.provinces.resize(count, Mark::default());
+        // Read contiguous GUI arrays in batches, keeping all guarded copies
+        // off the inner loop over visible segments.
+        let mut flags_batch = [0u8; 256];
+        let mut groups_batch = [[0u8; 4]; 256];
+        for (index, marks) in self.provinces.chunks_mut(flags_batch.len()).enumerate() {
+            let start = index * flags_batch.len();
+            m.read_into(flags + start, &mut flags_batch[..marks.len()])?;
+            if self.show_group {
+                m.read_into(groups + start * 4, groups_batch[..marks.len()].as_flattened_mut())?;
+            }
+            for (i, mark) in marks.iter_mut().enumerate() {
+                mark.flags = flags_batch[i];
+                mark.group = i32::from_le_bytes(groups_batch[i]);
+            }
+        }
+        Ok(flags)
+    }
+
+    fn capture_owners(&mut self, m: &Memory, first: usize, count: usize) -> Result<()> {
+        self.provinces.resize(count, Mark::default());
+        for (index, mark) in self.provinces.iter_mut().enumerate() {
+            let p = Province::at_index(first, index).ok_or("invalid border province")?;
+            mark.owner = p.owner(m)?.index();
+        }
+        Ok(())
+    }
+
+    fn capture_marks(&mut self, m: &Memory, idler: usize, first: usize, count: usize) -> Result<Projection> {
+        let flags = self.read(m, idler, count)?;
+        self.capture_owners(m, first, count)?;
         // Owners are indexed by storage position. The selection scan uses
         // the ID field instead, with the last selected ID winning in scan order.
         let mut projection = Projection { flags, changed: Vec::new() };
         self.selected = 0;
-        for (index, mark) in self.provinces.iter_mut().enumerate() {
-            let p = Province::at_index(first, index).ok_or("invalid border province")?;
-            mark.owner = p.owner(m)?.index();
-            mark.group = if self.show_group { m.u32(groups + index * 4)? as i32 } else { 0 };
-            mark.flags = m.u8(flags + index)?;
-        }
         for index in 0..count {
             let p = Province::at_index(first, index).ok_or("invalid selection province")?;
             let id = p.id(m)? as usize;
@@ -195,7 +270,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn apply(self, m: &Memory, idler: usize, frame: &Snapshot) -> Result<()> {
+    fn apply(self, m: &Memory, idler: usize, frame: &Marks) -> Result<()> {
         for id in self.changed {
             let index = usize::from(id);
             m.write_in_process(self.flags + index, &[frame.provinces[index].flags])?;
@@ -204,7 +279,7 @@ impl Projection {
     }
 
     #[cfg(any(test, feature = "dev"))]
-    fn check(&self, m: &Memory, idler: usize, frame: &Snapshot) -> Result<()> {
+    fn check(&self, m: &Memory, idler: usize, frame: &Marks) -> Result<()> {
         if m.u32(idler + SELECTED_ID)? != frame.selected {
             return Err("native border selection differs from snapshot".into());
         }
@@ -223,6 +298,48 @@ mod tests {
 
     fn field<const N: usize>(data: &mut [u8], at: usize, bytes: [u8; N]) {
         data[at..at + N].copy_from_slice(&bytes);
+    }
+
+    #[test]
+    fn gui_selection_replaces_previous_marks_and_tracks_temporary_highlights_without_writes() {
+        let m = Memory { base: 0 };
+        let mut idler = [0u8; ALTERNATE + 1];
+        let mut flags = [0u8, 1, 2, 5];
+        let groups = [0i32, 11, 12, 13];
+        field(&mut idler, FLAGS, (flags.as_mut_ptr() as usize).to_le_bytes());
+        field(&mut idler, FLAG_COUNT, 4u32.to_le_bytes());
+        field(&mut idler, GROUPS, (groups.as_ptr() as usize).to_le_bytes());
+        field(&mut idler, GROUP_COUNT, 4u32.to_le_bytes());
+        field(&mut idler, SELECTED_ID, 1u32.to_le_bytes());
+        idler[SHOW_GROUP] = 1;
+        let layer = [0u8; SPECIAL_COLOR + 1];
+        let at = idler.as_ptr() as usize;
+        let layer = layer.as_ptr() as usize;
+        let mut frame = Snapshot::default();
+        frame.marks.provinces = vec![Mark::default(); 4];
+        frame.marks.provinces[1].owner = 42;
+        frame.marks.provinces[1].flags = 1;
+        frame.marks.selected = 1;
+        let mut gui = Marks::default();
+        let inputs = gui.for_draw(&m, at, layer, &frame, ProvinceId::new(2)).unwrap();
+        assert_eq!(inputs.selected, 2);
+        assert_eq!(inputs.provinces[inputs.selected as usize].group, 12);
+        assert_eq!(inputs.provinces[1].owner, 42);
+        assert_eq!(inputs.provinces[1].flags, 0);
+        assert_eq!(inputs.provinces[2].flags, 3);
+        assert_eq!(inputs.provinces[3].flags, 4);
+        assert_eq!(flags, [0, 1, 2, 5]);
+        flags[3] = 1;
+        for selection in [None, ProvinceId::new(4)] {
+            let inputs = gui.for_draw(&m, at, layer, &frame, selection).unwrap();
+            assert_eq!(inputs.selected, 0);
+            assert_eq!(inputs.provinces[2].flags, 2);
+            assert_eq!(inputs.provinces[3].flags, 0);
+        }
+        assert_eq!(m.u32(at + SELECTED_ID).unwrap(), 1);
+        assert_eq!(frame.inputs().selected, 1);
+        assert_eq!(frame.inputs().provinces[1].flags, 1);
+        assert_eq!(flags, [0, 1, 2, 1]);
     }
 
     #[test]
@@ -247,7 +364,7 @@ mod tests {
             field(&mut provinces, offset + Province::OWNER, (((i + 30) as u64) << 32).to_le_bytes());
             provinces[offset + Province::SELECTED] = u8::from(i > 0);
         }
-        let mut frame = Snapshot::default();
+        let mut frame = Marks::default();
         let at = idler.as_mut_ptr() as usize;
         let first = provinces.as_ptr() as usize;
         let projection = frame.capture_marks(&m, at, first, 3).unwrap();
@@ -282,7 +399,7 @@ mod tests {
     fn inconsistent_array_lengths_are_rejected_before_projection() {
         let m = Memory { base: 0 };
         let mut idler = [0u8; ALTERNATE + 1];
-        let mut frame = Snapshot::default();
+        let mut frame = Marks::default();
         let at = idler.as_mut_ptr() as usize;
         field(&mut idler, FLAG_COUNT, 2u32.to_le_bytes());
         field(&mut idler, SELECTED_ID, 7u32.to_le_bytes());

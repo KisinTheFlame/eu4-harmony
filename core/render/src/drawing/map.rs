@@ -3,7 +3,7 @@
 //! Both the CMap loads and the two shared display settings use their
 //! original offsets in one projection. No live map or settings pointer
 //! crosses the boundary.
-use super::snapshot::WorldSnapshot;
+use super::snapshot::MapLayersSnapshot;
 use super::SETTINGS;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
@@ -125,11 +125,11 @@ impl Inputs {
 }
 
 thread_local! {
-    static ACTIVE: RefCell<Option<Arc<WorldSnapshot>>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<Arc<MapLayersSnapshot>>> = const { RefCell::new(None) };
 }
 
-pub(super) fn activate(frame: &Arc<WorldSnapshot>) -> impl Drop {
-    struct Restore(Option<Arc<WorldSnapshot>>, std::marker::PhantomData<*const ()>);
+pub(super) fn activate(frame: &Arc<MapLayersSnapshot>) -> impl Drop {
+    struct Restore(Option<Arc<MapLayersSnapshot>>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.replace(self.0.take());
@@ -277,7 +277,7 @@ mod tests {
     fn all_views_share_the_same_border_and_uncolonized_terrain_settings() {
         let m = Memory { base: 0 };
         for (show, terrain) in [(0, 0), (0, 1), (1, 0), (1, 2)] {
-            let mut frame = WorldSnapshot::default();
+            let mut frame = MapLayersSnapshot::default();
             frame.map.show_borders = show;
             frame.map.political_terrain = terrain;
             let frame = Arc::new(frame);
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn nested_draws_pin_and_restore_their_own_map_values() {
-        let mut first = WorldSnapshot::default();
+        let mut first = MapLayersSnapshot::default();
         first.map.width = 5632;
         first.map.seasons = [3, 0];
         let first = Arc::new(first);
@@ -303,7 +303,7 @@ mod tests {
         let values = map_values();
         drop(first);
         {
-            let other = Arc::new(WorldSnapshot::default());
+            let other = Arc::new(MapLayersSnapshot::default());
             let _inner = activate(&other);
             assert_eq!(current().unwrap().width, 0);
             assert_ne!(map_values(), values);

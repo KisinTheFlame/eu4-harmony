@@ -308,18 +308,30 @@ mod tests {
     }
 
     #[test]
-    fn first_draw_builds_once_per_publication_and_reset_keeps_active_records_alive() {
-        use super::super::{enter, reset, snapshot::WorldSnapshot, RENDERER};
+    fn exclusive_layers_can_be_reused_after_drawing() {
+        use super::super::{enter, reset, snapshot::MapLayersSnapshot};
         use std::sync::Arc;
 
-        let mut frame = WorldSnapshot::default();
+        let mut frame = Arc::<MapLayersSnapshot>::default();
+        drop(enter(frame.clone(), 1, false, 0));
+        assert!(Arc::get_mut(&mut frame).is_some());
+        reset();
+    }
+
+    #[test]
+    fn first_draw_builds_once_per_publication_and_reset_keeps_active_records_alive() {
+        use super::super::{enter, reset, snapshot::MapLayersSnapshot, RENDERER};
+        use std::sync::Arc;
+
+        let mut frame = MapLayersSnapshot::default();
+        frame.borders.gui_marks = true;
         let segments = &mut frame.borders.segments;
         segments.entries.push(Segment { left: 1, right: 2, kind: 4, mode_flag: 0 });
         segments.styles.push(Style { endpoints: [2, 5], palette: [0; 6] });
         segments.palette.push([17; 16]);
-        let mut frame = Arc::new(frame);
+        let frame = Arc::new(frame);
         {
-            let _draw = enter(frame.clone(), 1, false);
+            let _draw = enter(frame.clone(), 1, false, 0);
             RENDERER.with_borrow_mut(|r| {
                 assert!(r.table.matches_snapshot(&frame.borders.segments));
                 // Rebuilding would clear the padding even if it reused the allocation.
@@ -327,12 +339,14 @@ mod tests {
             });
         }
         {
-            let _draw = enter(frame.clone(), 1, true);
+            let _draw = enter(frame.clone(), 1, true, 0);
             RENDERER.with_borrow(|r| assert_eq!(r.table.records[0].padding[0], 1));
         }
-        Arc::get_mut(&mut frame).unwrap().borders.segments.palette[0] = [23; 16];
+        let mut replacement = Arc::into_inner(frame).unwrap();
+        replacement.borders.segments.palette[0] = [23; 16];
+        let frame = Arc::new(replacement);
         {
-            let _draw = enter(frame.clone(), 2, true);
+            let _draw = enter(frame.clone(), 1, true, 0);
             reset();
             RENDERER.with_borrow(|r| assert!(r.table.matches_snapshot(&frame.borders.segments)));
         }

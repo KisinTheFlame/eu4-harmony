@@ -44,7 +44,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x12e0f25, "41 8b 45 28 ff c8 83 f8 01 77 10 49 8b 55 50 49 8b cf 48 8b 12", "modes one and two bind a shared index buffer").uses(&[MODE, INDICES]),
         Point::keep(0x12e143e, "43 8b 04 26 3b 85 18 02 00 00 74 2f 8b c8 45 33 c9 49 8b 45 38 4c 8d 04 c8", "first batch field selects its vertex buffer").uses(&[VERTICES]),
         Point::keep(0x12e1479, "49 8b 55 50 49 8b cf 48 8b 44 24 38 48 8b 14 c2", "index buffer selected by batch number").uses(&[INDICES]),
-        Point::keep(0x16d65d0, "48 85 c9 74 5b 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9", "vertex buffer wrapper and device object"),
         Point::keep(0x16d6fc0, "48 85 c9 74 5b 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9", "index buffer wrapper and device object"),
     ]
 }

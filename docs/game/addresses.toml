@@ -2168,8 +2168,13 @@
 "0x6e76fa" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x6e7729" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x6e7a50" = { kind = "function", name = "the ambient sound", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md", "game/interface/stream-locks.md"] }
-"0x6e80ee" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md"] }
-"0x6e84c0" = { kind = "function", notes = ["game/interface/stream-locks.md"] }
+"0x6e7ac2" = { kind = "code", name = "ambient viewer load", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e802c" = { kind = "code", name = "ambient sample geometry", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e8039" = { kind = "code", name = "ambient discovery test", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e8082" = { kind = "code", name = "ambient terrain lookup", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e80d1" = { kind = "code", name = "ambient winter test", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e80ee" = { kind = "code", name = "ambient volume settings", notes = ["game/interface/rendering-architecture.md"] }
+"0x6e84c0" = { kind = "function", notes = ["game/interface/rendering-architecture.md", "game/interface/stream-locks.md"] }
 "0x6e8a90" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/provinces/map-modes.md"] }
 "0x6e90f0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/scripts/game-console.md"] }
 "0x6e9210" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
@@ -2192,6 +2197,7 @@
 "0x6ebd10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x6ebf25" = { kind = "code", name = "draw a five-point outline", notes = ["game/interface/rendering-architecture.md"] }
 "0x6ec450" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/provinces/map-modes.md"] }
+"0x6ec4dc" = { kind = "code", name = "store the map mode option", notes = ["game/provinces/map-modes.md"] }
 "0x6ec57e" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x6ec652" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x6ec66c" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
@@ -3013,10 +3019,17 @@
 "0x821c64" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x821ff0" = { kind = "function", name = "map mode refresh", notes = ["game/day/time.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/provinces/map-modes.md"] }
 "0x82205c" = { kind = "code", name = "map mode", notes = ["game/provinces/map-modes.md"] }
+"0x8220cc" = { kind = "code", name = "map mode name level chosen", notes = ["game/provinces/map-modes.md"] }
+"0x8220d3" = { kind = "code", name = "graphical map for the new name level", notes = ["game/provinces/map-modes.md"] }
 "0x8221e6" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x8222ce" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x8222d0" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x8222f9" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
+"0x822300" = { kind = "code", name = "map modes panel for the new mode", notes = ["game/provinces/map-modes.md"] }
+"0x822307" = { kind = "code", name = "map modes panel check", notes = ["game/provinces/map-modes.md"] }
+"0x822330" = { kind = "code", name = "tutorial shortcut list selection", notes = ["game/provinces/map-modes.md"] }
+"0x822341" = { kind = "code", name = "map shortcut settings", notes = ["game/provinces/map-modes.md"] }
+"0x8223a4" = { kind = "code", name = "map mode refresh epilogue", notes = ["game/provinces/map-modes.md"] }
 "0x822580" = { kind = "function", notes = ["game/provinces/map-modes.md"] }
 "0x824810" = { kind = "function", name = "after in-game load", notes = ["game/interface/main-menu.md"] }
 "0x82493f" = { kind = "code", notes = ["game/day/time.md"] }
@@ -5559,7 +5572,9 @@
 "0xfd5460" = { kind = "function", name = "map label layer constructor", notes = ["game/interface/map-labels.md"] }
 "0xfd5530" = { kind = "function", notes = ["game/interface/map-labels.md"] }
 "0xfd5590" = { kind = "function", name = "allocate a rotated map label slot", notes = ["game/interface/map-labels.md"] }
+"0xfd561d" = { kind = "code", name = "straight label page renderer lookup", notes = ["game/interface/map-labels.md"] }
 "0xfd564a" = { kind = "code", notes = ["game/interface/map-labels.md"] }
+"0xfd564d" = { kind = "code", name = "straight label page initialization", notes = ["game/interface/map-labels.md"] }
 "0xfd5790" = { kind = "function", notes = ["game/interface/map-labels.md"] }
 "0xfd58b0" = { kind = "function", name = "fit grouped map labels", notes = ["game/interface/font-textures.md", "game/interface/frame-lifecycle.md", "game/interface/map-labels.md"] }
 "0xfd59eb" = { kind = "code", notes = ["game/interface/map-labels.md"] }
@@ -5569,16 +5584,20 @@
 "0xfd6bcf" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd6c3f" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd6c85" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0xfd6e48" = { kind = "code", name = "curved label upload renderer lookup", notes = ["game/interface/map-labels.md"] }
 "0xfd6e8f" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd6e95" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd6f50" = { kind = "function", name = "allocate a fitted map label slot", notes = ["game/interface/map-labels.md"] }
+"0xfd6fdd" = { kind = "code", name = "curved label page renderer lookup", notes = ["game/interface/map-labels.md"] }
 "0xfd700a" = { kind = "code", notes = ["game/interface/map-labels.md"] }
+"0xfd700d" = { kind = "code", name = "curved label page initialization", notes = ["game/interface/map-labels.md"] }
 "0xfd7140" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-labels.md"] }
 "0xfd71be" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd7200" = { kind = "function", name = "append rotated province and sea labels", notes = ["game/interface/font-textures.md", "game/interface/map-labels.md", "game/interface/unicode-text.md"] }
 "0xfd7342" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd7457" = { kind = "code", name = "straight map name scale", notes = ["game/interface/unicode-text.md"] }
 "0xfd74a7" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0xfd778e" = { kind = "code", name = "straight label upload renderer lookup", notes = ["game/interface/map-labels.md"] }
 "0xfd77dd" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd77e3" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd7880" = { kind = "function", name = "draw the active map label bank", notes = ["game/interface/map-drawing-reads.md", "game/interface/map-labels.md"] }
@@ -5596,6 +5615,7 @@
 "0xfd7fa7" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd80f0" = { kind = "function", name = "release both banks of a map label layer", notes = ["game/interface/map-labels.md"] }
 "0xfd811b" = { kind = "code", notes = ["game/interface/map-labels.md"] }
+"0xfd81fa" = { kind = "code", name = "label page release check", notes = ["game/interface/map-labels.md"] }
 "0xfd81ff" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0xfd8460" = { kind = "function", notes = ["game/interface/map-labels.md"] }
 "0xfd8570" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
@@ -5908,6 +5928,8 @@
 "0x10a8d3d" = { kind = "code", name = "update province records after the color transfer", notes = ["game/provinces/map-modes.md"] }
 "0x10a8d5d" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x10a9be0" = { kind = "function", name = "the map's names made", notes = ["game/countries/names.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md", "game/interface/timeline.md", "game/provinces/map-modes.md"] }
+"0x10a9d4e" = { kind = "code", name = "trade map selection for labels", notes = ["game/interface/map-labels.md"] }
+"0x10a9db0" = { kind = "code", name = "trade label selection branch", notes = ["game/interface/map-labels.md"] }
 "0x10ab97c" = { kind = "code", notes = ["game/countries/names.md"] }
 "0x10ac968" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10ad9f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -5981,7 +6003,9 @@
 "0x10b6dbd" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b6e52" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b6eff" = { kind = "code", notes = ["game/interface/minimap.md"] }
+"0x10b6f9e" = { kind = "code", name = "minimap bitmap data before scratch acquisition", notes = ["game/interface/minimap.md"] }
 "0x10b6fa6" = { kind = "code", notes = ["game/interface/minimap.md"] }
+"0x10b6fb4" = { kind = "code", name = "minimap scratch pointer saved", notes = ["game/interface/minimap.md"] }
 "0x10b6fc5" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b7166" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b71b8" = { kind = "code", notes = ["game/interface/minimap.md"] }
@@ -6004,6 +6028,7 @@
 "0x10b7ea0" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b7ea7" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b7ec8" = { kind = "code", notes = ["game/interface/minimap.md"] }
+"0x10b7ecd" = { kind = "code", name = "minimap redraw epilogue", notes = ["game/interface/minimap.md"] }
 "0x10b7fa0" = { kind = "function", name = "update the minimap outline", notes = ["game/interface/minimap.md"] }
 "0x10b8ad0" = { kind = "function", name = "handle a minimap left press", notes = ["game/interface/minimap.md"] }
 "0x10b9400" = { kind = "function", notes = ["game/interface/minimap.md"] }
@@ -6469,6 +6494,7 @@
 "0x1249274" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x124928f" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x1249820" = { kind = "function", notes = ["game/provinces/map-modes.md"] }
+"0x12498f0" = { kind = "function", name = "clear map shortcut highlights", notes = ["game/provinces/map-modes.md"] }
 "0x1250d80" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0x1253d80" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
 "0x1256720" = { kind = "function", notes = ["game/interface/search.md"] }
@@ -7057,7 +7083,11 @@
 "0x13b9e8e" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x13bd2f0" = { kind = "function", name = "strait vertex color", notes = ["game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md"] }
 "0x13bd3a0" = { kind = "function", name = "refresh strait vertices", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md"] }
+"0x13bd6bb" = { kind = "code", name = "completed strait vertices", notes = ["game/interface/map-vegetation.md"] }
+"0x13bd6c9" = { kind = "code", name = "get the graphics context for straits", notes = ["game/interface/map-vegetation.md"] }
 "0x13bd6f5" = { kind = "code", notes = ["game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md"] }
+"0x13bd6fb" = { kind = "code", name = "strait refresh epilogue", notes = ["game/interface/map-vegetation.md"] }
+"0x13bd706" = { kind = "code", name = "strait refresh tail call", notes = ["game/interface/map-vegetation.md"] }
 "0x13bd710" = { kind = "function", name = "generate strait geometry", notes = ["game/interface/map-vegetation.md"] }
 "0x13be043" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0x13be094" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
@@ -10064,7 +10094,7 @@
 "0x1fd11e8" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-name-shader.md"] }
 "0x1fd11f0" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-name-shader.md", "game/interface/rendering-architecture.md"] }
 "0x1fd11f8" = { kind = "data", name = "draw a screen line slot", notes = ["game/interface/rendering-architecture.md"] }
-"0x1fd1200" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
+"0x1fd1200" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1208" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1218" = { kind = "data", name = "create a shader constant buffer slot", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd1220" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
@@ -10078,8 +10108,8 @@
 "0x1fd12a0" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd12a8" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd12b0" = { kind = "data", notes = ["game/interface/rendering-architecture.md"] }
-"0x1fd12c0" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
-"0x1fd12c8" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
+"0x1fd12c0" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-vegetation.md", "game/interface/rendering-architecture.md"] }
+"0x1fd12c8" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-vegetation.md", "game/interface/rendering-architecture.md"] }
 "0x1fd12d0" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd12d8" = { kind = "data", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd12e0" = { kind = "data", notes = ["game/interface/rendering-architecture.md"] }

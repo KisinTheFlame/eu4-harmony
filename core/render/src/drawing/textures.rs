@@ -1,5 +1,5 @@
-//! Map texture lifetime on the graphics side. A slot retains the last full
-//! image and its destination. Frames share only the image. Updating a pair
+//! A producer retains the last full CPU image independently of the texture
+//! currently being drawn. Frames share only the image. Updating a pair
 //! counts as one submission, including retries after a partial device copy.
 use super::{colors, weather};
 use crate::d3d9::{
@@ -8,12 +8,15 @@ use crate::d3d9::{
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::Application;
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(super) const UPDATE_TEXTURE: usize = 0x1fd1378;
 pub(super) const TEXEL_BYTES: usize = 4;
+pub(super) const GRAPHICS: usize = 8;
+pub(super) const RENDERER: usize = 0x88;
 const TRANSFER_RESULT: usize = 0x16d7f06;
 const RELEASE_SURFACE: usize = 0x16d7f0e;
 const SURFACE: usize = 0x98;
@@ -54,6 +57,13 @@ impl Extent {
 pub(super) struct Texture(usize);
 
 impl Texture {
+    pub(super) fn resolve(m: &Memory, slot: usize, renderer: Renderer, size: Extent, pixels: &[u8]) -> Result<Self> {
+        if m.ptr(slot)? == 0 {
+            weather::create(m, slot, renderer, size, pixels)?;
+        }
+        Self::read(m, slot)
+    }
+
     pub(super) fn device(self, m: &Memory) -> Result<usize> {
         m.ptr(self.0)
     }
@@ -133,6 +143,7 @@ pub(super) trait Image: Sized + Eq {
     type Handles: Copy + Eq;
     const NAME: &'static str;
     fn handles(m: &Memory, layers: usize) -> Result<Self::Handles>;
+    fn resolve(&self, m: &Memory, layers: usize, renderer: Renderer) -> Result<Self::Handles>;
     fn read(m: &Memory, layers: usize) -> Result<Self>;
     fn upload(&self, handles: Self::Handles, upload: impl FnMut(Texture, Extent, &[u8]) -> Result<()>) -> Result<()>;
 }
@@ -164,15 +175,18 @@ impl<I: Image> Resident<I> {
     }
 }
 
-pub(super) struct Slot<I: Image>(Mutex<Option<Resident<I>>>);
+pub(super) struct Slot<I: Image> {
+    produced: Mutex<Option<Arc<I>>>,
+    resident: Mutex<Option<Resident<I>>>,
+}
 
 impl<I: Image> Slot<I> {
     pub(super) const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self { produced: Mutex::new(None), resident: Mutex::new(None) }
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Resident<I>>> {
-        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.resident.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(resident) = slot.as_mut() {
             resident.poll();
         }
@@ -180,7 +194,24 @@ impl<I: Image> Slot<I> {
     }
 
     pub(super) fn reset(&self) {
+        self.invalidate_pixels();
         *self.lock() = None;
+    }
+
+    // Native fills overwrite persistent CPU arrays. Multiple fills before a
+    // publication need only one copy, and dropping a build cannot lose it.
+    pub(super) fn invalidate_pixels(&self) {
+        *self.produced.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn pixels(&self, read: impl FnOnce() -> Result<I>) -> Result<Arc<I>> {
+        let mut produced = self.produced.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(image) = produced.as_ref() {
+            return Ok(image.clone());
+        }
+        let image = Arc::new(read()?);
+        *produced = Some(image.clone());
+        Ok(image)
     }
 
     fn pending(&self) -> bool {
@@ -188,7 +219,16 @@ impl<I: Image> Slot<I> {
     }
 
     pub(super) fn stage(&self, image: I, handles: I::Handles, renderer: Renderer) {
+        self.invalidate_pixels();
         *self.lock() = Some(Resident { image: Arc::new(image), handles, pending: Some(renderer), queued: Vec::new() });
+    }
+
+    fn adopt(&self, image: &Arc<I>, handles: I::Handles, renderer: Renderer) {
+        let mut current = self.lock();
+        if current.as_ref().is_some_and(|p| p.handles == handles && Arc::ptr_eq(&p.image, image)) {
+            return;
+        }
+        *current = Some(Resident { image: image.clone(), handles, pending: Some(renderer), queued: Vec::new() });
     }
 
     fn capture(&self, m: &Memory, layers: usize) -> Result<Arc<I>> {
@@ -245,6 +285,7 @@ impl<I: Image> Slot<I> {
     // A transition can drain deferred work without releasing the device.
     // Failed transfers survive that pause until retried or really retired.
     fn retire_uploaded(&self) {
+        self.invalidate_pixels();
         self.lock().take_if(|p| p.pending.is_none());
     }
 
@@ -265,14 +306,37 @@ pub(super) static WEATHER: Slot<weather::Image> = Slot::new();
 pub(super) struct Images {
     colors: Arc<colors::Image>,
     weather: Arc<weather::Image>,
+    produced: bool,
 }
 
 impl Images {
     pub(super) fn capture(m: &Memory, layers: usize) -> Result<Self> {
-        Ok(Self { colors: COLORS.capture(m, layers)?, weather: WEATHER.capture(m, layers)? })
+        if super::producing_layers() {
+            return Ok(Self {
+                colors: COLORS.pixels(|| colors::Image::read(m, layers))?,
+                weather: WEATHER.pixels(|| weather::Image::read(m, layers))?,
+                produced: true,
+            });
+        }
+        Ok(Self { colors: COLORS.capture(m, layers)?, weather: WEATHER.capture(m, layers)?, produced: false })
     }
 
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        if self.produced {
+            if !super::on_main() {
+                return Err("map textures require the main thread".into());
+            }
+            let map = m.ptr(m.ptr(m.at(super::APP))? + Application::MAP)?;
+            let layers = m.ptr(map + super::PDX_MAP)?;
+            let renderer = Renderer(m.ptr(m.ptr(layers + GRAPHICS)? + RENDERER)?);
+            if renderer.0 == 0 {
+                return Err("missing map renderer".into());
+            }
+            let colors = self.colors.resolve(m, layers, renderer)?;
+            let weather = self.weather.resolve(m, layers, renderer)?;
+            COLORS.adopt(&self.colors, colors, renderer);
+            WEATHER.adopt(&self.weather, weather, renderer);
+        }
         COLORS.submit(m, &self.colors)?;
         WEATHER.submit(m, &self.weather)
     }
@@ -312,6 +376,38 @@ replace_hook! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn producing_the_next_weather_pair_cannot_retire_the_pair_being_submitted() {
+        let slot = Slot::<weather::Image>::new();
+        let produce = || slot.pixels(|| Ok(weather::Image::default())).unwrap();
+        let first = produce();
+        assert!(slot.lock().is_none());
+        let handles = weather::Handles { fog: Texture(1), mud: Texture(2) };
+        let renderer = Renderer(4);
+        slot.adopt(&first, handles, renderer);
+        let mut copies = Vec::new();
+        slot.submit_with(&first, |_, target, _, _| {
+            copies.push(target);
+            if target == handles.fog {
+                slot.invalidate_pixels();
+                drop(produce());
+            }
+            Ok(Ticket::default())
+        })
+        .unwrap();
+        assert_eq!(copies, [handles.fog, handles.mud]);
+        let next = slot.pixels(|| panic!("copied the dropped build's pixels again")).unwrap();
+        assert!(!Arc::ptr_eq(&first, &next));
+        slot.adopt(&first, handles, renderer);
+        assert!(!slot.pending());
+        slot.adopt(&next, handles, renderer);
+        assert!(slot.pending());
+        slot.submit_with(&next, |_, _, _, _| Ok(Ticket::default())).unwrap();
+        assert!(!slot.pending());
+        slot.adopt(&next, weather::Handles { fog: Texture(3), ..handles }, renderer);
+        assert!(slot.pending());
+    }
 
     #[test]
     fn unwinding_the_surface_copy_reaches_the_minimap_caller() {

@@ -5,7 +5,7 @@
 //! A complete bitmap supersedes any number of edits between publications.
 mod layer;
 
-use super::{crossings, on_sim_work};
+use super::{crossings, on_sim, on_sim_work, panels, producing_layers};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
@@ -75,6 +75,7 @@ enum Status {
 #[derive(Default)]
 struct State {
     revision: u64,
+    adopted: u64,
     staged: Option<Update>,
     published: Option<Update>,
     status: Status,
@@ -83,15 +84,26 @@ struct State {
 
 impl State {
     fn retire(&mut self) {
-        *self = Self { revision: self.revision.wrapping_add(1), superseded: true, ..Self::default() };
+        let revision = self.revision.wrapping_add(1);
+        *self = Self { revision, adopted: revision, superseded: true, ..Self::default() };
     }
 
     fn capture(&mut self) -> Snapshot {
-        // Exclusive world access separates capture from a simulation edit and
-        // submission. A staged bitmap alone never invalidates an L1 reader.
+        self.capture_for(producing_layers())
+    }
+
+    fn capture_for(&mut self, ordered: bool) -> Snapshot {
+        // An in-progress publication need not reach the GUI. Until adoption,
+        // its bitmap must leave the previous revision and retry state usable.
         if let Some(update) = self.staged.take() {
+            if self.published.as_ref().is_some_and(|u| u.target != update.target) {
+                self.retire();
+            }
             self.revision = self.revision.wrapping_add(1);
             self.published = Some(update);
+        }
+        if !ordered && self.revision != self.adopted {
+            self.adopted = self.revision;
             self.status = Status::Ready;
         }
         self.superseded = false;
@@ -121,17 +133,22 @@ impl Slot {
         let stale = || "canal layer superseded".to_owned();
         let (target, bitmap) = {
             let mut state = self.lock();
-            if state.revision != frame.revision {
+            if !(state.adopted..=state.revision).contains(&frame.revision) {
                 return Err(stale());
             }
-            match state.status {
-                Status::Current => return Ok(()),
-                Status::Building => return Err("recursive canal rebuild".into()),
-                Status::Ready | Status::Retry => {}
+            if state.status == Status::Building {
+                return Err("recursive canal rebuild".into());
+            }
+            if frame.revision != state.adopted {
+                state.adopted = frame.revision;
+                state.status = Status::Ready;
+            }
+            if state.status == Status::Current {
+                return Ok(());
             }
             let update = state.published.as_ref().ok_or_else(stale)?;
             let target = update.target;
-            let bitmap = frame.bitmap.as_ref().filter(|b| Arc::ptr_eq(b, &update.bitmap)).ok_or_else(stale)?;
+            let bitmap = frame.bitmap.as_ref().ok_or_else(stale)?;
             state.status = Status::Building;
             (target, bitmap)
         };
@@ -140,7 +157,7 @@ impl Slot {
         // calls. A reentrant reset retires the layer even at the same address.
         let result = build(target, bitmap);
         let mut state = self.lock();
-        if state.revision != frame.revision {
+        if state.adopted != frame.revision {
             return Err(stale());
         }
         let result = result.and_then(|()| verify(target));
@@ -198,6 +215,13 @@ replace_hook! {
         if !from_changes && !is_canal(&m, ctx.rcx) {
             return Replace::Original;
         }
+        if producing_layers() || ((on_sim() || on_sim_work()) && panels::uses_ordered_inputs()) {
+            match Bitmap::capture(&m) {
+                Ok(bitmap) => SLOT.stage(Layer(ctx.rcx), bitmap),
+                Err(e) => log!("drawing: cannot stage canal bitmap: {e}"),
+            }
+            return Replace::Return;
+        }
         if on_sim_work() {
             // Return address, five saved registers and 0x40 bytes of locals.
             // Save initialization (0x790386) must still finish synchronously.
@@ -251,6 +275,36 @@ pub(in crate::drawing) mod tests {
     use super::*;
 
     const CANALS: Layer = Layer(1);
+
+    #[test]
+    fn simulation_capture_does_not_adopt_or_unblock_a_failed_layer() {
+        let slot = Slot::default();
+        slot.stage(CANALS, Bitmap::sample(1));
+        let first = slot.lock().capture_for(true);
+        assert!(slot.submit_with(&first, |_, _| Err("device unavailable".into()), |_| unreachable!()).is_err());
+        slot.stage(CANALS, Bitmap::sample(2));
+        let next = slot.lock().capture_for(true);
+        assert!(slot.lock().blocked(CANALS));
+        slot.submit_with(
+            &first,
+            |_, b| {
+                assert!(std::ptr::eq(b, first.bitmap.as_deref().unwrap()));
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        slot.submit_with(
+            &next,
+            |_, b| {
+                assert!(std::ptr::eq(b, next.bitmap.as_deref().unwrap()));
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(slot.submit_with(&first, |_, _| unreachable!(), |_| unreachable!()).is_err());
+    }
 
     pub(in crate::drawing) fn check_skipped_frame() {
         use crate::drawing::snapshot;

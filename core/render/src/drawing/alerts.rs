@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
-const TUTORIAL: usize = 0x7483;
+pub(super) const TUTORIAL: usize = 0x7483;
 const OVERLAY_WINDOW: usize = 0x38;
 const COUNT: usize = 0x72;
 const STRIDE: usize = 0xa8;

@@ -11,6 +11,31 @@ pub(super) struct WorldSnapshot {
     pub(super) arrows: arrows::Snapshot,
     pub(super) meshes: meshes::Snapshot,
     pub(super) routes: routes::Snapshot,
+    inline_layers: Arc<MapLayersSnapshot>,
+}
+
+/// Only the identity of the immutable allocation participates in publication equality.
+#[derive(Clone)]
+pub(super) struct PublishedLayers(Arc<MapLayersSnapshot>);
+
+impl std::fmt::Debug for PublishedLayers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PublishedLayers").field(&Arc::as_ptr(&self.0)).finish()
+    }
+}
+
+impl PartialEq for PublishedLayers {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PublishedLayers {}
+
+#[derive(Default)]
+pub(super) struct MapLayersSnapshot {
+    idler: usize,
+    device: Option<super::publication::DeviceGeneration>,
+    mode: super::deferred::PanelMode,
     pub(super) borders: borders::Snapshot,
     pub(super) map: map::Inputs,
     pub(super) straits: Arc<straits::Vertices>,
@@ -22,34 +47,109 @@ pub(super) struct WorldSnapshot {
     glyphs: glyphs::Snapshot,
 }
 
+thread_local! {
+    static PRODUCING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn producing_layers() -> bool {
+    PRODUCING.get()
+}
+
+/// Native mode changes can generate both names and colors synchronously.
+/// Keep the same staging scope for those calls and the scheduled passes.
+pub(super) fn produce<T>(f: impl FnOnce() -> T) -> T {
+    debug_assert!(super::on_sim() && super::sim_holds());
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRODUCING.set(self.0)
+        }
+    }
+    let _restore = Restore(PRODUCING.replace(true));
+    minimap::prepare(|| glyphs::prepare(f))
+}
+
+pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
+    produce(|| {
+        let app = m.ptr(m.at(APP))?;
+        let idler = m.ptr(app + Application::CURRENT_IDLER)?;
+        if super::idler_owners(m, idler).is_none() || m.ptr(app + Application::MAP)? == 0 || !super::sim_holds() {
+            return Err("no map for simulation capture".into());
+        }
+        super::deferred::produce_map(m);
+        super::prepare::frame(m, idler, &mut super::prepare::Completed::None)?;
+        let mut layers = Arc::<MapLayersSnapshot>::default();
+        let data = Arc::get_mut(&mut layers).unwrap();
+        data.capture(m, idler)?;
+        data.device = Some(super::WORLD_EXECUTOR.device_generation());
+        data.mode = super::deferred::PanelMode::read(m, idler)?;
+        Ok(PublishedLayers(layers))
+    })
+}
+
 impl WorldSnapshot {
-    pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+    pub(super) fn layers(&self, idler: usize) -> Result<Arc<MapLayersSnapshot>> {
+        if !super::panels::uses_ordered_inputs() {
+            return Ok(self.inline_layers.clone());
+        }
+        Self::published_layers(idler)
+    }
+
+    pub(super) fn published_layers(idler: usize) -> Result<Arc<MapLayersSnapshot>> {
+        let lease = super::WORLD_EXECUTOR.acquire().ok_or("no published map")?;
+        let published = lease.layers.as_ref().ok_or("missing map layers")?;
+        let layers = &published.0;
+        if lease.is_revoked() || layers.idler != idler || layers.device != Some(super::WORLD_EXECUTOR.device_generation()) {
+            return Err("retired map layers".into());
+        }
+        Ok(layers.clone())
+    }
+
+    pub(super) fn submit(&self, m: &Memory, idler: usize) -> Result<()> {
         if !self.meshes.current() {
             return Err("retired mesh bindings".into());
         }
-        self.images.submit(m)?;
-        straits::submit(m, &self.straits)?;
-        vegetation::submit(m, &self.vegetation)?;
-        self.canals.submit(m)?;
-        self.minimap.submit(m)?;
-        self.glyphs.submit(m)
+        self.layers(idler)?.submit(m)
     }
 
-    /// Repaint after a map callback must keep the scene captured by the
-    /// original native preparation, including its resource identity.
+    /// The scene still belongs to the main thread until its native lists move.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
         #[cfg(feature = "dev")]
         super::display_test::world_access("world capture");
-        let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-        let layers = m.ptr(map + PDX_MAP)?;
-        let state = self.map.capture(m, idler)?;
         self.arrows = arrows::snapshot()?;
         if !repaint {
+            let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
             self.meshes.capture(m, map)?;
             self.routes = routes::capture()?;
         } else if !self.meshes.current() {
             return Err("scene resources retired".into());
         }
+        if !super::panels::uses_ordered_inputs() {
+            Arc::get_mut(&mut self.inline_layers).ok_or("borrowed inline layers")?.capture(m, idler)?;
+        }
+        Ok(())
+    }
+}
+
+impl MapLayersSnapshot {
+    pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        self.images.submit(m)?;
+        straits::submit(m, &self.straits)?;
+        vegetation::submit(m, &self.vegetation)?;
+        self.canals.submit(m)?;
+        self.minimap.submit(m)?;
+        self.glyphs.submit(m)?;
+        if self.device.is_some() {
+            self.mode.adopt(m, self.idler)?;
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, m: &Memory, idler: usize) -> Result<()> {
+        self.idler = idler;
+        let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
+        let layers = m.ptr(map + PDX_MAP)?;
+        let state = self.map.capture(m, idler)?;
         self.images = textures::Images::capture(m, layers)?;
         self.straits = straits::capture(m, layers, state.show_borders)?;
         self.vegetation = vegetation::Snapshot::capture(m, layers)?;
@@ -136,6 +236,34 @@ pub(super) fn release_resources() {
     minimap::reset();
     glyphs::reset();
     names::invalidate();
+}
+
+#[test]
+fn a_display_pass_pins_its_layers_across_another_publication_at_the_same_revision() {
+    use super::publication::{Executor, SessionId, SimulationCompletion, SimulationWork, Viewer};
+    use eu4_harmony_core_world::Tag;
+
+    let world = Executor::new();
+    let context = world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+    let publish = || {
+        world.note_world_dirty(context.revision);
+        let task = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(mut capture) = task.work else { panic!("expected publication") };
+        let layers = PublishedLayers(Arc::default());
+        capture.build.buffer.layers = Some(layers.clone());
+        world.complete_simulation(task.token, SimulationCompletion { build: Some(capture.build), ..Default::default() });
+        layers
+    };
+    let first = publish();
+    world.test_sync_scene();
+    let pass = world.acquire().unwrap();
+    let next = publish();
+    assert_ne!(first, next);
+    assert_eq!(world.acquire().unwrap().layers.as_ref(), Some(&first));
+    drop(pass);
+    let current = world.acquire().unwrap();
+    assert_eq!(current.layers.as_ref(), Some(&next));
+    assert_eq!(current.root(), context.root());
 }
 
 #[test]

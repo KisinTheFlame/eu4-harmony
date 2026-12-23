@@ -5,9 +5,9 @@ use super::{glyphs, prepare::MAP_NAMES_LEVEL};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const LOCAL: usize = 0x4e8;
 const COUNTRY: usize = 0x590;
@@ -18,10 +18,12 @@ const BLEND: usize = 0x88;
 const JOB: usize = 0x90;
 const ATLAS: usize = 0x970;
 const RECORD: usize = 0x28;
-const GROUP: usize = 0x20;
+pub(super) const GROUP: usize = 0x20;
+const ENSURE: GameFunction<1> = GameFunction::at(0xfd7f00);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(ENSURE, "48 89 5c 24 08", "prepare map label indices and render states on the main thread", &ENSURE_RESOURCES),
         Point::replace_hook(0xfd58b0, "40 55 56 57 41 54 41 55", "retire the previous name draw lists before layout", &REBUILD),
         Point::mid_hook(0x10a5ac2, "8b 93 38 06 00 00", "select the name level used by the camera fade", &LEVEL).uses(&[MAP_NAMES_LEVEL]),
         Point::keep(0x10a5ac8, "85 d2 75 31", "test the name level"),
@@ -41,6 +43,28 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfd7e20, "0f bf 44 2e 26 44 8b cb 49 8b cf 8d 14 40 03 d2 44 8d 04 85 00 00 00 00", "glyph count and quad size"),
         Point::keep(0xfd7e43, "48 83 c6 28 49 83 ee 01", "advance one label").uses(&[RECORD]),
     ]
+}
+
+// Both layout entry points ensure the layer before allocating any pages.
+// The layout itself needs only the CPU vectors. Defer even the lazy first
+// creation of indices and render states until the main thread submits.
+replace_hook! {
+    ENSURE_RESOURCES(ctx) => {
+        if super::producing_layers() {
+            glyphs::defer_layer(ctx.rcx);
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
+pub(super) fn ensure(m: &Memory, layer: usize) -> Result<usize> {
+    ENSURE.call(m, [layer])?;
+    if m.ptr(layer)? == 0 || m.ptr(layer + STATE)? == 0 || m.ptr(layer + BLEND)? == 0 {
+        return Err("missing map label draw resources".into());
+    }
+    m.ptr(layer + BUFFERS)
 }
 
 #[repr(C)]
@@ -191,6 +215,9 @@ impl Binding {
         let mut buffers = Vec::with_capacity(bank.buffers.count);
         for group in 0..bank.buffers.count {
             let handle = m.ptr(bank.buffers.start + group * GROUP)?;
+            if handle == 0 {
+                return Err("map label page not submitted".into());
+            }
             buffers.push(Buffer { handle, ..Default::default() });
         }
         let headers = Box::new([Vector::new(&buffers), Vector::new(labels)]);
@@ -211,8 +238,30 @@ struct Resident {
     map: usize,
     banks: [Bank; 2],
     batch: Arc<Batch>,
+    bindings: OnceLock<Arc<Bindings>>,
+}
+
+struct Bindings {
     local: Binding,
     country: Binding,
+    _labels: Arc<Batch>,
+}
+
+impl Resident {
+    fn bind(&self, m: &Memory) -> Result<Arc<Bindings>> {
+        if let Some(bound) = self.bindings.get() {
+            return Ok(bound.clone());
+        }
+        // Submission may have filled empty pages or created the index
+        // buffer since layout. Read only the resource handles here.
+        let bind = |offset: usize, bank: Bank, labels: &[Label]| {
+            let layer = self.map + offset;
+            Binding::new(m, Bank { indices: m.ptr(layer)?, state: m.ptr(layer + STATE)?, blend: m.ptr(layer + BLEND)?, ..bank }, labels)
+        };
+        let local = bind(LOCAL, self.banks[0], &self.batch.local)?;
+        let country = bind(COUNTRY, self.banks[1], &self.batch.country)?;
+        Ok(self.bindings.get_or_init(|| Arc::new(Bindings { local, country, _labels: self.batch.clone() })).clone())
+    }
 }
 
 static CACHE: Mutex<Option<Arc<Resident>>> = Mutex::new(None);
@@ -244,16 +293,14 @@ pub(super) fn capture(m: &Memory, map: usize) -> Result<Snapshot> {
         return Ok(Snapshot { batch: view.batch.clone(), level });
     }
     let batch = Arc::new(Batch { local: banks[0].copy(m)?, country: banks[1].copy(m)? });
-    let local = Binding::new(m, banks[0], &batch.local)?;
-    let country = Binding::new(m, banks[1], &batch.country)?;
     #[cfg(feature = "dev")]
     log!("drawing: label banks captured, local {} country {} level {}", batch.local.len(), batch.country.len(), level);
-    *cache() = Some(Arc::new(Resident { map, banks, batch: batch.clone(), local, country }));
+    *cache() = Some(Arc::new(Resident { map, banks, batch: batch.clone(), bindings: OnceLock::new() }));
     Ok(Snapshot { batch, level })
 }
 
 struct Active {
-    view: Arc<Resident>,
+    view: Arc<Bindings>,
     level: u32,
 }
 
@@ -269,6 +316,7 @@ pub(super) fn activate(frame: &Snapshot) -> Result<impl Drop> {
         }
     }
     let view = cache().as_ref().filter(|v| Arc::ptr_eq(&v.batch, &frame.batch)).cloned().ok_or("retired name buffers")?;
+    let view = view.bind(&eu4_harmony_core_native::hooked_memory())?;
     let old = ACTIVE.replace(Some(Active { view, level: frame.level }));
     Ok(Restore(old, std::marker::PhantomData))
 }

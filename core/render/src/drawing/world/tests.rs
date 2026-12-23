@@ -178,6 +178,25 @@ fn manual_save_preserves_pending_input_and_device_generation() {
 }
 
 #[test]
+fn map_mode_changes_keep_their_order_and_publish_without_a_normal_lease() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let changes = [InputPayload::SetMapMode { mode: 12, arg: 1, force: 0 }, InputPayload::SetMapMode { mode: 1, arg: 0, force: 1 }];
+    for payload in &changes {
+        assert_eq!(payload.required_event_slots(), 1);
+        world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload.clone())).unwrap();
+    }
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
+    assert_eq!(task.inputs.iter().map(|i| &i.payload).collect::<Vec<_>>(), changes.iter().collect::<Vec<_>>());
+    assert_eq!(task.build.as_ref().unwrap().root(), ctx.root());
+    let reports = task.inputs.into_iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
+    assert_eq!(world.acquire().unwrap().root(), ctx.root());
+    assert_eq!(world.take_events().events().len(), 2);
+}
+
+#[test]
 fn game_console_output_and_receipt_survive_a_change_of_viewer() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();

@@ -31,7 +31,7 @@
 //! the reserved region with `VirtualFree(MEM_RELEASE)` and zeroes `[app+0x340]`
 //! so the native destructor never passes it to `operator delete`.
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::application::{SCRATCH_ALLOC, SCRATCH_BYTES as TOTAL_SIZE};
+use eu4_harmony_core_native::objects::application::{MINIMAP_ACQUIRE, MINIMAP_AFTER_ACQUIRE, SCRATCH_ALLOC, SCRATCH_BYTES as TOTAL_SIZE};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::Cell;
@@ -71,8 +71,6 @@ const RELOAD_TEXTURE_BAILOUT: usize = 0x16c44b1;
 /// `render::drawing::deferred`): acquires the 140 MiB scratch region at `+0x330`
 /// load and releases right after both texture-upload paths converge (`0x10b7ea7`,
 /// immediately after `deferred.rs`'s `0x10b7ea0` resume target).
-const MINIMAP_ACQUIRE: usize = 0x10b6fa6;
-const MINIMAP_AFTER_ACQUIRE: usize = 0x10b6fb4;
 const MINIMAP_RELEASE: usize = 0x10b7ea7;
 const MINIMAP_AFTER_RELEASE: usize = 0x10b7eae;
 
@@ -181,7 +179,6 @@ fn points() -> Vec<Point> {
             "minimap redraw commits 140 MiB scratch before writing pixels",
             &MINIMAP_ACQUIRE_HOOK,
         ),
-        Point::keep(MINIMAP_AFTER_ACQUIRE, "4c 89 7c 24 70 49 81 c4 20 02 00 00", "minimap redraw continues after scratch commit"),
         Point::mid_hook(MINIMAP_RELEASE, "48 8b 8f e8 01 00 00", "minimap redraw decommits 140 MiB scratch after texture upload", &MINIMAP_RELEASE_HOOK),
         Point::keep(MINIMAP_AFTER_RELEASE, "e8 cd 76 42 00 48 85 c0 74 15", "minimap redraw continues after scratch decommit"),
         Point::mid_hook(
