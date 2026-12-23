@@ -26,6 +26,7 @@ pub(super) const CREATE_ENTITY: usize = 0x14fa340;
 pub(super) const DESTROY_ENTITY: usize = 0x14f0c90;
 pub(super) const SHOW_ENTITY: usize = 0x14fc550;
 pub(super) const SET_TRANSFORM: usize = 0x14fb200;
+pub(super) const UPDATE_WORLD_TRANSFORM: usize = 0x14f2f70;
 pub(super) const ANIMATION_NAME: usize = 0x158b590;
 pub(super) const PLAY_ANIMATION: usize = 0x14fbc80;
 pub(super) const BATTLE_PHASE: usize = 0x14c7010;
@@ -169,6 +170,11 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
         Point::keep(DESTROY_ENTITY, "48 89 4c 24 08 53 55 56 57 41 54 41 55", "Destroy entity"),
         Point::keep(SHOW_ENTITY, "48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20", "Set entity visibility"),
         Point::keep(SET_TRANSFORM, "40 55 53 56 57 48 8d ac 24 78 ff ff ff", "Set entity transform"),
+        Point::keep(
+            UPDATE_WORLD_TRANSFORM,
+            "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57",
+            "Update entity and child attachment transforms",
+        ),
         Point::keep(ANIMATION_NAME, "40 53 48 83 ec 40 66 0f 6f 05 f2 66 83 00", "Resolve animation name"),
         Point::keep(PLAY_ANIMATION, "40 53 48 83 ec 20 48 8b 01 4c 8b da", "Play an entity animation"),
         Point::keep(BATTLE_PHASE, "40 53 48 83 ec 20 48 8b da e8 92 01 00 00", "Read combat animation phase"),

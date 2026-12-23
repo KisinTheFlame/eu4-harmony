@@ -19,7 +19,7 @@ use panels::{
 };
 use std::collections::VecDeque;
 
-const POPUP_DELETE: usize = 0x8c22a0;
+pub(super) const POPUP_DELETE: usize = 0x8c22a0;
 pub(in crate::drawing) const AGREE_METHOD: usize = 0x8cc310;
 const DECLINE_METHOD: usize = 0x838b20;
 const AGREE_ACTION: usize = 0x170;
@@ -329,7 +329,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     let mut old = BUTTONS.take();
     let mut next = Buttons::new();
     let w = WidgetPass::new(m, valid);
-    for dialog in idler.open_dialogs().read(m, 1024)? {
+    for dialog in super::open_popup_dialogs(m, idler)? {
         if dialog.vslot(m, 0)? != m.at(POPUP_DELETE) {
             continue;
         }
@@ -352,7 +352,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
                 let action = local_actions::register(host, id, move |m, current| {
                     if active()
                         && current.addr() == idler.addr()
-                        && idler.open_dialogs().read(m, 1024)?.contains(&dialog)
+                        && super::open_popup_dialogs(m, idler)?.contains(&dialog)
                         && dialog.window(m)? == Some(window)
                         && can_dismiss(m, dialog, decline)?
                     {

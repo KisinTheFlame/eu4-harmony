@@ -599,7 +599,21 @@ impl PresentationSubs for LiveSubs<'_> {
                 true
             }
         };
-        tooltip_moved || slides_moved
+        let mut changed = false;
+        if panels::uses_ordered_inputs() && super::drawing_on() {
+            if let Ok(manager) = self.m.ptr(idler.addr() + super::InGameIdler::MESSAGE_ICON_HOLDER) {
+                if manager != 0 && self.m.ptr(idler.addr() + 0x12e0).is_ok_and(|p| p == 0 || self.m.u8(p + 0xbd) == Ok(0)) {
+                    if let Err(e) = super::alerts::STEP.call(self.m, [manager]) {
+                        log_once!("drawing: offer animation failed: {e}");
+                    }
+                }
+            }
+            changed = panels::dialogs::reap_done_popups(self.m, idler).unwrap_or_else(|e| {
+                log_once!("drawing: popup removal failed: {e}");
+                true
+            });
+        }
+        changed || tooltip_moved || slides_moved
     }
 
     fn draw_prepared_native(&mut self, lease: &Frame, length: f32, is_l1: bool) -> Result<()> {

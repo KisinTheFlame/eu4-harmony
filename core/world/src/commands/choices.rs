@@ -126,12 +126,9 @@ impl EventClaim {
         self.observe_choice(|| {
             let storage = CommandStorage::allocate(m, COMMAND_SIZE).map_err(|e| e.message)?;
             let raw = MAKE_OPTION.call(m, [storage.raw, event.addr(), scope, option.0 as usize, key.pending.get() as u32 as usize])?;
-            let mut command = storage.constructed(raw).map_err(|e| e.message)?;
-            let result = super::tracking::SESSION_POST_RAW.call(m, [session.addr(), raw])?;
-            if result as u8 != 0 {
-                command.raw = 0;
-            }
-            Ok(result)
+            let command = storage.constructed(raw).map_err(|e| e.message)?;
+            super::tracking::choice_constructed(key.pending, Some(command.raw));
+            command.post_untracked(session)
         })
     }
 
@@ -515,5 +512,23 @@ mod tests {
             assert_eq!(AUTOMATIC.load(Ordering::SeqCst), index as usize);
         }
         assert_eq!(DESTROYED.load(Ordering::SeqCst), before + 2);
+
+        // An accepted pending choice records the constructed command before
+        // session admission so observe_event_choice sees the local push.
+        extern "C" fn accept(session: usize, raw: usize) -> usize {
+            assert!(super::super::tracking::simulate_local_push(session, raw));
+            unsafe { drop(Box::from_raw(raw as *mut [usize; COMMAND_SIZE / 8])) };
+            1
+        }
+        let handler = Object::new(0x130).u64(0, super::super::tracking::LOCAL_HANDLER_VTABLE as u64);
+        let accepted_session = Object::new(0x60).u64(0x58, handler.at() as u64);
+        image.function(super::super::tracking::SESSION_POST_RAW.rva(), accept as *const ());
+        record.set(PendingEvent::DEADLINE, &7i32.to_le_bytes());
+        EventClaim::reserve(ctx.world, QuestionId::new(22))
+            .unwrap()
+            .choose_pending(m, GameSession::from_addr(accepted_session.at()).unwrap(), PendingEvent::from_addr(record.at()).unwrap(), EventOptionIndex(1))
+            .unwrap();
+        assert!(EventClaim::reserve(ctx.world, QuestionId::new(22)).is_none());
+        clear_event_claims();
     }
 }

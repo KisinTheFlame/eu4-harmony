@@ -215,7 +215,7 @@ pub mod tag {
 }
 
 /// Country tag as stored by the game (see [`tag`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Tag(pub u64);
 impl Tag {
     pub fn index(self) -> i16 {

@@ -39,10 +39,10 @@ pub(super) fn points() -> Vec<Point> {
 
 const STRIP: usize = 0x1198;
 const KIND: usize = 0x10;
-const AGE_CLASS: usize = 0x1d24e30;
+pub(super) const AGE_CLASS: usize = 0x1d24e30;
 const AGE_ROOT: usize = 0x30;
 const AGE_POINTER: usize = 0x48;
-const DISMISS: usize = 0x38;
+pub(super) const DISMISS: usize = 0x38;
 const HRE_INCIDENTS: usize = 0x498;
 const HRE_INCIDENTS_ROOT: usize = 0x178;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

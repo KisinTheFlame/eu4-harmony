@@ -349,6 +349,14 @@ impl Drop for CommandStorage<'_> {
 }
 
 impl<'m> NativeCommand<'m> {
+    pub(crate) fn post_untracked(mut self, session: GameSession) -> eu4_harmony_core_base::Result<usize> {
+        let result = SESSION_POST_RAW.call(self.m, [session.addr(), self.raw])?;
+        if result as u8 != 0 {
+            self.relinquish();
+        }
+        Ok(result)
+    }
+
     pub fn ai_preferences(m: &'m Memory, actor: Tag, preferences: &[u8; 0x54]) -> GResult<Self> {
         let storage = CommandStorage::allocate(m, 0xb0)?;
         let cmd = GameFunction::<3>::at(0x2af6f0).call(m, [storage.raw, actor.0 as usize, preferences.as_ptr() as usize])?;
@@ -735,7 +743,7 @@ pub(super) fn after_make_option(call: &mut Call) {
     }
 }
 
-fn choice_constructed(pending: QuestionId, original: Option<usize>) {
+pub(super) fn choice_constructed(pending: QuestionId, original: Option<usize>) {
     if let Some(mut choice) = CHOICE.get() {
         if choice.pending == pending {
             choice.original = original.filter(|&cmd| cmd != 0);
@@ -1155,7 +1163,7 @@ pub fn simulate_local_transfer(session: usize) {
     with_tracker(|tracker| tracker.pending_handler_pushes.remove(&handler));
 }
 
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub fn simulate_local_push(session: usize, cmd: usize) -> bool {
     let handler = (Memory { base: 0 }).ptr(session + SESSION_HANDLER).unwrap();
     if enter_local_post(&Memory { base: 0 }, handler, cmd) {

@@ -112,7 +112,7 @@ impl Registry {
         self.0.lock().unwrap().iter().any(|e| e.question.owner == key && e.question.identity == identity)
     }
 
-    fn retire(&self, host: HostWindowId) {
+    pub(in crate::drawing) fn retire(&self, host: HostWindowId) {
         self.0.lock().unwrap().retain(|e| e.host != Some(host));
     }
 
@@ -162,6 +162,24 @@ pub fn retire_question(id: QuestionId) {
         actions::mark_question_retired(key.incarnation, id);
         crate::drawing::wake_main_loop();
     }
+}
+
+pub(in crate::drawing) fn retire_hosted(host: HostWindowId) {
+    OPEN.retire(host);
+}
+
+pub(in crate::drawing) fn register_hosted(m: &Memory, host: HostWindowId, event: usize, scope: usize, pending: QuestionId, first: EventOptionIndex) {
+    if ACTIVE_QUEUED_EVENT.get().is_some_and(|active| active.at == host.addr()) {
+        return;
+    }
+    let Some(key) = owner() else { return };
+    let Ok(from_scope) = m.ptr(scope + scope::FROM) else { return };
+    let Ok(identity) = identity(m, event, from_scope) else { return };
+    let mut entries = OPEN.0.lock().unwrap();
+    if entries.iter().any(|e| e.host == Some(host)) || entries.len() >= MAX_OPEN {
+        return;
+    }
+    entries.push(Entry { question: Arc::new(Question { owner: key, identity, pending, first }), host: Some(host) });
 }
 
 pub(super) fn clear() {

@@ -12,6 +12,7 @@ const UNREGISTER: GameFunction<2> = GameFunction::at(0x14e0fa0);
 const OWNED_NAME: usize = 8;
 const NAME: usize = 0x1fd66c8;
 const TABLE: usize = 0x1d253f8;
+pub(in crate::drawing) const POPUP_VTABLE: usize = 0x1d25410;
 const POPUP: usize = 0x28;
 const AGE: usize = 0x30;
 const IDLER: usize = 0x48;
@@ -196,7 +197,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xded12f, "49 89 45 38", "Store the new age window root"),
         Point::keep(0x771a2c, "48 8d 05 c5 39 5b 01 48 89 06", "Age window table").uses(&[TABLE]),
         Point::keep(0x771a36, "48 8d 05 d3 39 5b 01 48 89 46 28 4c 89 7e 30 c6 46 40 00 48 89 5e 48", "Age window fields").uses(&[POPUP, AGE, IDLER]),
-        Point::method(0x1d25410, 0, 0xdee048, "Release a built age window"),
+        Point::method(POPUP_VTABLE, 0, 0xdee048, "Release a built age window"),
         Point::keep(0xdee048, "48 83 e9 28 e9 ef ef ff ff", "Age window base adjustment"),
         Point::keep(0xded069, "48 8b 49 38 48 8b 01 ff 90 30 01 00 00", "Age window requires a constructed root"),
         Point::mid_hook(0x771b96, "48 8b ce e8 52 b5 67 00 90 48 8d 56 28 49 8b ce e8 35 af f7 ff", "Queue the new age", &NEW_AGE),

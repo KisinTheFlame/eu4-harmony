@@ -87,6 +87,7 @@ struct Answers {
     pending: QuestionId,
     actor: Tag,
     retired: bool,
+    first_option: Option<EventOptionIndex>,
     buttons: BTreeMap<DisplayedObjectId, Receiver>,
 }
 
@@ -245,7 +246,8 @@ fn construct(call: &mut Call) {
 
 fn constructed(call: &mut Call) {
     let address = HostWindowId::from_addr(call.arg(0));
-    if call.result() != Some(address.addr()) || EventWindow::from_addr(address.addr()).is_none_or(|w| w.open(&call.memory()) != Ok(true)) {
+    let m = call.memory();
+    if call.result() != Some(address.addr()) || EventWindow::from_addr(address.addr()).is_none_or(|w| w.open(&m) != Ok(true)) {
         if call.state() != 0 {
             HOLDS.lock().unwrap().abort(address);
         }
@@ -254,19 +256,27 @@ fn constructed(call: &mut Call) {
         // A question without visible options has no button to bind. It
         // still owns a pause and must close on automatic retirement.
         let pending = QuestionId::new(call.arg(4) as i32);
-        if pending.get() <= 0 {
-            return;
+        let mut first = EventOptionIndex(u32::MAX);
+        if let Some(root) = panels::ordered_root() {
+            let mut windows = WINDOWS.lock().unwrap();
+            if let Some(answers) = windows.get(&address) {
+                first = answers.first_option.unwrap_or(EventOptionIndex(u32::MAX));
+            } else if pending.get() > 0 && windows.len() < MAX_WINDOWS {
+                windows.insert(
+                    address,
+                    Answers {
+                        window_lifetime: world_executor().next_binding_lifetime(),
+                        pending,
+                        actor: root.viewer.seen_as(),
+                        retired: is_question_retired(root.incarnation, pending),
+                        first_option: None,
+                        buttons: BTreeMap::new(),
+                    },
+                );
+            }
         }
-        let Some(root) = panels::ordered_root() else { return };
-        let mut windows = WINDOWS.lock().unwrap();
-        if windows.len() < MAX_WINDOWS {
-            windows.entry(address).or_insert_with(|| Answers {
-                window_lifetime: world_executor().next_binding_lifetime(),
-                pending,
-                actor: root.viewer.seen_as(),
-                retired: is_question_retired(root.incarnation, pending),
-                buttons: BTreeMap::new(),
-            });
+        if let Some(window) = EventWindow::from_addr(address.addr()) {
+            crate::drawing::gui_queue::events::register_hosted(&m, address, call.arg(2), window.scope_addr(), pending, first);
         }
     }
 }
@@ -394,12 +404,15 @@ pub(super) fn reset() {
 
 fn retire(call: &mut Call) {
     if let Some(answers) = WINDOWS.lock().unwrap().get_mut(&HostWindowId::from_addr(call.arg(0))) {
+        answers.first_option = None;
         answers.buttons.clear();
     }
 }
 
 fn closed(call: &mut Call) {
-    HOLDS.lock().unwrap().close(HostWindowId::from_addr(call.arg(0)));
+    let host = HostWindowId::from_addr(call.arg(0));
+    HOLDS.lock().unwrap().close(host);
+    crate::drawing::gui_queue::events::retire_hosted(host);
 }
 
 fn destroy(call: &mut Call) {
@@ -456,14 +469,21 @@ fn bind(m: &Memory, address: HostWindowId, button: DisplayedObjectId, option: u3
         return Ok(());
     }
     let is_retired = is_question_retired(root.incarnation, pending_id);
-    let fresh =
-        || Answers { window_lifetime: world_executor().next_binding_lifetime(), pending: pending_id, actor, retired: is_retired, buttons: BTreeMap::new() };
+    let fresh = || Answers {
+        window_lifetime: world_executor().next_binding_lifetime(),
+        pending: pending_id,
+        actor,
+        retired: is_retired,
+        first_option: None,
+        buttons: BTreeMap::new(),
+    };
     let answers = windows.entry(address).or_insert_with(fresh);
     if answers.pending != pending_id || answers.actor != actor {
         *answers = fresh();
     }
     answers.retired |= is_retired;
     if answers.buttons.len() < MAX_OPTIONS as usize {
+        answers.first_option.get_or_insert(EventOptionIndex(option));
         let action = BoundAction::new(Target::EventOption {
             binding,
             window_lifetime: answers.window_lifetime,

@@ -29,7 +29,7 @@ pub const HIDE_WINDOW: GameFunction<2> = GameFunction::at(0xe0cf80);
 pub const SET_ICON: GameFunction<6> = GameFunction::at(0xe0cfb0);
 pub const SET_BANNER: GameFunction<4> = GameFunction::at(0xe0d180);
 pub const REBUILD_TOOLTIP: GameFunction<2> = GameFunction::at(0xe02260);
-const UPDATE: GameFunction<1> = GameFunction::at(0xdf5860);
+pub const UPDATE: GameFunction<1> = GameFunction::at(0xdf5860);
 const MAX_TARGETS: usize = 16384;
 const MAX_BYTES: usize = 1 << 20;
 

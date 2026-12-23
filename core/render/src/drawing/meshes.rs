@@ -4,6 +4,7 @@
 mod markers;
 pub(super) use markers::{CAPITAL_HEIGHT, DETAIL_RANGE};
 pub(super) use rings::LOOKUP as MESH_TYPE;
+pub(in crate::drawing) use scene::MESH_CLASS;
 pub(in crate::drawing) mod picking;
 pub(super) mod projection;
 mod records;
@@ -223,7 +224,7 @@ pub(super) fn activate(
     };
     let views = projection::views(m, m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::CAMERA)?)?;
     projected.select(&bound, &views, &rings::selected(selected, units))?;
-    if is_l1 {
+    if is_l1 || super::panels::uses_ordered_inputs() {
         animations::advance_visible(
             m,
             bound.objects.iter().zip(&projected.visible).filter_map(|(object, &visible)| (object.animation != 0).then_some((object.animation, visible))),

@@ -1367,6 +1367,7 @@ pub fn wake_main_loop() {
 }
 
 pub use gui_queue::events::{open_questions, retire_question, unhosted_questions};
+pub use gui_queue::offers::{retire_staged_offer, staged_offers};
 
 pub fn can_access_world_here() -> bool {
     if !on_main() && !on_sim() {

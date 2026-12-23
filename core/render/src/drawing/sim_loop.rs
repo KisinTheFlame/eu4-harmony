@@ -628,6 +628,7 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
     if let Some(session) = current_sp_session() {
         if WORLD_EXECUTOR.active_context().is_some() {
             super::gui_queue::events::flush_pending_reopen(m, session.world);
+            super::gui_queue::offers::flush_and_poll(m, session.world, session.session);
         }
     }
     super::gui_queue::stored::drain();
@@ -670,6 +671,11 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
     };
     if collecting {
         completion.writebacks = take_writebacks();
+    }
+    if let Some(session) = current_sp_session() {
+        if WORLD_EXECUTOR.active_context().is_some() {
+            super::gui_queue::offers::flush_and_poll(m, session.world, session.session);
+        }
     }
     completion
 }

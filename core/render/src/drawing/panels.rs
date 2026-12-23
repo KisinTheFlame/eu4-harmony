@@ -16,7 +16,7 @@ pub mod local_actions;
 pub(super) mod map_prompts;
 pub(super) mod outliner;
 pub mod page_demand;
-mod pass;
+pub(super) mod pass;
 mod projection;
 mod scene;
 pub mod scripted;

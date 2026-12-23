@@ -20,7 +20,7 @@ use std::{
     },
 };
 
-mod age;
+pub(in crate::drawing) mod age;
 mod combat;
 mod controls;
 pub(super) mod edits;
@@ -28,6 +28,7 @@ pub(super) mod effects;
 mod evaluate;
 pub(super) mod events;
 pub(super) mod messages;
+pub(super) mod offers;
 mod repayment;
 pub(super) mod settings;
 mod shields;
@@ -68,6 +69,9 @@ impl<T> Queue<T> {
     }
 }
 enum Item {
+    DiplomacyOffer(Box<offers::QueuedOffer>),
+    RetireOffer(eu4_harmony_core_world::domain::dialogs::OfferId),
+    ClearOffers,
     Event(events::Window),
     Dispatch(Box<messages::DispatchedMessage>),
     SaveError(u32),
@@ -100,6 +104,7 @@ pub(super) fn clear() {
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
     drop(retired);
+    offers::clear();
     events::clear();
     controls::clear();
     edits::clear();
@@ -132,6 +137,9 @@ pub(super) fn drain(m: &Memory, idler: usize) {
             return;
         }
         let result = match item {
+            Item::DiplomacyOffer(offer) => offer.show(m, idler),
+            Item::ClearOffers => offers::clear_icons(m, idler),
+            Item::RetireOffer(id) => offers::dismiss(m, idler, id),
             Item::PostSave(interface) => {
                 if interface == idler {
                     deferred::finish_save(m, idler, || owner() == Some(key));
@@ -154,6 +162,7 @@ pub(super) fn drain(m: &Memory, idler: usize) {
     });
     if changed {
         panels::scene_changed();
+        panels::pass::invalidate_projection();
     }
 }
 
@@ -336,6 +345,7 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(edits::points());
     points.extend(combat::points());
     points.extend(age::points());
+    points.extend(offers::points());
     points.extend(repayment::points());
     points.extend(shields::points());
     points

@@ -14,11 +14,11 @@ use eu4_harmony_core_world::{
     Tag,
 };
 
-const BASE: GameFunction<3> = GameFunction::at(0x1066320);
-const TITLE: GameFunction<2> = GameFunction::at(0x10a0a70);
-const BODY: GameFunction<2> = GameFunction::at(0x10a0b40);
-const AGREE: GameFunction<3> = GameFunction::at(0x10a29e0);
-const DECLINE: GameFunction<3> = GameFunction::at(0x10a2a80);
+pub(super) const BASE: GameFunction<3> = GameFunction::at(0x1066320);
+pub(super) const TITLE: GameFunction<2> = GameFunction::at(0x10a0a70);
+pub(super) const BODY: GameFunction<2> = GameFunction::at(0x10a0b40);
+pub(super) const AGREE: GameFunction<3> = GameFunction::at(0x10a29e0);
+pub(super) const DECLINE: GameFunction<3> = GameFunction::at(0x10a2a80);
 const INFLATION: usize = 0x233e178;
 const KIND: usize = 0x28;
 const NUMBER: usize = 0x60;

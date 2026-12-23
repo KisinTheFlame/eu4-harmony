@@ -113,7 +113,7 @@ pub(super) fn projection_ready(idler: usize) -> bool {
 }
 
 /// Force the next GUI pass to reproject after navigation or device resource loss.
-pub(super) fn invalidate_projection() {
+pub(in crate::drawing) fn invalidate_projection() {
     LAST_PROJECTED_SEQ.set(None);
 }
 

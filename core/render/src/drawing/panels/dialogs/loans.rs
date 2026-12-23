@@ -123,7 +123,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
             }
         }
     }
-    for window in idler.open_dialogs().read(m, 1024)? {
+    for window in super::open_popup_dialogs(m, idler)? {
         collect(window, None)?;
     }
     if windows.is_empty() {
@@ -194,7 +194,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
                     if !active()
                         || current.addr() != idler.addr()
                         || !panels::ordered_root().is_some_and(|r| r.same_context(&root))
-                        || !idler.open_dialogs().read(m, 1024)?.contains(&window)
+                        || !super::open_popup_dialogs(m, idler)?.contains(&window)
                         || window.window(m)? != Some(gui)
                         || gui.dead(m)?
                     {

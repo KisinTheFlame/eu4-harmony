@@ -22,6 +22,12 @@ const DECREASED: usize = 0xeebd89;
 const SEND: usize = 0xedfa40;
 const CALL: usize = 0xeebc10;
 
+pub(super) fn is_managed_dialog(m: &Memory, dialog: GuiDialog) -> bool {
+    dialog
+        .vslot(m, GuiDialog::ACCEPT)
+        .is_ok_and(|a| claims::accepts(m, a) || a == m.at(CALL) || a == m.at(SEND) || choices::special(m, a) || countries::war_choice(m, a))
+}
+
 fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Action>> {
     let accept = dialog.vslot(m, GuiDialog::ACCEPT)?;
     if claims::accepts(m, accept) {

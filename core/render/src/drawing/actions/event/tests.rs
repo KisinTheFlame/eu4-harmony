@@ -679,3 +679,25 @@ fn deferring_native_pause_removal_keeps_active_revision_until_simulation_flushes
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
     clear_deferred_native_removals();
 }
+
+#[test]
+fn directly_constructed_ordered_event_window_registers_in_open_questions_until_closed() {
+    use crate::drawing::gui_queue::{self, events as queued_events};
+    use eu4_harmony_core_native::{hooks::HookFrame, objects::world::scope};
+    let _guard = panels::test_publication_lock();
+    gui_queue::clear();
+    let image = setup();
+    let m = image.memory();
+    let from_scope = Object::new(scope::OVERRIDE_VALID + 8).u8(scope::OVERRIDE_VALID, 0).u64(scope::COUNTRY, PLAYER.0);
+    let window = window(m).u64(EventWindow::SCOPE + scope::FROM, from_scope.at() as u64);
+    let event_addr = m.ptr(window.at() + EventWindow::EVENT).unwrap();
+    let address = HostWindowId::from_addr(window.at());
+    bind(m, address, DisplayedObjectId::from_addr(500), 2).unwrap();
+    let mut frame = HookFrame::new(&[window.at(), 0, event_addr, window.at() + EventWindow::SCOPE, 11]).returned(window.at());
+    constructed(&mut Call::new(&mut frame, *m));
+    assert_eq!(queued_events::open_questions(), [QuestionId::new(11)]);
+    assert!(queued_events::unhosted_questions().is_empty());
+    closed(&mut Call::new(&mut HookFrame::new(&[window.at()]), *m));
+    assert!(queued_events::open_questions().is_empty());
+    gui_queue::clear();
+}

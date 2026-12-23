@@ -123,6 +123,64 @@ fn create(m: &Memory, desc: Address) -> Result<usize> {
     }
     Ok(entity)
 }
+const IDENTITY_4X4: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+const ENTITY_MESH: usize = 0x10;
+const ENTITY_CHILDREN: [usize; 2] = [0xa8, 0xc0];
+const MESH_SKELETON: usize = 0x58;
+const ANIM_SKELETON_DEF: usize = 0x08;
+const ANIM_LOCAL_BONES: usize = 0x10;
+const ANIM_SKINNING_BONES: usize = 0x18;
+const ANIM_POSE_VISIBLE: usize = 0x20;
+const ANIM_ACTIVE_CLIP: usize = 0x48;
+const MAX_POSE_BONES: usize = 256;
+const MAX_ENTITY_DEPTH: usize = 16;
+
+fn refresh_pose(m: &Memory, entity: usize) -> Result<()> {
+    refresh_pose_tree(m, entity, 0)
+}
+
+fn refresh_pose_tree(m: &Memory, entity: usize, depth: usize) -> Result<()> {
+    if entity == 0 || depth >= MAX_ENTITY_DEPTH {
+        return Ok(());
+    }
+    let mesh = m.ptr(entity + ENTITY_MESH)?;
+    if mesh != 0 && m.ptr(mesh)? == m.at(meshes::MESH_CLASS) {
+        let anim = m.ptr(mesh + MESH_SKELETON)?;
+        if anim != 0 {
+            if m.ptr(anim + ANIM_ACTIVE_CLIP)? != 0 {
+                let latch = anim + ANIM_POSE_VISIBLE;
+                let old = m.u8(latch)?;
+                if old == 0 {
+                    m.write(latch, &[1])?;
+                }
+                let result = GameFunction::at(crate::drawing::crossings::ANIM_UPDATED_NOW).call(m, [anim]);
+                if old == 0 {
+                    let _ = m.write(latch, &[0]);
+                }
+                result?;
+            } else {
+                let skel = m.ptr(anim + ANIM_SKELETON_DEF)?;
+                let count = if skel != 0 { m.i32(skel)?.clamp(0, MAX_POSE_BONES as i32) as usize } else { 0 };
+                let bytes: &[u8] = unsafe { std::slice::from_raw_parts(IDENTITY_4X4.as_ptr().cast(), std::mem::size_of_val(&IDENTITY_4X4)) };
+                for table in [ANIM_LOCAL_BONES, ANIM_SKINNING_BONES] {
+                    let base = m.ptr(anim + table)?;
+                    if base != 0 {
+                        for bone in 0..count {
+                            m.write(base + bone * 64, bytes)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for list in ENTITY_CHILDREN {
+        for slot in span(m, entity + list, 8)? {
+            refresh_pose_tree(m, m.ptr(slot)?, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 fn transform(m: &Memory, entity: usize, pos: [f32; 3], yaw: f32) -> Result<()> {
     transform_scaled(m, entity, pos, yaw, 1.)
 }
@@ -133,6 +191,10 @@ fn transform_scaled(m: &Memory, entity: usize, pos: [f32; 3], yaw: f32, scale: f
     let [x, y, z] = pos;
     let matrix = [c, 0., -s, 0., 0., scale, 0., 0., s, 0., c, 0., x, y, z, 1.];
     GameFunction::at(points::SET_TRANSFORM).call(m, [entity, matrix.as_ptr() as usize])?;
+    let has_children = ENTITY_CHILDREN.into_iter().any(|list| m.ptr(entity + list).ok() != m.ptr(entity + list + 8).ok());
+    if has_children {
+        GameFunction::at(points::UPDATE_WORLD_TRANSFORM).call(m, [entity, IDENTITY_4X4.as_ptr() as usize])?;
+    }
     Ok(())
 }
 impl UnitAnimState {
@@ -190,13 +252,30 @@ impl Frame<'_> {
                 let mut pos = position(m, marker + 0x2e8)?;
                 pos[0] -= 0.8;
                 pos[2] += 0.8;
-                transform(m, flag.entity, pos, 0.)?;
                 play(m, flag.entity, UnitAnimState::Idle, 0.)?;
+                refresh_pose(m, flag.entity)?;
+                transform(m, flag.entity, pos, 0.)?;
             }
             for (offset, desc, anchor, rotation) in
                 [(0x10, p.port_desc, 0x2f4, 0x5b0), (0xb8, p.tradepost_desc, 0x3f0, 0x604), (0xd0, p.trade_node_desc, 0x414, 0)]
             {
                 let model = bind(offset, desc.filter(|_| show), None)?;
+                if model.created {
+                    play(m, model.entity, UnitAnimState::Idle, 0.)?;
+                }
+                let mut smoke_changed = false;
+                if offset == 0x10 {
+                    if model.entity == 0 {
+                        cached.smoke = None;
+                    } else if model.created || cached.smoke != Some(p.smoke) {
+                        smoke(m, model.entity, p.smoke)?;
+                        cached.smoke = Some(p.smoke);
+                        smoke_changed = true;
+                    }
+                }
+                if model.created || smoke_changed {
+                    refresh_pose(m, model.entity)?;
+                }
                 if model.created {
                     let yaw = match rotation {
                         0 => 0.,
@@ -204,15 +283,6 @@ impl Frame<'_> {
                         _ => -float(m, marker + rotation)?,
                     };
                     transform(m, model.entity, position(m, marker + anchor)?, yaw)?;
-                    play(m, model.entity, UnitAnimState::Idle, 0.)?;
-                }
-                if offset == 0x10 {
-                    if model.entity == 0 {
-                        cached.smoke = None;
-                    } else if model.created || cached.smoke != Some(p.smoke) {
-                        smoke(m, model.entity, p.smoke)?;
-                        cached.smoke = Some(p.smoke);
-                    }
                 }
             }
             self.city(cached, marker, p, show && cities, detail)?;
@@ -222,8 +292,6 @@ impl Frame<'_> {
                 let unit = slots.next_if(|u| u.slot as usize == slot).filter(|_| show);
                 let model = bind(UNITS + slot * 8, unit.and_then(|u| u.entity_desc), unit.map(|u| u.owner))?;
                 if let Some(unit) = unit.filter(|_| model.entity != 0) {
-                    let scale = if slot == 19 { float(m, m.at(points::NAVAL_SCALE))? } else { 1. };
-                    transform_scaled(m, model.entity, unit.pos, unit.facing, scale)?;
                     let mut sample = 0i32;
                     if (9..=10).contains(&slot) {
                         GameFunction::at(points::BATTLE_PHASE).call(m, [marker + 0xa28, std::ptr::from_mut(&mut sample) as usize])?;
@@ -232,6 +300,9 @@ impl Frame<'_> {
                     if !play(m, model.entity, unit.primary_anim, phase)? {
                         play(m, model.entity, unit.fallback_anim, phase)?;
                     }
+                    refresh_pose(m, model.entity)?;
+                    let scale = if slot == 19 { float(m, m.at(points::NAVAL_SCALE))? } else { 1. };
+                    transform_scaled(m, model.entity, unit.pos, unit.facing, scale)?;
                 }
             }
             for offset in (FIRST_ENTITY..UNITS).step_by(8) {
@@ -303,10 +374,11 @@ impl Frame<'_> {
                     if spec.apply_owner_flag {
                         self.material(p.owner.unwrap_or_default(), entity)?;
                     }
-                    transform(m, entity, spec.pos, spec.yaw)?;
                     if spec.play_idle {
                         play(m, entity, UnitAnimState::Idle, 0.)?;
                     }
+                    refresh_pose(m, entity)?;
+                    transform(m, entity, spec.pos, spec.yaw)?;
                 }
                 cached.city = Some(items.clone());
             }
@@ -360,13 +432,13 @@ mod tests {
     extern "C" fn material(entity: usize, data: *const u8, size: usize) -> usize {
         unsafe {
             *((entity + 8) as *mut usize) += 1;
-            std::ptr::copy_nonoverlapping(data, (entity + 16) as *mut u8, size);
+            std::ptr::copy_nonoverlapping(data, (entity + 0x120) as *mut u8, size);
         }
         0
     }
     extern "C" fn pose(entity: usize, data: *const f32) -> usize {
         unsafe {
-            std::ptr::copy_nonoverlapping(data, (entity + 0x78) as *mut f32, 16);
+            std::ptr::copy_nonoverlapping(data, (entity + 0x170) as *mut f32, 16);
         }
         0
     }
@@ -423,7 +495,7 @@ mod tests {
             .u64(0x2367f40, 0)
             .i32(0x233ea7c, 100f32.to_bits() as i32)
             .i32(0x233ea1c, 1f32.to_bits() as i32);
-        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
+        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x14f2f70, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
             image.function(rva, noop as *const ());
         }
         image
@@ -434,7 +506,7 @@ mod tests {
             .function(0x10afea0, set_bit as *const ())
             .function(0x8905b0, ground as *const ());
         let entity = || {
-            let e = Object::new(0x118);
+            let e = Object::new(0x1b0);
             e.set(0, &e.at().to_le_bytes());
             e
         };
@@ -487,20 +559,20 @@ mod tests {
         assert_eq!(m.ptr(marker + 8).unwrap(), flag.at());
         assert_eq!(m.ptr(marker + 16).unwrap(), port.at());
         assert_eq!(m.ptr(marker + UNITS + 160).unwrap(), unit.at());
-        assert_eq!(position(m, unit.at() + 0xa8).unwrap(), [3., 4., 5.]);
+        assert_eq!(position(m, unit.at() + 0x1a0).unwrap(), [3., 4., 5.]);
         assert_eq!(m.ptr(caravan.at() + 0x78).unwrap(), merchant.at());
         assert_eq!(m.u8(caravan.at() + 0x89).unwrap(), 0);
         assert_eq!(m.u64(route.at() + 0x70).unwrap(), 42);
         for e in [&flag, &unit, &envoy, &merchant] {
             assert_eq!(m.ptr(e.at() + 8).unwrap(), 1);
-            assert_eq!(float(m, e.at() + 16).unwrap(), 1.);
+            assert_eq!(float(m, e.at() + 0x120).unwrap(), 1.);
         }
         assert_eq!(m.u8(envoy.at() + 0xe8).unwrap(), 1);
         assert_eq!(m.u8(port.at() + 0xe8).unwrap(), 1);
         reconcile_published_scene(m, idler.at(), &publication, &design, 0.05).unwrap();
         for e in [&flag, &unit, &envoy, &merchant] {
             assert_eq!(m.ptr(e.at() + 8).unwrap(), 2);
-            assert_eq!(m.u32(e.at() + 16 + 0x40).unwrap(), 1);
+            assert_eq!(m.u32(e.at() + 0x120 + 0x40).unwrap(), 1);
         }
         let scene = Arc::get_mut(publication.scene.as_mut().unwrap()).unwrap();
         scene.envoys.clear();
@@ -516,5 +588,40 @@ mod tests {
         reset();
         routes::reset();
         meshes::reset();
+    }
+
+    #[test]
+    fn refresh_pose_evaluates_skeleton_before_child_attachment_transform_and_restores_visibility_latch() {
+        static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        extern "C" fn update_now(anim: usize) -> usize {
+            let visible = unsafe { *((anim + ANIM_POSE_VISIBLE) as *const u8) };
+            assert_eq!(visible, 1);
+            EVENTS.lock().unwrap().push("update_now");
+            0
+        }
+        extern "C" fn set_transform(_: usize, _: usize) -> usize {
+            EVENTS.lock().unwrap().push("set_transform");
+            0
+        }
+        extern "C" fn update_world(_: usize, _: usize) -> usize {
+            EVENTS.lock().unwrap().push("update_world");
+            0
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .function(crate::drawing::crossings::ANIM_UPDATED_NOW, update_now as *const ())
+            .function(points::SET_TRANSFORM, set_transform as *const ())
+            .function(points::UPDATE_WORLD_TRANSFORM, update_world as *const ());
+        let child = Object::new(0x118);
+        let anim = Object::new(0xa8).u8(ANIM_POSE_VISIBLE, 0).u64(ANIM_ACTIVE_CLIP, 0x9000);
+        let mesh = Object::new(0xf0).u64(0, m.at(meshes::MESH_CLASS) as u64).u64(MESH_SKELETON, anim.at() as u64);
+        let parent = Object::new(0x118).u64(ENTITY_MESH, mesh.at() as u64).vector(ENTITY_CHILDREN[0], &[child.at() as u64]);
+
+        EVENTS.lock().unwrap().clear();
+        refresh_pose(m, parent.at()).unwrap();
+        transform_scaled(m, parent.at(), [1., 2., 3.], 0., 1.).unwrap();
+        assert_eq!(m.u8(anim.at() + ANIM_POSE_VISIBLE).unwrap(), 0);
+        assert_eq!(&*EVENTS.lock().unwrap(), &["update_now", "set_transform", "update_world"]);
     }
 }

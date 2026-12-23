@@ -34,6 +34,9 @@ const BUTTONS: [ButtonList; 3] =
 pub(super) fn points() -> Vec<Point> {
     vec![
         SAVE.point(),
+        Point::mid_hook(0xdf5dd9, "48 8b 05 98 a0 54 01", "resolve offer icon idler", &OFFER_ICON_IDLER).uses(&[WORLD]),
+        Point::keep(0xdf5de0, "48 8b 88 00 1e 00 00", "native offer icon idler").uses(&[World::MAP_MANAGER]),
+        Point::keep(0xdf5de7, "f3 0f 10 89 10 03 00 00", "read offer icon frame delta"),
         Point::keep(0x1dc3b8, "48 8b 59 08", "Names in the disabled alert array").uses(&[8]),
         Point::keep(0xe0cf5e, "41 80 7c 08 41 00", "Disabled alert flag").uses(&[0x41]),
         Point::keep(0xe021ed, "48 8d 8b 18 02 00 00 e8 87 a1 3d ff", "Disabled alert settings").uses(&[0x218]),
@@ -234,6 +237,16 @@ use alerts::{HIDE_WINDOW as HIDE, REBUILD_TOOLTIP, SET_BANNER, SET_ICON as ICON,
 use game::domain::CheckedCall;
 static SAVE: CheckedCall<1> = CheckedCall::direct(0xe0221f, "e8 6c 83 75 00", "Save changed alert settings");
 const IDLER: usize = 0x20;
+pub(super) use alerts::UPDATE as STEP;
+mid_hook! {OFFER_ICON_IDLER(ctx)->Native=0xdf5de0,Ordered=0xdf5de7,Done=0xdf6e9b=>{
+    let m=hooked_memory();
+    if ordered(){
+        ctx.rcx=m.ptr(ctx.r12+IDLER).unwrap_or_default();
+        return if ctx.rcx==0{Exit::Done}else{Exit::Ordered}
+    }
+    ctx.rax=unsafe{*((m.base+WORLD) as *const usize)};
+    Exit::Native
+}}
 const DISMISSED: usize = 0x40;
 static PRIORITIES: Mutex<Option<[u8; COUNT]>> = Mutex::new(None);
 

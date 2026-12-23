@@ -86,6 +86,7 @@ impl Frame<'_> {
                 if created {
                     *entity = create(m, desc)?;
                     play(m, *entity, UnitAnimState::Move, 0.)?;
+                    refresh_pose(m, *entity)?;
                 }
                 if created || self.flags.changed(self.previous, envoy.owner) {
                     self.material(envoy.owner, *entity)?;
@@ -157,6 +158,7 @@ impl Frame<'_> {
                 if model.entity != 0 {
                     if model.created {
                         play(m, model.entity, UnitAnimState::Move, 0.)?;
+                        refresh_pose(m, model.entity)?;
                     }
                     visible(m, model.entity, current.is_some_and(seen) && origin.is_some_and(seen))?;
                     let mut pos = cursor.pos;

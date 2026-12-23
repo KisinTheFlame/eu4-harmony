@@ -136,6 +136,7 @@ pub(super) fn collect_posted_ticket_updates(settled_speed: Option<GameSpeedStep>
 use native_commands::movement::TransportGroup;
 
 pub(super) enum CommandResult {
+    SettledDirect,
     Transport(TransportGroup, MapUnitId),
     Posted(native_commands::CommandTicket),
     Prompt(WritebackKind),
@@ -290,7 +291,18 @@ pub(super) fn post_command(
         }
         OrderedCommand::CustomButton(click) if click.from == player => NativeCommand::click_custom_button(m, &click).ok()?,
         OrderedCommand::Domain { actor, command } if actor.is_none_or(valid) && !eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) => {
-            command.build(m, ctx, session, actor)?
+            use domain::dialogs::{self, DialogCommandBuild};
+            if let domain::DomainCommand::Dialogs(dialogs::Command::SuccessionWar { key, accept }) = command {
+                if actor != Some(key.actor) {
+                    return None;
+                }
+                match dialogs::succession::build(m, ctx, key, accept)? {
+                    DialogCommandBuild::ExecutedDirect => return Some(CommandResult::SettledDirect),
+                    DialogCommandBuild::Post(native) => native,
+                }
+            } else {
+                command.build(m, ctx, session, actor)?
+            }
         }
         OrderedCommand::Written { actor, written } if actor.is_none_or(|a| a == player) => {
             NativeCommand::from_written(m, std::str::from_utf8(written.as_bytes()).ok()?).ok()?
@@ -451,6 +463,10 @@ pub(super) fn execute_dispatched_input(
                     }
                     // Only the first report can become a prompt at group end.
                     RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
+                }
+                Some(CommandResult::SettledDirect) => {
+                    batch.selection_changed = true;
+                    Settled { ticket, outcome: TicketOutcome::Executed }
                 }
                 Some(CommandResult::Prompt(prompt)) => movement_prompt(root, ticket, prompt),
                 Some(CommandResult::Posted(cmd)) => {

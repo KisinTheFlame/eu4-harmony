@@ -31,6 +31,8 @@ pub struct CapabilityHooks {
     pub main_presentation: eu4_harmony_core_world::PresentationScope,
     pub map_refresh: eu4_harmony_core_world::PresentationScope,
     pub in_staged_game_session: fn() -> bool,
+    pub staged_offers: fn() -> Vec<eu4_harmony_core_world::domain::dialogs::offers::StagedShownOffer>,
+    pub retire_staged_offer: fn(eu4_harmony_core_world::domain::dialogs::OfferId),
     pub staged_camera: fn() -> Option<CameraSnapshot>,
     pub submit_camera_order: fn(&Memory, CameraOrder) -> Result<CameraSnapshot, String>,
     pub open_questions: fn() -> Vec<eu4_harmony_core_world::commands::QuestionId>,

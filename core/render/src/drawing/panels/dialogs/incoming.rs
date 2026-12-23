@@ -4,19 +4,22 @@ use super::*;
 use crate::drawing::publication::OrderedCommand;
 use eu4_harmony_core_native::objects::{MessageIcon, World};
 
-use eu4_harmony_core_world::domain::dialogs::{Decision, Rule};
+use eu4_harmony_core_native::{game_string, hooked_memory, points::GameFunction};
+use eu4_harmony_core_world::domain::dialogs::{Decision, Offer, Rule};
 const ALLIANCE: usize = 0x1067e30;
 const MARRIAGE: usize = 0x1068330;
 const RESTRICTED: usize = 0x1069390;
 const ACTION: usize = 0x1069f30;
 const OBJECT: usize = 0x1077110;
 const PEACE: usize = 0x106f680;
-const GET_SESSION: usize = 0x1066a70;
-const RESTORE: usize = 0x1066ab3;
-const GET_DATE: usize = 0x1066b3d;
-const CHECKED: usize = 0x1066b57;
+const SUCCESSION_ACCEPT: usize = 0x106fc70;
+pub(super) const DIALOG_UPDATE: usize = 0x10a08d0;
+const BASE_UPDATE: GameFunction<1> = GameFunction::at(0x1066900);
 
 pub(super) fn rule(m: &Memory, dialog: GuiDialog) -> Result<Rule> {
+    if m.ptr(dialog.addr())? == m.at(hosted::TRIBUTE) {
+        return Ok(Rule::Tribute);
+    }
     let at = dialog.vslot(m, GuiDialog::VALID)?;
     Ok([
         (ALLIANCE, Rule::Alliance),
@@ -51,59 +54,122 @@ validity!(CHECK_ACTION);
 validity!(CHECK_OBJECT);
 validity!(CHECK_PEACE);
 
-mid_hook! {VALID(ctx)->Native=GET_DATE,Done=CHECKED=>{
-    let m=&eu4_harmony_core_native::hooked_memory();
-    if !active(){
-        ctx.rax=World::current(m).ok().flatten().map_or(0,|w|w.addr());
-        return Exit::Native
-    }
-    ctx.rax=usize::from(open(m,ctx.rbx));
-    Exit::Done
-}}
+validity!(VALID);
+validity!(SUCCESSION_VALID);
 
-fn published(lease: &PublicationLease<'_>, key: OfferId) -> Option<Decision> {
+pub(super) fn published<'a>(lease: &'a PublicationLease<'_>, key: OfferId) -> Option<&'a Offer> {
     let ResolvedDemand::Dialogs(data) = OFFERS.read(&(), lease)? else { return None };
     let Snapshot::Offers(rows) = data.as_ref() else { return None };
-    rows.iter().find(|row| row.key == key).map(|row| row.decision)
+    rows.iter().find(|row| row.key == key)
 }
 
 // Shortcuts and dialog-owned signals can bypass the displayed buttons.
 fn reply(m: &Memory, at: usize, accept: bool) -> Result<()> {
     let Some(dialog) = GuiDialog::from_addr(at) else { return Ok(()) };
     let Some(key) = super::offer(m, dialog)? else { return Ok(()) };
-    let Some(root) = panels::with_active_lease(|lease| (published(lease, key) == Some(Decision::Open)).then(|| lease.root())).flatten() else { return Ok(()) };
+    let Some(root) =
+        panels::with_active_lease(|lease| (published(lease, key).is_some_and(|row| row.decision == Decision::Open)).then(|| lease.root())).flatten()
+    else {
+        return Ok(());
+    };
     let command = DomainCommand::Dialogs(Command::Answer { offer: key, accept, automatic: false });
     panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: Some(key.to), command }]).map_err(|e| format!("offer reply refused: {e:?}"))?;
     dialog.set_done(m, true)?;
+    hosted::retire(key);
     panels::pass::invalidate_projection();
     Ok(())
 }
 
-mid_hook! {ACCEPT(ctx)->Native=GET_SESSION,Done=RESTORE=>{
-    let m=&eu4_harmony_core_native::hooked_memory();
-    if !active(){
-        ctx.rcx=m.ptr(ctx.rcx+0x10).unwrap_or_default();
-        ctx.rax=m.ptr(ctx.rcx).unwrap_or_default();
-        return Exit::Native
+fn blocked(at: usize, tribute: bool) -> bool {
+    let Some(key) = hosted::hosted_offer(at) else { return false };
+    panels::with_active_lease(|lease| {
+        published(lease, key).is_some_and(|row| if tribute { row.tribute_truce_blocks_decline } else { row.forced_peace_blocks_decline })
+    })
+    .unwrap_or(false)
+}
+macro_rules! answer {
+    ($name:ident,$accept:expr) => {
+        replace_hook! {$name(ctx)=>{
+            if !active(){return Replace::Original}
+            if let Err(e)=reply(&hooked_memory(),ctx.rcx,$accept || blocked(ctx.rcx,false)){log_once!("drawing: cannot answer offer: {e}");}
+            ctx.rax=0;
+            Replace::Return
+        }}
+    };
+}
+answer!(ACCEPT, true);
+answer!(DECLINE, false);
+answer!(REFUSE, false);
+answer!(PEACE_REFUSE, false);
+replace_hook! {PEACE_AUTO(ctx)=>{
+    if !active(){return Replace::Original}
+    ctx.rax=usize::from(blocked(ctx.rcx,false));
+    Replace::Return
+}}
+replace_hook! {TRIBUTE_UPDATE(ctx)=>{
+    if !active(){return Replace::Original}
+    ctx.rax=BASE_UPDATE.call(&hooked_memory(),[ctx.rcx]).unwrap_or_default();
+    Replace::Return
+}}
+fn tooltip(m: &Memory, at: usize, out: usize, element: Option<usize>) -> Result<()> {
+    m.write(out, &[0; 0x4c])?;
+    for offset in [0, 0x20] {
+        m.write(out + offset + game_string::CAPACITY, &game_string::INLINE.to_le_bytes())?;
     }
-    // Only the dialog copy has been marked. The common epilogue restores it.
-    if let Err(e)=reply(m,ctx.rdi,true){log_once!("drawing: cannot accept offer: {e}");}
-    Exit::Done
-}}
+    m.write(out + 0x40, &0x1000001u32.to_le_bytes())?;
+    if !blocked(at, element.is_some()) {
+        return Ok(());
+    }
+    let name = if let Some(elem) = element {
+        let window = m.ptr(at + GuiDialog::WINDOW)?;
+        if elem == 0 || window == 0 || m.call(m.vslot(window, GuiWindow::FIND_BUTTON)?, &[window, c"DeclineButton".as_ptr() as usize])? != elem {
+            return Ok(());
+        }
+        c"TRIBUTE_CANT_REFUSE_WHEN_TRUCE"
+    } else {
+        c"PEACEBETTER_NODECLINE"
+    };
+    let text = game_string::localized(m, name.as_ptr() as usize)?;
+    game_string::append_checked(m, out, &text)?;
+    Ok(())
+}
+macro_rules! reason {
+    ($name:ident,$tribute:literal) => {
+        replace_hook! {$name(ctx)=>{
+            if !active(){return Replace::Original}
+            if let Err(e)=tooltip(&hooked_memory(),ctx.rcx,ctx.rdx,$tribute.then_some(ctx.r8)){log_once!("drawing: offer tooltip unavailable: {e}");}
+            ctx.rax=ctx.rdx;
+            Replace::Return
+        }}
+    };
+}
+reason!(TRIBUTE_REASON, true);
+reason!(PEACE_REASON, false);
 
-replace_hook! {DECLINE(ctx)=>{
-    if !active(){return Replace::Original}
-    if let Err(e)=reply(&eu4_harmony_core_native::hooked_memory(),ctx.rcx,false){log_once!("drawing: cannot decline offer: {e}");}
-    ctx.rax=0;
-    Replace::Return
-}}
-
-replace_hook! {REFUSE(ctx)=>{
-    if !active(){return Replace::Original}
-    if let Err(e)=reply(&eu4_harmony_core_native::hooked_memory(),ctx.rcx,false){log_once!("drawing: cannot refuse the offer: {e}");}
-    ctx.rax=0;
-    Replace::Return
-}}
+fn choose(m: &Memory, at: usize, accept: bool) -> Result<()> {
+    let Some(HostedDialog::SuccessionWar(key)) = hosted::hosted_dialog(at) else { return Ok(()) };
+    if !open(m, at) {
+        return Ok(());
+    }
+    let Some(root) = panels::with_active_lease(|l| (succession(l, key) == Some(true)).then(|| l.root())).flatten() else { return Ok(()) };
+    let command = DomainCommand::Dialogs(Command::SuccessionWar { key, accept });
+    panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: Some(key.actor), command }]).map_err(|e| format!("succession choice refused: {e:?}"))?;
+    GuiDialog::from_addr(at).ok_or("missing succession dialog")?.set_done(m, true)?;
+    panels::pass::invalidate_projection();
+    Ok(())
+}
+macro_rules! succession_choice {
+    ($name:ident,$accept:literal) => {
+        replace_hook! {$name(ctx)=>{
+            if !active(){return Replace::Original}
+            if let Err(e)=choose(&hooked_memory(),ctx.rcx,$accept){log_once!("drawing: cannot answer succession choice: {e}");}
+            ctx.rax=0;
+            Replace::Return
+        }}
+    };
+}
+succession_choice!(CONTEST, true);
+succession_choice!(YIELD_WAR, false);
 
 const FLASH_ENABLED: usize = 0x141;
 const FLASH_FROM: usize = 0x44;
@@ -122,12 +188,22 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(ACTION, "40 53 48 83 ec 20 48 8b d9 45 33 c0 48 8b 89 38 02 00 00", "action check", &CHECK_ACTION),
         Point::replace_hook(OBJECT, "40 53 48 83 ec 20 48 8b 99 38 02 00 00 4c 8b d9", "offer object check", &CHECK_OBJECT),
         Point::replace_hook(PEACE, "48 89 5c 24 18 55 56 57 48 83 ec 30 48 8b e9", "peace offer check", &CHECK_PEACE),
-        Point::mid_hook(0x1066b36, "48 8b 05 3b 93 2d 01", "published expiration", &VALID),
-        Point::keep(GET_DATE, "8b 90 d0 1d 00 00", "native expiration").uses(&[World::DATE]),
-        Point::keep(CHECKED, "48 83 c4 20 5b c3", "finish the answer check"),
-        Point::mid_hook(0x1066a69, "48 8b 49 10 48 8b 01", "answer through the published offer", &ACCEPT),
-        Point::keep(GET_SESSION, "ff 90 80 00 00 00", "native answer session"),
-        Point::keep(RESTORE, "89 6e 34 48 8b 5c 24 60", "restore the state on the dialog copy"),
+        Point::replace_hook(functions::ACTION_DIALOG_ACCEPT, "48 89 5c 24 18 55 56 57 48 83 ec 30 48 8b f9", "accept through published offer", &ACCEPT),
+        Point::replace_hook(0x1066b10, "40 53 48 83 ec 20 48 8b 81 38 02 00 00 48 8b d9", "published offer validity", &VALID),
+        Point::keep(BASE_UPDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9", "update diplomacy popup toggle"),
+        Point::replace_hook(0x1078120, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9", "update tribute offer", &TRIBUTE_UPDATE),
+        Point::replace_hook(0x1078240, "48 89 5c 24 08 48 89 74 24 18 48 89 54 24 10 57", "tribute refusal reason", &TRIBUTE_REASON),
+        Point::replace_hook(0x106f7e0, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 50", "peace refusal reason", &PEACE_REASON),
+        Point::replace_hook(0x106f580, "48 83 ec 28 4c 8b 81 38 02 00 00 49 8b 40 20", "forced peace choice", &PEACE_AUTO),
+        Point::replace_hook(0x106f5d0, "48 89 5c 24 18 55 56 57 48 83 ec 30 48 8b e9", "forced peace answer", &PEACE_REFUSE),
+        Point::replace_hook(SUCCESSION_ACCEPT, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 20", "contest succession", &CONTEST),
+        Point::replace_hook(0x106fdf0, "40 53 48 83 ec 20 48 8b 91 38 02 00 00 48 8b d9", "decline succession war", &YIELD_WAR),
+        Point::replace_hook(
+            eu4_harmony_core_world::domain::dialogs::succession::VALID,
+            "40 53 48 83 ec 20 48 8b 81 38 02 00 00 48 8b d9",
+            "published succession validity",
+            &SUCCESSION_VALID,
+        ),
         Point::replace_hook(0x1066ad0, "40 53 48 83 ec 20 48 8b 01 48 8b d9 ff 90 98 00 00 00", "decline through the published offer", &DECLINE),
         Point::keep(0x1080606, "80 b9 41 01 00 00 00", "enable offer icon flashing").uses(&[FLASH_ENABLED]),
         Point::mid_hook(0x108060d, "48 8b 05 64 f8 2b 01", "offer icon published date", &DATE),
@@ -136,7 +212,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1080620, "3b 41 44 0f 8e 04 01 00 00 3b 41 48", "offer icon flashing interval").uses(&[FLASH_FROM, FLASH_END]),
         Point::keep(FLASH, "f2 0f 58 89 48 01 00 00", "advance offer icon animation"),
         Point::keep(KEEP, "b0 01 48 83 c4 30 5b c3", "keep offer icon"),
-        Point::replace_hook(0x10a08d0, "40 53 48 83 ec 20 f3 0f 10 89 10 01 00 00", "published offer lifetime", &UPDATE),
+        Point::replace_hook(DIALOG_UPDATE, "40 53 48 83 ec 20 f3 0f 10 89 10 01 00 00", "published offer lifetime", &UPDATE),
     ]
 }
 
@@ -173,7 +249,8 @@ replace_hook! {UPDATE(ctx)=>{
     if !panels::uses_ordered_inputs(){return Replace::Original;}
     let m=&eu4_harmony_core_native::hooked_memory();
     let Some(dialog)=GuiDialog::from_addr(ctx.rcx) else{return Replace::Original;};
-    if dialog.vslot(m,GuiDialog::ACCEPT)!=Ok(m.at(functions::ACTION_DIALOG_ACCEPT)){return Replace::Original;}
+    let accept=dialog.vslot(m,GuiDialog::ACCEPT);
+    if accept!=Ok(m.at(functions::ACTION_DIALOG_ACCEPT))&&accept!=Ok(m.at(SUCCESSION_ACCEPT)){return Replace::Original;}
     ctx.rax=usize::from(dialog.done(m)==Ok(false));
     Replace::Return
 }}
@@ -216,6 +293,7 @@ pub(super) fn ready(m: &Memory, dialog: GuiDialog, icon: Option<MessageIcon>, ke
     }
     if matches!(decision, State::Automatic(_) | State::Close) {
         dialog.set_done(m, true)?;
+        hosted::retire(key);
         if let Some(icon) = icon {
             icon.set_done(m, true)?;
         }

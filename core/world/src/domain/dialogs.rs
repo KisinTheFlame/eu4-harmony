@@ -13,7 +13,9 @@ pub mod names;
 pub use loans::{LoanAction, LoanKey, LoanState};
 pub mod goto;
 mod hover;
-mod offers;
+pub mod offers;
+pub mod succession;
+pub use succession::{DialogCommandBuild, SuccessionWarKey};
 pub mod outgoing;
 pub mod peace;
 pub mod rename;
@@ -29,6 +31,7 @@ pub enum Query {
     Wars,
     Find { input: GameText, exact: bool },
     Offers(Box<[Check]>),
+    SuccessionWars(Box<[SuccessionWarKey]>),
     Peace(peace::Draft),
     Suggest { target: u64, demand: bool },
     War { enemy: u64 },
@@ -38,6 +41,7 @@ pub enum Query {
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) | Self::Action(_) => 0,
             Self::Find { input, .. } => len(input),
@@ -58,6 +62,7 @@ pub enum Snapshot {
     Wars(Box<[war::Shield]>),
     Find(finder::Results),
     Offers(Box<[Offer]>),
+    SuccessionWars(Box<[succession::Choice]>),
     Peace(Box<peace::Evaluation>),
     Suggested(peace::Draft),
     War(Box<war::Overview>),
@@ -67,6 +72,7 @@ pub enum Snapshot {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) => 0,
             Self::Action(value) => value.variable_bytes(),
@@ -104,12 +110,14 @@ pub enum Command {
     RenameSubunit(rename::Subunit),
     Rename(rename::Rename),
     Name(names::Rename),
+    SuccessionWar { key: SuccessionWarKey, accept: bool },
     Answer { offer: OfferId, accept: bool, automatic: bool },
     Send(peace::Draft),
 }
 
 pub fn points() -> Vec<Point> {
     let mut points = offers::points();
+    points.extend(succession::points());
     points.extend(loans::points());
     points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
@@ -129,6 +137,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         Query::Action(key) => outgoing::evaluate(m, ctx, *key),
         Query::Wars => war::shields(m, ctx),
         Query::Find { input, exact } => finder::search(m, ctx, input, *exact),
+        Query::SuccessionWars(keys) => succession::read(m, ctx, keys),
         Query::Offers(keys) => offers::read(m, ctx, keys).map(Snapshot::Offers),
         Query::Peace(draft) => peace::evaluate(m, ctx, draft),
         Query::Suggest { target, demand } => peace::suggest(m, ctx, Tag(*target), *demand),
@@ -140,6 +149,8 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
+        // This choice can settle without posting. Only the ordered executor handles it.
+        Command::SuccessionWar { .. } => None,
         Command::Loan { loan_id, action } => loans::build(m, ctx, actor, *loan_id, *action),
         Command::StopImproving { target } => goto::stop(m, ctx, actor, *target),
         Command::RenameUnit(change) => change.build(m, ctx, actor),

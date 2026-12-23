@@ -177,6 +177,8 @@ fn wire_all() {
         main_presentation: render::drawing::with_main_presentation,
         map_refresh: render::drawing::with_sim_map_refresh,
         in_staged_game_session: render::drawing::in_staged_game_session,
+        staged_offers: render::drawing::staged_offers,
+        retire_staged_offer: render::drawing::retire_staged_offer,
         staged_camera: render::drawing::staged_camera,
         submit_camera_order: render::drawing::submit_camera_order,
         open_questions: render::drawing::open_questions,
