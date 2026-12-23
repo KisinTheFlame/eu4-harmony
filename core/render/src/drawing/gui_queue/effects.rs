@@ -90,10 +90,18 @@ pub(super) fn invoke(m: &Memory, idler: usize, window: Option<HostWindowId>, msg
         };
         return Ok(result(window, true, vec![effect]));
     }
+    capture_action(m, idler, window, object, &[object, msg])
+}
+
+pub(super) fn invoke_country(m: &Memory, idler: usize, object: usize) -> Result<Outcome> {
+    capture_action(m, idler, None, object, &[object])
+}
+
+fn capture_action(m: &Memory, idler: usize, window: Option<HostWindowId>, object: usize, args: &[usize]) -> Result<Outcome> {
     let call = m.vslot(object, 0x10)?;
     sim_loop::with_scoped_native_selection(m, idler, || {
         let _scope = messages::Scope::enter(&SIM_MESSAGE_EFFECTS, Capture::default());
-        let keep = m.call(call, &[object, msg])? as u8 != 0;
+        let keep = m.call(call, args)? as u8 != 0;
         let capture = SIM_MESSAGE_EFFECTS.take().unwrap();
         let mut out = result(window, keep, capture.effects);
         out.posted = capture.posted;
@@ -181,7 +189,7 @@ replace_hook! {
 }
 
 pub(in crate::drawing) fn dismiss(m: &Memory, idler: usize) -> Result<()> {
-    for window in InGameIdler::from_addr(idler).ok_or("missing idler")?.open_dialogs().read(m, 1024)? {
+    for window in panels::dialogs::open_popup_dialogs(m, InGameIdler::from_addr(idler).ok_or("missing idler")?)? {
         if m.call(window.vslot(m, 0x30)?, &[window.addr()])? as u8 != 0 {
             m.call(window.vslot(m, 0x28)?, &[window.addr()])?;
             break;

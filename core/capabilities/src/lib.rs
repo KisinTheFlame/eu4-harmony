@@ -24,12 +24,12 @@ use std::sync::OnceLock;
 /// Top-level callbacks wired by `app` so `capabilities` never depends on
 /// `lua`, `framework_ui`, `dev`, or `app` safe-point orchestration.
 pub type ConsoleResult = eu4_harmony_core_world::GResult<(bool, Vec<u8>)>;
-pub type ConsoleExecution = fn(Box<dyn FnOnce() -> ConsoleResult + Send>) -> ConsoleResult;
+pub type ConsoleExecution = fn(&[u8], Box<dyn FnOnce() -> ConsoleResult + Send>) -> ConsoleResult;
 
 pub struct CapabilityHooks {
     pub console: ConsoleExecution,
-    pub main_presentation: eu4_harmony_core_world::PresentationScope,
-    pub map_refresh: eu4_harmony_core_world::PresentationScope,
+    pub main_presentation: fn(&mut dyn FnMut()),
+    pub map_refresh: fn(&mut dyn FnMut()),
     pub in_staged_game_session: fn() -> bool,
     pub staged_offers: fn() -> Vec<eu4_harmony_core_world::domain::dialogs::offers::StagedShownOffer>,
     pub retire_staged_offer: fn(eu4_harmony_core_world::domain::dialogs::OfferId),

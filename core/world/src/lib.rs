@@ -352,20 +352,6 @@ pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
 /// the player's resuming does.
 pub const TOGGLE_PAUSE: GameFunction<1> = GameFunction::at(0x7e0250);
 
-pub type PresentationScope = fn(&mut dyn FnMut());
-static PRESENTATION: std::sync::OnceLock<PresentationScope> = std::sync::OnceLock::new();
-
-pub fn set_presentation_scope(scope: PresentationScope) {
-    let _ = PRESENTATION.set(scope);
-}
-
-pub fn with_presentation<R>(f: impl FnOnce() -> R) -> R {
-    let Some(scope) = PRESENTATION.get() else { return f() };
-    let mut run = Some(f);
-    let mut result = None;
-    scope(&mut || result = Some(run.take().unwrap()()));
-    result.unwrap()
-}
 pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
     TOGGLE_PAUSE.call(m, [state])?;
     Ok(())

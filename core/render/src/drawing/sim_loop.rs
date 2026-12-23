@@ -10,7 +10,6 @@ pub(super) use selection::with_scoped_native_selection;
 mod writeback;
 #[cfg(test)]
 use super::world::ExplicitAccess;
-pub(super) use commands::with_presentation;
 use commands::*;
 pub(super) use writeback::queue_selection;
 use writeback::{arm_sink, take_writebacks};
@@ -465,10 +464,9 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
             && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries, &mut places)).is_ok()
         {
             if drawing_on() && super::panels::uses_ordered_inputs() {
-                let layers = with_presentation(|| {
-                    let layers = super::snapshot::capture_layers(m)?;
+                let layers = super::snapshot::capture_layers(m).and_then(|layers| {
                     build.buffer.scene = Some(super::scene::capture(m, &ctx, &build.buffer, places)?);
-                    Ok::<_, String>(layers)
+                    Ok(layers)
                 });
                 match layers {
                     Ok(layers) => build.buffer.layers = Some(layers),

@@ -50,10 +50,11 @@ fn console_ran(_: &mut Call) {
 /// it printed, when the game console refuses the command or it fails.
 pub fn run(WorldSession { m, .. }: WorldSession, command: &str) -> GResult<String> {
     let words = Words::new(command)?;
+    let first_word = words.first_word_bytes().to_vec();
     let mem = *m;
     let run = move || run_words(&mem, &words);
     let (succeeded, printed) = match crate::hooks() {
-        Some(h) => (h.console)(Box::new(run))?,
+        Some(h) => (h.console)(&first_word, Box::new(run))?,
         None => run()?,
     };
     let printed = game_text::to_utf8(&printed);
@@ -88,8 +89,8 @@ fn run_words(m: &Memory, words: &Words) -> GResult<(bool, Vec<u8>)> {
 /// strings live in the framework's memory, so the game must not free them.
 struct Words {
     /// Each word's text, followed by a NUL, which the strings past
-    /// [`game_string::INLINE`] point to: kept for them, never read.
-    _texts: Vec<Vec<u8>>,
+    /// [`game_string::INLINE`] point to.
+    texts: Vec<Vec<u8>>,
     strings: Vec<[usize; game_string::OBJECT / 8]>,
 }
 
@@ -107,7 +108,12 @@ impl Words {
             })
             .collect();
         let strings = texts.iter().map(|text| string(&text[..text.len() - 1])).collect();
-        Ok(Self { _texts: texts, strings })
+        Ok(Self { texts, strings })
+    }
+
+    fn first_word_bytes(&self) -> &[u8] {
+        let word = &self.texts[0];
+        &word[..word.len() - 1]
     }
 
     /// The `std::vector`: where its strings begin, end, and its room ends.
@@ -209,6 +215,7 @@ mod tests {
 
     #[test]
     fn a_command_is_cut_into_words_as_the_window_cuts_a_line() {
+        assert_eq!(Words::new("  TaG FRA").unwrap().first_word_bytes(), b"TaG");
         assert_eq!(words("cash 100"), [b"cash".to_vec(), b"100".to_vec()]);
         assert_eq!(words(" \tcash 100\r\n"), [b"cash".to_vec(), b"100".to_vec()]);
         assert_eq!(words("cash  100"), [b"cash".to_vec(), b"".to_vec(), b"100".to_vec()]);
@@ -224,9 +231,9 @@ mod tests {
         let words = Words::new(&format!("run {long}")).unwrap();
         let long_string = words.strings[1];
         // Past the inline room, the string points to the text, NUL after it.
-        assert_eq!(long_string[0], words._texts[1].as_ptr() as usize);
+        assert_eq!(long_string[0], words.texts[1].as_ptr() as usize);
         assert_eq!(long_string[game_string::CAPACITY / 8], long.len());
-        assert_eq!(words._texts[1].last(), Some(&0));
+        assert_eq!(words.texts[1].last(), Some(&0));
         // Inline, the NUL is in the string itself.
         let inline: [u8; 16] = unsafe { std::mem::transmute([words.strings[0][0], words.strings[0][1]]) };
         assert_eq!(&inline[..4], b"run\0");

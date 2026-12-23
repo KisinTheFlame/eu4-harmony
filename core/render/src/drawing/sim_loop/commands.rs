@@ -1,22 +1,6 @@
 //! Execute ordered inputs and track native command tickets through settlement.
 use super::*;
 
-// A change of player also updates the idler and its graphical map.
-pub(in crate::drawing) fn with_presentation<T>(f: impl FnOnce() -> T) -> T {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            super::super::PRESENTATION.sim_release_crossing();
-        }
-    }
-    let _guard = if !super::super::sim_holds() && super::super::PRESENTATION.sim_cross_presentation() == super::super::presentation::SimCrossing::Acquired {
-        Some(Guard)
-    } else {
-        None
-    };
-    f()
-}
-
 pub(super) struct TrackedBusTicket {
     bus_ticket: Ticket,
     reported_postponements: u32,
@@ -372,21 +356,17 @@ pub(super) fn execute_dispatched_input(
             if ctx.is_none() {
                 return rejected();
             }
-            let Ok(kind) = with_presentation(|| settings::save(m, slot, [onmap, log, popup, pause, icon])) else { return rejected() };
+            let Ok(kind) = settings::save(m, slot, [onmap, log, popup, pause, icon]) else { return rejected() };
             ResultWriteback { ticket, writeback: writeback(kind) }
         }
         InputPayload::StoredGuiAction(input) => {
             let Some(ctx) = ctx else { return rejected() };
             let Ok(idler) = game::map_manager(m, &ctx) else { return rejected() };
-            let result = with_presentation(|| {
-                let out = stored::execute(m, idler, input)?;
-                if out.mode {
-                    super::super::snapshot::produce(|| super::super::deferred::produce_map(m));
-                    selection::mode_changed(root);
-                }
-                Ok::<_, String>(out)
-            });
-            let Ok(out) = result else { return rejected() };
+            let Ok(out) = stored::execute(m, idler, input) else { return rejected() };
+            if out.mode {
+                super::super::snapshot::produce(|| super::super::deferred::produce_map(m));
+                selection::mode_changed(root);
+            }
             batch.selection_changed |= out.selection || out.mode;
             if let Some(cmd) = out.posted {
                 TRACKED_TICKETS.lock().unwrap().insert(cmd, TrackedBusTicket::new(ticket));
@@ -399,7 +379,7 @@ pub(super) fn execute_dispatched_input(
             let changed = ctx.and_then(|ctx| {
                 let session = current_sp_session().filter(|session| session.world == ctx.world.addr())?;
                 let idler = m.ptr(session.world + World::MAP_MANAGER).ok().filter(|&p| p != 0)?;
-                with_presentation(|| selection::sync(m, idler, root, units, province).ok())
+                selection::sync(m, idler, root, units, province).ok()
             });
             batch.selection_changed |= changed == Some(true);
             Settled { ticket, outcome: if changed.is_some() { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
@@ -411,14 +391,12 @@ pub(super) fn execute_dispatched_input(
                     if idler == 0 || single_player_session(m, idler) != Some(session) {
                         return false;
                     }
-                    with_presentation(|| {
-                        super::super::snapshot::produce(|| {
-                            let applied = super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok();
-                            if applied {
-                                selection::mode_changed(root);
-                            }
-                            applied
-                        })
+                    super::super::snapshot::produce(|| {
+                        let applied = super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok();
+                        if applied {
+                            selection::mode_changed(root);
+                        }
+                        applied
                     })
                 });
             Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
@@ -431,12 +409,13 @@ pub(super) fn execute_dispatched_input(
             ResultWriteback { ticket, writeback: SimulationWriteback { root: Some(root), kind } }
         }
         InputPayload::SetCountryInView { country } => {
-            let ok = ctx.is_some_and(|ctx| with_presentation(|| game::player::put_in_view(m, &ctx, country).is_ok()));
+            let ok = ctx.is_some_and(|ctx| super::super::snapshot::produce(|| game::player::put_in_view(m, &ctx, country).is_ok()));
             Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
         }
         InputPayload::ClearCountryInView => {
             let ok = ctx.is_some_and(|ctx| {
-                matches!(root.viewer, Viewer::Observe { country_in_view: Some(_), .. }) && with_presentation(|| game::player::clear_in_view(m, &ctx).is_ok())
+                matches!(root.viewer, Viewer::Observe { country_in_view: Some(_), .. })
+                    && super::super::snapshot::produce(|| game::player::clear_in_view(m, &ctx).is_ok())
             });
             Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
         }
@@ -522,6 +501,7 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             InputPayload::SetMapMode { .. } | InputPayload::ConsoleCommand { .. } | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. }
         )
     });
+    let before_own = game::world_context_any(m).ok().map(|c| c.player.own());
     let mut input_reports = Vec::with_capacity(inputs.len());
     let mut inputs = inputs.into_iter();
     while let Some(first) = inputs.as_slice().first() {
@@ -559,6 +539,10 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
                 WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
             }
         }
+    }
+    let after_own = game::world_context_any(m).ok().map(|c| c.player.own());
+    if after_own != before_own {
+        WORLD_EXECUTOR.trigger_safe_point();
     }
     let mut completion = SimulationCompletion { input_reports, ..Default::default() };
     if changes_world {

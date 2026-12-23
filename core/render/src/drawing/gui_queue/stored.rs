@@ -13,7 +13,6 @@ const MAX_STORED_ACTIONS: usize = 1024;
 const CLICKABLE: usize = 0x1cc1ca0;
 const LOG_ACTION: usize = 0x90;
 const IMPLEMENTATION: usize = 0x38;
-const CALL: usize = 0x10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     owner: Owner,
@@ -182,7 +181,7 @@ pub(in crate::drawing) fn execute(m: &Memory, idler: usize, input: GuiActionInpu
             let Some(Stored::Country(mut action)) = value else { return Err("missing country action".into()) };
             let object = m.ptr(action.addr() + IMPLEMENTATION)?;
             if object != 0 {
-                m.call(m.vslot(object, CALL)?, &[object])?;
+                return effects::invoke_country(m, idler, object);
             }
             return Ok(effects::result(None, true, Vec::new()));
         }

@@ -25,7 +25,7 @@ pub use gui_test::{gui_tour, GuiStop};
 mod canals;
 mod colors;
 mod console;
-pub use console::WINDOW as CONSOLE_WINDOW;
+pub use console::{needs_main_thread as console_command_needs_main_thread, WINDOW as CONSOLE_WINDOW};
 mod crossings;
 mod deferred;
 mod flags;
@@ -248,7 +248,7 @@ const APP_QUITS: usize = 0x83;
 const APP_FOCUS: usize = 0xb8;
 const APP_PUMP_QUITS: usize = 0x2f8;
 const APP_MINIMIZED: usize = 0x2f9;
-const APP_SESSION: usize = 0x370;
+const APP_SESSION: usize = Application::SESSION;
 pub(super) const GRAPHICS_PRESENT_OK: usize = 0x530;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
@@ -645,10 +645,6 @@ pub(super) fn note_main_present(now: Instant) {
             state.frame_times.note_present(now);
         }
     });
-}
-
-fn sim_holds() -> bool {
-    PRESENTATION.sim_holds_presentation()
 }
 
 pub fn main_holds() -> bool {
@@ -1379,14 +1375,6 @@ pub fn can_access_world_here() -> bool {
     WORLD_EXECUTOR.main_holds_exclusive_world() == on_main()
 }
 
-pub fn with_sim_presentation<R>(f: impl FnOnce() -> R) -> R {
-    if on_sim() {
-        sim_loop::with_presentation(f)
-    } else {
-        f()
-    }
-}
-
 pub fn invalidate_extension_windows() {
     staged::bump_gui_reuse_epoch();
 }
@@ -1398,7 +1386,7 @@ pub fn with_main_presentation(f: &mut dyn FnMut()) {
 
 pub fn with_sim_map_refresh(f: &mut dyn FnMut()) {
     if on_sim() && in_staged_game_session() {
-        with_sim_presentation(|| snapshot::produce(f));
+        snapshot::produce(f);
         if let Some(ctx) = WORLD_EXECUTOR.active_context() {
             WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
         }
@@ -1407,19 +1395,21 @@ pub fn with_sim_map_refresh(f: &mut dyn FnMut()) {
     }
 }
 
-pub fn with_console_execution<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+pub fn with_console_execution<R: Send + 'static>(needs_main: bool, f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
     if !on_sim() {
         return Ok(f());
     }
-    let held = sim_holds();
-    if held {
-        PRESENTATION.sim_release_crossing();
+    if needs_main {
+        return WORLD_EXECUTOR.run_on_main_from_sim(f);
     }
-    let result = WORLD_EXECUTOR.run_on_main_from_sim(f);
-    if held {
-        let _ = PRESENTATION.sim_cross_presentation();
-    }
-    result
+    let mut run = Some(f);
+    let mut out = None;
+    with_sim_map_refresh(&mut || {
+        if let Some(f) = run.take() {
+            out = Some(f());
+        }
+    });
+    Ok(out.expect("simulation console closure ran"))
 }
 
 pub fn sim_parked_in_main_handoff() -> bool {

@@ -16,17 +16,29 @@ pub struct Session {
     pub player: Player,
 }
 
+pub(super) fn with_map_refresh<R>(f: impl FnOnce() -> R) -> R {
+    let Some(h) = crate::hooks() else { return f() };
+    let mut run = Some(f);
+    let mut result = None;
+    (h.map_refresh)(&mut || {
+        if let Some(f) = run.take() {
+            result = Some(f());
+        }
+    });
+    result.expect("map refresh ran")
+}
+
 /// Puts `country` in view in observe mode, as the player does (GLOSSARY:
 /// Country in view), and answers the session as it is then.
 pub fn view(s: WorldSession, args::View { country }: args::View) -> GResult<Session> {
     let tag = countries::named(s.m, &s.world, country)?;
-    eu4_harmony_core_world::with_presentation(|| player::put_in_view(s.m, &s.world, tag))?;
+    with_map_refresh(|| player::put_in_view(s.m, &s.world, tag))?;
     session(s.caller)
 }
 
 /// Takes the country in view out, and answers the session as it is then.
 pub fn leave_view(s: WorldSession) -> GResult<Session> {
-    eu4_harmony_core_world::with_presentation(|| player::leave_view(s.m, &s.world))?;
+    with_map_refresh(|| player::leave_view(s.m, &s.world))?;
     session(s.caller)
 }
 

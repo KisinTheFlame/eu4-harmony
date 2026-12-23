@@ -58,7 +58,7 @@ pub(super) fn producing_layers() -> bool {
 /// Native mode changes can generate both names and colors synchronously.
 /// Keep the same staging scope for those calls and the scheduled passes.
 pub(super) fn produce<T>(f: impl FnOnce() -> T) -> T {
-    debug_assert!(super::on_sim() && super::sim_holds());
+    debug_assert!(super::on_sim());
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -73,7 +73,7 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
     produce(|| {
         let app = m.ptr(m.at(APP))?;
         let idler = m.ptr(app + Application::CURRENT_IDLER)?;
-        if super::idler_owners(m, idler).is_none() || m.ptr(app + Application::MAP)? == 0 || !super::sim_holds() {
+        if super::idler_owners(m, idler).is_none() || m.ptr(app + Application::MAP)? == 0 {
             return Err("no map for simulation capture".into());
         }
         super::sim_loop::with_scoped_native_selection(m, idler, || {

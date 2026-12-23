@@ -33,7 +33,7 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     mid_hook,
-    objects::GameSession,
+    objects::{Application, GameSession},
     points::{GameFunction, Point},
 };
 use std::{
@@ -75,11 +75,14 @@ const HANDLER_INCOMING_QUEUE: usize = 0x118;
 /// Reader stream base vtable restored right after `0x1580ff0` returns (`0x1580a39`).
 const READER_STREAM_BASE_VTABLE: usize = 0x1dbf7d0;
 
-/// Local handler methods observed for lifecycle cleanup.
+/// Local handler methods observed or invoked for lifecycle cleanup.
 const SESSION_DESTROY: usize = 0x14c99c0;
-const LOCAL_TRANSFER: usize = 0x15801c0;
-const LOCAL_CLEAR_EXEC_LIST: usize = 0x1580cd0;
+const LOCAL_HANDLER_STOP_REASON: usize = 0xbb8;
+const LOCAL_STOP: GameFunction<2> = GameFunction::at(0x1574fb0);
+const LOCAL_TRANSFER: GameFunction<2> = GameFunction::at(0x15801c0);
+const LOCAL_CLEAR_EXEC_LIST: GameFunction<1> = GameFunction::at(0x1580cd0);
 const LOCAL_DESTROY_QUEUE: usize = 0x1580e70;
+const CLEAR_COMMAND_VECTOR: GameFunction<1> = GameFunction::at(0x2761b0);
 
 /// Resume targets inside `0x1580370`, `0x15801c0`, and `0x14ca870`.
 const LOCAL_POST_EPILOGUE: usize = 0x1580c9b;
@@ -138,7 +141,17 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(LOCAL_POST_DESTROYED_RESUME, "48 85 c9 74 31", "after posted command destruction"),
         Point::observe(SESSION_DESTROY, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83 ec 40", "destroy session", 1, Some(before_session_destroy), None),
         Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
-        Point::method(LOCAL_HANDLER_VTABLE, 0x38, LOCAL_TRANSFER, "local command handler transfer"),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x18, LOCAL_STOP.rva(), "local command handler stop"),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x38, LOCAL_TRANSFER.rva(), "local command handler transfer"),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x58, LOCAL_CLEAR_EXEC_LIST.rva(), "local command handler clear execution list"),
+        Point::keep(0x80ff1ausize, "ba b8 0b 00 00 48 8b 88 70 03 00 00 48 8b 49 58 48 8b 01 ff 50 18", "stop session command handler on leave").uses(&[
+            LOCAL_HANDLER_STOP_REASON,
+            Application::SESSION,
+            SESSION_HANDLER,
+        ]),
+        Point::keep(LOCAL_STOP, "48 8b 41 70 c7 40 48 00 00 00 00 c3", "reset session state from local command handler"),
+        Point::keep(0x14c9a13usize, "48 8d 8f 40 01 00 00 e8 91 c7 da fe", "session destructor clears batch command vector").uses(&[SESSION_BATCH_BEGIN]),
+        Point::keep(CLEAR_COMMAND_VECTOR, "40 57 48 83 ec 20 48 8b f9 48 8b 09 48 8b 47 08 48 2b c1", "clear command pointer vector"),
         Point::observe(
             LOCAL_TRANSFER,
             "48 89 5c 24 18 55 57 41 56 48 83 ec 40 48 8b e9",
@@ -1022,6 +1035,33 @@ pub fn revoke_pending_tickets() -> Vec<CommandReceipt> {
         tracker.revoke_into(None, &mut receipts);
         receipts
     })
+}
+
+/// Drains unexecuted local commands from `app`'s singleton `CSession`
+/// (`app + 0x370`) before tearing down a session's world, optionally resetting
+/// the session's running state (`+0x48 = 0`) when returning to the main menu.
+///
+/// Vanilla only stops and replaces `CSession` in `0x80fee0` for multiplayer
+/// (`idler + 0x19f1 != 0`), because leaving single-player restarts `eu4.exe`.
+/// Without draining on in-process return (and before an in-game load's world
+/// reset), AI or player commands queued in `CLocalCommandHandler` during the
+/// outgoing session survive into the returned main menu's `0x20f810` update
+/// (when `world + 0x1e00` points at `CFrontend` instead of `CInGameIdler`) or
+/// into the newly loaded session.
+pub fn purge_local_session_commands(m: &Memory, app: Application, stop_session: bool) -> eu4_harmony_core_base::Result<()> {
+    let Some(session) = app.session(m)? else {
+        return Ok(());
+    };
+    let handler = m.ptr(session.addr() + SESSION_HANDLER)?;
+    if handler != 0 && m.ptr(handler)? == m.at(LOCAL_HANDLER_VTABLE) {
+        LOCAL_TRANSFER.call(m, [handler, 0])?;
+        LOCAL_CLEAR_EXEC_LIST.call(m, [handler])?;
+        if stop_session {
+            LOCAL_STOP.call(m, [handler, LOCAL_HANDLER_STOP_REASON])?;
+        }
+    }
+    CLEAR_COMMAND_VECTOR.call(m, [session.addr() + SESSION_BATCH_BEGIN])?;
+    Ok(())
 }
 
 /// Consumes this session's already settled receipts followed by its newly
@@ -2517,5 +2557,65 @@ mod tests {
         before_clear_exec_list(&mut clear_call);
         after_clear_exec_list(&mut clear_call);
         assert_eq!(take_ticket_outcome(t_exec_cleared), Some(CommandReceipt { ticket: t_exec_cleared, outcome: CommandOutcome::Revoked, postponements: 0 }));
+    }
+
+    #[test]
+    fn purge_local_session_commands_drains_local_queues_and_stops_only_on_return() {
+        use eu4_harmony_core_base::called_by_game;
+        static CALLS: Mutex<Vec<(&'static str, usize, usize)>> = Mutex::new(Vec::new());
+
+        #[called_by_game]
+        unsafe extern "C" fn fake_transfer(handler: usize, flag: usize) -> usize {
+            CALLS.lock().unwrap().push(("transfer", handler, flag));
+            0
+        }
+        #[called_by_game]
+        unsafe extern "C" fn fake_clear_exec(handler: usize) -> usize {
+            CALLS.lock().unwrap().push(("clear_exec", handler, 0));
+            0
+        }
+        #[called_by_game]
+        unsafe extern "C" fn fake_stop(handler: usize, reason: usize) -> usize {
+            CALLS.lock().unwrap().push(("stop", handler, reason));
+            0
+        }
+        #[called_by_game]
+        unsafe extern "C" fn fake_clear_batch(vec_at: usize) -> usize {
+            CALLS.lock().unwrap().push(("clear_batch", vec_at, 0));
+            0
+        }
+
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let image = Image::new();
+        image
+            .function(LOCAL_TRANSFER.rva(), fake_transfer as *const ())
+            .function(LOCAL_CLEAR_EXEC_LIST.rva(), fake_clear_exec as *const ())
+            .function(LOCAL_STOP.rva(), fake_stop as *const ())
+            .function(CLEAR_COMMAND_VECTOR.rva(), fake_clear_batch as *const ());
+        let m = image.memory();
+
+        let handler = TestObject::new(0x20).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+        let session = TestObject::new(SESSION_BATCH_BEGIN + 0x20).u64(SESSION_HANDLER, handler.at() as u64);
+        let app_obj = TestObject::new(Application::SESSION + 8).u64(Application::SESSION, session.at() as u64);
+        let app = Application::from_addr(app_obj.at()).unwrap();
+
+        CALLS.lock().unwrap().clear();
+        purge_local_session_commands(m, app, false).unwrap();
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            vec![("transfer", handler.at(), 0), ("clear_exec", handler.at(), 0), ("clear_batch", session.at() + SESSION_BATCH_BEGIN, 0)]
+        );
+
+        CALLS.lock().unwrap().clear();
+        purge_local_session_commands(m, app, true).unwrap();
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            vec![
+                ("transfer", handler.at(), 0),
+                ("clear_exec", handler.at(), 0),
+                ("stop", handler.at(), LOCAL_HANDLER_STOP_REASON),
+                ("clear_batch", session.at() + SESSION_BATCH_BEGIN, 0),
+            ]
+        );
     }
 }

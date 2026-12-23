@@ -1197,19 +1197,14 @@ unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr
     unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
 }
 
-/// Defers `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`)
-/// from simulation work to OS main-thread frame preparation by deep-copying
-/// `scope` (`0xcf6a0`) into pinned storage, eliminating the presentation-lock
-/// crossing and L1 hold-back during heavy/monthly event days.
-#[called_by_game]
-unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pending_id: u32) {
+pub(super) fn try_queue_event(idler: usize, event: usize, scope: usize, pending_id: u32) -> bool {
     if deferring() && idler != 0 && event != 0 && scope != 0 {
         let m = eu4_harmony_core_native::hooked_memory();
         if let Some(world) = World::current(&m).ok().flatten() {
             if world.read_at::<u8>(&m, WORLD_MESSAGES_ACTIVE).unwrap_or(1) == 0 {
                 // Matches `0x828c20`: `ShowEvent` returns without building a
                 // window when `world + 0x74e0 == 0`.
-                return;
+                return true;
             }
             let opens_window = world.read_at::<u8>(&m, WORLD_EVENT_WINDOW_OPEN).unwrap_or(1) != 0;
             let copy_scope: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(SCOPE_COPY.rva())) };
@@ -1228,8 +1223,20 @@ unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pendin
             } else {
                 defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
             }
-            return;
+            return true;
         }
+    }
+    false
+}
+
+/// Defers `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`)
+/// from simulation work to OS main-thread frame preparation by deep-copying
+/// `scope` (`0xcf6a0`) into pinned storage, eliminating the presentation-lock
+/// crossing and L1 hold-back during heavy/monthly event days.
+#[called_by_game]
+unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pending_id: u32) {
+    if try_queue_event(idler, event, scope, pending_id) {
+        return;
     }
     unsafe { ORIGINAL_SHOW_EVENT.get()(idler, event, scope, pending_id) };
 }

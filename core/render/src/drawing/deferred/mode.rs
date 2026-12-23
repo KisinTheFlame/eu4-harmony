@@ -1,6 +1,5 @@
-//! The refresh selects a name level, resolves the native option, renders
-//! colors and handles timeline transitions. Its final two window updates
-//! run separately when the GUI adopts the published mode.
+//! Simulation prepares names, colors and terrain. The GUI applies timeline
+//! transitions between displayed modes and updates the map mode controls.
 use crate::drawing::{self, alerts, prepare, publication::PublicationRoot, SETTINGS, WORLD};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -11,6 +10,7 @@ use eu4_harmony_core_native::{
 use std::cell::Cell;
 
 pub(super) const GUARDED: (u32, u32) = (0x8220cc, 0x8223a4);
+const TIMELINE: u32 = 0x25;
 const MODE_WINDOWS: usize = 0x822300;
 const PANEL: usize = 0x2448;
 
@@ -18,6 +18,12 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::mid_hook(0x8220cc, "48 8b 86 30 03 00 00", "Select the map name level or resume the window updates", &MODE_NAMES).uses(&[idler::APPLICATION]),
         Point::keep(0x8220d3, "48 8b 88 60 03 00 00 45 33 c0 e8 fe 7a 88 00", "Make the names for the new map mode").uses(&[Application::MAP]),
+        Point::mid_hook(0x8220f4, "83 fd 25 0f 85 e9 00 00 00", "Skip timeline HUD window updates during simulation map preparation", &TIMELINE_WINDOWS),
+        Point::keep(0x8220fd, "48 8b 86 d8 12 00 00", "Hide HUD windows when entering timeline mode"),
+        Point::keep(0x8221e6, "83 fb 25 0f 85 e1 00 00 00", "Restore HUD windows when leaving timeline mode"),
+        Point::mid_hook(0x8222d0, "83 7e 30 00 75 06", "Skip terrain layer state mutation when adopting map mode on the GUI thread", &TERRAIN_TRANSITION)
+            .uses(&[InGameIdler::PREVIOUS_MODE]),
+        Point::keep(0x8222d6, "85 ed 75 06 eb 24 85 ed 75 20", "Update terrain mode flag on map transition"),
         Point::mid_hook(MODE_WINDOWS, "48 8b 8e 48 24 00 00", "Leave the map mode windows to the GUI", &WINDOWS).uses(&[PANEL]),
         Point::keep(0x822307, "48 85 c9 74 07 8b d5 e8 4d 2e a2 00", "Update the map modes window"),
         Point::mid_hook(
@@ -41,7 +47,7 @@ pub(in crate::drawing) struct PanelMode {
 }
 
 thread_local! {
-    static ADOPTING: Cell<Option<PanelMode>> = const { Cell::new(None) };
+    static ADOPTING: Cell<Option<(PanelMode, u32)>> = const { Cell::new(None) };
     static LAST: Cell<Option<(PublicationRoot, usize, usize, PanelMode)>> = const { Cell::new(None) };
 }
 
@@ -62,9 +68,16 @@ impl PanelMode {
         let root = drawing::panels::ordered_root().ok_or("expired map viewer")?;
         let panel = m.ptr(idler + PANEL)?;
         let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
-        if LAST.get().is_some_and(|(r, p, w, prior)| r.same_context(&root) && p == panel && w == minimap && prior == self) {
-            return Ok(());
-        }
+        let prior_mode = if let Some((_, p, w, prior)) = LAST.get().filter(|(r, ..)| r.same_context(&root)) {
+            if p == panel && w == minimap && prior == self {
+                return Ok(());
+            }
+            prior.mode
+        } else if self.mode == TIMELINE {
+            1
+        } else {
+            self.mode
+        };
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -72,7 +85,7 @@ impl PanelMode {
             }
         }
         let _restore = Restore;
-        ADOPTING.set(Some(self));
+        ADOPTING.set(Some((self, prior_mode)));
         REFRESH.call(m, [idler, self.mode as usize, 0, 0])?;
         LAST.set(Some((root, panel, minimap, self)));
         drawing::staged::bump_gui_reuse_epoch();
@@ -81,9 +94,7 @@ impl PanelMode {
 }
 
 pub(in crate::drawing) fn apply_map_mode(m: &Memory, idler: usize, mode: u32, arg: u8, force: u8) -> Result<()> {
-    // The special timeline transition also hides/restores windows. Keep
-    // those native calls under the same presentation guard as selection.
-    if !drawing::producing_layers() || !drawing::sim_holds() {
+    if !drawing::producing_layers() {
         return Err("map mode change outside simulation preparation".into());
     }
     REFRESH.call(m, [idler, mode as usize, arg as usize, force as usize])?;
@@ -91,12 +102,31 @@ pub(in crate::drawing) fn apply_map_mode(m: &Memory, idler: usize, mode: u32, ar
 }
 
 mid_hook! {
-    MODE_NAMES(ctx) -> Names = 0x8220d3, Windows = MODE_WINDOWS => {
-        if adopting() {
+    MODE_NAMES(ctx) -> Names = 0x8220d3, Timeline = 0x8220f4, Windows = MODE_WINDOWS => {
+        if let Some((mode, prior)) = ADOPTING.get() {
+            if (mode.mode == TIMELINE) != (prior == TIMELINE) {
+                ctx.rbx = prior as usize;
+                return Exit::Timeline;
+            }
             return Exit::Windows;
         }
         ctx.rax = unsafe { *((ctx.rsi + idler::APPLICATION) as *const usize) };
         Exit::Names
+    }
+}
+
+mid_hook! {
+    TIMELINE_WINDOWS(ctx) -> Enter = 0x8220fd, LeaveCheck = 0x8221e6, Terrain = 0x8222d0 => {
+        if drawing::producing_layers() { return Exit::Terrain; }
+        if ctx.ebp() == TIMELINE { Exit::Enter } else { Exit::LeaveCheck }
+    }
+}
+
+mid_hook! {
+    TERRAIN_TRANSITION(ctx) -> PrevZero = 0x8222d6, PrevNonZero = 0x8222dc, Windows = MODE_WINDOWS => {
+        if adopting() { return Exit::Windows; }
+        let prev = unsafe { *((ctx.rsi + InGameIdler::PREVIOUS_MODE) as *const u32) };
+        if prev != 0 { Exit::PrevNonZero } else { Exit::PrevZero }
     }
 }
 
@@ -110,7 +140,7 @@ mid_hook! {
 
 mid_hook! {
     SHORTCUTS(ctx) -> Settings = 0x822341 => {
-        let tutorial = if let Some(mode) = ADOPTING.get() {
+        let tutorial = if let Some((mode, _)) = ADOPTING.get() {
             mode.tutorial
         } else {
             let m = eu4_harmony_core_native::hooked_memory();

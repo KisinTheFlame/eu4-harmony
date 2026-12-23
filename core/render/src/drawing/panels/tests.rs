@@ -370,13 +370,13 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     let mut frame = HookFrame::new(&[id]);
     let mut call = Call::new(&mut frame, *m);
     after_visibility(&mut call);
-    let root = m.ptr(pages[0].at() + ROOT).unwrap();
-    m.write(root + GuiWindow::OPEN, &[1]).unwrap();
+    let page_root = m.ptr(pages[0].at() + ROOT).unwrap();
+    m.write(page_root + GuiWindow::OPEN, &[1]).unwrap();
     after_visibility(&mut call);
     after_visibility(&mut call);
     assert!(!has_projection());
     assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(0));
-    m.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    m.write(page_root + GuiWindow::OPEN, &[0]).unwrap();
     drop(guard);
     assert_eq!(bus.metrics().pending_ordered_inputs, 8);
     let dispatch = bus.receive_simulation().unwrap();
@@ -420,6 +420,30 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     drop(_guard);
     open_country_page(m, id, CountryPageIndex::try_from_usize(2).unwrap()).unwrap();
     assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(2));
+    extern "C" fn control(window: usize, name: *const std::ffi::c_char) -> usize {
+        let offset = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+            b"observer_bg" => 8,
+            b"observer_select_country" => 16,
+            b"observer_unselect" => 24,
+            _ => return 0,
+        };
+        Memory { base: 0 }.ptr(window + offset).unwrap()
+    }
+    extern "C" fn clear_hidden(control: usize) {
+        Memory { base: 0 }.write(control + 0x120, &[1]).unwrap();
+    }
+    let controls = [button(), button(), button()];
+    let interface = root().u64(8, controls[0].at() as u64).u64(16, controls[1].at() as u64).u64(24, controls[2].at() as u64);
+    let menu = root();
+    image
+        .u64(classes::WINDOW + GuiWindow::FIND_ICON, control as *const () as usize as u64)
+        .u64(classes::WINDOW + GuiWindow::FIND_BUTTON, control as *const () as usize as u64)
+        .u64(classes::BUTTON + scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, clear_hidden as *const () as usize as u64)
+        .u64(classes::BUTTON + scripted::CTRL_SCRIPT_HIDE_SLOT, hide as *const () as usize as u64)
+        .u64(classes::BUTTON + GuiElement::SHOW, show as *const () as usize as u64);
+    idler.set(0x1178, &interface.at().to_ne_bytes());
+    idler.set(InGameIdler::MENU, &menu.at().to_ne_bytes());
+    show(menu.at());
     let observer = Tag(0x0107_0384_0030_304f);
     bus.switch_viewer(true, Viewer::Observe { session_sender: observer, country_in_view: None }).unwrap();
     bus.publish_initial(Revision::new(2), |b| {
@@ -430,6 +454,11 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     assert!(sync_country_view_lock(m, id, true, &|| true).unwrap());
     let observed = prepare(m, id, 4).unwrap();
     assert!(observed.0.is_none());
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(0));
+    for control in &controls {
+        assert_eq!(m.u8(control.at() + 0x120), Ok(1));
+        assert_eq!(m.u8(control.at() + GuiWindow::OPEN), Ok(1));
+    }
     let _obs_guard = enter(m, id, &observed).unwrap();
     let common = m.ptr(id + COMMON).unwrap();
     assert_eq!(m.u8(common + GuiWindow::OPEN).unwrap(), 0);
@@ -440,12 +469,21 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     }
     assert!(resolve(id, shield.at()).is_none());
     drop(_obs_guard);
+    show(menu.at());
+    let root = bus.active_context().unwrap().root();
+    adopt_viewer(m, id, PublicationRoot { viewer: Viewer::Observe { session_sender: observer, country_in_view: Some(ACTOR) }, ..root }).unwrap();
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(1));
     bus.switch_viewer(true, Viewer::Player(ACTOR)).unwrap();
     bus.publish_initial(Revision::new(3), |b| {
         b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
         Ok(())
     })
     .unwrap();
+    prepare(m, id, 5).unwrap();
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(0));
+    for control in &controls {
+        assert_eq!(m.u8(control.at() + GuiWindow::OPEN), Ok(0));
+    }
     assert!(sync_country_view_lock(m, id, false, &|| true).unwrap());
     assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 0);
     for b in [&shield, &economy, &missions] {

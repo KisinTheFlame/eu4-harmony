@@ -237,13 +237,7 @@ fn manager(m: &Memory, ctx: &game::Ctx) -> GResult<InGameIdler> {
 fn refresh(m: &Memory, manager: InGameIdler, mode: i32, require_color: bool) -> GResult<()> {
     with_state(|s| s.ticket = Some(Ticket { mode, ..Default::default() }));
     let refresh = || REFRESH.call(m, [manager.addr(), mode as usize, 0, 1]);
-    let call = if let Some(h) = crate::hooks() {
-        let mut result = None;
-        (h.map_refresh)(&mut || result = Some(refresh()));
-        result.unwrap()
-    } else {
-        refresh()
-    };
+    let call = super::session::with_map_refresh(refresh);
     let ticket = with_state(|s| s.ticket.take()).unwrap_or_default();
     call?;
     if manager.mode(m)? != mode || !ticket.validated || !ticket.rendered || (require_color && !ticket.applied) || ticket.error.is_some() {
@@ -261,14 +255,14 @@ fn refresh(m: &Memory, manager: InGameIdler, mode: i32, require_color: bool) -> 
 pub fn paint(caller: Caller, colors: &[MapColor]) -> GResult<()> {
     let extension = caller.extension(COLORING)?;
     let Session { m, ctx, .. } = Session::open(caller)?;
-    eu4_harmony_core_world::with_presentation(|| paint_extension(m, &ctx, extension, colors))
+    paint_extension(m, &ctx, extension, colors)
 }
 
 /// Removes the caller's coloring and restores the map mode from before.
 pub fn clear(caller: Caller) -> GResult<()> {
     let extension = caller.extension(COLORING)?;
     let Session { m, ctx, .. } = Session::open(caller)?;
-    eu4_harmony_core_world::with_presentation(|| clear_extension(m, &ctx, extension))
+    clear_extension(m, &ctx, extension)
 }
 
 /// Upper bound of known game map modes (including `0x4d` scorched earth,
@@ -334,7 +328,7 @@ fn clear_extension(m: &Memory, ctx: &game::Ctx, extension: usize) -> GResult<()>
 /// same map is still there. Told by the sessions (`eu4_harmony_core_session::sessions`) at the
 /// new session's first frame.
 pub fn reset_session() {
-    eu4_harmony_core_world::with_presentation(reset_coloring);
+    reset_coloring();
 }
 
 fn reset_coloring() {
@@ -390,7 +384,7 @@ pub fn release(extension: usize) {
         return;
     };
     if let Ok(ctx) = game::context(m) {
-        if let Err(e) = eu4_harmony_core_world::with_presentation(|| clear_extension(m, &ctx, extension)) {
+        if let Err(e) = clear_extension(m, &ctx, extension) {
             log!("map: release failed: {}", e.message);
         }
     }

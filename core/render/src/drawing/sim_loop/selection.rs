@@ -273,7 +273,13 @@ pub(in crate::drawing) fn with_scoped_native_selection<T>(m: &Memory, idler: usi
     let force = std::mem::take(&mut SELECTION.lock().unwrap().force_mode_names);
     if force && m.vslot(idler, IDLER_IS_IN_GAME_SLOT).and_then(|f| m.call(f, &[idler])).is_ok_and(|v| v as u8 != 0) {
         let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-        MAKE_NAMES.call(m, [map, m.u32(map + prepare::MAP_NAMES_LEVEL)? as usize, 1])?;
+        // A message action can bind the selection before the regular map capture.
+        let rebuild = || MAKE_NAMES.call(m, [map, m.u32(map + prepare::MAP_NAMES_LEVEL)? as usize, 1]);
+        if on_sim() && !crate::drawing::producing_layers() {
+            crate::drawing::snapshot::produce(rebuild)?;
+        } else {
+            rebuild()?;
+        }
     }
     capture()
 }

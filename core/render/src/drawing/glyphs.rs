@@ -11,8 +11,8 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::mid_hook::MidContext;
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 const STRIDE: usize = 20;
 const PAGE_VERTICES: usize = 18_000;
@@ -108,35 +108,32 @@ mid_hook! {
     }
 }
 
-fn page_range(m: &Memory, pages: usize) -> Result<std::ops::Range<usize>> {
-    let begin = m.ptr(pages)?;
-    let end = m.ptr(pages + 8)?;
-    eu4_harmony_core_native::containers::span(begin, end, names::GROUP, i16::MAX as usize + 1)?;
-    Ok(begin..end)
+fn create_page(m: &Memory) -> Result<usize> {
+    let renderer = GET_RENDERER.call(m, [])?;
+    let handle = CREATE_VERTICES.call(m, [renderer, 0, PAGE_VERTICES, STRIDE, 1, m.at(ORIGIN)])?;
+    if handle == 0 {
+        return Err("map label page allocation failed".into());
+    }
+    if let Err(error) = validate_page(m, handle) {
+        release_page(m, handle);
+        return Err(error);
+    }
+    Ok(handle)
 }
 
-fn materialize(m: &Memory, pages: usize, mut create: impl FnMut() -> Result<usize>, mut release: impl FnMut(usize)) -> Result<()> {
-    let range = page_range(m, pages)?;
-    for address in range.clone().step_by(names::GROUP) {
-        if m.ptr(address)? != 0 {
-            continue;
-        }
-        let handle = create()?;
-        if handle == 0 {
-            return Err("map label page allocation failed".into());
-        }
-        let install = || {
-            if vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE || page_range(m, pages)? != range || m.ptr(address)? != 0 {
-                return Err("invalid map label page".into());
-            }
-            m.write_in_process(address, &handle.to_ne_bytes())
-        };
-        if let Err(error) = install() {
-            release(handle);
-            return Err(error);
-        }
+fn validate_page(m: &Memory, handle: usize) -> Result<()> {
+    if vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE {
+        return Err("map name vertex buffer unavailable".into());
     }
     Ok(())
+}
+
+fn release_page(m: &Memory, handle: usize) {
+    if handle != 0 {
+        if let Err(e) = RELEASE_VERTICES.call(m, [handle]) {
+            log_once!("drawing: releasing map label page failed: {e}");
+        }
+    }
 }
 
 // The main thread can submit a full batch before continuing. Simulation
@@ -160,25 +157,9 @@ struct Target {
 }
 
 impl Target {
-    fn resolve(self, m: &Memory) -> Result<usize> {
-        let handle = if self.handle == 0 {
-            let span = page_range(m, self.pages)?;
-            let address = span.start + self.page * names::GROUP;
-            if address >= span.end {
-                return Err("missing staged label page".into());
-            }
-            m.ptr(address)?
-        } else {
-            self.handle
-        };
-        if vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE {
-            return Err("map name vertex buffer unavailable".into());
-        }
-        Ok(handle)
-    }
-
     fn upload(self, m: &Memory, write: &Write) -> Result<Ticket> {
-        vertices::update(m, self.resolve(m)?, write.first_byte, STRIDE, &write.data, 1)
+        validate_page(m, self.handle)?;
+        vertices::update(m, self.handle, write.first_byte, STRIDE, &write.data, 1)
     }
 }
 
@@ -238,6 +219,11 @@ struct State {
     scheduled: usize,
     retry: bool,
     layers: Vec<usize>,
+    page_counts: BTreeMap<usize, usize>,
+    owned_pages: BTreeMap<usize, Vec<usize>>,
+    owned_layers: BTreeMap<usize, [usize; 3]>,
+    retired_pages: Vec<usize>,
+    retired_layers: Vec<[usize; 3]>,
 }
 
 impl State {
@@ -284,7 +270,71 @@ impl State {
         true
     }
 
+    // The constructor and initial layout can run before the first publication.
+    // Move their handles once on the world owner, preserving existing vertices.
+    fn take_initial(&mut self, m: &Memory, layer: usize) -> Result<()> {
+        if self.owned_layers.contains_key(&layer) {
+            return Ok(());
+        }
+        let slots = [layer, layer + names::STATE, layer + names::BLEND];
+        let handles = [m.ptr(slots[0])?, m.ptr(slots[1])?, m.ptr(slots[2])?];
+        if handles == [0; 3] {
+            return Ok(());
+        }
+        if handles.contains(&0) {
+            return Err("incomplete initial map label resources".into());
+        }
+        for pages in [layer + FIRST_VECTOR, layer + FIRST_VECTOR + VECTOR_BYTES] {
+            let start = m.ptr(pages)?;
+            let count = eu4_harmony_core_native::containers::span(start, m.ptr(pages + 8)?, names::GROUP, i16::MAX as usize + 1)?;
+            let owned = self.owned_pages.entry(pages).or_default();
+            for page in owned.len()..count {
+                let slot = start + page * names::GROUP;
+                let handle = m.ptr(slot)?;
+                if handle == 0 {
+                    // Staged appends follow the pages allocated during loading.
+                    break;
+                }
+                m.write(slot, &0usize.to_ne_bytes())?;
+                owned.push(handle);
+            }
+        }
+        for slot in slots {
+            m.write(slot, &0usize.to_ne_bytes())?;
+        }
+        self.owned_layers.insert(layer, handles);
+        self.layers.retain(|&l| l != layer);
+        self.changed();
+        Ok(())
+    }
+
+    fn require_pages(&mut self, pages: usize, count: usize) -> bool {
+        let needed = self.page_counts.entry(pages).or_default();
+        if count <= *needed {
+            return false;
+        }
+        *needed = count;
+        count > self.owned_pages.get(&pages).map_or(0, Vec::len)
+    }
+
+    fn defer_layer(&mut self, layer: usize) {
+        if !self.owned_layers.contains_key(&layer) && !self.layers.contains(&layer) {
+            self.layers.push(layer);
+            self.changed();
+        }
+    }
+
+    fn note_layer_pages(&mut self, layer: usize, pages: usize, count: usize) {
+        self.defer_layer(layer);
+        if self.require_pages(pages, count) {
+            self.changed();
+        }
+    }
+
     fn stage(&mut self, upload: Upload) {
+        if upload.target.handle == 0 {
+            self.require_pages(upload.target.pages, upload.target.page + 1);
+        }
         self.changed();
         self.queue.push_back(upload);
         // A skipped publication can leave several fills of the same slot.
@@ -304,8 +354,38 @@ impl State {
     }
 
     fn retire(&mut self, first: usize) {
-        self.layers.retain(|&layer| layer + FIRST_VECTOR != first);
-        self.retain(|u| u.target.pages != first && u.target.pages != first + VECTOR_BYTES);
+        let layer = first.wrapping_sub(FIRST_VECTOR);
+        let banks = [first, first + VECTOR_BYTES];
+        let mut changed = self.layers.contains(&layer);
+        self.layers.retain(|&l| l != layer);
+        for pages in banks {
+            changed |= self.page_counts.remove(&pages).is_some();
+            if let Some(handles) = self.owned_pages.remove(&pages) {
+                self.retired_pages.extend(handles);
+                changed = true;
+            }
+        }
+        if let Some(handles) = self.owned_layers.remove(&layer) {
+            self.retired_layers.push(handles);
+            changed = true;
+        }
+        // Releasing a temporary layer also reaches this site. It must not
+        // invalidate the publication we are about to submit.
+        if changed || self.queue.iter().any(|u| banks.contains(&u.target.pages)) {
+            self.retain(|u| !banks.contains(&u.target.pages));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.retired_pages.extend(std::mem::take(&mut self.owned_pages).into_values().flatten());
+        self.retired_layers.extend(std::mem::take(&mut self.owned_layers).into_values());
+        *self = Self {
+            revision: self.revision.wrapping_add(1),
+            published: self.published,
+            retired_pages: std::mem::take(&mut self.retired_pages),
+            retired_layers: std::mem::take(&mut self.retired_layers),
+            ..Self::default()
+        };
     }
 
     // A direct write can follow a failed flush. Never replay older contents
@@ -325,9 +405,15 @@ impl State {
         self.snapshot()
     }
 
+    fn missing_pages(&self) -> Option<(usize, usize)> {
+        self.page_counts.iter().find_map(|(&pages, &count)| (count > self.owned_pages.get(&pages).map_or(0, Vec::len)).then_some((pages, count)))
+    }
+
     fn waiting(&mut self, unpublished_only: bool) -> Option<Snapshot> {
         self.poll();
-        if (self.layers.is_empty() && self.scheduled == self.queue.len()) || (unpublished_only && (self.retry || self.published == self.revision)) {
+        let resources = !unpublished_only && (!self.retired_pages.is_empty() || !self.retired_layers.is_empty() || self.missing_pages().is_some());
+        if (!resources && self.layers.is_empty() && self.scheduled == self.queue.len()) || (unpublished_only && (self.retry || self.published == self.revision))
+        {
             return None;
         }
         Some(self.snapshot())
@@ -345,7 +431,11 @@ impl State {
         if !Arc::ptr_eq(write, &front.write) {
             return Err("map name vertex order changed".into());
         }
-        Ok(Some((front.target, write)))
+        let mut target = front.target;
+        if target.handle == 0 {
+            target.handle = self.owned_pages.get(&target.pages).and_then(|v| v.get(target.page)).copied().ok_or("missing staged label page")?;
+        }
+        Ok(Some((target, write)))
     }
 }
 
@@ -355,6 +445,44 @@ struct Store(Mutex<State>);
 impl Store {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn current(&self, revision: u64) -> Result<MutexGuard<'_, State>> {
+        let state = self.lock();
+        if state.revision != revision {
+            return Err("retired map label resources".into());
+        }
+        Ok(state)
+    }
+
+    fn layer(&self, revision: u64, layer: usize, create: impl FnOnce() -> Result<[usize; 3]>) -> Result<[usize; 3]> {
+        if let Some(handles) = self.current(revision)?.owned_layers.get(&layer) {
+            return Ok(*handles);
+        }
+        let handles = create()?;
+        let mut state = self.lock();
+        if state.revision != revision || state.owned_layers.contains_key(&layer) {
+            state.retired_layers.push(handles);
+            return Err("map label layer changed during creation".into());
+        }
+        state.owned_layers.insert(layer, handles);
+        state.layers.retain(|&l| l != layer);
+        Ok(handles)
+    }
+
+    fn materialize(&self, revision: u64, pages: usize, count: usize, mut create: impl FnMut() -> Result<usize>) -> Result<()> {
+        let mut len = self.current(revision)?.owned_pages.get(&pages).map_or(0, Vec::len);
+        while len < count {
+            let handle = create()?;
+            let mut state = self.lock();
+            if state.revision != revision || state.owned_pages.get(&pages).map_or(0, Vec::len) != len {
+                state.retired_pages.push(handle);
+                return Err("map label pages changed during creation".into());
+            }
+            state.owned_pages.entry(pages).or_default().push(handle);
+            len += 1;
+        }
+        Ok(())
     }
 
     fn submit(&self, frame: &Snapshot, mut upload: impl FnMut(Target, &Write) -> Result<Ticket>) -> Result<()> {
@@ -381,13 +509,52 @@ impl Store {
     }
 }
 
-static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), scheduled: 0, retry: false, layers: Vec::new() }));
+static STORE: LazyLock<Store> = LazyLock::new(Store::default);
 
 pub(super) fn defer_layer(layer: usize) {
-    let mut state = STORE.lock();
-    if !state.layers.contains(&layer) {
-        state.layers.push(layer);
-        state.changed();
+    STORE.lock().defer_layer(layer);
+}
+
+pub(super) fn take_initial(m: &Memory, layer: usize) -> Result<()> {
+    debug_assert!(producing_layers());
+    STORE.lock().take_initial(m, layer)
+}
+
+pub(super) fn note_layer_pages(layer: usize, pages: usize, count: usize) {
+    STORE.lock().note_layer_pages(layer, pages, count);
+}
+
+pub(super) fn layer_resources(m: &Memory, layer: usize) -> Result<[usize; 3]> {
+    if !super::on_main() {
+        return Err("map label binding requires the main thread".into());
+    }
+    let revision = STORE.lock().revision;
+    STORE.layer(revision, layer, || names::ensure_owned_layer(m))
+}
+
+pub(super) fn page_handles(m: &Memory, pages: usize, count: usize) -> Result<Vec<usize>> {
+    if !super::on_main() {
+        return Err("map label binding requires the main thread".into());
+    }
+    let revision = STORE.lock().revision;
+    STORE.materialize(revision, pages, count, || create_page(m))?;
+    let state = STORE.current(revision)?;
+    Ok(state.owned_pages.get(&pages).map_or(&[][..], Vec::as_slice)[..count].to_vec())
+}
+
+fn drain_retired(m: &Memory) {
+    if !super::on_main() {
+        return;
+    }
+    let (pages, layers) = {
+        let mut state = STORE.lock();
+        (std::mem::take(&mut state.retired_pages), std::mem::take(&mut state.retired_layers))
+    };
+    for handle in pages {
+        release_page(m, handle);
+    }
+    for handles in layers {
+        names::release_owned_layer(m, handles);
     }
 }
 
@@ -400,34 +567,16 @@ impl Snapshot {
         if !super::on_main() {
             return Err("map labels require main thread submission".into());
         }
+        drain_retired(m);
         loop {
-            let layer = {
-                let state = STORE.lock();
-                if self.revision != state.revision {
-                    return Err("retired map label layers".into());
-                }
-                state.layers.last().copied()
-            };
+            let layer = STORE.current(self.revision)?.layers.last().copied();
             let Some(layer) = layer else { break };
-            let pages = names::ensure(m, layer)?;
-            materialize(
-                m,
-                pages,
-                || {
-                    let renderer = GET_RENDERER.call(m, [])?;
-                    CREATE_VERTICES.call(m, [renderer, 0, PAGE_VERTICES, STRIDE, 1, m.at(ORIGIN)])
-                },
-                |handle| {
-                    if let Err(e) = RELEASE_VERTICES.call(m, [handle]) {
-                        log_once!("drawing: releasing map label page failed: {e}");
-                    }
-                },
-            )?;
-            let mut state = STORE.lock();
-            if self.revision != state.revision {
-                return Err("map label layers retired during creation".into());
-            }
-            state.layers.pop();
+            STORE.layer(self.revision, layer, || names::ensure_owned_layer(m))?;
+        }
+        loop {
+            let pending = STORE.current(self.revision)?.missing_pages();
+            let Some((pages, count)) = pending else { break };
+            STORE.materialize(self.revision, pages, count, || create_page(m))?;
         }
         #[cfg(feature = "dev")]
         let (mut curved, mut straight) = (0, 0);
@@ -487,13 +636,20 @@ pub(super) fn before_rebuild(m: &Memory) {
 
 pub(super) fn drain(m: &Memory) {
     PREPARING.set(false);
-    flush_inline(m);
+    if super::on_main() {
+        drain_retired(m);
+        flush_inline(m);
+    }
 }
 
 pub(super) fn reset() {
     PREPARING.set(false);
-    let mut state = STORE.lock();
-    *state = State { revision: state.revision.wrapping_add(1), published: state.published, ..State::default() };
+    STORE.lock().reset();
+    if super::on_main() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
+            drain_retired(m);
+        }
+    }
 }
 
 thread_local! {
@@ -519,7 +675,7 @@ fn collect(ctx: &MidContext, builder: Builder) -> bool {
     let staging = producing_layers();
     if PREPARING.get() && (staging || super::on_main() && super::main_holds()) && mode == 1 {
         let m = eu4_harmony_core_native::hooked_memory();
-        let page = if ctx.rdx == 0 {
+        let page = if staging || ctx.rdx == 0 {
             match builder {
                 Builder::Curved { .. } => unsafe { *((ctx.rdi + 0x20) as *const u16) as usize },
                 Builder::Straight { .. } => ctx.r11 / names::GROUP,
@@ -527,7 +683,11 @@ fn collect(ctx: &MidContext, builder: Builder) -> bool {
         } else {
             0
         };
-        match Upload::copy(&m, builder, ctx.rdx, ctx.r8, count, first) {
+        if staging && page > i16::MAX as usize {
+            log_once!("drawing: invalid staged map name page");
+            return true;
+        }
+        match Upload::copy(&m, builder, if staging { 0 } else { ctx.rdx }, ctx.r8, count, first) {
             Ok(mut upload) => {
                 upload.target.page = page;
                 let mut state = STORE.lock();
@@ -575,7 +735,7 @@ mid_hook! {
     STRAIGHT(ctx) -> Native = STRAIGHT_CALL, Done = STRAIGHT_DONE => {
         let pages = ctx.rcx;
         ctx.rcx = ctx.rax;
-        ctx.rdx = unsafe { *(ctx.r11.wrapping_add(ctx.rdx) as *const usize) };
+        ctx.rdx = if producing_layers() { 0 } else { unsafe { *(ctx.r11.wrapping_add(ctx.rdx) as *const usize) } };
         if collect(ctx, Builder::Straight { pages }) { Exit::Done } else { Exit::Native }
     }
 }
@@ -583,8 +743,9 @@ mid_hook! {
 mid_hook! {
     RELEASE(ctx) -> Next = RELEASE_NEXT => {
         ctx.rdx = 0xcccc_cccc_cccc_cccd;
-        STORE.lock().retire(ctx.rdi - size_of::<usize>());
-        super::names::invalidate();
+        let first = ctx.rdi - size_of::<usize>();
+        STORE.lock().retire(first);
+        names::invalidate_layer(first.wrapping_sub(FIRST_VECTOR));
         Exit::Next
     }
 }
@@ -607,54 +768,116 @@ mod tests {
     #[test]
     fn staged_page_survives_vector_growth_and_only_the_submitter_allocates() {
         let m = Memory { base: 0 };
+        let mut layer = [0usize; 19];
+        let address = layer.as_ptr() as usize;
+        let pages = address + FIRST_VECTOR;
         let old = [0usize; 8];
-        let mut header = [old.as_ptr() as usize, old.as_ptr() as usize + size_of_val(&old)];
-        let pages = header.as_ptr() as usize;
+        layer[8] = old.as_ptr() as usize;
+        layer[9] = layer[8] + size_of_val(&old);
         let mut source = [23u8; STRIDE * 4];
         let store = Store::default();
         let mut staged = Upload::copy(&m, Builder::Straight { pages }, 0, source.as_ptr() as usize, 4, 0).unwrap();
         staged.target.page = 1;
         store.lock().stage(staged);
         source.fill(0);
+        assert_eq!(store.lock().page_counts[&pages], 2);
+        let grown = [0usize; 12];
+        layer[8] = grown.as_ptr() as usize;
+        layer[9] = layer[8] + size_of_val(&grown);
+        let original = layer;
+        store.lock().note_layer_pages(address, pages, 3);
         let frame = store.lock().capture();
-        let mut grown = [0usize; 12];
-        let wrapper = [17, STRIDE | (PAGE_VERTICES << 32), 0];
-        let handle = wrapper.as_ptr() as usize;
-        grown[0] = handle;
-        grown[8] = handle;
-        header[0] = grown.as_mut_ptr() as usize;
-        header[1] = header[0] + size_of_val(&grown);
-        std::hint::black_box(&header);
-        let target = store.lock().next(&frame).unwrap().unwrap().0;
-        assert!(target.resolve(&m).is_err());
-        let mut released = 0;
-        let wrong = [99usize, 0, 0];
-        let wrong_handle = wrong.as_ptr() as usize;
-        assert!(materialize(&m, pages, || Ok(wrong_handle), |h| released = h).is_err());
-        assert_eq!(released, wrong_handle);
-        assert_eq!(grown[4], 0);
-        let mut created = 0;
-        materialize(
-            &m,
-            pages,
-            || {
+        assert!(store.lock().next(&frame).is_err());
+        let resources = [77, 78, 79];
+        assert_eq!(store.layer(frame.revision, address, || Ok(resources)).unwrap(), resources);
+        assert_eq!(store.layer(frame.revision, address, || panic!()).unwrap(), resources);
+        assert!(store.lock().waiting(false).is_some());
+        let mut created = 100;
+        store
+            .materialize(frame.revision, pages, 3, || {
                 created += 1;
-                Ok(handle)
-            },
-            |_| panic!(),
-        )
-        .unwrap();
-        assert_eq!(created, 1);
-        assert_eq!(grown[4], handle);
-        materialize(&m, pages, || panic!(), |_| panic!()).unwrap();
+                Ok(created)
+            })
+            .unwrap();
+        store.materialize(frame.revision, pages, 3, || panic!()).unwrap();
+        store.lock().note_layer_pages(address, pages, 3);
         store
             .submit(&frame, |target, write| {
-                assert_eq!(target.resolve(&m)?, handle);
+                assert_eq!(target.handle, 102);
                 assert_eq!(write.data, [23; STRIDE * 4]);
                 Ok(Ticket::default())
             })
             .unwrap();
+        assert_eq!(layer, original);
         assert_eq!(old, [0; 8]);
+        assert_eq!(grown, [0; 12]);
+        let mut state = store.lock();
+        assert!(state.waiting(false).is_none());
+        state.retire(0x1000);
+        assert_eq!(state.revision, frame.revision);
+        state.retire(pages);
+        assert!(state.owned_pages.is_empty() && state.owned_layers.is_empty() && state.page_counts.is_empty());
+        assert_eq!(state.retired_pages, [101, 102, 103]);
+        assert_eq!(state.retired_layers, [resources]);
+        assert!(state.waiting(false).is_some());
+        assert!(state.waiting(true).is_none());
+    }
+
+    #[test]
+    fn initial_handles_move_from_both_banks_and_survive_until_reset() {
+        let m = Memory { base: 0 };
+        let mut layer = [0usize; 19];
+        let address = layer.as_mut_ptr() as usize;
+        let mut first = [11usize, 1, 2, 3, 0, 0, 0, 0];
+        let mut second = [12usize, 4, 5, 6];
+        layer[0] = 7;
+        layer[16] = 8;
+        layer[17] = 9;
+        layer[8] = first.as_mut_ptr() as usize;
+        layer[9] = layer[8] + size_of_val(&first);
+        layer[11] = second.as_mut_ptr() as usize;
+        layer[12] = layer[11] + size_of_val(&second);
+        let mut state = State::default();
+        state.defer_layer(address);
+        state.take_initial(&m, address).unwrap();
+        assert_eq!([layer[0], layer[16], layer[17]], [0; 3]);
+        assert_eq!(first, [0, 1, 2, 3, 0, 0, 0, 0]);
+        assert_eq!(second, [0, 4, 5, 6]);
+        assert!(state.layers.is_empty());
+        assert_eq!(state.owned_layers[&address], [7, 8, 9]);
+        assert_eq!(state.owned_pages[&(address + FIRST_VECTOR)], [11]);
+        assert_eq!(state.owned_pages[&(address + FIRST_VECTOR + VECTOR_BYTES)], [12]);
+        state.reset();
+        state.reset();
+        assert_eq!(state.retired_pages, [11, 12]);
+        assert_eq!(state.retired_layers, [[7, 8, 9]]);
+    }
+
+    #[test]
+    fn changed_revision_retires_resources_allocated_without_the_store_lock() {
+        let store = Store::default();
+        let layer = 0x1000;
+        let pages = layer + FIRST_VECTOR;
+        store.lock().note_layer_pages(layer, pages, 1);
+        let frame = store.lock().capture();
+        assert!(store
+            .layer(frame.revision, layer, || {
+                store.lock().retire(pages);
+                Ok([11, 12, 13])
+            })
+            .is_err());
+        store.lock().note_layer_pages(layer, pages, 1);
+        let frame = store.lock().capture();
+        assert!(store
+            .materialize(frame.revision, pages, 1, || {
+                store.lock().reset();
+                Ok(14)
+            })
+            .is_err());
+        let state = store.lock();
+        assert!(state.owned_layers.is_empty() && state.owned_pages.is_empty());
+        assert_eq!(state.retired_layers, [[11, 12, 13]]);
+        assert_eq!(state.retired_pages, [14]);
     }
 
     #[test]
@@ -684,7 +907,8 @@ mod tests {
             let upload = Upload::copy(&m, builder, handle, scratch.as_ptr() as usize, 180, first).unwrap();
             scratch.fill(0);
             assert_eq!(upload.target.pages, 42);
-            assert_eq!(upload.target.resolve(&m).unwrap(), handle);
+            assert_eq!(upload.target.handle, handle);
+            validate_page(&m, handle).unwrap();
             assert_eq!(upload.write.first_byte, first);
             assert_eq!(upload.write.data, [31; SLOT_BYTES]);
         }

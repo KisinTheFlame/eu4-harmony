@@ -13,16 +13,18 @@ const LOCAL: usize = 0x4e8;
 const COUNTRY: usize = 0x590;
 const BUFFERS: usize = 0x70;
 const LABELS: usize = 0x78;
-const STATE: usize = 0x80;
-const BLEND: usize = 0x88;
+pub(super) const STATE: usize = 0x80;
+pub(super) const BLEND: usize = 0x88;
 const JOB: usize = 0x90;
 const ATLAS: usize = 0x970;
 const RECORD: usize = 0x28;
 pub(super) const GROUP: usize = 0x20;
 const ENSURE: GameFunction<1> = GameFunction::at(0xfd7f00);
+const RELEASE_LAYER: GameFunction<1> = GameFunction::at(0xfd80f0);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(RELEASE_LAYER, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "release map label layer draw resources"),
         Point::replace_hook(ENSURE, "48 89 5c 24 08", "prepare map label indices and render states on the main thread", &ENSURE_RESOURCES),
         Point::replace_hook(0xfd58b0, "40 55 56 57 41 54 41 55", "retire the previous name draw lists before layout", &REBUILD),
         Point::mid_hook(0x10a5ac2, "8b 93 38 06 00 00", "select the name level used by the camera fade", &LEVEL).uses(&[MAP_NAMES_LEVEL]),
@@ -59,12 +61,26 @@ replace_hook! {
     }
 }
 
-pub(super) fn ensure(m: &Memory, layer: usize) -> Result<usize> {
-    ENSURE.call(m, [layer])?;
-    if m.ptr(layer)? == 0 || m.ptr(layer + STATE)? == 0 || m.ptr(layer + BLEND)? == 0 {
+pub(super) fn ensure_owned_layer(m: &Memory) -> Result<[usize; 3]> {
+    let mut raw = [0usize; 19];
+    let result = ENSURE.call(m, [raw.as_mut_ptr() as usize]);
+    let handles = [raw[0], raw[16], raw[17]];
+    if result.is_err() || handles.contains(&0) {
+        release_owned_layer(m, handles);
+        result?;
         return Err("missing map label draw resources".into());
     }
-    m.ptr(layer + BUFFERS)
+    Ok(handles)
+}
+
+pub(super) fn release_owned_layer(m: &Memory, [indices, state, blend]: [usize; 3]) {
+    if indices != 0 || state != 0 || blend != 0 {
+        let mut raw = [0usize; 19];
+        raw[0] = indices;
+        raw[16] = state;
+        raw[17] = blend;
+        let _ = RELEASE_LAYER.call(m, [raw.as_mut_ptr() as usize]);
+    }
 }
 
 #[repr(C)]
@@ -117,6 +133,8 @@ impl Span {
 struct Bank {
     records: Span,
     buffers: Span,
+    pages: usize,
+    staged: bool,
     indices: usize,
     state: usize,
     blend: usize,
@@ -129,13 +147,18 @@ impl Bank {
             // a snapshot across that swap or block waiting for a worker.
             return Err("name bank swap still pending".into());
         }
-        Ok(Self {
-            records: Span::read(m, m.ptr(layer + LABELS)?, RECORD, containers::MOST)?,
-            buffers: Span::read(m, m.ptr(layer + BUFFERS)?, GROUP, i16::MAX as usize + 1)?,
-            indices: m.ptr(layer)?,
-            state: m.ptr(layer + STATE)?,
-            blend: m.ptr(layer + BLEND)?,
-        })
+        let pages = m.ptr(layer + BUFFERS)?;
+        let records = Span::read(m, m.ptr(layer + LABELS)?, RECORD, containers::MOST)?;
+        let buffers = Span::read(m, pages, GROUP, i16::MAX as usize + 1)?;
+        let staged = super::producing_layers();
+        let [indices, state, blend] = if staged {
+            glyphs::take_initial(m, layer)?;
+            glyphs::note_layer_pages(layer, pages, buffers.count);
+            [0; 3]
+        } else {
+            [m.ptr(layer)?, m.ptr(layer + STATE)?, m.ptr(layer + BLEND)?]
+        };
+        Ok(Self { records, buffers, pages, staged, indices, state, blend })
     }
 
     fn copy(self, m: &Memory) -> Result<Vec<Label>> {
@@ -211,10 +234,9 @@ struct Binding {
 }
 
 impl Binding {
-    fn new(m: &Memory, bank: Bank, labels: &[Label]) -> Result<Self> {
-        let mut buffers = Vec::with_capacity(bank.buffers.count);
-        for group in 0..bank.buffers.count {
-            let handle = m.ptr(bank.buffers.start + group * GROUP)?;
+    fn new([indices, state, blend]: [usize; 3], handles: &[usize], labels: &[Label]) -> Result<Self> {
+        let mut buffers = Vec::with_capacity(handles.len());
+        for &handle in handles {
             if handle == 0 {
                 return Err("map label page not submitted".into());
             }
@@ -222,12 +244,12 @@ impl Binding {
         }
         let headers = Box::new([Vector::new(&buffers), Vector::new(labels)]);
         let layer = Layer {
-            indices: bank.indices,
+            indices,
             reserved: [0; 13],
             buffers: std::ptr::from_ref(&headers[0]) as usize,
             records: std::ptr::from_ref(&headers[1]) as usize,
-            state: bank.state,
-            blend: bank.blend,
+            state,
+            blend,
             job: 0,
         };
         Ok(Self { layer, _headers: headers, _buffers: buffers })
@@ -252,11 +274,17 @@ impl Resident {
         if let Some(bound) = self.bindings.get() {
             return Ok(bound.clone());
         }
-        // Submission may have filled empty pages or created the index
-        // buffer since layout. Read only the resource handles here.
         let bind = |offset: usize, bank: Bank, labels: &[Label]| {
             let layer = self.map + offset;
-            Binding::new(m, Bank { indices: m.ptr(layer)?, state: m.ptr(layer + STATE)?, blend: m.ptr(layer + BLEND)?, ..bank }, labels)
+            if bank.staged {
+                let resources = glyphs::layer_resources(m, layer)?;
+                let handles = glyphs::page_handles(m, bank.pages, bank.buffers.count)?;
+                Binding::new(resources, &handles, labels)
+            } else {
+                let resources = [m.ptr(layer)?, m.ptr(layer + STATE)?, m.ptr(layer + BLEND)?];
+                let handles = (0..bank.buffers.count).map(|group| m.ptr(bank.buffers.start + group * GROUP)).collect::<Result<Vec<_>>>()?;
+                Binding::new(resources, &handles, labels)
+            }
         };
         let local = bind(LOCAL, self.banks[0], &self.batch.local)?;
         let country = bind(COUNTRY, self.banks[1], &self.batch.country)?;
@@ -272,6 +300,13 @@ fn cache() -> MutexGuard<'static, Option<Arc<Resident>>> {
 
 pub(super) fn invalidate() {
     *cache() = None;
+}
+
+pub(super) fn invalidate_layer(layer: usize) {
+    let mut resident = cache();
+    if resident.as_ref().is_some_and(|v| layer == v.map + LOCAL || layer == v.map + COUNTRY) {
+        *resident = None;
+    }
 }
 
 pub(super) fn superseded() -> bool {
@@ -371,6 +406,8 @@ mod tests {
         let bank = Bank {
             records: Span { start: source.as_ptr() as usize, count: source.len() },
             buffers: Span { start: std::ptr::from_ref(&group) as usize, count: 1 },
+            pages: 0,
+            staged: false,
             indices: 100,
             state: 101,
             blend: 102,
@@ -384,10 +421,45 @@ mod tests {
         assert_eq!(labels[0], labels[2]);
         assert_ne!(labels[0].font, labels[1].font);
         assert_eq!(labels[1].font as u32, 735);
-        let binding = Binding::new(&m, bank, &labels).unwrap();
+        let binding = Binding::new([bank.indices, bank.state, bank.blend], &[group.handle], &labels).unwrap();
         assert_eq!(m.ptr(m.ptr(binding.layer.records).unwrap()).unwrap(), labels[0].font);
         assert_eq!(m.ptr(m.ptr(binding.layer.buffers).unwrap()).unwrap(), 77);
         assert_eq!(binding.layer.job, 0);
+    }
+
+    #[test]
+    fn owned_resources_use_temporary_layers_and_bind_without_native_slots() {
+        use eu4_harmony_core_native::test_image::Image;
+        thread_local! {
+            static RELEASED: std::cell::Cell<[usize; 19]> = const { std::cell::Cell::new([0; 19]) };
+        }
+        extern "C" fn ensure(at: usize) -> usize {
+            let raw = unsafe { &mut *(at as *mut [usize; 19]) };
+            raw[0] = 71;
+            raw[16] = 72;
+            raw[17] = 73;
+            0
+        }
+        extern "C" fn release(at: usize) -> usize {
+            RELEASED.set(unsafe { *(at as *const [usize; 19]) });
+            0
+        }
+        let image = Image::new();
+        image.function(ENSURE.rva(), ensure as *const ()).function(RELEASE_LAYER.rva(), release as *const ());
+        let m = image.memory();
+        let handles = ensure_owned_layer(m).unwrap();
+        assert_eq!(handles, [71, 72, 73]);
+        let binding = Binding::new(handles, &[81, 82], &[]).unwrap();
+        assert_eq!([binding.layer.indices, binding.layer.state, binding.layer.blend], handles);
+        let pages = m.ptr(binding.layer.buffers).unwrap();
+        assert_eq!(m.ptr(pages), Ok(81));
+        assert_eq!(m.ptr(pages + GROUP), Ok(82));
+        release_owned_layer(m, handles);
+        let mut expected = [0usize; 19];
+        expected[0] = 71;
+        expected[16] = 72;
+        expected[17] = 73;
+        assert_eq!(RELEASED.take(), expected);
     }
 
     #[test]

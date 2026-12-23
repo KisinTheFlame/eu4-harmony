@@ -585,7 +585,7 @@ fn reset_live() {
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub fn session_ended() {
-    eu4_harmony_core_render::drawing::with_sim_presentation(end_session);
+    end_session();
 }
 
 fn end_session() {

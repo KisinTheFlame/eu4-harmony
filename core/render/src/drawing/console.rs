@@ -9,13 +9,16 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         console::{GET, RUN},
-        ConsoleResult,
+        ConsoleResult, World,
     },
     points::{GameFunction, Point},
 };
 
 pub const WINDOW: usize = 0x23496d0;
 const PRINT_LINE: GameFunction<2> = GameFunction::at(0x166d260);
+const CONSOLE_EVENT_WINDOW: usize = 0xe5c187;
+const CONSOLE_EVENT_ALLOC: usize = 0xe5c193;
+const CONSOLE_EVENT_DONE: usize = 0xe5c1c5;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -23,7 +26,28 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x166e141, "41 b0 7c 48 8d 95 08 01 00 00", "submit game console line after history", &ENTER),
         Point::keep(0x166e922, "48 8b 54 24 68 48 83 fa 10 72", "destroy game console line"),
         Point::keep(PRINT_LINE, "48 89 5c 24 10 48 89 6c 24 18 48 89", "print game console line"),
+        Point::mid_hook(CONSOLE_EVENT_WINDOW, "49 8b b6 00 1e 00 00 b9 e8 03 00 00", "route game console event window through the GUI queue", &CONSOLE_EVENT)
+            .uses(&[World::MAP_MANAGER]),
+        Point::keep(CONSOLE_EVENT_ALLOC, "e8 3c 71 bd 00 48 89 85 00 02 00 00", "allocate game console event window"),
+        Point::keep(CONSOLE_EVENT_DONE, "45 33 f6 c6 44 24 58 01 49 8b 1c 24", "finish game console event execution"),
     ]
+}
+
+// `0xe5bb30` (`event` console command) inlines `CInGameIdler::ShowEvent`
+// (`new(0x3e8)` + `0x10b9a50` + `0x6ecae0`) after adding the pending record
+// via `0x756f00`. Route simulation-thread runs through `try_queue_event` so
+// the question registers immediately and window construction stays on the GUI thread.
+eu4_harmony_core_native::mid_hook! {
+    CONSOLE_EVENT(ctx) -> Native=CONSOLE_EVENT_ALLOC, Deferred=CONSOLE_EVENT_DONE => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let idler = m.ptr(ctx.r14 + World::MAP_MANAGER).unwrap_or(0);
+        if super::deferred::try_queue_event(idler, ctx.r13, ctx.rbp.wrapping_sub(0x60), ctx.rbx as u32) {
+            return Exit::Deferred;
+        }
+        ctx.rsi = idler;
+        ctx.rcx = 0x3e8;
+        Exit::Native
+    }
 }
 
 // The line at rsp+0x50 is the only remaining live temporary. Resume at its
@@ -69,10 +93,33 @@ fn split_line(line: &[u8]) -> (impl Iterator<Item = &[u8]>, Option<&[u8]>) {
     (command.split(|&b| b == b' '), piped)
 }
 
+pub fn needs_main_thread(first_word: &[u8]) -> bool {
+    const MAIN: &[&[u8]] = &[
+        b"window",
+        b"wnd",
+        b"clear",
+        b"fullscreen",
+        b"guibounds",
+        b"debug_nogui",
+        b"nopausetext",
+        b"startup_screen",
+        b"aiview",
+        b"popup_pause_all",
+        b"texture_usage",
+        b"map_vertextextures",
+        b"check_save",
+        b"savegame",
+        b"autosave",
+        b"surrender",
+    ];
+    MAIN.iter().any(|name| first_word.eq_ignore_ascii_case(name)) || first_word.windows(4).any(|part| part.eq_ignore_ascii_case(b"load"))
+}
+
 pub(super) fn execute(m: &Memory, line: &GameText) -> WritebackKind {
     let m = *m;
+    let needs_main = needs_main_thread(split_line(line.as_bytes()).0.next().unwrap_or_default());
     let line = line.clone();
-    super::with_console_execution(move || run(&m, &line)).and_then(|r| r).unwrap_or_else(|e| WritebackKind::ConsoleOutput {
+    super::with_console_execution(needs_main, move || run(&m, &line)).and_then(|r| r).unwrap_or_else(|e| WritebackKind::ConsoleOutput {
         succeeded: false,
         text: GameText::from_vec(e.into_bytes()).unwrap_or_else(|_| GameText::empty()),
         piped: None,
@@ -167,6 +214,39 @@ pub(super) fn print(m: &Memory, succeeded: bool, text: &GameText, piped: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_window_graphics_and_session_operations_need_the_main_thread() {
+        for word in ["cash", "TaG", "observe", "spectate", "mapmode", "help", "adm", "debug_mode", "windowed", "clearing"] {
+            assert!(!needs_main_thread(word.as_bytes()), "{word}");
+        }
+        for word in [
+            "window",
+            "WND",
+            "clear",
+            "reloadinterface",
+            "reload_map",
+            "savegame",
+            "fullscreen",
+            "debug_RELOAD_regions",
+            "resetandreloadmissions",
+            "guibounds",
+            "debug_nogui",
+            "nopausetext",
+            "startup_screen",
+            "aiview",
+            "popup_pause_all",
+            "texture_usage",
+            "map_vertextextures",
+            "check_save",
+            "autosave",
+            "surrender",
+            "Load",
+        ] {
+            assert!(needs_main_thread(word.as_bytes()), "{word}");
+        }
+        assert!(!needs_main_thread(split_line(b" help load | reload.txt").0.next().unwrap()));
+    }
 
     #[test]
     fn game_console_keeps_empty_arguments_and_parses_single_pipe_targets_only() {

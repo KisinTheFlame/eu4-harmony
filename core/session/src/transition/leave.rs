@@ -241,8 +241,14 @@ pub(super) fn defer_load_end() {
     DEFERRED_LOAD_END.store(true, Ordering::Release);
 }
 
-fn reset_before(_call: &mut Call) {
+fn reset_before(call: &mut Call) {
     if DEFERRED_LOAD_END.swap(false, Ordering::AcqRel) {
+        let m = call.memory();
+        if let Ok(Some(app)) = Application::current(&m) {
+            if let Err(e) = eu4_harmony_core_world::commands::purge_local_session_commands(&m, app, false) {
+                log!("leave: could not drain outgoing session commands before in-game load: {e}");
+            }
+        }
         sessions::ending(crate::sessions::End::Load);
     }
 }
@@ -633,6 +639,7 @@ fn in_process_return(m: &Memory, app: Application) -> eu4_harmony_core_base::Res
     let hooks = super::hooks().ok_or("session transition hooks are not wired")?;
     (hooks.around_in_process_reset)(m, manager.addr(), &mut || {
         take_the_interface_down(m, manager)?;
+        eu4_harmony_core_world::commands::purge_local_session_commands(m, app, true)?;
         // The in-game load's world reset, here with the history, so the main
         // menu is made on a world as a new start has it, as at startup. With its
         // second argument clear it writes no ironman exit save, which was
@@ -792,11 +799,12 @@ fn setup_back(app: usize) -> bool {
         return false;
     };
     let took = Took::begin();
-    let back = RESET_GAME.call(&m, [app.addr(), 0]).and_then(|_| {
-        log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
-        sessions::reset_with_history();
-        main_menu(&m, app)
-    });
+    let back =
+        eu4_harmony_core_world::commands::purge_local_session_commands(&m, app, true).and_then(|_| RESET_GAME.call(&m, [app.addr(), 0])).and_then(|_| {
+            log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
+            sessions::reset_with_history();
+            main_menu(&m, app)
+        });
     match back {
         Ok(()) => true,
         Err(why) => {

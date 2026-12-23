@@ -44,7 +44,7 @@ use eu4_harmony_core_native::{
             Tag,
         },
         gui::{classes, functions, window_gui},
-        GuiElement, GuiWindow,
+        GuiElement, GuiWindow, InGameIdler,
     },
     points::{GameFunction, Point},
     speed_up,
@@ -204,8 +204,30 @@ eu4_harmony_core_native::replace_hook! {
     }
 }
 
+eu4_harmony_core_native::replace_hook! {
+    OBSERVER_CONTROLS(_ctx) => {
+        if (super::on_sim() || super::on_sim_work()) && uses_ordered_inputs() {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
+eu4_harmony_core_native::replace_hook! {
+    PLAYER_SWITCH_PANELS(_ctx) => {
+        if (super::on_sim() || super::on_sim_work()) && uses_ordered_inputs() {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::replace_hook(0x818260, "40 53 48 83 ec 20 48 8b 05 0b 7c b2 01", "Defer observer HUD control visibility to the GUI pass", &OBSERVER_CONTROLS),
+        Point::replace_hook(0x82aee0, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9", "Defer player-switch panel closure to the GUI pass", &PLAYER_SWITCH_PANELS),
         Point::keep(0x143ba40, "48 89 54 24 10 48 83 ec 28 48 81 c1 40 01 00 00", "register idler in country window list").uses(&[0x140]),
         Point::keep(0x1aa090, "40 53 48 83 ec 20 4c 8b 09 48 8b d9 4c 8b 41 08", "remove an idler from a GUI list").uses(&[8]),
         Point::keep(
@@ -429,6 +451,11 @@ static PREVIOUS: Mutex<Option<Arc<Prepared>>> = Mutex::new(None);
 /// Retire the layout, keeping the choice until capture checks the GUI binding.
 /// Losing a staged frame is not a request to close the player's country page.
 pub(super) fn reset() {
+    LAST_ADOPTED_VIEWER.set(None);
+    clear_layout();
+}
+
+fn clear_layout() {
     ACTIVE.replace(Panels::default());
     REBUILD.set(false);
     scene::invalidate();
@@ -469,10 +496,17 @@ pub(in crate::drawing) fn on_world_reset() {
 }
 
 fn reset_navigation() {
+    LAST_ADOPTED_VIEWER.set(None);
+    clear_country_navigation();
+}
+
+// Closing a country page during projection must preserve the last viewer
+// until the GUI can compare it with the next publication.
+fn clear_country_navigation() {
     PREVIOUS.lock().unwrap().take();
     LAST_VISIBILITY.set(None);
     INITIALIZED_PAGES.replace([0; TABS.len()]);
-    reset();
+    clear_layout();
 }
 
 fn previous() -> Option<Arc<Prepared>> {
@@ -577,6 +611,42 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     Ok(Panels(Some(Arc::new(Prepared { navigation, scene, touched: AtomicU16::new(0) }))))
 }
 
+fn adopt_viewer(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
+    let current = (idler, root.session, root.incarnation, root.viewer);
+    if LAST_ADOPTED_VIEWER.get() == Some(current) {
+        return Ok(());
+    }
+    let prior = LAST_ADOPTED_VIEWER.replace(Some(current));
+    let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
+    let interface = m.ptr(idler + 0x1178)?;
+    if interface != 0 {
+        let observing = matches!(root.viewer, Viewer::Observe { .. });
+        for (slot, name) in
+            [(GuiWindow::FIND_ICON, c"observer_bg"), (GuiWindow::FIND_BUTTON, c"observer_select_country"), (GuiWindow::FIND_BUTTON, c"observer_unselect")]
+        {
+            let control = pass.find(interface, slot, name)?;
+            if control != 0 {
+                pass.scripted(control, observing)?;
+            }
+        }
+    }
+    let _ = sync_country_view_lock(m, idler, root.viewer.acting_country().is_none(), &uses_ordered_inputs);
+    topbar::invalidate();
+    let own_tag = |viewer| match viewer {
+        Viewer::Player(tag) => Some(tag),
+        Viewer::Observe { .. } => None,
+    };
+    if prior.is_some_and(|(old_idler, _, incarnation, viewer)| old_idler == idler && incarnation == root.incarnation && own_tag(viewer) != own_tag(root.viewer))
+    {
+        let _ = close_conflicting_panels(m, idler);
+        pass.window(m.ptr(idler + InGameIdler::MENU)?, false)?;
+        staged::bump_gui_reuse_epoch();
+    } else if pass.changed.get() {
+        staged::bump_gui_reuse_epoch();
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
     let _pass = GuiPassGuard::frame(m, idler);
     if !pass::projection_ready(idler) || !projection::lists(m, idler) {
@@ -585,9 +655,14 @@ pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels
     if speed_up::game_path(&SPEED_UP) {
         return Ok(Panels::default());
     }
+    if uses_ordered_inputs() && on_gui_thread() {
+        if let Some(root) = with_active_lease(|l| l.publication().root()).or_else(|| world_executor().active_context().map(|c| c.root())) {
+            adopt_viewer(m, idler, root)?;
+        }
+    }
     let Some(player) = player() else {
         let _ = close_country_pages(m, idler);
-        reset_navigation();
+        clear_country_navigation();
         return Ok(Panels::default());
     };
     let captured = capture(m, idler, player);
@@ -820,7 +895,7 @@ fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) 
     if missions_open {
         internal::leave_missions(m, idler);
     }
-    reset_navigation();
+    clear_country_navigation();
     pass::invalidate_projection();
     staged::bump_gui_reuse_epoch();
     Ok(true)
@@ -852,7 +927,7 @@ pub(in crate::drawing) fn sync_country_view_lock(m: &Memory, idler: usize, locke
     if locked {
         let _ = close_country_pages(m, idler);
         if previous().is_some() {
-            reset_navigation();
+            clear_country_navigation();
         }
     }
     if m.u8(idler + COUNTRY_VIEW_LOCKED)? != u8::from(locked) {
@@ -1079,6 +1154,7 @@ fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<
 }
 
 thread_local! {
+    static LAST_ADOPTED_VIEWER: Cell<Option<(usize, SessionId, WorldIncarnation, Viewer)>> = const { Cell::new(None) };
     static LAST_VISIBILITY: Cell<Option<Option<usize>>> = const { Cell::new(None) };
     static INITIALIZED_PAGES: RefCell<[usize; TABS.len()]> = const { RefCell::new([0; TABS.len()]) };
 }

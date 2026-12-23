@@ -2,7 +2,7 @@
 //! switches between the main menu and a game by its idler switch
 //! (docs/game/interface/main-menu.md, docs/game/interface/window-construction.md).
 //! Every idler keeps it at [`idler::APPLICATION`].
-use super::GraphicalMap;
+use super::{GameSession, GraphicalMap};
 use crate::{memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
@@ -68,6 +68,8 @@ native_object! {
         main_menu_arg_b: usize @ 0x358,
         /// The graphical map (`GraphicalMap*`).
         map: Option<GraphicalMap> @ 0x360,
+        /// The singleton Clausewitz session (`CSession*`).
+        session: Option<GameSession> @ 0x370,
         /// Startup task that populates [`Self::CONTINUE_INFO`].
         continue_task: usize @ 0x5d0,
         /// Continue-game metadata copied by `0x210a80`.

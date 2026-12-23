@@ -7,7 +7,7 @@
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
 use super::presentation::SimCrossing;
-use super::{drawing_on, on_sim_work, sim_holds, PRESENTATION};
+use super::{drawing_on, on_sim_work, PRESENTATION};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW};
@@ -758,7 +758,7 @@ const RENDERER_ENTRY_LEN: usize = 16;
 /// drawing"): held back each time, the frame was never drawn.
 #[called_by_game]
 extern "C" fn renderer_called(slot: usize) {
-    if !on_sim_work() || sim_holds() {
+    if !on_sim_work() {
         return;
     }
     renderer_crossing(eu4_harmony_core_native::hooked_memory().at(RENDERER_TABLE[slot]));
@@ -1035,7 +1035,7 @@ fn lock_taken(lock: usize, by: usize) {
         return;
     }
     let on_drawing = super::is_learning_presentation_locks();
-    let on_sim_unheld = !on_drawing && on_sim_work() && !sim_holds();
+    let on_sim_unheld = !on_drawing && on_sim_work() && !PRESENTATION.sim_holds_presentation();
     if !on_drawing && !on_sim_unheld {
         return;
     }
@@ -1076,7 +1076,7 @@ pub(super) fn mesh_let_go(into: usize) {
     }
     let held = if role.in_simulation_domain() && PRESENTATION.is_sim_running() {
         crossing(into);
-        sim_holds()
+        PRESENTATION.sim_holds_presentation()
     } else {
         false
     };
