@@ -176,6 +176,10 @@ fn wire_all() {
         console: |run| render::drawing::with_console_execution(run)?,
         main_presentation: render::drawing::with_main_presentation,
         map_refresh: render::drawing::with_sim_map_refresh,
+        in_staged_game_session: render::drawing::in_staged_game_session,
+        staged_camera: render::drawing::staged_camera,
+        submit_camera_order: render::drawing::submit_camera_order,
+        open_questions: render::drawing::open_questions,
         unhosted: render::drawing::unhosted_questions,
         retire_question: render::drawing::retire_question,
         reload_extension: |caller, args| {
@@ -292,9 +296,8 @@ fn wire_all() {
         on_end: |call| {
             session::transition::day_ran();
             if !call.faulted() {
-                capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim, render::drawing::has_deferred_events);
+                capabilities::game::time::day_passed(&call.memory(), render::drawing::has_deferred_events);
             }
-            render::drawing::day_ends();
         },
     });
     session::transition::set_hooks(session::transition::TransitionHooks {

@@ -14,7 +14,11 @@ pub mod catalogue;
 pub mod fake_game;
 pub mod game;
 
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::camera::{CameraOrder, CameraSnapshot},
+    points::Point,
+};
 use std::sync::OnceLock;
 
 /// Top-level callbacks wired by `app` so `capabilities` never depends on
@@ -26,6 +30,10 @@ pub struct CapabilityHooks {
     pub console: ConsoleExecution,
     pub main_presentation: eu4_harmony_core_world::PresentationScope,
     pub map_refresh: eu4_harmony_core_world::PresentationScope,
+    pub in_staged_game_session: fn() -> bool,
+    pub staged_camera: fn() -> Option<CameraSnapshot>,
+    pub submit_camera_order: fn(&Memory, CameraOrder) -> Result<CameraSnapshot, String>,
+    pub open_questions: fn() -> Vec<eu4_harmony_core_world::commands::QuestionId>,
     pub unhosted: fn() -> Vec<eu4_harmony_core_world::commands::QuestionId>,
     pub retire_question: fn(eu4_harmony_core_world::commands::QuestionId),
     pub on_safe_frame: fn(),

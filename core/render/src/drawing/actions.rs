@@ -9,7 +9,7 @@ mod panel_tests;
 pub use event::defer_native_pause_removal;
 pub(crate) use event::event_retirement_point;
 pub(super) use event::{clear_deferred_native_removals, clear_world_event_state, flush_deferred_native_removals, maintain_windows};
-pub(super) use event::{is_question_retired, release_window_pause_hold, reserve_window_pause_hold, OPTION_INDEX};
+pub(super) use event::{is_question_retired, mark_question_retired, release_window_pause_hold, reserve_window_pause_hold, OPTION_INDEX};
 mod queue;
 mod taxes;
 pub(super) mod time;

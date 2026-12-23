@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::{classes::MAP_MANAGER, globals::WORLD},
         world::scope,
-        EventWindow, GameSession, PendingEvent, World,
+        EventWindow, GameSession, InGameIdler, PendingEvent, World,
     },
     points::{GameFunction, Point},
 };
@@ -26,13 +26,46 @@ use eu4_harmony_core_world::{
 };
 use std::{
     cell::Cell,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 
 const SIZE: usize = 0x3e8;
 pub(in crate::drawing) const MAKE: GameFunction<5> = GameFunction::at(0x10b9a50);
 const MAX_OPEN: usize = 4096;
 const MAX_PENDING: usize = 10000;
+const REOPEN_PENDING: GameFunction<1> = GameFunction::at(0x756cd0);
+static PENDING_REOPEN_WORLD: AtomicUsize = AtomicUsize::new(0);
+
+// Interface construction can precede installation of the session context.
+replace_hook! {
+    REOPEN_HOOK(ctx) => {
+        if !crate::drawing::on_sim() && panels::ordered_mode() {
+            let world = ctx.rcx;
+            let m = hooked_memory();
+            if world != 0 && m.i32(world + World::MULTIPLAYER) == Ok(0)
+                && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0 && m.u8(i + InGameIdler::MULTIPLAYER) == Ok(0))
+            {
+                PENDING_REOPEN_WORLD.store(world, Ordering::Release);
+                return Replace::Return;
+            }
+        }
+        Replace::Original
+    }
+}
+
+pub(in crate::drawing) fn flush_pending_reopen(m: &Memory, world: usize) {
+    if world != 0
+        && crate::drawing::on_sim()
+        && panels::uses_ordered_inputs()
+        && PENDING_REOPEN_WORLD.compare_exchange(world, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    {
+        let _ = REOPEN_PENDING.call(m, [world]);
+        crate::drawing::wake_main_loop();
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {
@@ -109,19 +142,30 @@ pub(in crate::drawing) fn waiting() -> bool {
     owner().is_some_and(|key| OPEN.waiting(key))
 }
 pub fn unhosted_questions() -> Vec<QuestionId> {
+    question_ids(|e| e.host.is_none())
+}
+
+pub fn open_questions() -> Vec<QuestionId> {
+    question_ids(|_| true)
+}
+
+fn question_ids(include: impl Fn(&Entry) -> bool) -> Vec<QuestionId> {
     let Some(key) = owner() else { return Vec::new() };
-    let mut ids: Vec<_> = OPEN.0.lock().unwrap().iter().filter(|e| e.host.is_none() && e.question.owner == key).map(|e| e.question.pending).collect();
+    let mut ids: Vec<_> = OPEN.0.lock().unwrap().iter().filter(|e| e.question.owner == key && include(e)).map(|e| e.question.pending).collect();
     ids.retain(|&id| id.get() > 0 && !actions::is_question_retired(key.incarnation, id));
     ids
 }
 
 pub fn retire_question(id: QuestionId) {
     if let Some(key) = owner() {
-        OPEN.0.lock().unwrap().retain(|e| e.host.is_some() || e.question.owner != key || e.question.pending != id);
+        OPEN.0.lock().unwrap().retain(|e| e.question.owner != key || e.question.pending != id);
+        actions::mark_question_retired(key.incarnation, id);
+        crate::drawing::wake_main_loop();
     }
 }
 
 pub(super) fn clear() {
+    PENDING_REOPEN_WORLD.store(0, Ordering::Release);
     OPEN.clear();
 }
 
@@ -299,6 +343,8 @@ mid_hook! {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(REOPEN_PENDING, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "reopen save-loaded pending questions on simulation", &REOPEN_HOOK),
+        Point::keep(0x81d8b7, "e8 14 94 f3 ff", "map manager reopens save-loaded pending questions"),
         Point::method(MAP_MANAGER, 0x300, 0x82b190, "query an open question"),
         Point::replace_hook(0x82b190, "48 8b 89 98 04 00 00 4d 8b d0 4c 8b ca", "check queued and displayed questions", &QUERY),
         Point::keep(0x82b1a2, "41 bb 2c 00 00 00", "question country index").uses(&[scope::COUNTRY]),
@@ -373,6 +419,10 @@ mod tests {
         assert!(!deferred::has_deferred_events());
         assert!(unhosted_questions().is_empty());
         add(5, true);
+        assert_eq!(open_questions(), [QuestionId::new(4), QuestionId::new(5)]);
+        retire_question(QuestionId::new(4));
+        assert_eq!(open_questions(), [QuestionId::new(5)]);
+        assert!(actions::is_question_retired(key.incarnation, QuestionId::new(4)));
         assert!(deferred::has_deferred_events());
         retire_question(QuestionId::new(5));
         assert!(!deferred::has_deferred_events());

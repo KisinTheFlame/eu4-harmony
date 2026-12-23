@@ -230,6 +230,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool) {
+        camera_sync::sync_from_main(self.m, idler);
         let update = || -> eu4_harmony_core_base::Result<()> {
             let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + InGameIdler::EVENTS };
             let dt = staged::take_camera_l1_dt(Instant::now());
@@ -247,9 +248,11 @@ impl FrameHost for LiveHost<'_> {
         if let Err(e) = update() {
             log!("drawing: L1 camera update failed: {e}");
         }
+        camera_sync::sync_from_main(self.m, idler);
     }
 
     fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant, advance_input: bool) -> bool {
+        camera_sync::sync_from_main(self.m, current);
         let Some(frame) = staged::acquire(current, held, must_draw_here(self.m)) else {
             if held.is_some() {
                 STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);

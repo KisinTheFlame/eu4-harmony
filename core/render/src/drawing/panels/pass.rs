@@ -2,7 +2,7 @@
 //! A world reset clears the nesting depth so unwinding an older pass
 //! cannot release a new pass's lease.
 use super::{actions, projection, sliders, types::*, SPEED_UP};
-use crate::drawing::{self, tooltip};
+use crate::drawing::{self, publication::ViewerSerial, tooltip};
 use eu4_harmony_core_native::{memory::Memory, speed_up};
 #[cfg(any(test, feature = "testing", feature = "dev"))]
 use std::sync::Mutex;
@@ -32,6 +32,7 @@ thread_local! {
     static LAST_PROJECTED_ROOT: Cell<Option<PublicationRoot>> = const { Cell::new(None) };
     static LAST_PROJECTED_IDLER: Cell<usize> = const { Cell::new(0) };
     static LAST_KNOWN_IDLER: Cell<usize> = const { Cell::new(0) };
+    static LAST_ADOPTED_CONTEXT: Cell<Option<(usize, SessionId, WorldIncarnation, ViewerSerial)>> = const { Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -133,6 +134,7 @@ pub(super) fn reset() {
     LAST_PROJECTED_ROOT.set(None);
     LAST_PROJECTED_IDLER.set(0);
     LAST_KNOWN_IDLER.set(0);
+    LAST_ADOPTED_CONTEXT.set(None);
 }
 
 pub fn with_active_lease<R>(read: impl FnOnce(&PublicationLease<'_>) -> R) -> Option<R> {
@@ -351,6 +353,19 @@ impl GuiPassGuard {
             actions::time::published(root);
             let projected_idler = idler();
             if projected_idler != 0 {
+                let adopted = (projected_idler, root.session, root.incarnation, root.viewer_serial);
+                if LAST_ADOPTED_CONTEXT.get() != Some(adopted) {
+                    LAST_ADOPTED_CONTEXT.set(Some(adopted));
+                    drawing::alerts::seed(m, projected_idler);
+                    let _ = super::sync_country_view_lock(m, projected_idler, root.viewer.acting_country().is_none(), &|| true);
+                    super::topbar::invalidate();
+                    if generation != GENERATION.get() || lease.is_revoked() {
+                        return;
+                    }
+                    if lease.publication().alerts.is_none() && root.viewer.acting_country().is_some() {
+                        world_executor().note_world_dirty(root.revision);
+                    }
+                }
                 if let Some(flags) = lease.publication().flags.as_ref() {
                     drawing::flags::install_published(projected_idler, flags);
                 }

@@ -412,20 +412,23 @@ fn removed(call: &mut Call) {
     if let Some(world) = World::from_addr(call.arg(0)) {
         let pending = QuestionId::new(call.arg(1) as i32);
         retire_event(world, pending);
-        let incarnation = world_executor().world_incarnation();
-        // Serialize with bind so no button can miss both retirement checks.
-        let mut windows = WINDOWS.lock().unwrap();
-        let mut tracker = RETIRED_QUESTIONS.lock().unwrap();
-        let ids = tracker.for_world(incarnation);
-        if !ids.contains(&pending) {
-            if ids.len() == MAX_WINDOWS {
-                ids.pop_front();
-            }
-            ids.push_back(pending);
+        mark_question_retired(world_executor().world_incarnation(), pending);
+    }
+}
+
+pub(in crate::drawing) fn mark_question_retired(incarnation: panels::WorldIncarnation, pending: QuestionId) {
+    // Serialize with bind so no button can miss both retirement checks.
+    let mut windows = WINDOWS.lock().unwrap();
+    let mut tracker = RETIRED_QUESTIONS.lock().unwrap();
+    let ids = tracker.for_world(incarnation);
+    if !ids.contains(&pending) {
+        if ids.len() == MAX_WINDOWS {
+            ids.pop_front();
         }
-        for answers in windows.values_mut().filter(|a| a.pending == pending) {
-            answers.retired = true;
-        }
+        ids.push_back(pending);
+    }
+    for answers in windows.values_mut().filter(|a| a.pending == pending) {
+        answers.retired = true;
     }
 }
 

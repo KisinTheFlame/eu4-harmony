@@ -1,6 +1,6 @@
 //! Questions (GLOSSARY): the game's own events waiting for the player's
-//! answer, read from the event windows the game shows the player, and
-//! answered as the player does, by choosing an option in the window.
+//! answer. Ordered sessions match the world's pending events to the
+//! questions registered for display, including those awaiting a window.
 //! [`count`] says how many wait, for advancing time too. The evidence is in
 //! docs/game/diplomacy/questions-and-offers.md.
 use super::commands::{before_untracked_post, EventClaim, EventOptionIndex, QuestionId};
@@ -26,43 +26,41 @@ const MOST_OPTIONS: usize = 64;
 
 /// The questions waiting for the player's answer, oldest first.
 pub fn questions(Session { m, ctx, .. }: Session) -> GResult<Vec<Question>> {
-    eu4_harmony_core_world::with_presentation(|| open(m, &ctx)?.iter().map(|w| read(m, w)).collect())
+    open(m, &ctx)?.iter().map(|w| read(m, w)).collect()
 }
 
 /// Answers a question with one of its options, as the player does in its
 /// event window: the game has the answer once this returns, and applies it a
-/// moment later; the window is closed, so the question is no longer listed.
+/// moment later. The question leaves the list before the next GUI pass.
 pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }: args::Answer) -> GResult<()> {
-    eu4_harmony_core_world::with_presentation(|| {
-        // Resolve the live window only after earlier inputs have run.
-        if !before_untracked_post(m) {
-            return super::fail(super::Status::Rejected, "earlier ordered inputs are still pending");
+    // Resolve the question only after earlier inputs have run.
+    if !before_untracked_post(m) {
+        return super::fail(super::Status::Rejected, "earlier ordered inputs are still pending");
+    }
+    let w = find(m, &ctx, question)?;
+    let options = options(m, w.event)?;
+    let Some(&chosen) = options.get(option as usize) else {
+        return Err(checks::no_option(question, option));
+    };
+    if !may_choose(m, chosen, w.scope)? {
+        return Err(checks::not_allowed(question, option));
+    }
+    let pending = QuestionId::new(w.id as i32);
+    let Some(claim) = EventClaim::reserve(ctx.world, pending) else {
+        return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
+    };
+    let Some(window) = w.window else {
+        claim.choose_pending(m, eu4_harmony_core_world::command_session(m, &ctx)?, w.record, EventOptionIndex(option))?;
+        if let Some(h) = crate::hooks() {
+            (h.retire_question)(pending);
         }
-        let w = find(m, &ctx, question)?;
-        let options = options(m, w.event)?;
-        let Some(&chosen) = options.get(option as usize) else {
-            return Err(checks::no_option(question, option));
-        };
-        if !may_choose(m, chosen, w.scope)? {
-            return Err(checks::not_allowed(question, option));
-        }
-        let pending = QuestionId::new(w.id as i32);
-        let Some(claim) = EventClaim::reserve(ctx.world, pending) else {
-            return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
-        };
-        let Some(window) = w.window else {
-            claim.choose_pending(m, eu4_harmony_core_world::command_session(m, &ctx)?, w.record, EventOptionIndex(option))?;
-            if let Some(h) = crate::hooks() {
-                (h.retire_question)(pending);
-            }
-            return Ok(());
-        };
-        claim.choose(m, window, EventOptionIndex(option))?;
-        if window.open(m)? {
-            return Err(format!("the event window of question {question} stayed open").into());
-        }
-        Ok(())
-    })
+        return Ok(());
+    };
+    claim.choose(m, window, EventOptionIndex(option))?;
+    if window.open(m)? {
+        return Err(format!("the event window of question {question} stayed open").into());
+    }
+    Ok(())
 }
 
 /// How many questions wait in the campaign `ctx` was read from, also during
@@ -70,7 +68,7 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
 /// [`context`], which refuses then. Cheap: it reads no texts. Advancing time
 /// stops on it (`super::time`), so on exactly the questions listed.
 pub fn count(m: &Memory, ctx: &Ctx) -> GResult<usize> {
-    eu4_harmony_core_world::with_presentation(|| Ok(open(m, ctx)?.len()))
+    Ok(open(m, ctx)?.len())
 }
 
 /// An open event window whose pending event still waits.
@@ -107,6 +105,12 @@ fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
 /// something else answered it; choosing in it then would apply an option
 /// again, so it is left out.
 fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
+    if let Some(h) = crate::hooks().filter(|h| (h.in_staged_game_session)()) {
+        let mut pending = pending(m, ctx)?;
+        let shown = (h.open_questions)();
+        resolve_pending(m, &mut pending, &shown)?;
+        return Ok(pending);
+    }
     let Some(manager) = InGameIdler::from_addr(map_manager(m, ctx)?) else {
         return Err("unexpected map manager".to_string().into());
     };
@@ -128,8 +132,13 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
         }
     }
     let unhosted = crate::hooks().map_or_else(Vec::new, |h| (h.unhosted)());
-    for w in &mut pending {
-        if w.window.is_none() && unhosted.contains(&QuestionId::new(w.id as i32)) {
+    resolve_pending(m, &mut pending, &unhosted)?;
+    Ok(pending)
+}
+
+fn resolve_pending(m: &Memory, pending: &mut Vec<Window>, shown: &[QuestionId]) -> GResult<()> {
+    for w in pending.iter_mut() {
+        if w.window.is_none() && shown.contains(&QuestionId::new(w.id as i32)) {
             w.scope = w.record.scope(m)?;
             if w.scope == 0 {
                 return Err("missing question scope".to_string().into());
@@ -137,7 +146,7 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
         }
     }
     pending.retain(|w| w.scope != 0);
-    Ok(pending)
+    Ok(())
 }
 
 fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Window> {

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 const UNPROJECT: GameFunction<3> = GameFunction::at(0x1582060);
 const LINE: GameFunction<6> = GameFunction::at(0x1570230);
-pub(in crate::drawing) const HEIGHT: GameFunction<3> = GameFunction::at(0x890540);
+pub(in crate::drawing) use eu4_harmony_core_native::objects::camera::functions::HEIGHT;
 const VIEWPORT: usize = 0x488;
 pub(in crate::drawing) const HEIGHTS: usize = 0x1d8;
 const CENTER: usize = 0x7c;
@@ -32,7 +32,6 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
     vec![
         Point::keep(UNPROJECT, "48 83 ec 28 0f 10 81 10 01 00 00 48 8b c2", "unproject a selection corner"),
         Point::keep(LINE, "40 55 56 57 41 55 41 56 41 57 4c 8b 7c 24 58", "trace terrain grid cells"),
-        Point::keep(HEIGHT, "66 0f 6e c2 8b 51 48 66 41 0f 6e c8 45 33 c0", "terrain height sample"),
         Point::keep(0x116fbde, "48 8b 05 d3 98 1d 01 48 8b 88 88 04 00 00", "selection viewport").uses(&[SCALE, VIEWPORT]),
         Point::keep(0x10a417e, "49 8b 4d 30 48 81 c1 d8 01 00 00 45 0f bf c3 0f bf d7 e8 ab c3 7e ff", "terrain height grid").uses(&[HEIGHTS]),
         Point::keep(0x10a3e16, "8b 42 28 44 3b c8 7d 1c 44 3b 42 2c 7d 16 41 0f af c0 41 8d 0c 01 48 8b 42 10 0f bf 04 48", "signed province bitmap lookup")

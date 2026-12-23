@@ -239,7 +239,7 @@ pub fn presenting(device: *mut c_void) {
         log_once!("screenshot: D3D9 device is null while screenshot request is pending");
         return;
     }
-    let requests = INBOX.take();
+    let requests = if super::drawing::has_pending_camera_orders() { None } else { INBOX.take() };
     if stream::recording(device) {
         let bytes = requests.as_ref().map_or(0, |r| r.shots.capacity() * size_of::<Arc<Shot>>());
         stream::record(bytes, move |device| {

@@ -367,7 +367,7 @@ pub fn with_presentation<R>(f: impl FnOnce() -> R) -> R {
     result.unwrap()
 }
 pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
-    with_presentation(|| TOGGLE_PAUSE.call(m, [state]))?;
+    TOGGLE_PAUSE.call(m, [state])?;
     Ok(())
 }
 

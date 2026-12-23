@@ -186,6 +186,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
                 WORLD_EXECUTOR.install_world(true, id, viewer);
             }
             *ACTIVE_SESSION.lock().unwrap() = Some(session);
+            super::camera_sync::sync_from_main(m, idler);
             *LAST_STEP_AT.lock().unwrap() = None;
             WORLD_EXECUTOR.set_active_session(Some(session));
             if super::panels::uses_ordered_inputs() {
@@ -213,16 +214,7 @@ pub(super) fn on_sim_session_began(m: &Memory, session: u64) {
     let Some(id) = SessionId::new(session) else { return };
     let Ok(ctx) = game::world_context_any(m) else { return };
     let viewer = Viewer::from_player(ctx.player);
-    let Ok(idler) = m.ptr(ctx.world.addr() + World::MAP_MANAGER) else { return };
-    if idler == 0 {
-        return;
-    }
-    with_presentation(|| {
-        WORLD_EXECUTOR.transition_session_on_sim(id, viewer);
-        super::alerts::seed(m, idler);
-        let _ = super::panels::sync_country_view_lock(m, idler, viewer.acting_country().is_none(), &|| true);
-        super::panels::topbar::invalidate();
-    });
+    WORLD_EXECUTOR.transition_session_on_sim(id, viewer);
     let selection = *SELECTION.lock().unwrap();
     let _ = economy::initialize_economy_inputs(m, &ctx, selection);
     sync_pause_and_deadline(m);
@@ -305,6 +297,7 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
         DeferredCleanup::Discard => WORLD_EXECUTOR.shutdown(on_main),
     }
     super::MAIN_SAVE.store(false, Ordering::Release);
+    super::camera_sync::clear();
     super::actions::clear_world_event_state();
     // A running batch must finish with its prices and ticket associations intact.
     economy::set_economy_simulation_authorized(false);
@@ -336,24 +329,6 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
 }
 
 fn apply_pause(m: &Memory, ctx: &game::World, ticket: Ticket, op: PauseInput) -> bool {
-    use super::{presentation::SimCrossing, PRESENTATION};
-    struct PauseCrossing;
-    impl Drop for PauseCrossing {
-        fn drop(&mut self) {
-            PRESENTATION.sim_release_crossing();
-        }
-    }
-    // The native toggle writes the player name read by concurrent L1 drawing.
-    let _crossing = if matches!(op, PauseInput::SetPlayerPaused(_) | PauseInput::ResumeAll)
-        && on_sim()
-        && drawing_on()
-        && !super::sim_holds()
-        && PRESENTATION.sim_cross_presentation() == SimCrossing::Acquired
-    {
-        Some(PauseCrossing)
-    } else {
-        None
-    };
     if matches!(op, PauseInput::ResumeAll | PauseInput::SetPlayerPaused(false)) && can_unpause(m, ctx.world) != Ok(true) {
         return false;
     }
@@ -650,6 +625,11 @@ fn sim_safe_point(m: &Memory) {
 }
 
 pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion {
+    if let Some(session) = current_sp_session() {
+        if WORLD_EXECUTOR.active_context().is_some() {
+            super::gui_queue::events::flush_pending_reopen(m, session.world);
+        }
+    }
     super::gui_queue::stored::drain();
     // A day can change the selection before the session processes its commands.
     let collecting = match &work {

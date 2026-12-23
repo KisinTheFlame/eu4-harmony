@@ -9,6 +9,9 @@ mod ambient;
 mod animations;
 mod arrows;
 mod borders;
+mod camera_sync;
+pub(crate) use camera_sync::has_pending_orders as has_pending_camera_orders;
+pub use camera_sync::{staged_camera, submit_camera_order};
 #[cfg(feature = "dev")]
 mod camera_test;
 #[cfg(feature = "dev")]
@@ -721,14 +724,6 @@ pub(super) fn is_learning_presentation_locks() -> bool {
     tid != 0 && tid == eu4_harmony_core_base::thread_id()
 }
 
-/// Acquires `PresentationLock` on the simulation thread (released by
-/// [`day_ends`]) before touching UI/pause state during remote-control `advance`.
-pub fn cross_presentation_for_sim() {
-    if on_sim() && drawing_on() && !sim_holds() {
-        let _ = PRESENTATION.sim_cross_presentation();
-    }
-}
-
 /// Whether at least one simulation-deferred event (`0x828c00`) is waiting to
 /// open a `CEventWindow` on the OS main thread at frame preparation.
 pub fn has_deferred_events() -> bool {
@@ -1151,6 +1146,7 @@ fn run_prepared_draw(m: &Memory, frame: &staged::Frame, length: f32, is_l1: bool
 fn frame_draws(idler: usize) {
     minimap::before_draw();
     let m = eu4_harmony_core_native::hooked_memory();
+    camera_sync::sync_from_main(&m, idler);
     let _arrows = arrows::begin_draw(&m);
     if !panels::uses_ordered_inputs() {
         deferred::free_meshes(&m);
@@ -1370,7 +1366,7 @@ pub fn wake_main_loop() {
     }
 }
 
-pub use gui_queue::events::{retire_question, unhosted_questions};
+pub use gui_queue::events::{open_questions, retire_question, unhosted_questions};
 
 pub fn can_access_world_here() -> bool {
     if !on_main() && !on_sim() {
@@ -1662,14 +1658,6 @@ pub fn day_begins() {
     }
     staged::bump_gui_reuse_epoch();
     eu4_harmony_core_native::probes::drawing_day_begins(&eu4_harmony_core_native::hooked_memory());
-}
-
-/// Called from `session::day` (wired by `app`).
-pub fn day_ends() {
-    if !on_sim() {
-        return;
-    }
-    PRESENTATION.sim_release_crossing();
 }
 
 /// Whether the frame must be drawn inline synchronously without staging:

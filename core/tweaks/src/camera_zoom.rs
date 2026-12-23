@@ -35,7 +35,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-use eu4_harmony_core_native::objects::camera::functions::VIEW_RAY;
+use eu4_harmony_core_native::objects::camera::functions::{MIN_GROUND_HEIGHT, VIEW_RAY};
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
 use eu4_harmony_core_native::objects::{Camera, GuiScale, Map};
 use eu4_harmony_core_native::points::{Function, Point};
@@ -58,9 +58,6 @@ const CAMERA_GLIDE: usize = 0x109f6d0;
 const FOCUS_AT_CURSOR_RVA: usize = 0x109d540;
 /// Clamps both the current and goal camera positions onto the map (`rcx` camera).
 const CLAMP_ON_MAP_RVA: usize = 0x109d0e0;
-/// Lowest allowed camera height at a position (`rcx` camera, `rdx` `&[f32; 3]`,
-/// `r8` map) -> `f32`.
-const MIN_GROUND_HEIGHT_RVA: usize = 0x109cd00;
 /// Copies the `0x218`-byte camera view struct (`rcx` dst, `rdx` src).
 const COPY_VIEW_RVA: usize = 0x109d330;
 /// Rebuilds the view, projection and inverse matrices of a camera view struct
@@ -168,7 +165,6 @@ type WheelZoom = unsafe extern "C" fn(usize, f32, *const [i32; 2]);
 type CameraGlide = unsafe extern "C" fn(usize, f32);
 type FocusAtCursor = unsafe extern "C" fn(usize, *const [f32; 3], *const [f32; 2], f32, u8);
 type ClampOnMap = unsafe extern "C" fn(usize);
-type MinGroundHeight = unsafe extern "C" fn(usize, *const [f32; 3], usize) -> f32;
 type CopyView = unsafe extern "C" fn(usize, usize) -> usize;
 type UpdateView = unsafe extern "C" fn(usize);
 
@@ -176,7 +172,6 @@ static ORIGINAL_WHEEL_ZOOM: Function<WheelZoom> = Function::new();
 static ORIGINAL_GLIDE: Function<CameraGlide> = Function::new();
 static FOCUS_AT_CURSOR: Function<FocusAtCursor> = Function::new();
 static CLAMP_ON_MAP: Function<ClampOnMap> = Function::new();
-static MIN_GROUND_HEIGHT: Function<MinGroundHeight> = Function::new();
 static COPY_VIEW: Function<CopyView> = Function::new();
 static UPDATE_VIEW: Function<UpdateView> = Function::new();
 
@@ -188,7 +183,6 @@ pub fn points() -> Vec<Point> {
         Point::replace(CAMERA_GLIDE, "48 8b c4 48 89 70 10 48 89 78 18 4c 89 60 20", "camera glide", glide as CameraGlide, &ORIGINAL_GLIDE),
         Point::keep(FOCUS_AT_CURSOR_RVA, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "camera focus at screen cursor").recorded(FOCUS_AT_CURSOR.slot()),
         Point::keep(CLAMP_ON_MAP_RVA, "48 89 5c 24 08 57 48 83 ec 20 48 8b 1d e7 2d 2a 01", "clamp camera on map").recorded(CLAMP_ON_MAP.slot()),
-        Point::keep(MIN_GROUND_HEIGHT_RVA, "48 83 ec 28 f3 0f 10 42 08 4d 8b c8", "minimum camera height above ground").recorded(MIN_GROUND_HEIGHT.slot()),
         Point::keep(COPY_VIEW_RVA, "0f 10 02 0f 11 01 0f 10 4a 10 0f 11 49 10", "copy camera view").recorded(COPY_VIEW.slot()),
         Point::keep(UPDATE_VIEW_RVA, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c 89 6c 24 20", "rebuild camera view matrices")
             .recorded(UPDATE_VIEW.slot()),
