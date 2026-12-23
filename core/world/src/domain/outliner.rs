@@ -386,9 +386,8 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
                 cap.place(m, p, if army { Combats } else { NavalCombat })?;
             }
         }
-        let siege = unit.siege(m)?;
-        if siege != 0 {
-            if let Some(p) = Province::from_addr(m.ptr(siege + 0x30)?) {
+        if let Some(siege) = unit.siege(m)? {
+            if let Some(p) = Province::from_addr(m.ptr(siege.addr() + 0x30)?) {
                 cap.place(m, p, Sieges)?;
             }
         }

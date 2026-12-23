@@ -29,7 +29,7 @@ pub mod pipe;
 mod tests;
 
 use eu4_harmony_core_capabilities::catalogue::{self, menu, signals, Catalogue, Live, Place, Wait};
-use eu4_harmony_core_capabilities::game::{self, As, Heard};
+use eu4_harmony_core_capabilities::game::{self, Acting, As, Caller, Heard};
 use eu4_harmony_remote::{signals::Signal, Code, Error, Request, Response};
 use std::{
     collections::VecDeque,
@@ -98,7 +98,7 @@ impl Drop for Reply {
 struct Queued {
     number: u64,
     request: Request,
-    acting: As,
+    acting: Acting,
     slot: Arc<Slot>,
     /// The session it was sent in, 0 for none.
     session: u64,
@@ -116,7 +116,7 @@ struct Waiting {
     needs_game_place: bool,
     number: u64,
     name: String,
-    acting: As,
+    acting: Acting,
     started: Instant,
     slot: Arc<Slot>,
     wait: Box<dyn Wait>,
@@ -199,7 +199,7 @@ impl Engine {
     /// ends, answers it at once.
     #[cfg(test)]
     pub fn submit(&self, request: Request) -> Reply {
-        self.submit_as(request, As::Player)
+        self.submit_as(request, Acting::PLAYER)
     }
 
     /// How many requests are currently queued waiting to run.
@@ -210,7 +210,8 @@ impl Engine {
 
     /// Queues a request that acts `acting`, from any thread; once the
     /// process ends, answers it at once.
-    pub fn submit_as(&self, request: Request, acting: As) -> Reply {
+    pub fn submit_as(&self, request: Request, acting: impl Into<Acting>) -> Reply {
+        let acting = acting.into();
         let slot = Arc::new(Slot::default());
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let q = Queued { number, request, acting, slot: slot.clone(), session: self.session.load(Ordering::Relaxed) };
@@ -311,11 +312,11 @@ impl Engine {
                 kept.append(&mut queued);
                 break;
             }
-            // A request as the player for what no player could do is refused
-            // first, wherever the game is: it is the request's, not the
-            // game's.
-            if q.request.as_game() && q.acting == As::Player {
-                self.answer(&q, Err(catalogue::as_the_game(&q.request)), Duration::ZERO);
+            // A request as the player for what no player could do, or an
+            // invalid acting-country override, is refused first, wherever the
+            // game is: it is the request's, not the game's.
+            if let Err(error) = catalogue::check_acting(&q.request, q.acting, Some(Caller::Remote(q.acting.role))) {
+                self.answer(&q, Err(error), Duration::ZERO);
                 continue;
             }
             if q.request.in_game() {
@@ -462,13 +463,15 @@ impl Engine {
     }
 }
 
-/// A request as the log writes it: its JSON, and "as the game" after it
-/// when it acts so.
-fn json(request: &Request, acting: As) -> String {
+/// A request as the log writes it: its JSON, with "as the game" and/or
+/// "as <TAG>" after it when it acts so.
+fn json(request: &Request, acting: Acting) -> String {
     let json = serde_json::to_string(request).unwrap_or_else(|_| request.name());
-    match acting {
-        As::Player => json,
-        As::Game => format!("{json} as the game"),
+    match (acting.role, acting.country) {
+        (As::Player, None) => json,
+        (As::Game, None) => format!("{json} as the game"),
+        (As::Player, Some(country)) => format!("{json} as {country}"),
+        (As::Game, Some(country)) => format!("{json} as the game ({country})"),
     }
 }
 
@@ -497,7 +500,7 @@ pub fn needs_game_safe_point() -> bool {
 }
 
 /// Queues a request for the game that acts `acting`, from any thread.
-pub fn submit(request: Request, acting: As) -> Reply {
+pub fn submit(request: Request, acting: Acting) -> Reply {
     let reply = ENGINE.submit_as(request, acting);
     if let Some(wake) = WAKE_HOOK.get() {
         wake();

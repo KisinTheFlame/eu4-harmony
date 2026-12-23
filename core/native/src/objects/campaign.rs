@@ -52,6 +52,8 @@ pub mod classes {
     /// placeholder for none, `---`, has a class of its own.
     pub const UNIT_TYPE: usize = 0x1ce3830;
     pub const WAR: usize = 0x1d1f768;
+    /// An active siege (see [`crate::objects::Siege`]).
+    pub const SIEGE: usize = 0x1c4a168;
     /// A subject relation (see [`crate::objects::SubjectRelation`]).
     pub const SUBJECT_RELATION: usize = 0x1c81758;
     /// The window of one of the game's events, as the map manager shows it
@@ -112,6 +114,9 @@ pub mod functions {
     pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
     /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
     pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
+    /// Inside `0x1447cf0`: unit movement spline segment lookup loop (`[rdi + UNIT_PLACE_OFFSET]`).
+    pub const UNIT_SPLINE_SEGMENT_SEARCH: usize = 0x144812e;
+    pub const UNIT_PLACE_OFFSET: usize = 0x30;
     pub const INSTITUTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x855ad0);
     /// `(province, out, tag, explanation, flag) -> out`: a province's supply limit for a country.
     pub const SUPPLY_LIMIT: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x9fbce0);
@@ -226,7 +231,7 @@ pub fn points() -> Vec<Point> {
     use super::{
         country::{
             AiKing, Battle, BattleSide, Country, CountryDiplomacy, CountryModifiers, CountryRelation, Leader, MercenaryCompany, OpinionModifier,
-            OpinionModifierType, ReligionDatabase, SubjectEntry, SubjectRelation, SubjectType, Unit, UnitType, War,
+            OpinionModifierType, ReligionDatabase, Siege, SubjectEntry, SubjectRelation, SubjectType, Unit, UnitType, War,
         },
         province::{Adjacency, Building, Map, ModifierSet, Province, ProvinceGeometry, Terrain},
         world::{
@@ -565,6 +570,9 @@ pub fn points() -> Vec<Point> {
             "army state",
         )
         .uses(&[Unit::LOCATION, Unit::RETREATING + 1, Unit::RETREATING, Unit::SIEGE, Unit::BATTLE]),
+        // `CSiege` slot `+0x70`: whether a besieging unit may move out (not assaulting).
+        Point::method(classes::SIEGE, Siege::ALLOWS_MOVEMENT, 0x2192d0, "siege allows movement method"),
+        Point::keep(0x2192d0usize, "80 79 74 00 0f 94 c0 c3", "siege assault").uses(&[Siege::ASSAULT]),
         Point::keep(0xd4fda4usize, "c6 86 02 02 00 00 00", "army movement lock").uses(&[Unit::MOVEMENT_LOCKED]),
         Point::keep(
             0xd4fdf2usize,
@@ -815,8 +823,23 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[Unit::LOCKED_IN_MOVE_SLOT]),
         Point::keep(0x488160usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 a7 39 fa 01 48 85 c0", "decisions database").uses(&[DECISIONS]),
         Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
+        Point::method(classes::ARMY, Unit::LOCKED_IN_MOVE_SLOT, 0xd4f2a0, "army movement lock method"),
+        Point::keep(0xd4f2a0usize, "0f b6 81 02 02 00 00 c3", "army movement lock getter").uses(&[Unit::MOVEMENT_LOCKED]),
+        Point::method(classes::FLEET, Unit::LOCKED_IN_MOVE_SLOT, 0x90f210, "fleet movement lock method"),
+        Point::keep(
+            0x90f210usize,
+            "40 53 48 83 ec 20 80 b9 02 02 00 00 00 75 32 48 8b 99 18 02 00 00 48 85 db 74 1e 0f 1f 44 00 00 48 8b 0b 48 8b 01 ff 90 18 01 00 00",
+            "fleet movement lock getter",
+        )
+        .uses(&[Unit::MOVEMENT_LOCKED, Unit::ABOARD, Unit::LOCKED_IN_MOVE_SLOT]),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
         Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
+        Point::keep(
+            UNIT_SPLINE_SEGMENT_SEARCH,
+            "f3 0f 10 47 30 41 8b de 41 0f 2f 40 10 72 15 8b 57 4c 3b da 7d 0e ff c3 48 8d 0c 9b 41 0f 2f 44 88 10 73 ee",
+            "unit movement spline segment lookup loop",
+        )
+        .uses(&[UNIT_PLACE_OFFSET]),
     ]
 }

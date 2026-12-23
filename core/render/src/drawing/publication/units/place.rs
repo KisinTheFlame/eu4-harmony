@@ -5,7 +5,11 @@ use crate::drawing::{
     icons::province::{MARKERS, MARKER_COUNT, MARKER_SIZE},
     panels,
 };
-use eu4_harmony_core_native::{game_heap, game_string, mid_hook, points::GameFunction};
+use eu4_harmony_core_native::{
+    game_heap, game_string, mid_hook,
+    objects::campaign::functions::{UNIT_PLACE_OFFSET, UNIT_SPLINE_SEGMENT_SEARCH},
+    points::GameFunction,
+};
 
 pub(in crate::drawing) const UPDATE: GameFunction<2> = GameFunction::at(0x1447cf0);
 pub(in crate::drawing) const SLOT: GameFunction<1> = GameFunction::at(0x1326c60);
@@ -19,7 +23,7 @@ const PLACE: usize = 0x1a8;
 const SPLINE: usize = 8;
 const LENGTH: usize = 0x10;
 const TARGET: usize = 0x28;
-const OFFSET: usize = 0x30;
+const OFFSET: usize = UNIT_PLACE_OFFSET;
 const ADVANCE: usize = 0x34;
 const PATH: usize = 0x58;
 const ARROW: usize = 0x70;
@@ -148,7 +152,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1448214, "f3 0f 11 47 28", "Movement target").uses(&[TARGET]),
         Point::keep(0x1448294, "f3 0f 11 5f 34", "Unscaled advance").uses(&[ADVANCE]),
         Point::keep(0x144815e, "88 47 78", "Movement endpoints").uses(&[FLAG]),
-        Point::keep(0x144812e, "f3 0f 10 47 30", "Place offset").uses(&[OFFSET]),
         Point::mid_hook(0x144804e, "4c 8b 07 45 38 70 08 74 37", "Compute progress independently of selection", &PROGRESS).uses(&[Unit::SELECTED]),
         Point::keep(0x144808e, "40 32 f6", "Clear progress eligibility"),
         Point::mid_hook(0x14480cc, "4c 39 77 70 74 5c", "Advance only native sweeps", &SWEEP).uses(&[ARROW]),
@@ -179,7 +182,7 @@ mid_hook! {
 }
 
 mid_hook! {
-    SWEEP(ctx) -> Skip = 0x144812e, Native = 0x14480d2 => {
+    SWEEP(ctx) -> Skip = UNIT_SPLINE_SEGMENT_SEARCH, Native = 0x14480d2 => {
         if simulating() || unsafe { *((ctx.rdi + ARROW) as *const usize) } == ctx.r14 { Exit::Skip } else { Exit::Native }
     }
 }

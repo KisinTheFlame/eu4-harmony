@@ -196,7 +196,7 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
         }
         let owner = u.owner(m)?;
         let battle = u.battle(m)?.map_or(0, |v| v.addr());
-        let siege = u.siege(m)?;
+        let siege = u.siege(m)?.map_or(0, |v| v.addr());
         let position = places.advance(u, id, province, owner == root.viewer.seen_as())?;
         if dt.is_some() {
             stepped.insert(item);

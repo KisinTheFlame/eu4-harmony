@@ -105,6 +105,11 @@ pub(super) fn points() -> Vec<Point> {
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
             .uses(&[TOOLTIPS_WINDOW, GUI_SIZE]),
+        // `0x15a16d0` attaches the tooltip's scene node to the second GUI scene
+        // root (`graphics + 0x2b0`), which `0x14dd540` always walks fresh even
+        // when `GUI_WALK_GATE_HOOK` reuses the first scene's draw list.
+        Point::keep(0x15a16f7, "48 8d 93 b0 02 00 00", "the tooltip node attached to the second GUI scene").uses(&[SECOND_SCENE_ROOT]),
+        Point::keep(0x156246a, "48 89 bb 10 01 00 00", "a GUI scene node's parent link").uses(&[NODE_PARENT]),
     ];
     all.extend(published::points());
     all.extend(readiness::points());
@@ -185,6 +190,10 @@ const ORIENTED: usize = 0x152dce0;
 /// in GUI units (two i32).
 const TOOLTIPS_MANAGER: usize = 0x20;
 const MANAGER_GRAPHICS: usize = 0x78;
+/// Second GUI scene root embedded in `graphics` (`0x14dd540`, walked every frame).
+const SECOND_SCENE_ROOT: usize = 0x2b0;
+/// Parent scene-node pointer (`CSceneNode + 0x110`, written by `0x1562420`).
+const NODE_PARENT: usize = 0x110;
 
 /// Width and height of a tooltip or screen in GUI logical units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,8 +305,12 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
-/// Move the tooltip by the cursor delta since placement and keep it on
-/// screen, under the presentation lock. Returns whether the place changed.
+/// Before an L1 frame draws, under the presentation lock: moves the tooltip by
+/// what the cursor moved since the main thread placed it, kept on the screen as
+/// the game keeps it, and set as the game sets it. Returns whether the first
+/// GUI scene's cached draw list (`0x14dd010`) must be rebuilt — `false` when
+/// the tooltip node lives in the second GUI scene (`graphics + 0x2b0`), which
+/// `0x14dd540` always walks fresh on every frame.
 pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
@@ -367,7 +380,8 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     let pair = [window_place as u32 as i32, (window_place >> 32) as u32 as i32];
     let set_place: unsafe extern "C" fn(usize, *const [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SET_PLACE)?) };
     unsafe { set_place(gui, &pair) };
-    Ok(true)
+    let in_second_scene = m.ptr(gui + NODE_PARENT)? == graphics.addr() + SECOND_SCENE_ROOT;
+    Ok(!in_second_scene)
 }
 
 /// Where a tooltip placed at `place` for the cursor at `was` goes for the

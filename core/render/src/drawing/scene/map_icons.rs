@@ -181,7 +181,7 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
     icon.bar(c"unit_progress", moving.then_some(percent));
     icon.show(c"unit_progressframe", moving);
     icon.show(c"relocation_icon", moving);
-    let siege = unit.siege(m)?;
+    let siege = unit.siege(m)?.map_or(0, |v| v.addr());
     let blockade = !army && m.u8(p + 0x958)? & 64 != 0;
     let show = siege != 0 || blockade;
     icon.show(c"seige_panel_extension", show);
