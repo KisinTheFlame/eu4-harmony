@@ -78,6 +78,8 @@ pub mod renderer {
     pub const DEVICE: usize = 8;
     /// Begins a scene on the renderer (`rcx` renderer).
     pub const SCENE_BEGINS: usize = 0x16d4e00;
+    /// Ends a scene on the renderer (`rcx` renderer).
+    pub const SCENE_ENDS: usize = 0x16d4e50;
 }
 
 /// The map the game draws, at the application's `MAP`: the names on it are

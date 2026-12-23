@@ -106,6 +106,7 @@ fn wire_all() {
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
     speed::loading::font_parse::set_high_glyph_hooks(text::unicode::install_preparsed_font_glyphs, text::unicode::verify_preparsed_font_glyphs);
     speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
+    text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
@@ -489,13 +490,25 @@ fn deferred_init() {
 }
 
 /// Called by the proxy from its DllMain (or deferred host IAT entry). Returns 0 on success.
-#[no_mangle]
+///
+/// Placed at the end of `.text` (`.text$zzz`) so every runtime code address in
+/// `eu4_harmony_core.dll` precedes the sole exported code symbol: without a PDB
+/// on player machines, `dbghelp.dll` (`SymFromAddr`) then reports
+/// `(function-name not available)` rather than attributing unrelated frames to
+/// an exported symbol plus a multi-megabyte offset.
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text$zzz")]
 pub extern "system" fn eu4_harmony_bootstrap() -> u32 {
     bootstrap_entry()
 }
 
 /// Entry point invoked by `eu4_harmony_bootstrap`. Returns 0 on success.
-fn bootstrap_entry() -> u32 {
+///
+/// Kept out-of-line with non-unwinding `"system"` ABI so `eu4_harmony_bootstrap`
+/// in `.text$zzz` stays a minimal tail trampoline without a `panic_cannot_unwind`
+/// EH funclet trailing after it.
+#[inline(never)]
+extern "system" fn bootstrap_entry() -> u32 {
     match std::panic::catch_unwind(bootstrap) {
         Ok(Ok(())) => 0,
         Ok(Err(Failure { reason, notice, outdated_proxy, triage })) => {

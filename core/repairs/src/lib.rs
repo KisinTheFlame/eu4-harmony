@@ -24,6 +24,7 @@ mod cursor;
 mod estates;
 mod event_scope_log;
 mod font_color_log;
+mod great_project_triggers;
 mod histories;
 mod history_lists;
 mod interface_parts;
@@ -47,6 +48,7 @@ mod text_boxes;
 mod threat_balance;
 mod timeline;
 mod trade_nodes;
+mod unit_spline;
 mod waiting;
 mod war_overview;
 
@@ -242,11 +244,13 @@ repair_table! {
     canal_text::REPAIR,
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
+    great_project_triggers::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
     threat_balance::REPAIR,
     ruler_personalities::REPAIR,
+    unit_spline::REPAIR,
     ai_draws::REPAIR,
     names::REPAIR,
     supporters::REPAIR,

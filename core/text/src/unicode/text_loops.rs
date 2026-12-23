@@ -30,8 +30,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::text::font::OWN_GLYPHS;
 
-/// The glyph `font` draws for `c`.
-pub fn glyph(font: usize, c: char) -> *const Glyph {
+fn glyph_with(font: usize, c: char, fill_glyph: impl FnOnce(usize, u32) -> *const Glyph) -> *const Glyph {
     let table = font + OWN_GLYPHS;
     let own = |byte: u8| unsafe { *(table as *const *const Glyph).add(byte as usize) };
     if let Some(byte) = game_text::single_byte(c as u32) {
@@ -44,11 +43,16 @@ pub fn glyph(font: usize, c: char) -> *const Glyph {
     if !found.is_null() {
         return found;
     }
-    match fill::glyph(font, c as u32) {
+    match fill_glyph(font, c as u32) {
         filled if !filled.is_null() => filled,
         _ if game_text::single_byte(c as u32).is_some() => std::ptr::null(),
         _ => own(b'?'),
     }
+}
+
+/// The glyph `font` draws for `c`.
+pub fn glyph(font: usize, c: char) -> *const Glyph {
+    glyph_with(font, c, fill::glyph)
 }
 
 /// Whether `bytes` starts with a legacy `¿` surname marker immediately
@@ -68,6 +72,15 @@ fn hidden_legacy_marker(bytes: &[u8]) -> bool {
     len > 0 && game_text::is_cjk(next)
 }
 
+unsafe fn glyph_at_with(font: usize, text: *const u8, fill_glyph: impl FnOnce(usize, u32) -> *const Glyph) -> (*const Glyph, usize) {
+    let bytes = game_text::up_to_nul(text, 6);
+    let (c, len) = game_text::char_at(bytes);
+    if c == '¿' && hidden_legacy_marker(bytes) {
+        return (std::ptr::null(), len.max(1));
+    }
+    (glyph_with(font, c, fill_glyph), len.max(1))
+}
+
 /// The character starting at `text` (read no further than its NUL) and the
 /// glyph `font` draws for it, with the character's length.
 ///
@@ -76,12 +89,16 @@ fn hidden_legacy_marker(bytes: &[u8]) -> bool {
 /// a two-byte UTF-8 `¿` plus a four-byte following character). Every game text
 /// loop caller passes a `std::string` buffer, which is NUL-terminated.
 pub unsafe fn glyph_at(font: usize, text: *const u8) -> (*const Glyph, usize) {
-    let bytes = game_text::up_to_nul(text, 6);
-    let (c, len) = game_text::char_at(bytes);
-    if c == '¿' && hidden_legacy_marker(bytes) {
-        return (std::ptr::null(), len.max(1));
-    }
-    (glyph(font, c), len.max(1))
+    unsafe { glyph_at_with(font, text, fill::glyph) }
+}
+
+/// Like [`glyph_at`], but allows main-thread inline font-page growth outside
+/// an active scene or prepared draw pass (for fitted button/tooltip layout).
+///
+/// # Safety
+/// Same as [`glyph_at`].
+pub unsafe fn glyph_at_growing(font: usize, text: *const u8) -> (*const Glyph, usize) {
+    unsafe { glyph_at_with(font, text, fill::glyph_growing) }
 }
 
 /// [`glyph_at`] for the loops' stubs; the length goes to `*len`.
@@ -121,8 +138,21 @@ pub unsafe extern "C" fn glyph_in(font: usize, text: *const u8, index: u32, end:
 /// writable.
 #[called_by_game]
 pub unsafe extern "C" fn layout_char(font: usize, text: *const u8, word: usize, len: *mut usize) -> *const Glyph {
+    unsafe { layout_char_with(font, text, word, len, fill::glyph) }
+}
+
+/// Like [`layout_char`], but allows main-thread synchronous font-page growth
+/// on overflow before button/tooltip textures (`0x1596660`) are rendered.
+///
+/// # Safety
+/// Same as [`layout_char`].
+pub unsafe fn layout_char_growing(font: usize, text: *const u8, word: usize, len: *mut usize) -> *const Glyph {
+    unsafe { layout_char_with(font, text, word, len, fill::glyph_growing) }
+}
+
+unsafe fn layout_char_with(font: usize, text: *const u8, word: usize, len: *mut usize, fill_glyph: impl FnOnce(usize, u32) -> *const Glyph) -> *const Glyph {
     unsafe {
-        let (glyph, n) = glyph_at(font, text);
+        let (glyph, n) = glyph_at_with(font, text, fill_glyph);
         if n > 1 {
             eu4_harmony_core_native::game_string::append(word, std::slice::from_raw_parts(text.add(1), n - 1));
         }
