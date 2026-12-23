@@ -1232,6 +1232,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_sequential_roles_pass_the_default_world_check() {
+        let _lock = ECON_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for role in [ThreadRole::Main, ThreadRole::Simulation, ThreadRole::MainParallelWorker, ThreadRole::SimParallelWorker, ThreadRole::Background] {
+            let _role = ThreadRegistration::enter(role);
+            assert_eq!(crate::can_access_world_here(), role.is_sequential_world());
+            assert_eq!(matches!(crate::game(), Err(crate::Fail { status: crate::Status::WrongContext, .. })), !role.is_sequential_world());
+        }
+    }
+
     fn make_tag(letters: &[u8; 3], index: i16, kind: u8, valid: bool) -> Tag {
         let mut bytes = [0u8; 8];
         bytes[..3].copy_from_slice(letters);

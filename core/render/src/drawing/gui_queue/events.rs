@@ -108,6 +108,19 @@ impl Drop for Registration<'_> {
 pub(in crate::drawing) fn waiting() -> bool {
     owner().is_some_and(|key| OPEN.waiting(key))
 }
+pub fn unhosted_questions() -> Vec<QuestionId> {
+    let Some(key) = owner() else { return Vec::new() };
+    let mut ids: Vec<_> = OPEN.0.lock().unwrap().iter().filter(|e| e.host.is_none() && e.question.owner == key).map(|e| e.question.pending).collect();
+    ids.retain(|&id| id.get() > 0 && !actions::is_question_retired(key.incarnation, id));
+    ids
+}
+
+pub fn retire_question(id: QuestionId) {
+    if let Some(key) = owner() {
+        OPEN.0.lock().unwrap().retain(|e| e.host.is_some() || e.question.owner != key || e.question.pending != id);
+    }
+}
+
 pub(super) fn clear() {
     OPEN.clear();
 }
@@ -160,6 +173,12 @@ impl Drop for Guard {
 }
 impl Window {
     pub(super) fn show(self, m: &Memory, idler: usize) -> Result<()> {
+        if let Some((registration, _)) = &self.open {
+            let q = &registration.question;
+            if actions::is_question_retired(q.owner.incarnation, q.pending) || !OPEN.0.lock().unwrap().iter().any(|e| Arc::ptr_eq(&e.question, q)) {
+                return Ok(());
+            }
+        }
         construct(
             m,
             idler,
@@ -341,6 +360,7 @@ mod tests {
         add(0, true);
         assert!(!deferred::has_deferred_events());
         add(4, true);
+        assert_eq!(unhosted_questions(), [QuestionId::new(4)]);
         assert!(deferred::has_deferred_events());
         assert!(!deferred::has_pending());
         let batch = QUEUE.lock().unwrap().take();
@@ -351,8 +371,12 @@ mod tests {
             }
         });
         assert!(!deferred::has_deferred_events());
+        assert!(unhosted_questions().is_empty());
         add(5, true);
         assert!(deferred::has_deferred_events());
+        retire_question(QuestionId::new(5));
+        assert!(!deferred::has_deferred_events());
+        assert!(unhosted_questions().is_empty());
         gui_queue::clear();
         assert!(!deferred::has_deferred_events());
         assert!(OPEN.0.lock().unwrap().is_empty());

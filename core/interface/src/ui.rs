@@ -595,13 +595,17 @@ pub fn has_clicks() -> bool {
     bound_element::has_clicks(Hears::Panels) || with_ui(|ui| !ui.clicks.is_empty())
 }
 
+pub fn poll_clicks(m: &Memory) {
+    if eu4_harmony_core_base::is_main_thread() {
+        with_ui(|ui| ui.hear_clicks(&mut GameHost(m)));
+    }
+}
+
 pub fn take_clicks() -> Vec<Click> {
-    with_ui(|ui| {
-        if let Some(m) = eu4_harmony_core_native::memory() {
-            ui.hear_clicks(&mut GameHost(m));
-        }
-        std::mem::take(&mut ui.clicks)
-    })
+    if let Some(m) = eu4_harmony_core_native::memory().filter(|_| eu4_harmony_core_base::is_main_thread()) {
+        poll_clicks(m);
+    }
+    with_ui(|ui| std::mem::take(&mut ui.clicks))
 }
 
 pub fn set_element(extension: usize, name: &str, value: eu4_harmony_lua::Element) -> Result<()> {

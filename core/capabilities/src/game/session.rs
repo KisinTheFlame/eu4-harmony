@@ -1,7 +1,7 @@
 //! The campaign being played: which session, the date, whether it is paused,
 //! and its player: the country played, or in observe mode the country in
 //! view, if any.
-use super::{countries, signals, game, paused, player, player::Player, world_context, Caller, GResult, WorldSession};
+use super::{countries, game, paused, player, player::Player, signals, world_context, Caller, GResult, WorldSession};
 use eu4_harmony_remote::session::args;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,13 +20,13 @@ pub struct Session {
 /// Country in view), and answers the session as it is then.
 pub fn view(s: WorldSession, args::View { country }: args::View) -> GResult<Session> {
     let tag = countries::named(s.m, &s.world, country)?;
-    player::put_in_view(s.m, &s.world, tag)?;
+    eu4_harmony_core_world::with_presentation(|| player::put_in_view(s.m, &s.world, tag))?;
     session(s.caller)
 }
 
 /// Takes the country in view out, and answers the session as it is then.
 pub fn leave_view(s: WorldSession) -> GResult<Session> {
-    player::leave_view(s.m, &s.world)?;
+    eu4_harmony_core_world::with_presentation(|| player::leave_view(s.m, &s.world))?;
     session(s.caller)
 }
 

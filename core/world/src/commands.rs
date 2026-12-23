@@ -334,9 +334,6 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
     // observes.
     let world = world_context(m)?;
     let session = command_session(m, &world)?;
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
-        return Err(Refused::NotTaken);
-    }
     if !session.executes_commands(m)? {
         let flag = |r: eu4_harmony_core_base::Result<bool>| r.map(u8::from).unwrap_or(0xff);
         log!(

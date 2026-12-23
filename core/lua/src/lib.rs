@@ -120,6 +120,14 @@ impl Surface for CoreSurface {
     }
 
     fn with_catalogue(&self, caller: Caller, f: &mut dyn FnMut(&mut dyn Catalogue)) {
+        struct Calling;
+        impl Drop for Calling {
+            fn drop(&mut self) {
+                IN_EXTENSION_CAPABILITY.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            }
+        }
+        IN_EXTENSION_CAPABILITY.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _calling = Calling;
         f(&mut catalogue::Live::new(caller));
     }
 
@@ -765,10 +773,10 @@ pub struct Reloaded {
 /// Reloads the extension of the mod `id` from its files, in place
 /// (cli/skills/mod.md): the new code is opened first, and only when
 /// it loads is the old one asked for its save data and replaced. On the
-/// main thread, between frames.
+/// sequential world owner, between frames.
 pub fn reload(_: Caller, args::Reload { id }: args::Reload) -> game::GResult<Reloaded> {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
-        return Err(game::Fail { status: game::Status::WrongContext, message: "called off the game's main thread".into() });
+    if !game::can_access_world_here() {
+        return Err(game::Fail { status: game::Status::WrongContext, message: "called outside world ownership".into() });
     }
     RUNTIME.reload(&id)
 }
@@ -791,8 +799,10 @@ fn not_loaded(m: &DiscoveredMod, e: &str) -> Message {
 
 /// Within an extension's own call, no extension is called again: one would
 /// run inside itself, its waiting tasks dropped under the task running.
+static IN_EXTENSION_CAPABILITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn can_hear_end() -> bool {
-    !eu4_harmony_lua::calling()
+    !eu4_harmony_lua::calling() && IN_EXTENSION_CAPABILITY.load(std::sync::atomic::Ordering::Acquire) == 0
 }
 
 /// Every extension hears it, on the main thread, before anything of the
@@ -881,18 +891,26 @@ struct Clocks {
 }
 
 impl Clocks {
-    /// Read on the main thread, which sessions start and end on.
+    /// A session may begin and end on different threads. Always measure the same main thread.
     fn now() -> Self {
         use windows_sys::Win32::{
-            Foundation::FILETIME,
-            System::Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes},
+            Foundation::{CloseHandle, FILETIME},
+            System::Threading::{GetCurrentProcess, GetProcessTimes, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION},
         };
         let zero = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
         let time = |t: FILETIME| Duration::from_nanos((u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) * 100);
         let (mut created, mut exited, mut kernel, mut user) = (zero(), zero(), zero(), zero());
-        let main = match unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) } {
-            0 => Duration::ZERO,
-            _ => time(kernel) + time(user),
+        let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, eu4_harmony_core_base::main_thread()) };
+        let main = if thread.is_null() {
+            Duration::ZERO
+        } else {
+            let read = unsafe { GetThreadTimes(thread, &mut created, &mut exited, &mut kernel, &mut user) };
+            unsafe { CloseHandle(thread) };
+            if read == 0 {
+                Duration::ZERO
+            } else {
+                time(kernel) + time(user)
+            }
         };
         let game = match unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) } {
             0 => Duration::ZERO,
@@ -902,7 +920,7 @@ impl Clocks {
     }
 }
 
-/// Polls every live extension's `save_data` handler on the main thread
+/// Polls every live extension's `save_data` handler on the sequential world owner
 /// (ADR save-data-is-asked-for-by-save-data). An extension that is stopped, has
 /// no `save_data`, returns `nil`, or fails contributes `None`.
 pub fn collect_save_data() -> Vec<(String, Option<serde_json::Value>)> {

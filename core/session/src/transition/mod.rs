@@ -201,6 +201,14 @@ pub fn game_frame(m: &Memory) -> bool {
     COURSE.game_frame(&mut InGame::new(m))
 }
 
+pub fn sim_game_frame(m: &Memory) {
+    COURSE.sim_game_frame(&mut InGame::new(m))
+}
+
+pub fn has_pending_in_game_transition() -> bool {
+    COURSE.has_pending_in_game_transition()
+}
+
 /// A daily update just finished: resets the stillness count before leaving.
 pub fn day_ran() {
     COURSE.day_ran();

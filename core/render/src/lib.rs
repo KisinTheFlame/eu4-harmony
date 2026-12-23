@@ -92,7 +92,10 @@ mod tests {
             drawing: DrawingHooks {
                 map_markers_before: || {},
                 map_markers_after: || {},
-                needs_safe_point: || false,
+                needs_main_safe_point: || false,
+                needs_sim_safe_point: || false,
+                sim_safe_point: || {},
+                reconcile_extensions: |_| false,
                 poll_display_outside: || {},
                 after_participants: |world, generation, submit| submit(world, generation),
                 prepare_autosave: |save| Box::new(save),

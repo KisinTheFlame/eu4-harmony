@@ -2,7 +2,8 @@
 //! (`dev` feature). Walks the in-game idler's window list (`map_manager + 0x90`)
 //! and reads `GuiWindow::OPEN`, `GuiElement::VISIBLE`, `GuiButton::STATE`, and
 //! `GuiEditBox::FOCUSED` directly without modifying UI state.
-use super::{map_manager, GResult, WorldSession};
+use super::{fail, Caller, GResult, Status};
+use eu4_harmony_core_native::objects::{campaign, Application};
 use eu4_harmony_core_native::{
     layout::NativeObject,
     memory::Memory,
@@ -29,7 +30,7 @@ pub fn points() -> Vec<Point> {
 
 crate::catalogue::bind! {
     eu4_harmony_remote::native_ui: NativeUiRequest => NativeUiAnswer;
-    Window => window;
+    Window => caller window;
 }
 
 fn find_root_window(m: &Memory, idler: InGameIdler, target: &str) -> eu4_harmony_core_base::Result<Option<GuiWindow>> {
@@ -110,7 +111,9 @@ fn inspect_control(m: &Memory, win: GuiWindow, name: &str) -> eu4_harmony_core_b
         let disabled = if kind == "button" {
             let button = GuiButton::from_addr(elem.addr()).ok_or("missing button")?;
             Some(button.state(m)? == GuiButton::STATE_DISABLED || button.transparent(m)?)
-        } else { None };
+        } else {
+            None
+        };
         let focused = if kind == "edit_box" {
             match GuiEditBox::from_addr(elem.addr()) {
                 Some(edit) => Some(edit.focused(m)?),
@@ -125,10 +128,27 @@ fn inspect_control(m: &Memory, win: GuiWindow, name: &str) -> eu4_harmony_core_b
 }
 
 /// Inspects a live native window (or subwindow) and optional named child controls.
-pub fn window(WorldSession { m, world, .. }: WorldSession, args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
-    let Some(idler) = InGameIdler::from_addr(map_manager(m, &world)?) else {
-        return Err("unexpected map manager".to_string().into());
-    };
+pub fn window(_: Caller, args: args::Window) -> GResult<NativeWindowState> {
+    if !eu4_harmony_core_base::is_main_thread() {
+        return fail(Status::WrongContext, "native windows require the main thread");
+    }
+    if eu4_harmony_core_session::sessions::loading() {
+        return fail(Status::NotReady, "loading a save");
+    }
+    let Some(h) = crate::hooks() else { return fail(Status::Unavailable, "presentation unavailable") };
+    let mut result = None;
+    let mut input = Some(args);
+    (h.main_presentation)(&mut || result = Some(inspect(input.take().unwrap())));
+    result.unwrap()
+}
+
+fn inspect(args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
+    let Some(m) = eu4_harmony_core_native::memory() else { return fail(Status::Unavailable, "game unavailable") };
+    let Some(app) = Application::current(m)? else { return fail(Status::NotInGame, "no application") };
+    let Some(idler) = InGameIdler::from_addr(app.current_idler(m)?) else { return fail(Status::NotInGame, "no active idler") };
+    if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
+        return fail(Status::NotInGame, "no map manager");
+    }
     let Some(root) = find_root_window(m, idler, &window)? else {
         return Ok(NativeWindowState { found: false, open: false, dead: false, controls: Vec::new() });
     };

@@ -5,6 +5,10 @@ impl Mailbox {
     pub(super) const fn new() -> Self {
         Self {
             owner: Owner::Idle,
+            handoffs: Vec::new(),
+            safe_points: false,
+            sim_safe_point_triggered: false,
+            next_safe_point_due: None,
             next_admission_order: 0,
             pending_gui_head_order: None,
             retired_receipts: VecDeque::new(),
@@ -88,6 +92,9 @@ impl Mailbox {
 
     /// Wake only when the main thread can act on a completed task.
     pub(super) fn should_signal_wake(&self) -> bool {
+        if self.main_requested() {
+            return true;
+        }
         self.drains == 0
             && !self.exclusive_pending()
             && matches!(self.owner, Owner::Idle)
@@ -208,9 +215,19 @@ impl Mailbox {
             && self.events.available_slots() >= MAX_TASK_WRITEBACKS
     }
 
+    pub(super) fn safe_due(&self, now: Instant) -> bool {
+        self.safe_points
+            && self.context.is_some()
+            && self.active_session.is_some()
+            && (self.sim_safe_point_triggered || self.next_safe_point_due.is_some_and(|due| due <= now))
+    }
+
     pub(super) fn can_dispatch_now(&mut self) -> bool {
         if !matches!(self.owner, Owner::Idle) || self.drains != 0 || self.exclusive_pending() {
             return false;
+        }
+        if self.safe_due(Instant::now()) {
+            return true;
         }
         // Pure reads can run while a session receipt awaits pickup.
         if self.awaiting_scene() {

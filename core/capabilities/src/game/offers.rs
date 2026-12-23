@@ -18,7 +18,7 @@ use eu4_harmony_remote::{
 
 /// The offers waiting for the player's answer, those shown as icons first.
 pub fn offers(Session { m, ctx, .. }: Session) -> GResult<Vec<Offer>> {
-    listed(m, &ctx)?.iter().map(|h| read(m, h)).collect()
+    eu4_harmony_core_world::with_presentation(|| listed(m, &ctx)?.iter().map(|h| read(m, h)).collect())
 }
 
 /// Accepts an offer, as its dialog's accept button does ([`answer`]).
@@ -45,26 +45,26 @@ pub fn decline(session: Session, args::Decline { offer }: args::Decline) -> GRes
 /// see an offer the game would decline at once; such an offer is not listed
 /// ([`in_time`]).
 pub fn answer(Session { m, ctx, .. }: Session, id: u32, accept: bool) -> GResult<()> {
-    let Some(w) = held(m, &ctx)?.into_iter().find(|w| w.id == id) else {
-        return Err(checks::not_found(id));
-    };
-    let open = w.dialog.is_valid(m)?;
-    if open {
-        w.dialog.answer(m, accept)?;
-    } else {
-        // The check let the offer go: the dialog must not be asked again, as
-        // the game asks one not done every frame.
-        w.dialog.set_done(m, true)?;
-    }
-    // An icon whose dialog was answered would stay, and its dialog could be
-    // answered again: it goes as when it times out.
-    if let Some(icon) = w.icon {
-        icon.set_done(m, true)?;
-    }
-    if !open {
-        return super::fail(Status::Rejected, format!("the game no longer takes an answer to offer {id}, and has let it go"));
-    }
-    Ok(())
+    eu4_harmony_core_world::with_presentation(|| {
+        let Some(w) = held(m, &ctx)?.into_iter().find(|w| w.id == id) else {
+            return Err(checks::not_found(id));
+        };
+        let open = w.dialog.is_valid(m)?;
+        if open {
+            w.dialog.answer(m, accept)?;
+        } else {
+            // The game rechecks unfinished windows every frame.
+            w.dialog.set_done(m, true)?;
+        }
+        // Retire the icon on answer so it cannot reopen the window.
+        if let Some(icon) = w.icon {
+            icon.set_done(m, true)?;
+        }
+        if !open {
+            return super::fail(Status::Rejected, format!("the game no longer takes an answer to offer {id}, and has let it go"));
+        }
+        Ok(())
+    })
 }
 
 /// Whether the game still takes an answer, on `today`, to an offer made on

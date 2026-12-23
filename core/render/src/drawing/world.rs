@@ -33,6 +33,8 @@ mod tests;
 
 mod completion;
 mod dispatch;
+mod handoff;
+use handoff::HandoffFrame;
 mod exclusive;
 mod lifecycle;
 pub use lifecycle::DeviceResetHold;
@@ -60,6 +62,7 @@ enum Work {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunningKind {
+    SimSafePoint,
     PureDemand,
     OrderedInputs,
     Save,
@@ -119,6 +122,7 @@ pub(in crate::drawing) struct CommandsTask {
 
 /// Full simulation work variants returned by [`Executor::receive_simulation`].
 pub(in crate::drawing) enum SimulationWork {
+    SimSafePoint,
     PureDemand(PureDemandTask),
     OrderedInputs(OrderedBatchTask),
     Save(super::Autosave),
@@ -318,12 +322,13 @@ enum Owner {
     Normal(u64),
     Queued(Work),
     Running(RunningTask),
+    MainHandoff { task: RunningTask, main_active: bool },
     Stopped,
 }
 
 impl Owner {
     fn busy(&self) -> bool {
-        matches!(self, Self::Queued(_) | Self::Running(_))
+        matches!(self, Self::Queued(_) | Self::Running(_) | Self::MainHandoff { main_active: false, .. })
     }
 }
 
@@ -355,6 +360,10 @@ struct Mailbox {
     native_cleanups_in_flight: usize,
     due_paused_commands: Option<DuePausedCommands>,
     owner: Owner,
+    handoffs: Vec<HandoffFrame>,
+    safe_points: bool,
+    sim_safe_point_triggered: bool,
+    next_safe_point_due: Option<Instant>,
     active_session: Option<Session>,
     pending_scene_sync: bool,
     pending_completion: Option<Session>,
@@ -509,7 +518,7 @@ impl Executor {
         let signal_active = m.should_signal_wake();
         let busy = m.owner.busy() || m.exclusive_pending();
         let ready = self.poll_dispatch(&mut m, !signal_active && !busy);
-        let should_wait_on_event = (m.unseen_by_main_poll && signal_active) || (!signal_active && (busy || ready));
+        let should_wait_on_event = m.main_requested() || (m.unseen_by_main_poll && signal_active) || (!signal_active && (busy || ready));
         if m.drains == 0 && !matches!(m.owner, Owner::Stopped | Owner::Normal(_)) && should_wait_on_event {
             self.event(&m)
         } else {

@@ -705,6 +705,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x11bde0busize, "48 8b 83 b8 01 00 00 c6 83 14 01 00 00 01 c6 80 e9 12 00 00 01", "return to main menu answer")
             .uses(&[InGameIdler::RETURN]),
         Point::keep(0x815c9fusize, "41 80 bd e9 12 00 00 00", "return to main menu").uses(&[InGameIdler::RETURN]),
+        Point::keep(0x815d19usize, "41 80 bd e8 12 00 00 00", "quit to desktop").uses(&[InGameIdler::QUIT]),
         // The player's pause key, resuming: refused past the end date
         // unless the player plays on (docs/game/day/time.md).
         Point::keep(0x8105bbusize, "8b 05 67 1d 7b 01 39 87 d0 1d 00 00 7e 0d 80 bf d8 1d 00 00 00 0f 84 25 02 00 00", "resume past the end date")

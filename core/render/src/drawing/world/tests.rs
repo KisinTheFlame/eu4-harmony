@@ -24,6 +24,133 @@ const HAB: Tag = Tag(0x0100_0002_0042_4148);
 const OBSERVE_SENDER: Tag = Tag(0x0107_0384_0030_304f);
 const TUR: Tag = Tag(0x0100_0003_0052_5554);
 
+fn staged_world() -> Arc<Executor> {
+    let world = Arc::new(Executor::new());
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.set_active_session(Some(SESSION));
+    world.enable_safe_points();
+    world
+}
+
+#[test]
+fn immediate_safe_points_preempt_scene_pickup_and_idle_polls_are_paced() {
+    let world = staged_world();
+    world.request_scene_sync();
+    let first = world.receive_simulation().unwrap();
+    assert!(matches!(first.work, SimulationWork::SimSafePoint));
+    let start = Instant::now();
+    world.pace_safe_points(true);
+    world.complete_simulation(first.token, SimulationCompletion::default());
+    {
+        let m = world.lock();
+        let due = m.next_safe_point_due.unwrap();
+        assert!(due >= start + Duration::from_millis(16));
+        assert!(!m.safe_due(due.checked_sub(Duration::from_nanos(1)).unwrap()));
+        assert!(m.safe_due(due));
+    }
+    for _ in 0..2 {
+        world.trigger_safe_point();
+        assert!(world.lock().safe_due(start));
+        let task = world.receive_simulation().unwrap();
+        assert!(matches!(task.work, SimulationWork::SimSafePoint));
+        world.pace_safe_points(true);
+        world.complete_simulation(task.token, SimulationCompletion::default());
+    }
+}
+
+#[test]
+fn nested_console_during_save_data_returns_to_simulation_even_after_reset() {
+    let world = staged_world();
+    let main = thread::current().id();
+    let client = world.clone();
+    let task = thread::spawn(move || {
+        let token = client.receive_simulation().unwrap().token;
+        let sim = thread::current().id();
+        let first = client.clone();
+        let value = client
+            .run_on_main_from_sim(move || {
+                assert_eq!(thread::current().id(), main);
+                assert!(first.main_holds_exclusive_world() && !first.busy());
+                let second = first.clone();
+                let saved = first.run_on_sim_during_main_handoff(move || {
+                    assert_eq!(thread::current().id(), sim);
+                    assert!(!second.main_holds_exclusive_world());
+                    second
+                        .run_on_main_from_sim(move || {
+                            assert_eq!(thread::current().id(), main);
+                            42
+                        })
+                        .unwrap()
+                });
+                assert!(first.main_holds_exclusive_world());
+                first.reset_world(true);
+                assert!(first.main_holds_exclusive_world());
+                saved
+            })
+            .unwrap();
+        assert!(!client.main_holds_exclusive_world());
+        client.complete_simulation(token, SimulationCompletion::default());
+        value
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while !world.poll_main_handoff() {
+        assert!(Instant::now() < until);
+        thread::yield_now();
+    }
+    assert_eq!(task.join().unwrap(), 42);
+    assert!(world.main_holds_exclusive_world());
+    assert!(world.active_context().is_none());
+}
+
+#[test]
+fn same_world_session_begins_before_the_next_publication() {
+    let world = staged_world();
+    let old = world.active_context().unwrap();
+    let task = world.receive_simulation().unwrap();
+    let session = SessionId::new(2).unwrap();
+    world.transition_session_on_sim(session, Viewer::Player(HAB));
+    let current = world.active_context().unwrap();
+    assert_eq!(current.incarnation, old.incarnation);
+    assert_eq!(current.session, session);
+    assert_ne!(current.viewer_serial, old.viewer_serial);
+    assert_eq!(current.viewer, Viewer::Player(HAB));
+    {
+        let m = world.lock();
+        let Owner::Running(t) = &m.owner else { panic!() };
+        assert_eq!(t.kind, RunningKind::SimSafePoint);
+        assert!(t.checked_out_build.is_none() && t.dispatched_items.is_empty());
+        assert_eq!(t.dispatched_epoch, m.ring.epoch());
+        assert!(m.awaiting_dirty_capture());
+    }
+    world.complete_simulation(task.token, SimulationCompletion::default());
+    assert!(matches!(world.acquire_normal_if(true), ExplicitAccess::Display));
+    let next = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(read) = next.work else { panic!() };
+    assert_eq!(read.build.root().session, session);
+    world.complete_simulation(next.token, SimulationCompletion { build: Some(read.build), ..Default::default() });
+}
+
+#[test]
+fn draining_cancels_an_unstarted_console_call() {
+    let world = staged_world();
+    let client = world.clone();
+    let task = thread::spawn(move || {
+        let token = client.receive_simulation().unwrap().token;
+        let result = client.run_on_main_from_sim(|| panic!("cancelled call ran"));
+        client.complete_simulation(token, SimulationCompletion::default());
+        result
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while !world.lock().main_requested() {
+        assert!(Instant::now() < until);
+        thread::yield_now();
+    }
+    world.reset_world(true);
+    assert_eq!(task.join().unwrap(), Err("session transition in progress".to_string()));
+    assert!(world.lock().handoffs.is_empty());
+    assert!(world.main_holds_exclusive_world());
+}
+
 fn assert_ready(executor: &Executor, ready: bool) {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -2534,6 +2661,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
             while let Some(dispatch) = world.receive_simulation() {
                 assert!(world.metrics().occupied_publication_slots <= MAX_PUBLICATION_SLOTS);
                 match dispatch.work {
+                    SimulationWork::SimSafePoint => world.complete_simulation(dispatch.token, SimulationCompletion::default()),
                     SimulationWork::PureDemand(mut task) => {
                         {
                             let mut builder = task.build.builder();

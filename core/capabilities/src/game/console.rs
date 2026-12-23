@@ -50,7 +50,12 @@ fn console_ran(_: &mut Call) {
 /// it printed, when the game console refuses the command or it fails.
 pub fn run(WorldSession { m, .. }: WorldSession, command: &str) -> GResult<String> {
     let words = Words::new(command)?;
-    let (succeeded, printed) = run_words(m, &words)?;
+    let mem = *m;
+    let run = move || run_words(&mem, &words);
+    let (succeeded, printed) = match crate::hooks() {
+        Some(h) => (h.console)(Box::new(run))?,
+        None => run()?,
+    };
     let printed = game_text::to_utf8(&printed);
     if succeeded {
         Ok(printed)
@@ -238,9 +243,9 @@ mod tests {
     }
 
     mod through_the_layer {
-        use crate::game::As;
         use super::super::*;
         use crate::fake_game::buffers::tur;
+        use crate::game::As;
         use crate::game::{
             buffers::{self, Image},
             Caller, Fail,

@@ -460,9 +460,7 @@ pub fn frame_campaign(m: &Memory) -> GResult<(World, u8)> {
     if eu4_harmony_core_session::sessions::loading() {
         return fail(Status::NotReady, "a save is being loaded");
     }
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
-        return fail(Status::WrongContext, "off the game's main thread");
-    }
+    let _ = super::game()?;
     let world = world_context(m)?;
     let fog = fog_mode(m, &world)?;
     Ok((world, fog))
@@ -482,14 +480,15 @@ pub fn take_frame(world: &World, fog: u8) -> (bool, Vec<Change>) {
 /// completed on either the calling main thread or the simulation thread is
 /// valid at the subsequent day-boundary safe frame.
 fn proof_valid(b: &Boundary, ctx: &World, fog: u8) -> bool {
-    proof_matches(b, ctx, fog, eu4_harmony_core_base::thread_id(), eu4_harmony_core_base::sim_thread())
+    proof_matches(b, ctx, fog, eu4_harmony_core_base::thread_id(), eu4_harmony_core_base::main_thread(), eu4_harmony_core_base::sim_thread())
 }
 
-fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, sim: u32) -> bool {
+fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, main: u32, sim: u32) -> bool {
+    let sequential = |id| id != 0 && (id == main || id == sim);
     b.proof.is_some_and(|p| {
         b.depth == 0
             && p.revision == b.revision
-            && (p.thread == tid || (sim != 0 && p.thread == sim))
+            && (if main == 0 && sim == 0 { p.thread == tid } else { sequential(tid) && sequential(p.thread) })
             && p.world == ctx.world
             && p.date == ctx.date
             && p.player == ctx.player.seen_as()
@@ -557,13 +556,16 @@ mod tests {
         };
 
         // Main thread proof matches main thread regardless of sim thread.
-        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 0));
-        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 200));
+        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 0, 0));
+        assert!(proof_matches(&make_boundary(100), &world, 1, 200, 100, 200));
+        assert!(proof_matches(&make_boundary(200), &world, 1, 200, 100, 200));
+        assert!(!proof_matches(&make_boundary(200), &world, 1, 300, 100, 200));
+        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 100, 200));
         // Simulation thread proof matches when sim thread is registered.
-        assert!(proof_matches(&make_boundary(200), &world, 1, 100, 200));
+        assert!(proof_matches(&make_boundary(200), &world, 1, 100, 100, 200));
         // Unrelated worker thread is rejected.
-        assert!(!proof_matches(&make_boundary(300), &world, 1, 100, 200));
+        assert!(!proof_matches(&make_boundary(300), &world, 1, 100, 100, 200));
         // When sim thread is unregistered (`0`), a proof with thread `0` is not accepted.
-        assert!(!proof_matches(&make_boundary(0), &world, 1, 100, 0));
+        assert!(!proof_matches(&make_boundary(0), &world, 1, 100, 0, 0));
     }
 }

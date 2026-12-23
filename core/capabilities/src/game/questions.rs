@@ -26,34 +26,43 @@ const MOST_OPTIONS: usize = 64;
 
 /// The questions waiting for the player's answer, oldest first.
 pub fn questions(Session { m, ctx, .. }: Session) -> GResult<Vec<Question>> {
-    open(m, &ctx)?.iter().map(|w| read(m, w)).collect()
+    eu4_harmony_core_world::with_presentation(|| open(m, &ctx)?.iter().map(|w| read(m, w)).collect())
 }
 
 /// Answers a question with one of its options, as the player does in its
 /// event window: the game has the answer once this returns, and applies it a
 /// moment later; the window is closed, so the question is no longer listed.
 pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }: args::Answer) -> GResult<()> {
-    // Resolve the live window only after earlier inputs have run.
-    if !before_untracked_post(m) {
-        return super::fail(super::Status::Rejected, "earlier ordered inputs are still pending");
-    }
-    let w = find(m, &ctx, question)?;
-    let options = options(m, w.event)?;
-    let Some(&chosen) = options.get(option as usize) else {
-        return Err(checks::no_option(question, option));
-    };
-    if !may_choose(m, chosen, w.window.scope_addr())? {
-        return Err(checks::not_allowed(question, option));
-    }
-    let pending = QuestionId::new(w.id as i32);
-    let Some(claim) = EventClaim::reserve(ctx.world, pending) else {
-        return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
-    };
-    claim.choose(m, w.window, EventOptionIndex(option))?;
-    if w.window.open(m)? {
-        return Err(format!("the event window of question {question} stayed open").into());
-    }
-    Ok(())
+    eu4_harmony_core_world::with_presentation(|| {
+        // Resolve the live window only after earlier inputs have run.
+        if !before_untracked_post(m) {
+            return super::fail(super::Status::Rejected, "earlier ordered inputs are still pending");
+        }
+        let w = find(m, &ctx, question)?;
+        let options = options(m, w.event)?;
+        let Some(&chosen) = options.get(option as usize) else {
+            return Err(checks::no_option(question, option));
+        };
+        if !may_choose(m, chosen, w.scope)? {
+            return Err(checks::not_allowed(question, option));
+        }
+        let pending = QuestionId::new(w.id as i32);
+        let Some(claim) = EventClaim::reserve(ctx.world, pending) else {
+            return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
+        };
+        let Some(window) = w.window else {
+            claim.choose_pending(m, eu4_harmony_core_world::command_session(m, &ctx)?, w.record, EventOptionIndex(option))?;
+            if let Some(h) = crate::hooks() {
+                (h.retire_question)(pending);
+            }
+            return Ok(());
+        };
+        claim.choose(m, window, EventOptionIndex(option))?;
+        if window.open(m)? {
+            return Err(format!("the event window of question {question} stayed open").into());
+        }
+        Ok(())
+    })
 }
 
 /// How many questions wait in the campaign `ctx` was read from, also during
@@ -61,19 +70,21 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
 /// [`context`], which refuses then. Cheap: it reads no texts. Advancing time
 /// stops on it (`super::time`), so on exactly the questions listed.
 pub fn count(m: &Memory, ctx: &Ctx) -> GResult<usize> {
-    Ok(open(m, ctx)?.len())
+    eu4_harmony_core_world::with_presentation(|| Ok(open(m, ctx)?.len()))
 }
 
 /// An open event window whose pending event still waits.
 struct Window {
-    window: EventWindow,
+    window: Option<EventWindow>,
+    record: PendingEvent,
+    scope: usize,
     id: u32,
     event: Event,
     deadline: i32,
 }
 
 /// The world's pending events: id, event, deadline.
-fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, Event, i32)>> {
+fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
     let count = ctx.world.pending_event_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err(format!("{count} pending events").into());
@@ -85,7 +96,7 @@ fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, Event, i32)>> {
             return Err("null pending event record".to_string().into());
         };
         if let Some(event) = record.event(m)? {
-            out.push((record.id(m)? as u32, event, record.deadline(m)?));
+            out.push(Window { record, id: record.id(m)? as u32, event, deadline: record.deadline(m)?, window: None, scope: 0 });
         }
     }
     Ok(out)
@@ -99,8 +110,7 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
     let Some(manager) = InGameIdler::from_addr(map_manager(m, ctx)?) else {
         return Err("unexpected map manager".to_string().into());
     };
-    let pending = pending(m, ctx)?;
-    let mut out = Vec::new();
+    let mut pending = pending(m, ctx)?;
     for popup in manager.popups().read(m, MOST)? {
         let Some(window) = EventWindow::from_addr(popup.addr()) else {
             continue;
@@ -112,11 +122,22 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
         let Some(event) = window.event(m)? else {
             continue;
         };
-        if let Some(&(_, _, deadline)) = pending.iter().find(|&&(p, e, _)| p == id && e == event) {
-            out.push(Window { window, id, event, deadline });
+        if let Some(w) = pending.iter_mut().find(|w| w.id == id && w.event == event) {
+            w.window = Some(window);
+            w.scope = window.scope_addr();
         }
     }
-    Ok(out)
+    let unhosted = crate::hooks().map_or_else(Vec::new, |h| (h.unhosted)());
+    for w in &mut pending {
+        if w.window.is_none() && unhosted.contains(&QuestionId::new(w.id as i32)) {
+            w.scope = w.record.scope(m)?;
+            if w.scope == 0 {
+                return Err("missing question scope".to_string().into());
+            }
+        }
+    }
+    pending.retain(|w| w.scope != 0);
+    Ok(pending)
 }
 
 fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Window> {
@@ -141,7 +162,7 @@ fn may_choose(m: &Memory, option: EventOption, scope: usize) -> GResult<bool> {
 }
 
 fn read(m: &Memory, w: &Window) -> GResult<Question> {
-    let scope = w.window.scope_addr();
+    let scope = w.scope;
     let mut open = Vec::new();
     for (index, option) in options(m, w.event)?.into_iter().enumerate() {
         if may_choose(m, option, scope)? {
@@ -160,7 +181,7 @@ fn read(m: &Memory, w: &Window) -> GResult<Question> {
 }
 
 fn description(m: &Memory, w: &Window) -> GResult<String> {
-    let scope = w.window.scope_addr();
+    let scope = w.scope;
     let (_, key) = game_string::written(m, |slot| EVENT_DESCRIPTION_KEY.call(m, [w.event.addr(), slot, scope]))?;
     localize(m, scope, &key)
 }

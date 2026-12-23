@@ -111,18 +111,28 @@ impl EventClaim {
             if scope == 0 || record.event(m)? != Some(event) || ctx.world.date(m)? <= record.deadline(m)? || scope_actor(m, ctx, scope)? != actor {
                 return Ok(());
             }
-            return self.observe_choice(|| {
-                let storage = CommandStorage::allocate(m, COMMAND_SIZE).map_err(|e| e.message)?;
-                let raw = MAKE_OPTION.call(m, [storage.raw, event.addr(), scope, option.0 as usize, key.pending.get() as u32 as usize])?;
-                let mut command = storage.constructed(raw).map_err(|e| e.message)?;
-                let result = super::tracking::SESSION_POST_RAW.call(m, [session.addr(), raw])?;
-                if result as u8 != 0 {
-                    command.raw = 0;
-                }
-                Ok(result)
-            });
+            return self.choose_pending(m, session, record, option);
         }
         Ok(())
+    }
+
+    pub fn choose_pending(self, m: &Memory, session: GameSession, record: PendingEvent, option: EventOptionIndex) -> GResult<()> {
+        let key = *self.0.as_deref().expect("live claim");
+        let scope = record.scope(m)?;
+        let Some(event) = record.event(m)? else { return fail(Status::Rejected, "missing question") };
+        if scope == 0 || record.id(m)? != key.pending.get() {
+            return fail(Status::Rejected, "question changed");
+        }
+        self.observe_choice(|| {
+            let storage = CommandStorage::allocate(m, COMMAND_SIZE).map_err(|e| e.message)?;
+            let raw = MAKE_OPTION.call(m, [storage.raw, event.addr(), scope, option.0 as usize, key.pending.get() as u32 as usize])?;
+            let mut command = storage.constructed(raw).map_err(|e| e.message)?;
+            let result = super::tracking::SESSION_POST_RAW.call(m, [session.addr(), raw])?;
+            if result as u8 != 0 {
+                command.raw = 0;
+            }
+            Ok(result)
+        })
     }
 
     pub(super) fn post_command(self, m: &Memory, session: GameSession, command: NativeCommand<'_>) -> GResult<PostedEventAnswer> {

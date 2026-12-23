@@ -264,26 +264,27 @@ impl Presentation {
             let mut mp = self.main_pres.lock().unwrap_or_else(|e| e.into_inner());
             if mp.held {
                 mp.held = false;
-                true
+                std::mem::take(&mut mp.depth)
             } else {
-                false
+                0
             }
         };
-        if was_held {
+        if was_held != 0 {
             self.give_draw_ticket();
         }
         struct ResumeGuard<'a> {
             gate: &'a Presentation,
-            was_held: bool,
+            was_held: u32,
         }
         impl Drop for ResumeGuard<'_> {
             fn drop(&mut self) {
-                if !self.was_held {
+                if self.was_held == 0 {
                     return;
                 }
                 let should_take = {
-                    let mp = self.gate.main_pres.lock().unwrap_or_else(|e| e.into_inner());
-                    mp.depth > 0 && !mp.held
+                    let mut mp = self.gate.main_pres.lock().unwrap_or_else(|e| e.into_inner());
+                    mp.depth += self.was_held;
+                    !mp.held
                 };
                 if should_take {
                     self.gate.take_draw_ticket();

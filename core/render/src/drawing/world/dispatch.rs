@@ -6,6 +6,10 @@ impl Executor {
         let mut m = self.lock();
         if !matches!(m.owner, Owner::Stopped) {
             m.active_session = session;
+            if session.is_none() {
+                m.next_safe_point_due = None;
+                m.safe_points = false;
+            }
             self.worker.notify_all();
         }
     }
@@ -136,13 +140,14 @@ impl Executor {
                             && m.active_session.is_some()
                             && m.context.is_some()
                     });
+                    let deadline = deadline.into_iter().chain(m.next_safe_point_due).min();
                     if let Some(due) = deadline {
                         let wait_for = due.saturating_duration_since(Instant::now());
                         if !wait_for.is_zero() {
                             m = self.worker.wait_timeout(m, wait_for).unwrap_or_else(|e| e.into_inner()).0;
                             continue;
                         }
-                        if m.autonomous_time_step_due(Instant::now()) {
+                        if m.safe_due(Instant::now()) || m.autonomous_time_step_due(Instant::now()) {
                             continue;
                         }
                     }
@@ -241,6 +246,22 @@ impl Executor {
     }
 
     pub(super) fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
+        if m.safe_due(Instant::now()) {
+            m.sim_safe_point_triggered = false;
+            m.next_safe_point_due = None;
+            let token = TaskToken { number: m.issue(), kind: RunningKind::SimSafePoint };
+            m.owner = Owner::Running(RunningTask {
+                number: token.number,
+                kind: token.kind,
+                dispatched_epoch: m.ring.epoch(),
+                session: None,
+                reserved_in_flight_events: 0,
+                checked_out_build: None,
+                dispatched_items: Vec::new(),
+                had_deferred_native_posts: false,
+            });
+            return Some(SimulationDispatch { token, work: SimulationWork::SimSafePoint });
+        }
         // 1. Ordered inputs (when no previous session completion awaits main-thread pickup).
         let mut ordered_prefix_blocked = false;
         if !m.awaiting_scene() && m.has_ordered_prefix() {
@@ -342,5 +363,35 @@ impl Executor {
             None => SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks: MAX_TASK_WRITEBACKS, deferred_from_ordered: true }),
         };
         Some(SimulationDispatch { token: TaskToken { number, kind }, work })
+    }
+}
+
+impl Executor {
+    pub(in crate::drawing) fn in_safe_point(&self) -> bool {
+        matches!(&self.lock().owner, Owner::Running(t) if t.kind == RunningKind::SimSafePoint)
+    }
+
+    pub(in crate::drawing) fn enable_safe_points(&self) {
+        let mut m = self.lock();
+        if !m.safe_points && m.active_session.is_some() && m.context.is_some() {
+            m.safe_points = true;
+            m.sim_safe_point_triggered = true;
+            self.worker.notify_all();
+        }
+    }
+
+    pub(in crate::drawing) fn trigger_safe_point(&self) {
+        let mut m = self.lock();
+        if m.safe_points {
+            m.sim_safe_point_triggered = true;
+            self.worker.notify_all();
+        }
+    }
+
+    pub(in crate::drawing) fn pace_safe_points(&self, recurring: bool) {
+        let mut m = self.lock();
+        if m.safe_points {
+            m.next_safe_point_due = recurring.then(|| Instant::now() + std::time::Duration::from_millis(16));
+        }
     }
 }

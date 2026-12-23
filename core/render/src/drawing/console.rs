@@ -70,7 +70,9 @@ fn split_line(line: &[u8]) -> (impl Iterator<Item = &[u8]>, Option<&[u8]>) {
 }
 
 pub(super) fn execute(m: &Memory, line: &GameText) -> WritebackKind {
-    run(m, line).unwrap_or_else(|e| WritebackKind::ConsoleOutput {
+    let m = *m;
+    let line = line.clone();
+    super::with_console_execution(move || run(&m, &line)).and_then(|r| r).unwrap_or_else(|e| WritebackKind::ConsoleOutput {
         succeeded: false,
         text: GameText::from_vec(e.into_bytes()).unwrap_or_else(|_| GameText::empty()),
         piped: None,

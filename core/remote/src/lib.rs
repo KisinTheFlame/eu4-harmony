@@ -94,6 +94,30 @@ impl Drop for Reply {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Domain {
+    All,
+    Display,
+    Transition,
+    Simulation,
+}
+
+fn domain(request: &Request) -> Domain {
+    use eu4_harmony_remote::menu::MenuRequest;
+    match request {
+        Request::Screenshot(_)
+        | Request::Input(_)
+        | Request::Desktop(_)
+        | Request::FrameworkUi(_)
+        | Request::NativeUi(_)
+        | Request::Describe(_)
+        | Request::Memory(_)
+        | Request::Menu(MenuRequest::State {} | MenuRequest::Saves {}) => Domain::Display,
+        Request::Menu(_) => Domain::Transition,
+        _ => Domain::Simulation,
+    }
+}
+
 /// A request in the queue.
 struct Queued {
     number: u64,
@@ -113,6 +137,7 @@ struct Queue {
 
 /// A request that ran and waits to answer.
 struct Waiting {
+    domain: Domain,
     needs_game_place: bool,
     number: u64,
     name: String,
@@ -124,6 +149,8 @@ struct Waiting {
 
 /// What only the safe points touch.
 struct Running {
+    /// A display poll may see the same queued request many times before it can run.
+    routed_head: Option<u64>,
     waiting: Vec<Waiting>,
     signals: signals::Buffer,
     /// What the answers given hold back of the requests after them, until
@@ -155,7 +182,7 @@ impl Engine {
     pub const fn new(log: fn(&str)) -> Self {
         Self {
             queue: Mutex::new(Queue { requests: VecDeque::new(), ending: None }),
-            running: Mutex::new(Running { waiting: Vec::new(), signals: signals::Buffer::new(), holds: Vec::new() }),
+            running: Mutex::new(Running { routed_head: None, waiting: Vec::new(), signals: signals::Buffer::new(), holds: Vec::new() }),
             recorded: Mutex::new(Vec::new()),
             delivering: Mutex::new(Vec::new()),
             next: AtomicU64::new(1),
@@ -185,6 +212,21 @@ impl Engine {
             }
         }
         false
+    }
+
+    fn needs(&self, owner: Domain) -> bool {
+        if owner == Domain::Simulation && !self.recorded.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return true;
+        }
+        let Ok(running) = self.running.try_lock() else { return owner == Domain::Simulation };
+        if owner == Domain::Simulation && running.waiting.iter().any(|w| w.domain == owner) {
+            return true;
+        }
+        self.queue()
+            .requests
+            .iter()
+            .find(|q| !q.slot.released())
+            .is_some_and(|q| domain(&q.request) == owner && !running.holds.iter().any(|hold| hold.holds(&q.request)))
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -278,7 +320,7 @@ impl Engine {
     /// [`run`](Self::run) with the time the requests' waits are measured
     /// against: now, but for a test that lets time pass without waiting.
     pub(crate) fn run_at(&self, catalogue: &mut dyn Catalogue, place: &Place, budget: Duration, now: Instant) {
-        self.run_with(catalogue, place, budget, now, &mut Instant::now);
+        self.run_with(Domain::All, catalogue, place, budget, now, &mut Instant::now);
     }
 
     /// [`run`](Self::run) driven by `clock` for both request waits and the
@@ -286,21 +328,35 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn run_with_clock(&self, catalogue: &mut dyn Catalogue, place: &Place, budget: Duration, mut clock: impl FnMut() -> Instant) {
         let now = clock();
-        self.run_with(catalogue, place, budget, now, &mut clock);
+        self.run_with(Domain::All, catalogue, place, budget, now, &mut clock);
     }
 
-    fn run_with(&self, catalogue: &mut dyn Catalogue, place: &Place, budget: Duration, now: Instant, clock: &mut impl FnMut() -> Instant) {
+    fn staged(&self, owner: Domain, catalogue: &mut dyn Catalogue, place: &Place) {
+        self.run_with(owner, catalogue, place, BUDGET, Instant::now(), &mut Instant::now);
+    }
+
+    fn run_with(&self, owner: Domain, catalogue: &mut dyn Catalogue, place: &Place, budget: Duration, now: Instant, clock: &mut impl FnMut() -> Instant) {
         let started = clock();
         self.delivering().retain(|slot| !slot.released());
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let running = &mut *running;
-        self.take_recorded(running);
-        self.poll(running, catalogue, place, now);
+        // A console command can be waiting for this same main thread.
+        let mut guard = if owner == Domain::Display {
+            let Ok(g) = self.running.try_lock() else { return };
+            g
+        } else {
+            self.running.lock().unwrap_or_else(|e| e.into_inner())
+        };
+        let running = &mut *guard;
+        if matches!(owner, Domain::All | Domain::Simulation) {
+            self.take_recorded(running);
+        }
+        self.poll(running, catalogue, place, now, owner);
         let mut queued = std::mem::take(&mut self.queue().requests);
         let mut kept = VecDeque::new();
         let mut ran = false;
-        let session = self.session.load(Ordering::Relaxed);
+        let entered = self.session.load(Ordering::Relaxed) != 0;
+        let mut next = None;
         while let Some(q) = queued.pop_front() {
+            let session = self.session.load(Ordering::Relaxed);
             if q.slot.released() {
                 (self.log)(&format!("remote #{} {}: given up by its client before it ran", q.number, json(&q.request, q.acting)));
                 continue;
@@ -308,6 +364,21 @@ impl Engine {
             // A request an answer before it holds back waits, and those after
             // it, in order.
             if running.holds.iter().any(|hold| hold.holds(&q.request)) {
+                kept.push_back(q);
+                kept.append(&mut queued);
+                break;
+            }
+            if owner != Domain::All && domain(&q.request) != owner {
+                if running.routed_head.replace(q.number) != Some(q.number) {
+                    next = Some(domain(&q.request));
+                }
+                kept.push_back(q);
+                kept.append(&mut queued);
+                break;
+            }
+            let stale = matches!(place, Place::Game) && session == 0 && (entered || owner != Domain::All);
+            let waiting = owner != Domain::All && matches!(place, Place::Outside(None));
+            if (stale || waiting) && (q.request.in_game() || q.request.needs_place()) {
                 kept.push_back(q);
                 kept.append(&mut queued);
                 break;
@@ -345,14 +416,26 @@ impl Engine {
                 kept.append(&mut queued);
                 break;
             }
+            running.routed_head = None;
             ran = true;
             self.start(running, catalogue, q, now, clock);
             // What the request made happen, for the requests after it.
-            self.take_recorded(running);
+            if matches!(owner, Domain::All | Domain::Simulation) {
+                self.take_recorded(running);
+            }
         }
         let mut queue = self.queue();
         while let Some(q) = kept.pop_back() {
             queue.requests.push_front(q);
+        }
+        drop(queue);
+        drop(guard);
+        if let Some(next) = next {
+            if let Some(wake) = ROUTE_WAKE.get() {
+                if owner == Domain::Simulation || next == Domain::Simulation {
+                    wake(next == Domain::Simulation);
+                }
+            }
         }
     }
 
@@ -368,6 +451,11 @@ impl Engine {
             catalogue::Outcome::Later(wait) => {
                 (self.log)(&format!("remote #{} {}: answers later", q.number, json(&q.request, q.acting)));
                 running.waiting.push(Waiting {
+                    domain: match q.request {
+                        Request::Menu(eu4_harmony_remote::menu::MenuRequest::Return {}) => Domain::Display,
+                        Request::Menu(_) => Domain::Simulation,
+                        _ => domain(&q.request),
+                    },
                     needs_game_place: q.request.in_game() || q.request.needs_place(),
                     number: q.number,
                     name: q.request.name(),
@@ -392,11 +480,17 @@ impl Engine {
         self.delivering().push(slot.clone());
     }
 
-    fn poll(&self, running: &mut Running, catalogue: &mut dyn Catalogue, place: &Place, now: Instant) {
-        let Running { waiting, signals, holds } = running;
+    fn poll(&self, running: &mut Running, catalogue: &mut dyn Catalogue, place: &Place, now: Instant, owner: Domain) {
+        let Running { waiting, signals, holds, .. } = running;
         catalogue.at(Some(signals), now, place, &mut |at| {
-            holds.retain_mut(|hold| !hold.let_go(at));
+            if matches!(owner, Domain::All | Domain::Display) {
+                holds.retain_mut(|hold| !hold.let_go(at));
+            }
             for mut w in std::mem::take(waiting) {
+                if owner != Domain::All && owner != w.domain {
+                    waiting.push(w);
+                    continue;
+                }
                 if w.slot.released() {
                     (self.log)(&format!("remote #{} {}: given up by its client while it waited", w.number, w.name));
                     w.wait.given_up(at);
@@ -489,6 +583,43 @@ fn framework_log(line: &str) {
 }
 
 static ENGINE: Engine = Engine::new(framework_log);
+static ROUTE_WAKE: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+pub fn set_route_wake(f: fn(bool)) {
+    let _ = ROUTE_WAKE.set(f);
+}
+pub fn needs_main_transition_safe_point() -> bool {
+    ENGINE.needs(Domain::Transition)
+}
+pub fn needs_sim_game_safe_point() -> bool {
+    ENGINE.needs(Domain::Simulation)
+}
+pub fn display_frame() {
+    ENGINE.staged(Domain::Display, &mut Live::remote(), &Place::Game)
+}
+pub fn transition_frame() {
+    ENGINE.staged(Domain::Transition, &mut Live::remote(), &Place::Game)
+}
+pub fn record_heard(heard: &[Heard]) {
+    ENGINE.hear(heard.iter().cloned());
+}
+pub fn sim_unavailable(why: Option<game::Fail>) {
+    let place = why.map_or(Place::Outside(None), |why| Place::Unplayable(Error::from(why)));
+    ENGINE.staged(Domain::Simulation, &mut Live::remote(), &place);
+}
+pub fn world_frame(session: Option<u64>, staged: bool) {
+    let place = if let Some(id) = session {
+        ENGINE.enter(id);
+        Place::Game
+    } else {
+        Place::Outside(None)
+    };
+    if staged {
+        ENGINE.staged(Domain::Simulation, &mut Live::remote(), &place)
+    } else {
+        ENGINE.run(&mut Live::remote(), &place, BUDGET)
+    }
+}
+
 static WAKE_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 pub fn set_wake_hook(wake: fn()) {

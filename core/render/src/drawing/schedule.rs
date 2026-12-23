@@ -62,6 +62,9 @@ pub(super) trait FrameHost {
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
     fn sync_published_frame(&mut self, _executor: &Executor, _idler: usize) {}
     fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool;
+    fn requires_immediate_normal(&self, _idler: usize) -> bool {
+        false
+    }
     fn poll_display_outside(&mut self);
     fn acknowledge_display_poll(&mut self) {}
     fn autosave_requested(&self, idler: usize) -> bool;
@@ -180,13 +183,17 @@ impl Scheduler {
         }
         self.paced_frame.set(false);
         let _reset = Reset(self);
+        if executor.poll_main_handoff() {
+            return;
+        }
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
         if host.ordered_input() {
             host.sync_published_frame(executor, idler);
         }
         let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
-        match executor.acquire_normal_if(needs_normal) {
+        let main_priority = needs_normal && host.requires_immediate_normal(idler);
+        match executor.acquire_normal_with(needs_normal, main_priority) {
             ExplicitAccess::Normal { lease, completion } => host.with_presentation_lock(|h| self.normal(h, config, idler, lease, completion)),
             ExplicitAccess::Display => return self.display(host, config, idler, submitted),
             ExplicitAccess::Unavailable => host.note_l1_skipped(),

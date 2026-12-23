@@ -213,6 +213,8 @@ native_object! {
         camera: Option<Camera> @ 0x1200,
         /// Native input events waiting for the GUI and map camera.
         addr events @ 0x1208,
+        /// Nonzero when quitting to the desktop on the next frame.
+        quit: bool @ 0x12e8,
         /// Nonzero when returning to the main menu on the next frame.
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.

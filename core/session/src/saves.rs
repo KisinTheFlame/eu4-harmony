@@ -177,8 +177,8 @@ impl SaveData {
         }
     }
 
-    fn should_poll_live(&self, on_main_thread: bool) -> bool {
-        on_main_thread && self.delivered
+    fn should_poll_live(&self, sequential: bool) -> bool {
+        sequential && self.delivered
     }
 
     fn apply_polled(&mut self, polled: Vec<(String, Option<Value>)>) -> ExtensionData {
@@ -341,8 +341,8 @@ fn collect_save_data() -> Vec<(String, Option<Value>)> {
     SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)())
 }
 
-fn capture(on_main: bool) -> ExtensionData {
-    if let Some(data) = with_data(|d| (!d.should_poll_live(on_main)).then(|| d.current.clone())) {
+fn capture(sequential: bool) -> ExtensionData {
+    if let Some(data) = with_data(|d| (!d.should_poll_live(sequential)).then(|| d.current.clone())) {
         return data;
     }
     // An extension can call back into the framework. Never hold SAVE_DATA across Lua.
@@ -356,10 +356,10 @@ thread_local! {
     static AUTOSAVE_DATA: Cell<Option<ExtensionData>> = const { Cell::new(None) };
 }
 
-/// Ask the extensions on the main thread. Run once on either thread or
+/// Ask the extensions on the sequential world owner. Run once on either thread or
 /// drop the whole save if the world changes before handoff.
 pub fn prepare_autosave(save: fn()) -> Box<dyn FnOnce() + Send> {
-    let data = capture(eu4_harmony_core_base::is_main_thread());
+    let data = capture(eu4_harmony_core_base::current_thread_role().is_sequential_world());
     Box::new(move || {
         // The native call can fail before it reaches the world writer.
         struct Restore(Option<ExtensionData>);
@@ -373,8 +373,8 @@ pub fn prepare_autosave(save: fn()) -> Box<dyn FnOnce() + Send> {
     })
 }
 
-fn data_for_write(on_main: bool) -> ExtensionData {
-    AUTOSAVE_DATA.take().unwrap_or_else(|| capture(on_main))
+fn data_for_write(sequential: bool) -> ExtensionData {
+    AUTOSAVE_DATA.take().unwrap_or_else(|| capture(sequential))
 }
 
 /// Writes the entry with the game's writer, after the world's game state and
@@ -382,9 +382,9 @@ fn data_for_write(on_main: bool) -> ExtensionData {
 fn write_entry(m: Memory, writer: usize) -> Result<()> {
     let role = eu4_harmony_core_base::current_thread_role();
     if !role.is_sequential_world() {
-        log!("saves: the world is written off the main thread ({}); the data from each extension's last save_data is written", role.label());
+        log!("saves: writing the world on {} using the last save_data from each extension", role.label());
     }
-    let data = data_for_write(role.is_main());
+    let data = data_for_write(role.is_sequential_world());
     if data.is_empty() {
         return Ok(());
     }
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn autosave_writes_its_own_poll_on_either_thread_and_releases_it_if_unused() {
-        use eu4_harmony_core_base::{is_main_thread, thread_id, MAIN_THREAD};
+        use eu4_harmony_core_base::{current_thread_role, thread_id, MAIN_THREAD};
         use std::sync::atomic::Ordering::Relaxed;
 
         static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -674,14 +674,14 @@ mod tests {
             static DURING_POLL: Cell<Option<fn()>> = const { Cell::new(None) };
         }
         fn collect() -> Vec<(String, Option<Value>)> {
-            assert!(is_main_thread());
+            assert!(current_thread_role().is_sequential_world());
             if let Some(run) = DURING_POLL.take() {
                 run();
             }
             vec![("counter".into(), Some(json!(CALLS.fetch_add(1, Relaxed) + 1)))]
         }
         fn written() -> Value {
-            let data = data_for_write(is_main_thread());
+            let data = data_for_write(current_thread_role().is_sequential_world());
             decode(&read_back(&entry(&data))).unwrap().remove("counter").unwrap()
         }
         let previous = MAIN_THREAD.swap(thread_id(), Relaxed);
@@ -746,6 +746,17 @@ mod tests {
         assert_eq!(CALLS.load(Relaxed), 12);
         assert!(begin_session());
         assert_eq!(get("counter"), Some(json!(42)));
+        std::thread::spawn(|| {
+            use eu4_harmony_core_base::{set_sim_thread, sim_thread, ThreadRole};
+            let old = sim_thread();
+            set_sim_thread(thread_id());
+            assert_eq!(current_thread_role(), ThreadRole::Simulation);
+            prepare_autosave(|| assert_eq!(written(), json!(13)))();
+            assert_eq!(written(), json!(14));
+            set_sim_thread(old);
+        })
+        .join()
+        .unwrap();
         clear_session();
         keep_for([]);
         MAIN_THREAD.store(previous, Relaxed);

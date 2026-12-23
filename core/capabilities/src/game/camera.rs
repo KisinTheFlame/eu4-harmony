@@ -11,8 +11,7 @@ use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     camera::functions::{LOOK_AT_POSITION, LOOK_AT_PROVINCE, LOOK_FROM, SETTLE},
-    InlineArray,
-    Camera as NativeCamera, InGameIdler, Map,
+    Camera as NativeCamera, InGameIdler, InlineArray, Map,
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
@@ -26,45 +25,49 @@ pub fn points() -> Vec<Point> {
 
 /// Where the camera looks now.
 pub fn camera(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Camera> {
-    read(m, find(m, &ctx)?.1)
+    eu4_harmony_core_world::with_presentation(|| read(m, find(m, &ctx)?.1))
 }
 
 /// Turns the camera to a province, where the game looks at it from, or to a
 /// map position, keeping the height; at once, or gliding there, when it
 /// answers where the camera is going.
 pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { province, x, y, glide }: args::LookAt) -> GResult<Camera> {
-    let camera = match (province, x, y) {
-        (Some(ProvinceId(province)), None, None) => {
-            if province == 0 {
-                return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
+    eu4_harmony_core_world::with_presentation(|| {
+        let camera = match (province, x, y) {
+            (Some(ProvinceId(province)), None, None) => {
+                if province == 0 {
+                    return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
+                }
+                let (manager, camera) = movable(m, &ctx)?;
+                let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
+                LOOK_AT_PROVINCE.call(m, [manager.addr(), address])?;
+                camera
             }
-            let (manager, camera) = movable(m, &ctx)?;
-            let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-            LOOK_AT_PROVINCE.call(m, [manager.addr(), address])?;
-            camera
+            (None, Some(x), Some(y)) => {
+                checks::position(x, y, map_size(m)?)?;
+                let (manager, camera) = movable(m, &ctx)?;
+                LOOK_AT_POSITION.call(m, [manager.addr(), x as usize, y as usize])?;
+                camera
+            }
+            _ => return super::fail(super::Status::InvalidArgument, "look_at takes a province, or x and y"),
+        };
+        if glide == Some(true) {
+            return read_at(m, camera, camera.goal_look_at(), camera.goal_position());
         }
-        (None, Some(x), Some(y)) => {
-            checks::position(x, y, map_size(m)?)?;
-            let (manager, camera) = movable(m, &ctx)?;
-            LOOK_AT_POSITION.call(m, [manager.addr(), x as usize, y as usize])?;
-            camera
-        }
-        _ => return super::fail(super::Status::InvalidArgument, "look_at takes a province, or x and y"),
-    };
-    if glide == Some(true) {
-        return read_at(m, camera, camera.goal_look_at(), camera.goal_position());
-    }
-    settle(m, camera)
+        settle(m, camera)
+    })
 }
 
 /// Raises or lowers the camera to a height, looking at the same position.
 pub fn zoom(WorldSession { m, world: ctx, .. }: WorldSession, args::Zoom { height }: args::Zoom) -> GResult<Camera> {
-    checks::height(height, limits(m, find(m, &ctx)?.1)?)?;
-    let (_, camera) = movable(m, &ctx)?;
-    let [x, _, z] = point(m, camera.goal_look_at())?;
-    let goal = [x, height as f32, z];
-    LOOK_FROM.call(m, [camera.addr(), goal.as_ptr() as usize])?;
-    settle(m, camera)
+    eu4_harmony_core_world::with_presentation(|| {
+        checks::height(height, limits(m, find(m, &ctx)?.1)?)?;
+        let (_, camera) = movable(m, &ctx)?;
+        let [x, _, z] = point(m, camera.goal_look_at())?;
+        let goal = [x, height as f32, z];
+        LOOK_FROM.call(m, [camera.addr(), goal.as_ptr() as usize])?;
+        settle(m, camera)
+    })
 }
 
 /// The map manager and its camera, checked by its class.

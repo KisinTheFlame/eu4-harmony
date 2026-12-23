@@ -65,7 +65,13 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
-    remote::set_wake_hook(render::drawing::wake_main_loop);
+    world::set_world_thread_check(render::drawing::can_access_world_here);
+    world::set_presentation_scope(|f| render::drawing::with_sim_presentation(f));
+    remote::set_wake_hook(|| {
+        render::drawing::wake_main_loop();
+        render::drawing::wake_sim_for_safe_point();
+    });
+    remote::set_route_wake(|sim| if sim { render::drawing::wake_sim_for_safe_point() } else { render::drawing::wake_main_loop() });
     world::player::set_after_in_view_change(render::drawing::on_country_in_view_changed);
     world::commands::set_before_untracked_post(render::drawing::ready_for_untracked_session_post);
     world::commands::set_perform_action_interceptor(render::drawing::intercept_perform_action);
@@ -102,7 +108,14 @@ fn wire_all() {
             map_markers_before: interface::window_ordering::begin_map_markers,
             map_markers_after: interface::window_ordering::end_map_markers,
             poll_display_outside: safe_point::poll_display_outside,
-            needs_safe_point: safe_point::needs_safe_point,
+            needs_main_safe_point: safe_point::needs_main_safe_point,
+            needs_sim_safe_point: safe_point::needs_sim_safe_point,
+            sim_safe_point: safe_point::sim_game_frame,
+            reconcile_extensions: |m| {
+                interface::windows::frame();
+                interface::ui::poll_clicks(m);
+                interface::ui::has_clicks() || interface::windows::has_pending_frame_work()
+            },
             after_participants: speed::after_participants,
             prepare_autosave: session::saves::prepare_autosave,
             prepare_scene: interface::window_ordering::prepare_scene,
@@ -160,6 +173,11 @@ fn wire_all() {
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
         on_safe_frame: safe_point::game_frame,
+        console: |run| render::drawing::with_console_execution(run)?,
+        main_presentation: render::drawing::with_main_presentation,
+        map_refresh: render::drawing::with_sim_map_refresh,
+        unhosted: render::drawing::unhosted_questions,
+        retire_question: render::drawing::retire_question,
         reload_extension: |caller, args| {
             let r = lua::reload(caller, args)?;
             Ok(eu4_harmony_remote::extensions::Reloaded { session: r.session, lost: r.lost })
@@ -177,10 +195,12 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
-                interface::windows::world_reset();
-                render::drawing::quiesce_for_transition();
-                let _ = world::on_world_reset();
-                speed::on_world_reset();
+                render::drawing::with_sim_presentation(interface::windows::world_reset);
+                if !base::is_sim_thread() {
+                    render::drawing::quiesce_for_transition();
+                    let _ = world::on_world_reset();
+                    speed::on_world_reset();
+                }
                 capabilities::game::session_forgotten();
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
@@ -190,8 +210,10 @@ fn wire_all() {
                 render::input::session_began();
             }
             Happening::Ended(session, end) => {
-                render::drawing::quiesce_for_transition();
-                let _ = world::on_world_reset();
+                if !base::is_sim_thread() {
+                    render::drawing::quiesce_for_transition();
+                    let _ = world::on_world_reset();
+                }
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
@@ -252,7 +274,13 @@ fn wire_all() {
         base::log::close();
     });
     session::saves::set_hooks(session::saves::SaveHooks {
-        collect_save_data: lua::collect_save_data,
+        collect_save_data: || {
+            if render::drawing::sim_parked_in_main_handoff() {
+                render::drawing::run_on_sim_during_main_handoff(lua::collect_save_data)
+            } else {
+                lua::collect_save_data()
+            }
+        },
         join_parallel_save: speed::join_parallel_save,
         wait_background_save: speed::wait_background_save,
     });

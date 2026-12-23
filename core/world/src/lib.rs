@@ -56,11 +56,25 @@ pub fn thousandths(value: i32) -> f64 {
     value as f64 / 1000.0
 }
 
-/// The game, for a capability: on the game's main thread only, once startup
-/// has found it.
+static WORLD_THREAD: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+pub fn set_world_thread_check(check: fn() -> bool) {
+    let _ = WORLD_THREAD.set(check);
+}
+
+pub fn can_access_world_here() -> bool {
+    WORLD_THREAD.get().map_or_else(|| eu4_harmony_core_base::current_thread_role().is_sequential_world(), |check| check())
+}
+
+#[test]
+fn a_background_thread_cannot_open_the_world() {
+    std::thread::spawn(|| assert!(matches!(game(), Err(Fail { status: Status::WrongContext, .. })))).join().unwrap();
+}
+
+/// Only the current sequential owner can open the world.
 pub fn game() -> GResult<&'static Memory> {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
-        return fail(Status::WrongContext, "called off the game's main thread");
+    if !can_access_world_here() {
+        return fail(Status::WrongContext, "called outside world ownership");
     }
     eu4_harmony_core_native::memory().ok_or_else(|| Fail { status: Status::Unavailable, message: "game capabilities unavailable".into() })
 }
@@ -338,9 +352,22 @@ pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
 /// the player's resuming does.
 pub const TOGGLE_PAUSE: GameFunction<1> = GameFunction::at(0x7e0250);
 
-/// Toggles the game's pause state once via the native pause toggle.
+pub type PresentationScope = fn(&mut dyn FnMut());
+static PRESENTATION: std::sync::OnceLock<PresentationScope> = std::sync::OnceLock::new();
+
+pub fn set_presentation_scope(scope: PresentationScope) {
+    let _ = PRESENTATION.set(scope);
+}
+
+pub fn with_presentation<R>(f: impl FnOnce() -> R) -> R {
+    let Some(scope) = PRESENTATION.get() else { return f() };
+    let mut run = Some(f);
+    let mut result = None;
+    scope(&mut || result = Some(run.take().unwrap()()));
+    result.unwrap()
+}
 pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
-    TOGGLE_PAUSE.call(m, [state])?;
+    with_presentation(|| TOGGLE_PAUSE.call(m, [state]))?;
     Ok(())
 }
 

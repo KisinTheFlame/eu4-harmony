@@ -1,6 +1,32 @@
 //! Native frame operations used by the main-thread scheduler.
 use crate::drawing::*;
 
+impl LiveHost<'_> {
+    fn main_autosave_requested(&self, idler: usize) -> bool {
+        if panels::uses_ordered_inputs() {
+            return MAIN_SAVE.load(Ordering::Acquire);
+        }
+        self.m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0
+    }
+
+    fn session_leaving(&self, idler: usize) -> bool {
+        self.m.u8(idler + InGameIdler::RETURN).unwrap_or(0) != 0
+            || self.m.u8(idler + InGameIdler::QUIT).unwrap_or(0) != 0
+            || self.m.ptr(self.m.at(APP)).is_ok_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| self.m.u8(app + at).unwrap_or(0) != 0))
+    }
+
+    fn requires_main_turn(&self, idler: usize) -> bool {
+        !panels::uses_ordered_inputs()
+            || self.current_idler() != idler
+            || self.main_draws()
+            || self.crossing_held_back().is_some()
+            || deferred::has_pending()
+            || self.session_leaving(idler)
+            || self.main_autosave_requested(idler)
+            || HOOKS.get().is_some_and(|h| (h.needs_main_safe_point)())
+    }
+}
+
 impl FrameHost for LiveHost<'_> {
     type Frame = staged::Frame;
     fn submitted(&self) -> u64 {
@@ -23,8 +49,27 @@ impl FrameHost for LiveHost<'_> {
     fn finish_native_update(&mut self) {
         let advanced = eu4_harmony_core_world::commands::executed_commands_seq() != self.executed_before_frame;
         sim_loop::finish_native_update(self.m, advanced);
+        if MAIN_SAVE.load(Ordering::Acquire) && self.m.u8(self.current_idler() + IDLER_AUTOSAVE_REQUESTED) == Ok(0) {
+            MAIN_SAVE.store(false, Ordering::Release);
+        }
     }
     fn poll_display_outside(&mut self) {
+        if WORLD_EXECUTOR.poll_main_handoff() {
+            return;
+        }
+        if panels::uses_ordered_inputs() {
+            self.try_display(|host| {
+                let idler = host.current_idler();
+                if idler == 0 || host.m.ptr(idler) != Ok(host.m.at(MAP_MANAGER)) {
+                    return;
+                }
+                let _pass = panels::GuiPassGuard::enter(host.m, Some(idler));
+                if HOOKS.get().is_some_and(|h| (h.reconcile_extensions)(host.m)) {
+                    wake_sim_for_safe_point();
+                    staged::bump_gui_reuse_epoch();
+                }
+            });
+        }
         #[cfg(feature = "dev")]
         if display_test::is_held() {
             return;
@@ -35,7 +80,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn autosave_requested(&self, idler: usize) -> bool {
-        self.m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0
+        self.main_autosave_requested(idler)
     }
 
     fn acknowledge_display_poll(&mut self) {
@@ -43,13 +88,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn sync_published_frame(&mut self, executor: &publication::Executor, idler: usize) {
-        if !panels::uses_ordered_inputs()
-            || self.current_idler() != idler
-            || self.main_draws()
-            || self.crossing_held_back().is_some()
-            || deferred::has_pending()
-            || HOOKS.get().is_some_and(|h| (h.needs_safe_point)())
-        {
+        if self.requires_main_turn(idler) {
             return;
         }
         self.poll_display_outside();
@@ -60,16 +99,15 @@ impl FrameHost for LiveHost<'_> {
         });
     }
 
+    fn requires_immediate_normal(&self, idler: usize) -> bool {
+        self.requires_main_turn(idler)
+    }
+
     fn needs_normal_frame(&self, idler: usize, _reserved_for_native: bool) -> bool {
-        if !panels::uses_ordered_inputs()
-            || self.current_idler() != idler
-            || self.crossing_held_back().is_some()
-            || deferred::has_pending()
-            || HOOKS.get().is_some_and(|h| (h.needs_safe_point)())
-        {
+        if self.requires_main_turn(idler) {
             return true;
         }
-        if self.main_draws() || self.autosave_requested(idler) || WORLD_EXECUTOR.idle_session_needs_normal_sync(idler) {
+        if WORLD_EXECUTOR.idle_session_needs_normal_sync(idler) {
             return true;
         }
         let Some(active) = WORLD_EXECUTOR.active_context() else { return true };

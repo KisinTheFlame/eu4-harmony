@@ -160,15 +160,24 @@ impl Executor {
         needs
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(in crate::drawing) fn acquire_normal_if(&self, needs_normal: bool) -> ExplicitAccess<'_> {
+        self.acquire_normal_with(needs_normal, false)
+    }
+
+    pub(in crate::drawing) fn acquire_normal_with(&self, needs_normal: bool, main_priority: bool) -> ExplicitAccess<'_> {
         let mut m = self.lock();
         if m.drains != 0 || m.exclusive_pending() {
             return ExplicitAccess::Unavailable;
         }
         match m.owner {
             Owner::Idle => {
+                if !main_priority && (m.safe_due(Instant::now()) || (m.safe_points && m.awaiting_dirty_capture() && m.ring.can_reserve_build())) {
+                    self.worker.notify_all();
+                    return ExplicitAccess::Display;
+                }
                 let must_sync = m.awaiting_scene() || m.worker_wake;
-                if !must_sync && m.has_ready_sim_only_work() {
+                if !main_priority && !must_sync && m.has_ready_sim_only_work() {
                     m.unseen_by_main_poll = false;
                     self.worker.notify_all();
                     return ExplicitAccess::Display;
@@ -187,7 +196,7 @@ impl Executor {
                 self.sync_wake(&m);
                 ExplicitAccess::Normal { lease: NormalLease::new(self, id), completion }
             }
-            Owner::Queued(_) | Owner::Running(_) => {
+            Owner::Queued(_) | Owner::Running(_) | Owner::MainHandoff { .. } => {
                 m.unseen_by_main_poll = false;
                 ExplicitAccess::Display
             }

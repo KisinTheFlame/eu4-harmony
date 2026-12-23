@@ -44,6 +44,9 @@ impl Mailbox {
     /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
     pub(super) fn reset_session_fields(&mut self) -> Option<crate::drawing::Autosave> {
         self.active_session = None;
+        self.safe_points = false;
+        self.sim_safe_point_triggered = false;
+        self.next_safe_point_due = None;
         self.pending_gui_head_order = None;
         self.pending_scene_sync = false;
         self.pending_completion = None;
@@ -214,6 +217,16 @@ impl Executor {
 
     fn begin_drain_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool) -> MutexGuard<'a, Mailbox> {
         m.drains += 1;
+        if on_main && m.handoffs.len() == 1 && m.main_requested() {
+            let frame = m.handoffs.last_mut().unwrap();
+            frame.cancelled = true;
+            frame.done = true;
+            let cancelled = frame.job.take();
+            self.worker.notify_all();
+            drop(m);
+            drop(cancelled);
+            m = self.lock();
+        }
         self.sync_wake(&m);
         #[cfg(feature = "dev")]
         crate::drawing::display_test::cancel();
@@ -223,7 +236,7 @@ impl Executor {
                 // the background simulation thread is already idle, and `Owner::Normal`
                 // MUST remain held until the enclosing `NormalLease` drops on frame exit
                 // so simulation cannot start concurrently with inline fallback work.
-                Owner::Normal(_) if on_main && !m.exclusive_pending() => break,
+                Owner::Normal(_) | Owner::MainHandoff { main_active: true, .. } if on_main && !m.exclusive_pending() => break,
                 Owner::Idle | Owner::Stopped if !m.exclusive_pending() => break,
                 _ if on_main => m = crate::window_input::wait_for_worker(&self.worker, m, || self.lock()),
                 // Non-main callers must wait for `Owner::Normal` as well as simulation states.
@@ -285,5 +298,22 @@ impl Executor {
         self.worker.notify_all();
         drop(m);
         drop(dropped_save);
+    }
+}
+
+impl Executor {
+    pub(in crate::drawing) fn transition_session_on_sim(&self, session: SessionId, viewer: Viewer) {
+        let mut m = self.lock();
+        let Some(ctx) = m.context.as_mut() else { return };
+        ctx.session = session;
+        let ctx = self.change_viewer(&mut m, viewer).unwrap();
+        let epoch = m.ring.epoch();
+        if let Owner::Running(task) = &mut m.owner {
+            task.dispatched_epoch = epoch;
+        }
+        m.ring.remember_dirty_revision(ctx.revision.max(Revision::new(1)));
+        let posts = std::mem::take(&mut m.deferred_native_posts);
+        self.sync_wake(&m);
+        self.destroy_posts(m, posts);
     }
 }

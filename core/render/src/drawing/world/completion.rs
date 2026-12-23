@@ -41,6 +41,9 @@ impl Executor {
         mut completion: SimulationCompletion,
         dropped_posts: &mut VecDeque<DeferredNativePost>,
     ) {
+        if matches!(task.kind, RunningKind::Commands | RunningKind::TimeStep | RunningKind::OrderedInputs) && m.safe_points {
+            m.sim_safe_point_triggered = true;
+        }
         let task_epoch_valid = task.dispatched_epoch == m.ring.epoch();
         if !task_epoch_valid {
             if let Some(expected) = task.checked_out_build {

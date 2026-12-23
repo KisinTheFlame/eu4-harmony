@@ -18,10 +18,10 @@ pub mod wars;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::fake_game::buffers;
 pub use eu4_harmony_core_world::{
-    action, commands, conditions, content, context, context_any, context_for, country, country_and_subjects, country_named, direct_subjects, envoys, fail,
-    game, map_manager, modifiers, named, paused, player, power, provinces_owned_by_any, reasons, special_countries, thousandths, unbulleted, view,
-    world_context, world_context_any, Acting, As, Caller, Country, CountryTable, Ctx, Fail, GResult, InWorld, NativeWorld, Province as NativeProvince, Status,
-    Tag, View, World, MAX_PROVINCES, MAX_UNITS,
+    action, can_access_world_here, commands, conditions, content, context, context_any, context_for, country, country_and_subjects, country_named,
+    direct_subjects, envoys, fail, game, map_manager, modifiers, named, paused, player, power, provinces_owned_by_any, reasons, special_countries, thousandths,
+    unbulleted, view, world_context, world_context_any, Acting, As, Caller, Country, CountryTable, Ctx, Fail, GResult, InWorld, NativeWorld,
+    Province as NativeProvince, Status, Tag, View, World, MAX_PROVINCES, MAX_UNITS,
 };
 
 /// Declares each capability group's module of the layer, and collects the

@@ -164,7 +164,10 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 pub struct DrawingHooks {
     pub map_markers_before: fn(),
     pub map_markers_after: fn(),
-    pub needs_safe_point: fn() -> bool,
+    pub needs_main_safe_point: fn() -> bool,
+    pub needs_sim_safe_point: fn() -> bool,
+    pub sim_safe_point: fn(),
+    pub reconcile_extensions: fn(&Memory) -> bool,
     pub poll_display_outside: fn(),
     pub close_extension_panels: fn(),
     pub refresh_army_panel: fn(&Memory, usize),
@@ -594,6 +597,9 @@ pub fn install_queue_hold(dir: std::path::PathBuf) {
 
 pub fn note_session_began(session: u64) {
     CURRENT_SESSION_NUMBER.store(session.max(1), Ordering::Release);
+    if on_sim() {
+        sim_loop::on_sim_session_began(&eu4_harmony_core_native::hooked_memory(), session);
+    }
 }
 static PACING: FrameRateConfig = FrameRateConfig::new();
 
@@ -866,13 +872,15 @@ fn run_session_update(m: &Memory, batch: Session) {
 
 /// Hook on `CInGameIdler::CheckAutoSave` (`0x826bc0`).
 ///
-/// - During an unpaused single-player day-boundary frame on desktop Windows,
-///   when Frame 2 of a **local** autosave (regular or ironman) is ready, clears
-///   the flags, polls live Lua `save_data` on the OS main thread, and hands the
-///   actual `0x5cbb00` serialization/file write to the simulation thread.
+/// Ordered play prepares and writes local saves at a simulation safe point.
+/// Other desktop sessions can hand off the write after the saving screen.
 #[called_by_game]
 unsafe extern "C" fn autosave_check_hook(idler: usize) {
     if on_main() {
+        if panels::uses_ordered_inputs() && can_sim_run_local_autosave(&eu4_harmony_core_native::hooked_memory(), idler) {
+            wake_sim_for_safe_point();
+            return;
+        }
         let action = TURN.with(|t| {
             t.on_autosave_check(|| {
                 let m = eu4_harmony_core_native::hooked_memory();
@@ -893,7 +901,13 @@ unsafe extern "C" fn autosave_check_hook(idler: usize) {
 }
 
 fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
-    if single_player_session(m, idler).is_none() || game_paused(m, idler) != Some(false) {
+    game_paused(m, idler) == Some(false) && m.u8(idler + IDLER_AUTOSAVE_SHOWING).unwrap_or(0) != 0 && can_sim_run_local_autosave(m, idler)
+}
+
+static MAIN_SAVE: AtomicBool = AtomicBool::new(false);
+
+fn can_sim_run_local_autosave(m: &Memory, idler: usize) -> bool {
+    if m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) == 0 || single_player_session(m, idler).is_none() {
         return false;
     }
     let Ok(app) = m.ptr(idler + InGameIdler::APPLICATION) else {
@@ -912,9 +926,6 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
     if !active {
         return false;
     }
-    if m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) == 0 || m.u8(idler + IDLER_AUTOSAVE_SHOWING).unwrap_or(0) == 0 {
-        return false;
-    }
     // Tablet mode (`OTHER_CAMERA != 0`) draws/presents inside `0x470980`.
     if m.u8(m.at(OTHER_CAMERA)).unwrap_or(1) != 0 {
         return false;
@@ -925,7 +936,8 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
     if world == 0 {
         return false;
     }
-    let ironman = m.u8(world + World::IRONMAN).unwrap_or(0) != 0;
+    let Ok(flag) = m.u8(world + World::IRONMAN) else { return false };
+    let ironman = flag != 0;
     if ironman {
         m.u8(world + World::CLOUD_IRONMAN).is_ok_and(|b| b == 0)
     } else {
@@ -1017,7 +1029,7 @@ fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
     if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).ok() != Some(0)) {
         return None;
     }
-    if m.u8(idler + InGameIdler::RETURN).ok()? != 0 {
+    if m.u8(idler + InGameIdler::RETURN).ok()? != 0 || m.u8(idler + InGameIdler::QUIT).ok()? != 0 {
         return None;
     }
     let session = m.ptr(app + APP_SESSION).ok().filter(|&s| s != 0)?;
@@ -1118,7 +1130,7 @@ fn same_live_world(m: &Memory, idler: usize, world_before: usize) -> bool {
     if m.ptr(m.at(WORLD)).ok() != Some(world_before) {
         return false;
     }
-    if m.u8(idler + InGameIdler::RETURN).is_ok_and(|b| b != 0) {
+    if m.u8(idler + InGameIdler::RETURN).is_ok_and(|b| b != 0) || m.u8(idler + InGameIdler::QUIT).is_ok_and(|b| b != 0) {
         return false;
     }
     m.ptr(m.at(APP)).ok().is_some_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().all(|&at| m.u8(app + at).is_ok_and(|b| b == 0)))
@@ -1358,8 +1370,75 @@ pub fn wake_main_loop() {
     }
 }
 
+pub use gui_queue::events::{retire_question, unhosted_questions};
+
+pub fn can_access_world_here() -> bool {
+    if !on_main() && !on_sim() {
+        return false;
+    }
+    if MANUAL_SAVE_OWNS_WORLD.load(Ordering::Acquire) {
+        return on_main() && SAVE_DEPTH.get() > 0;
+    }
+    WORLD_EXECUTOR.main_holds_exclusive_world() == on_main()
+}
+
+pub fn with_sim_presentation<R>(f: impl FnOnce() -> R) -> R {
+    if on_sim() {
+        sim_loop::with_presentation(f)
+    } else {
+        f()
+    }
+}
+
+pub fn invalidate_extension_windows() {
+    staged::bump_gui_reuse_epoch();
+}
+
+pub fn with_main_presentation(f: &mut dyn FnMut()) {
+    let _lock = PRESENTATION.acquire_presentation();
+    f()
+}
+
+pub fn with_sim_map_refresh(f: &mut dyn FnMut()) {
+    if on_sim() && in_staged_game_session() {
+        with_sim_presentation(|| snapshot::produce(f));
+        if let Some(ctx) = WORLD_EXECUTOR.active_context() {
+            WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
+        }
+    } else {
+        f()
+    }
+}
+
+pub fn with_console_execution<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+    if !on_sim() {
+        return Ok(f());
+    }
+    let held = sim_holds();
+    if held {
+        PRESENTATION.sim_release_crossing();
+    }
+    let result = WORLD_EXECUTOR.run_on_main_from_sim(f);
+    if held {
+        let _ = PRESENTATION.sim_cross_presentation();
+    }
+    result
+}
+
+pub fn sim_parked_in_main_handoff() -> bool {
+    on_main() && WORLD_EXECUTOR.main_active()
+}
+
+pub fn run_on_sim_during_main_handoff<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    WORLD_EXECUTOR.run_on_sim_during_main_handoff(f)
+}
+
+pub fn wake_sim_for_safe_point() {
+    WORLD_EXECUTOR.trigger_safe_point()
+}
+
 pub fn in_staged_game_session() -> bool {
-    drawing_on() && !in_multiplayer_session() && WORLD_EXECUTOR.active_context().is_some()
+    panels::uses_ordered_inputs()
 }
 
 fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
@@ -1453,7 +1532,9 @@ pub fn quiesce_for_transition() {
     quiesce_simulation(DeferredCleanup::Drain);
 }
 
+static MANUAL_SAVE_OWNS_WORLD: AtomicBool = AtomicBool::new(false);
 thread_local! {
+    static SAVE_SEQ: Cell<u64> = const { Cell::new(0) };
     static SAVE_DEPTH: Cell<usize> = const { Cell::new(0) };
     static SAVE_HOLD: RefCell<Option<world::DeviceResetHold<'static>>> = const { RefCell::new(None) };
 }
@@ -1466,9 +1547,11 @@ pub fn begin_manual_save() {
     }
     let depth = SAVE_DEPTH.get();
     SAVE_DEPTH.set(depth + 1);
-    if depth == 0 && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
+    if depth == 0 && !sim_parked_in_main_handoff() && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
         let hold = PRESENTATION.with_main_presentation_suspended(true, || WORLD_EXECUTOR.suspend_dispatch());
+        SAVE_SEQ.set(eu4_harmony_core_native::speed_up::world_state_seq());
         SAVE_HOLD.set(Some(hold));
+        MANUAL_SAVE_OWNS_WORLD.store(true, Ordering::Release);
     }
 }
 
@@ -1479,7 +1562,15 @@ pub fn end_manual_save() {
     let depth = SAVE_DEPTH.get().saturating_sub(1);
     SAVE_DEPTH.set(depth);
     if depth == 0 {
-        SAVE_HOLD.take();
+        if let Some(_hold) = SAVE_HOLD.take() {
+            MANUAL_SAVE_OWNS_WORLD.store(false, Ordering::Release);
+            if SAVE_SEQ.get() != eu4_harmony_core_native::speed_up::world_state_seq() {
+                if let Some(ctx) = WORLD_EXECUTOR.active_context() {
+                    WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
+                    wake_sim_for_safe_point();
+                }
+            }
+        }
     }
 }
 
@@ -1871,7 +1962,10 @@ mod tests {
         let hooks = DrawingHooks {
             map_markers_before: || {},
             map_markers_after: || {},
-            needs_safe_point: || false,
+            needs_main_safe_point: || false,
+            needs_sim_safe_point: || false,
+            sim_safe_point: || {},
+            reconcile_extensions: |_| false,
             poll_display_outside: || {},
             after_participants: |world, generation, submit| submit(world, generation),
             interact: |_, _, _| Default::default(),

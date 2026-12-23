@@ -83,8 +83,10 @@ const CASCADE: i32 = 24;
 /// Set while the framework itself closes the game's big panels, to open a
 /// window that is one: what the observer of that closing then ignores.
 static OPENING: AtomicBool = AtomicBool::new(false);
-/// Set when `strip_after` could not take [`LIVE`] immediately, so the next
-/// safe frame reconciles the panel button strip.
+/// The desired state can change on the simulation thread between GUI passes.
+static PENDING_LIVE_WORLD_RESET: AtomicBool = AtomicBool::new(false);
+static PENDING_LIVE_SESSION_END: AtomicBool = AtomicBool::new(false);
+/// Reconcile the strip when `strip_after` could not take `LIVE` immediately.
 static STRIP_DIRTY: AtomicBool = AtomicBool::new(false);
 
 /// What the framework built.
@@ -464,8 +466,14 @@ fn sync_pending_entries(m: &Memory, live: &mut Live, pending_entries: &[entries:
 /// made to show what extensions want.
 pub fn frame() {
     let Some(m) = eu4_harmony_core_native::memory() else { return };
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
+    if !eu4_harmony_core_base::is_main_thread() {
         return;
+    }
+    if PENDING_LIVE_WORLD_RESET.swap(false, Ordering::AcqRel) {
+        reset_live();
+    }
+    if PENDING_LIVE_SESSION_END.swap(false, Ordering::AcqRel) {
+        end_live();
     }
     clicks(m);
     let strip_dirty = STRIP_DIRTY.swap(false, Ordering::AcqRel);
@@ -487,6 +495,7 @@ pub fn frame() {
     }) {
         Ok(events) => events,
         Err(last_read) => {
+            eu4_harmony_core_render::drawing::invalidate_extension_windows();
             let wants = wants(last_read);
             with_live(|live| {
                 let (events, result) = lifecycle::frame(m, live, &wants);
@@ -547,14 +556,27 @@ pub fn killed(m: &Memory, root: GuiWindow) {
 }
 
 pub(super) fn world_reset() {
-    if !eu4_harmony_core_base::is_main_thread() {
-        return;
+    STRIP_DIRTY.store(false, Ordering::Release);
+    if eu4_harmony_core_base::is_main_thread() {
+        PENDING_LIVE_WORLD_RESET.store(false, Ordering::Release);
+        reset_live();
+    } else {
+        PENDING_LIVE_WORLD_RESET.store(true, Ordering::Release);
     }
+}
+fn reset_live() {
+    crate::window_ordering::clear();
     let Some(m) = eu4_harmony_core_native::memory() else { return };
     // The game updates native buttons before our next frame. A reentrant
     // reset leaves cleanup to reconciliation instead of waiting on LIVE.
-    let Ok(mut guard) = LIVE.try_lock() else { return };
+    let Ok(mut guard) = LIVE.try_lock() else {
+        PENDING_LIVE_WORLD_RESET.store(true, Ordering::Release);
+        return;
+    };
     let Some(live) = guard.as_mut() else { return };
+    if let Err(e) = entries::retire(m, live, |_| true) {
+        live.report(format!("retiring entries at world reset: {e}"));
+    }
     if let Err(e) = lifecycle::world_reset(m, live) {
         live.report(format!("a window at world reset: {e}"));
     }
@@ -563,8 +585,21 @@ pub(super) fn world_reset() {
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub fn session_ended() {
+    eu4_harmony_core_render::drawing::with_sim_presentation(end_session);
+}
+
+fn end_session() {
     super::invalidate_world();
     STRIP_DIRTY.store(false, Ordering::Release);
+    with(|all| all.end_session());
+    if eu4_harmony_core_base::is_main_thread() {
+        PENDING_LIVE_SESSION_END.store(false, Ordering::Release);
+        end_live();
+    } else {
+        PENDING_LIVE_SESSION_END.store(true, Ordering::Release);
+    }
+}
+fn end_live() {
     if let Some(m) = eu4_harmony_core_native::memory() {
         with_live(|live| {
             if let Err(e) = entries::retire(m, live, |_| true) {
@@ -575,7 +610,6 @@ pub fn session_ended() {
             }
         });
     }
-    with(|all| all.end_session());
     crate::window_ordering::clear();
 }
 

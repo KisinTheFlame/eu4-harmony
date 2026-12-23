@@ -1,5 +1,5 @@
-//! The safe points (GLOSSARY) where extensions and remote control run, on the
-//! game's main thread, and what they hear there, in one order:
+//! Safe points run on the sequential world owner. During ordered play the
+//! main thread serves display requests and session transitions.
 //!
 //! * In a game, after the map manager's frame, also while paused
 //!   (`game::signals`): extensions hear what happened, then remote control
@@ -171,9 +171,10 @@ impl Listener for Remote {
         remote::session_ended(end.reason());
     }
 
-    fn frame(&self, session: u64, heard: &[Heard]) {
+    fn frame(&self, session: u64, _: &[Heard]) {
         sessions::set_at(At::Game);
-        remote::safe_frame(session, heard);
+        let current = sessions::going_on() && sessions::number() == session;
+        remote::world_frame(current.then_some(session), eu4_harmony_core_base::is_sim_thread());
     }
 }
 
@@ -183,9 +184,14 @@ static LISTENERS: Listeners<Extensions, Remote> = Listeners::new(Extensions, Rem
 pub(crate) fn session_ended(end: End) {
     eu4_harmony_core_dev::session_ended();
     LISTENERS.ended(end);
+    if LISTENERS.has_missed() {
+        eu4_harmony_core_render::drawing::wake_sim_for_safe_point();
+    }
 }
 
-/// Remote control ran at a game frame since the last frame was presented.
+/// Retry an unreadable first frame even while paused with an empty request queue.
+static RETRY_FRAME: AtomicBool = AtomicBool::new(false);
+/// Remote control ran at a main-thread game frame since the last presentation.
 static GAME_FRAME: AtomicBool = AtomicBool::new(false);
 /// The main menu object, when the main menu ran since the last frame was
 /// presented; 0 otherwise.
@@ -211,30 +217,61 @@ pub fn main_menu_frame(frontend: usize) {
     }
 }
 
-pub fn needs_safe_point() -> bool {
-    eu4_harmony_core_session::transition::loading_in_game() || LISTENERS.has_missed() || remote::needs_game_safe_point() || lua::needs_safe_frame()
+pub fn needs_main_safe_point() -> bool {
+    eu4_harmony_core_session::transition::has_pending_in_game_transition() || remote::needs_main_transition_safe_point()
+}
+pub fn needs_sim_safe_point() -> bool {
+    RETRY_FRAME.load(Ordering::Acquire)
+        || LISTENERS.has_missed()
+        || remote::needs_sim_game_safe_point()
+        || lua::needs_safe_frame()
+        || game::signals::has_changes()
+}
+
+pub fn sim_game_frame() {
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
+    if !eu4_harmony_core_session::transition::has_pending_in_game_transition() {
+        eu4_harmony_core_session::transition::sim_game_frame(m);
+    }
+    frame(*m);
 }
 
 pub fn poll_display_outside() {
     eu4_harmony_core_base::log::poll();
     if eu4_harmony_core_render::drawing::in_staged_game_session() && eu4_harmony_core_native::memory().is_some() {
-        remote::run_outside(None);
+        remote::display_frame();
     }
 }
 
 /// After the map manager's frame.
 pub fn game_frame() {
     let Some(m) = eu4_harmony_core_native::memory().copied() else { return };
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
+    if !eu4_harmony_core_base::is_main_thread() || eu4_harmony_core_render::drawing::sim_parked_in_main_handoff() {
         return;
     }
     eu4_harmony_core_base::log::poll();
+    let staged = eu4_harmony_core_render::drawing::in_staged_game_session();
+    if staged && !needs_main_safe_point() {
+        return;
+    }
     // An in-game load remote control asked for takes the frame: the next
     // one is the new session's.
     if eu4_harmony_core_session::transition::game_frame(&m) {
         GAME_FRAME.store(true, Ordering::Relaxed);
+        eu4_harmony_core_render::drawing::wake_sim_for_safe_point();
         return;
     }
+    if staged {
+        remote::transition_frame();
+        eu4_harmony_core_render::drawing::wake_sim_for_safe_point();
+        return;
+    }
+    frame(m)
+}
+
+fn frame(m: eu4_harmony_core_native::memory::Memory) {
+    let sim = eu4_harmony_core_base::is_sim_thread();
+    RETRY_FRAME.store(false, Ordering::Release);
     match game::begin_frame(&m) {
         Ok(frame) => {
             eu4_harmony_core_speed::on_game_frame();
@@ -255,24 +292,34 @@ pub fn game_frame() {
                     .map(|(popup, from)| game::Heard { signal: eu4_harmony_remote::signals::Signal::Popup { popup, from }, seen: true }),
             );
             eu4_harmony_core_dev::frame_tick();
+            remote::record_heard(&heard);
             LISTENERS.frame(frame.session(), &heard);
             eu4_harmony_core_dev::frame_tick();
         }
         // A frame the game is not ready in comes and goes: the frame's
         // presenting decides.
-        Err(fail) if fail.status == game::Status::NotReady => return,
+        Err(fail) if fail.status == game::Status::NotReady => {
+            RETRY_FRAME.store(sim, Ordering::Release);
+            return;
+        }
         // No game to play (observing, say), once it lasts.
         Err(fail) => {
             eu4_harmony_core_speed::on_game_frame();
             sessions::set_at(At::Game);
-            if sessions::frame_failed() {
+            let failed = sessions::frame_failed();
+            if sim {
+                RETRY_FRAME.store(!failed, Ordering::Release);
+                remote::sim_unavailable(failed.then_some(fail));
+            } else if failed {
                 remote::run_unplayable(fail);
             } else {
                 remote::run_outside(None);
             }
         }
     }
-    GAME_FRAME.store(true, Ordering::Relaxed);
+    if !sim {
+        GAME_FRAME.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Decision for [`presented`] based on daily-update nesting and pending frame flags.
@@ -309,6 +356,9 @@ fn decide_presented(in_day: bool, in_staged_session: bool, game_frame: &AtomicBo
 
 /// Just before the main thread presents a frame.
 pub fn presented() {
+    if eu4_harmony_core_render::drawing::sim_parked_in_main_handoff() {
+        return;
+    }
     eu4_harmony_core_base::log::poll();
     // Nested frames rendered inside a daily update (`0x769ea0` ->
     // `0x14c25a0(app, 0)`) leave `CWorld::DailyUpdate` live on the stack:
@@ -326,7 +376,7 @@ fn run_presented(action: PresentedAction) {
     match action {
         PresentedAction::InGameDisplay => {
             if eu4_harmony_core_native::memory().is_some() {
-                remote::run_outside(None);
+                remote::display_frame();
             }
         }
         PresentedAction::SkipInDay | PresentedAction::GameFrameRan => {}

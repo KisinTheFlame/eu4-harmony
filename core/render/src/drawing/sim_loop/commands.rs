@@ -415,7 +415,7 @@ pub(super) fn execute_dispatched_input(
             if ctx.is_none() {
                 return Settled { ticket, outcome: TicketOutcome::Rejected };
             }
-            let kind = with_presentation(|| super::super::console::execute(m, &line));
+            let kind = super::super::console::execute(m, &line);
             ResultWriteback { ticket, writeback: SimulationWriteback { root: Some(root), kind } }
         }
         InputPayload::SetCountryInView { country } => {
@@ -515,6 +515,9 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             _ => None,
         }));
         for item in inputs.by_ref().take(count) {
+            if WORLD_EXECUTOR.active_context().is_none_or(|c| c.incarnation != root.incarnation) {
+                return SimulationCompletion::default();
+            }
             replay_before(Some(item.admission_order));
             input_reports.push(execute_dispatched_input(m, root, item, input_reports.len(), &mut batch));
         }
@@ -525,6 +528,9 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
                 input_reports[report_index] = movement_prompt(root, ticket, WritebackKind::AutoTransportPrompt { ticket, prompt });
             }
         }
+    }
+    if WORLD_EXECUTOR.active_context().is_none_or(|c| c.incarnation != root.incarnation) {
+        return SimulationCompletion::default();
     }
     replay_before(None);
     if let Some(session) = current_sp_session() {
