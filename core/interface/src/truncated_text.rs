@@ -634,18 +634,18 @@ mod tests {
         let overlay = FakeTextBox::new([20, 60], [170, 18], true, true, b"Truncated");
         let direct = FakeTextBox::new([10, 10], [80, 18], false, true, b"Direct");
 
-        // With `hit_element == None`, null entries are skipped and the topmost
+        // With `hit_element == 0`, null entries are skipped and the topmost
         // transparent truncated text box is still found without reading OWNER
         // on non-text nodes.
         let non_text = FakeNode::new(0xbeef);
         let scene = FakeScene::new(vec![0, overlay.renderer_ptr(), non_text.ptr(), 0]);
-        assert_eq!(find_at(&m, GuiScene::from_addr(scene.ptr()), ClientCursor { x: 50, y: 70 }, None), GuiTextBox::from_addr(overlay.tb_ptr()));
+        assert_eq!(find_at(&m, scene.ptr(), ClientCursor { x: 50, y: 70 }, 0), Some(overlay.tb_ptr()));
 
         let make_bad_scene = |begin: usize, end: usize| {
             let mut buf = Box::new([0u8; 0x500]);
-            buf[GuiScene::DRAW_LIST..GuiScene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
-            buf[GuiScene::DRAW_LIST + 8..GuiScene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
-            for off in [GuiScene::CURSOR_SCALE_X, GuiScene::CURSOR_SCALE_Y, GuiScene::CLIP_SCALE_X, GuiScene::CLIP_SCALE_Y] {
+            buf[scene::DRAW_LIST..scene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
+            buf[scene::DRAW_LIST + 8..scene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
+            for off in [scene::CURSOR_SCALE_X, scene::CURSOR_SCALE_Y, scene::CLIP_SCALE_X, scene::CLIP_SCALE_Y] {
                 buf[off..off + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
             }
             buf
@@ -662,13 +662,10 @@ mod tests {
         ];
         for (begin, end) in bad_ranges {
             let bad = make_bad_scene(begin, end);
-            let scene_handle = GuiScene::from_addr(bad.as_ptr() as usize);
-            assert_eq!(find_at(&m, scene_handle, ClientCursor { x: 50, y: 70 }, None), None);
+            let scene_ptr = bad.as_ptr() as usize;
+            assert_eq!(find_at(&m, scene_ptr, ClientCursor { x: 50, y: 70 }, 0), None);
             // Fallback to a directly hovered truncated text box still works.
-            assert_eq!(
-                find_at(&m, scene_handle, ClientCursor { x: 20, y: 20 }, GuiElement::from_addr(direct.tb_ptr())),
-                GuiTextBox::from_addr(direct.tb_ptr())
-            );
+            assert_eq!(find_at(&m, scene_ptr, ClientCursor { x: 20, y: 20 }, direct.tb_ptr()), Some(direct.tb_ptr()));
         }
     }
 

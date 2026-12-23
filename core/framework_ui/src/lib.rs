@@ -2701,7 +2701,7 @@ mod tests {
         // makes `tooltip_content` suppress native tooltips once flushed, and a
         // subsequent click opens Settings and enables `interactive_move`.
         let w = |key: &str, args: &[(&str, &str)]| shell.host.words(key, args);
-        let settings_item = corner(CornerContext::MainMenu, shell.screen, shell.host.install_channel(), &FixedMeasure, &w)
+        let settings_item = corner(CornerContext::MainMenu, shell.screen, &FixedMeasure, &w)
             .into_iter()
             .find(|item| item.opens == Opens::Settings)
             .expect("settings corner item");
