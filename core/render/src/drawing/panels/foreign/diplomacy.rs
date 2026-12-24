@@ -37,9 +37,14 @@ fn opinions<'a>(input: &'a [Opinion], state: &State, query: &[u8]) -> Vec<&'a Op
 }
 impl Paint<'_> {
     pub(super) fn diplomacy(&mut self, root: usize, tab: Tab, s: &Diplomacy) -> Result<()> {
+        self.button_tips(root, &s.buttons)?;
         self.shield(root, c"countryshield", s.target, false)?;
-        let label = self.label(root, c"label_nation", s.name.as_bytes())?;
-        self.tip(label, &s.name);
+        self.label(root, c"label_nation", s.name.as_bytes())?;
+        for (name, tip) in [(c"countryshield", &s.shield), (c"show_opinions", &s.show_opinions)] {
+            if let Some(button) = self.widgets.button(root, name)? {
+                self.tip(button.0, tip);
+            }
+        }
         if let Some(icon) = self.widgets.icon(root, c"government_rank")? {
             self.widgets.frame(FrameTarget::Icon(icon), s.rank)?;
         }
@@ -53,10 +58,16 @@ impl Paint<'_> {
         }
         self.label(root, c"label_ruler", s.ruler.as_bytes())?;
         self.label(root, c"monarch_heir_name", s.heir.as_bytes())?;
+        for ((icon, label, level), tip) in
+            [(c"adm_icon", c"adm_value", &s.adm), (c"dip_icon", c"dip_value", &s.dip), (c"mil_icon", c"mil_value", &s.mil)].into_iter().zip(&s.tech_tips)
+        {
+            let at = self.label(root, label, level.as_bytes())?;
+            self.tip(at, tip);
+            if let Some(icon) = self.widgets.icon(root, icon)? {
+                self.tip(icon.0, tip);
+            }
+        }
         for (name, n) in [
-            (c"adm_value", &s.adm),
-            (c"dip_value", &s.dip),
-            (c"mil_value", &s.mil),
             (c"ideas_value", &s.ideas),
             (c"ruler_adm_value", &s.ruler_adm),
             (c"ruler_dip_value", &s.ruler_dip),

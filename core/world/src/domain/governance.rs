@@ -1,27 +1,5 @@
 //! Values owned by one publication. Native definitions and people stay on the
 //! simulation thread. Commands carry the displayed subject across a rebind.
-pub mod advisors;
-
-// The capability catalog collects these shared checks once, also
-// when drawing is disabled. Keep their existing group entry points.
-pub use advisors::points as advisors_points;
-pub use cultures::points as cultures_points;
-pub use estates::points as estates_points;
-pub use focus::points as focus_points;
-pub use mechanics::points as mechanics_points;
-pub use reforms::points as reforms_points;
-mod court;
-pub use court::{RoyalAction, Succession};
-pub mod cultures;
-pub mod estates;
-pub mod focus;
-mod government;
-mod land;
-pub mod mechanics;
-pub mod reforms;
-#[cfg(test)]
-mod tests;
-
 use crate::{commands::NativeCommand, economy::GameText, Ctx, GResult, Tag, World};
 use eu4_harmony_core_native::{game_string, memory::Memory, objects::GameSession, points::Point};
 use std::ffi::CString;
@@ -99,50 +77,65 @@ macro_rules! values {
         }
     };
 }
+pub mod advisors;
+
+// The capability catalog collects these shared checks once, also
+// when drawing is disabled. Keep their existing group entry points.
+pub use advisors::points as advisors_points;
+pub use cultures::points as cultures_points;
+pub use estates::points as estates_points;
+pub use focus::points as focus_points;
+pub use mechanics::points as mechanics_points;
+pub use reforms::points as reforms_points;
+mod advisor_tips;
+mod court;
+mod royal;
+pub use court::{Advisor, AdvisorModifier, Court, Person, RoyalAction, Seat, Succession};
+pub mod cultures;
+pub mod estates;
+pub mod focus;
+mod government;
+mod land;
+pub mod mechanics;
+pub mod reforms;
+#[cfg(test)]
+mod tests;
+
+mod privileges;
+mod rank;
+mod reform_tips;
+mod stats;
+pub use crate::domain::Tip;
+pub use land::{Estate, Estates};
+pub use privileges::{Impact, PickerRow, Privilege};
+
+impl Storage for Tip {
+    fn bytes(&self) -> usize {
+        Tip::bytes(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slice {
+    pub weight: i32,
+    pub id: i32,
+    pub color: [u32; 4],
+    pub flag: u8,
+}
+
 values! {
     Action {
         tooltip: GameText,
+        delayed: GameText,
         command: Command,
     }
     enabled: bool,
 }
 values! {
-    Person {
-        name: GameText,
-        age: GameText,
-        skills: [GameText; 3],
-        claim: GameText,
-        traits: Box<[GameText]>,
-    }
-}
-values! {
-    Advisor {
-        name: GameText,
-        sprite: GameText,
-        title: GameText,
-        skill: GameText,
-        salary: GameText,
-        price: GameText,
-        hire: Option<Action>,
-        fire: Option<Action>,
-        promote: Option<Action>,
-    }
-    id: u32,
-    seat: usize,
-}
-values! {
-    Court {
-        succession: [Action; 3],
-        confirm: GameText,
-        family: [Option<Person>; 3],
-        focus: [Action; 3],
-        advisors: Box<[Advisor]>,
-        power: [GameText; 3],
-    }
-    current_focus: i32,
-}
-values! {
     CultureRow {
+        name_tip: Tip,
+        dev_tip: Tip,
+        status_tip: Tip,
         name: GameText,
         dev: GameText,
         primary: Option<Action>,
@@ -156,8 +149,9 @@ values! {
 values! {
     Modifier {
         text: GameText,
+        key: GameText,
+        tip: Tip,
     }
-    index: i32,
 }
 values! {
     Reform {
@@ -206,7 +200,11 @@ values! {
         accepted: Box<[CultureRow]>,
         other: Box<[CultureRow]>,
         tiers: Box<[Tier]>,
-        modifier_summary: GameText,
+        change: Tip,
+        sort_name: GameText,
+        sort_development: GameText,
+        sort_group: GameText,
+        modifier_description: GameText,
         modifiers: Box<[Modifier]>,
         mechanics: Box<[Mechanic]>,
     }
@@ -215,41 +213,6 @@ values! {
     assimilation: bool,
     zeal: bool,
 }
-values! {
-    Privilege {
-        effects: GameText,
-        name: GameText,
-        sprite: GameText,
-        action: Action,
-    }
-    id: usize,
-    granted: bool,
-}
-values! {
-    Estate {
-        name: GameText,
-        land: GameText,
-        loyalty: GameText,
-        influence: GameText,
-        effects: Box<[GameText]>,
-        count: GameText,
-        privileges: Box<[Privilege]>,
-    }
-    id: usize,
-    icon: i32,
-}
-values! {
-    Estates {
-        crown: GameText,
-        effects: Box<[GameText]>,
-        agenda: GameText,
-        requirements: GameText,
-        interactions: Box<[Interaction]>,
-        estates: Box<[Estate]>,
-    }
-    agenda_icon: Option<i32>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Focus { before: i32, after: i32 },
@@ -276,6 +239,9 @@ impl Storage for Command {
 fn text(s: impl AsRef<[u8]>) -> GResult<GameText> {
     GameText::from_bytes(s).map_err(|_| "governance text exceeds the publication limit".to_string().into())
 }
+fn loc(m: &Memory, key: &std::ffi::CStr, values: &[(&std::ffi::CStr, &[u8])]) -> GResult<GameText> {
+    text(game_string::localized_with(m, key.as_ptr() as usize, values)?)
+}
 fn local(m: &Memory, key: &str) -> GResult<GameText> {
     let name = CString::new(key).map_err(|_| "invalid localisation key".to_string())?;
     text(game_string::localized(m, name.as_ptr() as usize)?)
@@ -283,8 +249,14 @@ fn local(m: &Memory, key: &str) -> GResult<GameText> {
 fn lines(parts: &[&[u8]]) -> GResult<GameText> {
     text(parts.iter().copied().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(&b'\n'))
 }
-fn action(enabled: bool, tooltip: GameText, written: String) -> GResult<Action> {
-    Ok(Action { enabled, tooltip, command: Command::Written(text(written)?) })
+impl Action {
+    fn new(enabled: bool, tooltip: impl Into<Tip>, command: Command) -> Self {
+        let Tip { main: tooltip, delayed } = tooltip.into();
+        Self { enabled, tooltip, delayed, command }
+    }
+}
+fn action(enabled: bool, tooltip: impl Into<Tip>, written: String) -> GResult<Action> {
+    Ok(Action::new(enabled, tooltip, Command::Written(text(written)?)))
 }
 fn check(m: &Memory, call: impl FnOnce(usize) -> Result<usize, String>, name: &GameText, written: String) -> GResult<Action> {
     let (can, why) = game_string::written(m, call)?;
@@ -292,8 +264,14 @@ fn check(m: &Memory, call: impl FnOnce(usize) -> Result<usize, String>, name: &G
 }
 pub fn points() -> Vec<Point> {
     let mut p = court::points();
+    p.extend(advisor_tips::points());
+    p.extend(royal::points());
     p.extend(government::points());
     p.extend(land::points());
+    p.extend(privileges::points());
+    p.extend(rank::points());
+    p.extend(reform_tips::points());
+    p.extend(stats::points());
     p
 }
 fn context(m: &Memory, w: &World) -> GResult<Ctx> {

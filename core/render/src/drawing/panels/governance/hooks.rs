@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     },
 };
 use eu4_harmony_core_world::domain::CheckedCall;
-const IDLER: usize = 0xb0;
+pub(super) const IDLER: usize = 0xb0;
 pub(super) const COURT: usize = 0x1d3a168;
 pub(super) const ESTATES: usize = 0x1d3ff50;
 const COURT_REFRESH: usize = 0xed2be0;
@@ -145,7 +145,14 @@ macro_rules! provider {
         }}
     )+};
 }
-provider!((COURT_HOVER, panels::ROOT), (GOV_HOVER, panels::ROOT), (ESTATE_HOVER, panels::ROOT), (PRIVILEGE_HOVER, PICKER_ROOT));
+provider!((COURT_HOVER, panels::ROOT), (GOV_HOVER, panels::ROOT), (PRIVILEGE_HOVER, PICKER_ROOT));
+
+replace_hook! { ESTATE_HOVER(ctx) => {
+    if !panels::uses_ordered_inputs() { return Replace::Original }
+    ctx.rax = pie::hover(ctx.rcx,ctx.rdx,ctx.r8)
+        .unwrap_or_else(||tooltips::owner_hover(ctx.rcx,panels::ROOT,ctx.rdx,ctx.r8,None));
+    Replace::Return
+}}
 
 // A signal may arrive before demand resolution or after the published
 // receiver has been retired. Child windows also get native refreshes.

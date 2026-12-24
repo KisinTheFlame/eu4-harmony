@@ -66,6 +66,9 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
         whole,
         status,
         dev: GameText::empty(),
+        name_tip: data::Tip::default(),
+        dev_tip: data::Tip::default(),
+        status_tip: data::Tip::default(),
         primary: None,
         promote: None,
         demote: None,
@@ -98,4 +101,41 @@ fn changing_subject_replaces_an_open_picker_and_repeating_closes_it() {
 #[test]
 fn native_culture_strip_has_three_frames_and_hides_unrelated_cultures() {
     assert_eq!([3, 2, 1, 0].map(pages::culture_frame), [Some(1), Some(2), Some(3), None]);
+}
+
+#[test]
+fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
+    extern "C" fn raise(window: usize) -> usize {
+        unsafe {
+            *((window + 8) as *mut u32) += 1;
+        }
+        0
+    }
+    let image = Image::new();
+    let m = image.memory();
+    let mut display = Display::default();
+    let mut view = View {
+        widgets: WidgetPass::new(m, &|| true),
+        manager: GuiManager::from_addr(1).unwrap(),
+        host: HostWindowId::from_addr(1),
+        viewer: Tag(1),
+        state: State::default(),
+        sequence: panels::PublicationSeq::new(1),
+        tips: BTreeMap::new(),
+        old: BTreeMap::new(),
+        display: &mut display,
+    };
+    let hint = GameText::from_bytes("Delayed").unwrap();
+    view.tip(0, &hint);
+    view.tip(1, &GameText::empty());
+    assert!(view.tips.is_empty());
+    view.tip_full(1, &GameText::empty(), &hint);
+    view.tip(1, &GameText::empty());
+    assert_eq!(view.tips[&DisplayedObjectId::from_addr(1)].delayed, hint);
+
+    let vt = Object::new(0x100).u64(GuiWindow::RAISE_NODE, raise as *const () as u64);
+    let window = Object::new(0x400).u8(GuiWindow::OPEN, 1).points_to(0, vt);
+    view.external(window.at(), true).unwrap();
+    assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
+    assert_eq!(view.display.external, Some(window.at()));
 }

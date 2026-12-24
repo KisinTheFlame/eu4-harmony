@@ -1,28 +1,47 @@
 use super::{panels::widgets::FrameTarget, Local, Paint, Row, Sort};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_world::domain::foreign::Trade;
+
+pub(super) const LEFT_CLICKS: usize = 0x168;
+
 impl Paint<'_> {
     pub(super) fn trade(&mut self, root: usize, t: &Trade) -> Result<()> {
-        for (name, value) in [
-            (c"trade_efficiency_value", &t.efficiency),
-            (c"trade_range_value", &t.range),
-            (c"trade_steering_value", &t.steering),
-            (c"global_trade_power_value", &t.global),
-            (c"mercantilism_value", &t.mercantilism),
-            (c"trade_income_from_trade_value", &t.income),
-            (c"trade_our_embargoes_efficiency_value", &t.embargo),
-            (c"privateer_value", &t.privateer),
-            (c"inland_merchant_value", &t.inland),
-            (c"global_tradegoods_value", &t.goods),
+        let tips = &t.tips;
+        for (name, label, icon, value, tip) in [
+            (c"trade_efficiency_value", Some(c"trade_efficiency_label"), Some(c"trade_efficiency_icon"), &t.efficiency, &tips.efficiency),
+            (c"trade_range_value", Some(c"trade_range_label"), Some(c"trade_range_icon"), &t.range, &tips.range),
+            (c"trade_steering_value", Some(c"trade_steering_label"), Some(c"trade_steering_icon"), &t.steering, &tips.steering),
+            (c"global_trade_power_value", Some(c"global_trade_power_label"), Some(c"global_trade_power_icon"), &t.global, &tips.global),
+            (c"mercantilism_value", Some(c"mercantilism_label"), None, &t.mercantilism, &tips.mercantilism),
+            (c"trade_income_from_trade_value", None, None, &t.income, &tips.income),
+            (c"trade_our_embargoes_efficiency_value", None, None, &t.embargo, &tips.embargo),
+            (c"privateer_value", Some(c"privateer_label"), None, &t.privateer, &tips.privateer),
+            (c"inland_merchant_value", Some(c"inland_merchant_label"), None, &t.inland, &tips.inland),
+            (c"global_tradegoods_value", Some(c"global_tradegoods_label"), None, &t.goods, &tips.goods),
         ] {
             let at = self.label(root, name, value.as_bytes())?;
-            self.tip(at, value);
+            self.tip_full(at, &tip.main, &tip.delayed);
+            if let Some(name) = label {
+                if let Some(field) = self.widgets.label(root, name)? {
+                    self.tip_full(field.0, &tip.main, &tip.delayed);
+                }
+            }
+            if let Some(name) = icon {
+                if let Some(icon) = self.widgets.icon(root, name)? {
+                    self.tip_full(icon.0, &tip.main, &tip.delayed);
+                }
+            }
+        }
+        if let Some(icon) = self.widgets.icon(root, c"trade_income_from_trade_pie")? {
+            self.tip_full(icon.0, &tips.pie.main, &tips.pie.delayed);
         }
         if let Some(home) = t.nodes.iter().find(|n| n.home) {
-            let at = self.label(root, c"trade_node_label", home.name.as_bytes())?;
-            self.tip(at, &home.summary);
+            self.label(root, c"trade_node_label", home.name.as_bytes())?;
         }
-        self.choice(root, c"promote_mercantilism", &t.promote)?;
+        if let Some(button) = self.widgets.button(root, c"promote_mercantilism")? {
+            self.order(button, &t.promote)?;
+            self.tip_full(button.0, &t.promote.tooltip, &t.promote_delayed);
+        }
         let list = self.widgets.subwindow(root, b"trade_node_list_window")?;
         if list == 0 {
             return Ok(());
@@ -47,7 +66,7 @@ impl Paint<'_> {
         nodes.sort_by(|a, b| {
             let order = match state.sort {
                 Sort::Home => b.home.cmp(&a.home),
-                Sort::Available => b.collect.command.is_some().cmp(&a.collect.command.is_some()),
+                Sort::Available => b.may_send.cmp(&a.may_send),
                 Sort::Collect => b.collects.cmp(&a.collects),
                 Sort::Merchant => b.mission.cmp(&a.mission),
                 Sort::Power => b.power.cmp(&a.power),
@@ -64,13 +83,32 @@ impl Paint<'_> {
         });
         let windows = self.rows(list, b"tradenode_list", b"trade_node_item", nodes.iter().map(|n| Row::Node(n.location)))?;
         for (w, n) in windows.into_iter().zip(nodes) {
-            let at = self.label(w, c"location", n.name.as_bytes())?;
-            self.tip(at, &n.summary);
-            for (name, value) in
-                [(c"income", &n.income_label), (c"total_power", &n.total_label), (c"current_power", &n.power_label), (c"current_value", &n.value_label)]
-            {
+            self.label(w, c"location", n.name.as_bytes())?;
+            if let Some(button) = self.widgets.button(w, c"shield")? {
+                if let Some(tag) = n.leader {
+                    self.widgets.country_shield(self.idler, button, tag, true)?;
+                    self.tip(button.0, &n.leader_tip);
+                } else {
+                    self.widgets.scripted(button.0, false)?;
+                }
+            }
+            for (name, value, tip) in [
+                (c"income", &n.income_label, &n.income_tip),
+                (c"total_power", &n.total_label, &n.total_tip),
+                (c"current_power", &n.power_label, &n.power_tip),
+                (c"current_value", &n.value_label, &n.value_tip),
+            ] {
                 let at = self.label(w, name, value.as_bytes())?;
-                self.tip(at, &n.summary);
+                self.tip_full(at, &tip.main, &tip.delayed);
+            }
+            if let Some(icon) = self.widgets.icon(w, c"income_indicator")? {
+                self.widgets.scripted(icon.0, n.income_frame.is_some())?;
+                if let Some(frame) = n.income_frame {
+                    self.widgets.frame(FrameTarget::Icon(icon), frame)?;
+                    self.tip_full(icon.0, &n.indicator_tip.main, &n.indicator_tip.delayed);
+                }
+                // The node button behind the indicator receives left clicks.
+                self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
             }
             if let Some(icon) = self.widgets.icon(w, c"trader_mission")? {
                 self.widgets.frame(
@@ -81,9 +119,18 @@ impl Paint<'_> {
                         Some(true) => 3,
                     },
                 )?;
-                self.tip(icon.0, &n.name);
+                self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
+                self.tip_full(icon.0, &n.mission_tip.main, &n.mission_tip.delayed);
             }
-            self.button(w, c"send_merchant", Local::Merchant(Some(n.location)))?;
+            if let Some(button) = self.widgets.button(w, c"send_merchant")? {
+                self.caption(button, &n.send_label)?;
+                self.tip(button.0, &n.send_tip);
+                if n.may_send {
+                    self.bind(button, super::Binding::Local(Local::Merchant(Some(n.location))))?;
+                } else {
+                    self.widgets.enabled(button, false)?;
+                }
+            }
         }
         let popup = self.widgets.subwindow(root, b"send_merchant_window")?;
         self.widgets.window(popup, selected.is_some())?;
@@ -99,11 +146,14 @@ impl Paint<'_> {
             }
             self.button(window, c"cancel_button", Local::Merchant(None))?;
             self.choice(window, c"recall_button", &node.recall)?;
-            for (list, choice) in [(b"office_list".as_slice(), &node.collect), (b"transit_list", &node.transfer)] {
+            for (list, choice, delayed) in
+                [(b"office_list".as_slice(), &node.collect, &node.collect_delayed), (b"transit_list", &node.transfer, &node.transfer_delayed)]
+            {
                 for row in self.rows(window, list, b"envoy_item", std::iter::once(Row::Node(node.location)))? {
                     if let Some(button) = self.widgets.button(row, c"item")? {
-                        self.caption(button, &node.name)?;
+                        self.caption(button, &node.merchant_name)?;
                         self.order(button, choice)?;
+                        self.tip_full(button.0, &choice.tooltip, delayed);
                     }
                 }
             }

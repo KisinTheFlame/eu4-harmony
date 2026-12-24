@@ -151,6 +151,9 @@ const WAR_TAXES_DURATION_DEFINE: usize = 0x233f5ac;
 /// Localisation integer value kind (`+0x28 = 5`) and integer payload offset (`+0x60`).
 const LOC_VALUE_KIND: usize = 0x28;
 const LOC_INT_KIND: u32 = 5;
+const LOC_FIXED_KIND: u32 = 7;
+const LOC_FLOAT_KIND: u32 = 3;
+const LOC_VALUE_FIXED: usize = 0x50;
 const LOC_TEXT_KIND: u32 = 1;
 const LOC_VALUE_INT: usize = 0x60;
 
@@ -218,6 +221,14 @@ pub fn points() -> Vec<Point> {
         .uses(&[Country::WAR_TAXES]),
         Point::keep(0xc2069usize, "ba a9 2a 00 00", "war taxes command's members"),
         Point::keep(WAR_TAXES_MONTHLY_COST, "48 83 ec 68 48 8b 51 20 48 8d 05 01 86 91 01", "monthly war taxes cost"),
+        Point::keep(0x14b2e57usize, "f3 43 0f 10 4c 06 60", "Floating-point localisation argument").uses(&[LOC_VALUE_INT]),
+        Point::keep(0x14b2fdausize, "4b 63 7c 06 50", "Localisation value in thousandths").uses(&[LOC_VALUE_FIXED]),
+        Point::keep(0xeb531dusize, "c7 85 d0 01 00 00 03 00 00 00 f3 44 0f 11 8d 08 02 00 00", "Colony cost as a floating-point localisation value")
+            .uses(&[LOC_FLOAT_KIND as usize]),
+        Point::keep(0x1ede25usize, "48 89 5c 24 40 c7 44 24 68 07 00 00 00 8b 07 89 84 24 90 00 00 00", "Loan cost as a fixed-point localisation value")
+            .uses(&[LOC_FIXED_KIND as usize]),
+        Point::keep(0x1aa605usize, "48 89 5c 24 40 c7 44 24 68 05 00 00 00 8b 07 89 84 24 a0 00 00 00", "Whole number localisation value")
+            .uses(&[LOC_INT_KIND as usize]),
         Point::keep(
             COMPLETE_PARAGRAPH_BREAK,
             "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83 ec 40 48 8b d9",
@@ -1113,60 +1124,62 @@ pub fn format_war_taxes_tooltip(m: &Memory, actor_country: Country, monthly_cost
         game_string::written(m, |out| FORMAT_MODIFIER_BREAKDOWN.call(m, [mod_values, out, WAR_TAXES_COST_MODIFIER, &base_scale as *const i32 as usize, 0, 0]))?;
 
     let duration_years = m.i32(m.at(WAR_TAXES_DURATION_DEFINE))?;
-    let cost_line = format_war_taxes_cost_line(m, monthly_cost, duration_years, &modifier_breakdown)?;
-    delayed.extend_from_slice(&cost_line);
+    let cost_line = localized(
+        m,
+        c"WAR_TAXES_TOOLTIP_COST",
+        [(c"COST", Value::Integer(monthly_cost)), (c"VAL", Value::Integer(duration_years)), (c"MODIFIERS", Value::Text(&modifier_breakdown))],
+    )?;
+    delayed.extend_from_slice(cost_line.as_bytes());
+    if delayed.last() == Some(&b'\n') {
+        delayed.pop();
+    }
 
     Ok(WarTaxesTooltip { main: GameText::from_vec(main)?, delayed: GameText::from_vec(delayed)? })
 }
 
-fn format_war_taxes_cost_line(m: &Memory, monthly_cost: i32, duration_years: i32, modifier_breakdown: &[u8]) -> GResult<Vec<u8>> {
-    let mut slots = [[0u64; game_string::VALUE / 8]; 3];
-    let mut constructed = 0usize;
-    let setup = (|| -> GResult<()> {
-        for slot in &mut slots {
-            game_string::VALUE_NEW.call(m, [slot.as_mut_ptr() as usize])?;
+/// Preserve the kind of each substitution. The game's numeric format directives
+/// use different precision and colors for whole numbers and thousandths.
+pub(crate) enum Value<'a> {
+    Integer(i32),
+    Float(f32),
+    Fixed(i32),
+    Text(&'a [u8]),
+}
+
+pub(crate) fn localized<const N: usize>(m: &Memory, key: &std::ffi::CStr, values: [(&std::ffi::CStr, Value<'_>); N]) -> GResult<GameText> {
+    let mut args = [[0u64; game_string::VALUE / 8]; N];
+    let mut constructed = 0;
+    let result = (|| -> GResult<GameText> {
+        for (arg, (name, value)) in args.iter_mut().zip(values) {
+            let at = arg.as_mut_ptr() as usize;
+            game_string::VALUE_NEW.call(m, [at])?;
             constructed += 1;
+            arg[0] = name.as_ptr() as u64;
+            let (kind, offset, number) = match value {
+                Value::Integer(n) => (LOC_INT_KIND, LOC_VALUE_INT, n),
+                Value::Float(n) => (LOC_FLOAT_KIND, LOC_VALUE_INT, n.to_bits() as i32),
+                Value::Fixed(n) => (LOC_FIXED_KIND, LOC_VALUE_FIXED, n),
+                Value::Text(bytes) => {
+                    arg[LOC_VALUE_KIND / 8] = u64::from(LOC_TEXT_KIND);
+                    let string = at + game_string::VALUE_TEXT;
+                    if bytes.len() <= game_string::INLINE {
+                        unsafe { game_string::set_inline(string as *mut u8, bytes) };
+                    } else {
+                        game_string::append_checked(m, string, bytes)?;
+                    }
+                    continue;
+                }
+            };
+            arg[LOC_VALUE_KIND / 8] = u64::from(kind);
+            arg[offset / 8] = u64::from(number as u32);
         }
-        // Slot 0: `COST` (integer kind 5)
-        let s0 = slots[0].as_mut_ptr() as *mut u8;
-        unsafe {
-            (s0 as *mut usize).write_unaligned(c"COST".as_ptr() as usize);
-            (s0.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_INT_KIND);
-            (s0.add(LOC_VALUE_INT) as *mut i32).write_unaligned(monthly_cost);
-        }
-        // Slot 1: `VAL` (integer kind 5, define `0x233f5ac`)
-        let s1 = slots[1].as_mut_ptr() as *mut u8;
-        unsafe {
-            (s1 as *mut usize).write_unaligned(c"VAL".as_ptr() as usize);
-            (s1.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_INT_KIND);
-            (s1.add(LOC_VALUE_INT) as *mut i32).write_unaligned(duration_years);
-        }
-        // Slot 2: `MODIFIERS` (text kind 1 at `+0x30`)
-        let s2 = slots[2].as_mut_ptr() as *mut u8;
-        unsafe {
-            (s2 as *mut usize).write_unaligned(c"MODIFIERS".as_ptr() as usize);
-            (s2.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_TEXT_KIND);
-        }
-        if !modifier_breakdown.is_empty() {
-            let str_at = (slots[2].as_mut_ptr() as usize) + game_string::VALUE_TEXT;
-            if modifier_breakdown.len() <= game_string::INLINE {
-                unsafe { game_string::set_inline(str_at as *mut u8, modifier_breakdown) };
-            } else {
-                game_string::append_checked(m, str_at, modifier_breakdown)?;
-            }
-        }
-        Ok(())
+        let (_, bytes) = game_string::written(m, |out| game_string::LOCALIZE_AT.call(m, [out, key.as_ptr() as usize, args.as_mut_ptr() as usize, N]))?;
+        Ok(GameText::from_vec(bytes)?)
     })();
-
-    let localized = setup.and_then(|()| {
-        Ok(game_string::written(m, |out| game_string::LOCALIZE_AT.call(m, [out, c"WAR_TAXES_TOOLTIP_COST".as_ptr() as usize, slots.as_mut_ptr() as usize, 3]))?
-            .1)
-    });
-
-    for slot in &mut slots[..constructed] {
-        game_string::VALUE_DESTROY.call(m, [slot.as_mut_ptr() as usize])?;
+    for arg in &mut args[..constructed] {
+        game_string::VALUE_DESTROY.call(m, [arg.as_mut_ptr() as usize])?;
     }
-    localized
+    result
 }
 
 /// Evaluate state and formatted tooltips even with no country in view.
@@ -1193,6 +1206,39 @@ mod tests {
     use std::ffi::CStr;
 
     pub(crate) static ECON_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn numeric_localisation_preserves_native_kinds_offsets_and_signs() {
+        extern "C" fn unused(_: usize) -> usize {
+            0
+        }
+        extern "C" fn inspect(out: usize, _: usize, values: usize, count: usize) -> usize {
+            let mut result = Vec::new();
+            for i in 0..count {
+                let arg = values + i * game_string::VALUE;
+                let kind = unsafe { *((arg + 0x28) as *const u8) };
+                result.push(kind);
+                let number = unsafe { *((arg + if kind == 7 { 0x50 } else { 0x60 }) as *const u32) };
+                result.extend_from_slice(&number.to_le_bytes());
+            }
+            unsafe { game_string::set_inline(out as *mut u8, &result) };
+            out
+        }
+        let image = Image::new();
+        image
+            .function(game_string::DESTROY_AT.rva(), unused as *const ())
+            .function(game_string::VALUE_NEW.rva(), unused as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), inspect as *const ());
+        let bytes = localized(image.memory(), c"NUMBERS", [(c"A", Value::Integer(5)), (c"B", Value::Fixed(-1250)), (c"C", Value::Float(1.25))]).unwrap();
+        let mut expected = vec![5];
+        expected.extend_from_slice(&5i32.to_le_bytes());
+        expected.push(7);
+        expected.extend_from_slice(&(-1250i32).to_le_bytes());
+        expected.push(3);
+        expected.extend_from_slice(&1.25f32.to_le_bytes());
+        assert_eq!(bytes.as_bytes(), expected);
+    }
 
     struct ThreadRegistration {
         main: u32,
@@ -1658,7 +1704,7 @@ mod tests {
                     assert_eq!(cost, 45);
                     assert_eq!(years, 2);
                     assert_eq!(mods, b"Idea: -10%");
-                    b"45 MIL / 2y"
+                    b"45 MIL / 2y\n"
                 }
                 other => panic!("unexpected key {other}"),
             };

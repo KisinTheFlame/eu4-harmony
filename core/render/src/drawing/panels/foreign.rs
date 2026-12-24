@@ -32,7 +32,9 @@ const SUBJECTS_LOCKED: usize = 0x12eb;
 const QUERY: usize = 0xa78;
 const CAPTION: usize = 0x290;
 pub(super) fn points() -> Vec<Point> {
-    hooks::points()
+    let mut points = hooks::points();
+    points.push(Point::keep(0x101db5f, "4c 8b 81 68 01 00 00", "Trade row icon left clicks").uses(&[trade::LEFT_CLICKS]));
+    points
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Page {
@@ -96,6 +98,10 @@ enum Local {
     Interaction(Option<u32>),
 }
 impl State {
+    fn for_page(page: Page) -> Self {
+        Self { sort: if page == Page::Trade { Sort::Power } else { Sort::Name }, ..Self::default() }
+    }
+
     fn change(&mut self, action: &Local) {
         match *action {
             Local::Sort(s) => {
@@ -314,9 +320,27 @@ impl Paint<'_> {
         }
         Ok(())
     }
+    fn button_tips(&mut self, root: usize, tips: &[eu4_harmony_core_world::domain::foreign::ButtonTip]) -> Result<()> {
+        // The definition hashes are checked in tooltip::demands. Leave both
+        // halves to that lookup if the effective .gui supplies either one.
+        const MAIN_HASH: usize = 0x70;
+        const DELAYED_HASH: usize = 0x78;
+        let m = self.widgets.m;
+        for tip in tips {
+            let Some(button) = self.widgets.button(root, tip.name)? else { continue };
+            let def = m.ptr(button.0 + eu4_harmony_core_native::objects::GuiElement::DEFINITION)?;
+            if def == 0 || (m.u64(def + MAIN_HASH)? == 0 && m.u64(def + DELAYED_HASH)? == 0) {
+                self.tip(button.0, &tip.main);
+            }
+        }
+        Ok(())
+    }
     fn tip(&mut self, at: usize, t: &GameText) {
-        if at != 0 {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(t.clone(), GameText::empty()));
+        self.tip_full(at, t, &GameText::empty());
+    }
+    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
+        if at != 0 && !(main.is_empty() && delayed.is_empty()) {
+            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
         }
     }
     fn label(&self, window: usize, name: &CStr, value: impl AsRef<[u8]>) -> Result<usize> {
@@ -403,7 +427,7 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             tooltips::retire_host(d.host);
         }
         DEMANDS.remove(&page);
-        d = Display { host, viewer, owner, context: Some(lease.root()), ..Default::default() };
+        d = Display { host, viewer, owner, state: State::for_page(page), context: Some(lease.root()), ..Default::default() };
     }
     d.owner = owner;
     let current = || valid() && m.ptr(owner + panels::ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
@@ -577,6 +601,17 @@ mod tests {
         assert_ne!(demands.request(page, root, key(diplomacy(Tag(3), Tab::Actions, false))).unwrap(), old);
         assert!(demands.read(&page, &lease).is_none());
     }
+    #[test]
+    fn trade_opens_with_the_largest_power_first() {
+        let mut trade = State::for_page(Page::Trade);
+        assert_eq!(trade.sort, Sort::Power);
+        assert!(!trade.reverse);
+        trade.change(&Local::Sort(Sort::Power));
+        assert!(trade.reverse);
+        assert_eq!(State::for_page(Page::Subjects).sort, Sort::Name);
+        assert_eq!(State::for_page(Page::Diplomacy).sort, Sort::Name);
+    }
+
     #[test]
     fn local_controls_toggle_and_close_mutually_exclusive_windows() {
         let mut s = State::default();

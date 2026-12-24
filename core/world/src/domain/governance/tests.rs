@@ -14,16 +14,26 @@ fn fixed_requests_and_empty_results_have_no_dynamic_storage() {
 fn nested_list_storage_includes_text_and_the_written_command_once() {
     let order = estates::written("grant_privilege", FRA, 4, 71);
     let entry = Privilege {
-        effects: GameText::empty(),
+        name: GameText::empty(),
+        granted_tip: Tip::new(text("entry").unwrap(), GameText::empty()),
+        picker: None,
         id: 71,
         sprite: GameText::empty(),
-        name: text("entry").unwrap(),
+
         granted: false,
         action: action(true, text("reason").unwrap(), order.clone()).unwrap(),
     };
     let estate = Estate {
         id: 4,
         icon: 2,
+        slice: Slice::default(),
+        name_tip: Tip::default(),
+        share_tip: Tip::default(),
+        loyalty_tip: Tip::default(),
+        influence_tip: Tip::default(),
+        count_tip: Tip::default(),
+        modifier_tip: Tip::default(),
+        picker_subtitle: GameText::empty(),
         name: text("noble").unwrap(),
         land: text("50%").unwrap(),
         loyalty: text("41").unwrap(),
@@ -38,6 +48,14 @@ fn nested_list_storage_includes_text_and_the_written_command_once() {
         agenda: GameText::empty(),
         requirements: GameText::empty(),
         agenda_icon: None,
+        agenda_title: GameText::empty(),
+        agenda_tip: GameText::empty(),
+        picker_title: GameText::empty(),
+        manage: GameText::empty(),
+        share_tip: Tip::default(),
+        modifier_tip: Tip::default(),
+        slice: Slice::default(),
+        has_crown_range: false,
         interactions: Box::new([]),
         estates: Box::new([estate]),
     }));
@@ -46,24 +64,28 @@ fn nested_list_storage_includes_text_and_the_written_command_once() {
 
 #[test]
 fn court_storage_counts_optional_people_and_native_text_bytes() {
-    let action = Action { enabled: true, tooltip: text([0xa3]).unwrap(), command: Command::Focus { before: 3, after: 1 } };
+    let action = Action { enabled: true, tooltip: text([0xa3]).unwrap(), delayed: text("why").unwrap(), command: Command::Focus { before: 3, after: 1 } };
     let person = Person {
         name: text("Ana").unwrap(),
         age: text("30").unwrap(),
         skills: std::array::from_fn(|_| text("4").unwrap()),
         claim: GameText::empty(),
-        traits: Box::new([text("just").unwrap()]),
+        traits: Box::new([text("just").unwrap().into()]),
+        skill_tips: Default::default(),
     };
     let snapshot = Snapshot::Court(Box::new(Court {
         family: [Some(person), None, None],
         succession: std::array::from_fn(|_| action.clone()),
         confirm: text("OK").unwrap(),
         current_focus: 3,
+        purchase: GameText::empty(),
+        family_tips: Default::default(),
+        seats: std::array::from_fn(|_| Seat::empty()),
         focus: std::array::from_fn(|_| action.clone()),
         advisors: Box::new([]),
         power: std::array::from_fn(|_| GameText::empty()),
     }));
-    assert_eq!(snapshot.variable_bytes(), size_of::<Court>() + size_of::<GameText>() + 3 + 2 + 3 + 4 + 6 + 2);
+    assert_eq!(snapshot.variable_bytes(), size_of::<Court>() + size_of::<Tip>() + 3 + 2 + 3 + 4 + 6 * 4 + 2);
 }
 
 #[test]

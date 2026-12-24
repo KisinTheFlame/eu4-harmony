@@ -24,6 +24,7 @@ impl Paint<'_> {
         Ok(())
     }
     pub(super) fn subjects(&mut self, root: usize, s: &Subjects) -> Result<()> {
+        self.button_tips(root, &s.buttons)?;
         for (name, sort) in [
             (c"sort_subjects_button", Sort::Kind),
             (c"sort_name_button", Sort::Name),

@@ -58,6 +58,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subjects {
+    pub buttons: Box<[super::ButtonTip]>,
     pub focus: Box<[Focus]>,
     pub entries: Box<[Subject]>,
     pub selected: Option<Tag>,
@@ -107,7 +108,8 @@ pub struct Interaction {
 }
 impl Subjects {
     pub(super) fn bytes(&self) -> usize {
-        rows(&self.focus, |f| len(&f.button) + f.choice.bytes())
+        rows(&self.buttons, |t| len(&t.main))
+            + rows(&self.focus, |f| len(&f.button) + f.choice.bytes())
             + rows(&self.entries, |s| {
                 len(&s.name)
                     + len(&s.kind)
@@ -316,7 +318,21 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option
             tribute = tributes(m, ctx, tag, c)?;
         }
     }
-    Ok(Subjects { focus: focus.into(), entries: entries.into(), selected, interactions: interactions.into(), tribute: tribute.into() })
+    let buttons = super::button_tips(
+        m,
+        &[
+            (c"sort_subjects_button", "SUBJECT_SORT_TYPE"),
+            (c"sort_name_button", "SUBJECT_SORT_NAME"),
+            (c"sort_income_button", "SUBJECT_SORT_INCOME"),
+            (c"sort_tariff_button", "SUBJECT_SORT_EFFICIENCY"),
+            (c"sort_bonus_button", "SUBJECT_SORT_BONUS"),
+            (c"sort_liberty_desire_button", "SUBJECT_SORT_BREAK"),
+            (c"sort_armysize_button", "SUBJECT_SORT_ARMY"),
+            (c"sort_tradepower_button", "SUBJECT_SORT_TRADE"),
+            (c"sort_relation_button", "SUBJECT_SORT_OPINION"),
+        ],
+    )?;
+    Ok(Subjects { buttons, focus: focus.into(), entries: entries.into(), selected, interactions: interactions.into(), tribute: tribute.into() })
 }
 
 fn kind_name(m: &Memory, button: &GameText, subject: &GameText) -> GResult<GameText> {

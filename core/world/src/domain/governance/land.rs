@@ -1,9 +1,80 @@
 use super::{estates as e, *};
-use crate::{conditions, domain::CheckedCall, modifiers, thousandths};
-use eu4_harmony_core_native::containers;
+use crate::{
+    conditions,
+    domain::{dialogs::hover::topbar, CheckedCall},
+    economy::{localized, Value},
+    modifiers,
+};
+use eu4_harmony_core_native::{
+    containers,
+    objects::{campaign::functions::SCOPE_COPY, world::scope, RouteOptions},
+    points::GameFunction,
+};
 
-const PRIVILEGE_SPRITE: usize = 0x38;
+values! {
+    Estate {
+        name: GameText,
+        name_tip: Tip,
+        land: GameText,
+        share_tip: Tip,
+        loyalty: GameText,
+        loyalty_tip: Tip,
+        influence: GameText,
+        influence_tip: Tip,
+        effects: Box<[GameText]>,
+        modifier_tip: Tip,
+        count: GameText,
+        count_tip: Tip,
+        picker_subtitle: GameText,
+        privileges: Box<[Privilege]>,
+    }
+    id: usize,
+    icon: i32,
+    slice: Slice,
+}
+values! {
+    Estates {
+        crown: GameText,
+        share_tip: Tip,
+        effects: Box<[GameText]>,
+        modifier_tip: Tip,
+        manage: GameText,
+        picker_title: GameText,
+        agenda: GameText,
+        agenda_title: GameText,
+        agenda_tip: GameText,
+        requirements: GameText,
+        interactions: Box<[Interaction]>,
+        estates: Box<[Estate]>,
+    }
+    agenda_icon: Option<i32>,
+    slice: Slice,
+    has_crown_range: bool,
+}
+
 const ICON: usize = 0x34;
+const COLOR_ID: usize = 0x500;
+const COLOR: usize = 0x508;
+const FLAG: usize = 0x518;
+const CROWN_ID: usize = 0x165;
+const LAND_MODIFIERS: usize = 0x2d8;
+const LAND_INFLUENCE: usize = 0x8c;
+const DESCRIBE_SCALED: usize = 0x58;
+const SET_SIZE: usize = 0xc0;
+const COPY_SET: GameFunction<2> = GameFunction::at(0x1af790);
+const SCALE_SET: GameFunction<2> = GameFunction::at(0x8ea920);
+const DESTROY_SET: GameFunction<1> = GameFunction::at(0x94370);
+const NAME: GameFunction<3> = GameFunction::at(0x7247d0);
+const DETAILS: GameFunction<3> = GameFunction::at(0x724bb0);
+const INFLUENCE: GameFunction<2> = GameFunction::at(0x718190);
+const LOYALTY: GameFunction<2> = GameFunction::at(0x7179b0);
+const MAX_PRIVILEGES: GameFunction<3> = GameFunction::at(0x71e9b0);
+const AGENDA: GameFunction<3> = GameFunction::at(0x727710);
+// R8 is the acting tag, retained from the caller's country lookup.
+const INTERACTION: GameFunction<3> = GameFunction::at(0x7279f0);
+static SHARE: CheckedCall<2> = CheckedCall::direct(0xf24e80, "e8 bb ec 7d 00", "exact estate land share");
+static LOYALTY_TEXT: CheckedCall<2> = CheckedCall::direct(0xf2b30c, "e8 9f 17 7f ff", "estate loyalty percentage");
+static INFLUENCE_TEXT: CheckedCall<3> = CheckedCall::direct(0xf2b2b5, "e8 26 15 7f ff", "estate influence percentage");
 
 const RANGE: usize = 0x1b8;
 const START: usize = 0x38;
@@ -15,10 +86,7 @@ const LOYAL: usize = 0x38;
 const NEUTRAL: usize = 0x118;
 const DISLOYAL: usize = 0x1f8;
 static INFLUENCE_SCALE: CheckedCall<4> = CheckedCall::direct(0xf2b3c0, "e8 4b c5 7e ff", "estate modifier influence scale");
-// The picker formats benefits and penalties against a copy of the
-// country scope. Do not execute the separate on-grant/on-revoke effects.
-static PRIVILEGE_MODIFIERS: CheckedCall<5> = CheckedCall::direct(0x1096214, "e8 e7 4a 69 ff", "privilege modifiers for the picker");
-static DESCRIPTION: CheckedCall<6> = CheckedCall::direct(0xf2934b, "e8 20 d9 9b ff", "format one crown land modifier");
+pub(super) static DESCRIPTION: CheckedCall<6> = CheckedCall::direct(0xf2934b, "e8 20 d9 9b ff", "format one crown land modifier");
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xf28b5b, "8b 52 34", "estate icon frame").uses(&[ICON]),
@@ -33,8 +101,26 @@ pub(super) fn points() -> Vec<Point> {
         ]),
         INFLUENCE_SCALE.point(),
         DESCRIPTION.point(),
-        PRIVILEGE_MODIFIERS.point(),
-        Point::keep(0xf25d7f, "48 83 c2 38 ff 90 b0 02 00 00", "estate privilege sprite").uses(&[PRIVILEGE_SPRITE]),
+        SHARE.point(),
+        LOYALTY_TEXT.point(),
+        INFLUENCE_TEXT.point(),
+        Point::keep(0xf28359, "44 8b 81 00 05 00 00 44 0f b6 89 18 05 00 00", "estate pie color and flag").uses(&[COLOR_ID, FLAG]),
+        Point::keep(0xf28388, "0f 10 81 08 05 00 00", "estate pie RGBA").uses(&[COLOR]),
+        Point::keep(0xf28475, "c7 44 24 48 65 01 00 00", "crown land pie color").uses(&[CROWN_ID]),
+        Point::keep(0xf2506b, "48 8d 93 d8 02 00 00", "estate ownership modifier set").uses(&[LAND_MODIFIERS]),
+        Point::keep(0xf25144, "8b 98 8c 00 00 00", "influence from land").uses(&[LAND_INFLUENCE]),
+        Point::keep(0xf25293, "ff 50 58", "describe scaled estate modifiers").uses(&[DESCRIBE_SCALED]),
+        Point::keep(0xf25085, "4c 8d b6 c0 00 00 00", "end of the base modifier set").uses(&[SET_SIZE]),
+        Point::keep(COPY_SET, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 c7 41 08", "copy a modifier set"),
+        Point::keep(SCALE_SET, "48 89 5c 24 08 48 89 7c 24 10 80 79 10 00 48 8b", "scale modifier amounts"),
+        Point::keep(DESTROY_SET, "40 53 48 83 ec 20 48 8b d9 48 81 c1 a8 00 00 00", "destroy a modifier set"),
+        Point::keep(NAME, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 48", "estate name"),
+        Point::keep(DETAILS, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55", "estate description"),
+        Point::keep(INFLUENCE, "48 8b c4 48 89 58 10 48 89 48 08 55 56 57 41 54", "estate influence tooltip"),
+        Point::keep(LOYALTY, "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56", "estate loyalty tooltip"),
+        Point::keep(MAX_PRIVILEGES, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "estate privilege limit"),
+        Point::keep(AGENDA, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 90 00", "active agenda and expiry"),
+        Point::keep(INTERACTION, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "crown land interaction results"),
     ]
 }
 fn effects(m: &Memory, set: usize, scale: i32) -> GResult<Box<[GameText]>> {
@@ -50,60 +136,119 @@ fn effects(m: &Memory, set: usize, scale: i32) -> GResult<Box<[GameText]>> {
     }
     Ok(result.into_boxed_slice())
 }
-fn crown_effects(m: &Memory, share: i32) -> GResult<Box<[GameText]>> {
+fn crown_set(m: &Memory, share: i32) -> GResult<Option<usize>> {
     let db = e::CROWN_LAND.call(m, [])?;
     let first = m.ptr(db + containers::ARRAY_DATA)?;
     for i in 0..containers::bounded(m.i32(db + containers::ARRAY_COUNT)?, e::MOST)? {
         let at = first + i * RANGE;
         if (m.i32(at + START)?..m.i32(at + END)?).contains(&share) {
-            return effects(m, at + MODIFIERS, 1000);
+            return Ok(Some(at + MODIFIERS));
         }
     }
-    Ok(Box::new([]))
+    Ok(None)
 }
 
-fn percent(value: i32) -> GResult<GameText> {
-    text(format!("{:.1}%", thousandths(value)))
+// The ownership and loyalty sets share the same description method. Scale
+// an owned copy first, as the game rounds each modifier before formatting.
+fn scaled(m: &Memory, set: usize, scale: i32, tag: Tag) -> GResult<GameText> {
+    let mut copy = [0u64; SET_SIZE / 8];
+    let at = copy.as_mut_ptr() as usize;
+    COPY_SET.call(m, [at, set])?;
+    let result = game_string::written(m, |out| {
+        SCALE_SET.call(m, [at, (&raw const scale) as usize])?;
+        let unit = 1000i32;
+        m.call(m.vslot(at, DESCRIBE_SCALED)?, &[at, out, 0, 0, 0, tag.0 as usize, 0, (&raw const unit) as usize])
+    });
+    DESTROY_SET.call(m, [at])?;
+    text(result?.1)
+}
+
+fn ownership(m: &Memory, summary: &[u8]) -> GResult<GameText> {
+    loc(m, c"ESTATE_OWNERSHIP_MOD", &[(c"MOD", summary)])
+}
+
+fn exact_percent(m: &Memory, land: i32) -> GResult<Vec<u8>> {
+    let (_, mut result) = game_string::written(m, |out| SHARE.target().call(m, [out, (&raw const land) as usize]))?;
+    result.push(b'%');
+    Ok(result)
+}
+
+fn share_label(m: &Memory, land: i32) -> GResult<GameText> {
+    localized(m, c"DEV_SHARE_VAL", [(c"VAL", Value::Fixed(land))])
+}
+
+fn share_tip(m: &Memory, tag: Tag, def: usize, entry: usize, name: &GameText, land: i32) -> GResult<Tip> {
+    let main = loc(m, c"ESTATE_CONTROLS", &[(c"ESTATE", name.as_bytes()), (c"PERCENT", &exact_percent(m, land)?)])?;
+    let influence =
+        localized(m, c"ESTATE_OWNERSHIP_INFLUENCE", [(c"ESTATE", Value::Text(name.as_bytes())), (c"VALUE", Value::Fixed(m.i32(entry + LAND_INFLUENCE)?))])?;
+    let summary = scaled(m, def + LAND_MODIFIERS, land / 100, tag)?;
+    let detail = ownership(m, summary.as_bytes())?;
+    Ok(Tip::new(main, text([influence.as_bytes(), detail.as_bytes()].concat())?))
+}
+
+fn slice(m: &Memory, def: usize, land: i32) -> GResult<Slice> {
+    let mut color = [0u32; 4];
+    for (index, channel) in color.iter_mut().enumerate() {
+        *channel = m.u32(def + COLOR + index * size_of::<u32>())?;
+    }
+    Ok(Slice { weight: land / 1000, id: m.i32(def + COLOR_ID)?, color, flag: m.u8(def + FLAG)? })
+}
+
+fn meter(m: &Memory, entry: usize, write: GameFunction<2>) -> GResult<Tip> {
+    let (main, delayed) = topbar::with_tooltip_aggregate(m, |out| write.call(m, [entry, out]).map(|_| ()))?;
+    Ok(Tip::new(text(main)?, text(delayed)?))
+}
+
+fn interactions(m: &Memory, c: &Ctx) -> GResult<Box<[Interaction]>> {
+    let mut interactions = Vec::new();
+    for (index, at) in e::interactions(m)?.into_iter().enumerate() {
+        let key = game_string::key(m, at + e::INTERACTION_KEY)?;
+        let name = local(m, &key)?;
+        let (_, results) = game_string::written(m, |out| INTERACTION.call(m, [at, out, c.player.0 as usize]))?;
+        // The eligibility check appends its reasons to this same string.
+        let (can, main) = game_string::written(m, |out| {
+            game_string::append_checked(m, out, &[b"\xa7Y", name.as_bytes(), b"\xa7!\n", &results, b"\n"].concat())?;
+            e::CAN_INTERACT.call(m, [c.country.addr(), at, out])
+        })?;
+        let action = action(can as u8 != 0, text(main)?, e::written_interaction(c.player, index))?;
+        interactions.push(Interaction { name, action, sprite: text(format!("GFX_{key}"))?, template: GameText::empty(), bar: None })
+    }
+    Ok(interactions.into_boxed_slice())
+}
+
+// Formatting the agenda resets the scope's cursors. Copy the inline scope
+// and leave the GUI's separate province highlighting on the main thread.
+fn agenda_tip(m: &Memory, active: usize) -> GResult<GameText> {
+    let mut copy = [0u64; (e::ACTIVE_SCOPE + scope::SIZE) / 8];
+    for offset in [e::ACTIVE_DEFINITION, e::ACTIVE_EXPIRES, e::ACTIVE_ESTATE] {
+        copy[offset / 8] = m.u64(active + offset)?;
+    }
+    let at = copy.as_mut_ptr() as usize;
+    SCOPE_COPY.call(m, [at + e::ACTIVE_SCOPE, active + e::ACTIVE_SCOPE])?;
+    let result = game_string::written(m, |out| AGENDA.call(m, [at, out, 1]));
+    conditions::SCOPE_DESTROY.call(m, [at + e::ACTIVE_SCOPE])?;
+    text(result?.1)
 }
 
 pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
     let mut estates = Vec::new();
-    let tag = c.player.0;
+    let tag = c.player.0 as usize;
+    let no_country = Tag(RouteOptions::NO_TAG);
     let mut remaining = 100_000i32;
     for entry in e::entries(m, c.country)? {
         let def = entry.estate(m)?;
         let id = e::estate_index(m, def)?;
-        let name = local(m, &game_string::key(m, def + e::ESTATE_KEY)?)?;
+        let name = text(game_string::written(m, |out| NAME.call(m, [(&raw const def) as usize, out, tag]))?.1)?;
+        let details = text(game_string::written(m, |out| DETAILS.call(m, [(&raw const def) as usize, out, tag]))?.1)?;
         let granted = entry.granted().ptr_values(m, e::MOST)?;
-        let mut privileges = Vec::new();
-        for at in containers::array(m, def + e::ESTATE_PRIVILEGES, e::MOST)? {
-            let has = granted.contains(&at);
-            if !has && !conditions::holds(m, at + e::IS_VALID, c.player, 0)? {
-                continue;
-            }
-            let index = e::privilege_index(m, at)?;
-            let key = CString::new(game_string::key(m, at + e::PRIVILEGE_KEY)?).map_err(|_| "invalid privilege key".to_string())?;
-            let label = text(game_string::localized_with(m, key.as_ptr() as usize, &[(c"ESTATE_NAME", name.as_bytes())])?)?;
-            let cmd = e::written(if has { "revoke_privilege" } else { "grant_privilege" }, c.player, id, index);
-            let mut scope = conditions::Scope::new(m, c.player, 0)?;
-            let (_, summary) = game_string::written(m, |out| PRIVILEGE_MODIFIERS.target().call(m, [at, out, scope.address(), entry.addr(), 0]))?;
-            let effects = text(summary)?;
-            let description = lines(&[label.as_bytes(), effects.as_bytes()])?;
-            let action = check(
-                m,
-                |out| {
-                    if has {
-                        e::CAN_REVOKE.call(m, [entry.addr(), tag as usize, at, 0, out])
-                    } else {
-                        e::CAN_GRANT.call(m, [entry.addr(), (&raw const tag) as usize, at, out])
-                    }
-                },
-                &description,
-                cmd,
-            )?;
-            let sprite = text(game_string::read(m, at + PRIVILEGE_SPRITE)?)?;
-            privileges.push(Privilege { id: index, sprite, effects, name: label, granted: has, action });
-        }
+        let privileges = privileges::capture(m, c, entry, &name, id, &granted)?;
+        let (limit, delayed) = game_string::written(m, |out| MAX_PRIVILEGES.call(m, [entry.addr(), tag, out]))?;
+        let count = localized(m, c"PRIVILEGES_COUNT", [(c"NUM", Value::Integer(granted.len() as i32)), (c"MAX", Value::Integer(limit as i32))])?;
+        let count_main = localized(
+            m,
+            c"PRIVILEGES_COUNT_DESC",
+            [(c"ESTATE", Value::Text(name.as_bytes())), (c"NUM", Value::Integer(granted.len() as i32)), (c"MAX", Value::Integer(limit as i32))],
+        )?;
         let land = entry.land(m)?;
         remaining = remaining.saturating_sub(land);
         let loyalty = entry.loyalty(m)?;
@@ -119,26 +264,28 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
         INFLUENCE_SCALE.target().call(m, [entry.addr(), (&raw mut scale) as usize, modifiers::values(m, c.country.addr())?, (&raw const zero) as usize])?;
         estates.push(Estate {
             effects: effects(m, def + offset, scale)?,
+            modifier_tip: scaled(m, def + offset, scale, no_country)?.into(),
             id,
             icon: m.i32(def + ICON)?,
+            slice: slice(m, def, land)?,
+            name_tip: Tip::new(name.clone(), details),
+            share_tip: share_tip(m, c.player, def, entry.addr(), &name, land)?,
+            picker_subtitle: loc(m, c"PRIVILEGE_PICKER_SUB_TITLE", &[(c"ESTATE", name.as_bytes())])?,
             name,
-            loyalty: percent(loyalty)?,
-            land: percent(land)?,
-            influence: percent(e::influence(m, c.country, entry)?)?,
-            count: text(granted.len().to_string())?,
-            privileges: privileges.into_boxed_slice(),
+            loyalty: text(game_string::written(m, |out| LOYALTY_TEXT.target().call(m, [entry.addr(), out]))?.1)?,
+            loyalty_tip: meter(m, entry.addr(), LOYALTY)?,
+            land: share_label(m, land)?,
+            influence: text(game_string::written(m, |out| INFLUENCE_TEXT.target().call(m, [entry.addr(), out, tag]))?.1)?,
+            influence_tip: meter(m, entry.addr(), INFLUENCE)?,
+            count,
+            count_tip: Tip::new(count_main, text(delayed)?),
+            privileges,
         });
-    }
-    let mut interactions = Vec::new();
-    for (index, at) in e::interactions(m)?.into_iter().enumerate() {
-        let key = game_string::key(m, at + e::INTERACTION_KEY)?;
-        let name = local(m, &key)?;
-        let action = check(m, |out| e::CAN_INTERACT.call(m, [c.country.addr(), at, out]), &name, e::written_interaction(c.player, index))?;
-        interactions.push(Interaction { name, action, sprite: text(format!("GFX_{key}"))?, template: GameText::empty(), bar: None })
     }
     let active = m.ptr(c.country.addr() + e::ACTIVE_AGENDA)?;
     let mut requirements = GameText::empty();
     let mut agenda_icon = None;
+    let mut agenda_hover = GameText::empty();
     let agenda = if active == 0 {
         GameText::empty()
     } else {
@@ -148,17 +295,68 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
             return Err("missing active agenda definition or estate".to_string().into());
         }
         agenda_icon = Some(m.i32(estate + ICON)?);
+        agenda_hover = agenda_tip(m, active)?;
         let mut scope = conditions::Scope::copy(m, active + e::ACTIVE_SCOPE)?;
         requirements = text(scope.formatted_lines(def + e::AGENDA_REQUIREMENTS)?)?;
         local(m, &game_string::key(m, def + e::AGENDA_KEY)?)?
     };
+    let set = crown_set(m, remaining)?;
+    let main = loc(m, c"CROWN_CONTROLS", &[(c"PERCENT", &exact_percent(m, remaining)?)])?;
+    let delayed;
+    let summary;
+    let effects: Box<[GameText]> = if let Some(set) = set {
+        delayed = ownership(m, &topbar::describe(m, set, c.player)?)?;
+        summary = text(topbar::describe(m, set, no_country)?)?;
+        effects(m, set, 1000)?
+    } else {
+        delayed = GameText::empty();
+        summary = local(m, "CROWN_LAND_NO_EFFECT_TOOLTIP")?;
+        Box::new([local(m, "CROWN_LAND_NO_EFFECT")?])
+    };
     Ok(Estates {
-        effects: crown_effects(m, remaining)?,
-        crown: percent(remaining)?,
+        effects,
+        has_crown_range: set.is_some(),
+        modifier_tip: Tip::new(summary, local(m, "CROWN_LAND_LEVEL_DESC")?),
+        crown: share_label(m, remaining)?,
+        share_tip: Tip::new(main, delayed),
+        slice: Slice { weight: remaining / 1000, id: CROWN_ID as i32, color: [1f32.to_bits(); 4], flag: 1 },
+        manage: local(m, "MANAGE_ESTATE_PRIVILEGES")?,
+        picker_title: local(m, "PRIVILEGE_PICKER_TITLE")?,
         agenda,
+        agenda_title: local(m, "AGENDA_EXPLANATION_TOOLTIP")?,
+        agenda_tip: agenda_hover,
         agenda_icon,
         requirements,
-        interactions: interactions.into_boxed_slice(),
+        interactions: interactions(m, c)?,
         estates: estates.into_boxed_slice(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn pie_weights_truncate_but_the_share_tooltip_keeps_thousandths() {
+        extern "C" fn number(out: usize, value: &i32) -> usize {
+            if *value == 25_227 {
+                unsafe { game_string::set_inline(out as *mut u8, b"25.227") };
+            }
+            out
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image.function(SHARE.target().rva(), number as *const ()).function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let def = Object::new(FLAG + 1).i32(COLOR_ID, 10).u8(FLAG, 1);
+        let rgba = [0.25f32, 0.5, 0.75, 1.0].map(f32::to_bits);
+        for (n, channel) in rgba.iter().enumerate() {
+            def.set(COLOR + n * 4, &channel.to_le_bytes());
+        }
+        let share = 25_227;
+        assert_eq!(slice(image.memory(), def.at(), share).unwrap(), Slice { weight: 25, id: 10, color: rgba, flag: 1 });
+        assert_eq!(exact_percent(image.memory(), share).unwrap(), b"25.227%");
+    }
 }

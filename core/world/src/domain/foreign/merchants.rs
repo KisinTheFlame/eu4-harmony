@@ -164,12 +164,16 @@ pub fn present(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<Present>> {
 /// The merchant the trade view sends for a mission in the node: the one the
 /// player has there, whose mission then changes, or else a free one.
 pub fn merchant(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<i32>> {
+    selected(m, ctx, node)?.map(|envoy| Ok(m.i32(envoy + ENVOY_ID)?)).transpose()
+}
+
+pub(super) fn selected(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<usize>> {
     if let Some((envoy, _)) = sent(m, ctx, node)? {
-        return Ok(Some(m.i32(envoy + ENVOY_ID)?));
+        return Ok(Some(envoy));
     }
     for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {
         if envoys::free(m, envoy)? {
-            return Ok(Some(m.i32(envoy + ENVOY_ID)?));
+            return Ok(Some(envoy));
         }
     }
     Ok(None)

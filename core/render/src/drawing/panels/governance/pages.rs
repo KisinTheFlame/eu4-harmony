@@ -11,7 +11,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-fn indices(n: usize) -> Vec<usize> {
+pub(super) fn indices(n: usize) -> Vec<usize> {
     (0..n).collect()
 }
 pub(super) fn culture_frame(status: i32) -> Option<i32> {
@@ -22,140 +22,26 @@ pub(super) fn culture_frame(status: i32) -> Option<i32> {
         _ => None,
     }
 }
-fn field(name: &str) -> Result<CString> {
+pub(super) fn field(name: &str) -> Result<CString> {
     CString::new(name).map_err(|_| "invalid control name".into())
 }
 impl View<'_> {
-    fn effects(&mut self, root: usize, prefix: &str, values: &[GameText]) -> Result<()> {
-        for i in 1..=99 {
-            let desc = field(&format!("{prefix}modifier_desc_{i}"))?;
-            let icon = field(&format!("{prefix}modifier_icon_{i}"))?;
-            let Some(l) = self.widgets.label(root, &desc)? else { break };
-            let value = values.get(i - 1);
-            self.widgets.visible(l.0, value.is_some())?;
-            if let Some(t) = value {
-                self.widgets.text(l, t.as_bytes())?;
-                self.tip(l.0, t);
-            }
-            if let Some(icon) = self.widgets.icon(root, &icon)? {
-                self.widgets.visible(icon.0, value.is_some())?;
-                if let Some(t) = value {
-                    self.tip(icon.0, t)
-                }
-            }
-        }
-        Ok(())
-    }
-    fn interaction(&mut self, row: usize, key: &CStr, item: &data::Interaction) -> Result<()> {
+    pub(super) fn interaction(&mut self, row: usize, key: &CStr, item: &data::Interaction) -> Result<()> {
         self.button(row, key, Some(&item.action))?;
         self.button_sprite(row, key, item.sprite.as_bytes())
     }
-    fn button_sprite(&self, row: usize, key: &CStr, name: &[u8]) -> Result<()> {
+    pub(super) fn button_sprite(&self, row: usize, key: &CStr, name: &[u8]) -> Result<()> {
         if let Some(b) = self.widgets.button(row, key)? {
             self.sprite(b.0, name)?;
         }
         Ok(())
     }
-    fn sprite(&self, object: usize, name: &[u8]) -> Result<()> {
+    pub(super) fn sprite(&self, object: usize, name: &[u8]) -> Result<()> {
         if !name.is_empty() {
             game_string::with_string(self.widgets.m, name, |at| self.widgets.set(object, SET_GOVERNANCE_SPRITE, &[object, at]))?;
         }
         Ok(())
     }
-    pub(super) fn court(&mut self, root: usize, c: &data::Court) -> Result<()> {
-        let empty = GameText::empty();
-        // These two heir buttons occupy the same position. Keep the
-        // confirmation bound to the displayed ruler and heir.
-        for (i, key) in [c"abdicate_ruler_button", c"disinherit_button", c"assign_heir_button"].into_iter().enumerate() {
-            let action = &c.succession[i];
-            let data::Command::Succession(subject) = action.command else { return Err("missing court subject".into()) };
-            let visible = i == 0 || (i == 1) == c.family[1].is_some();
-            if !visible || !action.enabled {
-                self.button(root, key, visible.then_some(action))?;
-            } else if self.state.pending == Some(subject) {
-                self.button(root, key, Some(action))?;
-                if let Some(b) = self.widgets.button(root, key)? {
-                    self.tip(b.0, &c.confirm)
-                }
-            } else if let Some(b) = self.widgets.button(root, key)? {
-                self.widgets.visible(b.0, true)?;
-                self.local(root, key, Local::Confirm(subject), &action.tooltip)?;
-            }
-        }
-        for key in [c"extend_regency_button", c"support_heir_button"] {
-            self.button(root, key, None)?;
-        }
-        for (i, member) in c.family.iter().enumerate() {
-            let p = member.as_ref();
-            let prefix = ["monarch", "monarch_heir", "monarch_queen"][i];
-            self.label(root, [c"monarch_title", c"monarch_heir_name", c"monarch_queen_name"][i], p.map_or(&empty, |p| &p.name))?;
-            self.label(root, [c"monarch_ruler_age", c"monarch_heir_age", c"monarch_queen_age"][i], p.map_or(&empty, |p| &p.age))?;
-            if i == 1 {
-                self.label(root, c"monarch_heir_claim", p.map_or(&empty, |p| &p.claim))?
-            }
-            for (skill, key) in ["adm", "dip", "mil"].iter().enumerate() {
-                let value = p.map_or(&empty, |p| &p.skills[skill]);
-                self.label(root, &field(&format!("{prefix}_{key}_value"))?, value)?;
-                self.icon(root, &field(&format!("{prefix}_{key}_icon"))?, p.map(|_| 1), value)?;
-            }
-            let traits = p.map_or(&[][..], |p| &*p.traits);
-            let list = format!("monarch_{}_personality_list", ["ruler", "heir", "queen"][i]);
-            let rows = self.list(root, list.as_bytes(), b"countrycourtview_personalityitem", &indices(traits.len()))?;
-            for (row, t) in rows.into_iter().zip(traits) {
-                self.icon(row, c"personality_icon", Some(1), t)?;
-                self.icon(row, c"no_personality_icon", None, &empty)?;
-                self.icon(row, c"no_personality_overlay", None, &empty)?;
-            }
-        }
-        for (i, name) in [c"national_focus_ADM", c"national_focus_DIP", c"national_focus_MIL"].into_iter().enumerate() {
-            self.button(root, name, Some(&c.focus[i]))?;
-            if let Some(b) = self.widgets.button(root, name)? {
-                self.widgets.button_frame(b, if i as i32 == c.current_focus { 2 } else { 1 })?
-            }
-        }
-        let slots = self.list(root, b"abilities_listbox", b"countrycourtview_abilitylistitem", &[0, 1, 2])?;
-        for (seat, row) in slots.into_iter().enumerate() {
-            let a = c.advisors.iter().find(|a| a.seat == seat && a.hire.is_none());
-            self.label(row, c"advisor_name", a.map_or(&empty, |v| &v.name))?;
-            self.label(row, c"advisor_ability_skill", a.map_or(&empty, |v| &v.skill))?;
-            self.label(row, c"advisor_cost", a.map_or(&empty, |v| &v.salary))?;
-            self.label(row, c"power", &c.power[seat])?;
-            self.label(row, c"ability_skill", c.family[0].as_ref().map_or(&empty, |p| &p.skills[seat]))?;
-            self.button(row, c"advisor_sack", a.and_then(|v| v.fire.as_ref()))?;
-            self.button(row, c"advisor_promote", a.and_then(|v| v.promote.as_ref()))?;
-            self.button_sprite(row, c"advisor_button", a.map_or(&b"GFX_advisor_noAdvisorType"[..], |a| a.sprite.as_bytes()))?;
-            self.local(row, c"advisor_button", Local::Toggle(Menu::Pool(seat)), a.map_or(&empty, |v| &v.title))?;
-        }
-        let pool = self.widgets.subwindow(root, b"court_select")?;
-        self.widgets.window(pool, matches!(self.state.menu, Menu::Pool(_)))?;
-        if let Menu::Pool(seat) = self.state.menu {
-            if pool == 0 {
-                return Ok(());
-            }
-            self.local(pool, c"back_button", Local::Toggle(Menu::Closed), &empty)?;
-            let offers: Vec<_> = c.advisors.iter().filter(|a| a.seat == seat && a.hire.is_some()).collect();
-            if let Some(label) = self.widgets.label(pool, c"no_advisors_label")? {
-                self.widgets.visible(label.0, offers.is_empty())?
-            }
-            let keys: Vec<_> = offers.iter().map(|a| a.id as usize).collect();
-            let rows = self.list(pool, b"court_select_slider", b"advisor_selection_entry", &keys)?;
-            for (row, a) in rows.into_iter().zip(offers) {
-                for (field, value) in
-                    [(c"name", &a.name), (c"title", &a.title), (c"skill_value", &a.skill), (c"value", &a.salary), (c"purchase_cost", &a.price)]
-                {
-                    self.label(row, field, value)?
-                }
-                for (i, icon) in [c"skill_icon_ADM", c"skill_icon_DIP", c"skill_icon_MIL"].into_iter().enumerate() {
-                    self.icon(row, icon, (i == seat).then_some(1), &a.title)?
-                }
-                self.button_sprite(row, c"advisor_button", a.sprite.as_bytes())?;
-                self.button(row, c"advisor_button", a.hire.as_ref())?;
-                self.button(row, c"dismiss_button", a.fire.as_ref())?;
-            }
-        }
-        Ok(())
-    }
-
     fn cultures(&mut self, root: usize, c: &data::Government) -> Result<()> {
         let ordinary = self.widgets.subwindow(root, b"cultures_window")?;
         let assimilated = self.widgets.subwindow(root, b"assimilated_cultures_window")?;
@@ -182,15 +68,20 @@ impl View<'_> {
                 (format!("{prefix}_sort_dev_btn"), Column::Development),
                 (status.to_owned(), Column::Status),
             ] {
-                self.local(window, &field(&button)?, Local::Sort(index, col), &GameText::empty())?;
+                let tip = match col {
+                    Column::Name => &c.sort_name,
+                    Column::Development => &c.sort_development,
+                    Column::Status => &c.sort_group,
+                };
+                self.local(window, &field(&button)?, Local::Sort(index, col), tip)?;
             }
             let sorted = self.state.sort[index].sorted(values);
             let keys: Vec<_> = sorted.iter().map(|v| v.id as usize).collect();
             let rows = self.list(window, name.as_bytes(), template.as_bytes(), &keys)?;
             for (row, v) in rows.into_iter().zip(sorted) {
-                self.label(row, c"name", &v.name)?;
-                self.label(row, c"dev", &v.dev)?;
-                self.icon(row, c"acceptance_level_icon", culture_frame(v.status), &v.name)?;
+                self.label_pair(row, c"name", &v.name, &v.name_tip)?;
+                self.label_pair(row, c"dev", &v.dev, &v.dev_tip)?;
+                self.icon_pair(row, c"acceptance_level_icon", culture_frame(v.status), &v.status_tip)?;
                 if !c.assimilation {
                     self.button(row, c"select_button", v.primary.as_ref())?;
                     self.button(row, c"promote_button", v.promote.as_ref())?;
@@ -222,17 +113,23 @@ impl View<'_> {
                 self.icon(root, &field(&format!("{prefix}{key}_icon"))?, (mode == c.zeal).then_some(1), value)?;
             }
         }
-        self.local(root, c"government_change", Local::Toggle(Menu::Reforms), &c.progress)?;
-        self.local(root, c"modifier_view_button", Local::Toggle(Menu::Modifiers), &c.modifier_summary)?;
+        self.local_pair(root, c"government_change", Local::Toggle(Menu::Reforms), &c.change)?;
+        self.local(root, c"modifier_view_button", Local::Toggle(Menu::Modifiers), &GameText::empty())?;
         self.cultures(root, c)?;
         let modifiers = self.widgets.subwindow(root, b"modifier_view")?;
         self.widgets.window(modifiers, self.state.menu == Menu::Modifiers)?;
         if modifiers != 0 && self.state.menu == Menu::Modifiers {
+            self.label(modifiers, c"description", &c.modifier_description)?;
             self.local(modifiers, c"back_button", Local::Toggle(Menu::Closed), &GameText::empty())?;
             let rows = self.list(modifiers, b"modifier_listbox", b"gov_view_modifierviewitem", &indices(c.modifiers.len()))?;
             for (row, v) in rows.into_iter().zip(&c.modifiers) {
-                self.label(row, c"modifier_text", &v.text)?;
-                self.icon(row, c"modifier_icon", Some(1), &v.text)?
+                self.tip_pair(row, &v.tip);
+                self.label_pair(row, c"modifier_text", &v.text, &v.tip)?;
+                if let Some(icon) = self.widgets.icon(row, c"modifier_icon")? {
+                    let path = [b"gfx/interface/ideas_EU4/".as_slice(), v.key.as_bytes(), b".dds"].concat();
+                    panels::development::icons::texture(&self.widgets, icon.0, &path)?;
+                    self.tip_pair(icon.0, &v.tip);
+                }
             }
         }
         let chooser = self.widgets.m.ptr(page + REFORM)?;
@@ -262,7 +159,7 @@ impl View<'_> {
                         self.button_sprite(row, c"reform_button", item.sprite.as_bytes())?;
                         if let Some(icon) = self.widgets.icon(row, c"reform_icon")? {
                             self.sprite(icon.0, item.sprite.as_bytes())?;
-                            self.tip(icon.0, &item.action.tooltip)
+                            self.tip_full(icon.0, &item.action.tooltip, &item.action.delayed)
                         }
                         self.button(row, c"reform_button", Some(&item.action))?;
                         if let Some(b) = self.widgets.button(row, c"reform_button")? {
@@ -291,77 +188,6 @@ impl View<'_> {
                         }
                     }
                 }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn estates(&mut self, idler: usize, page: usize, root: usize, c: &data::Estates) -> Result<()> {
-        self.label(root, c"crownland_title", &c.crown)?;
-        self.effects(root, "crown_land_", &c.effects)?;
-        let expanded = self.state.menu == Menu::Agenda && c.agenda_icon.is_some();
-        self.label(root, c"agenda_effects", if expanded { &c.requirements } else { &c.agenda })?;
-        self.icon(root, c"agenda_icon", c.agenda_icon, &c.agenda)?;
-        if let Some(b) = self.widgets.button(root, c"agenda_state")? {
-            self.widgets.visible(b.0, c.agenda_icon.is_some())?;
-            if c.agenda_icon.is_some() {
-                self.local(root, c"agenda_state", Local::Toggle(Menu::Agenda), if expanded { &c.agenda } else { &c.requirements })?;
-            }
-        }
-        let grid = self.special(root, b"crown_land_interactions", false)?;
-        let buttons = self.windows(grid, false, b"crown_land_interaction_item", c.interactions.len())?;
-        for (row, item) in buttons.into_iter().zip(&c.interactions) {
-            self.interaction(row, c"interaction_button", item)?
-        }
-        let shares = self.windows(self.widgets.m.ptr(page + rows::SHARE_GRID)?, false, b"estate_dev_share_item", c.estates.len() + 1)?;
-        for (i, row) in shares.into_iter().enumerate() {
-            let item = c.estates.get(i);
-            self.label(row, c"dev_share_text", item.map_or(&c.crown, |v| &v.land))?;
-            self.icon(row, c"estate_icon", Some(item.map_or(1, |v| v.icon)), item.map_or(&c.crown, |v| &v.name))?;
-        }
-        let estates = self.windows(self.widgets.m.ptr(page + rows::ESTATE_GRID)?, false, b"estate_item", c.estates.len())?;
-        for (row, item) in estates.into_iter().zip(&c.estates) {
-            self.label(row, c"name", &item.name)?;
-            self.icon(row, c"icon", Some(item.icon), &item.land)?;
-            self.label(row, c"loyalty", &item.loyalty)?;
-            self.label(row, c"influence", &item.influence)?;
-            self.effects(row, "", &item.effects)?;
-            let granted: Vec<_> = item.privileges.iter().filter(|p| p.granted).collect();
-            self.label(row, c"privileges_count", &item.count)?;
-            let keys: Vec<_> = granted.iter().map(|p| p.id).chain([usize::MAX]).collect();
-            let slots = self.nested(row, b"privileges_list", b"estate_privilege_item", &keys)?;
-            for (i, slot) in slots.into_iter().enumerate() {
-                if let Some(p) = granted.get(i) {
-                    self.button_sprite(slot, c"privilege_button", p.sprite.as_bytes())?;
-                }
-                for button in [c"privilege_button", c"privilege_frame_button"] {
-                    if let Some(p) = granted.get(i) {
-                        self.button(slot, button, Some(&p.action))?
-                    } else {
-                        self.local(slot, button, Local::Toggle(Menu::Privileges(item.id)), &item.name)?
-                    }
-                }
-            }
-        }
-        let picker = self.widgets.m.ptr(idler + PICKER)?;
-        if picker == 0 {
-            return Ok(());
-        }
-        let window = self.widgets.m.ptr(picker + PICKER_ROOT)?;
-        let selected = c.estates.iter().find(|e| self.state.menu == Menu::Privileges(e.id));
-        self.external(window, selected.is_some())?;
-        if let Some(estate) = selected.filter(|_| window != 0) {
-            self.label(window, c"header_label", &estate.name)?;
-            self.local(window, c"close_button", Local::Toggle(Menu::Closed), &estate.name)?;
-            let available: Vec<_> = estate.privileges.iter().filter(|p| !p.granted).collect();
-            let keys: Vec<_> = available.iter().map(|p| p.id).collect();
-            let rows = self.list(window, b"privileges_listbox", b"estate_privilege_entry", &keys)?;
-            for (row, p) in rows.into_iter().zip(available) {
-                self.label(row, c"title", &p.name)?;
-                self.label(row, c"effects", &p.effects)?;
-                self.button_sprite(row, c"privilege_button", p.sprite.as_bytes())?;
-                self.button(row, c"privilege_button", Some(&p.action))?;
-                self.button(row, c"privilege_frame_button", Some(&p.action))?;
             }
         }
         Ok(())

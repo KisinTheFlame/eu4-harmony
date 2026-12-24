@@ -84,8 +84,12 @@ pub fn points() -> Vec<Point> {
 /// The reforms the player has, in the order the game keeps them.
 pub fn adopted(m: &Memory, government: usize) -> GResult<Vec<usize>> {
     let stack = government + STACK;
-    let (map, size, first, count) =
-        (m.ptr(stack + STACK_MAP)?, m.u64(stack + STACK_MAP_SIZE)? as usize, m.u64(stack + STACK_FIRST)? as usize, m.u64(stack + STACK_COUNT)? as usize);
+    let count = m.u64(stack + STACK_COUNT)? as usize;
+    // A government awaiting its first reform can have an unallocated deque.
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let (map, size, first) = (m.ptr(stack + STACK_MAP)?, m.u64(stack + STACK_MAP_SIZE)? as usize, m.u64(stack + STACK_FIRST)? as usize);
     if count > MOST || !size.is_power_of_two() {
         return Err("an unexpected reform stack".to_string().into());
     }

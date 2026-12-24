@@ -5,7 +5,7 @@ use crate::drawing::{
     panels::dialogs::loans::{BANK, BORROWER, COUNTRY, EXPIRY, ID, POINTER},
 };
 use eu4_harmony_core_native::objects::{
-    campaign::functions::COUNTRY_NAME,
+    campaign::{functions::COUNTRY_NAME, LOAN_INFLATION},
     gui::functions::{ADD_MONTHS, SET_FIRST_SHIELD, SET_SECOND_SHIELD},
     Country, Loan,
 };
@@ -19,7 +19,6 @@ pub(super) const TITLE: GameFunction<2> = GameFunction::at(0x10a0a70);
 pub(super) const BODY: GameFunction<2> = GameFunction::at(0x10a0b40);
 pub(super) const AGREE: GameFunction<3> = GameFunction::at(0x10a29e0);
 pub(super) const DECLINE: GameFunction<3> = GameFunction::at(0x10a2a80);
-const INFLATION: usize = 0x233e178;
 const KIND: usize = 0x28;
 const NUMBER: usize = 0x60;
 const SIZE: usize = 0x258;
@@ -44,7 +43,7 @@ fn description(m: &Memory, loan: Loan, country: bool, lender: Tag) -> Result<Vec
         let ptr = COUNTRY_NAME.call(m, [&lender.0 as *const u64 as usize, 0, 0, 0])?;
         (c"REPAYCOUNTRY_DESC", c"COUNTRY", game_string::read(m, ptr)?)
     } else {
-        (c"REPAYBANKLOAN_DESC", c"INF", inflation(m.i32(m.at(INFLATION))?).into_bytes())
+        (c"REPAYBANKLOAN_DESC", c"INF", inflation(m.i32(m.at(LOAN_INFLATION))?).into_bytes())
     };
     let interest = loan.interest(m)?;
     // Native localisation distinguishes whole ducats (5) and interest (7).
@@ -155,7 +154,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x11bd098, "49 8b 56 20", "Loan shield").uses(&[Loan::LENDER]),
         Point::keep(0x11bc769, "41 8b 5f 28", "Loan rate").uses(&[Loan::INTEREST]),
         Point::keep(0x11bc830, "41 8b 7f 2c", "Loan amount").uses(&[Loan::AMOUNT]),
-        Point::keep(0x11bc785, "8b 0d ed 19 18 01", "Bank loan inflation").uses(&[INFLATION]),
+        Point::keep(0x11bc785, "8b 0d ed 19 18 01", "Bank loan inflation").uses(&[LOAN_INFLATION]),
         Point::keep(0x14b2e2a, "43 8b 4c 06 28", "Localisation argument kind").uses(&[KIND]),
         Point::keep(0x14b2ed6, "43 8b 44 06 60", "Localisation numeric argument").uses(&[NUMBER]),
         Point::keep(0x11bc85a, "48 8d 05 ff 82 a8 00 48 89 45 a0 c7 45 c8 05 00 00 00 89 7d 00", "Whole ducat argument").uses(&[5]),

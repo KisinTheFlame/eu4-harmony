@@ -331,6 +331,7 @@ pub mod grid {
     pub const CLEAR: GameFunction<1> = GameFunction::at(0xf4cfb0);
 }
 pub mod overlapping {
+    pub const FORMAT: usize = 0x2c0;
     pub const ADD: usize = 0x260;
     pub const CLEAR: usize = 0x278;
     pub const ENTRIES: usize = 0xf0;
@@ -973,6 +974,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x115c58c, "48 8b b8 60 02 00 00", "Attach overlapping element").uses(&[overlapping::ADD]),
         Point::keep(0x163d7b4, "48 8b 81 f0 00 00 00 48 81 c1 f0 00 00 00 ff 50 58 48 8b 18", "Overlapping entry signal").uses(&[overlapping::ENTRIES]),
         Point::keep(0x163d801, "48 8b 43 10", "Next overlapping entry").uses(&[overlapping::NEXT]),
+        Point::method(classes::OVERLAPPING_BOX, overlapping::FORMAT, 0x163d060, "Position overlapping elements"),
         Point::method(classes::OVERLAPPING_BOX, overlapping::ADD, 0x163d9e0, "Add a window holder"),
         Point::method(classes::OVERLAPPING_BOX, overlapping::CLEAR, 0x163d790, "Delete overlapping window holders"),
         Point::keep(0xfc4bb2, "ff 90 e8 00 00 00", "Find overlapping elements by name").uses(&[GuiWindow::FIND_OVERLAPPING_BOX]),

@@ -1,7 +1,11 @@
 //! Projection of the selected country page. Native callbacks can run
 //! while the vector is being constructed, so only the outer pass projects.
+mod court;
 mod hooks;
+mod land;
 mod pages;
+mod pie;
+mod privileges;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -33,6 +37,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
     p.extend(rows::points());
     p.extend(pages::points());
+    p.extend(pie::points());
     p
 }
 
@@ -126,9 +131,11 @@ struct Display {
     children: BTreeMap<usize, usize>,
     templates: BTreeMap<usize, Vec<GameText>>,
     external: Option<usize>,
+    pie: Option<pie::Chart>,
 }
 impl Display {
     fn hide(&mut self, m: &Memory, live: bool) {
+        self.clear_pie();
         self.buttons.clear();
         self.state.menu = Menu::Closed;
         self.state.pending = None;
@@ -183,27 +190,46 @@ struct View<'a> {
     host: HostWindowId,
     viewer: Tag,
     state: State,
+    sequence: panels::PublicationSeq,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     old: BTreeMap<DisplayedObjectId, Binding>,
     display: &'a mut Display,
 }
 impl View<'_> {
     fn tip(&mut self, at: usize, t: &GameText) {
-        self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(t.clone(), GameText::empty()));
+        self.tip_full(at, t, &GameText::empty())
+    }
+    fn tip_pair(&mut self, at: usize, t: &data::Tip) {
+        self.tip_full(at, &t.main, &t.delayed)
+    }
+    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
+        if at == 0 || (main.is_empty() && delayed.is_empty()) {
+            return;
+        }
+        self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
     }
     fn label(&mut self, root: usize, name: &CStr, t: &GameText) -> Result<()> {
         if let Some(field) = self.widgets.label(root, name)? {
             self.widgets.text(field, t.as_bytes())?;
-            self.tip(field.0, t)
+        }
+        Ok(())
+    }
+    fn label_pair(&mut self, root: usize, name: &CStr, t: &GameText, tip: &data::Tip) -> Result<()> {
+        if let Some(field) = self.widgets.label(root, name)? {
+            self.widgets.text(field, t.as_bytes())?;
+            self.tip_pair(field.0, tip)
         }
         Ok(())
     }
     fn icon(&mut self, root: usize, name: &CStr, frame: Option<i32>, tip: &GameText) -> Result<()> {
+        self.icon_pair(root, name, frame, &tip.clone().into())
+    }
+    fn icon_pair(&mut self, root: usize, name: &CStr, frame: Option<i32>, tip: &data::Tip) -> Result<()> {
         if let Some(icon) = self.widgets.icon(root, name)? {
             self.widgets.visible(icon.0, frame.is_some())?;
             if let Some(frame) = frame {
                 self.widgets.frame(FrameTarget::Icon(icon), frame)?;
-                self.tip(icon.0, tip)
+                self.tip_pair(icon.0, tip)
             }
         }
         Ok(())
@@ -242,10 +268,13 @@ impl View<'_> {
         Ok(())
     }
     fn local(&mut self, root: usize, name: &CStr, local: Local, tip: &GameText) -> Result<()> {
+        self.local_pair(root, name, local, &tip.clone().into())
+    }
+    fn local_pair(&mut self, root: usize, name: &CStr, local: Local, tip: &data::Tip) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
             self.bind(button.0, Intent::Local(local))?;
             self.widgets.enabled(button, true)?;
-            self.tip(button.0, tip)
+            self.tip_pair(button.0, tip)
         }
         Ok(())
     }
@@ -254,7 +283,7 @@ impl View<'_> {
             self.widgets.visible(button.0, action.is_some())?;
             if let Some(action) = action {
                 self.bind(button.0, Intent::Order(action.command.clone()))?;
-                self.tip(button.0, &action.tooltip);
+                self.tip_full(button.0, &action.tooltip, &action.delayed);
                 self.widgets.enabled(button, action.enabled)?;
             }
         }
@@ -269,6 +298,9 @@ impl View<'_> {
     }
     fn external(&mut self, window: usize, open: bool) -> Result<()> {
         self.widgets.window(window, open)?;
+        if open && window != 0 {
+            self.widgets.set(window, GuiWindow::RAISE_NODE, &[window])?;
+        }
         self.display.external = (open && window != 0).then_some(window);
         Ok(())
     }
@@ -359,6 +391,7 @@ fn project(
     let host = HostWindowId::from_addr(root);
     display.owner = Some((host, context));
     DEMANDS.request(host, context, key(q)).map_err(|_| "governance demand refused")?;
+    display.clear_pie();
     let Some(ResolvedDemand::Governance(snapshot)) = DEMANDS.read(&host, lease) else {
         display.buttons.clear();
         tooltips::retire_host(host);
@@ -373,6 +406,7 @@ fn project(
         tips: BTreeMap::new(),
         old: std::mem::take(&mut display.buttons),
         state: display.state,
+        sequence: lease.sequence(),
         display,
     };
     match snapshot.as_ref() {
@@ -412,6 +446,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
             let mut d = previous.unwrap_or_default();
             if let Err(error) = project(m, idler, lease, valid, &mut d, selection, viewer) {
                 log_once!("drawing: governance projection failed: {error}");
+                d.clear_pie();
                 d.buttons.clear();
                 tooltips::retire_host(HostWindowId::from_addr(selection.root));
                 success = false;

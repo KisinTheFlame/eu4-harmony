@@ -4,6 +4,9 @@
 //! (docs/research/: provinces.md, armies.md, routes.md, defeat.md, time.md,
 //! questions-and-offers.md).
 
+/// Inflation per bank loan, in thousandths.
+pub const LOAN_INFLATION: usize = 0x233e178;
+
 /// Globals, by RVA.
 pub mod globals {
     /// The world, the campaign's state. It is not null in the main menu

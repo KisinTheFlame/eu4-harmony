@@ -116,6 +116,18 @@ impl Choice {
     }
 }
 
+/// The country pages supply these localized lines when a button has no
+/// tooltip in its definition. Shortcuts belong to the control itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonTip {
+    pub name: &'static std::ffi::CStr,
+    pub main: GameText,
+}
+
+fn button_tips(m: &Memory, keys: &[(&'static std::ffi::CStr, &str)]) -> GResult<Box<[ButtonTip]>> {
+    keys.iter().map(|&(name, key)| Ok(ButtonTip { name, main: text(eu4_harmony_core_native::game_string::unformatted(m, key)?)? })).collect()
+}
+
 fn text(raw: impl AsRef<[u8]>) -> GResult<GameText> {
     GameText::from_bytes(raw).map_err(|_| "foreign page text too long".to_string().into())
 }
@@ -203,6 +215,7 @@ mod tests {
     fn nested_arrays_commands_and_native_text_are_charged_once() {
         let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()) };
         let subject = Subjects {
+            buttons: Box::new([]),
             selected: Some(ENG),
             focus: Box::new([]),
             entries: Box::new([]),
@@ -219,6 +232,8 @@ mod tests {
     fn trade_counts_empty_labels_and_the_promote_order() {
         let empty = GameText::empty;
         let trade = Trade {
+            tips: Default::default(),
+            promote_delayed: text("base").unwrap(),
             inland: empty(),
             efficiency: empty(),
             range: empty(),
@@ -232,7 +247,7 @@ mod tests {
             nodes: Box::new([]),
             promote: Choice { tooltip: text("cost").unwrap(), command: Some(Command::new(FRA, None, "promote".into()).unwrap()) },
         };
-        assert_eq!(Snapshot::Trade(Box::new(trade)).variable_bytes(), size_of::<Trade>() + 4 + 4 + 7);
+        assert_eq!(Snapshot::Trade(Box::new(trade)).variable_bytes(), size_of::<Trade>() + 4 + 4 + 7 + 4);
     }
 
     #[test]

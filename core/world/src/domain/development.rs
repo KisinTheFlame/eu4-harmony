@@ -1,5 +1,10 @@
 //! Country page reads. Native handles never enter the publication.
 mod budget;
+pub use budget::Hovers;
+pub(in crate::domain) use budget::DEVELOPMENT;
+mod ledger;
+mod maintenance;
+pub use super::Tip;
 mod effects;
 mod unlocks;
 pub use effects::{Benefit, Effect};
@@ -54,12 +59,13 @@ impl Query {
 pub enum Snapshot {
     Empty,
     Economy(Box<Budget>),
-    Technology(Research),
+    Technology(Box<Research>),
     Ideas(Box<Ideas>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
+    pub delayed: GameText,
     pub enabled: bool,
     pub tooltip: GameText,
     pub command: Command,
@@ -70,7 +76,9 @@ pub struct Amount {
     pub secondary: GameText,
     pub name: GameText,
     pub value: GameText,
-    pub tooltip: GameText,
+    pub slider_tip: Tip,
+    pub tooltip: Tip,
+    pub secondary_tooltip: Tip,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,18 +94,16 @@ pub struct Budget {
     pub inflation: GameText,
     pub inflation_history: Vec<i32>,
     pub inflation_trend: i32,
-    pub inflation_tooltip: GameText,
-    pub inflation_delayed: GameText,
+    pub hovers: Hovers,
     pub development: GameText,
     pub autonomy: GameText,
-    pub development_info: GameText,
-    pub confirm: GameText,
     pub mercantilism: GameText,
     pub take: Offer,
     pub debase: Offer,
     pub debase_all: Offer,
     pub reduce: Offer,
     pub bankrupt: Offer,
+    pub repay: GameText,
     pub repay_all: Offer,
     pub loans: Vec<Loan>,
 }
@@ -118,18 +124,27 @@ pub struct LoanId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Research {
+    pub innovation_tip: Tip,
+    pub show_institutions: GameText,
+    pub spread_tip: GameText,
+    pub embrace_cost_tip: GameText,
     pub spread: GameText,
     pub embrace_cost: GameText,
     pub group: GameText,
     pub penalty: GameText,
     pub totals: Vec<Benefit>,
-    pub units: Vec<GameText>,
+    pub units: Vec<unlocks::CurrentUnit>,
     pub innovation: Option<GameText>,
     pub tables: Vec<Table>,
     pub institutions: Vec<Institution>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
+    pub history: effects::History,
+    pub time_icon_tip: Tip,
+    pub time_value_tip: Tip,
+    pub current_tip: GameText,
+    pub progress_tip: GameText,
     pub index: i32,
     pub key: String,
     pub name: GameText,
@@ -153,6 +168,9 @@ pub struct Requirement {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Institution {
+    pub tab_tip: GameText,
+    pub desc: GameText,
+    pub share_tip: Tip,
     pub origin: Option<crate::domain::ProvinceId>,
     pub origin_name: GameText,
     pub when: GameText,
@@ -176,7 +194,8 @@ pub struct Slot {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ideas {
-    pub confirm: GameText,
+    pub progress_tip: GameText,
+    pub national_tip: Tip,
     pub national: Option<Group>,
     pub groups: Vec<Group>,
     pub choices: Vec<Group>,
@@ -185,6 +204,10 @@ pub struct Ideas {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
+    pub progress: i32,
+    pub progress_tip: GameText,
+    pub category_tip: Tip,
+    pub bonus_tip: Tip,
     pub count: GameText,
     pub power_icon: GameText,
     pub sprite: GameText,
@@ -202,6 +225,7 @@ pub struct Group {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Idea {
+    pub delayed: GameText,
     pub texture: GameText,
     pub index: u32,
     pub name: GameText,
@@ -232,6 +256,7 @@ fn bytes(items: &[&GameText]) -> usize {
 }
 fn offer(o: &Offer) -> usize {
     o.tooltip.byte_len()
+        + o.delayed.byte_len()
         + match &o.command {
             Command::Written(t) => t.byte_len(),
             _ => 0,
@@ -239,8 +264,11 @@ fn offer(o: &Offer) -> usize {
 }
 fn group(g: &Group) -> usize {
     bytes(&[&g.count, &g.power_icon, &g.name, &g.cost, &g.bonus, &g.traditions, &g.sprite, &g.bonus_icon, &g.tradition_icons[0], &g.tradition_icons[1]])
+        + g.progress_tip.byte_len()
+        + g.category_tip.bytes()
+        + g.bonus_tip.bytes()
         + g.action.as_ref().map_or(0, offer)
-        + sum(&g.ideas, |i| bytes(&[&i.name, &i.tooltip, &i.texture]) + i.buy.as_ref().map_or(0, offer))
+        + sum(&g.ideas, |i| bytes(&[&i.name, &i.tooltip, &i.delayed, &i.texture]) + i.buy.as_ref().map_or(0, offer))
 }
 fn benefit(b: &Benefit) -> usize {
     bytes(&[&b.value, &b.tooltip])
@@ -250,7 +278,7 @@ impl Snapshot {
         match self {
             Self::Empty => 0,
             Self::Economy(b) => {
-                let amount = |a: &Amount| bytes(&[&a.name, &a.value, &a.secondary, &a.tooltip]);
+                let amount = |a: &Amount| bytes(&[&a.name, &a.value, &a.secondary]) + a.tooltip.bytes() + a.secondary_tooltip.bytes() + a.slider_tip.bytes();
                 size_of::<Budget>()
                     + sum(&b.income, amount)
                     + sum(&b.expenses, amount)
@@ -263,14 +291,12 @@ impl Snapshot {
                         &b.inflation,
                         &b.development,
                         &b.autonomy,
-                        &b.development_info,
-                        &b.confirm,
                         &b.war_exhaustion,
                         &b.mercantilism,
+                        &b.repay,
                     ])
                     + b.inflation_history.capacity() * size_of::<i32>()
-                    + b.inflation_tooltip.byte_len()
-                    + b.inflation_delayed.byte_len()
+                    + b.hovers.bytes()
                     + offer(&b.take)
                     + offer(&b.debase)
                     + offer(&b.debase_all)
@@ -280,24 +306,34 @@ impl Snapshot {
                     + sum(&b.loans, |l| bytes(&[&l.lender, &l.amount, &l.expiry]) + offer(&l.pay))
             }
             Self::Technology(t) => {
-                bytes(&[&t.group, &t.penalty, &t.spread, &t.embrace_cost])
+                size_of::<Research>()
+                    + t.innovation_tip.bytes()
+                    + bytes(&[&t.group, &t.penalty, &t.spread, &t.embrace_cost, &t.show_institutions, &t.spread_tip, &t.embrace_cost_tip])
                     + t.innovation.as_ref().map_or(0, GameText::byte_len)
                     + sum(&t.totals, benefit)
-                    + sum(&t.units, GameText::byte_len)
+                    + sum(&t.units, |u| u.name.byte_len() + u.tooltip.bytes())
                     + sum(&t.tables, |r| {
                         r.key.capacity()
-                            + bytes(&[&r.name, &r.level, &r.next, &r.cost, &r.time])
+                            + bytes(&[&r.name, &r.level, &r.next, &r.cost, &r.time, &r.current_tip, &r.progress_tip])
+                            + r.history.variable_bytes()
+                            + r.time_icon_tip.bytes()
+                            + r.time_value_tip.bytes()
                             + sum(&r.benefits, benefit)
                             + sum(&r.units, GameText::byte_len)
-                            + sum(&r.buildings, |b| bytes(&[&b.name, &b.sprite]))
+                            + sum(&r.buildings, |b| bytes(&[&b.tooltip, &b.sprite]))
                             + sum(&r.requirements, |i| bytes(&[&i.sprite, &i.tooltip]))
                             + r.research.as_ref().map_or(0, offer)
                     })
-                    + sum(&t.institutions, |i| bytes(&[&i.name, &i.share, &i.cost, &i.origin_name, &i.sprite, &i.when, &i.date]) + offer(&i.embrace))
+                    + sum(&t.institutions, |i| {
+                        bytes(&[&i.name, &i.share, &i.cost, &i.origin_name, &i.sprite, &i.when, &i.date, &i.tab_tip, &i.desc])
+                            + i.share_tip.bytes()
+                            + offer(&i.embrace)
+                    })
             }
             Self::Ideas(i) => {
                 size_of::<Ideas>()
-                    + i.confirm.byte_len()
+                    + i.progress_tip.byte_len()
+                    + i.national_tip.bytes()
                     + sum(&i.slots, |s| bytes(&[&s.label, &s.tooltip]))
                     + i.national.as_ref().map_or(0, group)
                     + sum(&i.groups, group)
@@ -315,6 +351,9 @@ pub fn points() -> Vec<Point> {
         institutions::points(),
         ideas::points(),
         budget::points(),
+        ledger::points(),
+        maintenance::points(),
+        vec![Point::keep(0x10168a2, "ff 50 58", "Describe a country effect").uses(&[DESCRIBE_EFFECT])],
         effects::points(),
         unlocks::points(),
         research::points(),
@@ -323,6 +362,26 @@ pub fn points() -> Vec<Point> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+const DESCRIBE_EFFECT: usize = 0x58;
+
+// Each description owns a fresh country scope. The native formatter consumes
+// the prefix and clears temporary event targets before returning.
+fn effect_lines(m: &Memory, actor: Tag, effect: usize) -> GResult<GameText> {
+    let mut scope = crate::conditions::Scope::new(m, actor, 0)?;
+    let method = m.vslot(effect, DESCRIBE_EFFECT)?;
+    let mut prefix = game_string::empty();
+    let (_, lines) = game_string::written(m, |out| m.call(method, &[effect, out, scope.address(), 1, prefix.as_mut_ptr() as usize, 0, 0]))?;
+    text(lines)
+}
+
+fn effect_tip(m: &Memory, actor: Tag, effect: usize, key: &CStr) -> GResult<GameText> {
+    let lines = effect_lines(m, actor, effect)?;
+    if lines.is_empty() {
+        return Ok(GameText::empty());
+    }
+    format_text(m, key, &[(c"EFFECT", lines.as_bytes())])
 }
 
 fn text(value: impl AsRef<[u8]>) -> GResult<GameText> {
@@ -348,8 +407,8 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match *query {
         Query::Empty => Ok(Snapshot::Empty),
         Query::Economy { preview } => Ok(Snapshot::Economy(Box::new(budget::capture(m, ctx, country, actor, preview)?))),
-        Query::Technology => Ok(Snapshot::Technology(research::capture(m, ctx, country, actor)?)),
-        Query::Ideas { picker } => Ok(Snapshot::Ideas(Box::new(groups::capture(m, country, actor, picker)?))),
+        Query::Technology => Ok(Snapshot::Technology(Box::new(research::capture(m, ctx, country, actor)?))),
+        Query::Ideas { picker } => Ok(Snapshot::Ideas(Box::new(groups::capture(m, ctx, country, actor, picker)?))),
     }
 }
 
@@ -380,7 +439,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     let mut key = None;
     match *command {
         Command::Debase(n) => {
-            if !budget::may_debase(m, country, n).ok()? {
+            if !budget::may_debase(m, ctx, country, n).ok()? {
                 return None;
             }
         }
@@ -431,7 +490,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
             }
         }
         Command::TakeLoan => {
-            if economy::MAY_TAKE_LOAN.call(m, [country.addr(), 0]).ok()? & 255 == 0 || economy::RUIN_BLOCKED.call(m, [country.addr()]).ok()? & 255 != 0 {
+            if economy::MAY_TAKE_LOAN.call(m, [country.addr(), 0]).ok()? & 255 == 0 || economy::ruin_blocked(m, ctx, country).ok()? {
                 return None;
             }
         }

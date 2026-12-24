@@ -10,10 +10,14 @@ use eu4_harmony_core_native::{
     layout::NativeObject,
     memory::Memory,
     objects::{campaign::functions, diplomacy::classes, AcceptanceFactor, DiplomaticAction, StructVec, Technology},
-    points::Point,
+    points::{GameFunction, Point},
 };
 use std::{collections::HashSet, ffi::CString};
 
+const TECH_TYPE: GameFunction<2> = GameFunction::at(0xa491f0);
+const COUNTRY_TITLE: GameFunction<3> = GameFunction::at(0x3bf150);
+static GREAT_POWERS_ENABLED: CheckedCall<0> = CheckedCall::direct(0xf11436, "e8 a5 81 21 ff", "Show Great Power rank on the shield");
+static GREAT_POWER_RANK: CheckedCall<4> = CheckedCall::direct(0xf1145a, "e8 51 e4 8b ff", "Diplomacy shield Great Power rank");
 const VITAL_LIST: usize = 0x13c0;
 const INTEREST_LIST: usize = 0x1378;
 const EXCHANGE: u32 = 0x3bd3;
@@ -32,6 +36,9 @@ const GOVERNMENT_RANK: usize = 0x2860;
 const IMPROVE: usize = 0x94;
 const REPUTATION: usize = 0x85;
 const SLOTS: usize = 0x9f;
+const OPINION_CHECK_PLAYER: usize = 0x7480;
+const OPINION_PLAYER_ACTIVE: usize = 0x7484;
+static OPINION_LINES: CheckedCall<4> = CheckedCall::direct(0x38389f, "e8 0c 01 00 00", "Count and describe opinion before any correction");
 static NEIGHBOR: CheckedCall<2> = CheckedCall::direct(0xefc5d4, "e8 07 cd 22 ff", "opinion neighbor filter");
 const CATEGORY: usize = 0xa0;
 const PLAYERS: usize = 0xa50;
@@ -45,6 +52,13 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xefb523, "48 81 c2 c0 13 00 00", "viewer vital provinces").uses(&[VITAL_LIST]),
         Point::keep(0xefb557, "48 8b 9b 78 13 00 00", "viewer interests filtered by ownership").uses(&[INTEREST_LIST]),
+        Point::keep(TECH_TYPE, "40 53 48 83 ec 20 48 8b d9 85 d2 74 63 83 ea 01", "Localized technology category"),
+        Point::keep(COUNTRY_TITLE, "48 89 5c 24 18 48 89 54 24 10 55 56 57 48 8d 6c", "Country title on the diplomacy shield"),
+        GREAT_POWERS_ENABLED.point(),
+        GREAT_POWER_RANK.point(),
+        OPINION_LINES.point(),
+        Point::keep(0x383881, "80 b8 80 74 00 00 00 74 0d 80 b8 84 74 00 00 00 0f 84 da 00 00 00", "When opinion uses just the stored score")
+            .uses(&[OPINION_CHECK_PLAYER, OPINION_PLAYER_ACTIVE]),
         NEIGHBOR.point(),
         SCORE.point(),
         Point::keep(0xeebd14, "44 89 45 40 44 89 5d 44", "one press of the favors for trust button").uses(&[FAVORS_COST, TRUST_GAIN]),
@@ -82,6 +96,10 @@ pub struct Interest {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diplomacy {
+    pub buttons: Box<[super::ButtonTip]>,
+    pub shield: GameText,
+    pub show_opinions: GameText,
+    pub tech_tips: [GameText; 3],
     pub interests: Box<[Interest]>,
     pub feedback: Box<[Feedback]>,
     pub target: Tag,
@@ -122,11 +140,22 @@ pub struct OpinionValue {
     pub tooltip: GameText,
 }
 impl OpinionValue {
-    fn new(source: &GameText, target: &GameText, score: i16) -> GResult<Self> {
+    fn read(m: &Memory, source: Country, target: Tag, describe: bool) -> GResult<Self> {
+        let score = opinion(m, source, target)?;
+        Self::with_score(m, source, target, score, describe)
+    }
+
+    fn with_score(m: &Memory, source: Country, target: Tag, score: i16, describe: bool) -> GResult<Self> {
         let mut label = if score > 0 { b"\xa7G+".to_vec() } else { b"\xa7R".to_vec() };
         label.extend_from_slice(score.to_string().as_bytes());
         label.extend_from_slice(b"\xa7!");
-        let tooltip = text([source.as_bytes(), b" -> ", target.as_bytes(), b" ", &label].concat())?;
+        // The outer query posts a correction when the live count differs from
+        // the displayed score. Only its inner formatter belongs in a read.
+        let tooltip = if describe {
+            text(game_string::written(m, |out| OPINION_LINES.target().call(m, [source.addr(), target.0 as usize, out, 0]))?.1)?
+        } else {
+            GameText::empty()
+        };
         Ok(Self { score, label: text(label)?, tooltip })
     }
     fn bytes(&self) -> usize {
@@ -158,9 +187,13 @@ pub struct Action {
 }
 impl Diplomacy {
     pub(super) fn bytes(&self) -> usize {
-        rows(&self.interests, |i| len(&i.name))
+        rows(&self.buttons, |t| len(&t.main))
+            + rows(&self.interests, |i| len(&i.name))
             + rows(&self.feedback, |f| f.choice.bytes())
             + len(&self.name)
+            + len(&self.shield)
+            + len(&self.show_opinions)
+            + self.tech_tips.iter().map(len).sum::<usize>()
             + len(&self.reputation)
             + len(&self.improve)
             + len(&self.slots)
@@ -194,6 +227,23 @@ pub(super) fn name(m: &Memory, c: Country) -> GResult<GameText> {
     let at = functions::COUNTRY_NAME.call(m, [c.addr() + Country::TAG, 0, 0, 0])?;
     text(game_string::read(m, at)?)
 }
+fn shield(m: &Memory, ctx: &Ctx, c: Country, target: Tag) -> GResult<GameText> {
+    let (_, mut title) = game_string::written(m, |out| COUNTRY_TITLE.call(m, [c.addr(), out, 0]))?;
+    if GREAT_POWERS_ENABLED.target().call(m, [])? as u8 != 0 {
+        let powers = m.ptr(ctx.world.addr() + crate::domain::mechanics::POWERS)?;
+        if powers != 0 {
+            title.push(b'\n');
+            title.extend(game_string::written(m, |out| GREAT_POWER_RANK.target().call(m, [powers, out, target.0 as usize, 0]))?.1);
+        }
+    }
+    text(title)
+}
+
+fn tech_tip(m: &Memory, kind: usize, level: &GameText) -> GResult<GameText> {
+    let (_, category) = game_string::written(m, |out| TECH_TYPE.call(m, [out, kind]))?;
+    text(game_string::localized_with(m, c"CV_DIPLOMACY_TECH_LEVEL".as_ptr() as usize, &[(c"NAME", &category), (c"LEVEL", level.as_bytes())])?)
+}
+
 fn access(m: &Memory, c: Country, tag: Tag) -> GResult<bool> {
     if functions::COUNTRY_ACCESS.call(m, [c.addr(), tag.0 as usize, 1, 0, 0])? as u8 != 0 {
         return Ok(true);
@@ -321,7 +371,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         hostile.insert(Tag(m.u64(extra + i * 8)?).index());
     }
     let target_name = name(m, c)?;
-    let viewer_name = name(m, ctx.country)?;
+    let describe = m.u8(ctx.world.addr() + OPINION_CHECK_PLAYER)? == 0 || m.u8(ctx.world.addr() + OPINION_PLAYER_ACTIVE)? != 0;
     let mut opinions = Vec::new();
     let base = ctx.world.countries(m)?;
     let count = ctx.world.countries_count(m)? as usize;
@@ -344,8 +394,8 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         let other_name = name(m, other)?;
         opinions.push(Opinion {
             tag,
-            towards: OpinionValue::new(&other_name, &target_name, opinion(m, other, target)?)?,
-            from: OpinionValue::new(&target_name, &other_name, opinion(m, c, tag)?)?,
+            towards: OpinionValue::read(m, other, target, describe)?,
+            from: OpinionValue::read(m, c, tag, describe)?,
             name: other_name,
             relationships,
             flags,
@@ -372,7 +422,23 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
     let value = |i: usize| crate::modifiers::value(m, modifiers, i as i32);
     let mut score = 0i32;
     SCORE.target().call(m, [c.addr(), std::ptr::addr_of_mut!(score) as usize])?;
+    let adm = text(level(Technology::ADM)?.to_string())?;
+    let dip = text(level(Technology::DIP)?.to_string())?;
+    let mil = text(level(Technology::MIL)?.to_string())?;
     Ok(Diplomacy {
+        buttons: super::button_tips(
+            m,
+            &[
+                (c"button_createvassals", "LIBERATE_SUBJECT"),
+                (c"show_diploactions", "SHOW_DIPLOMATIC_ACTIONS"),
+                (c"show_diplofeedback", "SHOW_DIPLOMATIC_FEEDBACK"),
+                (c"sort_name", "SORT_NAME"),
+                (c"sort_opinion", "SORT_OPINION"),
+            ],
+        )?,
+        shield: shield(m, ctx, c, target)?,
+        show_opinions: text(game_string::localized_with(m, c"SHOW_OPINIONS".as_ptr() as usize, &[(c"WHO", target_name.as_bytes())])?)?,
+        tech_tips: [tech_tip(m, 0, &adm)?, tech_tip(m, 1, &dip)?, tech_tip(m, 2, &mil)?],
         interests: if tab == Tab::Feedback && ctx.player == target { interests(m, ctx, provinces)? } else { Box::new([]) },
         feedback: if tab == Tab::Feedback && ctx.player != target { feedback(m, ctx, c, target)? } else { Box::new([]) },
         rank: m.i32(c.addr() + GOVERNMENT_RANK)?,
@@ -385,9 +451,9 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         name: target_name.clone(),
         opinions: opinions.into(),
         actions: actions.into(),
-        adm: text((level(Technology::ADM)?).to_string())?,
-        dip: text((level(Technology::DIP)?).to_string())?,
-        mil: text((level(Technology::MIL)?).to_string())?,
+        adm,
+        dip,
+        mil,
         ideas: text((ideas).to_string())?,
         ruler: if let Some(p) = ruler { text(p.given_name().read(m)?)? } else { GameText::empty() },
         heir: if let Some(p) = c.heir(m)? { text(p.given_name().read(m)?)? } else { GameText::empty() },
@@ -401,8 +467,8 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         legitimacy: text((c.legitimacy(m)? / 1000).to_string())?,
         provinces: text((c.owned_count(m)?).to_string())?,
         development: text((development).to_string())?,
-        towards: OpinionValue::new(&target_name, &viewer_name, opinion(m, c, ctx.player)?)?,
-        from: OpinionValue::new(&viewer_name, &target_name, opinion(m, ctx.country, target)?)?,
+        towards: OpinionValue::read(m, c, ctx.player, describe && target != ctx.player)?,
+        from: OpinionValue::read(m, ctx.country, target, describe && target != ctx.player)?,
         trust: text((record.map(|r| r.trust(m)).transpose()?.unwrap_or_default()).to_string())?,
         favors: text((record.map(|r| r.favors(m)).transpose()?.unwrap_or_default() / 1000).to_string())?,
     })
@@ -528,12 +594,30 @@ mod tests {
     use super::*;
     #[test]
     fn opinion_text_preserves_direction_and_charges_color_codes() {
-        let a = text("FRA").unwrap();
-        let b = text("ENG").unwrap();
-        let positive = OpinionValue::new(&a, &b, 25).unwrap();
-        let negative = OpinionValue::new(&b, &a, -25).unwrap();
-        assert_eq!(positive.tooltip.as_bytes(), b"FRA -> ENG \xa7G+25\xa7!");
-        assert_eq!(negative.tooltip.as_bytes(), b"ENG -> FRA \xa7R-25\xa7!");
-        assert_eq!(positive.bytes(), 11 + 2 * 7);
+        use eu4_harmony_core_native::test_image::Image;
+        extern "C" fn describe(country: usize, target: usize, out: usize, counting: usize) -> usize {
+            let value: &[u8] = match (country, target, counting) {
+                (1, 2, 0) => b"Opinion of ENG",
+                (2, 1, 0) => b"Opinion of FRA",
+                _ => b"",
+            };
+            unsafe { game_string::set_inline(out as *mut u8, value) };
+            0
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image.function(OPINION_LINES.target().rva(), describe as *const ()).function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let a = Country::from_addr(1).unwrap();
+        let b = Country::from_addr(2).unwrap();
+        let positive = OpinionValue::with_score(image.memory(), a, Tag(2), 25, true).unwrap();
+        let negative = OpinionValue::with_score(image.memory(), b, Tag(1), -25, true).unwrap();
+        assert_eq!(positive.tooltip.as_bytes(), b"Opinion of ENG");
+        assert_eq!(negative.tooltip.as_bytes(), b"Opinion of FRA");
+        assert_eq!(positive.label.as_bytes(), b"\xa7G+25\xa7!");
+        assert_eq!(negative.label.as_bytes(), b"\xa7R-25\xa7!");
+        assert_eq!(positive.bytes(), 14 + 7);
+        assert!(OpinionValue::with_score(image.memory(), a, Tag(2), 25, false).unwrap().tooltip.is_empty());
     }
 }

@@ -1,10 +1,16 @@
 use super::*;
 use crate::{
-    domain::CheckedCall,
-    economy::{calculate_maintenance_prices, MaintenanceSettings, Permille},
+    domain::{
+        dialogs::hover::topbar::{describe, with_tooltip_aggregate},
+        CheckedCall,
+    },
+    economy::{
+        calculate_maintenance_prices, localized, MaintenanceSettings, Permille,
+        Value::{Fixed, Integer, Text},
+    },
 };
 use eu4_harmony_core_native::{
-    objects::{list, world::trade_nodes, CountryCachedData, Loan as NativeLoan},
+    objects::{gui::functions::ADD_MONTHS, list, world::trade_nodes, CountryCachedData, Loan as NativeLoan, RouteOptions},
     points::GameFunction,
 };
 
@@ -21,9 +27,24 @@ static PROVINCE_TRADE_GOOD: CheckedCall<1> = CheckedCall::direct(0xeb9321, "e8 c
 static TRADE_GOOD_IS_GOLD: CheckedCall<1> = CheckedCall::direct(0xeb9329, "e8 12 0a 1e ff", "Whether a trade good produces gold");
 static PROVINCE_PROD_INCOME: CheckedCall<4> = CheckedCall::direct(0xeb934a, "e8 61 87 b5 ff", "Annual production or gold income of a province");
 const HISTORY: usize = 0xf8;
+static INFLATION_TEXT: CheckedCall<2> = CheckedCall::direct(0xec1d35, "e8 76 95 47 ff", "Current inflation modifiers");
+static EXPENSE_TEXT: CheckedCall<2> = CheckedCall::direct(0xec2090, "e8 9b 1d 84 00", "Rounded expenses on the economy page");
+static CULTURE_GROUP: CheckedCall<1> = CheckedCall::direct(0xec3305, "e8 06 95 43 ff", "Culture group for the development tooltip");
+const GROUP_VALID: usize = 0x40;
+const GROUP_NAME: usize = 0x58;
+const DLC_RANK: usize = 0x233ff40;
+const UNION_RANK: usize = 0x233e284;
+const UNION_DEVELOPMENT: usize = 0x233e288;
+const EXHAUSTION_MODIFIER: usize = 0x1590;
 const CAN_DEBASE: GameFunction<1> = GameFunction::at(0x33e360);
 const MAX_DEBASE: GameFunction<1> = GameFunction::at(0x3f6e60);
 const DEBASE_CORRUPTION: usize = 0x233dabc;
+const MAX_CORRUPTION: usize = 0x233e150;
+const DEBASE_MONTHS: usize = 0x233e14c;
+const MAX_MONTHS: usize = 0x233dc80;
+const MONTHS_SPENT: usize = 0x109c;
+static FIRST_DAY: CheckedCall<2> = CheckedCall::direct(0xec2303, "e8 08 5a 60 00", "First day of the next debasement month");
+static DEBASE_DATE: CheckedCall<3> = CheckedCall::direct(0xec2316, "e8 15 35 82 ff", "Earliest date to debase currency");
 const EXPENSES: GameFunction<2> = GameFunction::at(0x36a540);
 const ROOT_OUT: GameFunction<3> = GameFunction::at(0x3ed850);
 const CORRUPTION: usize = 0xed4;
@@ -32,17 +53,30 @@ const MAX_WAR_EXHAUSTION: usize = 0x233db34;
 const AUTONOMY: usize = 0x2038;
 const HOME_AUTONOMY: usize = 0x2040;
 const HOME_CORES: usize = 0x200c;
-const DEVELOPMENT: usize = 0xe1c;
+pub(in crate::domain) const DEVELOPMENT: usize = 0xe1c;
 const CONTROLLED_PROVINCES: usize = 0x1348;
-const DLC_CONDOTTIERI: usize = 0x233ff3c;
-const TAX_INCOME_MODIFIER: usize = 0x18;
-const GLOBAL_TARIFFS_MODIFIER: usize = 0x84;
-const VASSAL_INCOME_MODIFIER: usize = 0xa7;
+pub(super) const DLC_CONDOTTIERI: usize = 0x233ff3c;
+pub(super) const TAX_INCOME_MODIFIER: usize = 0x18;
+pub(super) const GLOBAL_TARIFFS_MODIFIER: usize = 0x84;
+pub(super) const VASSAL_INCOME_MODIFIER: usize = 0xa7;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         INCOME.point(),
+        FIRST_DAY.point(),
+        DEBASE_DATE.point(),
+        Point::keep(0xec2249usize, "8b 05 31 ba 47 01 41 2b 85 9c 10 00 00 3b 05 f0 be 47 01 8b 05 ee be 47 01", "Remaining debasements and corruption limit")
+            .uses(&[MAX_MONTHS, MONTHS_SPENT, DEBASE_MONTHS, MAX_CORRUPTION]),
         MONTHLY_INFLATION.point(),
+        INFLATION_TEXT.point(),
+        EXPENSE_TEXT.point(),
+        CULTURE_GROUP.point(),
+        Point::keep(0xec2ffeusize, "48 8d 88 90 15 00 00", "War exhaustion modifier").uses(&[EXHAUSTION_MODIFIER]),
+        Point::keep(0xec3310usize, "ff 52 40", "Valid culture group").uses(&[GROUP_VALID]),
+        Point::keep(0xec331busize, "48 8d 0d 1e cc 47 01", "Government rank DLC").uses(&[DLC_RANK]),
+        Point::keep(0xec332busize, "83 3d 52 af 47 01 00", "Cultural union rank").uses(&[UNION_RANK]),
+        Point::keep(0xec3340usize, "4c 8d 48 58 48 8d 0d 3d af 47 01", "Culture group name and development for a cultural union")
+            .uses(&[GROUP_NAME, UNION_DEVELOPMENT]),
         COLLECTS_IN_NODE.point(),
         NODE_COUNTRY_MONEY.point(),
         DLC_ACTIVE.point(),
@@ -81,25 +115,51 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn may_debase(m: &Memory, c: Country, n: i32) -> GResult<bool> {
-    Ok(n > 0
-        && CAN_DEBASE.call(m, [c.addr()])? & 255 != 0
-        && economy::RUIN_BLOCKED.call(m, [c.addr()])? & 255 == 0
-        && n <= MAX_DEBASE.call(m, [c.addr()])? as i32)
+pub(super) fn may_debase(m: &Memory, ctx: &World, c: Country, n: i32) -> GResult<bool> {
+    Ok(n > 0 && CAN_DEBASE.call(m, [c.addr()])? & 255 != 0 && !economy::ruin_blocked(m, ctx, c)? && n <= MAX_DEBASE.call(m, [c.addr()])? as i32)
 }
-fn debase(m: &Memory, c: Country, n: i32) -> GResult<Offer> {
-    let amount = m.i32(c.addr() + economy::ESTIMATED_LOAN)?.wrapping_mul(6) / 1000;
-    let corruption = f64::from(m.i32(m.at(DEBASE_CORRUPTION))?) * f64::from(n) / 1000.;
-    let description = format_text(
-        m,
-        c"CV_DEBASE_CURRENCY_CONFIRM_TEXT",
-        &[(c"VAL", amount.saturating_mul(n).to_string().as_bytes()), (c"CORRUPTION", format!("{corruption:.2}").as_bytes())],
-    )?;
-    let tooltip = lines(&[&loc(m, "CV_DEBASE_CURRENCY")?, &description])?;
-    Ok(Offer { enabled: may_debase(m, c, n)?, tooltip, command: Command::Debase(n) })
+fn debase(m: &Memory, c: Country, today: i32, limit: i32, maximum: i32, blocked: bool) -> GResult<Offer> {
+    let months = m.i32(m.at(DEBASE_MONTHS))?;
+    let capacity = m.i32(m.at(MAX_MONTHS))?;
+    let remaining = capacity.wrapping_sub(m.i32(c.addr() + MONTHS_SPENT)?);
+    let max_corruption = economy::decimal(m, limit, 1)?;
+    let mut main = economy::heading(&loc(m, "DOMESTIC_DEBASE_CURRENCY")?);
+    let mut delayed = Vec::new();
+    let can = CAN_DEBASE.call(m, [c.addr()])? & 255 != 0;
+
+    let description = if !can {
+        if remaining < months {
+            let mut date = today;
+            ADD_MONTHS.call(m, [&raw mut date as usize, months.wrapping_sub(remaining) as usize])?;
+            FIRST_DAY.target().call(m, [&raw mut date as usize, 0])?;
+            let (_, date) = game_string::written(m, |out| DEBASE_DATE.target().call(m, [&raw const date as usize, out, 0]))?;
+            format_text(m, c"CAN_DEBASE_EARLIEST", &[(c"DATE", &date), (c"MAX_CORRUPTION", &max_corruption)])?
+        } else {
+            format_text(m, c"NO_MORE_DEBASING", &[(c"MAX_CORRUPTION", &max_corruption)])?
+        }
+    } else if blocked {
+        economy::blocked_until(m, c, c"NO_NATION_RUINING_DEBASING")?
+    } else {
+        let amount = m.i32(c.addr() + economy::ESTIMATED_LOAN)?.wrapping_mul(6) / 1000;
+        let corruption = economy::decimal(m, m.i32(m.at(DEBASE_CORRUPTION))?, 1)?;
+        let available = remaining.checked_div(months).ok_or_else(|| "invalid currency recharge period".to_string())?;
+        delayed.extend_from_slice(localized(m, c"DEBASE_CURRENCY_MORE", [(c"FACTOR", Integer(maximum))])?.as_bytes());
+        localized(
+            m,
+            c"DEBASE_CURRENCY",
+            [(c"AMOUNT", Integer(amount)), (c"CORRUPTION", Text(&corruption)), (c"MAX_CORRUPTION", Text(&max_corruption)), (c"FACTOR", Integer(available))],
+        )?
+    };
+    main.extend_from_slice(description.as_bytes());
+    let uses = (i64::from(capacity) * 1000).checked_div(i64::from(months)).unwrap_or(-1) as i32;
+    let max_uses = economy::decimal(m, uses, 0)?;
+    // The page adds one line break. The English explanation starts with another.
+    delayed.push(b'\n');
+    delayed.extend_from_slice(localized(m, c"DEBASE_CURRENCY_EXPLAIN", [(c"MONTHS", Integer(months)), (c"MAX_USES", Text(&max_uses))])?.as_bytes());
+    Ok(Offer { enabled: can && !blocked && maximum > 0, tooltip: text(main)?, delayed: text(delayed)?, command: Command::Debase(1) })
 }
 #[derive(Clone, Copy)]
-enum Total {
+pub(super) enum Total {
     Income,
     RowExpense,
     Expenses,
@@ -109,7 +169,7 @@ enum Total {
 // The page rounds total expenses before formatting. Individual rows, total
 // income, and balance truncate the third decimal, and balance alone has an
 // explicit positive sign.
-fn total_text(kind: Total, raw: i32) -> GResult<GameText> {
+pub(super) fn total_text(kind: Total, raw: i32) -> GResult<GameText> {
     let balance = matches!(kind, Total::Balance);
     let rounded_expense = matches!(kind, Total::Expenses);
     let expense = matches!(kind, Total::Expenses | Total::RowExpense);
@@ -151,52 +211,7 @@ fn war_exhaustion_text(raw: i32, max_we: i32) -> GResult<GameText> {
         text(format!("{:.1}/{max_we}", f64::from(raw) / 1000.))
     }
 }
-fn amount(m: &Memory, key: &str, raw: i32, positive_is_good: bool, income: &[i32; 17], vassal_rate: i32) -> GResult<Amount> {
-    let name = loc(m, key)?;
-    let slider_expense = matches!(key, "COLONIESMAINTENANCE" | "MISSIONARIESMAINTENANCE" | "EXPENSE_CORRUPTION" | "ARMYMAINTENANCE" | "FLEETMAINTENANCE");
-    let kind = if positive_is_good {
-        Total::Income
-    } else if slider_expense {
-        Total::Expenses
-    } else {
-        Total::RowExpense
-    };
-    let value = total_text(kind, raw)?;
-    let rate = match key {
-        "INCOMETAX" => Some(("CV_INCOME_TAXCHANGE", income[1])),
-        "INCOMEPROD" => Some(("PRODUCTION_EFFICIENCY", income[3])),
-        "INCOMETRADE" => Some(("TRADE_EFFICIENCY", income[5])),
-        "INCOMETARRIFFS" => Some(("TARRIFFS_EFFICIENCY", income[8])),
-        "INCOMEVASSAL" => Some(("INCOMEVASSALTAXEFF", vassal_rate)),
-        _ => None,
-    };
-    let extra = match key {
-        "EXPENSE_STATE_MAINTENANCE" => "ECONOMY_STATE_MAINTENANCE_DRO",
-        _ if raw != 0 => "",
-        "INCOMEGOLD" => "NO_GOLD_PRODUCING_PROVINCES",
-        "INCOMETARRIFFS" => "SUBJECT_NO_COLONIES",
-        "INCOMEVASSAL" => "SUBJECT_NO_VASSALS",
-        "INCOMEHARBORFEES" => "NO_INCOMEHARBORFLEET_D",
-        "WARSUBSIDIES_ECOVIEW" => "NO_SUBSIDES",
-        "SPOILS_OF_WAR_ECOVIEW" => "NO_SPOILS",
-        "WAR_REPARATIONS_ECOVIEW" => "NO_WAR_REPARATIONS",
-        "KNOWLEDGE_SHARING_ECOVIEW" => "NO_KNOWLEDGE_SHARING",
-        "CONDOTTIERI" => "NO_CONDOTTIERI",
-        "EXPENSECOURT" => "ECONOMY_ADVISOR_NO_COST",
-        "EXPENSEINTEREST" => "ECONOMY_NO_LOANS",
-        _ => "",
-    };
-    let mut secondary = GameText::empty();
-    let mut explanation = GameText::empty();
-    if let Some((label, percent)) = rate {
-        secondary = text(format!("({:.1}%)", f64::from(percent) / 1000.))?;
-        explanation = loc(m, label)?;
-    } else if !extra.is_empty() {
-        explanation = loc(m, extra)?;
-    }
-    let tooltip = lines(&[&name, &value, &explanation, &secondary])?;
-    Ok(Amount { tooltip, name, value, secondary })
-}
+
 pub(super) fn loan_id(m: &Memory, l: NativeLoan) -> GResult<LoanId> {
     Ok(LoanId { id: m.u32(l.addr() + loans::ID)?, kind: m.u32(l.addr() + loans::ID_TYPE)? })
 }
@@ -208,37 +223,37 @@ fn loan(m: &Memory, l: NativeLoan, cash: i64) -> GResult<Loan> {
     let amount = text(format!("{} ({:.2}%)", l.amount(m)?, f64::from(l.interest(m)?) / 1000.))?;
     let expiry = crate::domain::date_text(m, l.due(m)?)?;
     let tooltip = if cash >= price {
-        lines(&[&loc(m, "CV_REPAY_LOAN")?, &money(price)?])?
+        loc(m, "CV_ECONOMY_LOAN_REPAY_DESC")?
     } else {
-        format_text(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", &[(c"VAL", money(price)?.as_bytes())])?
+        localized(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", [(c"VAL", Fixed(price as i32))])?
     };
-    Ok(Loan { id, lender, amount, expiry, pay: Offer { enabled: cash >= price, tooltip, command: Command::Repay(id) } })
+    Ok(Loan { id, lender, amount, expiry, pay: Offer { enabled: cash >= price, tooltip, delayed: GameText::empty(), command: Command::Repay(id) } })
 }
 fn sum_at(items: &[i32], indices: &[usize]) -> i32 {
     indices.iter().fold(0i32, |n, &i| n.wrapping_add(items[i]))
 }
-fn live_trade_income(m: &Memory, ctx: &World, c: Country) -> GResult<i32> {
+fn live_trade_income(m: &Memory, ctx: &World, c: Country, sources: &mut ledger::Sources) -> GResult<()> {
     let nodes = m.ptr(ctx.world.addr() + trade_nodes::NODES)?;
     let count = eu4_harmony_core_native::containers::bounded(m.i32(ctx.world.addr() + trade_nodes::NODE_COUNT)?.max(0), 1024)?;
     let tag = c.tag(m)?.0 as usize;
-    let mut sum = 0i32;
     for idx in 1..count {
         let node = nodes + idx * trade_nodes::NODE_SIZE;
+        sources.spoils(m, node, tag)?;
         if COLLECTS_IN_NODE.target().call(m, [node, tag])? & 255 != 0 {
             let mut money = 0i32;
             NODE_COUNTRY_MONEY.target().call(m, [node, std::ptr::from_mut(&mut money) as usize, tag])?;
-            sum = sum.wrapping_add(money);
+            sources.trade(node, money);
         }
     }
-    Ok(sum)
+    Ok(())
 }
 fn monthly_from_annual(annual: i32) -> i32 {
     ((i64::from(annual) * 1000) / 12_000) as i32
 }
-fn live_province_incomes(m: &Memory, ctx: &World, c: Country) -> GResult<(i32, i32, i32)> {
+fn live_province_incomes(m: &Memory, ctx: &World, c: Country, sources: &mut ledger::Sources) -> GResult<()> {
     let map = crate::province_array(m, ctx.world)?;
     let tag = c.tag(m)?;
-    let mut tax = monthly_from_annual(country_modifier_raw(m, c, TAX_INCOME_MODIFIER)?);
+    sources.flat_tax = monthly_from_annual(country_modifier_raw(m, c, TAX_INCOME_MODIFIER)?);
     let owned = c.owned(m)?;
     let owned_count = eu4_harmony_core_native::containers::bounded(c.owned_count(m)?, crate::MAX_PROVINCES)?;
     let zero = 0i32;
@@ -248,12 +263,10 @@ fn live_province_incomes(m: &Memory, ctx: &World, c: Country) -> GResult<(i32, i
             if p.controller(m)? == tag {
                 let mut annual = 0i32;
                 PROVINCE_TAX_INCOME.target().call(m, [p.addr(), std::ptr::from_mut(&mut annual) as usize, 0, 0, zero_ptr, zero_ptr])?;
-                tax = tax.wrapping_add(monthly_from_annual(annual));
+                sources.tax(p, monthly_from_annual(annual));
             }
         }
     }
-    let mut prod = 0i32;
-    let mut gold = 0i32;
     let mut node = m.ptr(c.addr() + CONTROLLED_PROVINCES)?;
     let mut seen = 0usize;
     while node != 0 {
@@ -268,17 +281,12 @@ fn live_province_incomes(m: &Memory, ctx: &World, c: Country) -> GResult<(i32, i
                 let is_gold = good != 0 && TRADE_GOOD_IS_GOLD.target().call(m, [good])? & 255 != 0;
                 let mut annual = 0i32;
                 PROVINCE_PROD_INCOME.target().call(m, [p.addr(), std::ptr::from_mut(&mut annual) as usize, 0, 0])?;
-                let monthly = monthly_from_annual(annual);
-                if is_gold {
-                    gold = gold.wrapping_add(monthly);
-                } else {
-                    prod = prod.wrapping_add(monthly);
-                }
+                sources.production(m, p, monthly_from_annual(annual), is_gold)?;
             }
         }
         node = m.ptr(node + list::NEXT)?;
     }
-    Ok((tax, prod, gold))
+    Ok(())
 }
 fn country_modifier_raw(m: &Memory, c: Country, index: usize) -> GResult<i32> {
     let mods = COUNTRY_MODIFIERS.target().call(m, [c.addr() + Country::MODIFIERS])?;
@@ -295,11 +303,10 @@ fn dlc_active(m: &Memory, rva: usize) -> GResult<bool> {
 fn components(m: &Memory, ctx: &World, c: Country, settings: EconomySliders) -> GResult<Components> {
     let mut income = [0i32; 17];
     INCOME.target().call(m, [c.addr(), income.as_mut_ptr() as usize])?;
-    let (tax, prod, gold) = live_province_incomes(m, ctx, c)?;
-    income[0] = tax;
-    income[2] = prod;
-    income[4] = live_trade_income(m, ctx, c)?;
-    income[6] = gold;
+    let mut sources = ledger::Sources::default();
+    live_province_incomes(m, ctx, c, &mut sources)?;
+    live_trade_income(m, ctx, c, &mut sources)?;
+    sources.apply_income(&mut income);
     income[8] = country_modifier_percent(m, c, GLOBAL_TARIFFS_MODIFIER)?;
     let vassal_rate = country_modifier_percent(m, c, VASSAL_INCOME_MODIFIER)?;
     let condottieri = dlc_active(m, DLC_CONDOTTIERI)?;
@@ -314,14 +321,16 @@ fn components(m: &Memory, ctx: &World, c: Country, settings: EconomySliders) -> 
     expenses[5] = prices.fleets;
     let factor = settings.corruption.raw();
     ROOT_OUT.call(m, [c.addr(), std::ptr::from_mut(&mut expenses[16]) as usize, std::ptr::from_ref(&factor) as usize])?;
-    Ok(Components { income, expenses, vassal_rate, condottieri, knowledge_sharing })
+    sources.transfers(m, ctx, c, condottieri, knowledge_sharing)?;
+    Ok(Components { income, expenses, vassal_rate, condottieri, knowledge_sharing, sources })
 }
-struct Components {
-    income: [i32; 17],
-    expenses: [i32; 21],
-    vassal_rate: i32,
-    condottieri: bool,
-    knowledge_sharing: bool,
+pub(super) struct Components {
+    pub(super) income: [i32; 17],
+    pub(super) expenses: [i32; 21],
+    pub(super) vassal_rate: i32,
+    pub(super) condottieri: bool,
+    pub(super) knowledge_sharing: bool,
+    pub(super) sources: ledger::Sources,
 }
 impl Components {
     fn income_rows(&self) -> Vec<(&'static str, i32)> {
@@ -362,7 +371,32 @@ impl Components {
         ]
     }
 }
-fn development_info(m: &Memory, ctx: &World, c: Country, autonomy: &GameText) -> GResult<GameText> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hovers {
+    pub incomes_total: Tip,
+    pub expenses_total: Tip,
+    pub balance: Tip,
+    pub war_exhaustion: Tip,
+    pub development_base: Tip,
+    pub inflation_info: Tip,
+    pub inflation_dev_icon: Tip,
+    pub inflation_linechart: Tip,
+}
+
+impl Hovers {
+    pub(super) fn bytes(&self) -> usize {
+        self.incomes_total.bytes()
+            + self.expenses_total.bytes()
+            + self.balance.bytes()
+            + self.war_exhaustion.bytes()
+            + self.development_base.bytes()
+            + self.inflation_info.bytes()
+            + self.inflation_dev_icon.bytes()
+            + self.inflation_linechart.bytes()
+    }
+}
+
+fn development_info(m: &Memory, ctx: &World, c: Country) -> GResult<Tip> {
     let map = crate::province_array(m, ctx.world)?;
     let owned = c.owned(m)?;
     let count = eu4_harmony_core_native::containers::bounded(c.owned_count(m)?, crate::MAX_PROVINCES)?;
@@ -377,48 +411,75 @@ fn development_info(m: &Memory, ctx: &World, c: Country, autonomy: &GameText) ->
             manpower += i64::from(d.manpower);
         }
     }
-    let home = m.i32(c.addr() + HOME_CORES)?;
-    let home_autonomy = m.i32(c.addr() + HOME_AUTONOMY)?;
-    format_text(
+    let main = localized(
         m,
         c"CV_DEV_TOTAL_INFO",
-        &[
-            (c"DEV", ((tax + production + manpower) / 1000).to_string().as_bytes()),
-            (c"TAX", (tax / 1000).to_string().as_bytes()),
-            (c"PRODUCTION", (production / 1000).to_string().as_bytes()),
-            (c"MANPOWER", (manpower / 1000).to_string().as_bytes()),
-            (c"PROVS", count.to_string().as_bytes()),
-            (c"HOME", home.to_string().as_bytes()),
-            (c"AVERAGEAUTONOMY", autonomy.as_bytes()),
-            (c"AVERAGEHOMEAUTONOMY", format!("{:.1}%", f64::from(home_autonomy) / 1000.).as_bytes()),
+        [
+            (c"DEV", Text(&economy::decimal(m, (tax + production + manpower) as i32, 0)?)),
+            (c"PROVS", Integer(count as i32)),
+            (c"HOME", Integer(m.i32(c.addr() + HOME_CORES)?)),
+            (c"TAX", Text(&economy::decimal(m, tax as i32, 0)?)),
+            (c"PRODUCTION", Text(&economy::decimal(m, production as i32, 0)?)),
+            (c"MANPOWER", Text(&economy::decimal(m, manpower as i32, 0)?)),
+            (c"AVERAGEAUTONOMY", Fixed(m.i32(c.addr() + AUTONOMY)? / 100)),
+            (c"AVERAGEHOMEAUTONOMY", Fixed(m.i32(c.addr() + HOME_AUTONOMY)? / 100)),
         ],
-    )
+    )?;
+    let group = CULTURE_GROUP.target().call(m, [c.addr()])?;
+    let delayed = if group != 0 && m.call(m.vslot(group, GROUP_VALID)?, &[group])? & 255 != 0 && (!dlc_active(m, DLC_RANK)? || m.i32(m.at(UNION_RANK))? < 0) {
+        localized(
+            m,
+            c"CULTURAL_UNION_EXPLAIN2",
+            [(c"NAME", Text(&game_string::read(m, group + GROUP_NAME)?)), (c"DEV", Integer(m.i32(m.at(UNION_DEVELOPMENT))?))],
+        )?
+    } else {
+        GameText::empty()
+    };
+    Ok(Tip::new(main, delayed))
 }
 
-#[repr(C)]
-struct NativeTooltip {
-    main: [usize; game_string::OBJECT / size_of::<usize>()],
-    delayed: [usize; game_string::OBJECT / size_of::<usize>()],
-    flags: u32,
-    position: [i32; 2],
+fn exhaustion_info(m: &Memory, c: Country, value: i32, max: i32) -> GResult<Tip> {
+    let title = if value <= 0 {
+        loc(m, "CV_WAREX_NONE")?
+    } else {
+        format_text(m, c"CV_WAREX_PROGRESS", &[(c"WE", &economy::decimal(m, value, 1)?), (c"MAX", max.to_string().as_bytes())])?
+    };
+    let modifier = crate::modifiers::of_country(m, c.addr())? + EXHAUSTION_MODIFIER;
+    let effects = describe(m, modifier, Tag(RouteOptions::NO_TAG))?;
+    Ok(text([title.as_bytes(), b"\n", &effects].concat())?.into())
 }
 
-fn inflation_breakdown(m: &Memory, c: Country) -> GResult<(i32, GameText, GameText)> {
-    let mut rate = 0i32;
-    let mut tooltip = NativeTooltip { main: game_string::empty(), delayed: game_string::empty(), flags: 0x0100_0001, position: [0, 0] };
-    let at = std::ptr::from_mut(&mut tooltip) as usize;
-    let main_at = std::ptr::from_mut(&mut tooltip.main) as usize;
-    let delayed_at = std::ptr::from_mut(&mut tooltip.delayed) as usize;
-    let result = MONTHLY_INFLATION
-        .target()
-        .call(m, [c.addr(), std::ptr::from_mut(&mut rate) as usize, at])
-        .and_then(|_| Ok((game_string::read(m, main_at)?, game_string::read(m, delayed_at)?)));
-    let destroy_main = game_string::destroy_checked(m, main_at);
-    let destroy_delayed = game_string::destroy_checked(m, delayed_at);
-    let (main, delayed) = result?;
-    destroy_main?;
-    destroy_delayed?;
-    Ok((rate, text(main)?, text(delayed)?))
+#[derive(Default)]
+struct InflationRange {
+    min: i32,
+    max: i32,
+    average: i32,
+}
+
+fn inflation_range(samples: &[i32]) -> InflationRange {
+    // The page initializes both bounds to zero and only plots a series with at least two points.
+    let mut range = InflationRange::default();
+    if samples.len() > 1 {
+        let mut sum = 0i32;
+        for &raw in samples {
+            sum = sum.wrapping_add(raw);
+            range.min = range.min.min(raw);
+            range.max = range.max.max(raw);
+        }
+        range.average = sum / samples.len() as i32;
+    }
+    range
+}
+
+fn chart_info(m: &Memory, inflation: i32, history: &[i32]) -> GResult<Tip> {
+    let main = format_text(m, c"CV_CURRENT_INFLATION", &[(c"VAL", &economy::decimal(m, inflation, 1)?)])?;
+    let range = inflation_range(history);
+    let mut delayed = Vec::new();
+    for (key, raw) in [(c"CV_AVARAGE_INFLATION", range.average), (c"CV_MAX_INFLATION", range.max), (c"CV_MIN_INFLATION", range.min)] {
+        delayed.extend_from_slice(format_text(m, key, &[(c"TIME", b"36"), (c"VAL", &economy::decimal(m, raw, 1)?)])?.as_bytes());
+        delayed.push(b'\n');
+    }
+    Ok(Tip::new(main, text(delayed)?))
 }
 
 pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: Option<Preview>) -> GResult<Budget> {
@@ -444,30 +505,31 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
     let inc = total(&income);
     let exp = total(&expenses);
     let cash = i64::from(c.treasury(m)?);
-    let loans = loans::loans_of(m, c)?.into_iter().map(|l| loan(m, l, cash)).collect::<GResult<Vec<_>>>()?;
-    let (can, why) = game_string::written(m, |out| economy::MAY_TAKE_LOAN.call(m, [c.addr(), out]))?;
-    let size = text(economy::loan_amount(m, c)?.to_string())?;
-    let blocked = economy::RUIN_BLOCKED.call(m, [c.addr()])? & 255 != 0;
-    let tooltip = if can & 255 == 0 {
-        lines(&[&loc(m, "NO_MORE_BANKLOANS")?, &text(why)?])?
-    } else if blocked {
-        let until = crate::domain::date_text(m, m.i32(c.addr() + economy::RUIN_BLOCKED_UNTIL)?)?;
-        format_text(m, c"NO_NATION_RUINING_LOANS", &[(c"DATE", until.as_bytes()), (c"OPTION", loc(m, "FE_BLOCK_NATION_RUINING")?.as_bytes())])?
-    } else {
-        format_text(m, c"TAKE_BANK_LOAN", &[(c"AMOUNT", size.as_bytes())])?
-    };
-    let take = Offer { enabled: can & 255 != 0 && !blocked, tooltip, command: Command::TakeLoan };
-    let (can, why) = game_string::written(m, |out| economy::MAY_GO_BANKRUPT.call(m, [c.addr(), out]))?;
-    let bankrupt = Offer { enabled: can & 255 != 0, tooltip: lines(&[&loc(m, "DOMESTIC_GO_BANKRUPT")?, &text(why)?])?, command: Command::Bankruptcy };
-    let cost = power::cost(m, actor, power::REDUCE_INFLATION, PowerKind::Adm, 0)?;
-    let reduce = Offer {
-        enabled: economy::MAY_REDUCE_INFLATION.call(m, [c.addr(), 0])? & 255 != 0,
-        tooltip: lines(&[&loc(m, "CV_COMBAT_INFLATION")?, &text(cost.to_string())?])?,
-        command: Command::ReduceInflation,
-    };
-    let repay_all = Offer { enabled: loans.iter().any(|l| l.pay.enabled), tooltip: loc(m, "CV_ECONOMY_LOAN_REPAY_ALL_TITLE")?, command: Command::RepayAll };
+    let outstanding = loans::loans_of(m, c)?;
+    let repay = loans::repay(m, c, &outstanding)?;
+    let repay_all = loans::repay_all(m, c, outstanding.len())?;
+    let loans = outstanding.into_iter().map(|l| loan(m, l, cash)).collect::<GResult<Vec<_>>>()?;
+    let size = economy::loan_amount(m, c)?;
+    let limit = m.i32(m.at(MAX_CORRUPTION))?;
+    let blocked = economy::ruin_blocked(m, ctx, c)?;
+    let take = loans::take(m, c, size, limit, blocked)?;
+    let maximum = MAX_DEBASE.call(m, [c.addr()])? as i32;
+    let debase = debase(m, c, ctx.date, limit, maximum, blocked)?;
+    let debase_all = Offer { command: Command::Debase(maximum.max(1)), ..debase.clone() };
+    let title = loc(m, "DOMESTIC_GO_BANKRUPT")?;
+    let (can, why) = game_string::written(m, |out| {
+        if !title.is_empty() {
+            game_string::append_checked(m, out, title.as_bytes())?;
+            if !title.as_bytes().ends_with(b"\n") {
+                game_string::append_checked(m, out, b"\n")?;
+            }
+        }
+        economy::MAY_GO_BANKRUPT.call(m, [c.addr(), out])
+    })?;
+    let bankrupt = Offer { enabled: can & 255 != 0, tooltip: text(why)?, delayed: GameText::empty(), command: Command::Bankruptcy };
+    let reduce = economy::reduce_inflation(m, c, actor)?;
     let rows = |items: &[(&str, i32)], positive_is_good: bool| {
-        items.iter().map(|&(key, n)| amount(m, key, n, positive_is_good, &parts.income, parts.vassal_rate)).collect::<GResult<Vec<_>>>()
+        items.iter().map(|&item| ledger::amount(m, ctx, c, item, positive_is_good, &parts, priced)).collect::<GResult<Vec<_>>>()
     };
     let autonomy = text(format!("{:.1}%", f64::from(m.i32(c.addr() + AUTONOMY)?) / 1000.))?;
     let source = c.addr() + HISTORY;
@@ -475,27 +537,45 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
     let count = eu4_harmony_core_native::containers::span(start, m.ptr(source + 8)?, 4, 65536)?;
     let inflation_history =
         if count == 0 { Vec::new() } else { m.bytes(start, count * 4)?.chunks_exact(4).map(|s| i32::from_le_bytes(s.try_into().unwrap())).collect() };
-    let (rate, breakdown_main, breakdown_delayed) = inflation_breakdown(m, c)?;
-    let inflation = text(format!("{:.2}%", f64::from(c.inflation(m)?) / 1000.))?;
+    let mut rate = 0i32;
+    let (main, delayed) = with_tooltip_aggregate(m, |out| {
+        MONTHLY_INFLATION.target().call(m, [c.addr(), &raw mut rate as usize, out])?;
+        Ok(())
+    })?;
+    let current = c.inflation(m)?;
+    let inflation = text(format!("{:.2}%", f64::from(current) / 1000.))?;
+    let info =
+        if current > 0 { text(game_string::written(m, |out| INFLATION_TEXT.target().call(m, [c.addr(), out]))?.1)? } else { loc(m, "NO_INFLATION_ATM")? };
     let max_we = m.i32(m.at(MAX_WAR_EXHAUSTION))?;
+    let war = m.i32(c.addr() + WAR_EXHAUSTION)?;
+    let expense = exp as i32;
+    let (_, rounded) = game_string::written(m, |out| EXPENSE_TEXT.target().call(m, [out, &raw const expense as usize]))?;
+    let hovers = Hovers {
+        incomes_total: format_text(m, c"CV_INCOMES_TOTAL_DESC", &[(c"VAL", &economy::decimal(m, inc as i32, 2)?)])?.into(),
+        expenses_total: format_text(m, c"CV_EXPENSES_TOTAL_DESC", &[(c"VAL", &rounded)])?.into(),
+        balance: loc(m, "CV_BALANCE_DESC")?.into(),
+        war_exhaustion: exhaustion_info(m, c, war, max_we)?,
+        development_base: development_info(m, ctx, c)?,
+        inflation_info: Tip::new(info, loc(m, "INFLATION_DESC")?),
+        inflation_dev_icon: Tip::new(text(main)?, text(delayed)?),
+        inflation_linechart: chart_info(m, current, &inflation_history)?,
+    };
     Ok(Budget {
-        debase: debase(m, c, 1)?,
-        debase_all: debase(m, c, (MAX_DEBASE.call(m, [c.addr()])? as i32).max(1))?,
-        development_info: development_info(m, ctx, c, &autonomy)?,
+        debase,
+        debase_all,
+        repay,
+        hovers,
         autonomy,
-        confirm: loc(m, "CONFIRM")?,
         income: rows(&income, true)?,
         expenses: rows(&expenses, false)?,
         income_total: total_text(Total::Income, inc as i32)?,
         expense_total: total_text(Total::Expenses, exp as i32)?,
         balance: total_text(Total::Balance, (inc - exp) as i32)?,
-        war_exhaustion: war_exhaustion_text(m.i32(c.addr() + WAR_EXHAUSTION)?, max_we)?,
+        war_exhaustion: war_exhaustion_text(war, max_we)?,
         treasury: money(cash)?,
-        loan_size: format_text(m, c"TAKE_LOAN_SUM", &[(c"SUM", size.as_bytes())])?,
+        loan_size: localized(m, c"TAKE_LOAN_SUM", [(c"SUM", Integer(size))])?,
         inflation_history,
         inflation_trend: trend(rate),
-        inflation_tooltip: lines(&[&inflation, &breakdown_main])?,
-        inflation_delayed: breakdown_delayed,
         inflation,
         development: text(format!("{}", m.i32(c.addr() + DEVELOPMENT)? / 1000))?,
         mercantilism: text(format!("{:.1}%", f64::from(c.mercantilism(m)?) / 1000.))?,
@@ -540,13 +620,21 @@ mod tests {
         assert_eq!(war_exhaustion_text(9_600, 20).unwrap().as_bytes(), b"10/20");
     }
     #[test]
+    fn chart_bounds_include_zero_and_need_two_samples() {
+        let one = inflation_range(&[9200]);
+        assert_eq!((one.min, one.average, one.max), (0, 0, 0));
+        let range = inflation_range(&[1201, 2100]);
+        assert_eq!((range.min, range.average, range.max), (0, 1650, 2100));
+    }
+    #[test]
     fn trend_compares_annual_change_to_one_percentage_point() {
         assert_eq!([-84, -83, 0, 83, 84].map(trend), [1, 2, 3, 4, 5]);
     }
 
     #[test]
     fn each_economy_page_component_contributes_once_excluding_rates_and_siphon() {
-        let mut parts = Components { income: [0; 17], expenses: [0; 21], vassal_rate: 0, condottieri: true, knowledge_sharing: true };
+        let mut parts =
+            Components { income: [0; 17], expenses: [0; 21], vassal_rate: 0, condottieri: true, knowledge_sharing: true, sources: ledger::Sources::default() };
         for index in 0..parts.income.len() {
             parts.income[index] = 1;
             let total = parts.income_rows().iter().map(|r| r.1).sum::<i32>();
@@ -562,7 +650,14 @@ mod tests {
     }
     #[test]
     fn maintenance_rows_follow_layout_order_instead_of_country_memory_order() {
-        let parts = Components { income: [0; 17], expenses: std::array::from_fn(|i| i as i32), vassal_rate: 0, condottieri: true, knowledge_sharing: true };
+        let parts = Components {
+            income: [0; 17],
+            expenses: std::array::from_fn(|i| i as i32),
+            vassal_rate: 0,
+            condottieri: true,
+            knowledge_sharing: true,
+            sources: ledger::Sources::default(),
+        };
         assert_eq!(&parts.expense_rows().map(|row| row.1)[5..], &[1, 2, 16, 4, 5]);
     }
 }

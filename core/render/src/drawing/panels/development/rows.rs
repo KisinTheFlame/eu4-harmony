@@ -125,6 +125,12 @@ impl Rows {
     }
 }
 
+// A new holder does not yet have its final sprite size when ADD runs.
+pub(super) fn format_box(w: &WidgetPass, root: usize, name: &CStr) -> Result<()> {
+    let list = w.overlapping_box(root, name)?;
+    w.set(list, overlapping::FORMAT, &[list])
+}
+
 pub(super) fn available(w: &WidgetPass, name: &[u8]) -> Result<bool> {
     let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?.addr();
     let templates = manager + TEMPLATES;

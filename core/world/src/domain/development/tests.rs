@@ -40,18 +40,27 @@ fn inline_queries_have_no_heap_cost() {
 #[test]
 fn technology_charges_spare_capacity_and_nested_requirements() {
     let mut t = Research {
+        spread_tip: GameText::empty(),
+        embrace_cost_tip: GameText::empty(),
+        innovation_tip: Tip::new(text("x").unwrap(), text("yy").unwrap()),
+        show_institutions: GameText::empty(),
         group: GameText::empty(),
         spread: GameText::empty(),
         embrace_cost: GameText::empty(),
         penalty: GameText::empty(),
         totals: Vec::new(),
-        units: vec![text("unit").unwrap()],
+        units: vec![unlocks::CurrentUnit { name: text("unit").unwrap(), tooltip: Tip::default() }],
         innovation: Some(text("123").unwrap()),
         institutions: Vec::with_capacity(4),
         tables: Vec::with_capacity(3),
     };
     let required = Requirement { index: 1, frame: 5, sprite: text("abc").unwrap(), tooltip: text("d").unwrap() };
     t.tables.push(Table {
+        history: Default::default(),
+        current_tip: GameText::empty(),
+        progress_tip: GameText::empty(),
+        time_icon_tip: Tip::default(),
+        time_value_tip: Tip::default(),
         index: 3,
         key: String::with_capacity(16),
         name: GameText::empty(),
@@ -63,18 +72,21 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
         requirements: vec![required],
         benefits: Vec::new(),
         units: vec![text("name").unwrap()],
-        buildings: vec![BuildingUnlock { index: 2, name: text("mill").unwrap(), sprite: text("gfx").unwrap() }],
+        buildings: vec![BuildingUnlock { index: 2, tooltip: text("mill").unwrap(), sprite: text("gfx").unwrap() }],
         research: None,
     });
     assert_eq!(
-        Snapshot::Technology(t).variable_bytes(),
-        3 + 4 * size_of::<Institution>()
+        Snapshot::Technology(Box::new(t)).variable_bytes(),
+        size_of::<Research>()
+            + 6
+            + 4 * size_of::<Institution>()
             + 3 * size_of::<Table>()
             + 16
             + 6
             + size_of::<Requirement>()
             + 4
-            + 2 * size_of::<GameText>()
+            + size_of::<unlocks::CurrentUnit>()
+            + size_of::<GameText>()
             + size_of::<BuildingUnlock>()
             + 15
     );
@@ -82,9 +94,20 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
 
 #[test]
 fn ideas_charge_each_group_and_command_text() {
-    let offer = Offer { enabled: true, tooltip: text("123").unwrap(), command: Command::Written(text("ab").unwrap()) };
-    let idea = Idea { texture: GameText::empty(), index: 0, name: text("a").unwrap(), tooltip: text("b").unwrap(), buy: Some(offer.clone()) };
+    let offer = Offer { enabled: true, delayed: text("d").unwrap(), tooltip: text("123").unwrap(), command: Command::Written(text("ab").unwrap()) };
+    let idea = Idea {
+        delayed: text("abc").unwrap(),
+        texture: GameText::empty(),
+        index: 0,
+        name: text("a").unwrap(),
+        tooltip: text("b").unwrap(),
+        buy: Some(offer.clone()),
+    };
     let group = Group {
+        progress: 0,
+        progress_tip: GameText::empty(),
+        category_tip: Tip::default(),
+        bonus_tip: Tip::default(),
         count: GameText::empty(),
         power_icon: GameText::empty(),
         sprite: GameText::empty(),
@@ -101,21 +124,23 @@ fn ideas_charge_each_group_and_command_text() {
         action: Some(offer),
     };
     let snapshot = Snapshot::Ideas(Box::new(Ideas {
-        confirm: GameText::empty(),
+        progress_tip: GameText::empty(),
+        national_tip: Tip::default(),
         national: Some(group.clone()),
         groups: vec![group.clone()],
         choices: vec![group],
         slots: vec![],
         progress: 0,
     }));
-    assert_eq!(snapshot.variable_bytes(), size_of::<Ideas>() + 2 * size_of::<Group>() + 3 * (size_of::<Idea>() + 16));
+    assert_eq!(snapshot.variable_bytes(), size_of::<Ideas>() + 2 * size_of::<Group>() + 3 * (size_of::<Idea>() + 21));
 }
 
 #[test]
 fn budget_charges_heap_rows_loan_offers_and_labels() {
     let one = || text("a").unwrap();
-    let offer = || Offer { enabled: true, tooltip: one(), command: Command::RepayAll };
-    let row = || Amount { secondary: one(), name: one(), value: one(), tooltip: one() };
+    let offer = || Offer { enabled: true, delayed: one(), tooltip: one(), command: Command::RepayAll };
+    let row =
+        || Amount { secondary: one(), name: one(), value: one(), tooltip: Tip::new(one(), one()), slider_tip: one().into(), secondary_tooltip: one().into() };
     let loan = Loan { id: LoanId { id: 42, kind: 7 }, lender: one(), amount: one(), expiry: one(), pay: offer() };
     let budget = Budget {
         income: vec![row()],
@@ -126,14 +151,11 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         treasury: one(),
         loan_size: one(),
         inflation: one(),
-        inflation_tooltip: one(),
-        inflation_delayed: one(),
+        hovers: Hovers { inflation_info: Tip::new(one(), one()), ..Default::default() },
         inflation_history: vec![1, 2],
         inflation_trend: 1,
         development: one(),
         autonomy: one(),
-        development_info: one(),
-        confirm: one(),
         war_exhaustion: one(),
         mercantilism: one(),
         take: offer(),
@@ -141,8 +163,9 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         debase_all: offer(),
         reduce: offer(),
         bankrupt: offer(),
+        repay: one(),
         repay_all: offer(),
         loans: vec![loan],
     };
-    assert_eq!(Snapshot::Economy(Box::new(budget)).variable_bytes(), size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 12 + 12 + 6 + 4 + 10);
+    assert_eq!(Snapshot::Economy(Box::new(budget)).variable_bytes(), size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 21 + 11 + 12 + 5 + 10);
 }

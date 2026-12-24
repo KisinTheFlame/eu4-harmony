@@ -32,7 +32,7 @@ const SCORE_DETAILS: GameFunction<2> = GameFunction::at(0x3bf630);
 const ENVOY_TOTAL: GameFunction<6> = GameFunction::at(0xb88fe0);
 const ENVOY_STATUS: GameFunction<2> = GameFunction::at(0x6ff650);
 const GREAT_POWER: GameFunction<4> = GameFunction::at(0x7cf8b0);
-const REFORM_PROGRESS: GameFunction<2> = GameFunction::at(0x40c090);
+pub(in crate::domain) const REFORM_PROGRESS: GameFunction<2> = GameFunction::at(0x40c090);
 
 const STABILITY: usize = 0x488;
 const POSITIVE_STABILITY: usize = 0x608;
