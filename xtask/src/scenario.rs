@@ -40,6 +40,7 @@ mod simulation_order;
 mod snapshot;
 mod sweep;
 mod text;
+mod ui_parity;
 mod visual;
 mod windows;
 
@@ -302,6 +303,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &campaign::Campaign,
         &camera_tour::CameraTour,
         &gui_tour::GuiTour,
+        &ui_parity::UiParity,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -1186,7 +1188,7 @@ mod tests {
         assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
-        for diagnostic in ["camera-tour", "gui-tour", "extension-perf", "perf-early", "perf-late", "growth", "leak"] {
+        for diagnostic in ["camera-tour", "gui-tour", "ui-parity", "extension-perf", "perf-early", "perf-late", "growth", "leak"] {
             assert!(!release.iter().any(|s| s == diagnostic), "release must not include diagnostic {diagnostic}: {release:?}");
             assert!(find(diagnostic).is_some(), "diagnostic {diagnostic} must stay registered");
         }
