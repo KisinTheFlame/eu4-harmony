@@ -210,6 +210,20 @@ impl<'a> WidgetPass<'a> {
         self.set(object, if show { GuiElement::SHOW } else { GuiElement::HIDE }, &[object])
     }
 
+    /// Layout owns actual visibility outside the list viewport. Leave the
+    /// clear flag for the next time the window scrolls into view.
+    pub fn row_scripted(&self, window: usize, object: usize, show: bool) -> Result<()> {
+        if object == 0 {
+            return Ok(());
+        }
+        let (method, reveal) = row_visibility(show, self.m.u8(window + GuiWindow::OPEN)? != 0);
+        self.set(object, method, &[object])?;
+        if reveal {
+            self.visible(object, true)?;
+        }
+        Ok(())
+    }
+
     pub fn scripted(&self, object: usize, show: bool) -> Result<()> {
         self.check()?;
         if object == 0 {
@@ -412,5 +426,17 @@ mod tests {
         assert_eq!(project(), Ok(true));
         assert_eq!(project(), Ok(false));
         assert_eq!(m.u32(field + 8), Ok(1));
+    }
+}
+
+fn row_visibility(show: bool, open: bool) -> (usize, bool) {
+    (if show { CTRL_SCRIPT_CLEAR_HIDE_SLOT } else { CTRL_SCRIPT_HIDE_SLOT }, show && open)
+}
+#[test]
+fn row_children_wait_for_layout_to_open_their_window() {
+    assert_eq!(row_visibility(true, false), (CTRL_SCRIPT_CLEAR_HIDE_SLOT, false));
+    assert_eq!(row_visibility(true, true), (CTRL_SCRIPT_CLEAR_HIDE_SLOT, true));
+    for open in [false, true] {
+        assert_eq!(row_visibility(false, open), (CTRL_SCRIPT_HIDE_SLOT, false));
     }
 }

@@ -12,10 +12,10 @@ const REGIMENT_STATS_TIP: GameFunction<2> = GameFunction::at(0xae7cf0);
 const MODEL_MAINTENANCE: GameFunction<4> = GameFunction::at(0x3c5c40);
 const REGIMENT_MAINTENANCE: GameFunction<4> = GameFunction::at(0x3c5d20);
 const DISBAND_UNIT_DELAYED: GameFunction<2> = GameFunction::at(0x147fd60);
-const UNIT_PROVIDER: usize = 0x1d86d60;
+pub(super) const UNIT_PROVIDER: usize = 0x1d86d60;
 const LEADER_SUMMARY_TIP: GameFunction<2> = GameFunction::at(0x865190);
 const NO_LEADER: usize = 0x233fec0;
-const UNIT_CAN_REORGANIZE: GameFunction<3> = GameFunction::at(0xd45de0);
+pub(super) const UNIT_CAN_REORGANIZE: GameFunction<3> = GameFunction::at(0xd45de0);
 const FORMAT_REASON_LINE: GameFunction<3> = GameFunction::at(0x14bbc00);
 
 pub(super) fn points() -> Vec<Point> {
@@ -93,6 +93,15 @@ pub(super) fn disband(m: &Memory, unit: Unit, reason: Vec<u8>) -> GResult<Vec<u8
     let (_, mut delayed) = game_string::written(m, |out| DISBAND_UNIT_DELAYED.call(m, [source.as_ptr() as usize, out]))?;
     append_line(&mut delayed, &reason);
     Ok(delayed)
+}
+
+pub(super) fn may_choose(m: &Memory, u: Unit, kind: MapUnitKind) -> GResult<bool> {
+    let none = m.ptr(m.at(NO_LEADER))?;
+    Ok(!u.retreating().get(m, 0)?
+        && u.battle(m)?.is_none()
+        && none != 0
+        && leaders::MAY_TAKE.call(m, [none, u.addr(), 0])? as u8 != 0
+        && (kind != MapUnitKind::Army || u.fleet(m)?.is_none()))
 }
 
 pub(super) fn leader(m: &Memory, unit: Unit, kind: MapUnitKind) -> GResult<Tip> {
@@ -239,8 +248,8 @@ fn maintenance(m: &Memory, country: Country, r: Regiment, kind: usize) -> GResul
         let company = if army == 0 { 0 } else { m.ptr(army + Unit::COMPANY)? };
         REGIMENT_MAINTENANCE.call(m, [country.addr(), &raw mut cost as usize, at, company])?;
     } else {
-        MODEL_MAINTENANCE.call(m, [country.addr(), &raw mut cost as usize, kind, m.u32(at + 0x64)? as usize])?;
-        let design = m.ptr(at + 0x88)?;
+        MODEL_MAINTENANCE.call(m, [country.addr(), &raw mut cost as usize, kind, r.special_category(m)? as usize])?;
+        let design = r.flagship_design(m)?;
         if design != 0 && m.u8(design + 0x50)? == 0 {
             cost = cost.saturating_add(crate::modifiers::value(m, design + 0x58, 0x15e)?);
         }

@@ -279,13 +279,14 @@ impl MapInput {
         if self.selected.units.is_empty() {
             return;
         }
+        let retained = |u: &PublishedMapUnit| owned(p, u) || (u.embarked && Some(u.owner) == p.player().actor_country);
         let before = self.selected.units.len();
         if p.map_units_complete() {
-            let live: HashSet<_> = p.map_units().iter().filter(|u| owned(p, u)).map(|u| u.id).collect();
+            let live: HashSet<_> = p.map_units().iter().filter(|u| retained(u)).map(|u| u.id).collect();
             self.selected.units.retain(|id| live.contains(id));
         } else {
             // An omitted unit may still be selectable. Only remove known losses.
-            let lost: HashSet<_> = p.map_units().iter().filter(|u| !owned(p, u)).map(|u| u.id).collect();
+            let lost: HashSet<_> = p.map_units().iter().filter(|u| !retained(u)).map(|u| u.id).collect();
             self.selected.units.retain(|id| !lost.contains(id));
         }
         if before != self.selected.units.len() {
@@ -678,6 +679,36 @@ impl UnitSelection {
         }
         true
     }
+}
+
+pub(super) fn cycle_units(m: &Memory, idler: usize, source: MapUnitId, target: MapUnitId) -> Result<()> {
+    if replace_map_units(source, &[target]) {
+        if let Some(id) = panels::with_active_lease(|lease| lease.publication().map_units().iter().find(|u| u.id == target).map(|u| u.province)).flatten() {
+            picking::center(m, idler, id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Check every new member against the same publication before changing selection.
+pub(super) fn replace_map_units(source: MapUnitId, ids: &[MapUnitId]) -> bool {
+    panels::with_active_lease(|lease| {
+        MAP_INPUT.with_borrow_mut(|state| {
+            let p = lease.publication();
+            state.reconcile(p);
+            if !state.selected.units.contains(&source)
+                || ids.is_empty()
+                || ids.iter().any(|id| !p.map_units().iter().any(|u| u.id == *id && Some(u.owner) == p.player().actor_country))
+            {
+                return false;
+            }
+            state.selected.units = ids.to_vec();
+            state.selection_changed();
+            state.sync();
+            true
+        })
+    })
+    .unwrap_or(false)
 }
 
 /// A card can narrow the current selection, never restore an old one.

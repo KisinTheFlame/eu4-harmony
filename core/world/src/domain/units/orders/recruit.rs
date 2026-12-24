@@ -4,10 +4,13 @@ use super::*;
 use crate::domain::builders::{ARMY_CLASS as ARMY, NAVY_CLASS as NAVY};
 use eu4_harmony_core_native::game_heap;
 const BUILD: usize = 0x1c4dea8;
-static SITES: CheckedCall<5> = CheckedCall::direct(0x1456c61, "e8 ba 1a 92 ff", "Find construction sites and total price");
+static SITE: CheckedCall<4> = CheckedCall::direct(0x1454eff, "e8 0c 30 92 ff", "Find the reinforcement site, cost and refusal");
+static LIMIT: CheckedCall<3> = CheckedCall::direct(0x1455169, "e8 f2 54 ef fe", "Reinforcement force limit breakdown");
 pub(crate) fn points() -> Vec<Point> {
     vec![
-        SITES.point(),
+        SITE.point(),
+        LIMIT.point(),
+        Point::keep(0x1454f17, "ff 50 40", "Reinforcement unit name").uses(&[0x40]),
         Point::keep(0x14560a1, "41 ff 50 68", "Valid unit type").uses(&[0x68]),
         Point::keep(0x1456164, "ff 90 30 01 00 00", "Unit accepts reinforcements").uses(&[0x130]),
         Point::keep(0x1456c28, "48 89 7c 24 50 48 89 5c 24 58 48 89 4d 87 89 75 8f 66 c7 45 93 00 01", "Construction site search options"),
@@ -29,20 +32,20 @@ pub(crate) fn points() -> Vec<Point> {
     ]
 }
 #[repr(C)]
-struct Search {
-    country: usize,
-    model: usize,
-    location: usize,
-    flags: [u8; 8],
+pub(super) struct Search {
+    pub(super) country: usize,
+    pub(super) model: usize,
+    pub(super) location: usize,
+    pub(super) flags: [u8; 8],
 }
 #[repr(C)]
-struct Template {
-    class: usize,
-    marker: u64,
-    name: [usize; 4],
-    size: u32,
-    flag: u32,
-    counts: [u32; 4],
+pub(super) struct Template {
+    pub(super) class: usize,
+    pub(super) marker: u64,
+    pub(super) name: [usize; 4],
+    pub(super) size: u32,
+    pub(super) flag: u32,
+    pub(super) counts: [u32; 4],
 }
 #[repr(C)]
 struct Build {
@@ -64,23 +67,57 @@ struct Build {
     mission: i32,
     reserved: u32,
 }
-fn counts(kind: usize) -> [u32; 4] {
+pub(super) fn conform_order(m: &Memory, u: Unit, template: usize, province: i32, destination_id: u64, mission: i32) -> Result<String, String> {
+    let destination = u.location(m)?.ok_or("missing template destination")?.id(m)?;
+    let mut order = Build {
+        class: m.at(BUILD),
+        marker: 0x165,
+        flags: 0,
+        name: game_string::empty(),
+        stamp: -1,
+        zero: [0; 8],
+        token: 0x309b,
+        sender: 0xffff,
+        count: 2,
+        province,
+        destination,
+        unit: [destination_id as u32, (destination_id >> 32) as u32],
+        padding: 0,
+        template,
+        country: u.owner(m)?.0,
+        mission,
+        reserved: 0,
+    };
+    crate::commands::text(m, &raw mut order as usize).map_err(|e| e.message)
+}
+pub(super) fn counts(kind: usize) -> [u32; 4] {
     let mut a = [0; 4];
     a[if kind >= 3 { kind - 3 } else { kind }] = 1;
     a
 }
 pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut Vec<Choice>) -> GResult<()> {
+    if u.company(m)? != 0 || movement::SETTING.call(m, [m.at(crate::domain::internal::scales::ESTATES)])? as u8 == 0 {
+        return Ok(());
+    }
     let Some(location) = u.location(m)? else { return Ok(()) };
     let owner = u.owner(m)?;
     let naval = id.kind == MapUnitKind::Navy;
+    let limit = game_string::written(m, |out| LIMIT.target().call(m, [c.addr(), out, usize::from(!naval)]))?.1;
+    out.push(Choice {
+        action: Action::RecruitmentBusy,
+        enabled: false,
+        active: false,
+        command: None,
+        help: text(tooltips::localized(m, c"BUILD_TO_ARMY_BUSY")?)?,
+        delayed: text(limit.clone())?,
+        confirm: None,
+    });
     for kind in if naval { 3..7 } else { 0..3 } {
         let Some(model) = c.unit_types().get(m, kind)? else { continue };
         if m.call(m.vslot(model.addr(), 0x68)?, &[model.addr()])? as u8 == 0 {
             continue;
         }
         let action = Action::Reinforce(kind);
-        let key = std::ffi::CString::new(model.name().read(m)?).map_err(|e| e.to_string())?;
-        let help = game_string::localized(m, key.as_ptr() as usize)?;
         let search = Search { country: c.addr(), model: model.addr(), location: location.addr(), flags: [0, 0, 0, 0, 0, 1, 0, 0] };
         let mut sites = [0usize; 3];
         let mut cost = 0i32;
@@ -88,14 +125,23 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
             if m.call(m.vslot(u.addr(), 0x130)?, &[u.addr(), model.addr(), t])? as u8 == 0 {
                 return Ok(0usize);
             }
-            SITES.target().call(m, [std::ptr::from_ref(&search) as usize, 1, sites.as_mut_ptr() as usize, std::ptr::from_mut(&mut cost) as usize, t])
+            SITE.target().call(m, [std::ptr::from_ref(&search) as usize, sites.as_mut_ptr() as usize, std::ptr::from_mut(&mut cost) as usize, t])
         });
-        let site = if sites[0] != 0 && sites[1] > sites[0] { m.ptr(sites[0]) } else { Ok(0) };
         game_heap::free_vector(m, sites)?;
-        let (n, reason) = result?;
+        let (site, reason) = result?;
+        let mut help = reason;
+        let mut delayed = Vec::new();
         let mut command = None;
-        let treasury = c.treasury(m)?;
-        if let Some(p) = Province::from_addr(site?).filter(|_| n != 0 && cost <= treasury) {
+        if let Some(p) = Province::from_addr(site) {
+            use crate::economy::{localized, Value::Text};
+            let name = display::render(m, model.addr(), 0x40)?;
+            help = localized(m, c"BUILD_TO_ARMY", [(c"NAME", Text(name.as_bytes()))])?.into_bytes();
+            delayed.extend(tooltips::localized(m, if naval { c"BUILD_TO_ARMY_DESC_NAVY" } else { c"BUILD_TO_ARMY_DESC" })?);
+            delayed.extend(b"\n\n");
+            delayed.extend(tooltips::localized(m, if naval { c"BUILD_TO_ARMY_SHIFT_NAVY" } else { c"BUILD_TO_ARMY_SHIFT" })?);
+            delayed.extend(b"\n\n");
+            let price = display::fixed(m, cost, 0)?;
+            delayed.extend(localized(m, c"UNIT_BUILD_COST", [(c"VAL", Text(price.as_bytes()))])?.as_bytes());
             let task = u.task(m)?;
             let mission = if naval && task != 0 { m.call(m.vslot(task, 0x50)?, &[task])? as i32 } else { 0 };
             let destination = location.id(m)?;
@@ -133,10 +179,19 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
             })?;
             if let Ok(check) = NativeCommand::from_written(m, &written) {
                 check.destroy_locally()?;
-                command = Some(Command { areas: Box::default(), action, targets: Box::new([id]), previous: cost as u64, written: text(written.into_bytes())? });
+                command = Some(Command {
+                    created: None,
+                    areas: Box::default(),
+                    action,
+                    targets: Box::new([id]),
+                    previous: cost as u64,
+                    written: text(written.into_bytes())?,
+                });
             }
         }
-        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)?, delayed: text(reason)?, confirm: None });
+        delayed.push(b'\n');
+        delayed.extend(&limit);
+        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)?, delayed: text(delayed)?, confirm: None });
     }
     Ok(())
 }

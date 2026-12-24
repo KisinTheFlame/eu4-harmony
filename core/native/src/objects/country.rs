@@ -220,6 +220,8 @@ native_object! {
         female: bool @ 0x54,
         /// Unit currently led by this leader (`CUnit*`).
         unit: Option<Unit> @ 0x58,
+        royal_ruler: i32 @ 0x78,
+        royal_heir: i32 @ 0x7c,
         /// Day the leader entered service.
         activation: i32 @ 0x80,
     }
@@ -481,8 +483,11 @@ native_object! {
         strength: i32 @ 0x28,
         /// Current morale (`i32` fixed-point).
         morale: i32 @ 0x2c,
+        drill: i32 @ 0x30,
+        special_category: i32 @ 0x64,
         /// Regiment name (`std::string`).
         sub name: NativeString @ 0x68,
+        flagship_design: usize @ 0x88,
     }
 }
 
@@ -518,7 +523,10 @@ native_object! {
         /// Province the unit is currently in (`CProvince*`).
         location: Option<Province> @ 0xe8,
         /// Planned movement path (`list` of province IDs `i32`).
+        destination: usize @ 0xf0,
+        origin: usize @ 0xf8,
         sub path: ValList<i32> @ 0x100,
+        attrition: i32 @ 0x138,
         /// Current task pointer (`globals::IDLE_TASK` or null when idle).
         task: usize @ 0x1f8,
         /// Nonzero once movement into the next province is locked.
@@ -529,6 +537,9 @@ native_object! {
         exiled: bool @ 0x207,
         /// Nonzero when attached to transports for automatic embarkation.
         to_transport: bool @ 0x20d,
+        movement_state: u8 @ 0x206,
+        allow_attach: bool @ 0x20e,
+        naming: bool @ 0x211,
         /// On an army: carrying fleet (`Option<Unit>`); on a fleet: `aboard()` (`PtrList<Unit>`).
         fleet: Option<Unit> @ 0x218,
         /// Nonzero when a fleet is set to automatic transport.
@@ -539,6 +550,7 @@ native_object! {
 }
 
 impl Unit {
+    pub const FLEET_SETTINGS: usize = 0x258;
     /// Vtable method returning the unit's display name by reference.
     pub const DISPLAY_NAME: usize = 0x40;
     /// On a fleet, the same offset as [`Self::FLEET`] holds the `list` of armies aboard.

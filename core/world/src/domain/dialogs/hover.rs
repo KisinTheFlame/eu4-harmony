@@ -1,24 +1,38 @@
 use super::*;
-use crate::domain::{self, ProvinceId, ProvinceVisibility};
+use crate::domain::{self, MapUnitId, MapUnitKind, ProvinceId, ProvinceVisibility};
 use eu4_harmony_core_native::{
-    objects::{ProvinceGeometry, RebelFactionType, Terrain},
+    objects::{Adjacency, Province, ProvinceGeometry, RebelFactionType, RouteOptions, Terrain, Unit},
     points::GameFunction,
 };
 pub(in crate::domain) mod topbar;
 
 const UNIT_STACK_TOOLTIP: GameFunction<2> = GameFunction::at(0xd47780);
 const REBEL_NAME: GameFunction<2> = GameFunction::at(0xa91150);
+const FORT_ZONE_TOOLTIP: GameFunction<2> = GameFunction::at(0x9deb40);
+const ARRIVAL_DATE: GameFunction<4> = GameFunction::at(0xd51470);
+const FORMAT_DATE: GameFunction<3> = GameFunction::at(0x6e5830);
+const PROVINCE_UNIT_WEIGHT: GameFunction<3> = GameFunction::at(0xd4dfe0);
+const UNIT_SELF_WEIGHT: GameFunction<2> = GameFunction::at(0xd46d50);
+const LEADER_REDUCES_WEIGHT: GameFunction<1> = GameFunction::at(0xd40780);
 const SELECTABLE: usize = 0x10;
 const REBEL_CONTROLLER: usize = 0x128;
 const REBEL_DISPLAY: usize = eu4_harmony_core_native::objects::RebelFaction::DISPLAY;
 const CONTACTS: usize = 0x38;
 const CONTACT_COUNT: usize = 0x14;
+const PORT_SEA_ZONE: usize = 0x28;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = topbar::points();
     points.extend([
         Point::keep(UNIT_STACK_TOOLTIP, "48 8b c4 48 89 58 18 48 89 50 10 48 89 48 08 55", "Map unit stack tooltip"),
         Point::keep(REBEL_NAME, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Rebel type name tooltip"),
+        Point::keep(FORT_ZONE_TOOLTIP, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Province fort and zone of control tooltip"),
+        Point::keep(ARRIVAL_DATE, "48 89 5c 24 08 48 89 6c 24 10 56 57 41 56 48 83", "Unit arrival date in a province"),
+        Point::keep(FORMAT_DATE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 48", "Format a game date"),
+        Point::keep(PROVINCE_UNIT_WEIGHT, "48 89 54 24 10 53 41 54 41 55 48 83 ec 40 80 b9", "Friendly unit weight in a province"),
+        Point::keep(UNIT_SELF_WEIGHT, "c7 02 00 00 00 00 4c 8b ca 48 8b 41 30 4c 8b c1", "Unit regiment weight"),
+        Point::keep(LEADER_REDUCES_WEIGHT, "48 8b 89 d8 00 00 00 48 8b 01 48 ff 60 50", "Leader maneuver reduces unit weight"),
+        Point::keep(0x9e2132, "41 8b 46 20 39 41 28", "Port sea zone province ID").uses(&[Province::ID, PORT_SEA_ZONE]),
         Point::keep(0xb81f08, "48 8b 53 10 48 8b 43 18", "Shield rebel type vector").uses(&[0x10, 0x18]),
         Point::keep(0xb81f4d, "48 8d 53 18", "Rebel description key").uses(&[RebelFactionType::KEY]),
         Point::keep(0xb81e29, "48 8b 48 38 83 7c d1 14 00", "Shield diplomatic contact count").uses(&[CONTACTS, CONTACT_COUNT]),
@@ -49,7 +63,7 @@ pub enum MapTarget {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Hover {
     Mode { number: i32, shortcut: bool },
-    Map { target: MapTarget, mode: i32 },
+    Map { target: MapTarget, mode: i32, selected: Option<MapUnitId> },
     Shield { index: i32 },
     Control { name: GameText, def_main: GameText, def_delayed: GameText },
 }
@@ -100,7 +114,140 @@ fn owner_line(main: &mut Vec<u8>, name: &[u8], owner: Tag, controller: Tag) -> b
     occupied
 }
 
-fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32) -> GResult<Snapshot> {
+#[expect(clippy::too_many_arguments, reason = "province, geometry, visibility, and selected unit travel separately from the map hover output buffers")]
+fn append_selected_unit_map_hover(
+    m: &Memory,
+    ctx: &World,
+    p: Province,
+    g: ProvinceGeometry,
+    id: ProvinceId,
+    visibility: ProvinceVisibility,
+    unit_id: MapUnitId,
+    main: &mut Vec<u8>,
+    delayed: &mut Vec<u8>,
+) -> GResult<()> {
+    let holder = eu4_harmony_core_native::objects::army_rva::FIND_ID.call(m, [std::ptr::from_ref(&unit_id.id) as usize])?;
+    let Some(unit) = holder.checked_sub(Unit::ID_HOLDER).and_then(Unit::from_addr) else {
+        return Ok(());
+    };
+    if crate::commands::movement::identity(m, unit)? != Some(unit_id) {
+        return Ok(());
+    }
+    let Some(unit_prov) = unit.location(m)? else { return Ok(()) };
+    let Some(unit_geom) = unit_prov.geometry(m)? else { return Ok(()) };
+    let hovered_id = id.get() as i32;
+    let unit_prov_id = unit_prov.id(m)?;
+    let hovered_land = g.terrain(m)? & ProvinceGeometry::LAND != 0;
+    let unit_land = unit_geom.terrain(m)? & ProvinceGeometry::LAND != 0;
+    let adjacent_from_unit = unit_geom.adjacent().read(m, 256)?;
+    let is_adjacent = adjacent_from_unit.iter().copied().any(|adj| adj.to(m).unwrap_or(0) == hovered_id);
+    if is_adjacent {
+        let mut port_link = false;
+        let unit_port = unit_prov.port(m)?;
+        if unit_port != 0 {
+            port_link = m.i32(unit_port + PORT_SEA_ZONE)? == hovered_id;
+        }
+        let hovered_port = p.port(m)?;
+        if hovered_port != 0 {
+            port_link = m.i32(hovered_port + PORT_SEA_ZONE)? == unit_prov_id;
+        }
+        let both_water = !hovered_land && !unit_land;
+        let is_army = unit_id.kind == MapUnitKind::Army;
+        if is_army || both_water || port_link {
+            let mut arrival_date = 0i32;
+            let date_ptr = ARRIVAL_DATE.call(m, [unit.addr(), std::ptr::from_mut(&mut arrival_date) as usize, p.addr(), 0])?;
+            let date_bytes = game_string::written(m, |out| FORMAT_DATE.call(m, [date_ptr, out, 0]))?.1;
+            let prov_name = g.name().read(m)?;
+            line(main, &game_string::localized_with(m, c"ESTIMATE_ARIVAL".as_ptr() as usize, &[(c"DATE", &date_bytes), (c"PROV", &prov_name)])?);
+        }
+        if !is_army && !hovered_land && (both_water || port_link) {
+            let mut arrival_date = 0i32;
+            let date_ptr = ARRIVAL_DATE.call(m, [unit.addr(), std::ptr::from_mut(&mut arrival_date) as usize, p.addr(), 0])?;
+            let date_bytes = game_string::written(m, |out| FORMAT_DATE.call(m, [date_ptr, out, 0]))?.1;
+            let name_ptr = m.call(m.vslot(unit.addr(), Unit::DISPLAY_NAME)?, &[unit.addr()])?;
+            let mut fleet_line = game_string::read(m, name_ptr)?;
+            fleet_line.extend_from_slice(b": \xa7Y");
+            fleet_line.extend_from_slice(&date_bytes);
+            fleet_line.extend_from_slice(b"\xa7W");
+            line(main, &fleet_line);
+        }
+    }
+    if unit_id.kind != MapUnitKind::Army {
+        return Ok(());
+    }
+    if unit_prov.addr() != p.addr() {
+        let adjacent_from_hovered = g.adjacent().read(m, 256)?;
+        if adjacent_from_hovered.iter().copied().any(|adj| adj.to(m).unwrap_or(0) == unit_prov_id) {
+            if let Some(adj) = adjacent_from_unit.iter().copied().find(|adj| adj.to(m).unwrap_or(0) == hovered_id) {
+                match adj.kind(m)? {
+                    Adjacency::RIVER => line(main, &game_string::unformatted(m, "RIVER_CROSSING")?),
+                    Adjacency::STRAIT => line(main, &game_string::unformatted(m, "STRAIT_CROSSING")?),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let viewer = ctx.player.seen_as();
+    if p.owner(m)? != viewer {
+        let (allowed, reason) = game_string::written(m, |out| {
+            m.call(m.vslot(unit.addr(), Unit::CAN_ENTER)?, &[unit.addr(), p.addr(), 0, 0, 0, RouteOptions::NO_TAG as usize, out, 0, 0])
+        })?;
+        if !reason.is_empty() {
+            if allowed as u8 == 0 {
+                let mut denied = b"\xa7R- ".to_vec();
+                denied.extend_from_slice(&game_string::unformatted(m, "ARMY_NO_ACCESS")?);
+                denied.extend_from_slice(b"\xa7!");
+                line(main, &denied);
+            } else {
+                line(main, &game_string::unformatted(m, "ARMY_ACCESS")?);
+            }
+            main.extend_from_slice(&reason);
+        }
+    }
+    let mut supply_raw = 0i32;
+    eu4_harmony_core_native::objects::campaign::functions::SUPPLY_LIMIT
+        .call(m, [p.addr(), std::ptr::from_mut(&mut supply_raw) as usize, viewer.0 as usize, 0, 0])?;
+    let supply = supply_raw / 1000;
+    let mut weight_raw = 0i32;
+    if visibility == ProvinceVisibility::Visible {
+        PROVINCE_UNIT_WEIGHT.call(m, [unit.addr(), std::ptr::from_mut(&mut weight_raw) as usize, p.addr()])?;
+        if unit_prov.addr() != p.addr() {
+            let mut self_weight = 0i32;
+            UNIT_SELF_WEIGHT.call(m, [unit.addr(), std::ptr::from_mut(&mut self_weight) as usize])?;
+            weight_raw += self_weight;
+        }
+    } else {
+        UNIT_SELF_WEIGHT.call(m, [unit.addr(), std::ptr::from_mut(&mut weight_raw) as usize])?;
+    }
+    if LEADER_REDUCES_WEIGHT.call(m, [unit.addr()])? as u8 != 0 {
+        if let Some(leader) = unit.leader(m)? {
+            weight_raw -= leader.maneuver(m)? * 1000;
+        }
+    }
+    let weight = weight_raw / 1000;
+    delayed.push(b'\n');
+    delayed.extend_from_slice(&game_string::unformatted(m, "PW_SUPPLY_LIMIT")?);
+    delayed.extend_from_slice(b": \xa7Y");
+    delayed.extend_from_slice(supply.to_string().as_bytes());
+    delayed.extend_from_slice(b"\xa7W\n");
+    delayed.extend_from_slice(&game_string::unformatted(m, "LEVEL_WITH")?);
+    delayed.push(b' ');
+    let name_ptr = m.call(m.vslot(unit.addr(), Unit::DISPLAY_NAME)?, &[unit.addr()])?;
+    delayed.extend_from_slice(&game_string::read(m, name_ptr)?);
+    delayed.extend_from_slice(b" (");
+    delayed.extend_from_slice(if weight > supply {
+        b"\xa7R"
+    } else if weight == supply {
+        b"\xa7Y"
+    } else {
+        b"\xa7G"
+    });
+    delayed.extend_from_slice(weight.to_string().as_bytes());
+    delayed.extend_from_slice(b"\xa7W)");
+    Ok(())
+}
+
+fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, selected: Option<MapUnitId>) -> GResult<Snapshot> {
     let (id, stack) = match target {
         MapTarget::Province(id) => (id, None),
         MapTarget::Stack { province, unit, fleet } => (province, Some((unit, fleet))),
@@ -127,8 +274,10 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32) -> GResult<Snapsho
         return answer(game_string::unformatted(m, "IMPASSABLE")?, vec![]);
     }
     let mut main = g.name().read(m)?;
-    if g.terrain(m)? & ProvinceGeometry::LAND != 0 {
-        let owner = p.owner(m)?;
+    let mut delayed = Vec::new();
+    let is_land = g.terrain(m)? & ProvinceGeometry::LAND != 0;
+    let owner = p.owner(m)?;
+    if is_land {
         if owner.normal() {
             let controller = p.controller(m)?;
             if owner_line(&mut main, country_name(m, ctx, owner)?.as_bytes(), owner, controller) {
@@ -147,7 +296,15 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32) -> GResult<Snapsho
     if visibility == ProvinceVisibility::Visible && p.active_siege(m)? != 0 {
         line(&mut main, &game_string::unformatted(m, "SIEGE")?);
     }
-    answer(main, vec![])
+    if let Some(unit_id) = selected {
+        append_selected_unit_map_hover(m, ctx, p, g, id, visibility, unit_id, &mut main, &mut delayed)?;
+    }
+    if is_land && owner.normal() && matches!(mode, 0 | 1 | 3 | 0xd | 0x1a) {
+        let (fort_main, fort_delayed) = topbar::with_tooltip_aggregate(m, |out| FORT_ZONE_TOOLTIP.call(m, [p.addr(), out]).map(|_| ()))?;
+        main.extend_from_slice(&fort_main);
+        delayed.extend_from_slice(&fort_delayed);
+    }
+    answer(main, delayed)
 }
 
 fn undiscovered(m: &Memory, ctx: &World, target: Country, tag: Tag) -> GResult<bool> {
@@ -293,7 +450,7 @@ fn control(m: &Memory, ctx: &World, name: &GameText, def_main: &GameText, def_de
 
 pub(super) fn read(m: &Memory, ctx: &World, target: &Hover, _modifiers: Modifiers) -> GResult<Snapshot> {
     match target {
-        Hover::Map { target, mode } => map(m, ctx, *target, *mode),
+        Hover::Map { target, mode, selected } => map(m, ctx, *target, *mode, *selected),
         Hover::Shield { index } => match shield(m, ctx, *index)? {
             Snapshot::Hover { main, delayed } => trimmed_answer(main.into_bytes(), delayed.into_bytes()),
             other => Ok(other),
@@ -365,7 +522,7 @@ mod tests {
         let world = Object::new(NativeWorld::PROVINCES + 8).u64(NativeWorld::PROVINCES, first as u64);
         let countries = Object::new(8);
         let ctx = observing(&world, &countries);
-        let hover = |unit, fleet| map(m, &ctx, MapTarget::Stack { province: ProvinceId::new(1).unwrap(), unit, fleet }, 1).unwrap();
+        let hover = |unit, fleet| map(m, &ctx, MapTarget::Stack { province: ProvinceId::new(1).unwrap(), unit, fleet }, 1, None).unwrap();
         assert_eq!(hover(65, false), answer(b"A".to_vec(), b"D".to_vec()).unwrap());
         assert_eq!(hover(65, true), answer(vec![], vec![]).unwrap());
         assert_eq!(hover(66, false), answer(vec![], vec![]).unwrap());
@@ -422,8 +579,45 @@ mod tests {
         assert_eq!(q.variable_bytes(), 16);
         let q = Query::Hover { target: Hover::Shield { index: -1 }, modifiers: Modifiers::default() };
         assert_eq!(q.variable_bytes(), 0);
-        let q = Query::Hover { target: Hover::Map { target: MapTarget::Province(ProvinceId::new(183).unwrap()), mode: 1 }, modifiers: Modifiers::default() };
+        let q = Query::Hover {
+            target: Hover::Map { target: MapTarget::Province(ProvinceId::new(183).unwrap()), mode: 1, selected: None },
+            modifiers: Modifiers::default(),
+        };
         assert_eq!(q.variable_bytes(), 0);
         assert_eq!(answer(vec![1; 12], vec![2; 7]).unwrap().variable_bytes(), 19);
+    }
+
+    #[test]
+    fn fort_zone_tooltip_collects_both_main_and_delayed_strings() {
+        extern "C" fn fort_tooltip(_province: usize, out: usize) -> usize {
+            inline_pair(b'\n', out)
+        }
+        extern "C" fn country_name(_tag: usize, _a: usize, _b: usize, _c: usize) -> usize {
+            static mut NAME: [usize; 4] = [usize::from_le_bytes(*b"Morocco\0"), 0, 7, 15];
+            std::ptr::addr_of_mut!(NAME) as usize
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let mor = Tag(0x0100_0001_0052_4f4d);
+        let geom = Object::new(ProvinceGeometry::TERRAIN + 4).u8(ProvinceGeometry::TERRAIN, ProvinceGeometry::LAND);
+        geom.set(ProvinceGeometry::NAME, b"Tangiers\0");
+        geom.set(ProvinceGeometry::NAME + game_string::SIZE, &8usize.to_le_bytes());
+        geom.set(ProvinceGeometry::NAME + game_string::CAPACITY, &15usize.to_le_bytes());
+        let provinces = Object::new(2 * Province::SIZE)
+            .u64(Province::SIZE + Province::GEOMETRY, geom.at() as u64)
+            .u64(Province::SIZE + Province::OWNER, mor.0)
+            .u64(Province::SIZE + Province::CONTROLLER, mor.0);
+        let first = provinces.at();
+        let table = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, first as u64).u64(Map::PROVINCES + 8, (first + 2 * Province::SIZE) as u64);
+        image
+            .u64(globals::MAP, table.at() as u64)
+            .function(FORT_ZONE_TOOLTIP.rva(), fort_tooltip as *const ())
+            .function(functions::COUNTRY_NAME.rva(), country_name as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let world = Object::new(NativeWorld::PROVINCES + 8).u64(NativeWorld::PROVINCES, first as u64);
+        let countries = Object::new(16).points_to(8, Object::new(Country::TAG + 8).u64(Country::TAG, mor.0));
+        let ctx = observing(&world, &countries);
+        let tip = map(m, &ctx, MapTarget::Province(ProvinceId::new(1).unwrap()), 1, None).unwrap();
+        assert_eq!(tip, answer(b"Tangiers (Morocco) - (@MOR)\n".to_vec(), b"D".to_vec()).unwrap());
     }
 }

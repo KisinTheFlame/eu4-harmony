@@ -31,7 +31,7 @@ pub const SENDER: usize = 0x80;
 pub const UPKEEP_FACTOR: usize = Country::MISSIONARY_MAINTENANCE;
 /// How many of the country's missionaries the game sends by itself.
 pub const AUTOMATIC: usize = Country::AUTOMATIC_MISSIONARIES;
-const PROGRESS_SEPARATOR: usize = 0x23266f8;
+pub(in crate::domain) const PROGRESS_SEPARATOR: usize = 0x23266f8;
 static DURATION: CheckedCall<5> = CheckedCall::direct(0xfdf6cd, "e8 fe 58 37 ff", "Missionary duration and strength breakdown");
 static WEIGHT: CheckedCall<2> = CheckedCall::direct(0xfdf730, "e8 3b 96 a4 ff", "Province weight in religious unity");
 static FACTOR: CheckedCall<4> = CheckedCall::direct(0xfdf748, "e8 23 13 32 ff", "Tolerance factor in religious unity");

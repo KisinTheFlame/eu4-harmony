@@ -17,7 +17,7 @@ use eu4_harmony_core_native::{
     },
 };
 
-const ESTATES: usize = 0x233ff30;
+pub(in crate::domain) const ESTATES: usize = 0x233ff30;
 const METROPOLITANS: usize = 0x233ff28;
 const CONSECRATION: usize = 0x233da70;
 const PIETY_LOW: usize = 0x9d0;

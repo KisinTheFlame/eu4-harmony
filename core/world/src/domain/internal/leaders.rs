@@ -17,7 +17,7 @@ use eu4_harmony_remote::leaders::LeaderKind;
 
 const AGE: GameFunction<1> = GameFunction::at(0x862160);
 const KIND: GameFunction<2> = GameFunction::at(0x8664e0);
-const FRAME: GameFunction<1> = GameFunction::at(0x868dd0);
+pub(in crate::domain) const FRAME: GameFunction<1> = GameFunction::at(0x868dd0);
 const PERSONALITY: GameFunction<1> = GameFunction::at(0x866900);
 const PERSONALITY_TEXT: GameFunction<2> = GameFunction::at(0x869db0);
 static ACTIVATION_DATE: CheckedCall<3> = CheckedCall::direct(0xfac514, "e8 17 93 73 ff", "Long date of a leader's activation");
@@ -139,9 +139,23 @@ impl Row {
     }
 }
 
-pub(super) fn headers(m: &Memory) -> GResult<[Tip; 4]> {
+pub(in crate::domain) fn headers(m: &Memory) -> GResult<[Tip; 4]> {
     let header = |main, delayed| -> GResult<Tip> { Ok(Tip::new(localized(m, main)?, localized(m, delayed)?)) };
     Ok([header("FIRE", "FIREDESCR")?, header("SHOCK", "SHOCKDESCR")?, header("MANEUVER", "MANEUVERDESCR")?, header("SIEGE", "SIEGEDESCR")?])
+}
+
+pub(in crate::domain) fn personality(m: &Memory, leader: NativeLeader) -> GResult<Option<Personality>> {
+    let at = leader.addr();
+    let personality = match PERSONALITY.call(m, [at])? {
+        0 => None,
+        set => {
+            // The full icon getter also builds an image in the GUI scene.
+            let texture = modifier_texture(m, set, 0)?;
+            let tip = Tip::from(text(game_string::written(m, |out| PERSONALITY_TEXT.call(m, [set, out]))?.1)?);
+            Some(Personality { texture, tip })
+        }
+    };
+    Ok(personality)
 }
 
 pub(super) struct Royals {
@@ -212,15 +226,7 @@ pub(super) fn row(m: &Memory, country: [u8; 3], leader: NativeLeader, royals: &R
     // The activation template supplies the separator before the assignment.
     let delayed = text([hired.as_bytes(), assignment.description.as_bytes()].concat())?;
     let kind = Tip::from(text(game_string::written(m, |out| KIND.call(m, [at, out]))?.1)?);
-    let personality = match PERSONALITY.call(m, [at])? {
-        0 => None,
-        set => {
-            // The full icon getter also builds an image in the GUI scene.
-            let texture = modifier_texture(m, set, 0)?;
-            let tip = Tip::from(text(game_string::written(m, |out| PERSONALITY_TEXT.call(m, [set, out]))?.1)?);
-            Some(Personality { texture, tip })
-        }
-    };
+    let personality = personality(m, leader)?;
     Ok(Row {
         id,
         name,

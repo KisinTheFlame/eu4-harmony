@@ -88,7 +88,7 @@ fn ruler_refusal(m: &Memory, ctx: &Ctx) -> GResult<Tip> {
     Ok(Tip { main: localized(m, &format!("{reason}_IRO"))?, delayed: localized(m, &format!("{reason}_DRO"))? })
 }
 
-pub(in crate::domain::internal) fn royal(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 3]> {
+pub(in crate::domain) fn royal(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 3]> {
     let kind = token(m, 0xe1)?;
     let role = token(m, 0x2840)?;
     let c = ctx.country.addr();
@@ -180,7 +180,7 @@ fn hire(m: &Memory, ctx: &Ctx, kind: usize, title: &CStr, description: &str) -> 
     Choice::new(trim(m, &main)?, trim(m, &pips(m, ctx, kind, skill)?)?, may.then(|| leaders::create_text(ctx.player.letters(), leaders::KINDS[kind])))
 }
 
-pub(in crate::domain::internal) fn recruit(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 4]> {
+pub(in crate::domain) fn recruit(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 4]> {
     Ok([
         hire(m, ctx, 0, c"RECRUIT_GENERAL_IRO", "RECRUIT_GENERAL_DRO")?,
         hire(m, ctx, 1, c"RECRUIT_ADMIRAL_IRO", "RECRUIT_ADMIRAL_DRO")?,

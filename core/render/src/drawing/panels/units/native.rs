@@ -22,6 +22,11 @@ const INTERFACE_SHOWN: usize = 0x48;
 const SINGLE_ALLOWED: usize = 0x4a;
 const CLOSE_REQUESTED: usize = 0xc0;
 const CREATE_COMBAT: GameFunction<3> = GameFunction::at(0x1046850);
+const RECRUITING: usize = 0x238;
+pub(super) fn recruiting(m: &Memory, idler: usize) -> Result<bool> {
+    let view = owner(m, idler, SELECTION_VIEW, classes::UNIT_VIEW);
+    Ok(view != 0 && m.i32(view + RECRUITING)? > 0)
+}
 const COMMANDERS: usize = 0x220;
 const COMBAT_CLASS: usize = 0x1d51ab0;
 
@@ -256,6 +261,8 @@ pub(super) fn hide_single(pass: &WidgetPass, single: usize) -> Result<()> {
     set_selected_army_id(None);
     if single != 0 {
         pass.window(pass.subwindow(single, b"attach_unit_window")?, false)?;
+        pass.window(pass.subwindow(single, b"mission_settings_win")?, false)?;
+        pass.slide_hide(single)?;
         pass.window(single, false)?;
     }
     Ok(())
@@ -282,7 +289,9 @@ fn clear_units_with(m: &Memory, view: usize, pass: &WidgetPass<'_>) -> Result<()
 }
 
 fn clear_units(m: &Memory, view: usize) -> Result<()> {
-    clear_units_with(m, view, &WidgetPass::new(m, &ordered))
+    let pass = WidgetPass::new(m, &ordered);
+    STATE.with_borrow_mut(|state| state.hide_picker(m, &pass, state.leaders_window))?;
+    clear_units_with(m, view, &pass)
 }
 
 pub(super) fn teardown(m: &Memory, known_idler: usize, state: &mut super::State) {
@@ -295,8 +304,9 @@ pub(super) fn teardown(m: &Memory, known_idler: usize, state: &mut super::State)
             let _ = pass.window(popup, false);
         }
     }
+    let _ = state.hide_picker(m, &pass, state.leaders_window);
     if idler != 0 {
-        if let Ok(existing) = Windows::roots_for(m, idler, false) {
+        if let Ok(existing) = Windows::with_picker(m, idler, state.leaders_window, false) {
             for (&root, host) in &mut state.hosts {
                 if existing.roots().any(|w| w == root) {
                     let _ = host.retire_lists(m);
@@ -532,6 +542,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1046901, "48 8d 05 a8 b1 d0 00", "Combat view class").uses(&[COMBAT_CLASS]),
         Point::keep(0x148230e, "48 8b 98 a0 5b 00 00", "Selected unit view").uses(&[SELECTION_VIEW]),
         Point::keep(0x14741f1, "48 8b 4f 18 48 85 c9 74 14 48 8b 41 38", "Single panel window").uses(&[0x18, ArmyPanel::WINDOW]),
+        Point::keep(0x145ef22, "4c 8b 80 18 01 00 00", "Set the leader window tooltip provider").uses(&[0x118]),
+        Point::keep(0x1454e44, "83 b9 38 02 00 00 00", "Pending build-to-unit orders").uses(&[RECRUITING]),
         Point::keep(0x14743bd, "48 8b 8f 20 02 00 00 48 85 c9 74 12 48 8b 41 08", "Leader selection window").uses(&[COMMANDERS, 8]),
         Point::keep(0x814d86, "49 8b 8d b0 11 00 00", "Combat view").uses(&[BATTLE_VIEW]),
         Point::keep(0x814d92, "80 b9 c0 00 00 00 00", "Combat view close request").uses(&[CLOSE_REQUESTED]),
@@ -583,9 +595,9 @@ impl Windows {
         })
     }
     pub fn get(m: &Memory, idler: usize) -> Result<Self> {
-        Self::roots_for(m, idler, true)
+        Self::with_picker(m, idler, STATE.with_borrow(|s| s.leaders_window), true)
     }
-    pub fn roots_for(m: &Memory, idler: usize, only_visible: bool) -> Result<Self> {
+    pub fn with_picker(m: &Memory, idler: usize, picker: usize, only_visible: bool) -> Result<Self> {
         let visible = |owner, offset| window(m, owner, offset, only_visible);
         let view = owner(m, idler, SELECTION_VIEW, classes::UNIT_VIEW);
         let combat_view = owner(m, idler, BATTLE_VIEW, COMBAT_CLASS);
@@ -594,7 +606,15 @@ impl Windows {
             reorg: visible(ptr(m, view, 0x10)?, 0)?,
             bar: visible(view, UnitView::SELECTION_BAR)?,
             single: visible(ptr(m, view, SINGLE_PANEL)?, ArmyPanel::WINDOW)?,
-            leaders: visible(ptr(m, view, COMMANDERS)?, 8)?,
+            leaders: if picker != 0 && m.u8(picker + GuiWindow::DEAD)? == 0 {
+                if !only_visible || panels::displayed_open(picker, open(m, picker)?) {
+                    picker
+                } else {
+                    0
+                }
+            } else {
+                visible(ptr(m, view, COMMANDERS)?, 8)?
+            },
             combat,
         })
     }
@@ -605,7 +625,21 @@ impl Windows {
         Self::subpanel(m, idler, 0x10, 0, show)
     }
     pub fn show_leaders(m: &Memory, idler: usize) -> Result<()> {
-        Self::subpanel(m, idler, COMMANDERS, 8, true)
+        let pass = WidgetPass::new(m, &ordered);
+        let mut picker = Self::with_picker(m, idler, STATE.with_borrow(|s| s.leaders_window), false)?.leaders;
+        if picker == 0 {
+            let manager = eu4_harmony_core_native::objects::GuiManager::current(m)?.ok_or("missing GUI manager")?.addr();
+            picker = game_string::with_string(m, b"leader_selection_panel", |key| {
+                pass.call(manager, eu4_harmony_core_native::objects::GuiManager::CREATE_WINDOW, &[manager, key])
+            })?;
+            if picker == 0 {
+                return Err("missing leader window".into());
+            }
+            let gui = picker + GuiWindow::GUI;
+            game_string::with_string(m, b"unit_view", |key| pass.set(gui, 0x118, &[gui, key]))?;
+            STATE.with_borrow_mut(|s| s.leaders_window = picker);
+        }
+        pass.window(picker, true)
     }
     fn subpanel(m: &Memory, idler: usize, panel: usize, offset: usize, show: bool) -> Result<()> {
         let view = m.ptr(idler + SELECTION_VIEW)?;

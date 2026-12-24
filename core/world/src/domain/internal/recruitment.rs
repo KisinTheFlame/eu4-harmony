@@ -1,5 +1,5 @@
 //! Military orders built from the technology list and the three royal checks.
-pub(super) mod generals;
+pub(in crate::domain) mod generals;
 use super::*;
 use crate::commands::{type_name, write, Block};
 use crate::domain::{

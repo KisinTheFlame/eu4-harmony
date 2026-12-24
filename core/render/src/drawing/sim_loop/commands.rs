@@ -283,6 +283,38 @@ pub(super) fn post_command(
         OrderedCommand::CustomButton(click) if click.from == player => NativeCommand::click_custom_button(m, &click).ok()?,
         OrderedCommand::Domain { actor, command } if actor.is_none_or(valid) && !eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) => {
             use domain::dialogs::{self, DialogCommandBuild};
+            if let domain::DomainCommand::Units(units) = &command {
+                if units.is_template() {
+                    let orders = units.template_orders(m, ctx, actor?)?;
+                    if orders.is_empty() || TRACKED_TICKETS.lock().unwrap().len() + orders.len() > native_commands::MAX_TRACKED_TICKETS {
+                        return None;
+                    }
+                    let (results, mut refused) = match native_commands::post_session_command_batch(m, session, orders) {
+                        Ok(submissions) => (submissions, false),
+                        Err(failure) => (failure.committed, true),
+                    };
+                    let mut posted = results
+                        .into_iter()
+                        .filter_map(|submission| match submission {
+                            native_commands::CommandSubmission::Posted(ticket) => Some(ticket),
+                            _ => {
+                                refused = true;
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let last = posted.pop()?;
+                    let group = std::sync::Arc::new(Mutex::new(if refused { TicketOutcome::Rejected } else { TicketOutcome::Executed }));
+                    tracked.group = Some(group.clone());
+                    let mut tickets = TRACKED_TICKETS.lock().unwrap();
+                    for ticket in posted {
+                        let mut next = TrackedBusTicket::new(tracked.bus_ticket);
+                        next.group = Some(group.clone());
+                        tickets.insert(ticket, next);
+                    }
+                    return Some(CommandResult::Posted(last));
+                }
+            }
             if let domain::DomainCommand::Dialogs(dialogs::Command::SuccessionWar { key, accept }) = command {
                 if actor != Some(key.actor) {
                     return None;

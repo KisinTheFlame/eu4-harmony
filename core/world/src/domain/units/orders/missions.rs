@@ -4,6 +4,7 @@ use eu4_harmony_core_native::{containers, game_heap, objects::Map};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mission {
+    Templates(MapUnitId),
     Retreat,
     Fleet,
     Trade,
@@ -72,6 +73,9 @@ fn area_order(order: &str, field: &str, id: u64, areas: &[i32]) -> String {
 }
 pub(crate) fn choices(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, menu: Option<Mission>, areas: &[i32], out: &mut Vec<Choice>) -> GResult<()> {
     let Some(menu) = menu else { return Ok(()) };
+    if matches!(menu, Templates(_)) {
+        return Ok(());
+    }
     if matches!(menu, Suppress | Siege) != (id.kind == MapUnitKind::Army) || areas.len() > MAX_SELECTED {
         return Ok(());
     }
@@ -86,7 +90,7 @@ pub(crate) fn choices(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, menu: Opt
     let mut add = |action, help, active, written: Option<String>| -> GResult<()> {
         let command = written
             .map(|s| -> GResult<_> {
-                Ok(Command { action, previous: start as u64, targets: Box::new([id]), areas: areas.into(), written: text(s.into_bytes())? })
+                Ok(Command { created: None, action, previous: start as u64, targets: Box::new([id]), areas: areas.into(), written: text(s.into_bytes())? })
             })
             .transpose()?;
         out.push(Choice {

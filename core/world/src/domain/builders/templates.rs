@@ -43,7 +43,7 @@ pub struct Composition {
     pub fleet: bool,
     pub provinces: u16,
     pub counts: [u16; 4],
-    option: bool,
+    pub(in crate::domain) option: bool,
 }
 impl Composition {
     pub fn new(fleet: bool) -> Self {
@@ -105,6 +105,9 @@ fn read(m: &Memory, c: Country, offset: usize) -> GResult<Vec<Template>> {
         items.push(Template { name, plan });
     }
     Ok(items)
+}
+pub(in crate::domain) fn local_templates(m: &Memory, c: Country) -> GResult<Vec<Template>> {
+    read(m, c, LOCAL)
 }
 fn all(m: &Memory, c: Country) -> GResult<Vec<Template>> {
     let synced = read(m, c, SYNCED)?;

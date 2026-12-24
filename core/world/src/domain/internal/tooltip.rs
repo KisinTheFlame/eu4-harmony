@@ -13,7 +13,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn trim(m: &Memory, bytes: &[u8]) -> GResult<GameText> {
+pub(in crate::domain) fn trim(m: &Memory, bytes: &[u8]) -> GResult<GameText> {
     let (_, trimmed) = game_string::with_string(m, bytes, |raw| game_string::written(m, |out| TRIM.call(m, [raw, out])))?;
     text(trimmed)
 }

@@ -27,7 +27,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 pub use ledger::{Cell, Ledger, Line, Nation};
-pub(super) use templates::{has_local_template, ARMY_CLASS, NAVY_CLASS};
+pub(super) use templates::{has_local_template, local_templates, ARMY_CLASS, NAVY_CLASS};
 pub use templates::{Composition, Template};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -1,10 +1,13 @@
 //! The displayed choice and its native order share the same identity.
+mod controls;
+mod formation;
 pub(super) mod missions;
 pub(super) mod recruit;
+pub(super) mod templates;
 use super::*;
 use crate::{
     commands::{write, Block, NativeCommand},
-    domain::{internal::leaders as native, CheckedCall},
+    domain::CheckedCall,
     Country,
 };
 use eu4_harmony_core_native::{
@@ -60,6 +63,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(SIEGE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "Detach siege eligibility"),
     ]
     .into_iter()
+    .chain(templates::points())
+    .chain(formation::points())
+    .chain(controls::points())
     .chain(recruit::points())
     .chain(missions::points())
     .collect()
@@ -68,12 +74,15 @@ pub(super) fn points() -> Vec<Point> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Reinforce(usize),
+    RecruitmentBusy,
     Pick(Mission),
     Area(i32),
     Apply(Mission),
     Target(Mission, i32),
     Retreat { unit: u64, destination: u32 },
     Transfer(u64),
+    Template { index: usize, plan: crate::domain::builders::Composition },
+    NewUnit,
     Split,
     ConformToTemplate,
     Merge,
@@ -98,13 +107,32 @@ pub enum Action {
     Burn,
     Attack,
     Scorch,
+    Raid,
+    HomeAtWar,
+    ForeignArmies,
+    Rebel,
+    Carpet,
+    LandExplore,
+    SupplyDepot,
+    RefillGarrison,
+    AllowAttach,
+    GotoSiege,
+    DetachObsolete,
+    Next,
+    Previous,
+    Settings,
+    Repair,
+    Aggression,
+    Adjust { index: usize, repair: i32, aggression: i32 },
+    FleetMenu,
     Patrol,
     Evade,
-    Assign(u64),
+    Assign { leader: u64, source: Option<u64> },
     Recruit(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
+    created: Option<std::sync::Arc<std::sync::OnceLock<MapUnitId>>>,
     areas: Box<[i32]>,
     targets: Box<[MapUnitId]>,
     action: Action,
@@ -120,6 +148,12 @@ pub struct Choice {
     pub delayed: GameText,
     pub command: Option<Command>,
     pub confirm: Option<Box<ConfirmPrompt>>,
+}
+impl Command {
+    pub fn with_new_unit(mut self, created: std::sync::Arc<std::sync::OnceLock<MapUnitId>>) -> Self {
+        self.created = Some(created);
+        self
+    }
 }
 impl Choice {
     pub(super) fn bytes(&self) -> usize {
@@ -151,10 +185,20 @@ impl Menu<'_> {
     ) -> GResult<()> {
         let (ok, reason) = answer;
         let enabled = ok as u8 != 0;
-        let help = tooltips::localized(self.m, key)?;
-        let delayed = tooltips::description(self.m, action, reason)?;
+        let mut help = tooltips::localized(self.m, key)?;
+        let delayed = if matches!(action, Action::DetachKind(_)) {
+            help = [b"\xa7Y".as_slice(), &help, b"\xa7!"].concat();
+            let reason = trim(self.m, &reason)?;
+            if reason.is_empty() {
+                text(game_string::localized_with(self.m, c"DETACH_SUBS_OF_TYPE_DESC".as_ptr() as usize, &[(c"KEY", b"$KEY$")])?)?
+            } else {
+                reason
+            }
+        } else {
+            tooltips::description(self.m, action, reason)?
+        };
         let command = if enabled {
-            Some(Command { areas: Box::default(), action, targets: self.targets.into(), previous, written: text(written.into_bytes())? })
+            Some(Command { created: None, areas: Box::default(), action, targets: self.targets.into(), previous, written: text(written.into_bytes())? })
         } else {
             None
         };
@@ -181,14 +225,12 @@ fn toggle(name: &str, key: &str, id: u64, on: bool) -> String {
     write(name, if on { b.word(key, "yes") } else { b })
 }
 
-pub(super) fn transport_room(m: &Memory, u: Unit, id: MapUnitId) -> GResult<Option<u32>> {
-    (id.kind == MapUnitKind::Navy).then(|| movement::transport_room(m, u)).transpose()
-}
 pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapUnitId) -> GResult<Box<[Choice]>> {
     use Action::*;
     let country = owner.addr();
     let mut entries = vec![];
     let menu = &mut Menu { m, targets: &[id], entries: &mut entries };
+    menu.entries.push(formation::choice(m, u, id)?);
     let at = u.addr();
     let n = u.regiments().len(m, MAX_ROWS)?;
     let unit = || Block::new().id("unit", id.id);
@@ -302,10 +344,8 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
             game_string::written(m, |t| BLOCKADE.target().call(m, [country, at, t]))?,
             write("detach_blockade", unit()),
         )?;
-        let available = (!off && !movement::retreating(m, u)? && u.battle(m)?.is_none()) as usize;
-        menu.add(Patrol, c"PATROL", 0, (available, vec![]), write("patrol", unit()))?;
-        menu.add(Evade, c"EVADE_MISSION", 0, (available, vec![]), write("evade_mission", Block::new().id("navy", id.id)))?;
     }
+    controls::choices(m, owner, u, id, &mut entries)?;
     Ok(entries.into_boxed_slice())
 }
 
@@ -330,6 +370,7 @@ pub(super) fn attachments(m: &Memory, u: Unit, id: MapUnitId, entries: &mut Vec<
         }
         let action = Action::Attach { target: target.id, country: other.owner(m)? };
         let command = Command {
+            created: None,
             areas: Box::default(),
             targets: Box::new([id]),
             action,
@@ -380,33 +421,58 @@ pub(super) fn merge(m: &Memory, c: Country, selection: &[(MapUnitId, Unit)]) -> 
     Ok(entries.remove(0))
 }
 
-pub(super) fn leaders(m: &Memory, c: Country, u: Unit, id: MapUnitId, leaders: &mut Vec<Commander>, entries: &mut Vec<Choice>) -> GResult<()> {
-    let naval = id.kind == MapUnitKind::Navy;
-    let mut menu = Menu { m, targets: &[id], entries };
+pub(super) fn leaders(m: &Memory, ctx: &World, c: Country, u: Unit, id: MapUnitId, leaders: &mut Vec<Commander>, entries: &mut Vec<Choice>) -> GResult<()> {
+    use crate::domain::internal::{self, recruitment::generals};
     let current = commander(m, u)?.map_or(0, |l| l.id);
     let assign = |leader| write("assign_leader", Block::new().id("leader", leader).id("unit", id.id));
+    let mut menu = Menu { m, targets: &[id], entries };
     if let Some(l) = u.leader(m)?.filter(|_| current != 0) {
-        menu.add(Action::Assign(0), c"NO_LEADER", current, game_string::written(m, |t| native::MAY_LEAVE.call(m, [l.addr(), t]))?, assign(0))?;
+        menu.add(
+            Action::Assign { leader: 0, source: None },
+            c"NO_LEADER",
+            current,
+            game_string::written(m, |t| native_leaders::MAY_LEAVE.call(m, [l.addr(), t]))?,
+            assign(0),
+        )?;
     }
-    for l in c.leaders().read(m, MAX_ROWS)? {
-        if (l.kind(m)? & 1 != 0) != naval {
-            continue;
-        }
-        let leader = Commander::read(m, l)?;
-        let answer = game_string::written(m, |t| native::MAY_TAKE.call(m, [l.addr(), u.addr(), t]))?;
-        menu.add(Action::Assign(leader.id), c"ASSIGN_LEADER", current, answer, assign(leader.id))?;
-        leaders.push(leader);
+    for candidate in commanders::eligible(m, c, u, id.kind)? {
+        let leader = candidate.row.id;
+        let action = Action::Assign { leader, source: candidate.source };
+        let command = if candidate.allowed {
+            Some(Command {
+                created: None,
+                action,
+                targets: Box::new([id]),
+                areas: Box::default(),
+                previous: current,
+                written: text(assign(leader).into_bytes())?,
+            })
+        } else {
+            None
+        };
+        menu.entries.push(Choice {
+            action,
+            enabled: true,
+            active: false,
+            help: candidate.tip.main,
+            delayed: candidate.tip.delayed,
+            command,
+            confirm: candidate.confirm,
+        });
+        leaders.push(candidate.row);
     }
-    for (i, key) in [c"RECRUIT_GENERAL", c"RECRUIT_ADMIRAL", c"RECRUIT_CONQUISTADOR", c"RECRUIT_EXPLORER"].into_iter().enumerate() {
-        if (i % 2 == 1) == naval {
-            menu.add(
-                Action::Recruit(i),
-                key,
-                0,
-                (native::CAN_RECRUIT.call(m, [c.addr(), i])?, vec![]),
-                native::create_text(u.owner(m)?.letters(), native::KINDS[i]),
-            )?;
-        }
+    let context = crate::Ctx { country: c, player: u.owner(m)?, date: ctx.date, world: ctx.world, countries: ctx.countries };
+    for (index, option) in generals::recruit(m, &context)?.into_iter().chain(generals::royal(m, &context)?).enumerate() {
+        let enabled = option.command.is_some();
+        let matches_domain = (id.kind == MapUnitKind::Navy) == matches!(index, 1 | 3);
+        let action = Action::Recruit(index);
+        let command = match option.command {
+            Some(internal::Command::Written(written)) if matches_domain => {
+                Some(Command { created: None, areas: Box::default(), targets: Box::new([id]), action, previous: 0, written })
+            }
+            _ => None,
+        };
+        menu.entries.push(Choice { action, enabled, active: false, help: option.title, delayed: option.detail, command, confirm: None });
     }
     Ok(())
 }
@@ -444,6 +510,7 @@ pub(super) fn transfers(m: &Memory, selection: &[(MapUnitId, Unit)], cards: &[Ca
         for row in &card.rows {
             let action = Action::Transfer(row.id);
             let command = Command {
+                created: None,
                 areas: Box::default(),
                 targets: Box::new([card.id, destination]),
                 action,
@@ -474,10 +541,25 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     for &id in &command.targets {
         let holder = eu4_harmony_core_native::objects::army_rva::FIND_ID.call(m, [std::ptr::from_ref(&id.id) as usize]).ok()?;
         let unit = Unit::from_addr(holder.checked_sub(Unit::ID_HOLDER)?)?;
-        if movement::identity(m, unit).ok()?? != id || unit.owner(m).ok()? != actor || unit.regiments().len(m, MAX_ROWS).ok()? == 0 {
+        if movement::identity(m, unit).ok()?? != id
+            || unit.owner(m).ok()? != actor
+            || (unit.regiments().len(m, MAX_ROWS).ok()? == 0 && !matches!(command.action, Action::Transfer(_)))
+        {
             return None;
         }
         units.push((id, unit));
+    }
+    if command.action == Action::NewUnit {
+        let [(id, u)] = units.as_slice() else { return None };
+        let current = formation::choice(m, *u, *id).ok()?.command?;
+        if current.previous != command.previous {
+            return None;
+        }
+        let new = formation::create(m, *u, id.kind).ok()?;
+        if let Some(slot) = &command.created {
+            slot.set(new.id).ok()?;
+        }
+        return Some(new.command);
     }
     if let Action::Stop(menu) = command.action {
         let [(id, _)] = units.as_slice() else { return None };
@@ -505,9 +587,9 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
                 && tooltips::reorganize(m, &units).ok()?.is_none()
                 && source.regiments().slots(m, MAX_ROWS).ok()?.into_iter().flatten().any(|r| m.u64(r.addr() + Regiment::ID) == Ok(row))
         }
-        [(id, unit)] if matches!(command.action, Action::Assign(_) | Action::Recruit(_)) => {
+        [(id, unit)] if matches!(command.action, Action::Assign { .. } | Action::Recruit(_)) => {
             let mut entries = vec![];
-            leaders(m, country, *unit, *id, &mut vec![], &mut entries).ok()?;
+            leaders(m, ctx, country, *unit, *id, &mut vec![], &mut entries).ok()?;
             entries.iter().any(same)
         }
         [(id, unit)] if matches!(command.action, Action::Attach { .. } | Action::Detach) => {
@@ -583,6 +665,7 @@ fn counts_nested_allocations_once() {
         help: name.clone(),
         delayed: name.clone(),
         command: Some(Command {
+            created: None,
             areas: Box::default(),
             action: Action::Disband,
             targets: Box::new([MapUnitId { kind: MapUnitKind::Army, id: 7 }]),
@@ -653,7 +736,14 @@ pub(super) fn retreats(m: &Memory, ctx: &World, b: eu4_harmony_core_native::obje
                     active: false,
                     help: text(help)?,
                     delayed: GameText::empty(),
-                    command: Some(Command { action, previous: number as u64, written: GameText::empty(), targets: Box::new([id]), areas: Box::default() }),
+                    command: Some(Command {
+                        created: None,
+                        action,
+                        previous: number as u64,
+                        written: GameText::empty(),
+                        targets: Box::new([id]),
+                        areas: Box::default(),
+                    }),
                 });
                 if out.len() >= MAX_ROWS {
                     return Ok(());

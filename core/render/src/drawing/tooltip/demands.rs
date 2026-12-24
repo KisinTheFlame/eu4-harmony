@@ -162,7 +162,8 @@ pub(super) fn map(m: &Memory, pos: GameCursor) -> Result<SnapshotHover> {
             clear();
             return Ok(SnapshotHover::Dismiss);
         };
-        resolve(m, DisplayedObjectId::NONE, lease, Hover::Map { target, mode: idler.mode(m)? })
+        let selected = crate::drawing::interaction::gui_selected_units(lease).first().copied();
+        resolve(m, DisplayedObjectId::NONE, lease, Hover::Map { target, mode: idler.mode(m)?, selected })
     })
     .unwrap_or(Ok(SnapshotHover::Dismiss))
 }
@@ -234,7 +235,7 @@ mod tests {
         let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
         let owner = PageDemands::new();
         let register = |target, shift| owner.request((), root, key(target, HeldModifiers { shift, ctrl: false, alt: false })).unwrap();
-        let map = |id, mode| Hover::Map { target: MapTarget::Province(ProvinceId::new(id).unwrap()), mode };
+        let map = |id, mode| Hover::Map { target: MapTarget::Province(ProvinceId::new(id).unwrap()), mode, selected: None };
         let a = register(map(183, 1), false);
         assert_eq!(a, register(map(183, 1), false));
         let b = register(map(183, 2), false);
