@@ -283,6 +283,9 @@ pub fn verify_binaries(args: &Args) -> Result<()> {
 }
 
 /// Verifies PE invariants across all four shipped binaries in `dir`:
+/// - `version.dll` exports exactly the 17 `System32\version.dll` forwards at
+///   ordinals 1..=17 plus `eu4_harmony_proxy_interface` (never `DllMain`), and
+///   embeds `ProductName = "Harmony"` with an independent `ProxyRevision >= 2`;
 /// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` (at the end of
 ///   `.text`, with no unrelated `.pdata` function after it) and `eu4h_jump_stubs`
 ///   (outside `.text`), so crash stacks without a PDB do not misattribute frames
@@ -293,12 +296,80 @@ pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
     let shipped = [GAME_FILES[0].0, GAME_FILES[1].0, GAME_FILES[2].0, TOOL.0];
     for name in shipped {
         let path = dir.join(name);
-        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let image = PeImage::from_file(bytes).ok_or_else(|| format!("{} is not a valid PE64 image", path.display()))?;
-        verify_pdb_paths(name, &image)?;
-        if name == "eu4_harmony_core.dll" {
-            verify_core_image(name, &image)?;
+        verify_one_binary(name, &path)?;
+    }
+    Ok(())
+}
+
+/// Verifies PE invariants for the three framework DLLs unpacked in their
+/// archive/Workshop layout (`version.dll`, `eu4-harmony\eu4_harmony_core.dll`,
+/// `eu4-harmony\eu4_harmony_crash_dumps.dll`).
+pub fn verify_framework_layout_binaries(root: &Path) -> Result<()> {
+    for (name, rel) in GAME_FILES {
+        verify_one_binary(name, &root.join(rel))?;
+    }
+    Ok(())
+}
+
+fn verify_one_binary(name: &str, path: &Path) -> Result<()> {
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let has_proxy_marker = name == "version.dll" && eu4_harmony_folders::is_harmony_proxy(&bytes);
+    let image = PeImage::from_file(bytes).ok_or_else(|| format!("{} is not a valid PE64 image", path.display()))?;
+    verify_pdb_paths(name, &image)?;
+    if name == "version.dll" {
+        if !has_proxy_marker {
+            return Err(format!("{name}: missing eu4_harmony_bootstrap load path (check .CRT$XCU registration was not stripped)"));
         }
+        verify_proxy_image(name, &image)?;
+        verify_proxy_version_resource(name, path)?;
+    } else if name == "eu4_harmony_core.dll" {
+        verify_core_image(name, &image)?;
+    }
+    Ok(())
+}
+
+fn verify_proxy_image(name: &str, image: &PeImage) -> Result<()> {
+    const EXPECTED_FORWARDS: [(&str, u32); 17] = [
+        ("GetFileVersionInfoA", 1),
+        ("GetFileVersionInfoByHandle", 2),
+        ("GetFileVersionInfoExA", 3),
+        ("GetFileVersionInfoExW", 4),
+        ("GetFileVersionInfoSizeA", 5),
+        ("GetFileVersionInfoSizeExA", 6),
+        ("GetFileVersionInfoSizeExW", 7),
+        ("GetFileVersionInfoSizeW", 8),
+        ("GetFileVersionInfoW", 9),
+        ("VerFindFileA", 10),
+        ("VerFindFileW", 11),
+        ("VerInstallFileA", 12),
+        ("VerInstallFileW", 13),
+        ("VerLanguageNameA", 14),
+        ("VerLanguageNameW", 15),
+        ("VerQueryValueA", 16),
+        ("VerQueryValueW", 17),
+    ];
+    let exports = image.exports();
+    if exports.iter().any(|e| e.name.eq_ignore_ascii_case("DllMain")) {
+        return Err(format!("{name}: DllMain must not appear in the PE export table"));
+    }
+    let mut actual: Vec<(&str, u32)> = exports.iter().map(|e| (e.name.as_str(), e.ordinal)).collect();
+    actual.sort_by_key(|&(_, ord)| ord);
+    let mut expected: Vec<(&str, u32)> = EXPECTED_FORWARDS.to_vec();
+    expected.push(("eu4_harmony_proxy_interface", 18));
+    if actual != expected {
+        return Err(format!("{name}: unexpected exports {actual:?}, expected {expected:?}"));
+    }
+    Ok(())
+}
+
+fn verify_proxy_version_resource(name: &str, path: &Path) -> Result<()> {
+    let product = eu4_harmony_folders::peer_loaders::read_product_name(path);
+    if product.as_deref() != Some(eu4_harmony_folders::peer_loaders::HARMONY_PRODUCT_NAME) {
+        return Err(format!("{name}: VS_VERSION_INFO ProductName is {product:?}, expected {:?}", eu4_harmony_folders::peer_loaders::HARMONY_PRODUCT_NAME));
+    }
+    let revision = eu4_harmony_folders::peer_loaders::read_proxy_revision(path);
+    if !revision.is_some_and(|r| r >= 2) {
+        return Err(format!("{name}: VS_VERSION_INFO ProxyRevision is {revision:?}, expected an integer >= 2"));
     }
     Ok(())
 }
@@ -363,7 +434,7 @@ fn pack_from(from: &Path, fonts: &Path, out: &Path, version: &str) -> Result<()>
     pack_archive(&out.join("cli"), &out.join(cli), &cli_files)
 }
 
-fn tar() -> std::process::Command {
+pub(super) fn tar() -> std::process::Command {
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
     std::process::Command::new(system.join("tar.exe"))
 }
@@ -651,7 +722,7 @@ mod tests {
     fn synthetic_core_pe(exports: &[(&str, u32)], pdata: &[(u32, u32)], pdb_path: Option<&str>) -> PeImage {
         let write_u16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
         let write_u32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        let mut file = vec![0u8; 0x1400];
+        let mut file = vec![0u8; 0x2000];
         file[0..2].copy_from_slice(b"MZ");
         let pe = 0x80usize;
         write_u32(&mut file, 0x3c, pe as u32);
@@ -665,7 +736,7 @@ mod tests {
         write_u32(&mut file, opt + 60, 0x400);
         write_u32(&mut file, opt + 108, 16);
         write_u32(&mut file, opt + 112, 0x4000);
-        write_u32(&mut file, opt + 116, 0x200);
+        write_u32(&mut file, opt + 116, 0xa00);
         write_u32(&mut file, opt + 112 + 3 * 8, 0x3000);
         write_u32(&mut file, opt + 116 + 3 * 8, (pdata.len() * 12) as u32);
         if pdb_path.is_some() {
@@ -676,8 +747,8 @@ mod tests {
             (*b".text\0\0\0", 0x400, 0x1000, 0x200, 0x400),
             (*b".rdata\0\0", 0x200, 0x2000, 0x200, 0x600),
             (*b".pdata\0\0", 0x100, 0x3000, 0x200, 0x800),
-            (*b".edata\0\0", 0x200, 0x4000, 0x200, 0xa00),
-            (*b".data\0\0\0", 0x200, 0x5000, 0x200, 0xc00),
+            (*b".edata\0\0", 0xa00, 0x4000, 0xa00, 0xa00),
+            (*b".data\0\0\0", 0x200, 0x5000, 0x200, 0x1400),
         ];
         for (i, (name, vsize, rva, rsize, raw)) in sections.into_iter().enumerate() {
             let s = opt + 0xf0 + 40 * i;
@@ -700,13 +771,13 @@ mod tests {
         write_u32(&mut file, 0xa00 + 20, n);
         write_u32(&mut file, 0xa00 + 24, n);
         write_u32(&mut file, 0xa00 + 28, 0x4040);
-        write_u32(&mut file, 0xa00 + 32, 0x4080);
-        write_u32(&mut file, 0xa00 + 36, 0x40c0);
-        let mut str_off = 0x100usize;
+        write_u32(&mut file, 0xa00 + 32, 0x4100);
+        write_u32(&mut file, 0xa00 + 36, 0x41c0);
+        let mut str_off = 0x240usize;
         for (i, &(name, rva)) in exports.iter().enumerate() {
             write_u32(&mut file, 0xa40 + 4 * i, rva);
-            write_u32(&mut file, 0xa80 + 4 * i, 0x4000 + str_off as u32);
-            write_u16(&mut file, 0xac0 + 2 * i, i as u16);
+            write_u32(&mut file, 0xb00 + 4 * i, 0x4000 + str_off as u32);
+            write_u16(&mut file, 0xbc0 + 2 * i, i as u16);
             file[0xa00 + str_off..0xa00 + str_off + name.len()].copy_from_slice(name.as_bytes());
             str_off += name.len() + 1;
         }
@@ -749,5 +820,43 @@ mod tests {
             Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"),
         );
         assert!(verify_pdb_paths("eu4_harmony_core.dll", &leaked_pdb).unwrap_err().contains("leaks a directory path"));
+    }
+
+    #[test]
+    fn verify_proxy_image_rejects_dllmain_and_enforces_exact_exports() {
+        let valid_exports: Vec<(&str, u32)> = [
+            "GetFileVersionInfoA",
+            "GetFileVersionInfoByHandle",
+            "GetFileVersionInfoExA",
+            "GetFileVersionInfoExW",
+            "GetFileVersionInfoSizeA",
+            "GetFileVersionInfoSizeExA",
+            "GetFileVersionInfoSizeExW",
+            "GetFileVersionInfoSizeW",
+            "GetFileVersionInfoW",
+            "VerFindFileA",
+            "VerFindFileW",
+            "VerInstallFileA",
+            "VerInstallFileW",
+            "VerLanguageNameA",
+            "VerLanguageNameW",
+            "VerQueryValueA",
+            "VerQueryValueW",
+            "eu4_harmony_proxy_interface",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, 0x1000 + (i as u32) * 0x10))
+        .collect();
+        let valid = synthetic_core_pe(&valid_exports, &[(0x1000, 0x1200)], Some("version.pdb"));
+        verify_proxy_image("version.dll", &valid).unwrap();
+
+        let mut with_dllmain = valid_exports.clone();
+        with_dllmain.push(("DllMain", 0x1200));
+        let bad_dllmain = synthetic_core_pe(&with_dllmain, &[(0x1000, 0x1200)], None);
+        assert!(verify_proxy_image("version.dll", &bad_dllmain).unwrap_err().contains("DllMain"));
+
+        let missing = synthetic_core_pe(&valid_exports[..17], &[(0x1000, 0x1200)], None);
+        assert!(verify_proxy_image("version.dll", &missing).unwrap_err().contains("unexpected exports"));
     }
 }
