@@ -27,6 +27,7 @@ pub struct Options {
     pub write_watch: WriteWatch,
     pub test_games: TestGames,
     pub crossings: Crossings,
+    pub thread_boundary: ThreadBoundary,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -293,6 +294,12 @@ impl Default for WriteWatch {
     }
 }
 
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ThreadBoundary {
+    pub enabled: bool,
+}
+
 /// Where the day goes into the interface's or the graphics' code.
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -324,6 +331,12 @@ impl Options {
     /// Refuses `dev.toml` tool combinations that are mutually exclusive on
     /// their own, independent of speed-up group resolution.
     fn validate(&self) -> Result<()> {
+        if self.thread_boundary.enabled && self.crossings.enabled {
+            return Err("[thread-boundary] requires concurrent simulation and cannot run with [crossings] enabled = true".into());
+        }
+        if self.thread_boundary.enabled && self.write_watch.active() {
+            return Err("[thread-boundary] and [write-watch] cannot both be enabled".into());
+        }
         if self.test_switches.queue_hold && self.crossings.enabled {
             return Err("queue-hold requires concurrent simulation".into());
         }
@@ -365,6 +378,9 @@ impl Options {
     pub fn validate_drawing_speed_up(&self, drawing_left_to_game: bool) -> Result<()> {
         if !drawing_left_to_game {
             return Ok(());
+        }
+        if self.thread_boundary.enabled {
+            return Err("[thread-boundary] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
         if self.test_switches.queue_hold {
             return Err("queue-hold requires the drawing-thread speed-up".into());
@@ -450,6 +466,7 @@ impl Options {
             (false, false, true) => "crossings: simulating Present overlay".to_string(),
             (false, false, false) => "crossings: off".to_string(),
         });
+        lines.push(format!("thread boundary: {}", on(self.thread_boundary.enabled)));
         let watch = &self.write_watch;
         lines.push(match watch.function.is_empty() {
             true if watch.drawing => format!(
@@ -628,6 +645,10 @@ mod tests {
         assert!(options.command_log.enabled);
         assert_eq!(options.command_log.types, ["buildunit"]);
         assert!(options.crossings.enabled);
+        let boundary = Options::parse("[thread-boundary]\nenabled = true").unwrap();
+        assert!(boundary.thread_boundary.enabled);
+        #[cfg(feature = "dev")]
+        assert!(boundary.described().iter().any(|s| s == "thread boundary: on"));
         assert_eq!(options.crossings.report_every, 15);
         assert!(options.test_switches.fail_startup && options.test_switches.test_notice && options.test_switches.grow_pages_on_menu);
         let concurrent = Options::parse("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n").unwrap();
@@ -652,6 +673,18 @@ mod tests {
                 drawing_days: 5,
             }
         );
+    }
+
+    #[test]
+    fn thread_boundary_requires_concurrent_drawing_without_write_watch() {
+        let settings = "[thread-boundary]\nenabled = true\n";
+        let options = Options::parse(settings).unwrap();
+        assert!(options.validate_drawing_speed_up(false).is_ok());
+        assert!(options.validate_drawing_speed_up(true).is_err());
+        for conflict in ["[crossings]\nenabled = true", "[write-watch]\ndrawing = true", "[write-watch]\nfunction = \"0x74ff30\""] {
+            assert!(Options::parse(&format!("{settings}{conflict}")).is_err());
+        }
+        assert!(Options::parse(&format!("{settings}[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true")).is_ok());
     }
 
     #[test]
@@ -694,6 +727,9 @@ mod tests {
 
     #[test]
     fn the_example_is_read() {
-        Options::parse(include_str!("../../dev.toml.example")).unwrap();
+        let options = Options::parse(include_str!("../../dev.toml.example")).unwrap();
+        assert!(!options.thread_boundary.enabled);
+        #[cfg(feature = "dev")]
+        assert!(options.described().iter().any(|s| s == "thread boundary: off"));
     }
 }

@@ -84,7 +84,7 @@ impl Scenario for DrawingCrossings {
     }
 
     fn options(&self, _: &Parameters) -> Option<String> {
-        Some("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n".into())
+        Some("[thread-boundary]\nenabled = true\n[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n".into())
     }
 
     fn parameters(&self) -> &'static [Parameter] {
@@ -119,6 +119,9 @@ impl Scenario for DrawingCrossings {
         std::thread::sleep(Duration::from_millis(300));
 
         let p1_msgs = p1_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        if let Some(line) = p1_msgs.iter().find(|m| m.contains("thread-boundary: violation")) {
+            game.check(false, format!("Phase 1: {line}"))?;
+        }
         let crossing_summaries: Vec<&String> = p1_msgs
             .iter()
             .filter(|m| m.starts_with("drawing: crossings seen:") || m.starts_with("drawing: crossings summary:") || m.contains("held back longest by"))

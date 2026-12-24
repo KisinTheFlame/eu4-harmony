@@ -54,7 +54,7 @@ impl TypedScenario for Interaction {
     }
 
     fn options(&self, _: &Parameters) -> Option<String> {
-        Some("[performance]\nenabled = true\n".into())
+        Some("[thread-boundary]\nenabled = true\n[performance]\nenabled = true\n".into())
     }
 
     fn saves(&self, _: &Parameters) -> Vec<String> {
@@ -124,7 +124,12 @@ impl TypedScenario for Interaction {
         // the slot held by row 1 at the top, even after surplus notches.
         game.check(rows == ["1", "14", "1"], format!("unexpected Pick actions: {rows:?}"))?;
         game.check(flags == ["ptr_second.england 1", "ptr_second.france 14", "ptr_second.england 1"], format!("unexpected flag actions: {flags:?}"))?;
-        game.return_to_menu()
+        game.return_to_menu()?;
+        let session_log = mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        if let Some(line) = session_log.iter().find(|line| line.contains("thread-boundary: violation")) {
+            return Err(Stop::Failed(line.clone()));
+        }
+        Ok(())
     }
 
     fn report_record(&self, record: &Record) -> Vec<String> {
@@ -255,6 +260,9 @@ impl List {
             format!("incomplete measurement: {:?}", report.observed),
         )?;
         let log = core.messages(&game.user()?.core_log(), eu4_harmony_logging::CORE);
+        if let Some(line) = log.iter().find(|line| line.contains("thread-boundary: violation")) {
+            return Err(Stop::Failed(line.clone()));
+        }
         let other = match self {
             Self::Plain => "drag",
             Self::Flags => "tooltip",

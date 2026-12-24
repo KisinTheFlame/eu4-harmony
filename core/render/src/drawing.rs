@@ -88,6 +88,7 @@ use eu4_harmony_core_native::{
         },
         GuiEditBox,
     },
+    probes::{self, Boundary},
 };
 const ALLOWS_WHEEL: usize = eu4_harmony_core_native::objects::gui::GuiElement::ALLOWS_WHEEL;
 use eu4_harmony_core_native::objects::{GuiManager, GuiScene};
@@ -267,6 +268,14 @@ static ORIGINAL_FRAME_CHECK: Function<FrameCheck> = Function::new();
 const CAMERA_LENGTH: usize = 0x831192;
 const CAMERA_LENGTH_TAKEN: usize = 0x83119b;
 const CAMERA_UPDATE: GameFunction<5> = GameFunction::at(0x109bee0);
+
+#[cfg(feature = "dev")]
+replace_hook! {
+    CAMERA_UPDATE_HOOK(_ctx) => {
+        probes::thread_boundary(Boundary::SimCameraUpdate);
+        Replace::Original
+    }
+}
 const IDLER_FRAME_LENGTH: usize = 0x1658;
 const IDLER_MAP: usize = 0x11c0;
 const MAP_LENGTH: usize = 0x8188f4;
@@ -384,6 +393,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(CAMERA_LENGTH_TAKEN, "f3 0f 11 44 24 20", "the camera's update's frame length stored"),
         Point::mid_hook(MAP_LENGTH, "f3 41 0f 10 9f 58 16 00 00", "the frame's length the 3D map is given", &MAP_LENGTH_HOOK).uses(&[IDLER_FRAME_LENGTH]),
         Point::keep(MAP_LENGTH_TAKEN, "4d 8b 87 00 12 00 00", "the camera the 3D map is given"),
+        #[cfg(feature = "dev")]
+        Point::replace_hook(CAMERA_UPDATE, "48 89 5c 24 08 57 48 83 ec 70 33 ff 0f 29 74 24 60", "the camera's update", &CAMERA_UPDATE_HOOK),
+        #[cfg(not(feature = "dev"))]
         Point::keep(CAMERA_UPDATE, "48 89 5c 24 08 57 48 83 ec 70", "the camera's update"),
         Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "map selection holds the camera").uses(&[InGameIdler::SELECTION, InGameIdler::SELECTION_ACTIVE]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
@@ -1006,6 +1018,7 @@ pub(super) fn in_main_scene() -> bool {
 }
 
 fn scene_begins(_call: &mut Call) {
+    probes::thread_boundary(Boundary::SimRendererScene);
     let role = current_thread_role();
     if drawing_on() && (role.in_simulation_domain() || (role != ThreadRole::Main && WORLD_EXECUTOR.active_context().is_some())) {
         #[cfg(feature = "dev")]
@@ -1156,6 +1169,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     // Even if simulation finishes during a display turn, a constructor
     // or a nested native update cannot acquire a page read from it.
     if !on_main() || !drawing_on() || is_normal == 0 {
+        probes::thread_boundary(Boundary::MainNativeIngameFrame);
         unsafe { orig(idler, is_normal) };
         return;
     }
@@ -1168,6 +1182,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     // until the world lease has been returned.
     stream::pace();
     maybe_log_stats();
+    probes::thread_boundary_poll();
 }
 
 struct LiveHost<'a> {
@@ -1487,6 +1502,20 @@ pub fn in_staged_game_session() -> bool {
     panels::uses_ordered_inputs()
 }
 
+static FORCE_MAP_NAMES_REBUILD: AtomicBool = AtomicBool::new(false);
+
+/// A larger font page changes the UVs baked into the map's name meshes.
+pub fn request_map_names_rebuild() -> bool {
+    if !in_staged_game_session() {
+        return false;
+    }
+    FORCE_MAP_NAMES_REBUILD.store(true, Ordering::Release);
+    if let Some(ctx) = WORLD_EXECUTOR.active_context() {
+        WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
+    }
+    true
+}
+
 fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{SetWaitableTimer, INFINITE};
@@ -1538,6 +1567,9 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
 /// artifacts before world-replacing transitions, idler switches, device resets,
 /// or shutdown.
 fn quiesce_simulation(cleanup: DeferredCleanup) {
+    if on_main() {
+        probes::thread_boundary_disarm_main();
+    }
     if on_sim() || on_sim_work() {
         return;
     }
@@ -1547,6 +1579,7 @@ fn quiesce_simulation(cleanup: DeferredCleanup) {
 }
 
 fn idler_switches() {
+    probes::thread_boundary_disarm_main();
     quiesce_simulation(DeferredCleanup::ReplaceIdler);
     PRESENT_TIMING.reset();
     STATS.inline_drawn.store(0, Ordering::Relaxed);
@@ -1583,6 +1616,7 @@ pub fn begin_manual_save() {
     if !on_main() {
         return;
     }
+    probes::thread_boundary_disarm_main();
     let depth = SAVE_DEPTH.get();
     SAVE_DEPTH.set(depth + 1);
     if depth == 0 && !sim_parked_in_main_handoff() && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
@@ -1614,6 +1648,7 @@ pub fn end_manual_save() {
 
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn begin_device_reset() -> world::DeviceResetHold<'static> {
+    probes::thread_boundary_disarm_main();
     let main = on_main();
     let hold = WORLD_EXECUTOR.begin_device_reset(main);
     quiesce_simulation(DeferredCleanup::Keep);
@@ -1697,6 +1732,7 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
 }
 
 pub fn stop() {
+    probes::thread_boundary_disarm_main();
     if STOPPED_ONCE.swap(true, Ordering::AcqRel) {
         return;
     }

@@ -6,7 +6,8 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Country, CountryManager, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_world::flags::{
-    ShieldFlagColor, ALTERNATE, COLOR_INDICES, FORCE_CUSTOM, GOVERNMENT_FLAG, GOVERNMENT_STATE, PALETTE, RELATED, SPECIAL_FLAG, USUAL, WORLD_OPTIONS,
+    ShieldFlagColor, ALTERNATE, COLOR_INDICES, FORCE_CUSTOM, GOVERNMENT_FLAG, GOVERNMENT_STATE, PALETTE, RELATED, SPECIAL_FLAG, TOTAL_TAGS, USUAL,
+    WORLD_OPTIONS,
 };
 use eu4_harmony_core_world::Tag;
 
@@ -168,6 +169,7 @@ pub(super) struct Inline<'a> {
 // can be absent, case-sensitive, or a different spelling of the same index.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(in crate::drawing) struct Values {
+    tag_count: i32,
     entries: Vec<Entry>,
     patterns: Vec<Pattern>,
     tags: Vec<u64>,
@@ -279,14 +281,16 @@ impl Values {
             return Err("flag world changed during capture".into());
         }
         let manager = CountryManager::current(m)?.ok_or("missing flag countries")?;
+        let tag_count = m.i32(manager.addr() + TOTAL_TAGS)?;
         let countries = manager.countries(m, MAX_COUNTRIES)?;
         if countries.is_empty() {
-            *self = Self::default();
+            *self = Self { tag_count, ..Self::default() };
             return Ok(());
         }
         if m.ptr(world.addr() + WORLD_OPTIONS)? == 0 {
             return Err("missing flag world options".into());
         }
+        self.tag_count = tag_count;
         self.read_tags(m, manager)?;
         self.entries.clear();
         self.entries.reserve(countries.len());
@@ -300,6 +304,10 @@ impl Values {
             self.entries.push(entry);
         }
         Ok(())
+    }
+
+    pub(super) fn tag_count(&self) -> i32 {
+        self.tag_count
     }
 
     pub(super) fn find_tag(&self, text: [u8; 3]) -> Option<Tag> {

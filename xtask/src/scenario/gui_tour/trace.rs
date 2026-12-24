@@ -12,6 +12,9 @@ pub(crate) fn options(mode: Mode, types: &[&str]) -> String {
     if !types.is_empty() {
         s.push_str(&format!("types = {types:?}\n"));
     }
+    if !matches!(mode, Mode::Main) {
+        s.push_str("[thread-boundary]\nenabled = true\n");
+    }
     s.push_str("[test-switches]\n");
     if matches!(mode, Mode::Main) {
         s.push_str("game-paths = [\"drawing-thread\"]\n");
@@ -452,6 +455,9 @@ impl PublicationTrace {
 
 pub(crate) fn verify_messages(messages: &[String]) -> Result<(), String> {
     for line in messages {
+        if line.contains("thread-boundary: violation") {
+            return Err(line.clone());
+        }
         let s = line.to_ascii_lowercase();
         let cancelled = ["reject", "revok", "cancel", "discard"].iter().any(|k| s.contains(k));
         if ["l2 yields", "world loan", "borrowed world", "source=hidden", "hidden country page"].iter().any(|k| s.contains(k))
@@ -660,6 +666,8 @@ mod tests {
         verify_messages(&redacted(&[line, &line.replace("...", "Executed")])).unwrap();
         assert!(verify_messages(&[redact(&format!("{line} status=executed"))]).is_err());
         assert!(verify_messages(&[redact("drawing: stale GUI binding")]).is_err());
+        assert!(verify_messages(&["thread-boundary: violation kind=main_world".into()]).is_err());
+        assert!(verify_messages(&["thread-boundary: unbound button activated name=test".into()]).is_ok());
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub use breaks::with_reused_text;
 pub use caption::{caption_bytes, caption_font};
 pub use edit_box::formatted_scalars;
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
-pub use fill::prepare_glyph;
+pub use fill::{prepare_glyph, set_request_map_names_rebuild};
 pub use glyphs::{caption_glyphs, tooltip_glyphs, CaptionGlyph, GlyphRequest};
 pub use search::{CountrySearchKey, LedgerSearch};
 

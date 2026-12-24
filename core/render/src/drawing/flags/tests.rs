@@ -25,6 +25,7 @@ pub(in crate::drawing::flags) fn colony(texture: u32) -> Values {
         Entry { country: parent, modes: Modes { government: true, ..Default::default() }, pattern: Some(0), ..Default::default() },
         Entry { country: tags[2], ..Default::default() },
     ];
+    result.tag_count = result.entries.len() as i32;
     result.patterns.push(Pattern { texture, ..Default::default() });
     result
 }

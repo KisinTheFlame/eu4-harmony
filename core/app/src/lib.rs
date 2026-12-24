@@ -155,6 +155,7 @@ fn wire_all() {
         before_main_menu: || base::guarded("font pages", text::unicode::drain_pending_own_pages),
     });
     text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
+    text::unicode::set_request_map_names_rebuild(render::drawing::request_map_names_rebuild);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
@@ -200,6 +201,7 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
+                native::probes::thread_boundary_disarm_main();
                 interface::windows::world_reset();
                 if !base::is_sim_thread() {
                     render::drawing::quiesce_for_transition();
@@ -215,6 +217,7 @@ fn wire_all() {
                 render::input::session_began();
             }
             Happening::Ended(session, end) => {
+                native::probes::thread_boundary_disarm_main();
                 if !base::is_sim_thread() {
                     render::drawing::quiesce_for_transition();
                     let _ = world::on_world_reset();

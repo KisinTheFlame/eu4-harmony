@@ -150,7 +150,7 @@ impl TypedScenario for CameraTour {
         fs::create_dir_all(&out).map_err(io)?;
         reference(game, &out)?;
         game.end();
-        game.options(Some(format!("{SEED}{}", settings(ROUTE))));
+        game.options(Some(format!("{SEED}{}[thread-boundary]\nenabled = true\n", settings(ROUTE))));
         start(game, fog)?;
         start_at_paris(game)?;
         let mark = Mark::of(&user);
@@ -161,6 +161,9 @@ impl TypedScenario for CameraTour {
         let held = out.join("held");
         fs::rename(capture, &held).map_err(io)?;
         let messages = mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        if let Some(line) = messages.iter().find(|line| line.contains("thread-boundary: violation")) {
+            return Err(Stop::Failed(line.clone()));
+        }
         let result = messages.iter().find(|line| line.starts_with("camera tour:"));
         game.check(
             result == Some(&format!("camera tour: completed {} stops", ROUTE.len())),

@@ -13,6 +13,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{GuiElement, GuiManager, GuiScene, GuiWindow, MouseInput},
     points::{GameFunction, Point},
+    probes::{self, Boundary},
 };
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
@@ -338,6 +339,7 @@ fn handler_after(call: &mut Call) {
 }
 
 fn gui_visibility_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().before_visibility(&call.memory(), root));
@@ -345,6 +347,7 @@ fn gui_visibility_before(call: &mut Call) {
     }
 }
 fn root_visibility_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
             checked(live().before_visibility(&call.memory(), root));
@@ -366,6 +369,7 @@ fn root_visibility_after(call: &mut Call) {
     }
 }
 fn destroyed(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     eu4_harmony_core_render::drawing::retire_map_icon(call.arg(0));
     if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
         retire(root);
@@ -390,6 +394,7 @@ fn map_markers_after(_: &mut Call) {
     }
 }
 fn prepend_to_first_root_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().prepend_backdrop(&call.memory(), root));

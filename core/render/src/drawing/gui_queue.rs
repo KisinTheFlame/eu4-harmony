@@ -2,6 +2,8 @@
 //! Never call game code (including destructors) under the queue mutex.
 use super::{deferred, panels, WORLD_EXECUTOR};
 use eu4_harmony_core_base::Result;
+#[cfg(feature = "dev")]
+use eu4_harmony_core_native::probes::{self, Boundary};
 use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
@@ -196,6 +198,14 @@ pub(super) fn trim(m: &Memory) {
 
 const NOTICE: GameFunction<4> = GameFunction::at(0x11bde30);
 const MAKE: GameFunction<5> = GameFunction::at(0x10a03f0);
+
+#[cfg(feature = "dev")]
+replace_hook! {
+    MAKE_WINDOW_HOOK(_ctx) => {
+        probes::thread_boundary(Boundary::SimDialogConstruct);
+        Replace::Original
+    }
+}
 const TEXT: GameFunction<3> = GameFunction::at(0x152ad90);
 const TEMPLATE: usize = 0x1fd6768;
 const TABLE: usize = 0x1d2aba8;
@@ -346,6 +356,9 @@ mid_hook! {
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        #[cfg(feature = "dev")]
+        Point::replace_hook(MAKE, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 48 83 ec 20", "Create a window", &MAKE_WINDOW_HOOK),
+        #[cfg(not(feature = "dev"))]
         Point::keep(MAKE, "48 89 5c 24 18", "Create a window"),
         Point::replace_hook(0xe428b0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Show a country message", &COUNTRY_MESSAGE),
         Point::keep(USAGE, "48 83 ec 78 ff 15 be 21 68 00", "Read cache usage"),

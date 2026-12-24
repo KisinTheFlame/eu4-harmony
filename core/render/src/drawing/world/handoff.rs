@@ -73,6 +73,19 @@ impl Executor {
         if !m.main_requested() {
             return false;
         }
+        #[cfg(feature = "dev")]
+        let m = if eu4_harmony_core_native::probes::thread_boundary_enabled() {
+            // Disarming can format and log stacks. Keep that outside the mailbox.
+            drop(m);
+            eu4_harmony_core_native::probes::thread_boundary_disarm_main();
+            let m = self.lock();
+            if !m.main_requested() {
+                return false;
+            }
+            m
+        } else {
+            m
+        };
         drop(self.serve(m, Main));
         true
     }

@@ -6,6 +6,79 @@
 //! depend on `dev`.
 use super::memory::Memory;
 
+#[derive(Clone, Copy)]
+pub enum Boundary {
+    MainSessionPost,
+    MainNativeIngameFrame,
+    SimRendererScene,
+    SimCameraUpdate,
+    SimDialogConstruct,
+    SimWindowGui,
+}
+
+#[cfg(feature = "dev")]
+pub struct ThreadBoundaryProbes {
+    pub arm_main: fn(&Memory, usize),
+    pub disarm_main: fn(),
+    pub poll: fn(),
+    pub check: fn(Boundary),
+    pub unbound: fn(&[u8]),
+}
+
+#[cfg(feature = "dev")]
+static BOUNDARY: std::sync::OnceLock<ThreadBoundaryProbes> = std::sync::OnceLock::new();
+
+#[cfg(feature = "dev")]
+pub fn install_thread_boundary(probes: ThreadBoundaryProbes) {
+    let _ = BOUNDARY.set(probes);
+}
+
+#[cfg(feature = "dev")]
+pub fn thread_boundary_enabled() -> bool {
+    BOUNDARY.get().is_some()
+}
+
+#[cfg(feature = "dev")]
+pub fn thread_boundary_arm_main(m: &Memory, world: usize) {
+    if let Some(h) = BOUNDARY.get() {
+        (h.arm_main)(m, world);
+    }
+}
+
+#[inline]
+pub fn thread_boundary_unbound(_name: impl FnOnce() -> Option<Vec<u8>>) {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        if let Some(name) = _name() {
+            (h.unbound)(&name);
+        }
+    }
+}
+
+#[inline]
+pub fn thread_boundary_disarm_main() {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.disarm_main)();
+    }
+}
+
+#[inline]
+pub fn thread_boundary_poll() {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.poll)();
+    }
+}
+
+#[inline]
+pub fn thread_boundary(_site: Boundary) {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.check)(_site);
+    }
+}
+
 /// Bound diagnostic volume even on a continuous stream of touchpad input.
 /// Reasons are fixed labels at the rejection sites, never names or text
 /// from controls. A rejected wheel remains in the game's own input queue.

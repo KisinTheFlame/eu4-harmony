@@ -22,6 +22,8 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[INITIAL, 3]),
         Point::keep(0x13a8ed8, "48 8b 44 24 40 48 89 44 24 40 0f bf 44 24 44 89 86 28 02 00 00", "assign the signed default shield index").uses(&[INITIAL]),
+        Point::mid_hook(0x13a9459, "48 8b 05 70 44 f9 00", "country count for a negative shield index", &NEGATIVE_INDEX).uses(&[COUNTRY_MANAGER]),
+        Point::keep(0x13a9460, "48 85 c0 75 19", "native negative shield country manager"),
         Point::keep(0x10b4f9b, "41 ff 92 30 01 00 00", "set the original country index"),
         Point::mid_hook_after_call(0x10b4fa2, "48 8b 05 27 89 28 01", "select the related shield tag", &RELATED).uses(&[COUNTRY_MANAGER]),
         Point::keep(0x10b4fa9, "49 8b 0e 48 c1 e9 20", "native initial shield tag"),
@@ -73,6 +75,18 @@ mid_hook! {
             Exit::Assign
         } else {
             ctx.rdi = native_manager();
+            Exit::Native
+        }
+    }
+}
+
+mid_hook! {
+    NEGATIVE_INDEX(ctx) -> Native = 0x13a9460, Published = 0x13a9484 => {
+        if let Some(frame) = active() {
+            ctx.set_eax(frame.tag_count() as u32);
+            Exit::Published
+        } else {
+            ctx.rax = native_manager();
             Exit::Native
         }
     }

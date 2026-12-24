@@ -149,7 +149,7 @@ impl Concurrency {
         if dev {
             let _ = fs::remove_dir_all(user.path().join("queue-hold"));
         }
-        game.options(dev.then(|| "[performance]\nenabled = true\n[test-switches]\nqueue-hold = true\n".into()));
+        game.options(dev.then(|| "[thread-boundary]\nenabled = true\n[performance]\nenabled = true\n[test-switches]\nqueue-hold = true\n".into()));
         let first = Mark::of(&user);
         game.restart()?;
 

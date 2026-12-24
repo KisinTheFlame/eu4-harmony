@@ -167,6 +167,14 @@ drawing = false
 drawing-frames = 1
 drawing-days = 3
 
+# In unified single-player frames, watch the world and country pointers
+# and the province list on the OS main thread. Report command posts and
+# native frames there, and scene, camera and window calls during simulation.
+# Requires drawing-thread. Incompatible with [crossings] enabled = true
+# and any active [write-watch]. Uses all four hardware data breakpoints.
+[thread-boundary]
+enabled = false
+
 # Counts where the day goes into the interface's or the graphics' code, by
 # call stack (docs/game/interface/frame-lifecycle.md).
 [crossings]

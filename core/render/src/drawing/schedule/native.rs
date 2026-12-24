@@ -122,6 +122,25 @@ impl FrameHost for LiveHost<'_> {
             && !deferred::has_pending()
     }
 
+    #[cfg(feature = "dev")]
+    fn arm_thread_boundary(&self, executor: &Executor) {
+        if !probes::thread_boundary_enabled() {
+            return;
+        }
+        if on_main()
+            && SAVE_DEPTH.get() == 0
+            && !MANUAL_SAVE_OWNS_WORLD.load(Ordering::Acquire)
+            && executor.active_context().is_some()
+            && !executor.main_holds_exclusive_world()
+        {
+            if let Some(live_world) = executor.active_world_addr() {
+                probes::thread_boundary_arm_main(self.m, live_world);
+                return;
+            }
+        }
+        probes::thread_boundary_disarm_main();
+    }
+
     fn sync_published_frame(&mut self, executor: &publication::Executor, idler: usize) {
         if let Err(e) = self.step_gui_clock_and_camera(idler) {
             log_once!("drawing: camera or frame clock unavailable: {e}");
@@ -404,7 +423,10 @@ impl FrameHost for LiveHost<'_> {
             }
             let capture_for_l1 = TURN.with(Scheduler::should_stage_draw);
             let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
-            minimap::prepare(|| unsafe { orig(idler, is_normal) });
+            minimap::prepare(|| {
+                probes::thread_boundary(Boundary::MainNativeIngameFrame);
+                unsafe { orig(idler, is_normal) }
+            });
         }
     }
 

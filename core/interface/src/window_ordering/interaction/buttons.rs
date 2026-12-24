@@ -343,6 +343,14 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
         None
     };
     let pressed = held.as_ref().or(reserved.as_ref()).or(direct.as_ref());
+    if activates && pressed.is_none() {
+        eu4_harmony_core_native::probes::thread_boundary_unbound(|| {
+            if !panels::uses_ordered_inputs() {
+                return None;
+            }
+            crate::native_gui::element_name(m, GuiButton::from_addr(owner)?).ok()
+        });
+    }
     let valid = if missing || (release_edge && direct.is_some()) {
         Ok(false)
     } else if let Some(press) = pressed {

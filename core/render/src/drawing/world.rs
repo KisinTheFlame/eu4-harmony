@@ -847,6 +847,11 @@ impl Executor {
         }
     }
 
+    #[cfg(feature = "dev")]
+    pub(in crate::drawing) fn active_world_addr(&self) -> Option<usize> {
+        self.lock().active_session.map(|s| s.world)
+    }
+
     pub fn active_context(&self) -> Option<WorldContext> {
         self.lock().context
     }

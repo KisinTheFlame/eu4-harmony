@@ -35,6 +35,7 @@ use eu4_harmony_core_native::{
     mid_hook,
     objects::{Application, GameSession},
     points::{GameFunction, Point},
+    probes::{self, Boundary},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -363,6 +364,7 @@ impl Drop for CommandStorage<'_> {
 
 impl<'m> NativeCommand<'m> {
     pub(crate) fn post_untracked(mut self, session: GameSession) -> eu4_harmony_core_base::Result<usize> {
+        probes::thread_boundary(Boundary::MainSessionPost);
         let result = SESSION_POST_RAW.call(self.m, [session.addr(), self.raw])?;
         if result as u8 != 0 {
             self.relinquish();
@@ -936,6 +938,7 @@ fn post_reserved_command(
     let post_depth = HANDLER_POST_STACK.with(|stack| stack.borrow().len());
     let _guard = AdmissionGuard { admission_depth, post_depth, orig_cmd };
 
+    probes::thread_boundary(Boundary::MainSessionPost);
     let call_res = SESSION_POST_RAW.call(m, [session_addr, orig_cmd]);
     // The queue owns its incoming object as soon as the push returns.
     // Even a fault destroying the original cannot undo that push.
@@ -1446,6 +1449,7 @@ fn after_destroy_queue(call: &mut Call) {
 
 mid_hook! {
     LOCAL_POST_ENTER(ctx) -> Continue = LOCAL_POST_ENTER_RESUME, Refused = LOCAL_POST_EPILOGUE => {
+        probes::thread_boundary(Boundary::MainSessionPost);
         let handler = ctx.rcx;
         let orig_cmd = ctx.rdx;
         if !on_local_post_enter(handler, orig_cmd) {

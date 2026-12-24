@@ -61,6 +61,8 @@ pub(super) trait FrameHost {
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
     fn sync_published_frame(&mut self, _executor: &Executor, _idler: usize) {}
     fn uses_unified_gui_frame(&self, idler: usize) -> bool;
+    #[cfg(feature = "dev")]
+    fn arm_thread_boundary(&self, _executor: &Executor) {}
     fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool;
     fn requires_immediate_normal(&self, _idler: usize) -> bool {
         false
@@ -186,9 +188,12 @@ impl Scheduler {
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
         if host.uses_unified_gui_frame(idler) {
+            #[cfg(feature = "dev")]
+            host.arm_thread_boundary(executor);
             host.sync_published_frame(executor, idler);
             return self.display(host, config, idler, submitted);
         }
+        eu4_harmony_core_native::probes::thread_boundary_disarm_main();
         let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
         let main_priority = needs_normal && host.requires_immediate_normal(idler);
         match executor.acquire_normal_with(needs_normal, main_priority) {

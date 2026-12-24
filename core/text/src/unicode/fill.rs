@@ -214,6 +214,11 @@ unsafe impl Sync for FilledState {}
 
 static FILLED_STATE: LazyLock<RwLock<FilledState>> = LazyLock::new(Default::default);
 static CAN_GROW_INLINE: OnceLock<fn() -> bool> = OnceLock::new();
+static REQUEST_MAP_NAMES_REBUILD: OnceLock<fn() -> bool> = OnceLock::new();
+
+pub fn set_request_map_names_rebuild(hook: fn() -> bool) {
+    let _ = REQUEST_MAP_NAMES_REBUILD.set(hook);
+}
 
 /// Wires the predicate checked before button/tooltip layout grows a committed
 /// system font page inline on the OS main thread.
@@ -1099,24 +1104,22 @@ impl Game<PageTexture> for InGame<'_> {
     }
 }
 
-/// The names on the map are built again from the map's fonts' pages as they
-/// are now, while either the main menu / lobby or a game owns the map; returns
-/// whether they were.
+/// Returns whether the map owner accepted the request or rebuilt the names inline.
 fn rebuild_map_names(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{campaign, gui, GraphicalMap, World};
-    let Some(world) = World::current(m)? else {
+    use eu4_harmony_core_native::objects::{campaign, gui, Application, GraphicalMap, InGameIdler};
+    if REQUEST_MAP_NAMES_REBUILD.get().is_some_and(|request| request()) {
+        return Ok(true);
+    }
+    let Some(app) = Application::current(m)? else {
         return Ok(false);
     };
-    let Some(idler) = world.map_manager(m)? else {
+    let Some(idler) = InGameIdler::from_addr(app.current_idler(m)?) else {
         return Ok(false);
     };
     let vtable = idler.vtable(m)?;
     if vtable != m.at(campaign::classes::MAP_MANAGER) && vtable != m.at(gui::classes::MAIN_MENU) {
         return Ok(false);
     }
-    let Some(app) = idler.application(m)? else {
-        return Ok(false);
-    };
     let Some(map) = app.map(m)? else {
         return Ok(false);
     };

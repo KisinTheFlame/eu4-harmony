@@ -36,6 +36,8 @@ mod performance;
 #[cfg(feature = "dev")]
 mod performance_hooks;
 #[cfg(feature = "dev")]
+mod thread_boundary;
+#[cfg(feature = "dev")]
 mod trace;
 #[cfg(feature = "dev")]
 mod write_watch;
@@ -250,6 +252,9 @@ pub fn points() -> Vec<Point> {
 #[cfg(feature = "dev")]
 pub fn installed_points(m: Memory, all: &mut Vec<Point>) {
     let opts = options::options();
+    if opts.thread_boundary.enabled {
+        thread_boundary::start(&m);
+    }
     all.extend(memory_account::points());
     if opts.heap_census.enabled {
         all.extend(census::points());
@@ -329,6 +334,7 @@ pub fn new_session() {}
 /// A safe-point frame boundary (`app::safe_point`).
 #[cfg(feature = "dev")]
 pub fn frame_tick() {
+    thread_boundary::poll();
     performance_hooks::frame();
 }
 
@@ -339,6 +345,7 @@ pub fn frame_tick() {}
 /// The current game session ended (`app::safe_point`).
 #[cfg(feature = "dev")]
 pub fn session_ended() {
+    thread_boundary::session_ended();
     performance_hooks::session_ended();
 }
 

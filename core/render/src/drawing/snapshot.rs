@@ -3,7 +3,8 @@
 use super::{arrows, borders, canals, glyphs, map, meshes, minimap, names, routes, straits, textures, vegetation, APP, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::Application;
+use eu4_harmony_core_native::objects::{Application, GraphicalMap};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -74,11 +75,18 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
     produce(|| {
         let app = m.ptr(m.at(APP))?;
         let idler = m.ptr(app + Application::CURRENT_IDLER)?;
-        if super::idler_owners(m, idler).is_none() || m.ptr(app + Application::MAP)? == 0 {
+        let map = m.ptr(app + Application::MAP)?;
+        if super::idler_owners(m, idler).is_none() || map == 0 {
             return Err("no map for simulation capture".into());
         }
         super::sim_loop::with_scoped_native_selection(m, idler, || {
             super::deferred::produce_map(m);
+            if super::FORCE_MAP_NAMES_REBUILD.swap(false, Ordering::AcqRel) {
+                if let Err(e) = GraphicalMap::REBUILD_NAMES.call(m, [map]) {
+                    super::FORCE_MAP_NAMES_REBUILD.store(true, Ordering::Release);
+                    return Err(e);
+                }
+            }
             super::prepare::frame(m, idler, &mut super::prepare::Completed::None)
         })?;
         let mut layers = Arc::<MapLayersSnapshot>::default();
