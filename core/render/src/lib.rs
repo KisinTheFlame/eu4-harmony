@@ -70,6 +70,7 @@ mod tests {
     #[cfg(not(miri))]
     fn declared_for_tests() -> Vec<Point> {
         let mut all = points();
+        all.extend(eu4_harmony_core_world::points());
         all.extend((drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_native::game_string::points());
         all.extend(eu4_harmony_core_native::game_heap::points());

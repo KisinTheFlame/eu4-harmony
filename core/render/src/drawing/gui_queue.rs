@@ -197,7 +197,7 @@ pub(super) fn trim(m: &Memory) {
 }
 
 const NOTICE: GameFunction<4> = GameFunction::at(0x11bde30);
-const MAKE: GameFunction<5> = GameFunction::at(0x10a03f0);
+pub(super) const MAKE: GameFunction<5> = GameFunction::at(0x10a03f0);
 
 #[cfg(feature = "dev")]
 replace_hook! {
@@ -272,7 +272,13 @@ fn country_message(m: &Memory, title: usize, description: usize, flag: u8, sourc
     Ok(())
 }
 
-fn construct(m: &Memory, idler: usize, size: usize, make: impl FnOnce(usize) -> Result<usize>, fill: impl FnOnce(usize) -> Result<()>) -> Result<()> {
+pub(super) fn construct(
+    m: &Memory,
+    idler: usize,
+    size: usize,
+    make: impl FnOnce(usize) -> Result<usize>,
+    fill: impl FnOnce(usize) -> Result<()>,
+) -> Result<()> {
     let at = game_heap::new(m, size)?;
     if at == 0 {
         return Err("out of game memory".into());

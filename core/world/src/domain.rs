@@ -251,6 +251,19 @@ impl DomainCommand {
 use crate::economy::{GameText, SpriteFrame};
 pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 
+/// The simulation formats both strings while it owns the objects named in the order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfirmPrompt {
+    pub title: GameText,
+    pub body: GameText,
+}
+
+impl ConfirmPrompt {
+    pub fn bytes(&self) -> usize {
+        self.title.byte_len() + self.body.byte_len()
+    }
+}
+
 /// Both parts of a tooltip travel in the same publication.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tip {

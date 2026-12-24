@@ -1,6 +1,6 @@
 use super::super::{widgets::FrameTarget, GameText, PublicationSeq};
 use super::*;
-use eu4_harmony_core_native::objects::GuiScrollbar;
+use eu4_harmony_core_native::objects::{GuiElement, GuiScrollbar};
 use eu4_harmony_core_world::domain::development::{Amount, Budget, Effect, Group, Ideas, Offer, PowerKind, Research, Tip};
 use rows::Template;
 use std::ffi::CStr;
@@ -237,11 +237,15 @@ impl<'a, 'm> Projection<'a, 'm> {
         Ok(())
     }
     fn offer(&mut self, root: usize, name: &CStr, o: &Offer) -> Result<()> {
-        self.button(root, name, Action::Post(o.command.clone()), o.enabled, &o.tooltip, &o.delayed)
+        self.offer_with_shift(root, name, o, None)
     }
-    fn confirm(&mut self, root: usize, name: &CStr, action: Confirmation, o: &Offer) -> Result<()> {
-        let next = if self.state.local.armed(action) { Action::Post(o.command.clone()) } else { Action::Local(Toggle::Confirm(action)) };
-        self.button(root, name, next, o.enabled, &o.tooltip, &o.delayed)
+    fn offer_with_shift(&mut self, root: usize, name: &CStr, o: &Offer, shifted: Option<&Offer>) -> Result<()> {
+        let question = |o: &Offer| o.confirm.clone().map(|text| Question { command: o.command.clone(), text });
+        let action = match question(o) {
+            Some(ordinary) => Action::Ask(Box::new(Questions { ordinary, shifted: shifted.and_then(question) })),
+            None => Action::Post(o.command.clone()),
+        };
+        self.button(root, name, action, o.enabled, &o.tooltip, &o.delayed)
     }
     fn toggle(&mut self, root: usize, name: &CStr, t: Toggle, enabled: bool, tip: &GameText) -> Result<()> {
         self.button(root, name, Action::Local(t), enabled, tip, &GameText::empty())
@@ -316,14 +320,11 @@ impl<'a, 'm> Projection<'a, 'm> {
                 }
             }
         }
-        let debase = if crate::input::modifiers_held().shift { &b.debase_all } else { &b.debase };
-        if let Command::Debase(n) = debase.command {
-            self.confirm(root, c"debase_currency", Confirmation::Debase(n), debase)?;
-        }
-        self.confirm(root, c"take_loan", Confirmation::TakeLoan, &b.take)?;
+        self.offer_with_shift(root, c"debase_currency", &b.debase, Some(&b.debase_all))?;
+        self.offer(root, c"take_loan", &b.take)?;
         self.offer(root, c"repay_all_loans", &b.repay_all)?;
         self.offer(root, c"combat_inflation", &b.reduce)?;
-        self.confirm(root, c"go_bankrupt", Confirmation::Bankruptcy, &b.bankrupt)?;
+        self.offer(root, c"go_bankrupt", &b.bankrupt)?;
         self.toggle(root, c"repay_loan", Toggle::Open, !b.loans.is_empty(), &b.repay)?;
         if let Some(child) = self.child(b"countryeconomyview_repayloan")? {
             let keys = b.loans.iter().map(|l| u64::from(l.id.kind) << 32 | u64::from(l.id.id)).collect::<Vec<_>>();
@@ -342,12 +343,15 @@ impl<'a, 'm> Projection<'a, 'm> {
         let root = self.state.root;
         self.label(root, c"tech_group", &t.group, &t.penalty)?;
         self.label(root, c"institution_penalty", &t.penalty, &t.penalty)?;
-        self.visible(root, c"innovativeness_icon", t.innovation.is_some())?;
+        if let Some(icon) = self.w.icon(root, c"innovativeness_icon")? {
+            self.w.scripted(icon.0, t.innovation.is_some())?;
+        }
+        if let Some(field) = self.w.label(root, c"innovativeness_text")? {
+            self.w.scripted(field.0, t.innovation.is_some())?;
+        }
         if let Some(v) = &t.innovation {
             self.label_pair(root, c"innovativeness_text", v, &t.innovation_tip)?;
             self.icon_pair(root, c"innovativeness_icon", None, &t.innovation_tip)?;
-        } else {
-            self.value(root, c"innovativeness_text", &GameText::empty())?
         }
         let mut tables = Vec::new();
         for table in &t.tables {
@@ -472,7 +476,7 @@ impl<'a, 'm> Projection<'a, 'm> {
                 .iter()
                 .find(|i| Some(i.index) == self.state.local.institution)
                 .or_else(|| t.institutions.iter().find(|i| !i.embraced))
-                .or_else(|| t.institutions.last());
+                .or_else(|| t.institutions.first());
             if let Some(i) = selected {
                 self.state.local.institution = Some(i.index);
                 for (row, item) in rows.into_iter().zip(&t.institutions) {
@@ -484,26 +488,36 @@ impl<'a, 'm> Projection<'a, 'm> {
                 }
                 rows::format_box(self.w, child, c"institutions")?;
                 self.value(child, c"origin", &i.origin_name)?;
+                if let Some(icon) = self.w.icon(child, c"spread_info_icon")? {
+                    self.w.scripted(icon.0, i.appeared)?;
+                }
+                if let Some(button) = self.w.button(child, c"goto_origin")? {
+                    self.w.scripted(button.0, i.origin.is_some())?;
+                }
                 if let Some(id) = i.origin {
-                    self.button(child, c"goto_origin", Action::Origin(id), true, &GameText::empty(), &GameText::empty())?;
-                } else if let Some(button) = self.w.button(child, c"goto_origin")? {
-                    self.w.enabled(button, false)?;
+                    self.button(child, c"goto_origin", Action::Origin(id), i.origin_discovered, &i.origin_tip, &GameText::empty())?;
                 }
                 self.label(child, c"name", &i.name, &i.desc)?;
                 self.icon(child, c"institution_red_banner", None, &i.desc)?;
                 self.value(child, c"when_embraced_label", &i.when)?;
-                self.value(child, c"when_embraced", &i.date)?;
-                self.label_pair(child, c"country_progress_label", &i.share, &i.share_tip)?;
+                self.value(child, c"when_embraced", &i.bonus)?;
+                self.label_pair(child, c"country_progress_label", &t.progress_label, &i.share_tip)?;
                 self.icon_pair(child, c"country_progress", Some(i.progress), &i.share_tip)?;
                 self.icon_pair(child, c"country_progress_frame", None, &i.share_tip)?;
                 if let Some(field) = self.w.label(child, c"embrace_cost")? {
                     self.w.visible(field.0, !i.cost.is_empty())?;
-                    self.w.text(field, i.cost.as_bytes())?;
+                    // Vanilla leaves the template or last displayed cost in the hidden field.
                     if !i.cost.is_empty() {
+                        self.w.text(field, i.cost.as_bytes())?;
                         self.tip_full(field.0, &i.share_tip.main, &i.share_tip.delayed);
                     }
                 }
-                self.offer(child, c"embrace_button", &i.embrace)?;
+                if let Some(button) = self.w.button(child, c"embrace_button")? {
+                    self.w.scripted(button.0, !i.embraced)?;
+                }
+                if !i.embraced {
+                    self.offer(child, c"embrace_button", &i.embrace)?;
+                }
             }
         }
         Ok(())
@@ -514,10 +528,21 @@ impl<'a, 'm> Projection<'a, 'm> {
         let title = if national { c"unique_ideas_idea_title" } else { c"ideas_idea_title" };
         if let Mode::National(tip) = mode {
             self.value(row, title, &g.name)?;
-            self.artwork(row, c"unique_ideas_category", &g.sprite, false)?;
-            self.artwork(row, c"unique_ideas_bonus_icon", &g.bonus_icon, true)?;
-            self.label_pair(row, c"unique_ideas_bonus_desc", &g.bonus, tip)?;
-            self.icon_pair(row, c"unique_ideas_bonus_icon", None, tip)?;
+            if let Some(button) = self.w.button(row, c"unique_ideas_category")? {
+                self.w.country_shield(super::super::gui_idler_addr(), button, self.actor, true)?;
+                self.w.set(button.0, GuiElement::INDEX, &[button.0, self.actor.index() as usize])?;
+            }
+            let complete = g.unlocked >= g.ideas.len();
+            if complete {
+                self.artwork(row, c"unique_ideas_bonus_icon", &g.bonus_icon, true)?;
+                self.label_pair(row, c"unique_ideas_bonus_desc", &g.bonus, tip)?;
+                self.icon_pair(row, c"unique_ideas_bonus_icon", None, tip)?;
+            } else {
+                self.value(row, c"unique_ideas_bonus_desc", &GameText::empty())?;
+            }
+            if let Some(icon) = self.w.icon(row, c"unique_ideas_bonus_icon")? {
+                self.w.scripted(icon.0, complete)?;
+            }
             let mut lines = g.traditions.as_bytes().split(|b| *b == b'\n');
             for ((name, icon), path) in
                 [(c"unique_ideas_start_desc_1", c"unique_ideas_start_icon_1"), (c"unique_ideas_start_desc_2", c"unique_ideas_start_icon_2")]
@@ -532,8 +557,8 @@ impl<'a, 'm> Projection<'a, 'm> {
         } else {
             self.artwork(row, c"ideas_category", &g.sprite, false)?;
             self.label_pair(row, title, &g.name, &g.category_tip)?;
+            self.icon_pair(row, c"ideas_category", None, &g.category_tip)?;
             if mode == Mode::Taken {
-                self.icon_pair(row, c"ideas_category", None, &g.category_tip)?;
                 self.icon_pair(row, c"ideas_category_bg", None, &g.category_tip)?;
             }
             self.artwork(row, c"ideas_cost", &g.power_icon, false)?;
@@ -544,7 +569,7 @@ impl<'a, 'm> Projection<'a, 'm> {
                 if mode == Mode::Choice {
                     self.offer(row, c"ideagroup_background", o)?
                 } else {
-                    self.confirm(row, c"abandon_idea_button", Confirmation::Abandon(g.index), o)?
+                    self.offer(row, c"abandon_idea_button", o)?
                 }
             }
             if mode == Mode::Taken {
@@ -608,15 +633,26 @@ impl<'a, 'm> Projection<'a, 'm> {
                     let slot = &i.slots[n];
                     let available = slot.available;
                     self.label(row, c"txt", &slot.label, &slot.tooltip)?;
-                    self.toggle(row, c"unlock", Toggle::Open, available, &slot.tooltip)?;
+                    // The next empty slot also opens a preview before its technology.
+                    self.toggle(row, c"unlock", Toggle::Open, available || n == i.groups.len(), &slot.tooltip)?;
                     self.visible(row, c"available_idea_glow", available)?;
                 }
             }
         }
-        if self.state.local.open && !i.slots.iter().skip(i.groups.len()).any(|s| s.available) {
+        let next = i.slots.get(i.groups.len());
+        if self.state.local.open && next.is_none() {
             self.state.local.apply(Toggle::Close);
         }
-        if let Some(child) = self.child(b"countryideaview_ideagroupunlock")? {
+        let child = self.child(b"countryideaview_ideagroupunlock")?;
+        if self.state.picker_visible || child.is_some() {
+            self.state.picker_visible = true;
+            picker_visibility(self.w, super::super::gui_idler_addr(), root, child.is_some())?;
+            self.state.picker_visible = child.is_some();
+        }
+        if let Some(child) = child {
+            if let Some(slot) = next {
+                self.value(child, c"header", &slot.header)?;
+            }
             for (kind, name) in [
                 (PowerKind::Adm, b"adm_ideaunlockgroups_listbox"),
                 (PowerKind::Dip, b"dip_ideaunlockgroups_listbox"),

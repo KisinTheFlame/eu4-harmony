@@ -11,7 +11,8 @@ fn commands_use_native_tokens_and_keep_distinct_loan_id_parts() {
         (Command::RepayAll, r#"pay_all_loans={ country="FRA" }"#),
         (Command::Bankruptcy, r#"go_bankrupt={ country="FRA" }"#),
         (Command::ReduceInflation, r#"spend_power_command={ country="FRA" power={ category=15 skill=0 } }"#),
-        (Command::Buy { index: 89, kind: PowerKind::Mil }, r#"spend_power_command={ country="FRA" power={ data=89 category=0 skill=2 } }"#),
+        (Command::Buy { index: 89, kind: PowerKind::Mil, special: false }, r#"spend_power_command={ country="FRA" power={ data=89 category=0 skill=2 } }"#),
+        (Command::Buy { index: 89, kind: PowerKind::Mil, special: true }, r#"spend_power_command={ country="FRA" power={ data=89 category=31 skill=2 } }"#),
         (Command::Research { index: 8, kind: PowerKind::Dip, level: 5 }, r#"spend_power_command={ country="FRA" power={ data=8 category=1 skill=1 } }"#),
         (Command::Embrace(3), "embrace_institution_command={ country=1 institutions=3 message=yes }"),
     ] {
@@ -26,7 +27,7 @@ fn group_commands_need_a_resolved_key() {
         let name = if abandon { "abandon_idea_group" } else { "add_idea_group" };
         assert_eq!(write_command(&command, FRA, Some("trade_ideas")).unwrap(), format!(r#"{name}={{ country="FRA" idea_group="trade_ideas" }}"#));
     }
-    assert!(write_command(&Command::Buy { index: u32::MAX, kind: PowerKind::Mil }, FRA, None).is_none());
+    assert!(write_command(&Command::Buy { index: u32::MAX, kind: PowerKind::Mil, special: false }, FRA, None).is_none());
 }
 
 #[test]
@@ -44,6 +45,7 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
         embrace_cost_tip: GameText::empty(),
         innovation_tip: Tip::new(text("x").unwrap(), text("yy").unwrap()),
         show_institutions: GameText::empty(),
+        progress_label: text("Label:").unwrap(),
         group: GameText::empty(),
         spread: GameText::empty(),
         embrace_cost: GameText::empty(),
@@ -78,7 +80,7 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
     assert_eq!(
         Snapshot::Technology(Box::new(t)).variable_bytes(),
         size_of::<Research>()
-            + 6
+            + 12
             + 4 * size_of::<Institution>()
             + 3 * size_of::<Table>()
             + 16
@@ -94,7 +96,13 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
 
 #[test]
 fn ideas_charge_each_group_and_command_text() {
-    let offer = Offer { enabled: true, delayed: text("d").unwrap(), tooltip: text("123").unwrap(), command: Command::Written(text("ab").unwrap()) };
+    let offer = Offer {
+        confirm: Some(ConfirmPrompt { title: text("ab").unwrap(), body: text("cd").unwrap() }),
+        enabled: true,
+        delayed: text("d").unwrap(),
+        tooltip: text("123").unwrap(),
+        command: Command::Written(text("ab").unwrap()),
+    };
     let idea = Idea {
         delayed: text("abc").unwrap(),
         texture: GameText::empty(),
@@ -132,13 +140,13 @@ fn ideas_charge_each_group_and_command_text() {
         slots: vec![],
         progress: 0,
     }));
-    assert_eq!(snapshot.variable_bytes(), size_of::<Ideas>() + 2 * size_of::<Group>() + 3 * (size_of::<Idea>() + 21));
+    assert_eq!(snapshot.variable_bytes(), size_of::<Ideas>() + 2 * size_of::<Group>() + 3 * (size_of::<Idea>() + 29));
 }
 
 #[test]
 fn budget_charges_heap_rows_loan_offers_and_labels() {
     let one = || text("a").unwrap();
-    let offer = || Offer { enabled: true, delayed: one(), tooltip: one(), command: Command::RepayAll };
+    let offer = || Offer { confirm: None, enabled: true, delayed: one(), tooltip: one(), command: Command::RepayAll };
     let row =
         || Amount { secondary: one(), name: one(), value: one(), tooltip: Tip::new(one(), one()), slider_tip: one().into(), secondary_tooltip: one().into() };
     let loan = Loan { id: LoanId { id: 42, kind: 7 }, lender: one(), amount: one(), expiry: one(), pay: offer() };

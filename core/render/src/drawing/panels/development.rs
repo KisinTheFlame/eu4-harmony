@@ -4,7 +4,7 @@ mod callbacks;
 mod chart;
 pub(in crate::drawing) mod icons;
 mod project;
-mod rows;
+pub(super) mod rows;
 use super::{
     actions::ApplyOutcome,
     economy::{self, Pricing},
@@ -23,7 +23,10 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
     replace_hook,
 };
-use eu4_harmony_core_world::domain::development::{Command, Preview, Query, Snapshot};
+use eu4_harmony_core_world::domain::{
+    development::{Command, Preview, Query, Snapshot},
+    ConfirmPrompt,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -60,31 +63,20 @@ impl Page {
 struct Local {
     open: bool,
     institution: Option<i32>,
-    confirmation: Option<(Confirmation, std::time::Instant)>,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Confirmation {
-    Debase(i32),
-    TakeLoan,
-    Bankruptcy,
-    Abandon(i32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Toggle {
-    Confirm(Confirmation),
     Open,
     Close,
     Select(i32),
 }
 impl Local {
-    fn armed(self, action: Confirmation) -> bool {
-        self.confirmation.is_some_and(|(c, when)| c == action && when.elapsed() < std::time::Duration::from_secs(5))
-    }
     fn apply(&mut self, change: Toggle) {
-        self.confirmation = None;
         match change {
-            Toggle::Confirm(c) => self.confirmation = Some((c, std::time::Instant::now())),
-            Toggle::Open => self.open = true,
+            Toggle::Open => {
+                self.open = true;
+                self.institution = None;
+            }
             Toggle::Close => self.open = false,
             Toggle::Select(i) => {
                 self.open = true;
@@ -94,8 +86,24 @@ impl Local {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Question {
+    command: Command,
+    text: ConfirmPrompt,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Questions {
+    ordinary: Question,
+    shifted: Option<Question>,
+}
+impl Questions {
+    fn select(&self, shift: bool) -> &Question {
+        self.shifted.as_ref().filter(|_| shift).unwrap_or(&self.ordinary)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     Post(Command),
+    Ask(Box<Questions>),
     Local(Toggle),
     Origin(eu4_harmony_core_world::domain::ProvinceId),
 }
@@ -134,6 +142,7 @@ struct State {
     balanced_root: Option<super::PublicationRoot>,
     actor: Option<Tag>,
     local: Local,
+    picker_visible: bool,
     visible: bool,
     preview: Option<Preview>,
     detail: PageDemands<()>,
@@ -202,12 +211,70 @@ pub(super) fn reset() {
     }
 }
 
+fn close_picker(_: &Memory, _: usize) {
+    PAGES.with_borrow_mut(|pages| {
+        if let Some(state) = pages.get_mut(&Page::Ideas) {
+            state.local.apply(Toggle::Close);
+        }
+    });
+    pass::invalidate_projection();
+    staged::bump_gui_reuse_epoch();
+}
+
+fn picker_visibility(w: &WidgetPass, idler: usize, root: usize, open: bool) -> Result<()> {
+    if idler != 0 {
+        let common = w.m.ptr(idler + super::COMMON)?;
+        if common != 0 && w.m.u8(common + GuiWindow::DEAD)? == 0 {
+            w.window(super::tabs(w.m, common)?, !open)?;
+        }
+    }
+    if root != 0 && w.m.u8(root + GuiWindow::DEAD)? == 0 {
+        for name in [c"domesticpanel_bg", c"topGold"] {
+            if let Some(icon) = w.icon(root, name)? {
+                w.scripted(icon.0, !open)?;
+            }
+        }
+        if !open {
+            w.window(w.subwindow(root, b"countryideaview_ideagroupunlock")?, false)?;
+        }
+    }
+    Ok(())
+}
+
 fn bind(kind: Page, host: HostWindowId, button: DisplayedObjectId, actor: Tag, action: Action) -> Result<Receiver> {
     let registration = match &action {
         Action::Post(c) => Registration::Order {
             _guard: PublishedReceiver::publish(host, button, Some(actor), DomainCommand::Development(c.clone()))
                 .ok_or("country command receiver unavailable")?,
         },
+        Action::Ask(choices) => {
+            let choices = choices.clone();
+            Registration::Local {
+                _guard: local_actions::register(host, button, move |m, idler| {
+                    let Some(root) = PAGES.with_borrow(|pages| {
+                        pages
+                            .get(&kind)
+                            .filter(|state| state.visible && state.root == host.addr() && state.actor == Some(actor))
+                            .and_then(|state| state.context)
+                    }) else {
+                        return Ok(ApplyOutcome::Handled);
+                    };
+                    let question = choices.select(crate::input::modifiers_held().shift);
+                    let after = matches!(question.command, Command::Choose { abandon: false, .. }).then_some(close_picker as fn(&Memory, usize));
+                    super::map_prompts::confirm_domain(
+                        m,
+                        idler.addr(),
+                        root,
+                        actor,
+                        DomainCommand::Development(question.command.clone()),
+                        question.text.clone(),
+                        after,
+                    )?;
+                    Ok(ApplyOutcome::Rebuild)
+                })
+                .ok_or("country confirmation receiver unavailable")?,
+            }
+        }
         Action::Origin(id) => {
             let id = *id;
             Registration::Local {
@@ -425,8 +492,16 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         let page = m.ptr(first + 8 * kind as usize).unwrap_or(0);
         let root = if page != 0 && m.ptr(page) == Ok(m.at(kind.class())) { m.ptr(page + ROOT).unwrap_or(0) } else { 0 };
         if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+            if kind == Page::Ideas && PAGES.with_borrow(|pages| pages.get(&kind).is_some_and(|s| s.picker_visible)) {
+                let w = WidgetPass::new(m, valid);
+                if picker_visibility(&w, idler, root, false).is_err() {
+                    return false;
+                }
+                staged::bump_gui_reuse_epoch();
+            }
             PAGES.with_borrow_mut(|pages| {
                 if let Some(state) = pages.get_mut(&kind) {
+                    state.picker_visible = false;
                     state.hide();
                     if state.root != root || m.u8(root + GuiWindow::DEAD) != Ok(0) || !state.context.is_some_and(|c| c.same_context(&lease.root())) {
                         DEMANDS.remove(&kind);

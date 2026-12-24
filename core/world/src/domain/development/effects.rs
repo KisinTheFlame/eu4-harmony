@@ -92,15 +92,14 @@ enum Unit {
     Tactics,
 }
 impl Unit {
-    fn format(self, raw: i32) -> GResult<GameText> {
-        let value = f64::from(raw) / 1000.;
-        text(match self {
-            Self::Integer => raw.to_string(),
-            Self::Whole => format!("{value:.0}"),
-            Self::Decimal => format!("{value:.2}"),
-            Self::Percentage => format!("{:.0}%", value * 100.),
-            Self::Tactics => format!("{value:.1}"),
-        })
+    fn format(self, m: &Memory, raw: i32) -> GResult<GameText> {
+        match self {
+            Self::Integer => text(raw.to_string()),
+            Self::Whole => decimal(m, raw, 0),
+            Self::Decimal => decimal(m, raw, 2),
+            Self::Percentage => text([decimal(m, raw.wrapping_mul(100), 0)?.as_bytes(), b"%"].concat()),
+            Self::Tactics => decimal(m, raw, 1),
+        }
     }
 }
 // The history and the research items use different keys and precision.
@@ -133,6 +132,19 @@ const FIELDS: &[(Effect, Unit, &str, &str)] = &[
 ];
 
 impl Effect {
+    fn total(self, raw: i32, value: GameText) -> GResult<GameText> {
+        use Effect::*;
+        let prefix: &[u8] = match self {
+            Maintenance if raw > 0 => b"\xa7R+",
+            LandMorale | NavalMorale | SupplyLimit | Maneuver if raw > 0 => b"\xa7G+",
+            LandMorale | NavalMorale | SupplyLimit | Maneuver | Maintenance | Combatwidth | Engagement | InfFire | InfShock | CavFire | CavShock | ArtFire
+            | ArtShock => b"+",
+            _ => return Ok(value),
+        };
+        let reset: &[u8] = if prefix == b"+" { b"" } else { b"\xa7!" };
+        text([prefix, value.as_bytes(), reset].concat())
+    }
+
     fn raw(self, m: &Memory, record: usize) -> GResult<i32> {
         if self == Self::ColonialGrowth {
             let mut out = 0i32;
@@ -335,11 +347,26 @@ pub(super) fn benefits(m: &Memory, record: usize, changes_only: bool) -> GResult
         if changes_only && !effect.applies(raw) {
             continue;
         }
-        let value = unit.format(raw)?;
+        let value = if effect == Effect::GoverningCapacity { number(m, raw)? } else { unit.format(m, raw)? };
+        let value = if changes_only { value } else { effect.total(raw, value)? };
         let tooltip = if changes_only { next(m, record, effect, raw, title)? } else { GameText::empty() };
         result.push(Benefit { effect, value, tooltip });
     }
     Ok(result)
+}
+
+#[test]
+fn cumulative_totals_color_only_positive_morale_supply_maneuver_and_maintenance() {
+    use Effect::*;
+    let total = |effect: Effect, raw, value: &str| effect.total(raw, text(value).unwrap()).unwrap().into_bytes();
+    assert_eq!(total(Maintenance, 100, "10%"), b"\xa7R+10%\xa7!");
+    assert_eq!(total(SupplyLimit, 0, "0%"), b"+0%");
+    assert_eq!(total(Maneuver, 100, "10%"), b"\xa7G+10%\xa7!");
+    assert_eq!(total(LandMorale, 2500, "2.50"), b"\xa7G+2.50\xa7!");
+    assert_eq!(total(NavalMorale, 0, "0.00"), b"+0.00");
+    assert_eq!(total(InfFire, 350, "0.35"), b"+0.35");
+    assert_eq!(total(Combatwidth, 5000, "5"), b"+5");
+    assert_eq!(total(TradeEfficiency, 100, "10%"), b"10%");
 }
 
 #[test]

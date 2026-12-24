@@ -4,6 +4,7 @@ pub use budget::Hovers;
 pub(in crate::domain) use budget::{DEVELOPMENT, MAX_WAR_EXHAUSTION};
 mod ledger;
 mod maintenance;
+use super::ConfirmPrompt;
 pub use super::Tip;
 pub(in crate::domain) use maintenance::DRILLING;
 mod effects;
@@ -13,7 +14,7 @@ pub(in crate::domain) use unlocks::unit_text;
 pub use unlocks::BuildingUnlock;
 pub mod economy;
 mod groups;
-pub(in crate::domain) use groups::{modifier_lines, modifier_name, texture};
+pub(in crate::domain) use groups::{modifier_lines, modifier_name, texture, texture_count, DESCRIPTIONS};
 pub(in crate::domain) use research::{has_effects, INNOVATION_ACTIVE};
 pub mod ideas;
 pub mod institutions;
@@ -69,6 +70,7 @@ pub enum Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
+    pub confirm: Option<ConfirmPrompt>,
     pub delayed: GameText,
     pub enabled: bool,
     pub tooltip: GameText,
@@ -130,6 +132,7 @@ pub struct LoanId {
 pub struct Research {
     pub innovation_tip: Tip,
     pub show_institutions: GameText,
+    pub progress_label: GameText,
     pub spread_tip: GameText,
     pub embrace_cost_tip: GameText,
     pub spread: GameText,
@@ -177,21 +180,23 @@ pub struct Institution {
     pub share_tip: Tip,
     pub origin: Option<crate::domain::ProvinceId>,
     pub origin_name: GameText,
+    pub origin_discovered: bool,
+    pub origin_tip: GameText,
     pub when: GameText,
-    pub date: GameText,
+    pub bonus: GameText,
     pub sprite: GameText,
     pub index: i32,
     pub name: GameText,
     pub appeared: bool,
     pub embraced: bool,
     pub progress: i32,
-    pub share: GameText,
     pub cost: GameText,
     pub embrace: Offer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot {
+    pub header: GameText,
     pub label: GameText,
     pub tooltip: GameText,
     pub available: bool,
@@ -249,7 +254,7 @@ pub enum Command {
     Research { index: i32, kind: PowerKind, level: i32 },
     Embrace(i32),
     Choose { index: i32, abandon: bool },
-    Buy { index: u32, kind: PowerKind },
+    Buy { index: u32, kind: PowerKind, special: bool },
 }
 
 fn sum<T>(items: &Vec<T>, extra: impl Fn(&T) -> usize) -> usize {
@@ -261,6 +266,7 @@ fn bytes(items: &[&GameText]) -> usize {
 fn offer(o: &Offer) -> usize {
     o.tooltip.byte_len()
         + o.delayed.byte_len()
+        + o.confirm.as_ref().map_or(0, ConfirmPrompt::bytes)
         + match &o.command {
             Command::Written(t) => t.byte_len(),
             _ => 0,
@@ -312,7 +318,7 @@ impl Snapshot {
             Self::Technology(t) => {
                 size_of::<Research>()
                     + t.innovation_tip.bytes()
-                    + bytes(&[&t.group, &t.penalty, &t.spread, &t.embrace_cost, &t.show_institutions, &t.spread_tip, &t.embrace_cost_tip])
+                    + bytes(&[&t.group, &t.penalty, &t.spread, &t.embrace_cost, &t.show_institutions, &t.progress_label, &t.spread_tip, &t.embrace_cost_tip])
                     + t.innovation.as_ref().map_or(0, GameText::byte_len)
                     + sum(&t.totals, benefit)
                     + sum(&t.units, |u| u.name.byte_len() + u.tooltip.bytes())
@@ -329,7 +335,7 @@ impl Snapshot {
                             + r.research.as_ref().map_or(0, offer)
                     })
                     + sum(&t.institutions, |i| {
-                        bytes(&[&i.name, &i.share, &i.cost, &i.origin_name, &i.sprite, &i.when, &i.date, &i.tab_tip, &i.desc])
+                        bytes(&[&i.name, &i.cost, &i.origin_name, &i.origin_tip, &i.sprite, &i.when, &i.bonus, &i.tab_tip, &i.desc])
                             + i.share_tip.bytes()
                             + offer(&i.embrace)
                     })
@@ -338,7 +344,7 @@ impl Snapshot {
                 size_of::<Ideas>()
                     + i.progress_tip.byte_len()
                     + i.national_tip.bytes()
-                    + sum(&i.slots, |s| bytes(&[&s.label, &s.tooltip]))
+                    + sum(&i.slots, |s| bytes(&[&s.label, &s.tooltip, &s.header]))
                     + i.national.as_ref().map_or(0, group)
                     + sum(&i.groups, group)
                     + sum(&i.choices, group)
@@ -433,7 +439,7 @@ fn write_command(command: &Command, actor: Tag, key: Option<&str>) -> Option<Str
             write("embrace_institution_command", Block::new().word("country", actor.index()).word("institutions", index).word("message", "yes"))
         }
         Command::Choose { abandon, .. } => write(if abandon { "abandon_idea_group" } else { "add_idea_group" }, country().quoted("idea_group", key?)),
-        Command::Buy { index, kind } => power::written(actor.letters(), ideas::BUY_IDEA, kind, index.try_into().ok()?),
+        Command::Buy { index, kind, special } => power::written(actor.letters(), groups::spending_category(special), kind, index.try_into().ok()?),
     })
 }
 
@@ -470,10 +476,16 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
             }
             key = Some(g.key);
         }
-        Command::Buy { index, kind } => {
+        Command::Buy { index, kind, special } => {
             let at = *eu4_harmony_core_native::containers::pointers(m, ideas::database(m).ok()? + ideas::IDEAS, eu4_harmony_core_native::containers::MOST)
                 .ok()?
                 .get(index as usize)?;
+            if groups::special_idea(m, at).ok()? != special
+                || power::cost(m, actor, groups::spending_category(special), kind, index.try_into().ok()?).ok()?
+                    > power::points_of(m, country.addr(), kind).ok()?
+            {
+                return None;
+            }
             let taken = ideas::taken(m, country).ok()?;
             if !ideas::groups(m)
                 .ok()?

@@ -32,30 +32,30 @@ fn opening_the_picker_changes_only_its_own_query() {
     assert_eq!(Page::Ideas.query(&page), Query::Ideas { picker: false });
 }
 #[test]
-fn selection_persists_across_subwindow_toggles() {
+fn reopen_resets_institution_selection() {
     let mut state = Local::default();
     state.apply(Toggle::Select(7));
     assert!(state.open);
     state.apply(Toggle::Close);
     assert!(!state.open);
     state.apply(Toggle::Open);
-    assert_eq!(state.institution, Some(7));
+    assert_eq!(state.institution, None);
     state.apply(Toggle::Select(12));
     assert_eq!(state.institution, Some(12));
 }
 
 #[test]
-fn destructive_choices_do_not_share_confirmation() {
-    let mut local = Local::default();
-    local.apply(Toggle::Confirm(Confirmation::Abandon(5)));
-    assert!(local.armed(Confirmation::Abandon(5)));
-    assert!(!local.armed(Confirmation::Abandon(6)));
-    assert!(!local.armed(Confirmation::Bankruptcy));
-    local.apply(Toggle::Open);
-    assert!(!local.armed(Confirmation::Abandon(5)));
-    local.apply(Toggle::Confirm(Confirmation::Bankruptcy));
-    local.apply(Toggle::Close);
-    assert!(!local.armed(Confirmation::Bankruptcy));
+fn shift_selects_the_matching_order_and_description_at_release() {
+    use eu4_harmony_core_world::economy::GameText;
+    let question = |count| Question {
+        command: Command::Debase(count),
+        text: ConfirmPrompt { title: GameText::empty(), body: GameText::from_bytes(count.to_string()).unwrap() },
+    };
+    let choices = Questions { ordinary: question(1), shifted: Some(question(5)) };
+    assert_eq!(choices.select(false), &question(1));
+    assert_eq!(choices.select(true), &question(5));
+    let ordinary = Questions { shifted: None, ..choices };
+    assert_eq!(ordinary.select(true), &question(1));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
     memory::Memory,
-    objects::{campaign::globals::WORLD, Country, CountryManager, GuiDialog, GuiEditBox},
+    objects::{campaign::globals::WORLD, Country, CountryManager, GuiDialog, GuiEditBox, Person},
     points::{GameFunction, Point},
 };
 use eu4_harmony_core_world::{
@@ -31,7 +31,6 @@ use std::{
 const MAX_NAMING_WINDOWS: usize = 256;
 use eu4_harmony_core_native::objects::campaign::functions::STEP_RNG;
 const SUBJECT: usize = 0x28;
-const FEMALE: usize = 0x74;
 const EDIT_BOX: usize = 0xb8;
 const READ_TEXT: usize = 0x98;
 const SET_TEXT: usize = 0x80;
@@ -100,7 +99,7 @@ fn draw(current: &GameText, mut next: impl FnMut() -> Result<Vec<u8>>) -> Result
 pub(in crate::drawing) fn sample(m: &Memory, ctx: &eu4_harmony_core_world::World, current: &GameText) -> Result<GameText> {
     let country = eu4_harmony_core_world::country(m, ctx, ctx.player.seen_as()).map_err(|e| e.message)?;
     let person = country.heir(m)?.ok_or("missing heir")?;
-    let female = usize::from(m.u8(person.addr() + FEMALE)?);
+    let female = usize::from(person.female(m)?);
     draw(current, || {
         let seed = STEP_RNG.call(m, [ctx.world.addr() + 0x80])? as u32;
         let (_, candidate) = game_string::written(m, |out| SAMPLE.call(m, [country.addr(), out, seed as usize, female, 0, 1]))?;
@@ -310,7 +309,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook_after_call(0x8cc6d1, "48 8b 35 a0 37 a7 01", "Keep the colony identity outside the window", &COLONY).uses(&[WORLD]),
         Point::keep(0x8cc6d8, "48 83 7f 18 10", "Native colony lookup"),
         Point::keep(0x8cc6fb, "49 89 86 a8 05 00 00", "Clear the colony pointer").uses(&[0x5a8]),
-        Point::keep(0x8d1bef, "48 8b 85 98 12 00 00 44 0f b6 70 74", "Heir and sex for names").uses(&[Country::HEIR, FEMALE]),
+        Point::keep(0x8d1bef, "48 8b 85 98 12 00 00 44 0f b6 70 74", "Heir and sex for names").uses(&[Country::HEIR, Person::FEMALE]),
         Point::keep(0x8d1bfb, "49 8b 48 08 48 8b 01 48 8d 15 4f f0 3e 01 ff 90 b8 00 00 00", "Name editor lookup").uses(&[GuiDialog::WINDOW, EDIT_BOX]),
         Point::keep(0x8d1ce0, "48 8d 8e c8 00 00 00 48 8b 01 ff 90 98 00 00 00", "Read the name editor").uses(&[GuiEditBox::EDITOR, READ_TEXT]),
         Point::keep(0x8d1d2d, "48 8d 8e c8 00 00 00 48 8b 01 48 8d 54 24 30 ff 90 80 00 00 00", "Set the name editor").uses(&[GuiEditBox::EDITOR, SET_TEXT]),

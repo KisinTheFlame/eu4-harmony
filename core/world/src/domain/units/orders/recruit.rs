@@ -136,7 +136,7 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
                 command = Some(Command { areas: Box::default(), action, targets: Box::new([id]), previous: cost as u64, written: text(written.into_bytes())? });
             }
         }
-        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)?, delayed: text(reason)? });
+        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)?, delayed: text(reason)?, confirm: None });
     }
     Ok(())
 }

@@ -27,9 +27,11 @@ static ENABLED: CheckedCall<1> = CheckedCall::direct(0xece541, "e8 2a 17 20 ff",
 static MODIFIER_LINE: CheckedCall<4> = CheckedCall::direct(0xecd632, "e8 c9 c8 a1 ff", "Advisor modifier line");
 static POWER_NAME: CheckedCall<2> = CheckedCall::direct(0xecc3f6, "e8 f5 cd b7 ff", "Power adjective for an advisor");
 static GAIN: CheckedCall<3> = CheckedCall::direct(0xececa4, "e8 87 0b 4b ff", "Power gain on the court page");
+static INCOME: CheckedCall<3> = CheckedCall::direct(0xecd883, "e8 68 1d 4b ff", "Monthly power income in the court");
+static SPENDING: CheckedCall<3> = CheckedCall::direct(0xecd893, "e8 c8 71 4b ff", "Monthly power spending in the court");
 static CHANCE: CheckedCall<4> = CheckedCall::direct(0xecf7be, "e8 7d 44 83 00", "Advisor death chance percentage");
-static ICON_KEY: CheckedCall<3> = CheckedCall::direct(0x8efcac, "e8 ef fd ff ff", "Choose a modifier icon for a signed value");
-static ICON_VALUE: CheckedCall<3> = CheckedCall::direct(0x8efc8a, "e8 01 7e ff ff", "Read a modifier by its position in the set");
+pub(super) static ICON_KEY: CheckedCall<3> = CheckedCall::direct(0x8efcac, "e8 ef fd ff ff", "Choose a modifier icon for a signed value");
+pub(super) static ICON_VALUE: CheckedCall<3> = CheckedCall::direct(0x8efc8a, "e8 01 7e ff ff", "Read a modifier by its position in the set");
 const START: usize = 0x2a8;
 const ORIGIN: usize = 0x2b4;
 const DEATH_AFTER: usize = 0x233d9f0;
@@ -47,6 +49,8 @@ pub(super) fn points() -> Vec<Point> {
         MODIFIER_LINE.point(),
         POWER_NAME.point(),
         GAIN.point(),
+        INCOME.point(),
+        SPENDING.point(),
         CHANCE.point(),
         ICON_KEY.point(),
         ICON_VALUE.point(),
@@ -72,6 +76,18 @@ fn power_name(m: &Memory, index: usize) -> GResult<Vec<u8>> {
 
 pub(super) fn seat(m: &Memory, c: &Ctx, index: usize) -> GResult<Seat> {
     let at = c.country.addr();
+    let income = INCOME.target().call(m, [at, index, 1])? as i32;
+    let spending = SPENDING.target().call(m, [at, index, 0])? as i32;
+    let net = income - spending;
+    let color = if net < 0 {
+        b'R'
+    } else if spending > 0 {
+        b'Y'
+    } else {
+        b'W'
+    };
+    let monthly = text([&[0xa7, color][..], net.to_string().as_bytes(), b"\xa7!"].concat())?;
+    let points = crate::power::points_of(m, at, a::POWERS[index])?;
     let (_, main) = game_string::written(m, |out| GAIN.target().call(m, [at, out, index]))?;
     let cap = bar::POWER_CAP.target().call(m, [at, index])? as i32;
     let max = loc(m, c"MAX_POWER_STORE", &[(c"MAX", cap.to_string().as_bytes())])?;
@@ -85,6 +101,9 @@ pub(super) fn seat(m: &Memory, c: &Ctx, index: usize) -> GResult<Seat> {
     let name = loc(m, c"NO_ADVISOR_HIRED", &[(c"POWER", &power_name(m, index)?)])?;
     let button = lines(&[local(m, "RECRUIT_ADVISOR")?.as_bytes(), name.as_bytes()])?;
     Ok(Seat {
+        monthly,
+        power: loc(m, c"CV_COURT_POWER", &[(c"POWER", points.to_string().as_bytes())])?,
+        progress_frame: points.saturating_mul(100).checked_div(cap).unwrap_or(0).clamp(1, 100),
         gain,
         progress,
         name: name.into(),
@@ -134,17 +153,26 @@ fn age_tip(m: &Memory, years: i32) -> GResult<Tip> {
     Ok(loc(m, c"ADVISOR_DEATH_CHANCE", &[(c"CHANCE", &chance)])?.into())
 }
 
-fn hire(m: &Memory, c: &Ctx, row: &mut Advisor, at: usize, current: Option<u32>) -> GResult<()> {
+fn sack(m: &Memory, name: &GameText, command: Command, can: bool, tip: GameText) -> GResult<Action> {
+    Ok(Action::new(can, tip, command).confirmed(local(m, "CONFIRMSACKGMTITLE")?, loc(m, c"CONFIRMSACKGMDESC", &[(c"NAME", name.as_bytes())])?))
+}
+
+fn hire(m: &Memory, c: &Ctx, row: &mut Advisor, at: usize, current: Option<u32>, salary: i32) -> GResult<()> {
     let command = |order| Command::Advisor { seat: row.seat, occupant: current, order };
     let (can, why) = game_string::written(m, |out| DISMISS.call(m, [c.country.addr(), at, out]))?;
     if can as u8 != 0 || !why.is_empty() {
-        row.fire = Some(Action { command: command(AdvisorOrder::Dismiss(row.id)), enabled: can as u8 != 0, tooltip: text(why)?, delayed: GameText::empty() });
+        row.fire = Some(sack(m, &row.name, command(AdvisorOrder::Dismiss(row.id)), can as u8 != 0, text(why)?)?);
     }
-    let price = a::cost(m, a::HIRE_COST, at, c.player)? as f32 / 1000.;
+    let now = a::cost(m, a::HIRE_COST, at, c.player)?;
+    let price = now as f32 / 1000.;
     let cost = format!("{price:.1}");
     row.price = text([cost.as_bytes(), b"\xa4"].concat())?;
+    let mut body = localized(m, c"CONFIRMGMDESC", [(c"NAME", Text(row.name.as_bytes())), (c"NOW", Fixed(now)), (c"LATER", Fixed(salary))])?;
     let (can, why) = if current.is_some() {
         let active = m.ptr(c.country.addr() + a::SEATS + row.seat * 8)?;
+        let old = game_string::read(m, active + advisor::NAME)?;
+        let fire = loc(m, c"CONFIRM_ADVISOR_FIRE", &[(c"OLD", &old), (c"NEW", row.name.as_bytes())])?;
+        body = lines(&[body.as_bytes(), fire.as_bytes()])?;
         game_string::written(m, |out| a::MAY_FIRE.call(m, [active, out]))?
     } else {
         (1, Vec::new())
@@ -157,7 +185,7 @@ fn hire(m: &Memory, c: &Ctx, row: &mut Advisor, at: usize, current: Option<u32>)
     } else {
         row.effect_tip.clone()
     };
-    row.hire = Some(Action::new(can as u8 != 0 && affordable, tooltip, command(AdvisorOrder::Hire(row.id))));
+    row.hire = Some(Action::new(can as u8 != 0 && affordable, tooltip, command(AdvisorOrder::Hire(row.id))).confirmed(local(m, "CONFIRMGMTITLE")?, body));
     Ok(())
 }
 
@@ -216,7 +244,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
     };
     let (salary, detail) = if hired { game_string::written(m, |out| wage(skill, out))? } else { (wage(skill, 0)?, Vec::new()) };
     let formatted = format!("{:.2}", ((salary.saturating_add(salary.signum() * 5)) / 10) as f32 / 100.);
-    let salary = text([formatted.as_bytes(), b"\xa4 ", local(m, "COUVIEW_MCOST")?.as_bytes()].concat())?;
+    let salary_text = text([formatted.as_bytes(), b"\xa4 ", local(m, "COUVIEW_MCOST")?.as_bytes()].concat())?;
     let current = occupant(m, c, seat)?;
     let mut row = Advisor {
         name,
@@ -227,7 +255,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
         skill_level: skill,
         skill: text([&b"\xa7G+"[..], skill.to_string().as_bytes(), b"\xa7!"].concat())?,
         price: GameText::empty(),
-        salary,
+        salary: salary_text,
         salary_tip: text(detail)?.into(),
         hire: None,
         fire: None,
@@ -251,7 +279,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
         let command = |order| Command::Advisor { seat, occupant: current, order };
         let (can, why) = game_string::written(m, |out| a::MAY_FIRE.call(m, [at, out]))?;
         let main = if can as u8 != 0 { local(m, "ADVISOR_FIRE")? } else { text(why)? };
-        row.fire = Some(Action { enabled: can as u8 != 0, command: command(AdvisorOrder::Fire), tooltip: main, delayed: GameText::empty() });
+        row.fire = Some(sack(m, &row.name, command(AdvisorOrder::Fire), can as u8 != 0, main)?);
         // Resolve the shared drilling and promotion setting from the checked LEA.
         let next = m.at(PROMOTION_SETTING) + 7;
         let setting = next.wrapping_add_signed(m.i32(next - 4)? as isize);
@@ -259,15 +287,18 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
             return Ok(row);
         }
         let (can, why) = game_string::written(m, |out| a::MAY_PROMOTE.call(m, [at, tag, out]))?;
+        let price = a::cost(m, a::PROMOTE_COST, at, c.player)?;
         let main = if can as u8 != 0 {
-            let price = a::cost(m, a::PROMOTE_COST, at, c.player)?;
             localized(m, c"PROMOTE_ADVISOR", [(c"PROMOTE_COST", Fixed(price)), (c"NEW_WAGE_COST", Fixed(wage(skill + 1, 0)?))])?
         } else {
             text(why)?
         };
-        row.promote = Some(Action { enabled: can as u8 != 0, command: command(AdvisorOrder::Promote), tooltip: main, delayed: GameText::empty() });
+        // The promotion dialog truncates the thousandths digit.
+        let cost = format!("{}{}.{:02}", if price < 0 { "-" } else { "" }, price.unsigned_abs() / 1000, price.unsigned_abs() % 1000 / 10);
+        let desc = loc(m, c"CONFIRM_PROMOTE_ADVISOR", &[(c"NAME", row.name.as_bytes()), (c"PROMOTE_COST", cost.as_bytes())])?;
+        row.promote = Some(Action::new(can as u8 != 0, main, command(AdvisorOrder::Promote)).confirmed(local(m, "CONFIRM_PROMOTE_ADVISOR_TITLE")?, desc));
     } else {
-        hire(m, c, &mut row, at, current)?;
+        hire(m, c, &mut row, at, current, salary)?;
     }
     Ok(row)
 }

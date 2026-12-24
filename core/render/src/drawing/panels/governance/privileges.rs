@@ -83,8 +83,9 @@ impl View<'_> {
                 }
             }
             self.button_sprite(row, c"privilege_button", p.sprite.as_bytes())?;
+            // The list already clipped both buttons to its scroll position.
             for key in BUTTONS {
-                self.button(row, key, Some(&p.action))?;
+                self.clipped_button(row, key, Some(&p.action))?;
             }
             for (key, impact) in ["loyalty", "influence", "landshare", "max_absolutism"].into_iter().zip(&item.impacts) {
                 self.impact(row, key, impact)?;

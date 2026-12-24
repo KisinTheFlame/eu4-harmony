@@ -1,15 +1,16 @@
-//! Map confirmations retain owned orders until the last native copy is destroyed.
+//! Confirmations retain owned orders until the last native copy is destroyed.
+pub(in crate::drawing) mod colony;
 use super::*;
+use crate::drawing::gui_queue;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::game_heap;
-use eu4_harmony_core_native::objects::campaign::functions::QUEUE_POPUP;
+use eu4_harmony_core_world::domain::ConfirmPrompt;
 use std::sync::atomic::AtomicBool;
 
 const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
 const SIZE: usize = 0x1c0;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::keep(DIALOG,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48 89 4c","construct confirmation with title and description"),
         Point::keep(0xe42833,"b9 c0 01 00 00","confirmation allocation").uses(&[SIZE]),
         Point::keep(0xe42845,"48 8b 84 24 80 00 00 00 48 89 44 24 30 48 89 5c 24 28 40 88 74 24 20 4c 8b cd 4d 8b c6 48 8b 97 00 1e 00 00 e8 d2 fe ff ff 48 8b d8 48 8b d0 48 8b 8f 00 1e 00 00 e8 60 a2 8a ff","dialog construction and popup ownership"),
@@ -17,7 +18,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a0568,"48 8d bb 78 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 44 24 60 48 8b 48 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","optional decline function"),
         Point::keep(0x10a0f20,"48 83 ec 28 48 8b 49 38 48 85 c9 74 0b 48 8b 01 48 83 c4 28 48 ff 60 10","invoke callback").uses(&[0x10]),
         Point::keep(0x10a0661,"48 8d bb 38 01 00 00 48 8b 4f 38 48 85 c9 74 14 48 8b 01 48 3b cf 0f 95 c2 ff 50 20","destroy inline callback").uses(&[0x20]),
-    ]
+    ];
+    points.extend(colony::points());
+    points
 }
 
 pub(in crate::drawing) fn submit(
@@ -40,7 +43,8 @@ pub(in crate::drawing) fn submit(
 enum Prompt {
     Mission(MissionCancelPrompt),
     Transport(AutoTransportPrompt),
-    Construction(Tag, Box<eu4_harmony_core_world::domain::builders::Command>),
+    Domain { actor: Tag, command: Box<DomainCommand>, after_accept: Option<fn(&Memory, usize)> },
+    Colony(colony::Release),
 }
 
 impl Prompt {
@@ -48,18 +52,39 @@ impl Prompt {
         let actor = match self {
             Self::Mission(p) => p.actor,
             Self::Transport(p) => p.actor,
-            Self::Construction(actor, _) => *actor,
+            Self::Domain { actor, .. } => *actor,
+            Self::Colony(release) => release.actor(),
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
+    }
+    fn uses_country_message_dialog(&self) -> bool {
+        use eu4_harmony_core_world::domain::governance::{Command, RoyalAction};
+        match self {
+            Self::Mission(_) | Self::Transport(_) => true,
+            Self::Colony(_) => false,
+            Self::Domain { command, .. } => match command.as_ref() {
+                DomainCommand::Builders(_) | DomainCommand::Governance(Command::Written(_)) => true,
+                DomainCommand::Governance(Command::Succession(s)) => s.action() == RoyalAction::Introduce,
+                _ => false,
+            },
+        }
     }
     fn accept(&self, root: PublicationRoot) -> std::result::Result<Admission<Vec<BusTicket>>, SubmitRefusal> {
         if !self.valid_for(root) {
             return Err(SubmitRefusal::Expired);
         }
         match self {
-            Self::Construction(actor, order) => {
-                submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: DomainCommand::Builders((**order).clone()) }])
+            Self::Domain { actor, command, after_accept } => {
+                let admission = submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: (**command).clone() }])?;
+                if let Some(close) = after_accept {
+                    let idler = gui_idler_addr();
+                    if idler != 0 {
+                        close(&eu4_harmony_core_native::memory::hooked_memory(), idler);
+                    }
+                }
+                Ok(admission)
             }
+            Self::Colony(release) => release.accept(root),
             Self::Mission(p) => submit(root, OrderedCommand::confirmed_mission_move(p)),
             Self::Transport(p) => {
                 let Some(order) = ConfirmedTransport::new(&p.armies, &p.candidate_fleets, p.force, p.shift) else { return Err(SubmitRefusal::Expired) };
@@ -67,50 +92,8 @@ impl Prompt {
             }
         }
     }
-
-    fn text(&self, m: &Memory) -> Result<DialogText> {
-        // The publication carries stable identities, without the mutable native unit names.
-        let labels = |units: &[MapUnitId]| units.iter().map(|u| format!("#{}", u.id >> 32)).collect::<Vec<_>>().join(", ");
-        match self {
-            Self::Construction(..) => Err("construction text must accompany its order".into()),
-            Self::Mission(p) => {
-                let (key, field) = match p.kind {
-                    MissionCancelKind::Drilling => ("CANCEL_DRILLING_MOVE_CONFIRM", c"ARMY"),
-                    MissionCancelKind::RebelHunt => ("CANCEL_REBEL_HUNT_MOVE_CONFIRM", c"ARMY"),
-                    MissionCancelKind::CarpetSiege => ("CANCEL_CARPET_SIEGE_MOVE_CONFIRM", c"ARMY"),
-                    MissionCancelKind::DrillingLoad => ("CANCEL_DRILLING_LOAD_CONFIRM", c"NAVY"),
-                };
-                let unit = match p.order {
-                    MissionCancelOrder::Direct { unit, .. } => unit,
-                    MissionCancelOrder::Unload { fleet, .. } => fleet,
-                };
-                let title = format!("{key}_TITLE\0");
-                let desc = format!("{key}_DESC\0");
-                Ok(DialogText {
-                    title: game_string::localized(m, title.as_ptr() as usize)?,
-                    body: game_string::localized_with(m, desc.as_ptr() as usize, &[(field, labels(&[unit]).as_bytes())])?,
-                })
-            }
-            Self::Transport(p) => {
-                let destination = format!("PROV{}\0", p.destination.get());
-                let province = game_string::localized(m, destination.as_ptr() as usize)?;
-                Ok(DialogText {
-                    title: game_string::localized(m, c"MOVE_AUTO_TRANSPORT_TITLE".as_ptr() as usize)?,
-                    body: game_string::localized_with(
-                        m,
-                        c"MOVE_AUTO_TRANSPORT_DIALOG".as_ptr() as usize,
-                        &[(c"LIST", labels(&p.candidate_fleets).as_bytes()), (c"UNIT", labels(&p.armies).as_bytes()), (c"DESTINATION", &province)],
-                    )?,
-                })
-            }
-        }
-    }
 }
 
-pub(super) struct DialogText {
-    pub(super) title: Vec<u8>,
-    pub(super) body: Vec<u8>,
-}
 struct Answer {
     root: PublicationRoot,
     prompt: Prompt,
@@ -158,9 +141,9 @@ unsafe extern "C" fn invoke(this: *const Callback) {
 static TABLE: Table = Table { copy, relocate: copy, invoke, type_info: 0, destroy };
 
 pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &WritebackKind) -> Result<()> {
-    let prompt = match kind {
-        WritebackKind::MissionCancelPrompt(p) => Prompt::Mission(p.clone()),
-        WritebackKind::AutoTransportPrompt { prompt, .. } => Prompt::Transport(prompt.clone()),
+    let (prompt, text) = match kind {
+        WritebackKind::MissionCancelPrompt(p) => (Prompt::Mission(p.clone()), &p.text),
+        WritebackKind::AutoTransportPrompt { prompt, .. } => (Prompt::Transport(prompt.clone()), &prompt.text),
         WritebackKind::HideMissionStatusPanel(kind) => {
             hide_mission_window(m, idler, *kind);
             return Ok(());
@@ -170,40 +153,71 @@ pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &Wr
     if !prompt.valid_for(root) {
         return Ok(());
     }
-    let text = prompt.text(m)?;
     show(m, idler, root, prompt, text)
 }
 
-pub(super) fn construction(
+pub(in crate::drawing) fn confirm_domain(
     m: &Memory,
     idler: usize,
     root: PublicationRoot,
-    order: eu4_harmony_core_world::domain::builders::Command,
-    text: DialogText,
+    actor: Tag,
+    command: DomainCommand,
+    text: ConfirmPrompt,
+    after_accept: Option<fn(&Memory, usize)>,
 ) -> Result<()> {
-    let Some(actor) = root.viewer.acting_country() else { return Ok(()) };
-    let prompt = Prompt::Construction(actor, Box::new(order));
-    if !prompt.valid_for(root) {
+    let prompt = Prompt::Domain { actor, command: Box::new(command), after_accept };
+    if !on_gui_thread() || idler == 0 || !prompt.valid_for(root) || !world_executor().active_context().is_some_and(|ctx| ctx.root().same_context(&root)) {
         return Ok(());
     }
-    show(m, idler, root, prompt, text)
+    show(m, idler, root, prompt, &text)
 }
 
-fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: DialogText) -> Result<()> {
+fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: &ConfirmPrompt) -> Result<()> {
+    let country_message = prompt.uses_country_message_dialog();
     let callback = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
     let mut agree = [0usize; 8];
     agree[7] = std::ptr::from_ref(&callback) as usize;
     let decline = [0usize; 8];
-    game_string::with_output(m, |title| {
-        game_string::append_checked(m, title, &text.title)?;
-        game_string::with_output(m, |body| {
-            game_string::append_checked(m, body, &text.body)?;
-            let object = game_heap::new(m, SIZE)?;
-            DIALOG.call(m, [object, idler, title, body, 1, agree.as_ptr() as usize, decline.as_ptr() as usize])?;
-            QUEUE_POPUP.call(m, [idler, object])?;
-            Ok(())
-        })
-    })
+    if country_message {
+        game_string::with_output(m, |title| {
+            game_string::append_checked(m, title, text.title.as_bytes())?;
+            game_string::with_output(m, |body| {
+                game_string::append_checked(m, body, text.body.as_bytes())?;
+                gui_queue::construct(
+                    m,
+                    idler,
+                    SIZE,
+                    |object| DIALOG.call(m, [object, idler, title, body, 1, agree.as_ptr() as usize, decline.as_ptr() as usize]),
+                    |_| Ok(()),
+                )
+            })
+        })?;
+    } else {
+        let current = || ordered_root().is_some_and(|now| now.same_context(&root));
+        let widgets = crate::drawing::panels::widgets::WidgetPass::new(m, &current);
+        game_string::with_string(m, b"DefaultConfirm", |name| {
+            gui_queue::construct(
+                m,
+                idler,
+                SIZE,
+                |object| gui_queue::MAKE.call(m, [object, idler, name, agree.as_ptr() as usize, decline.as_ptr() as usize]),
+                |object| {
+                    let window = m.ptr(object + eu4_harmony_core_native::objects::GuiDialog::WINDOW)?;
+                    if window == 0 {
+                        return Err("missing DefaultConfirm".into());
+                    }
+                    for (field, value) in [(c"Title", &text.title), (c"Description", &text.body)] {
+                        if let Some(label) = widgets.label(window, field)? {
+                            widgets.text(label, value.as_bytes())?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+        })?;
+    }
+    scene_changed();
+    Ok(())
 }
 
 fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Option<()> {
@@ -225,16 +239,50 @@ fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawing::publication::{SimulationCompletion, SimulationWork};
+    use crate::drawing::publication::{MissionCancelKind, MissionCancelOrder, SimulationCompletion, SimulationWork};
     const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
     const ARMY: MapUnitId = MapUnitId { kind: MapUnitKind::Army, id: 7 };
     const FLEET: MapUnitId = MapUnitId { kind: MapUnitKind::Navy, id: 9 };
+
+    #[test]
+    fn domain_dialog_keeps_the_clicked_order_and_only_agreement_submits_it() {
+        use eu4_harmony_core_world::domain::development::Command;
+        let _guard = test_publication_lock();
+        let bus = world_executor();
+        let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
+        let make = |count| {
+            let command = Box::new(DomainCommand::Development(Command::Debase(count)));
+            let prompt = Prompt::Domain { actor: ACTOR, command, after_accept: None };
+            Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) }
+        };
+        drop(make(1));
+        let agree = make(4);
+        let stale = make(2);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        unsafe {
+            (TABLE.invoke)(&agree);
+            (TABLE.invoke)(&agree);
+        }
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        assert_eq!(batch.inputs.len(), 1);
+        assert!(matches!(
+            batch.inputs[0].payload,
+            InputPayload::Command { command: OrderedCommand::Domain { actor: Some(ACTOR), command: DomainCommand::Development(Command::Debase(4)) }, .. }
+        ));
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+        bus.reset_world(true);
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+        assert_eq!(stale.answer.prompt.accept(root), Err(SubmitRefusal::Expired));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    }
     #[test]
     fn map_dialog_copy_confirms_once_and_cancels_before_moving() {
         let _guard = test_publication_lock();
         let bus = world_executor();
         let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
         let prompt = MissionCancelPrompt {
+            text: Default::default(),
             actor: ACTOR,
             destination: ProvinceId::new(4).unwrap(),
             order: MissionCancelOrder::Direct { unit: ARMY, shift: true, force_transport: false },
@@ -281,6 +329,7 @@ mod tests {
         let bus = world_executor();
         let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
         let prompt = Prompt::Transport(AutoTransportPrompt {
+            text: Default::default(),
             actor: ACTOR,
             destination: ProvinceId::new(2).unwrap(),
             shift: false,

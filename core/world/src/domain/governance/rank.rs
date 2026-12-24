@@ -183,7 +183,8 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         0
     };
     let name_tip = culture_name(m, c, item, &name, &group_name)?;
-    let dev_tip = Tip::from(loc(m, c"CULTURE_VIEW_DEV_EXPLAIN", &[(c"DEV", whole.to_string().as_bytes()), (c"PERC", (share / 10).to_string().as_bytes())])?);
+    let percent = share / 10;
+    let dev_tip = Tip::from(loc(m, c"CULTURE_VIEW_DEV_EXPLAIN", &[(c"DEV", whole.to_string().as_bytes()), (c"PERC", percent.to_string().as_bytes())])?);
     let primary_name = if let Some(p) = primary.filter(|_| related) { game_string::read(m, p.addr() + cu::culture::NAME)? } else { Vec::new() };
     let same_group = [(c"NAME", name.as_bytes()), (c"PRIMARY", &primary_name[..])];
     let accepted_tip =
@@ -216,7 +217,14 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         })?;
         let delayed = if matches!(kind, CultureActionKind::Demote) { accepted_tip.clone() } else { GameText::empty() };
         let tooltip = Tip::new(text(main)?, delayed);
-        action(can as u8 != 0, tooltip, cu::written(c.player, kind, id))
+        // The row compares diplomatic points to the spending cost for
+        // demotion. Its tooltip still comes from the culture check.
+        let enabled = if matches!(kind, CultureActionKind::Demote) {
+            accepted && primary != Some(item) && power::cost(m, c.player, cu::DEMOTE, PowerKind::Dip, id)? <= c.country.power_dip(m)?
+        } else {
+            can as u8 != 0
+        };
+        action(enabled, tooltip, cu::written(c.player, kind, id))
     };
     // Native select and demote controls are present only for explicit
     // promotions. A cultural union can accept an entire group.
@@ -227,7 +235,8 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         dev_tip,
         status_tip,
         whole,
-        dev: text(format!("{whole} ({}%)", share / 10))?,
+        dev: text(format!("{percent}%"))?,
+        demote_frame: if related || primary == Some(item) { 2 } else { 1 },
         status,
         primary: promoted.then(|| button(CultureActionKind::SetPrimary)).transpose()?,
         promote: (membership == Membership::Other).then(|| button(CultureActionKind::Promote)).transpose()?,
@@ -277,6 +286,7 @@ pub(super) fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
                 name: text(game_string::read(m, group + NAME)?)?,
                 whole,
                 dev: text(whole.to_string())?,
+                demote_frame: 1,
                 status: 0,
                 primary: None,
                 promote: None,

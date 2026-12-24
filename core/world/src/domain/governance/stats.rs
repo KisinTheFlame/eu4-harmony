@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
 };
 
 const NAME: GameFunction<3> = GameFunction::at(0x8ead20);
-const HIDDEN: GameFunction<2> = GameFunction::at(0x8eae50);
+pub(super) const HIDDEN: GameFunction<2> = GameFunction::at(0x8eae50);
 const COUNTRY: u8 = 8;
 const BOOLEAN: u8 = 0x40;
 const POSITIVE: u8 = 2;

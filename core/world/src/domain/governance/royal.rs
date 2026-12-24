@@ -23,11 +23,25 @@ static SOURCES: CheckedCall<6> = CheckedCall::direct(0xed8c3c, "e8 5f 12 a1 ff",
 const HEIR_CHANCE: usize = 0x9b;
 const MEMBER_TIP: usize = 0xa0;
 const DESCRIPTION: usize = 0x88;
+const SLOTS: usize = 0x80;
+const PERSONALITIES_ALLOWED: usize = 0x60;
+const PERSONALITY_EXCLUSION: usize = 0x78;
+const ACCESSION: usize = 0x2434;
+const EXPERIENCE: usize = 0x233e1dc;
+const INTERVAL: usize = 0x233e1e0;
+const ADULT: usize = 0x233e294;
+static MONTH: CheckedCall<1> = CheckedCall::direct(0xed0581, "e8 0a 3b 27 ff", "Month of the court date");
 pub(super) const NAME: usize = 0x40;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         MONARCH.point(),
+        MONTH.point(),
+        Point::keep(0xed2755, "ff 50 60 84 c0 75 0b 48 83 7e 78 00", "Personality eligibility").uses(&[PERSONALITIES_ALLOWED, PERSONALITY_EXCLUSION]),
+        Point::keep(0xed29ec, "ff 90 80 00 00 00", "Number of court personality slots").uses(&[SLOTS]),
+        Point::keep(0xed0560, "0f af 0d 79 dc 46 01 03 0d 6f dc 46 01", "Years to gain each additional personality").uses(&[INTERVAL, EXPERIENCE]),
+        Point::keep(0xed05aa, "8b 8a 34 24 00 00", "Accession date for personality progress").uses(&[ACCESSION]),
+        Point::keep(0xed061a, "69 1d 70 dc 46 01 e8 03 00 00", "Age of first personality").uses(&[ADULT]),
         SKILL_EFFECTS.point(),
         SHORT_NAME.point(),
         PERSONALITY_DETAILS.point(),
@@ -57,7 +71,41 @@ pub(super) fn skill(m: &Memory, c: &Ctx, role: usize, index: usize, value: i32) 
     Ok(Tip::new(main, delayed))
 }
 
-pub(super) fn personality(m: &Memory, c: &Ctx, person: usize, role: usize, at: usize) -> GResult<Tip> {
+pub(super) fn slots(m: &Memory, c: &Ctx, p: NativePerson, role: usize, age: i32, values: &[usize]) -> GResult<Box<[court::Personality]>> {
+    let person = p.addr();
+    if m.call(m.vslot(person, PERSONALITIES_ALLOWED)?, &[person])? as u8 == 0 && m.ptr(person + PERSONALITY_EXCLUSION)? != 0 {
+        return Ok(Box::default());
+    }
+    let count = eu4_harmony_core_native::containers::bounded(m.call(m.vslot(person, SLOTS)?, &[person])? as i32, 256)?;
+    let mut slots = Vec::with_capacity(count);
+    for i in 0..count {
+        if let Some(&at) = values.get(i).filter(|&&at| at != 0) {
+            slots.push(court::Personality { tip: personality(m, c, person, role, at)?, texture: advisor_tips::texture(m, at, 0)?, progress: None });
+            continue;
+        }
+        let (target, elapsed) = if i == 0 {
+            (m.i32(m.at(ADULT))?, i64::from(age) * 1000)
+        } else {
+            let target = m.i32(m.at(EXPERIENCE))? + (i as i32 - 1) * m.i32(m.at(INTERVAL))?;
+            let month = MONTH.target();
+            let current = month.call(m, [&raw const c.date as usize])? as i32;
+            let start = month.call(m, [c.country.addr() + ACCESSION])? as i32;
+            (target, i64::from(current - start) * 1000 / 12)
+        };
+        use crate::economy::{localized, Value::Integer};
+        let remaining = (target - (elapsed / 1000) as i32).max(0);
+        let left = localized(m, c"PERSONALITY_YEARS_LEFT", [(c"YEARS", Integer(remaining))])?;
+        let explanation =
+            if i == 0 { local(m, "PERSONALITY_NO_ADULT")? } else { localized(m, c"PERSONALITY_NO_EXPERIENCE", [(c"YEARS", Integer(target.max(0)))])? };
+        let tip = text([left.as_bytes(), explanation.as_bytes()].concat())?.into();
+        // The chart rounds after truncating the ratio to thousandths.
+        let ratio = elapsed.checked_div(i64::from(target)).unwrap_or(0).clamp(0, 1000);
+        slots.push(court::Personality { tip, texture: GameText::empty(), progress: Some(((ratio + 5) / 10) as i32) });
+    }
+    Ok(slots.into_boxed_slice())
+}
+
+fn personality(m: &Memory, c: &Ctx, person: usize, role: usize, at: usize) -> GResult<Tip> {
     let name = game_string::read(m, m.call(m.vslot(at, NAME)?, &[at])?)?;
     let mut main = [&b"\xa7Y"[..], &name, b"\xa7!\n"].concat();
     if role != 0 {

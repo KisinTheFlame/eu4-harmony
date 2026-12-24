@@ -19,6 +19,7 @@ use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, Province
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooked_memory, memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_world::domain::provinces::{Action, Command, CountryRow, Detail, Field, Page, ProgressBar, Query, Snapshot, View};
+use eu4_harmony_core_world::domain::ConfirmPrompt;
 pub(super) use project::{SET_REBEL_FLAG, SHOW_REBEL_FLAG};
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -58,10 +59,7 @@ enum Local {
     Institutions,
     Goods,
     Cultures,
-    Charter,
-    Price(i32),
     Edicts,
-    Confirm(Action),
     Transfer,
     Sort(Column),
     Close,
@@ -75,9 +73,7 @@ struct Settings {
     goods: bool,
     cultures: bool,
     edicts: bool,
-    confirm: Option<Action>,
     transfer: bool,
-    charter: Option<i32>,
     column: Column,
     ascending: bool,
 }
@@ -91,9 +87,7 @@ impl Default for Settings {
             goods: false,
             cultures: false,
             edicts: false,
-            confirm: None,
             transfer: false,
-            charter: None,
             column: Column::default(),
             ascending: false,
         }
@@ -104,26 +98,21 @@ impl Settings {
         Self { state: self.state, buildings: self.buildings, building_list: self.building_list, institutions: self.institutions, ..Self::default() }
     }
     fn apply(&mut self, action: Local) {
-        self.confirm = None;
         match action {
             Local::State(on) => {
-                self.charter = None;
                 self.state = on;
                 self.edicts = false
             }
             Local::ToggleState => {
-                self.charter = None;
                 self.state = !self.state;
                 self.edicts = false
             }
             Local::SelectProvince(_) => {
-                self.charter = None;
                 self.state = false;
                 self.edicts = false
             }
             Local::TradeNode(_) => {}
             Local::Edicts => self.edicts = !self.edicts,
-            Local::Confirm(action) => self.confirm = Some(action),
             Local::BuildingList => self.building_list = !self.building_list,
             Local::Buildings => {
                 self.buildings = !self.buildings;
@@ -134,23 +123,11 @@ impl Settings {
                 self.buildings = false
             }
             Local::Goods => self.goods = !self.goods,
-            Local::Charter => {
-                self.cultures = false;
-                self.transfer = false;
-                self.charter = self.charter.is_none().then_some(0);
-            }
-            Local::Price(change) => {
-                if let Some(amount) = &mut self.charter {
-                    *amount = amount.saturating_add(change).clamp(0, i32::MAX / 1000);
-                }
-            }
             Local::Transfer => {
-                self.charter = None;
                 self.cultures = false;
                 self.transfer = !self.transfer;
             }
             Local::Cultures => {
-                self.charter = None;
                 self.transfer = false;
                 self.cultures = !self.cultures;
             }
@@ -198,7 +175,7 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Intent {
     Local(Local),
-    Order(Command),
+    Order(Command, Option<ConfirmPrompt>),
     StateCores(Vec<Command>),
 }
 struct Binding {
@@ -294,7 +271,21 @@ impl Host {
                         .ok_or("state core action capacity")?,
                     );
                 }
-                Intent::Order(command) => {
+                Intent::Order(command, Some(text)) => {
+                    let context = self.context;
+                    b._local = Some(
+                        local_actions::register(live.root, button, move |m, idler| {
+                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                                return Ok(ApplyOutcome::Handled);
+                            }
+                            let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                            panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, DomainCommand::Provinces(command.clone()), text.clone(), None)?;
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("province dialog capacity")?,
+                    );
+                }
+                Intent::Order(command, None) => {
                     b._order = Some(
                         PublishedReceiver::publish(live.root, button, Some(actor), DomainCommand::Provinces(command)).ok_or("province receiver capacity")?,
                     )
@@ -438,7 +429,6 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let result = (|| {
             let mut query = live.query;
             query.detail = host.local.detail();
-            query.charter = host.local.charter;
             let key = DemandKey::new(DemandScope::Viewer, PureOperation::Provinces(query));
             DEMANDS.request(view, lease.root(), key).map_err(|e| format!("province demand: {e:?}"))?;
             let pass = WidgetPass::new(m, &current);
@@ -507,9 +497,7 @@ mod tests {
         assert_eq!(ui.detail(), Detail::Main);
         ui.apply(Local::Buildings);
         assert_eq!(ui.detail(), Detail::Buildings);
-        ui.apply(Local::Confirm(Action::Destroy(4)));
         ui.apply(Local::ToggleState);
-        assert_eq!(ui.confirm, None);
         assert_eq!(ui.detail(), Detail::State);
         ui.apply(Local::Edicts);
         assert_eq!(ui.detail(), Detail::Edicts);
@@ -522,29 +510,11 @@ mod tests {
         assert_eq!(ui, Settings::default());
     }
     #[test]
-    fn charter_prices_are_local_and_cannot_wrap() {
-        let mut ui = Settings::default();
-        ui.apply(Local::Price(1));
-        assert_eq!(ui.charter, None);
-        ui.apply(Local::Charter);
-        ui.apply(Local::Price(100));
-        ui.apply(Local::Price(-10));
-        assert_eq!(ui.charter, Some(90));
-        ui.apply(Local::Price(i32::MAX));
-        assert_eq!(ui.charter, Some(i32::MAX / 1000));
-        ui.apply(Local::Price(i32::MIN));
-        assert_eq!(ui.charter, Some(0));
-        ui.apply(Local::Transfer);
-        assert_eq!(ui.charter, None);
-    }
-    #[test]
     fn culture_and_occupation_choosers_are_exclusive() {
         let mut ui = Settings::default();
         ui.apply(Local::Cultures);
-        ui.apply(Local::Confirm(Action::Convert(13)));
         ui.apply(Local::Transfer);
         assert!(ui.transfer && !ui.cultures);
-        assert_eq!(ui.confirm, None);
         ui.apply(Local::Cultures);
         assert!(!ui.transfer && ui.cultures);
     }

@@ -208,6 +208,9 @@ impl GuiElement {
     pub const FRAME: usize = 0xa8;
     /// Vtable offset setting flag country index (`i32`).
     pub const INDEX: usize = 0x1b0;
+    /// Button and icon methods that take only the element.
+    pub const ENABLE_INPUT: usize = 0x268;
+    pub const DISABLE_INPUT: usize = 0x270;
     /// Vtable offset setting oriented place (`i64`, `x | (y << 32)`).
     pub const PLACE: usize = 0x288;
 }
@@ -416,6 +419,8 @@ impl GuiWindow {
     pub const FIND_EDIT_BOX: usize = 0xb8;
     /// Vtable offset finding an icon by NUL-terminated name.
     pub const FIND_ICON: usize = 0xc8;
+    /// Find a checkbox by game string.
+    pub const FIND_CHECKBOX: usize = 0x120;
     /// Vtable offset starting window teardown.
     pub const KILL: usize = 0x130;
     /// Vtable offset finding a [`GuiListBox`] by `std::string*` name.
@@ -432,6 +437,12 @@ impl GuiWindow {
     pub const SLIDE_HIDE_ROOT: usize = 0x298;
     /// Vtable offset testing whether [`Self::SLIDE_STATE`] equals [`Self::SLIDE_CLOSING`] (`0x10a10f0`).
     pub const IS_SLIDE_CLOSING: usize = 0x2f0;
+}
+
+/// Dialog checkboxes store their check mark in frame one.
+pub mod checkbox {
+    pub const FRAME: usize = 0x100;
+    pub const HIDDEN: usize = 0x230;
 }
 
 /// A window's interface, [`classes::WINDOW_GUI`], at [`GuiWindow::GUI`]: its
@@ -1170,6 +1181,8 @@ pub fn points() -> Vec<Point> {
         // Methods the framework calls or compares.
         Point::method(classes::WINDOW, GuiWindow::FIND_BUTTON, FIND_BUTTON.rva(), "window button method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_TEXT, FIND_TEXT.rva(), "window text box method"),
+        Point::keep(0xeea82b, "ff 90 20 01 00 00 83 b8 00 01 00 00 01", "confirmation checkbox and frame").uses(&[GuiWindow::FIND_CHECKBOX, checkbox::FRAME]),
+        Point::keep(0xf668a9, "ff 92 90 00 00 00 c6 83 30 02 00 00 01", "hide the play as checkbox").uses(&[GuiElement::HIDE, checkbox::HIDDEN]),
         Point::method(classes::WINDOW, GuiWindow::FIND_EDIT_BOX, FIND_EDIT_BOX.rva(), "window edit box method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_ICON, FIND_ICON.rva(), "window icon method"),
         Point::method(classes::BUTTON, GuiElement::NAME, ELEMENT_NAME.rva(), "button name method"),

@@ -444,6 +444,7 @@ fn transport_prompts_use_each_commands_reserved_slot_and_settle_once_without_pos
                 WritebackKind::AutoTransportPrompt {
                     ticket: item.ticket,
                     prompt: native_commands::movement::AutoTransportPrompt {
+                        text: Default::default(),
                         actor,
                         destination,
                         shift: true,
@@ -466,7 +467,15 @@ fn transport_prompts_use_each_commands_reserved_slot_and_settle_once_without_pos
             wb.kind,
             WritebackKind::AutoTransportPrompt {
                 ticket,
-                prompt: AutoTransportPrompt { actor, destination, shift: true, force: true, armies: Box::new([army]), candidate_fleets: Box::new([fleet]) }
+                prompt: AutoTransportPrompt {
+                    text: Default::default(),
+                    actor,
+                    destination,
+                    shift: true,
+                    force: true,
+                    armies: Box::new([army]),
+                    candidate_fleets: Box::new([fleet])
+                }
             }
         );
         let PublicationEvent::Receipt(receipt) = &pair[1] else { panic!() };

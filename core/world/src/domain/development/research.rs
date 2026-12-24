@@ -9,7 +9,7 @@ use crate::{
 };
 use eu4_harmony_core_native::{
     objects::{
-        campaign::functions::{NEXT_MONTH_YEAR, STATIC_MODIFIERS},
+        campaign::functions::{COUNTRY_NAME, NEXT_MONTH_YEAR, STATIC_MODIFIERS},
         gui::functions::ADD_MONTHS,
         Building, Institution as NativeInstitution, PtrVec,
     },
@@ -27,6 +27,8 @@ const MODIFIER: usize = 0x58;
 const REQUIRED: usize = 0xe0;
 const PENALTY: usize = 8;
 const AHEAD_BONUS: usize = 0x80;
+const LEVEL_YEAR: usize = 0x14;
+static TECHNOLOGY_KNOWN: CheckedCall<3> = CheckedCall::direct(0x1000db3, "e8 b8 a2 b2 ff", "Technology past its innovativeness grace period");
 static PENALTY_PERCENT: CheckedCall<5> = CheckedCall::direct(0xb6da9f, "e8 ec e3 94 00", "Missing institution penalty percentage");
 static NEIGHBOR_PERCENT: CheckedCall<4> = CheckedCall::direct(0x101445b, "e8 e0 f7 6e 00", "Neighbor bonus with one decimal place");
 const NAME: GameFunction<2> = GameFunction::at(0xb701f0);
@@ -55,6 +57,8 @@ const KEY: usize = 0x10;
 const INSTITUTIONS: usize = 0x2328b10;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        TECHNOLOGY_KNOWN.point(),
+        Point::keep(0x1000b92usize, "8b 5a 14", "Year of the next technology level").uses(&[LEVEL_YEAR]),
         Point::keep(0x101252busize, "e8 10 36 6d ff", "Research availability month and year").uses(const { &[NEXT_MONTH_YEAR.rva()] }),
         Point::keep(0x10162c0usize, "48 8b 87 88 22 00 00", "Province of origin by institution").uses(&[ORIGINS]),
         Point::keep(SPREAD_TEXT, "48 89 5c 24 08 48 89 54 24 10 55 56 57 41 56", "Format a named country modifier"),
@@ -126,7 +130,7 @@ fn innovation_tip(m: &Memory) -> GResult<Tip> {
     Ok(Tip::new(main, delayed))
 }
 
-fn power_name(m: &Memory, kind: PowerKind) -> GResult<GameText> {
+pub(super) fn power_name(m: &Memory, kind: PowerKind) -> GResult<GameText> {
     loc(
         m,
         match kind {
@@ -167,6 +171,34 @@ impl technology::Category {
 fn progress_cost(m: &Memory, t: &technology::Category, cost: &GameText) -> GResult<GameText> {
     let category = t.display_name(m)?;
     format_text(m, c"CV_RESEARCH_TECH_DESC", &[(c"NAME", &category), (c"POWER_COST", cost.as_bytes()), (c"TYPE", power_name(m, t.kind)?.as_bytes())])
+}
+
+fn research_prompt(m: &Memory, ctx: &World, c: Country, t: &technology::Category, level: usize, row: &Table) -> GResult<ConfirmPrompt> {
+    use eu4_harmony_core_native::objects::campaign::functions::DATE_YEAR_FN;
+    let name = row.next.as_bytes();
+    let title = format_text(m, c"CV_RESEARCH_TECH", &[(c"NAME", name)])?;
+    let base =
+        format_text(m, c"CV_RESEARCH_TECH_DESC", &[(c"NAME", name), (c"POWER_COST", row.cost.as_bytes()), (c"TYPE", power_name(m, t.kind)?.as_bytes())])?;
+    let mut body = base.into_bytes();
+    let year = GameFunction::<1>::at(DATE_YEAR_FN).call(m, [std::ptr::from_ref(&ctx.date) as usize])? as i32;
+    let years = m.i32(level + LEVEL_YEAR)?.wrapping_sub(year);
+    let bonus = m.ptr(t.address + AHEAD_BONUS)?;
+    if years > 0 && bonus != 0 {
+        body.extend_from_slice(b"\n\n");
+        body.extend_from_slice(localized(m, c"WILL_GET_AHEAD_OF_TIME_BONUS", [(c"YEARS", Integer(years))])?.as_bytes());
+        body.push(b'\n');
+        body.extend_from_slice(groups::modifier_lines(m, bonus, false)?.as_bytes());
+    }
+    if SETTING.call(m, [m.at(INNOVATION_ACTIVE)])? as u8 != 0 {
+        let records = m.ptr(ctx.world.addr() + RECORDS)?;
+        if records != 0 && TECHNOLOGY_KNOWN.target().call(m, [records, t.index as usize, (t.level + 1) as usize])? as u8 == 0 {
+            let rate = crate::modifiers::value(m, crate::modifiers::values(m, c.addr())?, INNOVATION_GAIN as i32)?;
+            let gain = i64::from(m.i32(m.at(FIRST_TECH))?) * i64::from(rate.wrapping_add(1000)) / 1000;
+            body.push(b'\n');
+            body.extend_from_slice(localized(m, c"TECH_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
+        }
+    }
+    Ok(ConfirmPrompt { title, body: text(body)? })
 }
 
 // The record covers the highest level reached. The grace period includes
@@ -213,11 +245,11 @@ fn research_details(m: &Memory, ctx: &World, c: Country, actor: Tag, t: &technol
 
 fn percent(value: i32) -> GResult<GameText> {
     let prefix: &[u8] = match value.cmp(&0) {
-        std::cmp::Ordering::Less => b"\xa7G",
+        std::cmp::Ordering::Less => b"\xa7G-",
         std::cmp::Ordering::Equal => b"\xa7W",
         std::cmp::Ordering::Greater => b"\xa7R+",
     };
-    text([prefix, format!("{}%", value / 10).as_bytes(), b"\xa7!"].concat())
+    text([prefix, format!("{}%", value.unsigned_abs() / 10).as_bytes()].concat())
 }
 
 fn timing(m: &Memory, cat: usize, years: i32, yearly: i32, neighbor: i32, row: &mut Table) -> GResult<()> {
@@ -366,6 +398,7 @@ fn table(
         main.extend_from_slice(row.progress_tip.as_bytes());
     }
     row.research = Some(Offer {
+        confirm: enabled.then(|| research_prompt(m, ctx, c, &t, level, &row)).transpose()?,
         enabled,
         tooltip: text(main)?,
         delayed: research_details(m, ctx, c, actor, &t, level)?,
@@ -386,7 +419,7 @@ pub(super) fn can_embrace(m: &Memory, c: Country, index: i32) -> GResult<bool> {
 }
 pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResult<Research> {
     let innovation = if m.u8(m.at(INNOVATION_ACTIVE))? != 0 && m.u8(m.at(DISABLED))? == 0 {
-        Some(text(format!("{:.2}", f64::from(m.i32(c.addr() + INNOVATION)?) / 1000.))?)
+        Some(text(economy::decimal(m, m.i32(c.addr() + INNOVATION)?, 1)?)?)
     } else {
         None
     };
@@ -399,16 +432,10 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResul
     let count = eu4_harmony_core_native::containers::span(first, m.ptr(origins + 8)?, 4, institutions::MOST)?;
     let map = crate::province_array(m, ctx.world)?;
     for it in db.slots(m, institutions::MOST)?.into_iter().flatten() {
-        let exists = appeared.get(it.index(m)? as usize).copied().unwrap_or_default() != 0;
         let at = it.index(m)? as usize;
+        let exists = appeared.get(at).copied().unwrap_or_default() != 0;
         let origin = if exists && at < count { crate::domain::ProvinceId::new(m.u32(first + at * 4)?) } else { None };
-        let mut origin_name = GameText::empty();
-        if let Some(p) = origin.and_then(|id| map.get(id.get() as usize)) {
-            if let Some(g) = p.geometry(m)? {
-                origin_name = text(game_string::read(m, g.addr() + eu4_harmony_core_native::objects::ProvinceGeometry::NAME)?)?;
-            }
-        }
-        institutions.push(institutions::capture(m, c, it, exists, origin, origin_name)?);
+        institutions.push(institutions::capture(m, c, it, exists, origin, map)?);
     }
     let buildings = unlocks::definitions(m)?;
     let tables: Vec<Table> =
@@ -435,9 +462,12 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResul
     let spread = text(game_string::written(m, |out| SPREAD_TEXT.call(m, [values, out, SPREAD, factor]))?.1)?;
     let modifier =
         text(game_string::written(m, |out| COST_TEXT.call(m, [values, out, EMBRACEMENT_COST, factor, std::ptr::from_mut(&mut base) as usize, 0]))?.1)?;
-    let embrace_cost = text([loc(m, "EMBRACEMENT_COST")?.as_bytes(), b" ", modifier.as_bytes()].concat())?;
+    let embrace_cost = text([loc(m, "EMBRACEMENT_COST")?.as_bytes(), b": ", modifier.as_bytes()].concat())?;
+    let country = game_string::read(m, COUNTRY_NAME.call(m, [c.addr() + Country::TAG, 0, 0, 0])?)?;
+    let presence = format_text(m, c"PRESENCE_IN_COUNTRY", &[(c"NAME", &country)])?;
     Ok(Research {
         units: unlocks::current(m, c)?,
+        progress_label: text([presence.as_bytes(), b":"].concat())?,
         spread,
         spread_tip: institutions::sources(m, values, SPREAD)?,
         embrace_cost,
@@ -457,6 +487,14 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResul
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::Image;
+
+    #[test]
+    fn timing_keeps_the_color_open_after_the_percent_sign() {
+        assert_eq!(percent(0).unwrap().as_bytes(), b"\xa7W0%");
+        assert_eq!(percent(-50).unwrap().as_bytes(), b"\xa7G-5%");
+        assert_eq!(percent(-1).unwrap().as_bytes(), b"\xa7G-0%");
+        assert_eq!(percent(100).unwrap().as_bytes(), b"\xa7R+10%");
+    }
 
     #[test]
     fn shortage_appends_the_next_month_without_a_line_break() {

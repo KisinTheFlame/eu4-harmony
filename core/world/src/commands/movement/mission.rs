@@ -4,7 +4,7 @@ use super::*;
 use crate::commands::{CHECK, DESTROY};
 
 const TASK_KIND: usize = 0x50;
-const HUNT_SETTING: usize = 0x233ff98;
+pub(crate) const HUNT_SETTING: usize = 0x233ff98;
 const ARMY_ARRAY: usize = 0x1c38348;
 const DRILL_VTABLE: usize = 0x1d1c780;
 const HUNT_VTABLE: usize = 0x1d1ccc0;
@@ -96,6 +96,7 @@ impl MissionCancelOrder {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissionCancelPrompt {
+    pub text: domain::ConfirmPrompt,
     pub actor: Tag,
     pub destination: ProvinceId,
     pub order: MissionCancelOrder,
@@ -109,7 +110,7 @@ impl MissionCancelPrompt {
             MissionCancelOrder::Direct { .. } => 0,
             MissionCancelOrder::Unload { armies, .. } => size_of_val(&**armies),
         };
-        size_of_val(&*self.cancel_armies) + cargo
+        self.text.bytes() + size_of_val(&*self.cancel_armies) + cargo
     }
 }
 
@@ -167,7 +168,7 @@ impl Cancellation {
         self.armies.iter().all(|&army| posted(army, self.kind.mission()))
     }
 
-    pub(super) fn prompt(self, actor: Tag, destination: ProvinceId, order: MissionCancelOrder) -> GResult<MissionCancelPrompt> {
+    pub(super) fn prompt(self, m: &Memory, unit: Unit, actor: Tag, destination: ProvinceId, order: MissionCancelOrder) -> GResult<MissionCancelPrompt> {
         let moves = match &order {
             MissionCancelOrder::Direct { .. } => 1,
             MissionCancelOrder::Unload { armies, .. } => armies.len(),
@@ -175,7 +176,8 @@ impl Cancellation {
         if self.armies.is_empty() || moves == 0 || self.armies.len() + moves > MAX_ORDERED_INPUTS {
             return Err("mission confirmation cannot fit in one submission".to_string().into());
         }
-        Ok(MissionCancelPrompt { actor, destination, order, kind: self.kind, cancel_armies: self.armies })
+        let text = prompts::mission(m, self.kind, unit)?;
+        Ok(MissionCancelPrompt { text, actor, destination, order, kind: self.kind, cancel_armies: self.armies })
     }
 }
 

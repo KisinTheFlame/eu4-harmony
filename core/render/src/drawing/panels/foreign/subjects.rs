@@ -84,14 +84,15 @@ impl Paint<'_> {
             for (w, e) in windows.into_iter().zip(entries) {
                 self.label(w, c"name", e.name.as_bytes())?;
                 if let Some(choice) = &e.release {
-                    let confirmed = self.display.state.release == Some(e.tag) && choice.command.is_some();
                     self.shield(w, c"colony_selection_button", e.tag, false)?;
-                    self.label(w, c"provinces", if confirmed { choice.tooltip.as_bytes() } else { e.provinces.as_bytes() })?;
-                    if confirmed || choice.command.is_none() {
-                        self.choice(w, c"colony_selection_button", choice)?;
-                    } else if let Some(b) = self.widgets.button(w, c"colony_selection_button")? {
+                    self.label(w, c"provinces", e.provinces.as_bytes())?;
+                    if let Some(b) = self.widgets.button(w, c"colony_selection_button")? {
                         self.tip(b.0, &choice.tooltip);
-                        self.bind(b, super::Binding::Local(Local::Release(e.tag)))?;
+                        if let Some(text) = &choice.confirm {
+                            self.bind(b, super::Binding::Colony { tag: e.tag, can_play: choice.can_play, text: text.clone() })?;
+                        } else {
+                            self.widgets.enabled(b, false)?;
+                        }
                     }
                 }
             }

@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{grid, overlapping},
-        GuiElement, GuiListBox, GuiListEntry, GuiManager, GuiWindow, NativeString, StructVec, ValVec,
+        GuiElement, GuiListBox, GuiListEntry, GuiManager, GuiScene, GuiWindow, NativeString, StructVec, ValVec,
     },
 };
 use eu4_harmony_remote::native_ui::{GuiPoint, NativeContainerSnapshot, NativeElementSnapshot, NativeWindowEntry};
@@ -263,6 +263,8 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
     let idler = active_idler(m)?;
     let open_only = open_only.unwrap_or(true);
     let manager = GuiManager::current(m)?;
+    let scene_root = manager.map(|mgr| mgr.scene(m)).transpose()?.flatten().map(GuiScene::root_addr);
+    let mut idler_roots = BTreeSet::new();
     let mut live = Vec::new();
     let mut seen = BTreeSet::new();
     let mut register = |addr| -> Result<()> {
@@ -286,7 +288,14 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
         }
     }
     for win in idler.windows().read(m, MAX_WINDOWS)? {
+        idler_roots.insert(win.addr());
         register(win.addr())?;
+    }
+    for dialog in idler.open_dialogs().read(m, MAX_WINDOWS)? {
+        if let Some(win) = dialog.window(m)? {
+            idler_roots.insert(win.addr());
+            register(win.addr())?;
+        }
     }
 
     let mut pending = BTreeMap::new();
@@ -304,6 +313,14 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             continue;
         }
         if !children.contains(&win.addr()) {
+            // A retired row can remain registered and open after the list
+            // detaches its container. Explicit inspection still finds it.
+            if open_only && window.is_none() && !idler_roots.contains(&win.addr()) {
+                let node = win.node(m)?;
+                if node == 0 || (Some(node) != scene_root && m.ptr(node + GuiScene::PARENT)? == 0) {
+                    continue;
+                }
+            }
             roots.push(win);
         } else if window.is_some() {
             nested.push(win);

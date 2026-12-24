@@ -34,7 +34,7 @@ pub fn harsh_written(tag: Tag, faction: u64) -> String {
 }
 
 const MAY_PROVOKE: GameFunction<2> = GameFunction::at(0xaa8390);
-pub(super) const PROVOKE_DLC: usize = 0x233ff44;
+pub(in crate::domain) const PROVOKE_DLC: usize = 0x233ff44;
 static HAS_PROVOKE: CheckedCall<1> = CheckedCall::direct(0xf9bc5d, "e8 0e 40 13 ff", "DLC gate for provoking a revolt");
 const GROWTH: i32 = 0x7a;
 static CAPACITY: CheckedCall<4> = CheckedCall::direct(0xf87f8a, "e8 81 ae 46 ff", "Maximum governing capacity in the stability view");

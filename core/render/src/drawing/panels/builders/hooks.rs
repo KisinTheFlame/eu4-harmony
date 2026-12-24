@@ -6,7 +6,6 @@ use crate::drawing::{
     Application,
 };
 use eu4_harmony_core_native::{hooked_memory, mid_hook, replace_hook};
-use eu4_harmony_core_world::domain::builders::{Choice, Confirmation};
 
 const CONSTRUCTION_MARKER: usize = 0x800;
 
@@ -250,36 +249,6 @@ fn event_province(m: &Memory, provinces: &PublishedProvinces, selectable: usize)
     Ok(marker_id(selectable, m.ptr(map.addr() + MARKERS)?, m.u32(map.addr() + MARKER_COUNT)? as usize).filter(|&id| provinces.get(id).is_some()))
 }
 
-fn confirmation(m: &Memory, request: Confirmation<'_>, row: &Row, choice: &Choice) -> Result<panels::map_prompts::DialogText> {
-    let mut culture = Vec::new();
-    let (title, description, price) = match request {
-        Confirmation::Core => (
-            c"CONFIRMAKECORE",
-            if row.territory { c"CONFIRMAKETERRITORIALCORETEXT" } else { c"CONFIRMAKECORETEXT" },
-            Some((c"CONFIRMAKECORECOST", c"MON_ADM_LONG")),
-        ),
-        Confirmation::Missionary { recall: false } => (c"CONFIRMMISSIONTITLE", c"CONFIRMMISSIONTEXT", None),
-        Confirmation::Missionary { recall: true } => (c"CONFIRMCANCELMISSIONTITLE", c"CONFIRMCANCELMISSIONTEXT", None),
-        Confirmation::Culture(key) => {
-            let name = CString::new(key.as_bytes()).map_err(|_| "invalid culture key")?;
-            culture = game_string::localized(m, name.as_ptr() as usize)?;
-            (c"CONFIRMCHANGECULTURE", c"CONFIRMCHANGECULTURETEXT", Some((c"CONFIRMCHANGECULTURECOST", c"MON_DIP_LONG")))
-        }
-    };
-    let title = game_string::localized(m, title.as_ptr() as usize)?;
-    let mut body = game_string::localized_with(m, description.as_ptr() as usize, &[(c"PROV", row.name.as_bytes()), (c"CULTURE", &culture)])?;
-    if let Some((key, power)) = price {
-        let kind = game_string::localized(m, power.as_ptr() as usize)?;
-        body.push(b'\n');
-        body.extend(game_string::localized_with(m, key.as_ptr() as usize, &[(c"COST", choice.cost.to_string().as_bytes()), (c"TYPE", &kind)])?);
-    }
-    if !choice.delayed.is_empty() && !matches!(request, Confirmation::Missionary { recall: true }) {
-        body.push(b'\n');
-        body.extend_from_slice(choice.delayed.as_bytes());
-    }
-    Ok(panels::map_prompts::DialogText { title, body })
-}
-
 // The native selectable and staged terrain click converge on the same
 // published row. A confirmation keeps the chosen order through resorting.
 pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
@@ -306,13 +275,13 @@ pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &Public
                 return None;
             }
         }
-        Some((button, row, choice))
+        Some((button, choice))
     });
-    let Some((button, row, choice)) = target else { return Ok(false) };
+    let Some((button, choice)) = target else { return Ok(false) };
     let Some(order) = choice.order.as_ref() else { return Ok(true) };
-    if let Some(request) = order.confirmation() {
-        let text = confirmation(m, request, row, choice)?;
-        panels::map_prompts::construction(m, idler, lease.root(), order.clone(), text)?;
+    if let Some(prompt) = &choice.confirm {
+        let Some(actor) = lease.root().viewer.acting_country() else { return Ok(true) };
+        panels::map_prompts::confirm_domain(m, idler, lease.root(), actor, DomainCommand::Builders(order.clone()), (**prompt).clone(), None)?;
     } else if let Some(action) = panels::actions::published(button) {
         action.submit_receiver(m, button, None, idler);
     }

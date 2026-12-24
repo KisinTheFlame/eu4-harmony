@@ -165,7 +165,7 @@ impl Pass<'_> {
                 }
             }
             if let Some(command) = &c.command {
-                self.wanted.insert(id, Intent::Order(command.clone()));
+                self.wanted.insert(id, Intent::Order(command.clone(), c.confirm.clone()));
             }
         }
         Ok(())
@@ -365,12 +365,7 @@ impl Pass<'_> {
             if let Some(icon) = self.w.icon(at, c"culture_acceptance_icon")? {
                 self.w.visible(icon.0, row.accepted)?;
             }
-            let action = Action::Convert(row.token);
-            self.choice(at, c"change_culture", action, false)?;
-            self.confirm(host, at, c"change_culture", action)?;
-            if local.confirm == Some(action) {
-                self.label(at, c"culture_name", b"Confirm")?
-            }
+            self.choice(at, c"change_culture", Action::Convert(row.token), false)?;
         }
         self.values(
             province,
@@ -433,19 +428,8 @@ impl Pass<'_> {
         if !allies.is_empty() {
             self.local(province, c"transfer_occupation_button", Local::Transfer)?;
         }
-        let charter = !value(self.page, CharterTitle).is_empty();
-        if charter && province != 0 {
-            self.local(province, c"trade_company_button", Local::Charter)?;
-            if let Some(b) = self.w.button(province, c"trade_company_button")? {
-                self.w.visible(b.0, true)?;
-                self.button_tip(b.0, CharterTitle);
-            }
-        }
-        let price = local.charter.filter(|_| charter);
-        let transfer = self.show(province, b"transfer_occupation_window", !local.state && (price.is_some() || local.transfer && !allies.is_empty()))?;
-        if let Some(price) = price.filter(|_| transfer != 0) {
-            self.charter(host, transfer, price)?;
-        } else if transfer != 0 {
+        let transfer = self.show(province, b"transfer_occupation_window", !local.state && local.transfer && !allies.is_empty())?;
+        if transfer != 0 {
             self.label(transfer, c"transfer_occupation_header", value(self.page, TransferTitle))?;
             self.local(transfer, c"back_button", Local::Transfer)?;
             let keys = allies.iter().map(|(tag, _)| tag.0).collect::<Vec<_>>();
@@ -489,31 +473,6 @@ impl Pass<'_> {
                 (c"religion_button", Action::Missionary),
             ],
         )
-    }
-    fn charter(&mut self, host: &mut Host, window: usize, price: i32) -> Result<()> {
-        self.local(window, c"back_button", Local::Charter)?;
-        let mut title = value(self.page, CharterTitle).to_vec();
-        title.extend(format!("  {price} ").bytes());
-        title.push(0xa4);
-        self.label(window, c"transfer_occupation_header", &title)?;
-        // Reuse the province's choice list. Distinct row identities keep a
-        // price adjustment from turning into a transfer during a press.
-        let steps = [-100, -10, -1, 1, 10, 100, 0];
-        let keys = steps.map(|d: i32| u64::MAX - u64::from(d as u32));
-        let rows = self.list(host, window, b"eligitable_allies", b"allies_selection_entry", &keys)?;
-        for (row, step) in rows.into_iter().zip(steps) {
-            let name = c"country_selection_button";
-            if step == 0 {
-                self.shield(row, name, self.page.owner)?;
-                self.label(row, c"name", &title)?;
-                self.choice(row, name, Action::Charter(price), false)?;
-            } else {
-                self.shield(row, name, self.page.actor)?;
-                self.label(row, c"name", format!("{step:+}").as_bytes())?;
-                self.local(row, name, Local::Price(step))?;
-            }
-        }
-        Ok(())
     }
     fn button_tip(&mut self, at: usize, field: Field) {
         if let Some((_, tip)) = self.page.explanations.iter().find(|(f, _)| *f == field) {

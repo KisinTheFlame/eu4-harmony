@@ -7,10 +7,16 @@ use crate::{
 };
 use eu4_harmony_core_native::{
     containers,
-    objects::{campaign::functions::SCOPE_COPY, world::scope, ModifierSet, RouteOptions},
+    objects::{campaign::functions::SCOPE_COPY, world::scope, ModifierSet, ModifierType, StructVec},
     points::GameFunction,
 };
 
+values! {
+    EstateEffect {
+        text: GameText,
+        texture: GameText,
+    }
+}
 values! {
     Estate {
         name: GameText,
@@ -21,7 +27,7 @@ values! {
         loyalty_tip: Tip,
         influence: GameText,
         influence_tip: Tip,
-        effects: Box<[GameText]>,
+        effects: Box<[EstateEffect]>,
         modifier_tip: Tip,
         count: GameText,
         count_tip: Tip,
@@ -36,7 +42,7 @@ values! {
     Estates {
         crown: GameText,
         share_tip: Tip,
-        effects: Box<[GameText]>,
+        effects: Box<[EstateEffect]>,
         modifier_tip: Tip,
         manage: GameText,
         picker_title: GameText,
@@ -122,16 +128,38 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(INTERACTION, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "crown land interaction results"),
     ]
 }
-fn effects(m: &Memory, set: usize, scale: i32) -> GResult<Box<[GameText]>> {
+// Crown land lists the whole range. Each estate instead fills three slots
+// from the visible, nonzero entries in its scaled loyalty set. Keep the
+// original position when asking for an icon, even after skipping entries.
+fn effects(m: &Memory, set: usize, estate: Option<Tag>) -> GResult<Box<[EstateEffect]>> {
+    let modifiers = ModifierSet::from_addr(set).ok_or_else(|| "missing estate modifier set".to_string())?;
+    let types = StructVec::<ModifierType>::from_addr(m.at(ModifierType::TYPES)).ok_or_else(|| "missing modifier types".to_string())?;
     let mut result = Vec::new();
+    let scale = 1000i32;
     let zero = 0i32;
-    for (id, value) in modifiers::pairs(m, set)? {
-        if i64::from(value) * i64::from(scale) / 1000 == 0 {
+    let pairs = modifiers.pairs(m)?;
+    for position in 0..containers::bounded(modifiers.count(m)?, 4096)? {
+        let id = m.i32(pairs + position * ModifierSet::PAIR)?;
+        if id == ModifierSet::NONE {
             continue;
+        }
+        let def = types.get(m, id as usize, 4096)?.ok_or_else(|| "invalid estate modifier type".to_string())?;
+        if let Some(tag) = estate {
+            if stats::HIDDEN.call(m, [def.addr(), tag.0 as usize])? as u8 != 0 {
+                continue;
+            }
+            let mut value = 0i32;
+            advisor_tips::ICON_VALUE.target().call(m, [set, (&raw mut value) as usize, position])?;
+            if value == 0 {
+                continue;
+            }
         }
         let (_, description) =
             game_string::written(m, |out| DESCRIPTION.target().call(m, [set, out, id as usize, (&raw const scale) as usize, (&raw const zero) as usize, 0]))?;
-        result.push(text(description)?);
+        result.push(EstateEffect { text: text(description)?, texture: modifier_texture(m, set, position)? });
+        if estate.is_some() && result.len() == 3 {
+            break;
+        }
     }
     Ok(result.into_boxed_slice())
 }
@@ -149,17 +177,20 @@ fn crown_set(m: &Memory, share: i32) -> GResult<Option<usize>> {
 
 // The ownership and loyalty sets share the same description method. Scale
 // an owned copy first, as the game rounds each modifier before formatting.
-fn scaled(m: &Memory, set: usize, scale: i32, tag: Tag) -> GResult<GameText> {
+fn with_scaled<T>(m: &Memory, set: usize, scale: i32, read: impl FnOnce(usize) -> GResult<T>) -> GResult<T> {
     let mut copy = [0u64; ModifierSet::BASE_SIZE / 8];
     let at = copy.as_mut_ptr() as usize;
     COPY_SET.call(m, [at, set])?;
-    let result = game_string::written(m, |out| {
-        SCALE_SET.call(m, [at, (&raw const scale) as usize])?;
-        let unit = 1000i32;
-        m.call(m.vslot(at, DESCRIBE_SCALED)?, &[at, out, 0, 0, 0, tag.0 as usize, 0, (&raw const unit) as usize])
-    });
+    let result = SCALE_SET.call(m, [at, (&raw const scale) as usize]).map_err(crate::Fail::from).and_then(|_| read(at));
     DESTROY_SET.call(m, [at])?;
-    text(result?.1)
+    result
+}
+
+fn describe_scaled(m: &Memory, at: usize, tag: Tag) -> GResult<GameText> {
+    let unit = 1000i32;
+    let (_, description) =
+        game_string::written(m, |out| m.call(m.vslot(at, DESCRIBE_SCALED)?, &[at, out, 0, 0, 0, tag.0 as usize, 0, (&raw const unit) as usize]))?;
+    text(description)
 }
 
 fn ownership(m: &Memory, summary: &[u8]) -> GResult<GameText> {
@@ -180,7 +211,7 @@ fn share_tip(m: &Memory, tag: Tag, def: usize, entry: usize, name: &GameText, la
     let main = loc(m, c"ESTATE_CONTROLS", &[(c"ESTATE", name.as_bytes()), (c"PERCENT", &exact_percent(m, land)?)])?;
     let influence =
         localized(m, c"ESTATE_OWNERSHIP_INFLUENCE", [(c"ESTATE", Value::Text(name.as_bytes())), (c"VALUE", Value::Fixed(m.i32(entry + LAND_INFLUENCE)?))])?;
-    let summary = scaled(m, def + LAND_MODIFIERS, land / 100, tag)?;
+    let summary = with_scaled(m, def + LAND_MODIFIERS, land / 100, |at| describe_scaled(m, at, tag))?;
     let detail = ownership(m, summary.as_bytes())?;
     Ok(Tip::new(main, text([influence.as_bytes(), detail.as_bytes()].concat())?))
 }
@@ -232,7 +263,6 @@ fn agenda_tip(m: &Memory, active: usize) -> GResult<GameText> {
 pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
     let mut estates = Vec::new();
     let tag = c.player.0 as usize;
-    let no_country = Tag(RouteOptions::NO_TAG);
     let mut remaining = 100_000i32;
     for entry in e::entries(m, c.country)? {
         let def = entry.estate(m)?;
@@ -261,9 +291,11 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
         let mut scale = 0i32;
         let zero = 0i32;
         INFLUENCE_SCALE.target().call(m, [entry.addr(), (&raw mut scale) as usize, modifiers::values(m, c.country.addr())?, (&raw const zero) as usize])?;
+        let (effects, modifier_tip) =
+            with_scaled(m, def + offset, scale, |at| Ok((effects(m, at, Some(c.player))?, describe_scaled(m, at, c.player)?.into())))?;
         estates.push(Estate {
-            effects: effects(m, def + offset, scale)?,
-            modifier_tip: scaled(m, def + offset, scale, no_country)?.into(),
+            effects,
+            modifier_tip,
             id,
             icon: m.i32(def + ICON)?,
             slice: slice(m, def, land)?,
@@ -303,14 +335,14 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
     let main = loc(m, c"CROWN_CONTROLS", &[(c"PERCENT", &exact_percent(m, remaining)?)])?;
     let delayed;
     let summary;
-    let effects: Box<[GameText]> = if let Some(set) = set {
-        delayed = ownership(m, &topbar::describe(m, set, c.player)?)?;
-        summary = text(topbar::describe(m, set, no_country)?)?;
-        effects(m, set, 1000)?
+    let effects: Box<[EstateEffect]> = if let Some(set) = set {
+        summary = text(topbar::describe(m, set, c.player)?)?;
+        delayed = ownership(m, summary.as_bytes())?;
+        effects(m, set, None)?
     } else {
         delayed = GameText::empty();
         summary = local(m, "CROWN_LAND_NO_EFFECT_TOOLTIP")?;
-        Box::new([local(m, "CROWN_LAND_NO_EFFECT")?])
+        Box::new([EstateEffect { text: local(m, "CROWN_LAND_NO_EFFECT")?, texture: GameText::empty() }])
     };
     Ok(Estates {
         effects,
@@ -335,6 +367,53 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn loyalty_filters_hidden_and_zero_entries_without_renumbering_icons() {
+        extern "C" fn hidden(def: usize, tag: u64) -> usize {
+            let id = unsafe { *((def + ModifierType::INDEX) as *const i32) };
+            usize::from(Tag(tag).valid() && id == 1)
+        }
+        extern "C" fn value(_: usize, out: &mut i32, position: usize) -> usize {
+            *out = match position {
+                0 => 50,
+                1 => 0,
+                _ => -50,
+            };
+            out as *mut i32 as usize
+        }
+        extern "C" fn key(out: usize, _: usize, value: &i32) -> usize {
+            let name: &[u8] = if *value < 0 { b"negative" } else { b"positive" };
+            unsafe { game_string::set_inline(out as *mut u8, name) };
+            out
+        }
+        extern "C" fn line(_: usize, out: usize, id: usize, scale: &i32, _: usize, _: usize) -> usize {
+            if id == 0 && *scale == 1000 {
+                unsafe { game_string::set_inline(out as *mut u8, b"-0.05") };
+            }
+            out
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        let types = Object::new(3 * ModifierType::SIZE).i32(ModifierType::SIZE + ModifierType::INDEX, 1);
+        image
+            .u64(ModifierType::TYPES, types.at() as u64)
+            .u64(ModifierType::TYPES + 8, (types.at() + 3 * ModifierType::SIZE) as u64)
+            .function(stats::HIDDEN.rva(), hidden as *const ())
+            .function(advisor_tips::ICON_VALUE.target().rva(), value as *const ())
+            .function(advisor_tips::ICON_KEY.target().rva(), key as *const ())
+            .function(DESCRIPTION.target().rva(), line as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let pairs = Object::new(3 * ModifierSet::PAIR).i32(0, 1).i32(ModifierSet::PAIR, 2);
+        let set = Object::new(ModifierSet::BASE_SIZE).points_to(ModifierSet::PAIRS, pairs).i32(ModifierSet::COUNT, 3);
+        let rows = effects(image.memory(), set.at(), Some(Tag(0x0100_0007_0041_5246))).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text.as_bytes(), b"-0.05");
+        assert_eq!(rows[0].texture.as_bytes(), b"gfx/interface/ideas_EU4/negative.dds");
+        assert_eq!(effects(image.memory(), set.at(), None).unwrap().len(), 3);
+    }
 
     #[test]
     fn pie_weights_truncate_but_the_share_tooltip_keeps_thousandths() {

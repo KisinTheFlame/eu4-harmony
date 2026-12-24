@@ -54,8 +54,19 @@ pub enum Hover {
     Control { name: GameText, def_main: GameText, def_delayed: GameText },
 }
 
+fn trim_tooltip_bytes(bytes: &[u8]) -> &[u8] {
+    const TRIM: &[u8] = b"\n\t\r ";
+    let start = bytes.iter().position(|b| !TRIM.contains(b)).unwrap_or(bytes.len());
+    let end = bytes[start..].iter().rposition(|b| !TRIM.contains(b)).map_or(start, |i| start + i + 1);
+    &bytes[start..end]
+}
+
 fn answer(main: Vec<u8>, delayed: Vec<u8>) -> GResult<Snapshot> {
     Ok(Snapshot::Hover { main: text(main)?, delayed: text(delayed)? })
+}
+
+fn trimmed_answer(main: Vec<u8>, delayed: Vec<u8>) -> GResult<Snapshot> {
+    Ok(Snapshot::Hover { main: text(trim_tooltip_bytes(&main).to_vec())?, delayed: text(trim_tooltip_bytes(&delayed).to_vec())? })
 }
 
 fn line(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -220,8 +231,8 @@ fn named_key(name: &str) -> Option<&'static str> {
         "history_button" => "M_HISTORY_BUTTON",
         "observer_select_country" => "OBSERVER_SELECT_COUNTRY",
         "observer_unselect" => "OBSERVER_UNSELECT",
-        "AgreeButton" => "ACCEPT",
-        "DeclineButton" => "DECLINE",
+        "hotjoin_request_check_accept" => "ACCEPT",
+        "hotjoin_request_check_decline" => "DECLINE",
         "button_clear" => "MESSAGE_CLEAR_BUTTON_TOOLTIP",
         "button_search" => "MESSAGE_SEARCH_BUTTON_TOOLTIP",
         "search_edit" | "header_search" => "MESSAGE_SEARCH_TOOLTIP",
@@ -263,7 +274,7 @@ fn control(m: &Memory, ctx: &World, name: &GameText, def_main: &GameText, def_de
     }
     if let Some(key) = named_key(name) {
         let delayed = if name == "observer_select_country" { game_string::unformatted(m, "OBSERVER_SELECT_COUNTRY_D")? } else { vec![] };
-        return answer(game_string::unformatted(m, key)?, delayed);
+        return trimmed_answer(game_string::unformatted(m, key)?, delayed);
     }
     let tag = ctx.player.seen_as();
     let expand = |raw: &[u8]| -> GResult<Vec<u8>> {
@@ -277,13 +288,16 @@ fn control(m: &Memory, ctx: &World, name: &GameText, def_main: &GameText, def_de
             Ok(bytes)
         }
     };
-    answer(expand(def_main.as_bytes())?, expand(def_delayed.as_bytes())?)
+    trimmed_answer(expand(def_main.as_bytes())?, expand(def_delayed.as_bytes())?)
 }
 
 pub(super) fn read(m: &Memory, ctx: &World, target: &Hover, _modifiers: Modifiers) -> GResult<Snapshot> {
     match target {
         Hover::Map { target, mode } => map(m, ctx, *target, *mode),
-        Hover::Shield { index } => shield(m, ctx, *index),
+        Hover::Shield { index } => match shield(m, ctx, *index)? {
+            Snapshot::Hover { main, delayed } => trimmed_answer(main.into_bytes(), delayed.into_bytes()),
+            other => Ok(other),
+        },
         Hover::Control { name, def_main, def_delayed } => control(m, ctx, name, def_main, def_delayed),
         Hover::Mode { number, shortcut } => {
             if !(0..=0x54).contains(number) {
@@ -291,11 +305,11 @@ pub(super) fn read(m: &Memory, ctx: &World, target: &Hover, _modifiers: Modifier
             }
             let get = |details| -> GResult<Vec<u8>> { Ok(game_string::written(m, |s| MODE_TEXT.target().call(m, [s, *number as usize, details]))?.1) };
             if !shortcut {
-                return answer(get(1)?, vec![]);
+                return trimmed_answer(get(1)?, vec![]);
             }
             let mut main = get(0)?;
             line(&mut main, &game_string::unformatted(m, "MAPMODE_RIGHTCLICK")?);
-            answer(main, get(1)?)
+            trimmed_answer(main, get(1)?)
         }
     }
 }

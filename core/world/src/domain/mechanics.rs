@@ -2,7 +2,7 @@
 //! native address or deferred query crosses the publication boundary.
 pub mod ages;
 mod capture;
-pub(in crate::domain) use capture::{current_age_tooltip, POWERS, SIGNED_BALANCE};
+pub(in crate::domain) use capture::{current_age_tooltip, AGE_ABSOLUTISM, POWERS, SIGNED_BALANCE};
 pub mod celestial_empire;
 pub mod curia;
 pub mod empire;
@@ -10,6 +10,7 @@ pub mod factions;
 pub mod parliament;
 mod strip;
 pub use super::Tip;
+pub(in crate::domain) use strip::REVOLUTION;
 pub use strip::{FactionLayout, Slot, StripKind};
 
 use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};

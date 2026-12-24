@@ -14,7 +14,7 @@ mod ledger;
 mod metrics;
 mod province;
 mod templates;
-use super::{CheckedCall, ProvinceId};
+use super::{CheckedCall, ConfirmPrompt, ProvinceId};
 use crate::{
     commands::{self, Block, NativeCommand},
     economy::GameText,
@@ -130,6 +130,7 @@ pub struct Row {
 impl Choice {
     fn bytes(&self) -> usize {
         self.label.byte_len()
+            + self.confirm.as_ref().map_or(0, |p| size_of::<ConfirmPrompt>() + p.bytes())
             + self.delayed.byte_len()
             + self.modifier.byte_len()
             + self.modifier_delayed.byte_len()
@@ -139,6 +140,7 @@ impl Choice {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
+    pub confirm: Option<Box<ConfirmPrompt>>,
     pub label: GameText,
     pub delayed: GameText,
     pub modifier: GameText,

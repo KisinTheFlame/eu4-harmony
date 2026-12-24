@@ -87,17 +87,6 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    pub(super) fn confirm(&mut self, host: &Host, at: usize, name: &CStr, action: Action) -> Result<()> {
-        if at != 0 && host.local.confirm != Some(action) {
-            if let Some(b) = self.w.button(at, name)? {
-                let id = DisplayedObjectId::from_addr(b.0);
-                if let Some(intent) = self.wanted.get_mut(&id) {
-                    *intent = Intent::Local(Local::Confirm(action));
-                }
-            }
-        }
-        Ok(())
-    }
     pub(super) fn details(&mut self, host: &mut Host, state: usize, buildings: usize, institutions: usize) -> Result<()> {
         let keys = self.page.rows.iter().map(|r| r.identity).collect::<Vec<_>>();
         match self.page.query.detail {
@@ -195,19 +184,6 @@ impl Pass<'_> {
                     self.label(at, c"cost", row.amount.as_bytes())?;
                     if let Some(action) = row.choice {
                         self.choice(at, c"building", action, false)?;
-                        if matches!(action, Action::Destroy(_) | Action::Cancel(..)) {
-                            self.confirm(host, at, c"building", action)?;
-                            let desc: &[u8] = if host.local.confirm == Some(action) {
-                                b"Confirm".as_slice()
-                            } else if matches!(action, Action::Destroy(_)) {
-                                b"Destroy"
-                            } else {
-                                b"Cancel"
-                            };
-                            self.label(at, c"desc", desc)?;
-                        } else {
-                            self.label(at, c"desc", b"")?
-                        }
                     }
                 }
                 self.projects(host, buildings)?
@@ -229,19 +205,7 @@ impl Pass<'_> {
             let cost = CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
             self.building_sprite(b.0, slot.key.as_bytes())?;
             self.choice(root, &button, action, false)?;
-            let label = if matches!(action, Action::Cancel(..) | Action::Destroy(_)) {
-                self.confirm(host, root, &button, action)?;
-                if host.local.confirm == Some(action) {
-                    b"Confirm".as_slice()
-                } else if matches!(action, Action::Destroy(_)) {
-                    b"Destroy"
-                } else {
-                    row.amount.as_bytes()
-                }
-            } else {
-                row.amount.as_bytes()
-            };
-            self.label(root, &cost, label)?;
+            self.label(root, &cost, row.amount.as_bytes())?;
             found = true;
         }
         Ok(found)
@@ -371,8 +335,16 @@ impl Pass<'_> {
         for (&entry, row) in host.projects.iter().zip(rows) {
             let window = self.w.m.ptr(entry + PROJECT_ROOT)?;
             self.label(window, c"name_label", row.name.as_bytes())?;
-            if let Some(action) = row.choice {
-                self.choice(window, c"build_upgrade_button", action, false)?
+            if let Some(action @ Action::Upgrade(index, tier)) = row.choice {
+                for (name, operation) in [(c"build_upgrade_button", action), (c"move_button", Action::Move(index, tier))] {
+                    if let Some(button) = self.w.button(window, name)? {
+                        let visible = self.page.choices.iter().any(|c| c.action == operation);
+                        self.w.visible(button.0, visible)?;
+                        if visible {
+                            self.choice(window, name, operation, false)?;
+                        }
+                    }
+                }
             }
         }
         Ok(())

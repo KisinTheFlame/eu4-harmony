@@ -53,7 +53,7 @@ pub enum Snapshot {
 }
 pub use commerce::{Node, Trade};
 pub use countries::{Action, Diplomacy, Opinion, OpinionValue};
-pub use dependencies::{Interaction, Subject, Subjects};
+pub use dependencies::{Colony, Interaction, Subject, Subjects};
 // The common tab strip asks these questions even while opening a single
 // country page. Keep both answers in the same publication as that page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,14 +89,25 @@ pub struct Command {
 enum Order {
     Written(GameText),
     Interaction(GameText),
+    Release { play_as: bool },
     Diplomatic { token: u32, offer: bool, key: GameText },
 }
 impl Command {
+    pub fn release(actor: Tag, subject: Tag, play_as: bool) -> Self {
+        Self { actor, subject: Some(subject), order: Order::Release { play_as } }
+    }
+    pub fn play_as(&self) -> Option<Tag> {
+        match self.order {
+            Order::Release { play_as: true } => self.subject,
+            _ => None,
+        }
+    }
     fn subject(actor: Tag, subject: Tag, written: String) -> GResult<Self> {
         Ok(Self { actor, subject: Some(subject), order: Order::Interaction(text(written)?) })
     }
     fn bytes(&self) -> usize {
         match &self.order {
+            Order::Release { .. } => 0,
             Order::Written(s) | Order::Interaction(s) | Order::Diplomatic { key: s, .. } => len(s),
         }
     }
@@ -175,11 +186,25 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     let source = country(m, ctx, command.actor).ok()?;
     if let Some(tag) = command.subject {
         let target = country(m, ctx, tag).ok()?;
-        if matches!(command.order, Order::Interaction(_)) && target.overlord(m).ok()? != command.actor {
+        if matches!(command.order, Order::Interaction(_) | Order::Release { .. }) && target.overlord(m).ok()? != command.actor {
             return None;
         }
     }
     match &command.order {
+        Order::Release { play_as } => {
+            let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
+            let tag = command.subject?;
+            let target = country(m, ctx, tag).ok()?;
+            let kind = eu4_harmony_core_native::objects::campaign::functions::SUBJECT_TYPE.call(m, [target.addr()]).ok()?;
+            if kind == 0
+                || m.u8(kind + subjects::CAN_RELEASE_AND_PLAY).ok()? == 0
+                || (*play_as && !dependencies::can_play(m).ok()?)
+                || subjects::MAY_RELEASE.call(m, [source.addr(), 0]).ok()? as u8 == 0
+            {
+                return None;
+            }
+            NativeCommand::from_written(m, &subjects::release_command(m, &view, tag).ok()?).ok()
+        }
         Order::Interaction(s) | Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
         Order::Diplomatic { token, offer, key } => {
             let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
@@ -196,6 +221,13 @@ mod tests {
 
     const FRA: Tag = Tag(u64::from_le_bytes(*b"FRA\0\x01\0\0\0"));
     const ENG: Tag = Tag(u64::from_le_bytes(*b"ENG\0\x02\0\0\0"));
+
+    #[test]
+    fn only_the_confirmed_colony_can_become_the_player() {
+        assert_eq!(Command::release(FRA, ENG, false).play_as(), None);
+        assert_eq!(Command::release(FRA, ENG, true).play_as(), Some(ENG));
+        assert_eq!(Command::subject(FRA, ENG, "subject".into()).unwrap().play_as(), None);
+    }
 
     #[test]
     fn queries_own_no_buffers_even_with_a_target() {

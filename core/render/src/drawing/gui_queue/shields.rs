@@ -1,14 +1,13 @@
 //! The button stores a signed country index. Resolve it in the displayed
 //! publication before opening a page or moving the camera.
 use super::*;
-use eu4_harmony_core_native::objects::camera::functions::LOOK_AT_POSITION;
+use eu4_harmony_core_native::objects::{camera::functions::LOOK_AT_POSITION, GuiElement};
 use eu4_harmony_core_world::{domain::dialogs::finder::Destination, Tag};
 
 const SET: GameFunction<8> = GameFunction::at(0x10b44b0);
 use eu4_harmony_core_native::objects::campaign::functions::REBEL_FACTIONS;
 const OPEN_REBEL: GameFunction<2> = GameFunction::at(0x8214e0);
 const HELPER: usize = 0x58;
-const DISABLE: usize = 0x270;
 const INDEX: usize = 0x1c0;
 const IN_GAME: usize = 0x388;
 fn active() -> bool {
@@ -29,7 +28,7 @@ fn setup(m: &Memory, button: usize, tag: Tag, clickable: usize) -> Result<()> {
     if clickable != 0
         && panels::with_interface_session(|p| enabled(p.player().has_player, p.countries().find_by_tag(tag).map(|c| c.known_to_viewer)), || false) != Some(true)
     {
-        m.call(m.vslot(button, DISABLE)?, &[button])?;
+        m.call(m.vslot(button, GuiElement::DISABLE_INPUT)?, &[button])?;
     }
     Ok(())
 }
@@ -142,7 +141,7 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[0x1510, 0x10, 0x38, 0x14]),
         Point::keep(0x10a2436, "4c 8b 82 b0 14 00 00 41 f6 80 59 09 00 00 10", "Capital discovery guard").uses(&[0x14b0, 0x959]),
         Point::keep(0x10a244f, "49 8b 80 e0 05 00 00", "Discovery words").uses(&[0x5e0]),
-        Point::keep(0x10a2471, "ff 90 70 02 00 00", "Disable shield").uses(&[DISABLE]),
+        Point::keep(0x10a2471, "ff 90 70 02 00 00", "Disable shield").uses(&[GuiElement::DISABLE_INPUT]),
         Point::replace_hook(0x10b4720, "48 85 d2 0f 84 3e 02 00 00", "Follow a published shield", &CLICK),
         Point::keep(0x10b4737, "ff 90 c0 01 00 00", "Shield index").uses(&[INDEX]),
         Point::keep(0x10b487f, "ff 90 88 03 00 00", "Shield in-game check").uses(&[IN_GAME]),

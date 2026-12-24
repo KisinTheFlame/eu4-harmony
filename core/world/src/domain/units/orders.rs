@@ -119,11 +119,13 @@ pub struct Choice {
     pub help: GameText,
     pub delayed: GameText,
     pub command: Option<Command>,
+    pub confirm: Option<Box<ConfirmPrompt>>,
 }
 impl Choice {
     pub(super) fn bytes(&self) -> usize {
         self.help.byte_len()
             + self.delayed.byte_len()
+            + self.confirm.as_ref().map_or(0, |p| size_of::<ConfirmPrompt>() + p.bytes())
             + self.command.as_ref().map_or(0, |c| size_of_val(&*c.areas) + size_of_val(&*c.targets) + c.written.byte_len())
     }
 }
@@ -136,6 +138,17 @@ struct Menu<'a> {
 }
 impl Menu<'_> {
     fn add(&mut self, action: Action, key: &std::ffi::CStr, previous: u64, answer: Answer, written: String) -> GResult<()> {
+        self.add_choice(action, key, previous, answer, written, None)
+    }
+    fn add_choice(
+        &mut self,
+        action: Action,
+        key: &std::ffi::CStr,
+        previous: u64,
+        answer: Answer,
+        written: String,
+        confirm: Option<Box<ConfirmPrompt>>,
+    ) -> GResult<()> {
         let (ok, reason) = answer;
         let enabled = ok as u8 != 0;
         let help = tooltips::localized(self.m, key)?;
@@ -145,7 +158,7 @@ impl Menu<'_> {
         } else {
             None
         };
-        self.entries.push(Choice { action, enabled, active: previous != 0, help: text(help)?, delayed, command });
+        self.entries.push(Choice { action, enabled, active: previous != 0, help: text(help)?, delayed, command, confirm });
         Ok(())
     }
 }
@@ -193,7 +206,8 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
     let can = n > 1 && SPLIT.target().call(m, [at, 0])? as u8 != 0;
     menu.add(Split, c"UNIT_SPLIT_HALF", 0, (can as usize, vec![]), split(id.id, n))?;
     let (allowed, reason) = game_string::written(m, |t| DISBAND.target().call(m, [country, at, t]))?;
-    menu.add(Disband, c"DISBAND_UNIT", 0, (allowed, tooltips::disband(m, u, reason)?), write("disband_unit", unit()))?;
+    let confirm = (allowed as u8 != 0).then(|| confirmations::disband(m, owner, u, id.kind)).transpose()?;
+    menu.add_choice(Disband, c"DISBAND_UNIT", 0, (allowed, tooltips::disband(m, u, reason)?), write("disband_unit", unit()), confirm)?;
     menu.entries.push(tooltips::conform(m, ctx, owner, u, id.kind)?);
     if id.kind == MapUnitKind::Army {
         let marching = m.u8(at + 0x201)? != 0;
@@ -250,7 +264,9 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
         let mut price = 0i32;
         let answer = game_string::written(m, |t| UPGRADE.target().call(m, [fleet, std::ptr::from_mut(&mut price) as usize, t]))?;
         let upgrade = crate::commands::type_name(m, 0x300e).ok_or_else(|| "missing fleet upgrade order".to_string())?;
-        menu.add(Upgrade, c"UPGRADE_SHIPS", price as u64, answer, write(&upgrade, unit()))?;
+        // The dialog calls the same fleet check with an empty string and zero price.
+        let confirm = (answer.0 as u8 != 0).then(|| confirmations::upgrade(m, &answer.1)).transpose()?;
+        menu.add_choice(Upgrade, c"UPGRADE_SHIPS", price as u64, answer, write(&upgrade, unit()), confirm)?;
         menu.add(DetachDamaged, c"UNIT_DETACH_DAMAGED", 0, (DAMAGED.target().call(m, [country, at])?, vec![]), write("detach_damaged", unit()))?;
         let off = u.mothballed(m)?;
         menu.add(
@@ -321,11 +337,12 @@ pub(super) fn attachments(m: &Memory, u: Unit, id: MapUnitId, entries: &mut Vec<
             written: text(attach_order(id.id, target.id).into_bytes())?,
         };
         let help = text(game_string::read(m, other.addr() + 0x148)?)?;
-        entries.push(Choice { action, help, delayed: GameText::empty(), enabled: true, active: false, command: Some(command) });
+        entries.push(Choice { action, help, delayed: GameText::empty(), enabled: true, active: false, command: Some(command), confirm: None });
     }
     let enabled = entries.len() != start;
     let reason = if enabled { vec![] } else { tooltips::red_dash(m, c"NO_TARGETS_TO_ATTACH_TO")? };
     entries.push(Choice {
+        confirm: None,
         action: Action::ChooseAttachment,
         help: text(tooltips::localized(m, c"UNIT_ATTACH")?)?,
         delayed: tooltips::description(m, Action::ChooseAttachment, reason)?,
@@ -433,7 +450,15 @@ pub(super) fn transfers(m: &Memory, selection: &[(MapUnitId, Unit)], cards: &[Ca
                 previous: 0,
                 written: text(transfer_text(&order, &field, destination.id, row.id).into_bytes())?,
             };
-            out.push(Choice { action, active: false, enabled: true, command: Some(command), help: row.name.clone(), delayed: GameText::empty() });
+            out.push(Choice {
+                action,
+                active: false,
+                enabled: true,
+                command: Some(command),
+                help: row.name.clone(),
+                delayed: GameText::empty(),
+                confirm: None,
+            });
         }
     }
     Ok(())
@@ -551,14 +576,15 @@ fn counts_nested_allocations_once() {
     page.deselect_all = Tip::new(name.clone(), name.clone());
     page.reorganize = Tip::new(name.clone(), name.clone());
     page.actions = Box::new([Choice {
-        action: Action::Split,
+        confirm: Some(Box::new(ConfirmPrompt { title: name.clone(), body: name.clone() })),
+        action: Action::Disband,
         active: false,
         enabled: true,
         help: name.clone(),
         delayed: name.clone(),
         command: Some(Command {
             areas: Box::default(),
-            action: Action::Split,
+            action: Action::Disband,
             targets: Box::new([MapUnitId { kind: MapUnitKind::Army, id: 7 }]),
             written: name.clone(),
             previous: 0,
@@ -583,7 +609,8 @@ fn counts_nested_allocations_once() {
             + size_of::<BattleView>()
             + size_of::<Subunit>()
             + 2 * size_of::<Option<usize>>()
-            + 17 * 4
+            + size_of::<ConfirmPrompt>()
+            + 19 * 4
     );
 }
 
@@ -620,6 +647,7 @@ pub(super) fn retreats(m: &Memory, ctx: &World, b: eu4_harmony_core_native::obje
                 help.extend(b" - ");
                 help.extend(place(m, goal)?.as_bytes());
                 out.push(Choice {
+                    confirm: None,
                     action,
                     enabled: true,
                     active: false,

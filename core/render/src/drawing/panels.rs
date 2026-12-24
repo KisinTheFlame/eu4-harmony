@@ -642,6 +642,7 @@ fn adopt_viewer(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
     {
         let _ = close_conflicting_panels(m, idler);
         pass.window(m.ptr(idler + InGameIdler::MENU)?, false)?;
+        map_prompts::colony::adopt_viewer(m, idler, root)?;
         staged::bump_gui_reuse_epoch();
     } else if pass.changed.get() {
         staged::bump_gui_reuse_epoch();

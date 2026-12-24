@@ -80,7 +80,6 @@ struct State {
     merchant: Option<i32>,
     subject: Option<Tag>,
     colonies: bool,
-    release: Option<Tag>,
     interaction: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +93,6 @@ enum Local {
     Merchant(Option<i32>),
     Subject(Option<Tag>),
     Colonies(bool),
-    Release(Tag),
     Interaction(Option<u32>),
 }
 impl State {
@@ -117,15 +115,12 @@ impl State {
             Local::Rivals(show) => self.rivals = show,
             Local::Merchant(node) => self.merchant = node,
             Local::Interaction(token) => self.interaction = token,
-            Local::Release(tag) => self.release = self.colonies.then_some(tag),
             Local::Subject(tag) => {
-                self.release = None;
                 self.interaction = None;
                 self.subject = tag;
                 self.colonies = false;
             }
             Local::Colonies(show) => {
-                self.release = None;
                 self.colonies = show;
                 self.interaction = None;
                 self.subject = None;
@@ -138,6 +133,7 @@ impl State {
 enum Binding {
     Local(Local),
     Order(Command),
+    Colony { tag: Tag, can_play: bool, text: eu4_harmony_core_world::domain::ConfirmPrompt },
 }
 struct Held {
     binding: Binding,
@@ -168,6 +164,18 @@ thread_local! {
     static DISPLAYS:RefCell<BTreeMap<Page,Display>>=const{RefCell::new(BTreeMap::new())};
 }
 static DEMANDS: PageDemands<Page> = PageDemands::new();
+
+pub(super) fn close_colonies(root: panels::PublicationRoot) {
+    DISPLAYS.with_borrow_mut(|map| {
+        if let Some(display) = map.get_mut(&Page::Subjects) {
+            if display.context.is_some_and(|c| c.same_context(&root)) {
+                display.state.change(&Local::Colonies(false));
+                display.buttons.clear();
+            }
+        }
+    });
+    panels::scene_changed();
+}
 impl Display {
     fn retire(&mut self, m: &Memory) {
         self.buttons.clear();
@@ -370,6 +378,19 @@ impl Paint<'_> {
                     held._order =
                         Some(PublishedReceiver::publish(host, id, Some(self.display.viewer), DomainCommand::Foreign(cmd)).ok_or("foreign command capacity")?)
                 }
+                Binding::Colony { tag, can_play, text } => {
+                    let actor = self.display.viewer;
+                    let context = self.display.context.ok_or("missing colony context")?;
+                    held._local = Some(
+                        local_actions::register(host, id, move |m, idler| {
+                            if let Some(root) = panels::ordered_root().filter(|root| root.same_context(&context)) {
+                                panels::map_prompts::colony::confirm_colony(m, idler.addr(), root, actor, tag, can_play, &text)?;
+                            }
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("colony button capacity")?,
+                    );
+                }
             }
             self.display.buttons.insert(id, held);
         }
@@ -528,7 +549,6 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             tooltips::retire_host(old.host);
             let same = live && old.host.addr() == root;
             if same && old.context.is_some_and(|c| c.same_context(&lease.root())) {
-                old.state.release = None;
                 old.state.merchant = None;
                 DISPLAYS.with_borrow_mut(|map| map.insert(page, old));
             } else {
@@ -633,12 +653,9 @@ mod tests {
         s.change(&Local::Colonies(true));
         assert!(s.interaction.is_none());
         assert_eq!(s.subject, None);
-        s.change(&Local::Release(Tag(2)));
-        assert_eq!(s.release, Some(Tag(2)));
+        assert!(s.colonies);
         s.change(&Local::Subject(Some(Tag(4))));
-        assert_eq!(s.release, None);
-        s.change(&Local::Release(Tag(3)));
-        assert_eq!(s.release, None);
+        assert_eq!(s.subject, Some(Tag(4)));
         assert!(!s.colonies);
     }
 }

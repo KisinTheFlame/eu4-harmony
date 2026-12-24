@@ -19,15 +19,13 @@ impl View<'_> {
         let empty = GameText::empty();
         let none = data::Tip::default();
         self.indicators(row, a, tips)?;
-        self.label_pair(row, c"advisor_name", a.map_or(&empty, |a| &a.name), a.map_or(&tips.name, |a| &a.name_tip))?;
+        self.label_pair(row, c"advisor_name", a.map_or(&c.no_advisor, |a| &a.name), a.map_or(&tips.name, |a| &a.name_tip))?;
         self.label_pair(row, c"advisor_ability_skill", a.map_or(&empty, |a| &a.skill), a.map_or(&none, |a| &a.skill_tip))?;
         self.label_pair(row, c"advisor_cost", a.map_or(&empty, |a| &a.salary), a.map_or(&none, |a| &a.salary_tip))?;
         self.label_pair(row, c"advisor_activefor", a.map_or(&empty, |a| &a.age), a.map_or(&none, |a| &a.age_tip))?;
-        self.label(row, c"power", &c.power[seat])?;
-        self.label_pair(row, c"ability_skill", c.family[0].as_ref().map_or(&empty, |p| &p.skills[seat]), &tips.gain)?;
-        if let Some(progress) = self.widgets.icon(row, c"power_progress")? {
-            self.tip_pair(progress.0, &tips.progress);
-        }
+        self.label(row, c"power", &tips.power)?;
+        self.label_pair(row, c"ability_skill", &tips.monthly, &tips.gain)?;
+        self.icon_pair(row, c"power_progress", Some(tips.progress_frame), &tips.progress)?;
         if let Some(icon) = self.widgets.icon(row, c"advisor_skill_icon")? {
             let sprite = [&b"GFX_icon_powers_administrative"[..], b"GFX_icon_powers_diplomatic", b"GFX_icon_powers_military"][seat];
             self.sprite(icon.0, sprite)?;
@@ -49,55 +47,71 @@ impl View<'_> {
         self.local_pair(row, c"advisor_button", Local::Toggle(Menu::Pool(seat)), a.map_or(&tips.button, |a| &a.button_tip))
     }
 
+    fn court_label(&mut self, root: usize, key: &CStr, value: Option<&GameText>, tip: &data::Tip) -> Result<()> {
+        if let Some(label) = self.widgets.label(root, key)? {
+            self.widgets.visible(label.0, value.is_some())?;
+            if let Some(text) = value {
+                self.widgets.text(label, text.as_bytes())?;
+                self.tip_pair(label.0, tip);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn court(&mut self, root: usize, c: &data::Court) -> Result<()> {
         let empty = GameText::empty();
         // These two heir buttons occupy the same position. Keep the
         // confirmation bound to the displayed ruler and heir.
         for (i, key) in [c"abdicate_ruler_button", c"disinherit_button", c"assign_heir_button"].into_iter().enumerate() {
             let action = &c.succession[i];
-            let data::Command::Succession(subject) = action.command else { return Err("missing court subject".into()) };
             let visible = i == 0 || (i == 1) == c.family[1].is_some();
-            if !visible || !action.enabled {
-                self.button(root, key, visible.then_some(action))?;
-            } else if self.state.pending == Some(subject) {
-                self.button(root, key, Some(action))?;
-                if let Some(b) = self.widgets.button(root, key)? {
-                    self.tip(b.0, &c.confirm)
-                }
-            } else if let Some(b) = self.widgets.button(root, key)? {
-                self.widgets.visible(b.0, true)?;
-                self.local(root, key, Local::Confirm(subject), &action.tooltip)?;
-            }
+            self.button(root, key, visible.then_some(action))?;
         }
-        for key in [c"extend_regency_button", c"support_heir_button"] {
-            self.button(root, key, None)?;
-        }
+        self.button(root, c"extend_regency_button", c.extend.as_ref())?;
+        self.button(root, c"support_heir_button", None)?;
+        self.court_label(root, c"election_info", (!c.election.is_empty()).then_some(&c.election), &data::Tip::default())?;
         for (i, member) in c.family.iter().enumerate() {
             let p = member.as_ref();
             let prefix = ["monarch", "monarch_heir", "monarch_queen"][i];
             let tip = &c.family_tips[i];
             let none = data::Tip::default();
-            if let Some(icon) = self.widgets.icon(root, [c"monarch_gender", c"heir_gender", c"queen_gender"][i])? {
-                self.tip_pair(icon.0, tip);
+            self.icon_pair(root, [c"monarch_gender", c"heir_gender", c"queen_gender"][i], p.map(|p| 2 - i32::from(p.female)), tip)?;
+            if i != 0 {
+                self.icon_pair(root, &field(&format!("{prefix}_crown_icon"))?, p.map(|_| 1), tip)?;
             }
-            self.label_pair(root, [c"monarch_title", c"monarch_heir_name", c"monarch_queen_name"][i], p.map_or(&empty, |p| &p.name), tip)?;
-            self.label_pair(root, [c"monarch_ruler_age", c"monarch_heir_age", c"monarch_queen_age"][i], p.map_or(&empty, |p| &p.age), tip)?;
+            self.label_pair(root, [c"monarch_title", c"monarch_heir_name", c"monarch_queen_name"][i], p.map_or(&c.absent[i], |p| &p.name), tip)?;
+            self.court_label(root, [c"monarch_ruler_age", c"monarch_heir_age", c"monarch_queen_age"][i], p.map(|p| &p.age), tip)?;
             if i == 1 {
-                self.label_pair(root, c"monarch_heir_claim", p.map_or(&empty, |p| &p.claim), tip)?
+                self.court_label(root, c"monarch_heir_claim", p.map(|p| &p.claim), tip)?
             }
             for (skill, key) in ["adm", "dip", "mil"].iter().enumerate() {
-                let value = p.map_or(&empty, |p| &p.skills[skill]);
+                let value = p.map(|p| &p.skills[skill]);
                 let details = p.map_or(&none, |p| &p.skill_tips[skill]);
-                self.label_pair(root, &field(&format!("{prefix}_{key}_value"))?, value, details)?;
+                self.court_label(root, &field(&format!("{prefix}_{key}_value"))?, value, details)?;
                 self.icon_pair(root, &field(&format!("{prefix}_{key}_icon"))?, p.map(|_| 1), details)?;
             }
             let traits = p.map_or(&[][..], |p| &*p.traits);
             let list = format!("monarch_{}_personality_list", ["ruler", "heir", "queen"][i]);
             let rows = self.list(root, list.as_bytes(), b"countrycourtview_personalityitem", &indices(traits.len()))?;
             for (row, t) in rows.into_iter().zip(traits) {
-                self.icon_pair(row, c"personality_icon", Some(1), t)?;
-                self.icon(row, c"no_personality_icon", None, &empty)?;
-                self.icon(row, c"no_personality_overlay", None, &empty)?;
+                if let Some(icon) = self.widgets.icon(row, c"personality_icon")? {
+                    if t.progress.is_none() {
+                        icons::texture(&self.widgets, icon.0, t.texture.as_bytes())?;
+                        self.tip_pair(icon.0, &t.tip);
+                    }
+                    self.widgets.scripted(icon.0, t.progress.is_none())?;
+                }
+                for key in [c"no_personality_icon", c"no_personality_overlay"] {
+                    if let Some(icon) = self.widgets.icon(row, key)? {
+                        if let Some(progress) = t.progress {
+                            if key == c"no_personality_icon" {
+                                self.personality_chart(icon.0, progress)?;
+                            }
+                            self.tip_pair(icon.0, &t.tip);
+                        }
+                        self.widgets.scripted(icon.0, t.progress.is_some())?;
+                    }
+                }
+                self.tip_pair(row, &t.tip);
             }
         }
         for (i, name) in [c"national_focus_ADM", c"national_focus_DIP", c"national_focus_MIL"].into_iter().enumerate() {

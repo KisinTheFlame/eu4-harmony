@@ -56,6 +56,10 @@ pub const SESSION_POST_RAW: GameFunction<2> = GameFunction::at(0x14ca2d0);
 pub const MAKE_CLICK_CUSTOM_BUTTON: GameFunction<5> = GameFunction::at(0x998d0);
 /// Allocation size of `CClickCustomButtonCommand` (`0x149aed9`).
 pub const CLICK_CUSTOM_BUTTON_SIZE: usize = 0x88;
+// The allocator receives the checked frame (one) plus this displacement.
+const COLONY_ORDER_BASE: usize = 0x5f;
+static CONTROL_COLONY: crate::domain::CheckedCall<6> =
+    crate::domain::CheckedCall::direct(0xf66bf3, "e8 18 07 31 ff", "construct the released colony's controller command");
 
 /// `CSession` command handler pointer (`+0x58`).
 const SESSION_HANDLER: usize = 0x58;
@@ -120,6 +124,14 @@ const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x2af6f0, "48 c7 41 30 0f 00 00 00 48 8d 05 a1", "construct AI preferences command"),
+        CONTROL_COLONY.point(),
+        Point::keep(0xf66bad, "41 8d 4e 5f e8 1e c7 ac 00", "controller command size for checkbox frame one").uses(&[COLONY_ORDER_BASE]),
+        Point::keep(
+            0xf66bd5,
+            "c6 44 24 28 00 44 88 74 24 20 45 33 c9 44 8b 80 8c 00 00 00 48 8b 96 d0 01 00 00 48 8b cb",
+            "transfer control to the local sender with the achievement flag",
+        )
+        .uses(&[GameSession::SENDER]),
         Point::keep(SESSION_POST_RAW, "48 89 5c 24 08 57 48 83 ec 20 48 83 79 58 00 48 8b da 48 8b f9 74 66", "post a command from a raw pointer")
             .uses(&[SESSION_HANDLER]),
         Point::keep(MAKE_CLICK_CUSTOM_BUTTON, "48 89 5c 24 10 4c 89 44 24 18 48 89 4c 24 08 55 56 57 48 83 ec 60", "construct a click_custom_button command"),
@@ -370,6 +382,14 @@ impl<'m> NativeCommand<'m> {
             self.relinquish();
         }
         Ok(result)
+    }
+
+    /// Playing as a released colony posts a distinct command after release.
+    pub fn control_colony(m: &'m Memory, session: GameSession, colony: Tag) -> GResult<Self> {
+        let sender = session.sender(m)?;
+        let storage = CommandStorage::allocate(m, COLONY_ORDER_BASE + 1)?;
+        let cmd = CONTROL_COLONY.target().call(m, [storage.raw, colony.0 as usize, sender as usize, 0, 1, 0])?;
+        storage.constructed(cmd)
     }
 
     pub fn ai_preferences(m: &'m Memory, actor: Tag, preferences: &[u8; 0x54]) -> GResult<Self> {

@@ -8,11 +8,15 @@ const CHART: usize = 0x180;
 const SIZE: usize = 0x1d0;
 const MOUSE: usize = 0x60;
 const POSITION: usize = 0xb8;
+const PERSONALITY_CHART: usize = 0x360;
+const START_ANGLE: usize = 0x20c;
 const POPULATE: GameFunction<2> = GameFunction::at(0x158e7b0);
 const PICK: GameFunction<4> = GameFunction::at(0x158e000);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xed052e, "ff 92 60 03 00 00", "Personality progress chart").uses(&[PERSONALITY_CHART]),
+        Point::keep(0xed0537, "c7 80 0c 02 00 00 db 0f c9 3f", "Personality chart starts at a quarter turn").uses(&[START_ANGLE]),
         Point::keep(0xf2986f, "49 3b 9f 78 01 00 00", "estate chart hit element").uses(&[ELEMENT]),
         Point::keep(0xf28257, "48 8b 89 80 01 00 00", "estate chart geometry").uses(&[CHART]),
         Point::keep(0xf28261, "48 ba 20 00 00 00 20 00 00 00 ff 90 d0 01 00 00", "estate chart dimensions").uses(&[SIZE]),
@@ -105,6 +109,21 @@ fn mouse_position(m: &Memory, page: usize) -> Option<usize> {
 }
 
 impl View<'_> {
+    pub(super) fn personality_chart(&self, icon: usize, progress: i32) -> Result<()> {
+        let chart = self.widgets.call(icon, PERSONALITY_CHART, &[icon])?;
+        if chart == 0 {
+            return Ok(());
+        }
+        let m = self.widgets.m;
+        m.write(chart + START_ANGLE, &std::f32::consts::FRAC_PI_2.to_ne_bytes())?;
+        let slice = |weight, color: [f32; 4]| NativeSlice::from(data::Slice { weight, id: 0x165, color: color.map(f32::to_bits), flag: 0 });
+        let slices = [slice(100 - progress, [0.65, 0.23, 0.23, 1.0]), slice(progress, [0.23, 0.65, 0.23, 1.0])];
+        let range = slices.as_ptr_range();
+        let pair = [range.start, range.end];
+        POPULATE.call(m, [chart, pair.as_ptr() as usize])?;
+        self.widgets.check()
+    }
+
     pub(super) fn pie(&mut self, page: usize, c: &data::Estates) -> Result<()> {
         self.widgets.check()?;
         let m = self.widgets.m;

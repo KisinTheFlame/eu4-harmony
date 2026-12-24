@@ -97,7 +97,9 @@ pub(super) fn disband(m: &Memory, unit: Unit, reason: Vec<u8>) -> GResult<Vec<u8
 
 pub(super) fn leader(m: &Memory, unit: Unit, kind: MapUnitKind) -> GResult<Tip> {
     let mut delayed = match unit.leader(m)? {
-        Some(l) if m.call(m.vslot(l.addr(), 0x50)?, &[l.addr()])? as u8 != 0 => game_string::written(m, |out| LEADER_SUMMARY_TIP.call(m, [l.addr(), out]))?.1,
+        Some(l) if m.call(m.vslot(l.addr(), Leader::REAL)?, &[l.addr()])? as u8 != 0 => {
+            game_string::written(m, |out| LEADER_SUMMARY_TIP.call(m, [l.addr(), out]))?.1
+        }
         _ => localized(m, c"SELECT_LEADER")?,
     };
     if unit.retreating().get(m, 0)? {
@@ -159,6 +161,7 @@ pub(super) fn conform(m: &Memory, ctx: &World, owner: Country, u: Unit, kind: Ma
         refuse(c"NAVY_HAS_UNITS_EMBARKED")?;
     }
     Ok(Choice {
+        confirm: None,
         action: Action::ConformToTemplate,
         enabled,
         active: false,

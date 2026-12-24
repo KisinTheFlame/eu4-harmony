@@ -304,8 +304,9 @@ fn node_income(m: &Memory, ctx: &Ctx, node: usize, country: &[u8]) -> GResult<In
     if t::collects(m, node, ctx.player)? {
         let main = game_string::written(m, |s| COLLECT_TEXT.call(m, [ctx.country.addr(), s, node]))?.1;
         let delayed = game_string::written(m, |s| COLLECT.target().call(m, [node, out, actor, 1, s]))?.1;
-        let tip = tip(main, delayed)?;
-        return Ok(Income { value, frame: Some(1), indicator: tip.clone(), field: tip });
+        // Only the indicator removes the formatter's final line break.
+        let indicator = tip(main.strip_suffix(b"\n").unwrap_or(&main).to_vec(), delayed.strip_suffix(b"\n").unwrap_or(&delayed).to_vec())?;
+        return Ok(Income { value, frame: Some(1), indicator, field: tip(main, delayed)? });
     }
     let power = |key: &CStr, val: &[u8]| game_string::localized_with(m, key.as_ptr() as usize, &[(c"COUNTRY", country), (c"VAL", val)]);
     if TRANSFERS.target().call(m, [node, actor, 0])? as u8 != 0 {

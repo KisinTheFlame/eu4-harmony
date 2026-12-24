@@ -12,12 +12,18 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 pub(in crate::domain) fn progress(m: &Memory, c: Construction) -> GResult<u8> {
+    Ok(percent(completion(m, c)?))
+}
+pub(super) fn completion(m: &Memory, c: Construction) -> GResult<i32> {
     let mut result = 0i32;
     let returned = m.call(m.vslot(c.addr(), COMPLETION)?, &[c.addr(), &raw mut result as usize])?;
     if returned == 0 {
         return Err("missing construction progress".to_string().into());
     }
-    Ok(((m.i32(returned)?.clamp(0, 1000) + 5) / 10) as u8)
+    Ok(m.i32(returned)?)
+}
+fn percent(progress: i32) -> u8 {
+    ((progress.clamp(0, 1000) + 5) / 10) as u8
 }
 use crate::domain::builders::Tab;
 pub struct MapConstruction {
@@ -123,11 +129,18 @@ pub(super) fn capture(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
         if page.construction.is_some() {
             continue;
         }
-        let percent = progress(m, c)?;
+        let completed = completion(m, c)?;
+        let percent = percent(completed);
         if !page.choices.iter().any(|c| c.action == action) {
             let mut tip = game_string::localized(m, c"CANCEL".as_ptr() as usize)?;
             tip.extend_from_slice(format!("\n{percent}%").as_bytes());
-            page.choice(action, tip, order)?;
+            let confirm = if matches!(action, Action::Cancel(..)) {
+                let Some(b) = Building::from_addr(c.makes(m)?) else { continue };
+                Some(prompts::cancel(m, p, page, b, completed)?)
+            } else {
+                None
+            };
+            page.offer(action, text(tip)?.into(), order, confirm)?;
         }
         page.construction = Some(ProgressBar { action, percent, icon });
     }

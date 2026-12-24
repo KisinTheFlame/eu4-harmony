@@ -90,6 +90,7 @@ pub(crate) fn choices(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, menu: Opt
             })
             .transpose()?;
         out.push(Choice {
+            confirm: None,
             action,
             active,
             enabled: !matches!(action, Action::Apply(_)) || command.is_some(),

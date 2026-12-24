@@ -178,6 +178,8 @@ native_object! {
         dynasty: Option<Dynasty> @ 0x68,
         /// Birth date (`i32`).
         birth: i32 @ 0x70,
+        /// Sex used by the court and the heir name editor.
+        female: bool @ 0x74,
     }
 }
 

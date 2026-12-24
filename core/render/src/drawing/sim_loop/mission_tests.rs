@@ -66,6 +66,19 @@ fn with_units(test: impl FnOnce(&Image, &game::World, &Object)) {
     let _guard = crate::drawing::panels::test_publication_lock();
     let actor = ACTOR;
     let image = Image::new();
+    extern "C" fn empty(_: usize) -> usize {
+        0
+    }
+    for rva in native_commands::movement::prompt_test_functions() {
+        image.function(rva, empty as *const ());
+    }
+    extern "C" fn name(_: usize) -> usize {
+        static EMPTY: [usize; 4] = [0, 0, 0, 15];
+        EMPTY.as_ptr() as usize
+    }
+    for class in [classes::ARMY, classes::FLEET] {
+        image.u64(class + Unit::DISPLAY_NAME, name as *const () as usize as u64);
+    }
     let m = image.memory();
     let provinces = Object::new(Province::SIZE * 3).i32(Province::SIZE + Province::ID, 1).i32(2 * Province::SIZE + Province::ID, 2);
     let map = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 3 * Province::SIZE) as u64);
@@ -112,7 +125,9 @@ fn with_units(test: impl FnOnce(&Image, &game::World, &Object)) {
     let _fleet = fleet.list(Unit::ABOARD, cargo.into_iter().map(|unit| (unit, false)).collect());
     let _country = country.list(Country::UNITS, vec![(army, false), (_fleet, false)]);
 
+    let previous = ACTIVE_SESSION.lock().unwrap().replace(Session { session: SESSION.get(), world: ctx.world.addr() });
     test(&image, &ctx, &task);
+    *ACTIVE_SESSION.lock().unwrap() = previous;
 }
 
 #[test]
@@ -149,6 +164,7 @@ fn mission_prompts_settle_without_posting_and_release_the_native_array() {
             assert_eq!(
                 wb.kind,
                 WritebackKind::MissionCancelPrompt(MissionCancelPrompt {
+                    text: Default::default(),
                     actor,
                     destination,
                     order: MissionCancelOrder::Direct { unit, shift: true, force_transport: true },
@@ -401,6 +417,7 @@ fn paused_confirmations_post_one_drilling_toggle_and_both_moves() {
         let _hold = world.reserve_window_hold().unwrap();
         let binding = world.next_binding_lifetime();
         let prompt = MissionCancelPrompt {
+            text: Default::default(),
             actor: ACTOR,
             destination: ProvinceId::new(1).unwrap(),
             order: MissionCancelOrder::Direct { unit: ARMY, shift: true, force_transport: false },
@@ -944,6 +961,7 @@ fn transport_prompts_and_posted_cancellations_share_a_ticket_beyond_the_writebac
         .map(|item| {
             let ticket = item.ticket;
             let prompt = native_commands::movement::AutoTransportPrompt {
+                text: Default::default(),
                 actor: ACTOR,
                 destination,
                 shift: false,

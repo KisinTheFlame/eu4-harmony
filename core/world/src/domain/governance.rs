@@ -106,10 +106,16 @@ mod privileges;
 mod rank;
 mod reform_tips;
 mod stats;
+use crate::domain::ConfirmPrompt;
 pub use crate::domain::Tip;
-pub use land::{Estate, Estates};
+pub use land::{Estate, EstateEffect, Estates};
 pub use privileges::{Impact, PickerRow, Privilege};
 
+impl Storage for ConfirmPrompt {
+    fn bytes(&self) -> usize {
+        ConfirmPrompt::bytes(self)
+    }
+}
 impl Storage for Tip {
     fn bytes(&self) -> usize {
         Tip::bytes(self)
@@ -129,6 +135,7 @@ values! {
         tooltip: GameText,
         delayed: GameText,
         command: Command,
+        confirm: Option<ConfirmPrompt>,
     }
     enabled: bool,
 }
@@ -146,6 +153,7 @@ values! {
     id: i32,
     whole: i32,
     status: i32,
+    demote_frame: i32,
 }
 values! {
     Modifier {
@@ -165,7 +173,16 @@ values! {
 values! {
     Tier {
         name: GameText,
+        title: GameText,
+        description: GameText,
+        modifiers: Option<Box<[ReformModifier]>>,
         reforms: Box<[Reform]>,
+    }
+}
+values! {
+    ReformModifier {
+        texture: GameText,
+        value: GameText,
     }
 }
 values! {
@@ -188,14 +205,37 @@ values! {
     }
 }
 values! {
+    RankModifier {
+        texture: GameText,
+        description: GameText,
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Revolution {
+    pub target: bool,
+    pub show_claim: bool,
+    pub can_claim: bool,
+    pub spread: Option<RevolutionSpread>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevolutionSpread {
+    pub can_embrace: bool,
+    pub revolutionary: bool,
+    pub percent: i32,
+}
+values! {
     Government {
         authority: GameText,
         maximum: GameText,
         name: GameText,
+        type_tip: GameText,
+        rank_modifiers: Box<[RankModifier]>,
         upgrade: Action,
         strengthen: Action,
         progress: GameText,
         available: GameText,
+        next_upgrade: GameText,
+        expand: Action,
         primary: GameText,
         slots: GameText,
         accepted: Box<[CultureRow]>,
@@ -210,6 +250,9 @@ values! {
         mechanics: Box<[Mechanic]>,
     }
     progress_percent: i32,
+    type_frame: i32,
+    authority_enabled: bool,
+    revolution: Revolution,
     rank: i32,
     assimilation: bool,
     zeal: bool,
@@ -253,7 +296,11 @@ fn lines(parts: &[&[u8]]) -> GResult<GameText> {
 impl Action {
     fn new(enabled: bool, tooltip: impl Into<Tip>, command: Command) -> Self {
         let Tip { main: tooltip, delayed } = tooltip.into();
-        Self { enabled, tooltip, delayed, command }
+        Self { enabled, tooltip, delayed, command, confirm: None }
+    }
+    fn confirmed(mut self, title: GameText, body: GameText) -> Self {
+        self.confirm = Some(ConfirmPrompt { title, body });
+        self
     }
 }
 fn action(enabled: bool, tooltip: impl Into<Tip>, written: String) -> GResult<Action> {

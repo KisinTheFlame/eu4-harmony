@@ -7,6 +7,7 @@ pub(super) struct TrackedBusTicket {
     pub(super) event_claim: Option<native_commands::EventClaim>,
     pub(super) group: Option<std::sync::Arc<Mutex<TicketOutcome>>>,
     pub(super) mission_cancel: Option<(Tag, MapUnitId, ArmyMissionKind)>,
+    pub(super) control_after: Option<native_commands::CommandTicket>,
 }
 pub(super) static TRACKED_TICKETS: LazyLock<Mutex<HashMap<native_commands::CommandTicket, TrackedBusTicket>>> = LazyLock::new(Mutex::default);
 
@@ -37,7 +38,7 @@ pub(super) fn log_order(ticket: Ticket, status: &str, postponements: u32, trace:
 
 impl TrackedBusTicket {
     pub(super) fn new(bus_ticket: Ticket) -> Self {
-        Self { bus_ticket, group: None, reported_postponements: 0, event_claim: None, mission_cancel: None }
+        Self { bus_ticket, group: None, reported_postponements: 0, event_claim: None, mission_cancel: None, control_after: None }
     }
 
     // Dropping a ticket also releases an unanswered question on revocation,
@@ -189,10 +190,16 @@ pub(super) fn post_command(
     batch: &mut MovementBatch,
 ) -> Option<CommandResult> {
     use native_commands::NativeCommand;
-    let session = game::command_session(m, ctx).ok()?;
+    let session = if on_sim() || super::super::on_sim_work() {
+        let pair = current_sp_session().filter(|pair| pair.world == ctx.world.addr())?;
+        GameSession::from_addr(pair.session)?
+    } else {
+        game::command_session(m, ctx).ok()?
+    };
     let player = ctx.player.seen_as();
     let valid = |actor: Tag| actor == player && actor.normal();
     let mut cancellation = None;
+    let mut control_colony = None;
     let native = match command {
         OrderedCommand::AiPreferences { actor, preferences } if valid(actor) => NativeCommand::ai_preferences(m, actor, &preferences).ok()?,
         OrderedCommand::ChangeSpeed(direction) => {
@@ -285,7 +292,16 @@ pub(super) fn post_command(
                     DialogCommandBuild::Post(native) => native,
                 }
             } else {
-                command.build(m, ctx, session, actor)?
+                let native = command.build(m, ctx, session, actor)?;
+                if let domain::DomainCommand::Foreign(foreign) = &command {
+                    if let Some(colony) = foreign.play_as() {
+                        if TRACKED_TICKETS.lock().unwrap().len() + 2 > native_commands::MAX_TRACKED_TICKETS {
+                            return None;
+                        }
+                        control_colony = Some(NativeCommand::control_colony(m, session, colony).ok()?);
+                    }
+                }
+                native
             }
         }
         OrderedCommand::Written { actor, written } if actor.is_none_or(|a| a == player) => {
@@ -295,6 +311,19 @@ pub(super) fn post_command(
     };
     match native_commands::post_session_command(m, session, native).ok()? {
         native_commands::CommandSubmission::Posted(ticket) => {
+            // Only post the controller command after the session admits release.
+            if let Some(control) = control_colony {
+                let group = std::sync::Arc::new(Mutex::new(TicketOutcome::Executed));
+                tracked.group = Some(group.clone());
+                if let Ok(native_commands::CommandSubmission::Posted(controller)) = native_commands::post_session_command(m, session, control) {
+                    let mut next = TrackedBusTicket::new(tracked.bus_ticket);
+                    next.group = Some(group);
+                    next.control_after = Some(ticket);
+                    TRACKED_TICKETS.lock().unwrap().insert(controller, next);
+                } else {
+                    *group.lock().unwrap() = TicketOutcome::Rejected;
+                }
+            }
             if let Some((_, _, kind)) = cancellation {
                 writeback::queue_hide(kind);
             }

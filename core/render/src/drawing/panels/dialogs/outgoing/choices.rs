@@ -13,8 +13,7 @@ mid_hook! {LABEL(ctx)->Native=READ_LABEL,Hide=HIDE_EDIT=>{
 const GIFT: usize = 0xeeb2d0;
 const CARDINAL: usize = 0xeea7d0;
 const INSULT: usize = 0xee9660;
-const DETAIL_TOGGLE: usize = 0x120;
-const CHOICE_FRAME: usize = 0x100;
+use eu4_harmony_core_native::objects::{gui::checkbox, GuiWindow};
 
 pub(super) fn special(m: &Memory, accept: usize) -> bool {
     accept == m.at(INVITE) || accept == m.at(GIFT) || accept == m.at(CARDINAL) || accept == m.at(INSULT)
@@ -75,11 +74,11 @@ pub(super) fn draw(page: &Page, host: HostWindowId, pass: &WidgetPass, v: Option
         }
     };
     let m = pass.m;
-    let at = eu4_harmony_core_native::game_string::with_string(m, name, |s| m.call(m.vslot(host.addr(), DETAIL_TOGGLE)?, &[host.addr(), s]))?;
+    let at = eu4_harmony_core_native::game_string::with_string(m, name, |s| m.call(m.vslot(host.addr(), GuiWindow::FIND_CHECKBOX)?, &[host.addr(), s]))?;
     if at != 0 {
         pass.check()?;
         let frame = if checked { 1i32 } else { 2i32 };
-        if m.i32(at + CHOICE_FRAME)? != frame {
+        if m.i32(at + checkbox::FRAME)? != frame {
             pass.set(at, eu4_harmony_core_native::objects::GuiElement::FRAME, &[at, frame as usize])?;
         }
     }
@@ -129,7 +128,6 @@ replace_hook! {WORDS(ctx)=>{
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0xeea82b, "ff 90 20 01 00 00 83 b8 00 01 00 00 01", "confirmation checkbox and frame").uses(&[DETAIL_TOGGLE, CHOICE_FRAME]),
         Point::replace_hook(INVITE, "48 89 5c 24 08 57 48 83 ec 40 48 8b f9 48 8b 81 c0 01 00 00", "confirm federation", &INVITE_SEND),
         Point::mid_hook(0xef17a5, "48 8d 15 1c be e4 00", "project existing federation name", &LABEL).uses(&[NAME_TEXT]),
         Point::keep(READ_LABEL, "ff 90 98 00 00 00", "find federation label"),

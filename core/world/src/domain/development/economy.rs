@@ -148,5 +148,5 @@ pub(super) fn reduce_inflation(m: &Memory, c: Country, actor: Tag) -> GResult<Of
     if delayed.last() == Some(&b'\n') {
         delayed.pop();
     }
-    Ok(Offer { enabled, tooltip, delayed: text(delayed)?, command: Command::ReduceInflation })
+    Ok(Offer { confirm: None, enabled, tooltip, delayed: text(delayed)?, command: Command::ReduceInflation })
 }

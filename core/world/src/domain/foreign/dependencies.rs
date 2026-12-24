@@ -2,7 +2,7 @@ use super::{countries::name, len, rows, subjects::*, text, Choice, Command, Game
 use crate::{
     commands::movement,
     country,
-    domain::{CheckedCall, MapUnitKind, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE},
+    domain::{CheckedCall, ConfirmPrompt, MapUnitKind, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE},
     modifiers, Country, Ctx, GResult, Tag,
 };
 use eu4_harmony_core_native::{
@@ -29,8 +29,11 @@ const MAKE: GameFunction<4> = GameFunction::at(0xaf3860);
 const DESTROY: GameFunction<2> = GameFunction::at(0xa7180);
 const CLASS: usize = 0x1c3a650;
 const SIZE: usize = 0xa0;
+const CONQUEST_OF_PARADISE: usize = 0x233ff60;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xf667e2, "80 3d 77 97 3d 01 00 74 0d 80 3d e4 96 3d 01 00", "Conquest of Paradise allows playing a released colony")
+            .uses(&[CONQUEST_OF_PARADISE, crate::domain::development::DLC_DISABLED]),
         Point::keep(0xaf38cd, "c7 43 68 ff ff ff ff", "interaction command index").uses(&[COMMAND_INDEX]),
         INCOME.point(),
         TARIFF_INCOME.point(),
@@ -90,7 +93,39 @@ pub struct Subject {
     pub liberty: i32,
     pub breakdown: GameText,
     pub troops: usize,
-    pub release: Option<Choice>,
+    pub release: Option<Colony>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Colony {
+    pub tooltip: GameText,
+    pub confirm: Option<ConfirmPrompt>,
+    pub can_play: bool,
+}
+
+pub(super) fn can_play(m: &Memory) -> GResult<bool> {
+    Ok(m.u8(m.at(CONQUEST_OF_PARADISE))? != 0 && m.u8(m.at(crate::domain::development::DLC_DISABLED))? == 0)
+}
+
+fn liberation(m: &Memory, ctx: &Ctx, colony: Country) -> GResult<ConfirmPrompt> {
+    let map = crate::province_array(m, ctx.world)?;
+    let owned = colony.owned(m)?;
+    let count = eu4_harmony_core_native::containers::bounded(colony.owned_count(m)?, map.count)?;
+    let mut list = Vec::new();
+    // The game prefixes the first province with a space and follows the country's own order.
+    for index in 0..count {
+        let p = map.get(m.u32(owned + index * 4)? as usize).ok_or_else(|| "missing colonial province".to_string())?;
+        let g = p.geometry(m)?.ok_or_else(|| "missing colonial province name".to_string())?;
+        list.extend_from_slice(if list.is_empty() { b" " } else { b", " });
+        list.extend(game_string::read(m, g.addr() + eu4_harmony_core_native::objects::ProvinceGeometry::NAME)?);
+        if list.len() > crate::economy::MAX_GAME_TEXT_BYTES {
+            return Err("colony province list too long".to_string().into());
+        }
+    }
+    Ok(ConfirmPrompt {
+        title: text(game_string::localized(m, c"LIBERATE_COLONY".as_ptr() as usize)?)?,
+        body: text(game_string::localized_with(m, c"LIBERATE_COLONY_DESC".as_ptr() as usize, &[(c"COUNTRY", name(m, colony)?.as_bytes()), (c"LIST", &list)])?)?,
+    })
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvinceChoice {
@@ -121,7 +156,7 @@ impl Subjects {
                     + len(&s.tariff_label)
                     + len(&s.liberty_label)
                     + len(&s.breakdown)
-                    + s.release.as_ref().map_or(0, Choice::bytes)
+                    + s.release.as_ref().map_or(0, |choice| len(&choice.tooltip) + choice.confirm.as_ref().map_or(0, ConfirmPrompt::bytes))
             })
             + rows(&self.interactions, |i| len(&i.name) + i.choice.bytes() + i.provinces.as_ref().map_or(0, |p| rows(p, |e| len(&e.name) + e.choice.bytes())))
             + rows(&self.tribute, Choice::bytes)
@@ -240,9 +275,10 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option
         let Some(kind) = SubjectType::from_addr(functions::SUBJECT_TYPE.call(m, [c.addr()])?) else { continue };
         let release = if m.u8(kind.addr() + CAN_RELEASE_AND_PLAY)? != 0 {
             let (may, tip) = game_string::written(m, |out| MAY_RELEASE.call(m, [ctx.country.addr(), out]))?;
-            Some(Choice {
+            Some(Colony {
                 tooltip: if may as u8 != 0 { text(game_string::localized(m, c"SUBJECT_RELEASE_COLONY".as_ptr() as usize)?)? } else { text(tip)? },
-                command: if may as u8 != 0 { Some(Command::subject(ctx.player, tag, release_command(m, ctx, tag)?)?) } else { None },
+                confirm: if may as u8 != 0 { Some(liberation(m, ctx, c)?) } else { None },
+                can_play: can_play(m)?,
             })
         } else {
             None

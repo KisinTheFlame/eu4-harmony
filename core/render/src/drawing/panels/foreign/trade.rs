@@ -1,5 +1,6 @@
 use super::{panels::widgets::FrameTarget, Local, Paint, Row, Sort};
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::GuiElement;
 use eu4_harmony_core_world::domain::foreign::Trade;
 
 pub(super) const LEFT_CLICKS: usize = 0x168;
@@ -34,9 +35,6 @@ impl Paint<'_> {
         }
         if let Some(icon) = self.widgets.icon(root, c"trade_income_from_trade_pie")? {
             self.tip_full(icon.0, &tips.pie.main, &tips.pie.delayed);
-        }
-        if let Some(home) = t.nodes.iter().find(|n| n.home) {
-            self.label(root, c"trade_node_label", home.name.as_bytes())?;
         }
         if let Some(button) = self.widgets.button(root, c"promote_mercantilism")? {
             self.order(button, &t.promote)?;
@@ -87,8 +85,10 @@ impl Paint<'_> {
             if let Some(button) = self.widgets.button(w, c"shield")? {
                 if let Some(tag) = n.leader {
                     self.widgets.country_shield(self.idler, button, tag, true)?;
+                    self.widgets.set(button.0, GuiElement::INDEX, &[button.0, tag.index() as usize])?;
                     self.tip(button.0, &n.leader_tip);
                 } else {
+                    self.widgets.set(button.0, GuiElement::INDEX, &[button.0, 0])?;
                     self.widgets.scripted(button.0, false)?;
                 }
             }

@@ -65,6 +65,7 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
         name: GameText::from_bytes(name).unwrap(),
         whole,
         status,
+        demote_frame: 1,
         dev: GameText::empty(),
         name_tip: data::Tip::default(),
         dev_tip: data::Tip::default(),
@@ -101,6 +102,14 @@ fn changing_subject_replaces_an_open_picker_and_repeating_closes_it() {
 #[test]
 fn native_culture_strip_has_three_frames_and_hides_unrelated_cultures() {
     assert_eq!([3, 2, 1, 0].map(pages::culture_frame), [Some(1), Some(2), Some(3), None]);
+}
+
+#[test]
+fn reform_templates_follow_the_capacity_of_the_loaded_interface() {
+    for (count, width, expected) in [(0, 4, 1), (4, 4, 1), (5, 4, 2), (8, 4, 2), (9, 4, 3), (8, 3, 3), (8, 8, 1)] {
+        let name = pages::reform_template(count, width).unwrap();
+        assert_eq!(name.as_bytes(), format!("gov_view_reform_level_entry_{expected}").as_bytes());
+    }
 }
 
 #[test]

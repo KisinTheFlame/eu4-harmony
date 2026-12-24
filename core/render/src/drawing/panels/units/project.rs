@@ -128,7 +128,11 @@ impl<'a> Paint<'a> {
         self.tip_pair(button.0, &choice.help, &choice.delayed);
         self.w.enabled(button, choice.enabled)?;
         if let Some(cmd) = &choice.command {
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Order(self.actor, cmd.clone()));
+            let intent = match &choice.confirm {
+                Some(prompt) => Intent::Prompt(self.actor, cmd.clone(), prompt.clone()),
+                None => Intent::Order(self.actor, cmd.clone()),
+            };
+            self.wanted.insert(DisplayedObjectId::from_addr(button.0), intent);
         }
         Ok(())
     }
@@ -303,15 +307,7 @@ impl<'a> Paint<'a> {
             }
             self.action(root, name, &c.choices, action)?;
         }
-        self.action(root, c"disbandbutton", &c.choices, Action::Disband)?;
-        if let Some(button) = self.w.button(root, c"disbandbutton")? {
-            if self.selection.confirmed == Some(c.id.id) {
-                self.tip(button.0, &c.disband_prompt);
-            } else if c.choices.iter().any(|v| v.action == Action::Disband && v.enabled) {
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Confirm(c.id.id)));
-            }
-        }
-        Ok(())
+        self.action(root, c"disbandbutton", &c.choices, Action::Disband)
     }
 
     fn single(&mut self, root: usize, host: &mut Host, c: &Card) -> Result<()> {
@@ -380,9 +376,6 @@ impl<'a> Paint<'a> {
                 self.w.visible(button.0, c.choices.iter().any(|a| a.action == action))?;
             }
             self.action(root, name, &c.choices, action)?;
-        }
-        if self.selection.upgrading != Some(c.id.id) && c.choices.iter().any(|v| v.action == Action::Upgrade && v.enabled) {
-            self.local(root, c"upgrade_fleet_button", Local::Upgrade(c.id.id))?;
         }
         for (key, action) in [
             (c"army_drill_button_glow", Action::Drill),

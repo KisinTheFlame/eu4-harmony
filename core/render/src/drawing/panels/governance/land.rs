@@ -1,7 +1,7 @@
 use super::{pages::field, *};
 
 impl View<'_> {
-    fn effects(&mut self, root: usize, prefix: &str, values: &[GameText], tip: &data::Tip, icons: bool) -> Result<()> {
+    fn effects(&mut self, root: usize, prefix: &str, values: &[data::EstateEffect], tip: &data::Tip, icons: bool) -> Result<()> {
         // All visible modifiers in a row share the whole set's tooltip.
         for i in 1..=99 {
             let desc = field(&format!("{prefix}modifier_desc_{i}"))?;
@@ -15,15 +15,17 @@ impl View<'_> {
             if let Some(label) = label {
                 self.widgets.visible(label.0, value.is_some())?;
                 if let Some(t) = value {
-                    self.widgets.text(label, t.as_bytes())?;
+                    self.widgets.text(label, t.text.as_bytes())?;
                     self.tip_pair(label.0, tip);
                 }
             }
             if let Some(icon) = icon {
-                let visible = icons && value.is_some();
-                self.widgets.visible(icon.0, visible)?;
-                if visible {
+                if let Some(effect) = value.filter(|_| icons) {
+                    panels::development::icons::texture(&self.widgets, icon.0, effect.texture.as_bytes())?;
+                    self.widgets.scripted(icon.0, true)?;
                     self.tip_pair(icon.0, tip);
+                } else {
+                    self.widgets.scripted(icon.0, false)?;
                 }
             }
         }

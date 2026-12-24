@@ -64,33 +64,38 @@ fn nested_list_storage_includes_text_and_the_written_command_once() {
 
 #[test]
 fn court_storage_counts_optional_people_and_native_text_bytes() {
-    let action = Action { enabled: true, tooltip: text([0xa3]).unwrap(), delayed: text("why").unwrap(), command: Command::Focus { before: 3, after: 1 } };
+    let action =
+        Action { enabled: true, tooltip: text([0xa3]).unwrap(), delayed: text("why").unwrap(), command: Command::Focus { before: 3, after: 1 }, confirm: None };
     let person = Person {
         name: text("Ana").unwrap(),
         age: text("30").unwrap(),
         skills: std::array::from_fn(|_| text("4").unwrap()),
         claim: GameText::empty(),
-        traits: Box::new([text("just").unwrap().into()]),
+        traits: Box::new([court::Personality { tip: text("just").unwrap().into(), texture: text("image").unwrap(), progress: None }]),
+        female: true,
         skill_tips: Default::default(),
     };
     let snapshot = Snapshot::Court(Box::new(Court {
         family: [Some(person), None, None],
         succession: std::array::from_fn(|_| action.clone()),
-        confirm: text("OK").unwrap(),
+        extend: Some(action.clone().confirmed(text("Title").unwrap(), text("Body").unwrap())),
+        no_advisor: GameText::empty(),
+        absent: Default::default(),
+        election: GameText::empty(),
         current_focus: 3,
         purchase: GameText::empty(),
         family_tips: Default::default(),
         seats: std::array::from_fn(|_| Seat::empty()),
         focus: std::array::from_fn(|_| action.clone()),
         advisors: Box::new([]),
-        power: std::array::from_fn(|_| GameText::empty()),
     }));
-    assert_eq!(snapshot.variable_bytes(), size_of::<Court>() + size_of::<Tip>() + 3 + 2 + 3 + 4 + 6 * 4 + 2);
+    assert_eq!(snapshot.variable_bytes(), size_of::<Court>() + size_of::<court::Personality>() + 3 + 2 + 3 + 4 + 5 + 7 * 4 + 5 + 4);
 }
 
 #[test]
 fn country_index_and_tag_have_different_native_writers() {
     assert_eq!(RoyalAction::Abdicate.written(FRA), "abdicate_command={ country=7 }");
+    assert_eq!(RoyalAction::Extend.written(FRA), "extend_regency={ country=7 }");
     assert_eq!(RoyalAction::Disinherit.written(FRA), "disinherit_command={ country=7 }");
     assert_eq!(RoyalAction::Introduce.written(FRA), r#"assign_heir={ members={ dummy="FRA" } }"#);
     assert_eq!(focus::written(FRA.letters(), focus::NONE), r#"set_national_focus_command={ country="FRA" power=3 }"#);

@@ -2,7 +2,6 @@
 //! and publish values and orders with the exact same province identity.
 mod actions;
 pub(super) use actions::DEVELOP;
-mod charter;
 mod civic;
 pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
@@ -14,13 +13,14 @@ pub(super) use details::ENACT;
 mod geography;
 pub use geography::trade_modifier_images;
 mod hover;
+mod prompts;
 mod reads;
 pub(super) use reads::{region_name, unrest};
 mod state;
 pub(super) use state::PRICE;
 mod trade;
 
-use super::{foreign::merchants, ProvinceId, Tip};
+use super::{foreign::merchants, ConfirmPrompt, ProvinceId, Tip};
 use crate::{
     commands::{write, Block, NativeCommand},
     economy::GameText,
@@ -47,7 +47,6 @@ pub enum View {
 pub struct Query {
     pub view: View,
     pub detail: Detail,
-    pub charter: Option<i32>,
     position: u32,
     selection: u64,
 }
@@ -64,7 +63,7 @@ const TRADE_COMPANY_NODE: usize = 0x130;
 static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 impl Query {
     pub fn selected(view: View, reference: usize) -> Option<Self> {
-        (reference != 0).then(|| Self { view, detail: Detail::Main, charter: None, position: reference as u32, selection: KEYS.hash_one(reference) })
+        (reference != 0).then(|| Self { view, detail: Detail::Main, position: reference as u32, selection: KEYS.hash_one(reference) })
     }
     // A combat can end between the GUI selection and this read. Only
     // the simulation's live provinces can supply a siege to inspect.
@@ -123,7 +122,6 @@ pub enum Field {
     BuildNavy,
     BasePrice,
     Faction,
-    CharterTitle,
     TransferTitle,
     Produced,
     Garrison,
@@ -200,7 +198,6 @@ pub enum Action {
     HandOver(Tag),
     Mothball(bool),
     Company(bool),
-    Charter(i32),
     Empire(bool),
     Seat(bool),
     Expand,
@@ -220,6 +217,7 @@ pub enum Action {
     Destroy(i32),
     Cancel(i32, i32),
     Upgrade(u32, u8),
+    Move(u32, u8),
     Enact(Option<u32>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,13 +235,11 @@ pub struct Command {
 enum Order {
     Cancel(GameText),
     Written(GameText),
-    Charter,
 }
 impl Order {
     fn bytes(&self) -> usize {
         match self {
             Self::Written(s) | Self::Cancel(s) => s.byte_len(),
-            Self::Charter => 0,
         }
     }
 }
@@ -253,6 +249,7 @@ pub struct Choice {
     pub tip: GameText,
     pub delayed: GameText,
     pub command: Option<Command>,
+    pub confirm: Option<ConfirmPrompt>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CultureRow {
@@ -427,15 +424,14 @@ impl Page {
         self.choice_pair(action, tip, [], written)
     }
     fn choice_pair(&mut self, action: Action, main: impl AsRef<[u8]>, delayed: impl AsRef<[u8]>, written: Option<String>) -> GResult<()> {
+        self.offer(action, Tip::new(text(main)?, text(delayed)?), written, None)
+    }
+    fn offer(&mut self, action: Action, tip: Tip, written: Option<String>, confirm: Option<ConfirmPrompt>) -> GResult<()> {
+        let needs_dialog = matches!(action, Action::Convert(_) | Action::Destroy(_) | Action::Cancel(..) | Action::Upgrade(..) | Action::Move(..));
+        if (needs_dialog && written.is_some()) != confirm.is_some() {
+            return Err("province dialog does not match its order".to_string().into());
+        }
         let order = written.map(|s| text(s).map(Order::Written)).transpose()?;
-        self.bind_pair(action, Tip::new(text(main)?, text(delayed)?), order);
-        Ok(())
-    }
-    fn bind(&mut self, action: Action, tip: impl AsRef<[u8]>, order: Option<Order>) -> GResult<()> {
-        self.bind_pair(action, text(tip)?.into(), order);
-        Ok(())
-    }
-    fn bind_pair(&mut self, action: Action, tip: Tip, order: Option<Order>) {
         let command = order.map(|order| Command {
             query: self.query,
             actor: self.actor,
@@ -446,7 +442,8 @@ impl Page {
             action,
             order,
         });
-        self.choices.push(Choice { action, tip: tip.main, delayed: tip.delayed, command });
+        self.choices.push(Choice { action, tip: tip.main, delayed: tip.delayed, command, confirm });
+        Ok(())
     }
     fn bytes(&self) -> usize {
         self.slots.capacity() * size_of::<BuildingSlot>()
@@ -472,7 +469,16 @@ impl Page {
             + self.values.capacity() * size_of::<(Field, GameText)>()
             + self.values.iter().map(|(_, t)| t.byte_len()).sum::<usize>()
             + self.choices.capacity() * size_of::<Choice>()
-            + self.choices.iter().map(|c| c.tip.byte_len() + c.delayed.byte_len() + c.command.as_ref().map_or(0, |x| x.order.bytes())).sum::<usize>()
+            + self
+                .choices
+                .iter()
+                .map(|c| {
+                    c.tip.byte_len()
+                        + c.delayed.byte_len()
+                        + c.confirm.as_ref().map_or(0, ConfirmPrompt::bytes)
+                        + c.command.as_ref().map_or(0, |x| x.order.bytes())
+                })
+                .sum::<usize>()
             + self.countries.capacity() * size_of::<CountryRow>()
             + self.countries.iter().map(|r| r.name.byte_len()).sum::<usize>()
     }
@@ -497,7 +503,7 @@ impl Snapshot {
 pub fn points() -> Vec<Point> {
     [
         vec![Point::keep(0x13d1323, "38 98 30 01 00 00", "trade company node").uses(&[TRADE_COMPANY_NODE])],
-        charter::points(),
+        prompts::points(),
         hover::points(),
         state::points(),
         actions::points(),
@@ -584,7 +590,6 @@ fn capture(m: &Memory, world: &World, query: &Query, admitted: Option<ProvinceId
             actions::province(m, &ctx, p, &mut page)?;
             civic::capture(m, &ctx, p, &mut page)?;
             details::capture(m, &ctx, p, &mut page)?;
-            charter::capture(m, &ctx, &mut page)?;
             construction::capture(m, p, &mut page)?
         }
     }
@@ -619,16 +624,6 @@ pub fn build_command<'m>(m: &'m Memory, world: &World, _session: GameSession, ac
     match &command.order {
         Order::Cancel(_) => None,
         Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
-        Order::Charter => {
-            let ctx = Ctx {
-                country: crate::country(m, world, page.actor).ok()?,
-                player: page.actor,
-                world: world.world,
-                countries: world.countries,
-                date: world.date,
-            };
-            NativeCommand::from_written(m, &charter::make(m, &ctx, &page).ok()??).ok()
-        }
     }
 }
 
@@ -703,6 +698,21 @@ mod tests {
         let last = Query::selected(View::Province, first + 49999 * Province::SIZE).unwrap();
         assert_eq!(last.slot(first, 50000, Province::SIZE), Some(49999));
         assert_eq!(last.slot(first, usize::MAX, Province::SIZE), None);
+    }
+    #[test]
+    fn province_orders_requiring_a_dialog_cannot_be_published_for_immediate_execution() {
+        let mut page = Page::new(selection(), Tag(1), ProvinceId::new(1).unwrap(), Tag(1), Tag(1));
+        for action in [Action::Convert(2), Action::Cancel(3, 47), Action::Destroy(3), Action::Upgrade(4, 2), Action::Move(4, 2)] {
+            assert!(page.choice(action, [], Some("order".into())).is_err());
+            page.choice(action, [], None).unwrap();
+            assert!(page.choices.last().unwrap().command.is_none());
+            let dialog = ConfirmPrompt { title: text("title").unwrap(), body: text("body").unwrap() };
+            page.offer(action, Tip::default(), Some("order".into()), Some(dialog.clone())).unwrap();
+            let choice = page.choices.last().unwrap();
+            assert_eq!(choice.confirm.as_ref(), Some(&dialog));
+            assert_eq!(choice.command.as_ref().unwrap().action, action);
+        }
+        assert_eq!(page.bytes(), page.choices.capacity() * size_of::<Choice>() + 5 * (5 + 4 + 5));
     }
     #[test]
     fn delayed_only_help_survives_without_a_command() {

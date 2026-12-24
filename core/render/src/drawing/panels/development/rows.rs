@@ -4,7 +4,7 @@ use super::super::lists::{self, ManagedList};
 use super::{game_string, Point, Result, WidgetPass};
 use eu4_harmony_core_native::objects::{
     gui::{classes, overlapping},
-    list, GuiListBox, GuiListEntry, GuiManager,
+    list, GuiElement, GuiListBox, GuiListEntry, GuiManager,
 };
 use std::{collections::BTreeMap, ffi::CStr};
 
@@ -125,14 +125,62 @@ impl Rows {
     }
 }
 
-// A new holder does not yet have its final sprite size when ADD runs.
+// ADD precedes sprite assignment. SHOW lays the entries out again and
+// opens the newly added children. Keep clipped boxes hidden.
 pub(super) fn format_box(w: &WidgetPass, root: usize, name: &CStr) -> Result<()> {
     let list = w.overlapping_box(root, name)?;
-    w.set(list, overlapping::FORMAT, &[list])
+    if list != 0 && w.m.u8(list + GuiElement::VISIBLE)? != 0 {
+        w.visible(list, true)
+    } else {
+        w.set(list, overlapping::FORMAT, &[list])
+    }
 }
 
 pub(super) fn available(w: &WidgetPass, name: &[u8]) -> Result<bool> {
+    Ok(template(w, name)? != 0)
+}
+
+pub(in crate::drawing::panels) fn template(w: &WidgetPass, name: &[u8]) -> Result<usize> {
     let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?.addr();
     let templates = manager + TEMPLATES;
-    game_string::with_string(w.m, name, |key| Ok(w.call(templates, FIND_TEMPLATE, &[templates, key])? != 0))
+    game_string::with_string(w.m, name, |key| w.call(templates, FIND_TEMPLATE, &[templates, key]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_visible_box_opens_its_new_entries() {
+        use eu4_harmony_core_native::{
+            objects::GuiWindow,
+            test_image::{Image, Object},
+        };
+
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            root + 8
+        }
+        extern "C" fn show(list: usize) -> usize {
+            unsafe { *((list + 8) as *mut u8) = 1 };
+            0
+        }
+        extern "C" fn layout(list: usize) -> usize {
+            unsafe { *((list + 8) as *mut u8) = 2 };
+            0
+        }
+
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .u64(classes::OVERLAPPING_BOX + GuiElement::SHOW, show as *const () as u64)
+            .u64(classes::OVERLAPPING_BOX + overlapping::FORMAT, layout as *const () as u64);
+        let root = Object::new(0x100)
+            .points_to(0, Object::new(0x100).u64(GuiWindow::FIND_OVERLAPPING_BOX, find as *const () as u64))
+            .u64(8, m.at(classes::OVERLAPPING_BOX) as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        for (visible, expected) in [(0, 2), (1, 1), (0, 2)] {
+            root.set(8 + GuiElement::VISIBLE, &[visible]);
+            format_box(&pass, root.at(), c"tech_researchitems").unwrap();
+            assert_eq!(m.u8(root.at() + 16).unwrap(), expected);
+        }
+    }
 }

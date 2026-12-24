@@ -5,6 +5,7 @@ pub(super) use capture::populate_build;
 use capture::*;
 
 mod commands;
+mod controller;
 pub(super) mod selection;
 pub(super) use selection::with_scoped_native_selection;
 mod writeback;
@@ -629,6 +630,7 @@ pub(super) fn expected_session_id() -> SessionId {
 }
 
 pub(super) fn sync_session(m: &Memory, idler: usize) -> bool {
+    controller::sample(m, idler);
     let id = expected_session_id();
     if WORLD_EXECUTOR.bootstrap_needed(idler, id) {
         super::alerts::seed(m, idler);
@@ -843,6 +845,7 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(selection::points());
     points.extend(writeback::points());
     points.extend(confirmation::points());
+    points.extend(controller::points());
     points
 }
 

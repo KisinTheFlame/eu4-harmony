@@ -10,7 +10,7 @@ use crate::{
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{Institution as NativeInstitution, RouteOptions},
+    objects::{Institution as NativeInstitution, ProvinceGeometry, RouteOptions},
     points::{GameFunction, Point},
 };
 use std::mem::offset_of;
@@ -79,12 +79,16 @@ pub(in crate::domain) fn scaled_sources(m: &Memory, values: usize, modifier: usi
 }
 
 pub(super) fn sources(m: &Memory, values: usize, modifier: usize) -> GResult<GameText> {
-    scaled_sources(m, values, modifier, false)
+    let description = scaled_sources(m, values, modifier, false)?;
+    without_final_newline(description.as_bytes())
 }
 
-fn tab(m: &Memory, it: NativeInstitution, name: &GameText, embraced: bool) -> GResult<GameText> {
-    let bonus = describe(m, it.addr() + BONUS, Tag(RouteOptions::NO_TAG))?;
-    let description = if embraced { text(bonus)? } else { format_text(m, c"INSTI_PROVIDES", &[(c"BONUS", &bonus)])? };
+fn without_final_newline(value: &[u8]) -> GResult<GameText> {
+    text(value.strip_suffix(b"\n").unwrap_or(value))
+}
+
+fn tab(m: &Memory, bonus: &GameText, name: &GameText, embraced: bool) -> GResult<GameText> {
+    let description = if embraced { bonus.clone() } else { format_text(m, c"INSTI_PROVIDES", &[(c"BONUS", bonus.as_bytes())])? };
     text([b"\xa7Y", name.as_bytes(), b"\xa7!\n", description.as_bytes()].concat())
 }
 
@@ -99,7 +103,7 @@ fn development(m: &Memory, c: Country, it: NativeInstitution) -> GResult<Progres
         SHARE.call(m, [c.addr(), std::ptr::from_mut(&mut fraction) as usize, it.addr(), out])?;
         Ok(())
     })?;
-    Ok(Progress { fraction, tooltip: Tip::new(text(main)?, text(delayed)?) })
+    Ok(Progress { fraction, tooltip: Tip::new(text(main)?, without_final_newline(&delayed)?) })
 }
 
 pub(super) fn capture(
@@ -108,7 +112,7 @@ pub(super) fn capture(
     it: NativeInstitution,
     appeared: bool,
     origin: Option<ProvinceId>,
-    origin_name: GameText,
+    map: crate::ProvinceArray,
 ) -> GResult<Institution> {
     let index = it.index(m)?;
     let key = it.key().key(m)?;
@@ -117,20 +121,41 @@ pub(super) fn capture(
     let sprite = text(format!("GFX_institution_tab_{key}"))?;
     let day = c.embraced().get(m, index as usize, MOST)?.unwrap_or_default();
     let embraced = day != 0;
-    let tab_tip = tab(m, it, &name, embraced)?;
-    let when = loc(m, if embraced { "EMBRACED" } else { "WHEN_EMBRACED" })?;
-    let date = if embraced { crate::domain::date_text(m, day)? } else { GameText::empty() };
+    let bonus = text(describe(m, it.addr() + BONUS, Tag(RouteOptions::NO_TAG))?)?;
+    let tab_tip = tab(m, &bonus, &name, embraced)?;
+    let when = if embraced {
+        text([b"\xa7Y", loc(m, "EMBRACED")?.as_bytes(), b"\xa7!:"].concat())?
+    } else {
+        text([loc(m, "WHEN_EMBRACED")?.as_bytes(), b":"].concat())?
+    };
+    let mut origin_discovered = false;
+    let mut origin_tip = GameText::empty();
+    let origin_name = if let Some(id) = origin {
+        let province = map.get(id.get() as usize).ok_or_else(|| "invalid institution origin".to_string())?;
+        let geometry = province.geometry(m)?.ok_or_else(|| "missing institution origin geometry".to_string())?;
+        let province_name = game_string::read(m, geometry.addr() + ProvinceGeometry::NAME)?;
+        let viewer = c.tag(m)?;
+        origin_discovered = !viewer.normal() || crate::domain::discovered(m, province, viewer)?;
+        if !origin_discovered {
+            origin_tip = format_text(m, c"X_NOT_DISCOVERED_YET", &[(c"X", &province_name)])?;
+        }
+        format_text(m, c"ORIGIN_PROVINCE", &[(c"NAME", &province_name)])?
+    } else {
+        loc(m, &format!("{key}_date"))?
+    };
     let Progress { fraction, tooltip: share_tip } = development(m, c, it)?;
     let progress = (fraction.saturating_add(5) / 10).clamp(0, 100);
-    let share = text(format!("{:.1}%", f64::from(fraction) / 10.))?;
-    let cost = if embraced || !appeared {
+    // The cost label tests eligibility without the treasury requirement.
+    // The button below checks that the country can also pay.
+    let cost = if embraced || CAN_EMBRACE.call(m, [c.addr(), it.addr(), 0, 0])? as u8 == 0 {
         GameText::empty()
     } else {
         let mut amount = 0i32;
         COST.call(m, [c.addr(), std::ptr::from_mut(&mut amount) as usize, it.addr(), 0])?;
-        text(format!("{:.2}", f64::from(amount) / 1000.))?
+        let value = super::economy::decimal(m, amount, 2)?;
+        text([value.as_slice(), b" \xa4"].concat())?
     };
-    let mut embrace = Offer { enabled: false, command: Command::Embrace(index), tooltip: GameText::empty(), delayed: GameText::empty() };
+    let mut embrace = Offer { enabled: false, command: Command::Embrace(index), tooltip: GameText::empty(), delayed: GameText::empty(), confirm: None };
     if !embraced {
         // The check itself explains why an institution has yet to appear.
         let (allowed, reasons) = game_string::written(m, |out| CAN_EMBRACE.call(m, [c.addr(), it.addr(), out, 1]))?;
@@ -138,7 +163,25 @@ pub(super) fn capture(
         embrace.tooltip = text(reasons)?;
         embrace.delayed = effect_tip(m, c.tag(m)?, it.addr() + EMBRACED_EFFECT, c"INSTI_EMBRACED_EFFECT")?;
     }
-    Ok(Institution { origin, origin_name, when, date, sprite, index, name, desc, tab_tip, appeared, embraced, progress, share, share_tip, cost, embrace })
+    Ok(Institution {
+        origin,
+        origin_name,
+        origin_discovered,
+        origin_tip,
+        when,
+        bonus,
+        sprite,
+        index,
+        name,
+        desc,
+        tab_tip,
+        appeared,
+        embraced,
+        progress,
+        share_tip,
+        cost,
+        embrace,
+    })
 }
 
 #[cfg(test)]
@@ -156,7 +199,7 @@ mod tests {
             unsafe {
                 *(amount as *mut i32) = 315;
                 game_string::set_inline(out as *mut u8, b"31.5%");
-                game_string::set_inline((out + game_string::OBJECT) as *mut u8, b"Bordeaux\nKent");
+                game_string::set_inline((out + game_string::OBJECT) as *mut u8, b"Bordeaux\nKent\n");
             }
             amount
         }

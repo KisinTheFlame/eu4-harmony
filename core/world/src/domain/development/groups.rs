@@ -24,8 +24,13 @@ const FIRST_PICKS: usize = 0x25e0;
 const IDEA_NUMBER: usize = 0x150;
 const FREE_IDEA: usize = 0x98;
 const SPECIAL_IDEA: usize = 0xa0;
+const BUY_RELIGIOUS_IDEA: usize = 31;
 const REFUND: usize = 0x233e510;
 const BASE_PRICE: usize = 0x233e514;
+const REFORM_KEY: usize = 0x5e8;
+static RELIGIOUS_REFORMS: CheckedCall<0> = CheckedCall::direct(0xf9f5fc, "e8 bf 63 9d ff", "Religious idea purchase text enabled");
+static IDEA_KNOWN: CheckedCall<2> = CheckedCall::direct(0xf9f9be, "e8 5d c7 8a ff", "Idea past its innovativeness grace period");
+static ABANDON_TEXT: CheckedCall<10> = CheckedCall::direct(0xfa013e, "e8 ed a7 00 00", "Format the idea group refund");
 static POWER_NAME: CheckedCall<2> = CheckedCall::direct(0xfa17b9, "e8 32 7a aa ff", "Power name for buying an idea");
 static POWER_SYMBOL: CheckedCall<2> = CheckedCall::direct(0xfa15ed, "e8 8e 7c aa ff", "Power symbol for buying an idea");
 static FIRST_PICK: CheckedCall<3> = CheckedCall::direct(0xfa1abc, "e8 6f a7 8a ff", "Date an idea was first picked");
@@ -40,10 +45,15 @@ const NATIONAL: usize = 0x26d0;
 const PER_IDEA: usize = 0x233e18c;
 const TRADITIONS: usize = 0x350;
 const BONUS: usize = 0x138;
-const DESCRIPTIONS: usize = 0xf8;
+pub(in crate::domain) const DESCRIPTIONS: usize = 0xf8;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xf9fcc3usize, "ba 1f 00 00 00", "Special idea spending category on acceptance").uses(&[BUY_RELIGIOUS_IDEA]),
+        RELIGIOUS_REFORMS.point(),
+        IDEA_KNOWN.point(),
+        ABANDON_TEXT.point(),
+        Point::keep(0xf9f605usize, "48 8d 93 e8 05 00 00", "Religion's idea confirmation key").uses(&[REFORM_KEY]),
         Point::keep(TEXTURE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Resolve a modifier texture path"),
         Point::keep(0x8ef774usize, "4c 03 86 e0 00 00 00", "Modifier icon key vector").uses(&[ICONS]),
         Point::keep(0x32e2f7usize, "48 8b 81 40 24 00 00 3b 50 18", "Idea slots from technology").uses(&[Country::TECHNOLOGY, SLOTS]),
@@ -81,9 +91,25 @@ pub(super) fn index(m: &Memory, g: &ideas::Group) -> GResult<i32> {
     Ok(m.i32(g.handle.addr() + ideas::group::INDEX)?)
 }
 
-pub(in crate::domain) fn texture(m: &Memory, modifier: usize, index: usize) -> GResult<GameText> {
+pub(super) fn special_idea(m: &Memory, idea: usize) -> GResult<bool> {
+    Ok(m.call(m.vslot(idea, SPECIAL_IDEA)?, &[idea])? as u8 != 0)
+}
+
+pub(super) fn spending_category(special: bool) -> i32 {
+    if special {
+        BUY_RELIGIOUS_IDEA as i32
+    } else {
+        ideas::BUY_IDEA
+    }
+}
+
+pub(in crate::domain) fn texture_count(m: &Memory, modifier: usize) -> GResult<usize> {
     let first = m.ptr(modifier + ICONS)?;
-    if index >= containers::span(first, m.ptr(modifier + ICONS + 8)?, game_string::OBJECT, 256)? {
+    Ok(containers::span(first, m.ptr(modifier + ICONS + 8)?, game_string::OBJECT, 256)?)
+}
+
+pub(in crate::domain) fn texture(m: &Memory, modifier: usize, index: usize) -> GResult<GameText> {
+    if index >= texture_count(m, modifier)? {
         return Ok(GameText::empty());
     }
     text(game_string::written(m, |out| TEXTURE.call(m, [modifier, out, index]))?.1)
@@ -263,11 +289,51 @@ impl Capture<'_> {
         Ok(delayed)
     }
 
-    fn abandon(&self, g: &ideas::Group, count: usize, kind: PowerKind) -> GResult<Tip> {
+    fn buy_prompt(&self, idea: usize, special: bool, name: &GameText, kind: PowerKind, spend: &mut power::Spending, price: i32) -> GResult<ConfirmPrompt> {
+        let m = self.m;
+        let title = format_text(m, c"CV_UNLOCK_IDEA_DIALOG_TITLE", &[(c"NAME", name.as_bytes())])?;
+        let body = if special {
+            let key = if RELIGIOUS_REFORMS.target().call(m, [])? as u8 != 0 {
+                let religion = self.country.state_religion(m)?.ok_or_else(|| "missing state religion".to_string())?;
+                game_string::key(m, religion.addr() + REFORM_KEY)?
+            } else {
+                String::new()
+            };
+            let key = CString::new(key).map_err(|_| "invalid religious idea key".to_string())?;
+            format_text(m, &key, &[(c"NAME", name.as_bytes())])?
+        } else {
+            let base = format_text(
+                m,
+                c"CV_UNLOCK_IDEA_DIALOG_DESC",
+                &[(c"NAME", name.as_bytes()), (c"POWER_COST", price.to_string().as_bytes()), (c"TYPE", research::power_name(m, kind)?.as_bytes())],
+            )?;
+            let mut body = game_string::with_string(m, base.as_bytes(), |out| {
+                power::COST.call(m, [std::ptr::from_mut(spend) as usize, self.actor.0 as usize, out, 0])?;
+                game_string::read(m, out)
+            })?;
+            if crate::commands::movement::SETTING.call(m, [m.at(research::INNOVATION_ACTIVE)])? as u8 != 0
+                && m.call(m.vslot(idea, FREE_IDEA)?, &[idea])? as u8 == 0
+            {
+                let history = m.ptr(self.ctx.world.addr() + FIRST_PICKS)?;
+                if history != 0 && IDEA_KNOWN.target().call(m, [history, m.u32(idea + IDEA_NUMBER)? as usize])? as u8 == 0 {
+                    let rate = crate::modifiers::value(m, crate::modifiers::values(m, self.country.addr())?, research::INNOVATION_GAIN as i32)?;
+                    let gain = i64::from(m.i32(m.at(research::FIRST_IDEA))?) * i64::from(rate.wrapping_add(1000)) / 1000;
+                    newline(&mut body);
+                    body.extend_from_slice(localized(m, c"IDEA_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
+                }
+            }
+            text(body)?
+        };
+        Ok(ConfirmPrompt { title, body })
+    }
+
+    fn abandon(&self, g: &ideas::Group, name: &GameText, count: usize, kind: PowerKind) -> GResult<(Tip, ConfirmPrompt)> {
         let m = self.m;
         let share = m.i32(m.at(REFUND))?;
         let price = m.i32(m.at(BASE_PRICE))?;
-        let value = (i64::from(price) * count as i64 * i64::from(share) / 1000) as i32;
+        let paid = price.wrapping_mul(1000).wrapping_mul(count as i32);
+        let refund_milli = (i64::from(paid) * i64::from(share) / 1000) as i32;
+        let value = refund_milli / 1000;
         let power = loc(
             m,
             match kind {
@@ -292,7 +358,20 @@ impl Capture<'_> {
             newline(&mut delayed);
             delayed.extend_from_slice(format_text(m, c"IDEA_GROUP_REMOVED_EFFECT", &[(c"EFFECT", &removed)])?.as_bytes());
         }
-        Ok(Tip::new(main, text(delayed)?))
+        let title = format_text(m, c"CV_ABANDON_IDEA_GROUP_DIALOG_TITLE", &[(c"NAME", name.as_bytes())])?;
+        // The formatter moves both of the temporary display strings into
+        // its localisation arguments. Each string owns its storage.
+        let body = game_string::with_string(m, name.as_bytes(), |name| {
+            game_string::with_string(m, &percentage, |percentage| {
+                game_string::with_string(m, power.as_bytes(), |power| {
+                    game_string::written(m, |out| {
+                        ABANDON_TEXT.target().call(m, [out, 0, 0, name, 0, percentage, 0, &raw const refund_milli as usize, 0, power])
+                    })
+                    .map(|r| r.1)
+                })
+            })
+        })?;
+        Ok((Tip::new(main, text(delayed)?), ConfirmPrompt { title, body: text(body)? }))
     }
 
     fn group(&self, g: &ideas::Group, mode: Mode) -> GResult<Group> {
@@ -310,7 +389,9 @@ impl Capture<'_> {
         let choice = matches!(mode, Mode::Choice);
         let (limited, reason) =
             if choice { game_string::written(m, |out| CATEGORY_LIMIT.target().call(m, [at, self.actor.0 as usize, out]))? } else { (0, Vec::new()) };
-        let policies = text(game_string::written(m, |out| POLICIES.call(m, [at, out]))?.1)?;
+        let raw_policies = game_string::written(m, |out| POLICIES.call(m, [at, out]))?.1;
+        let trimmed_policies = trim_tooltip_whitespace(&raw_policies);
+        let policies = text(trimmed_policies)?;
         let category_tip = Tip::new(text([name.as_bytes(), &reason].concat())?, policies.clone());
         let (_, power) = game_string::written(m, |out| POWER_NAME.target().call(m, [out, kind as usize]))?;
         let mut cost = format_text(m, c"IDEA_GROUP_NEEDS", &[(c"POW", &power)])?.as_bytes().to_vec();
@@ -333,17 +414,22 @@ impl Capture<'_> {
             }
             let next = taken_group && position == unlocked;
             let mut delayed = Vec::new();
+            let mut special = false;
             let mut allowed = false;
+            let mut confirm = None;
             // The row writes its shared bar once per idea. The last write
             // remains visible even when a different idea is next.
             let last = taken_group && position + 1 == g.ideas.len() && unlocked < g.ideas.len();
             if next || last {
-                let special = m.call(m.vslot(idea, SPECIAL_IDEA)?, &[idea])? as u8 != 0;
-                let mut spend = power::Spending::new(m, if special { 31 } else { ideas::BUY_IDEA }, kind, id as i32)?;
+                special = special_idea(m, idea)?;
+                let mut spend = power::Spending::new(m, spending_category(special), kind, id as i32)?;
                 let price = self.price(kind, &mut spend)?;
                 if next {
                     delayed = self.purchase(at, &mut spend, &price)?;
                     allowed = spend.allowed(m, self.actor)?;
+                    if allowed {
+                        confirm = Some(self.buy_prompt(idea, special, &name, kind, &mut spend, price.points)?);
+                    }
                 }
                 if last {
                     progress = price.progress;
@@ -359,7 +445,13 @@ impl Capture<'_> {
                 delayed.extend_from_slice(effect.as_bytes());
             }
             let delayed = text(delayed)?;
-            let buy = next.then(|| Offer { enabled: allowed, tooltip: tooltip.clone(), delayed: delayed.clone(), command: Command::Buy { index: id, kind } });
+            let buy = next.then(|| Offer {
+                confirm,
+                enabled: allowed,
+                tooltip: tooltip.clone(),
+                delayed: delayed.clone(),
+                command: Command::Buy { index: id, kind, special },
+            });
             items.push(Idea { texture: texture(m, idea, 0)?, index: id, name, tooltip, delayed, buy });
         }
         let bonus = description(m, g.handle.addr() + BONUS)?;
@@ -377,12 +469,27 @@ impl Capture<'_> {
         let action = match mode {
             Mode::National(_) => None,
             Mode::Taken(n) => {
-                let tip = self.abandon(g, n, kind)?;
-                Some(Offer { enabled: true, tooltip: tip.main, delayed: tip.delayed, command: Command::Choose { index, abandon: true } })
+                let (tip, confirm) = self.abandon(g, &name, n, kind)?;
+                Some(Offer {
+                    confirm: Some(confirm),
+                    enabled: true,
+                    tooltip: tip.main,
+                    delayed: tip.delayed,
+                    command: Command::Choose { index, abandon: true },
+                })
             }
             Mode::Choice => {
                 let enabled = self.free && limited as u8 == 0;
+                let confirm = if enabled {
+                    let title = format_text(m, c"CV_UNLOCK_IDEAGROUP_DIALOG_TITLE", &[(c"NAME", name.as_bytes())])?;
+                    let mut body = format_text(m, c"CV_UNLOCK_IDEAGROUP_DIALOG_DESC", &[(c"NAME", name.as_bytes())])?.into_bytes();
+                    body.push(b'\n');
+                    Some(ConfirmPrompt { title, body: text(body)? })
+                } else {
+                    None
+                };
                 Some(Offer {
+                    confirm,
                     enabled,
                     tooltip: category_tip.main.clone(),
                     delayed: category_tip.delayed.clone(),
@@ -424,6 +531,13 @@ impl Capture<'_> {
             action,
         })
     }
+}
+
+fn trim_tooltip_whitespace(bytes: &[u8]) -> &[u8] {
+    const TRIM: &[u8] = b"\n\t\r ";
+    let start = bytes.iter().position(|b| !TRIM.contains(b)).unwrap_or(bytes.len());
+    let end = bytes[start..].iter().rposition(|b| !TRIM.contains(b)).map_or(start, |i| start + i + 1);
+    &bytes[start..end]
 }
 
 fn progress(purchased: usize, per_idea: usize, count: usize) -> i32 {
@@ -492,15 +606,15 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, picker: b
             if level == 0 {
                 continue;
             }
-            let added = m.i32(level + SLOTS)?.max(0) as usize;
-            if added == 0 {
+            let allowed = m.i32(level + SLOTS)?.max(0) as usize;
+            if allowed <= slots.len() {
                 continue;
             }
-            if slots.len() + added > 4096 {
+            if allowed > 4096 {
                 return Err("too many idea group slots".to_string().into());
             }
             let name = research::name(m, level)?;
-            for _ in 0..added {
+            while slots.len() < allowed {
                 let available = slots.len() < capacity && read.free;
                 let label =
                     if available { loc(m, "CV_IDEAS_GROUP_UNLOCK")? } else { format_text(m, c"CV_IDEAS_UNLOCK_ADM_LEVEL", &[(c"NAME", name.as_bytes())])? };
@@ -509,13 +623,15 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, picker: b
                 } else {
                     localized(m, c"CV_IDEAS_UNLOCK_ADM_LEVEL_DESC", [(c"LEVEL", Integer(category.level)), (c"NEEDED", Integer(i))])?
                 };
-                slots.push(Slot { available, label, tooltip });
+                let header = if available { tooltip.clone() } else { format_text(m, c"CV_IDEAS_GROUP_UNLOCK_LOCKED", &[(c"NAME", name.as_bytes())])? };
+                slots.push(Slot { available, label, tooltip, header });
             }
         }
     }
     while slots.len() < capacity {
         let label = loc(m, "CV_IDEAS_GROUP_UNLOCK")?;
-        slots.push(Slot { available: read.free, tooltip: loc(m, "CV_IDEAS_GROUP_UNLOCK_UNLOCKED")?, label });
+        let header = format_text(m, c"CV_IDEAS_GROUP_UNLOCK_UNLOCKED", &[(c"NAME", b"")])?;
+        slots.push(Slot { available: read.free, tooltip: header.clone(), label, header });
     }
     let per_idea = m.i32(m.at(PER_IDEA))?.max(0) as usize;
     let mut progress_tip = GameText::empty();

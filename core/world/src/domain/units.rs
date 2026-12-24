@@ -1,11 +1,12 @@
 //! Selected armies and fleets. All handles expire before publication.
 mod combat;
+mod confirmations;
 mod orders;
 mod tooltips;
 pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
 pub use orders::{build_command, Action, Choice, Command, Mission};
 
-use super::{bar::text, MapUnitId, MapUnitKind, Tip};
+use super::{bar::text, ConfirmPrompt, MapUnitId, MapUnitKind, Tip};
 use crate::{commands::movement, economy::GameText, GResult, Tag, World};
 use eu4_harmony_core_native::{
     game_string,
@@ -141,7 +142,6 @@ pub struct Card {
     pub name: GameText,
     pub location: GameText,
     pub destination: GameText,
-    pub disband_prompt: GameText,
     pub company_manpower: Option<i32>,
     pub leader_tip: Tip,
     pub locked: bool,
@@ -163,7 +163,6 @@ impl Card {
         self.name.byte_len()
             + self.location.byte_len()
             + self.destination.byte_len()
-            + self.disband_prompt.byte_len()
             + self.leader_tip.bytes()
             + self.leader.as_ref().map_or(0, |l| l.name.byte_len())
             + size_of_val(&*self.rows)
@@ -208,6 +207,7 @@ impl Snapshot {
 pub fn points() -> Vec<Point> {
     let mut result = orders::points();
     result.extend(combat::points());
+    result.extend(confirmations::points());
     result.extend(tooltips::points());
     result.extend([
         LOOT.point(),
@@ -312,7 +312,6 @@ fn read_card(m: &Memory, ctx: &World, country: crate::Country, u: Unit, id: MapU
         morale: morale_percent(now, maximum),
         id,
         name: text(game_string::read(m, u.addr() + 0x148)?)?,
-        disband_prompt: text(game_string::localized(m, c"CONFIRM_DISBAND_TITLE".as_ptr() as usize)?)?,
         location: place(m, p)?,
         destination,
         locked: movement::locked(m, u)?,

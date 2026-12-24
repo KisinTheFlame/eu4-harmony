@@ -49,7 +49,7 @@ pub(super) fn buttons(m: &Memory, country: usize, current: i32) -> GResult<[Acti
         } else {
             localized(m, c"NAT_FOCUS_CHANGE_DESC", [(c"POWER", Text(power.as_bytes())), (c"VAL", Integer(gain)), (c"OTHERVAL", Integer(loss))])?
         };
-        Ok(Action { enabled, tooltip: main, delayed, command: Command::Focus { before: current, after: if selected { NONE } else { index } } })
+        Ok(Action { enabled, tooltip: main, delayed, confirm: None, command: Command::Focus { before: current, after: if selected { NONE } else { index } } })
     };
     Ok([button(0, "ADM_POWER")?, button(1, "DIP_POWER")?, button(2, "MIL_POWER")?])
 }

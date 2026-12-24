@@ -14,6 +14,7 @@ const SMOOTH_NEW: GameFunction<3> = GameFunction::at(0x1582ae0);
 const SMOOTH_ADD: GameFunction<3> = GameFunction::at(0x1583c30);
 const SMOOTH_CLEAR: GameFunction<1> = GameFunction::at(0x1584340);
 const SMOOTH_FIRST: usize = 0xe0;
+const SMOOTH_SNAP: usize = 0x41;
 const SMOOTH_WINDOW: usize = 0x60;
 const SMOOTH_SIZE: usize = 0x68;
 const FIND_SMOOTH: usize = 0x1a0;
@@ -30,6 +31,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(SMOOTH_ROW, 0, 0x1582be0, "destroy smooth row"),
         Point::keep(SMOOTH_NEW, "48 89 5c 24 18 48 89 74 24 20 48 89 4c 24 08", "create smooth entry"),
         Point::keep(0x1582b80, "48 89 43 60", "smooth entry window").uses(&[SMOOTH_WINDOW]),
+        Point::keep(0x1058e1d, "41 c6 47 41 01", "snap smooth entry to initial position").uses(&[SMOOTH_SNAP]),
         Point::keep(0xf28072, "b9 68 00 00 00", "smooth entry allocation").uses(&[SMOOTH_SIZE]),
         Point::keep(0x1583cba, "48 89 83 e0 00 00 00", "smooth list head").uses(&[SMOOTH_FIRST]),
         Point::keep(0x1583c72, "48 8d 7e 38", "smooth entry interface").uses(&[lists::ENTRY_INTERFACE]),
@@ -99,8 +101,8 @@ impl View<'_> {
     pub(super) fn windows(&mut self, at: usize, smooth: bool, template: &[u8], count: usize) -> Result<Vec<usize>> {
         self.populate(at, smooth, template, count, None)
     }
-    pub(super) fn interaction_rows(&mut self, at: usize, names: Vec<GameText>) -> Result<Vec<usize>> {
-        let rows = self.populate(at, true, b"government_interaction_type", names.len(), Some(&names))?;
+    pub(super) fn named_rows(&mut self, at: usize, fallback: &[u8], names: Vec<GameText>) -> Result<Vec<usize>> {
+        let rows = self.populate(at, true, fallback, names.len(), Some(&names))?;
         if at != 0 {
             self.display.templates.insert(at, names);
         }
@@ -157,6 +159,9 @@ impl View<'_> {
                 if root == 0 || w.check().is_err() {
                     m.call(m.vslot(row, 0)?, &[row, 1])?;
                     return Err("governance row has no live window".into());
+                }
+                if smooth {
+                    m.write(row + SMOOTH_SNAP, &[1])?;
                 }
                 let added = add.call(m, [at, row, 1])?;
                 if !smooth && added as u8 == 0 {

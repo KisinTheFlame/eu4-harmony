@@ -1,4 +1,5 @@
-use super::{economy, format_text, lines, loc, text, Command, GameText, Offer};
+use super::{economy, format_text, lines, loc, text, Command, ConfirmPrompt, GameText, Offer};
+use crate::domain::CheckedCall;
 use crate::economy::{
     localized,
     Value::{Fixed, Integer, Text},
@@ -26,12 +27,16 @@ pub const MOST: usize = 10_000;
 
 const INTEREST_TEXT: GameFunction<2> = GameFunction::at(0x33e440);
 const INTEREST_RATE: GameFunction<2> = GameFunction::at(0x33e390);
+const LOAN_TERM: usize = 0x233f254;
+static INTEREST_DUE: CheckedCall<4> = CheckedCall::direct(0xec4dc4, "e8 c7 68 9a ff", "Interest due on a new bank loan");
 const LOAN_LIMIT: GameFunction<1> = GameFunction::at(0x33eb70);
 const AFFORDABLE: GameFunction<4> = GameFunction::at(0x33f090);
 const PARTIAL_REPAYMENT: GameFunction<6> = GameFunction::at(0xec7060);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xec4d6ausize, "8b 1d e4 a4 47 01", "Bank loan term").uses(&[LOAN_TERM]),
+        INTEREST_DUE.point(),
         Point::keep(INTEREST_TEXT, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "Sources of bank interest"),
         Point::keep(INTEREST_RATE, "40 53 48 83 ec 20 48 8b da 8b 05 a9 fd ff 01 89", "Bank interest rate"),
         Point::keep(LOAN_LIMIT, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9 0f b6 99", "Maximum supported bank loans"),
@@ -67,6 +72,7 @@ pub fn price(m: &Memory, loan: Loan) -> GResult<i64> {
 pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blocked: bool) -> GResult<Offer> {
     let mut main = economy::heading(&loc(m, "DOMESTIC_TAKE_LOAN")?);
     let (can, why) = game_string::written(m, |out| economy::MAY_TAKE_LOAN.call(m, [c.addr(), out]))?;
+    let mut confirm = None;
 
     if can & 255 == 0 {
         main.extend_from_slice(localized(m, c"NO_MORE_BANKLOANS", [(c"MAX_CORRUPTION", Fixed(max_corruption))])?.as_bytes());
@@ -79,6 +85,15 @@ pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blo
         main.extend_from_slice(localized(m, c"TAKE_BANK_LOAN", [(c"AMOUNT", Integer(amount)), (c"SUPPORT", Integer(support))])?.as_bytes());
         let mut interest = 0i32;
         INTEREST_RATE.call(m, [c.addr(), &raw mut interest as usize])?;
+        let principal = amount.wrapping_mul(1000);
+        let mut fee = 0i32;
+        INTEREST_DUE
+            .target()
+            .call(m, [&raw mut fee as usize, &raw const principal as usize, &raw const interest as usize, m.u32(m.at(LOAN_TERM))? as usize])?;
+        confirm = Some(ConfirmPrompt {
+            title: loc(m, "CV_TAKE_LOAN_CONFIRM_TITLE")?,
+            body: localized(m, c"CV_TAKE_LOAN_CONFIRM_TEXT", [(c"VAL", Integer(amount)), (c"FEE", Text(&economy::decimal(m, fee, 2)?))])?,
+        });
         main.push(b'\n');
         main.extend_from_slice(loc(m, "INTEREST")?.as_bytes());
         main.extend_from_slice(b": \xa7Y");
@@ -89,7 +104,7 @@ pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blo
         main.extend_from_slice(format_text(m, c"INFL_FROM_LOAN", &[(c"VAL", &inflation)])?.as_bytes());
     }
     let (_, delayed) = game_string::written(m, |out| INTEREST_TEXT.call(m, [c.addr(), out]))?;
-    Ok(Offer { enabled: can & 255 != 0 && !blocked, tooltip: text(main)?, delayed: text(delayed)?, command: Command::TakeLoan })
+    Ok(Offer { confirm, enabled: can & 255 != 0 && !blocked, tooltip: text(main)?, delayed: text(delayed)?, command: Command::TakeLoan })
 }
 
 pub(super) fn repay(m: &Memory, c: Country, loans: &[Loan]) -> GResult<GameText> {
@@ -131,5 +146,5 @@ pub(super) fn repay_all(m: &Memory, c: Country, total: usize) -> GResult<Offer> 
         main.extend(game_string::written(m, |out| PARTIAL_REPAYMENT.call(m, [out, 0, 0, &raw const count as usize, 0, &raw const cost as usize]))?.1);
         text(main)?
     };
-    Ok(Offer { enabled: count > 0, tooltip, delayed: GameText::empty(), command: Command::RepayAll })
+    Ok(Offer { confirm: None, enabled: count > 0, tooltip, delayed: GameText::empty(), command: Command::RepayAll })
 }

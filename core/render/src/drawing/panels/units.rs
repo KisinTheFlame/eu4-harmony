@@ -19,7 +19,7 @@ use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point}
 use eu4_harmony_core_world::{
     domain::{
         units::{Action, Card, Choice, Command, Commander, Mission, Query, Snapshot, Subunit, ViewBinding},
-        MapUnitId, MapUnitKind,
+        ConfirmPrompt, MapUnitId, MapUnitKind,
     },
     economy::GameText,
 };
@@ -51,8 +51,6 @@ enum Local {
     Attachment(MapUnitId),
     CloseLeaders,
     Reorganize,
-    Confirm(u64),
-    Upgrade(u64),
     Clear,
 }
 impl Local {
@@ -73,16 +71,12 @@ struct Selection {
     ascending: bool,
     reorganizing: bool,
     attaching: bool,
-    confirmed: Option<u64>,
-    upgrading: Option<u64>,
 }
 impl Selection {
     fn single_panel(&self, windows: Windows) -> bool {
         windows.bar != 0 && self.cards.len() == 1 && windows.leaders == 0 && windows.reorg == 0
     }
     fn apply(&mut self, action: &Local) {
-        self.confirmed = None;
-        self.upgrading = None;
         self.attaching = matches!(*action,Local::Attachment(id) if self.cards==[id]) && !self.attaching;
         if !matches!(action, Local::Area(_)) {
             self.areas.clear();
@@ -108,8 +102,6 @@ impl Selection {
                 self.sort = key;
             }
             Local::Reorganize if self.cards.len() == 2 => self.reorganizing = !self.reorganizing,
-            Local::Upgrade(id) => self.upgrading = Some(id),
-            Local::Confirm(id) => self.confirmed = Some(id),
             Local::Clear => *self = Self::default(),
             _ => {}
         }
@@ -133,6 +125,7 @@ impl Selection {
 enum Intent {
     Local(Local),
     Order(Tag, Command),
+    Prompt(Tag, Command, Box<ConfirmPrompt>),
 }
 struct Binding {
     intent: Intent,
@@ -152,7 +145,7 @@ impl Host {
         Ok(())
     }
 
-    fn bind(&mut self, root: HostWindowId, mut desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
+    fn bind(&mut self, root: HostWindowId, context: PublicationRoot, mut desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
         self.bindings.retain(|id, b| {
             if desired.get(id) == Some(&b.intent) && panels::actions::published(*id).is_some() {
                 desired.remove(id);
@@ -166,6 +159,28 @@ impl Host {
             match intent {
                 Intent::Order(actor, cmd) => {
                     binding._command = Some(PublishedReceiver::publish(root, button, Some(actor), DomainCommand::Units(cmd)).ok_or("unit order capacity")?)
+                }
+                Intent::Prompt(actor, cmd, prompt) => {
+                    binding._local = Some(
+                        local_actions::register(root, button, move |m, idler| {
+                            if native::ordered()
+                                && panels::ordered_root().is_some_and(|live| live.same_context(&context))
+                                && Windows::get(m, idler.addr())?.roots().any(|r| r == root.addr())
+                            {
+                                panels::map_prompts::confirm_domain(
+                                    m,
+                                    idler.addr(),
+                                    context,
+                                    actor,
+                                    DomainCommand::Units(cmd.clone()),
+                                    (*prompt).clone(),
+                                    None,
+                                )?;
+                            }
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("unit confirmation capacity")?,
+                    );
                 }
                 Intent::Local(action) => {
                     binding._local = Some(
@@ -420,7 +435,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             pass.refresh_scripted_host(popup, actor, actor)?;
         }
         pass.check()?;
-        host.bind(id, paint.wanted)?;
+        host.bind(id, lease.root(), paint.wanted)?;
         if !tooltips::publish_host(id, lease.sequence(), paint.tips) {
             return Err("unit help capacity".into());
         }

@@ -3887,6 +3887,7 @@ fn simulation_dispatch_posts_confirmed_movement_in_fifo_order_before_returning()
     let destination = ProvinceId::new(3).unwrap();
     let armies = [7, 4].map(|id| MapUnitId { kind: MapUnitKind::Army, id });
     let prompt = MissionCancelPrompt {
+        text: Default::default(),
         actor: FRA,
         destination,
         order: MissionCancelOrder::Direct { unit, shift: true, force_transport: false },

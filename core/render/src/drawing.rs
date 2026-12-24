@@ -1875,6 +1875,7 @@ mod tests {
     pub(super) fn declared() -> Vec<super::Point> {
         let mut declared = eu4_harmony_core_native::objects::points();
         declared.extend(eu4_harmony_core_world::points());
+        declared.extend(eu4_harmony_core_native::game_string::points());
         declared.extend(eu4_harmony_core_native::game_heap::points());
         declared.extend(super::frame_pacing_points());
         declared.extend(eu4_harmony_core_text::unicode::points());

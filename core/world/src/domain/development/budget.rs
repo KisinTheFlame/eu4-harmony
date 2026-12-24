@@ -38,6 +38,9 @@ const UNION_DEVELOPMENT: usize = 0x233e288;
 const CAN_DEBASE: GameFunction<1> = GameFunction::at(0x33e360);
 const MAX_DEBASE: GameFunction<1> = GameFunction::at(0x3f6e60);
 const DEBASE_CORRUPTION: usize = 0x233dabc;
+const DEBASE_ACTION: usize = 0x346b;
+const BANKRUPTCY_MODIFIER: usize = 0x560;
+static DEBASE_EFFECTS: CheckedCall<7> = CheckedCall::direct(0xec53fc, "e8 0f 79 1c ff", "Age effects of debasing currency");
 const MAX_CORRUPTION: usize = 0x233e150;
 const DEBASE_MONTHS: usize = 0x233e14c;
 const MAX_MONTHS: usize = 0x233dc80;
@@ -63,6 +66,9 @@ pub(super) fn points() -> Vec<Point> {
         INCOME.point(),
         FIRST_DAY.point(),
         DEBASE_DATE.point(),
+        DEBASE_EFFECTS.point(),
+        Point::keep(0xec53efusize, "41 b8 6b 34 00 00", "Debase currency action").uses(&[DEBASE_ACTION]),
+        Point::keep(0xec4883usize, "4c 8b b8 60 05 00 00", "Bankruptcy static modifier").uses(&[BANKRUPTCY_MODIFIER]),
         Point::keep(0xec2249usize, "8b 05 31 ba 47 01 41 2b 85 9c 10 00 00 3b 05 f0 be 47 01 8b 05 ee be 47 01", "Remaining debasements and corruption limit")
             .uses(&[MAX_MONTHS, MONTHS_SPENT, DEBASE_MONTHS, MAX_CORRUPTION]),
         MONTHLY_INFLATION.point(),
@@ -117,7 +123,38 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) fn may_debase(m: &Memory, ctx: &World, c: Country, n: i32) -> GResult<bool> {
     Ok(n > 0 && CAN_DEBASE.call(m, [c.addr()])? & 255 != 0 && !economy::ruin_blocked(m, ctx, c)? && n <= MAX_DEBASE.call(m, [c.addr()])? as i32)
 }
-fn debase(m: &Memory, c: Country, today: i32, limit: i32, maximum: i32, blocked: bool) -> GResult<Offer> {
+fn bankruptcy_prompt(m: &Memory) -> GResult<ConfirmPrompt> {
+    use crate::commands::movement::{HUNT_SETTING, SETTING};
+    use eu4_harmony_core_native::objects::campaign::functions::STATIC_MODIFIERS;
+    let db = STATIC_MODIFIERS.call(m, [])?;
+    let modifier = m.ptr(db + BANKRUPTCY_MODIFIER)?;
+    let effects = groups::modifier_lines(m, modifier, false)?;
+    let additional = if SETTING.call(m, [m.at(HUNT_SETTING)])? as u8 != 0 { loc(m, "CV_GO_BANKRUPT_TEXT_COT_TC_INVESTMENTS")? } else { GameText::empty() };
+    let duration = m.i32(m.at(maintenance::GROWTH_YEARS))?;
+    let body = localized(
+        m,
+        c"CV_GO_BANKRUPT_TEXT",
+        [(c"EFFECT", Text(effects.as_bytes())), (c"DURATION", Integer(duration)), (c"ADDITIONAL_EFFECT", Text(additional.as_bytes()))],
+    )?;
+    Ok(ConfirmPrompt { title: loc(m, "CV_GO_BANKRUPT_TITLE")?, body })
+}
+
+fn debase_prompt(m: &Memory, ctx: &World, c: Country, count: i32) -> GResult<ConfirmPrompt> {
+    let amount = (m.i32(c.addr() + economy::ESTIMATED_LOAN)?.wrapping_mul(6) / 1000).wrapping_mul(count);
+    let scale = count.wrapping_mul(1000);
+    let corruption = (i64::from(m.i32(m.at(DEBASE_CORRUPTION))?) * i64::from(scale) / 1000) as i32;
+    let mut body = localized(m, c"CV_DEBASE_CURRENCY_CONFIRM_TEXT", [(c"VAL", Integer(amount)), (c"CORRUPTION", Text(&economy::decimal(m, corruption, 1)?))])?;
+    if let Some(age) = ctx.world.age(m)? {
+        let mut change = 0i32;
+        body = text(game_string::with_string(m, body.as_bytes(), |out| {
+            DEBASE_EFFECTS.target().call(m, [age.addr(), &raw mut change as usize, DEBASE_ACTION, c.addr(), 0, &raw const scale as usize, out])?;
+            game_string::read(m, out)
+        })?)?;
+    }
+    Ok(ConfirmPrompt { title: loc(m, "CV_DEBASE_CURRENCY_CONFIRM_TITLE")?, body })
+}
+
+fn debase(m: &Memory, c: Country, ctx: &World, limit: i32, maximum: i32, blocked: bool) -> GResult<Offer> {
     let months = m.i32(m.at(DEBASE_MONTHS))?;
     let capacity = m.i32(m.at(MAX_MONTHS))?;
     let remaining = capacity.wrapping_sub(m.i32(c.addr() + MONTHS_SPENT)?);
@@ -128,7 +165,7 @@ fn debase(m: &Memory, c: Country, today: i32, limit: i32, maximum: i32, blocked:
 
     let description = if !can {
         if remaining < months {
-            let mut date = today;
+            let mut date = ctx.date;
             ADD_MONTHS.call(m, [&raw mut date as usize, months.wrapping_sub(remaining) as usize])?;
             FIRST_DAY.target().call(m, [&raw mut date as usize, 0])?;
             let (_, date) = game_string::written(m, |out| DEBASE_DATE.target().call(m, [&raw const date as usize, out, 0]))?;
@@ -155,7 +192,9 @@ fn debase(m: &Memory, c: Country, today: i32, limit: i32, maximum: i32, blocked:
     // The page adds one line break. The English explanation starts with another.
     delayed.push(b'\n');
     delayed.extend_from_slice(localized(m, c"DEBASE_CURRENCY_EXPLAIN", [(c"MONTHS", Integer(months)), (c"MAX_USES", Text(&max_uses))])?.as_bytes());
-    Ok(Offer { enabled: can && !blocked && maximum > 0, tooltip: text(main)?, delayed: text(delayed)?, command: Command::Debase(1) })
+    let enabled = can && !blocked && maximum > 0;
+    let confirm = enabled.then(|| debase_prompt(m, ctx, c, 1)).transpose()?;
+    Ok(Offer { confirm, enabled, tooltip: text(main)?, delayed: text(delayed)?, command: Command::Debase(1) })
 }
 #[derive(Clone, Copy)]
 pub(super) enum Total {
@@ -226,7 +265,13 @@ fn loan(m: &Memory, l: NativeLoan, cash: i64) -> GResult<Loan> {
     } else {
         localized(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", [(c"VAL", Fixed(price as i32))])?
     };
-    Ok(Loan { id, lender, amount, expiry, pay: Offer { enabled: cash >= price, tooltip, delayed: GameText::empty(), command: Command::Repay(id) } })
+    Ok(Loan {
+        id,
+        lender,
+        amount,
+        expiry,
+        pay: Offer { confirm: None, enabled: cash >= price, tooltip, delayed: GameText::empty(), command: Command::Repay(id) },
+    })
 }
 fn sum_at(items: &[i32], indices: &[usize]) -> i32 {
     indices.iter().fold(0i32, |n, &i| n.wrapping_add(items[i]))
@@ -513,8 +558,12 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
     let blocked = economy::ruin_blocked(m, ctx, c)?;
     let take = loans::take(m, c, size, limit, blocked)?;
     let maximum = MAX_DEBASE.call(m, [c.addr()])? as i32;
-    let debase = debase(m, c, ctx.date, limit, maximum, blocked)?;
-    let debase_all = Offer { command: Command::Debase(maximum.max(1)), ..debase.clone() };
+    let debase = debase(m, c, ctx, limit, maximum, blocked)?;
+    let mut debase_all = debase.clone();
+    if debase.enabled && maximum > 1 {
+        debase_all.command = Command::Debase(maximum);
+        debase_all.confirm = Some(debase_prompt(m, ctx, c, maximum)?);
+    }
     let title = loc(m, "DOMESTIC_GO_BANKRUPT")?;
     let (can, why) = game_string::written(m, |out| {
         if !title.is_empty() {
@@ -525,7 +574,9 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
         }
         economy::MAY_GO_BANKRUPT.call(m, [c.addr(), out])
     })?;
-    let bankrupt = Offer { enabled: can & 255 != 0, tooltip: text(why)?, delayed: GameText::empty(), command: Command::Bankruptcy };
+    let enabled = can & 255 != 0;
+    let confirm = enabled.then(|| bankruptcy_prompt(m)).transpose()?;
+    let bankrupt = Offer { confirm, enabled, tooltip: text(why)?, delayed: GameText::empty(), command: Command::Bankruptcy };
     let reduce = economy::reduce_inflation(m, c, actor)?;
     let rows = |items: &[(&str, i32)], positive_is_good: bool| {
         items.iter().map(|&item| ledger::amount(m, ctx, c, item, positive_is_good, &parts, priced)).collect::<GResult<Vec<_>>>()

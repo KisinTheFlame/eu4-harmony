@@ -123,6 +123,29 @@ fn icon_frames_survive_clipping_and_missing_cached_dimensions() {
 }
 
 #[test]
+fn open_roots_require_scene_attachment_or_idler_ownership() {
+    let image = image();
+    let m = image.memory();
+    let scene = scene();
+    let first = scene.at() + GuiScene::ROOT;
+    let live = window_object(m, "live").u64(GuiWindow::NODE, first as u64);
+    let detached = window_object(m, "retired").points_to(GuiWindow::NODE, Object::new(0x120));
+    let template = window_object(m, "template");
+    let panel = window_object(m, "panel");
+    let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene).vector(
+        GuiManager::REGISTERED_WIDGETS,
+        &[&live, &detached, &template, &panel].map(|w| (w.at() + GuiWindow::GUI) as u64),
+    );
+    let owner = Object::new(0x400).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64).list(InGameIdler::WINDOWS, vec![(panel, false)]);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, owner);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
+    let tree = inspect_tree(m, tree_args()).unwrap();
+    assert_eq!(tree.windows.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(), ["live", "panel"]);
+    assert_eq!(inspect_tree(m, args::Tree { open_only: Some(false), ..tree_args() }).unwrap().windows.len(), 4);
+    assert_eq!(inspect_tree(m, args::Tree { window: Some("retired".into()), ..tree_args() }).unwrap().windows[0].name, "retired");
+}
+
+#[test]
 fn live_tree_and_tooltip_share_the_displayed_controls() {
     let image = image();
     let m = image.memory();
@@ -179,6 +202,7 @@ fn live_tree_and_tooltip_share_the_displayed_controls() {
     let sub = window_object(m, "section").vector(0x5e8, &[button.at() as u64]).u64(GuiWindow::BACKGROUND, bg.at() as u64);
     let entry = Object::new(SubwindowEntry::SIZE).string(0, "top").u64(SubwindowEntry::WINDOW, sub.at() as u64);
     let root = window_object(m, "panel")
+        .points_to(GuiWindow::NODE, Object::new(0x120).u64(GuiScene::PARENT, 1))
         .i32(GuiWindow::SLIDE_STATE, 1)
         .i32(GuiWindow::POSITION, -2)
         .u64(GuiWindow::SUBWINDOWS, entry.at() as u64)
@@ -314,7 +338,8 @@ fn derived_dialog_windows_expose_their_extra_button_map() {
         .u8(GuiWindow::OPEN, 1)
         .u64(GuiWindow::DERIVED_BUTTONS, head.at() as u64);
     let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene()).vector(GuiManager::REGISTERED_WIDGETS, &[(dialog.at() + GuiWindow::GUI) as u64]);
-    let idler = Object::new(0x400).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64);
+    let idler = Object::new(0x400).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
+        .list(InGameIdler::OPEN_DIALOGS, vec![(Object::new(0x120).u64(eu4_harmony_core_native::objects::GuiDialog::WINDOW, dialog.at() as u64), false)]);
     let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
     image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
     let tree = inspect_tree(m, tree_args()).unwrap();

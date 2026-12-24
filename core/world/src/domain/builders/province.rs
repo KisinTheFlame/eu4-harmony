@@ -231,6 +231,7 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
         })
     })?;
     Ok(Choice {
+        confirm: None,
         cost,
         gain,
         tooltip: text(why)?,
@@ -240,6 +241,36 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
         modifier: GameText::empty(),
         modifier_delayed: GameText::empty(),
     })
+}
+
+fn confirmation(m: &Memory, request: Confirmation<'_>, territory: bool, province: &GameText, choice: &Choice) -> GResult<ConfirmPrompt> {
+    let mut culture = Vec::new();
+    let (title, description, price) = match request {
+        Confirmation::Core => (
+            c"CONFIRMAKECORE",
+            if territory { c"CONFIRMAKETERRITORIALCORETEXT" } else { c"CONFIRMAKECORETEXT" },
+            Some((c"CONFIRMAKECORECOST", c"MON_ADM_LONG")),
+        ),
+        Confirmation::Missionary { recall: false } => (c"CONFIRMMISSIONTITLE", c"CONFIRMMISSIONTEXT", None),
+        Confirmation::Missionary { recall: true } => (c"CONFIRMCANCELMISSIONTITLE", c"CONFIRMCANCELMISSIONTEXT", None),
+        Confirmation::Culture(key) => {
+            let name = CString::new(key.as_bytes()).map_err(|_| "invalid culture key".to_string())?;
+            culture = game_string::localized(m, name.as_ptr() as usize)?;
+            (c"CONFIRMCHANGECULTURE", c"CONFIRMCHANGECULTURETEXT", Some((c"CONFIRMCHANGECULTURECOST", c"MON_DIP_LONG")))
+        }
+    };
+    let title = game_string::localized(m, title.as_ptr() as usize)?;
+    let mut body = game_string::localized_with(m, description.as_ptr() as usize, &[(c"PROV", province.as_bytes()), (c"CULTURE", &culture)])?;
+    if let Some((key, power)) = price {
+        let kind = game_string::localized(m, power.as_ptr() as usize)?;
+        body.push(b'\n');
+        body.extend(game_string::localized_with(m, key.as_ptr() as usize, &[(c"COST", choice.cost.to_string().as_bytes()), (c"TYPE", &kind)])?);
+    }
+    if !choice.delayed.is_empty() && !matches!(request, Confirmation::Missionary { recall: true }) {
+        body.push(b'\n');
+        body.extend_from_slice(choice.delayed.as_bytes());
+    }
+    Ok(ConfirmPrompt { title: text(title)?, body: text(body)? })
 }
 
 pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<Snapshot> {
@@ -338,7 +369,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             }
             _ => return Ok(Snapshot::Empty),
         };
-        let choices = actions
+        let mut choices = actions
             .into_iter()
             .map(|action| {
                 let mut info = choice(m, c, p, Command { actor, owner, province: Some(province), action: action.clone() })?;
@@ -368,12 +399,18 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             },
             _ => false,
         };
+        let name = name(m, p)?;
+        for choice in &mut choices {
+            if let Some(request) = choice.order.as_ref().and_then(Command::confirmation) {
+                choice.confirm = Some(Box::new(confirmation(m, request, territory, &name, choice)?));
+            }
+        }
         rows.push(Row {
             territory,
             province,
             icon,
             progress,
-            name: name(m, p)?,
+            name,
             development: crate::domain::development(m, p)?,
             choices,
             autonomy,

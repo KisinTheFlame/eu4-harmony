@@ -16,6 +16,8 @@ const AREA_IDS: usize = 0x88;
 const LIST: usize = 0x10;
 const EDICT_NUMBER: usize = 0x2d0;
 const UPGRADE: usize = 0x60;
+const MOVE_TO_CAPITAL: usize = 0x98;
+const CAN_DESTROY: GameFunction<3> = GameFunction::at(0x32b460);
 static OCCUPATION: CheckedCall<4> = CheckedCall::direct(0x136d6e9, "e8 f2 e5 06 ff", "eligible occupation recipients");
 static MOTHBALL: CheckedCall<3> = CheckedCall::direct(0x137a2b7, "e8 e4 12 26 ff", "fort maintenance requirements");
 static ADD: CheckedCall<3> = CheckedCall::direct(0x137c295, "e8 f6 e4 03 ff", "add to trade company");
@@ -68,6 +70,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x13bce2a, "4c 8b 70 10", "edict list").uses(&[LIST]),
         Point::keep(0x2bd435, "44 8b 80 d0 02 00 00", "edict order number").uses(&[EDICT_NUMBER]),
         Point::keep(0x1399de2, "ff 50 60", "great project upgrade requirements").uses(&[UPGRADE]),
+        Point::keep(0x1399d9f, "ff 90 98 00 00 00", "great project move requirements").uses(&[MOVE_TO_CAPITAL]),
+        Point::keep(CAN_DESTROY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 4d 8b c8", "building destruction requirements"),
     ]
 }
 pub(super) fn name(m: &Memory, key: &str) -> GResult<GameText> {
@@ -201,12 +205,10 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
             }
             _ => Vec::new(),
         };
-        page.choice_pair(
-            action,
-            main,
-            delayed,
-            (cost >= 0 && available >= cost).then(|| write("change_culture", Block::new().word("province", page.province.get()).word("culture", key))),
-        )?;
+        let written =
+            (cost >= 0 && available >= cost).then(|| write("change_culture", Block::new().word("province", page.province.get()).word("culture", key)));
+        let confirm = written.as_ref().map(|_| prompts::culture(m, ctx, p, page, &label, cost)).transpose()?;
+        page.offer(action, Tip::new(text(main)?, text(delayed)?), written, confirm)?;
         page.cultures.push(CultureRow {
             token,
             name: text(label)?,
@@ -432,15 +434,25 @@ fn projects(m: &Memory, ctx: &Ctx, page: &mut Page) -> GResult<()> {
         let key = def.key().key(m)?;
         let tier = project.tier(m)?;
         let action = Action::Upgrade(i as u32, tier);
-        if tier < 3 && page.owner == ctx.player {
+        if page.owner == ctx.player || ctx.country.subjects().read(m, 4096)?.contains(&page.owner) {
             let (allowed, tip) = game_string::written(m, |out| m.call(m.vslot(project.addr(), UPGRADE)?, &[project.addr(), ctx.country.addr(), 0, out]))?;
-            page.choice(
-                action,
-                tip,
-                (allowed as u8 != 0).then(|| {
-                    write("upgrade_great_project", Block::new().quoted("great_projects", &key).word("province", id).tag("builder", ctx.player.letters()))
-                }),
-            )?;
+            let command = |verb: &str, target: u32| {
+                write(verb, Block::new().quoted("great_projects", &key).word("province", target).tag("builder", ctx.player.letters()))
+            };
+            let written = (allowed as u8 != 0 && tier < 3).then(|| command("upgrade_great_project", id));
+            let confirm = written.as_ref().map(|_| prompts::upgrade(m, ctx, page, project, def)).transpose()?;
+            page.offer(action, text(tip)?.into(), written, confirm)?;
+            if let Some(capital) = ctx.country.capital(m)? {
+                let destination = capital.id(m)? as u32;
+                if destination != id {
+                    let (allowed, tip) = game_string::written(m, |out| {
+                        m.call(m.vslot(project.addr(), MOVE_TO_CAPITAL)?, &[project.addr(), ctx.country.addr(), capital.addr(), 0, out])
+                    })?;
+                    let written = (allowed as u8 != 0).then(|| command("move_great_project", destination));
+                    let confirm = written.as_ref().map(|_| prompts::move_to_capital(m, capital, def)).transpose()?;
+                    page.offer(Action::Move(i as u32, tier), text(tip)?.into(), written, confirm)?;
+                }
+            }
         }
         page.rows.push(Row { identity: i as u64, name: name(m, &key)?, amount: text(tier.to_string())?, progress: 0, choice: Some(action) });
     }
@@ -460,7 +472,7 @@ fn buildings(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()>
     let mut orders = Vec::new();
     for construction in p.constructions().read(m, 4096)? {
         if crate::commands::type_name(m, construction.kind(m)?).as_deref() == Some("building_construction") && construction.builder(m)? == page.actor {
-            orders.push((construction.makes(m)?, construction.start(m)?, construction.progress(m)?));
+            orders.push((construction.makes(m)?, construction.start(m)?, construction::completion(m, construction)?));
         }
     }
     let db = BUILDINGS.target().call(m, [])?;
@@ -477,11 +489,17 @@ fn buildings(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()>
             continue;
         }
         let exists = p.buildings().get(m, index as usize, 4096)?.map(|s| s.building(m)).transpose()?.flatten() == Some(b);
+        let mut confirm = None;
         let (action, amount, mut tip, allowed, progress) = if let Some(&(_, start, raw)) = orders.iter().find(|j| j.0 == b.addr()) {
             let percent = (raw / 10).clamp(0, 100) as u8;
+            confirm = Some(prompts::cancel(m, p, page, b, raw)?);
             (Action::Cancel(index, start), format!("{percent}%"), name(m, "CANCEL")?.as_bytes().to_vec(), true, percent)
         } else if exists {
-            (Action::Destroy(index), String::new(), name(m, "DESTROY_BUILDING")?.as_bytes().to_vec(), true, 0)
+            let allowed = CAN_DESTROY.call(m, [country, b.addr(), p.addr()])? as u8 != 0;
+            if allowed {
+                confirm = Some(prompts::destroy(m, p, page, b)?);
+            }
+            (Action::Destroy(index), String::new(), name(m, "DESTROY_BUILDING")?.as_bytes().to_vec(), allowed, 0)
         } else {
             let (may, reasons) = game_string::written(m, |out| CAN_BUILD.target().call(m, [country, b.addr(), p.addr(), out, 0, 0, 0]))?;
             let mut price = 0i32;
@@ -494,7 +512,7 @@ fn buildings(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()>
         tip.extend_from_slice(b"\n");
         tip.extend_from_slice(label.as_bytes());
         let written = if allowed { building_order(action, page.actor, page.province.get()) } else { None };
-        page.choice(action, tip, written)?;
+        page.offer(action, text(tip)?.into(), written, confirm)?;
         page.rows.push(Row { identity: index as u64, name: label, amount: text(amount)?, progress, choice: Some(action) });
     }
     Ok(())
@@ -540,6 +558,7 @@ fn occupation(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()
     }
     let (may, tip) = checked?;
     page.choice(Action::Occupation, tip, None)?;
+    page.put(Field::TransferTitle, game_string::localized(m, c"TRANSFER_OCCUPATION_TITLE".as_ptr() as usize)?)?;
     if may as u8 == 0 {
         return Ok(());
     }

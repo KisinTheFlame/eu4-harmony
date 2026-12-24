@@ -26,7 +26,10 @@ use eu4_harmony_core_native::{
     objects::{GuiListBox, GuiManager, GuiWindow},
     points::Point,
 };
-use eu4_harmony_core_world::domain::governance::{self as data, Query, Snapshot};
+use eu4_harmony_core_world::domain::{
+    governance::{self as data, Query, Snapshot},
+    ConfirmPrompt,
+};
 use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
 const REFORM: usize = 0x500;
 const REFORM_ROOT: usize = 0x10;
@@ -89,20 +92,16 @@ impl Sort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Local {
     Toggle(Menu),
-    Confirm(data::Succession),
     Sort(usize, Column),
 }
 #[derive(Clone, Copy, Default)]
 struct State {
     menu: Menu,
-    pending: Option<data::Succession>,
     sort: [Sort; 4],
 }
 impl State {
     fn apply(&mut self, local: Local) {
-        self.pending = None;
         match local {
-            Local::Confirm(action) => self.pending = Some(action),
             Local::Toggle(menu) => self.menu = if self.menu == menu { Menu::Closed } else { menu },
             Local::Sort(list, by) => {
                 let sort = &mut self.sort[list];
@@ -116,6 +115,7 @@ impl State {
 enum Intent {
     Local(Local),
     Order(data::Command),
+    Prompt(data::Command, ConfirmPrompt),
 }
 struct Binding {
     intent: Intent,
@@ -128,8 +128,9 @@ struct Display {
     owner: Option<(HostWindowId, PublicationRoot)>,
     buttons: BTreeMap<DisplayedObjectId, Binding>,
     lists: BTreeMap<usize, ManagedList<usize>>,
-    children: BTreeMap<usize, usize>,
+    children: BTreeMap<usize, Vec<usize>>,
     templates: BTreeMap<usize, Vec<GameText>>,
+    reform_slots: Vec<Option<usize>>,
     external: Option<usize>,
     pie: Option<pie::Chart>,
 }
@@ -138,7 +139,6 @@ impl Display {
         self.clear_pie();
         self.buttons.clear();
         self.state.menu = Menu::Closed;
-        self.state.pending = None;
         if let Some((host, _)) = self.owner {
             tooltips::retire_host(host);
         }
@@ -161,7 +161,7 @@ impl Display {
     }
     fn retire_children(&mut self, m: &Memory, roots: &[usize]) {
         for root in roots {
-            if let Some(address) = self.children.remove(root) {
+            for address in self.children.remove(root).unwrap_or_default() {
                 if let Some(mut list) = self.lists.remove(&address) {
                     let _ = list.retire(m);
                 }
@@ -172,6 +172,15 @@ impl Display {
 static DEMANDS: PageDemands = PageDemands::new();
 thread_local! {
     static DISPLAYS: RefCell<BTreeMap<usize,Display>>=const{RefCell::new(BTreeMap::new())};
+}
+fn close_pool(_: &Memory, _: usize) {
+    DISPLAYS.with_borrow_mut(|pages| {
+        if let Some(d) = pages.get_mut(&2).filter(|d| matches!(d.state.menu, Menu::Pool(_))) {
+            d.state.menu = Menu::Closed;
+        }
+    });
+    panels::pass::invalidate_projection();
+    panels::staged::bump_gui_reuse_epoch();
 }
 pub(super) fn reset() {
     DEMANDS.reset();
@@ -255,6 +264,26 @@ impl View<'_> {
                         .ok_or("cannot register governance control")?,
                     )
                 }
+                Intent::Prompt(order, text) => {
+                    let (_, root) = self.display.owner.ok_or("missing governance viewer")?;
+                    let actor = self.viewer;
+                    let hire = matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. });
+                    b._local = Some(
+                        local_actions::register(self.host, key, move |m, idler| {
+                            panels::map_prompts::confirm_domain(
+                                m,
+                                idler.addr(),
+                                root,
+                                actor,
+                                DomainCommand::Governance(order.clone()),
+                                text.clone(),
+                                hire.then_some(close_pool),
+                            )?;
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("cannot register governance confirmation")?,
+                    );
+                }
                 Intent::Order(order) => {
                     b._order = Some(
                         PublishedReceiver::publish(self.host, key, Some(self.viewer), DomainCommand::Governance(order))
@@ -279,10 +308,22 @@ impl View<'_> {
         Ok(())
     }
     fn button(&mut self, root: usize, name: &CStr, action: Option<&data::Action>) -> Result<()> {
+        self.project_button(root, name, action, false)
+    }
+    fn clipped_button(&mut self, root: usize, name: &CStr, action: Option<&data::Action>) -> Result<()> {
+        self.project_button(root, name, action, true)
+    }
+    fn project_button(&mut self, root: usize, name: &CStr, action: Option<&data::Action>, clipped: bool) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
-            self.widgets.visible(button.0, action.is_some())?;
+            if !clipped || action.is_none() {
+                self.widgets.visible(button.0, action.is_some())?;
+            }
             if let Some(action) = action {
-                self.bind(button.0, Intent::Order(action.command.clone()))?;
+                let intent = match &action.confirm {
+                    Some(text) => Intent::Prompt(action.command.clone(), text.clone()),
+                    None => Intent::Order(action.command.clone()),
+                };
+                self.bind(button.0, intent)?;
                 self.tip_full(button.0, &action.tooltip, &action.delayed);
                 self.widgets.enabled(button, action.enabled)?;
             }
@@ -292,7 +333,10 @@ impl View<'_> {
     fn nested(&mut self, root: usize, name: &[u8], template: &[u8], keys: &[usize]) -> Result<Vec<usize>> {
         let at = self.widgets.listbox(root, name)?;
         if at != 0 {
-            self.display.children.insert(root, at);
+            let lists = self.display.children.entry(root).or_default();
+            if !lists.contains(&at) {
+                lists.push(at);
+            }
         }
         self.list(root, name, template, keys)
     }
@@ -366,7 +410,6 @@ pub(in crate::drawing) fn open_reforms(m: &Memory, idler: usize) -> Result<()> {
     }
     display.owner = Some((host, context));
     display.state.menu = Menu::Reforms;
-    display.state.pending = None;
     DISPLAYS.with_borrow_mut(|pages| pages.insert(3, display));
     panels::pass::invalidate_projection();
     panels::staged::bump_gui_reuse_epoch();

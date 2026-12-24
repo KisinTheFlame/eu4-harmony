@@ -21,8 +21,11 @@ use eu4_harmony_core_native::{
 };
 use std::collections::HashSet;
 mod mission;
+mod prompts;
 pub use mission::{current_mission, ArmyMissionKind, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAY_DRILL};
-pub(crate) use mission::{task_kind, ArmyArray};
+pub(crate) use mission::{task_kind, ArmyArray, HUNT_SETTING};
+#[cfg(any(test, feature = "testing"))]
+pub use prompts::prompt_test_functions;
 
 const RETREAT_SIZE: usize = 0x60;
 const RETREAT_TYPE: usize = 0x2b34;
@@ -166,6 +169,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe15076usize, "e8 25 71 f5 ff", "accepted transport constructor call"),
     ];
     points.extend(mission::points());
+    points.push(prompts::UNIT_LIST.point());
     points
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +198,7 @@ impl ConfirmedTransport {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoTransportPrompt {
+    pub text: domain::ConfirmPrompt,
     pub actor: Tag,
     pub destination: ProvinceId,
     pub shift: bool,
@@ -204,7 +209,7 @@ pub struct AutoTransportPrompt {
 
 impl AutoTransportPrompt {
     pub fn variable_bytes(&self) -> usize {
-        (self.armies.len() + self.candidate_fleets.len()) * std::mem::size_of::<MapUnitId>()
+        self.text.bytes() + (self.armies.len() + self.candidate_fleets.len()) * std::mem::size_of::<MapUnitId>()
     }
 }
 
@@ -694,7 +699,7 @@ impl TransportGroup {
         }
         let mut candidate_fleets = Vec::with_capacity(fleets.len());
         let mut explorer = false;
-        for address in fleets {
+        for &address in &fleets {
             let fleet = Unit::from_addr(address).ok_or_else(|| "missing transport fleet".to_string())?;
             let candidate = identity(m, fleet)?.filter(|u| u.kind == MapUnitKind::Navy).ok_or_else(|| "invalid transport fleet".to_string())?;
             candidate_fleets.push(candidate);
@@ -703,7 +708,16 @@ impl TransportGroup {
         if !explorer && !sea_route_discovered(m, ctx, army, to)? {
             return Err("undiscovered transport route".to_string().into());
         }
-        Ok(AutoTransportPrompt { actor, destination, shift, force, armies: armies.into_boxed_slice(), candidate_fleets: candidate_fleets.into_boxed_slice() })
+        let text = prompts::transport(m, actor, &armies, &fleets, to)?;
+        Ok(AutoTransportPrompt {
+            text,
+            actor,
+            destination,
+            shift,
+            force,
+            armies: armies.into_boxed_slice(),
+            candidate_fleets: candidate_fleets.into_boxed_slice(),
+        })
     }
 }
 
@@ -744,7 +758,7 @@ impl<'m> NativeCommand<'m> {
                 if let Some(cancel) = mission::confirmation(m, f, *fleet)?.filter(|c| !c.covered_by(&cancellation_posted)) {
                     let armies = submitted_armies.iter().copied().filter(|id| id == army || landing(*id).is_ok()).collect::<Vec<_>>();
                     let order = MissionCancelOrder::Unload { fleet: *fleet, armies: armies.into_boxed_slice(), shift: *shift };
-                    return cancel.prompt(actor, destination, order).map(MoveOutcome::MissionCancel);
+                    return cancel.prompt(m, f, actor, destination, order).map(MoveOutcome::MissionCancel);
                 }
                 MovePlan { unit: u, to, append, keep_next, unload: true }
             }
@@ -761,7 +775,7 @@ impl<'m> NativeCommand<'m> {
                         return Err("unloading requires an army ticket".to_string().into());
                     }
                     let order = MissionCancelOrder::Direct { unit: *unit, shift: *shift, force_transport: *force_transport };
-                    return cancel.prompt(actor, destination, order).map(MoveOutcome::MissionCancel);
+                    return cancel.prompt(m, u, actor, destination, order).map(MoveOutcome::MissionCancel);
                 }
                 match route()? {
                     Movement::Retreat => return unit_command(m, u, true).map(MoveOutcome::Command),
@@ -860,6 +874,9 @@ mod tests {
     const SELECTED: MapUnitId = MapUnitId { kind: MapUnitKind::Navy, id: 0x1234_5678_1234_5678 };
     fn with_unit(test: impl FnOnce(&Image, &World, &Object, &Object)) {
         let image = Image::new();
+        for rva in prompt_test_functions() {
+            image.function(rva, no as *const ());
+        }
         let m = image.memory();
         let actor = ACTOR;
         let id = SELECTED;
