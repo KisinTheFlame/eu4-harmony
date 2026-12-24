@@ -3,7 +3,7 @@
 //! marks the family name with a leading `¿` (docs/game/countries/names.md).
 //! The game always joins a person's given name, a space and their dynasty:
 //! "Qizhen Zhu", "祁镇 朱". It does so for rulers, heirs and consorts in
-//! 0xa4b2c0, which the court view, their tooltips and most messages use, in
+//! `PERSON_FULL_NAME`, which the court view, their tooltips and most messages use, in
 //! place for the heir in the lines on what follows the ruler's death
 //! (0x318870), and when naming generated leaders, advisors and envoys
 //! (0x313f40, 0x868a20).
@@ -34,10 +34,9 @@ use eu4_harmony_loc::Language;
 // A ruler, heir or consort: their given name (a `std::string`, regnal number
 // included), their dynasty, whose name is a `std::string` at +8, and their
 // culture.
-use eu4_harmony_core_native::objects::{Culture, Dynasty, Person};
+use eu4_harmony_core_native::objects::{campaign::functions::PERSON_FULL_NAME, Culture, Dynasty, Person};
 /// A culture: its key as in common/cultures and its group; a group's key.
 const CULTURE_KEY: usize = 0x48;
-const CULTURE_GROUP: usize = 0x88;
 const GROUP_KEY: usize = 0x38;
 
 /// How a culture orders family and given names when the player language asks
@@ -76,7 +75,7 @@ fn name_order(culture: &[u8], group: &[u8]) -> Option<NameOrder> {
 fn culture_order(m: &Memory, culture: Option<Culture>) -> Option<NameOrder> {
     let culture = culture?;
     let read = || -> eu4_harmony_core_base::Result<Option<NameOrder>> {
-        let group = m.ptr(culture.addr() + CULTURE_GROUP)?;
+        let group = culture.group(m)?;
         if group == 0 {
             return Ok(None);
         }
@@ -200,7 +199,7 @@ type FullName = unsafe extern "C" fn(usize, *mut u8) -> *mut u8;
 
 static ORIGINAL_FULL_NAME: Function<FullName> = Function::new();
 
-/// A ruler's, heir's or consort's full name (0xa4b2c0): the game's, then
+/// A ruler's, heir's or consort's full name: the game's, then
 /// reordered.
 #[called_by_game]
 extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
@@ -398,8 +397,8 @@ heir_hook!(HEIR_REGENCY_HOOK, 0x319329);
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::replace(0xa4b2c0usize, "48 89 5c 24 18 48 89 54 24 10 55 56 57 48 8b ec", "person's full name", full_name as FullName, &ORIGINAL_FULL_NAME),
-        // How 0xa4b2c0 joins them: the given name, a space, the dynasty's name.
+        Point::replace(PERSON_FULL_NAME, "48 89 5c 24 18 48 89 54 24 10 55 56 57 48 8b ec", "person's full name", full_name as FullName, &ORIGINAL_FULL_NAME),
+        // The game joins the given name, a space and the dynasty's name.
         Point::keep(0xa4b2dfusize, "48 8d 51 28", "person given name"),
         Point::keep(0xa4b44cusize, "48 8b 57 68 48 83 c2 08", "person dynasty name"),
         Point::keep(0xa4b468usize, "66 c7 45 b8 20 00", "person name separator"),

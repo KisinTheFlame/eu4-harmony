@@ -18,7 +18,7 @@ pub(super) struct FrameSource {
 
 impl FrameSource {
     // A pure read can advance the sequence without changing any map input.
-    fn accepts(&self, root: PublicationRoot, device: DeviceGeneration) -> bool {
+    pub(super) fn accepts(&self, root: PublicationRoot, device: DeviceGeneration) -> bool {
         self.device == device && self.root == root
     }
 }
@@ -266,6 +266,36 @@ impl Publication {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_uses_only_the_current_draft_while_preparing_controls() {
+        use super::super::{picking_models, DraftPicking, Models, PickingGuard};
+        use crate::drawing::publication::{Revision, SessionId, Viewer, ViewerSerial, WorldIncarnation};
+        let _lock = crate::drawing::panels::test_publication_lock();
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(eu4_harmony_core_world::Tag(1)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(7),
+        };
+        let device = world_executor().device_generation();
+        let source = FrameSource { root, publication: PublicationSeq::new(2), device };
+        let models = Arc::new(Models::new());
+        let enter = |source| PickingGuard::enter(DraftPicking { idler: 61, source, models: Some(models.clone()) });
+        {
+            let _outer = enter(source);
+            assert!(Arc::ptr_eq(&picking_models(61, root).unwrap(), &models));
+            assert!(picking_models(62, root).is_none());
+            assert!(picking_models(61, PublicationRoot { revision: root.revision.next(), ..root }).is_none());
+            {
+                let _inner = enter(FrameSource { device: device.next(), ..source });
+                assert!(picking_models(61, root).is_none());
+            }
+            assert!(picking_models(61, root).is_some());
+        }
+        assert!(picking_models(61, root).is_none());
+    }
 
     #[test]
     fn picking_keeps_only_the_captured_world_across_interface_refreshes() {

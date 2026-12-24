@@ -7,6 +7,7 @@ mod civic;
 pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
 pub use construction::{map_constructions, MapConstruction};
+mod cores;
 mod details;
 pub(super) use details::ENACT;
 mod geography;
@@ -17,7 +18,7 @@ mod state;
 pub(super) use state::PRICE;
 mod trade;
 
-use super::{foreign::merchants, ProvinceId};
+use super::{foreign::merchants, ProvinceId, Tip};
 use crate::{
     commands::{write, Block, NativeCommand},
     economy::GameText,
@@ -114,6 +115,10 @@ pub enum Field {
     GoodDescription,
     MarketPrice,
     Spread(u32),
+    Institutions,
+    RecruitArmy,
+    HireMercenaries,
+    BuildNavy,
     BasePrice,
     Faction,
     CharterTitle,
@@ -244,7 +249,17 @@ impl Order {
 pub struct Choice {
     pub action: Action,
     pub tip: GameText,
+    pub delayed: GameText,
     pub command: Option<Command>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CultureRow {
+    pub token: u32,
+    pub name: GameText,
+    pub cost: GameText,
+    pub accepted: bool,
+    pub cost_tip: GameText,
+    pub origin_tip: GameText,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -344,14 +359,16 @@ pub struct Page {
     pub attacker: Option<Tag>,
     combat: u64,
     pub values: Vec<(Field, GameText)>,
-    pub explanations: Vec<(Field, GameText)>,
+    pub explanations: Vec<(Field, Tip)>,
     pub choices: Vec<Choice>,
     pub shares: TradeShares,
     pub countries: Vec<CountryRow>,
-    pub cultures: Vec<Row>,
+    pub cultures: Vec<CultureRow>,
     pub rows: Vec<Row>,
     pub claims: Vec<Tag>,
     pub cores: Vec<Tag>,
+    /// Shield order is all cores followed by all claims.
+    pub core_tips: Vec<Tip>,
 }
 impl Page {
     fn new(query: Query, actor: Tag, province: ProvinceId, owner: Tag, controller: Tag) -> Self {
@@ -388,6 +405,7 @@ impl Page {
             rows: vec![],
             claims: vec![],
             cores: vec![],
+            core_tips: vec![],
         }
     }
     fn put(&mut self, field: Field, value: impl AsRef<[u8]>) -> GResult<()> {
@@ -395,15 +413,27 @@ impl Page {
         Ok(())
     }
     fn explain(&mut self, field: Field, tip: impl AsRef<[u8]>) -> GResult<()> {
-        if !tip.as_ref().is_empty() {
-            self.explanations.push((field, text(tip)?));
+        self.explain_pair(field, tip, [])
+    }
+    fn explain_pair(&mut self, field: Field, main: impl AsRef<[u8]>, delayed: impl AsRef<[u8]>) -> GResult<()> {
+        if !main.as_ref().is_empty() || !delayed.as_ref().is_empty() {
+            self.explanations.push((field, Tip::new(text(main)?, text(delayed)?)));
         }
         Ok(())
     }
     fn choice(&mut self, action: Action, tip: impl AsRef<[u8]>, written: Option<String>) -> GResult<()> {
-        self.bind(action, tip, written.map(|s| text(s).map(Order::Written)).transpose()?)
+        self.choice_pair(action, tip, [], written)
+    }
+    fn choice_pair(&mut self, action: Action, main: impl AsRef<[u8]>, delayed: impl AsRef<[u8]>, written: Option<String>) -> GResult<()> {
+        let order = written.map(|s| text(s).map(Order::Written)).transpose()?;
+        self.bind_pair(action, Tip::new(text(main)?, text(delayed)?), order);
+        Ok(())
     }
     fn bind(&mut self, action: Action, tip: impl AsRef<[u8]>, order: Option<Order>) -> GResult<()> {
+        self.bind_pair(action, text(tip)?.into(), order);
+        Ok(())
+    }
+    fn bind_pair(&mut self, action: Action, tip: Tip, order: Option<Order>) {
         let command = order.map(|order| Command {
             query: self.query,
             actor: self.actor,
@@ -414,8 +444,7 @@ impl Page {
             action,
             order,
         });
-        self.choices.push(Choice { action, tip: text(tip)?, command });
-        Ok(())
+        self.choices.push(Choice { action, tip: tip.main, delayed: tip.delayed, command });
     }
     fn bytes(&self) -> usize {
         self.slots.capacity() * size_of::<BuildingSlot>()
@@ -429,15 +458,19 @@ impl Page {
                 .sum::<usize>()
             + self.modifiers.capacity() * size_of::<Modifier>()
             + self.modifiers.iter().map(|item| item.tip.byte_len() + item.image.byte_len()).sum::<usize>()
-            + (self.rows.capacity() + self.cultures.capacity()) * size_of::<Row>()
-            + self.rows.iter().chain(&self.cultures).map(|r| r.name.byte_len() + r.amount.byte_len()).sum::<usize>()
+            + self.rows.capacity() * size_of::<Row>()
+            + self.rows.iter().map(|r| r.name.byte_len() + r.amount.byte_len()).sum::<usize>()
+            + self.cultures.capacity() * size_of::<CultureRow>()
+            + self.cultures.iter().map(|r| r.name.byte_len() + r.cost.byte_len() + r.cost_tip.byte_len() + r.origin_tip.byte_len()).sum::<usize>()
             + (self.cores.capacity() + self.claims.capacity()) * size_of::<Tag>()
-            + self.explanations.capacity() * size_of::<(Field, GameText)>()
-            + self.explanations.iter().map(|(_, t)| t.byte_len()).sum::<usize>()
+            + self.core_tips.capacity() * size_of::<Tip>()
+            + self.core_tips.iter().map(Tip::bytes).sum::<usize>()
+            + self.explanations.capacity() * size_of::<(Field, Tip)>()
+            + self.explanations.iter().map(|(_, t)| t.bytes()).sum::<usize>()
             + self.values.capacity() * size_of::<(Field, GameText)>()
             + self.values.iter().map(|(_, t)| t.byte_len()).sum::<usize>()
             + self.choices.capacity() * size_of::<Choice>()
-            + self.choices.iter().map(|c| c.tip.byte_len() + c.command.as_ref().map_or(0, |x| x.order.bytes())).sum::<usize>()
+            + self.choices.iter().map(|c| c.tip.byte_len() + c.delayed.byte_len() + c.command.as_ref().map_or(0, |x| x.order.bytes())).sum::<usize>()
             + self.countries.capacity() * size_of::<CountryRow>()
             + self.countries.iter().map(|r| r.name.byte_len()).sum::<usize>()
     }
@@ -468,6 +501,7 @@ pub fn points() -> Vec<Point> {
         actions::points(),
         construction::points(),
         civic::points(),
+        cores::points(),
         details::points(),
         geography::points(),
         reads::points(),
@@ -669,12 +703,24 @@ mod tests {
         assert_eq!(last.slot(first, usize::MAX, Province::SIZE), None);
     }
     #[test]
+    fn delayed_only_help_survives_without_a_command() {
+        let mut page = Page::new(selection(), Tag(1), ProvinceId::new(1).unwrap(), Tag(2), Tag(3));
+        page.explain_pair(Field::RecruitArmy, [], b"under siege").unwrap();
+        page.explain_pair(Field::BuildNavy, [], []).unwrap();
+        page.choice_pair(Action::Reduce, [], b"foreign province", None).unwrap();
+        assert_eq!(page.explanations.len(), 1);
+        assert_eq!(page.explanations[0].1.delayed.as_bytes(), b"under siege");
+        assert!(page.choices[0].tip.is_empty());
+        assert_eq!(page.choices[0].delayed.as_bytes(), b"foreign province");
+        assert!(page.choices[0].command.is_none());
+    }
+    #[test]
     fn count_capacity_and_each_owned_text() {
         assert_eq!(Snapshot::Empty.variable_bytes(), 0);
         let mut page = Page::new(selection(), Tag(1), ProvinceId::new(1).unwrap(), Tag(2), Tag(3));
         page.put(Field::Name, b"Rome").unwrap();
-        page.explain(Field::Name, b"Capital").unwrap();
-        page.choice(Action::Core, b"tip", Some("order".into())).unwrap();
+        page.explain_pair(Field::Name, b"Capital", b"city").unwrap();
+        page.choice_pair(Action::Core, b"tip", b"reason", Some("order".into())).unwrap();
         page.rows.push(Row { identity: 7, name: text(b"entry").unwrap(), amount: text(b"12").unwrap(), progress: 0, choice: None });
         page.countries.push(CountryRow {
             color: None,
@@ -695,20 +741,34 @@ mod tests {
         page.state_views.push(StateView::Investments);
         page.categories.push(Category { id: 3, label: text("market").unwrap(), items: vec![Investment { index: 4, made: false, price: text("10").unwrap() }] });
         page.slots.push(BuildingSlot { identity: 2, key: text("mill").unwrap(), manufactory: true });
-        page.cultures.push(Row { identity: 23, name: text("French").unwrap(), amount: text("15").unwrap(), progress: 0, choice: Some(Action::Convert(23)) });
+        page.core_tips.push(Tip::new(text("core").unwrap(), text("date").unwrap()));
+        page.cultures.push(CultureRow {
+            token: 23,
+            name: text("French").unwrap(),
+            cost: text("15").unwrap(),
+            accepted: false,
+            cost_tip: text("cost").unwrap(),
+            origin_tip: text("origin").unwrap(),
+        });
         let allocations = page.slots.capacity() * size_of::<BuildingSlot>()
             + 4
-            + page.cultures.capacity() * size_of::<Row>()
+            + page.cultures.capacity() * size_of::<CultureRow>()
+            + 8
+            + 4
+            + 6
+            + page.core_tips.capacity() * size_of::<Tip>()
             + 8
             + page.state_views.capacity() * size_of::<StateView>()
             + page.categories.capacity() * size_of::<Category>()
             + page.categories[0].items.capacity() * size_of::<Investment>()
             + 8
             + page.modifiers.capacity() * size_of::<Modifier>()
-            + page.explanations.capacity() * size_of::<(Field, GameText)>()
+            + page.explanations.capacity() * size_of::<(Field, Tip)>()
             + 7
+            + 4
             + page.values.capacity() * size_of::<(Field, GameText)>()
             + page.choices.capacity() * size_of::<Choice>()
+            + 6
             + page.rows.capacity() * size_of::<Row>()
             + page.countries.capacity() * size_of::<CountryRow>()
             + (page.cores.capacity() + page.claims.capacity()) * size_of::<Tag>();

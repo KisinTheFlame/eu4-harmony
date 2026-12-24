@@ -12,7 +12,7 @@ pub mod loans;
 pub mod names;
 pub use loans::{LoanAction, LoanKey, LoanState};
 pub mod goto;
-mod hover;
+pub(super) mod hover;
 pub mod offers;
 pub mod succession;
 pub use succession::{DialogCommandBuild, SuccessionWarKey};

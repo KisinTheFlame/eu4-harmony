@@ -26,6 +26,29 @@ The ledger provider `0x118b950` indexes bookmarks in the ledger's vector at `+0x
 
 For a null hit, `0x81f020` checks camera motion and the open ledger before selecting a province. It passes the province's selectable object at `+0x10` to `0x9dfa70`. That function reads the rebel controller at selectable `+0x128` and uses the name at controller `+0x80` for `WHO`. It also reads the live map mode through the idler. The GUI supplies the mode by value so the simulation thread can select the terrain line without calling the provider.
 
+### Native tooltip inputs
+
+A visible unit hit takes a separate branch in `0x81f020`. The stack formatter
+`0xd47780(unit, out)` supplies both strings. The province description belongs
+to the terrain hit. A unit's province, persistent ID and army or navy class
+identify the hit when the simulation thread looks it up again.
+
+Some row formatters take only a few fields from their enclosing entries.
+The output argument varies by function.
+
+| Formatter | Inputs and ownership |
+| --- | --- |
+| Imperial reform `0x1165230(entry, hit, out)` | The second argument is compared with `entry+0x20`. The formatter resets cursors in the live scope at `+0x28`, reads the reform at `+0xf8` and appends to the third argument. The caller owns the scope. |
+| Papal action `0x12c7aa0(entry, out)` and golden bull `0x12c5b20(entry, out)` | The action pointer is at `+0x18` and the bull pointer at `+0x60`. Each formatter supplies both strings. |
+| Culture conversion `0x9dd920(province, tag, culture, out)` | The fourth argument receives the two strings for the conversion button. The price and origin belong to separate controls. |
+
+The Celestial Empire history lookup at `0xe27f0b` builds a key with kind
+`0x30` in the low word and the monarch number in the high word, each 32 bits.
+`0x14cf730` returns the person passed to `0xa4b2c0`. The year helper
+`0xcfd70` reads the date through a pointer. The [core and claim provider](map-drawing-reads.md)
+also changes the map highlight. Its separate control history lookup
+`0x9fa230` writes through its sixth argument as it visits records.
+
 ## Final tooltip content
 
 The complete update `0x1414ef0` calls `0x1415390` with the current cursor. Its direct caller is the main-menu frame at `0x10d3c4d`; the in-game update reaches it through `0x6eb6e0` ([in-game frame](frame-lifecycle.md)). Both the presentation body and its final-content helper `0x1415bf0` were read through their returns.

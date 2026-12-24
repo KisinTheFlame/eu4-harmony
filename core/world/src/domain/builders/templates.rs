@@ -10,6 +10,7 @@ static CHECK: CheckedCall<5> = CheckedCall::direct(0x11c7a6a, "e8 e1 d3 ba ff", 
 pub(super) fn points() -> Vec<Point> {
     vec![
         CHECK.point(),
+        Point::keep(0x14887cb, "ff 50 68", "Template is for armies").uses(&[0x68]),
         Point::keep(0x268228, "48 8d 0d f1 63 9e 01", "Fleet template class").uses(&[NAVY_CLASS]),
         Point::keep(0x268292, "48 8d 0d 2f 64 9e 01", "Army template class").uses(&[ARMY_CLASS]),
         Point::keep(0xd7423f, "c7 41 08 65 01 00 00", "Template base type").uses(&[8]),
@@ -68,6 +69,17 @@ impl Template {
 fn safe(name: &GameText) -> Option<&str> {
     let s = std::str::from_utf8(name.as_bytes()).ok()?;
     (!s.trim().is_empty() && !s.contains(['"', '\\', '\r', '\n', '\0'])).then_some(s)
+}
+pub(in crate::domain) fn has_local_template(m: &Memory, country: Country, army: bool) -> GResult<bool> {
+    let list = country.addr() + LOCAL;
+    let start = m.ptr(list)?;
+    for i in 0..containers::span(start, m.ptr(list + 8)?, 8, 512)? {
+        let template = m.ptr(start + i * 8)?;
+        if template != 0 && m.call(m.vslot(template, 0x68)?, &[template])? as u8 == u8::from(army) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 fn read(m: &Memory, c: Country, offset: usize) -> GResult<Vec<Template>> {
     let list = c.addr() + offset;

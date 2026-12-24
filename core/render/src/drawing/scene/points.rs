@@ -1,7 +1,7 @@
 pub(super) const SIEGE_CHANCE: usize = 0x2422b0;
 pub(super) const SIEGE_PERIOD: usize = 0x242340;
 pub(super) const SIEGE_SHORTAGE: usize = 0x23c910;
-pub(super) const LOOTABLE: usize = 0xa68a00;
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::RELATION_AT_WAR as LOOTABLE;
 pub(super) const LOOT_VALUE: usize = 0x9fcbe0;
 pub(super) const LEADER_STARS: usize = 0x862920;
 pub(super) const COMBAT_TERRAIN: usize = 0xa147b0;

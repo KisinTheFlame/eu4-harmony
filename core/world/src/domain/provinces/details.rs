@@ -1,9 +1,10 @@
 use super::*;
-use crate::domain::CheckedCall;
+use crate::domain::{dialogs::hover::topbar::with_tooltip_aggregate, CheckedCall};
 use eu4_harmony_core_native::{
     containers,
     layout::NativeObject,
     objects::{Building, EdictDefinition, GreatProject, Institution, ProvinceGeometry, PtrVec, ValVec},
+    points::GameFunction,
 };
 use std::ffi::CString;
 
@@ -22,6 +23,7 @@ static REMOVE: CheckedCall<3> = CheckedCall::direct(0x137c33e, "e8 ed e4 03 ff",
 static TARGETS: CheckedCall<3> = CheckedCall::direct(0x1375006, "e8 a5 fa 69 ff", "eligible province cultures");
 static CONVERT: CheckedCall<3> = CheckedCall::direct(0x137b56c, "e8 cf 04 01 ff", "culture requirements");
 static COST: CheckedCall<5> = CheckedCall::direct(0x136763e, "e8 1d d8 6a ff", "culture price");
+const CULTURE_CHANGE_TIP: GameFunction<4> = GameFunction::at(0x9dd920);
 static INSTITUTIONS: CheckedCall<0> = CheckedCall::direct(0x134b61d, "e8 ae a4 50 ff", "province institutions");
 static MANUFACTORY: CheckedCall<2> = CheckedCall::direct(0x1328726, "e8 e5 52 ec fe", "manufactory for the selected province trade good");
 static BUILDINGS: CheckedCall<0> = CheckedCall::direct(0x1388fba, "e8 d1 c3 e5 fe", "province buildings");
@@ -49,6 +51,7 @@ pub(super) fn points() -> Vec<Point> {
         TARGETS.point(),
         CONVERT.point(),
         COST.point(),
+        Point::keep(CULTURE_CHANGE_TIP, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "Province culture change tooltip"),
         INSTITUTIONS.point(),
         SPREAD.point(),
         Point::keep(0x1384611, "48 81 c1 38 01 00 00", "conditions for local spread").uses(&[SPREAD_CONDITIONS]),
@@ -82,6 +85,9 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     occupation(m, ctx, p, page)?;
     page.cores = p.cores().read(m, 32768)?;
     page.claims = p.claims().read(m, 32768)?;
+    page.core_tips = cores::tips(m, ctx, p, page)?;
+    recruitment(m, p, page)?;
+    institutions(m, ctx, p, page)?;
     let actor = ctx.player;
     let id = page.province.get();
     let c = ctx.country.addr();
@@ -103,8 +109,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         conversions(m, ctx, p, page)?;
     }
     match page.query.detail {
-        Detail::Main => Ok(()),
-        Detail::Institutions => institutions(m, ctx, p, page),
+        Detail::Main | Detail::Institutions => Ok(()),
         Detail::Buildings => {
             if page.owner.valid() {
                 let cost = governing(m, p, page.owner)?;
@@ -133,6 +138,31 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         }
     }
 }
+fn recruitment(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
+    let siege = p.active_siege(m)? != 0;
+    let core = page.owner.normal() && page.cores.contains(&page.owner);
+    for (field, key, core_key) in [(Field::RecruitArmy, c"TIP_CONSTR_UNIT", c"ARMY_CORE_ONLY"), (Field::BuildNavy, c"TIP_CONSTR_NAVY", c"NAVY_CORE_ONLY")] {
+        let mut delayed = Vec::new();
+        if siege {
+            delayed.extend(game_string::localized(m, c"CANT_BUILD_UNDER_SIEGE".as_ptr() as usize)?);
+            delayed.push(b'\n');
+        }
+        if siege || !core {
+            delayed.extend(game_string::localized(m, core_key.as_ptr() as usize)?);
+        }
+        page.explain_pair(field, game_string::localized(m, key.as_ptr() as usize)?, delayed)?;
+    }
+    let delayed = if siege { game_string::localized(m, c"CANT_BUILD_MERC_SIEGE".as_ptr() as usize)? } else { Vec::new() };
+    page.explain_pair(Field::HireMercenaries, game_string::localized(m, c"TIP_CONSTR_MERC".as_ptr() as usize)?, delayed)
+}
+pub(super) fn province_name(page: &Page) -> &[u8] {
+    page.values.iter().find(|(field, _)| *field == Field::Name).map_or(&[], |(_, name)| name.as_bytes())
+}
+pub(super) fn country_name(m: &Memory, tag: Tag) -> GResult<Vec<u8>> {
+    use eu4_harmony_core_native::objects::campaign::functions::COUNTRY_NAME;
+    let at = COUNTRY_NAME.call(m, [&raw const tag.0 as usize, 0, 0, 0])?;
+    Ok(game_string::read(m, at)?)
+}
 fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     use crate::domain::governance::cultures;
     use eu4_harmony_core_native::{game_heap, objects::Culture};
@@ -153,24 +183,37 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
         }
         let token = culture.token(m)?;
         let Some(key) = crate::commands::type_name(m, token) else { continue };
-        let (raw, mut tip) = game_string::written(m, |out| COST.target().call(m, [p.addr(), ctx.player.0 as usize, item, out, 0]))?;
+        let mut kind = 0i32;
+        let (raw, cost_tip) = game_string::written(m, |out| COST.target().call(m, [p.addr(), ctx.player.0 as usize, item, out, &raw mut kind as usize]))?;
+        let (main, delayed) = with_tooltip_aggregate(m, |out| CULTURE_CHANGE_TIP.call(m, [p.addr(), ctx.player.0 as usize, item, out]).map(|_| ()))?;
         let cost = raw as i32;
         let action = Action::Convert(token);
         let label = game_string::read(m, item + cultures::culture::NAME)?;
-        tip.push(b'\n');
-        tip.extend_from_slice(&label);
-        tip.extend_from_slice(format!("  {cost} DIP").as_bytes());
-        page.choice(
+        let origin_tip = match kind {
+            1 => {
+                let country = country_name(m, ctx.player)?;
+                game_string::localized_with(m, c"PRIMARY_CULTURE_IN".as_ptr() as usize, &[(c"X", &country), (c"COUNTRY", &country)])?
+            }
+            2 | 3 => {
+                let key = if kind == 2 { c"ORIGINAL_CULTURE_OF" } else { c"CULTURE_ADJACENT_TO" };
+                let province = province_name(page);
+                game_string::localized_with(m, key.as_ptr() as usize, &[(c"X", province), (c"PROVINCE", province)])?
+            }
+            _ => Vec::new(),
+        };
+        page.choice_pair(
             action,
-            tip,
+            main,
+            delayed,
             (cost >= 0 && available >= cost).then(|| write("change_culture", Block::new().word("province", page.province.get()).word("culture", key))),
         )?;
-        page.cultures.push(Row {
-            identity: u64::from(token),
+        page.cultures.push(CultureRow {
+            token,
             name: text(label)?,
-            amount: text(cost.to_string())?,
-            progress: u8::from(cultures::accepts(m, ctx.country, culture)?),
-            choice: Some(action),
+            cost: text(cost.to_string())?,
+            accepted: cultures::accepts(m, ctx.country, culture)?,
+            cost_tip: text(cost_tip)?,
+            origin_tip: text(origin_tip)?,
         });
     }
     Ok(())
@@ -297,7 +340,14 @@ fn state_cores(m: &Memory, ctx: &Ctx, page: &mut Page, area: usize, members: &[i
 }
 fn institutions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     use crate::{conditions::Scope, domain::development::institutions as national};
-    let mut scope = Scope::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), page.province.get())?;
+    let mut main = game_string::localized(m, c"OPEN_CLOSE_INSTITUTIONS".as_ptr() as usize)?;
+    main.push(b'\n');
+    let mut delayed = game_string::localized(m, c"HEADER_PRESENT_INSTITUTIONS".as_ptr() as usize)?;
+    delayed.push(b'\n');
+    let header_len = delayed.len();
+    let mut scope = (page.query.detail == Detail::Institutions)
+        .then(|| Scope::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), page.province.get()))
+        .transpose()?;
     let owner = crate::country(m, ctx, page.owner).ok();
     let appeared = ctx.world.institutions().read(m, 4096)?;
     let progress = p.institutions().read(m, 4096)?;
@@ -307,9 +357,17 @@ fn institutions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<
             continue;
         }
         let Some(&raw) = progress.get(i) else { continue };
+        if raw < 100_000 && scope.is_none() {
+            continue;
+        }
+        let label = name(m, &it.key().key(m)?)?;
+        if raw >= 100_000 {
+            delayed.extend(label.as_bytes());
+            delayed.push(b'\n');
+        }
+        let Some(scope) = scope.as_mut() else { continue };
         let percent = crate::thousandths(raw);
         let field = Field::Spread(i as u32);
-        let label = name(m, &it.key().key(m)?)?;
         let mut tip = label.as_bytes().to_vec();
         tip.extend_from_slice(format!("  {percent:.2}%").as_bytes());
         if raw < 100_000 {
@@ -352,7 +410,11 @@ fn institutions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<
         page.explain(field, tip)?;
         page.rows.push(Row { identity: i as u64, name: label, amount: text(format!("{percent:.2}%"))?, progress: percent.clamp(0., 100.) as u8, choice: None });
     }
-    Ok(())
+    if delayed.len() == header_len {
+        delayed.extend(game_string::localized(m, c"NONE".as_ptr() as usize)?);
+        delayed.push(b'\n');
+    }
+    page.explain_pair(Field::Institutions, main, delayed)
 }
 fn projects(m: &Memory, ctx: &Ctx, page: &mut Page) -> GResult<()> {
     let Some(manager) = ctx.world.great_projects(m)? else { return Ok(()) };
@@ -462,10 +524,7 @@ fn edicts(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     Ok(())
 }
 fn occupation(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
-    use eu4_harmony_core_native::{
-        game_heap,
-        objects::{campaign::functions::COUNTRY_NAME, list},
-    };
+    use eu4_harmony_core_native::{game_heap, objects::list};
     if page.controller != ctx.player || page.owner == ctx.player {
         return Ok(());
     }
@@ -489,8 +548,7 @@ fn occupation(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()
         if !tag.valid() || !tag.normal() || tag == ctx.player {
             continue;
         }
-        let name = COUNTRY_NAME.call(m, [&raw const tag.0 as usize, 0, 0, 0])?;
-        recipients.push((game_string::read(m, name)?, tag))
+        recipients.push((country_name(m, tag)?, tag))
     }
     recipients.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1 .0.cmp(&b.1 .0)));
     for (name, tag) in recipients {

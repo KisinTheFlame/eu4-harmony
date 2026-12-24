@@ -400,6 +400,8 @@ native_object! {
         id: u64 @ 0x20,
         /// Regiments or ships in this unit (`std::vector<CRegiment*>`).
         sub regiments: PtrVec<Regiment> @ 0x30,
+        /// Mercenary company pool, null for regular units.
+        company: usize @ 0x48,
         /// Army this unit is attached to (`CUnit*`).
         attached_to: Option<Unit> @ 0x50,
         /// Units attached to this army (`list` of `CUnit*`).

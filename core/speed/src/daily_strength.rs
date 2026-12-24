@@ -60,7 +60,6 @@ const TECH_FIRE_SHOCK_BEGIN: usize = 0x38;
 const TECH_TACTICS: usize = 0x58;
 const TECH_WORDS: usize = (TECH_TACTICS + 4 - TECH_FIRE_SHOCK_BEGIN) / 4;
 
-const UNIT_MERC_COMPANY: usize = 0x48;
 const UNIT_REBEL_FACTION: usize = 0x188;
 const UNIT_MERC_TAG: usize = 0x220;
 const UNIT_VTABLE_IS_ARMY: usize = 0x80;
@@ -216,7 +215,7 @@ unsafe fn fingerprint_country(country: Country, army_vtable: usize) -> Option<u6
                 h = unsafe { ModifierSetView::from_native(lmods).fingerprint_into(h, mix) };
             }
         }
-        h = mix(h, unsafe { *((u + UNIT_MERC_COMPANY) as *const usize) } as u64);
+        h = mix(h, unsafe { unit.company_raw() } as u64);
         h = mix(h, unsafe { unit.location_raw() }.map_or(0, Province::addr) as u64);
         let rebel = unsafe { *((u + UNIT_REBEL_FACTION) as *const usize) };
         h = mix(h, rebel as u64);

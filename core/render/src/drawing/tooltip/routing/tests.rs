@@ -179,7 +179,56 @@ fn disabled_topbar_button_uses_one_ticket_across_l1_and_native_and_releases_on_d
 }
 
 #[test]
+fn unhandled_script_keeps_one_definition_demand_across_display_turns() {
+    use eu4_harmony_core_world::domain::dialogs;
+    let _lock = panels::test_publication_lock();
+    install();
+    let bus = world_executor();
+    let m = &Memory { base: 0 };
+    let button = disabled_button();
+    let window = host(&button, "topbar");
+    let host = HostWindowId::from_addr(window.at());
+    let hit = DisplayedObjectId::from_addr(button.at());
+    {
+        let _pass = GuiPassGuard::enter(m, None);
+        scripted::refresh(m, host, ScriptedHostScope::player(FRA));
+    }
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected window projection") };
+    project(&mut task.build, task.queries);
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    let hover = || {
+        let _pass = GuiPassGuard::enter(m, None);
+        snapshot_hover(m, hit).unwrap()
+    };
+    assert_eq!(hover(), SnapshotHover::Pending);
+    answer(HoverRouteOutcome::Unhandled);
+    assert_eq!(hover(), SnapshotHover::Pending);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a definition demand") };
+    let main = GameText::from_bytes("main").unwrap();
+    let delayed = GameText::from_bytes("later").unwrap();
+    for query in task.queries {
+        if matches!(query.operation, PureOperation::Dialogs(_)) {
+            let tip = dialogs::Snapshot::Hover { main: main.clone(), delayed: delayed.clone() };
+            task.build.builder().insert_demand(query, ResolvedDemand::Dialogs(Box::new(tip))).unwrap();
+        } else {
+            project(&mut task.build, vec![query]);
+        }
+    }
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    for _ in 0..2 {
+        assert_eq!(hover(), SnapshotHover::Ready(HoverContent::new(main.clone(), delayed.clone()).into()));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    }
+    scripted::scripted_control_destroyed(hit);
+    scripted::scripted_window_destroyed(host);
+    super::super::demands::clear();
+}
+
+#[test]
 fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visible_on_l1() {
+    let _lock = panels::test_publication_lock();
     let m = &Memory { base: 0 };
     let out = aggregate();
     assert!(!write_answer(m, out.at(), Some(HoverRouteOutcome::Unhandled), true).unwrap());
@@ -194,13 +243,11 @@ fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visibl
             .u64(0, classes::BUTTON as u64)
             .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + 32).string(GuiButton::SHORTCUT, shortcut));
         let hit = DisplayedObjectId::from_addr(button.at());
-        for answer in [HoverRouteOutcome::Unhandled, HoverRouteOutcome::TerminatedClaimedEmpty] {
-            let result = settled(m, hit, Some(answer)).unwrap();
-            if shortcut.is_empty() {
-                assert_eq!(result, SnapshotHover::Dismiss);
-            } else {
-                assert_eq!(result, SnapshotHover::Ready(HoverContent::empty().into()));
-            }
+        let result = settled(m, hit, Some(HoverRouteOutcome::TerminatedClaimedEmpty)).unwrap();
+        if shortcut.is_empty() {
+            assert_eq!(result, SnapshotHover::Dismiss);
+        } else {
+            assert_eq!(result, SnapshotHover::Ready(HoverContent::empty().into()));
         }
     }
     assert_eq!(format_shortcut_template(b"Shortcut: $KEY|Y$", b"F1"), b"Shortcut: \x15YF1\x15!");

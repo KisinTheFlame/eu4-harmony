@@ -89,7 +89,14 @@ pub(crate) fn choices(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, menu: Opt
                 Ok(Command { action, previous: start as u64, targets: Box::new([id]), areas: areas.into(), written: text(s.into_bytes())? })
             })
             .transpose()?;
-        out.push(Choice { action, active, enabled: !matches!(action, Action::Apply(_)) || command.is_some(), help: text(help)?, command });
+        out.push(Choice {
+            action,
+            active,
+            enabled: !matches!(action, Action::Apply(_)) || command.is_some(),
+            help: text(help)?,
+            delayed: GameText::empty(),
+            command,
+        });
         Ok(())
     };
     match menu {

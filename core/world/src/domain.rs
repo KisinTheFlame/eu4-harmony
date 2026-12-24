@@ -251,6 +251,29 @@ impl DomainCommand {
 use crate::economy::{GameText, SpriteFrame};
 pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 
+/// Both parts of a tooltip travel in the same publication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tip {
+    pub main: GameText,
+    pub delayed: GameText,
+}
+
+impl Tip {
+    pub fn new(main: GameText, delayed: GameText) -> Self {
+        Self { main, delayed }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.main.byte_len() + self.delayed.byte_len()
+    }
+}
+
+impl From<GameText> for Tip {
+    fn from(main: GameText) -> Self {
+        Self::new(main, GameText::empty())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedTopbar {
     pub player_nation_text: GameText,

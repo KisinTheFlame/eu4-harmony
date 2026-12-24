@@ -3,6 +3,7 @@
 //! The first presentation and later L1 turns take the same lease.
 mod publication;
 use super::deferred::Replay;
+use super::meshes::picking::Models;
 use super::prepare::Completed;
 use super::{
     animations, borders, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
@@ -11,7 +12,7 @@ use super::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, objects::GuiManager, points::Point};
 pub(super) use publication::Frame;
-use publication::{Draft, Publication, SceneLease};
+use publication::{Draft, FrameSource, Publication, SceneLease};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -183,6 +184,32 @@ pub(super) struct FrameDtGuards {
 
 static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
 
+// Preparing the controls retires the previous frame. A hit during this
+// interval must see the same unit models as the first display of the draft.
+struct DraftPicking {
+    idler: usize,
+    source: FrameSource,
+    models: Option<Arc<Models>>,
+}
+
+thread_local! {
+    static PICKING: RefCell<Option<DraftPicking>> = const { RefCell::new(None) };
+}
+
+struct PickingGuard(Option<DraftPicking>);
+
+impl PickingGuard {
+    fn enter(picking: DraftPicking) -> Self {
+        Self(PICKING.replace(Some(picking)))
+    }
+}
+
+impl Drop for PickingGuard {
+    fn drop(&mut self) {
+        PICKING.replace(self.0.take());
+    }
+}
+
 pub(super) fn has_matching_frame(idler: usize, root: super::publication::PublicationRoot, device: super::publication::DeviceGeneration) -> bool {
     FRAMES.matching(idler, root, device).is_some()
 }
@@ -233,7 +260,10 @@ fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
         if !FRAMES.owns(&draft) {
             return Err("retired during scene placement".into());
         }
-        prepare_controls(m, &mut draft, p)?;
+        {
+            let _picking = PickingGuard::enter(DraftPicking { idler: draft.idler, source, models: draft.world.meshes.models() });
+            prepare_controls(m, &mut draft, p)?;
+        }
         lease.check(&draft)?;
         if !FRAMES.owns(&draft) {
             return Err("retired during GUI preparation".into());
@@ -877,9 +907,15 @@ pub(super) fn acquire(current_idler: usize, must_draw_here: bool) -> Option<Fram
     FRAMES.acquire(current_idler, must_draw_here)
 }
 
-pub(super) fn picking_models(idler: usize, root: super::publication::PublicationRoot) -> Option<Arc<super::meshes::picking::Models>> {
-    let frame = FRAMES.matching(idler, root, super::WORLD_EXECUTOR.device_generation())?;
-    frame.data.world.meshes.models()
+pub(super) fn picking_models(idler: usize, root: super::publication::PublicationRoot) -> Option<Arc<Models>> {
+    let device = super::WORLD_EXECUTOR.device_generation();
+    if let Some(frame) = FRAMES.matching(idler, root, device) {
+        return frame.data.world.meshes.models();
+    }
+    PICKING.with_borrow(|draft| {
+        let draft = draft.as_ref().filter(|d| d.idler == idler && d.source.accepts(root, device))?;
+        draft.models.clone()
+    })
 }
 
 /// Wheel ownership is also tested outside the main input walk. Use

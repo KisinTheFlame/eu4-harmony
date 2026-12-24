@@ -18,7 +18,6 @@ static AVAILABLE: CheckedCall<1> = CheckedCall::direct(0x1057cfb, "e8 50 36 3b f
 static ZEAL: CheckedCall<1> = CheckedCall::direct(0xf35fd6, "e8 85 88 87 ff", "government uses revolutionary zeal");
 static MAX_ZEAL: CheckedCall<3> = CheckedCall::direct(0xf363de, "e8 fd f4 4c ff", "maximum revolutionary zeal");
 const CORES: usize = 0x1378;
-const CULTURE_GROUP: usize = 0x88;
 const COLONIAL: usize = 0x8a0;
 const VALID: usize = 0x40;
 const MEMBERS: usize = 0x10;
@@ -39,7 +38,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(DEVELOPMENT, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "culture development in states"),
         Point::keep(ASSIMILATION, "40 53 48 83 ec 60 48 8b 99 d0 01 00 00 48 85 db", "assimilation rule"),
         Point::keep(0x2fc479, "48 8b 99 78 13 00 00", "country cores").uses(&[CORES]),
-        Point::keep(0x2fc55e, "48 39 86 88 00 00 00", "culture group").uses(&[CULTURE_GROUP]),
+        Point::keep(0x2fc55e, "48 39 86 88 00 00 00", "culture group").uses(&[Culture::GROUP]),
         Point::keep(0x2fc65b, "48 8b 8e a0 08 00 00 48 8b 01 ff 50 40", "colonial region test").uses(&[COLONIAL, VALID]),
         Point::keep(0xf39c49, "ff 52 40", "effective culture group test").uses(&[VALID]),
         Point::keep(0xf39c62, "48 8b 5b 10", "culture group members").uses(&[MEMBERS]),
@@ -76,7 +75,7 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         3
     } else if accepted {
         2
-    } else if primary.is_some_and(|p| m.ptr(p.addr() + CULTURE_GROUP) == m.ptr(at + CULTURE_GROUP)) {
+    } else if primary.is_some_and(|p| p.group(m) == item.group(m)) {
         1
     } else {
         0
@@ -125,7 +124,7 @@ fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
                 continue;
             }
             let entry = row(m, c, item, Membership::Automatic)?;
-            let group = m.ptr(item.addr() + CULTURE_GROUP)?;
+            let group = item.group(m)?;
             if group != 0 && !groups.contains(&group) {
                 groups.push(group)
             }
@@ -170,8 +169,7 @@ fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
             }
         }
         for item in accepted {
-            let membership =
-                if promoted.contains(&item) && m.ptr(item.addr() + CULTURE_GROUP)? != group { Membership::Promoted } else { Membership::Automatic };
+            let membership = if promoted.contains(&item) && item.group(m)? != group { Membership::Promoted } else { Membership::Automatic };
             first.push(row(m, c, item, membership)?)
         }
         let mut seen = std::collections::HashSet::new();
@@ -181,7 +179,7 @@ fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
                 continue;
             }
             let Some(item) = p.culture(m)? else { continue };
-            if Some(item) != primary && !promoted.contains(&item) && m.ptr(item.addr() + CULTURE_GROUP)? != group && seen.insert(item.addr()) {
+            if Some(item) != primary && !promoted.contains(&item) && item.group(m)? != group && seen.insert(item.addr()) {
                 second.push(row(m, c, item, Membership::Other)?)
             }
         }

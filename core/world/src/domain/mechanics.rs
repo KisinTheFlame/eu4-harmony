@@ -9,6 +9,7 @@ pub mod empire;
 pub mod factions;
 pub mod parliament;
 mod strip;
+pub use super::Tip;
 pub use strip::{FactionLayout, Slot, StripKind};
 
 use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};
@@ -69,6 +70,36 @@ pub enum Group {
     Advancements,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    GoldenEra,
+    Absolutism,
+    ReligiousConflict,
+    Ruler,
+    Benefits,
+    DiplomaticActions,
+    Enacted,
+    Join,
+    Leave,
+    AddAll,
+    Dismantle,
+    ReformToggle,
+    PickBull,
+    Count,
+    Influence,
+    Invested,
+    Chance,
+    Rank,
+    Name,
+    Rating,
+    Development,
+    Tech,
+}
+
+fn tips_bytes(tips: &Vec<(Field, Tip)>) -> usize {
+    tips.capacity() * size_of::<(Field, Tip)>() + tips.iter().map(|(_, tip)| tip.bytes()).sum::<usize>()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub group: Group,
@@ -85,6 +116,7 @@ pub struct Row {
     pub selected: bool,
     pub progress: u8,
     pub choice: Choice,
+    pub tips: Vec<(Field, Tip)>,
 }
 impl Row {
     fn new(group: Group, key: u64, name: GameText) -> Self {
@@ -103,6 +135,7 @@ impl Row {
             selected: false,
             progress: 0,
             choice: Choice::default(),
+            tips: vec![],
         }
     }
     fn bytes(&self) -> usize {
@@ -114,17 +147,19 @@ impl Row {
             + self.branch.byte_len()
             + self.sprite.byte_len()
             + self.choice.bytes()
+            + tips_bytes(&self.tips)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Choice {
     pub tooltip: GameText,
+    pub delayed: GameText,
     pub command: Option<Command>,
 }
 impl Choice {
     fn bytes(&self) -> usize {
-        self.tooltip.byte_len() + self.command.as_ref().map_or(0, Command::bytes)
+        self.tooltip.byte_len() + self.delayed.byte_len() + self.command.as_ref().map_or(0, Command::bytes)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +188,13 @@ pub enum Council {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
+    pub is_member: bool,
+    pub can_change_membership: bool,
+    pub can_add: bool,
+    pub can_dismantle: bool,
+    pub can_pick_bull: bool,
+    pub tips: Vec<(Field, Tip)>,
+    pub age_icons: Vec<(GameText, Tip)>,
     pub unified: bool,
     pub cohesion: u8,
     pub council: Council,
@@ -178,6 +220,9 @@ impl Snapshot {
             Self::Strip(slots) => size_of_val(slots.as_ref()) + slots.iter().map(Slot::bytes).sum::<usize>(),
             Self::Window(p) => {
                 size_of::<Page>()
+                    + tips_bytes(&p.tips)
+                    + p.age_icons.capacity() * size_of::<(GameText, Tip)>()
+                    + p.age_icons.iter().map(|(name, tip)| name.byte_len() + tip.bytes()).sum::<usize>()
                     + p.age_key.byte_len()
                     + p.title.byte_len()
                     + p.value.byte_len()

@@ -1,8 +1,15 @@
 use super::*;
 use crate::domain::{
+    dialogs::hover::topbar::describe,
     mechanics::parliament::{PARLIAMENT, PROVINCE_SEAT},
     CheckedCall,
 };
+use eu4_harmony_core_native::{
+    objects::{campaign::functions::STATIC_MODIFIERS, RouteOptions},
+    points::GameFunction,
+};
+const EXPAND_INFRA_COST: GameFunction<2> = GameFunction::at(0xa2d6e0);
+const INFRASTRUCTURE_MODIFIER: usize = 0x1100;
 const RUNTIME_AREAS: usize = 0x1c88;
 const AREA_NUMBER: usize = 0x10;
 const AREA_STRIDE: usize = 0x98;
@@ -58,6 +65,8 @@ pub(super) fn points() -> Vec<Point> {
         MODIFIERS.point(),
         HAS.point(),
         EXPAND.point(),
+        Point::keep(EXPAND_INFRA_COST, "48 89 5c 24 20 48 89 4c 24 08 56 57 41 56 48 83", "Expand infrastructure cost"),
+        Point::keep(0x1393fe0, "48 8b b8 00 11 00 00", "Infrastructure modifier").uses(&[INFRASTRUCTURE_MODIFIER]),
         REDUCE.point(),
         CENTRALIZE.point(),
         CONSECRATE.point(),
@@ -116,7 +125,37 @@ fn infrastructure(verb: &str, id: ProvinceId, actor: Tag) -> String {
     let members = Block::new().word("dummy", id.get()).tag("dummy", actor.letters());
     write(verb, Block::new().block("members", members))
 }
+fn infrastructure_choices(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    let statics = STATIC_MODIFIERS.call(m, [])?;
+    let modifier = m.ptr(statics + INFRASTRUCTURE_MODIFIER)?;
+    let description = describe(m, modifier, Tag(RouteOptions::NO_TAG))?;
+    let actor = ctx.player.0 as usize;
+    let cost = EXPAND_INFRA_COST.call(m, [p.addr(), actor])? as i32;
+    let mut expand = game_string::localized_with(m, c"EXPAND_INFRASTRUCTURE_COST_TOOLTIP".as_ptr() as usize, &[(c"POWER_COST", cost.to_string().as_bytes())])?;
+    if !expand.ends_with(b"\n") {
+        expand.push(b'\n');
+    }
+    let values = [(c"MODIFIER", description.as_slice())];
+    expand.extend(game_string::localized_with(m, c"EXPAND_INFRASTRUCTURE_TOOLTIP_MODIFIER".as_ptr() as usize, &values)?);
+    let reduce = game_string::localized_with(m, c"REDUCE_INFRASTRUCTURE_TOOLTIP_MODIFIER".as_ptr() as usize, &values)?;
+    for (action, verb, check, title, body) in [
+        (Action::Expand, "upgrade_infrastructure", &EXPAND, c"EXPAND_INFRASTRUCTURE_TOOLTIP", expand),
+        (Action::Reduce, "reduce_infrastructure", &REDUCE, c"REDUCE_INFRASTRUCTURE_TOOLTIP", reduce),
+    ] {
+        // The check may replace the entire description for a foreign province.
+        let (allowed, delayed) = game_string::written(m, |out| {
+            game_string::append_checked(m, out, &body)?;
+            check.target().call(m, [p.addr(), actor, out])
+        })?;
+        let order = (page.owner == ctx.player && allowed as u8 != 0).then(|| infrastructure(verb, page.province, ctx.player));
+        page.choice_pair(action, game_string::localized(m, title.as_ptr() as usize)?, delayed, order)?;
+    }
+    Ok(())
+}
 pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    if page.query.detail == Detail::Buildings {
+        infrastructure_choices(m, ctx, p, page)?;
+    }
     if page.owner != ctx.player {
         return Ok(());
     }
@@ -130,12 +169,6 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         )?;
     page.choice(Action::Empire(member), tip, (allowed as u8 != 0).then(|| country_order(page, verb)))?;
     let state = p.state(m)?;
-    if page.query.detail == Detail::Buildings {
-        for (action, verb, check) in [(Action::Expand, "upgrade_infrastructure", &EXPAND), (Action::Reduce, "reduce_infrastructure", &REDUCE)] {
-            let (allowed, tip) = game_string::written(m, |out| check.target().call(m, [p.addr(), ctx.player.0 as usize, out]))?;
-            page.choice(action, tip, (allowed as u8 != 0).then(|| infrastructure(verb, page.province, ctx.player)))?;
-        }
-    }
     if page.query.detail == Detail::State {
         concentrate(m, ctx, p, page)?;
         if let Some(state) = state {

@@ -203,10 +203,10 @@ pub(super) fn describe(m: &Memory, page: &mut Page) -> GResult<()> {
         body.extend(amount.as_bytes());
         if let Some((_, extra)) = page.explanations.iter_mut().find(|(f, _)| f == field) {
             body.push(b'\n');
-            body.extend(extra.as_bytes());
-            *extra = text(body)?;
+            body.extend(extra.main.as_bytes());
+            extra.main = text(body)?;
         } else {
-            page.explanations.push((*field, text(body)?));
+            page.explanations.push((*field, text(body)?.into()));
         }
     }
     Ok(())

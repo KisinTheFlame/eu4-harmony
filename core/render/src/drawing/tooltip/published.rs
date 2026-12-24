@@ -395,16 +395,16 @@ fn restore_pending_fade(m: &Memory, owner: usize, hit: usize) {
     if owner == 0 {
         return;
     }
-    let Some(holder) = readiness::holder(m, owner).ok().flatten() else { return };
-    if m.u8(holder + GuiElement::VISIBLE).unwrap_or(0) == 0 {
-        return;
-    }
     let Some(restored) = TIMING.with_borrow_mut(|timing| {
         timing.select(owner);
         timing.take_pending_for(hit, Instant::now())
     }) else {
         return;
     };
+    let Some(holder) = readiness::holder(m, owner).ok().flatten() else { return };
+    if m.u8(holder + GuiElement::VISIBLE).unwrap_or(0) == 0 {
+        return;
+    }
     let current = m.u32(owner + ELAPSED).map(f32::from_bits).unwrap_or(0.);
     let applied = if current.is_finite() { current.max(restored) } else { restored };
     if m.write(owner + ELAPSED, &applied.to_le_bytes()).is_ok() {
@@ -770,6 +770,8 @@ pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
     let visible = m.u8(holder + GuiElement::VISIBLE)? != 0;
     let has_target = m.ptr(owner + TARGET)? != 0;
     if !visible && !has_target {
+        clear_pending_fade(owner);
+        super::clear();
         return Ok(false);
     }
     dismiss(m, owner)?;
@@ -851,6 +853,13 @@ mod tests {
         assert_eq!(m.u32(owner.at() + ELAPSED).unwrap(), 0);
         assert_eq!(m.u8(holder.at() + GuiElement::VISIBLE).unwrap(), 0);
         assert!(!moved());
+        note_pending_fade(m, owner.at(), 0);
+        assert!(!dismiss_tooltip_now(m, idler.at()).unwrap());
+        assert!(TIMING.with_borrow(|timing| timing.pending_fade.is_none()));
+        note_pending_fade(m, owner.at(), 7);
+        restore_pending_fade(m, owner.at(), 7);
+        assert!(TIMING.with_borrow(|timing| timing.pending_fade.is_none()));
+        assert_eq!(m.u32(owner.at() + ELAPSED).unwrap(), 0);
         reset();
     }
 

@@ -58,8 +58,12 @@ impl Pass<'_> {
     pub(super) fn cores(&mut self, host: &mut Host, root: usize) -> Result<()> {
         let mut templates = vec![b"CoreShieldItem".as_slice(); self.page.cores.len()];
         templates.resize(templates.len() + self.page.claims.len(), b"ClaimShieldItem");
-        for (at, &tag) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(self.page.cores.iter().chain(&self.page.claims)) {
-            self.shield(at, c"CoreShieldButton", tag)?
+        let shields = self.page.cores.iter().chain(&self.page.claims).zip(&self.page.core_tips);
+        for (at, (&tag, tip)) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(shields) {
+            self.shield(at, c"CoreShieldButton", tag)?;
+            if let Some(b) = self.w.button(at, c"CoreShieldButton")? {
+                self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
+            }
         }
         Ok(())
     }

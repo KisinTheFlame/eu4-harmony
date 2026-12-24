@@ -4,8 +4,9 @@ use eu4_harmony_core_native::{
     objects::{ProvinceGeometry, RebelFactionType, Terrain},
     points::GameFunction,
 };
-mod topbar;
+pub(in crate::domain) mod topbar;
 
+const UNIT_STACK_TOOLTIP: GameFunction<2> = GameFunction::at(0xd47780);
 const REBEL_NAME: GameFunction<2> = GameFunction::at(0xa91150);
 const SELECTABLE: usize = 0x10;
 const REBEL_CONTROLLER: usize = 0x128;
@@ -16,6 +17,7 @@ const CONTACT_COUNT: usize = 0x14;
 pub(super) fn points() -> Vec<Point> {
     let mut points = topbar::points();
     points.extend([
+        Point::keep(UNIT_STACK_TOOLTIP, "48 8b c4 48 89 58 18 48 89 50 10 48 89 48 08 55", "Map unit stack tooltip"),
         Point::keep(REBEL_NAME, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Rebel type name tooltip"),
         Point::keep(0xb81f08, "48 8b 53 10 48 8b 43 18", "Shield rebel type vector").uses(&[0x10, 0x18]),
         Point::keep(0xb81f4d, "48 8d 53 18", "Rebel description key").uses(&[RebelFactionType::KEY]),
@@ -99,6 +101,16 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32) -> GResult<Snapsho
     if visibility == ProvinceVisibility::TerraIncognita {
         return answer(game_string::unformatted(m, "TERRA_INCOGNITA")?, vec![]);
     }
+    if let (ProvinceVisibility::Visible, Some((unit, fleet))) = (visibility, stack) {
+        let kind = if fleet { domain::MapUnitKind::Navy } else { domain::MapUnitKind::Army };
+        let expected = domain::MapUnitId { id: unit, kind };
+        for u in p.units().read(m, 8192)? {
+            if crate::commands::movement::identity(m, u)? == Some(expected) {
+                let (main, delayed) = topbar::with_tooltip_aggregate(m, |out| UNIT_STACK_TOOLTIP.call(m, [u.addr(), out]).map(|_| ()))?;
+                return answer(main, delayed);
+            }
+        }
+    }
     let Some(g) = p.geometry(m)? else { return answer(vec![], vec![]) };
     if g.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
         return answer(game_string::unformatted(m, "IMPASSABLE")?, vec![]);
@@ -121,27 +133,8 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32) -> GResult<Snapsho
             }
         }
     }
-    if visibility == ProvinceVisibility::Visible {
-        if let Some((unit, fleet)) = stack {
-            for u in p.units().read(m, 8192)? {
-                if u.id(m)? != unit {
-                    continue;
-                }
-                let Some(found) = crate::commands::movement::identity(m, u)? else { continue };
-                if (found.kind == domain::MapUnitKind::Navy) != fleet {
-                    continue;
-                }
-                let tag = u.owner(m)?;
-                if tag.normal() {
-                    line(&mut main, country_name(m, ctx, tag)?.as_bytes());
-                    main.extend_from_slice(format!(" ({})", u.regiments().len(m, 8192)?).as_bytes());
-                }
-                break;
-            }
-        }
-        if p.active_siege(m)? != 0 {
-            line(&mut main, &game_string::unformatted(m, "SIEGE")?);
-        }
+    if visibility == ProvinceVisibility::Visible && p.active_siege(m)? != 0 {
+        line(&mut main, &game_string::unformatted(m, "SIEGE")?);
     }
     answer(main, vec![])
 }
@@ -310,6 +303,77 @@ pub(super) fn read(m: &Memory, ctx: &World, target: &Hover, _modifiers: Modifier
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::{
+        objects::{
+            campaign::{classes, globals},
+            CountryTable, Map, Province, Unit, World as NativeWorld,
+        },
+        test_image::{Image, Object},
+    };
+
+    fn inline_pair(value: u8, out: usize) -> usize {
+        let m = Memory { base: 0 };
+        for (at, byte) in [(out, value), (out + game_string::OBJECT, b'D')] {
+            m.write(at, &[byte]).unwrap();
+            m.write(at + game_string::SIZE, &1usize.to_le_bytes()).unwrap();
+        }
+        out
+    }
+
+    extern "C" fn destroy(_: usize) -> usize {
+        0
+    }
+
+    fn observing(world: &Object, countries: &Object) -> World {
+        World {
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            date: 0,
+            countries: CountryTable::from_addr(countries.at()).unwrap(),
+            player: crate::player::Player::Observes { own: Tag(0), in_view: None },
+        }
+    }
+
+    #[test]
+    fn only_the_matching_stack_supplies_both_parts_before_province_text() {
+        extern "C" fn tooltip(unit: usize, out: usize) -> usize {
+            inline_pair(Memory { base: 0 }.u8(unit + Unit::ID).unwrap(), out)
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let unit = Object::new(Unit::ID + 8).u64(0, m.at(classes::ARMY) as u64).u64(Unit::ID, 65);
+        let provinces = Object::new(2 * Province::SIZE).list(Province::SIZE + Province::UNITS, vec![(unit, false)]);
+        let first = provinces.at();
+        let table = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, first as u64).u64(Map::PROVINCES + 8, (first + 2 * Province::SIZE) as u64);
+        image
+            .u64(globals::MAP, table.at() as u64)
+            .function(UNIT_STACK_TOOLTIP.rva(), tooltip as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let world = Object::new(NativeWorld::PROVINCES + 8).u64(NativeWorld::PROVINCES, first as u64);
+        let countries = Object::new(8);
+        let ctx = observing(&world, &countries);
+        let hover = |unit, fleet| map(m, &ctx, MapTarget::Stack { province: ProvinceId::new(1).unwrap(), unit, fleet }, 1).unwrap();
+        assert_eq!(hover(65, false), answer(b"A".to_vec(), b"D".to_vec()).unwrap());
+        assert_eq!(hover(65, true), answer(vec![], vec![]).unwrap());
+        assert_eq!(hover(66, false), answer(vec![], vec![]).unwrap());
+    }
+
+    #[test]
+    fn observe_mode_uses_country_zero_only_for_supported_fields() {
+        extern "C" fn tooltip(country: usize, out: usize) -> usize {
+            inline_pair(Memory { base: 0 }.u8(country + Country::TAG).unwrap(), out)
+        }
+        let image = Image::new();
+        image.function(topbar::CASH_TOOLTIP.rva(), tooltip as *const ()).function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let countries = Object::new(8).points_to(0, Object::new(Country::TAG + 8).u8(Country::TAG, b'G'));
+        let world = Object::new(8);
+        let ctx = observing(&world, &countries);
+        let read = |name| topbar::read(image.memory(), &ctx, name).unwrap();
+        assert_eq!(read("text_gold"), Some(answer(b"G".to_vec(), b"D".to_vec()).unwrap()));
+        for name in ["great_power_button", "PlayerNationText", "government_reforms_button", "icon_leg", "text_ADM", "icon_merchant"] {
+            assert_eq!(read(name), None);
+        }
+    }
+
     #[test]
     fn political_map_marks_occupation_and_terrain() {
         let fra = Tag(0x0100_0001_0041_5246);

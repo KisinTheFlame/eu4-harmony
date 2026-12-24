@@ -157,9 +157,9 @@ impl Pass<'_> {
         let choice = self.page.choices.iter().find(|c| c.action == action);
         self.w.enabled(b, choice.is_some_and(|c| c.command.is_some()))?;
         if let Some(c) = choice {
-            if !c.tip.is_empty() {
-                self.tips.insert(id, HoverContent::new(c.tip.clone(), GameText::empty()));
-                if caption {
+            if !c.tip.is_empty() || !c.delayed.is_empty() {
+                self.tips.insert(id, HoverContent::new(c.tip.clone(), c.delayed.clone()));
+                if caption && !c.tip.is_empty() {
                     let line = c.tip.as_bytes().split(|&b| b == b'\n').next().unwrap_or_default();
                     game_string::with_string(self.w.m, line, |s| self.w.set(b.0, ROW_CAPTION, &[b.0, s, 0]))?;
                 }
@@ -193,7 +193,7 @@ impl Pass<'_> {
             if let Some(bar) = bar {
                 self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(bar.percent)])?;
                 if let Some(choice) = self.page.choices.iter().find(|c| c.action == bar.action) {
-                    self.tips.insert(DisplayedObjectId::from_addr(strip.0), HoverContent::new(choice.tip.clone(), GameText::empty()));
+                    self.tips.insert(DisplayedObjectId::from_addr(strip.0), HoverContent::new(choice.tip.clone(), choice.delayed.clone()));
                 }
             }
         }
@@ -284,6 +284,9 @@ impl Pass<'_> {
         self.local(state, c"view_edicts_button", Local::Edicts)?;
         self.details(host, state, buildings, institutions)?;
         self.local(root, c"institution_icon", Local::Institutions)?;
+        if let Some(b) = self.w.button(root, c"institution_icon")? {
+            self.button_tip(b.0, Institutions);
+        }
         self.local(institutions, c"institution_close_button", Local::Institutions)?;
         self.local(buildings, c"building_close_button", Local::Buildings)?;
         self.values(state, &[(c"state_name", Area), (c"current_edict", Edict), (c"income_value", StateIncome)])?;
@@ -317,6 +320,11 @@ impl Pass<'_> {
             return Ok(());
         }
         self.development(province)?;
+        for (name, field) in [(c"build_landunit_button", RecruitArmy), (c"build_merc_button", HireMercenaries), (c"build_navy_button", BuildNavy)] {
+            if let Some(b) = self.w.button(province, name)? {
+                self.button_tip(b.0, field);
+            }
+        }
         self.cores(host, province)?;
         self.icon_tip(province, c"loot_icon", Loot)?;
         if let Some(loot) = self.w.icon(province, c"loot_progress")? {
@@ -343,19 +351,25 @@ impl Pass<'_> {
         }
         let cultures = self.show(province, b"change_culture_view", !local.state && local.cultures && !self.page.cultures.is_empty())?;
         self.local(cultures, c"back_button", Local::Cultures)?;
-        let keys = self.page.cultures.iter().map(|c| c.identity).collect::<Vec<_>>();
+        let keys = self.page.cultures.iter().map(|c| u64::from(c.token)).collect::<Vec<_>>();
         for (at, row) in self.list(host, cultures, b"cultures", b"culture_item", &keys)?.into_iter().zip(&self.page.cultures) {
             self.label(at, c"culture_name", row.name.as_bytes())?;
-            self.label(at, c"dip_cost", row.amount.as_bytes())?;
-            if let Some(icon) = self.w.icon(at, c"culture_acceptance_icon")? {
-                self.w.visible(icon.0, row.progress != 0)?;
-            }
-            if let Some(action) = row.choice {
-                self.choice(at, c"change_culture", action, false)?;
-                self.confirm(host, at, c"change_culture", action)?;
-                if local.confirm == Some(action) {
-                    self.label(at, c"culture_name", b"Confirm")?
+            self.label(at, c"dip_cost", row.cost.as_bytes())?;
+            for (label, icon, tip) in [(c"dip_cost", c"dip_icon", &row.cost_tip), (c"culture_name", c"culture_option_bg", &row.origin_tip)] {
+                if !tip.is_empty() {
+                    for target in [self.w.label(at, label)?.map(|v| v.0), self.w.icon(at, icon)?.map(|v| v.0)].into_iter().flatten() {
+                        self.tips.insert(DisplayedObjectId::from_addr(target), HoverContent::new(tip.clone(), GameText::empty()));
+                    }
                 }
+            }
+            if let Some(icon) = self.w.icon(at, c"culture_acceptance_icon")? {
+                self.w.visible(icon.0, row.accepted)?;
+            }
+            let action = Action::Convert(row.token);
+            self.choice(at, c"change_culture", action, false)?;
+            self.confirm(host, at, c"change_culture", action)?;
+            if local.confirm == Some(action) {
+                self.label(at, c"culture_name", b"Confirm")?
             }
         }
         self.values(
@@ -502,7 +516,9 @@ impl Pass<'_> {
         Ok(())
     }
     fn button_tip(&mut self, at: usize, field: Field) {
-        if let Some((_, tip)) = self.page.explanations.iter().chain(&self.page.values).find(|(f, _)| *f == field) {
+        if let Some((_, tip)) = self.page.explanations.iter().find(|(f, _)| *f == field) {
+            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
+        } else if let Some((_, tip)) = self.page.values.iter().find(|(f, _)| *f == field) {
             self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(tip.clone(), GameText::empty()));
         }
     }

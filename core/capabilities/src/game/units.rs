@@ -41,8 +41,6 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// A unit's method `(unit, leave empty ones, text or null)`: whether it may
 /// consolidate its regiments.
 const MAY_CONSOLIDATE: usize = 0x148;
-/// A unit's mercenary company pointer offset.
-const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.
 const DRILLING: u32 = 15;
 const EVADING: u32 = 6;
@@ -71,7 +69,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x14873ccusize, "48 8b 9f e8 00 00 00 48 8b 9b 50 03 00 00", "attach targets").uses(&[Unit::LOCATION, Province::UNITS]),
         // The consolidate button calls the method, leaving emptied regiments
         // for a mercenary company.
-        Point::keep(0x14825c3usize, "80 7b 10 00 48 8b 10 4c 8b 8a 48 01 00 00 75 1c 48 83 78 48 00", "consolidate button").uses(&[MAY_CONSOLIDATE, COMPANY]),
+        Point::keep(0x14825c3usize, "80 7b 10 00 48 8b 10 4c 8b 8a 48 01 00 00 75 1c 48 83 78 48 00", "consolidate button")
+            .uses(&[MAY_CONSOLIDATE, Unit::COMPANY]),
         Point::method(classes::ARMY, MAY_CONSOLIDATE, 0x1a5610, "army may consolidate"),
         // The drill button's state: the mission's kind.
         Point::keep(0x147f7b1usize, "48 8b 88 f8 01 00 00 48 85 c9 74 13 48 8b 01 ff 50 50 83 f8 0f", "drilling").uses(&[
@@ -226,7 +225,7 @@ fn may_disband(m: &Memory, ctx: &Ctx, unit: Unit) -> GResult<Choice> {
 }
 
 fn may_consolidate(m: &Memory, unit: Unit) -> GResult<Choice> {
-    let leave = m.ptr(unit.addr() + COMPANY)? != 0;
+    let leave = unit.company(m)? != 0;
     answered(m, |t| m.call(unit.vslot(m, MAY_CONSOLIDATE)?, &[unit.addr(), leave as usize, t]))
 }
 
@@ -468,7 +467,7 @@ pub fn disband(Session { m, ctx, commands, .. }: Session, args::Disband { army: 
 pub fn consolidate(Session { m, ctx, commands, .. }: Session, args::Consolidate { army: ArmyId(id) }: args::Consolidate) -> GResult<()> {
     let unit = army::own_land(m, &ctx, id)?;
     action::allowed(&may_consolidate(m, unit)?, "consolidate this army")?;
-    action::post(commands, &consolidate_text(id, m.ptr(unit.addr() + COMPANY)? != 0), "consolidate this army")?;
+    action::post(commands, &consolidate_text(id, unit.company(m)? != 0), "consolidate this army")?;
     Ok(())
 }
 

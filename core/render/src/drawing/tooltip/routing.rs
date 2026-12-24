@@ -395,10 +395,16 @@ pub enum SnapshotHover {
 
 fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>) -> Result<SnapshotHover> {
     let content = match answer {
+        // Retain the script verdict and the definition demand across display turns.
+        Some(HoverRouteOutcome::Unhandled) => return super::demands::control(m, hit),
         Some(HoverRouteOutcome::Resolved(content)) => content,
-        Some(HoverRouteOutcome::TerminatedClaimedEmpty | HoverRouteOutcome::Unhandled) => HoverContent::empty(),
-        None => return Ok(SnapshotHover::Pending),
+        Some(HoverRouteOutcome::TerminatedClaimedEmpty) => HoverContent::empty(),
+        None => {
+            super::demands::clear();
+            return Ok(SnapshotHover::Pending);
+        }
     };
+    super::demands::clear();
     if content.is_empty() && read_element_shortcut_key(m, hit)?.is_empty() {
         return Ok(SnapshotHover::Dismiss);
     }
@@ -430,14 +436,15 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
         return Ok(projected);
     }
     let current = if let Some(bound) = scripted::bound_scripted_control(hit) {
-        super::demands::clear();
         if !bound.visible {
+            super::demands::clear();
             coordinator::leave_hover();
             return Ok(SnapshotHover::Dismiss);
         }
         let name = ContentKey::try_from(bound.name).map_err(|e| e.to_string())?;
         let control = ScriptedControlRef { kind: bound.kind, name };
         let Some(host) = scripted::host_name(bound.host_window) else {
+            super::demands::clear();
             coordinator::leave_hover();
             return Ok(SnapshotHover::Dismiss);
         };
@@ -449,6 +456,5 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
         coordinator::leave_hover();
         return super::demands::control(m, hit);
     };
-    super::demands::clear();
     settled(m, hit, coordinator::resolve(current))
 }

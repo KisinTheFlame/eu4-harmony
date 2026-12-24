@@ -15,7 +15,6 @@ use eu4_harmony_remote::{
 const MAP_AREA: usize = 0x40;
 const AREA_KEY: usize = 0x48;
 const AREA_PROVINCES: usize = 0x88;
-const TERRITORIAL_CORES: usize = 0x4a8;
 const AREAS_CURRENT: usize = 0x98b8;
 use eu4_harmony_core_native::objects::campaign::functions::STATIC_MODIFIERS;
 const COST_FACTOR: GameFunction<4> = GameFunction::at(0xa2e0f0);
@@ -45,7 +44,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x133ece8usize, "49 8b 46 28 4c 8b 60 40", "province area definition").uses(&[Province::GEOMETRY, MAP_AREA]),
         Point::keep(0xac2c36usize, "48 83 c3 48", "area content key").uses(&[AREA_KEY]),
         Point::keep(0x3f130eusize, "8b f2 4c 8b 95 88 00 00 00 48 8b 85 90 00 00 00", "area province numbers").uses(&[AREA_PROVINCES, AREA_PROVINCES + 8]),
-        Point::keep(0x95d31dusize, "4d 8b 82 b0 04 00 00 49 8b 8a a8 04 00 00", "territorial core countries").uses(&[TERRITORIAL_CORES, TERRITORIAL_CORES + 8]),
+        Point::keep(0x95d31dusize, "4d 8b 82 b0 04 00 00 49 8b 8a a8 04 00 00", "territorial core countries")
+            .uses(&[Province::TERRITORIAL_CORES, Province::TERRITORIAL_CORES + 8]),
         Point::keep(0x8edff2usize, "4d 8d 86 10 03 00 00", "in state static modifier").uses(&[IN_STATE]),
         Point::keep(0x8ee0b0usize, "4d 8d 86 60 04 00 00", "core static modifier").uses(&[CORE]),
         Point::keep(0x8ee0c3usize, "4d 8d 86 70 04 00 00", "non core static modifier").uses(&[NON_CORE]),
@@ -227,17 +227,10 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
             let old = if core { TERRITORY_CORE } else { TERRITORY_NON_CORE };
             let new = if !core {
                 NON_CORE
+            } else if has_tag(m, p.territorial_cores(), ctx.player)? {
+                COLONIAL_CORE
             } else {
-                let territorial = p
-                    .addr()
-                    .checked_add(TERRITORIAL_CORES)
-                    .and_then(ValVec::<Tag>::from_addr)
-                    .ok_or_else(|| "territorial cores address overflow".to_string())?;
-                if has_tag(m, territorial, ctx.player)? {
-                    COLONIAL_CORE
-                } else {
-                    CORE
-                }
+                CORE
             };
             for (i, which) in [LOCAL, FLAT, AREA_FLAT, STATEWIDE].into_iter().enumerate() {
                 transition[i] =

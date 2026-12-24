@@ -1,10 +1,11 @@
 //! Selected armies and fleets. All handles expire before publication.
 mod combat;
 mod orders;
+mod tooltips;
 pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
 pub use orders::{build_command, Action, Choice, Command, Mission};
 
-use super::{bar::text, MapUnitId, MapUnitKind};
+use super::{bar::text, MapUnitId, MapUnitKind, Tip};
 use crate::{commands::movement, economy::GameText, GResult, Tag, World};
 use eu4_harmony_core_native::{
     game_string,
@@ -84,6 +85,7 @@ pub struct Subunit {
     pub name: GameText,
     pub model: GameText,
     pub help: GameText,
+    pub delayed: GameText,
     pub kind: usize,
     pub strength: i32,
     pub morale: i32,
@@ -94,20 +96,27 @@ pub struct Subunit {
     pub target: Option<u64>,
 }
 impl Subunit {
-    fn read(m: &Memory, r: Regiment) -> GResult<Self> {
+    fn read(m: &Memory, country: Option<crate::Country>, r: Regiment) -> GResult<Self> {
         let model = r.r#type(m)?.ok_or_else(|| "missing unit type".to_string())?;
         let kind = model.kind(m)? as usize;
         if kind >= 7 {
             return Err("unrecognized unit type".to_string().into());
         }
         let key = std::ffi::CString::new(model.name().read(m)?).map_err(|e| e.to_string())?;
+        let strength = r.strength(m)?;
+        // Battle counters have their own descriptions.
+        let tip = match country {
+            Some(c) => tooltips::subunit(m, c, r, model, strength, kind)?,
+            None => Tip::default(),
+        };
         Ok(Self {
             id: m.u64(r.addr() + Regiment::ID)?,
             name: text(r.name().read(m)?)?,
-            help: GameText::empty(),
+            help: tip.main,
+            delayed: tip.delayed,
             model: text(game_string::localized(m, key.as_ptr() as usize)?)?,
             kind,
-            strength: r.strength(m)?,
+            strength,
             morale: r.morale(m)?,
             drill: if kind < 3 && MAY_TRAIN.target().call(m, [r.addr()])? as u8 != 0 { Some(m.i32(r.addr() + 0x30)? / 1000) } else { None },
             target: None,
@@ -122,7 +131,7 @@ impl Subunit {
         })
     }
     fn bytes(&self) -> usize {
-        self.name.byte_len() + self.model.byte_len() + self.help.byte_len()
+        self.name.byte_len() + self.model.byte_len() + self.help.byte_len() + self.delayed.byte_len()
     }
 }
 
@@ -133,6 +142,8 @@ pub struct Card {
     pub location: GameText,
     pub destination: GameText,
     pub disband_prompt: GameText,
+    pub company_manpower: Option<i32>,
+    pub leader_tip: Tip,
     pub locked: bool,
     pub attrition: i32,
     pub loot: Option<i32>,
@@ -153,6 +164,7 @@ impl Card {
             + self.location.byte_len()
             + self.destination.byte_len()
             + self.disband_prompt.byte_len()
+            + self.leader_tip.bytes()
             + self.leader.as_ref().map_or(0, |l| l.name.byte_len())
             + size_of_val(&*self.rows)
             + self.rows.iter().map(Subunit::bytes).sum::<usize>()
@@ -165,6 +177,11 @@ fn choices_bytes(choices: &[Choice]) -> usize {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub deselect_all: Tip,
+    pub reorganize: Tip,
+    pub close_unit: Tip,
+    pub center_unit: Tip,
+    pub select_unit: Tip,
     pub selection: Box<[MapUnitId]>,
     pub cards: Box<[Card]>,
     pub leaders: Box<[Commander]>,
@@ -174,6 +191,11 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         size_of_val(&*self.selection)
+            + self.deselect_all.bytes()
+            + self.reorganize.bytes()
+            + self.close_unit.bytes()
+            + self.center_unit.bytes()
+            + self.select_unit.bytes()
             + size_of_val(&*self.cards)
             + self.cards.iter().map(Card::bytes).sum::<usize>()
             + size_of_val(&*self.leaders)
@@ -186,6 +208,7 @@ impl Snapshot {
 pub fn points() -> Vec<Point> {
     let mut result = orders::points();
     result.extend(combat::points());
+    result.extend(tooltips::points());
     result.extend([
         LOOT.point(),
         BLOCKADE.point(),
@@ -227,10 +250,10 @@ pub fn map_morale(m: &Memory, u: Unit) -> GResult<i32> {
     Ok(morale_percent(now, maximum))
 }
 pub use combat::map_side;
-fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut usize) -> GResult<Card> {
+fn read_card(m: &Memory, ctx: &World, country: crate::Country, u: Unit, id: MapUnitId, remaining: &mut usize) -> GResult<Card> {
     let mut rows = Vec::new();
     for r in u.regiments().slots(m, *remaining)?.into_iter().flatten() {
-        rows.push(Subunit::read(m, r)?);
+        rows.push(Subunit::read(m, Some(country), r)?);
     }
     *remaining -= rows.len();
     let p = u.location(m)?.ok_or_else(|| "missing location".to_string())?;
@@ -252,9 +275,14 @@ fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut us
     let mut loot = None;
     let mut blockade = None;
     let mut mission = None;
+    let mut company_manpower = None;
     match id.kind {
         MapUnitKind::Army => {
             let army = m.call(m.vslot(u.addr(), 0x68)?, &[u.addr()])?;
+            let company = m.ptr(army + Unit::COMPANY)?;
+            if company != 0 {
+                company_manpower = Some(m.i32(company + 0x58)? / 1000);
+            }
             let mut amount = 0i32;
             LOOT.target().call(m, [army, std::ptr::from_mut(&mut amount) as usize, 0])?;
             loot = Some(amount);
@@ -273,6 +301,8 @@ fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut us
         }
     }
     Ok(Card {
+        company_manpower,
+        leader_tip: tooltips::leader(m, u, id.kind)?,
         attrition: m.i32(u.addr() + 0x138)?,
         loot,
         blockade,
@@ -290,7 +320,7 @@ fn read_card(m: &Memory, ctx: &World, u: Unit, id: MapUnitId, remaining: &mut us
         retreating: movement::retreating(m, u)?,
         leader: commander(m, u)?,
         rows: rows.into_boxed_slice(),
-        choices: orders::actions(m, ctx, u, id)?,
+        choices: orders::actions(m, ctx, country, u, id)?,
     })
 }
 
@@ -328,7 +358,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     let mut cards = vec![];
     let mut bytes = 0;
     for &(id, u) in &selected {
-        let card = read_card(m, ctx, u, id, &mut remaining)?;
+        let card = read_card(m, ctx, country, u, id, &mut remaining)?;
         bytes += card.bytes() + size_of::<Card>();
         if bytes > MAX_BYTES {
             return Err("unit selection exceeds publication limit".to_string().into());
@@ -337,10 +367,14 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     }
     let mut leaders = vec![];
     let mut actions = vec![];
-    if selected.len() > 1 {
+    let mut page = Snapshot::default();
+    if !selected.is_empty() {
         actions.push(orders::merge(m, country, &selected)?);
-        orders::transfers(m, &selected, &cards, &mut actions)?;
-    } else if let [(id, u)] = selected.as_slice() {
+        if tooltips::selection(m, &selected, &mut page)? {
+            orders::transfers(m, &selected, &cards, &mut actions)?;
+        }
+    }
+    if let [(id, u)] = selected.as_slice() {
         orders::attachments(m, *u, *id, &mut actions)?;
         orders::recruit::choices(m, country, *u, *id, &mut actions)?;
         orders::missions::choices(m, ctx, *u, *id, query.mission, &query.areas, &mut actions)?;
@@ -360,7 +394,8 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
             }
         }
     }
-    let page = Snapshot { selection, cards: cards.into_boxed_slice(), leaders: leaders.into_boxed_slice(), actions: actions.into_boxed_slice(), battle };
+    let page =
+        Snapshot { selection, cards: cards.into_boxed_slice(), leaders: leaders.into_boxed_slice(), actions: actions.into_boxed_slice(), battle, ..page };
     if page.variable_bytes() > MAX_BYTES {
         return Err("unit publication exceeds limit".to_string().into());
     }

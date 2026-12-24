@@ -224,6 +224,10 @@ native_object! {
     pub struct Culture {
         /// Save/script token ID (`u32`).
         token: u32 @ 0x10,
+        /// Primary nation of this culture.
+        primary_tag: Tag @ 0x14,
+        /// Shared culture group definition.
+        group: usize @ 0x88,
     }
 }
 
@@ -302,6 +306,8 @@ native_object! {
         id: i32 @ 0x20,
         /// Map geometry data pointer (`ProvinceGeometry*`).
         geometry: Option<ProvinceGeometry> @ 0x28,
+        /// Province history tree used by the core and claim date lookups.
+        addr history @ 0x30,
         /// Owner-change history vector (`std::vector<HistoryEntry*>`).
         sub owner_history: PtrVec<HistoryEntry> @ 0x88,
         /// Core-change history vector (`std::vector<HistoryEntry*>`).
@@ -342,12 +348,16 @@ native_object! {
         controller: Tag @ 0x470,
         /// Countries holding a core (`std::vector<Tag>`).
         sub cores: ValVec<Tag> @ 0x490,
+        /// Countries with a territorial core in this province.
+        sub territorial_cores: ValVec<Tag> @ 0x4a8,
         /// Countries holding a claim (`list` of `Tag`).
         sub claims: ValList<Tag> @ 0x4c0,
         /// Active constructions (`list` of `Construction*`).
         sub constructions: PtrList<Construction> @ 0x4d8,
         /// Port pointer, null for provinces without a port.
         port: usize @ 0x550,
+        /// Continent definition, including its localized name.
+        continent: usize @ 0x560,
         /// Current winter severity, positive when winter is present.
         winter_severity: i32 @ 0x580,
         /// Years of separatism left (`i32`, saved as `nationalism`).

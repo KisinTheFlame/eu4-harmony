@@ -60,13 +60,11 @@ const POST_SETUP_1B6300: usize = 0x1b6300;
 const OVERLORD_TAG_FN: usize = 0x3d7c00;
 const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
-const CULTURE_GROUP: usize = 0x88;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
 const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
 const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
 const PROVINCE_CORES_END: usize = Province::CORES + 8;
-const PROVINCE_CONTINENT: usize = 0x560;
 const PROVINCE_LANDMASS: usize = 0x340;
 const CURIA_TORDESILLAS_ARRAY: usize = 0x78;
 
@@ -121,7 +119,7 @@ thread_local! {
 
 #[inline]
 unsafe fn culture_group(cult: Culture) -> usize {
-    unsafe { *((cult.addr() + CULTURE_GROUP) as *const usize) }
+    unsafe { cult.group_raw() }
 }
 
 /// Checks whether subject `subject` has a subject-type flag `+0x121 != 0` with
@@ -180,7 +178,7 @@ unsafe fn init_header(m: &eu4_harmony_core_native::memory::Memory, ctx: &mut Ref
 #[inline]
 unsafe fn fast_province_overseas(m: &eu4_harmony_core_native::memory::Memory, prov: Province, capital: Option<Province>) -> bool {
     if let Some(cap) = capital {
-        if unsafe { *((prov.addr() + PROVINCE_CONTINENT) as *const usize) } == unsafe { *((cap.addr() + PROVINCE_CONTINENT) as *const usize) } {
+        if unsafe { prov.continent_raw() } == unsafe { cap.continent_raw() } {
             return false;
         }
         let lm_p = unsafe { *((prov.addr() + PROVINCE_LANDMASS) as *const usize) };
@@ -935,7 +933,7 @@ fn points() -> Vec<Point> {
             .uses(&[Country::OWNED, Country::OWNED_COUNT]),
         Point::keep(0x941e2c, "48 8b 87 28 12 00 00 48 8b 88 88 00 00 00 48 8b 86 40 04 00 00", "country knowledge culture group check").uses(&[
             Country::PRIMARY_CULTURE,
-            CULTURE_GROUP,
+            Culture::GROUP,
             Province::CULTURE,
         ]),
         Point::keep(0x941e5a, "48 8b 86 98 04 00 00 48 8b 96 90 04 00 00", "country knowledge province core scan").uses(&[Province::CORES, PROVINCE_CORES_END]),
@@ -956,7 +954,7 @@ fn points() -> Vec<Point> {
         ),
         Point::keep(SETUP_BATCH_EXIT_DONE, "e8 70 1c a4 ff e8 2b ea ff ff", "after new-game country-init loop"),
         Point::keep(POST_SETUP_1B6300, "40 57 41 54 41 55 41 56 48 83 ec 38 48 8b 05 65", "post country-init helper").recorded(POST_SETUP_FN.slot()),
-        Point::keep(0x9fabe4, "48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province continent check in is_separated").uses(&[PROVINCE_CONTINENT]),
+        Point::keep(0x9fabe4, "48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province continent check in is_separated").uses(&[Province::CONTINENT]),
         Point::keep(0x9fabfd, "48 8b 81 40 03 00 00 48 85 c0 74 30 4c 8b 82 40 03 00 00 4d 85 c0 74 24", "province landmass check in is_separated")
             .uses(&[PROVINCE_LANDMASS]),
         Point::keep(0x774481, "80 b8 43 01 00 00 00", "colonial-core subject type flag").uses(&[SUBJECT_TYPE_COLONIAL_CORES]),

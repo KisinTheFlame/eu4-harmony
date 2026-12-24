@@ -8,7 +8,7 @@ use eu4_harmony_core_native::objects::{
         functions::{EVENT_DESCRIPTION_KEY, EVENT_OPTION_OPEN},
     },
     world::scope,
-    Country, Event, EventWindow,
+    Country, Culture, Event, EventWindow,
 };
 use eu4_harmony_core_world::{
     domain::dialogs::finder::{self, Destination},
@@ -32,7 +32,6 @@ const COUNTRY_GRAPHICS: usize = 0x1898;
 const CULTURE_GRAPHICS: usize = 0x3d0;
 const CULTURE_ALTERNATE: usize = 0x3d8;
 const RELIGION_NAME: usize = 0x90;
-const CULTURE_GROUP: usize = 0x88;
 const GROUP_NAME: usize = 0x38;
 const GROUP_GRAPHICS: usize = 0x28;
 const GROUP_ALTERNATE: usize = 0x30;
@@ -140,7 +139,7 @@ fn pictures(m: &Memory, world: &World, event: Event, base: Vec<u8>) -> Result<Bo
             add(game_string::read(m, r.addr() + RELIGION_NAME)?);
         }
         if let Some(c) = culture {
-            let group = m.ptr(c.addr() + CULTURE_GROUP)?;
+            let group = c.group(m)?;
             if group != 0 {
                 add(game_string::read(m, group + GROUP_NAME)?);
                 add_graphics(m, group, &[GROUP_GRAPHICS, GROUP_ALTERNATE], &mut add)?;
@@ -258,7 +257,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[CULTURE_ALTERNATE, GRAPHICS_NAME]),
         Point::keep(0x10ba8e9, "4c 8b 81 30 0f 00 00", "event picture religion").uses(&[Country::STATE_RELIGION]),
         Point::keep(0x10ba8f5, "49 81 c0 90 00 00 00", "event picture religion name").uses(&[RELIGION_NAME]),
-        Point::keep(0x10ba949, "48 8b 80 88 00 00 00 48 85 c0 74 33 4c 8d 40 38", "event picture culture group").uses(&[CULTURE_GROUP, GROUP_NAME]),
+        Point::keep(0x10ba949, "48 8b 80 88 00 00 00 48 85 c0 74 33 4c 8d 40 38", "Picture culture group").uses(&[Culture::GROUP, GROUP_NAME]),
         Point::keep(0x10ba9b2, "48 8b 40 28 48 85 c0 74 33 4c 8d 40 18", "event picture group graphics").uses(&[GROUP_GRAPHICS, GRAPHICS_NAME]),
         Point::keep(0x10baa18, "48 8b 40 30 48 85 c0 74 33 4c 8d 40 18", "event picture alternate group graphics").uses(&[GROUP_ALTERNATE, GRAPHICS_NAME]),
         Point::keep(0x10baa72, "48 8b 80 d8 00 00 00 48 85 c0 74 33 4c 8d 40 18", "event picture religion group").uses(&[RELIGION_GROUP, GRAPHICS_NAME]),
@@ -300,7 +299,7 @@ mod tests {
         let group = Object::new(GROUP_NAME + 32).string(GROUP_NAME, "cg").points_to(GROUP_GRAPHICS, graphics("g1")).points_to(GROUP_ALTERNATE, graphics("g2"));
         let culture = Object::new(CULTURE_ALTERNATE + 8)
             .string(CULTURE_NAME, "culture")
-            .points_to(CULTURE_GROUP, group)
+            .points_to(Culture::GROUP, group)
             .points_to(CULTURE_GRAPHICS, graphics("c1"))
             .points_to(CULTURE_ALTERNATE, graphics("c2"));
         let religion = Object::new(RELIGION_GROUP + 8).string(RELIGION_NAME, "faith").points_to(RELIGION_GROUP, graphics("rg"));

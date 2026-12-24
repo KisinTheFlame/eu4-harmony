@@ -178,7 +178,7 @@ fn side(m: &Memory, ctx: &World, province: Province, s: BattleSide, naval: bool,
         view.max_morale = view.max_morale.max(maximum);
         for r in unit.regiments().slots(m, *remaining)?.into_iter().flatten() {
             indices.insert(r.addr(), troops.len());
-            let mut troop = Subunit::read(m, r)?;
+            let mut troop = Subunit::read(m, None, r)?;
             if naval && !troop.disengaged {
                 let target = r.addr() + 0x58;
                 let raw = m.u64(target)?;

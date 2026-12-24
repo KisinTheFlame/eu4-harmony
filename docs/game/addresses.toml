@@ -316,7 +316,7 @@
 "0xcfb50" = { kind = "function", name = "convert a float setting to signed thousandths", notes = ["game/countries/power-spending.md"] }
 "0xcfb90" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0xcfc70" = { kind = "function", name = "check a DLC switch with the thread-local override", notes = ["game/countries/mechanic-windows.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/units.md", "game/provinces/map-modes.md", "game/provinces/provinces.md"] }
-"0xcfd70" = { kind = "leaf", name = "date year", notes = ["game/day/dates.md", "game/scripts/scripts.md"] }
+"0xcfd70" = { kind = "leaf", name = "date year", notes = ["game/day/dates.md", "game/interface/panel-entry-text.md", "game/scripts/scripts.md"] }
 "0xcfe10" = { kind = "function", name = "date's day of the year", notes = ["game/day/dates.md"] }
 "0xcfef0" = { kind = "function", name = "copy a vector of four-byte values", notes = ["game/scripts/triggers.md"] }
 "0xd0020" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
@@ -3802,6 +3802,7 @@
 "0x9dd674" = { kind = "code", name = "clear province discovery words", notes = ["game/provinces/fog-of-war.md"] }
 "0x9dd6a0" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/units.md"] }
 "0x9dd840" = { kind = "function", name = "find a fleet by explorer name in a province", notes = ["game/interface/alerts.md"] }
+"0x9dd920" = { kind = "function", name = "province culture conversion tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x9dfa70" = { kind = "function", name = "province map tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x9e292b" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x9e3210" = { kind = "function", notes = ["game/interface/main-menu.md", "game/military/leaders.md", "game/provinces/tolerance-in-a-province.md", "game/provinces/trade-range-and-naval-supply.md"] }
@@ -3840,7 +3841,7 @@
 "0x9f9ae0" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x9f9de0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x9fa090" = { kind = "function", notes = ["game/interface/alerts.md", "game/provinces/provinces.md"] }
-"0x9fa230" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0x9fa230" = { kind = "function", name = "latest province control date in history", notes = ["game/day/monthly-update.md", "game/interface/panel-entry-text.md"] }
 "0x9fabe0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/program/saves.md"] }
 "0x9fbce0" = { kind = "function", name = "province supply limit getter", notes = ["game/provinces/provinces.md"] }
 "0x9fcf90" = { kind = "function", name = "may raze", notes = ["game/countries/power-spending.md"] }
@@ -3965,7 +3966,7 @@
 "0xa4b159" = { kind = "code", name = "person's dynasty", notes = ["game/countries/names.md"] }
 "0xa4b197" = { kind = "code", notes = ["game/countries/names.md"] }
 "0xa4b230" = { kind = "function", notes = ["game/countries/names.md"] }
-"0xa4b2c0" = { kind = "function", name = "person's full name", notes = ["game/countries/names.md"] }
+"0xa4b2c0" = { kind = "function", name = "person's full name", notes = ["game/countries/names.md", "game/interface/panel-entry-text.md"] }
 "0xa4b2df" = { kind = "code", name = "person given name", notes = ["game/countries/names.md"] }
 "0xa4b44c" = { kind = "code", name = "person dynasty name", notes = ["game/countries/names.md"] }
 "0xa4b468" = { kind = "code", name = "person name separator", notes = ["game/countries/names.md"] }
@@ -4732,7 +4733,7 @@
 "0xd462b0" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0xd46800" = { kind = "function", notes = ["game/ai/ai.md", "game/ai/support-checks.md", "game/day/country-daily-update.md", "game/military/armies.md"] }
 "0xd46e10" = { kind = "function", name = "unit short name", notes = ["game/interface/unicode-text.md"] }
-"0xd47780" = { kind = "function", notes = ["game/provinces/fog-of-war.md"] }
+"0xd47780" = { kind = "function", name = "map unit stack tooltip", notes = ["game/interface/panel-entry-text.md", "game/provinces/fog-of-war.md"] }
 "0xd4a0e0" = { kind = "function", name = "unit movement eligibility", notes = ["game/military/army-orders.md"] }
 "0xd4a9e0" = { kind = "function", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md"] }
 "0xd4b270" = { kind = "function", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md"] }
@@ -5151,6 +5152,7 @@
 "0xe25f30" = { kind = "function", name = "bind scripted buttons in celestial_window", notes = ["game/scripts/scripted-gui.md"] }
 "0xe27b60" = { kind = "function", name = "refresh scripted controls in celestial_window", notes = ["game/scripts/scripted-gui.md"] }
 "0xe27c90" = { kind = "function", name = "scripted tooltip lookup in celestial_window", notes = ["game/scripts/scripted-gui.md"] }
+"0xe27f0b" = { kind = "code", name = "Celestial emperor history lookup key", notes = ["game/interface/panel-entry-text.md"] }
 "0xe29ee0" = { kind = "function", notes = ["game/countries/empires.md"] }
 "0xe2baa0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0xe2e868" = { kind = "code", name = "country provinces", notes = ["game/diplomacy/envoys.md"] }
@@ -6382,6 +6384,7 @@
 "0x1162cd3" = { kind = "code", name = "a vote's option", notes = ["game/countries/empires.md"] }
 "0x1164460" = { kind = "function", notes = ["game/countries/empires.md"] }
 "0x1164790" = { kind = "function", name = "build an imperial reform row", notes = ["game/countries/mechanic-windows.md", "game/interface/window-elements.md"] }
+"0x1165230" = { kind = "function", name = "imperial reform tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x1167550" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x1168600" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x1168767" = { kind = "code", name = "set the elector shield's tooltip provider", notes = ["game/interface/window-elements.md"] }
@@ -6657,9 +6660,10 @@
 "0x12bf6c0" = { kind = "function", name = "scripted button click in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12bfa40" = { kind = "function", name = "scripted tooltip lookup in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12c1520" = { kind = "function", name = "refresh scripted controls in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
+"0x12c5b20" = { kind = "function", name = "golden bull tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x12c74f0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x12c7759" = { kind = "code", name = "papal action index", notes = ["game/provinces/religion.md"] }
-"0x12c7aa0" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x12c7aa0" = { kind = "function", name = "papal action tooltip", notes = ["game/interface/panel-entry-text.md", "game/provinces/religion.md"] }
 "0x12c7ce7" = { kind = "code", name = "papal action key", notes = ["game/provinces/religion.md"] }
 "0x12c9b70" = { kind = "function", name = "scripted button click in papacy_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12c9cb0" = { kind = "function", name = "bind scripted buttons in papacy_window", notes = ["game/scripts/scripted-gui.md"] }
@@ -7880,7 +7884,7 @@
 "0x14cf4e1" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x14cf50f" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x14cf540" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/world-storage.md"] }
-"0x14cf730" = { kind = "leaf", name = "object lookup by ID", notes = ["game/countries/advisors.md", "game/countries/power-spending.md", "game/diplomacy/questions-and-offers.md", "game/interface/alerts.md", "game/interface/gui-world-reads.md", "game/interface/main-menu.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/leaders.md", "game/program/saves.md", "game/program/world-storage.md", "game/provinces/provinces.md"] }
+"0x14cf730" = { kind = "leaf", name = "object lookup by ID", notes = ["game/countries/advisors.md", "game/countries/power-spending.md", "game/diplomacy/questions-and-offers.md", "game/interface/alerts.md", "game/interface/gui-world-reads.md", "game/interface/main-menu.md", "game/interface/panel-entry-text.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/leaders.md", "game/program/saves.md", "game/program/world-storage.md", "game/provinces/provinces.md"] }
 "0x14cf9b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14cfee0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/startup.md"] }
 "0x14d4c80" = { kind = "function", notes = ["game/day/country-daily-update.md"] }

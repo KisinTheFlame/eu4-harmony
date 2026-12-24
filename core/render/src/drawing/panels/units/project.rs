@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_world::domain::{
     units::{BattleView, ShipDeployment, Side},
-    CheckedCall,
+    CheckedCall, Tip,
 };
 use panels::dialogs::rename::{self, Target};
 use panels::widgets::{FrameTarget, Icon};
@@ -60,8 +60,11 @@ impl<'a> Paint<'a> {
         Self { w, idler, actor, selection, wanted: BTreeMap::new(), tips: BTreeMap::new() }
     }
     fn tip(&mut self, object: usize, text: &GameText) {
-        if object != 0 && !text.is_empty() {
-            self.tips.insert(DisplayedObjectId::from_addr(object), HoverContent::new(text.clone(), GameText::empty()));
+        self.tip_pair(object, text, &GameText::empty());
+    }
+    fn tip_pair(&mut self, object: usize, main: &GameText, delayed: &GameText) {
+        if object != 0 && (!main.is_empty() || !delayed.is_empty()) {
+            self.tips.insert(DisplayedObjectId::from_addr(object), HoverContent::new(main.clone(), delayed.clone()));
         }
     }
     fn label(&self, root: usize, name: &CStr, value: impl AsRef<[u8]>) -> Result<()> {
@@ -86,10 +89,13 @@ impl<'a> Paint<'a> {
         self.w.check()
     }
     fn icon(&mut self, root: usize, name: &CStr, show: bool, help: &GameText) -> Result<()> {
+        self.icon_pair(root, name, show, help, &GameText::empty())
+    }
+    fn icon_pair(&mut self, root: usize, name: &CStr, show: bool, help: &GameText, delayed: &GameText) -> Result<()> {
         if let Some(icon) = self.w.icon(root, name)? {
             self.w.visible(icon.0, show)?;
             if show {
-                self.tip(icon.0, help)
+                self.tip_pair(icon.0, help, delayed)
             }
         }
         Ok(())
@@ -104,16 +110,22 @@ impl<'a> Paint<'a> {
         Ok(())
     }
     fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<()> {
+        self.local_tip(root, name, Some(action), &Tip::default())
+    }
+    fn local_tip(&mut self, root: usize, name: &CStr, action: Option<Local>, tip: &Tip) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
-            self.w.enabled(button, true)?;
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
+            self.tip_pair(button.0, &tip.main, &tip.delayed);
+            self.w.enabled(button, action.is_some())?;
+            if let Some(action) = action {
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
+            }
         }
         Ok(())
     }
     fn action(&mut self, root: usize, name: &CStr, choices: &[Choice], action: Action) -> Result<()> {
         let Some(button) = self.w.button(root, name)? else { return Ok(()) };
         let Some(choice) = choices.iter().find(|c| c.action == action) else { return self.w.enabled(button, false) };
-        self.tip(button.0, &choice.help);
+        self.tip_pair(button.0, &choice.help, &choice.delayed);
         self.w.enabled(button, choice.enabled)?;
         if let Some(cmd) = &choice.command {
             self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Order(self.actor, cmd.clone()));
@@ -134,20 +146,17 @@ impl<'a> Paint<'a> {
     }
     pub fn draw(&mut self, root: usize, windows: Windows, host: &mut Host, page: &Snapshot) -> Result<()> {
         if root == windows.bar {
-            self.local(root, c"deselect_all", Local::Clear)?;
+            self.local_tip(root, c"deselect_all", Some(Local::Clear), &page.deselect_all)?;
             self.action(root, c"mergebutton", &page.actions, Action::Merge)?;
-            if page.actions.iter().any(|a| matches!(a.action, Action::Transfer(_))) {
-                self.local(root, c"reorganizebutton", Local::Reorganize)?
-            } else if let Some(button) = self.w.button(root, c"reorganizebutton")? {
-                self.w.enabled(button, false)?;
-            }
+            let can_reorganize = page.actions.iter().any(|a| matches!(a.action, Action::Transfer(_)));
+            self.local_tip(root, c"reorganizebutton", can_reorganize.then_some(Local::Reorganize), &page.reorganize)?;
             self.label(root, c"desc", page.cards.len().to_string())?;
             let rows = self.list(host, root, b"unitlist", b"unitpanel", page.cards.iter().map(|c| c.id.id))?;
             for (window, card) in rows.into_iter().zip(&page.cards) {
                 self.w.window(self.w.subwindow(window, b"embarked_unit")?, false)?;
                 let actual = self.w.subwindow(window, b"actual")?;
                 if actual != 0 {
-                    self.card(actual, card)?
+                    self.card(actual, card, page)?
                 }
             }
         } else if root == windows.single {
@@ -200,7 +209,7 @@ impl<'a> Paint<'a> {
         Ok(())
     }
 
-    fn card(&mut self, root: usize, c: &Card) -> Result<()> {
+    fn card(&mut self, root: usize, c: &Card, page: &Snapshot) -> Result<()> {
         let naval = c.id.kind == MapUnitKind::Navy;
         let t = Totals::of(&c.rows);
         self.name(root, c"unitname", Target::Unit(c.id), &c.name)?;
@@ -209,8 +218,25 @@ impl<'a> Paint<'a> {
         self.bar(root, c"unit_morale_yellow", drilling.then_some(c.morale))?;
         self.bar(root, c"unit_drill", c.drill)?;
         self.icon(root, c"unit_drill_frame", c.drill.is_some(), &c.name)?;
-        self.local(root, c"leader_button", Local::OpenLeaders(c.id))?;
-        self.icon(root, c"no_leader_glow_button", c.leader.is_none(), &c.name)?;
+        self.local_tip(root, c"leader_button", Some(Local::OpenLeaders(c.id)), &c.leader_tip)?;
+        self.icon_pair(root, c"no_leader_glow_button", c.leader.is_none(), &c.leader_tip.main, &c.leader_tip.delayed)?;
+        let company = c.company_manpower.is_some();
+        if let Some(label) = self.w.label(root, c"mercenary_manpower")? {
+            self.w.visible(label.0, company)?;
+            if let Some(manpower) = c.company_manpower {
+                self.w.text(label, manpower.to_string().as_bytes())?;
+            }
+        }
+        self.icon(root, c"mercenary_manpower_icon", company, &GameText::empty())?;
+        self.icon(root, c"conform_to_template_glow", false, &GameText::empty())?;
+        self.icon(root, c"unit_low_morale_icon", c.morale < 50, &GameText::empty())?;
+        let embarked = c.choices.iter().find(|a| a.action == Action::Embark && a.active);
+        if let Some(icon) = self.w.icon(root, c"connected_overlay")? {
+            self.w.visible(icon.0, embarked.is_some())?;
+            if let Some(choice) = embarked {
+                self.tip_pair(icon.0, &choice.help, &choice.delayed);
+            }
+        }
         self.label(root, c"unitlocation", c.location.as_bytes())?;
         self.label(root, c"unitattrition", format!("{:.1}%", c.attrition as f64 / 1000.0))?;
         self.icon(root, c"unit_attrition_icon", c.attrition > 0, &c.location)?;
@@ -251,21 +277,29 @@ impl<'a> Paint<'a> {
                 }
             }
         }
-        self.local(root, c"select_army_button", Local::Units(UnitSelection::Select(c.id)))?;
-        self.local(
+        let select = if self.selection.cards.len() > 1 { &page.select_unit } else { &page.center_unit };
+        self.local_tip(root, c"select_army_button", Some(Local::Units(UnitSelection::Select(c.id))), select)?;
+        self.local_tip(
             root,
             c"remove_unit_from_selection_button",
-            if self.selection.cards.len() == 1 { Local::Clear } else { Local::Units(UnitSelection::Remove(c.id)) },
+            Some(if self.selection.cards.len() == 1 { Local::Clear } else { Local::Units(UnitSelection::Remove(c.id)) }),
+            &page.close_unit,
         )?;
         for (name, action) in [
             (c"newunitbutton02", Action::Split),
+            (c"conform_to_template_button", Action::ConformToTemplate),
             (c"detach_siege_button", Action::DetachSiege),
             (c"detach_blockade_button", Action::DetachBlockade),
             (c"detach_damaged_button", Action::DetachDamaged),
             (c"attach_to_transport_button", Action::Embark),
         ] {
             if let Some(button) = self.w.button(root, name)? {
-                self.w.visible(button.0, c.choices.iter().any(|a| a.action == action))?;
+                let hidden = company && matches!(action, Action::Split | Action::DetachSiege | Action::ConformToTemplate);
+                let show = !hidden && c.choices.iter().any(|a| a.action == action);
+                self.w.visible(button.0, show)?;
+                if !show {
+                    continue;
+                }
             }
             self.action(root, name, &c.choices, action)?;
         }
@@ -366,13 +400,19 @@ impl<'a> Paint<'a> {
             self.bar(window, c"subunit_drill", row.drill)?;
             self.icon(window, c"subunit_drill_frame", row.drill.is_some(), &row.name)?;
             self.icon(window, c"flagship_icon", row.flagship, &row.name)?;
-            self.icon(window, c"band_regiment_flagship", row.flagship, &row.name)?;
-            self.icon(window, c"band_regiment_mercenary", row.mercenary, &row.name)?;
-            self.label(window, c"subunit_type", row.model.as_bytes())?;
-            self.label(window, c"subunit_amount", if naval { format!("{}%", row.strength / 10) } else { row.strength.to_string() })?;
+            self.icon_pair(window, c"band_regiment", !row.flagship && !row.mercenary, &row.help, &row.delayed)?;
+            self.icon_pair(window, c"band_regiment_flagship", row.flagship, &row.help, &row.delayed)?;
+            self.icon_pair(window, c"band_regiment_mercenary", row.mercenary, &row.help, &row.delayed)?;
+            let amount = if naval { format!("{}%", row.strength / 10) } else { row.strength.to_string() };
+            for (key, value) in [(c"subunit_type", row.model.as_bytes()), (c"subunit_amount", amount.as_bytes())] {
+                if let Some(label) = self.w.row_label(window, key)? {
+                    self.w.text(label, value)?;
+                    self.tip_pair(label.0, &row.help, &row.delayed);
+                }
+            }
             if let Some(icon) = self.w.icon(window, c"icon_type")? {
                 self.w.frame(FrameTarget::Icon(icon), row.kind as i32 + 1)?;
-                self.tip(icon.0, &row.model);
+                self.tip_pair(icon.0, &row.help, &row.delayed);
             }
         }
         Ok(())
@@ -544,7 +584,7 @@ impl<'a> Paint<'a> {
                 for (ship, r) in ships.into_iter().zip(order.iter().map(|&i| &s.troops[i])) {
                     let state = ship_state(r, r.target.is_some());
                     for key in [c"disengagement_bg", c"demoralized_bg", c"engagement_bg", c"reserve_bg"] {
-                        self.icon(ship, key, key == state, &r.help)?;
+                        self.icon_pair(ship, key, key == state, &r.help, &r.delayed)?;
                     }
                     self.bar(ship, c"morale", Some((r.morale as i64 * 100 / s.max_morale.max(1) as i64) as i32))?;
                     self.bar(ship, c"strength", Some(r.strength / 10))?;
@@ -553,7 +593,7 @@ impl<'a> Paint<'a> {
                     self.label(ship, c"ship_str", format!("{}%", r.strength / 10))?;
                     if let Some(icon) = self.w.icon(ship, c"navy_icon")? {
                         self.w.frame(FrameTarget::Icon(icon), r.kind as i32 + 1)?;
-                        self.tip(icon.0, &r.help);
+                        self.tip_pair(icon.0, &r.help, &r.delayed);
                     }
                 }
             } else {
@@ -598,7 +638,7 @@ impl<'a> Paint<'a> {
                 self.w.visible(at, troop.is_some())?;
                 if let Some(r) = troop {
                     self.w.frame(FrameTarget::Icon(Icon(at)), r.kind as i32 + 1)?;
-                    self.tip(at, &r.help);
+                    self.tip_pair(at, &r.help, &r.delayed);
                 }
             }
         }
@@ -720,7 +760,7 @@ impl Paint<'_> {
             name.extend(choice.help.as_bytes());
             self.label(row, c"name", name)?;
             if let Some(b) = self.w.button(row, button)? {
-                self.tip(b.0, &choice.help);
+                self.tip_pair(b.0, &choice.help, &choice.delayed);
             }
             match choice.action {
                 Action::Area(i) => self.local(row, button, Local::Area(i))?,

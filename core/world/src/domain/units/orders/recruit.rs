@@ -80,7 +80,7 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
         }
         let action = Action::Reinforce(kind);
         let key = std::ffi::CString::new(model.name().read(m)?).map_err(|e| e.to_string())?;
-        let mut help = game_string::localized(m, key.as_ptr() as usize)?;
+        let help = game_string::localized(m, key.as_ptr() as usize)?;
         let search = Search { country: c.addr(), model: model.addr(), location: location.addr(), flags: [0, 0, 0, 0, 0, 1, 0, 0] };
         let mut sites = [0usize; 3];
         let mut cost = 0i32;
@@ -93,10 +93,6 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
         let site = if sites[0] != 0 && sites[1] > sites[0] { m.ptr(sites[0]) } else { Ok(0) };
         game_heap::free_vector(m, sites)?;
         let (n, reason) = result?;
-        if !reason.is_empty() {
-            help.push(b'\n');
-            help.extend(reason);
-        }
         let mut command = None;
         let treasury = c.treasury(m)?;
         if let Some(p) = Province::from_addr(site?).filter(|_| n != 0 && cost <= treasury) {
@@ -140,7 +136,7 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
                 command = Some(Command { areas: Box::default(), action, targets: Box::new([id]), previous: cost as u64, written: text(written.into_bytes())? });
             }
         }
-        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)? });
+        out.push(Choice { action, enabled: command.is_some(), active: false, command, help: text(help)?, delayed: text(reason)? });
     }
     Ok(())
 }

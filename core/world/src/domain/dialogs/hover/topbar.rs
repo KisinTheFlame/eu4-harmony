@@ -10,7 +10,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::objects::RouteOptions;
 use std::ffi::CStr;
 
-const CASH_TOOLTIP: GameFunction<2> = GameFunction::at(0x333750);
+pub(super) const CASH_TOOLTIP: GameFunction<2> = GameFunction::at(0x333750);
 const MANPOWER_TOOLTIP: GameFunction<2> = GameFunction::at(0x335a40);
 const SAILORS_TOOLTIP: GameFunction<2> = GameFunction::at(0x334350);
 const PRESTIGE_TOOLTIP: GameFunction<2> = GameFunction::at(0x336d00);
@@ -87,7 +87,7 @@ impl Default for TooltipAggregate {
         Self { main: game_string::empty(), delayed: game_string::empty(), flags: 0x0100_0001, tail: [0; 12] }
     }
 }
-fn with_tooltip_aggregate(m: &Memory, f: impl FnOnce(usize) -> Result<()>) -> Result<(Vec<u8>, Vec<u8>)> {
+pub(in crate::domain) fn with_tooltip_aggregate(m: &Memory, f: impl FnOnce(usize) -> Result<()>) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut tooltip = TooltipAggregate::default();
     let addr = std::ptr::from_mut(&mut tooltip) as usize;
     let second = addr + game_string::OBJECT;
@@ -99,7 +99,7 @@ fn with_tooltip_aggregate(m: &Memory, f: impl FnOnce(usize) -> Result<()>) -> Re
     result
 }
 
-fn describe(m: &Memory, at: usize, tag: Tag) -> Result<Vec<u8>> {
+pub(in crate::domain) fn describe(m: &Memory, at: usize, tag: Tag) -> Result<Vec<u8>> {
     let method = m.vslot(at, STATIC_MODIFIER_DESCRIBE_SLOT)?;
     Ok(game_string::written(m, |out| m.call(method, &[at, out, 0, 0, 0, tag.0 as usize, 0]))?.1)
 }
@@ -227,12 +227,16 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
         };
         return answer(main, delayed).map(Some);
     }
-    if !tag.normal() {
-        return Ok(None);
-    }
+    let resolve_country = || -> GResult<Country> {
+        if tag.normal() {
+            crate::country(m, ctx, tag)
+        } else {
+            ctx.countries.get(m, 0)?.ok_or_else(|| "missing dummy country".to_string().into())
+        }
+    };
     let field = match name {
-        "PlayerNationText" => return answer(country_name(m, ctx, tag)?.into_bytes(), vec![]).map(Some),
-        "great_power_button" => {
+        "PlayerNationText" if tag.normal() => return answer(country_name(m, ctx, tag)?.into_bytes(), vec![]).map(Some),
+        "great_power_button" if tag.normal() => {
             let mut main = game_string::unformatted(m, "OPEN_GP_VIEW")?;
             let at = m.ptr(ctx.world.addr() + mechanics::POWERS)?;
             if at != 0 {
@@ -241,7 +245,7 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
             }
             return answer(main, vec![]).map(Some);
         }
-        "government_reforms_button" => {
+        "government_reforms_button" if tag.normal() => {
             let c = crate::country(m, ctx, tag)?;
             let mut delayed = game_string::unformatted(m, "GOTO_GOVERNMENT_REFORM_VIEW_DESC")?;
             delayed.extend_from_slice(b"\n\n");
@@ -249,7 +253,7 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
             return answer(game_string::unformatted(m, "GOTO_GOVERNMENT_REFORM_VIEW")?, delayed).map(Some);
         }
         "text_score_rank" => {
-            let c = crate::country(m, ctx, tag)?;
+            let c = resolve_country()?;
             let mut score = 0i32;
             bar::SCORE.target().call(m, [c.addr(), std::ptr::from_mut(&mut score) as usize])?;
             let main = if score > 0 { game_string::unformatted(m, "SCORE_RANK_IRO")? } else { vec![] };
@@ -260,9 +264,8 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
             None => return Ok(None),
         },
     };
-    let country = || crate::country(m, ctx, tag);
     let aggregate = |f: GameFunction<2>| -> GResult<Snapshot> {
-        let c = country()?;
+        let c = resolve_country()?;
         let (main, delayed) = with_tooltip_aggregate(m, |out| f.call(m, [c.addr(), out]).map(|_| ()))?;
         answer(main, delayed)
     };
@@ -276,28 +279,32 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
         "sailors" => aggregate(SAILORS_TOOLTIP),
         "prestige" => aggregate(PRESTIGE_TOOLTIP),
         "corruption" => aggregate(CORRUPTION_TOOLTIP),
-        "leg" => pair(LEGITIMACY, LEGITIMACY_DETAILS),
-        "unity" => pair(UNITY, UNITY_DETAILS),
-        "rep" => pair(TRADITION, TRADITION_DETAILS),
-        "dev" => pair(DEVOTION, DEVOTION_DETAILS),
-        "meritocracy" => pair(MERITOCRACY, MERITOCRACY_DETAILS),
-        "ADM" => power(m, country()?, 0),
-        "DIP" => power(m, country()?, 1),
-        "MIL" => power(m, country()?, 2),
-        "stability" => stability(m, country()?, tag),
-        "powerprojection" => projection(m, country()?),
-        "missionary" => envoy(m, country()?, Kind::Missionary),
-        "diplomat" => envoy(m, country()?, Kind::Diplomat),
-        "merchant" => envoy(m, country()?, Kind::Merchant),
-        "settler" => envoy(m, country()?, Kind::Colonist),
+        "stability" => {
+            let c = resolve_country()?;
+            stability(m, c, c.tag(m)?)
+        }
+        "powerprojection" => projection(m, resolve_country()?),
         "score" => {
-            let c = country()?.addr();
+            let c = resolve_country()?.addr();
             let mut scratch = 0i32;
             let (_, mut main) = game_string::written(m, |out| SCORE_FACTORS.call(m, [c, std::ptr::from_mut(&mut scratch) as usize, out]))?;
             main.push(b'\n');
             main.extend(game_string::written(m, |out| SCORE_DETAILS.call(m, [c, out]))?.1);
             answer(main, vec![])
         }
+        _ if !tag.normal() => return Ok(None),
+        "leg" => pair(LEGITIMACY, LEGITIMACY_DETAILS),
+        "unity" => pair(UNITY, UNITY_DETAILS),
+        "rep" => pair(TRADITION, TRADITION_DETAILS),
+        "dev" => pair(DEVOTION, DEVOTION_DETAILS),
+        "meritocracy" => pair(MERITOCRACY, MERITOCRACY_DETAILS),
+        "ADM" => power(m, resolve_country()?, 0),
+        "DIP" => power(m, resolve_country()?, 1),
+        "MIL" => power(m, resolve_country()?, 2),
+        "missionary" => envoy(m, resolve_country()?, Kind::Missionary),
+        "diplomat" => envoy(m, resolve_country()?, Kind::Diplomat),
+        "merchant" => envoy(m, resolve_country()?, Kind::Merchant),
+        "settler" => envoy(m, resolve_country()?, Kind::Colonist),
         _ => return Ok(None),
     };
     tip.map(Some)
