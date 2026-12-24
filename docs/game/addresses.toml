@@ -2622,7 +2622,7 @@
 "0x830150" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x83065d" = { kind = "code", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x830700" = { kind = "function", name = "arrange the panel button strip", notes = ["game/interface/drawing-boundaries.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md", "game/interface/window-elements.md"] }
-"0x830fd0" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/military/army-orders.md", "game/program/headless.md"] }
+"0x830fd0" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/military/army-orders.md", "game/program/headless.md"] }
 "0x8310a2" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x8310ba" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x831132" = { kind = "code", notes = ["game/military/army-orders.md"] }
@@ -2651,7 +2651,7 @@
 "0x836570" = { kind = "leaf", name = "callback clicked", notes = ["game/interface/interface-bindings.md"] }
 "0x836590" = { kind = "leaf", name = "callback double click", notes = ["game/interface/interface-bindings.md"] }
 "0x8365b0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
-"0x836f10" = { kind = "function", name = "idler input event enqueue", notes = ["game/interface/alerts.md"] }
+"0x836f10" = { kind = "function", name = "idler input event enqueue", notes = ["game/interface/alerts.md", "game/interface/input.md"] }
 "0x838000" = { kind = "code", notes = ["game/program/world-interface-coupling.md"] }
 "0x838b20" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x83a2c0" = { kind = "function", name = "in-game lobby deleting destructor", notes = ["game/interface/main-menu.md"] }
@@ -4677,8 +4677,10 @@
 "0x109dc30" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x109ded0" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x109e040" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/map-drawing-reads.md"] }
-"0x109e750" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
+"0x109e750" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/input.md"] }
 "0x109e7bb" = { kind = "code", notes = ["game/interface/camera.md"] }
+"0x109e867" = { kind = "code", notes = ["game/interface/input.md"] }
+"0x109e8ae" = { kind = "code", notes = ["game/interface/input.md"] }
 "0x109e9f6" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x109eabb" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x109ec30" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
@@ -4708,7 +4710,8 @@
 "0x10a2a80" = { kind = "function", name = "set the declinebutton label", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md"] }
 "0x10a2e40" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/loading.md"] }
 "0x10a3dd0" = { kind = "function", notes = ["game/military/army-orders.md"] }
-"0x10a3e50" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/rendering-architecture.md"] }
+"0x10a3e50" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/input.md", "game/interface/rendering-architecture.md"] }
+"0x10a46c0" = { kind = "function", notes = ["game/interface/input.md"] }
 "0x10a51e0" = { kind = "function", name = "the off-screen passes", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x10a521a" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a52ac" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -4734,7 +4737,8 @@
 "0x10a7e62" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a7f87" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a8180" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
-"0x10a87c0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x10a87c0" = { kind = "function", notes = ["game/interface/input.md", "game/interface/window-activation.md"] }
+"0x10a87f0" = { kind = "code", notes = ["game/interface/input.md"] }
 "0x10a8930" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x10a8c30" = { kind = "function", name = "map renderer", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/timeline.md", "game/provinces/map-modes.md"] }
 "0x10a8d34" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
@@ -6243,7 +6247,9 @@
 "0x1569f91" = { kind = "code", name = "SDL text event", notes = ["game/interface/text-input.md"] }
 "0x156a21b" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x156a22a" = { kind = "code", name = "event pump next event", notes = ["game/interface/text-input.md"] }
+"0x156a389" = { kind = "code", notes = ["game/interface/input.md"] }
 "0x156a3a3" = { kind = "code", notes = ["game/interface/alerts.md"] }
+"0x156a402" = { kind = "code", notes = ["game/interface/input.md"] }
 "0x156a44f" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x156a6d3" = { kind = "code", notes = ["game/interface/input.md"] }
 "0x156a703" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
@@ -6868,7 +6874,7 @@
 "0x17357e0" = { kind = "leaf", name = "SDL_SetCursor", notes = ["game/interface/input.md"] }
 "0x1735c90" = { kind = "leaf", notes = ["game/program/headless.md"] }
 "0x1735e10" = { kind = "leaf", notes = ["game/program/headless.md"] }
-"0x17394f0" = { kind = "leaf", name = "operator delete", notes = ["game/diplomacy/dependency-teardown.md", "game/interface/unicode-text.md", "game/interface/window-elements.md", "game/military/routes.md", "game/military/units.md", "game/program/loading.md"] }
+"0x17394f0" = { kind = "leaf", name = "operator delete", notes = ["game/diplomacy/dependency-teardown.md", "game/interface/input.md", "game/interface/unicode-text.md", "game/interface/window-elements.md", "game/military/routes.md", "game/military/units.md", "game/program/loading.md"] }
 "0x173ac20" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/input.md", "game/program/headless.md"] }
 "0x173ad09" = { kind = "code", notes = ["game/interface/text-input.md"] }
 "0x173ad10" = { kind = "code", notes = ["game/interface/text-input.md"] }
