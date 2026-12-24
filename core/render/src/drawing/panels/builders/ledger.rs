@@ -18,6 +18,8 @@ use eu4_harmony_core_world::domain::{
 };
 const INDEX: usize = 0x48;
 pub(super) const DIRTY: usize = 0x4c;
+const BOOKMARKS: usize = 0x68;
+const BOOKMARK_STRIDE: usize = 0x30;
 const PAGES: usize = 0x50;
 const STRIDE: usize = 0xb0;
 const COLUMNS: usize = 0x50;
@@ -44,6 +46,8 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[0x38, GuiWindow::FIND_EDIT_BOX, GuiEditBox::EDITOR, EDIT_TEXT]),
         Point::keep(0x118c1ac, "8b 41 48 4c 69 f0 b0 00 00 00 4c 03 71 50 80 79 4c 00", "Current ledger page").uses(&[INDEX, STRIDE, PAGES, DIRTY]),
+        Point::keep(0x118c0b2, "4d 8b 4e 68 49 8b 4e 70", "Ledger bookmark vector").uses(&[BOOKMARKS, BOOKMARKS + 8]),
+        Point::keep(0x118c0dd, "4b 8d 14 40 48 c1 e2 04 48 83 c2 08 49 03 d1", "Ledger bookmark key after three sixteen-byte units per bookmark").uses(&[8]),
         Point::keep(0x118ad83, "89 4f 10", "Ledger bookmark destination").uses(&[0x10]),
         Point::keep(0x118c33e, "41 8b 8e a8 00 00 00", "Ledger layout").uses(&[0xa8]),
         Point::keep(0x118c290, "41 80 be ac 00 00 00 00", "Show ledger filters").uses(&[0xac]),
@@ -104,8 +108,14 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
     for (button, to) in [(c"prev", adjacent(index, count, false)), (c"next", adjacent(index, count, true)), (c"index", 0)] {
         p.local(root, button, Local::Page(index, to))?;
     }
-    for name in [c"bookmark_0", c"bookmark_1", c"bookmark_2", c"bookmark_3", c"bookmark_4"] {
+    let bookmarks = m.ptr(h.owner + BOOKMARKS)?;
+    let length = containers::span(bookmarks, m.ptr(h.owner + BOOKMARKS + 8)?, BOOKMARK_STRIDE, 128)?;
+    for (idx, name) in [c"bookmark_0", c"bookmark_1", c"bookmark_2", c"bookmark_3", c"bookmark_4"].into_iter().enumerate() {
         if let Some(b) = p.w.button(root, name)? {
+            if idx < length {
+                let main = title(m, bookmarks + idx * BOOKMARK_STRIDE + 8)?;
+                p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(ledger_text(main)?, GameText::empty()));
+            }
             let to = m.u32(b.0 + 0x10)? as usize;
             if to < count {
                 p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Page(index, to)));
@@ -210,6 +220,25 @@ fn label(w: &WidgetPass, root: usize, i: usize, x: i32, header: bool, text: &[u8
     }
     Ok(at)
 }
+fn ledger_text(bytes: Vec<u8>) -> Result<GameText> {
+    GameText::from_vec(bytes).map_err(|_| "ledger tooltip too long".into())
+}
+
+fn header_tip(m: &Memory, col: usize, main: Vec<u8>) -> Result<HoverContent> {
+    let mut key = game_string::read(m, col)?;
+    key.extend_from_slice(b"_DELAYED");
+    let key = CString::new(key).map_err(|_| "ledger column localisation key")?;
+    let mut delayed = game_string::localized(m, key.as_ptr() as usize)?;
+    if delayed == key.as_bytes() {
+        delayed.clear();
+    }
+    if !delayed.is_empty() {
+        delayed.push(b'\n');
+    }
+    delayed.extend(game_string::localized(m, c"LEDGER_SORT_DELAYED".as_ptr() as usize)?);
+    Ok(HoverContent::new(ledger_text(main)?, ledger_text(delayed)?))
+}
+
 fn headers(p: &mut Pass, previous: &mut Vec<usize>, header: usize, list: usize, page: usize, n: usize) -> Result<Vec<i32>> {
     let w = p.w;
     let m = w.m;
@@ -240,8 +269,14 @@ fn headers(p: &mut Pass, previous: &mut Vec<usize>, header: usize, list: usize, 
                 w.enabled(Button(at), true)?;
                 p.wanted.insert(DisplayedObjectId::from_addr(at), Intent::Local(Local::Sort(i)));
             }
-            let field = label(w, header, i, x + 1, true, &title(m, col)?)?;
+            let main = title(m, col)?;
+            let field = label(w, header, i, x + 1, true, &main)?;
+            let tip = header_tip(m, col, main)?;
+            if at != 0 && game_string::read(m, col + 0x20)? == b"ledger_default_button" {
+                p.tips.insert(DisplayedObjectId::from_addr(at), tip.clone());
+            }
             if field != 0 {
+                p.tips.insert(DisplayedObjectId::from_addr(field), tip);
                 previous.push(field);
             }
         }

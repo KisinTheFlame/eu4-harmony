@@ -125,7 +125,7 @@ pub const WAR_TAXES_MONTHLY_COST: GameFunction<1> = GameFunction::at(0x33ce70);
 pub const COMPLETE_PARAGRAPH_BREAK: GameFunction<1> = GameFunction::at(0x1705610);
 /// `(modifier_values, out_str, modifier_id, i32* base_scale, u32, u8) -> out_str`:
 /// formats a country's active modifier breakdown for a single modifier (`0x8e9ea0`).
-const FORMAT_MODIFIER_BREAKDOWN: GameFunction<6> = GameFunction::at(0x8e9ea0);
+pub(crate) const FORMAT_MODIFIER_BREAKDOWN: GameFunction<6> = GameFunction::at(0x8e9ea0);
 
 /// Country maintenance setting offsets in thousandths (`0..=1000`).
 pub const LAND_MAINTENANCE: usize = 0xe0c;
@@ -142,7 +142,7 @@ const WORLD_FRAME_INSIDE_DAY: usize = eu4_harmony_core_native::objects::World::F
 /// the modifier's effect lines (`0xec3506`–`0xec3532`).
 const STATIC_MODIFIERS_DB: usize = 0x242bd08;
 const STATIC_WAR_TAXES_MODIFIER: usize = 0x570;
-const STATIC_MODIFIER_DESCRIBE_SLOT: usize = 0x50;
+pub(crate) const STATIC_MODIFIER_DESCRIBE_SLOT: usize = 0x50;
 
 /// Modifier index `0x12d` (`war_taxes_cost_modifier`) and war taxes duration define (`0x233f5ac`).
 const WAR_TAXES_COST_MODIFIER: usize = 0x12d;

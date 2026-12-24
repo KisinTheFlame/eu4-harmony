@@ -18,6 +18,14 @@ The complete text-box show `0x152ac90` and hide `0x152ad10` bodies write the exi
 
 The complete text-box input method, slot `+0x48`, `0x152ab70`, handles a mouse-wheel event only when a usable scrollbar is attached. Only that branch adds the element's mask to the input's handled flags. Other input falls through without marking it. The base dispatcher `0x1552800`, also read completely, dispatches to that input method, with the animation step only for its own event kind. These facts distinguish the number's input from a subscribed button's. A native run must still check the resulting number hover and click independently of the icon.
 
+## Definition and named tooltips
+
+The in-game dispatcher `0xb81870` compares the tooltip tag at element `+0x38` separately from the element name. The definition reader `0x155b830` takes the definition at element `+0xb0`. It looks up the nonzero hashes at definition `+0x70` and `+0x78` independently through `0x16fb030`. The GUI can copy both raw strings before the simulation thread supplies the viewer's country name and expands scope expressions. A control name alone does not establish a localisation key.
+
+The ledger provider `0x118b950` indexes bookmarks in the ledger's vector at `+0x68`, with a key at `+8` in each 48-byte record. The same offset on a page holds pie data. Header text and ordinary sort buttons share a title and sorting instructions. An icon button can have its own definition text.
+
+For a null hit, `0x81f020` checks camera motion and the open ledger before selecting a province. It passes the province's selectable object at `+0x10` to `0x9dfa70`. That function reads the rebel controller at selectable `+0x128` and uses the name at controller `+0x80` for `WHO`. It also reads the live map mode through the idler. The GUI supplies the mode by value so the simulation thread can select the terrain line without calling the provider.
+
 ## Final tooltip content
 
 The complete update `0x1414ef0` calls `0x1415390` with the current cursor. Its direct caller is the main-menu frame at `0x10d3c4d`; the in-game update reaches it through `0x6eb6e0` ([in-game frame](frame-lifecycle.md)). Both the presentation body and its final-content helper `0x1415bf0` were read through their returns.
@@ -57,7 +65,7 @@ For scripted hits, local presentation requires a visible bound control or a conf
 
 For ordinary buttons the [local pass](../../../core/interface/src/tooltips/hover.rs) requires a visible button, no drag and at most motion left in the input queue. For a first hover, it can use a managed button's own text or the current scene's [banner text](alerts.md#banner-tooltips). Both require a button without a provider. A banner must also lack a shortcut.
 
-For other ordinary buttons the first hit runs the native provider. This matters even when the expected text is known. For example, the `DefaultShieldTooltip` branch of `0xb81870` calls `0xe1acc0` to [highlight the country and its cores](map-drawing-reads.md) before looking up its name. Every full interface update still runs native tooltip selection.
+The native `DefaultShieldTooltip` branch of `0xb81870` calls `0xe1acc0` to [highlight the country and its cores](map-drawing-reads.md) before looking up its name. For published text the GUI supplies the signed shield index. The simulation thread resolves the country or rebel name and leaves the idler's highlights alone.
 
 During the staged update, [Harmony](../../../core/render/src/drawing/tooltip/retained.rs) copies the two strings at the entry to `0x1415bf0`, after shortcut formatting. It requires a nonempty main string, default flags and no modifier, framework override or truncated overlay. Both strings and the fallback shortcut together must fit in 64 KiB. The placement at `0x14159d2` precedes the store at `0x1415abd`. Only a successful return from `0x1415390` with the same owner and hit at `owner+0xa8` confirms the value. The [scene](../../../core/render/src/drawing/staged.rs) publishes that one result alongside its flags and banners. A banner with its own published value keeps its original rules.
 

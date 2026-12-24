@@ -1,6 +1,6 @@
 //! Strip order follows the native slot counter. Unavailable panels never
 //! reserve space. The viewer, including the country in view, owns discovery.
-use super::capture::{localized, number};
+use super::capture::{localized, nation, number};
 use super::{curia, empire, parliament, GameText, Window};
 use crate::{country, Country, GResult, Tag, World};
 use eu4_harmony_core_native::{
@@ -8,6 +8,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     points::{GameFunction, Point},
 };
+const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
 const NATIVE: GameFunction<1> = GameFunction::at(0x40a720);
 const REFORM_DLC: GameFunction<0> = GameFunction::at(0x9759c0);
 const HAS_PARLIAMENT: GameFunction<1> = GameFunction::at(0x9623a0);
@@ -30,6 +31,7 @@ const MERCHANT: GameFunction<1> = GameFunction::at(0x7acfa0);
 const REVOLUTIONARY: GameFunction<1> = GameFunction::at(0x7ac230);
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(PARLIAMENT_NAME, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "Parliament name"),
         Point::keep(MERCHANT, "40 53 48 83 ec 60 48 8b 99 10 01 00 00 48 85 db", "Merchant republic factions"),
         Point::keep(REVOLUTIONARY, "40 53 48 83 ec 60 48 8b d9 e8 a2 01 00 00 84 c0", "Revolutionary republic factions"),
         Point::keep(NATIVE, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db", "Native government on the panel button strip"),
@@ -82,13 +84,51 @@ pub struct Slot {
     pub kind: StripKind,
     pub frame: i32,
     pub number: GameText,
-    pub tooltip: GameText,
+    pub main_tooltip: GameText,
+    pub delayed_tooltip: GameText,
     pub glow: bool,
 }
 impl Slot {
     pub(super) fn bytes(&self) -> usize {
-        self.number.byte_len() + self.tooltip.byte_len()
+        self.number.byte_len() + self.main_tooltip.byte_len() + self.delayed_tooltip.byte_len()
     }
+}
+
+fn tooltip(m: &Memory, ctx: &World, c: Country, kind: StripKind) -> GResult<(GameText, GameText)> {
+    use StripKind::Panel;
+    let mut delayed = GameText::empty();
+    let yellow = |key| -> GResult<Vec<u8>> { Ok([b"\xa7Y".as_slice(), localized(m, key)?.as_bytes(), b"\xa7!"].concat()) };
+    let main = match kind {
+        Panel(Window::Papacy) => {
+            let influence = format!("{:.2}", f64::from(c.papal_influence(m)?) / 1000.);
+            delayed = GameText::from_vec(game_string::localized_with(m, c"M_VATICAN_BUTTON_DRO".as_ptr() as usize, &[(c"VALUE", influence.as_bytes())])?)?;
+            localized(m, "M_VATICAN_BUTTON")?
+        }
+        Panel(Window::Empire) => {
+            let authority = m.i32(ctx.world.addr() + empire::HRE + empire::field::VALUE)? / 1000;
+            delayed =
+                GameText::from_vec(game_string::localized_with(m, c"M_HRE_BUTTON_DRO".as_ptr() as usize, &[(c"VALUE", authority.to_string().as_bytes())])?)?;
+            localized(m, "M_HRE_BUTTON")?
+        }
+        StripKind::Factions(_) | Panel(Window::Factions) => localized(m, "M_FACTION_BUTTON")?,
+        Panel(Window::Natives) => GameText::from_vec(yellow("HEADER_NATIVES")?)?,
+        StripKind::ReligiousReforms => GameText::from_vec(yellow("HEADER_RELIGIOUS_REFORMS")?)?,
+        Panel(Window::Parliament) => {
+            let par = m.ptr(c.addr() + parliament::PARLIAMENT)?;
+            let name = game_string::written(m, |out| PARLIAMENT_NAME.call(m, [par, out]))?.1;
+            GameText::from_vec(game_string::localized_with(m, c"M_PARLIAMENT_BUTTON".as_ptr() as usize, &[(c"NAME", &name)])?)?
+        }
+        StripKind::Blessings => localized(m, "M_BLESSINGS_AND_HOLY_SITES")?,
+        Panel(Window::Celestial) => localized(m, "CELESTIAL_EMPIRE")?,
+        StripKind::Revolution(target) => {
+            let mut main = yellow("revolution_target")?;
+            main.push(b'\n');
+            main.extend(game_string::localized_with(m, c"REVOLUTION_IS_TAKING_PLACE".as_ptr() as usize, &[(c"WHERE", nation(m, target)?.as_bytes())])?);
+            GameText::from_vec(main)?
+        }
+        Panel(Window::Ages | Window::GreatPowers) => GameText::empty(),
+    };
+    Ok((main, delayed))
 }
 
 fn discovered(m: &Memory, c: Country, viewer: Tag) -> GResult<bool> {
@@ -121,13 +161,14 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     let Some(religion) = country.state_religion(m)? else { return Ok(Box::default()) };
     let r = religion.addr();
     let mut slots = Vec::with_capacity(8);
-    let mut add = |kind, frame, value: Option<i32>, key: &str, glow| -> GResult<()> {
-        slots.push(Slot { kind, frame, number: value.map(number).transpose()?.unwrap_or_default(), tooltip: localized(m, key)?, glow });
+    let mut add = |kind, frame, value: Option<i32>, glow| -> GResult<()> {
+        let (main_tooltip, delayed_tooltip) = tooltip(m, ctx, country, kind)?;
+        slots.push(Slot { kind, frame, number: value.map(number).transpose()?.unwrap_or_default(), main_tooltip, delayed_tooltip, glow });
         Ok(())
     };
     use StripKind::Panel;
     if m.u8(r + PAPAL)? != 0 && curia::papacy(m, country)?.is_some_and(|(_, at)| at != 0 && m.u8(at + curia::CURIA_ACTIVE) == Ok(1)) {
-        add(Panel(Window::Papacy), 1, Some(country.papal_influence(m)? / 1000), "PAPACY", false)?;
+        add(Panel(Window::Papacy), 1, Some(country.papal_influence(m)? / 1000), false)?;
     }
     if visible_empire(m, ctx, empire::HRE, empire::world_field::GONE)? {
         let hre = w + empire::HRE;
@@ -140,7 +181,7 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
                 }
             }
         }
-        add(Panel(Window::Empire), 3, Some(m.i32(hre + empire::field::VALUE)? / 1000), "HRE", glow)?;
+        add(Panel(Window::Empire), 3, Some(m.i32(hre + empire::field::VALUE)? / 1000), glow)?;
     }
     let revolution = m.ptr(w + REVOLUTION)?;
     if m.i32(c + FACTION_COUNT)? > 0 {
@@ -152,12 +193,12 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
         } else {
             FactionLayout::Country(tag.letters())
         };
-        add(StripKind::Factions(layout), 2, None, "FACTIONS", false)?
+        add(StripKind::Factions(layout), 2, None, false)?
     }
     if revolution != 0 {
         let target = Tag(m.u64(revolution)?);
         if target.normal() && discovered(m, country, target)? {
-            add(StripKind::Revolution(target), 4, None, "REVOLUTION", false)?
+            add(StripKind::Revolution(target), 4, None, false)?
         }
     }
     let native = NATIVE.call(m, [c])? as u8 != 0;
@@ -170,18 +211,18 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
         } else {
             None
         };
-        add(if native { Panel(Window::Natives) } else { StripKind::ReligiousReforms }, 5, value, if native { "NATIVES" } else { "RELIGIOUS_REFORMS" }, false)?
+        add(if native { Panel(Window::Natives) } else { StripKind::ReligiousReforms }, 5, value, false)?
     }
     let par = m.ptr(c + parliament::PARLIAMENT)?;
     if par != 0 && HAS_PARLIAMENT.call(m, [par])? as u8 != 0 {
-        add(Panel(Window::Parliament), 6, Some(m.i32(par + SEATS)?), "PARLIAMENT", false)?
+        add(Panel(Window::Parliament), 6, Some(m.i32(par + SEATS)?), false)?
     }
     if BLESSINGS.call(m, [r])? as u8 != 0 || HOLY_SITES.call(m, [r])? as u8 != 0 {
         let frame = if game_string::key(m, r + RELIGION_NAME)? == "zoroastrian" { 10 } else { 7 };
-        add(StripKind::Blessings, frame, None, "BLESSINGS", false)?
+        add(StripKind::Blessings, frame, None, false)?
     }
     if visible_empire(m, ctx, empire::CELESTIAL, CELESTIAL_GONE)? {
-        add(Panel(Window::Celestial), 8, Some(m.i32(w + empire::CELESTIAL + empire::field::VALUE)? / 1000), "CELESTIAL_EMPIRE", false)?
+        add(Panel(Window::Celestial), 8, Some(m.i32(w + empire::CELESTIAL + empire::field::VALUE)? / 1000), false)?
     }
     Ok(slots.into_boxed_slice())
 }

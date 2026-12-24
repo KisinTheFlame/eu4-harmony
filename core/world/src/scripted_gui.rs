@@ -547,6 +547,13 @@ pub struct ScriptedHost<'m> {
     from_scope: Box<Scope<'m>>,
 }
 
+pub(crate) fn expand_text_in_country_scope(m: &Memory, tag: Tag, raw: &[u8]) -> GResult<Vec<u8>> {
+    let mut host = ScriptedHost::new(m, ScriptedHostScope::player(tag))?;
+    let _cleanup = TempEventTargetCleanup { m, from_scope_addr: host.from_scope_addr() };
+    let formatter = host.ensure_formatter()?;
+    Ok(game_string::with_string(m, raw, |input| game_string::written(m, |out| EXPAND_BRACKETED_TEXT.call(m, [formatter, out, input])).map(|(_, text)| text))?)
+}
+
 impl<'m> ScriptedHost<'m> {
     /// Builds fresh `FROM` and `ROOT` scopes (random words zeroed) for `host`:
     /// a valid `target_country` wins as `ROOT`, then a non-negative `province`,

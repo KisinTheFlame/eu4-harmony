@@ -5,7 +5,7 @@ use eu4_harmony_core_native::objects::camera::functions::LOOK_AT_POSITION;
 use eu4_harmony_core_world::{domain::dialogs::finder::Destination, Tag};
 
 const SET: GameFunction<8> = GameFunction::at(0x10b44b0);
-const REBELS: GameFunction<0> = GameFunction::at(0xa929f0);
+use eu4_harmony_core_native::objects::campaign::functions::REBEL_FACTIONS;
 const OPEN_REBEL: GameFunction<2> = GameFunction::at(0x8214e0);
 const HELPER: usize = 0x58;
 const DISABLE: usize = 0x270;
@@ -98,7 +98,7 @@ fn click(m: &Memory, button: usize) -> Result<()> {
             LOOK_AT_POSITION.call(m, [idler, pos.x as usize, pos.y as usize])?;
         }
         Target::Rebel(i) => {
-            let table = REBELS.call(m, [])?;
+            let table = REBEL_FACTIONS.call(m, [])?;
             if table != 0 {
                 let base = m.ptr(table + 0x10)?;
                 if base != 0 && i < m.ptr(table + 0x18)?.saturating_sub(base) / 8 {
@@ -146,7 +146,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x10b4720, "48 85 d2 0f 84 3e 02 00 00", "Follow a published shield", &CLICK),
         Point::keep(0x10b4737, "ff 90 c0 01 00 00", "Shield index").uses(&[INDEX]),
         Point::keep(0x10b487f, "ff 90 88 03 00 00", "Shield in-game check").uses(&[IN_GAME]),
-        Point::keep(REBELS, "48 89 5c 24 10 57 48 83 ec 20", "Rebel definitions"),
         Point::keep(0x10b48e0, "4c 8b 40 10 48 8b 48 18", "Rebel definition range").uses(&[0x10, 0x18]),
         Point::keep(OPEN_REBEL, "48 89 5c 24 08 48 89 6c 24 10", "Show rebel definition"),
     ]

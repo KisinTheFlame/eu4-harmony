@@ -441,8 +441,8 @@ fn map_center(tree: &NativeUiTree) -> Point {
 }
 
 fn neutral_point(tree: &NativeUiTree) -> Point {
-    let (w, _) = client_bounds(tree);
-    Point { x: w / 2, y: 4 }
+    let (w, h) = client_bounds(tree);
+    Point { x: w / 2, y: 48.min(h / 2) }
 }
 
 fn center(r: ScreenRect, (cw, ch): (u32, u32)) -> Option<Point> {

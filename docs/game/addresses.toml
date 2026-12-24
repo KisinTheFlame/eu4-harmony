@@ -3802,6 +3802,7 @@
 "0x9dd674" = { kind = "code", name = "clear province discovery words", notes = ["game/provinces/fog-of-war.md"] }
 "0x9dd6a0" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/units.md"] }
 "0x9dd840" = { kind = "function", name = "find a fleet by explorer name in a province", notes = ["game/interface/alerts.md"] }
+"0x9dfa70" = { kind = "function", name = "province map tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x9e292b" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x9e3210" = { kind = "function", notes = ["game/interface/main-menu.md", "game/military/leaders.md", "game/provinces/tolerance-in-a-province.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x9e6908" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -6444,6 +6445,7 @@
 "0x118a6f0" = { kind = "function", name = "ledger deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x118a8e0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x118b8b0" = { kind = "function", name = "show or hide the ledger and update the window pause", notes = ["game/day/time.md", "game/interface/gui-world-reads.md"] }
+"0x118b950" = { kind = "function", name = "ledger tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x118c190" = { kind = "function", name = "refresh the current ledger page and filters", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-world-reads.md", "game/interface/search.md"] }
 "0x1193b20" = { kind = "function", name = "list double-click processing before GUI dispatch", notes = ["game/interface/input.md", "game/interface/window-input-refresh.md"] }
 "0x11956c0" = { kind = "function", name = "build ledger rows for the global province overview", notes = ["game/interface/gui-world-reads.md", "game/interface/search.md"] }
@@ -8490,6 +8492,7 @@
 "0x1559fc0" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x155a590" = { kind = "function", name = "save system settings", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
 "0x155a6a0" = { kind = "function", name = "load system settings", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
+"0x155b830" = { kind = "function", name = "read tooltip text from an element definition", notes = ["game/interface/panel-entry-text.md"] }
 "0x155b8e0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x155c260" = { kind = "function", name = "build a window from its prototype", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x155c294" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -9225,7 +9228,7 @@
 "0x16fac60" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x16faec0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x16fb000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x16fb030" = { kind = "leaf", name = "find a localisation text", notes = ["game/military/leaders.md", "game/program/localisation-loading.md"] }
+"0x16fb030" = { kind = "leaf", name = "find a localisation text", notes = ["game/interface/panel-entry-text.md", "game/military/leaders.md", "game/program/localisation-loading.md"] }
 "0x16fb1c0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x16fb233" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x16fb380" = { kind = "code", notes = ["game/program/localisation-loading.md"] }

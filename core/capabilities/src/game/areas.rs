@@ -17,7 +17,7 @@ const AREA_KEY: usize = 0x48;
 const AREA_PROVINCES: usize = 0x88;
 const TERRITORIAL_CORES: usize = 0x4a8;
 const AREAS_CURRENT: usize = 0x98b8;
-const STATICS: GameFunction<0> = GameFunction::at(0x8ecec0);
+use eu4_harmony_core_native::objects::campaign::functions::STATIC_MODIFIERS;
 const COST_FACTOR: GameFunction<4> = GameFunction::at(0xa2e0f0);
 const COST: GameFunction<4> = GameFunction::at(0xa2e6f0);
 const USED: GameFunction<2> = GameFunction::at(0x3f31d0);
@@ -39,7 +39,6 @@ const TERRITORY_NON_CORE: usize = 0x4a0;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(STATICS, "40 53 48 83 ec 20 48 8b 05 3b ee b3 01 48 85 c0", "static modifiers database"),
         Point::keep(COST_FACTOR, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 b8 48 81 ec 48 01 00 00", "province governing cost factor"),
         Point::keep(COST, "48 8b c4 48 89 58 08 48 89 68 10 48 89 70 20 4c 89 40 18 57 41 56 41 57 48 83 ec 50", "province governing cost"),
         Point::keep(USED, "41 54 41 57 48 83 ec 68 c7 02 00 00 00 00 4c 8b e2 80 b9 b8 98 00 00 00", "current governing capacity used").uses(&[AREAS_CURRENT]),
@@ -192,7 +191,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     let count = containers::span(start, m.ptr(definition + AREA_PROVINCES + 8)?, 4, 0x10000)?;
     let ids = m.bytes(start, count * 4)?;
     let country_values = modifiers::values(m, ctx.country.addr())?;
-    let statics = STATICS.call(m, []);
+    let statics = STATIC_MODIFIERS.call(m, []);
     let in_state = prov.state(m)?.is_some();
     let mut members = Vec::new();
     let mut provinces = Vec::new();

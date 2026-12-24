@@ -363,6 +363,11 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool, pending: bo
     tooltip_supplied()
 }
 
+#[cfg(feature = "dev")]
+pub(super) fn is_settled() -> bool {
+    !on_main() || TIMING.with_borrow(|timing| timing.pending_fade.is_none())
+}
+
 fn note_pending_fade(m: &Memory, owner: usize, hit: usize) {
     if owner == 0 {
         return;

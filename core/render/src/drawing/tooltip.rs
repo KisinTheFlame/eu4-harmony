@@ -17,7 +17,9 @@ use crate::input::{GameCursor, GuiPos};
 #[cfg(test)]
 pub(super) use coordinator::displayed_revision;
 #[cfg(feature = "dev")]
-pub use coordinator::hover_is_settled;
+pub fn tooltip_demands_settled() -> bool {
+    coordinator::hover_is_settled() && demands::is_settled() && published::is_settled()
+}
 pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
@@ -116,7 +118,7 @@ pub(super) fn points() -> Vec<Point> {
     all.extend(published::points());
     all.extend(readiness::points());
     all.extend(routing::points());
-    all.push(demands::mode_point());
+    all.extend(demands::points());
     all
 }
 

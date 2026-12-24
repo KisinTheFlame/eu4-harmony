@@ -10,11 +10,11 @@ static GLOW_RULE: CheckedCall<0> = CheckedCall::new(Rva(0x1435661), "e8 7a 3f cf
 static GLOW_TAG: CheckedCall<1> = CheckedCall::new(Rva(0x1435672), "e8 d9 99 39 ff", "shield glow eligibility");
 static INCOME: CheckedCall<2> = CheckedCall::new(Rva(0x1435bec), "e8 8f 46 f3 fe", "top bar income items");
 static EXPENSES: CheckedCall<2> = CheckedCall::new(Rva(0x1435c3d), "e8 5e 48 f3 fe", "top bar expense total");
-static POWER_CAP: CheckedCall<2> = CheckedCall::new(Rva(0x1436aa1), "e8 da 87 f4 fe", "power cap");
+pub(in crate::domain) static POWER_CAP: CheckedCall<2> = CheckedCall::new(Rva(0x1436aa1), "e8 da 87 f4 fe", "power cap");
 static PROJECTION: CheckedCall<1> = CheckedCall::new(Rva(0x1432fd1), "e8 ea 23 00 00", "show projection instead of liberty desire");
 static LIBERTY: CheckedCall<6> = CheckedCall::new(Rva(0x1433045), "e8 56 71 f9 fe", "displayed liberty desire");
 static ADD_MONTHS: CheckedCall<2> = CheckedCall::new(Rva(0x1432e4c), "e8 df 51 09 00", "golden age extension");
-static SCORE: CheckedCall<2> = CheckedCall::new(Rva(0x14329e7), "e8 44 3a e9 fe", "raw country score");
+pub(in crate::domain) static SCORE: CheckedCall<2> = CheckedCall::new(Rva(0x14329e7), "e8 44 3a e9 fe", "raw country score");
 static SUFFIX: CheckedCall<1> = CheckedCall::new(Rva(0x1432a22), "e8 69 cc 2e 00", "ordinal suffix key");
 
 const GLOW: usize = 0x288f;

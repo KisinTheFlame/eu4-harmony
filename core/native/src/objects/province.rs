@@ -100,6 +100,7 @@ impl Adjacency {
 native_object! {
     /// A terrain type (`map/terrain.txt`).
     pub struct Terrain {
+        sub display_name: NativeString @ 0x18,
         /// Terrain key (`std::string`, e.g. `farmlands`).
         sub name: NativeString @ 0x118,
     }

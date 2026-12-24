@@ -177,6 +177,8 @@ native_object! {
         min_height: i32 @ 0x6ec,
         /// Maximum allowed height (`i32`, from `NFrontend.CAMERA_MAX_HEIGHT`).
         max_height: i32 @ 0x6f0,
+        /// Nonzero while the map camera moves.
+        moving: bool @ 0x6f4,
         /// Nonzero while camera movement is locked.
         mut locked: bool @ 0x758,
         /// Nonzero when the map wraps horizontally from right edge to left.

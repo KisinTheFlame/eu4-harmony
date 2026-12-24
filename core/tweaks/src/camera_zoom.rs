@@ -82,7 +82,7 @@ const CAMERA_VIEW_SIZE: usize = 0x218;
 const VIEW_POSITION: usize = 0x180;
 const VIEW_LOOK_AT: usize = 0x18c;
 const VIEW_UP: usize = 0x198;
-const CAMERA_MOVING: usize = 0x6f4;
+const CAMERA_MOVING: usize = eu4_harmony_core_native::objects::Camera::MOVING;
 const CAMERA_SPEED_MULT: usize = 0x774;
 
 /// SDL 2.0.4's signed 16-bit vertical wheel delta accumulator (`0x173ac20`).

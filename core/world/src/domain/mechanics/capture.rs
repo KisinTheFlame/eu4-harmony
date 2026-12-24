@@ -18,7 +18,7 @@ const MANDATE: GameFunction<3> = GameFunction::at(0x713e30);
 const WIN: GameFunction<1> = GameFunction::at(0x962fe0);
 const END: GameFunction<2> = GameFunction::at(0x962ee0);
 const FEDERATION_NAME: GameFunction<2> = GameFunction::at(0x731010);
-const POWERS: usize = 0x1e58;
+pub(in crate::domain) const POWERS: usize = 0x1e58;
 const RANK_STRIDE: usize = 12;
 const RATING: usize = 0x2298;
 const INSTITUTIONS: usize = 0xc68;
@@ -29,6 +29,14 @@ const CONTROLLER: usize = 0x24;
 const DESIRE: usize = 0xe4;
 const NATIVE_STATE: usize = 0x9a78;
 const FEDERATION: usize = 0x48;
+const AGE_MONTHS: usize = 0x233e554;
+const OBJECTIVE_MET: usize = 0x30;
+const AGE_TITLE: GameFunction<2> = GameFunction::at(0x8b9b0);
+const OBJECTIVE_TITLE: GameFunction<2> = GameFunction::at(0x8b230);
+const CONDITION_MARK: GameFunction<4> = GameFunction::at(0x14bf690);
+const AGE_LINES: GameFunction<6> = GameFunction::at(0xb98260);
+static AGE_LIST: CheckedCall<1> = CheckedCall::direct(0xb8538b, "e8 90 55 51 ff", "Ages in database order");
+static AGE_TRIGGER: CheckedCall<1> = CheckedCall::direct(0xb8544a, "e8 41 7d 50 ff", "Age start condition");
 const AGE_DESCRIPTION: GameFunction<2> = GameFunction::at(0x8b9e0);
 const ELECTORS: usize = 0x80;
 const NEXT_ELECTOR: usize = 0x10;
@@ -68,6 +76,14 @@ const ADOPTED: usize = 0x48;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        AGE_LIST.point(),
+        AGE_TRIGGER.point(),
+        Point::keep(0xb85471, "8b 15 dd 90 7b 01", "Months until the next age").uses(&[AGE_MONTHS]),
+        Point::keep(0xb85226, "ff 50 30", "Age objective verdict").uses(&[OBJECTIVE_MET]),
+        Point::keep(AGE_TITLE, "40 53 48 83 ec 20 48 83 79 28 10 48 8b da 48 8d", "Age name"),
+        Point::keep(OBJECTIVE_TITLE, "40 53 48 83 ec 20 48 8b da 48 8d 91 f0 00 00 00", "Age objective name").uses(&[OBJECTIVE_KEY]),
+        Point::keep(CONDITION_MARK, "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57", "Condition verdict icon"),
+        Point::keep(AGE_LINES, "48 89 5c 24 08 48 89 74 24 18 48 89 54 24 10 55", "Age start condition lines"),
         Point::keep(OBJECTIVE_DESCRIPTION, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Age objective description"),
         Point::keep(JOIN_LEAGUE, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Check entry to a religious league"),
         Point::keep(LEAVE_LEAGUE, "48 89 5c 24 08 48 89 74 24 10 55 57 41 55 41 56", "Check departure from a religious league"),
@@ -135,7 +151,7 @@ pub(super) fn localized(m: &Memory, key: &str) -> GResult<GameText> {
     let name = CString::new(key).map_err(|e| e.to_string())?;
     text(game_string::localized(m, name.as_ptr() as usize)?)
 }
-fn nation(m: &Memory, tag: Tag) -> GResult<GameText> {
+pub(super) fn nation(m: &Memory, tag: Tag) -> GResult<GameText> {
     let name = COUNTRY_NAME.call(m, [std::ptr::from_ref(&tag.0) as usize, 0, 0, 0])?;
     text(game_string::read(m, name)?)
 }
@@ -269,6 +285,57 @@ fn progress(value: i32, required: i32) -> u8 {
         return 0;
     }
     (i64::from(value) * 100 / i64::from(required)).clamp(0, 100) as u8
+}
+
+pub(in crate::domain) fn current_age_tooltip(m: &Memory, ctx: &World) -> GResult<(Vec<u8>, Vec<u8>)> {
+    use eu4_harmony_core_native::objects::{Age, RouteOptions};
+    let Some(age) = ctx.world.age(m)? else { return Ok(Default::default()) };
+    let title = |at| -> GResult<Vec<u8>> {
+        let name = game_string::written(m, |out| AGE_TITLE.call(m, [at, out]))?.1;
+        Ok([b"\xa7Y".as_slice(), &name, b"\xa7!\n"].concat())
+    };
+    let mut main = title(age.addr())?;
+    let tag = ctx.player.seen_as();
+    if tag.normal() && m.u8(m.at(ages::MANDATE_OF_HEAVEN))? != 0 {
+        let mut scope = Scope::new(m, tag, 0)?;
+        for obj in containers::pointers(m, age.addr() + OBJECTIVES, ages::MOST)? {
+            if !scope.holds(obj + POTENTIAL)? {
+                continue;
+            }
+            let met = m.call(m.vslot(obj, OBJECTIVE_MET)?, &[obj, scope.address()])? as u8;
+            main.extend(game_string::written(m, |out| CONDITION_MARK.call(m, [out, met as usize, 0, 0]))?.1);
+            main.extend(game_string::written(m, |out| OBJECTIVE_TITLE.call(m, [obj, out]))?.1);
+            main.push(b'\n');
+        }
+        let splendor = country(m, ctx, tag)?.splendor(m)? / 1000;
+        main.push(b'\n');
+        main.extend(game_string::localized_with(m, c"CURR_SPLENDOR_AGE_TT".as_ptr() as usize, &[(c"VAL", splendor.to_string().as_bytes())])?);
+    } else {
+        main.extend(game_string::written(m, |out| AGE_DESCRIPTION.call(m, [age.addr(), out]))?.1);
+    }
+    let mut delayed = Vec::new();
+    let db = ages::AGES.call(m, [])?;
+    if db == 0 {
+        return Ok((main, delayed));
+    }
+    let list = AGE_LIST.target().call(m, [db])?;
+    let months = m.i32(m.at(AGE_MONTHS))?.to_string();
+    let frame = age.frame(m)?;
+    for ptr in containers::pointers(m, list, ages::MOST)? {
+        let Some(next) = Age::from_addr(ptr) else { continue };
+        if next.frame(m)? <= frame {
+            continue;
+        }
+        delayed.extend(title(ptr)?);
+        let mut scope = Scope::new(m, Tag(RouteOptions::NO_TAG), 0)?;
+        let trigger = AGE_TRIGGER.target().call(m, [ptr])?;
+        let lines = game_string::written(m, |out| AGE_LINES.call(m, [trigger, out, scope.address(), 0, 0, 0]))?.1;
+        delayed.extend(game_string::localized_with(m, c"AGE_X_MONTHS_AFTER".as_ptr() as usize, &[(c"MONTH", months.as_bytes())])?);
+        delayed.push(b'\n');
+        delayed.extend(lines);
+        delayed.push(b'\n');
+    }
+    Ok((main, delayed))
 }
 
 fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
@@ -764,8 +831,15 @@ mod tests {
             assert_eq!(query.variable_bytes(), 0)
         }
         assert_eq!(Snapshot::Empty.variable_bytes(), 0);
-        let slot = Slot { kind: StripKind::Panel(Window::Empire), frame: 3, number: number(99).unwrap(), tooltip: text(b"HRE").unwrap(), glow: true };
-        assert_eq!(Snapshot::Strip(vec![slot].into_boxed_slice()).variable_bytes(), size_of::<Slot>() + 5);
+        let slot = Slot {
+            kind: StripKind::Panel(Window::Empire),
+            frame: 3,
+            number: number(99).unwrap(),
+            main_tooltip: text(b"HRE").unwrap(),
+            delayed_tooltip: text(b"20").unwrap(),
+            glow: true,
+        };
+        assert_eq!(Snapshot::Strip(vec![slot].into_boxed_slice()).variable_bytes(), size_of::<Slot>() + 7);
         let mut page = Page::new(Window::Ages, FRA);
         page.title = text([0xa7, 0xe0]).unwrap();
         page.actions.reserve(4);

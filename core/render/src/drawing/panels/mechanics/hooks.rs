@@ -230,6 +230,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10c2c68, "48 bf ff ff ff ff ff ff ff 7f", "Faction string capacity limit"),
         Point::replace_hook(0x10c3670, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20", "Populate factions from published entries", &FACTION_ROWS),
         Point::replace_hook(0x10c42e0, "48 8b c4 48 89 58 10 48 89 68 18 48 89 70 20", "Use published faction boost orders", &FACTION_BOOST),
+        Point::keep(0x830c4b, "48 8b b8 18 03 00 00", "Panel button strip shortcut setter").uses(&[project::SET_BUTTON_SHORTCUT]),
         Point::keep(0xde8d03, "4c 8b 81 b0 02 00 00", "Apply mechanic sprite by name").uses(&[project::SET_MECHANIC_SPRITE]),
         Point::replace_hook(0xdec390, "48 89 5c 24 10 48 89 4c 24 08 55 56 57 41 54", "Ages hover from displayed frame", &AGE_TIP),
         Point::replace_hook(0x10c3380, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "Faction hover from displayed frame", &FACTION_TIP),

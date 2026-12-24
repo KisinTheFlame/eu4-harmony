@@ -390,7 +390,22 @@ pub fn localized_with(m: &Memory, key: usize, values: &[(&std::ffi::CStr, &[u8])
 /// the table at [`LOCALISATION`].
 pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
     let hash = key.bytes().fold(0x811c_9dc5u32, |h, b| (h.wrapping_mul(0x0100_0193)) ^ (b as i8 as i32 as u32));
-    let table = m.ptr(m.ptr(m.at(LOCALISATION))?)?;
+    unformatted_hash(m, hash as u64)
+}
+
+/// Resolve a definition hash without interpreting parameters or scope expressions.
+pub fn unformatted_hash(m: &Memory, hash: u64) -> Result<Vec<u8>> {
+    if hash == 0 || m.base == 0 {
+        return Ok(Vec::new());
+    }
+    let loc = m.ptr(m.at(LOCALISATION))?;
+    if loc == 0 {
+        return Ok(Vec::new());
+    }
+    let table = m.ptr(loc)?;
+    if table == 0 {
+        return Ok(Vec::new());
+    }
     let text = FIND_TEXT.call(m, [table, hash as usize])?;
     if text == 0 {
         return Ok(Vec::new());
@@ -402,7 +417,7 @@ pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
             b => out.push(b),
         }
     }
-    Err(format!("the text for {key} runs on"))
+    Err(format!("the text for hash {hash:#x} runs on"))
 }
 
 /// Builds `text` in `slot`, a string nothing has constructed yet; whoever

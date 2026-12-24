@@ -48,7 +48,7 @@ impl Query {
             Self::Offers(keys) => size_of_val(keys.as_ref()),
             Self::Wars | Self::War { .. } | Self::Suggest { .. } => 0,
             Self::Peace(draft) => draft.variable_bytes(),
-            Self::Hover { target: Hover::Control(name), .. } => len(name),
+            Self::Hover { target: Hover::Control { name, def_main, def_delayed }, .. } => len(name) + len(def_main) + len(def_delayed),
             Self::Hover { .. } => 0,
         }
     }
@@ -122,6 +122,7 @@ pub fn points() -> Vec<Point> {
     points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
     points.push(hover::RANK_TEXT.point());
+    points.extend(hover::points());
     points.extend(outgoing::points());
     points.extend(rename::points());
     points.extend(names::points());

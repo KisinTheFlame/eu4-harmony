@@ -76,6 +76,8 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    pub const REBEL_FACTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0xa929f0);
+    pub const STATIC_MODIFIERS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8ecec0);
     pub const STRIP_LAYOUT: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c9f0);
     /// The shared message settings and load context.
     pub const LOAD_CONTEXT: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8bf160);
@@ -267,6 +269,8 @@ pub fn points() -> Vec<Point> {
         },
     };
     vec![
+        Point::keep(REBEL_FACTIONS, "48 89 5c 24 10 57 48 83 ec 20", "Rebel definitions"),
+        Point::keep(STATIC_MODIFIERS, "40 53 48 83 ec 20 48 8b 05 3b ee b3 01 48 85 c0", "static modifiers database"),
         Point::keep(QUEUE_POPUP, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue a popup on the idler"),
         Point::keep(COUNTRY_ACCESS, COUNTRY_ACCESS_BYTES, "country military access check"),
         Point::keep(

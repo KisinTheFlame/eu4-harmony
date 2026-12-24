@@ -190,6 +190,8 @@ native_object! {
 }
 
 impl GuiElement {
+    pub const TOOLTIP_TAG: usize = 0x38;
+    pub const DEFINITION: usize = GuiButton::DEFINITION;
     /// Vtable offset of the mouse input handler (takes [`MouseInput`]).
     pub const INPUT: usize = 0x48;
     /// Vtable offset of enable (`(element, bool)`).

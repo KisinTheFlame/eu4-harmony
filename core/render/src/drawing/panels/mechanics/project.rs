@@ -1,5 +1,6 @@
 use super::panels::widgets::FrameTarget;
 use super::*;
+pub(super) const SET_BUTTON_SHORTCUT: usize = 0x318;
 pub(super) const SET_MECHANIC_SPRITE: usize = 0x2b0;
 fn sprite(w: &WidgetPass, element: usize, name: &GameText) -> Result<()> {
     if element == 0 || name.is_empty() {
@@ -77,7 +78,25 @@ fn slot_at(slots: &[Slot], index: usize, has_button: bool) -> Option<&Slot> {
     slots.get(index.checked_sub(1)?).filter(|_| has_button && index <= 8)
 }
 
+fn strip_kind(kind: StripKind) -> i32 {
+    match kind {
+        StripKind::Panel(Window::Papacy) => 1,
+        StripKind::Factions(_) | StripKind::Panel(Window::Factions) => 2,
+        StripKind::Panel(Window::Empire) => 3,
+        StripKind::Panel(Window::Natives) => 4,
+        StripKind::ReligiousReforms => 5,
+        StripKind::Panel(Window::Parliament) => 6,
+        StripKind::Blessings => 7,
+        StripKind::Panel(Window::Celestial) => 8,
+        StripKind::Revolution(_) => 9,
+        StripKind::Panel(Window::Ages | Window::GreatPowers) => 0,
+    }
+}
+
 impl Pass<'_> {
+    fn tip_pair(&mut self, element: usize, slot: &Slot) {
+        self.tips.insert(DisplayedObjectId::from_addr(element), HoverContent::new(slot.main_tooltip.clone(), slot.delayed_tooltip.clone()));
+    }
     fn tip(&mut self, element: usize, help: &GameText) {
         if element != 0 && !help.is_empty() {
             self.tips.insert(DisplayedObjectId::from_addr(element), HoverContent::new(help.clone(), GameText::empty()));
@@ -150,36 +169,28 @@ impl Pass<'_> {
                 self.w.visible(field.0, value.is_some())?;
                 if let Some(s) = value {
                     self.w.text(field, s.number.as_bytes())?;
-                    self.tip(field.0, &s.tooltip)
+                    self.tip_pair(field.0, s)
                 }
             }
             let Some(button) = button else { continue };
             self.w.visible(button.0, slot.is_some())?;
+            let kind = slot.map_or(0, |s| strip_kind(s.kind));
+            let shortcut = ["", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"][kind as usize];
+            eu4_harmony_core_native::game_string::with_string(self.w.m, shortcut.as_bytes(), |s| self.w.set(button.0, SET_BUTTON_SHORTCUT, &[button.0, s]))?;
+            self.w.m.write(button.0 + KIND, &kind.to_ne_bytes())?;
             let Some(s) = slot else { continue };
             self.w.button_frame(button, s.frame)?;
-            let kind = match s.kind {
-                StripKind::Panel(Window::Papacy) => 1i32,
-                StripKind::Factions(_) | StripKind::Panel(Window::Factions) => 2,
-                StripKind::Panel(Window::Empire) => 3,
-                StripKind::Revolution(tag) => {
-                    revolution = Some(tag);
-                    9
-                }
-                StripKind::ReligiousReforms | StripKind::Panel(Window::Natives) => 5,
-                StripKind::Panel(Window::Parliament) => 6,
-                StripKind::Blessings => 7,
-                StripKind::Panel(Window::Celestial) => 8,
-                _ => continue,
-            };
-            self.w.m.write(button.0 + KIND, &kind.to_ne_bytes())?;
-            self.tip(button.0, &s.tooltip);
+            if let StripKind::Revolution(tag) = s.kind {
+                revolution = Some(tag);
+            }
+            self.tip_pair(button.0, s);
             if let Some(v) = view(s.kind) {
                 self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Toggle(v)));
             }
             if s.kind == StripKind::Panel(Window::Empire) {
                 if let Some(icon) = glow {
                     self.w.set(icon.0, GuiElement::PLACE, &[icon.0, packed(placed(self.w, button.0)?)])?;
-                    self.tip(icon.0, &s.tooltip);
+                    self.tip_pair(icon.0, s);
                     lit = s.glow;
                 }
             }
@@ -563,8 +574,23 @@ impl Pass<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn native_and_religious_reform_buttons_use_distinct_shortcuts() {
+        assert_eq!(strip_kind(StripKind::Panel(Window::Natives)), 4);
+        assert_eq!(strip_kind(StripKind::ReligiousReforms), 5);
+        assert_eq!(strip_kind(StripKind::Panel(Window::Parliament)), 6);
+        assert_eq!(strip_kind(StripKind::Revolution(Tag(0))), 9);
+    }
+
+    #[test]
     fn the_glow_follows_the_empire_to_its_new_anchor() {
-        let new = |w| Slot { kind: StripKind::Panel(w), frame: 1, number: GameText::empty(), tooltip: GameText::empty(), glow: w == Window::Empire };
+        let new = |w| Slot {
+            kind: StripKind::Panel(w),
+            frame: 1,
+            number: GameText::empty(),
+            main_tooltip: GameText::empty(),
+            delayed_tooltip: GameText::empty(),
+            glow: w == Window::Empire,
+        };
         let mut slots = vec![new(Window::Papacy), new(Window::Empire)];
         assert!(slot_at(&slots, 2, true).unwrap().glow);
         assert!(!slot_at(&slots, 1, true).unwrap().glow);
