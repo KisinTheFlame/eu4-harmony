@@ -86,7 +86,7 @@ pub(super) fn idler() -> usize {
     LAST_KNOWN_IDLER.get()
 }
 
-pub(super) fn display_sequence() -> Option<PublicationSeq> {
+pub(in crate::drawing) fn display_sequence() -> Option<PublicationSeq> {
     if !on_gui_thread() {
         return None;
     }

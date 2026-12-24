@@ -2,13 +2,13 @@
 //! grids. Reuse only matching base entries and leave their windows owned
 //! by the container. The estates page supplies its own smooth grid proxy.
 use super::*;
+use classes::SMOOTH_LIST_BOX as SMOOTH;
 use eu4_harmony_core_native::objects::gui::grid;
 use eu4_harmony_core_native::{
     containers, game_heap, game_string, hooked_memory,
     objects::{gui::classes, list},
     points::GameFunction,
 };
-const SMOOTH: usize = 0x1d967d0;
 const SMOOTH_ROW: usize = 0x1d96508;
 const SMOOTH_NEW: GameFunction<3> = GameFunction::at(0x1582ae0);
 const SMOOTH_ADD: GameFunction<3> = GameFunction::at(0x1583c30);

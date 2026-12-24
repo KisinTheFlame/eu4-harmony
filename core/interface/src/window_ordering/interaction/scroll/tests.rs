@@ -17,7 +17,7 @@ pub(super) fn scrollbar(m: &Memory, callback: Object) -> Object {
             Object::new(0x188)
                 .u64(SET_NODE_POSITION, m.at(MOVE_NODE) as u64)
                 .u64(NODE_POSITION, m.at(NODE_ORIGIN) as u64)
-                .u64(0x180, m.at(0x162edf0usize) as u64),
+                .u64(0x180, m.at(eu4_harmony_core_native::objects::gui::sprite_nodes::TILED_SIZE) as u64),
         )
     };
     let button = || Object::new(0x298).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, graphic());

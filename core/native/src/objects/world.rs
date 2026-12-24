@@ -201,6 +201,8 @@ native_object! {
         application: Option<Application> @ application::idler::APPLICATION,
         /// Open diplomatic dialogs (`list` of `GuiDialog*`).
         sub open_dialogs: PtrList<GuiDialog> @ 0x370,
+        /// Current tooltip owner, or null.
+        tooltips: usize @ 0x3b0,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Menubar message windows (`list` of `MessageWindow*`).

@@ -172,6 +172,8 @@ fn wire_all() {
         edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
+        #[cfg(feature = "dev")]
+        interface_settled: render::drawing::interface_settled,
         on_safe_frame: safe_point::game_frame,
         console: |word, run| render::drawing::with_console_execution(render::drawing::console_command_needs_main_thread(word), run)?,
 

@@ -1502,6 +1502,23 @@ pub fn in_staged_game_session() -> bool {
     panels::uses_ordered_inputs()
 }
 
+/// A display-thread snapshot is ready once the GUI has projected the newest
+/// publication and no pending input or hover result can still change it.
+#[cfg(feature = "dev")]
+pub fn interface_settled() -> bool {
+    if !in_staged_game_session() {
+        return true;
+    }
+    !panels::GuiInputs::has_pending()
+        && !WORLD_EXECUTOR.has_pending_ordered_or_deferred_session()
+        && !WORLD_EXECUTOR.needs_capture()
+        && !WORLD_EXECUTOR.sim_active()
+        && !gui_queue::needs_gui_pass()
+        && !scene::has_pending_floating_text()
+        && tooltip::hover_is_settled()
+        && WORLD_EXECUTOR.latest_published_sequence().is_some_and(|seq| panels::display_sequence().map(|s| s.get()) == Some(seq))
+}
+
 static FORCE_MAP_NAMES_REBUILD: AtomicBool = AtomicBool::new(false);
 
 /// A larger font page changes the UVs baked into the map's name meshes.

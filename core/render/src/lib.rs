@@ -17,6 +17,8 @@ pub mod screenshot;
 pub mod vsync;
 pub mod window_input;
 
+#[cfg(feature = "dev")]
+pub use drawing::interface_settled;
 pub use drawing::DrawingHooks;
 pub use present::FrameHooks;
 pub use window_input::InputHooks;

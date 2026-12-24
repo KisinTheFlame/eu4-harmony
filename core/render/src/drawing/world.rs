@@ -893,6 +893,13 @@ impl Executor {
             && stamp.binding_epoch == m.ring.epoch()
     }
 
+    #[cfg(feature = "dev")]
+    pub(super) fn latest_published_sequence(&self) -> Option<u64> {
+        let m = self.lock();
+        let ctx = m.context?;
+        m.ring.latest_published_sequence(&ctx)
+    }
+
     pub(super) fn needs_capture(&self) -> bool {
         let m = self.lock();
         m.ring.dirty_revision().is_some() || m.demands.is_dirty()
@@ -921,7 +928,7 @@ impl Executor {
         self.lock().owner.busy()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "dev"))]
     pub fn sim_active(&self) -> bool {
         let mut m = self.lock();
         m.owner.busy() || m.has_ready_sim_only_work()

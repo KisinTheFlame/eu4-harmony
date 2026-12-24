@@ -44,7 +44,7 @@ use eu4_harmony_core_native::{
 pub(super) const PARENT_SLOT: usize = 0xe8;
 pub(super) use eu4_harmony_core_native::objects::gui::classes::SCROLLBAR as SCROLLBAR_CLASS;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
-pub(super) const BASE_ICON_CLASS: usize = 0x1d96d00;
+pub(super) use classes::BASE_ICON as BASE_ICON_CLASS;
 pub(super) const ICON_PARENT: usize = 0x1586190;
 pub(super) const HANDLED: usize = 0x54;
 pub(super) const BUTTON_NODE: usize = 0x290;

@@ -106,6 +106,8 @@ pub use actions::{
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
+#[cfg(feature = "dev")]
+pub(super) use pass::display_sequence;
 pub(super) use pass::ordered_mode;
 #[cfg(any(feature = "dev", test))]
 pub use pass::set_test_hold_events_file;

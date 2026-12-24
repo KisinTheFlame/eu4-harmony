@@ -286,7 +286,8 @@ mod tests {
     #[test]
     fn buttons_and_labels_cannot_dispatch_nested_controls() {
         let m = Memory { base: 0x140000000 };
-        let shield = Object::new(0x1c0).u64(0, m.at(0x1d7e848usize) as u64).points_to(0x1b8, Object::new(0x290).u64(0, m.at(0x1d6ac00usize) as u64));
+        let shield =
+            Object::new(0x1c0).u64(0, m.at(classes::SHIELD_NODE) as u64).points_to(0x1b8, Object::new(0x290).u64(0, m.at(classes::SHIELD_TYPE) as u64));
         let button = Object::new(native::BUTTON_NODE + 8).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, shield);
         let text = Object::new(GuiTextBox::SCROLLBAR + 8)
             .u64(0, m.at(classes::TEXT_BOX) as u64)

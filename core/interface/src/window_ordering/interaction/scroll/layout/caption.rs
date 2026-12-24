@@ -15,7 +15,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(TextTexture::CLASS, 0x68, 0x1550c90, "release a button caption"),
         Point::method(TextTexture::CLASS, 0x70, 0x1148230, "read caption visibility"),
         Point::method(TextTexture::CLASS, 0x168, 0x15ba180, "position a button caption"),
-        Point::method(TextTexture::CLASS, 0x180, 0x1551810, "read caption dimensions per frame"),
+        Point::method(TextTexture::CLASS, 0x180, eu4_harmony_core_native::objects::gui::sprite_nodes::CAPTION_SIZE, "read caption dimensions per frame"),
         Point::method(TextTexture::CLASS, 0x1b0, 0x1550e90, "lay out a button caption"),
         Point::keep(0x1550bcb, "48 8b 03 4c 8b 90 b0 01 00 00 4c 8d 8b 50 02 00 00 4c 8d 83 30 02 00 00", "saved caption and font name")
             .uses(&[TextTexture::LABEL, TextTexture::FONT_NAME]),

@@ -98,6 +98,12 @@ fn resolve_orientation(orientation: u32, parent: [i32; 2], pos: [i32; 2]) -> [i3
     }
 }
 
+/// The renderer's position relative to its parent, before the scene transform.
+pub fn text_local_position(m: &Memory, renderer: GuiTextRenderer) -> eu4_harmony_core_base::Result<eu4_harmony_core_render::input::GuiPos> {
+    let pos = resolve_orientation(renderer.orientation(m)?, renderer.parent_size().read_array(m)?, renderer.pos().read_array(m)?);
+    Ok(eu4_harmony_core_render::input::GuiPos::from_raw(pos))
+}
+
 /// Computes `CText`'s screen-space GUI hit rectangle as in `0x15f44e0`.
 fn resolve_bounds(orientation: u32, parent: [i32; 2], pos: [i32; 2], world_tx: f32, world_ty: f32, width: i32, height: i32) -> Option<TextBoxBounds> {
     if !world_tx.is_finite() || !world_ty.is_finite() || width <= 0 || height <= 0 {

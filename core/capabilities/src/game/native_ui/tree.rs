@@ -1,0 +1,321 @@
+//! Collect ownership before applying visibility filters. Registered widgets
+//! include subwindows and rows, even under a closed parent.
+use super::{
+    active_idler, args, classes,
+    controls::{self, Screen},
+    element_name, encode_game_text, functions, settled, GResult, NativeUiTree, MAX_SUBWINDOWS, MAX_WINDOWS,
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    containers,
+    memory::Memory,
+    objects::{
+        gui::{grid, overlapping},
+        GuiElement, GuiListBox, GuiListEntry, GuiManager, GuiWindow, NativeString, StructVec, ValVec,
+    },
+};
+use eu4_harmony_remote::native_ui::{GuiPoint, NativeContainerSnapshot, NativeElementSnapshot, NativeWindowEntry};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_DEPTH: usize = 12;
+const MAX_REGISTERED: usize = 65536;
+const MAX_CHILDREN: usize = 4096;
+const MAX_LINKS: usize = 1024;
+const OVERLAPPING: usize = 0x738;
+const OVERLAPPING_NAMES: usize = 0x750;
+
+fn pointers(m: &Memory, at: usize, limit: usize) -> Result<Vec<usize>> {
+    ValVec::<usize>::from_addr(at).ok_or("missing GUI vector")?.read(m, limit)
+}
+
+fn is_window_class(m: &Memory, win: GuiWindow) -> Result<bool> {
+    Ok(win.is_class(m, classes::WINDOW)? || win.is_class(m, classes::DERIVED_WINDOW)?)
+}
+
+fn live_window(m: &Memory, addr: usize) -> Result<Option<GuiWindow>> {
+    let Some(win) = GuiWindow::from_addr(addr) else { return Ok(None) };
+    Ok((is_window_class(m, win)? && !win.dead(m)?).then_some(win))
+}
+
+struct Trie {
+    head: usize,
+    index: usize,
+    class: usize,
+}
+
+const EDITS: Trie = Trie { head: 0x9a0, index: 0x7d8, class: classes::EDIT_BOX };
+const LISTS: Trie = Trie { head: 0x9d0, index: 0x858, class: classes::LIST_BOX };
+const GRIDS: Trie = Trie { head: 0x9e8, index: 0x898, class: classes::GRID_BOX };
+const SMOOTH: Trie = Trie { head: 0xa00, index: 0x8d8, class: classes::SMOOTH_LIST_BOX };
+
+impl Trie {
+    // The linked keys preserve definition order. Lookup uses the native string
+    // in the node itself and never invokes a window's fallback constructors.
+    fn visit(&self, m: &Memory, win: GuiWindow, mut visit: impl FnMut(NativeString, usize) -> Result<()>) -> Result<()> {
+        let index = win.addr() + self.index;
+        if m.ptr(index)? == m.at(classes::WINDOW_TRIE) {
+            for node in containers::chain(m, m.ptr(win.addr() + self.head)?, 0x28, MAX_LINKS)? {
+                let addr = functions::TRIE_FIND.call(m, [index, node])?;
+                if addr != 0 && m.ptr(addr)? == m.at(self.class) {
+                    visit(NativeString::from_addr(node).ok_or("missing trie key")?, addr)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Container {
+    snapshot: NativeContainerSnapshot,
+    relation: &'static str,
+    rows: Vec<GuiWindow>,
+}
+
+impl Container {
+    fn new(name: String, kind: &str, relation: &'static str, visible: bool, rows: Vec<GuiWindow>) -> Self {
+        Self { snapshot: NativeContainerSnapshot { name, kind: kind.into(), visible, row_count: rows.len() }, relation, rows }
+    }
+}
+
+fn overlapping_rows(m: &Memory, addr: usize) -> Result<Vec<GuiWindow>> {
+    let signal = addr + overlapping::ENTRIES;
+    let first = m.call(m.vslot(signal, overlapping::CONTENTS)?, &[signal])?;
+    let mut rows = Vec::new();
+    if first != 0 {
+        for node in containers::chain(m, m.ptr(first)?, overlapping::NEXT, MAX_LINKS)? {
+            let entry = m.ptr(node)?;
+            if entry == 0 {
+                continue;
+            }
+            // Only one of the two entry layouts holds a window at this
+            // offset. The other can hold a non-pointer value.
+            let primary = m.ptr(entry + 0x40).and_then(|addr| live_window(m, addr));
+            if let Ok(Some(win)) = primary {
+                rows.push(win);
+            } else if let Some(win) = live_window(m, m.ptr(entry + 0x10)?)? {
+                rows.push(win);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn containers_of(m: &Memory, win: GuiWindow) -> Result<Vec<Container>> {
+    let mut out = Vec::new();
+    for (trie, kind, relation, offset) in [
+        (LISTS, "list_box", "list_row", GuiListEntry::ENTRY_WINDOW),
+        // A smooth row item points 0x38 bytes into the entry with its window at 0x60.
+        (SMOOTH, "smooth_list_box", "smooth_list_row", 0x60 - 0x38),
+    ] {
+        trie.visit(m, win, |key, addr| {
+            let visible = GuiElement::from_addr(addr + GuiListBox::ELEMENT).ok_or("missing list element")?.visible(m)?;
+            let mut rows = Vec::new();
+            for item in containers::items(m, addr + GuiListBox::ROWS, MAX_CHILDREN)? {
+                if let Some(row) = live_window(m, m.ptr(item + offset)?)? {
+                    rows.push(row);
+                }
+            }
+            out.push(Container::new(encode_game_text(&key.read(m)?), kind, relation, visible, rows));
+            Ok(())
+        })?;
+    }
+    GRIDS.visit(m, win, |key, addr| {
+        let visible = GuiElement::from_addr(addr).ok_or("missing grid")?.visible(m)?;
+        let mut rows = Vec::new();
+        for entry in pointers(m, addr + grid::ENTRIES, MAX_CHILDREN)? {
+            if entry != 0 {
+                if let Some(row) = live_window(m, m.ptr(entry + grid::ROOT)?)? {
+                    rows.push(row);
+                }
+            }
+        }
+        out.push(Container::new(encode_game_text(&key.read(m)?), "grid_box", "grid_row", visible, rows));
+        Ok(())
+    })?;
+    for (i, addr) in pointers(m, win.addr() + OVERLAPPING, MAX_CHILDREN)?.into_iter().enumerate() {
+        let Some(elem) = GuiElement::from_addr(addr) else { continue };
+        if !elem.is_class(m, classes::OVERLAPPING_BOX)? {
+            continue;
+        }
+        let name = match element_name(m, elem)?.filter(|s| !s.is_empty()) {
+            Some(name) => name,
+            None => {
+                let names = StructVec::<NativeString>::from_addr(win.addr() + OVERLAPPING_NAMES).ok_or("missing overlapping names")?;
+                let key = names.get(m, i, MAX_CHILDREN)?.ok_or("missing overlapping box name")?;
+                encode_game_text(&key.read(m)?)
+            }
+        };
+        out.push(Container::new(name, "overlapping_box", "overlapping_row", elem.visible(m)?, overlapping_rows(m, addr)?));
+    }
+    Ok(out)
+}
+
+fn controls_of(m: &Memory, screen: Option<Screen>, win: GuiWindow) -> Result<Vec<NativeElementSnapshot>> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut add = |addr| -> Result<()> {
+        if addr != 0 && seen.insert(addr) {
+            if let Some(control) = controls::snapshot(m, screen, addr)? {
+                out.push(control);
+            }
+        }
+        Ok(())
+    };
+    for offset in [0x5b8, 0x5e8, 0x618, 0x648, 0x678, 0x6a8, 0x708, OVERLAPPING, 0x768] {
+        for addr in pointers(m, win.addr() + offset, MAX_CHILDREN)? {
+            add(addr)?;
+        }
+    }
+    EDITS.visit(m, win, |_, addr| add(addr))?;
+    if win.is_class(m, classes::DERIVED_WINDOW)? {
+        let head = m.ptr(win.addr() + GuiWindow::DERIVED_BUTTONS)?;
+        if head != 0 {
+            let mut cur = m.ptr(head)?;
+            let mut steps = 0usize;
+            while cur != 0 && cur != head {
+                if steps >= MAX_LINKS {
+                    return Err("derived dialog button list cycle or length limit exceeded".into());
+                }
+                add(m.ptr(cur + GuiWindow::DERIVED_BUTTON_ELEMENT)?)?;
+                cur = m.ptr(cur)?;
+                steps += 1;
+            }
+        }
+    }
+    if let Some(bg) = win.background(m)? {
+        add(bg.addr())?;
+    }
+    Ok(out)
+}
+
+struct Window {
+    name: String,
+    subwindows: Vec<(String, GuiWindow)>,
+    containers: Vec<Container>,
+}
+
+impl Window {
+    fn read(m: &Memory, win: GuiWindow) -> Result<Self> {
+        let gui = GuiElement::from_addr(win.gui_addr()).ok_or("missing window interface")?;
+        let name = element_name(m, gui)?.unwrap_or_default();
+        let mut subwindows = Vec::new();
+        for entry in win.subwindows().read(m, MAX_SUBWINDOWS)? {
+            if let Some(sub) = entry.window(m)? {
+                if is_window_class(m, sub)? && !sub.dead(m)? {
+                    subwindows.push((encode_game_text(&entry.name().read(m)?), sub));
+                }
+            }
+        }
+        Ok(Self { name, subwindows, containers: containers_of(m, win)? })
+    }
+
+    fn children(&self) -> impl Iterator<Item = GuiWindow> + '_ {
+        self.subwindows.iter().map(|(_, w)| *w).chain(self.containers.iter().flat_map(|c| c.rows.iter().copied()))
+    }
+}
+
+struct Walk<'a> {
+    m: &'a Memory,
+    screen: Option<Screen>,
+    open_only: bool,
+    pending: BTreeMap<usize, Window>,
+    visited: BTreeSet<usize>,
+    windows: Vec<NativeWindowEntry>,
+}
+
+impl Walk<'_> {
+    fn visit(&mut self, win: GuiWindow, path: String, relation: &'static str, depth: usize) -> Result<()> {
+        if depth > MAX_DEPTH || !self.visited.insert(win.addr()) {
+            return Ok(());
+        }
+        let window = match self.pending.remove(&win.addr()) {
+            Some(window) => window,
+            None => Window::read(self.m, win)?,
+        };
+        let [x, y] = win.position().read_array(self.m)?;
+        self.windows.push(NativeWindowEntry {
+            path: path.clone(),
+            name: window.name,
+            relation: relation.into(),
+            open: win.open(self.m)?,
+            slide_state: win.slide_state(self.m)?,
+            position: GuiPoint { x, y },
+            controls: controls_of(self.m, self.screen, win)?,
+            containers: window.containers.iter().map(|c| c.snapshot.clone()).collect(),
+        });
+        for (key, sub) in window.subwindows {
+            if !self.open_only || sub.open(self.m)? {
+                self.visit(sub, format!("{path}/{key}"), "subwindow", depth + 1)?;
+            }
+        }
+        for container in window.containers {
+            if !self.open_only || container.snapshot.visible {
+                for (i, row) in container.rows.into_iter().enumerate() {
+                    self.visit(row, format!("{path}/{}[{i}]", container.snapshot.name), container.relation, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::Tree) -> GResult<NativeUiTree> {
+    let idler = active_idler(m)?;
+    let open_only = open_only.unwrap_or(true);
+    let manager = GuiManager::current(m)?;
+    let mut live = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut register = |addr| -> Result<()> {
+        if seen.insert(addr) {
+            if let Some(win) = live_window(m, addr)? {
+                live.push(win);
+            }
+        }
+        Ok(())
+    };
+    if let Some(mgr) = manager {
+        for obj in pointers(m, mgr.addr() + GuiManager::REGISTERED_WIDGETS, MAX_REGISTERED)? {
+            if obj != 0 {
+                let class = m.ptr(obj)?;
+                if class == m.at(classes::WINDOW_GUI) || class == m.at(classes::DERIVED_WINDOW_GUI) {
+                    if let Some(addr) = obj.checked_sub(GuiWindow::GUI) {
+                        register(addr)?;
+                    }
+                }
+            }
+        }
+    }
+    for win in idler.windows().read(m, MAX_WINDOWS)? {
+        register(win.addr())?;
+    }
+
+    let mut pending = BTreeMap::new();
+    let mut children = BTreeSet::new();
+    for &win in &live {
+        let data = Window::read(m, win)?;
+        children.extend(data.children().map(|w| w.addr()));
+        pending.insert(win.addr(), data);
+    }
+    let mut roots = Vec::new();
+    let mut nested = Vec::new();
+    for win in live {
+        let data = &pending[&win.addr()];
+        if window.as_ref().is_some_and(|name| name != &data.name) || (open_only && !win.open(m)?) {
+            continue;
+        }
+        if !children.contains(&win.addr()) {
+            roots.push(win);
+        } else if window.is_some() {
+            nested.push(win);
+        }
+    }
+    let screen = Screen::read(m, manager)?;
+    let client_size = screen.and_then(Screen::client_size);
+    let mut walk = Walk { m, screen, open_only, pending, visited: BTreeSet::new(), windows: Vec::new() };
+    for win in if roots.is_empty() { nested } else { roots } {
+        if let Some(data) = walk.pending.get(&win.addr()) {
+            walk.visit(win, data.name.clone(), "root", 0)?;
+        }
+    }
+    Ok(NativeUiTree { settled: settled(), client_size, windows: walk.windows })
+}

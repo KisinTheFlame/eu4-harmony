@@ -16,6 +16,8 @@ use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 #[cfg(test)]
 pub(super) use coordinator::displayed_revision;
+#[cfg(feature = "dev")]
+pub use coordinator::hover_is_settled;
 pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
@@ -134,7 +136,7 @@ pub(super) fn points() -> Vec<Point> {
 /// before `update` runs. Its only caller in the game is `0x815949`.
 const UPDATE: usize = 0x6eb6e0;
 /// The idler's tooltips, which the update reads first (`0x6eb6e0`).
-const IDLER_TOOLTIPS: usize = 0x3b0;
+const IDLER_TOOLTIPS: usize = eu4_harmony_core_native::objects::InGameIdler::TOOLTIPS;
 const UPDATE_AFTER_DRAWING: usize = 0x815946;
 const UPDATE_AFTER_DONE: usize = 0x81594e;
 /// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
@@ -174,7 +176,7 @@ const PLACED_GOES_ON: usize = 0x14159dd;
 /// The tooltips' window holder, and in it the window's orientation, the
 /// anchor its place is turned by, the window's place kept, and the GUI object
 /// with the slots that set its place and give its size.
-const TOOLTIPS_WINDOW: usize = 0x8;
+const TOOLTIPS_WINDOW: usize = eu4_harmony_core_native::objects::gui::TooltipOwner::HOLDER;
 const WINDOW_ORIENTATION: usize = 0x168;
 const WINDOW_ANCHOR: usize = 0x16c;
 const WINDOW_PLACE: usize = 0x154;

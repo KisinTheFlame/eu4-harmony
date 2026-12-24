@@ -8,6 +8,7 @@ pub(crate) mod bound_element;
 mod native_gui;
 pub mod tooltips;
 mod truncated_text;
+pub use truncated_text::text_local_position;
 pub mod ui;
 pub mod window_ordering;
 pub mod windows;

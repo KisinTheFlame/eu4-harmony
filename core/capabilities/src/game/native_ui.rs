@@ -1,20 +1,23 @@
-//! Read-only native EU4 GUI window and control inspection for developer builds
-//! (`dev` feature). Walks the in-game idler's window list (`map_manager + 0x90`)
-//! and reads `GuiWindow::OPEN`, `GuiElement::VISIBLE`, `GuiButton::STATE`, and
-//! `GuiEditBox::FOCUSED` directly without modifying UI state.
+//! Display-thread inspection for developer builds. Bind via Caller so these
+//! reads never open a world session or evaluate a tooltip provider.
+mod controls;
+mod tree;
+
 use super::{fail, Caller, GResult, Status};
+use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::objects::{campaign, Application};
 use eu4_harmony_core_native::{
     layout::NativeObject,
     memory::Memory,
     objects::{
-        gui::{classes, functions},
+        gui::{classes, functions, TooltipOwner},
         GuiButton, GuiEditBox, GuiElement, GuiWindow, InGameIdler, NativeString, SubwindowEntry,
     },
     points::Point,
 };
-use eu4_harmony_remote::native_ui::{args, NativeControlState, NativeWindowState};
-use std::ffi::CString;
+use eu4_harmony_remote::native_ui::{args, NativeControlState, NativeTooltipSnapshot, NativeUiTree, NativeWindowState};
+use std::{ffi::CString, fmt::Write};
+use tree::inspect_tree;
 
 /// Bound on the idler window list walk to guard against corrupted links.
 const MAX_WINDOWS: usize = 4096;
@@ -22,8 +25,7 @@ const MAX_WINDOWS: usize = 4096;
 /// Bound on a window's subwindow vector walk.
 const MAX_SUBWINDOWS: usize = 1024;
 
-/// The group's dependency points: all offsets come from `objects::gui` and
-/// `objects::InGameIdler`.
+/// Shared GUI dependency points are declared in player builds too.
 pub fn points() -> Vec<Point> {
     Vec::new()
 }
@@ -31,6 +33,96 @@ pub fn points() -> Vec<Point> {
 crate::catalogue::bind! {
     eu4_harmony_remote::native_ui: NativeUiRequest => NativeUiAnswer;
     Window => caller window;
+    Tree => caller tree;
+    Tooltip => caller tooltip;
+}
+
+/// Reserve backslash for escapes. The three formatting characters stand for
+/// single bytes, so their UTF-8 spellings must escape both original bytes.
+fn encode_game_text(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => out.push_str("\\\\"),
+            b'\r' => out.push_str("\\r"),
+            b'\n' | b'\t' | 0x20..=0x7e => out.push(char::from(bytes[i])),
+            0xa7 => out.push('§'),
+            0xa3 => out.push('£'),
+            0xa4 => out.push('¤'),
+            byte => {
+                let len = eu4_harmony_core_native::game_text::len_at(bytes, i);
+                if len > 1 {
+                    if let Ok(s) = std::str::from_utf8(&bytes[i..i + len]) {
+                        match s {
+                            "§" | "£" | "¤" => write!(out, "\\xC2\\x{:02X}", bytes[i + 1]).unwrap(),
+                            _ => out.push_str(s),
+                        }
+                        i += len;
+                        continue;
+                    }
+                }
+                write!(out, "\\x{byte:02X}").unwrap();
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn element_name(m: &Memory, elem: GuiElement) -> Result<Option<String>> {
+    let method = elem.vslot(m, GuiElement::NAME)?;
+    let get = if method == m.at(functions::ELEMENT_NAME) {
+        functions::ELEMENT_NAME
+    } else if method == m.at(functions::WINDOW_NAME) {
+        functions::WINDOW_NAME
+    } else {
+        return Ok(None);
+    };
+    NativeString::from_addr(get.call(m, [elem.addr()])?).map(|s| s.read(m).map(|bytes| encode_game_text(&bytes))).transpose()
+}
+
+fn settled() -> bool {
+    crate::hooks().is_none_or(|h| (h.interface_settled)())
+}
+
+fn tree(_: Caller, args: args::Tree) -> GResult<NativeUiTree> {
+    inspect_tree(display_memory()?, args)
+}
+
+fn tooltip(_: Caller) -> GResult<NativeTooltipSnapshot> {
+    inspect_tooltip(display_memory()?)
+}
+
+fn inspect_tooltip(m: &Memory) -> GResult<NativeTooltipSnapshot> {
+    let idler = active_idler(m)?;
+    let settled = settled();
+    let addr = idler.tooltips(m)?;
+    let owner = match TooltipOwner::from_addr(addr) {
+        Some(owner) if owner.is_class(m, classes::TOOLTIP_OWNER)? => owner,
+        _ => {
+            return Ok(NativeTooltipSnapshot {
+                settled,
+                visible: false,
+                hit_element: None,
+                displayed: String::new(),
+                main: String::new(),
+                delayed: String::new(),
+            })
+        }
+    };
+    let holder = owner.holder(m)?;
+    let visible =
+        holder != 0 && m.ptr(holder)? == m.at(classes::TOOLTIP_HOLDER) && m.u8(holder + GuiElement::VISIBLE)? != 0 && m.u8(holder + GuiElement::DEAD)? == 0;
+    let hit_element = GuiElement::from_addr(owner.hit_element(m)?).and_then(|hit| element_name(m, hit).ok().flatten());
+    Ok(NativeTooltipSnapshot {
+        settled,
+        visible,
+        hit_element,
+        displayed: encode_game_text(&owner.cached_text().read(m)?),
+        main: encode_game_text(&owner.main_text().read(m)?),
+        delayed: encode_game_text(&owner.delayed_text().read(m)?),
+    })
 }
 
 fn find_root_window(m: &Memory, idler: InGameIdler, target: &str) -> eu4_harmony_core_base::Result<Option<GuiWindow>> {
@@ -127,24 +219,30 @@ fn inspect_control(m: &Memory, win: GuiWindow, name: &str) -> eu4_harmony_core_b
     Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, disabled: None, focused: None })
 }
 
-/// Inspects a live native window (or subwindow) and optional named child controls.
-pub fn window(_: Caller, args: args::Window) -> GResult<NativeWindowState> {
+fn display_memory() -> GResult<&'static Memory> {
     if !eu4_harmony_core_base::is_main_thread() {
         return fail(Status::WrongContext, "native windows require the main thread");
     }
     if eu4_harmony_core_session::sessions::loading() {
         return fail(Status::NotReady, "loading a save");
     }
-    inspect(args)
+    let Some(m) = eu4_harmony_core_native::memory() else { return fail(Status::Unavailable, "game unavailable") };
+    Ok(m)
 }
 
-fn inspect(args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
-    let Some(m) = eu4_harmony_core_native::memory() else { return fail(Status::Unavailable, "game unavailable") };
+fn active_idler(m: &Memory) -> GResult<InGameIdler> {
     let Some(app) = Application::current(m)? else { return fail(Status::NotInGame, "no application") };
     let Some(idler) = InGameIdler::from_addr(app.current_idler(m)?) else { return fail(Status::NotInGame, "no active idler") };
     if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
         return fail(Status::NotInGame, "no map manager");
     }
+    Ok(idler)
+}
+
+/// Inspects a live native window (or subwindow) and optional named child controls.
+pub fn window(_: Caller, args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
+    let m = display_memory()?;
+    let idler = active_idler(m)?;
     let Some(root) = find_root_window(m, idler, &window)? else {
         return Ok(NativeWindowState { found: false, open: false, dead: false, controls: Vec::new() });
     };
@@ -168,3 +266,6 @@ fn inspect(args::Window { window, subwindow, controls }: args::Window) -> GResul
     }
     Ok(NativeWindowState { found: true, open, dead, controls: out })
 }
+
+#[cfg(test)]
+mod tests;

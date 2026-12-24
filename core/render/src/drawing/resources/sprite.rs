@@ -9,19 +9,14 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 
+use eu4_harmony_core_native::objects::gui::sprite_nodes::{ICON_SIZE, IMAGE_SIZE, READ_SHIELD_SIZE, READ_SPRITE_SIZE as READ_SIZE, STRETCHED_SIZE, TILED_SIZE};
 const NODE_SIZE: usize = 0x180;
-const TILED_SIZE: usize = 0x162edf0;
-const STRETCHED_SIZE: usize = 0x162f0a0;
-const ICON_SIZE: usize = 0x1558d80;
-const IMAGE_SIZE: usize = 0x15bd8b0;
 const ICON_SPRITE: usize = 0x1b0;
 const IMAGE_SPRITE: usize = 0x1b8;
 const SPRITE_SIZE: usize = 0x78;
-const READ_SIZE: usize = 0x156da40;
 const CACHED_SIZE: usize = 0xa8;
 const ANIMATIONS: usize = 0x150;
-const SHIELD: usize = 0x1d7e848;
-const SHIELD_TYPE: usize = 0x1d6ac00;
+use classes::{SHIELD_NODE as SHIELD, SHIELD_TYPE};
 const TEXTURE_PATH_LENGTH: usize = 0x80;
 const TEXTURE_WRAPPER: usize = 0x1d8;
 
@@ -31,7 +26,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15bd49b, "48 39 87 80 00 00 00", "sprite with an explicit texture path").uses(&[TEXTURE_PATH_LENGTH]),
         Point::keep(0x12329ee, "48 8d 05 0b 82 b3 00", "row shield type").uses(&[SHIELD_TYPE]),
         Point::method(classes::IMAGE_TYPE, SPRITE_SIZE, READ_SIZE, "sprite size"),
-        Point::method(SHIELD_TYPE, SPRITE_SIZE, 0x1233dc0, "shield size"),
+        Point::method(SHIELD_TYPE, SPRITE_SIZE, READ_SHIELD_SIZE, "shield size"),
         Point::keep(TILED_SIZE, "48 8b 81 d8 01 00 00 48 89 02 48 8b c2 c3", "fixed background dimensions"),
         Point::keep(STRETCHED_SIZE, "48 8b 81 b4 01 00 00 48 89 02 48 8b c2 c3", "stretched background dimensions"),
         Point::keep(

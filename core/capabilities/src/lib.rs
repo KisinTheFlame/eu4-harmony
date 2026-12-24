@@ -31,6 +31,8 @@ pub struct CapabilityHooks {
 
     pub map_refresh: fn(&mut dyn FnMut()),
     pub in_staged_game_session: fn() -> bool,
+    #[cfg(feature = "dev")]
+    pub interface_settled: fn() -> bool,
     pub staged_offers: fn() -> Vec<eu4_harmony_core_world::domain::dialogs::offers::StagedShownOffer>,
     pub retire_staged_offer: fn(eu4_harmony_core_world::domain::dialogs::OfferId),
     pub staged_camera: fn() -> Option<CameraSnapshot>,
@@ -76,6 +78,9 @@ mod tests {
         all.extend(eu4_harmony_core_session::points());
         all.extend(eu4_harmony_core_world::points());
         all.extend(eu4_harmony_core_render::points());
+        all.extend(eu4_harmony_core_interface::points());
+        #[cfg(feature = "dev")]
+        all.extend((eu4_harmony_core_render::drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_text::points());
         all.extend(eu4_harmony_core_native::physfs::points());
         all.extend(eu4_harmony_core_native::objects::points());

@@ -36,9 +36,13 @@ pub mod classes {
     pub const BACKGROUND: usize = 0x1d954b0;
     /// An icon built from an iconType definition.
     pub const ICON: usize = 0x1d585c8;
+    pub const BASE_ICON: usize = 0x1d96d00;
+    pub const TOOLTIP_OWNER: usize = 0x1d83788;
+    pub const TOOLTIP_HOLDER: usize = 0x1d99230;
     pub const TEXT_BOX: usize = 0x1d8fd10;
     /// The ordinary list root, separate from its input element.
     pub const LIST_BOX: usize = 0x1d90ea0;
+    pub const SMOOTH_LIST_BOX: usize = 0x1d967d0;
     pub const GRID_BOX: usize = 0x1d97ef0;
     pub const GRID_ENTRY: usize = 0x1d62628;
     pub const OVERLAPPING_BOX: usize = 0x1da4910;
@@ -46,6 +50,9 @@ pub mod classes {
     /// The prepared sprite node and the resource it uses to draw.
     pub const IMAGE: usize = 0x1d9b568;
     pub const IMAGE_TYPE: usize = 0x1d952d8;
+    pub const SHIELD_NODE: usize = 0x1d7e848;
+    pub const SHIELD_TYPE: usize = 0x1d6ac00;
+    pub const PROGRESS_BAR_NODE: usize = 0x1d9d3c8;
     /// A text box's graphical node (`0x15f3b40`), which tracks truncation and
     /// hit-test geometry.
     pub const TEXT_RENDERER: usize = 0x1da1d40;
@@ -53,10 +60,14 @@ pub mod classes {
     pub const SIGNAL: usize = 0x1d581f8;
     /// What a signal calls: a [`super::GuiCallback`].
     pub const CALLBACK: usize = 0x1cb80c8;
-    /// A window built from a `windowType`, and the interface it keeps at
+    /// A window built from a `windowType`, its derived `eu3dialogtype`
+    /// dialog subclass (`0x10a14d0`), and the interfaces they keep at
     /// [`super::GuiWindow::GUI`].
     pub const WINDOW: usize = 0x1d926b0;
     pub const WINDOW_GUI: usize = 0x1d929d0;
+    pub const DERIVED_WINDOW: usize = 0x1d57768;
+    pub const DERIVED_WINDOW_GUI: usize = 0x1d57510;
+    pub const WINDOW_TRIE: usize = 0x1d8dc00;
     /// Drawing container shared by windows and attached scrollbars.
     pub const CONTAINER: usize = 0x1d60238;
     pub const ARMY_PANEL: usize = 0x1d87088;
@@ -85,6 +96,17 @@ impl GuiScale {
     #[inline]
     pub fn current(m: &Memory) -> Result<Option<Self>> {
         Ok(Self::from_addr(m.ptr(m.at(globals::SCALE))?))
+    }
+}
+
+native_object! {
+    /// Text selected for display and the two strings supplied before the tooltip delay.
+    pub struct TooltipOwner {
+        holder: usize @ 0x08,
+        sub cached_text: NativeString @ 0x30,
+        sub main_text: NativeString @ 0x50,
+        sub delayed_text: NativeString @ 0x70,
+        hit_element: usize @ 0xa8,
     }
 }
 
@@ -237,6 +259,10 @@ impl GuiButton {
     pub const SHORTCUT: usize = 0x220;
     pub const MODIFIER: usize = 8;
     pub const STATE_DISABLED: i32 = 3;
+    /// Explicit sprite frame on a `classes::BACKGROUND` button (`0x1f8` bytes).
+    pub const BACKGROUND_FRAME: usize = 0x1e4;
+    /// Transparency flag (`alwaystransparent = yes`) on a `classes::BACKGROUND` button.
+    pub const BACKGROUND_TRANSPARENT: usize = 0x1e8;
     /// Vtable offset of enabling/disabling double-click reporting.
     pub const SET_DOUBLE_CLICK: usize = 0x160;
     /// Vtable offset of enabling/disabling right-click reporting.
@@ -360,6 +386,10 @@ native_object! {
 impl GuiWindow {
     /// Offset of `subwindows` vector end pointer (`Self::SUBWINDOWS + 8`).
     pub const SUBWINDOWS_END: usize = Self::SUBWINDOWS + 8;
+    /// Sentinel head pointer of the extra button hash-list on [`classes::DERIVED_WINDOW`] (`0x10a14d0`).
+    pub const DERIVED_BUTTONS: usize = 0xa88;
+    /// Element pointer offset inside a [`Self::DERIVED_BUTTONS`] node (`0x10a1d96`).
+    pub const DERIVED_BUTTON_ELEMENT: usize = 0x30;
     /// Value of [`Self::SLIDE_STATE`] while the window is sliding to its hidden position.
     pub const SLIDE_CLOSING: i32 = 2;
 
@@ -789,11 +819,29 @@ impl GuiEditBox {
     pub const TEXT_NODE_SET_TEXT: usize = 0x1b8;
 }
 
+/// Shared graphics-node and sprite-resource method RVAs used for pure-memory
+/// read-only size and screen-position inspection without invoking virtual
+/// methods that can trigger lazy texture loading.
+pub mod sprite_nodes {
+    pub const ORIGIN: usize = 0x15ba2f0;
+    pub const IMAGE_SIZE: usize = 0x15bd8b0;
+    pub const ICON_SIZE: usize = 0x1558d80;
+    pub const CAPTION_SIZE: usize = 0x1551810;
+    pub const TILED_SIZE: usize = 0x162edf0;
+    pub const STRETCHED_SIZE: usize = 0x162f0a0;
+    pub const CORNERED_SIZE: usize = 0x158da10;
+    pub const DIRECT_SIZE: usize = 0x152faf0;
+    pub const PROGRESS_SIZE: usize = 0x15d9110;
+    pub const READ_SPRITE_SIZE: usize = 0x156da40;
+    pub const READ_SHIELD_SIZE: usize = 0x1233dc0;
+}
+
 /// The functions the methods above are, by RVA.
 pub mod functions {
     use crate::points::GameFunction;
 
     pub const FIND_SPRITE: GameFunction<2> = GameFunction::at(0x14df580);
+    pub const TRIE_FIND: GameFunction<2> = GameFunction::at(0x14ec630);
     pub const EMPTY_TOOLTIP: GameFunction<1> = GameFunction::at(0x8daa0);
     pub const GOVERNMENT_CULTURES: GameFunction<1> = GameFunction::at(0xf37b30);
     pub const GOVERNMENT_CONTROLS: GameFunction<1> = GameFunction::at(0xf35910);
@@ -849,8 +897,9 @@ pub mod functions {
     /// the list it keeps at `+0x958`, or 0; with `report` set, a miss is also
     /// written in the game's error.log.
     pub const FIND_WINDOW: GameFunction<3> = GameFunction::at(0x15481a0);
-    /// A button's frame, and the icons' (two classes of them).
+    /// A button's frame, shortcut getter, and the icons' (two classes of them).
     pub const BUTTON_FRAME: usize = 0x15aeda0;
+    pub const BUTTON_SHORTCUT: usize = 0x15aeea0;
     pub const ICON_FRAMES: [usize; 2] = [0x1585ed0, 0x1572280];
     pub const ICON_SHOWS: [usize; 2] = [0x1585e80, 0x1571d80];
     pub const ICON_HIDES: [usize; 2] = [0x1585eb0, 0x1571da0];
@@ -879,6 +928,27 @@ pub mod functions {
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
     vec![
+        Point::keep(0x1544789, "48 8d 0d 70 94 84 00", "window element trie class").uses(&[classes::WINDOW_TRIE]),
+        Point::method(classes::WINDOW_TRIE, 0x08, TRIE_FIND.rva(), "find a window element in a trie by string"),
+        Point::keep(TRIE_FIND, "48 83 7a 18 10 48 8b 01 72 03 48 8b 12 48 ff 60 10", "window trie string lookup"),
+        Point::keep(0x15d8b1b, "48 8d 05 a6 48 7c 00 48 89 07", "progress bar sprite class").uses(&[classes::PROGRESS_BAR_NODE]),
+        Point::keep(0x1415a5b, "48 8d 4e 50", "tooltip main text storage").uses(&[TooltipOwner::MAIN_TEXT]),
+        Point::keep(0x1415a7e, "48 8d 4e 70", "tooltip delayed text storage").uses(&[TooltipOwner::DELAYED_TEXT]),
+        Point::keep(0x1415abd, "4c 89 b6 a8 00 00 00", "tooltip current hit element").uses(&[TooltipOwner::HIT_ELEMENT]),
+        Point::keep(
+            0x1570f59,
+            "89 87 e4 01 00 00 0f b6 86 e8 03 00 00 88 87 e8 01 00 00",
+            "window background button frame and transparency",
+        )
+        .uses(&[GuiButton::BACKGROUND_FRAME, GuiButton::BACKGROUND_TRANSPARENT]),
+        Point::keep(sprite_nodes::CORNERED_SIZE, "48 8b 81 a8 01 00 00 48 89 02 48 8b c2 c3", "cornered-tile node dimensions").uses(&[0x1a8]),
+        Point::keep(sprite_nodes::DIRECT_SIZE, "48 8b 81 b0 01 00 00 48 89 02 48 8b c2 c3", "direct node dimensions").uses(&[0x1b0]),
+        Point::keep(
+            sprite_nodes::PROGRESS_SIZE,
+            "48 8b 81 b0 01 00 00 48 8b 88 0c 01 00 00 48 8b c2 89 0a 48 c1 e9 20 89 4a 04 c3",
+            "progress bar node dimensions",
+        )
+        .uses(&[0x1b0, 0x10c]),
         Point::keep(FIND_SPRITE, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20", "Look up a sprite by name"),
         Point::method(classes::GRID_BOX, 0, super::campaign::functions::YES, "grid class"),
         Point::method(classes::WINDOW, GuiWindow::FIND_GRID, 0x1548480, "grid lookup"),
@@ -1061,6 +1131,18 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x80afc4usize, "48 8d 05 fd d0 4a 01", "callback class").uses(&[classes::CALLBACK]),
         Point::keep(0x1543feausize, "48 8d 05 bf e6 84 00", "window class").uses(&[classes::WINDOW]),
         Point::keep(0x1543ff4usize, "48 8d 05 d5 e9 84 00", "window interface class").uses(&[classes::WINDOW_GUI]),
+        Point::keep(
+            0x10a186fusize,
+            "48 8d 05 f2 5e cb 00 48 89 06 48 8d 05 90 5c cb 00 48 89 46 30",
+            "derived dialog window and interface classes",
+        )
+        .uses(&[classes::DERIVED_WINDOW, classes::DERIVED_WINDOW_GUI, GuiWindow::GUI]),
+        Point::keep(
+            0x10a1d96usize,
+            "48 8b 83 88 0a 00 00 48 3b 83 88 0a 00 00 74 0f 48 8b 40 30",
+            "derived dialog window extra button map list and element slot",
+        )
+        .uses(&[GuiWindow::DERIVED_BUTTONS, GuiWindow::DERIVED_BUTTON_ELEMENT]),
         Point::keep(0x144dfceusize, "48 8d 05 b3 90 93 00", "army panel class").uses(&[classes::ARMY_PANEL]),
         Point::keep(0x10d24e3usize, "48 8d 05 de 83 c8 00", "main menu class").uses(&[classes::MAIN_MENU]),
         Point::keep(
@@ -1080,6 +1162,7 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::TEXT_BOX, GuiElement::NAME, ELEMENT_NAME.rva(), "text box name method"),
         Point::method(classes::EDIT_BOX, GuiElement::NAME, ELEMENT_NAME.rva(), "edit box name method"),
         Point::method(classes::WINDOW_GUI, GuiElement::NAME, WINDOW_NAME.rva(), "window name method"),
+        Point::method(classes::DERIVED_WINDOW_GUI, GuiElement::NAME, WINDOW_NAME.rva(), "derived dialog window name method"),
         Point::method(classes::CALLBACK, GuiCallback::CLICKED_METHOD, CLICKED, "callback clicked method"),
         Point::method(classes::CALLBACK, GuiCallback::DOUBLE_CLICK_METHOD, DOUBLE_CLICKED, "callback double click method"),
         Point::method(classes::CALLBACK, GuiCallback::RIGHT, RIGHT_CLICK, "callback right click method"),
@@ -1197,8 +1280,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xfaab80, "8b 81 38 01 00 00 c3", "button index").uses(&[GuiButton::INDEX]),
         Point::method(classes::BUTTON, 0x228, 0x8650f0, "button tooltip provider getter"),
         Point::keep(0x8650f0, "48 8b 41 58 c3", "button tooltip provider").uses(&[GuiButton::PROVIDER]),
-        Point::method(classes::BUTTON, 0x198, 0x15aeea0, "button shortcut getter"),
-        Point::keep(0x15aeea0, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 30", "button shortcut"),
+        Point::method(classes::BUTTON, 0x198, BUTTON_SHORTCUT, "button shortcut getter"),
+        Point::keep(BUTTON_SHORTCUT, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 30", "button shortcut"),
         Point::keep(0x15aeebd, "48 8d 91 04 01 00 00 48 8b cb e8 c4 12 fb ff c7 44 24 20 01 00 00 00 48 83 7b 10 00 75 37 48 8b 97 b0 00 00 00 48 81 c2 20 02 00 00 48 83 7a 18 10 72 03", "button key and fallback shortcut").uses(&[GuiButton::KEY, GuiButton::DEFINITION, GuiButton::SHORTCUT]),
         Point::keep(0x15601c0, "44 39 22 0f 84 34 07 00 00 83 7a 08 ff 0f 84 2a 07 00 00", "check the key and modifier").uses(&[GuiButton::MODIFIER]),
         Point::method(classes::BUTTON, GuiElement::FRAME, BUTTON_FRAME, "button frame method"),

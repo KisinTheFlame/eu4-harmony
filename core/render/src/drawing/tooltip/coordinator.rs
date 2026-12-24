@@ -130,6 +130,12 @@ pub fn receive_resolved_hover(event: ResolvedHoverEvent) {
     coordinator().receive(world_executor(), event);
 }
 
+#[cfg(feature = "dev")]
+pub fn hover_is_settled() -> bool {
+    let c = coordinator();
+    c.current.as_ref().is_none_or(|r| r.settled && c.displayed.is_some_and(|d| d.same_context(&r.root) && d.revision >= r.root.revision))
+}
+
 pub fn hover_settled(ticket: Ticket) {
     coordinator().settled(ticket);
 }
