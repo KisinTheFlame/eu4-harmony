@@ -56,6 +56,9 @@ const UI_TEXTURE_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 /// Maximum time shutdown waits for an in-flight background save compression
 /// (such as an ironman exit save) before `ExitProcess`.
 const SAVE_DRAIN_LIMIT: Duration = Duration::from_secs(15);
+/// Maximum time shutdown waits for the background hardware/load telemetry
+/// sampler thread to flush its final window and exit.
+const TELEMETRY_DRAIN_LIMIT: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct PhaseClock {
@@ -122,6 +125,7 @@ trait ShutdownTargets {
     fn stop_simulation(&mut self);
     fn begin_sound_shutdown(&mut self);
     fn begin_speed_shutdown(&mut self);
+    fn begin_telemetry_shutdown(&mut self);
     fn release_d3d9_overlays_and_caches(&mut self);
     fn shutdown_screenshot(&mut self, limit: Duration) -> bool;
     fn clear_d3d9_device(&mut self);
@@ -129,6 +133,8 @@ trait ShutdownTargets {
     fn detach_window_input(&mut self);
     fn drain_sound(&mut self, limit: Duration) -> bool;
     fn drain_speed_shutdown(&mut self, limits: eu4_harmony_core_speed::DrainLimits) -> eu4_harmony_core_speed::DrainReport;
+    fn drain_telemetry(&mut self, limit: Duration) -> bool;
+    fn write_report(&mut self);
     fn checkpoint_logs(&mut self);
     fn record_log(&mut self, line: String);
 }
@@ -147,6 +153,9 @@ impl ShutdownTargets for LiveTargets {
     }
     fn begin_speed_shutdown(&mut self) {
         eu4_harmony_core_speed::begin_shutdown();
+    }
+    fn begin_telemetry_shutdown(&mut self) {
+        eu4_harmony_core_base::telemetry::begin_shutdown();
     }
     fn release_d3d9_overlays_and_caches(&mut self) {
         release_d3d9_overlays_and_caches();
@@ -168,6 +177,12 @@ impl ShutdownTargets for LiveTargets {
     }
     fn drain_speed_shutdown(&mut self, limits: eu4_harmony_core_speed::DrainLimits) -> eu4_harmony_core_speed::DrainReport {
         eu4_harmony_core_speed::drain_shutdown(limits)
+    }
+    fn drain_telemetry(&mut self, limit: Duration) -> bool {
+        eu4_harmony_core_base::telemetry::shutdown(limit)
+    }
+    fn write_report(&mut self) {
+        eu4_harmony_core_base::report::write();
     }
     fn checkpoint_logs(&mut self) {
         eu4_harmony_core_base::log::checkpoint_for_shutdown();
@@ -196,6 +211,7 @@ impl ShutdownCoordinator {
         targets.stop_simulation();
         targets.begin_sound_shutdown();
         targets.begin_speed_shutdown();
+        targets.begin_telemetry_shutdown();
 
         targets.release_d3d9_overlays_and_caches();
         if !targets.shutdown_screenshot(SCREENSHOT_DRAIN_LIMIT) {
@@ -253,6 +269,10 @@ impl ShutdownCoordinator {
             targets
                 .record_log(format!("shutdown: background save compression did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SAVE_DRAIN_LIMIT)));
         }
+        if !targets.drain_telemetry(TELEMETRY_DRAIN_LIMIT) {
+            targets.record_log(format!("shutdown: telemetry sampler did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(TELEMETRY_DRAIN_LIMIT)));
+        }
+        targets.write_report();
         let watchers_stopped = speed_report.watchers_stopped;
         let elapsed = targets.now().saturating_duration_since(drain_started);
         targets
@@ -345,6 +365,7 @@ mod tests {
         sound_drained: bool,
         ui_textures_drained: bool,
         saves_drained: bool,
+        telemetry_drained: bool,
         leftover_pages: usize,
         watchers_stopped: usize,
         events: Vec<&'static str>,
@@ -359,6 +380,7 @@ mod tests {
                 sound_drained: true,
                 ui_textures_drained: true,
                 saves_drained: true,
+                telemetry_drained: true,
                 leftover_pages: 0,
                 watchers_stopped: 2,
                 events: Vec::new(),
@@ -383,6 +405,9 @@ mod tests {
         }
         fn begin_speed_shutdown(&mut self) {
             self.events.push("begin_speed_shutdown");
+        }
+        fn begin_telemetry_shutdown(&mut self) {
+            self.events.push("begin_telemetry_shutdown");
         }
         fn release_d3d9_overlays_and_caches(&mut self) {
             self.events.push("release_d3d9_overlays_and_caches");
@@ -412,6 +437,13 @@ mod tests {
                 background_saves_drained: self.saves_drained,
                 watchers_stopped: self.watchers_stopped,
             }
+        }
+        fn drain_telemetry(&mut self, _: Duration) -> bool {
+            self.events.push("drain_telemetry");
+            self.telemetry_drained
+        }
+        fn write_report(&mut self) {
+            self.events.push("write_report");
         }
         fn checkpoint_logs(&mut self) {
             self.events.push("checkpoint_logs");
@@ -447,6 +479,7 @@ mod tests {
                 "stop_simulation",
                 "begin_sound_shutdown",
                 "begin_speed_shutdown",
+                "begin_telemetry_shutdown",
                 "release_d3d9_overlays_and_caches",
                 "shutdown_screenshot",
                 "clear_d3d9_device",
@@ -455,6 +488,8 @@ mod tests {
                 "begin_sound_shutdown",
                 "drain_sound",
                 "drain_speed_shutdown",
+                "drain_telemetry",
+                "write_report",
                 "checkpoint_logs",
             ]
         );
@@ -475,7 +510,7 @@ mod tests {
         targets.advance(12);
         coord.on_physfs_deinit_after(&mut targets);
 
-        assert_eq!(targets.events, ["drain_sound", "drain_speed_shutdown", "checkpoint_logs"]);
+        assert_eq!(targets.events, ["drain_sound", "drain_speed_shutdown", "drain_telemetry", "write_report", "checkpoint_logs"]);
         assert!(!targets.logs.iter().any(|l| l.contains("SteamAPI_Shutdown")));
         assert!(targets.logs.iter().any(|l| l.contains("PHYSFS_deinit finished in 12.0 ms (total shutdown 12.0 ms)")));
     }
@@ -488,6 +523,7 @@ mod tests {
         targets.sound_drained = false;
         targets.ui_textures_drained = false;
         targets.saves_drained = false;
+        targets.telemetry_drained = false;
 
         coord.on_eos_before(&mut targets);
         coord.on_physfs_deinit_before(&mut targets);
@@ -495,10 +531,13 @@ mod tests {
 
         assert!(targets.events.contains(&"detach_window_input"));
         assert!(targets.events.contains(&"drain_speed_shutdown"));
+        assert!(targets.events.contains(&"drain_telemetry"));
+        assert!(targets.events.contains(&"write_report"));
         assert!(targets.events.contains(&"checkpoint_logs"));
         assert!(targets.logs.iter().any(|l| l.contains("leaving locked surface intact")));
         assert!(targets.logs.iter().any(|l| l.contains("music PhysFS analysis did not finish")));
         assert!(targets.logs.iter().any(|l| l.contains("UI texture preload did not finish")));
         assert!(targets.logs.iter().any(|l| l.contains("background save compression did not finish")));
+        assert!(targets.logs.iter().any(|l| l.contains("telemetry sampler did not finish")));
     }
 }

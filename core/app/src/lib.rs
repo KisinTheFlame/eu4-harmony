@@ -211,6 +211,9 @@ fn wire_all() {
         // replacement `eu4.exe`, so detach our subclass first and flush final
         // checkpoints before releasing log leases for the new process.
         let _ = render::window_input::detach();
+        let _ = base::telemetry::shutdown(std::time::Duration::from_millis(500));
+        base::report::write();
+        base::report::close();
         base::log::checkpoint_for_shutdown();
         lua::close_logs();
         base::log::close();
