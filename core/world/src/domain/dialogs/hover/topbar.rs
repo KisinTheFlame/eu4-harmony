@@ -7,7 +7,7 @@ use crate::{
     modifiers,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::objects::RouteOptions;
+use eu4_harmony_core_native::objects::{CountryModifiers, RouteOptions};
 use std::ffi::CStr;
 
 pub(super) const CASH_TOOLTIP: GameFunction<2> = GameFunction::at(0x333750);
@@ -34,9 +34,6 @@ const ENVOY_STATUS: GameFunction<2> = GameFunction::at(0x6ff650);
 const GREAT_POWER: GameFunction<4> = GameFunction::at(0x7cf8b0);
 pub(in crate::domain) const REFORM_PROGRESS: GameFunction<2> = GameFunction::at(0x40c090);
 
-const STABILITY: usize = 0x488;
-const POSITIVE_STABILITY: usize = 0x608;
-const NEGATIVE_STABILITY: usize = 0x6c8;
 const PROJECTION_MODIFIER: usize = 0x4268;
 const PROJECTION_BONUS: usize = 0xb90;
 
@@ -65,9 +62,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(ENVOY_STATUS, "40 53 48 83 ec 20 41 b8 2d 2d 2d 00 48 8b da e8", "Envoy assignment tooltip"),
         Point::keep(GREAT_POWER, "48 89 5c 24 08 44 88 4c 24 20 4c 89 44 24 18 55", "Great power ranking tooltip"),
         Point::keep(REFORM_PROGRESS, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "Government reform progress tooltip"),
-        Point::keep(0xb7c8f0, "48 05 88 04 00 00", "Stability modifier").uses(&[STABILITY]),
-        Point::keep(0xb7c910, "48 05 08 06 00 00", "Positive stability modifier").uses(&[POSITIVE_STABILITY]),
-        Point::keep(0xb7c930, "48 05 c8 06 00 00", "Negative stability modifier").uses(&[NEGATIVE_STABILITY]),
+        Point::keep(0xb7c8f0, "48 05 88 04 00 00", "Stability modifier").uses(&[CountryModifiers::STABILITY]),
+        Point::keep(0xb7c910, "48 05 08 06 00 00", "Positive stability modifier").uses(&[CountryModifiers::POSITIVE_STABILITY]),
+        Point::keep(0xb7c930, "48 05 c8 06 00 00", "Negative stability modifier").uses(&[CountryModifiers::NEGATIVE_STABILITY]),
         Point::keep(0xb7c950, "48 05 68 42 00 00", "Power projection modifier").uses(&[PROJECTION_MODIFIER]),
         Point::keep(0xb83015, "48 8d 88 90 0b 00 00", "Power projection threshold modifier").uses(&[PROJECTION_BONUS]),
     ]
@@ -113,11 +110,11 @@ fn stability(m: &Memory, c: Country, tag: Tag) -> GResult<Snapshot> {
         let mods = modifiers::of_country(m, c.addr())?;
         delayed.extend(game_string::unformatted(m, "STAB_CURRENT_EFFECTS")?);
         delayed.push(b'\n');
-        delayed.extend(describe(m, mods + STABILITY, tag)?);
+        delayed.extend(describe(m, mods + CountryModifiers::STABILITY, tag)?);
         if !delayed.ends_with(b"\n") {
             delayed.push(b'\n');
         }
-        let offset = if value > 0 { POSITIVE_STABILITY } else { NEGATIVE_STABILITY };
+        let offset = if value > 0 { CountryModifiers::POSITIVE_STABILITY } else { CountryModifiers::NEGATIVE_STABILITY };
         delayed.extend(describe(m, mods + offset, tag)?);
     }
     answer(main, delayed)

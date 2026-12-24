@@ -196,6 +196,36 @@ lists with the target's at `+0x99f0`, down to individual eight-byte
 entries. Decisions tests potential and allow through slot `+0x30`
 before a tail jump to `+0x48` at `0xfcb0ff`.
 
+### Country page state and row order
+
+Adding an entry to an overlapping box at `0x163d9e0` positions it.
+Showing the box at `0x163cf20` also shows each entry root. Formatting
+alone leaves newly created controls hidden. The distinction matters
+when a picker covers the missionary controls.
+
+The mission builder at `0xfc3c90` advances a row cursor independently
+for each column. Every skipped row gets an entry, even away from the
+arrows. The empty entry at `0xfbf4a0` hides its title and leaves the
+template string intact. The decisions page at `0xfcb190` opens both
+lists. The policy picker at `0xfcdb80` covers the decisions list and
+hides the country tabs while leaving the policies window open.
+
+The military page at `0xfbc0a0` tracks the drilling layout in byte
+`+0xaf8`. A change moves the page and the doctrine picker by the height
+of the professionalism window (slot `+0x158`). The title, its scrollbar,
+the close button and the alternate background compensate for that
+movement. The leader summary at `0xfb2010` substitutes `CURR`, `FREE`
+and `MISSION` in each service's label.
+
+The stability list at `0xf8d940` appends factions from direct subjects
+whose relation type allows revolts at `+0x157`. The exclusion test at
+`0xf8d650` reads the idler for the viewer. A dormant faction needs
+positive unrest from its own provinces, positive progress or the flag
+at `+0x113`. An active one needs a live army or an occupied province of
+the viewer or a subject. The comparison at `0xf8d8c0` uses the right
+owner's subject flag for different owners and unsigned faction numbers
+within one owner.
+
 ### Shared queries and their limits
 
 For the six queries below, counting direct call instructions in the 28

@@ -126,7 +126,7 @@ pub const CANDIDATE: usize = 0x18;
 pub const MOST_CANDIDATES: usize = 512;
 /// A religion's group; a group starts with a `std::vector` of pointers to
 /// its religions.
-pub const RELIGION_GROUP: usize = 0xd8;
+pub const RELIGION_GROUP: usize = Religion::GROUP;
 
 /// `(religion) -> bool`: whether the religion has icons (Orthodoxy).
 pub const HAS_ICONS: GameFunction<1> = GameFunction::at(0xa7ec60);

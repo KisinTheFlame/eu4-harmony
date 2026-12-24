@@ -1,8 +1,13 @@
+use super::{effect_lines, localized, text, trim, Choice, Ctx, Entry, GameText, Tip};
 use crate::{
     commands::{write, Block},
+    conditions::Scope,
+    domain::CheckedCall,
+    economy::{ensure_paragraph_break, localized as loc, Value::Text},
     Country, GResult, Tag,
 };
-use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::{containers, game_string};
+pub(super) mod totals;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 /// The policies' database, made on first use by its getter: the policies at
@@ -24,9 +29,33 @@ pub const ACTIVE_POLICY: usize = 0x10;
 /// `(country + ACTIVE, policy, reasons) -> bool`: whether the country may
 /// enable the policy, writing why not into the `std::string` reasons.
 pub const CHECK: GameFunction<3> = GameFunction::at(0x958e10);
+pub(super) const MODIFIER_LINES: GameFunction<4> = GameFunction::at(0x8ebc60);
+const CAN_REPEAL: GameFunction<3> = GameFunction::at(0x9594d0);
+static FREE_LINE: CheckedCall<3> = CheckedCall::direct(0xfc8a36, "e8 c5 31 4f 00", "Format a free policy slot");
+const DISPLAY_NAME: usize = 0x18;
+const IDEAS: usize = 0x320;
+const IDEA_KEY: usize = 0x10;
+const IDEA_NAME: usize = 8;
+const EFFECT_LABEL: usize = 0x58;
+const ENACT: usize = 0x270;
+const REPEAL: usize = 0x2a8;
+const EFFECT_VECTOR: usize = 0x10;
 
 pub fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
+        Point::keep(MODIFIER_LINES, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "Policy modifier lines for a country"),
+        Point::keep(CAN_REPEAL, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56", "Check the date a policy can be repealed"),
+        FREE_LINE.point(),
+        Point::keep(0xfc9b8d, "49 8d 54 24 18", "Localized policy name").uses(&[DISPLAY_NAME]),
+        Point::keep(0xfc776b, "48 8b 87 20 03 00 00 48 8b 10 48 83 c2 10", "Policy idea group sprites").uses(&[IDEAS, IDEA_KEY]),
+        Point::keep(0xfc7e2e, "48 8b 88 20 03 00 00 48 8b 49 08 48 8b 01 48 8d 55 60 ff 50 08", "Policy idea group name").uses(&[IDEAS, IDEA_NAME]),
+        Point::keep(0xfc9bce, "4c 8b 51 58", "Policy effect label").uses(&[EFFECT_LABEL]),
+        Point::keep(0xfca2bc, "48 81 c1 70 02 00 00", "Effects of enacting a policy").uses(&[ENACT]),
+        Point::keep(0xfca577, "48 8d 8f a8 02 00 00", "Effects of repealing a policy").uses(&[REPEAL]),
+        Point::keep(0xfca0bb, "48 8b 81 88 02 00 00 48 2b 81 80 02 00 00", "Policy enact effect vector")
+            .uses(&[ENACT + EFFECT_VECTOR, ENACT + EFFECT_VECTOR + 8]),
+        Point::keep(0xfca338, "48 8b 81 c0 02 00 00 48 2b 81 b8 02 00 00", "Policy repeal effect vector")
+            .uses(&[REPEAL + EFFECT_VECTOR, REPEAL + EFFECT_VECTOR + 8]),
         Point::keep(0x95770ausize, "48 8b 05 67 46 ad 01 48 85 c0", "policies database").uses(&[DATABASE]),
         Point::keep(0x959867usize, "48 8b 70 10", "policies database's walk").uses(&[POLICIES]),
         Point::keep(0x959882usize, "45 3b b0 78 01 00 00", "policy category").uses(&[CATEGORY]),
@@ -39,7 +68,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x4209fbusize, "4c 8d 71 10 41 bf 03 00 00 00 49 63 6e 0c", "active policies").uses(&[ACTIVE_LISTS]),
         Point::keep(0x95870fusize, "48 8b 59 10", "active policy").uses(&[ACTIVE_POLICY]),
         Point::keep(0x958721usize, "48 81 c3 58 01 00 00", "policy key").uses(&[KEY]),
-    ]
+    ];
+    points.extend(totals::points());
+    points
 }
 
 pub fn database(m: &Memory) -> GResult<usize> {
@@ -63,4 +94,96 @@ pub fn active(m: &Memory, country: Country) -> GResult<Vec<usize>> {
 /// The enable and disable commands: the policy by its key and the country.
 pub fn written(command: &str, country: Tag, policy: &str) -> String {
     write(command, Block::new().quoted("policy", policy).tag("country", country.letters()))
+}
+
+fn finish_line(bytes: &mut Vec<u8>) {
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+}
+
+// The two slot templates dispatch through different methods at +0x68.
+// The separate modifier list has its own hover, outside the slot boxes.
+pub(super) fn vacant(m: &Memory, free: bool) -> GResult<Tip> {
+    let mut delayed = localized(m, "POLICY_EXPLANATION")?.into_bytes();
+    if free {
+        finish_line(&mut delayed);
+        let value = localized(m, "FREE_POLICY_EXPLANATION")?;
+        let (_, line) = game_string::with_string(m, value.as_bytes(), |input| game_string::written(m, |out| FREE_LINE.target().call(m, [out, input, 1])))?;
+        delayed.extend(line);
+    }
+    Ok(Tip::new(localized(m, "ADD_POLICY")?, trim(m, &delayed)?))
+}
+
+fn effect_caption(m: &Memory, policy: usize, tag: Tag) -> GResult<GameText> {
+    let scale = 1000i32;
+    let method = m.vslot(policy, EFFECT_LABEL)?;
+    text(game_string::written(m, |out| m.call(method, &[policy, out, 0, 0, 0, tag.0 as usize, 0, (&raw const scale) as usize]))?.1)
+}
+
+fn append_effects(m: &Memory, policy: usize, scope: &mut Scope, bytes: &mut Vec<u8>, effect: usize) -> GResult<()> {
+    let block = policy + effect;
+    let first = m.ptr(block + EFFECT_VECTOR)?;
+    let end = m.ptr(block + EFFECT_VECTOR + 8)?;
+    if containers::span(first, end, size_of::<usize>(), containers::MOST)? != 0 {
+        ensure_paragraph_break(bytes);
+        bytes.extend(localized(m, if effect == ENACT { "POLICY_ENACT_EFFECT" } else { "POLICY_REPEAL_EFFECT" })?.into_bytes());
+        finish_line(bytes);
+        bytes.extend(effect_lines(m, block, scope.address())?.into_bytes());
+    }
+    Ok(())
+}
+
+fn modifiers(m: &Memory, ctx: &Ctx, policy: usize) -> GResult<Vec<u8>> {
+    Ok(game_string::written(m, |out| MODIFIER_LINES.call(m, [policy, out, ctx.player.0 as usize, 0]))?.1)
+}
+
+pub(super) fn candidate(m: &Memory, ctx: &Ctx, policy: usize, id: u64) -> GResult<Entry> {
+    let key = game_string::key(m, policy + KEY)?;
+    let (allowed, why) = game_string::written(m, |out| CHECK.call(m, [ctx.country.addr() + ACTIVE, policy, out]))?;
+    let mut delayed = modifiers(m, ctx, policy)?;
+    let mut scope = Scope::new(m, ctx.player, 0)?;
+    append_effects(m, policy, &mut scope, &mut delayed, ENACT)?;
+    append_effects(m, policy, &mut scope, &mut delayed, REPEAL)?;
+    let choice = Choice::new(text(why)?, text(delayed)?, (allowed as u8 != 0).then(|| written("enable_unlockable", ctx.player, &key)))?;
+    let title = text(game_string::read(m, policy + DISPLAY_NAME)?)?;
+    let icon = crate::domain::development::texture(m, policy, 0)?;
+    Ok(Entry { id, choice, frame: 1, values: Box::new([title, effect_caption(m, policy, ctx.player)?, icon]) })
+}
+
+pub(super) fn slot(m: &Memory, ctx: &Ctx, policy: usize, id: u64, order: usize) -> GResult<Entry> {
+    let key = game_string::key(m, policy + KEY)?;
+    let mut main = b"\xa7Y".to_vec();
+    main.extend(game_string::read(m, policy + DISPLAY_NAME)?);
+    main.extend_from_slice(b"\xa7!\n");
+    main.extend(effect_caption(m, policy, ctx.player)?.into_bytes());
+    ensure_paragraph_break(&mut main);
+    main.extend(modifiers(m, ctx, policy)?);
+    let ideas = m.ptr(policy + IDEAS)?;
+    let group = |i: usize| -> GResult<usize> {
+        if ideas == 0 {
+            return Err("missing active policy idea groups".to_string().into());
+        }
+        Ok(m.ptr(ideas + i * size_of::<usize>())?)
+    };
+    let name = |at| game_string::written(m, |out| m.call(m.vslot(at, IDEA_NAME)?, &[at, out])).map(|(_, name)| name);
+    let sprite = |at| {
+        let mut bytes = b"GFX_idea_".to_vec();
+        bytes.extend(game_string::read(m, at + IDEA_KEY)?);
+        text(bytes)
+    };
+    let first = group(0)?;
+    let second = group(1)?;
+    let mut delayed = loc(m, c"ACTIVE_POLICY_INTERACTION_TOOLTIP_DESC", [(c"IDEA1", Text(&name(first)?)), (c"IDEA2", Text(&name(second)?))])?.into_bytes();
+    ensure_paragraph_break(&mut delayed);
+    let (allowed, why) = game_string::written(m, |out| CAN_REPEAL.call(m, [ctx.country.addr() + ACTIVE, policy, out]))?;
+    delayed.extend(why);
+    append_effects(m, policy, Scope::new(m, ctx.player, 0)?.as_mut(), &mut delayed, REPEAL)?;
+    delayed.extend(localized(m, "ACTIVE_POLICY_INTERACTION_TOOLTIP_SHOW")?.into_bytes());
+    let may_remove = allowed as u8 != 0;
+    if may_remove {
+        delayed.extend(localized(m, "ACTIVE_POLICY_INTERACTION_TOOLTIP_REMOVE")?.into_bytes());
+    }
+    let choice = Choice::new(text(main)?, text(delayed)?, may_remove.then(|| written("disable_unlockable", ctx.player, &key)))?;
+    Ok(Entry { id, choice, frame: order as i32, values: Box::new([sprite(first)?, sprite(second)?]) })
 }

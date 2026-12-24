@@ -9,15 +9,6 @@ use eu4_harmony_core_native::points::GameFunction;
 const BUILDINGS: usize = 0x1e5390;
 const BUILDING_FLAGS: usize = 0x100;
 const UNITS: usize = 0xc8;
-const GROUP: usize = 0x14;
-const COUNTRY_GROUP: usize = 0x2450;
-const UNIVERSAL: i32 = 0x165;
-const TRIGGER: usize = 0x80;
-const COUNT: usize = 0x14;
-const UNIT_NAME: usize = 0x40;
-const UNIT_DESCRIPTION: usize = 0x58;
-const UNIT_STATS: usize = 0x60;
-const VALID: usize = 0x68;
 const HIDDEN: usize = 0x68;
 const BUILDING_NAME: GameFunction<3> = GameFunction::at(0x1e0380);
 const BUILDING_DETAILS: GameFunction<9> = GameFunction::at(0x1e5f40);
@@ -43,10 +34,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(BUILDINGS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 e7 66 24 02", "Read the installed building database without lazy initialization"),
         INDEX.point(),
         PRIMITIVE.point(),
-        Point::keep(0x100b3c0usize, "4c 8b 40 40", "Unit name for technology history").uses(&[UNIT_NAME]),
-        Point::keep(0x10103d9usize, "ff 50 68", "Current unit type is valid").uses(&[VALID]),
-        Point::keep(0x101044eusize, "4c 8b 40 60", "Current unit type statistics").uses(&[UNIT_STATS]),
-        Point::keep(0x10104edusize, "4c 8b 40 58", "Current unit type description").uses(&[UNIT_DESCRIPTION]),
+        Point::keep(0x100b3c0usize, "4c 8b 40 40", "Unit name for technology history").uses(&[UnitType::DISPLAY_NAME]),
+        Point::keep(0x10103d9usize, "ff 50 68", "Current unit type is valid").uses(&[UnitType::VALID]),
+        Point::keep(0x101044eusize, "4c 8b 40 60", "Current unit type statistics").uses(&[UnitType::STATS]),
+        Point::keep(0x10104edusize, "4c 8b 40 58", "Current unit type description").uses(&[UnitType::DESCRIPTION]),
         Point::keep(0x2c6a20usize, "0f b6 41 68 c3", "Buildings omitted from technology history").uses(&[HIDDEN]),
         Point::keep(BUILDING_NAME, "40 53 48 83 ec 20 48 8b da 4d 85 c0 74 15 4d 8b", "Building name for a country's culture"),
         Point::keep(BUILDING_DETAILS, "44 88 4c 24 20 44 88 44 24 18 48 89 54 24 10 48", "Construction cost and time for technology unlocks"),
@@ -68,11 +59,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xb72e10usize, "48 8b 81 00 01 00 00 48 63 52 14 80 3c 02 00", "Buildings unlocked by a technology")
             .uses(&[BUILDING_FLAGS, Building::INDEX]),
         Point::keep(0x8b0e0usize, "48 8d 81 c8 00 00 00 c3", "Units unlocked by a technology").uses(&[UNITS]),
-        Point::keep(0x98610usize, "8b 41 14 c3", "Unit group").uses(&[GROUP]),
-        Point::keep(0x9a2d0usize, "8b 81 50 24 00 00 c3", "Country unit group").uses(&[COUNTRY_GROUP]),
-        Point::keep(0x100ea79usize, "3d 65 01 00 00", "Units for all groups").uses(&[UNIVERSAL as usize]),
-        Point::keep(0xcf4d0usize, "48 8d 81 80 00 00 00 c3", "Unit availability trigger").uses(&[TRIGGER]),
-        Point::keep(0x100eaa2usize, "83 78 14 00", "Unit availability trigger count").uses(&[COUNT]),
+        Point::keep(0x98610usize, "8b 41 14 c3", "Unit group").uses(&[UnitType::GROUP]),
+        Point::keep(0x9a2d0usize, "8b 81 50 24 00 00 c3", "Country unit group").uses(&[Country::UNIT_GROUP]),
+        Point::keep(0x100ea79usize, "3d 65 01 00 00", "Units for all groups").uses(&[UnitType::ALL_GROUPS as usize]),
+        Point::keep(0xcf4d0usize, "48 8d 81 80 00 00 00 c3", "Unit availability trigger").uses(&[UnitType::TRIGGER]),
+        Point::keep(0x100eaa2usize, "83 78 14 00", "Unit availability trigger count").uses(&[UnitType::CONDITION_COUNT - UnitType::TRIGGER]),
         Point::keep(0x100eaf9usize, "48 63 47 10", "Unit kind in technology unlocks").uses(&[UnitType::KIND]),
         Point::keep(0x100215fusize, "8d 57 01 48 8b c8", "One-based unit unlock frame"),
     ]
@@ -174,7 +165,7 @@ pub(super) fn abilities(m: &Memory, level: usize, next: bool) -> GResult<Vec<Abi
     Ok(result)
 }
 
-fn unit_text(m: &Memory, unit: UnitType, method: usize) -> GResult<GameText> {
+pub(in crate::domain) fn unit_text(m: &Memory, unit: UnitType, method: usize) -> GResult<GameText> {
     let target = m.vslot(unit.addr(), method)?;
     text(game_string::written(m, |out| m.call(target, &[unit.addr(), out]))?.1)
 }
@@ -190,35 +181,53 @@ pub(super) fn current(m: &Memory, c: Country) -> GResult<Vec<CurrentUnit>> {
     (0..Country::UNIT_KINDS)
         .map(|i| {
             let Some(unit) = c.unit_types().get(m, i)? else { return Ok(CurrentUnit::default()) };
-            if primitive && (3..=5).contains(&i) || m.call(m.vslot(unit.addr(), VALID)?, &[unit.addr()])? as u8 == 0 {
+            if primitive && (3..=5).contains(&i) || m.call(m.vslot(unit.addr(), UnitType::VALID)?, &[unit.addr()])? as u8 == 0 {
                 return Ok(CurrentUnit::default());
             }
-            let name = unit_text(m, unit, UNIT_NAME)?;
-            let main = text([name.as_bytes(), b"\n", unit_text(m, unit, UNIT_STATS)?.as_bytes()].concat())?;
-            Ok(CurrentUnit { name, tooltip: Tip::new(main, unit_text(m, unit, UNIT_DESCRIPTION)?) })
+            let name = unit_text(m, unit, UnitType::DISPLAY_NAME)?;
+            let main = text([name.as_bytes(), b"\n", unit_text(m, unit, UnitType::STATS)?.as_bytes()].concat())?;
+            Ok(CurrentUnit { name, tooltip: Tip::new(main, unit_text(m, unit, UnitType::DESCRIPTION)?) })
         })
         .collect()
 }
 fn allowed(group: i32, country: i32, kind: usize, primitive: bool) -> bool {
-    (group == UNIVERSAL || group == country) && kind < Country::UNIT_KINDS && !(primitive && (3..=5).contains(&kind))
+    (group == UnitType::ALL_GROUPS || group == country) && kind < Country::UNIT_KINDS && !(primitive && (3..=5).contains(&kind))
 }
+fn unit_types(m: &Memory, level: usize) -> GResult<Vec<UnitType>> {
+    Ok(PtrList::<UnitType>::from_addr(level + UNITS).ok_or_else(|| "missing technology unit list".to_string())?.read(m, 4096)?)
+}
+
+impl technology::Category {
+    pub(in crate::domain) fn unit_types(&self, m: &Memory, index: i32) -> GResult<Vec<UnitType>> {
+        if !(0..=self.last).contains(&index) {
+            return Err("invalid technology level".to_owned().into());
+        }
+        let levels = m.ptr(self.address + technology::CATEGORY_LEVELS)?;
+        let level = m.ptr(levels + index as usize * 8)?;
+        if level == 0 {
+            return Err("missing technology definition".to_owned().into());
+        }
+        unit_types(m, level)
+    }
+}
+
 pub(super) fn available_units(m: &Memory, c: Country, actor: Tag, level: usize, primitive: bool) -> GResult<[Vec<GameText>; Country::UNIT_KINDS]> {
     let mut names: [Vec<GameText>; Country::UNIT_KINDS] = std::array::from_fn(|_| Vec::new());
-    let units = PtrList::<UnitType>::from_addr(level + UNITS).ok_or_else(|| "missing technology unit list".to_string())?.read(m, 4096)?;
+    let units = unit_types(m, level)?;
     if units.is_empty() {
         return Ok(names);
     }
-    let country = m.i32(c.addr() + COUNTRY_GROUP)?;
+    let country = c.unit_group(m)?;
     for unit in units {
         let kind = unit.kind(m)? as usize;
-        if !allowed(m.i32(unit.addr() + GROUP)?, country, kind, primitive) {
+        if !allowed(unit.group(m)?, country, kind, primitive) {
             continue;
         }
-        let trigger = unit.addr() + TRIGGER;
-        if m.i32(trigger + COUNT)? > 0 && !crate::conditions::holds(m, trigger, actor, 0)? {
+        let trigger = unit.addr() + UnitType::TRIGGER;
+        if unit.condition_count(m)? > 0 && !crate::conditions::holds(m, trigger, actor, 0)? {
             continue;
         }
-        names[kind].push(unit_text(m, unit, UNIT_NAME)?);
+        names[kind].push(unit_text(m, unit, UnitType::DISPLAY_NAME)?);
     }
     Ok(names)
 }
@@ -243,7 +252,7 @@ pub(super) fn units(m: &Memory, c: Country, actor: Tag, level: usize) -> GResult
 
 #[test]
 fn primitive_countries_still_unlock_transports_and_land_units() {
-    assert!(allowed(UNIVERSAL, 3, 0, true));
+    assert!(allowed(UnitType::ALL_GROUPS, 3, 0, true));
     assert!(!allowed(4, 3, 0, false));
     for kind in 0..7 {
         assert!(allowed(3, 3, kind, false));

@@ -81,7 +81,7 @@ pub(super) fn index(m: &Memory, g: &ideas::Group) -> GResult<i32> {
     Ok(m.i32(g.handle.addr() + ideas::group::INDEX)?)
 }
 
-fn texture(m: &Memory, modifier: usize, index: usize) -> GResult<GameText> {
+pub(in crate::domain) fn texture(m: &Memory, modifier: usize, index: usize) -> GResult<GameText> {
     let first = m.ptr(modifier + ICONS)?;
     if index >= containers::span(first, m.ptr(modifier + ICONS + 8)?, game_string::OBJECT, 256)? {
         return Ok(GameText::empty());
@@ -104,12 +104,12 @@ fn description(m: &Memory, modifier: usize) -> GResult<GameText> {
     text(out)
 }
 
-fn modifier_name(m: &Memory, at: usize) -> GResult<GameText> {
+pub(in crate::domain) fn modifier_name(m: &Memory, at: usize) -> GResult<GameText> {
     let name = m.call(m.vslot(at, MODIFIER_NAME)?, &[at])?;
     text(game_string::read(m, name)?)
 }
 
-pub(super) fn modifier_lines(m: &Memory, at: usize, individual: bool) -> GResult<GameText> {
+pub(in crate::domain) fn modifier_lines(m: &Memory, at: usize, individual: bool) -> GResult<GameText> {
     let method = m.vslot(at, MODIFIER_LINES)?;
     text(game_string::written(m, |out| m.call(method, &[at, out, 0, 0, 0, RouteOptions::NO_TAG as usize, usize::from(individual)]))?.1)
 }

@@ -46,6 +46,29 @@ The command classes were found from their vtables (the command layout of [comman
 - **Recalling** has no reasons function: `CAN_RECALL_MISSIONARY` (`0x34c510`) is the tooltip of a missionary that can be recalled, and the confirm dialog (`0x129d390`, CANCEL_MISSIONARY_DIALOG) posts `cancel=yes`.
 - **Automatic missionaries**: `automate_missionary_command={ country="<tag>" value=yes }` raises the count at the country's `+0x14a0` by one, up to the number of missionaries; with `value` left out it lowers it by one, down to 0 (execute `0x2bf770`, `0x2bf79b` `41 8b 91 a0 14 00 00`). The check `0x2bf9a0` is the same two bounds, without reasons; the tooltip (`AUTOMATIC_MISSIONARY_TOOLTIP`) gives none and no cost. The religion view's raise button is `0xfe8050`, its lower buttons `0xfd9150` and `0xfd9280`.
 
+### Religion view
+
+The province row hover at `0xfdf5b0` compares the first element name with
+`time` (the five bytes at `0x1cbca20`, loaded at `0xfdf693`). Its call to
+`0x354fd0` supplies the viewing country, months output, province, main
+text and a false progress flag. A conversion in progress hides this label.
+The progress icons use the sending country, delayed text and a true flag
+instead. The province name itself has no branch in this dispatcher.
+
+The send button and its caption share the sending check. When enabled,
+the delayed maintenance breakdown includes the yearly base from
+`0x34c890` divided by twelve and any lines from `0x34cae0`. The unity
+tooltip computes the current contribution for the province **owner**
+from the province weight, tolerance factor and the owner's total at
+`+0xee8`. It takes the change from `0x3b47e0` for that same owner, while
+the row refresh at `0xfe04b0` asks for the viewing country's change.
+
+The automatic missionary box in `countryreligionview.gui` is named
+`missionary_icon_list`. The view calls `0xfd9480` when the number of
+entries differs from the automatic count. This function creates one
+`automated_missionary_button_entry` per assignment and calls the box's
+format method at `+0x2c0`.
+
 ## Colonists
 
 - **The send button** (`0xe396f0`, the send envoy window's `send_colonist`) posts `send_colonist={ country="<tag>" location=<id> }` with `expulsion_province=0` and `settlement_growth_construction=no` (`0xe39872`–`0xe3988d`); its other variant (`0xe39910`) expels a minority and names the province. **Cancel** (`0xe39b40`) posts `cancel_colonist={ country location }`, first asking CONFIRM_ABANDON_COLONY unless the colonist's `+0xe0` answers so (not worked out).

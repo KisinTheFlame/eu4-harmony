@@ -19,12 +19,18 @@ pub use naval_doctrines::points as naval_doctrines_points;
 pub use piety::points as piety_points;
 pub use policies::points as policies_points;
 pub use stability::points as stability_points;
+pub mod aspects;
 mod conversion;
 mod council;
 pub mod decisions;
 pub mod denominations;
 pub mod faith;
+mod faith_stats;
+mod scales;
+pub use scales::{Gauge, Kind as GaugeKind};
 mod forces;
+mod forts;
+pub use forts::Forts;
 pub mod leaders;
 pub mod missionaries;
 pub mod missions;
@@ -32,12 +38,17 @@ pub mod naval_doctrines;
 pub mod piety;
 pub mod policies;
 mod recruitment;
+pub use recruitment::{UnitPicker, UnitRow};
 mod rites;
 pub mod stability;
 pub use rites::{Options, Rite};
 mod disasters;
 pub mod expansion;
+mod rebels;
+mod tooltip;
 mod tree;
+pub use super::Tip;
+use tooltip::{effect_lines, trim};
 pub use tree::{Cell, Mission, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,6 +70,7 @@ pub enum Query {
     Missions(MissionTarget),
     Decisions,
     Stability,
+    StabilityWithSubjects,
     Military,
 }
 impl Query {
@@ -116,34 +128,95 @@ pub struct Category {
     pub free: usize,
     pub capacity: GameText,
     pub cost: GameText,
+    pub count: GameText,
+    pub capacity_tip: Tip,
+    pub cost_tip: Tip,
+    pub count_tip: Tip,
     pub active: Box<[Entry]>,
     pub available: Box<[Entry]>,
 }
+impl Category {
+    fn bytes(&self) -> usize {
+        self.capacity.byte_len()
+            + self.cost.byte_len()
+            + self.count.byte_len()
+            + self.capacity_tip.bytes()
+            + self.cost_tip.bytes()
+            + self.count_tip.bytes()
+            + entries(&self.active)
+            + entries(&self.available)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decisions {
-    pub policies: [Category; 3],
-    pub decisions: Box<[Entry]>,
-    pub notices: Box<[Choice]>,
+    pub policies: Box<[Category; 3]>,
+    pub modifiers: Box<[Entry]>,
+    pub decisions: Box<[decisions::Row]>,
+    pub vacant: Tip,
+    pub vacant_free: Tip,
+    pub no_policy: GameText,
+}
+impl Decisions {
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.policies)
+            + self.policies.iter().map(Category::bytes).sum::<usize>()
+            + std::mem::size_of_val(&*self.decisions)
+            + self.decisions.iter().map(decisions::Row::bytes).sum::<usize>()
+            + self.vacant.bytes()
+            + self.vacant_free.bytes()
+            + self.no_policy.byte_len()
+            + entries(&self.modifiers)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversion {
-    pub row: Entry,
+    pub id: u64,
+    pub months: i32,
+    pub upkeep: i32,
+    pub unity_change: i32,
+    pub name: GameText,
+    pub religion: Tip,
+    pub frame: i32,
+    pub unity: GameText,
+    pub unity_tip: Tip,
+    pub time: GameText,
+    pub time_tip: Tip,
+    pub caption: GameText,
+    pub send: Choice,
     pub progress: Option<i32>,
+    pub progress_tip: Tip,
+}
+
+impl Conversion {
+    fn bytes(&self) -> usize {
+        self.name.byte_len()
+            + self.religion.bytes()
+            + self.unity.byte_len()
+            + self.unity_tip.bytes()
+            + self.time.byte_len()
+            + self.time_tip.bytes()
+            + self.caption.byte_len()
+            + self.send.bytes()
+            + self.progress_tip.bytes()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Religion {
+    pub header: Box<faith_stats::Header>,
     pub faith: GameText,
+    pub church: Option<Box<aspects::Church>>,
     pub options: Box<[Options]>,
     pub icon: i32,
     pub unity: GameText,
     pub strength: GameText,
     pub tolerance: [GameText; 3],
-    pub defender: Option<Tag>,
-    pub claim: Choice,
+    pub defender: faith::Defender,
     pub influence: Option<GameText>,
+    pub gauge: Option<Box<Gauge>>,
     pub piety: Option<[Choice; 2]>,
+    pub automatic: missionaries::Automatic,
     pub provinces: Box<[Conversion]>,
 }
 
@@ -152,33 +225,38 @@ pub struct Faction {
     pub id: u64,
     pub name: GameText,
     pub progress: GameText,
+    pub details: rebels::Details,
     pub actions: Box<[Entry]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stability {
+    pub stats: Box<expansion::Statistics>,
     pub stability: GameText,
     pub exhaustion: GameText,
     pub capacity: GameText,
     pub capacity_frame: i32,
-    pub stability_frame: i32,
+    pub step: i32,
     pub efficiency: GameText,
     pub overextension: GameText,
     pub range: GameText,
-    pub colonists: GameText,
     pub growth: GameText,
     pub unrest: GameText,
     pub boost: Choice,
     pub reduce: Choice,
     pub native: [Choice; 3],
+    pub manage: Tip,
+    pub show_subjects: Tip,
     pub rebels: Box<[Faction]>,
-    pub disasters: Box<[Entry]>,
-    pub provinces: Box<[Entry]>,
+    pub disasters: Box<[disasters::Disaster]>,
+    pub provinces: Box<[expansion::Core]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Military {
-    pub units: [GameText; 7],
+    pub has_drilling: bool,
+    pub unit_headers: [Tip; 4],
+    pub overview: forces::overview::Overview,
     pub land_morale: GameText,
     pub naval_morale: GameText,
     pub army_tradition: GameText,
@@ -190,17 +268,18 @@ pub struct Military {
     pub width: GameText,
     pub defense: GameText,
     pub siege: GameText,
-    pub professionalism: GameText,
+    pub stats: forces::stats::MilitaryTips,
     pub professionalism_frame: i32,
     pub slackening: bool,
     pub slacken: Choice,
-    pub forts: [Choice; 2],
+    pub forts: Forts,
     pub recruit: [Choice; 4],
-    pub upkeep: [Choice; 2],
+    pub upkeep: [forces::stats::LeaderPool; 2],
     pub royal: [Choice; 3],
-    pub available: [Box<[Entry]>; 3],
-    pub leaders: Box<[Entry]>,
-    pub doctrines: Box<[Entry]>,
+    pub available: [UnitPicker; 3],
+    pub leaders: Box<[leaders::Row]>,
+    pub leader_headers: [Tip; 4],
+    pub doctrines: naval_doctrines::Chooser,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,35 +305,39 @@ impl Snapshot {
             Self::Empty => 0,
             Self::Religion(r) => {
                 std::mem::size_of_val(&*r.options)
-                    + r.options.iter().map(|o| entries(&o.items)).sum::<usize>()
+                    + r.church.as_deref().map_or(0, aspects::Church::bytes)
+                    + r.options.iter().map(Options::bytes).sum::<usize>()
                     + labels(&[&r.faith, &r.unity, &r.strength])
                     + r.tolerance.iter().map(GameText::byte_len).sum::<usize>()
-                    + r.claim.bytes()
+                    + r.header.bytes()
+                    + r.gauge.as_deref().map_or(0, Gauge::bytes)
+                    + r.defender.bytes()
                     + r.influence.as_ref().map_or(0, GameText::byte_len)
                     + r.piety.as_ref().map_or(0, |p| choices(p))
                     + std::mem::size_of_val(&*r.provinces)
-                    + r.provinces.iter().map(|p| p.row.bytes()).sum::<usize>()
+                    + r.automatic.bytes()
+                    + r.provinces.iter().map(Conversion::bytes).sum::<usize>()
             }
             Self::Missions(t) => t.bytes(),
-            Self::Decisions(d) => {
-                std::mem::size_of_val(&*d.notices)
-                    + choices(&d.notices)
-                    + entries(&d.decisions)
-                    + d.policies.iter().map(|c| c.capacity.byte_len() + c.cost.byte_len() + entries(&c.active) + entries(&c.available)).sum::<usize>()
-            }
+            Self::Decisions(d) => d.bytes(),
             Self::Stability(s) => {
-                labels(&[&s.stability, &s.exhaustion, &s.capacity, &s.efficiency, &s.overextension, &s.range, &s.colonists, &s.growth, &s.unrest])
+                labels(&[&s.stability, &s.exhaustion, &s.capacity, &s.efficiency, &s.overextension, &s.range, &s.growth, &s.unrest])
                     + s.boost.bytes()
                     + s.reduce.bytes()
                     + choices(&s.native)
-                    + entries(&s.disasters)
+                    + s.manage.bytes()
+                    + s.show_subjects.bytes()
+                    + s.stats.bytes()
+                    + std::mem::size_of_val(&*s.disasters)
+                    + s.disasters.iter().map(disasters::Disaster::bytes).sum::<usize>()
                     + std::mem::size_of_val(&*s.rebels)
-                    + s.rebels.iter().map(|f| f.name.byte_len() + f.progress.byte_len() + entries(&f.actions)).sum::<usize>()
-                    + entries(&s.provinces)
+                    + s.rebels.iter().map(|f| f.name.byte_len() + f.progress.byte_len() + f.details.bytes() + entries(&f.actions)).sum::<usize>()
+                    + std::mem::size_of_val(&*s.provinces)
+                    + s.provinces.iter().map(expansion::Core::bytes).sum::<usize>()
             }
             Self::Military(s) => {
                 std::mem::size_of::<Military>()
-                    + s.units.iter().map(GameText::byte_len).sum::<usize>()
+                    + s.overview.bytes()
                     + labels(&[
                         &s.land_morale,
                         &s.naval_morale,
@@ -267,16 +350,20 @@ impl Snapshot {
                         &s.width,
                         &s.defense,
                         &s.siege,
-                        &s.professionalism,
                     ])
+                    + s.stats.bytes()
                     + s.slacken.bytes()
-                    + choices(&s.forts)
+                    + s.forts.bytes()
                     + choices(&s.recruit)
-                    + choices(&s.upkeep)
+                    + s.upkeep.iter().map(|pool| pool.title.byte_len() + pool.tip.bytes()).sum::<usize>()
                     + choices(&s.royal)
-                    + s.available.iter().map(|list| entries(list)).sum::<usize>()
-                    + entries(&s.leaders)
-                    + entries(&s.doctrines)
+                    + s.available.iter().map(UnitPicker::bytes).sum::<usize>()
+                    + std::mem::size_of_val(&*s.leaders)
+                    + s.leaders.iter().map(leaders::Row::bytes).sum::<usize>()
+                    + s.unit_headers.iter().map(Tip::bytes).sum::<usize>()
+                    + s.leader_headers.iter().map(Tip::bytes).sum::<usize>()
+                    + s.doctrines.tip.bytes()
+                    + entries(&s.doctrines.rows)
             }
         }
     }
@@ -285,10 +372,17 @@ impl Snapshot {
 pub fn points() -> Vec<Point> {
     [
         tree::points(),
+        rebels::points(),
+        tooltip::points(),
+        aspects::points(),
         council::points(),
         forces::points(),
+        forts::points(),
         recruitment::points(),
+        recruitment::generals::points(),
         conversion::points(),
+        faith_stats::points(),
+        scales::points(),
         rites::points(),
         expansion::points(),
         disasters::points(),
@@ -310,6 +404,13 @@ fn percent(milli: i32) -> GResult<GameText> {
 fn localized(m: &Memory, key: &str) -> GResult<GameText> {
     let key = CString::new(key).map_err(|e| e.to_string())?;
     text(game_string::localized(m, key.as_ptr() as usize)?)
+}
+fn balance(m: &Memory, value: i32, precision: usize) -> GResult<GameText> {
+    text(game_string::written(m, |out| super::mechanics::SIGNED_BALANCE.call(m, [out, &raw const value as usize, precision, 1, 0]))?.1)
+}
+fn subject_kind(m: &Memory, c: crate::Country) -> GResult<Option<eu4_harmony_core_native::objects::SubjectType>> {
+    use eu4_harmony_core_native::objects::{campaign::functions::SUBJECT_TYPE, SubjectType};
+    Ok(SubjectType::from_addr(SUBJECT_TYPE.call(m, [c.addr()])?))
 }
 fn province_name(m: &Memory, p: crate::Province) -> GResult<GameText> {
     match p.geometry(m)? {
@@ -333,7 +434,7 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
         Query::Missions(target) => Snapshot::Missions(tree::capture(m, &ctx, target.tag())?),
         Query::Decisions => Snapshot::Decisions(council::capture(m, &ctx)?),
         Query::Religion | Query::ReligionWithSubjects => Snapshot::Religion(conversion::capture(m, &ctx, *query == Query::ReligionWithSubjects)?),
-        Query::Stability => Snapshot::Stability(expansion::capture(m, &ctx)?),
+        Query::Stability | Query::StabilityWithSubjects => Snapshot::Stability(expansion::capture(m, &ctx, *query == Query::StabilityWithSubjects)?),
         Query::Military => Snapshot::Military(Box::new(forces::capture(m, &ctx)?)),
     })
 }
@@ -359,6 +460,7 @@ mod tests {
             Query::Religion,
             Query::ReligionWithSubjects,
             Query::Stability,
+            Query::StabilityWithSubjects,
             Query::Decisions,
             Query::Missions(MissionTarget::new(Tag(3))),
         ] {
@@ -381,12 +483,35 @@ mod tests {
         policies[2].cost = number(10).unwrap();
         policies[1].active = Box::new([row.clone()]);
         policies[0].available = Box::new([row.clone()]);
-        let s = Snapshot::Decisions(Decisions { policies, decisions: Box::new([row]), notices: Box::default() });
-        assert_eq!(s.variable_bytes(), 3 * (size_of::<Entry>() + size_of::<GameText>() + 3 + 2 + 1 + 6) + 2);
+        policies[1].count_tip = Tip::new(number(12).unwrap(), number(34).unwrap());
+        let decision = decisions::Row { select: row.choice.clone(), title: number(42).unwrap(), info: Tip::from(number(123).unwrap()), ..Default::default() };
+        let s = Snapshot::Decisions(Decisions {
+            policies: Box::new(policies),
+            modifiers: Box::new([row]),
+            decisions: Box::new([decision]),
+            vacant: Tip::default(),
+            vacant_free: Tip::from(number(9).unwrap()),
+            no_policy: GameText::empty(),
+        });
+        assert_eq!(
+            s.variable_bytes(),
+            size_of::<[Category; 3]>()
+                + 3 * (size_of::<Entry>() + size_of::<GameText>() + 3 + 2 + 1 + 6)
+                + 2
+                + 4
+                + size_of::<decisions::Row>()
+                + 2
+                + 1
+                + 6
+                + 2
+                + 3
+                + 1
+        );
     }
 
     #[test]
-    fn mission_snapshot_counts_arrows_countries_and_order_text() {
+    fn mission_publication_counts_arrows_countries_tooltips_and_order_text() {
+        use tree::MissionCountry;
         let choice = Choice::new(number(7).unwrap(), number(123).unwrap(), Some("complete".into())).unwrap();
         let node = Mission {
             key: number(12).unwrap(),
@@ -396,11 +521,21 @@ mod tests {
             eligible: true,
             unlocked: true,
             highlight: false,
-            choice,
+            title: number(56).unwrap(),
+            overview: choice,
+            conditions: Tip::from(number(78).unwrap()),
+            rewards: Tip::from(number(90).unwrap()),
+            country: Some(Tip::from(number(12).unwrap())),
             requirements: Box::new([Cell::default()]),
         };
-        let s = Snapshot::Missions(Tree { target: Tag(1), countries: Box::new([Tag(1), Tag(2)]), nodes: Box::new([node]) });
-        assert_eq!(s.variable_bytes(), size_of::<Mission>() + 2 * size_of::<Tag>() + size_of::<Cell>() + 16);
+        let countries = [Tag(1), Tag(2)].map(|tag| MissionCountry { tag, tip: Tip { main: number(3).unwrap(), delayed: number(456).unwrap() } });
+        let s = Snapshot::Missions(Tree {
+            target: Tag(1),
+            countries: Box::new(countries),
+            nodes: Box::new([node]),
+            empty_cells: Box::new([Cell { column: 1, row: 0 }]),
+        });
+        assert_eq!(s.variable_bytes(), size_of::<Mission>() + 2 * size_of::<MissionCountry>() + 2 * size_of::<Cell>() + 32);
     }
 
     #[test]

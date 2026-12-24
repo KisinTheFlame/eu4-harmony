@@ -1,5 +1,8 @@
 use super::*;
-use eu4_harmony_core_native::containers;
+use crate::domain::dialogs::hover::topbar::with_tooltip_aggregate;
+use eu4_harmony_core_native::{containers, points::GameFunction};
+const DESCRIPTION: GameFunction<2> = GameFunction::at(0x47a9a0);
+const TIMELINE: GameFunction<4> = GameFunction::at(0x47b570);
 const DATABASE: usize = 0x242bb10;
 const ORDER: usize = 0x10;
 const KEY: usize = 0x18;
@@ -11,6 +14,8 @@ const INDEX: usize = 0x10;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(DESCRIPTION, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "Disaster conditions and effects"),
+        Point::keep(TIMELINE, "48 89 5c 24 18 4c 89 4c 24 20 55 56 57 41 54 41", "Disaster progress and projected date"),
         Point::keep(0x47cf2a, "48 8b 05 df eb fa 01 48 85 c0", "Disaster database").uses(&[DATABASE]),
         Point::keep(0xf86d96, "e8 85 61 4f ff 4c 8b 78 10 48 8b 40 18", "Ordered disaster definitions").uses(&[ORDER]),
         Point::keep(0xf86db9, "49 8b 3f 48 8b 5f 40 48 63 47 4c", "Disaster potential triggers").uses(&[CONDITIONS]),
@@ -23,7 +28,22 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Entry]>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disaster {
+    pub id: u64,
+    pub frame: i32,
+    pub sprite: GameText,
+    pub icon: Tip,
+    pub progress: Tip,
+}
+
+impl Disaster {
+    pub(super) fn bytes(&self) -> usize {
+        self.sprite.byte_len() + self.icon.bytes() + self.progress.bytes()
+    }
+}
+
+pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Disaster]>> {
     let db = m.ptr(m.at(DATABASE))?;
     if db == 0 {
         return Ok(Box::default());
@@ -43,16 +63,34 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Entry]>> {
         }
         let id = containers::bounded(m.i32(at + INDEX)?, containers::MOST)?;
         let key = game_string::key(m, at + KEY)?;
-        let value = (m.i32(progress + id * 4)? / 1000).clamp(0, 100);
+        let amount = m.i32(progress + id * 4)?;
         let frame = if running {
             -2
         } else if m.u8(visible + id)? == 0 {
             -3
         } else {
-            value
+            (amount / 1000).clamp(0, 100)
         };
-        let choice = Choice::new(localized(m, &key)?, number(format!("{value}%"))?, None)?;
-        rows.push(Entry { id: id as u64, frame, choice, values: Box::new([number(format!("GFX_disaster_{key}"))?]) });
+        let heading = [b"\xa7Y".as_slice(), localized(m, &key)?.as_bytes(), b"\xa7!\n\n"].concat();
+        let describe = |timeline: bool| -> GResult<Tip> {
+            let (main, delayed) = with_tooltip_aggregate(m, |out| {
+                game_string::append_checked(m, out, &heading)?;
+                if timeline {
+                    TIMELINE.call(m, [at, (&raw const amount) as usize, (&raw const ctx.date) as usize, out])?;
+                } else {
+                    DESCRIPTION.call(m, [at, out])?;
+                }
+                Ok(())
+            })?;
+            Ok(Tip { main: trim(m, &main)?, delayed: trim(m, &delayed)? })
+        };
+        rows.push(Disaster {
+            id: id as u64,
+            frame,
+            sprite: number(format!("GFX_disaster_{key}"))?,
+            icon: describe(false)?,
+            progress: if frame >= 0 { describe(true)? } else { Tip::default() },
+        });
     }
     Ok(rows.into_boxed_slice())
 }

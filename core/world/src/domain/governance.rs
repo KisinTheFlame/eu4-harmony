@@ -88,6 +88,7 @@ pub use focus::points as focus_points;
 pub use mechanics::points as mechanics_points;
 pub use reforms::points as reforms_points;
 mod advisor_tips;
+pub(super) use advisor_tips::texture as modifier_texture;
 mod court;
 mod royal;
 pub use court::{Advisor, AdvisorModifier, Court, Person, RoyalAction, Seat, Succession};

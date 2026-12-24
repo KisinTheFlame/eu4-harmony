@@ -1,9 +1,8 @@
 use super::*;
 use eu4_harmony_core_native::points::GameFunction;
 
-pub(super) const FAITH_FRAME: usize = 0x570;
+use eu4_harmony_core_native::objects::Religion;
 const UNITY_SUM: usize = 0xee4;
-const UNITY_WEIGHT: usize = 0xee8;
 static WEIGHT: CheckedCall<2> = CheckedCall::direct(0x93fc1b, "e8 50 91 0e 00", "Province weight in religious unity");
 static FACTOR: CheckedCall<4> = CheckedCall::direct(0x93fc4d, "e8 1e 0e 9c ff", "Contribution of provincial tolerance to religious unity");
 static MODIFIER: GameFunction<3> = GameFunction::at(0x11eb830);
@@ -26,9 +25,9 @@ pub(super) fn points() -> Vec<Point> {
         STYLE.point(),
         WEIGHT.point(),
         FACTOR.point(),
-        Point::keep(0x1198518, "41 8b 86 70 05 00 00", "Religion icon frame").uses(&[FAITH_FRAME]),
+        Point::keep(0x1198518, "41 8b 86 70 05 00 00", "Religion icon frame").uses(&[Religion::ICON]),
         Point::keep(0x93fc70, "01 95 e4 0e 00 00", "Weighted religious unity").uses(&[UNITY_SUM]),
-        Point::keep(0x93fc83, "8b 8d e8 0e 00 00", "Total weight in religious unity").uses(&[UNITY_WEIGHT]),
+        Point::keep(0x93fc83, "8b 8d e8 0e 00 00", "Total weight in religious unity").uses(&[Country::UNITY_WEIGHT]),
         Point::keep(0x93fbf8, "83 bb f8 03 00 00 00 7e 09 f6 83 58 09 00 00 10 74 6c f6 83 58 09 00 00 04", "Province exclusions for religious unity")
             .uses(&[Province::COLONY_SIZE, Province::HIDDEN]),
         MOD_HELP.point(),
@@ -37,7 +36,7 @@ pub(super) fn points() -> Vec<Point> {
         CULTURE_TIME.point(),
         PROGRESS.point(),
         Point::keep(0x11ee302, "48 8b 88 58 04 00 00 8b 51 78", "Trade good frame on development row").uses(&[Province::TRADE_GOOD, 0x78]),
-        Point::keep(0x12062ab, "48 8b 91 48 04 00 00 48 81 c2 b0 00 00 00", "Missionary row religion name").uses(&[Province::RELIGION, 0xb0]),
+        Point::keep(0x12062ab, "48 8b 91 48 04 00 00 48 81 c2 b0 00 00 00", "Missionary row religion name").uses(&[Province::RELIGION, Religion::NAME]),
         EXTENSION.point(),
         COUNTS.point(),
     ];
@@ -103,7 +102,7 @@ fn unity(m: &Memory, c: Country, p: Province) -> GResult<i32> {
     let mut factor = 0i32;
     WEIGHT.target().call(m, [p.addr(), std::ptr::from_mut(&mut weight) as usize])?;
     FACTOR.target().call(m, [c.addr(), std::ptr::from_mut(&mut factor) as usize, p.addr(), religion.addr()])?;
-    Ok(unity_change(m.i32(c.addr() + UNITY_SUM)?, m.i32(c.addr() + UNITY_WEIGHT)?, weight, factor))
+    Ok(unity_change(m.i32(c.addr() + UNITY_SUM)?, c.unity_weight(m)?, weight, factor))
 }
 pub(super) fn province(m: &Memory, c: Country, local: Country, p: Province, action: &Action, choice: &mut Choice) -> GResult<()> {
     match action {

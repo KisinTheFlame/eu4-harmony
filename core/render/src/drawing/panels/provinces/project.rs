@@ -14,8 +14,8 @@ use eu4_harmony_core_world::{domain::CheckedCall, economy::GameText};
 use std::ffi::CStr;
 use Field::*;
 
-const SET_REBEL_FLAG: usize = 0x130;
-const SHOW_REBEL_FLAG: usize = 0x300;
+pub(in crate::drawing::panels) const SET_REBEL_FLAG: usize = 0x130;
+pub(in crate::drawing::panels) const SHOW_REBEL_FLAG: usize = 0x300;
 const SET_PROGRESS: usize = 0xa8;
 const ROW_CAPTION: usize = 0x290;
 const SET_EDITOR_TEXT: usize = 0x80;

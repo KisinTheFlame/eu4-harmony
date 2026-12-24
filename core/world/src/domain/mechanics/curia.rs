@@ -7,7 +7,11 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::{
     containers,
-    objects::{campaign::functions::PAPACY_CURIA as CURIA, Religion},
+    objects::{
+        campaign::functions::PAPACY_CURIA as CURIA,
+        country::{Curia, StaticModifiers},
+        ModifierSet, Religion,
+    },
 };
 use eu4_harmony_core_native::{game_string, objects::map};
 
@@ -29,9 +33,12 @@ pub const ACTION_TREASURY_COST: GameFunction<3> = GameFunction::at(0xa80a50);
 /// The curia: whether it is active, a byte, which the papal action
 /// command's check asks; its treasury, i32 thousandths of a ducat; the
 /// golden bull enacted, a pointer, null for none.
-pub const CURIA_ACTIVE: usize = 0x20;
-pub const CURIA_TREASURY: usize = 0x100;
-pub const CURIA_BULL: usize = 0xf8;
+pub const CURIA_ACTIVE: usize = Curia::ACTIVE;
+pub const CURIA_TREASURY: usize = Curia::TREASURY;
+pub const CURIA_BULL: usize = Curia::BULL;
+pub(in crate::domain) const DESIRE: usize = Curia::DESIRE;
+pub(in crate::domain) const CONTROLLER_MODIFIER: usize = StaticModifiers::CONTROLLER_MODIFIER;
+pub(in crate::domain) const HAS_BENEFITS: usize = ModifierSet::HAS_BENEFITS;
 /// `(curia, tag, text) -> bool`: whether the country may call the
 /// ecumenical council, buy indulgence or invest papal influence in the
 /// curia now, writing the papacy view's lines into the `std::string` text

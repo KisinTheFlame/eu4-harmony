@@ -387,6 +387,8 @@ native_object! {
 }
 
 impl GuiWindow {
+    /// Virtual method that writes the window dimensions in GUI units.
+    pub const GET_SIZE: usize = 0x158;
     /// Offset of `subwindows` vector end pointer (`Self::SUBWINDOWS + 8`).
     pub const SUBWINDOWS_END: usize = Self::SUBWINDOWS + 8;
     /// Sentinel head pointer of the extra button hash-list on [`classes::DERIVED_WINDOW`] (`0x10a14d0`).
@@ -460,6 +462,8 @@ native_object! {
 }
 
 impl GuiListBox {
+    /// Move the list using its packed position relative to the parent.
+    pub const SET_POSITION: usize = 0x90;
     pub const INDEX_CLASS: usize = 0x1d90318;
     pub const LAYOUT: usize = 0xd8;
     /// Vtable RVA of the embedded visual element interface at [`Self::ELEMENT`].
@@ -928,6 +932,9 @@ pub mod functions {
     pub const SPRITE_TYPE_UNLOAD: usize = 0x156d730;
 }
 
+/// Native color shared by the timeline and decision banner setter.
+pub const VTABLE_COLOR: usize = 0x1c48ca0;
+
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
     vec![
@@ -974,6 +981,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x115c58c, "48 8b b8 60 02 00 00", "Attach overlapping element").uses(&[overlapping::ADD]),
         Point::keep(0x163d7b4, "48 8b 81 f0 00 00 00 48 81 c1 f0 00 00 00 ff 50 58 48 8b 18", "Overlapping entry signal").uses(&[overlapping::ENTRIES]),
         Point::keep(0x163d801, "48 8b 43 10", "Next overlapping entry").uses(&[overlapping::NEXT]),
+        Point::method(classes::OVERLAPPING_BOX, GuiElement::SHOW, 0x163cf20, "Show overlapping elements and their rows"),
+        Point::method(classes::OVERLAPPING_BOX, GuiElement::HIDE, 0x163cf90, "Hide overlapping elements and their rows"),
         Point::method(classes::OVERLAPPING_BOX, overlapping::FORMAT, 0x163d060, "Position overlapping elements"),
         Point::method(classes::OVERLAPPING_BOX, overlapping::ADD, 0x163d9e0, "Add a window holder"),
         Point::method(classes::OVERLAPPING_BOX, overlapping::CLEAR, 0x163d790, "Delete overlapping window holders"),

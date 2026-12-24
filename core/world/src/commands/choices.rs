@@ -241,7 +241,7 @@ impl<'m> NativeCommand<'m> {
     }
 }
 
-fn restore_cursors(m: &Memory, scope: usize, seed: DecisionSeed) -> GResult<()> {
+pub(crate) fn restore_cursors(m: &Memory, scope: usize, seed: DecisionSeed) -> GResult<()> {
     for offset in [FIRST_CURSOR, SECOND_CURSOR] {
         m.write(scope + offset, &seed.0.to_le_bytes())?;
     }

@@ -131,7 +131,7 @@ pub(crate) const FORMAT_MODIFIER_BREAKDOWN: GameFunction<6> = GameFunction::at(0
 pub const LAND_MAINTENANCE: usize = 0xe0c;
 pub const NAVAL_MAINTENANCE: usize = 0xe10;
 pub const COLONIAL_MAINTENANCE: usize = 0xe14;
-pub const MISSIONARY_MAINTENANCE: usize = 0xedc;
+pub const MISSIONARY_MAINTENANCE: usize = Country::MISSIONARY_MAINTENANCE;
 
 /// Frame-inside-a-day flag on `CWorld` (`world + 0x1e18`), paired with
 /// `page + 0x5f6` to skip re-entrant economy refreshes (`0xeb42ae`, `0xeb7d05`).

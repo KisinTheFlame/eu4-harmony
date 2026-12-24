@@ -114,6 +114,11 @@ pub fn points() -> Vec<Point> {
 #[repr(C, align(16))]
 pub struct Spending([u8; ROOM]);
 
+pub(crate) struct SpendingCost {
+    pub points: i32,
+    pub modifiers: Vec<u8>,
+}
+
 impl Spending {
     /// A spending of `kind` in `skill` points, `data` its first value, as
     /// the game's buttons build one.
@@ -160,6 +165,20 @@ impl Spending {
     /// What it costs `player` now, in whole points, as the panel shows it.
     pub fn cost(&mut self, m: &Memory, player: Tag) -> GResult<i32> {
         Ok(COST.call(m, [self.at(), player.0 as usize, 0, 0])? as i32)
+    }
+
+    /// Ask for the same modifier lines that accompany this cost in the interface.
+    pub(crate) fn cost_breakdown(&mut self, m: &Memory, player: Tag) -> GResult<SpendingCost> {
+        let (points, modifiers) = game_string::written(m, |out| COST.call(m, [self.at(), player.0 as usize, out, 0]))?;
+        Ok(SpendingCost { points: points as i32, modifiers })
+    }
+
+    /// Coring displays the additional modifiers separately from the base calculation.
+    pub(crate) fn core_cost(&mut self, m: &Memory, player: Tag, further: &mut Vec<u8>) -> GResult<SpendingCost> {
+        let ((points, modifiers), extra) =
+            game_string::written(m, |extra| game_string::written(m, |out| COST.call(m, [self.at(), player.0 as usize, out, extra])))?;
+        *further = extra;
+        Ok(SpendingCost { points: points as i32, modifiers })
     }
 
     /// Whether the spend_power command's check lets `player` spend it now.

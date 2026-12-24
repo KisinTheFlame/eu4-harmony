@@ -113,12 +113,16 @@ impl MissionCancelPrompt {
     }
 }
 
-pub fn current_mission(m: &Memory, army: Unit) -> GResult<Option<ArmyMissionKind>> {
+pub(crate) fn task_kind(m: &Memory, army: Unit) -> GResult<Option<i32>> {
     let task = army.task(m)?;
     if task == 0 {
         return Ok(None);
     }
-    Ok(match m.call(m.vslot(task, TASK_KIND)?, &[task])? as i32 {
+    Ok(Some(m.call(m.vslot(task, TASK_KIND)?, &[task])? as i32))
+}
+
+pub fn current_mission(m: &Memory, army: Unit) -> GResult<Option<ArmyMissionKind>> {
+    Ok(match task_kind(m, army)?.unwrap_or_default() {
         0xf => Some(ArmyMissionKind::Drilling),
         0xd => Some(ArmyMissionKind::RebelHunt),
         0xe => Some(ArmyMissionKind::CarpetSiege),
@@ -128,12 +132,18 @@ pub fn current_mission(m: &Memory, army: Unit) -> GResult<Option<ArmyMissionKind
 
 // The game grows this CArray on its own heap, including on partial failure.
 #[repr(C)]
-struct ArmyArray<'m> {
+pub(crate) struct ArmyArray<'m> {
     vtable: usize,
     data: usize,
     capacity: i32,
     len: i32,
     memory: &'m Memory,
+}
+
+impl<'m> ArmyArray<'m> {
+    pub(crate) fn new(m: &'m Memory) -> Self {
+        Self { vtable: m.at(ARMY_ARRAY), data: 0, capacity: 0, len: 0, memory: m }
+    }
 }
 
 impl Drop for ArmyArray<'_> {
@@ -181,7 +191,7 @@ pub(super) fn confirmation(m: &Memory, unit: Unit, id: MapUnitId) -> GResult<Opt
         return Ok(Some(Cancellation { kind, armies: Box::new([id]) }));
     }
     let Some(location) = unit.location(m)? else { return Ok(None) };
-    let mut array = ArmyArray { vtable: m.at(ARMY_ARRAY), data: 0, capacity: 0, len: 0, memory: m };
+    let mut array = ArmyArray::new(m);
     let header = std::ptr::from_mut(&mut array) as usize;
     if LOAD.call(m, [location.addr(), unit.addr(), header])? & 255 == 0 || array.len == 0 {
         return Ok(None);

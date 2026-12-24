@@ -107,7 +107,7 @@ pub struct ManagedRow<K> {
     entry: GuiListEntry,
 }
 
-/// One live control and one windowType template. Retire it before its
+/// One live control. Each key keeps its windowType while it lives. Retire it before its
 /// owner destroys the native list, including on world reset.
 pub struct ManagedList<K> {
     list: GuiListBox,
@@ -155,6 +155,19 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
     }
 
     pub fn update(&mut self, pass: &WidgetPass, manager: GuiManager, template: &[u8], keys: &[K]) -> Result<&[ManagedRow<K>]> {
+        self.update_with_template(pass, manager, keys, |_| template, |_, _| Ok(()))
+    }
+
+    /// Choose a template and initialize artwork only for newly built entries.
+    /// Both functions receive the index in the current display order.
+    pub fn update_with_template<'a>(
+        &mut self,
+        pass: &WidgetPass,
+        manager: GuiManager,
+        keys: &[K],
+        template: impl Fn(usize) -> &'a [u8],
+        initialize: impl Fn(usize, usize) -> Result<()>,
+    ) -> Result<&[ManagedRow<K>]> {
         pass.check()?;
         let m = pass.m;
         let list = self.list.addr();
@@ -173,11 +186,12 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
             self.owned = true;
         }
         let mut detached = Detached { m, rows: self.rows.drain(..).map(|row| (row.key, row)).collect() };
-        for &key in keys {
+        for (index, &key) in keys.iter().enumerate() {
             pass.check()?;
             if let std::collections::hash_map::Entry::Vacant(slot) = detached.rows.entry(key) {
-                let NewRow { entry, root } = create(pass, manager.addr(), template)?;
+                let NewRow { entry, root } = create(pass, manager.addr(), template(index))?;
                 slot.insert(ManagedRow { key, root, lifetime: world_executor().next_binding_lifetime(), entry });
+                initialize(index, root.addr())?;
             }
             pass.check()?;
             let row = &detached.rows[&key];

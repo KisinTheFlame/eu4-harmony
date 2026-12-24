@@ -37,8 +37,7 @@ const INSTITUTIONS: usize = 0xc68;
 const OBJECTIVES: usize = 0xb0;
 const OBJECTIVE_KEY: usize = 0xf0;
 const PROGRESS: usize = 0x60;
-const CONTROLLER: usize = 0x24;
-const DESIRE: usize = 0xe4;
+const CONTROLLER: usize = eu4_harmony_core_native::objects::country::Curia::CONTROLLER;
 const NATIVE_STATE: usize = 0x9a78;
 const FEDERATION: usize = 0x48;
 const AGE_MONTHS: usize = 0x233e554;
@@ -62,8 +61,7 @@ const FED_MEMBERS: usize = 0x28;
 const LEADER: usize = 0x20;
 const COHESION: usize = 0x40;
 const UNIFIED: usize = 0x9a80;
-const CARDINALS: usize = 0x48;
-const CARDINAL_PROVINCE: usize = 0x20;
+use eu4_harmony_core_native::objects::country::{Cardinal, Curia};
 const INVESTED: usize = 0x60;
 const MONTHLY_SPLENDOR: usize = 0x8b;
 const INCIDENT_EVENT: GameFunction<1> = GameFunction::at(0x6ee1d0);
@@ -126,8 +124,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf4a8dd, "48 8b 4a 20", "Federation leader").uses(&[LEADER]),
         Point::keep(0xf4a90a, "f7 6a 40", "Federation cohesion").uses(&[COHESION]),
         Point::keep(0xf4abf4, "80 b9 80 9a 00 00 00", "Unified federation").uses(&[UNIFIED]),
-        Point::keep(0x12d02b0, "4c 8b 45 48", "Active cardinals").uses(&[CARDINALS]),
-        Point::keep(0x12d02b8, "49 8b 4e 20", "Cardinal province").uses(&[CARDINAL_PROVINCE]),
+        Point::keep(0x12d02b0, "4c 8b 45 48", "Active cardinals").uses(&[Curia::CARDINALS + containers::ARRAY_DATA]),
+        Point::keep(0x12d02b8, "49 8b 4e 20", "Cardinal province").uses(&[Cardinal::PROVINCE]),
         Point::keep(0x12c5049, "48 8b 47 60 69 0c 90 e8 03 00 00", "Influence invested by tag index").uses(&[INVESTED]),
         Point::keep(0xdec599, "41 b8 8b 00 00 00", "Monthly splendor modifier").uses(&[MONTHLY_SPLENDOR]),
         Point::keep(AGE_DESCRIPTION, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Localized current age description"),
@@ -157,7 +155,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xde8b5b, "48 8d 96 f0 00 00 00", "Age objective localisation key").uses(&[OBJECTIVE_KEY]),
         Point::keep(0xde9133, "ff 50 60", "Objective progress in country scope").uses(&[PROGRESS]),
         Point::keep(0x12d320a, "49 8b 47 24", "Curia controller tag").uses(&[CONTROLLER]),
-        Point::keep(0x12d3877, "41 6b 9f e4 00 00 00 64", "Reform desire").uses(&[DESIRE]),
+        Point::keep(0x12d3877, "41 6b 9f e4 00 00 00 64", "Reform desire").uses(&[curia::DESIRE]),
         Point::keep(0xf4a5ac, "4c 8b b9 78 9a 00 00", "Native country state").uses(&[NATIVE_STATE]),
         Point::keep(0xf4a5c9, "4d 8b 7f 48", "Current federation").uses(&[FEDERATION]),
     ];

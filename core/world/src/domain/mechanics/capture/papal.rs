@@ -7,8 +7,7 @@ const PICK_GOLDEN_BULL_CHECK: GameFunction<3> = GameFunction::at(0xdbf5e0);
 const PAPAL_ACTION_TIP: GameFunction<2> = GameFunction::at(0x12c7aa0);
 const GOLDEN_BULL_ENTRY_TIP: GameFunction<2> = GameFunction::at(0x12c5b20);
 const CHANCE_PERCENT: GameFunction<4> = GameFunction::at(0x14bc620);
-const CONTROLLER_MODIFIER: usize = 0x640;
-const HAS_BENEFITS: usize = 0x90;
+use curia::{CONTROLLER_MODIFIER, HAS_BENEFITS};
 const ACTION_OFFSET: usize = 0x18;
 const BULL_OFFSET: usize = 0x60;
 
@@ -136,8 +135,9 @@ pub(super) fn papacy(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResu
     };
     controls(m, p, at)?;
     let mut counts = std::collections::BTreeMap::new();
-    for cardinal in containers::array(m, at + CARDINALS, 4096)? {
-        if let Some(province) = Province::from_addr(m.ptr(cardinal + CARDINAL_PROVINCE)?) {
+    let curia = Curia::from_addr(at).ok_or_else(|| "missing curia".to_owned())?;
+    for cardinal in curia.cardinals().read(m, 4096)? {
+        if let Some(province) = cardinal.province(m)? {
             let owner = province.owner(m)?;
             if owner.normal() {
                 *counts.entry(owner.0).or_insert(0usize) += 1;

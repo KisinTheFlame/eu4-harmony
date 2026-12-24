@@ -47,7 +47,7 @@ pub(super) const INNOVATION_GAIN: usize = 0x13b;
 const FULL_INNOVATION: usize = 0x1090;
 const HAS_EFFECTS: usize = 0x90;
 const INNOVATION: usize = 0x2438;
-pub(super) const INNOVATION_ACTIVE: usize = 0x233ff38;
+pub(in crate::domain) const INNOVATION_ACTIVE: usize = 0x233ff38;
 const DISABLED: usize = 0x233fed6;
 pub const DLC_DISABLED: usize = DISABLED;
 const KEY: usize = 0x10;
@@ -95,6 +95,10 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+pub(in crate::domain) fn has_effects(m: &Memory, modifier: usize) -> GResult<bool> {
+    Ok(modifier != 0 && m.call(m.vslot(modifier, HAS_EFFECTS)?, &[modifier])? as u8 != 0)
+}
+
 fn innovation_tip(m: &Memory) -> GResult<Tip> {
     let main = text([b"\xa7Y".as_slice(), loc(m, "innovativeness")?.as_bytes(), b"\xa7!"].concat())?;
     // The lookup takes three fixed-point values and a whole number for the penalty.
@@ -111,7 +115,7 @@ fn innovation_tip(m: &Memory) -> GResult<Tip> {
     let db = STATIC_MODIFIERS.call(m, [])?;
     if db != 0 {
         let modifier = m.ptr(db + FULL_INNOVATION)?;
-        if modifier != 0 && m.call(m.vslot(modifier, HAS_EFFECTS)?, &[modifier])? as u8 != 0 {
+        if has_effects(m, modifier)? {
             let description = groups::modifier_lines(m, modifier, false)?;
             if !description.is_empty() {
                 let full = format_text(m, c"INNOVATIVENESS_FULL_MOD_DESC", &[(c"MOD", description.as_bytes())])?;
@@ -150,8 +154,18 @@ fn shortage(m: &Memory, c: Country, date: i32, kind: PowerKind, cost: i32, have:
     text([need.as_bytes(), when.as_bytes()].concat())
 }
 
+impl technology::Category {
+    pub(in crate::domain) fn key(&self, m: &Memory) -> GResult<String> {
+        Ok(game_string::key(m, self.address + KEY)?)
+    }
+
+    pub(in crate::domain) fn display_name(&self, m: &Memory) -> GResult<Vec<u8>> {
+        Ok(game_string::read(m, m.call(m.vslot(self.address, CATEGORY_NAME)?, &[self.address])?)?)
+    }
+}
+
 fn progress_cost(m: &Memory, t: &technology::Category, cost: &GameText) -> GResult<GameText> {
-    let category = game_string::read(m, m.call(m.vslot(t.address, CATEGORY_NAME)?, &[t.address])?)?;
+    let category = t.display_name(m)?;
     format_text(m, c"CV_RESEARCH_TECH_DESC", &[(c"NAME", &category), (c"POWER_COST", cost.as_bytes()), (c"TYPE", power_name(m, t.kind)?.as_bytes())])
 }
 
@@ -292,7 +306,7 @@ fn table(
     institutions: &[Institution],
     buildings: &[Option<Building>],
 ) -> GResult<Table> {
-    let key = game_string::key(m, t.address + KEY)?;
+    let key = t.key(m)?;
     let levels = m.ptr(t.address + technology::CATEGORY_LEVELS)?;
     let current_tip = if (0..=t.last).contains(&t.level) {
         let current = m.ptr(levels + t.level as usize * 8)?;

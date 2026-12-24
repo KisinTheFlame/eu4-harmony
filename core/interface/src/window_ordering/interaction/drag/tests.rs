@@ -45,7 +45,12 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     image.u64(globals::INPUT, input.at() as u64).function(MOVE.rva(), record as *const ());
     assert_eq!(left_down(m).unwrap(), Some(true));
     let root = Object::new(0xa38)
-        .points_to(0, Object::new(WINDOW_SIZE + 8).u64(WINDOW_SIZE, m.at(GET_SIZE) as u64).u64(GuiWindow::SET_POSITION, m.at(functions::SET_POSITION) as u64))
+        .points_to(
+            0,
+            Object::new(GuiWindow::GET_SIZE + 8)
+                .u64(GuiWindow::GET_SIZE, m.at(GET_SIZE) as u64)
+                .u64(GuiWindow::SET_POSITION, m.at(functions::SET_POSITION) as u64),
+        )
         .u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64)
         .u8(GuiWindow::OPEN, 1)
         .u8(MOVEABLE, 1)

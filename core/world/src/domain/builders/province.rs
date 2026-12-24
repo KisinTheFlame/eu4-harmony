@@ -16,10 +16,6 @@ static COST: CheckedCall<4> = CheckedCall::direct(0x1201852, "e8 c9 8b 12 ff", "
 static BENEFIT: CheckedCall<7> = CheckedCall::direct(0x12018ce, "e8 6d 8e fe fe", "Building improvement");
 static RECRUIT: CheckedCall<10> = CheckedCall::direct(0x11c1e28, "e8 43 47 18 ff", "Regular unit recruitment");
 static UNREST: CheckedCall<3> = CheckedCall::direct(0x6de680, "e8 9b 8c 32 00", "Displayed unrest");
-const BASE_UNREST: usize = 0x2de4;
-const LOCAL: usize = 0x428;
-const FLOOR: usize = 0x2df0;
-const CEILING: usize = 0x2df4;
 const DATABASE_LOAD: usize = 0x1e5419;
 static FREE_SLOTS: CheckedCall<1> = CheckedCall::direct(0x12017f3, "e8 f8 1c 80 ff", "Remaining building slots");
 static TAX: CheckedCall<7> = CheckedCall::direct(0x40620e, "e8 6d a2 60 00", "Province tax for exploitation");
@@ -49,10 +45,10 @@ pub(super) fn points() -> Vec<Point> {
         BENEFIT.point(),
         RECRUIT.point(),
         UNREST.point(),
-        Point::keep(0x6de66a, "41 8b 80 e4 2d 00 00", "Province unrest before modifiers").uses(&[BASE_UNREST]),
-        Point::keep(0x9d7ffc, "41 8b 9f 28 04 00 00", "Province local autonomy").uses(&[LOCAL]),
-        Point::keep(0x6de959, "41 8b 88 f0 2d 00 00", "Province autonomy floor").uses(&[FLOOR]),
-        Point::keep(0x6de967, "41 8b 80 f4 2d 00 00", "Province autonomy ceiling").uses(&[CEILING]),
+        Point::keep(0x6de66a, "41 8b 80 e4 2d 00 00", "Province unrest before modifiers").uses(&[Province::BASE_UNREST]),
+        Point::keep(0x9d7ffc, "41 8b 9f 28 04 00 00", "Province local autonomy").uses(&[Province::LOCAL_AUTONOMY]),
+        Point::keep(0x6de959, "41 8b 88 f0 2d 00 00", "Province autonomy floor").uses(&[Province::AUTONOMY_FLOOR]),
+        Point::keep(0x6de967, "41 8b 80 f4 2d 00 00", "Province autonomy ceiling").uses(&[Province::AUTONOMY_CEILING]),
         Point::keep(DATABASE_LOAD, "48 8b 05 68 66 24 02", "Read the installed building database"),
     ]
 }
@@ -144,7 +140,7 @@ fn exploit_gain(m: &Memory, p: usize, skill: u8) -> GResult<i32> {
     let mut third = 0;
     let site = match skill {
         0 => {
-            first = m.i32(p + LOCAL)?.max(m.i32(p + FLOOR)?).min(m.i32(p + CEILING)?);
+            first = m.i32(p + Province::LOCAL_AUTONOMY)?.max(m.i32(p + Province::AUTONOMY_FLOOR)?).min(m.i32(p + Province::AUTONOMY_CEILING)?);
             TAX.target().call(m, [p, output(&mut annual), output(&mut first), 0, 0, output(&mut second), output(&mut third)])?;
             TAX_MONTHS
         }
@@ -352,14 +348,15 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             .collect::<GResult<Box<[_]>>>()?;
         let mut unrest = 0;
         if q == Query::Tab(Tab::Autonomy) {
-            let mut base = m.i32(p.addr() + BASE_UNREST)?;
+            let mut base = p.base_unrest(m)?;
             UNREST.target().call(m, [p.addr(), output(&mut unrest), output(&mut base)])?;
         }
-        let autonomy = m.i32(p.addr() + LOCAL)?.max(m.i32(p.addr() + FLOOR)?).min(m.i32(p.addr() + CEILING)?);
+        let autonomy =
+            m.i32(p.addr() + Province::LOCAL_AUTONOMY)?.max(m.i32(p.addr() + Province::AUTONOMY_FLOOR)?).min(m.i32(p.addr() + Province::AUTONOMY_CEILING)?);
         let free_slots = if matches!(q, Query::Building(_)) { FREE_SLOTS.target().call(m, [p.addr()])? as i32 } else { 0 };
         let icon = match q {
             Query::Tab(Tab::Development) => p.trade_good(m)?.map(|g| m.i32(g.addr() + 0x78)).transpose()?.unwrap_or_default(),
-            Query::Tab(Tab::Missionaries) => p.religion(m)?.map(|r| m.i32(r.addr() + metrics::FAITH_FRAME)).transpose()?.unwrap_or_default(),
+            Query::Tab(Tab::Missionaries) => p.religion(m)?.map(|r| r.icon(m)).transpose()?.unwrap_or_default(),
             _ => 0,
         };
         let progress = matches!(q, Query::Tab(Tab::Missionaries)).then(|| p.missionary_progress(m)).transpose()?.filter(|&v| v > 0);

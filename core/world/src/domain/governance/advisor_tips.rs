@@ -16,7 +16,7 @@ use crate::{
 };
 use eu4_harmony_core_native::objects::{
     campaign::functions::{COUNTRY_NAME, DATE_YEAR_FN},
-    Culture, ModifierSet, ModifierType, RouteOptions, StructVec,
+    Culture, ModifierSet, ModifierType, Religion, RouteOptions, StructVec,
 };
 use eu4_harmony_core_native::{containers, points::GameFunction};
 
@@ -34,8 +34,6 @@ const START: usize = 0x2a8;
 const ORIGIN: usize = 0x2b4;
 const DEATH_AFTER: usize = 0x233d9f0;
 const DEATH_YEARS: usize = 0x233d9f4;
-const RELIGION_NAME: usize = 0xb0;
-const RELIGION_FRAME: usize = 0x570;
 const FLAVOR: usize = 0x80;
 const DISPLAY: usize = 0x48;
 const BENEFITS: usize = 0x1d8;
@@ -57,8 +55,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xecb0f4usize, "48 63 91 b4 02 00 00", "Advisor birthplace").uses(&[ORIGIN]),
         Point::keep(0xecf732usize, "2b 0d b8 e2 46 01", "Advisor death risk starts after these years").uses(&[DEATH_AFTER]),
         Point::keep(0xecf74cusize, "69 05 9e e2 46 01 e8 03 00 00", "Advisor death risk scale").uses(&[DEATH_YEARS]),
-        Point::keep(0xecba1dusize, "49 81 c1 b0 00 00 00", "Advisor religion name").uses(&[RELIGION_NAME]),
-        Point::keep(0xecc98busize, "8b 92 70 05 00 00", "Advisor religion icon frame").uses(&[RELIGION_FRAME]),
+        Point::keep(0xecba1dusize, "49 81 c1 b0 00 00 00", "Advisor religion name").uses(&[Religion::NAME]),
+        Point::keep(0xecc98busize, "8b 92 70 05 00 00", "Advisor religion icon frame").uses(&[Religion::ICON]),
         Point::keep(0xecbfcausize, "ff 90 80 00 00 00", "Advisor type description").uses(&[FLAVOR]),
         Point::keep(0xecae79usize, "49 8b 4f 48", "Advisor selection modifier").uses(&[DISPLAY]),
         Point::keep(0xecbf65usize, "48 81 c1 d8 01 00 00", "Advisor tooltip modifier").uses(&[BENEFITS]),
@@ -98,7 +96,7 @@ pub(super) fn seat(m: &Memory, c: &Ctx, index: usize) -> GResult<Seat> {
 
 // Resolve only the key here. The game's complete icon getter also accesses
 // the scene, which belongs to the main thread.
-fn texture(m: &Memory, set: usize, position: usize) -> GResult<GameText> {
+pub(in crate::domain) fn texture(m: &Memory, set: usize, position: usize) -> GResult<GameText> {
     let Some(modifiers) = ModifierSet::from_addr(set) else { return Ok(GameText::empty()) };
     if position >= containers::bounded(modifiers.count(m)?, 4096)? {
         return Ok(GameText::empty());
@@ -182,7 +180,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
     let culture = m.ptr(at + advisor::CULTURE)?;
     let religion = m.ptr(at + advisor::RELIGION)?;
     let culture_name = game_string::read(m, culture + cultures::culture::NAME)?;
-    let religion_name = game_string::read(m, religion + RELIGION_NAME)?;
+    let religion_name = game_string::read(m, religion + Religion::NAME)?;
     let country = game_string::read(m, COUNTRY_NAME.call(m, [&raw const c.player.0 as usize, 0, 0, 0])?)?;
     let culture_type = Culture::from_addr(culture).ok_or("Missing advisor culture".to_string())?;
     let primary = c.country.primary_culture(m)?;
@@ -237,7 +235,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx, at: usize, hired: bool) -> GResult<Ad
         culture: culture_tip,
         culture_frame,
         religion: loc(m, c"ADVISOR_RELIGION", &[(c"RELIGION", &religion_name)])?.into(),
-        religion_frame: m.i32(religion + RELIGION_FRAME)?,
+        religion_frame: m.i32(religion + Religion::ICON)?,
         effect: text(describe(m, at + DISPLAY, Tag(RouteOptions::NO_TAG))?)?,
         texture: texture(m, at + DISPLAY, 0)?,
         modifiers: if hired { modifier_rows(m, at + DISPLAY)? } else { Box::new([]) },

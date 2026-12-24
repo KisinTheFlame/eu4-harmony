@@ -1,10 +1,13 @@
 use super::naval_doctrines as navy;
 use super::*;
+pub(super) mod overview;
+pub(super) mod stats;
 use eu4_harmony_core_native::points::GameFunction;
+const FREE_EXPLORATION: i32 = 0xdd;
 const MONARCH: usize = 0x78;
 const LAND_POOL: GameFunction<2> = GameFunction::at(0x3841b0);
 const NAVAL_POOL: GameFunction<2> = GameFunction::at(0x384450);
-const MAINTENANCE: GameFunction<3> = GameFunction::at(0x3846f0);
+pub(super) const MAINTENANCE: GameFunction<3> = GameFunction::at(0x3846f0);
 const SLACKEN: GameFunction<3> = GameFunction::at(0x407ef0);
 const SLACKENING: usize = 0x10a8;
 const SLACKEN_TOKEN: u32 = 0x378e;
@@ -17,7 +20,13 @@ const LAND: usize = 0x9874;
 const NAVAL: usize = 0x987c;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
+        Point::keep(0xfb2274, "81 3c c1 dd 00 00 00", "Free leaders on exploration missions").uses(&[FREE_EXPLORATION as usize]),
+        Point::keep(0xfb22df, "48 8b 4f 58", "Unit led by an explorer or conquistador").uses(&[eu4_harmony_core_native::objects::Leader::UNIT]),
+        Point::keep(0xfb22e8, "48 8b 89 f8 01 00 00", "Leader mission").uses(&[eu4_harmony_core_native::objects::Unit::TASK]),
+        Point::keep(0xfb22f7, "ff 50 50 83 f8 05 74 08 83 c0 f5 83 f8 01 77 19", "Exploration tasks"),
+        Point::keep(0xfb2843, "48 8d 15 3e 1c c9 00", "Leader mission suffix prefix"),
+        Point::keep(0xfb2882, "48 8d 15 8b 85 c8 00", "End leader mission suffix"),
         Point::keep(LAND_POOL, "40 55 53 56 57 41 56 41 57 48 8b ec 48 83 ec 78", "Land leaders without upkeep"),
         Point::keep(NAVAL_POOL, "40 55 53 56 57 41 56 41 57 48 8b ec 48 83 ec 78", "Naval leaders without upkeep"),
         Point::keep(MAINTENANCE, "48 89 5c 24 08 48 89 54 24 10 55 56 57 41 54", "Format leader upkeep and recruitment cost"),
@@ -38,7 +47,10 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[WIDTH, crate::Country::TECHNOLOGY, TECHNOLOGY_WIDTH]),
         Point::keep(0xfb101b, "41 8b 9e 74 98 00 00", "Land morale").uses(&[LAND]),
         Point::keep(0xfb144c, "41 8b 9e 7c 98 00 00", "Naval morale").uses(&[NAVAL]),
-    ]
+    ];
+    points.extend(overview::points());
+    points.extend(stats::points());
+    points
 }
 
 pub(super) fn fort_order(tag: Tag, mothball: bool) -> String {
@@ -46,68 +58,30 @@ pub(super) fn fort_order(tag: Tag, mothball: bool) -> String {
     let fields = Block::new().tag("tag", tag.letters());
     write("mothball_all", if mothball { fields.word("mothball", "yes") } else { fields })
 }
-fn doctrines(m: &Memory, ctx: &Ctx, limit: i32) -> GResult<Box<[Entry]>> {
-    if limit < m.i32(m.at(navy::LEAST_FORCE_LIMIT))? {
-        return Ok(Box::default());
-    }
-    let country = ctx.country.addr();
-    let current = m.ptr(country + navy::DOCTRINE)?;
-    let treasury = ctx.country.treasury(m)?;
-    navy::doctrines(m)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, at)| {
-            let key = game_string::key(m, at + navy::KEY)?;
-            let cost = navy::written(m, navy::COST, country, at)?;
-            let (may, why) = game_string::written(m, |out| navy::CAN_SELECT.call(m, [at, ctx.player.0 as usize, out]))?;
-            let enabled = may as u8 != 0 && treasury >= cost && current != at;
-            let detail = if why.is_empty() { number(format!("{:.2}", crate::thousandths(cost)))? } else { text(why)? };
-            let choice = Choice::new(localized(m, &key)?, detail, enabled.then(|| navy::command(ctx.player, &key)))?;
-            Ok(Entry { id: i as u64, choice, frame: 1 + i32::from(current == at), values: Box::default() })
-        })
-        .collect()
-}
 
 pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Military> {
     let c = ctx.country;
     let tag = ctx.player.letters();
-    let mut counts = [0usize; 2];
+    let mut counts = [stats::Count::default(); 2];
+    let free = crate::modifiers::value(m, crate::modifiers::values(m, c.addr())?, FREE_EXPLORATION)? != 0;
+    let royals = leaders::Royals::read(m, c)?;
     let leaders = leaders::handles(m, ctx)?
         .into_iter()
         .map(|l| {
             let kind = l.kind(m)?;
-            if m.u64(l.addr() + MONARCH)? == 0 {
-                counts[usize::from(!matches!(kind, 0 | 2))] += 1;
+            let count = &mut counts[usize::from(!matches!(kind, 0 | 2))];
+            if free
+                && matches!(kind, 2 | 3)
+                && matches!(l.unit(m)?.map(|unit| crate::commands::movement::task_kind(m, unit)).transpose()?.flatten(), Some(5 | 11 | 12))
+            {
+                count.on_mission += 1;
             }
-            let id = (u64::from(l.number(m)?) << 32) | u64::from(l.id(m)?);
-            let choice = Choice::new(text(l.name().read(m)?)?, localized(m, "DISMISS_LEADER")?, Some(leaders::dismiss_text(tag, id)))?;
-            Ok(Entry {
-                id,
-                choice,
-                frame: kind + 1,
-                values: Box::new([number(l.fire(m)?)?, number(l.shock(m)?)?, number(l.maneuver(m)?)?, number(l.siege(m)?)?]),
-            })
+            if m.u64(l.addr() + MONARCH)? == 0 {
+                count.total += 1;
+            }
+            leaders::row(m, tag, l, &royals)
         })
         .collect::<GResult<Box<[_]>>>()?;
-    let maintenance = |kind| game_string::written(m, |out| MAINTENANCE.call(m, [c.addr(), out, kind])).map(|(_, bytes)| bytes);
-    let upkeep = |kind: usize, limit: GameFunction<2>| -> GResult<Choice> {
-        let max = limit.call(m, [c.addr(), 0])? as i32;
-        Choice::new(number(format!("{}/{max}", counts[kind]))?, text(maintenance(kind)?)?, None)
-    };
-    let recruit = |i: usize, key: &str| -> GResult<Choice> {
-        let cost = leaders::POWER_COST.call(m, [ctx.player.0 as usize, leaders::LEADER_SPENDING + i, 0, 0])? as i32;
-        let may = leaders::CAN_RECRUIT.call(m, [c.addr(), i])? as u8 != 0;
-        let mut detail = cost.to_string().into_bytes();
-        detail.push(b'\n');
-        detail.extend(maintenance(i)?);
-        Choice::new(localized(m, key)?, text(detail)?, may.then(|| leaders::create_text(tag, leaders::KINDS[i])))
-    };
-    let mut units: [GameText; 7] = Default::default();
-    for (i, name) in units.iter_mut().enumerate() {
-        if let Some(u) = c.unit_types().get(m, i)? {
-            *name = localized(m, &game_string::key(m, u.name().addr())?)?;
-        }
-    }
     let technology = m.ptr(c.addr() + crate::Country::TECHNOLOGY)?;
     if technology == 0 {
         return Err("missing military technology".to_owned().into());
@@ -115,38 +89,51 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Military> {
     let width = m.i32(m.at(WIDTH))?.saturating_add(m.i32(technology + TECHNOLOGY_WIDTH)?);
     let mut army = 0i32;
     CAPACITY.call(m, [c.addr(), std::ptr::from_mut(&mut army) as usize, crate::modifiers::values(m, c.addr())?, 0])?;
-    let ships = navy::whole(navy::written(m, navy::FORCE_LIMIT, c.addr(), 0)?);
-    let fixed = |v| number(format!("{:.2}", crate::thousandths(v)));
+    let ships = navy::written(m, navy::FORCE_LIMIT, c.addr(), 0)?;
     let slackening = m.u8(c.addr() + SLACKENING)? != 0;
     let (can, why) = game_string::written(m, |out| SLACKEN.call(m, [c.addr(), usize::from(!slackening), out]))?;
     let token = crate::commands::type_name(m, SLACKEN_TOKEN).ok_or_else(|| "unknown recruitment standards command".to_owned())?;
-    let slacken = Choice::new(localized(m, "CONFIRM_SLACKEN")?, text(why)?, (can as u8 != 0).then(|| piety::text(&token, ctx.player)))?;
-    let forts =
-        |key: &str, mothball: bool| Choice::new(localized(m, key)?, GameText::empty(), (c.owned_count(m)? > 0).then(|| fort_order(ctx.player, mothball)));
+    let slacken = Choice::new(localized(m, "SLACKENRECRUITSTANDS")?, text(why)?, (can as u8 != 0).then(|| piety::text(&token, ctx.player)))?;
     let professionalism = c.army_professionalism(m)?;
+    let discipline = navy::written(m, DISCIPLINE, c.addr(), 0)?;
+    let mut tactics = 0i32;
+    let (_, sources) = game_string::written(m, |out| TACTICS.call(m, [c.addr(), &raw mut tactics as usize, out]))?;
+    let adjusted = (i64::from(discipline) * i64::from(tactics) / 1000) as i32;
+    let has_drilling = forts::drilling(m)?;
     Ok(Military {
-        royal: recruitment::royal(m, ctx)?,
+        has_drilling,
+        unit_headers: [
+            Tip::new(localized(m, "FIRE")?, localized(m, "FIREDESCR")?),
+            Tip::new(localized(m, "SHOCK")?, localized(m, "SHOCKDESCR")?),
+            Tip::new(localized(m, "MORALE")?, localized(m, "MORALEDESCR")?),
+            Tip::from(localized(m, "TECHNOLOGY")?),
+        ],
+        royal: recruitment::generals::royal(m, ctx)?,
         available: recruitment::choices(m, ctx, technology)?,
         slacken,
         slackening,
-        forts: [forts("MOTHBALL_ALL", true)?, forts("ACTIVATE_ALL", false)?],
+        forts: forts::capture(m, ctx, has_drilling)?,
         professionalism_frame: (professionalism.saturating_mul(100) / crate::Country::ARMY_PROFESSIONALISM_ONE).clamp(0, 100) as i32,
-        units,
-        land_morale: fixed(m.i32(c.addr() + LAND)?)?,
-        naval_morale: fixed(m.i32(c.addr() + NAVAL)?)?,
-        army_tradition: fixed(c.army_tradition(m)?)?,
-        navy_tradition: fixed(c.navy_tradition(m)?)?,
-        army_limit: number(army / 1000)?,
-        navy_limit: number(ships)?,
-        width: number(width.max(2000) / 1000)?,
-        discipline: percent(navy::written(m, DISCIPLINE, c.addr(), 0)?)?,
-        tactics: fixed(navy::written(m, TACTICS, c.addr(), 0)?)?,
-        defense: percent(modifier(m, ctx, "defensiveness")?)?,
-        siege: percent(modifier(m, ctx, "siege_ability")?)?,
-        professionalism: number(format!("{:.1}%", professionalism as f64 * 100.0 / crate::Country::ARMY_PROFESSIONALISM_ONE as f64))?,
-        upkeep: [upkeep(0, LAND_POOL)?, upkeep(1, NAVAL_POOL)?],
-        recruit: [recruit(0, "RECRUIT_GENERAL")?, recruit(1, "RECRUIT_ADMIRAL")?, recruit(2, "RECRUIT_CONQUISTADOR")?, recruit(3, "RECRUIT_EXPLORER")?],
+        overview: overview::capture(m, ctx, technology)?,
+        land_morale: stats::morale_label(m, m.i32(c.addr() + LAND)?)?,
+        naval_morale: stats::morale_label(m, m.i32(c.addr() + NAVAL)?)?,
+        army_tradition: stats::tradition_label(m, c.army_tradition(m)?)?,
+        navy_tradition: stats::tradition_label(m, c.navy_tradition(m)?)?,
+        army_limit: stats::support(m, c.addr(), true, army)?,
+        navy_limit: stats::support(m, c.addr(), false, ships)?,
+        width: stats::yellow(m, width.max(2000))?,
+        discipline: stats::discipline_label(m, discipline)?,
+        tactics: stats::tactics_label(m, adjusted)?,
+        defense: stats::signed_percent(m, modifier(m, ctx, "defensiveness")?)?,
+        siege: stats::signed_percent(m, modifier(m, ctx, "siege_ability")?)?,
+        stats: stats::capture(m, c.addr(), professionalism, discipline, adjusted, &sources)?,
+        upkeep: [
+            stats::pool(m, c.addr(), counts[0], LAND_POOL, c"ARMY_LEADER_LABEL", c"ARMY_UPKEEP_MOD_DESC")?,
+            stats::pool(m, c.addr(), counts[1], NAVAL_POOL, c"NAVY_LEADER_LABEL", c"NAVY_UPKEEP_MOD_DESC")?,
+        ],
+        recruit: recruitment::generals::recruit(m, ctx)?,
         leaders,
-        doctrines: doctrines(m, ctx, ships)?,
+        leader_headers: leaders::headers(m)?,
+        doctrines: navy::chooser(m, ctx, navy::whole(ships))?,
     })
 }

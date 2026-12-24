@@ -4,7 +4,11 @@ use crate::{
     domain::CheckedCall,
     power,
 };
-use eu4_harmony_core_native::points::GameFunction;
+use eu4_harmony_core_native::{objects::Technology, points::GameFunction};
+mod statistics;
+pub use statistics::Statistics;
+mod cores;
+pub use cores::Core;
 use eu4_harmony_remote::choices::PowerKind;
 /// (country, rebel faction, reasons, 0) checks eligibility.
 pub const MAY_TREAT_HARSHLY: GameFunction<4> = GameFunction::at(0x38cbb0);
@@ -30,12 +34,9 @@ pub fn harsh_written(tag: Tag, faction: u64) -> String {
 }
 
 const MAY_PROVOKE: GameFunction<2> = GameFunction::at(0xaa8390);
-const PROVOKE_DLC: usize = 0x233ff44;
+pub(super) const PROVOKE_DLC: usize = 0x233ff44;
 static HAS_PROVOKE: CheckedCall<1> = CheckedCall::direct(0xf9bc5d, "e8 0e 40 13 ff", "DLC gate for provoking a revolt");
-const WAR: usize = 0xd10;
 const GROWTH: i32 = 0x7a;
-const TECHNOLOGY_GROWTH: usize = 0x30;
-const OVER: usize = 0xe48;
 static CAPACITY: CheckedCall<4> = CheckedCall::direct(0xf87f8a, "e8 81 ae 46 ff", "Maximum governing capacity in the stability view");
 const RANGE: GameFunction<3> = GameFunction::at(0x350150);
 const EFFICIENCY: GameFunction<3> = GameFunction::at(0x3fa4b0);
@@ -51,30 +52,60 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xc70b1, "ba e6 00 00 00 48 8b cf 48 8b 43 08", "Revolt country key"),
         Point::keep(0xc70dd, "ba e6 00 00 00 48 8b cf", "Revolt faction key"),
         Point::keep(0xf883d6, "83 38 7a 74 43", "Colonial growth modifier").uses(&[GROWTH as usize]),
-        Point::keep(0xf88429, "49 8b 8c 24 40 24 00 00 8b 49 30", "Colonial growth from technology").uses(&[crate::Country::TECHNOLOGY, TECHNOLOGY_GROWTH]),
+        Point::keep(0xf88429, "49 8b 8c 24 40 24 00 00 8b 49 30", "Colonial growth from technology")
+            .uses(&[crate::Country::TECHNOLOGY, Technology::COLONIAL_GROWTH]),
         Point::keep(RANGE, "48 89 5c 24 18 55 56 57 41 56 41 57", "Colonial range"),
         Point::keep(EFFICIENCY, "40 53 48 83 ec 20 48 8b 81 40 24 00 00", "Administrative efficiency"),
-        Point::keep(0xf88c0f, "41 6b 84 24 48 0e 00 00 64", "Country overextension").uses(&[OVER]),
-        Point::keep(0xf88d9f, "41 8b 84 24 10 0d 00 00", "War exhaustion").uses(&[WAR]),
+        Point::keep(0xf88c0f, "41 6b 84 24 48 0e 00 00 64", "Country overextension").uses(&[crate::Country::OVEREXTENSION]),
+        Point::keep(0xf88d9f, "41 8b 84 24 10 0d 00 00", "War exhaustion").uses(&[crate::Country::WAR_EXHAUSTION]),
     ]
-}
-fn spending(m: &Memory, ctx: &Ctx, kind: i32, skill: PowerKind, key: &str) -> GResult<Choice> {
-    let mut spending = power::Spending::new(m, kind, skill, 0)?;
-    let cost = spending.cost(m, ctx.player)?;
-    Choice::new(localized(m, key)?, number(cost)?, spending.allowed(m, ctx.player)?.then(|| power::written(ctx.player.letters(), kind, skill, 0)))
+    .into_iter()
+    .chain(statistics::points())
+    .chain(cores::points())
+    .collect()
 }
 // The payload reader consumes the two identically named fields in order.
 fn provoke_written(command: &str, payload: &str, field: &str, country: Tag, id: u64) -> String {
     write(command, Block::new().block(payload, Block::new().tag(field, country.letters()).id(field, id)))
 }
-fn rebels(m: &Memory, ctx: &Ctx) -> GResult<Box<[Faction]>> {
+fn rebels(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Box<[Faction]>> {
     let provoke = HAS_PROVOKE.target().call(m, [m.at(PROVOKE_DLC)])? as u8 != 0;
     let token = |n| crate::commands::type_name(m, n).ok_or_else(|| format!("unknown revolt token {n:#x}"));
-    ctx.country
-        .rebel_factions()
-        .read(m, 4096)?
-        .into_iter()
-        .map(|f| {
+    let mut rows = Vec::new();
+    let direct = ctx.country.subjects().read(m, 4096)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut owners = vec![ctx.player];
+    if subjects {
+        // When owners differ, the native insertion sort moves a faction
+        // ahead of any earlier subject's factions, but behind the overlord.
+        for &owner in direct.iter().rev() {
+            let country = crate::country(m, ctx, owner)?;
+            if subject_kind(m, country)?.map(|kind| kind.show_revolts(m)).transpose()?.unwrap_or(false) {
+                owners.push(owner);
+            }
+        }
+    }
+    for owner in owners {
+        let mut factions = Vec::new();
+        for f in crate::country(m, ctx, owner)?.rebel_factions().read(m, 4096)? {
+            if f.disbanded(m)? && !f.persistent(m)? {
+                continue;
+            }
+            if f.r#type(m)?.is_some() && rebels::visible(m, ctx, f, &direct)? && seen.insert(f.id(m)?) {
+                factions.push((f.id(m)? >> 32, f));
+            }
+        }
+        // The native comparison puts the overlord first, then compares
+        // unsigned faction numbers within each owner.
+        factions.sort_by_key(|&(number, _)| number);
+        for (_, f) in factions {
+            if rows.len() == 4096 {
+                return Err("too many rebel factions".to_owned().into());
+            }
+            if owner != ctx.player {
+                rows.push(rebels::row(m, ctx, f, Box::default())?);
+                continue;
+            }
             let id = f.id(m)?;
             let (may, why) = game_string::written(m, |out| MAY_TREAT_HARSHLY.call(m, [ctx.country.addr(), f.addr(), out, 0]))?;
             let cost = power::Spending::new(m, HARSH_TREATMENT, PowerKind::Mil, 0)?.about_id(id).cost(m, ctx.player)?;
@@ -87,71 +118,49 @@ fn rebels(m: &Memory, ctx: &Ctx) -> GResult<Box<[Faction]>> {
                 let choice = Choice::new(localized(m, "PROVOKE_REVOLT")?, text(why)?, order)?;
                 actions.push(Entry { id: !id, choice, frame: 1, values: Box::default() });
             }
-            Ok(Faction { id, name: text(f.name().read(m)?)?, progress: number(format!("{}%", f.progress(m)? / 1000))?, actions: actions.into_boxed_slice() })
-        })
-        .collect()
-}
-fn uncored(m: &Memory, ctx: &Ctx) -> GResult<Box<[Entry]>> {
-    let mut result = vec![];
-    let mut budget = power::points_of(m, ctx.country.addr(), PowerKind::Adm)?;
-    for p in crate::provinces_owned_by(m, ctx.world, ctx.player)? {
-        if p.cores().read(m, 32768)?.contains(&ctx.player) {
-            continue;
+            rows.push(rebels::row(m, ctx, f, actions.into_boxed_slice())?);
         }
-        let id = p.id(m)?;
-        let mut spend = power::Spending::about_province(m, 17, p.addr(), 0)?;
-        let amount = spend.cost(m, ctx.player)?;
-        let cost = number(amount)?;
-        let allowed = spend.allowed(m, ctx.player)?;
-        let included = allowed && amount >= 0 && amount <= budget;
-        if included {
-            budget -= amount
-        }
-        let order = allowed.then(|| power::written(ctx.player.letters(), 17, PowerKind::Adm, id));
-        let choice = Choice::new(province_name(m, p)?, cost, order)?;
-        result.push(Entry { id: id as u64, choice, frame: i32::from(included), values: Box::new([number(p.base_tax(m)? / 1000)?]) });
     }
-    Ok(result.into_boxed_slice())
+    Ok(rows.into_boxed_slice())
 }
-pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Stability> {
+pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stability> {
+    use crate::economy::Value::{Fixed, Integer, Text};
     let c = ctx.country;
     let base = c.addr();
     let modifiers = crate::modifiers::values(m, base)?;
     let mut capacity = 0i32;
-    CAPACITY.target().call(m, [base, std::ptr::from_mut(&mut capacity) as usize, modifiers, 0])?;
-    let (may, why) = game_string::written(m, |out| stability::MAY_SET_NATIVE_POLICY.call(m, [base, out]))?;
-    let current = m.i32(base + stability::NATIVE_POLICY)?;
-    let native = |i: usize| {
-        Choice::new(
-            localized(m, stability::NATIVE_POLICIES[i])?,
-            text(why.clone())?,
-            (may as u8 != 0 && current != i as i32).then(|| stability::native_policy_written(ctx.player, i)),
-        )
-    };
-    let colonists = crate::envoys::published_count(m, c, crate::envoys::Kind::Colonist)?;
-    let tech = m.ptr(base + crate::Country::TECHNOLOGY)?;
-    if tech == 0 {
-        return Err("missing colonial technology".to_owned().into());
-    }
-    let growth = m.i32(tech + TECHNOLOGY_GROWTH)?.saturating_add(crate::modifiers::value(m, modifiers, GROWTH)?);
+    let (_, capacity_lines) = game_string::written(m, |out| CAPACITY.target().call(m, [base, std::ptr::from_mut(&mut capacity) as usize, modifiers, out]))?;
+    let current_policy = m.i32(base + stability::NATIVE_POLICY)?;
+    let provinces = cores::capture(m, ctx)?;
+    let tech = c.technology(m)?.ok_or_else(|| "missing colonial technology".to_owned())?;
+    let growth = tech.colonial_growth(m)?.saturating_add(crate::modifiers::value(m, modifiers, GROWTH)?);
     Ok(Stability {
-        colonists: number(format!("{}/{}", colonists.free, colonists.total))?,
-        growth: number(growth / 1000)?,
+        stats: Box::new(statistics::capture(m, ctx, tech, capacity, &capacity_lines, &provinces)?),
+        growth: balance(m, growth, 0)?,
         stability: number(c.stability(m)? / 1000)?,
-        exhaustion: number(format!("{:.2}", crate::thousandths(m.i32(base + WAR)?)))?,
+        exhaustion: crate::economy::localized(
+            m,
+            c"WAREX_PROGRESS",
+            [
+                (c"CURRENT", Text(statistics::decimal(m, c.war_exhaustion(m)?, 2)?.as_bytes())),
+                (c"MAX", Integer(m.i32(m.at(crate::domain::development::MAX_WAR_EXHAUSTION))?)),
+            ],
+        )?,
         capacity_frame: if capacity > 0 { (i64::from(c.used_governing_capacity(m)?) * 100 / i64::from(capacity)).clamp(0, 100) as i32 } else { 0 },
-        stability_frame: c.stability(m)?.clamp(-3000, 3000) / 30,
-        capacity: number(format!("{}/{}", c.used_governing_capacity(m)? / 1000, capacity / 1000))?,
-        efficiency: percent(naval_doctrines::written(m, EFFICIENCY, base, modifiers)?)?,
+        step: c.stability(m)?.clamp(-3000, 3000) / 1000,
+        capacity: crate::economy::localized(m, c"GOVCAP_PROGRESS_VALUE", [(c"USED", Fixed(c.used_governing_capacity(m)?)), (c"CAP", Fixed(capacity))])?,
+        efficiency: number(format!("{}%", i64::from(naval_doctrines::written(m, EFFICIENCY, base, modifiers)?) * 100 / 1000))?,
         range: number(naval_doctrines::written(m, RANGE, base, 0)? / 1000)?,
-        overextension: percent(m.i32(base + OVER)?)?,
+        overextension: percent(c.overextension(m)?)?,
         unrest: number(format!("{:.2}", crate::thousandths(modifier(m, ctx, "global_unrest")?)))?,
-        boost: spending(m, ctx, power::BOOST_STABILITY, PowerKind::Adm, "STABILITY_BOOST")?,
-        reduce: spending(m, ctx, stability::REDUCE_WAR_EXHAUSTION, PowerKind::Dip, "REDUCE_WAR_EXHAUSTION")?,
-        native: [native(1)?, native(2)?, native(3)?],
-        rebels: rebels(m, ctx)?,
+        boost: stability::boost(m, ctx)?,
+        reduce: stability::reduce(m, ctx)?,
+        native: stability::policies(m, ctx, current_policy)?,
+        manage: localized(m, if provinces.is_empty() { "NO_OVEREXT_PROVS" } else { "MANAGE_OVEREXTENSION" })?.into(),
+        show_subjects: localized(m, "SHOW_SUBJECT_REVOLTS_DESC")?.into(),
+        rebels: rebels(m, ctx, subjects)?,
         disasters: disasters::capture(m, ctx)?,
-        provinces: uncored(m, ctx)?,
+        provinces,
     })
 }
 

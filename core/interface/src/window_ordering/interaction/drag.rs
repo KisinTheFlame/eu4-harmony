@@ -30,7 +30,6 @@ const WINDOW_BACKGROUND: usize = 0x198;
 const HOST: usize = 0x1a0;
 const MOVEABLE: usize = 0x5b0;
 const WINDOW_SCENE: usize = 0x170;
-const WINDOW_SIZE: usize = 0x158;
 const GET_SIZE: usize = 0x154a490;
 const MOVE: GameFunction<4> = GameFunction::at(0x1547170);
 const MOVE_THUMB: GameFunction<4> = GameFunction::at(0x15553c0);
@@ -64,8 +63,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(MOVE, "40 57 48 83 ec 20 80 b9 b0 05 00 00 00 48 8b f9", "drag and clamp a movable window").uses(&[MOVEABLE]),
         Point::keep(MOVE_THUMB, "49 8b d0 c6 81 04 01 00 00 01 e9 01 fe ff ff", "drag a scrollbar thumb"),
         Point::keep(0x1571cf4, "48 89 91 78 01 00 00", "thumb position in the scrollbar").uses(&[THUMB_POSITION]),
-        Point::keep(0x15471f5usize, "4c 8b 80 58 01 00 00 48 8b 87 70 01 00 00", "window size and scene for drag").uses(&[WINDOW_SIZE, WINDOW_SCENE]),
-        Point::method(classes::WINDOW, WINDOW_SIZE, GET_SIZE, "window drag size"),
+        Point::keep(0x15471f5usize, "4c 8b 80 58 01 00 00 48 8b 87 70 01 00 00", "window size and scene for drag").uses(&[GuiWindow::GET_SIZE, WINDOW_SCENE]),
+        Point::method(classes::WINDOW, GuiWindow::GET_SIZE, GET_SIZE, "window drag size"),
         Point::method(classes::BACKGROUND, 0x2d0, 0x1571540, "window background dimensions"),
         Point::method(classes::CONTAINER, 0x180, 0x1148120, "window container dimensions"),
         Point::keep(0x1571540usize, "40 53 48 83 ec 20 48 8b 89 68 01 00 00 48 8b da 48 8b 01 ff 90 80 01 00 00", "background node dimensions")
@@ -238,7 +237,7 @@ fn movable_window(m: &Memory, scene: usize, bg: usize, root: usize) -> Result<bo
         && m.u8(root + MOVEABLE)? != 0
         && m.ptr(root + WINDOW_SCENE)? == scene
         && m.ptr(root + GuiWindow::GUI)? == m.at(classes::WINDOW_GUI)
-        && m.vslot(root, WINDOW_SIZE)? == m.at(GET_SIZE)
+        && m.vslot(root, GuiWindow::GET_SIZE)? == m.at(GET_SIZE)
         && m.vslot(root, GuiWindow::SET_POSITION)? == m.at(functions::SET_POSITION)
         && sprite::check(m, m.ptr(bg + native::ATTACHED_NODE)?, Operation::Measure)?.ready()
         && m.ptr(native::window_node(m, GuiWindow::from_addr(root).ok_or("null window")?)?)? == m.at(classes::CONTAINER))

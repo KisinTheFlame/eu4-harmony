@@ -9,7 +9,6 @@ use eu4_harmony_core_native::{
 
 const NAME: GameFunction<3> = GameFunction::at(0x8ead20);
 const HIDDEN: GameFunction<2> = GameFunction::at(0x8eae50);
-const FLAGS: usize = 0x5c;
 const COUNTRY: u8 = 8;
 const BOOLEAN: u8 = 0x40;
 const POSITIVE: u8 = 2;
@@ -24,9 +23,9 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(NAME, "40 53 48 81 ec 80 03 00 00 48 8b da 4c 8b d1", "localized modifier name for a country"),
         Point::keep(HIDDEN, "48 89 5c 24 08 57 48 81 ec f0 00 00 00 48 8b f9", "country modifier visibility"),
-        Point::keep(0xf389f5, "f6 43 5c 08", "country modifier type").uses(&[FLAGS, COUNTRY as usize]),
+        Point::keep(0xf389f5, "f6 43 5c 08", "country modifier type").uses(&[ModifierType::FLAGS, COUNTRY as usize]),
         Point::keep(0xf38ac1, "0f b6 43 5c a8 40 0f 84 b1 01 00 00 24 02", "yes or no modifier and polarity").uses(&[
-            FLAGS,
+            ModifierType::FLAGS,
             BOOLEAN as usize,
             POSITIVE as usize,
         ]),
@@ -123,7 +122,7 @@ impl Browser<'_> {
     fn ordinary(&mut self) -> GResult<()> {
         for index in 0..self.types.len() {
             let def = self.types[index];
-            let flags = self.m.u8(def.addr() + FLAGS)?;
+            let flags = def.flags(self.m)?;
             if flags & COUNTRY == 0 || self.hidden(def)? {
                 continue;
             }

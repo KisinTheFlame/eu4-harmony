@@ -24,6 +24,10 @@ pub mod decision {
     pub const KEY: usize = 0x10;
     pub const POTENTIAL: usize = 0x30;
     pub const ALLOW: usize = 0xa8;
+    pub const EFFECT: usize = 0x198;
+    pub const BANNER_TYPE: usize = 0x248;
+    pub const BANNER_RGBA: usize = 0x250;
+    pub const BANNER_FLAG: usize = 0x260;
     pub const COMMAND_SCOPE: usize = 0x70;
 }
 
@@ -47,6 +51,7 @@ pub mod scope {
     pub const SEED: usize = 0x38;
     pub const FIRST_CURSOR: usize = 0x3c;
     pub const SECOND_CURSOR: usize = 0x40;
+    pub const REBEL_FACTION: usize = 0x4c;
     pub const VECTORS: [usize; 3] = [0x68, 0x80, 0x98];
     pub const SIZE: usize = 0xd0;
 }
@@ -486,6 +491,8 @@ native_object! {
         pending_event_count: i32 @ 0x1eac,
         /// Institution appearance flags (`std::vector<i32>`).
         sub institutions: ValVec<i32> @ 0x22a0,
+        /// Include object identifiers in game tooltips.
+        debug_tooltips: bool @ 0x23a0,
         /// Nonzero while fog of war is active.
         fog: bool @ 0x23a6,
         /// Set to `1` before entering single-player setup to continue a save.

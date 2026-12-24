@@ -10,7 +10,7 @@ const UNIT_STACK_TOOLTIP: GameFunction<2> = GameFunction::at(0xd47780);
 const REBEL_NAME: GameFunction<2> = GameFunction::at(0xa91150);
 const SELECTABLE: usize = 0x10;
 const REBEL_CONTROLLER: usize = 0x128;
-const REBEL_DISPLAY: usize = 0x80;
+const REBEL_DISPLAY: usize = eu4_harmony_core_native::objects::RebelFaction::DISPLAY;
 const CONTACTS: usize = 0x38;
 const CONTACT_COUNT: usize = 0x14;
 

@@ -21,10 +21,6 @@ static GUNS: CheckedCall<2> = CheckedCall::direct(0x13aeebb, "e8 10 3d e9 fe", "
 static COAST: CheckedCall<1> = CheckedCall::direct(0x13aef16, "e8 25 45 e9 fe", "blockade modifier");
 static WALLS: CheckedCall<2> = CheckedCall::direct(0x13aef73, "e8 28 48 e9 fe", "fort penalty");
 static GENERAL: CheckedCall<1> = CheckedCall::direct(0x13aec7c, "e8 ff 11 e7 fe", "siege leader");
-const LOCAL_RULE: usize = 0x428;
-const LOWER_BOUND: usize = 0x2df0;
-const UPPER_BOUND: usize = 0x2df4;
-const LOCAL_UNREST: usize = 0x2de4;
 const FORT_MEN: usize = 0x400;
 const SIEGE_GAIN: usize = 0x404;
 const LOCAL_POWER: usize = 0x890;
@@ -64,8 +60,12 @@ pub(super) fn points() -> Vec<Point> {
         WALLS.point(),
         Point::keep(0x22a58e, "48 8b 5f 28", "defending siege side").uses(&[DEFENDING]),
         GENERAL.point(),
-        Point::keep(0x1374103, "44 8b 87 28 04 00 00 8b 97 f0 2d 00 00 8b 87 f4 2d 00 00", "autonomy bounds").uses(&[LOCAL_RULE, LOWER_BOUND, UPPER_BOUND]),
-        Point::keep(0x137572e, "8b 81 e4 2d 00 00", "unrest before national effects").uses(&[LOCAL_UNREST]),
+        Point::keep(0x1374103, "44 8b 87 28 04 00 00 8b 97 f0 2d 00 00 8b 87 f4 2d 00 00", "autonomy bounds").uses(&[
+            Province::LOCAL_AUTONOMY,
+            Province::AUTONOMY_FLOOR,
+            Province::AUTONOMY_CEILING,
+        ]),
+        Point::keep(0x137572e, "8b 81 e4 2d 00 00", "unrest before national effects").uses(&[Province::BASE_UNREST]),
         Point::keep(0x13715db, "8b 81 00 04 00 00", "fort garrison").uses(&[FORT_MEN]),
         Point::keep(0x13adcd6, "f7 a9 04 04 00 00", "siege progress").uses(&[SIEGE_GAIN]),
         Point::keep(0x1371e6c, "41 8b 82 90 08 00 00", "province trade power").uses(&[LOCAL_POWER]),
@@ -96,7 +96,7 @@ fn out(i: &mut i32) -> usize {
 }
 pub(super) fn annual_income(m: &Memory, p: Province) -> GResult<i64> {
     let a = p.addr();
-    let autonomy = m.i32(a + LOCAL_RULE)?.max(m.i32(a + LOWER_BOUND)?).min(m.i32(a + UPPER_BOUND)?);
+    let autonomy = m.i32(a + Province::LOCAL_AUTONOMY)?.max(m.i32(a + Province::AUTONOMY_FLOOR)?).min(m.i32(a + Province::AUTONOMY_CEILING)?);
     let mut tax = 0;
     let mut production = 0;
     let mut base = 0;
@@ -108,6 +108,22 @@ pub(super) fn annual_income(m: &Memory, p: Province) -> GResult<i64> {
     OUTPUT_REVENUE.target().call(m, [a, out(&mut production), out(&mut base), out(&mut multiplier), out(&mut adjustment), 0, 0, 0])?;
     Ok(i64::from(tax) + i64::from(production))
 }
+pub(in crate::domain) fn region_name(m: &Memory, geometry: ProvinceGeometry) -> GResult<Option<Vec<u8>>> {
+    let area = m.ptr(geometry.addr() + AREA)?;
+    if area == 0 {
+        return Ok(None);
+    }
+    let region = m.ptr(area + REGION)?;
+    Ok((region != 0).then(|| game_string::read(m, region + REGION_NAME)).transpose()?)
+}
+
+pub(in crate::domain) fn unrest(m: &Memory, p: Province) -> GResult<i32> {
+    let mut base = p.base_unrest(m)?;
+    let mut value = 0;
+    UNREST.target().call(m, [p.addr(), out(&mut value), out(&mut base)])?;
+    Ok(value)
+}
+
 pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     if let Some(g) = p.geometry(m)? {
         let name = g.name().read(m)?;
@@ -116,9 +132,8 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
         let area = m.ptr(g.addr() + AREA)?;
         if area != 0 {
             page.put(Area, game_string::read(m, area + AREA_NAME)?)?;
-            let region = m.ptr(area + REGION)?;
-            if region != 0 {
-                page.put(Region, game_string::read(m, region + REGION_NAME)?)?
+            if let Some(name) = region_name(m, g)? {
+                page.put(Region, name)?
             }
         }
     }
@@ -158,10 +173,9 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
         }
         return Ok(());
     }
-    let autonomy = m.i32(a + LOCAL_RULE)?.max(m.i32(a + LOWER_BOUND)?).min(m.i32(a + UPPER_BOUND)?);
+    let autonomy = m.i32(a + Province::LOCAL_AUTONOMY)?.max(m.i32(a + Province::AUTONOMY_FLOOR)?).min(m.i32(a + Province::AUTONOMY_CEILING)?);
     page.put(Autonomy, format!("{:.1}%", crate::thousandths(autonomy)))?;
-    let mut base = m.i32(a + LOCAL_UNREST)?;
-    UNREST.target().call(m, [a, out(&mut value), out(&mut base)])?;
+    value = unrest(m, p)?;
     page.put(Unrest, format!("{:.1}", crate::thousandths(value)))?;
     if let Some(state) = p.state(m)? {
         page.prosperity_percent = (state.prosperity(m)? / 1000).clamp(0, 100) as u8;

@@ -11,7 +11,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1378534, "c6 40 68 0c", "cancel first recruitment"),
     ]
 }
-fn progress(m: &Memory, c: Construction) -> GResult<u8> {
+pub(in crate::domain) fn progress(m: &Memory, c: Construction) -> GResult<u8> {
     let mut result = 0i32;
     let returned = m.call(m.vslot(c.addr(), COMPLETION)?, &[c.addr(), &raw mut result as usize])?;
     if returned == 0 {

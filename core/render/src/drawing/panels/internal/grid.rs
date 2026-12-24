@@ -1,5 +1,5 @@
 //! The page owns the smooth list and its single row. Only replace grid
-//! entries. A base grid entry has no mission scope or native click listener.
+//! entries. A base grid entry has no mission scope or native click handler.
 use super::*;
 use eu4_harmony_core_native::objects::gui::grid;
 use eu4_harmony_core_native::{game_heap, game_string, points::GameFunction};
@@ -37,11 +37,22 @@ pub(super) struct Grid {
     roots: BTreeMap<Cell, usize>,
 }
 type Paths = BTreeMap<Cell, Vec<&'static CStr>>;
+struct Arrow {
+    slot: Cell,
+    name: &'static CStr,
+}
+fn incoming(from: Cell, to: Cell) -> Option<Arrow> {
+    (to.row > from.row).then(|| Arrow {
+        slot: Cell { column: to.column, row: to.row - 1 },
+        name: match to.column.cmp(&from.column) {
+            std::cmp::Ordering::Equal => c"arrow_half_bottom_center",
+            std::cmp::Ordering::Greater => c"arrow_half_bottom_left",
+            std::cmp::Ordering::Less => c"arrow_half_bottom_right",
+        },
+    })
+}
 fn connect(paths: &mut Paths, from: Cell, to: Cell) {
-    if to.row <= from.row {
-        return;
-    }
-    paths.entry(from).or_default().push(c"arrow_half_top");
+    let Some(arrow) = incoming(from, to) else { return };
     let delta = to.column - from.column;
     let line = paths.entry(from).or_default();
     if delta != 0 {
@@ -50,15 +61,13 @@ fn connect(paths: &mut Paths, from: Cell, to: Cell) {
             paths.entry(Cell { column, row: from.row }).or_default().push(c"skip_slot");
         }
         paths.entry(Cell { column: to.column, row: from.row }).or_default().push(if delta > 0 { c"left_branch_in" } else { c"right_branch_in" });
+    } else {
+        line.push(c"arrow_half_top");
     }
     for row in from.row + 1..to.row {
         paths.entry(Cell { column: to.column, row }).or_default().push(c"skip_tier");
     }
-    paths.entry(Cell { column: to.column, row: to.row - 1 }).or_default().push(match delta.cmp(&0) {
-        std::cmp::Ordering::Equal => c"arrow_half_bottom_center",
-        std::cmp::Ordering::Greater => c"arrow_half_bottom_left",
-        std::cmp::Ordering::Less => c"arrow_half_bottom_right",
-    });
+    paths.entry(arrow.slot).or_default().push(arrow.name);
 }
 
 #[repr(C)]
@@ -199,17 +208,20 @@ impl Pass<'_> {
         })
     }
     pub(super) fn missions(&mut self, root: usize, page: usize, tree: &Tree) -> Result<()> {
-        let countries = tree.countries.iter().map(|t| t.0).collect();
+        let countries = tree.countries.iter().map(|entry| entry.tag.0).collect();
         let roots = self.group(root, c"countrymissionsview_country_list", countries, |_| b"countrymissionsview_nation_entry")?;
-        for (&tag, window) in tree.countries.iter().zip(roots) {
+        for (entry, window) in tree.countries.iter().zip(roots) {
+            let tag = entry.tag;
             if let Some(b) = self.widgets.button(window, c"country_mission_button")? {
                 if !self.widgets.country_shield(self.idler, b, tag, true)? {
                     return Err("country shield flags unavailable".into());
                 }
                 self.bind(b, Action::Local(Local::Country(tag)))?;
+                self.tip_pair(b.0, &entry.tip);
             }
             if let Some(icon) = self.widgets.icon(window, c"country_higlight")? {
-                self.widgets.visible(icon.0, tag == tree.target)?
+                self.widgets.scripted(icon.0, tag == tree.target)?;
+                self.tip_pair(icon.0, &entry.tip);
             }
         }
         let w = &self.widgets;
@@ -232,7 +244,7 @@ impl Pass<'_> {
                 connect(&mut paths, from, node.cell);
             }
         }
-        for &slot in paths.keys() {
+        for &slot in paths.keys().chain(&tree.empty_cells) {
             keys.entry(slot).or_default();
         }
         let cache = &mut self.state.grid;
@@ -284,36 +296,59 @@ impl Pass<'_> {
                 }
                 for name in [c"mission_entry_button", c"mission_entry_conditions_button"] {
                     if let Some(b) = w.button(window, name)? {
+                        w.enabled(b, true)?;
                         w.scripted(b.0, false)?
                     }
                 }
                 if let Some(label) = w.label(window, c"mission_title")? {
-                    w.text(label, b"")?
+                    w.scripted(label.0, false)?
                 }
             }
         }
         for node in &tree.nodes {
             let window = self.state.grid.roots[&node.cell];
-            self.label(window, c"mission_title", &node.choice.title)?;
-            self.command(window, c"mission_entry_button", &node.choice)?;
+            // The bottom half is drawn one row above its destination, even
+            // when that slot also holds a different mission.
+            for arrow in node.requirements.iter().filter_map(|&from| incoming(from, node.cell)) {
+                let slot = self.state.grid.roots[&arrow.slot];
+                if let Some(icon) = self.widgets.icon(slot, arrow.name)? {
+                    self.tip(icon.0, &node.overview);
+                }
+            }
+            if let Some(label) = self.widgets.label(window, c"mission_title")? {
+                self.widgets.scripted(label.0, true)?;
+                self.widgets.text(label, node.title.as_bytes())?;
+            }
             if let Some(b) = self.widgets.button(window, c"mission_entry_button")? {
-                self.widgets.scripted(b.0, node.eligible)?
+                self.widgets.enabled(b, true)?;
+                self.widgets.scripted(b.0, node.eligible)?;
+                self.tip(b.0, &node.overview);
+                if let Some(command) = &node.overview.command {
+                    self.bind(b, Action::Post(command.clone()))?;
+                }
             }
             if let Some(b) = self.widgets.button(window, c"mission_entry_conditions_button")? {
-                self.tip(b.0, &node.choice);
-                self.widgets.enabled(b, false)?;
+                self.tip_pair(b.0, &node.conditions);
+                self.widgets.enabled(b, true)?;
                 self.widgets.scripted(b.0, node.highlight)?
             }
-            for (name, show) in [
-                (c"mission_entry_rewards_glow", node.eligible),
-                (c"mission_entry_rewards", true),
-                (c"mission_entry_conditions", !node.highlight),
-                (c"country_icon", false),
-            ] {
-                if let Some(icon) = self.widgets.icon(window, name)? {
-                    self.widgets.scripted(icon.0, show)?;
-                    self.tip(icon.0, &node.choice)
+            if let Some(icon) = self.widgets.icon(window, c"country_icon")? {
+                if let Some(tip) = &node.country {
+                    if !self.widgets.country_shield(self.idler, Button(icon.0), tree.target, true)? {
+                        return Err("mission country shield flags unavailable".into());
+                    }
+                    self.tip_pair(icon.0, tip);
+                } else {
+                    self.widgets.scripted(icon.0, false)?;
                 }
+            }
+            if let Some(icon) = self.widgets.icon(window, c"mission_entry_rewards_glow")? {
+                self.widgets.scripted(icon.0, node.eligible)?;
+                self.tip(icon.0, &node.overview);
+            }
+            if let Some(icon) = self.widgets.icon(window, c"mission_entry_conditions")? {
+                self.widgets.scripted(icon.0, !node.highlight)?;
+                self.tip_pair(icon.0, &node.conditions);
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_icon")? {
                 let sprite: &[u8] = if node.completed {
@@ -325,9 +360,11 @@ impl Pass<'_> {
                 };
                 self.sprite(icon.0, sprite)?;
                 self.widgets.scripted(icon.0, !node.eligible)?;
-                self.tip(icon.0, &node.choice);
+                self.tip(icon.0, &node.overview);
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_rewards")? {
+                self.widgets.scripted(icon.0, true)?;
+                self.tip_pair(icon.0, &node.rewards);
                 self.widgets.frame(
                     FrameTarget::Icon(icon),
                     if node.completed {
@@ -341,7 +378,7 @@ impl Pass<'_> {
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_icon")? {
                 self.sprite(icon.0, node.icon.as_bytes())?;
-                self.tip(icon.0, &node.choice)
+                self.tip(icon.0, &node.overview)
             }
         }
         Ok(())
@@ -357,11 +394,19 @@ mod tests {
         let from = Cell { column: 1, row: 0 };
         connect(&mut paths, from, Cell { column: 1, row: 1 });
         connect(&mut paths, from, Cell { column: 3, row: 3 });
+        assert!(paths[&from].contains(&c"arrow_half_top"));
         assert!(paths[&from].contains(&c"right_branch_out"));
         assert!(paths[&from].contains(&c"arrow_half_bottom_center"));
+        let diagonal = Cell { column: 4, row: 0 };
+        connect(&mut paths, diagonal, Cell { column: 2, row: 2 });
+        assert!(paths[&diagonal].contains(&c"left_branch_out"));
+        assert!(!paths[&diagonal].contains(&c"arrow_half_top"));
         assert!(paths[&Cell { column: 2, row: 0 }].contains(&c"skip_slot"));
         assert!(paths[&Cell { column: 3, row: 1 }].contains(&c"skip_tier"));
         assert!(paths[&Cell { column: 3, row: 2 }].contains(&c"arrow_half_bottom_left"));
+        let arrow = incoming(Cell { column: 3, row: 1 }, Cell { column: 2, row: 5 }).unwrap();
+        assert_eq!(arrow.slot, Cell { column: 2, row: 4 });
+        assert_eq!(arrow.name, c"arrow_half_bottom_right");
         let before = paths.clone();
         connect(&mut paths, from, from);
         assert_eq!(paths, before);

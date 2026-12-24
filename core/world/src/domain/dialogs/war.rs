@@ -95,7 +95,6 @@ pub(super) fn negotiation(m: &Memory, ctx: &World, actor: Tag, other: Tag) -> GR
 use crate::domain::CheckedCall;
 use eu4_harmony_core_native::objects::Province;
 
-const EXHAUSTION: usize = 0xd10;
 const INCOME: usize = 0x7b4;
 const EXPENSE: usize = 0x840;
 const HISTORY: usize = 0xf0;
@@ -132,7 +131,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x148be11, "3b 05 85 33 eb 00 7e 12", "low war enthusiasm boundary").uses(&[LOW_ENTHUSIASM]),
         SCORE.point(),
         BATTLE.point(),
-        Point::keep(0x148be9a, "8b 81 10 0d 00 00", "participant war exhaustion").uses(&[EXHAUSTION]),
+        Point::keep(0x148be9a, "8b 81 10 0d 00 00", "participant war exhaustion").uses(&[crate::Country::WAR_EXHAUSTION]),
         Point::keep(0x148c100, "8b 82 b4 07 00 00 03 82 b8 07 00 00 2b 82 40 08 00 00 2b 82 44 08 00 00", "participant monthly balance").uses(&[
             INCOME,
             INCOME + 4,
@@ -302,7 +301,7 @@ fn side(m: &Memory, ctx: &World, war: War, tags: &[Tag], enemy: Tag) -> GResult<
                 enthusiasm,
                 rating: text(game_string::unformatted(m, rating(enthusiasm, high, low))?)?,
                 strength: text(strength)?,
-                exhaustion: m.i32(c.addr() + EXHAUSTION)?,
+                exhaustion: c.war_exhaustion(m)?,
                 stability: c.stability(m)? / 1000,
                 balance: pair(INCOME)?.wrapping_sub(pair(EXPENSE)?),
                 participation,

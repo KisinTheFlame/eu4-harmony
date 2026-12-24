@@ -7,7 +7,7 @@ use crate::{
 };
 use eu4_harmony_core_native::{
     containers,
-    objects::{campaign::functions::SCOPE_COPY, world::scope, RouteOptions},
+    objects::{campaign::functions::SCOPE_COPY, world::scope, ModifierSet, RouteOptions},
     points::GameFunction,
 };
 
@@ -60,7 +60,6 @@ const CROWN_ID: usize = 0x165;
 const LAND_MODIFIERS: usize = 0x2d8;
 const LAND_INFLUENCE: usize = 0x8c;
 const DESCRIBE_SCALED: usize = 0x58;
-const SET_SIZE: usize = 0xc0;
 const COPY_SET: GameFunction<2> = GameFunction::at(0x1af790);
 const SCALE_SET: GameFunction<2> = GameFunction::at(0x8ea920);
 const DESTROY_SET: GameFunction<1> = GameFunction::at(0x94370);
@@ -110,7 +109,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf2506b, "48 8d 93 d8 02 00 00", "estate ownership modifier set").uses(&[LAND_MODIFIERS]),
         Point::keep(0xf25144, "8b 98 8c 00 00 00", "influence from land").uses(&[LAND_INFLUENCE]),
         Point::keep(0xf25293, "ff 50 58", "describe scaled estate modifiers").uses(&[DESCRIBE_SCALED]),
-        Point::keep(0xf25085, "4c 8d b6 c0 00 00 00", "end of the base modifier set").uses(&[SET_SIZE]),
+        Point::keep(0xf25085, "4c 8d b6 c0 00 00 00", "end of the base modifier set").uses(&[ModifierSet::BASE_SIZE]),
         Point::keep(COPY_SET, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 c7 41 08", "copy a modifier set"),
         Point::keep(SCALE_SET, "48 89 5c 24 08 48 89 7c 24 10 80 79 10 00 48 8b", "scale modifier amounts"),
         Point::keep(DESTROY_SET, "40 53 48 83 ec 20 48 8b d9 48 81 c1 a8 00 00 00", "destroy a modifier set"),
@@ -151,7 +150,7 @@ fn crown_set(m: &Memory, share: i32) -> GResult<Option<usize>> {
 // The ownership and loyalty sets share the same description method. Scale
 // an owned copy first, as the game rounds each modifier before formatting.
 fn scaled(m: &Memory, set: usize, scale: i32, tag: Tag) -> GResult<GameText> {
-    let mut copy = [0u64; SET_SIZE / 8];
+    let mut copy = [0u64; ModifierSet::BASE_SIZE / 8];
     let at = copy.as_mut_ptr() as usize;
     COPY_SET.call(m, [at, set])?;
     let result = game_string::written(m, |out| {

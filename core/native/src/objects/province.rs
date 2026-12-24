@@ -334,6 +334,8 @@ native_object! {
         base_production: i32 @ 0x3e8,
         /// Colony size in settlers (`i32` thousandths).
         colony_size: i32 @ 0x3f8,
+        /// Local autonomy before applying the province bounds.
+        local_autonomy: i32 @ 0x428,
         /// Devastation in percent (`i32` thousandths).
         devastation: i32 @ 0x42c,
         /// Culture definition pointer.
@@ -382,6 +384,12 @@ native_object! {
         fort_level_mothballed: i32 @ 0x2ddc,
         /// Active fort level (`i32`).
         fort_level: i32 @ 0x2de0,
+        /// Unrest before applying country effects.
+        base_unrest: i32 @ 0x2de4,
+        /// Minimum local autonomy.
+        autonomy_floor: i32 @ 0x2df0,
+        /// Maximum local autonomy.
+        autonomy_ceiling: i32 @ 0x2df4,
     }
 }
 

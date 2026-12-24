@@ -19,7 +19,7 @@ static GOOD: CheckedCall<2> = CheckedCall::direct(0xe34d86, "e8 d5 2a 3c ff", "t
 static FACTION: CheckedCall<1> = CheckedCall::direct(0x137b20a, "e8 81 a3 6a ff", "likely provincial revolt");
 static REASONS: CheckedCall<2> = CheckedCall::direct(0x137b236, "e8 75 bb 72 ff", "rebel demands");
 const GOOD_FRAME: usize = 0x78;
-const REBEL_TYPE_IMAGE: usize = 0x38;
+const REBEL_TYPE_IMAGE: usize = eu4_harmony_core_native::objects::RebelFactionType::IMAGE;
 
 pub(super) fn points() -> Vec<Point> {
     vec![

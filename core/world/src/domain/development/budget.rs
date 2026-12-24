@@ -35,7 +35,6 @@ const GROUP_NAME: usize = 0x58;
 const DLC_RANK: usize = 0x233ff40;
 const UNION_RANK: usize = 0x233e284;
 const UNION_DEVELOPMENT: usize = 0x233e288;
-const EXHAUSTION_MODIFIER: usize = 0x1590;
 const CAN_DEBASE: GameFunction<1> = GameFunction::at(0x33e360);
 const MAX_DEBASE: GameFunction<1> = GameFunction::at(0x3f6e60);
 const DEBASE_CORRUPTION: usize = 0x233dabc;
@@ -48,8 +47,7 @@ static DEBASE_DATE: CheckedCall<3> = CheckedCall::direct(0xec2316, "e8 15 35 82 
 const EXPENSES: GameFunction<2> = GameFunction::at(0x36a540);
 const ROOT_OUT: GameFunction<3> = GameFunction::at(0x3ed850);
 const CORRUPTION: usize = 0xed4;
-const WAR_EXHAUSTION: usize = 0xd10;
-const MAX_WAR_EXHAUSTION: usize = 0x233db34;
+pub(in crate::domain) const MAX_WAR_EXHAUSTION: usize = 0x233db34;
 const AUTONOMY: usize = 0x2038;
 const HOME_AUTONOMY: usize = 0x2040;
 const HOME_CORES: usize = 0x200c;
@@ -71,7 +69,8 @@ pub(super) fn points() -> Vec<Point> {
         INFLATION_TEXT.point(),
         EXPENSE_TEXT.point(),
         CULTURE_GROUP.point(),
-        Point::keep(0xec2ffeusize, "48 8d 88 90 15 00 00", "War exhaustion modifier").uses(&[EXHAUSTION_MODIFIER]),
+        Point::keep(0xec2ffeusize, "48 8d 88 90 15 00 00", "War exhaustion modifier")
+            .uses(&[eu4_harmony_core_native::objects::CountryModifiers::WAR_EXHAUSTION]),
         Point::keep(0xec3310usize, "ff 52 40", "Valid culture group").uses(&[GROUP_VALID]),
         Point::keep(0xec331busize, "48 8d 0d 1e cc 47 01", "Government rank DLC").uses(&[DLC_RANK]),
         Point::keep(0xec332busize, "83 3d 52 af 47 01 00", "Cultural union rank").uses(&[UNION_RANK]),
@@ -107,7 +106,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xec3141usize, "49 63 8d 40 20 00 00", "Average autonomy in state cores").uses(&[HOME_AUTONOMY]),
         Point::keep(0xec3199usize, "49 63 95 38 20 00 00", "Average autonomy of owned provinces").uses(&[AUTONOMY]),
         Point::keep(0xec3246usize, "41 8b 8d 0c 20 00 00", "Number of state cores").uses(&[HOME_CORES]),
-        Point::keep(0xec2f39usize, "41 8b 9d 10 0d 00 00", "War exhaustion in the economy hover").uses(&[WAR_EXHAUSTION]),
+        Point::keep(0xec2f39usize, "41 8b 9d 10 0d 00 00", "War exhaustion in the economy hover").uses(&[Country::WAR_EXHAUSTION]),
         Point::keep(EXPENSES, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 81 ec 80 00 00 00", "Monthly expense components"),
         Point::keep(ROOT_OUT, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83 ec 30", "Root out corruption price"),
         Point::keep(0x2c621dusize, "8b 86 d4 0e 00 00", "Country corruption spending").uses(&[CORRUPTION]),
@@ -444,7 +443,7 @@ fn exhaustion_info(m: &Memory, c: Country, value: i32, max: i32) -> GResult<Tip>
     } else {
         format_text(m, c"CV_WAREX_PROGRESS", &[(c"WE", &economy::decimal(m, value, 1)?), (c"MAX", max.to_string().as_bytes())])?
     };
-    let modifier = crate::modifiers::of_country(m, c.addr())? + EXHAUSTION_MODIFIER;
+    let modifier = crate::modifiers::of_country(m, c.addr())? + eu4_harmony_core_native::objects::CountryModifiers::WAR_EXHAUSTION;
     let effects = describe(m, modifier, Tag(RouteOptions::NO_TAG))?;
     Ok(text([title.as_bytes(), b"\n", &effects].concat())?.into())
 }
@@ -547,7 +546,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
     let info =
         if current > 0 { text(game_string::written(m, |out| INFLATION_TEXT.target().call(m, [c.addr(), out]))?.1)? } else { loc(m, "NO_INFLATION_ATM")? };
     let max_we = m.i32(m.at(MAX_WAR_EXHAUSTION))?;
-    let war = m.i32(c.addr() + WAR_EXHAUSTION)?;
+    let war = c.war_exhaustion(m)?;
     let expense = exp as i32;
     let (_, rounded) = game_string::written(m, |out| EXPENSE_TEXT.target().call(m, [out, &raw const expense as usize]))?;
     let hovers = Hovers {

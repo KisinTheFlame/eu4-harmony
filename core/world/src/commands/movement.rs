@@ -22,6 +22,7 @@ use eu4_harmony_core_native::{
 use std::collections::HashSet;
 mod mission;
 pub use mission::{current_mission, ArmyMissionKind, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAY_DRILL};
+pub(crate) use mission::{task_kind, ArmyArray};
 
 const RETREAT_SIZE: usize = 0x60;
 const RETREAT_TYPE: usize = 0x2b34;

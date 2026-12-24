@@ -2,7 +2,7 @@
 //! native address or deferred query crosses the publication boundary.
 pub mod ages;
 mod capture;
-pub(in crate::domain) use capture::{current_age_tooltip, POWERS};
+pub(in crate::domain) use capture::{current_age_tooltip, POWERS, SIGNED_BALANCE};
 pub mod celestial_empire;
 pub mod curia;
 pub mod empire;

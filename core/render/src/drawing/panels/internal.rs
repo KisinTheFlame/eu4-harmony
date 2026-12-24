@@ -20,7 +20,7 @@ use eu4_harmony_core_native::{
     objects::{gui::classes, GuiListBox, GuiManager, GuiWindow},
     points::Point,
 };
-use eu4_harmony_core_world::domain::internal::{Choice, Command, Conversion, Entry, MissionTarget, Query, Rite, Snapshot};
+use eu4_harmony_core_world::domain::internal::{Choice, Command, Conversion, Entry, MissionTarget, Query, Rite, Snapshot, Tip};
 use eu4_harmony_core_world::economy::GameText;
 use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
 
@@ -40,6 +40,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = hooks::points();
     points.extend(grid::points());
     points.extend(controls::points());
+    points.push(rites::conversion_position());
     points
 }
 
@@ -61,17 +62,37 @@ enum Local {
     Back,
     SortName,
     SortReligion,
+    SortTime,
+    SortUnity,
     SortMission,
+    SortLeader(usize),
     Subjects,
+    SubjectRevolts,
 }
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Selection {
     popup: Option<Local>,
     sort: Option<Local>,
+    leader_sort: usize,
     reversed: bool,
     outdated: bool,
     subjects: bool,
+    subject_revolts: bool,
     target: Option<Tag>,
+}
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            popup: None,
+            sort: Some(Local::SortTime),
+            leader_sort: 0,
+            reversed: false,
+            outdated: false,
+            subjects: false,
+            subject_revolts: true,
+            target: None,
+        }
+    }
 }
 impl Selection {
     fn apply(&mut self, change: Local) {
@@ -80,7 +101,9 @@ impl Selection {
             Local::Back => self.popup = None,
             Local::Outdated => self.outdated = !self.outdated,
             Local::Subjects => self.subjects = !self.subjects,
-            Local::SortName | Local::SortReligion | Local::SortMission => {
+            Local::SubjectRevolts => self.subject_revolts = !self.subject_revolts,
+            Local::SortLeader(skill) => self.leader_sort = skill,
+            Local::SortName | Local::SortReligion | Local::SortTime | Local::SortUnity | Local::SortMission => {
                 self.reversed = self.sort == Some(change) && !self.reversed;
                 self.sort = Some(change);
             }
@@ -92,6 +115,7 @@ impl Selection {
 #[derive(PartialEq, Eq, Clone)]
 enum Action {
     Local(Local),
+    Diplomacy(Tag),
     Post(Command),
     CoreAll(std::rc::Rc<[crate::drawing::actions::BoundAction]>),
 }
@@ -107,6 +131,8 @@ struct Group {
 }
 struct State {
     visible: bool,
+    hid_country_tabs: bool,
+    bottom_open: bool,
     teaching_picker: usize,
     missions_page: Option<usize>,
     military_page: Option<usize>,
@@ -116,6 +142,8 @@ struct State {
     selection: Selection,
     bindings: BTreeMap<DisplayedObjectId, Binding>,
     lists: BTreeMap<usize, ManagedList<u64>>,
+    policy_rows: BTreeMap<usize, ManagedList<u64>>,
+    faith_rows: BTreeMap<usize, rites::ConversionRow>,
     groups: BTreeMap<usize, Group>,
     grid: grid::Grid,
 }
@@ -123,6 +151,8 @@ impl State {
     fn new(memory: Memory, context: PublicationRoot, host: HostWindowId) -> Self {
         Self {
             visible: false,
+            hid_country_tabs: false,
+            bottom_open: true,
             teaching_picker: 0,
             missions_page: None,
             military_page: None,
@@ -132,11 +162,31 @@ impl State {
             selection: Default::default(),
             bindings: Default::default(),
             lists: Default::default(),
+            policy_rows: Default::default(),
+            faith_rows: Default::default(),
             groups: Default::default(),
             grid: Default::default(),
         }
     }
+    fn country_tabs(&mut self, widgets: &WidgetPass, idler: usize, hide: bool) -> Result<()> {
+        if self.hid_country_tabs == hide || idler == 0 {
+            return Ok(());
+        }
+        let common = widgets.m.ptr(idler + panels::COMMON)?;
+        if common != 0 {
+            let tabs = panels::tabs(widgets.m, common)?;
+            if tabs != 0 && widgets.m.u8(tabs + GuiWindow::DEAD)? == 0 {
+                widgets.window(tabs, !hide)?;
+                self.hid_country_tabs = hide;
+            }
+        }
+        Ok(())
+    }
     fn hide(&mut self, live: bool) {
+        if self.hid_country_tabs && live && panels::on_gui_thread() {
+            let memory = self.memory;
+            let _ = self.country_tabs(&WidgetPass::new(&memory, &panels::on_gui_thread), panels::gui_idler_addr(), false);
+        }
         if !self.visible {
             return;
         }
@@ -165,7 +215,10 @@ impl State {
         self.hide(live);
         let m = &self.memory;
         if live && panels::on_gui_thread() {
-            for list in self.lists.values_mut() {
+            for row in self.faith_rows.values_mut() {
+                let _ = row.modifiers.retire(m);
+            }
+            for list in self.policy_rows.values_mut().chain(self.lists.values_mut()) {
                 let _ = list.retire(m);
             }
             grid::release_picker(m, self.teaching_picker);
@@ -255,9 +308,16 @@ fn open_popup(m: &Memory, idler: usize, index: usize, popup: Local) -> Result<()
     let host = HostWindowId::from_addr(m.ptr(page + panels::ROOT)?);
     let context = panels::ordered_root().ok_or("missing country viewer")?;
     let mut state = VISITED.with_borrow_mut(|pages| pages.remove(&index)).unwrap_or_else(|| State::new(*m, context, host));
-    if state.host != host || !state.context.same_context(&context) {
-        state.forget(state.host == host);
+    if state.host != host {
+        state.forget(false);
         state = State::new(*m, context, host);
+    } else if !state.context.same_context(&context) {
+        DEMANDS.remove(&state.host);
+        state.hide(true);
+        state.context = context;
+        state.selection = Selection::default();
+        state.bindings.clear();
+        tooltips::retire_host(state.host);
     }
     state.selection.popup = Some(popup);
     VISITED.with_borrow_mut(|pages| pages.insert(index, state));
@@ -286,8 +346,17 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         let mut previous = VISITED.with_borrow_mut(|pages| pages.remove(&page.index));
         if let Some(old) = previous.as_mut() {
             let same = live && old.host.addr() == root;
-            if !same || !old.context.same_context(&lease.root()) {
-                old.forget(same);
+            if same {
+                if !old.context.same_context(&lease.root()) {
+                    DEMANDS.remove(&old.host);
+                    old.hide(true);
+                    old.context = lease.root();
+                    old.selection = Selection::default();
+                    old.bindings.clear();
+                    tooltips::retire_host(old.host);
+                }
+            } else {
+                old.forget(false);
                 previous = None;
             }
         }
@@ -339,9 +408,9 @@ impl RowKey for eu4_harmony_core_world::domain::internal::Faction {
         self.id
     }
 }
-impl RowKey for Conversion {
+impl RowKey for &Conversion {
     fn key(&self) -> u64 {
-        self.row.id
+        self.id
     }
 }
 struct Pass<'a> {
@@ -369,6 +438,7 @@ impl Pass<'_> {
                 Query::Missions(MissionTarget::new(target))
             }
             8 => Query::Decisions,
+            10 if self.state.selection.subject_revolts => Query::StabilityWithSubjects,
             10 => Query::Stability,
             11 => Query::Military,
             _ => return Ok(()),
@@ -386,7 +456,7 @@ impl Pass<'_> {
                     self.missions(root, at, s)?;
                 }
                 (Query::Decisions, Snapshot::Decisions(s)) => self.decisions(root, s)?,
-                (Query::Stability, Snapshot::Stability(s)) => self.stability(root, s)?,
+                (Query::Stability | Query::StabilityWithSubjects, Snapshot::Stability(s)) => self.stability(root, s)?,
                 (Query::Military, Snapshot::Military(s)) => self.military(root, at, s)?,
                 _ => return Err("unexpected country page result".into()),
             }
@@ -434,6 +504,24 @@ impl Pass<'_> {
                     .ok_or("local button capacity")?,
                 );
             }
+            Action::Diplomacy(tag) => {
+                binding._local = Some(
+                    local_actions::register(host, id, move |m, _| {
+                        let idler = panels::gui_idler_addr();
+                        if idler != 0
+                            && tag.normal()
+                            && panels::with_interface_session(
+                                |p| p.countries().find_by_tag(tag).is_some_and(|c| !p.player().has_player || c.known_to_viewer),
+                                || false,
+                            ) == Some(true)
+                        {
+                            panels::open_diplomacy(m, idler, tag)?;
+                        }
+                        Ok(ApplyOutcome::Rebuild)
+                    })
+                    .ok_or("diplomacy button capacity")?,
+                );
+            }
             Action::CoreAll(orders) => {
                 // Keep the ordered row identities in the button fingerprint.
                 // Each affordable province posts its own spending, as in the view.
@@ -458,12 +546,32 @@ impl Pass<'_> {
     fn label(&mut self, root: usize, name: &CStr, text: &GameText) -> Result<()> {
         if let Some(label) = self.widgets.label(root, name)? {
             self.widgets.text(label, text.as_bytes())?;
-            self.tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(text.clone(), GameText::empty()));
         }
         Ok(())
     }
     fn tip(&mut self, at: usize, c: &Choice) {
-        self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(c.title.clone(), c.detail.clone()));
+        self.tip_text(at, &c.title, &c.detail);
+    }
+    fn tip_text(&mut self, at: usize, main: &GameText, delayed: &GameText) {
+        // Leave the definition's tooltip and keyboard shortcut reachable.
+        if !main.is_empty() || !delayed.is_empty() {
+            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
+        }
+    }
+    fn tip_pair(&mut self, at: usize, tip: &Tip) {
+        self.tip_text(at, &tip.main, &tip.delayed);
+    }
+    fn icon_tip(&mut self, root: usize, name: &CStr, tip: &Tip) -> Result<()> {
+        if let Some(icon) = self.widgets.icon(root, name)? {
+            self.tip_pair(icon.0, tip);
+        }
+        Ok(())
+    }
+    fn label_tip(&mut self, root: usize, name: &CStr, tip: &Tip) -> Result<()> {
+        if let Some(label) = self.widgets.label(root, name)? {
+            self.tip_pair(label.0, tip);
+        }
+        Ok(())
     }
     fn command(&mut self, root: usize, name: &CStr, choice: &Choice) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
@@ -515,6 +623,27 @@ impl Pass<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn empty_pairs_leave_definition_tooltips_reachable_and_delayed_text_survives() {
+        use crate::drawing::publication::{world_executor, SessionId, Viewer};
+        use eu4_harmony_core_native::test_image::Image;
+        let image = Image::new();
+        let m = image.memory();
+        let _guard = panels::test_publication_lock();
+        let viewer = Tag(0x0100_0001_0041_5246);
+        let bus = world_executor();
+        let context = bus.install_world(true, SessionId::FIRST, Viewer::Player(viewer)).unwrap().root();
+        let mut state = State::new(*m, context, HostWindowId::from_addr(1));
+        let mut pass = Pass { widgets: WidgetPass::new(m, &|| true), idler: 0, viewer, state: &mut state, bindings: BTreeMap::new(), tips: BTreeMap::new() };
+        pass.tip(1, &Choice::default());
+        pass.tip_pair(2, &Tip::default());
+        assert!(pass.tips.is_empty());
+        let delayed = GameText::from_bytes(b"\xa7G1\xa7!").unwrap();
+        pass.tip_pair(2, &Tip::new(GameText::empty(), delayed.clone()));
+        pass.tip_pair(2, &Tip::default());
+        assert_eq!(pass.tips[&DisplayedObjectId::from_addr(2)].delayed, delayed);
+    }
+
+    #[test]
     fn reopening_missions_reads_the_same_publication_until_the_host_dies() {
         use crate::drawing::publication::{world_executor, Revision, SessionId, Viewer};
         use eu4_harmony_core_native::test_image::{Image, Object};
@@ -549,7 +678,12 @@ mod tests {
         bus.publish_initial(Revision::new(1), |b| {
             b.insert_demand(
                 query.clone(),
-                ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree { target: ACTOR, countries: Box::default(), nodes: Box::default() }))),
+                ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree {
+                    target: ACTOR,
+                    countries: Box::default(),
+                    nodes: Box::default(),
+                    empty_cells: Box::default(),
+                }))),
             )
         })
         .unwrap();
@@ -579,6 +713,7 @@ mod tests {
             Query::Decisions,
             Query::Military,
             Query::Stability,
+            Query::StabilityWithSubjects,
             Query::Missions(MissionTarget::new(Tag(1))),
             Query::Missions(MissionTarget::new(Tag(2))),
         ];
@@ -599,8 +734,22 @@ mod tests {
         assert_eq!(state.target, Some(Tag(4)));
     }
     #[test]
+    fn leader_sort_always_starts_with_fire_and_repeats_without_reversing() {
+        let mut state = Selection::default();
+        assert_eq!(state.leader_sort, 0);
+        state.apply(Local::Units(1));
+        state.apply(Local::SortLeader(3));
+        state.apply(Local::SortLeader(3));
+        assert_eq!(state.leader_sort, 3);
+        assert_eq!(state.popup, Some(Local::Units(1)));
+        assert!(!state.reversed);
+    }
+
+    #[test]
     fn navigation_toggles_one_popup_without_changing_sort() {
         let mut state = Selection::default();
+        assert_eq!(state.sort, Some(Local::SortTime));
+        assert!(state.subject_revolts);
         state.apply(Local::SortName);
         assert!(!state.reversed);
         state.apply(Local::SortName);

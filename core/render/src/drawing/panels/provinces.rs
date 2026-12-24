@@ -19,6 +19,7 @@ use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, Province
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooked_memory, memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_world::domain::provinces::{Action, Command, CountryRow, Detail, Field, Page, ProgressBar, Query, Snapshot, View};
+pub(super) use project::{SET_REBEL_FLAG, SHOW_REBEL_FLAG};
 use std::{cell::RefCell, collections::BTreeMap};
 
 pub(super) fn points() -> Vec<Point> {

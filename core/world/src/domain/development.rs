@@ -1,16 +1,20 @@
 //! Country page reads. Native handles never enter the publication.
 mod budget;
 pub use budget::Hovers;
-pub(in crate::domain) use budget::DEVELOPMENT;
+pub(in crate::domain) use budget::{DEVELOPMENT, MAX_WAR_EXHAUSTION};
 mod ledger;
 mod maintenance;
 pub use super::Tip;
+pub(in crate::domain) use maintenance::DRILLING;
 mod effects;
 mod unlocks;
 pub use effects::{Benefit, Effect};
+pub(in crate::domain) use unlocks::unit_text;
 pub use unlocks::BuildingUnlock;
 pub mod economy;
 mod groups;
+pub(in crate::domain) use groups::{modifier_lines, modifier_name, texture};
+pub(in crate::domain) use research::{has_effects, INNOVATION_ACTIVE};
 pub mod ideas;
 pub mod institutions;
 pub mod loans;
