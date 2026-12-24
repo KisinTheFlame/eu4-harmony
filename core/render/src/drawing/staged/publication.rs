@@ -232,8 +232,8 @@ impl Publication {
         Some(Frame { data, _main: PhantomData })
     }
 
-    pub fn acquire(&self, idler: usize, held: Option<usize>, must_draw_here: bool) -> Option<Frame> {
-        if held.is_some() || must_draw_here {
+    pub fn acquire(&self, idler: usize, must_draw_here: bool) -> Option<Frame> {
+        if must_draw_here {
             return None;
         }
         self.current().filter(|frame| frame.idler() == idler)
@@ -318,7 +318,7 @@ mod tests {
         assert!(frames.commit(draft).is_none());
         let first = frames.commit(frames.begin(6).unwrap()).unwrap();
         assert!(frames.current_generation(first.data.sequence));
-        let again = frames.acquire(6, None, false).unwrap();
+        let again = frames.acquire(6, false).unwrap();
         assert!(Arc::ptr_eq(&first.data, &again.data));
         let second = frames.commit(frames.begin(6).unwrap()).unwrap();
         assert!(!frames.current_generation(first.data.sequence));

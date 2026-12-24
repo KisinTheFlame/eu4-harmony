@@ -100,6 +100,9 @@ native_object! {
 }
 
 impl GuiManager {
+    pub const REGISTERED_WIDGETS: usize = 0x110;
+    pub const ACTIVE_WIDGETS: usize = 0x170;
+
     /// Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).
     pub const CREATE_WINDOW: usize = 0x48;
 

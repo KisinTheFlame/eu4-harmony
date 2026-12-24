@@ -173,7 +173,7 @@ fn wire_all() {
     capabilities::set_hooks(capabilities::CapabilityHooks {
         on_safe_frame: safe_point::game_frame,
         console: |word, run| render::drawing::with_console_execution(render::drawing::console_command_needs_main_thread(word), run)?,
-        main_presentation: render::drawing::with_main_presentation,
+
         map_refresh: render::drawing::with_sim_map_refresh,
         in_staged_game_session: render::drawing::in_staged_game_session,
         staged_offers: render::drawing::staged_offers,

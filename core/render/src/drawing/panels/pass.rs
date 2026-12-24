@@ -66,7 +66,7 @@ fn owns_presentation() -> bool {
     if TEST_WITHOUT_PRESENTATION.get() {
         return false;
     }
-    drawing::main_owns_presentation() || test_main()
+    drawing::on_main() || test_main()
 }
 
 #[cfg(any(feature = "dev", test))]

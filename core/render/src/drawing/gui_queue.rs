@@ -36,6 +36,16 @@ pub(super) mod stored;
 
 const MAX_GUI_QUEUE_ITEMS: usize = 256;
 static CACHE_TRIM_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SOUNDS: Mutex<Queue<super::audio::QueuedSound>> = Mutex::new(Queue(VecDeque::new()));
+
+pub(super) fn sound(item: super::audio::QueuedSound) {
+    let key = owner();
+    let mut queue = SOUNDS.lock().unwrap();
+    if queue.0.len() < 64 {
+        let _ = queue.push(key, item);
+    }
+}
+
 static QUEUE: Mutex<Queue<Item>> = Mutex::new(Queue(VecDeque::new()));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,9 +108,11 @@ pub(super) fn request_cache_trim() {
 }
 /// Presentation only. Even a repeated publication can have new windows.
 pub(super) fn needs_gui_pass() -> bool {
-    CACHE_TRIM_REQUESTED.load(Ordering::Acquire) || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty()
+    CACHE_TRIM_REQUESTED.load(Ordering::Acquire) || !SOUNDS.lock().unwrap().0.is_empty() || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty()
 }
 pub(super) fn clear() {
+    SOUNDS.lock().unwrap().0.clear();
+    super::audio::reset();
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
     drop(retired);
@@ -124,12 +136,18 @@ pub(super) fn replace_idler(old: usize, new: usize) {
     });
 }
 pub(super) fn drain(m: &Memory, idler: usize) {
-    if !super::main_owns_presentation() || !panels::uses_ordered_inputs() {
+    if !super::on_main() || !panels::uses_ordered_inputs() {
         return;
     }
     if CACHE_TRIM_REQUESTED.swap(false, Ordering::AcqRel) {
         trim(m);
     }
+    let sounds = SOUNDS.lock().unwrap().take();
+    sounds.deliver(owner, |_, item| {
+        if let Err(e) = item.play(m) {
+            log_once!("drawing: could not play a queued sound: {e}");
+        }
+    });
     let batch = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut changed = false;
     batch.deliver(owner, |key, item| {
@@ -212,7 +230,20 @@ impl Drop for Action {
         drop(unsafe { Box::from_raw(self.storage.as_ptr()) });
     }
 }
-pub(super) fn country_message(m: &Memory, title: usize, description: usize, flag: u8, source: usize) -> Result<()> {
+replace_hook! {
+    COUNTRY_MESSAGE(ctx) => {
+        if !super::on_sim_work() || !panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        let m = eu4_harmony_core_native::hooked_memory();
+        if let Err(e) = country_message(&m, ctx.rcx, ctx.rdx, ctx.r8 as u8, ctx.r9) {
+            log_once!("drawing: country message unavailable: {e}");
+        }
+        Replace::Return
+    }
+}
+
+fn country_message(m: &Memory, title: usize, description: usize, flag: u8, source: usize) -> Result<()> {
     if crate::drawing::on_sim() {
         stored::drain();
     }
@@ -315,6 +346,8 @@ mid_hook! {
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(MAKE, "48 89 5c 24 18", "Create a window"),
+        Point::replace_hook(0xe428b0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "Show a country message", &COUNTRY_MESSAGE),
         Point::keep(USAGE, "48 83 ec 78 ff 15 be 21 68 00", "Read cache usage"),
         Point::keep(TRIM, "48 83 ec 28 48 8b 0d 3d 33 e6 00", "Trim caches"),
         Point::keep(0x1dc19a4, "33 33 b3 49", "Monthly cache limit"),

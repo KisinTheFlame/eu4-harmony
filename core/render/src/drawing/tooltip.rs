@@ -305,7 +305,7 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
-/// Before an L1 frame draws, under the presentation lock: moves the tooltip by
+/// Before an L1 frame draws, moves the tooltip by
 /// what the cursor moved since the main thread placed it, kept on the screen as
 /// the game keeps it, and set as the game sets it. Returns whether the first
 /// GUI scene's cached draw list (`0x14dd010`) must be rebuilt — `false` when

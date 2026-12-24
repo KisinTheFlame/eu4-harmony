@@ -526,9 +526,9 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
     assert_eq!(m.call(with, &[0]), Ok(4321));
     eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
     crate::drawing::PACING.set_on(true);
-    crate::drawing::PRESENTATION.enter_simulation();
+    crate::drawing::set_sim_in_job_for_test(true);
     assert_eq!(m.call(with, &[0]), Ok(0));
-    crate::drawing::PRESENTATION.leave_simulation();
+    crate::drawing::set_sim_in_job_for_test(false);
     crate::drawing::PACING.set_on(false);
     eu4_harmony_core_base::set_sim_thread(0);
     crate::drawing::set_disable_sim_offload(true);

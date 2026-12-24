@@ -1,4 +1,4 @@
-//! Serve the staged scene until native work or a new revision requires a full frame.
+//! Display published scenes during ordered play and dispatch synchronous native frames at its boundaries.
 mod native;
 use super::deferred::Replay;
 use super::interaction::{Drag, Progress, Remaining};
@@ -10,8 +10,7 @@ use std::time::Instant;
 #[cfg(test)]
 mod tests;
 
-/// Snapshot of native camera-blocking and pending event-list state read under
-/// `PresentationLock` at the start of an L1 camera update.
+/// Camera and event-list state at the start of a GUI camera update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct L1CameraState {
     pub(super) camera_blocked: bool,
@@ -61,6 +60,7 @@ pub(super) trait FrameHost {
     fn finish_uploads(&mut self, frame: &Self::Frame);
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
     fn sync_published_frame(&mut self, _executor: &Executor, _idler: usize) {}
+    fn uses_unified_gui_frame(&self, idler: usize) -> bool;
     fn needs_normal_frame(&self, idler: usize, reserved_for_native: bool) -> bool;
     fn requires_immediate_normal(&self, _idler: usize) -> bool {
         false
@@ -68,16 +68,13 @@ pub(super) trait FrameHost {
     fn poll_display_outside(&mut self);
     fn acknowledge_display_poll(&mut self) {}
     fn autosave_requested(&self, idler: usize) -> bool;
-    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
 
-    fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
     fn interact(&mut self, idler: usize) -> Option<Progress>;
     fn ordered_input(&self) -> bool {
         false
     }
     fn finish_input(&mut self, _idler: usize) {}
     fn current_idler(&self) -> usize;
-    fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
     fn vsync_active(&self) -> bool;
     fn screenshot_active(&self) -> bool;
@@ -86,7 +83,7 @@ pub(super) trait FrameHost {
     fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState>;
     fn reset_camera_dt(&mut self);
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool);
-    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant, advance_input: bool) -> bool;
+    fn draw_l1_staged(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool;
     fn note_l1_skipped(&mut self);
     fn replay_deferred(&mut self) -> Replay;
     fn world_ptr(&self) -> usize;
@@ -188,18 +185,19 @@ impl Scheduler {
         }
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
-        if host.ordered_input() {
+        if host.uses_unified_gui_frame(idler) {
             host.sync_published_frame(executor, idler);
+            return self.display(host, config, idler, submitted);
         }
         let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
         let main_priority = needs_normal && host.requires_immediate_normal(idler);
         match executor.acquire_normal_with(needs_normal, main_priority) {
-            ExplicitAccess::Normal { lease, completion } => host.with_presentation_lock(|h| self.normal(h, config, idler, lease, completion)),
+            ExplicitAccess::Normal { lease, completion } => self.normal(host, config, idler, lease, completion),
             ExplicitAccess::Display => return self.display(host, config, idler, submitted),
             ExplicitAccess::Unavailable => host.note_l1_skipped(),
         }
         // The game may skip Present altogether during device loss, even
-        // when drawing inline. Sleep outside the presentation ticket.
+        // when drawing inline.
         if host.submitted() == submitted && !self.native.get().skipped_for_cap {
             host.wait_unavailable();
         }
@@ -207,7 +205,7 @@ impl Scheduler {
 
     // SDL has finished filling the native queue. Service it before any
     // frame deadline, even if the device is full.
-    // Do not hold a RefCell borrow or the presentation ticket over a wait.
+    // Do not hold a RefCell borrow over a wait.
     fn local_input(&self, host: &mut impl FrameHost, idler: usize) -> (CameraInput, bool) {
         // Once assigned to native dispatch, a suffix cannot be retargeted
         // by a later cursor position or by an additional display turn.
@@ -217,44 +215,7 @@ impl Scheduler {
         } else if self.reserved_for_native.get() {
             return (CameraInput::SuppressEvents, false);
         }
-        let result = if host.staged_active() && host.crossing_held_back().is_none() {
-            host.try_display(|h| {
-                if h.current_idler() != idler {
-                    return None;
-                }
-                // The host acquires the exact scene again under the ticket.
-                let mut progress = h.interact(idler)?;
-                if ordered {
-                    // The queue cannot cross a pacing wait or a second ticket:
-                    // either may skip drawing or let a fresh batch arrive.
-                    if !self.cancelled() && h.current_idler() == idler {
-                        if let Some(state) = h.read_l1_camera_state(idler, true).filter(|s| !s.camera_blocked && !h.main_draws()) {
-                            // A modal overlay or an interrupted manager pass can
-                            // leave unfiltered events. Never pan through an editor.
-                            let blocked = state.gui_blocks_wheel && state.has_wheel || state.edit_box_focused && state.has_arrow;
-                            h.run_camera_update_l1(idler, blocked || progress.remaining != Remaining::Camera);
-                        } else {
-                            h.reset_camera_dt();
-                        }
-                        if !self.cancelled() && h.current_idler() == idler {
-                            h.finish_input(idler);
-                        }
-                    }
-                    return Some(progress);
-                }
-                if !self.native.get().cancelled && progress.remaining == Remaining::Camera {
-                    // Resolve blocked wheels now, before a frame cap can
-                    // delay the native pass that owns them.
-                    let state = h.read_l1_camera_state(idler, true);
-                    if state.is_none_or(|s| s.has_wheel && (s.camera_blocked || s.gui_blocks_wheel)) {
-                        progress.remaining = Remaining::World;
-                    }
-                }
-                Some(progress)
-            })
-        } else {
-            None
-        };
+        let result = if host.staged_active() { self.inspect_input(host, idler, ordered) } else { None };
         if self.native.get().cancelled {
             return (CameraInput::Hold, false);
         }
@@ -269,6 +230,40 @@ impl Scheduler {
         (camera, true)
     }
 
+    fn inspect_input(&self, h: &mut impl FrameHost, idler: usize, ordered: bool) -> Option<Progress> {
+        if h.current_idler() != idler {
+            return None;
+        }
+        let mut progress = h.interact(idler)?;
+        if ordered {
+            // The queue cannot cross a pacing wait or a second input pass:
+            // either may skip drawing or let a fresh batch arrive.
+            if !self.cancelled() && h.current_idler() == idler {
+                if let Some(state) = h.read_l1_camera_state(idler, true).filter(|s| !s.camera_blocked && !h.main_draws()) {
+                    // A modal overlay or an interrupted manager pass can
+                    // leave unfiltered events. Never pan through an editor.
+                    let blocked = state.gui_blocks_wheel && state.has_wheel || state.edit_box_focused && state.has_arrow;
+                    h.run_camera_update_l1(idler, blocked || progress.remaining != Remaining::Camera);
+                } else {
+                    h.reset_camera_dt();
+                }
+                if !self.cancelled() && h.current_idler() == idler {
+                    h.finish_input(idler);
+                }
+            }
+            return Some(progress);
+        }
+        if !self.native.get().cancelled && progress.remaining == Remaining::Camera {
+            // Resolve blocked wheels now, before a frame cap can
+            // delay the native pass that owns them.
+            let state = h.read_l1_camera_state(idler, true);
+            if state.is_none_or(|s| s.has_wheel && (s.camera_blocked || s.gui_blocks_wheel)) {
+                progress.remaining = Remaining::World;
+            }
+        }
+        Some(progress)
+    }
+
     fn begin_native_input(&self) {
         self.reserved_for_native.set(false);
     }
@@ -276,6 +271,12 @@ impl Scheduler {
     fn display(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, submitted: u64) {
         self.paced_frame.set(true);
         host.poll_display_outside();
+        if host.uses_unified_gui_frame(idler) && !host.staged_active() {
+            host.acknowledge_display_poll();
+            host.note_l1_skipped();
+            host.wait_unavailable();
+            return;
+        }
         let (input, inspected_input) = self.local_input(host, idler);
         host.acknowledge_display_poll();
         match self.plan_l1(host, config) {
@@ -296,13 +297,9 @@ impl Scheduler {
             WaitPlan::DrawNow => {}
         }
         let started = host.now();
-        let drew = host.try_display(|host| {
-            if self.native.get().cancelled {
-                return false;
-            }
+        let drew = !self.native.get().cancelled && {
             let current = host.current_idler();
-            let held = host.crossing_held_back();
-            let active = current == idler && held.is_none() && host.staged_active() && !host.main_draws();
+            let active = current == idler && host.staged_active() && !host.main_draws();
             if !active {
                 host.reset_camera_dt();
             }
@@ -327,8 +324,8 @@ impl Scheduler {
             // interface even when the drawing thread has no free slot.
             let advance_input = inspected_input && !self.reserved_for_native.get();
             let submitted = host.submitted();
-            current == idler && !host.drawing_full() && host.draw_l1_staged(current, held, started, advance_input) && host.submitted() != submitted
-        });
+            current == idler && !host.drawing_full() && host.draw_l1_staged(current, started, advance_input) && host.submitted() != submitted
+        };
         if !drew {
             host.note_l1_skipped();
         }
@@ -342,7 +339,7 @@ impl Scheduler {
             return WaitPlan::SkipDraw;
         }
         let chosen = config.chosen_limit();
-        let held_back = self.missed.get() || !host.staged_active() || host.crossing_held_back().is_some();
+        let held_back = self.missed.get() || !host.staged_active();
         let (plan, perf_rate) = self.pacing.borrow_mut().plan_wait(chosen, host.now(), held_back, || host.display_refresh_rate());
         if let Some(rate) = perf_rate {
             config.set_target_rate(rate);

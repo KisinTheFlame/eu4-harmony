@@ -14,7 +14,6 @@ use eu4_harmony_core_native::{
 };
 
 use eu4_harmony_core_render::drawing::{
-    self,
     interaction::Drag,
     resources::sprite::{self, Operation},
 };
@@ -109,7 +108,7 @@ fn find(m: &Memory, manager: usize, background: usize) -> Result<Option<usize>> 
 
 fn pressed(call: &mut Call) {
     PRESSED.set(None);
-    if call.faulted() || !eu4_harmony_core_base::is_main_thread() || !drawing::main_holds() {
+    if call.faulted() || !eu4_harmony_core_base::is_main_thread() {
         return;
     }
     let m = call.memory();

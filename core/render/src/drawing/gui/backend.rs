@@ -1,5 +1,4 @@
-//! The GUI submits through the same slots as the game, including the
-//! redirects installed by crossings. No device state is cached here.
+//! The GUI submits through the same slots as the game.
 use super::{
     resources::{IndexBuffer, Texture, VertexBuffer},
     Target,

@@ -35,7 +35,8 @@ impl Eq for PublishedLayers {}
 pub(super) struct MapLayersSnapshot {
     idler: usize,
     device: Option<super::publication::DeviceGeneration>,
-    mode: super::deferred::PanelMode,
+    pub(super) mode: super::deferred::PanelMode,
+    weather_fade_gen: u64,
     pub(super) borders: borders::Snapshot,
     pub(super) map: map::Inputs,
     pub(super) straits: Arc<straits::Vertices>,
@@ -141,6 +142,7 @@ impl WorldSnapshot {
 impl MapLayersSnapshot {
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
         self.images.submit(m)?;
+        super::prepare::apply_weather_fade(m, self.weather_fade_gen)?;
         straits::submit(m, &self.straits)?;
         vegetation::submit(m, &self.vegetation)?;
         self.canals.submit(m)?;
@@ -154,6 +156,7 @@ impl MapLayersSnapshot {
 
     fn capture(&mut self, m: &Memory, idler: usize) -> Result<()> {
         self.idler = idler;
+        self.weather_fade_gen = if producing_layers() { super::prepare::issued_weather_fade_gen() } else { 0 };
         let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
         let layers = m.ptr(map + PDX_MAP)?;
         let state = self.map.capture(m, idler)?;
@@ -169,6 +172,7 @@ impl MapLayersSnapshot {
 }
 
 pub(super) fn reset() {
+    super::prepare::reset_weather_fade();
     super::scene::reset();
     arrows::reset();
     meshes::reset();
@@ -237,6 +241,7 @@ pub(super) fn drain(m: &Memory) {
 }
 
 pub(super) fn release_resources() {
+    super::prepare::reset_weather_fade();
     textures::reset();
     straits::reset();
     vegetation::reset();

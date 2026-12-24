@@ -159,8 +159,7 @@ impl<D> Queue<D> {
     }
 
     // When both slots are occupied the sealed draft stays third. Queue
-    // it before dispatching messages or yielding the producer lock. The
-    // window thread can release its presentation lock before calling pace.
+    // it before dispatching messages or yielding the producer lock.
     // A nested producer also waits in writable before starting a draft.
     fn seal(&self, state: &mut State<D>, present: Option<(Origin, Present<D>)>) {
         debug_assert!(state.open && state.issued - state.completed <= IN_FLIGHT);

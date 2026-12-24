@@ -156,7 +156,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
     };
     let Ok(ctx) = game::world_context_any(m) else { return };
     let viewer = Viewer::from_player(ctx.player);
-    let id = SessionId::new(CURRENT_SESSION_NUMBER.load(Ordering::Acquire)).unwrap_or(SessionId::FIRST);
+    let id = expected_session_id();
     let active = WORLD_EXECUTOR.active_context();
     let revision = match active {
         Some(old) if old.session == id && current_sp_session() == Some(session) => {
@@ -240,7 +240,7 @@ pub fn on_country_in_view_changed(m: &Memory) {
             let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
             if idler != 0 && single_player_session(m, idler) == current_sp_session() {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
-                if super::main_owns_presentation() {
+                if super::on_main() {
                     let _ = super::panels::sync_country_view_lock(m, idler, viewer.acting_country().is_none(), &|| true);
                     super::panels::topbar::invalidate();
                 }
@@ -464,6 +464,9 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
             && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries, &mut places)).is_ok()
         {
             if drawing_on() && super::panels::uses_ordered_inputs() {
+                if let Err(e) = super::audio::publish(m, build.root(), ctx.date) {
+                    log_once!("drawing: could not evaluate music conditions: {e}");
+                }
                 let layers = super::snapshot::capture_layers(m).and_then(|layers| {
                     build.buffer.scene = Some(super::scene::capture(m, &ctx, &build.buffer, places)?);
                     Ok(layers)
@@ -571,26 +574,6 @@ fn sim_safe_point(m: &Memory) {
     let before_pause = paused();
     let seq = world_state_seq();
     let executed = native_commands::executed_commands_seq();
-    if let Some(session) = current_sp_session() {
-        let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
-        if idler != 0 && m.u8(idler + super::IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0 {
-            let local = super::can_sim_run_local_autosave(m, idler);
-            super::MAIN_SAVE.store(!local, Ordering::Release);
-            if local {
-                let _ = m.write(idler + super::IDLER_AUTOSAVE_REQUESTED, &[0]);
-                let _ = m.write(idler + super::IDLER_AUTOSAVE_SHOWING, &[0]);
-                let save = (h.prepare_autosave)(super::native_autosave);
-                if WORLD_EXECUTOR.active_context().is_some_and(|c| c.incarnation == active.incarnation) {
-                    #[cfg(feature = "dev")]
-                    super::display_test::hold_save();
-                    save();
-                    STATS.async_saves.fetch_add(1, Ordering::Relaxed);
-                }
-            } else {
-                super::wake_main_loop();
-            }
-        }
-    }
     if WORLD_EXECUTOR.active_context().is_some_and(|c| c.incarnation == active.incarnation) {
         eu4_harmony_core_base::guarded("simulation safe point", h.sim_safe_point);
     }
@@ -598,6 +581,21 @@ fn sim_safe_point(m: &Memory) {
     let Some(ctx) = WORLD_EXECUTOR.active_context() else { return };
     if ctx.incarnation != active.incarnation {
         return;
+    }
+    if let Some(session) = current_sp_session() {
+        let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
+        if idler != 0 && m.u8(idler + super::IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0 && !WORLD_EXECUTOR.has_pending_save() {
+            let local = super::can_sim_run_local_autosave(m, idler);
+            super::MAIN_SAVE.store(!local, Ordering::Release);
+            if local {
+                let _ = m.write(idler + super::IDLER_AUTOSAVE_REQUESTED, &[0]);
+                let _ = m.write(idler + super::IDLER_AUTOSAVE_SHOWING, &[0]);
+                let save = eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(super::native_autosave));
+                let _ = WORLD_EXECUTOR.enqueue_autosave(save);
+            } else {
+                super::wake_main_loop();
+            }
+        }
     }
     if own() != before_player {
         WORLD_EXECUTOR.trigger_safe_point();
@@ -610,19 +608,84 @@ fn sim_safe_point(m: &Memory) {
         WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
     }
     if let Some(session) = current_sp_session() {
-        if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s)) {
-            let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
-            if idler != 0 && game_paused(m, idler) == Some(false) && !WORLD_EXECUTOR.pause_snapshot().is_paused() {
-                WORLD_EXECUTOR.request_unpaused_session_after_ordered(session);
-            } else if idler != 0 && super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session) {
-                WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
-            }
-        }
+        arm_pending_commands(m, session);
     }
     super::wake_main_loop();
 }
 
+fn arm_pending_commands(m: &Memory, session: Session) {
+    if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s)) {
+        let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
+        if idler != 0 && game_paused(m, idler) == Some(false) && !WORLD_EXECUTOR.pause_snapshot().is_paused() {
+            WORLD_EXECUTOR.request_unpaused_session_after_ordered(session);
+        } else if idler != 0 && super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session) {
+            WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
+        }
+    }
+}
+
+pub(super) fn expected_session_id() -> SessionId {
+    SessionId::new(CURRENT_SESSION_NUMBER.load(Ordering::Acquire)).unwrap_or(SessionId::FIRST)
+}
+
+pub(super) fn sync_session(m: &Memory, idler: usize) -> bool {
+    let id = expected_session_id();
+    if WORLD_EXECUTOR.bootstrap_needed(idler, id) {
+        super::alerts::seed(m, idler);
+        *SELECTION.lock().unwrap() = sample_country_page_selection(m, idler);
+        super::camera_sync::sync_from_main(m, idler);
+        WORLD_EXECUTOR.request_bootstrap(idler, id);
+    }
+    if WORLD_EXECUTOR.active_context().is_none_or(|ctx| ctx.session != id) {
+        return false;
+    }
+    WORLD_EXECUTOR.retry_stalled_capture();
+    true
+}
+
+fn bootstrap(m: &Memory, idler: usize, session_id: SessionId) -> SimulationCompletion {
+    let mut completion = SimulationCompletion::default();
+    let Some(session) = single_player_session(m, idler) else { return completion };
+    let Ok(ctx) = game::world_context_any(m) else { return completion };
+    let reopen_pending = super::gui_queue::events::take_pending_reopen(session.world);
+    selection::reset();
+    confirmation::reset();
+    clear_tracked_tickets();
+    *LAST_STEP_AT.lock().unwrap() = None;
+    let first = WORLD_EXECUTOR.install_on_sim(idler, session_id, Viewer::from_player(ctx.player), session);
+    if WORLD_EXECUTOR.active_context().is_none_or(|c| c.session != session_id) {
+        return completion;
+    }
+    *ACTIVE_SESSION.lock().unwrap() = Some(session);
+    let paused = game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
+    if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
+        && (!paused || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)))
+    {
+        run_session_update(m, session);
+        completion.ran_session = true;
+        completion.posted_updates = collect_posted_ticket_updates(session_speed(m, session));
+    }
+    if reopen_pending {
+        super::gui_queue::events::reopen_pending_on_sim(m, session.world);
+    } else {
+        super::gui_queue::events::flush_pending_reopen(m, session.world);
+    }
+    super::gui_queue::offers::flush_and_poll(m, session.world, session.session);
+    let ctx = game::world_context_any(m).unwrap_or(ctx);
+    let selection = *SELECTION.lock().unwrap();
+    let _ = economy::initialize_economy_inputs(m, &ctx, selection);
+    sync_pause_and_deadline(m);
+    arm_pending_commands(m, session);
+    if let Some(PureDemandTask { build, queries }) = first {
+        capture(m, Some(build), &queries, &mut completion);
+    }
+    completion
+}
+
 pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion {
+    if let SimulationWork::Bootstrap { idler, session_id } = work {
+        return bootstrap(m, idler, session_id);
+    }
     if let Some(session) = current_sp_session() {
         if WORLD_EXECUTOR.active_context().is_some() {
             super::gui_queue::events::flush_pending_reopen(m, session.world);
@@ -643,6 +706,7 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
         _ => false,
     };
     let mut completion = match work {
+        SimulationWork::Bootstrap { .. } => unreachable!(),
         SimulationWork::SimSafePoint => {
             sim_safe_point(m);
             SimulationCompletion::default()

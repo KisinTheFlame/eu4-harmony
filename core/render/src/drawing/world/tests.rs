@@ -1,5 +1,4 @@
 use super::*;
-use crate::drawing::presentation::{Presentation, SimCrossing};
 use crate::drawing::publication::{
     ContentKey, CountryPageIndex, CountrySummary, CustomControlKind, CustomWindowGate, DemandKey, DemandScope, DemandUnavailable, DirtyDomainFlags,
     EconomyControlSlots, EconomyPreviewInput, EconomyPricingAction, EconomySliderWriteback, EconomySliders, GameText, HeldModifiers, HoverContent, HoverFlags,
@@ -220,31 +219,20 @@ fn draining_world_services_synchronous_device_messages_but_preserves_posted_inpu
 }
 
 #[test]
-fn nested_device_reset_drops_presentation_before_waiting_for_the_worker() {
+fn device_reset_drains_running_commands_and_retains_the_receipt() {
     let world = Executor::new();
-    let pres = Presentation::new();
     let ready = Barrier::new(2);
     let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
     lease.handoff_commands(SESSION).unwrap();
-    let outer = pres.acquire_presentation();
-    let inner = pres.acquire_presentation();
     thread::scope(|scope| {
         scope.spawn(|| {
             let req = world.receive_simulation().unwrap().token;
-            pres.enter_simulation();
             ready.wait();
-            assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-            pres.leave_simulation();
             world.complete_simulation(req, SimulationCompletion { ran_session: true, ..Default::default() });
         });
         ready.wait();
-        pres.with_main_presentation_suspended(true, || world.drain(true, false, false));
+        world.drain(true, false, false);
     });
-    assert!(pres.main_holds_presentation());
-    drop(inner);
-    assert!(pres.main_holds_presentation());
-    drop(outer);
-    assert!(!pres.main_holds_presentation());
     assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
 }
 
@@ -2661,6 +2649,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
             while let Some(dispatch) = world.receive_simulation() {
                 assert!(world.metrics().occupied_publication_slots <= MAX_PUBLICATION_SLOTS);
                 match dispatch.work {
+                    SimulationWork::Bootstrap { .. } => panic!("the stress test installs the session before dispatch"),
                     SimulationWork::SimSafePoint => world.complete_simulation(dispatch.token, SimulationCompletion::default()),
                     SimulationWork::PureDemand(mut task) => {
                         {
@@ -4904,4 +4893,28 @@ fn native_pause_cannot_overtake_a_queued_or_running_pause() {
     assert!(world.pause_snapshot().player_paused);
     world.sync_native_player_paused(false);
     assert!(!world.pause_snapshot().player_paused);
+}
+
+#[test]
+fn bootstrap_installs_and_publishes_under_simulation_ownership() {
+    let world = Executor::new();
+    let id = SessionId::FIRST;
+    world.request_bootstrap(7, id);
+    assert!(matches!(world.acquire_normal_with(false, false), ExplicitAccess::Display));
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::Bootstrap { idler, session_id } = dispatch.work else { panic!() };
+    assert_eq!(idler, 7);
+    assert_eq!(session_id, id);
+    world.request_bootstrap(7, id);
+    assert!(!world.bootstrap_needed(7, id));
+    let first = world.install_on_sim(idler, id, Viewer::Player(FRA), SESSION).unwrap();
+    let root = first.build.root();
+    assert_eq!(root.revision, Revision::new(1));
+    assert!(world.active_normal_lease_id().is_none());
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(first.build), ..Default::default() });
+    assert!(world.lock().should_signal_wake());
+    assert!(world.lock().pending_bootstrap.is_none());
+    assert!(matches!(world.acquire_normal_with(false, false), ExplicitAccess::Display));
+    assert_eq!(world.acquire().unwrap().root(), root);
+    assert!(world.acknowledge_published_scene(root));
 }

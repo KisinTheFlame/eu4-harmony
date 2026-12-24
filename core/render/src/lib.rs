@@ -1,5 +1,5 @@
 //! Presentation and rendering infrastructure: Direct3D 9 device primitives,
-//! the separate drawing thread (presentation lock, crossings, deferred calls),
+//! the separate drawing thread (command recording and deferred calls),
 //! `Present`/`Reset` orchestration, hidden-window visibility control, virtual
 //! input playback, GPU screenshot readback, and the Win32 `WndProc` hook.
 

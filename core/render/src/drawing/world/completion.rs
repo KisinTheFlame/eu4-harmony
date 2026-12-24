@@ -44,6 +44,12 @@ impl Executor {
         if matches!(task.kind, RunningKind::Commands | RunningKind::TimeStep | RunningKind::OrderedInputs) && m.safe_points {
             m.sim_safe_point_triggered = true;
         }
+        if let RunningKind::Bootstrap { idler, session_id } = task.kind {
+            // A failed session lookup may be retried by a later GUI frame.
+            if m.pending_bootstrap == Some(Bootstrap { idler, session_id }) {
+                m.pending_bootstrap = None;
+            }
+        }
         let task_epoch_valid = task.dispatched_epoch == m.ring.epoch();
         if !task_epoch_valid {
             if let Some(expected) = task.checked_out_build {
@@ -70,7 +76,7 @@ impl Executor {
         }
         if let Some(session) = task.session.filter(|_| completion.ran_session) {
             m.pending_completion = Some(session);
-        } else if matches!(task.kind, RunningKind::Save) {
+        } else if !m.safe_points && matches!(task.kind, RunningKind::Save) {
             m.worker_wake = true;
         }
 

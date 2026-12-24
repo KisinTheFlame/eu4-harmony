@@ -6,6 +6,7 @@ impl Mailbox {
         Self {
             owner: Owner::Idle,
             handoffs: Vec::new(),
+            pending_bootstrap: None,
             safe_points: false,
             sim_safe_point_triggered: false,
             next_safe_point_due: None,
@@ -198,7 +199,13 @@ impl Mailbox {
 
     // A blocked prefix allows pure reads while holding back saves and days.
     pub(super) fn has_ready_sim_only_work(&mut self) -> bool {
-        if self.drains != 0 || self.exclusive_pending() || !matches!(self.owner, Owner::Idle) || self.awaiting_scene() {
+        if self.drains != 0 || self.exclusive_pending() || !matches!(self.owner, Owner::Idle) {
+            return false;
+        }
+        if self.pending_bootstrap.is_some() {
+            return true;
+        }
+        if self.awaiting_scene() {
             return false;
         }
         self.ordered_head_ready()
@@ -226,7 +233,7 @@ impl Mailbox {
         if !matches!(self.owner, Owner::Idle) || self.drains != 0 || self.exclusive_pending() {
             return false;
         }
-        if self.safe_due(Instant::now()) {
+        if self.pending_bootstrap.is_some() || self.safe_due(Instant::now()) {
             return true;
         }
         // Pure reads can run while a session receipt awaits pickup.

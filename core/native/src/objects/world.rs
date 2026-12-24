@@ -229,6 +229,10 @@ native_object! {
 }
 
 impl InGameIdler {
+    pub const REFRESH_MASK: usize = 0x388;
+    pub const REFRESH_LIST: usize = 0x390;
+    pub const REFRESH_FLAG: usize = 0x50;
+    pub const CAMERA_LOCKED: usize = 0x1606;
     pub const MULTIPLAYER: usize = 0x19f1;
     /// Selection controller flag that blocks the map camera.
     pub const SELECTION_ACTIVE: usize = 0x18;

@@ -7,7 +7,7 @@
 //! previous L1/full step so animations and particles progress at uniform
 //! 1.0x wall-clock time without altering `0x14f8180` (`CPdxEntitySystem::Update`),
 //! which still observes the full elapsed range for animation events.
-use super::{crossings, on_main, particles, APP};
+use super::{on_main, particles, APP};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{Function, Point};
@@ -94,8 +94,20 @@ impl Drop for AnimDtGuard {
     }
 }
 
+const ANIM_DESTROYED: usize = 0x169e6d0;
+pub(super) const ANIM_UPDATED_NOW: usize = 0x169e780;
+
+replace_hook! {
+    ANIM_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 { super::meshes::retire(ctx.rcx); }
+        Replace::Original
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(ANIM_DESTROYED, "48 85 c9 0f 84 9d 00 00 00 53 48 83 ec 20", "an animation instance destroyed", &ANIM_DESTROYED_HOOK),
+        Point::keep(ANIM_UPDATED_NOW, "48 85 c9 0f 84 5b 21 00 00 48 89 4c 24 08", "an animation instance updated immediately"),
         // `CApplication::Update` calls `CAnimationManager::Update` (`[app+0x348]+0x08`, gated by `0x1fc23db`).
         Point::keep(
             0x14c5a12,
@@ -176,7 +188,7 @@ pub(super) fn vec_ptr_count(begin: usize, end: usize) -> Option<usize> {
     (count <= MAX_INSTANCES).then_some(count)
 }
 
-/// Called once per L1 draw under the presentation lock, with the current
+/// Called once per L1 draw on the GUI thread, with the current
 /// mesh binding checked for retirement after all native scene setters.
 pub(super) fn advance_visible(m: &Memory, instances: impl Iterator<Item = (usize, bool)>) -> Result<()> {
     let now = Instant::now();
@@ -210,7 +222,7 @@ pub(super) fn advance_visible(m: &Memory, instances: impl Iterator<Item = (usize
         return Ok(());
     };
     let regular = m.at(ANIM_STEP_ONE);
-    let immediate = m.at(crossings::ANIM_UPDATED_NOW);
+    let immediate = m.at(ANIM_UPDATED_NOW);
     let ptr_to_mgr = std::ptr::from_ref(&anim_mgr);
     let env = std::ptr::from_ref(&ptr_to_mgr) as usize;
     step_instances(m, begin, count, instances, |worker| {

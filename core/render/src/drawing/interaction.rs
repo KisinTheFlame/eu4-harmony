@@ -1,4 +1,4 @@
-//! The OS main thread handles local input under the presentation lock
+//! The OS main thread handles local input
 //! without a normal world lease. The native queue stays in place.
 pub use super::actions::{war_taxes, Action, ApplyOutcome, BoundAction, Refusal, Status, Ticket};
 use super::meshes::picking;
@@ -636,7 +636,7 @@ fn finish_left_release(
             return Ok(());
         }
     }
-    if m.u32(idler + InGameIdler::MODE)? != 0x25 {
+    if super::displayed_map_mode(m, idler)? != 0x25 {
         panels::provinces::select_province_on_gui(m, idler, p, id)?;
     }
     Ok(())
@@ -1237,16 +1237,13 @@ mod map_tests {
 
     #[test]
     fn left_release_plays_one_sound_only_for_a_new_army_or_fleet() {
-        use eu4_harmony_core_native::{
-            game_string,
-            test_image::{Image, Object},
-        };
+        use eu4_harmony_core_native::test_image::{Image, Object};
         thread_local! {
             static PLAYED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
             static VANILLA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         extern "C" fn lookup(_: usize, name: usize, _: usize) -> usize {
-            match unsafe { game_string::text(name as *const u8) } {
+            match unsafe { std::ffi::CStr::from_ptr(name as *const std::ffi::c_char) }.to_bytes() {
                 b"army_click" => 1,
                 b"navy_click" if !VANILLA.get() => 2,
                 b"boat_click" => 3,
@@ -1265,9 +1262,9 @@ mod map_tests {
         let app = Object::new(0x360).points_to(0x348, Object::new(8).u64(0, 1));
         image
             .u64(crate::drawing::APP, app.at() as u64)
-            .function(0x16a32d0, lookup as *const ())
-            .function(0x5c3070, inactive as *const ())
-            .function(0x16a7d00, play as *const ());
+            .function(crate::drawing::audio::LOOK_UP_SOUND.rva(), lookup as *const ())
+            .function(crate::drawing::audio::ACTIVE_VOICE.rva(), inactive as *const ())
+            .function(crate::drawing::audio::PLAY_SOUND, play as *const ());
         let bus = panels::world_executor();
         bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(OWNER)).unwrap();
         let units = [unit(MapUnitKind::Army, 1, 1, 50), unit(MapUnitKind::Navy, 2, 1, 50)];

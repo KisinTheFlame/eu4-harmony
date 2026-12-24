@@ -34,7 +34,7 @@ At the native draw site, [staged](../../core/render/src/drawing/staged.rs) keeps
 
 On the first draw of each published sequence, the main thread [builds the border records](../../core/render/src/drawing/borders.rs) from the captured segment values and palette. All wrap views and L1 redraws reuse the same six color pointers per colored segment. A dedicated worker could start earlier, but a repaint could discard that work and a late result would force the draw to wait or repeat it.
 
-The frame owns its values. Native meshes, animation, GPU resources and live windows still require guarded lifetimes. Keep the presentation lock through Present, [crossings](../../core/render/src/drawing/crossings.rs) for shared access, and [deferred calls](../../core/render/src/drawing/deferred.rs) for ordered main-thread work and destruction. Remove a guard only when its producers, every reader and retirement all have independent ownership. A surviving frame reference cannot authorize drawing after revocation.
+The frame owns its values. Native meshes, animation, GPU resources and live windows still require guarded lifetimes. Keep the presentation lock through Present, crossings for shared access, and [deferred calls](../../core/render/src/drawing/deferred.rs) for ordered main-thread work and destruction. Remove a guard only when its producers, every reader and retirement all have independent ownership. A surviving frame reference cannot authorize drawing after revocation.
 
 ## Recovery and verification
 

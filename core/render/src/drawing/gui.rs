@@ -2,7 +2,7 @@
 //! Both trees and every L1 refresh sample their own controls. Only commands
 //! that cannot retire or overwrite each other's resources can share a run.
 //! Commands retain the device resources, never the controls' wrappers.
-//! The presentation lock and the native draw barriers below still protect
+//! The native draw barriers below protect
 //! their contents. A reference alone cannot prevent an in-place rewrite.
 mod backend;
 mod direct_text;

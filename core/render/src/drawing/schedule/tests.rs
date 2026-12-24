@@ -14,6 +14,10 @@ struct MockHost<'a> {
     staged_active: bool,
     needs_normal: bool,
     ordered_input: bool,
+    session_leaving: bool,
+    multiplayer: bool,
+    main_save: bool,
+    sync_count: usize,
     polls: usize,
     executor: &'a Executor,
     saves: Arc<AtomicUsize>,
@@ -23,14 +27,11 @@ struct MockHost<'a> {
     submitted: u64,
     in_callbacks: bool,
     reset_at: Option<&'static str>,
-    blocked: bool,
     current_idler: usize,
-    crossing_held: Option<usize>,
     display_hz: u32,
     vsync_active: bool,
     screenshot_active: bool,
     display_queries: Cell<usize>,
-    l1_locks_held: Cell<bool>,
     wait_result: DeadlineWake,
     wait_calls: Vec<(Instant, MsgWakeMode)>,
     camera_state: Option<L1CameraState>,
@@ -69,6 +70,10 @@ impl<'a> MockHost<'a> {
             staged_active: true,
             needs_normal: true,
             ordered_input: false,
+            session_leaving: false,
+            multiplayer: false,
+            main_save: false,
+            sync_count: 0,
             polls: 0,
             executor,
             saves: Arc::default(),
@@ -78,14 +83,11 @@ impl<'a> MockHost<'a> {
             submitted: 0,
             in_callbacks: false,
             reset_at: None,
-            blocked: false,
             current_idler: 0x900,
-            crossing_held: None,
             display_hz: 60,
             vsync_active: true,
             screenshot_active: false,
             display_queries: Cell::new(0),
-            l1_locks_held: Cell::new(false),
             wait_result: DeadlineWake::Reached,
             wait_calls: Vec::new(),
             camera_state: Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false }),
@@ -141,11 +143,16 @@ impl FrameHost for MockHost<'_> {
     }
     fn sync_published_frame(&mut self, executor: &Executor, idler: usize) {
         assert_eq!(self.current_idler, idler);
+        self.sync_count += 1;
         if let Some(context) = executor.active_context() {
             self.needs_normal = !executor.acknowledge_published_scene(context.root());
         }
     }
+    fn uses_unified_gui_frame(&self, _: usize) -> bool {
+        self.ordered_input && !self.main_draws && !self.main_save && !self.session_leaving && !self.multiplayer && self.session.is_some() && self.world != 0
+    }
     fn needs_normal_frame(&self, _: usize, reserved: bool) -> bool {
+        assert!(!self.uses_unified_gui_frame(self.current_idler));
         self.needs_normal || reserved
     }
     fn autosave_requested(&self, _: usize) -> bool {
@@ -182,24 +189,6 @@ impl FrameHost for MockHost<'_> {
     fn finish_uploads(&mut self, _: &Self::Frame) {
         self.events.push("finish_uploads");
     }
-    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.events.push("acquire_pres");
-        let r = f(self);
-        self.events.push("release_pres");
-        r
-    }
-
-    fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        if self.blocked {
-            return R::default();
-        }
-        self.events.push("acquire_l1_locks");
-        self.l1_locks_held.set(true);
-        let r = f(self);
-        self.l1_locks_held.set(false);
-        self.events.push("release_l1_locks");
-        r
-    }
     fn current_idler(&self) -> usize {
         self.current_idler
     }
@@ -208,13 +197,12 @@ impl FrameHost for MockHost<'_> {
     }
     fn finish_input(&mut self, idler: usize) {
         assert_eq!(idler, self.current_idler);
-        assert!(self.l1_locks_held.get());
         self.events.push("finish_input");
     }
     fn interact(&mut self, idler: usize) -> Option<Progress> {
         assert_eq!(idler, self.current_idler);
-        assert!(self.l1_locks_held.get() && self.executor.active_normal_lease_id().is_none());
-        if self.crossing_held.is_some() || !self.staged_active || self.main_draws {
+        assert!(self.executor.active_normal_lease_id().is_none());
+        if !self.staged_active || self.main_draws {
             return None;
         }
         self.events.push("interact");
@@ -226,11 +214,7 @@ impl FrameHost for MockHost<'_> {
         }
         self.progress
     }
-    fn crossing_held_back(&self) -> Option<usize> {
-        self.crossing_held
-    }
     fn display_refresh_rate(&self) -> u32 {
-        assert!(!self.l1_locks_held.get(), "display_refresh_rate must never be queried while holding L1 presentation locks");
         self.display_queries.set(self.display_queries.get() + 1);
         self.display_hz
     }
@@ -241,7 +225,6 @@ impl FrameHost for MockHost<'_> {
         self.screenshot_active
     }
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
-        assert!(!self.l1_locks_held.get());
         self.wait_calls.push((until, wake_mode));
         self.events.push("wait_l1_deadline");
         self.wait_result
@@ -261,8 +244,8 @@ impl FrameHost for MockHost<'_> {
         self.camera_suppress_calls.push(suppress_events);
         self.events.push(if suppress_events { "camera_l1_suppressed" } else { "camera_l1" });
     }
-    fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant, advance_input: bool) -> bool {
-        if self.l1_draw_succeeds && held.is_none() {
+    fn draw_l1_staged(&mut self, _: usize, _: Instant, advance_input: bool) -> bool {
+        if self.l1_draw_succeeds {
             self.l1_advance_input.push(advance_input);
             self.submitted += u64::from(!self.device_lost);
             self.events.push("draw_l1");
@@ -425,7 +408,6 @@ fn scenario(test: impl FnOnce(&mut MockHost<'_>)) {
 impl MockHost<'_> {
     fn step(&mut self) {
         self.turn.step(self.executor, self, &config(FrameRateLimit::Hz(60), 60), 0x900);
-        assert!(!self.l1_locks_held.get());
     }
     fn complete_commands(&self) {
         assert!(self.executor.busy());
@@ -476,7 +458,7 @@ fn unavailable_or_missing_draw_waits_outside_presentation() {
         drop(access);
         h.drawing_full = true;
         h.step();
-        assert!(h.events.ends_with(&["finish_uploads", "release_pres", "wait_unavailable"]));
+        assert!(h.events.ends_with(&["finish_uploads", "wait_unavailable"]));
         h.complete_commands();
     });
 }
@@ -492,12 +474,12 @@ fn capped_frames_keep_the_existing_deadline_after_handoff() {
         h.step();
         assert_eq!(h.submitted, 1);
         assert!(!h.turn.take_paced_frame());
-        assert!(h.events.ends_with(&["finish_uploads", "release_pres"]));
+        assert!(h.events.ends_with(&["finish_uploads"]));
         h.queue_nonempty = true;
         h.events.clear();
         h.step();
         assert!(h.executor.busy());
-        assert!(h.events.ends_with(&["finish_uploads", "release_pres"]));
+        assert!(h.events.ends_with(&["finish_uploads"]));
         h.complete_commands();
     });
 }
@@ -514,7 +496,7 @@ fn display_waits_once_when_simulation_finishes_during_input_or_a_message_interru
         h.events.clear();
         h.reset_at = Some("complete");
         h.step();
-        assert!(h.events.ends_with(&["release_l1_locks", "wait_l1_deadline"]));
+        assert!(h.events.ends_with(&["wait_l1_deadline"]));
         assert!(!h.events.contains(&"wait_unavailable"));
     });
 }
@@ -923,4 +905,71 @@ fn l1_display_frames_pause_remote_input_playback_only_while_native_dispatch_is_p
         h.step();
         assert_eq!(h.l1_advance_input, [true, false, false, true]);
     });
+}
+
+#[test]
+fn unified_frames_wait_for_bootstrap_and_recapture_and_keep_displaying_after_save() {
+    use crate::drawing::publication::{SessionId, SimulationCompletion, Viewer};
+    scenario(|h| {
+        h.ordered_input = true;
+        h.staged_active = false;
+        h.step();
+        assert_eq!(h.events.last(), Some(&"wait_unavailable"));
+        let world = h.executor;
+        let session = h.single_player_session(h.current_idler).unwrap();
+        world.request_bootstrap(h.current_idler, SessionId::FIRST);
+        let dispatch = world.receive_simulation().unwrap();
+        assert!(matches!(dispatch.work, SimulationWork::Bootstrap { .. }));
+        h.step();
+        assert_eq!(h.events.last(), Some(&"wait_unavailable"));
+        let first = world.install_on_sim(h.current_idler, SessionId::FIRST, Viewer::Player(eu4_harmony_core_world::Tag(1)), session).unwrap();
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(first.build), ..Default::default() });
+        h.staged_active = true;
+        h.step();
+        assert!(h.events.contains(&"draw_l1"));
+        h.autosave_requested = true;
+        let safe = world.receive_simulation().unwrap();
+        assert!(matches!(safe.work, SimulationWork::SimSafePoint));
+        world.complete_simulation(safe.token, Default::default());
+        assert!(world.enqueue_autosave(h.take_autosave()).is_ok());
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::Save(save) = dispatch.work else { panic!("expected an autosave") };
+        save();
+        world.complete_simulation(dispatch.token, Default::default());
+        assert!(matches!(world.acquire_normal_with(false, false), ExplicitAccess::Display));
+        h.step();
+        assert!(!h.needs_normal);
+        let hold = world.begin_device_reset(true);
+        world.note_world_dirty(world.active_context().unwrap().revision);
+        drop(hold);
+        h.staged_active = false;
+        h.step();
+        assert_eq!(h.events.last(), Some(&"wait_unavailable"));
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(task) = dispatch.work else { panic!("expected recapture") };
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        h.staged_active = true;
+        h.step();
+        assert_eq!(h.sync_count, 6);
+        assert_eq!(h.finished_updates, 0);
+        assert!(!h.events.contains(&"orig_full"));
+        assert_eq!(h.saves.load(Ordering::Relaxed), 1);
+    });
+}
+
+#[test]
+fn leaving_debug_main_save_and_multiplayer_use_the_native_frame() {
+    for reason in 0..4 {
+        scenario(|h| {
+            h.ordered_input = true;
+            h.session_leaving = reason == 0;
+            h.main_draws = reason == 1;
+            h.main_save = reason == 2;
+            h.multiplayer = reason == 3;
+            h.queue_nonempty = false;
+            h.step();
+            assert_eq!(h.sync_count, 0);
+            assert!(h.events.contains(&"orig_full"));
+        });
+    }
 }

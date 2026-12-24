@@ -28,7 +28,7 @@ pub type ConsoleExecution = fn(&[u8], Box<dyn FnOnce() -> ConsoleResult + Send>)
 
 pub struct CapabilityHooks {
     pub console: ConsoleExecution,
-    pub main_presentation: fn(&mut dyn FnMut()),
+
     pub map_refresh: fn(&mut dyn FnMut()),
     pub in_staged_game_session: fn() -> bool,
     pub staged_offers: fn() -> Vec<eu4_harmony_core_world::domain::dialogs::offers::StagedShownOffer>,

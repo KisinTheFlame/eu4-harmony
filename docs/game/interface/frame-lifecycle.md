@@ -295,7 +295,7 @@ Commands can also write the GUI without first opening a window. The [government 
 
 The [religion reform command](../provinces/religion.md) at `0x2ae680` can [open a page by index](message-pop-up-actions.md) directly at `0x2af1ec` (`0x820990`, index 1). Opening updates the selected index, can hide other pages, refreshes the tabs, and may add the root to the [windows holding the game paused](../day/time.md). The toggle `0x8205e0` tests the current open state and can either close the selected page or reopen it. Closing the big panels (`0x80c6e0`) also calls the toggle when a page is open.
 
-The [crossings](../../../core/render/src/drawing/crossings.rs) guard the toggle and tab refresh. The [existing observers](../../../core/interface/src/windows/live.rs) guard opening by index and closing the big panels before updating extension windows. A nested refresh shares the simulation's presentation lock. Drawing from the previous preparation remains suspended until a new preparation even after the lock is released.
+The [panel notifications](../../../core/render/src/drawing.rs) report toggle and open requests to the GUI thread. The [window observers](../../../core/interface/src/windows/live.rs) track opening by index and closing the big panels. During ordered play, simulation invalidates affected pages and [suppresses native tab and owner refreshes](../../../core/render/src/drawing/deferred.rs).
 
 ## Outliner category re-sorting and `CListBox::RemoveItem` layout (read 2026-12-16)
 
@@ -527,3 +527,11 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x1fd1310` | data | Referenced while examining a text drawn into its texture in a day (found 2026-11-11); complete role not established |
 | `0x1fd1338` | data | Referenced while examining what the whole scenario set found (2026-11-09); complete role not established |
 | `0x233fc30` | data | dword flag enabling message-handler logging to `game.log` inside `0x8c07b0` |
+
+## GUI frame services in ordered single-player sessions
+
+At `0x814df5` the idler checks the graphics reset flag at `+0x531`. The controller refreshes through slots `+0x48` and `+0x20`. At `0x814e2b` the idler copies its lock byte at `+0x1606` to the camera at `+0x758`. The [GUI frame](../../../core/render/src/drawing/schedule/native.rs) also supplies elapsed seconds at idler offsets `+0x310` and `+0x1658`.
+
+The application steps voices (`0x16a3190`), auxiliary audio (`0x16a5e30`), emitters (`0x16aacf0`) and music (`0x14c5ae1`) before updating GUI widgets (`0x14c5b2e` to `0x14e9fa0`). Active widgets at manager offset `+0x170` can release embedded nodes. The [GUI update](../../../core/render/src/drawing/staged.rs) also checks the registry at `+0x110` for a size change before reusing scene lists.
+
+[Audio](../../../core/render/src/drawing/audio.rs) resolves names through `0x16a32d0`. The asset has a 64-byte name at `+0x10`. Simulation forwards names and playback parameters for `0x16a7d00`, `0x16a3790` and `0x5c3270`. The GUI resolves the active voice condition (`0x5c3070`) at playback. Weighted selection (`0x149eb40`) normally evaluates country triggers through slot `+0x30`. Simulation publishes those factors by viewer and date bucket. The GUI owns the seed at player offset `+0x60`, the enabled flags at database offset `+0x80` and the play counts at chance offset `+0x68`.

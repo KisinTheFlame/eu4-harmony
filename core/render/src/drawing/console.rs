@@ -109,7 +109,6 @@ pub fn needs_main_thread(first_word: &[u8]) -> bool {
         b"map_vertextextures",
         b"check_save",
         b"savegame",
-        b"autosave",
         b"surrender",
     ];
     MAIN.iter().any(|name| first_word.eq_ignore_ascii_case(name)) || first_word.windows(4).any(|part| part.eq_ignore_ascii_case(b"load"))
@@ -217,7 +216,7 @@ mod tests {
 
     #[test]
     fn only_window_graphics_and_session_operations_need_the_main_thread() {
-        for word in ["cash", "TaG", "observe", "spectate", "mapmode", "help", "adm", "debug_mode", "windowed", "clearing"] {
+        for word in ["cash", "TaG", "observe", "spectate", "mapmode", "help", "adm", "debug_mode", "windowed", "clearing", "autosave"] {
             assert!(!needs_main_thread(word.as_bytes()), "{word}");
         }
         for word in [
@@ -239,7 +238,6 @@ mod tests {
             "texture_usage",
             "map_vertextextures",
             "check_save",
-            "autosave",
             "surrender",
             "Load",
         ] {

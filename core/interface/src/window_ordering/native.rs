@@ -447,8 +447,7 @@ fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -
 /// any visible, live GUI owner under the cursor satisfies `matches` (mirroring
 /// `0x14ea3d0`'s reverse-order multi-candidate wheel walk).
 ///
-/// Safe to call on L1 presentation turns while holding `PresentationLock` and
-/// no simulation crossing has invalidated the prepared frame.
+/// Safe to call on L1 presentation turns with a valid prepared frame on the GUI thread.
 pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(&Memory, usize) -> bool) -> Result<bool> {
     if m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(false);

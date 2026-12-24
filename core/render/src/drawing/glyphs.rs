@@ -1,15 +1,16 @@
 //! Both map name builders finish their vertices on the stack. Copy each
 //! partial write before that stack is reused. The game still chooses the
 //! font, layout, page, slot, UVs and indices.
-use super::{
-    crossings::{CREATE_VERTICES, GET_RENDERER, RELEASE_VERTICES},
-    names, producing_layers, vertices,
-};
+use super::{names, producing_layers, vertices};
 use crate::d3d9::uploads::Ticket;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::mid_hook::MidContext;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{GameFunction, Point};
+pub(super) const GET_RENDERER: GameFunction<0> = GameFunction::at(0x16d4da0);
+pub(super) const CREATE_VERTICES: GameFunction<6> = GameFunction::at(0x16d5f20);
+pub(super) const RELEASE_VERTICES: GameFunction<1> = GameFunction::at(0x16d65d0);
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -31,6 +32,9 @@ const ORIGIN: usize = 0x1d4a200;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(GET_RENDERER, "48 8b 05 41 f5 d7 00 c3", "get the current graphics renderer"),
+        Point::keep(CREATE_VERTICES, "48 89 5c 24 10 44 89 4c 24 20", "create a vertex buffer"),
+        Point::keep(RELEASE_VERTICES, "48 85 c9 74 5b 53 48 83 ec 20", "release a vertex buffer"),
         Point::keep(0xfd549e, "48 8d 4b 40", "first page vector within a name layer").uses(&[FIRST_VECTOR]),
         Point::mid_hook(0xfd5618, "48 89 5c 24 48", "reserve a straight label page before consulting the renderer", &STRAIGHT_PAGE),
         Point::keep(0xfd561d, "ff 15 5d bc ff 00 4c 8b 15 7e bb ff 00 48 8d 0d cf 4b d7 00 48 89 4c 24 28", "straight label page renderer and source").uses(&[ORIGIN]),
@@ -673,7 +677,7 @@ fn collect(ctx: &MidContext, builder: Builder) -> bool {
     let mode = unsafe { *(ctx.stack_addr(MODE as isize) as *const u32) };
     let count = ctx.r9d() as usize;
     let staging = producing_layers();
-    if PREPARING.get() && (staging || super::on_main() && super::main_holds()) && mode == 1 {
+    if PREPARING.get() && (staging || super::on_main()) && mode == 1 {
         let m = eu4_harmony_core_native::hooked_memory();
         let page = if staging || ctx.rdx == 0 {
             match builder {

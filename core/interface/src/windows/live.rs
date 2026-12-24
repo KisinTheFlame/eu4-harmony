@@ -67,7 +67,7 @@ pub const POPUPS_FILE: &str = "interface/eu4harmony_popups.gui";
 /// (docs/game/interface/message-pop-up-actions.md §3).
 const OPEN_DIPLOMACY: GameFunction<2> = GameFunction::at(0x821420);
 /// The idler's laying out of the panel button strip `(idler)`.
-const STRIP_LAYOUT: usize = 0x80c9f0;
+use eu4_harmony_core_native::objects::campaign::functions::STRIP_LAYOUT;
 /// Independent instant-text methods (research/panel-entry-text.md).
 const TEXT_PLACE: GameFunction<2> = GameFunction::at(0x152af90);
 const TEXT_SHOW: GameFunction<1> = GameFunction::at(0x152ac90);
@@ -496,6 +496,7 @@ pub fn frame() {
         Ok(events) => events,
         Err(last_read) => {
             eu4_harmony_core_render::drawing::invalidate_extension_windows();
+            let pending_entries = if strip_dirty { pending_entries } else { with(|all| all.entry_specs(&eu4_harmony_core_base::loc::mod_text)) };
             let wants = wants(last_read);
             with_live(|live| {
                 let (events, result) = lifecycle::frame(m, live, &wants);
@@ -621,7 +622,7 @@ fn end_live() {
 fn panels_closing(call: &mut Call) {
     // A command can open a page directly. Take presentation ownership
     // before the extension windows mutex, even during a nested open.
-    eu4_harmony_core_render::drawing::guard_panel_change(call);
+    eu4_harmony_core_render::drawing::notify_panel_change(call);
     close_extension_panels();
 }
 

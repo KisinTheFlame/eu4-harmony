@@ -17,6 +17,42 @@ use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+const BITMAP: usize = 0x258;
+const COAST_MASK: usize = 0x220;
+
+#[repr(C, align(8))]
+struct SimMinimapStub([u8; 0x288]);
+
+// Only simulation enters the native fill with this storage. Teardown
+// runs after the executor has quiesced and before it can dispatch again.
+static mut STUB: SimMinimapStub = SimMinimapStub([0; 0x288]);
+pub(super) fn sim_stub_addr() -> usize {
+    (&raw mut STUB) as usize
+}
+
+pub(super) fn redraw_on_sim(m: &Memory, flag: u32) -> Result<()> {
+    debug_assert!(super::on_sim());
+    const DRAW: GameFunction<2> = GameFunction::at(eu4_harmony_core_native::objects::map_rva::MINIMAP_REDRAW);
+    DRAW.call(m, [sim_stub_addr(), flag as usize])?;
+    Ok(())
+}
+
+pub(super) fn release_sim_stub(m: &Memory) -> Result<()> {
+    let addr = sim_stub_addr();
+    let bitmap = m.ptr(addr + BITMAP)?;
+    if bitmap != 0 {
+        m.call(m.vslot(bitmap, 0)?, &[bitmap, 1])?;
+        m.write(addr + BITMAP, &0usize.to_le_bytes())?;
+    }
+    if m.ptr(addr + COAST_MASK)? != 0 {
+        super::vegetation::instances::FREE_FLAGS.call(m, [addr + COAST_MASK])?;
+    }
+    unsafe {
+        STUB.0 = [0; 0x288];
+    }
+    Ok(())
+}
+
 pub(super) const WIDGET: usize = 0x778;
 const TEXTURE: usize = 0x260;
 const MINIMAP_SCENE: usize = 0x1e8;
@@ -35,6 +71,12 @@ const BIND: usize = 0x10b7ea0;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(
+            0x10b6b6a,
+            "48 8b 8b 58 02 00 00 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10 48 8d 8b 68 02 00 00 e8 d4 ea fd fe 48 8d 8b 20 02 00 00",
+            "Release the minimap bitmap and coast mask",
+        )
+        .uses(&[BITMAP, SPRITE_NAME, COAST_MASK]),
         Point::keep(
             0x833b63,
             "48 8b 87 e0 10 00 00 48 85 c0 74 13 48 8b 88 78 07 00 00 48 85 c9 74 07 33 d2 e8 ce 30 88 00",
@@ -112,8 +154,14 @@ pub(super) struct Snapshot {
 
 // Several publications may coexist for the same widget. Its lifetime,
 // rather than the newest image, determines which may still be submitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProducedTarget {
+    CurrentPanel,
+    Widget(usize),
+}
+
 struct Produced {
-    widget: usize,
+    target: ProducedTarget,
     lifetime: Arc<()>,
     image: Arc<Image>,
 }
@@ -265,18 +313,20 @@ impl Store {
 
     fn retire(&self, widget: usize) {
         let mut state = self.lock();
-        if state.produced.as_ref().is_some_and(|p| p.widget == widget) {
+        if state.produced.as_ref().is_some_and(|p| p.target == ProducedTarget::Widget(widget)) {
             state.produced = None;
         }
         if state.current.as_ref().is_some_and(|c| c.widget == widget) {
-            state.reset();
+            state.current = None;
+            state.staged = None;
+            state.changed = true;
         }
     }
 
-    fn produce(&self, widget: usize, image: Image) {
+    fn produce(&self, target: ProducedTarget, image: Image) {
         let mut state = self.lock();
-        let lifetime = state.produced.as_ref().filter(|p| p.widget == widget).map(|p| p.lifetime.clone()).unwrap_or_default();
-        state.produced = Some(Produced { widget, lifetime, image: Arc::new(image) });
+        let lifetime = state.produced.as_ref().filter(|p| p.target == target).map(|p| p.lifetime.clone()).unwrap_or_default();
+        state.produced = Some(Produced { target, lifetime, image: Arc::new(image) });
     }
 
     fn capture(&self) -> Snapshot {
@@ -295,12 +345,24 @@ impl Store {
         Snapshot { image, lifetime: None }
     }
 
-    fn submit_produced(&self, lifetime: &Arc<()>, image: &Arc<Image>, bind: impl FnOnce(usize, &Image) -> Result<(Target, Ticket)>) -> Result<()> {
+    fn submit_produced(
+        &self,
+        current: Option<usize>,
+        lifetime: &Arc<()>,
+        image: &Arc<Image>,
+        bind: impl FnOnce(usize, &Image) -> Result<(Target, Ticket)>,
+    ) -> Result<()> {
         let live = |p: &&Produced| Arc::ptr_eq(&p.lifetime, lifetime);
         let widget = {
             let state = self.lock();
-            let widget = state.produced.as_ref().filter(live).ok_or("retired minimap")?.widget;
-            if state.current.as_ref().is_some_and(|c| Arc::ptr_eq(&c.image, image) && c.transfer.ordered_surface().is_some()) {
+            let widget = match state.produced.as_ref().filter(live).ok_or("retired minimap")?.target {
+                ProducedTarget::Widget(widget) => widget,
+                ProducedTarget::CurrentPanel => {
+                    let Some(widget) = current else { return Ok(()) };
+                    widget
+                }
+            };
+            if state.current.as_ref().is_some_and(|c| c.widget == widget && Arc::ptr_eq(&c.image, image) && c.transfer.ordered_surface().is_some()) {
                 return Ok(());
             }
             widget
@@ -355,7 +417,11 @@ pub(super) fn capture() -> Snapshot {
 impl Snapshot {
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
         if let (Some(image), Some(lifetime)) = (&self.image, &self.lifetime) {
-            return STORE.submit_produced(lifetime, image, |widget, image| Target::bind(m, widget, image));
+            if !super::on_main() {
+                return Err("minimap submitted outside the GUI thread".into());
+            }
+            let idler = m.ptr(m.ptr(m.at(APP))? + Application::CURRENT_IDLER)?;
+            return STORE.submit_produced(current_widget(m, idler), lifetime, image, |widget, image| Target::bind(m, widget, image));
         }
         STORE.submit(self, |target, image| target.upload(m, image))
     }
@@ -462,7 +528,8 @@ mid_hook! {
     PIXELS(ctx) -> Native = TEXTURE_LOOKUP, Done = RETURN => {
         ctx.rdi = unsafe { *(ctx.frame_addr(SAVED_WIDGET as isize) as *const usize) };
         if let Some(scratch) = PRIVATE_SCRATCH.take() {
-            STORE.produce(ctx.rdi, scratch.finish());
+            let target = if ctx.rdi == sim_stub_addr() { ProducedTarget::CurrentPanel } else { ProducedTarget::Widget(ctx.rdi) };
+            STORE.produce(target, scratch.finish());
             Exit::Done
         } else {
             Exit::Native
@@ -488,7 +555,7 @@ pub(super) fn before_draw() {
 
 fn transfer(m: &Memory, widget: usize, renderer: Renderer, wrapper: usize) -> Result<Transfer> {
     let surface = Surface::read(m, widget)?;
-    if !PREPARING.get() || !super::on_main() || !super::main_holds() {
+    if !PREPARING.get() || !super::on_main() {
         return Ok(Transfer::Resident(Some(surface)));
     }
     let idler = m.ptr(m.ptr(m.at(APP))? + Application::CURRENT_IDLER)?;
@@ -559,6 +626,26 @@ pub(in crate::drawing) mod tests {
     }
 
     #[test]
+    fn simulation_pixels_bind_to_the_current_panel_even_after_replacement() {
+        let store = Store::default();
+        store.produce(ProducedTarget::CurrentPanel, image(9));
+        let frame = store.capture();
+        let lifetime = frame.lifetime.as_ref().unwrap();
+        let pixels = frame.image.as_ref().unwrap();
+        store.submit_produced(None, lifetime, pixels, |_, _| panic!("no panel")).unwrap();
+        for id in [3, 4] {
+            store
+                .submit_produced(Some(id), lifetime, pixels, |widget, contents| {
+                    assert_eq!(widget, id);
+                    assert_eq!(contents.pixels[0], 9);
+                    Ok((target(), Ticket::default()))
+                })
+                .unwrap();
+            store.retire(id);
+        }
+    }
+
+    #[test]
     fn private_pixels_are_submitted_on_the_gui_thread_even_when_the_next_image_is_ready() {
         let store = Store::default();
         let size = Extent { width: 1, height: 1 };
@@ -572,9 +659,9 @@ pub(in crate::drawing) mod tests {
                     Memory { base: 0 }.write(address, &[8, 6, 7, 255]).unwrap();
                     let scratch = PRIVATE_SCRATCH.take().unwrap();
                     assert!(scratch.pixels.capacity() >= SCRATCH_BYTES);
-                    store.produce(3, scratch.finish());
+                    store.produce(ProducedTarget::Widget(3), scratch.finish());
                     let frame = store.capture();
-                    store.produce(3, image(9));
+                    store.produce(ProducedTarget::Widget(3), image(9));
                     assert!(store.lock().current.is_none());
                     frame
                 })
@@ -586,28 +673,28 @@ pub(in crate::drawing) mod tests {
         assert_eq!(pixels.pixels.capacity(), 4);
         let (ticket, report) = Ticket::deferred();
         store
-            .submit_produced(lifetime, pixels, |widget, image| {
+            .submit_produced(None, lifetime, pixels, |widget, image| {
                 assert_eq!(gui, std::thread::current().id());
                 assert_eq!(widget, 3);
                 assert_eq!(image.pixels, [8, 6, 7, 255]);
                 Ok((target(), ticket))
             })
             .unwrap();
-        store.submit_produced(lifetime, pixels, |_, _| panic!("duplicate upload")).unwrap();
+        store.submit_produced(None, lifetime, pixels, |_, _| panic!("duplicate upload")).unwrap();
         report(false);
         assert!(store.retrying());
-        store.submit_produced(lifetime, pixels, |_, _| Ok((target(), Ticket::default()))).unwrap();
+        store.submit_produced(None, lifetime, pixels, |_, _| Ok((target(), Ticket::default()))).unwrap();
         assert!(!store.retrying());
         let next = store.capture();
         store
-            .submit_produced(next.lifetime.as_ref().unwrap(), next.image.as_ref().unwrap(), |_, image| {
+            .submit_produced(None, next.lifetime.as_ref().unwrap(), next.image.as_ref().unwrap(), |_, image| {
                 assert_eq!(image.pixels[0], 9);
                 Ok((target(), Ticket::default()))
             })
             .unwrap();
         store.retire(3);
-        store.produce(3, image(10));
-        assert!(store.submit_produced(lifetime, pixels, |_, _| panic!("reused widget address")).is_err());
+        store.produce(ProducedTarget::Widget(3), image(10));
+        assert!(store.submit_produced(None, lifetime, pixels, |_, _| panic!("reused widget address")).is_err());
     }
 
     pub(in crate::drawing) fn check_skipped_frame() {

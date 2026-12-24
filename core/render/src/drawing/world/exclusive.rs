@@ -93,6 +93,11 @@ pub(in crate::drawing) enum ExplicitAccess<'a> {
 }
 
 impl Executor {
+    pub(in crate::drawing) fn has_pending_save(&self) -> bool {
+        let m = self.lock();
+        m.pending_save.is_some() || matches!(&m.owner, Owner::Queued(Work::Save(_)) | Owner::Running(RunningTask { kind: RunningKind::Save, .. }))
+    }
+
     /// Enqueues one pending autosave outside `Queued`/`Running` and wakes the
     /// simulation thread once `Normal` ownership and ordered prefixes clear.
     pub fn enqueue_autosave(&self, save: crate::drawing::Autosave) -> Result<(), crate::drawing::Autosave> {
@@ -128,6 +133,7 @@ impl Executor {
         true
     }
 
+    #[cfg(test)]
     pub(in crate::drawing) fn idle_session_needs_normal_sync(&self, current_idler: usize) -> bool {
         let m = self.lock();
         if !matches!(m.owner, Owner::Idle) || m.drains != 0 || m.exclusive_pending() {
@@ -172,6 +178,12 @@ impl Executor {
         }
         match m.owner {
             Owner::Idle => {
+                if !needs_normal && !main_priority && (m.safe_points || m.pending_bootstrap.is_some()) {
+                    if m.can_dispatch_now() {
+                        self.worker.notify_all();
+                    }
+                    return ExplicitAccess::Display;
+                }
                 if !main_priority && (m.safe_due(Instant::now()) || (m.safe_points && m.awaiting_dirty_capture() && m.ring.can_reserve_build())) {
                     self.worker.notify_all();
                     return ExplicitAccess::Display;

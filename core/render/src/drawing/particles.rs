@@ -1,4 +1,4 @@
-//! Draw and step particles for the current camera under the presentation lock.
+//! Draw and step particles for the current camera on the GUI thread.
 mod projection;
 use super::animations::{vec_ptr_count, WallClockDt64, APP_SERVICES, MAX_ANIM_DT, MAX_INSTANCES};
 use super::on_main;
@@ -109,8 +109,18 @@ thread_local! {
     static VISIBLE_PARTICLES: RefCell<VisibleParticlesSnapshot> = const { RefCell::new(VisibleParticlesSnapshot { part_mgr: 0, count: 0, entries: Vec::new() }) };
 }
 
+const PARTICLE_DESTROYED: usize = 0x16b79a0;
+
+replace_hook! {
+    PARTICLE_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 { super::meshes::retire(ctx.rcx); }
+        Replace::Original
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(PARTICLE_DESTROYED, "48 85 c9 0f 84 a6 00 00 00 53 48 83 ec 20", "a particle instance destroyed", &PARTICLE_DESTROYED_HOOK),
         // `CApplication::Update` calls `CPdxParticleSystemManager::Update` (`[app+0x348]+0x18`, gated by `0x1fc23da`).
         Point::keep(
             0x14c5a52,

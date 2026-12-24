@@ -73,7 +73,7 @@ impl TimeControl {
     }
 
     fn timeline(self, m: &Memory, idler: IdlerId) -> bool {
-        self == Self::Toggle && idler.addr() != 0 && m.i32(idler.addr() + InGameIdler::MODE) == Ok(TIMELINE)
+        self == Self::Toggle && idler.addr() != 0 && crate::drawing::displayed_map_mode(m, idler.addr()) == Ok(TIMELINE as u32)
     }
 
     /// A retained shortcut owns its original serial even before the

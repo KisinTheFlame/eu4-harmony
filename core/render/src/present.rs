@@ -94,7 +94,7 @@ fn overlay_probe_action(prepared: bool, enabled: bool, lock_held: bool, frame_in
 #[cfg(feature = "dev")]
 fn maybe_run_overlay_probe(prepared: bool, device: Option<*mut c_void>) {
     let enabled = SIMULATE_OVERLAY.load(Ordering::Acquire);
-    let exclusive = stream::on_worker() || drawing::main_holds();
+    let exclusive = stream::on_worker() || eu4_harmony_core_base::is_main_thread();
     let action = overlay_probe_action(prepared, enabled, exclusive, OVERLAY_FRAMES.load(Ordering::Relaxed));
     match action {
         OverlayProbeAction::Skip => {
@@ -103,7 +103,7 @@ fn maybe_run_overlay_probe(prepared: bool, device: Option<*mut c_void>) {
             }
         }
         OverlayProbeAction::LockReleased => {
-            log_once!("error: drawing: present overlay probe observed released presentation lock");
+            log_once!("error: drawing: present overlay probe ran outside the drawing and main threads");
         }
         OverlayProbeAction::Run => {
             let Some(device) = device.filter(|p| !p.is_null()) else {
@@ -482,7 +482,7 @@ replace_hook! {
 
 fn before_app_frame(_: &mut Call) {
     if stream::active() && current_thread() == PresentThread::Main {
-        drawing::try_with_presentation(submission::receive);
+        submission::receive();
     }
 }
 

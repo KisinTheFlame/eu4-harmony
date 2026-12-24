@@ -1,7 +1,7 @@
 //! The minimap widget has two independent updates. Its image comes from
 //! the world. Its outline and left-button handler only need the live camera.
 use super::{current_widget, is_current};
-use crate::drawing::{main_owns_presentation, staged};
+use crate::drawing::{on_main, staged};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -89,7 +89,7 @@ pub fn minimap_pressed(idler: usize) -> bool {
 /// coordinate conversion, strict edge test, height and camera lock checks.
 pub fn press_minimap(m: &Memory, idler: usize, owner: usize, event: usize) -> Result<bool> {
     let Some(sequence) = staged::current_sequence(idler) else { return Ok(false) };
-    if !main_owns_presentation() || !is_current(m, idler, owner) || !live(m, idler, owner)? || m.u16(owner + MASK)? & 1 == 0 {
+    if !on_main() || !is_current(m, idler, owner) || !live(m, idler, owner)? || m.u16(owner + MASK)? & 1 == 0 {
         return Ok(false);
     }
     let accepted = dispatch(m, owner, event, || staged::resource_frame_current(sequence) && is_current(m, idler, owner))?;

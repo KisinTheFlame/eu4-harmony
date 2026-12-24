@@ -6,10 +6,8 @@
 //!
 //! 1. **Concurrent phase (`[crossings] log-renderer-fallbacks = true`)**:
 //!    runs speed-5 single-player simulation alongside L1 main-thread drawing
-//!    and fails deterministically on any unallowlisted simulation-thread call
-//!    that reaches `RENDERER_TABLE` / `BeginScene` without already holding the
-//!    presentation lock (or drops a mesh object without the lock), even if no
-//!    crash happened to occur during the race window. Also verifies bitmap
+//!    and reports unexpected renderer scenes or off-thread mesh releases.
+//!    Also verifies bitmap
 //!    capture on the simulation thread and complete canal builds on the
 //!    drawing thread, including removal of the last canal.
 //! 2. **Full day-crossing scan (`[crossings] enabled = true`)**:
@@ -36,10 +34,10 @@ const MOD: &str = "qa-drawing-crossings";
 
 /// Audited simulation-thread renderer fallback entries (resolved primary
 /// function RVAs on the call stack) that are explicitly verified safe to cross
-/// at `RENDERER_TABLE` without an enclosing high-level `CROSSINGS_AT` entry.
+/// when starting a renderer scene outside the main thread.
 ///
 /// Every entry MUST state why CPU-side render state cannot be observed
-/// half-mutated before the `RENDERER_TABLE` call. Start empty and add only
+/// half-mutated before the scene begins. Start empty and add only
 /// after reading the game code end-to-end.
 const AUDITED_RENDERER_FALLBACK_CALLERS: &[(u32, &str)] = &[];
 
@@ -138,7 +136,11 @@ impl Scenario for DrawingCrossings {
         let overlay_probe_active = p1_msgs.iter().any(|m| m.contains("drawing: present overlay probe completed 10 passes"));
         let overlay_probe_errors: Vec<String> = p1_msgs
             .iter()
-            .filter(|m| m.contains("present overlay probe observed released") || m.contains("present overlay probe BeginScene/EndScene failed"))
+            .filter(|m| {
+                m.contains("present overlay probe observed released")
+                    || m.contains("present overlay probe ran outside")
+                    || m.contains("present overlay probe BeginScene/EndScene failed")
+            })
             .cloned()
             .collect();
         let mesh_unheld: Vec<String> = p1_msgs.iter().filter(|m| m.contains("let a mesh object go without the lock")).cloned().collect();
@@ -237,7 +239,7 @@ impl Scenario for DrawingCrossings {
         game.check(
             unexpected_fallbacks.is_empty(),
             format!(
-                "Phase 1 recorded {} unallowlisted unheld RENDERER_TABLE/BeginScene fallback stack(s) on the simulation thread:\n{}",
+                "Phase 1 recorded {} unexpected BeginScene fallback stack(s) outside the main thread:\n{}",
                 unexpected_fallbacks.len(),
                 unexpected_fallbacks.join("\n")
             ),

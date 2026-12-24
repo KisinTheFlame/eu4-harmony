@@ -135,11 +135,7 @@ pub fn window(_: Caller, args: args::Window) -> GResult<NativeWindowState> {
     if eu4_harmony_core_session::sessions::loading() {
         return fail(Status::NotReady, "loading a save");
     }
-    let Some(h) = crate::hooks() else { return fail(Status::Unavailable, "presentation unavailable") };
-    let mut result = None;
-    let mut input = Some(args);
-    (h.main_presentation)(&mut || result = Some(inspect(input.take().unwrap())));
-    result.unwrap()
+    inspect(args)
 }
 
 fn inspect(args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {

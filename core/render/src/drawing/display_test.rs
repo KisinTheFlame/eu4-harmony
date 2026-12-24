@@ -1,5 +1,5 @@
 //! Each route holds one real publication. The simulation thread owns the
-//! command batch or autosave and the timeout, without a presentation ticket. The display
+//! command batch or autosave and the timeout. The display
 //! takes the run out of the gate across all game calls, screenshot work and I/O.
 use super::{
     staged::{self, Frame},
@@ -103,11 +103,13 @@ fn hold_route(test: &'static Test) {
     if !test.folder.join("start").is_file() {
         return;
     }
-    let Some(sequence) = staged::published_sequence() else { return };
+    let ordered = super::panels::uses_ordered_inputs();
+    let fallback = (!ordered).then(staged::published_sequence).flatten();
     // Lock `WORLD_EXECUTOR` before `test.gate` to match `drain -> cancel()`
     // without losing a running batch to transient main-thread mailbox traffic.
     let Some((gate, batch, started)) = WORLD_EXECUTOR
-        .with_running_request(test.kind == Kind::Save, |batch| {
+        .with_running_request(test.kind == Kind::Save, |batch, published| {
+            let sequence = if ordered { published? } else { fallback? };
             let mut gate = test.lock();
             if !matches!(*gate, Gate::Ready(_)) {
                 return None;
@@ -208,12 +210,12 @@ impl Run {
     }
 }
 
-pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) -> bool {
+pub(super) fn observe(m: &Memory, prepare_frame: impl FnOnce() -> Option<Frame>, draw: impl FnOnce(&Frame) -> bool) -> Option<Frame> {
     let Some((test, mut run)) = [SAVE.get(), TEST.get()].into_iter().flatten().find_map(|test| match &mut *test.lock() {
         Gate::Held(slot) => slot.take().map(|run| (test, run)),
         _ => None,
     }) else {
-        return draw();
+        return prepare_frame().filter(|frame| draw(frame));
     };
     // A native hook can catch the panic outside this call.
     struct InFlight(&'static Test);
@@ -225,15 +227,19 @@ pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) ->
         }
     }
     let _guard = InFlight(test);
-    let step = match run.before(test, m, frame) {
+    let Some(frame) = prepare_frame() else {
+        test.end(Err("L1 frame unavailable".into()));
+        return None;
+    };
+    let step = match run.before(test, m, &frame) {
         Ok(step) => step,
         Err(reason) => {
             test.end(Err(reason));
-            return draw();
+            return draw(&frame).then_some(frame);
         }
     };
     let started = Instant::now();
-    let drawn = draw();
+    let drawn = draw(&frame);
     let elapsed = started.elapsed();
     let result = run.at.verify(test.request(), staged::current_publication_sequence(frame.idler())).and_then(|_| {
         if !drawn {
@@ -249,7 +255,7 @@ pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) ->
     } else if let Gate::Held(slot) = &mut *test.lock() {
         *slot = Some(run);
     }
-    drawn
+    drawn.then_some(frame)
 }
 
 #[cfg(test)]

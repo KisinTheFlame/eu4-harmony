@@ -5,17 +5,45 @@ mod publication;
 use super::deferred::Replay;
 use super::prepare::Completed;
 use super::{
-    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip,
-    vegetation, AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
+    animations, borders, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
+    AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::{memory::Memory, objects::GuiManager, points::Point};
 pub(super) use publication::Frame;
 use publication::{Draft, Publication, SceneLease};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
+
+const GUI_UPDATE: usize = 0x14e9fa0;
+pub(super) fn points() -> [Point; 4] {
+    [
+        Point::keep(0x14c5b2e, "48 8b 0d bb 39 e8 00 0f 57 c9 f2 0f 5a cf e8 5f 44 02 00", "Update the GUI for the current frame").uses(&[super::GUI_MANAGER]),
+        Point::keep(GUI_UPDATE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "Advance GUI widgets"),
+        Point::keep(0x14ea001, "48 8b be 78 01 00 00 48 2b be 70 01 00 00", "Active GUI widgets")
+            .uses(&[GuiManager::ACTIVE_WIDGETS, GuiManager::ACTIVE_WIDGETS + 8]),
+        Point::keep(0x14ea07a, "48 8b ae 18 01 00 00 48 8b be 10 01 00 00", "Registered GUI widgets")
+            .uses(&[GuiManager::REGISTERED_WIDGETS, GuiManager::REGISTERED_WIDGETS + 8]),
+    ]
+}
+
+fn update_gui(m: &Memory, idler: usize) -> Result<bool> {
+    let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_INTERVAL)?);
+    if let Err(e) = super::audio::step_on_main(m, dt) {
+        log_once!("drawing: audio update failed: {e}");
+    }
+    let Some(gui) = GuiManager::current(m)? else { return Ok(true) };
+    let bytes = |field| -> Result<usize> { Ok(m.ptr(gui.addr() + field + 8)?.wrapping_sub(m.ptr(gui.addr() + field)?)) };
+    let active = bytes(GuiManager::ACTIVE_WIDGETS)? != 0;
+    let before = bytes(GuiManager::REGISTERED_WIDGETS)?;
+    let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(GUI_UPDATE)) };
+    unsafe { update(gui.addr(), dt) };
+    let after = bytes(GuiManager::REGISTERED_WIDGETS)?;
+    // Updating a widget can free an embedded scene node even when the count stays constant.
+    Ok(active || after != before)
+}
 
 /// Wall-clock steps shared by display and full updates of a window slide or tooltip fade.
 pub(super) struct WallClockDt {
@@ -159,7 +187,7 @@ pub(super) fn has_matching_frame(idler: usize, root: super::publication::Publica
     FRAMES.matching(idler, root, device).is_some()
 }
 fn reconcile_world(m: &Memory, idler: usize, p: &super::publication::Publication, flags: &flags::Snapshot) -> Result<Arc<snapshot::WorldSnapshot>> {
-    let dt = f32::from_bits(m.u32(idler + 0x1658)?);
+    let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_LENGTH)?);
     let world = super::scene::reconcile_published_scene(m, idler, p, flags, dt)?;
     super::deferred::free_meshes(m);
     Ok(Arc::new(world))
@@ -336,7 +364,6 @@ trait PresentationSubs {
     fn superseded(&self) -> Option<&'static str>;
     fn submit(&mut self, frame: &Frame) -> Result<()>;
     fn flush_unpublished(&mut self);
-    fn mark_crossings_prepared(&mut self);
     fn take_icons(&mut self, idler: usize) -> icons::Snapshot;
     fn notify_frame_prepared(&mut self);
     fn mark_tooltip_before_draw(&mut self, updated: bool);
@@ -346,7 +373,6 @@ trait PresentationSubs {
     fn invalidate_device_snapshot(&mut self);
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
-    fn clear_crossings(&mut self);
     fn draw_inline_native(&mut self, idler: usize);
     fn follow_camera(&mut self, frame: &Frame) -> bool;
     fn step_l1_followers(&mut self, frame: &Frame) -> bool;
@@ -443,7 +469,7 @@ impl PresentationSubs for LiveSubs<'_> {
         } else {
             draft.origin.is_some() && draft.origin == Origin::read(self.m, draft.idler)
         };
-        current && draft.world.meshes.current() && draft.icons.active() && crossings::holding_back().is_none()
+        current && draft.world.meshes.current() && draft.icons.active()
     }
 
     /// Discard staged navigation and tooltips while keeping the GUI projection.
@@ -467,10 +493,6 @@ impl PresentationSubs for LiveSubs<'_> {
         if !panels::uses_ordered_inputs() {
             snapshot::flush_unpublished(self.m);
         }
-    }
-
-    fn mark_crossings_prepared(&mut self) {
-        crossings::frame_prepared();
     }
 
     fn take_icons(&mut self, idler: usize) -> icons::Snapshot {
@@ -511,10 +533,6 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn clear_all_icons(&mut self) {
         icons::clear();
-    }
-
-    fn clear_crossings(&mut self) {
-        crossings::clear();
     }
 
     fn draw_inline_native(&mut self, idler: usize) {
@@ -612,6 +630,13 @@ impl PresentationSubs for LiveSubs<'_> {
                 log_once!("drawing: popup removal failed: {e}");
                 true
             });
+            changed |= update_gui(self.m, idler.addr()).unwrap_or_else(|e| {
+                log_once!("drawing: GUI update failed: {e}");
+                true
+            });
+            if changed {
+                bump_gui_reuse_epoch();
+            }
         }
         changed || tooltip_moved || slides_moved
     }
@@ -732,7 +757,6 @@ fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs
         // The previous idler is no longer safe even for an inline draw.
         return false;
     }
-    subs.mark_crossings_prepared();
     subs.mark_tooltip_before_draw(true);
     true
 }
@@ -747,7 +771,6 @@ fn fallback_inline_with(frames: &Publication, subs: &mut impl PresentationSubs, 
     subs.clear_snapshot();
     frames.clear();
     subs.discard_placing_icons();
-    subs.clear_crossings();
     struct PrefixGuard(Completed);
     impl Drop for PrefixGuard {
         fn drop(&mut self) {
@@ -805,7 +828,6 @@ fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_mai
     subs.clear_all_icons();
     subs.reset_tooltip();
     subs.invalidate_device_snapshot();
-    subs.clear_crossings();
     if on_main {
         reset_camera();
         subs.reset_slides();
@@ -814,7 +836,7 @@ fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_mai
 }
 
 // -----------------------------------------------------------------------------
-// Module interface used by `drawing` and `crossings`
+// Module interface used by `drawing`
 // -----------------------------------------------------------------------------
 
 /// Drop rejected frame resources and force the next GUI pass to reproject.
@@ -851,8 +873,8 @@ pub(super) fn bump_gui_reuse_epoch() {
     GUI_EPOCH.fetch_add(1, Ordering::Release);
 }
 
-pub(super) fn acquire(current_idler: usize, held: Option<usize>, must_draw_here: bool) -> Option<Frame> {
-    FRAMES.acquire(current_idler, held, must_draw_here)
+pub(super) fn acquire(current_idler: usize, must_draw_here: bool) -> Option<Frame> {
+    FRAMES.acquire(current_idler, must_draw_here)
 }
 
 pub(super) fn picking_models(idler: usize, root: super::publication::PublicationRoot) -> Option<Arc<super::meshes::picking::Models>> {
@@ -884,7 +906,7 @@ fn with_panels_checked<T>(m: &Memory, idler: usize, check: fn(&SceneLease, &Draf
     read()
 }
 
-/// The presentation ticket protects live controls. Their captions and
+/// The GUI thread owns live controls. Their captions and
 /// tooltips must see the same values as the draw that populated them.
 pub(super) fn interact(m: &Memory, frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
     if !FRAMES.valid(frame) {
@@ -994,7 +1016,6 @@ pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> 
                     draft.source = lease.as_ref().ok_or("missing scene")?.source()?;
                     draft.world = world;
                     if FRAMES.stage(draft) {
-                        crossings::frame_prepared();
                         tooltip::mark_updated_before_draw(true);
                         return Ok(true);
                     }
@@ -1211,7 +1232,6 @@ pub(super) fn draw_prepared(m: &Memory, frame: &Frame, length: f32, is_l1: bool)
 
 pub(super) fn finish_uploads(m: &Memory, frame: &Frame) {
     snapshot::finish_skipped(|| {
-        let _learn = super::LearnLocksGuard::enter();
         finish_uploads_with(&FRAMES, &mut LiveSubs { m }, frame);
     });
 }
@@ -1374,9 +1394,6 @@ mod tests {
         fn flush_unpublished(&mut self) {
             self.events.push("flush_unpublished");
         }
-        fn mark_crossings_prepared(&mut self) {
-            self.events.push("crossings_prepared");
-        }
         fn take_icons(&mut self, _: usize) -> icons::Snapshot {
             self.events.push("icons_prepared");
             icons::Snapshot::default()
@@ -1404,9 +1421,6 @@ mod tests {
         }
         fn clear_all_icons(&mut self) {
             self.events.push("clear_all_icons");
-        }
-        fn clear_crossings(&mut self) {
-            self.events.push("clear_crossings");
         }
         fn draw_inline_native(&mut self, _: usize) {
             self.events.push(if completed(Completed::Names) {
@@ -1473,19 +1487,16 @@ mod tests {
         let mut subs = MockSubs::default();
 
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
-        assert!(frames.acquire(0x100, None, false).is_none());
-        assert_eq!(
-            subs.events,
-            ["prepare_scene", "update_tooltips", "prepare_frame", "capture_scene", "icons_prepared", "crossings_prepared", "tooltip_before_draw:true"]
-        );
+        assert!(frames.acquire(0x100, false).is_none());
+        assert_eq!(subs.events, ["prepare_scene", "update_tooltips", "prepare_frame", "capture_scene", "icons_prepared", "tooltip_before_draw:true"]);
         subs.events.clear();
         let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
         assert_eq!(subs.events, ["prepare_panels", "capture_flags", "capture_alerts", "notify_prepared"]);
-        let repeated = frames.acquire(0x100, None, false).unwrap();
+        let repeated = frames.acquire(0x100, false).unwrap();
         assert!(Arc::ptr_eq(&initial.data, &repeated.data));
-        assert!(frames.acquire(0x101, None, false).is_none());
-        assert!(frames.acquire(0x100, Some(0x1400_1234), false).is_none());
-        assert!(frames.acquire(0x100, None, true).is_none());
+        assert!(frames.acquire(0x101, false).is_none());
+        assert!(frames.acquire(0x100, false).is_some());
+        assert!(frames.acquire(0x100, true).is_none());
 
         // Failure in prepare_frame triggers inline fallback, including `clear_snapshot`.
         subs.events.clear();
@@ -1502,7 +1513,6 @@ mod tests {
                 "clear_tooltip",
                 "clear_snapshot",
                 "discard_placing_icons",
-                "clear_crossings",
                 "draw_after_colors"
             ]
         );
@@ -1520,14 +1530,14 @@ mod tests {
         assert!(!completed(Completed::Colors));
         subs.events.clear();
         assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, false));
-        assert_eq!(subs.events, ["tooltip_before_draw:false", "clear_tooltip", "clear_snapshot", "discard_placing_icons", "clear_crossings", "draw_inline"]);
+        assert_eq!(subs.events, ["tooltip_before_draw:false", "clear_tooltip", "clear_snapshot", "discard_placing_icons", "draw_inline"]);
 
         // Full reset clears every staged artifact and resets both clocks on main.
         subs.events.clear();
         let mut cam_reset = false;
         reset_all_with(&frames, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "invalidate_device_snapshot", "clear_crossings", "reset_slides", "reset_animations"]);
+        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "invalidate_device_snapshot", "reset_slides", "reset_animations"]);
     }
 
     #[test]
@@ -1594,7 +1604,7 @@ mod tests {
             subs.panel_change = layer == "panels";
             let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
             replay_finished_with(&frames, &mut subs, replay);
-            let next = frames.acquire(0x100, None, false).unwrap();
+            let next = frames.acquire(0x100, false).unwrap();
             assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
             if layer == "rejected" {
                 assert!(frames.valid(&initial));
@@ -1608,7 +1618,7 @@ mod tests {
             subs.camera_changed = true;
             let reuse = GuiReuseState::new();
             for _ in 0..128 {
-                let display = frames.acquire(0x100, None, false).unwrap();
+                let display = frames.acquire(0x100, false).unwrap();
                 assert!(Arc::ptr_eq(&next.data, &display.data));
                 draw_prepared_with(&frames, &reuse, &mut subs, &display, 0.016, true).unwrap();
             }
@@ -1631,7 +1641,7 @@ mod tests {
             }
             replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged);
             assert!(!frames.valid(&initial));
-            let replacement = frames.acquire(0x100, None, false).unwrap();
+            let replacement = frames.acquire(0x100, false).unwrap();
             assert!(!Arc::ptr_eq(&initial.data.world, &replacement.data.world));
             assert!(!subs.events.contains(&"capture_alerts"));
             assert!(!subs.events.contains(&"clear_snapshot"));

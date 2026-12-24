@@ -164,10 +164,8 @@ impl<T> Drop for DoingGuard<'_, T> {
 enum DeferPolicy {
     /// Defer during the day; while replaying `done()`, run inline.
     DeferOnly,
-    /// Defer when the caller matches the expected day-side call site;
-    /// otherwise record a crossing during the day. While replaying `done()`,
-    /// run inline.
-    DeferOrCross { caller_matches: bool },
+    /// Defer only calls from a known simulation site.
+    FromCaller { caller_matches: bool },
 }
 
 /// Decision for a hookable call that may be deferred until frame preparation.
@@ -175,7 +173,6 @@ enum DeferPolicy {
 enum DeferredAction {
     Defer,
     RunNow,
-    RunWithCrossing,
 }
 
 impl<T> DeferredLog<T> {
@@ -204,8 +201,8 @@ impl<T> DeferredLog<T> {
             return DeferredAction::RunNow;
         }
         match policy {
-            DeferPolicy::DeferOnly | DeferPolicy::DeferOrCross { caller_matches: true } => DeferredAction::Defer,
-            DeferPolicy::DeferOrCross { caller_matches: false } => DeferredAction::RunWithCrossing,
+            DeferPolicy::DeferOnly | DeferPolicy::FromCaller { caller_matches: true } => DeferredAction::Defer,
+            DeferPolicy::FromCaller { caller_matches: false } => DeferredAction::RunNow,
         }
     }
 
@@ -252,6 +249,7 @@ impl<T> DeferredLog<T> {
 
 mod minimap;
 mod mode;
+pub use mode::displayed_map_mode;
 pub(super) use mode::{apply_map_mode, PanelMode};
 
 // Publication supplies these pages and the trade envoy rows.
@@ -272,8 +270,30 @@ command_refresh!(RECALL_MERCHANT, rcx, rcx, 0x274995, 0x2749d2);
 command_refresh!(SUBJECT_UPDATE, rax, rbx, 0xaf3b14, 0xaf3b5c);
 command_refresh!(REFORM_UPDATE, rax, rbx, 0x2c09f9, 0x2c0a0e);
 
+const REFRESH_OWNER: usize = 0x139bff0;
+const REFRESH_TABS: usize = 0x8217d0;
+replace_hook! {
+    TABS(_ctx) => {
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            return Replace::Return;
+        }
+        Replace::Original
+    }
+}
+replace_hook! {
+    OWNER_CHANGE(_ctx) => {
+        if on_sim_work() && super::panels::uses_ordered_inputs() {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::replace_hook(REFRESH_TABS, "48 89 5c 24 08 48 89 74 24 10", "Refresh country tabs", &TABS),
+        Point::replace_hook(REFRESH_OWNER, "40 53 48 83 ec 20 48 8b d9 48 8b 49 10", "Refresh a changed province owner", &OWNER_CHANGE),
         Point::mid_hook(0x274375, "48 8b 8a 00 1e 00 00", "Publish the envoy list after sending a merchant", &SEND_MERCHANT).uses(&[World::MAP_MANAGER]),
         Point::mid_hook(0x27498e, "48 8b 89 00 1e 00 00", "Publish the envoy list after recalling a merchant", &RECALL_MERCHANT).uses(&[World::MAP_MANAGER]),
         Point::mid_hook(0xaf3b0d, "48 8b 98 00 1e 00 00", "Publish subject interaction results without inspecting the page", &SUBJECT_UPDATE).uses(&[World::MAP_MANAGER]),
@@ -414,6 +434,8 @@ pub(super) fn points() -> Vec<Point> {
 /// Every function RVA guarded by a deferred or crossing-protected hook in this module.
 pub(super) fn guarded_rvas() -> &'static [u32] {
     const GUARDED: &[u32] = &[
+        REFRESH_TABS as u32,
+        REFRESH_OWNER as u32,
         MAP_TEXT as u32,
         DAILY_REFRESH as u32,
         MONTHLY_REFRESH as u32,
@@ -493,10 +515,7 @@ const OWNER_TOLD: GameFunction<2> = GameFunction::at(0x10af990);
 /// (`0xd54572` in `0xd51520` after sending `"DISCOVER"`), tribal migration
 /// (`0x2eb380`, `country.cpp:8076`), `change_province_name` effects
 /// (`0x66a620`), and rename commands (`0x2a6440`) invoke it directly from the
-/// simulation thread, taking ~20-25 ms under the presentation lock and holding
-/// back L1 frames for the rest of the day. Coalescing and deferring it to
-/// frame preparation eliminates the crossing and collapses multiple discoveries
-/// into one main-thread rebuild.
+/// simulation thread. Frame preparation combines these discoveries into one rebuild.
 const PROVINCE_NAMES: GameFunction<1> = GameFunction::at(0x10af270);
 /// The in-game idler's map mode set (`0x821ff0`, its slot `+0xc8`: the idler,
 /// the map mode, two flags): the names made again, the colors asked for, the
@@ -516,9 +535,7 @@ const MAP_MODE_FROM_CAPITAL: usize = 0xa1a194;
 const PORT_MODEL: usize = 0x13238b0;
 const PORT_MODEL_FROM_TRADE: usize = 0x474d16;
 /// Calls to `PORT_MODEL` inside the map's markers update (`0x1321880`), which
-/// runs on the main thread during the frame update while already holding the
-/// presentation lock right before `frame_draws`. They are part of the update
-/// itself, not a crossing.
+/// runs inline before `frame_draws`.
 const PORT_MODEL_FROM_MARKERS_A: usize = 0x1321a67;
 const PORT_MODEL_FROM_MARKERS_B: usize = 0x1321a9d;
 const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
@@ -526,7 +543,7 @@ const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
 /// entry of the graphical map, the graphical map, owner index, packed 64-bit
 /// country tag), destroyed and recreated with `"idle"` animation. Only two
 /// call sites exist: the map's markers update (`0x132277c` in `0x1321880`, on
-/// the main thread under the presentation lock) and government reform changes
+/// the main thread) and government reform changes
 /// (`0x7b2383` in `0x7b1e10`, which loops over every province of the reforming
 /// country during the day, reads nothing back from the entry, and sets
 /// `map+0x25a0 = 1` afterward). Only the reform call is deferred to frame
@@ -534,7 +551,7 @@ const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
 const FLAG_MODEL: usize = 0x1323560;
 const FLAG_MODEL_FROM_REFORM: usize = 0x7b2388;
 /// Call to `FLAG_MODEL` inside the map's markers update (`0x1321880`), running
-/// inline on the main thread while already holding the presentation lock
+/// inline on the main thread
 /// immediately before `frame_draws`.
 const FLAG_MODEL_FROM_MARKERS: usize = 0x1322781;
 /// A mesh object's scalar deleting destructor (`pdxmeshobject.cpp`, the slot
@@ -836,19 +853,9 @@ fn deferring() -> bool {
     DEFERRED.decide(active, active, DeferPolicy::DeferOnly) == DeferredAction::Defer
 }
 
-/// Decides a call that may either be deferred to the OS main thread's next
-/// full frame turn or cross immediately when called from another site on the
-/// simulation side. `on_sim_work()` already checks `drawing_on()`.
-fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
+fn defer_from(caller_matches: bool) -> bool {
     let active = on_sim_work();
-    match DEFERRED.decide(active, active, DeferPolicy::DeferOrCross { caller_matches }) {
-        DeferredAction::Defer => true,
-        DeferredAction::RunWithCrossing => {
-            super::crossings::crossing(eu4_harmony_core_native::hooked_memory().at(crossing_at));
-            false
-        }
-        DeferredAction::RunNow => false,
-    }
+    DEFERRED.decide(active, active, DeferPolicy::FromCaller { caller_matches }) == DeferredAction::Defer
 }
 
 #[called_by_game]
@@ -876,12 +883,7 @@ unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: us
                 return 0;
             }
             (k, t) => {
-                log_once!(
-                    "drawing deferred: cannot read map_text strings while deferring (kind={:?}, text={:?}); taking crossing before original call",
-                    k.err(),
-                    t.err()
-                );
-                super::crossings::crossing(m.at(MAP_TEXT));
+                log_once!("drawing deferred: cannot read map_text strings while deferring (kind={:?}, text={:?})", k.err(), t.err());
             }
         }
     }
@@ -1002,9 +1004,7 @@ replace_hook! {
 
 /// Whether the map mode's set waits for the next frame: from a moved capital.
 fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
-    if !(on_sim_work() && super::panels::uses_ordered_inputs())
-        && !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET)
-    {
+    if !(on_sim_work() && super::panels::uses_ordered_inputs()) && !defer_from(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL)) {
         return false;
     }
     super::gui_queue::effects::map_mode();
@@ -1048,7 +1048,7 @@ fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize)
     if matches!(rva, PORT_MODEL_FROM_MARKERS_A | PORT_MODEL_FROM_MARKERS_B | PORT_MODEL_FROM_MARKERS_C) {
         return false;
     }
-    if !defer_or_cross(rva == PORT_MODEL_FROM_TRADE, PORT_MODEL) {
+    if !defer_from(rva == PORT_MODEL_FROM_TRADE) {
         return false;
     }
     defer(Deferred::PortModel { entry, province, map, flag: flag & 0xff });
@@ -1074,23 +1074,22 @@ fn flag_model_policy(rva: usize) -> Option<DeferPolicy> {
     if rva == FLAG_MODEL_FROM_MARKERS {
         return None;
     }
-    Some(DeferPolicy::DeferOrCross { caller_matches: rva == FLAG_MODEL_FROM_REFORM })
+    Some(DeferPolicy::FromCaller { caller_matches: rva == FLAG_MODEL_FROM_REFORM })
 }
 
 /// Whether a province's flag model waits for the next frame: from a government
 /// reform change (`0x7b1e10`). Calls from the map's markers update
-/// (`0x1321880`) run inline without crossing since that update already owns
-/// the presentation lock immediately before `frame_draws`.
+/// (`0x1321880`) run inline immediately before `frame_draws`.
 fn flag_model(entry: usize, map: usize, owner_index: i32, country_tag: u64, from: usize) -> bool {
     if on_sim_work() && super::panels::uses_ordered_inputs() {
         return true;
     }
     let base = eu4_harmony_core_native::hooked_memory().base;
     let rva = from.wrapping_sub(base);
-    let Some(DeferPolicy::DeferOrCross { caller_matches }) = flag_model_policy(rva) else {
+    let Some(DeferPolicy::FromCaller { caller_matches }) = flag_model_policy(rva) else {
         return false;
     };
-    if !defer_or_cross(caller_matches, FLAG_MODEL) {
+    if !defer_from(caller_matches) {
         return false;
     }
     defer(Deferred::FlagModel { entry, map, owner_index, country_tag });
@@ -1117,8 +1116,15 @@ unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
         DEFERRED.push_mesh_free(mesh, free);
         return mesh;
     }
-    let m = eu4_harmony_core_native::hooked_memory();
-    super::crossings::mesh_let_go(m.at(MESH_LET_GO));
+    static REPORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let role = eu4_harmony_core_base::current_thread_role();
+    if super::drawing_on() && !role.in_main_domain() && REPORTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
+        let thread = role.label();
+        let context = eu4_harmony_core_base::stack::Context::capture();
+        let mut frames = [0u64; 16];
+        eu4_harmony_core_base::stack::walk(&context.0, &mut frames);
+        log!("drawing: {thread} let a mesh object go without the lock: {}", eu4_harmony_core_base::stack::describe(&frames));
+    }
     super::meshes::retire(mesh);
     unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) }
 }
@@ -1198,33 +1204,45 @@ unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr
 }
 
 pub(super) fn try_queue_event(idler: usize, event: usize, scope: usize, pending_id: u32) -> bool {
-    if deferring() && idler != 0 && event != 0 && scope != 0 {
-        let m = eu4_harmony_core_native::hooked_memory();
-        if let Some(world) = World::current(&m).ok().flatten() {
-            if world.read_at::<u8>(&m, WORLD_MESSAGES_ACTIVE).unwrap_or(1) == 0 {
-                // Matches `0x828c20`: `ShowEvent` returns without building a
-                // window when `world + 0x74e0 == 0`.
-                return true;
-            }
-            let opens_window = world.read_at::<u8>(&m, WORLD_EVENT_WINDOW_OPEN).unwrap_or(1) != 0;
-            let copy_scope: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(SCOPE_COPY.rva())) };
-            let owned_scope = unsafe {
-                DeferredEventScope::new_pinned(
-                    |dst| {
-                        copy_scope(dst, scope);
-                    },
-                    destroy_game_scope,
-                )
-            };
-            if super::panels::uses_ordered_inputs() {
-                if let Err(error) = super::gui_queue::events::queue(&m, event, owned_scope, pending_id, opens_window) {
-                    log_once!("drawing: event window unavailable: {error}");
+    if idler == 0 || event == 0 || scope == 0 {
+        return false;
+    }
+    if !deferring() {
+        if pending_id != 0 {
+            let m = eu4_harmony_core_native::hooked_memory();
+            if let Some(world) = World::current(&m).ok().flatten() {
+                if world.read_at::<u8>(&m, WORLD_MESSAGES_ACTIVE).unwrap_or(1) != 0 && super::gui_queue::events::defer_until_bootstrap(&m, world.addr()) {
+                    return true;
                 }
-            } else {
-                defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
             }
+        }
+        return false;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    if let Some(world) = World::current(&m).ok().flatten() {
+        if world.read_at::<u8>(&m, WORLD_MESSAGES_ACTIVE).unwrap_or(1) == 0 {
+            // Matches `0x828c20`: `ShowEvent` returns without building a
+            // window when `world + 0x74e0 == 0`.
             return true;
         }
+        let opens_window = world.read_at::<u8>(&m, WORLD_EVENT_WINDOW_OPEN).unwrap_or(1) != 0;
+        let copy_scope: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(SCOPE_COPY.rva())) };
+        let owned_scope = unsafe {
+            DeferredEventScope::new_pinned(
+                |dst| {
+                    copy_scope(dst, scope);
+                },
+                destroy_game_scope,
+            )
+        };
+        if super::panels::uses_ordered_inputs() {
+            if let Err(error) = super::gui_queue::events::queue(&m, event, owned_scope, pending_id, opens_window) {
+                log_once!("drawing: event window unavailable: {error}");
+            }
+        } else {
+            defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
+        }
+        return true;
     }
     false
 }
@@ -1336,7 +1354,7 @@ pub(super) enum Replay {
     Other,
 }
 
-/// Replay while the main thread holds the world and presentation lock.
+/// Replay while the main thread holds exclusive world access.
 /// A callback may switch worlds. Never use the saved receivers after that.
 pub(super) fn done(m: &Memory) -> Replay {
     DEFERRED.replay(&mut NativeReplay::new(m))
@@ -1486,17 +1504,17 @@ mod tests {
     fn deferred_policy_runs_inline_during_replay_without_spurious_crossings() {
         let queue: DeferredLog<u32> = DeferredLog::new();
         assert_eq!(queue.decide(true, false, DeferPolicy::DeferOnly), DeferredAction::RunNow);
-        assert_eq!(queue.decide(true, false, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert_eq!(queue.decide(true, false, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
 
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::Defer);
-        assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::Defer);
-        assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunWithCrossing);
+        assert_eq!(queue.decide(true, true, DeferPolicy::FromCaller { caller_matches: true }), DeferredAction::Defer);
+        assert_eq!(queue.decide(true, true, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
 
         queue.push(1);
         let (_items, _guard) = queue.take_for_execution().unwrap();
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
-        assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::RunNow);
-        assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert_eq!(queue.decide(true, true, DeferPolicy::FromCaller { caller_matches: true }), DeferredAction::RunNow);
+        assert_eq!(queue.decide(true, true, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
     }
 
     #[test]
@@ -1697,12 +1715,12 @@ mod tests {
         let queue: DeferredLog<u32> = DeferredLog::new();
         assert_eq!(flag_model_policy(FLAG_MODEL_FROM_MARKERS), None);
 
-        let reform = flag_model_policy(FLAG_MODEL_FROM_REFORM).expect("reform site must use DeferOrCross");
+        let reform = flag_model_policy(FLAG_MODEL_FROM_REFORM).expect("reform site must use FromCaller");
         assert_eq!(queue.decide(true, true, reform), DeferredAction::Defer);
         assert_eq!(queue.decide(false, true, reform), DeferredAction::RunNow);
 
-        let unknown = flag_model_policy(0x1234).expect("unknown site must use DeferOrCross");
-        assert_eq!(queue.decide(true, true, unknown), DeferredAction::RunWithCrossing);
+        let unknown = flag_model_policy(0x1234).expect("unknown site must use FromCaller");
+        assert_eq!(queue.decide(true, true, unknown), DeferredAction::RunNow);
         assert_eq!(queue.decide(false, true, unknown), DeferredAction::RunNow);
     }
 
@@ -1952,10 +1970,10 @@ mod tests {
     fn deferred_policy_and_mesh_deferral_respect_replay_reentrancy() {
         let log = DeferredLog::new();
         assert_eq!(log.decide(false, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
-        assert_eq!(log.decide(false, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert_eq!(log.decide(false, true, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
         assert_eq!(log.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::Defer);
-        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::Defer);
-        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunWithCrossing);
+        assert_eq!(log.decide(true, true, DeferPolicy::FromCaller { caller_matches: true }), DeferredAction::Defer);
+        assert_eq!(log.decide(true, true, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
 
         assert!(!log.should_defer_mesh(0, true, true), "non-freeing dtor runs inline");
         assert!(log.should_defer_mesh(1, true, false));
@@ -1964,7 +1982,7 @@ mod tests {
         log.push(Deferred::DailyRefresh { interface: 1 });
         let (_items, _guard) = log.take_for_execution().unwrap();
         assert_eq!(log.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
-        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert_eq!(log.decide(true, true, DeferPolicy::FromCaller { caller_matches: false }), DeferredAction::RunNow);
         assert!(log.should_defer_mesh(1, false, true), "main-thread mesh deletion during replay must defer until after 0x10a6d00");
         assert!(!log.should_defer_mesh(1, false, false));
     }

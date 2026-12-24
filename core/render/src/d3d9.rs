@@ -106,7 +106,7 @@ pub unsafe fn screen(device: *mut c_void) -> (f32, f32) {
 ///
 /// # Safety
 /// `device` is null or the game's live `IDirect3DDevice9*`. The caller is the
-/// drawing thread or the main thread holding the presentation lock, right
+/// drawing thread or the main thread, right
 /// before `Present` outside any active scene.
 #[cfg(feature = "dev")]
 pub unsafe fn overlay_scene_probe(device: *mut c_void) -> windows::core::Result<()> {

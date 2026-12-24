@@ -168,6 +168,20 @@ replace_hook! {
 replace_hook! {
     PROVINCE(ctx) => {
         if !active() {
+            if crate::drawing::on_sim() && panels::ordered_mode() {
+                let m = hooked_memory();
+                if ctx.rdx != 0 && m.i32(ctx.rdx + 0x20).unwrap_or(0) > 0 {
+                    if let Ok(packed) = m.ptr(ctx.rdx + 0x28).and_then(|g| m.u32(g + 0x7c)) {
+                        let order = eu4_harmony_core_native::objects::camera::CameraOrder::LookAt {
+                            x: i32::from(packed as i16),
+                            y: i32::from((packed >> 16) as i16),
+                            settle: false,
+                        };
+                        let _ = crate::drawing::camera_sync::submit_camera_order(&m, order);
+                    }
+                }
+                return Replace::Return;
+            }
             return Replace::Original;
         }
         let m = hooked_memory();
@@ -182,6 +196,16 @@ replace_hook! {
 replace_hook! {
     POSITION(ctx) => {
         if !record(Effect::LookAt { x: ctx.edx() as i32, y: ctx.r8d() as i32 }) {
+            if crate::drawing::on_sim() && panels::ordered_mode() {
+                let m = hooked_memory();
+                let order = eu4_harmony_core_native::objects::camera::CameraOrder::LookAt {
+                    x: ctx.edx() as i32,
+                    y: ctx.r8d() as i32,
+                    settle: false,
+                };
+                let _ = crate::drawing::camera_sync::submit_camera_order(&m, order);
+                return Replace::Return;
+            }
             return Replace::Original;
         }
         Replace::Return

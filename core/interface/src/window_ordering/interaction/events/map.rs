@@ -225,7 +225,7 @@ fn native_picker(m: &Memory, idler: usize) -> Result<bool> {
         return Ok(true);
     }
     let region = m.ptr(fleet + 0x2b0)?;
-    Ok(region != 0 && opened(m, m.ptr(region + 0x28)?)? && m.u32(region + 8)? != 5 && m.u32(idler + InGameIdler::MODE)? == 0x26)
+    Ok(region != 0 && opened(m, m.ptr(region + 0x28)?)? && m.u32(region + 8)? != 5 && eu4_harmony_core_render::drawing::displayed_map_mode(m, idler)? == 0x26)
 }
 
 pub(super) fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>) -> Result<bool> {

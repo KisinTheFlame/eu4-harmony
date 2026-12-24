@@ -886,6 +886,7 @@ fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) 
         }
     }
     pass.window(controls.roots.common, false)?;
+    snap_page(&pass, controls.roots.common, m.u64(controls.roots.common + scene::HIDE)? as usize)?;
     move_country_chat(&pass, idler, false)?;
     let other = m.ptr(idler + 0x10e8)?;
     if other != 0 {
@@ -1074,6 +1075,7 @@ fn show_country_page(pass: &widgets::WidgetPass<'_>, p: &Prepared, index: usize,
         }
     }
     if switching {
+        snap_page(pass, roots.common, m.u64(roots.common + scene::SHOW)? as usize)?;
         if m.vslot(roots.common, GuiWindow::IS_SLIDE_CLOSING)? != 0 && pass.call(roots.common, GuiWindow::IS_SLIDE_CLOSING, &[roots.common])? & 0xff != 0 {
             let gui = roots.common + GuiWindow::GUI;
             pass.set(gui, window_gui::SHOW, &[gui])?;
@@ -1132,6 +1134,7 @@ fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<
             }
         }
         pass.window(roots.common, false)?;
+        snap_page(&pass, roots.common, m.u64(roots.common + scene::HIDE)? as usize)?;
         move_country_chat(&pass, idler, false)?;
         // This second list belongs to the GUI and stores the idler itself.
         // Only the simulation can remove the common window from PauseState.

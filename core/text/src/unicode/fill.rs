@@ -238,7 +238,7 @@ fn page_entry(m: &Memory, font: BitmapFont) -> eu4_harmony_core_base::Result<(Te
 }
 
 /// Both passes of button composition can request the page through
-/// 0x16c3f10. Inspect it under the presentation locks without loading it.
+/// 0x16c3f10. Inspect it on the GUI thread without loading it.
 pub(super) fn font_page_ready(m: &Memory, font: usize) -> bool {
     let Some(font) = BitmapFont::from_addr(font) else { return false };
     let Ok((_, entry)) = page_entry(m, font) else { return false };
@@ -406,7 +406,7 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
     glyph_on(PAGES.lock(), font, scalar)
 }
 
-/// Prepare one request on the main thread under the presentation lock.
+/// Prepare one request on the main thread.
 /// Check queue capacity while also excluding other page writers. Ready
 /// means submitted: probe the actual caption again before composing it,
 /// since replay can still fail and retry the same placement.

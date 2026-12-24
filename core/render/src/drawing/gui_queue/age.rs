@@ -182,6 +182,7 @@ manager!(PICTURE, 0xdedb1e);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(BUILD, "48 89 5c 24 18", "Build the new age window"),
         Point::keep(0x7719de, "4d 8b b5 00 1e 00 00 b9 30 01 00 00 e8 e5 18 2c 01", "Age storage").uses(&[SIZE]),
         Point::mid_hook(0x771a00, "48 8b 0d e9 7a bd 01", "Age window registration", &REGISTRATION).uses(&[MANAGER]),
         Point::keep(

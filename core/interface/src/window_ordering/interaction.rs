@@ -1,4 +1,4 @@
-//! Ordered sessions run the manager on the GUI thread under the presentation lock.
+//! Ordered sessions run the manager on the GUI thread.
 //! Other sessions retain their limited display pass.
 mod buttons;
 mod caret;
@@ -20,10 +20,7 @@ use eu4_harmony_core_native::objects::gui::globals::OTHER_CAMERA;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::probes::wheel_deferred;
 use eu4_harmony_core_render::{
-    drawing::{
-        interaction::{Progress, Remaining},
-        main_owns_presentation,
-    },
+    drawing::interaction::{Progress, Remaining},
     input::{game_cursor, GuiPos},
 };
 
@@ -167,11 +164,11 @@ impl Scene {
     }
 }
 
-/// The scheduler holds both the presentation lock and a lease on this
+/// The scheduler holds a lease on this
 /// idler's prepared frame. Retained keys are for comparison only.
 pub(crate) fn interact(m: &Memory, idler: usize, modal: bool, progress: &mut Progress) -> bool {
     if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
-        if modal || !main_owns_presentation() {
+        if modal || !eu4_harmony_core_base::is_main_thread() {
             return false;
         }
         return events::ordered(m, idler, progress).unwrap_or_else(|error| {
@@ -180,7 +177,7 @@ pub(crate) fn interact(m: &Memory, idler: usize, modal: bool, progress: &mut Pro
             false
         });
     }
-    if !main_owns_presentation() {
+    if !eu4_harmony_core_base::is_main_thread() {
         progress.remaining = Remaining::World;
         return false;
     }

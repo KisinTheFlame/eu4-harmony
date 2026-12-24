@@ -3,28 +3,39 @@ use crate::drawing::*;
 
 impl LiveHost<'_> {
     fn main_autosave_requested(&self, idler: usize) -> bool {
-        if panels::uses_ordered_inputs() {
+        if panels::ordered_mode() {
             return MAIN_SAVE.load(Ordering::Acquire);
         }
         self.m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0
     }
 
-    fn session_leaving(&self, idler: usize) -> bool {
-        self.m.u8(idler + InGameIdler::RETURN).unwrap_or(0) != 0
-            || self.m.u8(idler + InGameIdler::QUIT).unwrap_or(0) != 0
-            || self.m.ptr(self.m.at(APP)).is_ok_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| self.m.u8(app + at).unwrap_or(0) != 0))
+    fn step_gui_clock_and_camera(&self, idler: usize) -> eu4_harmony_core_base::Result<()> {
+        use eu4_harmony_core_native::objects::Camera;
+        let m = self.m;
+        let now = Instant::now();
+        let dt = GUI_CLOCK.replace(Some(now)).map_or(staged::DEFAULT_FIRST_CAMERA_DT, |last| now.saturating_duration_since(last).as_secs_f32().min(0.1));
+        m.write(idler + IDLER_FRAME_INTERVAL, &dt.to_le_bytes())?;
+        m.write(idler + IDLER_FRAME_LENGTH, &dt.to_le_bytes())?;
+        let graphics = m.ptr(idler + IDLER_MAP)?;
+        if graphics != 0 && m.u8(graphics + CAMERA_RESET)? == 1 {
+            let ctrl = m.ptr(idler + IDLER_CAMERA_B)?;
+            if ctrl != 0 {
+                let value = m.call(m.vslot(ctrl, 0x48)?, &[ctrl])?;
+                m.call(m.vslot(ctrl, 0x20)?, &[ctrl, value as u32 as usize])?;
+            }
+            m.write(graphics + CAMERA_RESET, &[0])?;
+            let camera = m.ptr(idler + InGameIdler::CAMERA)?;
+            if camera != 0 {
+                m.write(camera + Camera::LOCKED, &[m.u8(idler + InGameIdler::CAMERA_LOCKED)?])?;
+                camera_sync::sync_from_main(m, idler);
+            }
+        }
+        Ok(())
     }
+}
 
-    fn requires_main_turn(&self, idler: usize) -> bool {
-        !panels::uses_ordered_inputs()
-            || self.current_idler() != idler
-            || self.main_draws()
-            || self.crossing_held_back().is_some()
-            || deferred::has_pending()
-            || self.session_leaving(idler)
-            || self.main_autosave_requested(idler)
-            || HOOKS.get().is_some_and(|h| (h.needs_main_safe_point)())
-    }
+thread_local! {
+    static GUI_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 impl FrameHost for LiveHost<'_> {
@@ -40,6 +51,13 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn staged_active(&self) -> bool {
+        if panels::ordered_mode() {
+            let Some(active) = WORLD_EXECUTOR.active_context() else { return false };
+            if active.session != sim_loop::expected_session_id() {
+                return false;
+            }
+            return staged::has_matching_frame(self.current_idler(), active.root(), WORLD_EXECUTOR.device_generation());
+        }
         staged::is_active()
     }
 
@@ -58,7 +76,8 @@ impl FrameHost for LiveHost<'_> {
             return;
         }
         if panels::uses_ordered_inputs() {
-            self.try_display(|host| {
+            {
+                let host = &mut *self;
                 let idler = host.current_idler();
                 if idler == 0 || host.m.ptr(idler) != Ok(host.m.at(MAP_MANAGER)) {
                     return;
@@ -68,7 +87,7 @@ impl FrameHost for LiveHost<'_> {
                     wake_sim_for_safe_point();
                     staged::bump_gui_reuse_epoch();
                 }
-            });
+            }
         }
         #[cfg(feature = "dev")]
         if display_test::is_held() {
@@ -87,46 +106,37 @@ impl FrameHost for LiveHost<'_> {
         WORLD_EXECUTOR.acknowledge_display_poll();
     }
 
-    fn sync_published_frame(&mut self, executor: &publication::Executor, idler: usize) {
-        if self.requires_main_turn(idler) {
-            return;
+    fn uses_unified_gui_frame(&self, idler: usize) -> bool {
+        let m = self.m;
+        if idler == 0 || self.current_idler() != idler || m.ptr(idler) != Ok(m.at(MAP_MANAGER)) {
+            return false;
         }
-        self.poll_display_outside();
-        self.try_display(|host| {
-            if host.current_idler() == idler && host.crossing_held_back().is_none() {
-                staged::sync_published_frame(host.m, idler, executor);
-            }
-        });
+        let multiplayer = m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0);
+        IN_MULTIPLAYER_SESSION.store(multiplayer, Ordering::Release);
+        !multiplayer
+            && panels::ordered_mode()
+            && local_handler_session(m, idler).is_some()
+            && !self.main_draws()
+            && !MAIN_SAVE.load(Ordering::Acquire)
+            && !HOOKS.get().is_some_and(|h| (h.needs_main_safe_point)())
+            && !deferred::has_pending()
+    }
+
+    fn sync_published_frame(&mut self, executor: &publication::Executor, idler: usize) {
+        if let Err(e) = self.step_gui_clock_and_camera(idler) {
+            log_once!("drawing: camera or frame clock unavailable: {e}");
+        }
+        if sim_loop::sync_session(self.m, idler) && self.current_idler() == idler {
+            staged::sync_published_frame(self.m, idler, executor);
+        }
     }
 
     fn requires_immediate_normal(&self, idler: usize) -> bool {
-        self.requires_main_turn(idler)
+        !self.uses_unified_gui_frame(idler)
     }
 
     fn needs_normal_frame(&self, idler: usize, _reserved_for_native: bool) -> bool {
-        if self.requires_main_turn(idler) {
-            return true;
-        }
-        if WORLD_EXECUTOR.idle_session_needs_normal_sync(idler) {
-            return true;
-        }
-        let Some(active) = WORLD_EXECUTOR.active_context() else { return true };
-        let expected_id = publication::SessionId::new(CURRENT_SESSION_NUMBER.load(Ordering::Acquire)).unwrap_or(publication::SessionId::FIRST);
-        active.session != expected_id
-            || !WORLD_EXECUTOR.is_active_context_publication_current_or_pending()
-            || !staged::has_matching_frame(idler, active.root(), WORLD_EXECUTOR.device_generation())
-    }
-    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let _pres = PRESENTATION.acquire_presentation();
-        f(self)
-    }
-
-    fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(_pres) = PRESENTATION.try_present() else {
-            return R::default();
-        };
-        let _learn = LearnLocksGuard::enter();
-        f(self)
+        !self.uses_unified_gui_frame(idler)
     }
 
     fn ordered_input(&self) -> bool {
@@ -141,7 +151,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn interact(&mut self, idler: usize) -> Option<interaction::Progress> {
         let hooks = HOOKS.get()?;
-        let scene = staged::acquire(idler, self.crossing_held_back(), self.main_draws())?;
+        let scene = staged::acquire(idler, self.main_draws())?;
         // The native frame skips all dispatch after an occluded draw.
         // Application focus gates the map camera later, not GUI input.
         if self.m.u8(idler + IDLER_INPUT_ENABLED).ok()? == 0 {
@@ -162,10 +172,6 @@ impl FrameHost for LiveHost<'_> {
 
     fn current_idler(&self) -> usize {
         self.m.ptr(self.m.at(APP)).and_then(|app| self.m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0)
-    }
-
-    fn crossing_held_back(&self) -> Option<usize> {
-        crossings::holding_back()
     }
 
     fn display_refresh_rate(&self) -> u32 {
@@ -200,7 +206,7 @@ impl FrameHost for LiveHost<'_> {
             let has_wheel = event_list_has_wheel(self.m, events_addr);
             // Short-circuit when no wheel event is queued (avoids per-frame
             // `HIT_LIST` scans), and never dereference invalidated GUI lists
-            // while a simulation crossing holds back L1 drawing.
+            // when the prepared scene is unavailable.
             let blocks_wheel = if !has_wheel {
                 false
             } else if !can_live_hit_test {
@@ -251,39 +257,42 @@ impl FrameHost for LiveHost<'_> {
         camera_sync::sync_from_main(self.m, idler);
     }
 
-    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant, advance_input: bool) -> bool {
+    fn draw_l1_staged(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool {
         camera_sync::sync_from_main(self.m, current);
-        let Some(frame) = staged::acquire(current, held, must_draw_here(self.m)) else {
-            if held.is_some() {
-                STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);
-            }
-            return false;
-        };
         let length = MAIN_LOOP.with(|s| {
             let mut s = s.borrow_mut();
             let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
             s.last_frame = draw_started;
             dt
         });
-        let draw = || {
+        let prepare_frame = || {
+            if panels::uses_ordered_inputs() {
+                staged::sync_published_frame(self.m, current, &WORLD_EXECUTOR);
+            }
+            staged::acquire(current, must_draw_here(self.m))
+        };
+        let draw_frame = |frame: &staged::Frame| {
             let refreshed;
-            let frame = if panels::uses_ordered_inputs() {
+            let active = if panels::uses_ordered_inputs() {
                 if staged::refresh_interface(self.m, current).is_none() {
                     return false;
                 }
-                refreshed = staged::acquire(current, self.crossing_held_back(), must_draw_here(self.m));
+                refreshed = staged::acquire(current, must_draw_here(self.m));
                 let Some(next) = refreshed.as_ref() else {
                     return false;
                 };
                 next
             } else {
-                &frame
+                frame
             };
-            run_prepared_draw(self.m, frame, length, true)
+            run_prepared_draw(self.m, active, length, true)
         };
         #[cfg(feature = "dev")]
-        let draw = || display_test::observe(self.m, &frame, draw);
-        if !draw() {
+        let Some(frame) = display_test::observe(self.m, prepare_frame, draw_frame) else {
+            return false;
+        };
+        #[cfg(not(feature = "dev"))]
+        if !prepare_frame().is_some_and(|frame| draw_frame(&frame)) {
             return false;
         }
         #[cfg(feature = "dev")]
@@ -306,20 +315,10 @@ impl FrameHost for LiveHost<'_> {
     fn replay_deferred(&mut self) -> deferred::Replay {
         // The worker may have finished between SDL delivery and polling.
         // In that case the suffix never went through local_input.
-        let crossed = self.crossing_held_back().is_some();
-        if crossed {
-            panels::invalidate_pages();
-        }
-        if panels::has_projection() || (!crossed && staged::is_active()) {
+        if panels::has_projection() || staged::is_active() {
             if let Some(hooks) = HOOKS.get() {
                 let idler = self.current_idler();
-                // A crossing can destroy the nodes in the native lists
-                // without retiring the publication that supplied them.
-                let result = if crossed {
-                    (hooks.reserve_input)(self.m, idler, true)
-                } else {
-                    staged::with_handoff_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false))
-                };
+                let result = staged::with_handoff_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false));
                 if let Err(error) = result {
                     log!("drawing: could not reserve projected input: {error}");
                 }
@@ -328,7 +327,7 @@ impl FrameHost for LiveHost<'_> {
         if TURN.with(Scheduler::cancelled) {
             return deferred::Replay::Other;
         }
-        restore_panel_lists(self.m, crossed);
+        restore_panel_lists(self.m);
         if TURN.with(Scheduler::cancelled) {
             return deferred::Replay::Other;
         }
@@ -342,7 +341,7 @@ impl FrameHost for LiveHost<'_> {
                     }
                 }
                 let replay = deferred::done(self.m);
-                if crossed || TURN.with(Scheduler::cancelled) {
+                if TURN.with(Scheduler::cancelled) {
                     return deferred::Replay::Invalidated;
                 }
                 if replay == deferred::Replay::Other && panels::navigation_changed() {
@@ -395,7 +394,7 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         self.executed_before_frame = eu4_harmony_core_world::commands::executed_commands_seq();
         if let Some(orig) = self.orig {
-            restore_panel_lists(self.m, false);
+            restore_panel_lists(self.m);
             if TURN.with(Scheduler::cancelled) {
                 return;
             }
@@ -451,47 +450,48 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
-        PRESENTATION.with_main_presentation_suspended(on_main, || {
-            // Stop producers before the final drain. The transition revokes
-            // the context, so only the outgoing idler may receive this batch.
-            let hold = (on_main && matches!(cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) && panels::uses_ordered_inputs())
-                .then(|| WORLD_EXECUTOR.suspend_dispatch());
-            if hold.is_some() && gui_queue::needs_gui_pass() {
-                let _pres = PRESENTATION.acquire_presentation();
-                let idler = self.current_idler();
-                if cleanup == DeferredCleanup::ReplaceIdler {
-                    gui_queue::replace_idler(idler, 0);
-                }
-                if idler == panels::gui_idler_addr() {
-                    gui_queue::drain(self.m, idler);
-                }
+        // Stop producers before the final drain. The transition revokes
+        // the context, so only the outgoing idler may receive this batch.
+        let hold = (on_main && matches!(cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) && panels::uses_ordered_inputs())
+            .then(|| WORLD_EXECUTOR.suspend_dispatch());
+        if hold.is_some() && gui_queue::needs_gui_pass() {
+            let idler = self.current_idler();
+            if cleanup == DeferredCleanup::ReplaceIdler {
+                gui_queue::replace_idler(idler, 0);
             }
-            sim_loop::transition(on_main, cleanup);
-            if cleanup != DeferredCleanup::Keep {
-                gui_queue::clear();
+            if idler == panels::gui_idler_addr() {
+                gui_queue::drain(self.m, idler);
             }
-            // No further world writes can enter the old stream. Complete
-            // its draws before retiring any native or device resources.
-            if on_main {
-                crate::present::drain();
-            }
-        });
+        }
+        sim_loop::transition(on_main, cleanup);
+        if cleanup != DeferredCleanup::Keep {
+            gui_queue::clear();
+        }
+        // No further world writes can enter the old stream. Complete
+        // its draws before retiring any native or device resources.
+        if on_main {
+            crate::present::drain();
+        }
     }
 
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: schedule::DeferredCleanup) {
         if on_main {
-            let _pres = PRESENTATION.acquire_presentation();
             if deferred_cleanup != DeferredCleanup::Keep {
                 actions::reset();
             }
             gui::release_projection(self.m);
         }
         if on_main && matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
-            let _pres = PRESENTATION.acquire_presentation();
             snapshot::drain(self.m);
         } else {
             snapshot::release_resources();
         }
+        if deferred_cleanup != DeferredCleanup::Keep {
+            if let Err(e) = minimap::release_sim_stub(self.m) {
+                log_once!("drawing: minimap cleanup failed: {e}");
+            }
+        }
+        GUI_CLOCK.set(None);
         staged::reset_all(self.m, on_main);
         if !on_main {
             return;
@@ -499,20 +499,18 @@ impl FrameHost for LiveHost<'_> {
         match deferred_cleanup {
             schedule::DeferredCleanup::Keep => {}
             DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler => {
-                let _pres = PRESENTATION.acquire_presentation();
                 // Replaying a final popup can bind new controls in the
                 // outgoing world. They must not survive address reuse.
                 deferred::drain_and_free_meshes(self.m, actions::reset);
             }
             schedule::DeferredCleanup::Discard => {
-                let _pres = PRESENTATION.acquire_presentation();
                 deferred::discard_and_free_meshes(self.m);
             }
         }
         // Replaying deferred callbacks and draining layer snapshots can
         // enqueue final uploads. Keep those in this world too.
         if matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
-            PRESENTATION.with_main_presentation_suspended(true, crate::present::drain);
+            crate::present::drain();
         }
     }
 }

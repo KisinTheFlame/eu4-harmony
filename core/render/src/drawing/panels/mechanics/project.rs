@@ -183,7 +183,9 @@ impl Pass<'_> {
         if let Some(icon) = glow {
             self.w.visible(icon.0, lit)?
         }
-        self.shield(root, c"revolution_flag", revolution, &GameText::empty())
+        self.shield(root, c"revolution_flag", revolution, &GameText::empty())?;
+        eu4_harmony_core_native::objects::campaign::functions::STRIP_LAYOUT.call(self.w.m, [self.idler])?;
+        Ok(())
     }
     fn page(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
         let empty = GameText::empty();

@@ -4,7 +4,7 @@
 //! The main thread fills them and exchanges both vectors after the last
 //! successful upload. Until then even an inline draw has the old complete set.
 use super::super::{
-    crossings::{CREATE_VERTICES, RELEASE_VERTICES},
+    glyphs::{CREATE_VERTICES, RELEASE_VERTICES},
     prepare, producing_layers, vertices,
 };
 use super::POLITICAL;
@@ -26,7 +26,7 @@ const RENDERER: usize = 0x88;
 const MANAGED: usize = 0x30d;
 const PRELOAD: usize = 0x48;
 const FREE_RECORDS: GameFunction<1> = GameFunction::at(0xc0010);
-const FREE_FLAGS: GameFunction<1> = GameFunction::at(0x418950);
+pub(in crate::drawing) const FREE_FLAGS: GameFunction<1> = GameFunction::at(0x418950);
 const REBUILT: usize = 0x12dac03;
 
 pub(super) fn points() -> Vec<Point> {

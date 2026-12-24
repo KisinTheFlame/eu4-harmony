@@ -3,7 +3,7 @@
 //! invoke world providers. A display turn must never enter that interval,
 //! even if the pointer moved between the GUI hit list and the native hit.
 use super::{readiness, retained::CachedOwner, TooltipContent, IDLER_TOOLTIPS, OTHER_CAMERA, UPDATE};
-use crate::drawing::{flags, interaction::Progress, main_owns_presentation, resources, staged::WallClockDt};
+use crate::drawing::{flags, interaction::Progress, on_main, resources, staged::WallClockDt};
 use crate::input::{FrameSize, GameCursor};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -672,11 +672,7 @@ pub fn display_tooltip(
     was_local: impl FnOnce(usize) -> bool,
     progress: &mut Progress,
 ) -> Result<bool> {
-    if !crate::drawing::panels::uses_ordered_inputs()
-        || STAGE.get() != Stage::Native
-        || !main_owns_presentation()
-        || !flags::input_active()
-        || m.u8(m.at(OTHER_CAMERA))? != 0
+    if !crate::drawing::panels::uses_ordered_inputs() || STAGE.get() != Stage::Native || !on_main() || !flags::input_active() || m.u8(m.at(OTHER_CAMERA))? != 0
     {
         return Ok(false);
     }

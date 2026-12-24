@@ -76,6 +76,7 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    pub const STRIP_LAYOUT: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c9f0);
     /// The shared message settings and load context.
     pub const LOAD_CONTEXT: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8bf160);
     /// Step the supplied random generator.
@@ -282,7 +283,6 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[WORLD, World::PLAYER_KIND, World::OBSERVE as usize, World::IN_VIEW_VALID, World::IN_VIEW, World::PLAYER]),
         Point::keep(0x9c376usize, "48 8b 0d fb 3a 2a 02 8b 44 24 60 39 81 d0 1d 00 00", "world date").uses(&[WORLD, World::DATE]),
-        Point::keep(0x10a5213usize, "48 8b 05 5e ac 29 01 80 b8 10 1e 00 00 00", "daily update flag").uses(&[WORLD, World::DAILY_UPDATE]),
         Point::keep(0xa3595usize, "48 8b 05 dc c8 29 02 48 8b 88 00 1e 00 00", "world map manager").uses(&[WORLD, World::MAP_MANAGER]),
         // The panel button strip, fetched from the menubar as the interface
         // is made.
@@ -691,7 +691,6 @@ pub fn points() -> Vec<Point> {
         // The map manager.
         Point::keep(0xb7f874usize, "49 8b 8e 18 04 00 00 e8 30 09 c6 ff", "map manager pause").uses(&[InGameIdler::PAUSE]),
         Point::keep(0x7e01cdusize, "48 8b 49 50", "pause owner").uses(&[PauseState::MANAGER]),
-        Point::keep(0x82205cusize, "8b 5e 2c 8d 45 fe 83 f8 41 77 60", "map mode").uses(&[InGameIdler::MODE]),
         Point::keep(0x6ec52eusize, "8b 47 2c 3b c6 74 0d 83 fe 49 74 08 83 f8 49 74 03 89 47 30 89 77 2c", "map mode change")
             .uses(&[InGameIdler::MODE, InGameIdler::PREVIOUS_MODE]),
         // Classes, where their constructors set them.

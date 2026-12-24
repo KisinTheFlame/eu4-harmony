@@ -1,6 +1,6 @@
 //! A caller waits only for its own stack entry and services calls in the other direction.
 use super::*;
-use crate::drawing::{self, PRESENTATION};
+use crate::drawing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HandoffTarget {
@@ -52,25 +52,11 @@ impl Executor {
         self.sync_wake(&m);
         drop(m);
         let live = std::ptr::eq(self, &drawing::WORLD_EXECUTOR);
+        job();
         if target == Main && live {
-            let _lock = PRESENTATION.acquire_presentation();
-            job();
-            if self.active_context().is_none() {
-                let mem = eu4_harmony_core_native::hooked_memory();
-                if let Ok(idler) = mem.ptr(mem.at(drawing::APP)).and_then(|a| mem.ptr(a + drawing::Application::CURRENT_IDLER)) {
-                    if drawing::idler_owners(&mem, idler).is_some() && drawing::single_player_session(&mem, idler).is_some() {
-                        drawing::sim_loop::enter_session(&mem, idler);
-                    }
-                }
-            }
             if let Some(ctx) = self.active_context() {
                 self.note_world_dirty(ctx.revision.next());
                 drawing::staged::bump_gui_reuse_epoch();
-            }
-        } else {
-            job();
-            if live {
-                PRESENTATION.sim_release_crossing();
             }
         }
         m = self.lock();
@@ -151,6 +137,6 @@ impl Executor {
     }
 
     pub(in crate::drawing) fn run_on_sim_during_main_handoff<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> R {
-        PRESENTATION.with_main_presentation_suspended(std::ptr::eq(self, &drawing::WORLD_EXECUTOR), || self.send(Sim, f).unwrap())
+        self.send(Sim, f).unwrap()
     }
 }

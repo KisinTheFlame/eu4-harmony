@@ -166,7 +166,7 @@ fn enabled(m: &Memory) -> Result<bool> {
     }
     let Some(app) = Application::current(m)? else { return Ok(false) };
     let idler = app.current_idler(m)?;
-    Ok(idler != 0 && m.u32(idler + InGameIdler::MODE)? <= 1)
+    Ok(idler != 0 && super::displayed_map_mode(m, idler)? <= 1)
 }
 
 mid_hook! {

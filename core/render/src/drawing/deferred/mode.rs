@@ -9,14 +9,16 @@ use eu4_harmony_core_native::{
 };
 use std::cell::Cell;
 
-pub(super) const GUARDED: (u32, u32) = (0x8220cc, 0x8223a4);
+pub(super) const GUARDED: (u32, u32) = (0x82205c, 0x8223a4);
 const TIMELINE: u32 = 0x25;
 const MODE_WINDOWS: usize = 0x822300;
 const PANEL: usize = 0x2448;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::mid_hook(0x8220cc, "48 8b 86 30 03 00 00", "Select the map name level or resume the window updates", &MODE_NAMES).uses(&[idler::APPLICATION]),
+        Point::mid_hook(0x82205c, "8b 5e 2c 8d 45 fe", "Select the map mode or adopt a published panel mode", &ADOPT_ENTRY).uses(&[InGameIdler::MODE]),
+        Point::keep(0x822062, "83 f8 41 77 60", "Branch on map mode range for label level"),
+        Point::keep(0x8220cc, "48 8b 86 30 03 00 00", "The application for the map name level").uses(&[idler::APPLICATION]),
         Point::keep(0x8220d3, "48 8b 88 60 03 00 00 45 33 c0 e8 fe 7a 88 00", "Make the names for the new map mode").uses(&[Application::MAP]),
         Point::mid_hook(0x8220f4, "83 fd 25 0f 85 e9 00 00 00", "Skip timeline HUD window updates during simulation map preparation", &TIMELINE_WINDOWS),
         Point::keep(0x8220fd, "48 8b 86 d8 12 00 00", "Hide HUD windows when entering timeline mode"),
@@ -41,7 +43,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::drawing) struct PanelMode {
-    mode: u32,
+    pub(in crate::drawing) mode: u32,
     option: u32,
     tutorial: bool,
 }
@@ -53,6 +55,18 @@ thread_local! {
 
 pub(super) fn adopting() -> bool {
     ADOPTING.get().is_some()
+}
+
+pub fn displayed_map_mode(m: &Memory, idler: usize) -> Result<u32> {
+    if drawing::on_main() && drawing::panels::uses_ordered_inputs() {
+        if let Some(root) = drawing::panels::ordered_root() {
+            if let Some((_, _, _, prior)) = LAST.get().filter(|(r, ..)| r.same_context(&root)) {
+                return Ok(prior.mode);
+            }
+        }
+        return Ok(drawing::snapshot::WorldSnapshot::published_layers(idler).map_or(1, |layers| layers.mode.mode));
+    }
+    m.u32(idler + InGameIdler::MODE)
 }
 
 impl PanelMode {
@@ -102,7 +116,7 @@ pub(in crate::drawing) fn apply_map_mode(m: &Memory, idler: usize, mode: u32, ar
 }
 
 mid_hook! {
-    MODE_NAMES(ctx) -> Names = 0x8220d3, Timeline = 0x8220f4, Windows = MODE_WINDOWS => {
+    ADOPT_ENTRY(ctx) -> Native = 0x822062, Timeline = 0x8220f4, Windows = MODE_WINDOWS => {
         if let Some((mode, prior)) = ADOPTING.get() {
             if (mode.mode == TIMELINE) != (prior == TIMELINE) {
                 ctx.rbx = prior as usize;
@@ -110,8 +124,9 @@ mid_hook! {
             }
             return Exit::Windows;
         }
-        ctx.rax = unsafe { *((ctx.rsi + idler::APPLICATION) as *const usize) };
-        Exit::Names
+        ctx.rbx = unsafe { *((ctx.rsi + InGameIdler::MODE) as *const u32) } as usize;
+        ctx.rax = ctx.ebp().wrapping_sub(2) as usize;
+        Exit::Native
     }
 }
 

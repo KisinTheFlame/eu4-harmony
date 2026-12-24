@@ -186,6 +186,18 @@ impl PublicationRing {
         })
     }
 
+    #[cfg(feature = "dev")]
+    pub fn latest_published_sequence(&self, context: &WorldContext) -> Option<u64> {
+        for idx in self.find_pickup().into_iter().chain(self.find_in_use()) {
+            if let PhysicalSlot::Published { data, revoked: false, .. } = &self.slots[idx] {
+                if data.root().same_context(&context.root()) {
+                    return Some(data.sequence().get());
+                }
+            }
+        }
+        None
+    }
+
     pub fn is_pickup_pinned(&self) -> bool {
         self.slots.iter().any(PhysicalSlot::is_pinned_pickup)
     }

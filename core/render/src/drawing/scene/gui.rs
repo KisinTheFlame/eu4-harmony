@@ -153,7 +153,7 @@ fn refresh_pose_tree(m: &Memory, entity: usize, depth: usize) -> Result<()> {
                 if old == 0 {
                     m.write(latch, &[1])?;
                 }
-                let result = GameFunction::at(crate::drawing::crossings::ANIM_UPDATED_NOW).call(m, [anim]);
+                let result = GameFunction::at(crate::drawing::animations::ANIM_UPDATED_NOW).call(m, [anim]);
                 if old == 0 {
                     let _ = m.write(latch, &[0]);
                 }
@@ -610,7 +610,7 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         image
-            .function(crate::drawing::crossings::ANIM_UPDATED_NOW, update_now as *const ())
+            .function(crate::drawing::animations::ANIM_UPDATED_NOW, update_now as *const ())
             .function(points::SET_TRANSFORM, set_transform as *const ())
             .function(points::UPDATE_WORLD_TRANSFORM, update_world as *const ());
         let child = Object::new(0x118);

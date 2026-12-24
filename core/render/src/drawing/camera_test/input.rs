@@ -38,8 +38,7 @@ pub(super) struct Playback {
 
 impl Playback {
     pub(super) fn advance(&mut self, index: usize, m: &Memory, camera: usize) -> Result<bool> {
-        // Same logical viewport as complete_prepared_full_frame, under the
-        // presentation lock on the main thread.
+        // Same logical viewport as complete_prepared_full_frame, on the main thread.
         let device = d3d9::producer(d3d9::last_device());
         let (w, h) = unsafe { d3d9::screen(device) };
         let size = FrameSize::new(w as u32, h as u32);

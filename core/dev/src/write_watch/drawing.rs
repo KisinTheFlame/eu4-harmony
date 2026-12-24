@@ -12,12 +12,8 @@
 //!    second part does not make their memory read-only under the kernel.
 //! 2. **Who writes it.** From the next day on, for `drawing-days` days, the
 //!    pages of what was read are read-only while every thread runs, and each
-//!    write to a block or bytes read is recorded by who wrote it: the main
-//!    thread without the presentation lock (a race with the drawing thread,
-//!    unless the drawing does not read it while the main thread may write
-//!    it), another thread (the AI's workers and the rest: a race as well), the
-//!    main thread with the lock, or the drawing thread itself. The report
-//!    lists the first two first.
+//!    write is classified by thread role. The report lists simulation and
+//!    other worker writes before GUI and drawing writes.
 //!
 //! The game runs many times slower while watched: the watch is for finding
 //! out, not for play. A block freed and made again at the same start between
@@ -178,7 +174,7 @@ pub(super) fn on() {
     with_watch(DrawingWatch::enable);
 }
 
-/// A day begins, on the main thread, holding the presentation lock.
+/// A day begins.
 pub fn day_begins(m: &Memory) {
     match PHASE_TAG.load(Ordering::Acquire) {
         TAG_OFF | TAG_READING | TAG_DONE => return,

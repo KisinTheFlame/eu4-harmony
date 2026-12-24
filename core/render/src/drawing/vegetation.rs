@@ -1,6 +1,6 @@
 //! Tree instances change with the world. Cell culling, distance sorting,
 //! LOD selection, shadows and drawing remain native and run for each camera.
-mod instances;
+pub(super) mod instances;
 
 use super::{
     map::{self, BLEND, POLITICAL_TERRAIN as POLITICAL},

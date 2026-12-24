@@ -3,7 +3,7 @@
 pub mod sprite;
 mod text;
 
-use super::{drawing_on, flags, main_owns_presentation, staged};
+use super::{drawing_on, flags, on_main, staged};
 use crate::d3d9::stream;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, points::Point};
@@ -109,7 +109,7 @@ thread_local! {
 }
 
 fn busy(sequence: u64) -> bool {
-    !drawing_on() || !main_owns_presentation() || stream::full() || !staged::resource_frame_current(sequence)
+    !drawing_on() || !on_main() || stream::full() || !staged::resource_frame_current(sequence)
 }
 
 fn attempt(sequence: u64, key: GlyphRequest) -> CaptionGlyph {

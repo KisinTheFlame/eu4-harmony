@@ -8,6 +8,7 @@ mod alerts;
 mod ambient;
 mod animations;
 mod arrows;
+mod audio;
 mod borders;
 mod camera_sync;
 pub(crate) use camera_sync::has_pending_orders as has_pending_camera_orders;
@@ -26,8 +27,8 @@ mod canals;
 mod colors;
 mod console;
 pub use console::{needs_main_thread as console_command_needs_main_thread, WINDOW as CONSOLE_WINDOW};
-mod crossings;
 mod deferred;
+pub use deferred::displayed_map_mode;
 mod flags;
 mod glyphs;
 mod gui;
@@ -43,7 +44,6 @@ pub mod panels;
 mod parallel;
 mod particles;
 mod prepare;
-mod presentation;
 pub mod publication;
 pub mod resources;
 mod routes;
@@ -64,7 +64,6 @@ mod weather;
 mod world;
 
 pub use alerts::AlertTooltips;
-pub use crossings::guard_panel_change;
 pub use icons::{begin_map_icons, retire_map_icon};
 pub use staged::{input_active, SceneInput};
 pub use tooltip::{
@@ -72,7 +71,11 @@ pub use tooltip::{
 };
 
 use crate::d3d9::{stream, uploads::vertices};
-use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
+use eu4_harmony_core_native::objects::{
+    campaign::functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW},
+    Renderer,
+};
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
@@ -103,7 +106,6 @@ use eu4_harmony_core_native::objects::{
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use pacing::{DeadlineWake, FrameRateConfig, MsgWakeMode};
-use presentation::Presentation;
 use schedule::{AutosaveCheckAction, DeferredCleanup, FrameHost, L1CameraState, Scheduler};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -178,7 +180,7 @@ pub struct DrawingHooks {
     /// Submit a diplomatic redraw once the outermost participant batch has
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),
-    /// Process input under the presentation ticket with this scene's published values.
+    /// Process input with this scene's published values.
     pub interact: fn(&Memory, usize, &SceneInput) -> interaction::Progress,
     /// Remember the destination of native input still on a projected page.
     pub reserve_input: fn(&Memory, usize, bool) -> eu4_harmony_core_base::Result<()>,
@@ -249,6 +251,7 @@ const APP_FOCUS: usize = 0xb8;
 const APP_PUMP_QUITS: usize = 0x2f8;
 const APP_MINIMIZED: usize = 0x2f9;
 const APP_SESSION: usize = Application::SESSION;
+const CAMERA_RESET: usize = 0x531;
 pub(super) const GRAPHICS_PRESENT_OK: usize = 0x530;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
@@ -365,6 +368,8 @@ pub(super) fn points() -> Vec<Point> {
             "the in-game drawing's post-Present tail touches only drawing-private timing state",
         ),
         Point::keep(0x8187a3, "c6 85 08 03 00 00 00", "map pass starts incomplete"),
+        Point::keep(0x814df5, "49 8b 85 c0 11 00 00 80 b8 31 05 00 00 00 74 3b 49 8b 7d 60", "Camera controller reset after graphics initialization").uses(&[IDLER_MAP, CAMERA_RESET, IDLER_CAMERA_B]),
+        Point::keep(0x814e2b, "49 8b 8d 00 12 00 00 41 0f b6 85 06 16 00 00 88 81 58 07 00 00", "Restore the camera lock").uses(&[InGameIdler::CAMERA, InGameIdler::CAMERA_LOCKED, eu4_harmony_core_native::objects::Camera::LOCKED]),
         Point::keep(0x8187b6, "80 b9 30 05 00 00 00 74 0a b3 01 88 9d 10 03 00 00 eb 11 32 db 88 9d 10 03 00 00 48 85 c9 0f 84 25 03 00 00 e8 71 68 cc 00 84 c0 0f 84 18 03 00 00", "save the map flag before testing the device").uses(&[GRAPHICS_PRESENT_OK]),
         Point::mid_hook(0x8187e7, "84 db 0f 84 10 03 00 00", "map pass after the device check", &MAP_ENABLED),
         Point::keep(MAP_ON, "49 8b 87 c0 11 00 00", "start the map pass").uses(&[IDLER_MAP]),
@@ -405,7 +410,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(map::points())
     .chain(meshes::points())
     .chain(ambient::points())
-.chain(scene::points())
+    .chain(scene::points())
     .chain(particles::points())
     .chain(routes::points())
     .chain(minimap::points())
@@ -415,7 +420,25 @@ pub(super) fn points() -> Vec<Point> {
     .chain(straits::points())
     .chain(vegetation::points())
     .chain(weather::points())
-    .chain(crossings::points())
+    .chain([
+        Point::observe(TOGGLE_VIEW, "48 89 5c 24 08 48 89 6c 24 10", "toggle the country view", 1, Some(notify_panel_change), None),
+        Point::observe(
+            Renderer::SCENE_BEGINS,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b f9",
+            "the renderer begins a scene",
+            1,
+            Some(scene_begins),
+            Some(scene_began),
+        ),
+        Point::observe(
+            Renderer::SCENE_ENDS,
+            "48 83 ec 28 48 8b 49 08 48 8b 01 ff 90 50 01 00",
+            "the renderer ends a scene",
+            1,
+            None,
+            Some(scene_ended),
+        ),
+    ])
     .chain(parallel::points())
     .chain(deferred::points())
     .chain(gui_queue::points())
@@ -431,6 +454,8 @@ pub(super) fn points() -> Vec<Point> {
     .chain(icons::points())
     .chain(slides::points())
     .chain(animations::points())
+    .chain(audio::points())
+    .chain(staged::points())
     .collect()
 }
 
@@ -450,11 +475,6 @@ mid_hook! {
 /// Thread ID currently executing a prepared concurrent/L1 `0x8183b0` draw
 /// (either `main_thread()` or `0`). Checked by `HEAD_HOOK` and `MAP_LENGTH_HOOK`.
 static PREPARED_DRAW_THREAD: AtomicU32 = AtomicU32::new(0);
-/// Non-zero while the OS main thread is inside a concurrent L1 or prepared-draw
-/// presentation section holding `PresentationLock` (covering `move_camera_l1`,
-/// L1 icon/tooltip/slide updates, `flush_textures`, and `0x8183b0`), so
-/// `LOCK_ORDER` learns every game lock taken concurrently with simulation.
-static PRESENTATION_LOCK_LEARNING: AtomicU32 = AtomicU32::new(0);
 /// Frame delta in seconds (`f32::to_bits()`) fed to `0x10a59a0` during
 /// prepared/L1 draws.
 static DRAWING_LENGTH: AtomicU32 = AtomicU32::new(0);
@@ -485,24 +505,6 @@ impl MainLoopState {
     fn new() -> Self {
         let now = Instant::now();
         Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0, frame_times: stats::FrameTimeStats::new() }
-    }
-}
-
-/// RAII scope marking the OS main thread as executing concurrent presentation
-/// work under `PresentationLock` so `LOCK_ORDER` records every game lock it
-/// acquires (including `move_camera_l1`, L1 updates, and draw).
-struct LearnLocksGuard(u32);
-
-impl LearnLocksGuard {
-    fn enter() -> Self {
-        let prev = PRESENTATION_LOCK_LEARNING.swap(eu4_harmony_core_base::thread_id(), Ordering::AcqRel);
-        Self(prev)
-    }
-}
-
-impl Drop for LearnLocksGuard {
-    fn drop(&mut self) {
-        PRESENTATION_LOCK_LEARNING.store(self.0, Ordering::Release);
     }
 }
 
@@ -588,7 +590,12 @@ mid_hook! {
     }
 }
 
-static PRESENTATION: Presentation = Presentation::new();
+static SIM_IN_JOB: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(test, feature = "dev"))]
+pub(super) fn set_sim_in_job_for_test(active: bool) {
+    SIM_IN_JOB.store(active, Ordering::Release);
+}
 static WORLD_EXECUTOR: Executor = Executor::new();
 static CURRENT_SESSION_NUMBER: AtomicU64 = AtomicU64::new(1);
 
@@ -609,7 +616,6 @@ static PACING: FrameRateConfig = FrameRateConfig::new();
 struct DrawingStats {
     l1_drawn: AtomicU64,
     l1_skipped: AtomicU64,
-    l1_held_no_draw: AtomicU64,
     full_drawn: AtomicU64,
     inline_drawn: AtomicU64,
     async_saves: AtomicU64,
@@ -620,7 +626,6 @@ impl DrawingStats {
         Self {
             l1_drawn: AtomicU64::new(0),
             l1_skipped: AtomicU64::new(0),
-            l1_held_no_draw: AtomicU64::new(0),
             full_drawn: AtomicU64::new(0),
             inline_drawn: AtomicU64::new(0),
             async_saves: AtomicU64::new(0),
@@ -647,31 +652,6 @@ pub(super) fn note_main_present(now: Instant) {
     });
 }
 
-pub fn main_holds() -> bool {
-    PRESENTATION.main_holds_presentation()
-}
-
-/// Process device receipts only when no simulation crossing can be
-/// changing the game's presentation state. Leave busy receipts queued.
-pub(super) fn try_with_presentation(f: impl FnOnce()) {
-    if let Some(_pres) = PRESENTATION.try_present() {
-        f();
-    }
-}
-
-/// Whether the simulation thread currently holds `PresentationLock` (for
-/// write-watch classification).
-#[cfg(feature = "dev")]
-pub fn sim_holds_presentation() -> bool {
-    PRESENTATION.sim_holds_presentation()
-}
-
-/// Whether the current main-thread operation excludes concurrent simulation
-/// presentation crossings.
-pub fn main_owns_presentation() -> bool {
-    on_main() && (!drawing_on() || main_holds())
-}
-
 static IN_MULTIPLAYER_SESSION: AtomicBool = AtomicBool::new(false);
 fn in_multiplayer_session() -> bool {
     IN_MULTIPLAYER_SESSION.load(Ordering::Acquire)
@@ -694,14 +674,14 @@ fn on_sim() -> bool {
 ///
 /// Main-thread parallel workers (`ThreadRole::MainParallelWorker`) and
 /// unrelated asynchronous background threads (`ThreadRole::Background`) return
-/// `false` without taking simulation crossings or presentation locks.
+/// `false`.
 fn on_sim_work() -> bool {
-    drawing_on() && eu4_harmony_core_base::current_thread_role().in_simulation_domain() && PRESENTATION.is_sim_running()
+    drawing_on() && eu4_harmony_core_base::current_thread_role().in_simulation_domain() && SIM_IN_JOB.load(Ordering::Acquire)
 }
 
 /// Inline growth is safe only outside a scene and a prepared draw pass.
 pub fn can_grow_font_page_inline() -> bool {
-    !is_prepared_draw() && !crossings::in_main_scene()
+    !is_prepared_draw() && !in_main_scene()
 }
 
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
@@ -709,14 +689,6 @@ pub fn can_grow_font_page_inline() -> bool {
 /// on an L1 presentation-only frame).
 pub fn is_prepared_draw() -> bool {
     let tid = PREPARED_DRAW_THREAD.load(Ordering::Acquire);
-    tid != 0 && tid == eu4_harmony_core_base::thread_id()
-}
-
-/// Whether the current OS main thread is inside a concurrent presentation
-/// section holding `PresentationLock` whose acquired game locks must be
-/// recorded in `LOCK_ORDER`.
-pub(super) fn is_learning_presentation_locks() -> bool {
-    let tid = PRESENTATION_LOCK_LEARNING.load(Ordering::Acquire);
     tid != 0 && tid == eu4_harmony_core_base::thread_id()
 }
 
@@ -747,11 +719,6 @@ pub fn set(frame_rate_limit: eu4_harmony_core_base::settings::FrameRateLimit) {
     PACING.set_limit(limit, display_rate);
     PACING.set_on(on);
     if on && !PACING.is_stopped() && SIM_SPAWNED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        // Seed long-lived heap locks on the OS main thread before the
-        // simulation thread exists so `LOCK_ORDER` keeps a single writer.
-        if let Some(m) = eu4_harmony_core_native::memory() {
-            crossings::seed_persistent_locks(m);
-        }
         let spawned = std::thread::Builder::new()
             .name("eu4-harmony simulation".into())
             .stack_size(32 << 20)
@@ -792,10 +759,10 @@ fn run_sim() {
     log!("drawing: simulation thread started (tid {})", eu4_harmony_core_base::thread_id());
 
     while let Some(dispatch) = WORLD_EXECUTOR.receive_simulation() {
-        PRESENTATION.enter_simulation();
+        SIM_IN_JOB.store(true, Ordering::Release);
         let completion = sim_loop::execute(&m, dispatch.work);
         eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Simulation);
-        PRESENTATION.leave_simulation();
+        SIM_IN_JOB.store(false, Ordering::Release);
         WORLD_EXECUTOR.complete_simulation(dispatch.token, completion);
     }
 
@@ -970,7 +937,6 @@ mid_hook! {
 unsafe extern "C" fn frame_check_hook(world: usize, flag: u8, third: usize, fourth: u32) {
     eu4_harmony_core_native::probes::frame_check_before();
     if on_sim() {
-        PRESENTATION.sim_release_crossing();
         eu4_harmony_core_native::probes::frame_check_after();
         return;
     }
@@ -1001,12 +967,110 @@ fn simulation_offload_disabled() -> bool {
     }
 }
 
-/// Enables logging deduplicated call stacks whenever the simulation thread hits
-/// a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`) without
-/// already holding the presentation lock from an enclosing high-level crossing.
+/// Also called by the extension window observers for opening a page by
+/// index and closing the big panels. A page opened and closed within a
+/// single interface pass can have changed even if both roots end up hidden.
+pub fn notify_panel_change(call: &mut Call) {
+    if !on_main() {
+        if on_sim_work() {
+            panels::invalidate_pages();
+        }
+        return;
+    }
+    let m = call.memory();
+    if call.observed() == Some(m.at(OPEN_VIEW)) {
+        panels::opened(call.arg(0), Some(call.arg(1) as u32 as usize));
+    } else if call.observed() == Some(m.at(TOGGLE_VIEW)) {
+        panels::opened(call.arg(0), None);
+    }
+}
+
+fn log_unexpected_scene(role: ThreadRole) {
+    let ctx = eu4_harmony_core_base::stack::Context::capture();
+    let mut frames = [0u64; 24];
+    eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
+    let stack = eu4_harmony_core_base::stack::describe(&frames);
+    log!(
+        "drawing: {} (thread {}) began a scene of the renderer while the main thread may be drawing: {stack}",
+        role.label(),
+        eu4_harmony_core_base::thread_id()
+    );
+}
+
+/// Whether the OS main thread is currently inside an active Direct3D 9
+/// `BeginScene..EndScene` pair started through `0x16d4e00` / `0x16d4e50`.
+static MAIN_IN_SCENE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn in_main_scene() -> bool {
+    MAIN_IN_SCENE.load(Ordering::Acquire)
+}
+
+fn scene_begins(_call: &mut Call) {
+    let role = current_thread_role();
+    if drawing_on() && (role.in_simulation_domain() || (role != ThreadRole::Main && WORLD_EXECUTOR.active_context().is_some())) {
+        #[cfg(feature = "dev")]
+        log_unheld_renderer_call(_call.observed().unwrap_or(0));
+        log_unexpected_scene(role);
+    }
+}
+fn scene_began(call: &mut Call) {
+    if call.result().is_some_and(|r| (r & 0xff) != 0) && current_thread_role() == ThreadRole::Main {
+        MAIN_IN_SCENE.store(true, Ordering::Release);
+    }
+}
+
+fn scene_ended(call: &mut Call) {
+    if !call.faulted() && current_thread_role() == ThreadRole::Main {
+        MAIN_IN_SCENE.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(feature = "dev")]
+static LOG_RENDERER_FALLBACKS: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "dev")]
+static RENDERER_FALLBACK_STACKS: Mutex<Vec<(usize, [u64; 12])>> = Mutex::new(Vec::new());
+#[cfg(feature = "dev")]
+const MAX_RENDERER_FALLBACK_STACKS: usize = 256;
+
 #[cfg(feature = "dev")]
 pub fn set_log_renderer_fallbacks(enabled: bool) {
-    crossings::set_log_renderer_fallbacks(enabled);
+    LOG_RENDERER_FALLBACKS.store(enabled, Ordering::Release);
+}
+#[cfg(feature = "dev")]
+fn log_unheld_renderer_call(into: usize) {
+    if !LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+        return;
+    }
+    let context = eu4_harmony_core_base::stack::Context::capture();
+    let mut raw = [0u64; 24];
+    eu4_harmony_core_base::stack::walk(&context.0, &mut raw);
+    let base = eu4_harmony_core_native::hooked_memory().at(0usize) as u64;
+    let into_rva = into.wrapping_sub(base as usize);
+    let mut frames = [0u64; 12];
+    let mut count = 0usize;
+    for &addr in &raw {
+        if addr == 0 {
+            break;
+        }
+        // Keep game-image frames (and skip our own core DLL trampoline frames)
+        // so deduplication and audit matching stay stable across core rebuilds.
+        if addr >= base && addr < base.saturating_add(0x400_0000) {
+            frames[count] = addr;
+            count += 1;
+            if count == frames.len() {
+                break;
+            }
+        }
+    }
+    {
+        let mut seen = RENDERER_FALLBACK_STACKS.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_RENDERER_FALLBACK_STACKS || seen.iter().any(|&(rva, s)| rva == into_rva && s == frames) {
+            return;
+        }
+        seen.push((into_rva, frames));
+    }
+    let described = if count > 0 { eu4_harmony_core_base::stack::describe(&frames[..count]) } else { eu4_harmony_core_base::stack::describe(&raw) };
+    log!("drawing: unheld renderer fallback {into_rva:#x}: {described}");
 }
 
 /// Checks whether the current session is single-player with the native local
@@ -1016,6 +1080,10 @@ fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
     if m.i32(world + World::MULTIPLAYER).ok()? != 0 {
         return None;
     }
+    Some(Session { world, session: local_handler_session(m, idler)? })
+}
+
+fn local_handler_session(m: &Memory, idler: usize) -> Option<usize> {
     let app = m.ptr(m.at(APP)).ok().filter(|&a| a != 0)?;
     if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).ok() != Some(0)) {
         return None;
@@ -1029,7 +1097,7 @@ fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
     if vtable != m.at(LOCAL_HANDLER_VTABLE) {
         return None;
     }
-    Some(Session { world, session })
+    Some(session)
 }
 
 /// Checks whether the current single-player session may offload simulation work
@@ -1097,11 +1165,9 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     TURN.with(|t| t.step(&WORLD_EXECUTOR, &mut host, &PACING, idler));
     // Inline frames must finish native work even when both drawing
     // slots are occupied. Delay any backpressure for their sealed batch
-    // until the world lease and presentation ticket have been returned.
-    if !main_holds() {
-        stream::pace();
-    }
-    maybe_log_stats(m.base);
+    // until the world lease has been returned.
+    stream::pace();
+    maybe_log_stats();
 }
 
 struct LiveHost<'a> {
@@ -1128,10 +1194,8 @@ fn same_live_world(m: &Memory, idler: usize, world_before: usize) -> bool {
 }
 
 /// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
-/// rebuilds skipped (already performed during `prepare`), while holding
-/// `PresentationLock` through command recording only.
+/// rebuilds skipped because preparation already performed them.
 fn run_prepared_draw(m: &Memory, frame: &staged::Frame, length: f32, is_l1: bool) -> bool {
-    let _learn = LearnLocksGuard::enter();
     let before = super::present::submitted();
     staged::draw_prepared(m, frame, length, is_l1) && super::present::submitted() != before
 }
@@ -1212,7 +1276,7 @@ fn recheck_input(call: &mut Call) {
     if on_main() {
         panels::dialogs::input::begin_native_input(call);
     }
-    if !on_main() || !main_holds() || TURN.with(Scheduler::cancelled) {
+    if !on_main() || TURN.with(Scheduler::cancelled) {
         return;
     }
     if let Some(hooks) = HOOKS.get() {
@@ -1226,8 +1290,8 @@ fn recheck_input(call: &mut Call) {
 /// A display pass can change which roots participate in all three
 /// prepared lists without moving the cursor or opening a live page.
 /// Restore live ordering before a native callback can inspect the lists.
-fn restore_panel_lists(m: &Memory, crossed: bool) {
-    if panels::take_rebuild() || crossed {
+fn restore_panel_lists(m: &Memory) {
+    if panels::take_rebuild() {
         gui::release_projection(m);
         if TURN.with(Scheduler::cancelled) {
             return;
@@ -1379,11 +1443,6 @@ pub fn invalidate_extension_windows() {
     staged::bump_gui_reuse_epoch();
 }
 
-pub fn with_main_presentation(f: &mut dyn FnMut()) {
-    let _lock = PRESENTATION.acquire_presentation();
-    f()
-}
-
 pub fn with_sim_map_refresh(f: &mut dyn FnMut()) {
     if on_sim() && in_staged_game_session() {
         snapshot::produce(f);
@@ -1478,9 +1537,6 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
 /// Quiesces the simulation thread back to `Idle` and clears staged presentation
 /// artifacts before world-replacing transitions, idler switches, device resets,
 /// or shutdown.
-///
-/// Releases `PresentationLock` temporarily while waiting on exclusive world access so a
-/// simulation crossing can finish before the OS main thread takes the lock.
 fn quiesce_simulation(cleanup: DeferredCleanup) {
     if on_sim() || on_sim_work() {
         return;
@@ -1491,12 +1547,10 @@ fn quiesce_simulation(cleanup: DeferredCleanup) {
 }
 
 fn idler_switches() {
-    let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(DeferredCleanup::ReplaceIdler);
     PRESENT_TIMING.reset();
     STATS.inline_drawn.store(0, Ordering::Relaxed);
     STATS.l1_skipped.store(0, Ordering::Relaxed);
-    STATS.l1_held_no_draw.store(0, Ordering::Relaxed);
     STATS.async_saves.store(0, Ordering::Relaxed);
     MAIN_LOOP.with(|s| {
         if let Ok(mut state) = s.try_borrow_mut() {
@@ -1507,9 +1561,6 @@ fn idler_switches() {
         }
     });
     eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
-    #[cfg(feature = "dev")]
-    crossings::flush_seen_for_dev(m.at(0usize));
-    crossings::reset_lock_order(&m);
 }
 
 /// Quiesces any in-flight simulation day and flushes deferred main-thread calls
@@ -1535,7 +1586,7 @@ pub fn begin_manual_save() {
     let depth = SAVE_DEPTH.get();
     SAVE_DEPTH.set(depth + 1);
     if depth == 0 && !sim_parked_in_main_handoff() && !panels::in_exclusive_normal_pass() && WORLD_EXECUTOR.active_context().is_some() {
-        let hold = PRESENTATION.with_main_presentation_suspended(true, || WORLD_EXECUTOR.suspend_dispatch());
+        let hold = WORLD_EXECUTOR.suspend_dispatch();
         SAVE_SEQ.set(eu4_harmony_core_native::speed_up::world_state_seq());
         SAVE_HOLD.set(Some(hold));
         MANUAL_SAVE_OWNS_WORLD.store(true, Ordering::Release);
@@ -1564,7 +1615,7 @@ pub fn end_manual_save() {
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn begin_device_reset() -> world::DeviceResetHold<'static> {
     let main = on_main();
-    let hold = PRESENTATION.with_main_presentation_suspended(main, || WORLD_EXECUTOR.begin_device_reset(main));
+    let hold = WORLD_EXECUTOR.begin_device_reset(main);
     quiesce_simulation(DeferredCleanup::Keep);
     // The world remains current, but a paused viewer also needs new layer
     // bindings. Dispatch stays suspended until the reset hold is released.
@@ -1574,10 +1625,35 @@ pub(super) fn begin_device_reset() -> world::DeviceResetHold<'static> {
     hold
 }
 
-/// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.
+/// Day-to-interface entry points isolated by publication, interception or deferred work.
 pub fn guarded_crossing_rvas() -> Vec<u32> {
-    let mut rvas = crossings::guarded_rvas();
+    let mut rvas = vec![
+        0x8c1430,
+        0x10a03f0,
+        0x1347a50,
+        0xded0f0,
+        0xde6300,
+        0x11bc630,
+        0x11bcdc0,
+        0x123f800,
+        0x1240490,
+        0x158bf50,
+        0x169e5e0,
+        0x16a08f0,
+        0x1588560,
+        0x169e6d0,
+        0x169e780,
+        0x16b79a0,
+        0x16b8060,
+        0x1448880,
+        0xd3b130,
+        0xe428b0,
+        CLOSE_PANELS.rva() as u32,
+        OPEN_VIEW.rva() as u32,
+        TOGGLE_VIEW.rva() as u32,
+    ];
     rvas.extend_from_slice(deferred::guarded_rvas());
+    rvas.extend(audio::guarded_rvas());
     rvas
 }
 
@@ -1600,11 +1676,9 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
     // Menus can present without entering the in-game scheduler. A
     // capped frame or incomplete scene can still have persistent writes.
     // A full queue keeps those writes ahead of the next frame.
-    if !main_holds() {
-        stream::pace();
-        if !stream::full() {
-            stream::flush();
-        }
+    stream::pace();
+    if !stream::full() {
+        stream::flush();
     }
     let normal = (call.arg(1) & 0xff) != 0;
     let paced_by_scheduler = TURN.with(Scheduler::take_paced_frame);
@@ -1681,7 +1755,7 @@ fn direct1(m: &Memory, function: GameFunction<1>) -> unsafe extern "C" fn(usize)
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> usize>(m.at(function.rva())) }
 }
 
-fn maybe_log_stats(base: usize) {
+fn maybe_log_stats() {
     MAIN_LOOP.with(|s| {
         let mut s = s.borrow_mut();
         let elapsed = s.logged.elapsed();
@@ -1690,7 +1764,6 @@ fn maybe_log_stats(base: usize) {
         }
         let l1 = STATS.l1_drawn.load(Ordering::Relaxed);
         let skipped = STATS.l1_skipped.swap(0, Ordering::Relaxed);
-        let held_no_draw = STATS.l1_held_no_draw.swap(0, Ordering::Relaxed);
         let full = STATS.full_drawn.load(Ordering::Relaxed);
         let inline = STATS.inline_drawn.swap(0, Ordering::Relaxed);
         let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
@@ -1720,24 +1793,13 @@ fn maybe_log_stats(base: usize) {
             pacing::UNLIMITED => "unlimited".to_string(),
             rate => format!("{rate}"),
         };
-        let crossings_log = crossings::logged(base);
-        let (sim_waited, draw_waited) = PRESENTATION.swap_presentation_waits();
         let metrics = WORLD_EXECUTOR.metrics();
-        let other = if crossings_log.other_by_count.is_empty() {
-            String::new()
-        } else {
-            format!("; other crossings by count: {}", crossings_log.other_by_count)
-        };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped, {held_no_draw} held){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; bus {metrics:?}; async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
+            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; bus {metrics:?}; async saves {async_saves}; {} deferred",
             l1_fps,
             full_fps,
             inline_fps,
-            sim_waited as f64 / 1000.0,
-            draw_waited as f64 / 1000.0,
-            crossings_log.taken,
             deferred::logged(),
-            crossings_log.held_longest,
         );
         s.last_l1_drawn = l1;
         s.last_full_drawn = full;

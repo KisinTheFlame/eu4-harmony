@@ -137,7 +137,7 @@ When that word fits, `0x1539820` searches for ASCII spaces (`0x153985a`, `0x1539
 
 Before local layout, Harmony checks that the editor width after padding is positive. It limits each input to 32 KiB without embedded NULs, including the separator in the selected string. The game's own editor performs wrapping.
 
-The background texture has a separate lifetime. Hiding (`0x1550c90`) releases the reference at `node+0x208` via `0x16c3990`. On activation, `0x1550b30` → `0x1550e90` can resolve the background from `holder+0x120` or `style+0x68` through `0x16c35b0` and `0x16c3f10`. Even a ready font leaves this [on-demand load](gui-drawing.md) possible. The [presentation lock checks](../../../core/render/src/drawing/crossings.rs) include the texture manager's critical section at `[0x242b818]`.
+The background texture has a separate lifetime. Hiding (`0x1550c90`) releases the reference at `node+0x208` via `0x16c3990`. On activation, `0x1550b30` → `0x1550e90` can resolve the background from `holder+0x120` or `style+0x68` through `0x16c35b0` and `0x16c3f10`. Even a ready font leaves this [on-demand load](gui-drawing.md) possible. The texture manager uses the critical section at `[0x242b818]`.
 
 ## Truncated read-only text boxes
 

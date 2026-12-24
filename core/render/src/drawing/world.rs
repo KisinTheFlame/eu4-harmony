@@ -62,6 +62,7 @@ enum Work {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunningKind {
+    Bootstrap { idler: usize, session_id: SessionId },
     SimSafePoint,
     PureDemand,
     OrderedInputs,
@@ -122,6 +123,7 @@ pub(in crate::drawing) struct CommandsTask {
 
 /// Full simulation work variants returned by [`Executor::receive_simulation`].
 pub(in crate::drawing) enum SimulationWork {
+    Bootstrap { idler: usize, session_id: SessionId },
     SimSafePoint,
     PureDemand(PureDemandTask),
     OrderedInputs(OrderedBatchTask),
@@ -352,6 +354,12 @@ pub(super) struct ResumeState {
     pub native_resumed_after_ticket: Option<Ticket>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Bootstrap {
+    idler: usize,
+    session_id: SessionId,
+}
+
 struct Mailbox {
     refused_full_inputs: u64,
     next_admission_order: u64,
@@ -361,6 +369,7 @@ struct Mailbox {
     due_paused_commands: Option<DuePausedCommands>,
     owner: Owner,
     handoffs: Vec<HandoffFrame>,
+    pending_bootstrap: Option<Bootstrap>,
     safe_points: bool,
     sim_safe_point_triggered: bool,
     next_safe_point_due: Option<Instant>,
@@ -530,7 +539,7 @@ impl Executor {
     /// wake without consuming its publication or a required normal frame.
     pub(in crate::drawing) fn acknowledge_display_poll(&self) {
         let mut m = self.lock();
-        if !m.awaiting_scene() && m.unseen_by_main_poll {
+        if (m.safe_points || !m.awaiting_scene()) && m.unseen_by_main_poll {
             m.unseen_by_main_poll = false;
             self.sync_wake(&m);
         }
@@ -935,10 +944,11 @@ impl Executor {
     }
 
     #[cfg(feature = "dev")]
-    pub(super) fn with_running_request<R>(&self, save: bool, f: impl FnOnce(u64) -> R) -> Option<R> {
+    pub(super) fn with_running_request<R>(&self, save: bool, f: impl FnOnce(u64, Option<u64>) -> R) -> Option<R> {
         let m = self.lock();
         let batch = Self::current_running_request(&m, save)?;
-        Some(f(batch))
+        let sequence = m.context.and_then(|ctx| m.ring.latest_published_sequence(&ctx));
+        Some(f(batch, sequence))
     }
 
     pub fn can_pace_idle(&self) -> bool {

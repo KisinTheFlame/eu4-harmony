@@ -2,6 +2,20 @@
 use super::*;
 
 impl Executor {
+    pub(in crate::drawing) fn bootstrap_needed(&self, idler: usize, session_id: SessionId) -> bool {
+        let m = self.lock();
+        m.context.is_none_or(|ctx| ctx.session != session_id) && m.pending_bootstrap != Some(Bootstrap { idler, session_id })
+    }
+
+    pub(in crate::drawing) fn request_bootstrap(&self, idler: usize, session_id: SessionId) {
+        let mut m = self.lock();
+        let request = Bootstrap { idler, session_id };
+        if !matches!(m.owner, Owner::Stopped) && m.context.is_none_or(|ctx| ctx.session != session_id) && m.pending_bootstrap != Some(request) {
+            m.pending_bootstrap = Some(request);
+            self.worker.notify_all();
+        }
+    }
+
     pub(in crate::drawing) fn set_active_session(&self, session: Option<Session>) {
         let mut m = self.lock();
         if !matches!(m.owner, Owner::Stopped) {
@@ -246,10 +260,17 @@ impl Executor {
     }
 
     pub(super) fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
-        if m.safe_due(Instant::now()) {
+        let priority = if let Some(Bootstrap { idler, session_id }) = m.pending_bootstrap {
+            Some((RunningKind::Bootstrap { idler, session_id }, SimulationWork::Bootstrap { idler, session_id }))
+        } else if m.safe_due(Instant::now()) {
             m.sim_safe_point_triggered = false;
             m.next_safe_point_due = None;
-            let token = TaskToken { number: m.issue(), kind: RunningKind::SimSafePoint };
+            Some((RunningKind::SimSafePoint, SimulationWork::SimSafePoint))
+        } else {
+            None
+        };
+        if let Some((kind, work)) = priority {
+            let token = TaskToken { number: m.issue(), kind };
             m.owner = Owner::Running(RunningTask {
                 number: token.number,
                 kind: token.kind,
@@ -260,7 +281,7 @@ impl Executor {
                 dispatched_items: Vec::new(),
                 had_deferred_native_posts: false,
             });
-            return Some(SimulationDispatch { token, work: SimulationWork::SimSafePoint });
+            return Some(SimulationDispatch { token, work });
         }
         // 1. Ordered inputs (when no previous session completion awaits main-thread pickup).
         let mut ordered_prefix_blocked = false;

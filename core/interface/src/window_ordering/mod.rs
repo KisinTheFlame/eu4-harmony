@@ -56,7 +56,7 @@ trait SceneOps {
 struct LiveScene;
 impl SceneOps for LiveScene {
     fn owns_presentation(&self) -> bool {
-        eu4_harmony_core_render::drawing::main_owns_presentation()
+        eu4_harmony_core_base::is_main_thread()
     }
 
     fn snapshot(&self, m: &Memory, parent: usize) -> Result<Vec<usize>> {

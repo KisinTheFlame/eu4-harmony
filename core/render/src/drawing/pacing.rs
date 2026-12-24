@@ -248,9 +248,8 @@ impl InputPacingPolicy {
     /// Draw immediately or wait interruptibly with the chosen Win32 wake mode.
     /// Also returns the resolved `perf_rate` when `chosen != UNLIMITED`.
     ///
-    /// When `chosen == UNLIMITED` and `held_back` is true (a simulation
-    /// crossing invalidated the staged frame so L1 cannot present until the
-    /// day ends), falls back to the display refresh interval so the
+    /// When `chosen == UNLIMITED` and `held_back` is true after a missed presentation,
+    /// falls back to the display refresh interval so the
     /// Above-Normal OS main thread sleeps interruptibly instead of busy-spinning.
     pub(super) fn plan_wait(&mut self, chosen: u32, now: Instant, held_back: bool, query_display: impl FnOnce() -> u32) -> (WaitPlan, Option<u32>) {
         if chosen == UNLIMITED && !held_back {
@@ -440,7 +439,7 @@ mod tests {
         assert_eq!(policy.note_presented(UNLIMITED, t0, t0 + Duration::from_millis(1), false, || 120), None);
         assert_eq!(policy.plan_wait(UNLIMITED, t0 + Duration::from_millis(1), false, || 120), (WaitPlan::DrawNow, None));
 
-        // When held back by a crossing, unlimited paces at the display refresh
+        // When a presentation is missed, unlimited paces at the display refresh
         // rate instead of spinning at 100% CPU, while keeping perf_rate unset.
         let held_start = t0 + Duration::from_millis(20);
         assert_eq!(policy.note_presented(UNLIMITED, held_start, held_start + Duration::from_micros(200), true, || 120), None);

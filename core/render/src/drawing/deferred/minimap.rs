@@ -1,6 +1,6 @@
 //! Diplomatic actions know the world before they look up a widget. Other
 //! callers reach the redraw with a widget already selected. Resolve both
-//! requests against the current panel under presentation access.
+//! requests against the current panel on the GUI thread. Simulation only needs the mask flag.
 use super::{deferring, is_current_idler, map_queue, Application, Deferred, DeferredLog, APP, WORLD_EVENT_WINDOW_OPEN};
 use crate::drawing::{
     minimap::{current_widget, WIDGET},
@@ -74,6 +74,10 @@ mid_hook! {
 // Only the low byte of the mask flag is significant to the native redraw.
 replace_hook! {
     MINIMAP_HOOK(ctx) => {
+        if crate::drawing::producing_layers() {
+            ctx.rcx = crate::drawing::minimap::sim_stub_addr();
+            return Replace::Original;
+        }
         if super::queue_map_work() {
             let m = eu4_harmony_core_native::hooked_memory();
             let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
@@ -107,6 +111,20 @@ impl Redraws {
 
     pub(super) fn replay(&mut self, m: &Memory, idler: usize, request: Request) {
         if matches!(request, Request::Diplomacy(world) if World::current(m).ok().flatten() != Some(world)) || !is_current_idler(m, idler) {
+            return;
+        }
+        if crate::drawing::on_sim() && crate::drawing::panels::uses_ordered_inputs() {
+            let flag = match request {
+                Request::Diplomacy(_) => 0,
+                Request::Widget { idler: owner, flag, .. } if owner == idler => flag,
+                _ => return,
+            };
+            if flag == 0 && self.refreshed.replace(idler) == Some(idler) {
+                return;
+            }
+            if let Err(error) = crate::drawing::minimap::redraw_on_sim(m, flag) {
+                log_once!("drawing: minimap refresh failed: {error}");
+            }
             return;
         }
         let Some(widget) = current_widget(m, idler) else { return };

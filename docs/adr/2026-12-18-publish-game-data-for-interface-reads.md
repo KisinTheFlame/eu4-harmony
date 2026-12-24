@@ -323,7 +323,7 @@ Repeat stage one and require both additional checks.
    writeback and drawing. Require zero world loans, live reads across
    owners, old listener calls or hidden refreshes attributable to
    those paths. Remove their native replay and live reads. Keep
-   [crossings](../../core/render/src/drawing/crossings.rs), deferred work
+   crossings, deferred work
    and loans only for identified remaining users. Remove each after
    producers, readers and retirement pass the same checks. These two
    controls cannot establish isolation of the rest of the game.

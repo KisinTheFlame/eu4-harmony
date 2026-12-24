@@ -263,7 +263,7 @@ pub struct WriteWatch {
     /// (`write_watch::drawing`): what the game's code reads in the drawing
     /// thread's first `drawing-frames` frames, every other thread held but
     /// `let-run`'s, then who writes it in the next `drawing-days` days, the
-    /// main thread without the presentation lock first.
+    /// simulation thread first.
     pub drawing: bool,
     pub drawing_frames: usize,
     pub drawing_days: usize,
@@ -301,13 +301,10 @@ pub struct Crossings {
     pub enabled: bool,
     /// How many game days pass between two reports in the framework log.
     pub report_every: usize,
-    /// Logs deduplicated call stacks whenever the concurrent simulation thread
-    /// reaches a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`)
-    /// without already holding the presentation lock.
+    /// Logs deduplicated call stacks when a renderer scene starts off the main thread.
     pub log_renderer_fallbacks: bool,
     /// Simulates a third-party `Present` overlay (`BeginScene..EndScene`) on
-    /// prepared frames and verifies the presentation lock stays held through
-    /// `Present`.
+    /// prepared frames and verifies that the drawing or main thread calls `Present`.
     pub simulate_present_overlay: bool,
 }
 

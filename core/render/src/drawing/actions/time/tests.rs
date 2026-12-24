@@ -78,11 +78,11 @@ fn initial_paused_publication_accepts_both_speed_keys_and_clamps_rapid_steps() {
     assert_eq!(world_executor().acquire().unwrap().root().revision, Revision::new(1));
     let image = Image::new();
     let m = image.memory();
-    use eu4_harmony_core_native::{game_string, objects::application, points::register_checked};
+    use eu4_harmony_core_native::{objects::application, points::register_checked};
     use std::cell::Cell;
     thread_local! { static CLICKS:Cell<usize>=const{Cell::new(0)}; }
     extern "C" fn lookup(_: usize, key: usize, _: usize) -> usize {
-        usize::from(unsafe { game_string::text(key as *const u8) } == b"click")
+        usize::from(unsafe { std::ffi::CStr::from_ptr(key as *const std::ffi::c_char) }.to_bytes() == b"click")
     }
     extern "C" fn play(_: usize, sound: usize, _: usize, _: f32, _: f32) {
         CLICKS.set(CLICKS.get() + sound);
@@ -90,7 +90,10 @@ fn initial_paused_publication_accepts_both_speed_keys_and_clamps_rapid_steps() {
     register_checked(&crate::drawing::tests::declared());
     CLICKS.set(0);
     let app = Object::new(0x350).points_to(0x348, Object::new(8).u64(0, 1));
-    image.u64(application::globals::APP, app.at() as u64).function(0x16a32d0, lookup as *const ()).function(0x16a7d00, play as *const ());
+    image
+        .u64(application::globals::APP, app.at() as u64)
+        .function(crate::drawing::audio::LOOK_UP_SOUND.rva(), lookup as *const ())
+        .function(crate::drawing::audio::PLAY_SOUND, play as *const ());
     let idler = local_idler();
     let session = m.ptr(m.ptr(idler.at() + InGameIdler::APPLICATION).unwrap() + APP_SESSION).unwrap();
     m.write(session + SESSION_ACTIVE_A, &[0, 0]).unwrap();

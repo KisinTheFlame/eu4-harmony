@@ -470,6 +470,8 @@ layout!(FOOTER, rax, 0x10a0dce, 0x10a0dd5);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(WINDOW,"4c 89 44 24 18","Create a message popup"),
+        Point::keep(ICON,"48 89 5c 24 10","Create a message list item"),
         Point::mid_hook(0x8c0842, "40 38 70 12 75 0a", "Queue a dispatched message after its guards", &ROUTE).uses(&[MESSAGE_SETTINGS_POPUP]),
         Point::keep(0x8c0848, "40 38 70 13 0f 84 a0 01 00 00", "Pause setting").uses(&[MESSAGE_SETTINGS_PAUSE]),
         Point::keep(0x8c0852, "41 80 bd 8c 00 00 00 00", "Window suppression").uses(&[SUPPRESS]),

@@ -12,20 +12,19 @@ use crate::drawing::{
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string, hooked_memory,
+    hooked_memory,
     memory::Memory,
     objects::{application, campaign::Tag, gui::classes, GuiButton, GuiElement, GuiWindow},
-    points::{GameFunction, Point},
+    points::Point,
 };
 
 use std::sync::Mutex;
 
 const TOGGLE: usize = 0xec1560;
 pub const BUTTON_DISABLED: usize = GuiButton::TRANSPARENT;
-const LOOK_UP_SOUND: GameFunction<3> = GameFunction::at(0x16a32d0);
-const ACTIVE_VOICE: GameFunction<1> = GameFunction::at(0x5c3070);
-const PLAY_SOUND: usize = 0x16a7d00;
-const AUDIO_SYSTEM: usize = 0x348;
+use crate::drawing::animations::APP_SERVICES;
+pub(super) use crate::drawing::audio::click;
+pub use crate::drawing::audio::play_named_sound_once;
 
 pub fn active_war_taxes_snapshot() -> Option<WarTaxesSnapshot> {
     panels::with_active_lease(|lease| {
@@ -147,12 +146,9 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::replace_hook(TOGGLE, "40 55 53 41 56 48 8b ec 48 83 ec 70 0f b6 05 cd 61 e0 00", "toggle war taxes", &TOGGLE_WAR_TAXES),
         Point::keep(0xec06ab, "48 8d 15 1e 6e e7 00 41 ff d0 48 8b 08 4c 8b 81 a8 00 00 00 8d 53 01 48 8b c8 41 ff d0", "display frame one plus war taxes"),
-        Point::keep(LOOK_UP_SOUND, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20 44 88 44 24 18", "look up a sound by name"),
-        Point::keep(ACTIVE_VOICE, "48 89 6c 24 18 56 48 83 ec 20", "check for an active voice matching a sound"),
-        Point::keep(PLAY_SOUND, "48 8b c4 48 89 68 18 48 89 70 20 57 48 83 ec 50", "play a UI sound once"),
         Point::keep(0xec158b, "48 8b 05 be a9 56 01", "war taxes sound application pointer").uses(&[application::globals::APP]),
         Point::keep(0xec15a7, "48 8b 88 48 03 00 00 48 8b 09 e8 1a 1d 7e 00 48 8b c8 e8 b2 1a 70 ff", "war taxes active voice check before playback")
-            .uses(&[AUDIO_SYSTEM]),
+            .uses(&[APP_SERVICES]),
     ]
 }
 
@@ -163,80 +159,10 @@ pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
     play_named_sound_once(m, b"war_taxes")
 }
 
-pub fn play_named_sound_once(m: &Memory, name: &[u8]) -> Result<bool> {
-    if name.len() > 15 {
-        return Err("sound name exceeds inline capacity".into());
-    }
-    let app = m.ptr(m.at(application::globals::APP))?;
-    if app == 0 {
-        return Ok(false);
-    }
-    let holder = m.ptr(app + AUDIO_SYSTEM)?;
-    if holder == 0 {
-        return Ok(false);
-    }
-    let system = m.ptr(holder)?;
-    if system == 0 {
-        return Ok(false);
-    }
-    // Vanilla uses boat_click at 0xd41bcb. Probe a mod's navy_click quietly.
-    let mut sound = lookup_sound(m, system, name)?;
-    let name = if sound == 0 && name == b"navy_click" {
-        sound = lookup_sound(m, system, b"boat_click")?;
-        b"boat_click".as_slice()
-    } else {
-        name
-    };
-    if sound == 0 {
-        return Ok(false);
-    }
-    let active = ACTIVE_VOICE.call(m, [sound])? as u8 != 0;
-    if active {
-        return Ok(false);
-    }
-    // Re-read the audio system and sound pointer before playback, matching
-    // `0xec1635..0xec1688`.
-    let app = m.ptr(m.at(application::globals::APP))?;
-    let holder = if app != 0 { m.ptr(app + AUDIO_SYSTEM)? } else { 0 };
-    let system = if holder != 0 { m.ptr(holder)? } else { 0 };
-    if system == 0 {
-        return Ok(false);
-    }
-    play_named(m, system, name)?;
-    Ok(true)
-}
-
-pub(super) fn click(m: &Memory) -> Result<()> {
-    let app = m.ptr(m.at(application::globals::APP))?;
-    if app != 0 {
-        let holder = m.ptr(app + AUDIO_SYSTEM)?;
-        if holder != 0 {
-            let system = m.ptr(holder)?;
-            if system != 0 {
-                play_named(m, system, b"click")?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn play_named(m: &Memory, system: usize, key: &[u8]) -> Result<()> {
-    let sound = lookup_sound(m, system, key)?;
-    let play: unsafe extern "C" fn(usize, usize, u32, f32, f32) = unsafe { std::mem::transmute(m.at(PLAY_SOUND)) };
-    unsafe { play(system, sound, 0, 1.0, 0.0) };
-    Ok(())
-}
-
-fn lookup_sound(m: &Memory, system: usize, key: &[u8]) -> Result<usize> {
-    let mut name = game_string::empty();
-    let at = name.as_mut_ptr() as usize;
-    unsafe { game_string::set_inline(at as *mut u8, key) };
-    LOOK_UP_SOUND.call(m, [system, at, usize::from(key != b"navy_click")])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::audio::{ACTIVE_VOICE, LOOK_UP_SOUND, PLAY_SOUND};
     use crate::drawing::publication::{
         InputPayload, OrderedCommand, OrderedInputReport, PublishedPlayerState, Revision, SimulationCompletion, SimulationWork, TicketOutcome, Viewer,
     };
@@ -318,7 +244,7 @@ mod tests {
     #[test]
     fn sound_condition_plays_once_only_when_no_matching_voice_is_active() {
         extern "C" fn lookup_sound(_system: usize, name_ptr: usize, flag: u8) -> usize {
-            let text = unsafe { game_string::text(name_ptr as *const u8) };
+            let text = unsafe { std::ffi::CStr::from_ptr(name_ptr as *const std::ffi::c_char) }.to_bytes();
             assert_eq!(text, b"war_taxes");
             assert_eq!(flag, 1);
             0xdead_beef
@@ -339,7 +265,7 @@ mod tests {
         PLAYED_COUNT.set(0);
         let audio_sys = Object::new(0x20).u64(0, 1);
         let holder = Object::new(0x10).u64(0, audio_sys.at() as u64);
-        let app = Object::new(AUDIO_SYSTEM + 8).u64(AUDIO_SYSTEM, holder.at() as u64);
+        let app = Object::new(APP_SERVICES + 8).u64(APP_SERVICES, holder.at() as u64);
         let image = Image::new();
         image
             .u64(application::globals::APP, app.at() as u64)

@@ -1907,7 +1907,8 @@
 "0x5b9d70" = { kind = "function", name = "read a DLC item definition", notes = ["game/interface/gui-loading.md"] }
 "0x5baa60" = { kind = "function", name = "look up a DLC category", notes = ["game/interface/gui-loading.md"] }
 "0x5bf840" = { kind = "function", name = "the colors' clock", notes = ["game/interface/frame-lifecycle.md"] }
-"0x5c3070" = { kind = "function", name = "check for an active voice matching a sound", notes = ["game/countries/power-spending.md"] }
+"0x5c3070" = { kind = "function", name = "check for an active voice matching a sound", notes = ["game/countries/power-spending.md", "game/interface/frame-lifecycle.md"] }
+"0x5c3270" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x5c3384" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x5c4460" = { kind = "function", name = "save's update", notes = ["game/program/saves.md"] }
 "0x5c44e0" = { kind = "leaf", name = "map manager camera", notes = ["game/interface/camera.md"] }
@@ -2826,6 +2827,8 @@
 "0x814d69" = { kind = "code", name = "frame calls the unit panel update", notes = ["game/interface/gui-world-reads.md"] }
 "0x814d81" = { kind = "code", notes = ["game/military/units.md"] }
 "0x814d86" = { kind = "code", name = "check the combat view close request", notes = ["game/military/units.md"] }
+"0x814df5" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x814e2b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x814e40" = { kind = "code", notes = ["game/day/simulation-interface.md"] }
 "0x814e7e" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0x814e8a" = { kind = "code", name = "call slot +0x48 of the selected country page", notes = ["game/day/simulation-interface.md", "game/interface/gui-world-reads.md"] }
@@ -7692,6 +7695,7 @@
 "0x149c791" = { kind = "code", notes = ["game/scripts/scripted-gui.md"] }
 "0x149c7aa" = { kind = "code", notes = ["game/scripts/scripted-gui.md"] }
 "0x149c7bb" = { kind = "code", notes = ["game/scripts/scripted-gui.md"] }
+"0x149eb40" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14a1ce0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14a24e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14a6000" = { kind = "code", notes = ["game/program/architecture.md"] }
@@ -7783,8 +7787,10 @@
 "0x14c462d" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x14c5810" = { kind = "function", name = "update the GUI", notes = ["game/day/frame-scheduling.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md"] }
 "0x14c5a4d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14c5ae1" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14c5b0d" = { kind = "code", name = "get the button menu before updating the GUI manager", notes = ["game/interface/window-activation.md"] }
 "0x14c5b18" = { kind = "code", name = "update the button menu before the GUI manager", notes = ["game/interface/window-activation.md"] }
+"0x14c5b2e" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14c6220" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x14c6290" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x14c64d0" = { kind = "leaf", notes = ["game/day/simulation-interface.md", "game/scripts/commands.md"] }
@@ -9063,6 +9069,7 @@
 "0x16a3190" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a32d0" = { kind = "function", name = "look up a sound by name", notes = ["game/countries/power-spending.md", "game/interface/frame-lifecycle.md"] }
 "0x16a3327" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
+"0x16a3790" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a381d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a46e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a47e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -9070,6 +9077,7 @@
 "0x16a4930" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x16a4c78" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a4cd0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x16a5e30" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a64e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a67f6" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x16a68ed" = { kind = "code", name = "audio asked", notes = ["game/interface/rendering-architecture.md"] }

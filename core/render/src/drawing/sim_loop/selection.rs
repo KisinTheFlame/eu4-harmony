@@ -14,6 +14,12 @@ const MODE: GameFunction<2> = GameFunction::at(0x6ea0b0);
 const OPTION: usize = 0xb8;
 const SCHEDULE_OPTION: usize = 0x6ebbc0;
 
+pub(in crate::drawing) fn schedule_current_map_colors(m: &Memory, idler: usize) -> Result<()> {
+    MODE.call(m, [idler, m.u32(idler + InGameIdler::MODE)? as usize])?;
+    GameFunction::at(SCHEDULE_OPTION).call(m, [idler, m.u32(idler + prepare::IDLER_MAP_MODE_ARG)? as usize])?;
+    Ok(())
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(PROVINCE_MODES, "40 53 48 83 ec 20 ba 05 00 00 00 48 8b d9 e8 1d 72 cf ff", "Schedule province selection colors"),

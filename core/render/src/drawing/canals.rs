@@ -5,7 +5,7 @@
 //! A complete bitmap supersedes any number of edits between publications.
 mod layer;
 
-use super::{crossings, on_sim, on_sim_work, panels, producing_layers};
+use super::{on_sim, on_sim_work, panels, producing_layers};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
@@ -239,8 +239,6 @@ replace_hook! {
                     Err(e) => log!("drawing: using native canal rebuild: {e}"),
                 }
             }
-            // Still before any mutation of the batch or buffer vectors.
-            crossings::crossing(m.at(REBUILD));
         }
         reset();
         Replace::Original

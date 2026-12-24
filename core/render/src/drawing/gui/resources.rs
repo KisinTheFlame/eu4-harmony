@@ -50,7 +50,7 @@ pub(super) fn points() -> Vec<Point> {
 
 // Borrow the IUnknown prefix of the exact D3D interface in the wrapper.
 // QueryInterface could return a different pointer, unusable for binding.
-// The presentation lock keeps the game's reference live through Clone.
+// The GUI thread retains the game's reference through Clone.
 unsafe fn retain(m: &Memory, wrapper: usize) -> Option<IUnknown> {
     let resource = m.ptr(wrapper).ok()?;
     let table = m.ptr(resource).ok()?;

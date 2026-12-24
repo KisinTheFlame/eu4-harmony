@@ -43,6 +43,7 @@ impl Mailbox {
 
     /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
     pub(super) fn reset_session_fields(&mut self) -> Option<crate::drawing::Autosave> {
+        self.pending_bootstrap = None;
         self.active_session = None;
         self.safe_points = false;
         self.sim_safe_point_triggered = false;
@@ -84,6 +85,15 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
+        let dropped_save = self.replace_context(&mut m, session, viewer, Revision::new(0));
+        let ctx = m.context.unwrap();
+        self.sync_wake(&m);
+        drop(m);
+        drop(dropped_save);
+        Some(ctx)
+    }
+
+    fn replace_context(&self, m: &mut Mailbox, session: SessionId, viewer: Viewer, revision: Revision) -> Option<crate::drawing::Autosave> {
         m.incarnation = m.incarnation.next();
         m.viewer_serial = m.viewer_serial.next();
         self.clear_context_callbacks();
@@ -93,12 +103,37 @@ impl Executor {
         m.demands.revoke_and_release();
         m.inputs.clear_and_release();
         m.retire_events(false);
-        let ctx = WorldContext { session, incarnation: m.incarnation, viewer, viewer_serial: m.viewer_serial, revision: Revision::new(0) };
+        let ctx = WorldContext { session, incarnation: m.incarnation, viewer, viewer_serial: m.viewer_serial, revision };
         m.context = Some(ctx);
+        dropped_save
+    }
+
+    // Bootstrap already owns the world. Waiting for Idle here would wait for this very task.
+    pub(in crate::drawing) fn install_on_sim(&self, idler: usize, session_id: SessionId, viewer: Viewer, session: Session) -> Option<PureDemandTask> {
+        let mut m = self.lock();
+        let request = Bootstrap { idler, session_id };
+        if m.pending_bootstrap != Some(request) || !matches!(&m.owner, Owner::Running(t) if t.kind == (RunningKind::Bootstrap { idler, session_id })) {
+            return None;
+        }
+        let posts = std::mem::take(&mut m.deferred_native_posts);
+        let dropped_save = self.replace_context(&mut m, session_id, viewer, Revision::new(1));
+        m.active_session = Some(session);
+        m.safe_points = true;
+        m.sim_safe_point_triggered = true;
+        let root = m.context.unwrap().root();
+        let DemandSnapshot { generation, queries } = m.demands.snapshot_queries();
+        let build = m.ring.checkout_build(root, generation);
+        if build.is_none() {
+            m.ring.remember_dirty_revision(root.revision);
+        }
+        let epoch = m.ring.epoch();
+        let Owner::Running(task) = &mut m.owner else { unreachable!() };
+        task.dispatched_epoch = epoch;
+        task.checked_out_build = build.as_ref().map(CheckedOutBuildMeta::from);
         self.sync_wake(&m);
-        drop(m);
+        self.destroy_posts(m, posts);
         drop(dropped_save);
-        Some(ctx)
+        build.map(|build| PureDemandTask { build, queries })
     }
 
     /// Quiesces active simulation work and switches to `new_viewer`, bumping

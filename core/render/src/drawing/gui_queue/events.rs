@@ -39,15 +39,42 @@ const MAX_PENDING: usize = 10000;
 const REOPEN_PENDING: GameFunction<1> = GameFunction::at(0x756cd0);
 static PENDING_REOPEN_WORLD: AtomicUsize = AtomicUsize::new(0);
 
-// Interface construction can precede installation of the session context.
+fn can_defer_reopen_to_sim(m: &Memory, world: usize) -> bool {
+    world != 0
+        && m.i32(world + World::MULTIPLAYER) == Ok(0)
+        && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0 && m.u8(i + InGameIdler::MULTIPLAYER) == Ok(0))
+}
+
+// Interface construction (`0x81af10`, both `on_startup` `0x76db10` and save
+// reopen `0x756cd0`) precedes installation of the session context on `sim_tid`.
+// Hold pending questions until `bootstrap` installs the context so every
+// player question enters `OPEN` and builds through `gui_queue`.
+pub(in crate::drawing) fn defer_until_bootstrap(m: &Memory, world: usize) -> bool {
+    if !crate::drawing::on_sim() && panels::ordered_mode() && WORLD_EXECUTOR.active_context().is_none() && can_defer_reopen_to_sim(m, world) {
+        PENDING_REOPEN_WORLD.store(world, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+pub(in crate::drawing) fn take_pending_reopen(world: usize) -> bool {
+    world != 0 && PENDING_REOPEN_WORLD.compare_exchange(world, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+pub(in crate::drawing) fn reopen_pending_on_sim(m: &Memory, world: usize) {
+    if world != 0 && crate::drawing::on_sim() && panels::uses_ordered_inputs() {
+        let _ = PENDING_REOPEN_WORLD.compare_exchange(world, 0, Ordering::AcqRel, Ordering::Acquire);
+        let _ = REOPEN_PENDING.call(m, [world]);
+        crate::drawing::wake_main_loop();
+    }
+}
+
 replace_hook! {
     REOPEN_HOOK(ctx) => {
         if !crate::drawing::on_sim() && panels::ordered_mode() {
             let world = ctx.rcx;
             let m = hooked_memory();
-            if world != 0 && m.i32(world + World::MULTIPLAYER) == Ok(0)
-                && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0 && m.u8(i + InGameIdler::MULTIPLAYER) == Ok(0))
-            {
+            if can_defer_reopen_to_sim(&m, world) {
                 PENDING_REOPEN_WORLD.store(world, Ordering::Release);
                 return Replace::Return;
             }
@@ -57,11 +84,7 @@ replace_hook! {
 }
 
 pub(in crate::drawing) fn flush_pending_reopen(m: &Memory, world: usize) {
-    if world != 0
-        && crate::drawing::on_sim()
-        && panels::uses_ordered_inputs()
-        && PENDING_REOPEN_WORLD.compare_exchange(world, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    {
+    if crate::drawing::on_sim() && panels::uses_ordered_inputs() && take_pending_reopen(world) {
         let _ = REOPEN_PENDING.call(m, [world]);
         crate::drawing::wake_main_loop();
     }

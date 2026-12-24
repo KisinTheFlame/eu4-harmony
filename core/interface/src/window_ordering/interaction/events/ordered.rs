@@ -168,7 +168,7 @@ fn contains_touch(m: &Memory, queue: usize) -> Result<bool> {
 pub(super) fn key(m: &Memory, idler: usize, node: usize, device: u32, focused: bool, root: panels::PublicationRoot) -> Result<bool> {
     if !focused {
         if let Some(control) = time_key(m, node, device)? {
-            if control == TimeControl::Toggle && m.u32(idler + InGameIdler::MODE)? == 0x25 {
+            if control == TimeControl::Toggle && eu4_harmony_core_render::drawing::displayed_map_mode(m, idler)? == 0x25 {
                 let timeline = m.ptr(idler + 0x12e0)?;
                 if timeline != 0 && m.u8(timeline + 0xbb)? != 0 {
                     PAUSE_TIMELINE.call(m, [])?;
