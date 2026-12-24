@@ -500,6 +500,7 @@ dependencies = [
 name = "eu4-harmony-proxy"
 version = "1.4.2"
 dependencies = [
+ "cc",
  "eu4-harmony-analysis",
  "eu4-harmony-folders",
  "eu4-harmony-loc",
