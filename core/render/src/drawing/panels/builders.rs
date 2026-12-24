@@ -39,6 +39,10 @@ use std::{
 };
 
 const MACRO: usize = 0x1100;
+const MINIMAP_ROOT: usize = 0x720;
+const SAVE_DIALOG: usize = 0x1440;
+const MODAL: usize = 0x1458;
+const RAISE: usize = 0x60;
 const TAB: usize = 0x38;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -183,7 +187,16 @@ impl Host {
         Ok(live.iter().map(|r| r.root.addr()).collect())
     }
 }
-thread_local! {static HOSTS:RefCell<BTreeMap<Kind,Host>>=const{RefCell::new(BTreeMap::new())};}
+struct LedgerButton {
+    host: HostWindowId,
+    button: DisplayedObjectId,
+    context: PublicationRoot,
+    _action: PublishedLocalAction,
+}
+thread_local! {
+    static HOSTS: RefCell<BTreeMap<Kind, Host>> = const { RefCell::new(BTreeMap::new()) };
+    static LEDGER_BUTTON: RefCell<Option<LedgerButton>> = const { RefCell::new(None) };
+}
 static DEMANDS: PageDemands<Kind> = PageDemands::new();
 fn invalidate() {
     panels::pass::invalidate_projection();
@@ -219,15 +232,101 @@ pub fn close_builder_on_gui(m: &Memory, idler: usize, clearing: bool) -> Result<
     Ok(open)
 }
 
+fn hide_ledger(m: &Memory, owner: usize, root: usize) -> Result<()> {
+    HOSTS.with_borrow_mut(|hosts| {
+        if let Some(host) = hosts.get_mut(&Kind::Ledger) {
+            host.hide(Kind::Ledger);
+        }
+    });
+    WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
+    panels::defer_native_pause_removal(HostWindowId::from_addr(owner));
+    invalidate();
+    Ok(())
+}
+
+pub fn toggle_ledger_on_gui(m: &Memory, idler: usize) -> Result<bool> {
+    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || idler == 0 || m.ptr(idler + SAVE_DIALOG)? != 0 {
+        return Ok(false);
+    }
+    let menu = m.ptr(idler + InGameIdler::MENU)?;
+    if menu != 0 && m.u8(menu + GuiWindow::OPEN)? != 0 {
+        return Ok(false);
+    }
+    let modal = m.ptr(idler + MODAL)?;
+    if modal != 0 {
+        let window = m.ptr(modal + 8)?;
+        if window != 0 && m.u8(window + GuiWindow::OPEN)? != 0 {
+            return Ok(false);
+        }
+    }
+    let owner = m.ptr(idler + Kind::Ledger.owner_offset())?;
+    let root = if owner == 0 { 0 } else { m.ptr(owner + Kind::Ledger.root())? };
+    if root == 0 {
+        return Ok(false);
+    }
+    if m.u8(root + GuiWindow::OPEN)? != 0 {
+        hide_ledger(m, owner, root)?;
+    } else {
+        panels::close_conflicting_panels(m, idler)?;
+        let current =
+            || panels::uses_ordered_inputs() && m.ptr(idler + Kind::Ledger.owner_offset()) == Ok(owner) && m.ptr(owner + Kind::Ledger.root()) == Ok(root);
+        if !current() {
+            return Ok(false);
+        }
+        let w = WidgetPass::new(m, &current);
+        w.window(root, true)?;
+        w.set(root, RAISE, &[root])?;
+        m.write(owner + ledger::DIRTY, &[1])?;
+        invalidate();
+    }
+    Ok(true)
+}
+
+pub fn ledger_button_on_gui(m: &Memory, idler: usize) -> Result<Option<DisplayedObjectId>> {
+    Ok(ledger_control(m, idler)?.map(|(_, button)| button))
+}
+
+fn ledger_control(m: &Memory, idler: usize) -> Result<Option<(HostWindowId, DisplayedObjectId)>> {
+    if idler == 0 || !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
+        return Ok(None);
+    }
+    let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
+    let root = if minimap == 0 { 0 } else { m.ptr(minimap + MINIMAP_ROOT)? };
+    if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 {
+        return Ok(None);
+    }
+    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
+    let button = w.find(root, GuiWindow::FIND_BUTTON, c"ledger_button")?;
+    Ok((button != 0).then(|| (HostWindowId::from_addr(root), DisplayedObjectId::from_addr(button))))
+}
+
+fn bind_ledger(m: &Memory, idler: usize, context: PublicationRoot) -> Result<()> {
+    let Some((host, button)) = ledger_control(m, idler)? else {
+        LEDGER_BUTTON.take();
+        return Ok(());
+    };
+    if LEDGER_BUTTON.with_borrow(|old| old.as_ref().is_some_and(|b| b.host == host && b.button == button && b.context.same_context(&context)))
+        && panels::actions::published(button).is_some()
+    {
+        return Ok(());
+    }
+    LEDGER_BUTTON.take();
+    let action = local_actions::register(host, button, |m, idler| {
+        toggle_ledger_on_gui(m, idler.addr())?;
+        Ok(ApplyOutcome::Rebuild)
+    })
+    .ok_or("ledger button capacity")?;
+    LEDGER_BUTTON.set(Some(LedgerButton { host, button, context, _action: action }));
+    Ok(())
+}
+
 pub(in crate::drawing) fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
     close_builder_on_gui(m, idler, false)?;
     let ledger = m.ptr(idler + Kind::Ledger.owner_offset())?;
     if ledger != 0 {
         let root = m.ptr(ledger + Kind::Ledger.root())?;
         if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
-            WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
-            panels::defer_native_pause_removal(HostWindowId::from_addr(ledger));
-            invalidate();
+            hide_ledger(m, ledger, root)?;
         }
     }
     Ok(())
@@ -326,6 +425,10 @@ impl Pass<'_> {
 pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
     p.extend([
+        Point::keep(0x828ab6, "48 83 b9 40 14 00 00 00", "Block ledger while save dialog is active").uses(&[SAVE_DIALOG]),
+        Point::keep(0x828b2b, "48 8b 83 58 14 00 00 48 8b 48 08", "Block ledger while modal overlay is open").uses(&[MODAL, 8]),
+        Point::keep(0x828ba8, "ff 50 60", "Raise the ledger window").uses(&[RAISE]),
+        Point::keep(0x124973a, "48 8b 8e 20 07 00 00", "Minimap panel root window for ledger button").uses(&[MINIMAP_ROOT]),
         Point::keep(RESET_BUILDER,"40 53 48 83 ec 30 c6 41 70 00 48 8b d9 48 c7 81 88 00 00 00 00 00 00 00","clear macrobuilder tool").uses(&[0x70,0x88]),
         Point::keep(0x816faf,"48 8b 47 08 8b 4f 38 48 8b 0c c8 48 8b 01 ff 50 20 48 8b 4f 20 83 79 2c 30 75 0e 8b 51 30 45 33 c9 45 33 c0 e8 18 b0 00 00 48 8b 4f 30 b2 01 48 8b 01 ff 90 90 02 00 00","close active builder tool").uses(&[8,0x38,0x20,0x290,0x2c,0x30]),
     ]);
@@ -336,6 +439,7 @@ pub(super) fn points() -> Vec<Point> {
     p
 }
 pub(super) fn reset() {
+    LEDGER_BUTTON.take();
     hooks::reset();
     for (kind, mut host) in HOSTS.take() {
         host.hide(kind)
@@ -390,6 +494,7 @@ pub(in crate::drawing) fn map_rows<'a>(m: &Memory, idler: usize, lease: Option<&
 }
 
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Host>) -> Result<()> {
+    bind_ledger(m, idler, lease.root())?;
     for kind in [Kind::Builder, Kind::Ledger] {
         let owner = m.ptr(idler + kind.owner_offset())?;
         let root = if owner == 0 { 0 } else { m.ptr(owner + kind.root())? };

@@ -32,8 +32,12 @@ pub(super) fn run(
             },
         )?,
         Query::Window(window) => {
-            let close =
-                if *window == Window::Ages { Local::Dismiss(owner) } else { Local::Close(view(StripKind::Panel(*window)).ok_or("missing mechanic view")?) };
+            let close = if *window == Window::Ages {
+                w.window(root, true)?;
+                Local::Dismiss(owner)
+            } else {
+                Local::Close(view(StripKind::Panel(*window)).ok_or("missing mechanic view")?)
+            };
             pass.local(root, c"close_button", close)?;
             if let Some(Snapshot::Window(page)) = data {
                 if page.window == *window && page.actor == pass.actor {
@@ -206,6 +210,12 @@ impl Pass<'_> {
         }
         match p.window {
             Window::Ages => {
+                if !p.age_key.is_empty() {
+                    if let Some(icon) = self.w.icon(root, c"picture")? {
+                        let name = GameText::from_bytes([b"GFX_".as_slice(), p.age_key.as_bytes()].concat()).map_err(|_| "age sprite name too long")?;
+                        sprite(self.w, icon.0, &name)?;
+                    }
+                }
                 self.label(root, c"title", &p.title, &p.description)?;
                 for name in [b"age_of_discovery".as_slice(), b"age_of_reformation", b"age_of_absolutism", b"age_of_revolutions"] {
                     let child = self.w.subwindow(root, name)?;

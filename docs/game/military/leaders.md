@@ -2,6 +2,15 @@
 
 Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05, statically (disassembly and scripts over the PE file); the sections up to the last were not tried in the game, and what was tried afterwards is in the last, "What the framework does, and what the game showed". What is marked _inferred_ was concluded from the shape of the code. Localisation texts quoted are the English files'.
 
+## Royal generals
+
+The military page's eligibility checks have different signatures. The
+ruler check at `0x307600` takes two arguments and the consort check at
+`0x307810` takes the country alone. The heir check at `0x307910` takes
+the country, a byte to ignore the modifier, and two optional outputs
+for the reason and detail. A caller asking only for eligibility must
+explicitly pass null pointers in both R8 and R9.
+
 ## The leader object
 
 A leader is 0xa8 bytes, class `0x1cbc1b8` (constructor `0x860fe0`; `NO_LEADER`, the null leader, is made once at `[0x233fec0]` by `0x860ed0`; a real leader answers yes at vtable `+0x50`, the null one no). Its writer (`0x861880`, slot `+0x10`) gives the fields their save keys:

@@ -163,7 +163,12 @@ impl<'a> WidgetPass<'a> {
 
     pub fn label(&self, window: usize, name: &CStr) -> Result<Option<Label>> {
         let at = self.find(window, GuiWindow::FIND_TEXT, name)?;
-        Ok((at != 0).then_some(Label(at)))
+        self.text_box(at)
+    }
+
+    fn text_box(&self, at: usize) -> Result<Option<Label>> {
+        // A failed lookup can return a shared stand-in.
+        Ok((at != 0 && self.m.ptr(at)? == self.m.at(classes::TEXT_BOX)).then_some(Label(at)))
     }
 
     pub fn row_label(&self, window: usize, name: &CStr) -> Result<Option<Label>> {
@@ -173,7 +178,7 @@ impl<'a> WidgetPass<'a> {
         }
         let at = functions::FIND_TEXT.call(self.m, [window, name.as_ptr() as usize])?;
         self.check()?;
-        Ok((at != 0).then_some(Label(at)))
+        self.text_box(at)
     }
 
     pub fn text(&self, field: Label, bytes: &[u8]) -> Result<()> {
@@ -206,6 +211,30 @@ impl<'a> WidgetPass<'a> {
     }
 
     pub fn scripted(&self, object: usize, show: bool) -> Result<()> {
+        self.check()?;
+        if object == 0 {
+            return Ok(());
+        }
+        let vt = self.m.ptr(object)?;
+        if vt == self.m.at(classes::TEXT_BOX) {
+            // Text boxes have no script visibility methods. Both visibility
+            // calls see a clear flag, as in the game's scripted window pass.
+            if !show {
+                self.visible(object, false)?;
+            }
+            self.m.write(object + scripted::TEXTBOX_SCRIPT_HIDDEN, &[u8::from(!show)])?;
+            self.changed.set(true);
+            if show {
+                self.visible(object, true)?;
+            }
+            return Ok(());
+        }
+        if vt != self.m.at(classes::ICON)
+            && vt != self.m.at(classes::BASE_ICON)
+            && !super::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(object))?
+        {
+            return self.visible(object, show);
+        }
         if show {
             self.call(object, CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[object])?;
             self.visible(object, true)
@@ -226,6 +255,14 @@ impl<'a> WidgetPass<'a> {
     pub fn is_sliding_open(&self, window: usize) -> Result<bool> {
         self.check()?;
         Ok(window != 0 && self.m.u8(window + GuiWindow::OPEN)? != 0 && self.m.i32(window + GuiWindow::SLIDE_STATE)? != GuiWindow::SLIDE_CLOSING)
+    }
+
+    pub fn show_root(&self, window: usize) -> Result<()> {
+        self.check()?;
+        if window != 0 && self.m.u8(window + GuiWindow::OPEN)? == 0 {
+            self.set(window, GuiWindow::SHOW_ROOT, &[window])?;
+        }
+        Ok(())
     }
 
     pub fn hide_root(&self, window: usize) -> Result<()> {
@@ -300,27 +337,65 @@ mod tests {
     };
 
     #[test]
+    fn scripted_text_boxes_use_the_flag_and_both_lookups_reject_stand_ins() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            unsafe { *((root + 8) as *const usize) }
+        }
+        extern "C" fn visibility(field: usize) {
+            unsafe {
+                let hidden = *((field + scripted::TEXTBOX_SCRIPT_HIDDEN) as *const u8);
+                *((field + 8) as *mut u8) += 1 + hidden;
+            }
+        }
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        // Leave both extended script slots unset.
+        image
+            .function(functions::FIND_TEXT.rva(), find as *const ())
+            .u64(classes::TEXT_BOX + GuiElement::SHOW, visibility as *const () as u64)
+            .u64(classes::TEXT_BOX + GuiElement::HIDE, visibility as *const () as u64);
+        let window = Object::new(16).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
+        let field = Object::new(0x200);
+        window.set(8, &field.at().to_ne_bytes());
+        let pass = WidgetPass::new(m, &|| true);
+        assert!(pass.label(window.at(), c"federation").unwrap().is_none());
+        assert!(pass.row_label(window.at(), c"federation").unwrap().is_none());
+        field.set(0, &m.at(classes::TEXT_BOX).to_ne_bytes());
+        let label = pass.label(window.at(), c"federation").unwrap().unwrap();
+        let row = pass.row_label(window.at(), c"federation").unwrap().unwrap();
+        pass.scripted(label.0, false).unwrap();
+        assert_eq!(m.u8(field.at() + scripted::TEXTBOX_SCRIPT_HIDDEN), Ok(1));
+        assert!(pass.changed.replace(false));
+        pass.scripted(row.0, true).unwrap();
+        assert_eq!(m.u8(field.at() + scripted::TEXTBOX_SCRIPT_HIDDEN), Ok(0));
+        assert!(pass.changed.get());
+        assert_eq!(m.u8(field.at() + 8), Ok(2));
+    }
+
+    #[test]
     fn missing_failed_and_replaced_controls_never_confirm_a_write() {
         extern "C" fn find(root: usize, _: usize) -> usize {
             unsafe { *((root + 8) as *const usize) }
         }
         extern "C" fn write(field: *mut u32, _: usize, _: usize) {
             unsafe {
-                *field += 1;
+                *field.add(2) += 1;
             }
         }
         extern "C" fn replace(field: *mut u32, _: usize, _: usize) {
             unsafe {
-                *field = 99;
+                *field.add(2) = 99;
             }
         }
         register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
-        let window = Object::new(24).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
+        let window =
+            Object::new(32).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64)).u64(16, m.at(classes::TEXT_BOX) as u64);
         let field = window.at() + 16;
         let cached = Cell::new(false);
-        let valid = || m.u32(field) != Ok(99);
+        let valid = || m.u32(field + 8) != Ok(99);
         let project = || {
             let pass = WidgetPass::new(m, &valid);
             pass.update_text(cached.get(), b"12", || pass.label(window.at(), c"gold"), || cached.set(true))?;
@@ -332,10 +407,10 @@ mod tests {
         assert!(project().is_err());
         image.function(functions::TEXT_SET.rva(), replace as *const ());
         assert!(project().is_err());
-        window.set(16, &0u32.to_ne_bytes());
+        window.set(24, &0u32.to_ne_bytes());
         image.function(functions::TEXT_SET.rva(), write as *const ());
         assert_eq!(project(), Ok(true));
         assert_eq!(project(), Ok(false));
-        assert_eq!(m.u32(field), Ok(1));
+        assert_eq!(m.u32(field + 8), Ok(1));
     }
 }

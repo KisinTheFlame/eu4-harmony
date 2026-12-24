@@ -51,6 +51,7 @@ enum Local {
     State(bool),
     ToggleState,
     SelectProvince(ProvinceId),
+    TradeNode(eu4_harmony_core_world::domain::alerts::TradeNodeId),
     Buildings,
     BuildingList,
     Institutions,
@@ -119,6 +120,7 @@ impl Settings {
                 self.state = false;
                 self.edicts = false
             }
+            Local::TradeNode(_) => {}
             Local::Edicts => self.edicts = !self.edicts,
             Local::Confirm(action) => self.confirm = Some(action),
             Local::BuildingList => self.building_list = !self.building_list,
@@ -321,6 +323,14 @@ impl Host {
                                     }
                                     let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
                                     controllers::select_from_page(m, live.owner, context, id)?;
+                                }
+                                Local::TradeNode(id) => {
+                                    panels::with_interface_session(
+                                        |p| p.root().same_context(&context).then(|| controllers::open_trade_node_on_gui(m, idler.addr(), p, id)),
+                                        || None,
+                                    )
+                                    .flatten()
+                                    .unwrap_or(Ok(()))?;
                                 }
                                 _ => {}
                             }

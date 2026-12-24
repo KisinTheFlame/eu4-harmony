@@ -275,7 +275,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15ae9fausize, "48 8b 8b 88 01 00 00", "attached button secondary node").uses(&[BUTTON_EXTRA]),
         Point::keep(0x1571500usize, "48 8b 89 68 01 00 00", "host background node").uses(&[ATTACHED_NODE]),
         Point::keep(0x15861a0usize, "48 8b 89 68 01 00 00", "attached icon node").uses(&[ATTACHED_NODE]),
-        Point::keep(0x15857fcusize, "48 8d 05 fd 14 81 00", "attached base icon class").uses(&[BASE_ICON_CLASS]),
         Point::keep(0x10b5823usize, "48 8d 05 9e 2d ca 00", "attached game icon class").uses(&[GAME_ICON_CLASS]),
         Point::method(BASE_ICON_CLASS, PARENT_SLOT, ICON_PARENT, "attached base icon parent method"),
         Point::method(GAME_ICON_CLASS, PARENT_SLOT, ICON_PARENT, "attached game icon parent method"),

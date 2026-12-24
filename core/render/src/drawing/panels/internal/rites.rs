@@ -62,6 +62,9 @@ fn picker(kind: Rite) -> Option<Picker> {
 impl Pass<'_> {
     pub(super) fn faith_controls(&mut self, root: usize, r: &Religion) -> Result<()> {
         use Rite::*;
+        for inactive in [b"shinto_specific_window".as_slice(), b"buddhist_specific_window", b"jewish_specific_window", b"totemism_ancestor_window"] {
+            self.window(root, inactive, false)?;
+        }
         let items = |kind| r.options.iter().find(|o| o.kind == kind).map_or(&[][..], |o| o.items.as_ref());
         let active = |kind| !items(kind).is_empty();
         self.gurus(root, items(Guru), items(Teaching))?;

@@ -343,7 +343,7 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
         None
     };
     let pressed = held.as_ref().or(reserved.as_ref()).or(direct.as_ref());
-    if activates && pressed.is_none() {
+    if activates && pressed.is_none() && !panels::owns_passthrough_button(object) {
         eu4_harmony_core_native::probes::thread_boundary_unbound(|| {
             if !panels::uses_ordered_inputs() {
                 return None;

@@ -144,12 +144,14 @@ impl<'a> Paint<'a> {
             self.label(root, c"desc", page.cards.len().to_string())?;
             let rows = self.list(host, root, b"unitlist", b"unitpanel", page.cards.iter().map(|c| c.id.id))?;
             for (window, card) in rows.into_iter().zip(&page.cards) {
+                self.w.window(self.w.subwindow(window, b"embarked_unit")?, false)?;
                 let actual = self.w.subwindow(window, b"actual")?;
                 if actual != 0 {
                     self.card(actual, card)?
                 }
             }
         } else if root == windows.single {
+            self.w.window(self.w.subwindow(root, b"mission_settings_win")?, false)?;
             if let [card] = &*page.cards {
                 self.single(root, host, card)?;
                 let naval = card.id.kind == MapUnitKind::Navy;

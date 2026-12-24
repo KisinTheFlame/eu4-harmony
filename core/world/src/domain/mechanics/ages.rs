@@ -14,6 +14,7 @@ pub const AGES: GameFunction<0> = GameFunction::at(0x8db70);
 /// ability, writing why not into the `std::string` reasons, as the
 /// command's check asks it; no for one it has taken, without a reason.
 pub const CAN_TAKE: GameFunction<3> = GameFunction::at(0x3f8d30);
+pub const MANDATE_OF_HEAVEN: usize = 0x233ff2c;
 /// What an ability costs in splendor, a define, i32 thousandths.
 pub const ABILITY_COST: usize = 0x233e4e4;
 pub const MOST: usize = 1_000;
@@ -32,6 +33,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 5f de 39 02", "ages database"),
         Point::keep(CAN_TAKE, "48 89 5c 24 08 48 89 74 24 10 55 57", "age ability check"),
+        Point::keep(0x3f8d61usize, "44 38 25 c4 71 f4 01", "Mandate of Heaven switch in age ability check").uses(&[MANDATE_OF_HEAVEN]),
         // The check: the abilities taken, then the splendor against the cost.
         Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[Country::AGE_ABILITIES]),
         Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, Country::SPLENDOR]),

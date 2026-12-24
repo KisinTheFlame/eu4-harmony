@@ -100,6 +100,7 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
     let page = current(m, h)?;
     let index = m.u32(h.owner + INDEX)? as usize;
     let count = containers::span(m.ptr(h.owner + PAGES)?, m.ptr(h.owner + PAGES + 8)?, STRIDE, 128)?;
+    p.local(root, c"close", Local::Close)?;
     for (button, to) in [(c"prev", adjacent(index, count, false)), (c"next", adjacent(index, count, true)), (c"index", 0)] {
         p.local(root, button, Local::Page(index, to))?;
     }

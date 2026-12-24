@@ -101,6 +101,9 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
     }
     let valid = || (if show { panels::uses_ordered_inputs() } else { panels::ordered_mode() }) && m.ptr(owner + v.root) == Ok(root);
     let pass = WidgetPass::new(m, &valid);
+    if v.window.is_none() && !show {
+        LOCAL_HOSTS.with_borrow_mut(|hosts| hosts.remove(&v.slot));
+    }
     if !show {
         if let Some(q) = v.window.map(Query::Window) {
             HOSTS.with_borrow_mut(|hosts| {
@@ -111,6 +114,9 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
         }
     }
     pass.window(root, show)?;
+    if show && v.window.is_none() && panels::on_gui_thread() {
+        bind_local_view(&pass, v, root)?;
+    }
     if !show && v == HRE {
         let incidents = m.ptr(owner + HRE_INCIDENTS)?;
         if incidents != 0 {
@@ -165,15 +171,25 @@ pub(in crate::drawing) fn show_blessings(m: &Memory, idler: usize) -> Result<()>
     change(m, idler, BLESSINGS, Mode::Show)
 }
 
+fn ages_enabled() -> bool {
+    panels::with_active_lease(|lease| lease.publication().player().topbar.as_ref().is_some_and(|bar| bar.ages_enabled)) == Some(true)
+}
+
 pub(in crate::drawing) fn open_ages_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    if idler == 0 || !panels::on_gui_thread() || !panels::uses_ordered_inputs() {
+        return Ok(());
+    }
     let top = m.ptr(idler + panels::TOP)?;
     if top == 0 {
         return Ok(());
     }
-    panels::close_conflicting_panels(m, idler)?;
-    // AGE_OPEN skips both native close calls only in ordered mode.
-    if panels::uses_ordered_inputs() && m.ptr(idler + panels::TOP)? == top {
+    if popup(m, idler)?.is_some() {
         AGES.call(m, [top])?;
+    } else if ages_enabled() {
+        panels::close_conflicting_panels(m, idler)?;
+        if panels::uses_ordered_inputs() && m.ptr(idler + panels::TOP)? == top {
+            AGES.call(m, [top])?;
+        }
     }
     Ok(())
 }
@@ -320,7 +336,39 @@ impl Host {
     }
 }
 type Hosts = BTreeMap<Query, Host>;
-thread_local! {static HOSTS:RefCell<Hosts>=const{RefCell::new(BTreeMap::new())};}
+thread_local! {
+    static HOSTS: RefCell<Hosts> = const { RefCell::new(BTreeMap::new()) };
+    static LOCAL_HOSTS: RefCell<BTreeMap<usize, Host>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+// These two strip windows have local controls even without a page demand.
+fn bind_local_view(pass: &WidgetPass, v: View, root: usize) -> Result<()> {
+    let mut wanted = BTreeMap::new();
+    let mut bind = |window, name, action| -> Result<()> {
+        if let Some(button) = pass.button(window, name)? {
+            wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
+        }
+        Ok(())
+    };
+    if v == BLESSINGS {
+        let name = b"blessing_selection";
+        let selection = pass.subwindow(root, name)?;
+        pass.window(selection, false)?;
+        if selection != 0 {
+            bind(selection, c"cancel_button", Local::Child { parent: root, name, show: false })?;
+        }
+    }
+    bind(root, c"close_button", Local::Close(v))?;
+    let id = HostWindowId::from_addr(root);
+    let context = panels::ordered_root().ok_or("missing mechanic context")?;
+    LOCAL_HOSTS.with_borrow_mut(|hosts| {
+        let host = hosts.entry(v.slot).or_insert_with(|| Host::new(id, context));
+        if host.root != id || !host.context.same_context(&context) {
+            *host = Host::new(id, context);
+        }
+        host.bind(wanted)
+    })
+}
 static DEMANDS: PageDemands<Query> = PageDemands::new();
 
 fn key(q: Query) -> DemandKey {
@@ -333,6 +381,7 @@ fn retire(hosts: Hosts) {
     }
 }
 pub(super) fn reset() {
+    LOCAL_HOSTS.take();
     retire(HOSTS.take());
     DEMANDS.reset()
 }
@@ -379,6 +428,16 @@ fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
 }
 
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
+    for v in [BLESSINGS, RELIGION] {
+        let owner = m.ptr(idler + v.slot)?;
+        let root = if owner == 0 { 0 } else { m.ptr(owner + v.root)? };
+        if live_window(m, root)? && m.u8(root + GuiWindow::OPEN)? != 0 {
+            let current = || valid() && m.ptr(idler + v.slot) == Ok(owner) && m.ptr(owner + v.root) == Ok(root);
+            bind_local_view(&WidgetPass::new(m, &current), v, root)?;
+        } else {
+            LOCAL_HOSTS.with_borrow_mut(|hosts| hosts.remove(&v.slot));
+        }
+    }
     let live = roots(m, idler)?;
     let mut old = HOSTS.take();
     let mut active = Hosts::new();
@@ -519,6 +578,43 @@ mod tests {
     extern "C" fn record_hide(gui: usize) -> usize {
         unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 0 };
         0
+    }
+
+    #[test]
+    fn ages_dismissal_precedes_the_published_dlc_check() {
+        use eu4_harmony_core_native::{
+            points::register_checked,
+            test_image::{Image, Object},
+        };
+        extern "C" fn toggle(top: usize) {
+            unsafe { *(top as *mut u8) += 1 }
+        }
+        let _lock = test_publication_lock();
+        register_checked(&crate::drawing::tests::declared());
+        let bus = world_executor();
+        let tag = Tag(1);
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(tag)).unwrap();
+        let image = Image::new();
+        image.function(AGES.rva(), toggle as *const ());
+        let m = image.memory();
+        let top = Object::new(8);
+        let idler = Object::new(0x6000).u64(panels::TOP, top.at() as u64);
+        let popup = Object::new(0x60).u64(0, m.at(AGE_CLASS) as u64);
+        let open = Object::new(0x6000).u64(panels::TOP, top.at() as u64).list(InGameIdler::POPUPS, vec![(popup, false)]);
+        for (revision, enabled) in [(1, false), (2, true)] {
+            bus.publish_initial(Revision::new(revision), |b| {
+                let bar = eu4_harmony_core_world::domain::PublishedTopbar { ages_enabled: enabled, ..Default::default() };
+                b.set_player(panels::PublishedPlayerState { session_sender: tag, actor_country: Some(tag), topbar: Some(bar), ..Default::default() })?;
+                Ok(())
+            })
+            .unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, None);
+            open_ages_on_gui(m, idler.at()).unwrap();
+            assert_eq!(m.u8(top.at()), Ok(u8::from(enabled)));
+            open_ages_on_gui(m, open.at()).unwrap();
+            assert_eq!(m.u8(top.at()), Ok(1 + u8::from(enabled)));
+            top.set(0, &[0]);
+        }
     }
 
     #[test]

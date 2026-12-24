@@ -5,6 +5,11 @@ use super::scripted;
 #[cfg(test)]
 use super::scripted::UPDATE_SCRIPTED_WINDOW;
 use super::widgets::{Button, FrameTarget, Icon, WidgetPass};
+use super::{
+    actions::ApplyOutcome,
+    local_actions::{self, PublishedLocalAction},
+    DisplayedObjectId,
+};
 use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::game_string::with_string;
@@ -331,6 +336,7 @@ struct Display {
     main: usize,
     speed: usize,
     values: Values,
+    actions: Option<BTreeMap<DisplayedObjectId, PublishedLocalAction>>,
 }
 
 struct Pass<'a> {
@@ -342,6 +348,37 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    fn bind_buttons(&self) -> Result<BTreeMap<DisplayedObjectId, PublishedLocalAction>> {
+        use eu4_harmony_core_world::domain::mechanics::Window;
+        type Open = fn(&Memory, usize) -> Result<()>;
+        let buttons: [(&CStr, Open); 4] = [
+            (c"current_age_button", super::mechanics::open_ages_on_gui),
+            (c"age_icon", super::mechanics::open_ages_on_gui),
+            (c"great_power_button", |m, idler| super::mechanics::toggle(m, idler, Window::GreatPowers)),
+            (c"open_build_interface_button", |m, idler| {
+                if !super::close_builder_on_gui(m, idler, false)? {
+                    super::builders::open_tab_on_gui(m, idler, 0)?;
+                }
+                Ok(())
+            }),
+        ];
+        let host = HostWindowId::from_addr(self.main);
+        let mut actions = BTreeMap::new();
+        for (name, open) in buttons {
+            let button = DisplayedObjectId::from_addr(self.widgets.find(self.main, GuiWindow::FIND_BUTTON, name)?);
+            if button.is_null() || actions.contains_key(&button) {
+                continue;
+            }
+            let action = local_actions::register(host, button, move |m, idler| {
+                open(m, idler.addr())?;
+                Ok(ApplyOutcome::Rebuild)
+            })
+            .ok_or("top bar action capacity")?;
+            actions.insert(button, action);
+        }
+        Ok(actions)
+    }
+
     fn text(&self, values: &mut Values, window: usize, name: &'static CStr, bytes: &[u8]) -> Result<()> {
         let unchanged = values.texts.get(name).is_some_and(|old| old == bytes);
         self.widgets.update_text(
@@ -490,7 +527,9 @@ impl Pass<'_> {
             let show = b.legitimacy_kind == Some(kind);
             if v.legitimacy != Some(b.legitimacy_kind) {
                 self.widgets.visible(self.widgets.find(main, GuiWindow::FIND_ICON, icon)?, show)?;
-                self.widgets.visible(self.widgets.find(main, GuiWindow::FIND_TEXT, text)?, show)?;
+                if let Some(label) = self.widgets.label(main, text)? {
+                    self.widgets.visible(label.0, show)?;
+                }
             }
             if show {
                 self.text(v, main, text, &legitimacy(b.legitimacy_equivalent_milli))?;
@@ -567,9 +606,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         main,
         speed,
         values: Values::default(),
+        actions: None,
     });
     let valid = || GENERATION.load(Ordering::Relaxed) == binding.generation && !lease.is_revoked();
     let pass = Pass { m, idler, top, main, widgets: WidgetPass::new(m, &valid) };
+    if display.actions.is_none() && uses_ordered_inputs() && on_gui_thread() {
+        display.actions = Some(pass.bind_buttons()?);
+    }
     let v = &mut display.values;
     if v.sequence != Some(p.sequence()) || v.missing_text {
         pass.apply(v, speed, bar)?;
@@ -602,7 +645,7 @@ mod tests {
     use super::*;
     use crate::drawing::panels::{self, Revision, SessionId, Viewer};
     use eu4_harmony_core_native::{
-        objects::campaign::globals,
+        objects::{campaign::globals, gui::classes},
         points::register_checked,
         test_image::{Image, Object},
     };
@@ -662,13 +705,13 @@ mod tests {
             root + 8
         }
         extern "C" fn set(field: *mut u32, _: usize, _: usize) {
-            unsafe { *field += 1 }
+            unsafe { *field.add(2) += 1 }
         }
         register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         image.function(functions::TEXT_SET.rva(), set as *const ());
-        let window = Object::new(16).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
         let m = image.memory();
+        let window = Object::new(24).u64(8, m.at(classes::TEXT_BOX) as u64).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
         let valid = Cell::new(true);
         let bound = || valid.get();
         let pass = Pass { m, idler: 0, top: 0, main: window.at(), widgets: WidgetPass::new(m, &bound) };
@@ -676,12 +719,12 @@ mod tests {
         let write = |v: &mut Values, n| pass.text(v, window.at(), c"text_gold", treasury(n).as_bytes());
         write(&mut values, 10000000).unwrap();
         write(&mut values, 10999999).unwrap();
-        assert_eq!(m.u32(window.at() + 8), Ok(1));
+        assert_eq!(m.u32(window.at() + 16), Ok(1));
         write(&mut values, 11000000).unwrap();
         write(&mut Values::default(), 11000000).unwrap();
         valid.set(false);
         assert!(write(&mut values, 12000000).is_err());
-        assert_eq!(m.u32(window.at() + 8), Ok(3));
+        assert_eq!(m.u32(window.at() + 16), Ok(3));
     }
 
     #[test]
@@ -727,15 +770,16 @@ mod tests {
             .function(NOTIFICATION.rva(), flash as *const ())
             .function(QUEUE_POPUP.rva(), queue as *const ());
         let m = image.memory();
-        let methods = Object::new(0xd0)
-            .u64(GuiWindow::FIND_ICON, find as *const () as u64)
-            .u64(GuiWindow::FIND_BUTTON, find as *const () as u64)
-            .u64(GuiWindow::FIND_TEXT, find as *const () as u64)
-            .u64(GuiElement::FRAME, frame as *const () as u64)
-            .u64(GuiElement::SHOW, show as *const () as u64)
-            .u64(GuiElement::HIDE, hide as *const () as u64);
-        let main = Object::new(32).u64(0, methods.at() as u64);
-        let speed = Object::new(32).u64(0, methods.at() as u64);
+        let methods = classes::TEXT_BOX;
+        image
+            .u64(methods + GuiWindow::FIND_ICON, find as *const () as u64)
+            .u64(methods + GuiWindow::FIND_BUTTON, find as *const () as u64)
+            .u64(methods + GuiWindow::FIND_TEXT, find as *const () as u64)
+            .u64(methods + GuiElement::FRAME, frame as *const () as u64)
+            .u64(methods + GuiElement::SHOW, show as *const () as u64)
+            .u64(methods + GuiElement::HIDE, hide as *const () as u64);
+        let main = Object::new(32).u64(0, m.at(methods) as u64);
+        let speed = Object::new(32).u64(0, m.at(methods) as u64);
         let top = Object::new(0x700).i32(STABILITY, -1);
         let pass = Pass { m, idler: main.at(), top: top.at(), main: main.at(), widgets: WidgetPass::new(m, &|| true) };
         // The child windows and the age sprites have already been bound.
@@ -767,6 +811,26 @@ mod tests {
         assert_eq!(m.u32(main.at() + 24), Ok(19));
         assert_eq!(m.u32(speed.at() + 8), Ok(3));
         assert_eq!(values.texts[c"text_score"], b"\xa7G0");
+    }
+
+    #[test]
+    fn duplicate_top_bar_lookups_share_one_action_until_invalidation() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            root + 8
+        }
+        let _lock = panels::test_publication_lock();
+        let root = panels::world_executor().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+        let image = Image::new();
+        let m = image.memory();
+        let main = Object::new(16).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_BUTTON, find as *const () as u64));
+        let pass = Pass { m, idler: 0, top: 0, main: main.at(), widgets: WidgetPass::new(m, &|| true) };
+        let actions = pass.bind_buttons().unwrap();
+        assert_eq!(actions.len(), 1);
+        let button = DisplayedObjectId::from_addr(main.at() + 8);
+        DISPLAY.set(Some(Display { binding: Binding::new(main.at(), root), main: main.at(), speed: 0, values: Values::default(), actions: Some(actions) }));
+        assert!(panels::actions::published(button).is_some());
+        invalidate();
+        assert!(panels::actions::published(button).is_none());
     }
 
     #[test]
@@ -803,7 +867,7 @@ mod tests {
         // Keep age sprites and child windows bound, as in the setter test.
         let mut values = Values { golden: Some(false), subject: Some(Subject::Projection(0)), ..Default::default() };
         values.texts.insert(c"text_powerprojection", Vec::new());
-        DISPLAY.set(Some(Display { binding: Binding::new(top.at(), root), main: main.at(), speed: 0, values }));
+        DISPLAY.set(Some(Display { binding: Binding::new(top.at(), root), main: main.at(), speed: 0, values, actions: None }));
         let lease = bus.acquire().unwrap();
         update(m, idler.at(), &lease).unwrap();
         assert_eq!(m.u64(main.at() + 8), Ok(observer.0));

@@ -6,6 +6,7 @@ use eu4_harmony_core_native::{
     objects::{campaign::globals::WORLD, gui::functions::CLOSE_PAPACY},
     replace_hook,
 };
+use eu4_harmony_core_world::domain::{development::DLC_DISABLED, mechanics::ages::MANDATE_OF_HEAVEN};
 
 mid_hook! {
     STRIP_LAYOUT(ctx) -> Native = 0x80ca13, Done = 0x80d578 => {
@@ -58,18 +59,22 @@ mid_hook! {
     }
 }
 mid_hook! {
-    AGE_OPEN(ctx) -> Native = 0x1437edb, Create = 0x1437eec => {
+    AGE_OPEN(ctx) -> UnorderedEnabled = 0x1437ed4, UnorderedTls = 0x1437ead, Create = 0x1437eec, Skip = 0x1437f1d => {
         let m = hooked_memory();
-        if panels::uses_ordered_inputs() {
-            if panels::on_gui_thread() {
-                if let Ok(idler) = m.ptr(ctx.rdi + panels::topbar::IDLER) {
-                    let _ = close_others(&m, idler, None);
-                }
+        if !panels::uses_ordered_inputs() {
+            if m.u8(m.at(MANDATE_OF_HEAVEN)) != Ok(0) && m.u8(m.at(DLC_DISABLED)) == Ok(0) {
+                return Exit::UnorderedEnabled;
             }
-            return Exit::Create;
+            return Exit::UnorderedTls;
         }
-        ctx.rcx = unsafe { *((ctx.rdi + panels::topbar::IDLER) as *const usize) };
-        Exit::Native
+        if !panels::on_gui_thread() || !ages_enabled() {
+            return Exit::Skip;
+        }
+        let Ok(idler) = m.ptr(ctx.rdi + panels::topbar::IDLER) else { return Exit::Skip };
+        if idler == 0 || close_others(&m, idler, None).is_err() {
+            return Exit::Skip;
+        }
+        Exit::Create
     }
 }
 replace_hook! {
@@ -113,6 +118,16 @@ mid_hook! {
             return Exit::Hide;
         }
         ctx.rcx = unsafe { *((ctx.rax + 0x1e00) as *const usize) };
+        Exit::Native
+    }
+}
+
+mid_hook! {
+    BLESSINGS_PANEL_CLOSE(ctx) -> Native = 0x80c74e, Hide = 0x80c770 => {
+        if panels::ordered_mode() {
+            return Exit::Hide;
+        }
+        ctx.rax = unsafe { *((hooked_memory().base + WORLD) as *const usize) };
         Exit::Native
     }
 }
@@ -255,13 +270,20 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x814bc0, "48 8d 8f d0 15 00 00", "Native imperial reform query"),
         Point::keep(0xdeaf93, "48 8b 88 20 24 00 00", "Native age pointer"),
         Point::keep(0xdeafa1, "48 83 c4 20 5b", "Ages setup epilog"),
-        Point::keep(0x1437edb, "e8 a0 01 3e ff", "Native close before ages"),
+        Point::keep(0x1437ead, "65 48 8b 04 25 58 00 00 00", "Native ages thread-local switch"),
+        Point::keep(0x1437ed4, "48 8b 8f 48 06 00 00", "Native close before ages"),
         Point::keep(0x1437eec, "48 8b 9f 48 06 00 00", "Ages allocation"),
+        Point::keep(0x1437f1d, "48 8b 5c 24 38", "Ages popup epilog"),
         Point::keep(0x12d0a9c, "48 8b 01", "Native papacy manager"),
         Point::mid_hook(0x80ca0c, "48 8b 3d 65 34 b3 01", "Use projected strip after the extension observer prolog", &STRIP_LAYOUT),
         Point::mid_hook(0x814bb9, "48 8d 95 c0 00 00 00", "Leave imperial reform checks to simulation", &GLOW),
         Point::mid_hook_after_call(0xdeaf8c, "48 8b 05 e5 4e 55 01", "Bind the ages popup without a world pointer", &AGE_SETUP),
-        Point::mid_hook(0x1437ed4, "48 8b 8f 48 06 00 00", "Close mechanic windows before creating the ages popup", &AGE_OPEN),
+        Point::mid_hook(0x1437e9b, "80 3d 8a 80 f0 00 00", "Use the published ages switch", &AGE_OPEN),
+        Point::mid_hook(0x80c747, "48 8b 05 2a 37 b3 01", "Close blessings without accessing the world manager", &BLESSINGS_PANEL_CLOSE),
+        Point::keep(0x80c74e, "48 89 5c 24 30", "Native blessings close world list argument"),
+        Point::keep(0x80c770, "48 8b 4b 28 48 83 c1 30", "Hide blessings window root"),
+        Point::replace_hook(0xe1a170, "40 53 48 83 ec 20 48 8b 05 fb 5c 52 01 48 8b d9", "Hide blessings locally", &BLESSINGS_CLOSE),
+        Point::replace_hook(0x139e050, "c6 81 a0 01 00 00 00 48 8b 89 90 01 00 00", "Hide religious reforms locally", &RELIGION_CLOSE),
         Point::mid_hook(CLOSE_PAPACY.rva() + 0x15, "48 8b 88 00 1e 00 00", "Close papacy without accessing the world manager", &PAPAL_CLOSE),
         Point::replace_hook(0x115b7e0, "40 55 53 56 57 41 54 41 55 41 56 41 57", "Empire from publication", &HRE_REFRESH),
         Point::replace_hook(0xe27b60, "48 89 5c 24 08 57 48 83 ec 50 48 8b d9", "Celestial from publication", &CHINA_REFRESH),
@@ -340,6 +362,8 @@ window_hook!(GP_CLOSE, POWERS, Hide, false);
 window_hook!(FACTION_CLOSE, FACTIONS, Hide, false);
 window_hook!(NATIVE_CLOSE, NATIVES, Hide, false);
 window_hook!(CHINA_CLOSE, CHINA, Hide, false);
+window_hook!(BLESSINGS_CLOSE, BLESSINGS, Hide, false);
+window_hook!(RELIGION_CLOSE, RELIGION, Hide, false);
 // Most providers return a new aggregate in the caller's uninitialized
 // storage. Missing content falls back to scripted controls or an empty result.
 macro_rules! provider {

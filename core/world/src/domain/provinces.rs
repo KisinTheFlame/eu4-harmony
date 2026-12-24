@@ -329,6 +329,7 @@ pub struct Page {
     pub loot: u8,
     pub rebel_shield: Option<i32>,
     pub good_frame: i32,
+    pub trade_node: Option<super::alerts::TradeNodeId>,
     pub trade_company_node: bool,
     pub siege_percent: u8,
     pub settlement_percent: u8,
@@ -369,6 +370,7 @@ impl Page {
             loot: 0,
             rebel_shield: None,
             good_frame: 0,
+            trade_node: None,
             trade_company_node: false,
             siege_percent: 0,
             settlement_percent: 0,
@@ -534,6 +536,9 @@ fn capture(m: &Memory, world: &World, query: &Query, admitted: Option<ProvinceId
         reads::fort(m, p, &mut page)?;
         actions::siege(m, &ctx, p, siege, &mut page)?;
     } else {
+        if let Some(trade) = p.trade_node(m)? {
+            page.trade_node = super::alerts::TradeNodeId::identify(m, ctx.world, trade.addr())?;
+        }
         reads::province(m, p, &mut page)?;
         hover::capture(m, p, &mut page)?;
         geography::capture(m, p, &array, &mut page)?;

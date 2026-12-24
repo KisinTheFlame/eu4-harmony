@@ -3,7 +3,7 @@ use super::*;
 use crate::commands::{type_name, write, Block};
 use eu4_harmony_core_native::{containers, objects::UnitType, points::GameFunction};
 const RULER: GameFunction<2> = GameFunction::at(0x307600);
-const HEIR: GameFunction<2> = GameFunction::at(0x307910);
+const HEIR: GameFunction<4> = GameFunction::at(0x307910);
 const CONSORT: GameFunction<1> = GameFunction::at(0x307810);
 const UNIT_GROUP: usize = 0x2450;
 const KNOWN: usize = 0xd0;
@@ -48,7 +48,7 @@ pub(super) fn royal(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 3]> {
     };
     Ok([
         make(0, "MAKE_RULER_GENERAL", RULER.call(m, [c, 0])?)?,
-        make(1, "MAKE_HEIR_GENERAL", HEIR.call(m, [c, 0])?)?,
+        make(1, "MAKE_HEIR_GENERAL", HEIR.call(m, [c, 0, 0, 0])?)?,
         make(2, "MAKE_CONSORT_GENERAL", CONSORT.call(m, [c])?)?,
     ])
 }

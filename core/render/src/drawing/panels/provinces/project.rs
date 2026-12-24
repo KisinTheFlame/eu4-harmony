@@ -99,6 +99,15 @@ impl Pass<'_> {
         self.w.window(at, show)?;
         Ok(if show { at } else { 0 })
     }
+    fn show_root(&self, root: usize, name: &[u8], show: bool) -> Result<usize> {
+        let at = self.child(root, name)?;
+        if show {
+            self.w.show_root(at)?;
+        } else {
+            self.w.hide_root(at)?;
+        }
+        Ok(if show { at } else { 0 })
+    }
     fn label(&self, root: usize, name: &CStr, bytes: &[u8]) -> Result<()> {
         if root != 0 {
             if let Some(label) = self.w.label(root, name)? {
@@ -264,8 +273,8 @@ impl Pass<'_> {
         let local = host.local;
         self.header(self.child(root, b"top_section_window")?, local.state)?;
         let state = self.show(root, b"state_window", local.state)?;
-        let province = self.show(root, b"province_window", !local.state)?;
-        let buildings = self.show(root, b"buildings_window", !local.state && local.buildings)?;
+        let province = self.show_root(root, b"province_window", true)?;
+        let buildings = self.show_root(root, b"buildings_window", !local.state && local.buildings)?;
         let institutions = self.show(root, b"institutions_window", !local.state && local.institutions)?;
         for window in [state, province, buildings] {
             if window != 0 {
@@ -332,7 +341,7 @@ impl Pass<'_> {
         if !self.page.cultures.is_empty() {
             self.local(province, c"change_culture_button", Local::Cultures)?;
         }
-        let cultures = self.show(province, b"change_culture_view", local.cultures && !self.page.cultures.is_empty())?;
+        let cultures = self.show(province, b"change_culture_view", !local.state && local.cultures && !self.page.cultures.is_empty())?;
         self.local(cultures, c"back_button", Local::Cultures)?;
         let keys = self.page.cultures.iter().map(|c| c.identity).collect::<Vec<_>>();
         for (at, row) in self.list(host, cultures, b"cultures", b"culture_item", &keys)?.into_iter().zip(&self.page.cultures) {
@@ -386,6 +395,11 @@ impl Pass<'_> {
         if let Some(b) = self.w.button(province, c"buildings_button")? {
             self.w.scripted(b.0, !local.buildings && !local.institutions)?;
         }
+        if let Some(id) = self.page.trade_node {
+            self.local(province, c"tradenode_button", Local::TradeNode(id))?;
+        } else if let Some(b) = self.w.button(province, c"tradenode_button")? {
+            self.w.enabled(b, false)?;
+        }
         self.local(province, c"resource_icon", Local::Goods)?;
         if let Some(button) = self.w.button(province, c"resource_icon")? {
             self.w.button_frame(button, self.page.good_frame)?;
@@ -414,7 +428,7 @@ impl Pass<'_> {
             }
         }
         let price = local.charter.filter(|_| charter);
-        let transfer = self.show(province, b"transfer_occupation_window", price.is_some() || local.transfer && !allies.is_empty())?;
+        let transfer = self.show(province, b"transfer_occupation_window", !local.state && (price.is_some() || local.transfer && !allies.is_empty()))?;
         if let Some(price) = price.filter(|_| transfer != 0) {
             self.charter(host, transfer, price)?;
         } else if transfer != 0 {
@@ -427,7 +441,10 @@ impl Pass<'_> {
                 self.choice(row, c"country_selection_button", c.action, false)?;
             }
         }
-        let goods = self.show(province, b"tradegoods_province_window", local.goods)?;
+        let goods = self.show(province, b"tradegoods_province_window", !local.state && local.goods)?;
+        if goods != 0 {
+            self.local(goods, c"close_button", Local::Goods)?;
+        }
         self.values(
             goods,
             &[
@@ -612,6 +629,7 @@ impl Pass<'_> {
     }
     fn trade(&mut self, root: usize, host: &mut Host) -> Result<()> {
         self.local(root, c"closebutton", Local::Close)?;
+        self.local(root, c"close_button", Local::Close)?;
         self.values(
             root,
             &[

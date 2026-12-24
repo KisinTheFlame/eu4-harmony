@@ -473,14 +473,14 @@ mod tests {
                 return 0;
             }
             if unsafe { CStr::from_ptr(name) }.to_bytes() == b"DateText" {
-                root + 56
+                root + 64
             } else {
                 0
             }
         }
         extern "C" fn set_date(field: usize, text: *const u8, _: usize) {
             if unsafe { game_string::text(text) } == b"11 Nov 1444" {
-                unsafe { *(field as *mut usize) += 1 };
+                unsafe { *((field - 8) as *mut usize) += 1 };
             }
         }
         extern "C" fn frame(button: usize, frame: usize) {
@@ -507,16 +507,18 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         image.function(0x1548920, find as *const ());
-        let methods = Object::new(0x308)
-            .u64(CTRL_SCRIPT_CLEAR_HIDE_SLOT, clear as *const () as u64)
-            .u64(CTRL_SCRIPT_HIDE_SLOT, hide as *const () as u64)
-            .u64(GuiElement::SHOW, show as *const () as u64)
-            .u64(GuiElement::ENABLE, enable as *const () as u64)
-            .u64(GuiElement::FRAME, frame as *const () as u64);
-        let buttons = [(); 6].map(|_| Object::new(24).u64(0, methods.at() as u64));
+        use eu4_harmony_core_native::objects::gui::classes::{BUTTON, TEXT_BOX};
+        image
+            .u64(BUTTON + CTRL_SCRIPT_CLEAR_HIDE_SLOT, clear as *const () as u64)
+            .u64(BUTTON + CTRL_SCRIPT_HIDE_SLOT, hide as *const () as u64)
+            .u64(BUTTON + GuiElement::SHOW, show as *const () as u64)
+            .u64(BUTTON + GuiElement::ENABLE, enable as *const () as u64)
+            .u64(BUTTON + GuiElement::FRAME, frame as *const () as u64);
+        let buttons = [(); 6].map(|_| Object::new(24).u64(0, m.at(BUTTON) as u64));
         image.function(TEXT_SET.rva(), set_date as *const ());
-        let speed =
-            Object::new(64).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, date_field as *const () as u64).u64(0x78, m.at(0x1548920usize) as u64));
+        let speed = Object::new(72)
+            .u64(64, m.at(TEXT_BOX) as u64)
+            .points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, date_field as *const () as u64).u64(0x78, m.at(0x1548920usize) as u64));
         for (index, button) in buttons.iter().enumerate() {
             speed.set((index + 1) * 8, &button.at().to_ne_bytes());
         }

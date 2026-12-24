@@ -192,12 +192,25 @@ pub(super) fn key(m: &Memory, idler: usize, node: usize, device: u32, focused: b
         _ if focused => return Ok(false),
         (8 | 0x4000004a, 0) => interaction::center_capital(m, idler)?,
         (0x62, 0) if root.viewer.acting_country().is_some() => builder(m, idler, node)?,
+        (0x6c, 0) => ledger(m, idler, node)?,
         (0x30..=0x39, 0 | 1) => {
             interaction::map_group(m, idler, (code - 0x30) as usize, modifier == 1)?;
         }
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+fn ledger(m: &Memory, idler: usize, node: usize) -> Result<()> {
+    if let Some(button) = panels::ledger_button_on_gui(m, idler)? {
+        let button = button.addr();
+        m.call(m.vslot(button, 0x48)?, &[button, node, 0])?;
+        if m.u16(node + HANDLED)? != 0 {
+            return Ok(());
+        }
+    }
+    panels::toggle_ledger_on_gui(m, idler)?;
+    Ok(())
 }
 
 fn builder(m: &Memory, idler: usize, node: usize) -> Result<()> {

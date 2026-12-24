@@ -1119,6 +1119,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10b55fcusize, "48 8d 05 15 2c ca 00 49 89 04 24 48 8d 05 ea 2b ca 00", "button and signal classes")
             .uses(&[classes::BUTTON, classes::SIGNAL]),
         Point::keep(0x1529d66usize, "48 8d 0d a3 5f 86 00", "text box class").uses(&[classes::TEXT_BOX]),
+        Point::keep(0x15857fcusize, "48 8d 05 fd 14 81 00", "base icon class").uses(&[classes::BASE_ICON]),
         Point::keep(0x152e2c6, "48 8d 05 0b 2d 86 00", "list element handling the wheel").uses(&[GuiListBox::ELEMENT_CLASS]),
         Point::keep(0x1555990, "48 8b 89 58 01 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f0 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f8 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b e0 03 00 00 48 8b 01 ff 90 88 00 00 00", "scrollbar child controls").uses(&[GuiScrollbar::THUMB, GuiScrollbar::TRACK, GuiScrollbar::DECREMENT, GuiScrollbar::INCREMENT]),
         Point::keep(0x152e2bc, "48 8d 05 dd 2b 86 00", "standard list root").uses(&[classes::LIST_BOX]),

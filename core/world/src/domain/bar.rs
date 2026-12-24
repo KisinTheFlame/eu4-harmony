@@ -191,6 +191,8 @@ fn targets(m: &Memory, c: Country, kind: Kind) -> GResult<Box<[EnvoySlotTarget]>
 
 pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<PublishedTopbar> {
     let mut bar = super::read_topbar(m, c, super::legitimacy_kind(m, c)?)?;
+    // The game's DLC check can depend on the thread that loaded the save.
+    bar.ages_enabled = crate::commands::movement::SETTING.call(m, [m.at(super::mechanics::ages::MANDATE_OF_HEAVEN)])? as u8 != 0;
     let tag = c.tag(m)?;
     bar.player_nation_text = nation(m, ctx, tag)?;
     bar.player_shield_glow =
@@ -299,6 +301,7 @@ mod tests {
             player: Player::Plays(tag),
         };
         image
+            .function(crate::commands::movement::SETTING.rva(), yes as *const ())
             .function(super::super::REFORMS.target().rva(), no as *const ())
             .function(super::super::NOMAD.target().rva(), no as *const ())
             .function(super::super::HAS_MERITOCRACY.target().rva(), yes as *const ())
@@ -311,6 +314,7 @@ mod tests {
             .function(SCORE.target().rva(), zero as *const ())
             .i32(GREEN, 1);
         let bar = crate::domain::topbar(image.memory(), &ctx, Country::from_addr(country.at()).unwrap(), &[tag]).unwrap();
+        assert!(bar.ages_enabled);
         assert_eq!(bar.player_nation_text.as_bytes(), &bytes[..MAX_GAME_TEXT_BYTES]);
         assert!(bar.score_all_ranks_green);
         assert_eq!(bar.colonists, envoys::EnvoyCount { total: 1000, free: 1000 });

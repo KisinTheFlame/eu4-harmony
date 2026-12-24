@@ -261,6 +261,7 @@ pub struct PublishedTopbar {
     pub mil_power_cap: i32,
     pub liberty_desire_milli: Option<i32>,
     pub age_title: GameText,
+    pub ages_enabled: bool,
     pub age_icon_frame: SpriteFrame,
     pub in_golden_age: bool,
     pub score: i32,

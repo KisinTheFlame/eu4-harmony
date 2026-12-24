@@ -10,6 +10,7 @@ pub mod ideas;
 pub mod institutions;
 pub mod loans;
 mod research;
+pub use research::DLC_DISABLED;
 pub mod technology;
 
 use crate::{

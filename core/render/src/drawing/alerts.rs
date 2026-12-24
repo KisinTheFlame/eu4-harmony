@@ -429,11 +429,15 @@ fn project(m: &Memory, manager: usize, root: PublicationRoot, rows: &PublishedAl
     Ok(())
 }
 
+pub(in crate::drawing) fn owns_button(hit: usize) -> bool {
+    DISPLAY.with_borrow(|d| hit != 0 && d.bindings.iter().any(|b| b.banner == Some(Banner(hit))))
+}
+
 /// Both the precise native hit and the L1 candidate use the active GUI
 /// pass. A retired or hidden binding cannot fall back to its control name.
 pub(super) fn projected_hover(m: &Memory, hit: usize) -> Result<panels::SnapshotHover> {
     use panels::SnapshotHover;
-    if !DISPLAY.with_borrow(|d| d.bindings.iter().any(|b| b.banner == Some(Banner(hit)))) && !panels::outliner::owns_button(hit) {
+    if !panels::owns_passthrough_button(panels::DisplayedObjectId::from_addr(hit)) {
         return Ok(SnapshotHover::Unmanaged);
     }
     let idler = panels::gui_idler_addr();

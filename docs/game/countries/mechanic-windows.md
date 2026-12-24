@@ -10,7 +10,22 @@ files and static analysis of `eu4.exe`. All addresses are RVAs.
 
 ## Opening the ages pop-up
 
+The check at `0x1437e9b` runs only after the search for an existing pop-up.
+It accepts Mandate of Heaven when `[0x233ff2c]` is set and `[0x233fed6]` is
+clear. Otherwise the calling thread's byte at TLS offset `+0x10` decides.
+The equivalent getter at `0xcfc70` takes the address of the DLC switch.
+The simulation thread publishes its result because loading a save can
+leave the two threads with different values.
+
 The top bar method at `0x1437e20` first checks the idler's pop-ups. It can dismiss an existing one and return. On creation, the calls at `0x1437edb` and immediately after it close map views and big panels through `0x818080` and `0x80c6e0`. The allocation path at `0x1437eec` constructs the pop-up and queues it through `0x6ecae0`. In ordered mode the GUI closes conflicting windows itself and skips both native calls. The constructor normally binds the live age at `0xdeaf8c` before building rows at `0xdeb070`.
+
+## Closing blessings and religious reforms
+
+The shared panel close reads the world at `0x80c747` to remove the
+blessings owner from a list through `0x1aa090`. The separate close at
+`0xe1a170` does the same. The remaining work at `0x80c770` hides the
+window at owner `+0x28` and clears byte `+0x30`. Religious reforms close
+at `0x139e050` by clearing byte `+0x1a0` and hiding the window at `+0x190`.
 
 ## Government powers and interactions
 

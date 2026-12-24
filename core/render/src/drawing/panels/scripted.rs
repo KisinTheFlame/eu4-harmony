@@ -89,7 +89,7 @@ pub const CTRL_SCRIPT_CLEAR_HIDE_SLOT: usize = 0x300;
 
 pub const BUTTON_PROHIBIT_SHOW: usize = 0x100;
 pub const BUTTON_SAVED_SHIELD_TAG: usize = 0x298;
-pub const TEXTBOX_SCRIPT_HIDDEN: usize = 0x19c;
+pub(super) const TEXTBOX_SCRIPT_HIDDEN: usize = 0x19c;
 
 /// Masked shield (`0x10f`) graphics node slots and pure-value layout offsets.
 pub const SHIELD_NODE_TYPE_SLOT: usize = 0x278;

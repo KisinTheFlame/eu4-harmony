@@ -838,8 +838,12 @@ impl Context {
     }
 }
 
-pub use builders::{close_builder_on_gui, open_builder_on_gui};
+pub use builders::{close_builder_on_gui, ledger_button_on_gui, open_builder_on_gui, toggle_ledger_on_gui};
 pub use provinces::{close_map_panels, close_province_panels};
+
+pub fn owns_passthrough_button(hit: DisplayedObjectId) -> bool {
+    outliner::owns_button(hit.addr()) || super::alerts::owns_button(hit.addr())
+}
 
 pub fn in_exclusive_normal_pass() -> bool {
     super::WORLD_EXECUTOR.active_normal_lease_id().is_some()

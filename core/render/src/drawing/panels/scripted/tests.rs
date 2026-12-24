@@ -345,15 +345,20 @@ fn traversal_leaves_missing_definitions_untouched_orders_show_before_enable_and_
     let m = image.memory();
     let _ = take_log();
 
-    let ctrl_vtable = Object::new(0x310)
-        .u64(CTRL_ENABLE_SLOT, ctrl_enable as *const () as usize as u64)
-        .u64(CTRL_SHOW_SLOT, ctrl_show as *const () as usize as u64)
-        .u64(CTRL_HIDE_SLOT, ctrl_hide as *const () as usize as u64)
-        .u64(CTRL_SET_FRAME_SLOT, ctrl_frame as *const () as usize as u64)
-        .u64(CTRL_ALLOW_RIGHT_CLICK_SLOT, ctrl_right_click as *const () as usize as u64)
-        .u64(SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as usize as u64)
-        .u64(CTRL_SCRIPT_HIDE_SLOT, ctrl_script_hide as *const () as usize as u64)
-        .u64(CTRL_SCRIPT_CLEAR_HIDE_SLOT, ctrl_script_clear as *const () as usize as u64);
+    use gui::classes::{BUTTON, ICON, TEXT_BOX};
+    for class in [BUTTON, ICON, TEXT_BOX] {
+        image.u64(class + CTRL_SHOW_SLOT, ctrl_show as *const () as u64).u64(class + CTRL_HIDE_SLOT, ctrl_hide as *const () as u64);
+    }
+    for class in [BUTTON, ICON] {
+        image
+            .u64(class + CTRL_ENABLE_SLOT, ctrl_enable as *const () as u64)
+            .u64(class + CTRL_SET_FRAME_SLOT, ctrl_frame as *const () as u64)
+            .u64(class + CTRL_SCRIPT_HIDE_SLOT, ctrl_script_hide as *const () as u64)
+            .u64(class + CTRL_SCRIPT_CLEAR_HIDE_SLOT, ctrl_script_clear as *const () as u64);
+    }
+    image
+        .u64(BUTTON + CTRL_ALLOW_RIGHT_CLICK_SLOT, ctrl_right_click as *const () as u64)
+        .u64(BUTTON + SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as u64);
     let win_vtable = Object::new(0x190)
         .u64(WIN_FIND_BUTTON_SLOT, win_find_button as *const () as usize as u64)
         .u64(WIN_FIND_TEXTBOX_SLOT, win_find_textbox as *const () as usize as u64)
@@ -362,11 +367,11 @@ fn traversal_leaves_missing_definitions_untouched_orders_show_before_enable_and_
     let win_gui_vtable =
         Object::new(0xa0).u64(CTRL_SHOW_SLOT, win_gui_show as *const () as usize as u64).u64(CTRL_HIDE_SLOT, win_gui_hide as *const () as usize as u64);
 
-    let btn_a = Object::new(0x300).u64(0, ctrl_vtable.at() as u64);
-    let untouched_btn = Object::new(0x300).u64(0, ctrl_vtable.at() as u64).u8(0x100, 0x5a);
-    let tb_main = Object::new(0x200).u64(0, ctrl_vtable.at() as u64).u8(TEXTBOX_SCRIPT_HIDDEN, 1);
-    let icon_main = Object::new(0x200).u64(0, ctrl_vtable.at() as u64);
-    let nested_btn = Object::new(0x300).u64(0, ctrl_vtable.at() as u64);
+    let btn_a = Object::new(0x300).u64(0, m.at(BUTTON) as u64);
+    let untouched_btn = Object::new(0x300).u64(0, m.at(BUTTON) as u64).u8(0x100, 0x5a);
+    let tb_main = Object::new(0x200).u64(0, m.at(TEXT_BOX) as u64).u8(TEXTBOX_SCRIPT_HIDDEN, 1);
+    let icon_main = Object::new(0x200).u64(0, m.at(ICON) as u64);
+    let nested_btn = Object::new(0x300).u64(0, m.at(BUTTON) as u64);
 
     let root_btns = Object::new(2 * game_string::OBJECT).string(0, "btn_a").string(game_string::OBJECT, "untouched_btn");
     let root_tbs = Object::new(game_string::OBJECT).string(0, "tb_main");

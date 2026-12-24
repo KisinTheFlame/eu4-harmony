@@ -4,6 +4,64 @@ use eu4_harmony_core_world::domain::{
     builders::{Cell, Ledger, Line, Nation},
     Development, ProvinceId,
 };
+#[test]
+fn minimap_keeps_the_ledger_action_while_closed_and_dialogs_block_the_toggle() {
+    use eu4_harmony_core_native::{
+        objects::gui::window_gui,
+        points::register_checked,
+        test_image::{Image, Object},
+    };
+    extern "C" fn find(window: usize, name: *const std::ffi::c_char) -> usize {
+        if unsafe { CStr::from_ptr(name) } == c"ledger_button" {
+            window + 8
+        } else {
+            0
+        }
+    }
+    extern "C" fn show(gui: usize) {
+        unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 1 }
+    }
+    extern "C" fn hide(gui: usize) {
+        unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 0 }
+    }
+    extern "C" fn raise(window: usize) {
+        unsafe { *((window + 8) as *mut u8) += 1 }
+    }
+    let _lock = panels::test_publication_lock();
+    register_checked(&crate::drawing::tests::declared());
+    let context = panels::world_executor().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
+    let image = Image::new();
+    let m = image.memory();
+    let minimap = Object::new(0x200).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_BUTTON, find as *const () as u64));
+    let root = Object::new(0x200)
+        .points_to(0, Object::new(0x80).u64(RAISE, raise as *const () as u64))
+        .points_to(GuiWindow::GUI, Object::new(0xa0).u64(window_gui::SHOW, show as *const () as u64).u64(window_gui::HIDE, hide as *const () as u64));
+    let owner = Object::new(0x100).u64(Kind::Ledger.root(), root.at() as u64);
+    let idler = Object::new(0x6000)
+        .points_to(InGameIdler::MINIMAP, Object::new(MINIMAP_ROOT + 8).u64(MINIMAP_ROOT, minimap.at() as u64))
+        .u64(Kind::Ledger.owner_offset(), owner.at() as u64);
+    let button = DisplayedObjectId::from_addr(minimap.at() + 8);
+    bind_ledger(m, idler.at(), context).unwrap();
+    let first = panels::actions::published(button).unwrap();
+    let dialog = Object::new(0x200).u8(GuiWindow::OPEN, 1);
+    let modal = Object::new(16).u64(8, dialog.at() as u64);
+    for (slot, at) in [(SAVE_DIALOG, dialog.at()), (InGameIdler::MENU, dialog.at()), (MODAL, modal.at())] {
+        idler.set(slot, &at.to_ne_bytes());
+        assert!(!toggle_ledger_on_gui(m, idler.at()).unwrap());
+        idler.set(slot, &0usize.to_ne_bytes());
+    }
+    assert!(toggle_ledger_on_gui(m, idler.at()).unwrap());
+    assert_eq!(m.u8(root.at() + GuiWindow::OPEN), Ok(1));
+    assert_eq!(m.u8(root.at() + 8), Ok(1));
+    assert_eq!(m.u8(owner.at() + ledger::DIRTY), Ok(1));
+    assert!(toggle_ledger_on_gui(m, idler.at()).unwrap());
+    assert_eq!(m.u8(root.at() + GuiWindow::OPEN), Ok(0));
+    bind_ledger(m, idler.at(), context).unwrap();
+    assert_eq!(panels::actions::published(button), Some(first));
+    reset();
+    assert!(panels::actions::published(button).is_none());
+}
+
 fn text(s: &str) -> GameText {
     GameText::from_bytes(s.as_bytes()).unwrap()
 }

@@ -338,6 +338,14 @@ to `0xd4c060` reads both subunit morale (`+0x2c`) and strength.
 
 ## Ledger rows before and after filtering
 
+The ledger toggle at `0x828ab0` checks the save dialog, session, menu and
+modal window. It passes the owner at idler `+0x1678` and the inverse of the
+root's open flag to `0x118b8b0`. Opening adds a window pause, shows the
+root at owner `+0x38`, marks `+0x4c` dirty and refreshes the page. The caller
+then closes conflicting panels and raises the ledger through root slot
+`+0x60`. Closing hides the root and removes the pause. The GUI can change
+visibility and order locally while the simulation owns the pause list.
+
 The [visible ledger refresh](frame-lifecycle.md#ledger-refresh-from-commands)
 can run from a frame or a command. The current page and dirty state in
 `0x118c190` control rebuilding. Three [row builders](search.md#4-ledger-country-filter)
