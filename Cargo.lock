@@ -227,6 +227,7 @@ dependencies = [
  "eu4-harmony-logging",
  "eu4-harmony-manifest",
  "miniz_oxide",
+ "windows",
  "windows-sys",
 ]
 
