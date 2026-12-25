@@ -30,6 +30,8 @@ const CENTER: usize = 0x7c;
 
 pub(in crate::drawing) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x129d0cc, "48 8b 00 8b 50 20 41 ff 90 78 02 00 00", "Outliner unit clicks target the location province"),
+        Point::keep(0x80fe2e, "48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "Province focus uses the signed map position").uses(&[CENTER]),
         Point::keep(UNPROJECT, "48 83 ec 28 0f 10 81 10 01 00 00 48 8b c2", "unproject a selection corner"),
         Point::keep(LINE, "40 55 56 57 41 55 41 56 41 57 4c 8b 7c 24 58", "trace terrain grid cells"),
         Point::keep(0x116fbde, "48 8b 05 d3 98 1d 01 48 8b 88 88 04 00 00", "selection viewport").uses(&[SCALE, GuiScene::VIEWPORT]),
@@ -249,6 +251,8 @@ pub(in crate::drawing) fn home(m: &Memory, idler: usize, id: ProvinceId) -> Resu
     Ok(())
 }
 
+/// The world-free equivalent of 0x80fd30 -> 0x80fe20. LOOK_AT_POSITION
+/// applies the same wrap adjustment and glides at the current goal height.
 pub(in crate::drawing) fn center(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
     let packed = m.u32(shape(m, id)?.addr() + CENTER)?;
     LOOK_AT_POSITION.call(m, [idler, packed as i16 as usize, (packed >> 16) as i16 as usize])?;
@@ -294,6 +298,23 @@ pub(in crate::drawing) fn hits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unit_focus_uses_the_province_look_at_position_without_a_world() {
+        use eu4_harmony_core_native::{
+            objects::campaign::globals::MAP,
+            test_image::{Image, Object},
+        };
+        extern "C" fn look_at(out: *mut [i32; 2], x: i32, z: i32) {
+            unsafe { *out = [x, z] };
+        }
+        let image = Image::new();
+        let shapes = Object::new(2 * SHAPE_SIZE).u32(SHAPE_SIZE + CENTER, 0x1234_fffe);
+        let map = Object::new(SHAPES + 16).u64(SHAPES, shapes.at() as u64).u64(SHAPES + 8, (shapes.at() + 2 * SHAPE_SIZE) as u64);
+        image.u64(MAP, map.at() as u64).function(LOOK_AT_POSITION.rva(), look_at as *const ());
+        let mut focus = [0i32; 2];
+        center(image.memory(), &raw mut focus as usize, ProvinceId::new(1).unwrap()).unwrap();
+        assert_eq!(focus, [-2, 0x1234]);
+    }
     #[test]
     fn map_side_planes_clip_the_box_and_ray_handles_parallel_faces() {
         let f = frustum([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.], [-2., 2., 1.], [2., 2., 1.], [2., -2., 1.], [-2., -2., 1.]]);

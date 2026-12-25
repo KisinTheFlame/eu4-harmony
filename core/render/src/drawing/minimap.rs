@@ -204,6 +204,21 @@ thread_local! {
     static TEMPORARY: Cell<Option<TemporaryShortcut>> = const { Cell::new(None) };
 }
 
+pub(in crate::drawing) fn effective_mode(m: &Memory, idler: usize, root: PublicationRoot, base: i32, valid: &dyn Fn() -> bool) -> Result<i32> {
+    if base == 0x25 {
+        return Ok(base);
+    }
+    let Some(mode) = temporary_mode(m, idler, base as u32, valid)? else { return Ok(base) };
+    let panel = m.ptr(idler + InGameIdler::MINIMAP)?;
+    let previous = TEMPORARY.get().filter(|p| p.root.same_context(&root) && p.panel == panel);
+    Ok(if overridden(previous, mode, base as u32) { base } else { mode as i32 })
+}
+
+// A real map switch while the same panel stays open takes precedence.
+fn overridden(previous: Option<TemporaryShortcut>, mode: u32, base: u32) -> bool {
+    previous.is_some_and(|p| p.mode == mode && (p.overridden || p.base.mode != base))
+}
+
 pub(super) fn project_shortcuts(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
     if !super::on_main() || !panels::uses_ordered_inputs() || !valid() || lease.is_revoked() || lease.layers.is_none() {
         return Ok(());
@@ -224,14 +239,7 @@ pub(super) fn project_shortcuts(m: &Memory, idler: usize, lease: &PublicationLea
         return Ok(());
     }
     let mode = if base.mode == 0x25 { None } else { temporary_mode(m, idler, base.mode, valid)? };
-    let next = mode.map(|mode| TemporaryShortcut {
-        root,
-        panel,
-        base,
-        mode,
-        // A real map switch while this panel stays open takes precedence.
-        overridden: previous.is_some_and(|p| p.mode == mode && (p.overridden || p.base.mode != base.mode)),
-    });
+    let next = mode.map(|mode| TemporaryShortcut { root, panel, base, mode, overridden: overridden(previous, mode, base.mode) });
     let target = match next {
         Some(p) if !p.overridden && !previous.is_some_and(|old| old.mode == p.mode && old.base == base) => p.mode,
         None if previous.is_some_and(|p| !p.overridden && p.base == base) => base.mode,
@@ -771,12 +779,23 @@ pub(in crate::drawing) mod tests {
         let builder = Object::new(0x40).points_to(0x30, root).points_to(8, Object::new(8).u64(0, tool.at() as u64));
         let idler = Object::new(0x12b0).u64(0x12a8, peace.at() as u64).points_to(0x1100, builder);
         let mode = |base| temporary_mode(&m, idler.at(), base, &|| true).unwrap();
+        let context = crate::drawing::scene::test_root();
+        let effective = |base| effective_mode(&m, idler.at(), context, base, &|| true).unwrap();
         assert_eq!(mode(1), Some(0x27));
+        assert_eq!(effective(1), 0x27);
+        assert_eq!(effective(0x25), 0x25);
         peace.set(0x40, &[0]);
         assert_eq!(mode(1), Some(0x30));
         assert_eq!(mode(0x3b), None);
+        assert_eq!(effective(0x3b), 0x3b);
         tool.set(0xd8, &1i32.to_le_bytes());
         assert_eq!(mode(1), Some(0x49));
+        let mut base = PanelMode::default();
+        base.mode = 1;
+        TEMPORARY.set(Some(TemporaryShortcut { root: context, panel: 0, base, mode: 0x49, overridden: false }));
+        assert_eq!(effective(1), 0x49);
+        assert_eq!(effective(17), 17);
+        TEMPORARY.set(None);
     }
 
     #[test]

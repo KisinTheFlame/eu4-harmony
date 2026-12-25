@@ -30,11 +30,36 @@ impl MapPoint {
 }
 #[derive(Debug, PartialEq, Default)]
 pub struct PublishedMapIcons {
+    pub resets: std::sync::Arc<MarkerResets>,
     pub centers: Vec<Option<MapPoint>>,
     pub geometry: Vec<super::province::Province>,
     pub items: Vec<MapIcon>,
     pub armies: std::collections::HashMap<MapUnitId, ArmyPosition>,
     pub forts: Vec<Fort>,
+}
+
+// Publications can be skipped. Keep the latest reset per province so the
+// GUI can retire every affected holder without retaining a history of frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkerResets {
+    pub serial: u64,
+    latest: std::collections::HashMap<ProvinceId, u64>,
+    previous: u64,
+}
+
+impl MarkerResets {
+    pub fn push(&mut self, province: Option<ProvinceId>) {
+        self.serial += 1;
+        self.previous = province.and_then(|id| self.latest.insert(id, self.serial)).unwrap_or_default();
+    }
+
+    pub fn since(&self, province: ProvinceId, applied: u64) -> Option<u64> {
+        let serial = *self.latest.get(&province)?;
+        // A second reset finds no holder. Its pool purge still destroys
+        // the window released on the first visit.
+        let serial = if serial == self.serial && self.previous > applied { self.previous } else { serial };
+        (serial > applied).then_some(serial)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,6 +114,12 @@ impl Field {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedLeader {
+    pub unit: MapUnitId,
+    pub stars: Option<i32>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct MapIcon {
     pub key: IconKey,
@@ -96,11 +127,12 @@ pub struct MapIcon {
     pub route: Option<routes::Bounds>,
     pub tab: Option<Tab>,
     pub units: Vec<MapUnitId>,
+    pub selected_leader: Option<SelectedLeader>,
     pub fields: Vec<Field>,
 }
 impl MapIcon {
     pub fn new(pool: u8, province: ProvinceId, anchor: MapPoint) -> Self {
-        Self { key: IconKey { pool: PoolId(pool), province, index: 0 }, anchor, route: None, tab: None, units: vec![], fields: vec![] }
+        Self { key: IconKey { pool: PoolId(pool), province, index: 0 }, anchor, route: None, tab: None, units: vec![], selected_leader: None, fields: vec![] }
     }
     pub fn text(&mut self, name: &'static CStr, text: impl AsRef<[u8]>) {
         self.fields.push(Field::Text(name, text.as_ref().to_vec()));

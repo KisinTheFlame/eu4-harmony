@@ -58,6 +58,7 @@ struct Models {
 #[derive(Default)]
 struct Cache {
     lifetime: Option<Lifetime>,
+    marker_resets: Arc<super::icons::values::MarkerResets>,
     cities: Vec<Option<city::CachedCity>>,
     routes: Vec<travel::RouteSource>,
     trips: HashMap<EnvoyTripKey, travel::Spline>,
@@ -150,7 +151,7 @@ fn method(m: &Memory, object: usize, slot: usize) -> Result<usize> {
 }
 
 #[cfg(test)]
-fn test_root() -> PublicationRoot {
+pub(super) fn test_root() -> PublicationRoot {
     use super::publication::{Revision, Viewer, ViewerSerial};
     PublicationRoot {
         session: SessionId::FIRST,

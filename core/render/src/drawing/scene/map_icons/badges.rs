@@ -15,6 +15,7 @@ static REBEL_SUPPORT: CheckedCall<2> = CheckedCall::direct(0x1333211, "e8 4a 2d 
 static SETTING: CheckedCall<1> = CheckedCall::direct(0x13332f2, "e8 79 c9 d9 fe", "Condottieri enabled");
 static BLOCKADE_COST: CheckedCall<3> = CheckedCall::direct(0x13328dd, "e8 9e a7 6e ff", "Required blockade power");
 static BLOCKADE_POWER: CheckedCall<4> = CheckedCall::direct(0x13328b6, "e8 45 f4 5d ff", "Stationary fleet blockade power");
+static LEADER_SCORE: CheckedCall<2> = CheckedCall::direct(0x1332728, "e8 03 01 53 ff", "Rank the leaders traveling together");
 const LOW: usize = 0x1333d9a;
 const CONDOTTIERI: usize = 0x13332eb;
 
@@ -28,6 +29,21 @@ pub(in crate::drawing::scene) fn points() -> Vec<Point> {
         SETTING.point(),
         BLOCKADE_COST.point(),
         BLOCKADE_POWER.point(),
+        LEADER_SCORE.point(),
+        Point::keep(0x1332632, "41 80 7c 24 08 00 0f 85 17 01 00 00", "Selected units keep their own leader").uses(&[Unit::SELECTED]),
+        Point::keep(0x1332680, "41 39 b4 24 10 01 00 00 7e 1c 49 8b 84 24 00 01 00 00 48 63 10", "First destination of the representative"),
+        Point::keep(
+            0x13326cf,
+            "4c 3b f0 75 66 48 8b 03 4c 8b b0 d8 00 00 00 4d 85 f6 74 57 49 8b 06 49 8b ce ff 50 50 84 c0 74 4a",
+            "Match destinations and reject the null leader",
+        )
+        .uses(&[Leader::REAL]),
+        Point::keep(
+            0x13326fc,
+            "41 3a c5 75 39 48 8b 03 48 8b 88 d0 00 00 00 48 c1 e9 20 49 8b 84 24 d0 00 00 00 48 c1 e8 20 66 3b c8 75 1a",
+            "Match unit type and owner for leader stars",
+        ),
+        Point::keep(0x1334356, "0f b7 55 d0 66 ff c2 48 8b c8 41 ff d0", "Land siege frames are one-based"),
         Point::keep(LOW, "44 3b 2d b7 9c 00 01", "Absolute army morale threshold"),
         Point::keep(CONDOTTIERI, "48 8d 0d 4a cc 00 01", "Condottieri switch for unit relations"),
         Point::keep(0x13322b5, "8b 81 74 98 00 00 eb 06 8b 81 7c 98 00 00", "Regular army and navy morale ceilings"),
@@ -52,6 +68,39 @@ pub(super) fn full_strength(m: &Memory, u: usize) -> Result<bool> {
     let mut average = 0i32;
     AVERAGE.target().call(m, [u, &raw mut average as usize])?;
     Ok(average == 1000)
+}
+
+// An unselected representative borrows the highest positive score among
+// units of the same kind and owner with the same first destination.
+pub(super) fn leader_stars(m: &Memory, province: Province, unit: Unit) -> Result<Option<i32>> {
+    let destination = |u: Unit| -> Result<Option<i32>> {
+        if u.path().count(m)? <= 0 {
+            return Ok(None);
+        }
+        Ok(Some(m.i32(u.path().head(m)?)?))
+    };
+    let to = destination(unit)?;
+    let navy = method(m, unit.addr(), 0x88)? as u8;
+    let owner = unit.owner(m)?.index();
+    let mut best = None;
+    let mut score = 0;
+    for other in province.units().read(m, containers::MOST)? {
+        let Some(leader) = other.leader(m)? else { continue };
+        if other.owner(m)?.index() != owner
+            || destination(other)? != to
+            || method(m, other.addr(), 0x88)? as u8 != navy
+            || method(m, leader.addr(), Leader::REAL)? as u8 == 0
+        {
+            continue;
+        }
+        let mut value = 0i32;
+        LEADER_SCORE.target().call(m, [leader.addr(), &raw mut value as usize])?;
+        if value > score {
+            score = value;
+            best = Some(leader);
+        }
+    }
+    stars(m, best)
 }
 
 fn morale_frame(now: i32, maximum: i32) -> i32 {
@@ -285,7 +334,11 @@ impl Progress {
         let visible = !matches!(self, Self::Hidden);
         let breach = matches!(self, Self::Siege { breach: true, .. });
         icon.show(c"seige_panel_extension", visible);
-        icon.show(c"seige_icon", visible && !breach);
+        // A visible siege image handles its own reveal, including the
+        // native test of the previous visibility before replacing a sprite.
+        if !visible || breach {
+            icon.show(c"seige_icon", false);
+        }
         icon.show(c"breach_icon", breach);
         icon.show(c"too_few_men", matches!(self, Self::Siege { shortage: true, .. }));
         let (text, bar) = match self {
@@ -294,7 +347,7 @@ impl Progress {
                 if !breach {
                     icon.fields.push(Field::Image(c"seige_icon", b"GFX_combat_siege_end_garrison".to_vec()));
                 }
-                (Some(chance), Some((phase.clamp(0, 100) + 1).min(100)))
+                (Some(chance), Some(phase.clamp(0, 100) + 1))
             }
             Self::Blockade(percent) => {
                 icon.fields.push(Field::Image(c"seige_icon", b"GFX_combat_blockade".to_vec()));
@@ -392,6 +445,7 @@ mod tests {
         assert!(out.fields.contains(&Field::Image(c"seige_icon", b"GFX_combat_siege_end_garrison".to_vec())));
         out.fields.clear();
         Progress::Siege { chance: 0, phase: 100, breach: true, shortage: true }.fill(&mut out);
+        assert!(out.fields.contains(&Field::BarFrame(c"siege_progress_bar", Some(101))));
         assert!(out.fields.contains(&Field::Sprite(c"seige_icon", None)));
         assert!(out.fields.contains(&Field::Sprite(c"breach_icon", Some(0))));
         assert!(out.fields.contains(&Field::Sprite(c"too_few_men", Some(0))));
@@ -406,6 +460,8 @@ mod tests {
         assert_eq!(blockade_percent(12000, 10), Some(100));
         out.fields.clear();
         Progress::Blockade(100).fill(&mut out);
+        assert!(out.fields.contains(&Field::Image(c"seige_icon", b"GFX_combat_blockade".to_vec())));
+        assert!(!out.fields.iter().any(|f| matches!(f, Field::Sprite(name, _) if *name == c"seige_icon")));
         assert!(out.fields.contains(&Field::SiegeProgress(Some(100))));
         assert!(out.fields.contains(&Field::Progress(c"siege_progress_bar", Some(100))));
     }

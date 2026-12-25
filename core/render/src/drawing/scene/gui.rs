@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::publication::PublicationSeq;
 use eu4_harmony_core_native::objects::{application::globals::SETTINGS, CameraViews};
 use units::UnitAnimState;
 mod direct;
@@ -8,6 +9,7 @@ pub(in crate::drawing) use direct::{has_pending_floating_text, FloatingMapTextIt
 #[derive(Default)]
 struct State {
     lifetime: Option<Lifetime>,
+    sequence: Option<PublicationSeq>,
     flags: flags::Snapshot,
     markers: Vec<Marker>,
     trips: HashMap<EnvoyTripKey, moving::Tracker>,
@@ -48,6 +50,7 @@ struct Frame<'a> {
     map: usize,
     data: usize,
     scene: &'a PublishedScene,
+    sequence: PublicationSeq,
     flags: &'a flags::Snapshot,
     previous: &'a flags::Snapshot,
     views: [Option<Frustum>; 3],
@@ -95,9 +98,10 @@ pub(in crate::drawing) fn reconcile_published_scene(
         state = State { lifetime: Some(lifetime), ..Default::default() };
     }
     let previous = state.flags.clone();
-    let frame = Frame { m, map, data, scene, flags, previous: &previous, views, addresses, dt: dt.clamp(0., 0.1) };
+    let frame = Frame { m, map, data, scene, sequence: publication.sequence(), flags, previous: &previous, views, addresses, dt: dt.clamp(0., 0.1) };
     let result = frame.apply(idler, geometry, &mut state, publication.map_units());
     if result.is_ok() {
+        state.sequence = Some(frame.sequence);
         state.flags = flags.clone();
     }
     *STATE.lock().unwrap() = state;
@@ -237,9 +241,15 @@ impl Frame<'_> {
         direct::drain(idler, geometry.len(), state.lifetime.unwrap())?;
         for (i, geom) in geometry.iter().enumerate().skip(1) {
             let proj = geom.project(self.views.iter().enumerate().filter_map(|(i, v)| Some((i, v.as_ref()?))));
-            active[i] = proj.intersects || geom.forced;
+            let forced = geom.forced && state.sequence != Some(self.sequence);
+            active[i] = proj.intersects || forced;
             let detail = proj.distance_squared < range * range;
             let marker = markers + i * MARKER_SIZE;
+            // 0x13218c6 consumes the request once. A repaint of this
+            // publication must leave a later request for the next capture.
+            if forced {
+                GameFunction::at(points::SET_MARKER_BIT).call(m, [marker + MARKER_STATE, 6, 0])?;
+            }
             let id = ProvinceId::new(i as u32).ok_or("invalid marker id")?;
             let p = &self.scene.provinces[i];
             let cached = &mut state.markers[i];
@@ -419,7 +429,6 @@ mod tests {
     use super::*;
     use crate::drawing::{
         map::{SHAPES, SHAPE_SIZE},
-        publication::PublicationSeq,
         APP, WORLD,
     };
     use eu4_harmony_core_native::test_image::{Image, Object};
@@ -550,12 +559,17 @@ mod tests {
             envoys: vec![travel::trip(owner, ProvinceId::new(1).unwrap(), Address::new(envoy.at()).unwrap())],
             routes: vec![PublishedTradeRoute { visible: true, mode: 1, constants: 42 }],
         }));
+        Arc::get_mut(publication.scene.as_mut().unwrap()).unwrap().icons.geometry[1].forced = true;
+        markers.set(MARKER_SIZE + MARKER_STATE, &[0x40]);
         let flags = flags::Snapshot::default();
         let run = |p: &Publication| reconcile_published_scene(m, idler.at(), p, &flags, 0.05).unwrap();
         run(&publication);
         assert_eq!(m.u8(graphics.at() + 0xa0).unwrap(), 7);
+        assert_eq!(m.u8(markers.at() + MARKER_SIZE + MARKER_STATE).unwrap() & 0x40, 0);
+        markers.set(MARKER_SIZE + MARKER_STATE, &[0x40]);
         run(&publication);
         let marker = markers.at() + MARKER_SIZE;
+        assert_eq!(m.u8(marker + MARKER_STATE).unwrap() & 0x40, 0x40);
         assert_eq!(m.ptr(marker + 8).unwrap(), flag.at());
         assert_eq!(m.ptr(marker + 16).unwrap(), port.at());
         assert_eq!(m.ptr(marker + UNITS + 160).unwrap(), unit.at());

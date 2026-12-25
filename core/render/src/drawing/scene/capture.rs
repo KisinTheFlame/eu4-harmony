@@ -218,6 +218,20 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
     scene.routes = travel::routes(&src, scene.map_mode, &mut cache.routes)?;
     map_icons::capture(&src, &mut scene)?;
     scene.envoys = travel::envoys(&src, publication, &mut cache)?;
+    // 0x10a7b20 drains the graphical map's pending province IDs before
+    // placement. The world owner consumes the vector, the GUI owns the pools.
+    let pending = map + points::PENDING_MARKERS;
+    let start = m.ptr(pending)?;
+    let count = containers::span(start, m.ptr(pending + 8)?, 4, containers::MOST)?;
+    if count != 0 {
+        let ids = (0..count).map(|i| m.u32(start + 4 * i)).collect::<Result<Vec<_>>>()?;
+        m.write(pending + 8, &start.to_le_bytes())?;
+        let resets = Arc::make_mut(&mut cache.marker_resets);
+        for id in ids {
+            resets.push(ProvinceId::new(id).filter(|id| (id.get() as usize) < src.count));
+        }
+    }
+    scene.icons.resets = cache.marker_resets.clone();
     Ok(Arc::new(scene))
 }
 
@@ -263,9 +277,16 @@ fn capture_owns_fog_discovery_and_blockade_across_changes_to_the_province() {
     }
     let publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
     let read = || capture(image.memory(), &ctx, &publication, PlacePass::default()).unwrap();
+    let pending = [1u32];
+    let start = pending.as_ptr() as usize;
+    graphics.set(points::PENDING_MARKERS, &start.to_le_bytes());
+    graphics.set(points::PENDING_MARKERS + 8, &(start + 4).to_le_bytes());
     let a = read();
+    assert_eq!(a.icons.resets.since(ProvinceId::new(1).unwrap(), 0), Some(1));
+    assert_eq!(image.memory().ptr(graphics.at() + points::PENDING_MARKERS + 8).unwrap(), start);
     provinces.set(Province::SIZE + 0x959, &[32]);
     let b = read();
+    assert!(Arc::ptr_eq(&a.icons.resets, &b.icons.resets));
     assert!(a.provinces[1].port_blockade && a.provinces[1].discovered);
     assert!(!a.provinces[1].under_fog);
     assert!(b.provinces[1].under_fog && !b.provinces[1].port_blockade);

@@ -1,4 +1,5 @@
 pub(super) const SIEGE_CHANCE: usize = 0x2422b0;
+pub(super) const PENDING_MARKERS: usize = 0x80;
 pub(super) const SIEGE_PERIOD: usize = 0x242340;
 pub(super) const SIEGE_SHORTAGE: usize = 0x23c910;
 pub(super) use eu4_harmony_core_native::objects::campaign::functions::RELATION_AT_WAR as LOOTABLE;
@@ -71,6 +72,8 @@ use eu4_harmony_core_native::points::Point;
 pub(in crate::drawing) fn points() -> Vec<Point> {
     let mut points = super::map_icons::badges::points();
     points.extend([
+        Point::keep(0x10a7b20, "48 8b 86 80 00 00 00 48 63 04 b8 48 8d 0c 80 48 c1 e1 0a 48 03 4e 70 e8 64 20 28 00", "Reset each queued province marker").uses(&[PENDING_MARKERS]),
+        Point::keep(0x10a7b3e, "48 8b 8e 80 00 00 00 48 8b 86 88 00 00 00 48 2b c1 48 c1 f8 02 3b f8 7c c9 48 89 8e 88 00 00 00", "Clear the pending marker vector").uses(&[PENDING_MARKERS, PENDING_MARKERS + 8]),
         Point::keep(0x1332327, "41 0f b6 84 24 03 02 00 00", "retreat state"),
         Point::keep(0x1332337, "41 0f b6 84 24 04 02 00 00", "shattered retreat"),
         Point::keep(0x1332352, "41 0f b6 84 24 01 02 00 00", "forced march"),
@@ -167,6 +170,7 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
         Point::keep(DEPOT,"48 89 5c 24 10 4c 8b 42 20 48 8b da 4c 8b 59 1c","supply depot eligibility"),
         Point::keep(UPDATE_AMBIENT, "48 8b c4 55 53 56 57 41 54 41 55 41 56", "Update ambient objects"),
         Point::keep(SET_MARKER_BIT, "48 83 ec 28 45 0f b6 d0 4c 8b c9 48 83 fa 07", "Set marker activity bit"),
+        Point::keep(0x13218c6, "48 81 c1 f8 13 00 00 45 33 c0 41 8d 50 06 e8 e7 70 0f ff", "Consume a forced province marker update"),
         Point::keep(CREATE_ENTITY, "44 89 44 24 18 89 54 24 10 48 89 4c 24 08", "Create map entity"),
         Point::keep(DESTROY_ENTITY, "48 89 4c 24 08 53 55 56 57 41 54 41 55", "Destroy entity"),
         Point::keep(SHOW_ENTITY, "48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20", "Set entity visibility"),

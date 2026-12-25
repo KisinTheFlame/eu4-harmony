@@ -19,7 +19,7 @@ fn strength(n: i32, army: bool, full: bool) -> String {
 }
 fn stars(m: &Memory, leader: Option<Leader>) -> Result<Option<i32>> {
     let Some(l) = leader else { return Ok(None) };
-    if l.unit(m)?.is_none() {
+    if method(m, l.addr(), Leader::REAL)? as u8 == 0 {
         return Ok(None);
     }
     Ok(Some(GameFunction::at(points::LEADER_STARS).call(m, [l.addr()])? as u8 as i32))
@@ -152,7 +152,14 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
             && GameFunction::at(points::FLEET_REPAIR).call(m, [navy])? as u8 != 0,
     );
     icon.show(c"connected_to_ship", m.u8(u + 0x20d)? != 0);
-    icon.sprite(c"leader_stars", stars(m, unit.leader(m)?)?);
+    let group_stars = badges::leader_stars(m, province, unit)?;
+    icon.sprite(c"leader_stars", group_stars);
+    if let Some(unit_id) = key {
+        let own = stars(m, unit.leader(m)?)?;
+        if own != group_stars {
+            icon.selected_leader = Some(SelectedLeader { unit: unit_id, stars: own });
+        }
+    }
     let embark = if army { method(m, u, 0x68)? } else { 0 };
     let embarking = embark != 0 && m.u8(embark + 0x248)? != 0;
     let progress = if embarking {

@@ -8,11 +8,11 @@ use crate::drawing::{
         widgets::{FrameTarget, WidgetPass},
         DisplayedObjectId, HostWindowId, PublishedReceiver,
     },
-    publication::Publication,
+    publication::{Publication, PublicationSeq},
 };
 use eu4_harmony_core_native::{
     game_string,
-    objects::gui::{classes, globals},
+    objects::gui::{classes, globals, GuiElement},
     points::GameFunction,
 };
 use std::{
@@ -21,6 +21,7 @@ use std::{
 };
 
 const POOLS: usize = 0x2358400;
+const CLEAR_POOLS: GameFunction<0> = GameFunction::at(0x132e190);
 const TEMPLATES: [&[u8]; 33] = [
     b"unit_mapicon",
     b"navy_mapicon",
@@ -58,11 +59,22 @@ const TEMPLATES: [&[u8]; 33] = [
 ];
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(CLEAR_POOLS, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20", "Destroy pooled map windows before resetting a province"),
+        Point::keep(0x1329bbf, "e8 cc 45 00 00", "Province resets clear all icon pools first"),
+        Point::keep(0x1329cef, "49 8d 9e 48 08 00 00 be 3b 00 00 00 48 8b fb 66 90 4c 39 2b 74 08 48 8b cf e8 63 4a 00 00 48 83 c7 08 48 83 c3 08 48 83 ee 01 75 e5", "Release a reset province's icon holders in slot order"),
+        Point::keep(0x132e1d0, "48 8b 03 48 8b 0c f8 48 8b 01 ff 90 30 01 00 00 48 ff c7 48 3b fe 7c e8 48 8b 0b 48 89 4b 08", "Destroy pooled windows and rewind each pool"),
         Point::keep(0x132c2c5, "83 fb 3f 77 10 48 ba 03 00 32 06 00 00 00 80 48 0f a3 da 72 09 83 fb 46 74 04 32 d2 eb 02 b2 01 48 8b c1 49 b8 ff ff ff ff ff bf ff ff 49 23 c0 49 b8 00 00 00 00 00 40 00 00 49 0b c8 84 d2 48 0f 44 c8 48 89 0e", "Map modes setting fort marker bit 46"),
         Point::keep(0x133460c, "41 c6 85 9c 01 00 00 01", "Suppress the inactive siege label"),
         Point::keep(0x1334313, "41 c6 85 9c 01 00 00 00", "Allow the active siege label"),
         Point::keep(0x1333b97, "ff 90 60 03 00 00 48 8b f8 48 8b 08 48 8b 99 a0 00 00 00", "Unit morale sprite and frame setter"),
         Point::keep(0x1334346, "ff 90 60 03 00 00 48 8b 08 4c 8b 81 a0 00 00 00", "Siege progress sprite and frame setter"),
+        Point::keep(0x1334471, "80 bf c5 00 00 00 00 75 4d", "Replace the blockade sprite only when revealing the icon").uses(&[GuiElement::VISIBLE]),
+        Point::keep(0x13342a8, "80 bf c5 00 00 00 00 75 43", "Keep the visible siege sprite").uses(&[GuiElement::VISIBLE]),
+        Point::method(0x1d6a470, 0x20, 0xb70140, "Read the unit holder's previous hover priority"),
+        Point::method(0x1d6a030, 0x20, 0xe66b0, "Combat markers use projected depth even when selected"),
+        Point::method(0x1d6a5f0, 0x20, 0xf4d170, "Fort marker depth priority"),
+        Point::keep(0xf4d170, "c7 02 18 fc ff ff 48 8b c2 c3", "Fort holders return minus one thousand"),
+        Point::keep(0x1229b07, "c7 43 38 e8 03 00 00 48 83 c4 20 5b c3 c7 43 38 00 00 00 00", "Unit hover priority for the next placement"),
         Point::keep(0x1229ae0, "48 8b 90 30 01 00 00 48 85 d2", "Current GUI hit for unit map priority"),
         Point::keep(0x1229af5, "48 8b 41 30 48 83 c1 30 ff 90 58 01 00 00", "Test whether a unit map window contains the hit"),
         Point::keep(0x132e1a4,"48 8d 1d 55 a2 02 01 48 8d 2d 66 a5 02 01","map icon window pool range").uses(&[POOLS]),
@@ -174,10 +186,16 @@ struct Binding {
     action: Action,
     _receiver: PublishedReceiver,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Selection {
+    count: usize,
+    leader: Option<SelectedLeader>,
+}
+
 struct ActiveIconWindow {
     window: Window,
     hovered: bool,
-    selected: usize,
+    selected: Selection,
     size: Size,
     bindings: HashMap<DisplayedObjectId, Binding>,
     fields: Vec<Field>,
@@ -185,7 +203,56 @@ struct ActiveIconWindow {
 #[derive(Default)]
 struct Table {
     generation: u64,
+    sequence: Option<PublicationSeq>,
+    reset_serial: u64,
     windows: HashMap<IconKey, ActiveIconWindow>,
+}
+
+impl Table {
+    fn reset_markers(&mut self, m: &Memory, resets: &MarkerResets) -> Result<()> {
+        if resets.serial <= self.reset_serial {
+            return Ok(());
+        }
+        // 0x1329ba0 clears the pools even when the province has no icons.
+        // Skip redundant clears between empty provinces. Only the final
+        // province's released holders can be reused in the placement pass.
+        let mut expired = self
+            .windows
+            .keys()
+            .filter_map(|&key| {
+                if key.pool.0 == 11 {
+                    return None; // Route branches live outside the province holder array.
+                }
+                resets.since(key.province, self.reset_serial).map(|serial| (serial, key))
+            })
+            .collect::<Vec<_>>();
+        expired.sort_unstable_by_key(|&(serial, key)| (serial, holder_order(key)));
+        let mut cleared = 0;
+        let purge = || -> Result<()> {
+            if self.generation != GENERATION.load(Ordering::Acquire) {
+                return Err("map was reset".into());
+            }
+            CLEAR_POOLS.call(m, [])?;
+            Ok(())
+        };
+        for (serial, key) in expired {
+            if serial != cleared {
+                purge()?;
+                cleared = serial;
+            }
+            if self.generation != GENERATION.load(Ordering::Acquire) {
+                return Err("map was reset".into());
+            }
+            if let Some(active) = self.windows.remove(&key) {
+                retire(m, key, active)?;
+            }
+        }
+        if cleared != resets.serial {
+            purge()?;
+        }
+        self.reset_serial = resets.serial;
+        Ok(())
+    }
 }
 // Only the GUI thread touches native windows. A reset on another thread
 // can drop the values and revoke all action lifetimes without calling the game.
@@ -222,7 +289,7 @@ impl ActiveIconWindow {
         let mut size = 0u64;
         let output = m.call(m.vslot(window.0, 0x158)?, &[window.0, &raw mut size as usize])?;
         let size = Size { width: m.i32(output)?, height: m.i32(output + 4)? };
-        Ok(Self { window, hovered: false, selected: 0, size, bindings: HashMap::new(), fields: Vec::new() })
+        Ok(Self { window, hovered: false, selected: Selection::default(), size, bindings: HashMap::new(), fields: Vec::new() })
     }
     fn bind(&mut self, button: DisplayedObjectId, action: &Action) -> Result<()> {
         if self.bindings.get(&button).is_some_and(|b| b.action == *action) && drawing::actions::published(button).is_some() {
@@ -240,7 +307,7 @@ impl ActiveIconWindow {
         self.bindings.insert(button, Binding { action: action.clone(), _receiver: receiver });
         Ok(())
     }
-    fn fill(&mut self, m: &Memory, idler: usize, icon: &MapIcon, generation: u64, selected: usize) -> Result<()> {
+    fn fill(&mut self, m: &Memory, idler: usize, icon: &MapIcon, generation: u64, selected: Selection) -> Result<()> {
         if self.selected == selected && self.fields == icon.fields && self.bindings.keys().all(|button| drawing::actions::published(*button).is_some()) {
             return Ok(());
         }
@@ -310,7 +377,8 @@ impl ActiveIconWindow {
                     }
                 }
                 Field::Sprite(..) | Field::OwnGroup(..) => {
-                    let Sprite { name, frame } = field.sprite_frame(selected).unwrap();
+                    let Sprite { name, frame } = field.sprite_frame(selected.count).unwrap();
+                    let frame = if name == c"leader_stars" { selected.leader.map_or(frame, |l| l.stars) } else { frame };
                     let visible = |at| {
                         if matches!(icon.key.pool.0, 0 | 1)
                             && !matches!(
@@ -361,6 +429,10 @@ impl ActiveIconWindow {
                         pass.visible(b.0, tag.is_some())?;
                         if let Some(tag) = tag {
                             pass.country_shield(idler, b, *tag, true)?;
+                            if matches!(icon.key.pool.0, 0 | 1) {
+                                // The unit holder supplies the click target separately from the flag.
+                                pass.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
+                            }
                         }
                     } else if let Some(i) = pass.icon(w, name)? {
                         pass.visible(i.0, tag.is_some())?;
@@ -388,9 +460,14 @@ impl ActiveIconWindow {
                 }
                 Field::Image(name, key) => {
                     if let Some(i) = pass.icon(w, name)? {
-                        if *name != c"seige_icon" || !self.fields.contains(field) {
-                            panels::development::icons::sprite(&pass, i.0, key)?;
+                        if *name == c"seige_icon" {
+                            // Both branches of 0x13320a0 keep a visible template sprite.
+                            if m.u8(i.0 + GuiElement::VISIBLE)? != 0 {
+                                continue;
+                            }
+                            pass.scripted(i.0, true)?;
                         }
+                        panels::development::icons::sprite(&pass, i.0, key)?;
                     }
                 }
                 Field::TradeModifiers { center, images } => {
@@ -482,6 +559,14 @@ fn depth(pool: PoolId) -> (f32, f32) {
     }
 }
 
+fn priority(pool: PoolId, hovered: bool) -> i32 {
+    match pool.0 {
+        0 | 1 if hovered => 1000,
+        19 => -1000,
+        _ => 0,
+    }
+}
+
 // The province pass visits fort holders before unit slots. Releasing a
 // holder during this walk makes it available to the next province through
 // the native LIFO pool. Depth sorting happens only after all placements.
@@ -530,15 +615,17 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let map = if app == 0 { 0 } else { m.ptr(app + 0x360)? };
         let hovered = if map == 0 { 0 } else { m.u32(map + 0x2c)? };
         let army = selected.first().and_then(|id| icons.armies.get(id));
-        let enabled = forts_enabled(scene.map_mode, builder.as_ref().map(|b| b.tab));
+        let mode = drawing::minimap::effective_mode(m, idler, p.root(), scene.map_mode, &|| current.is_none_or(|l| !l.is_revoked()))?;
+        let enabled = forts_enabled(mode, builder.as_ref().map(|b| b.tab));
         extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), enabled)));
     }
     let generation = GENERATION.load(Ordering::Acquire);
     let mut old = std::mem::take(&mut *ACTIVE.lock().unwrap());
     if old.generation != generation {
-        old.windows.clear();
+        old = Table { generation, ..Default::default() };
     }
-    let mut next = Table { generation, ..Default::default() };
+    old.reset_markers(m, &icons.resets)?;
+    let mut next = Table { generation, sequence: Some(p.sequence()), reset_serial: old.reset_serial, ..Default::default() };
     let selected_province = interaction::selected_province();
     state().frames.begin(camera);
     let mut sizes = [None; 33];
@@ -562,7 +649,9 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             }
         }
         let (near, far) = depth(key.pool);
-        let Some(&province) = icons.geometry.get(key.province.get() as usize) else { continue };
+        let Some(mut province) = icons.geometry.get(key.province.get() as usize).copied() else { continue };
+        // Bit six allows one placement outside the usual province frustum.
+        province.forced &= old.sequence != next.sequence;
         let anchor = Anchor { point: icon.anchor.0, near, far, province: Some(province), route: icon.route };
         let size = sizes[pool].unwrap_or(Size { width: 0, height: 0 });
         let Some(projected) = camera.project(anchor, size) else { continue };
@@ -581,8 +670,10 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             },
         };
         sizes[pool] = Some(active.size);
-        let selected_count = icon.units.iter().filter(|id| selected.contains(id)).count();
-        let priority = if active.hovered || matches!(pool, 2 | 3) && selected_count != 0 { 1000 } else { 0 };
+        let selection = Selection {
+            count: icon.units.iter().filter(|id| selected.contains(id)).count(),
+            leader: icon.selected_leader.filter(|l| selected.contains(&l.unit)),
+        };
         let scale = match pool {
             12 => scaling::Scale::Trade { selected: selected_province == Some(key.province) },
             13 => scaling::Scale::Conversion,
@@ -593,7 +684,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             size: active.size,
             #[cfg(feature = "dev")]
             pool,
-            depth_override: adjusted_depth(priority, near, far),
+            depth_override: adjusted_depth(priority(key.pool, active.hovered), near, far),
             scale,
         };
         if placement.project(&camera).is_none() {
@@ -612,7 +703,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             }
             continue;
         }
-        if let Err(e) = active.fill(m, idler, icon, generation, selected_count) {
+        if let Err(e) = active.fill(m, idler, icon, generation, selection) {
             log_once!("drawing: could not fill map window {pool}: {e}");
             if generation == GENERATION.load(Ordering::Acquire) {
                 retire(m, key, active)?;
@@ -655,6 +746,39 @@ mod tests {
     use crate::drawing::publication::ProvinceId;
     use eu4_harmony_core_native::test_image::{Image, Object};
     use eu4_harmony_core_world::domain::builders::Tab;
+
+    #[test]
+    fn only_unit_hover_and_fixed_fort_priority_override_camera_depth() {
+        let sort_depth = |pool, hovered| {
+            let pool = PoolId(pool);
+            let (near, far) = depth(pool);
+            adjusted_depth(priority(pool, hovered), near, far)
+        };
+        for pool in 0..=1 {
+            assert_eq!(sort_depth(pool, false), None);
+            assert_eq!(sort_depth(pool, true), Some(0.));
+        }
+        for pool in 2..=3 {
+            assert_eq!(sort_depth(pool, true), None);
+        }
+        assert_eq!(sort_depth(19, false), Some(0.995));
+    }
+
+    #[test]
+    fn marker_resets_survive_skipped_publications_and_duplicate_provinces() {
+        let a = ProvinceId::new(1).unwrap();
+        let b = ProvinceId::new(2).unwrap();
+        let mut resets = MarkerResets::default();
+        resets.push(Some(a));
+        resets.push(Some(b));
+        assert_eq!(resets.since(a, 0), Some(1));
+        assert_eq!(resets.since(b, 1), Some(2));
+        resets.push(Some(a));
+        assert_eq!(resets.since(a, 0), Some(1));
+        assert_eq!(resets.since(a, 1), Some(3));
+        assert_eq!(resets.since(b, 2), None);
+        assert_eq!(resets.since(a, 3), None);
+    }
 
     #[test]
     fn builder_visibility_precedes_demand_resolution() {
@@ -750,7 +874,7 @@ mod tests {
         let mut active = ActiveIconWindow {
             window: Window(root.at()),
             hovered: false,
-            selected: 0,
+            selected: Selection::default(),
             size: Size { width: 30, height: 15 },
             bindings: HashMap::new(),
             fields: vec![],
@@ -758,7 +882,7 @@ mod tests {
         let mut icon = MapIcon::new(0, ProvinceId::new(1).unwrap(), MapPoint([0.; 3]));
         for (chance, writes) in [(None, 0), (Some(-28), 1), (None, 1), (Some(100), 2)] {
             icon.fields = vec![Field::SiegeProgress(chance)];
-            active.fill(m, 0, &icon, GENERATION.load(Ordering::Acquire), 0).unwrap();
+            active.fill(m, 0, &icon, GENERATION.load(Ordering::Acquire), Selection::default()).unwrap();
             assert_eq!(m.u8(label.at() + 8).unwrap(), u8::from(chance.is_some()));
             assert_eq!(m.u8(label.at() + 9).unwrap(), writes);
         }
@@ -771,6 +895,10 @@ mod tests {
     }
     #[test]
     fn dead_entries_are_skipped_and_the_live_window_returns_to_its_own_pool() {
+        static CLEARS: AtomicU64 = AtomicU64::new(0);
+        extern "C" fn purge() {
+            CLEARS.fetch_add(1, Ordering::Relaxed);
+        }
         let _lock = panels::test_publication_lock();
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
@@ -781,6 +909,7 @@ mod tests {
         let dead = Object::new(0x200).u8(GuiWindow::DEAD, 1);
         let list = Object::new(16).u64(0, live.at() as u64).u64(8, dead.at() as u64);
         image
+            .function(CLEAR_POOLS.rva(), purge as *const ())
             .u64(header, list.at() as u64)
             .u64(header + 8, (list.at() + 16) as u64)
             .u64(header + 16, (list.at() + 16) as u64)
@@ -798,8 +927,26 @@ mod tests {
         assert_eq!(window.0, live.at());
         assert_eq!(m.ptr(live.at() + GuiWindow::GUI + 8).unwrap(), 183);
         assert_eq!(m.ptr(pool(m, key.pool).unwrap() + 8).unwrap(), list.at());
-        let active = ActiveIconWindow { window, hovered: false, selected: 0, size: Size { width: 30, height: 15 }, bindings: HashMap::new(), fields: vec![] };
-        retire(m, key, active).unwrap();
+        let active = ActiveIconWindow {
+            window,
+            hovered: false,
+            selected: Selection::default(),
+            size: Size { width: 30, height: 15 },
+            bindings: HashMap::new(),
+            fields: vec![],
+        };
+        let mut table = Table { generation: GENERATION.load(Ordering::Acquire), ..Default::default() };
+        table.windows.insert(key, active);
+        let mut resets = MarkerResets::default();
+        resets.push(Some(ProvinceId::new(1).unwrap()));
+        table.reset_markers(m, &resets).unwrap();
+        assert!(table.windows.contains_key(&key));
+        assert_eq!(CLEARS.load(Ordering::Relaxed), 1);
+        resets.push(Some(key.province));
+        table.reset_markers(m, &resets).unwrap();
+        table.reset_markers(m, &resets).unwrap();
+        assert!(table.windows.is_empty());
+        assert_eq!(CLEARS.load(Ordering::Relaxed), 2);
         assert_eq!(m.ptr(pool(m, key.pool).unwrap() + 8).unwrap(), list.at() + 8);
         assert_eq!(acquire(m, key).unwrap(), window);
     }

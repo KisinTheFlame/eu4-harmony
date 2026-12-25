@@ -766,6 +766,8 @@ fn navigate(m: &Memory, idler: usize, lease: &panels::PublicationLease<'_>, acti
             };
             panels::close_conflicting_panels(m, idler)?;
             interaction::select_map_unit(lease.root(), unit.id);
+            // Outliner callback 0x12b5540 -> 0x129d0d2 uses idler slot
+            // +0x278 with the unit's location ID after selection.
             picking::center(m, idler, unit.province)
         }
         AlertAction::Window(slot) => match slot.index() {
