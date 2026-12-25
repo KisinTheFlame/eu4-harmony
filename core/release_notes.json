@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.5.1",
+      "languages": {
+        "english": {
+          "summary": "Further reduced Windows Defender and antivirus false-positive alerts on the crash-dump helper.",
+          "highlights": [
+            {
+              "title": "Further reduced antivirus false positives",
+              "detail": "Updated the crash-dump helper so Windows Defender and other antivirus programs are far less likely to flag it as a false positive, and kept it unchanged across routine Harmony updates."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Réduction supplémentaire des faux positifs de Windows Defender et des antivirus sur le module de rapport de plantage.",
+          "highlights": [
+            {
+              "title": "Moins de faux positifs antivirus",
+              "detail": "Le module de rapport de plantage a été ajusté afin de réduire fortement les fausses alertes de Windows Defender et d'autres antivirus, tout en restant inchangé lors des mises à jour courantes."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Weitere Verringerung von Fehlalarmen durch Windows Defender und andere Antivirusprogramme beim Absturzbericht-Modul.",
+          "highlights": [
+            {
+              "title": "Weniger Antivirus-Fehlalarme",
+              "detail": "Das Absturzbericht-Modul wurde angepasst, damit Windows Defender und andere Antivirusprogramme es deutlich seltener fälschlich melden, und bleibt bei regulären Updates unverändert."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Reducción adicional de falsos positivos de Windows Defender y otros antivirus en el componente de informes de cierres.",
+          "highlights": [
+            {
+              "title": "Menos falsos positivos de antivirus",
+              "detail": "Se ajustó el componente de informes de cierres para reducir notablemente las alertas falsas de Windows Defender y otros antivirus, manteniéndolo sin cambios en actualizaciones habituales."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "进一步减少崩溃记录组件触发 Windows Defender 等杀毒软件误报的情况。",
+          "highlights": [
+            {
+              "title": "进一步减少杀毒软件误报",
+              "detail": "优化了崩溃记录组件，大幅降低 Windows Defender 等杀毒软件将其误报为风险文件的概率，后续常规更新也不再重复替换它。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "進一步減少當機記錄元件觸發 Windows Defender 等防毒軟體誤報的情況。",
+          "highlights": [
+            {
+              "title": "進一步減少防毒軟體誤報",
+              "detail": "最佳化了當機記錄元件，大幅降低 Windows Defender 等防毒軟體將其誤報為風險檔案的機率，後續常規更新也不再重複替換它。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "クラッシュ記録モジュールに対する Windows Defender などの誤検知をさらに低減しました。",
+          "highlights": [
+            {
+              "title": "ウイルス対策ソフトの誤検知をさらに低減",
+              "detail": "クラッシュ記録モジュールを調整し、Windows Defender などのウイルス対策ソフトに誤検知されにくくするとともに、通常の更新ではファイルが変わらないようにしました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "충돌 기록 모듈에 대한 Windows Defender 등 백신 오탐을 추가로 줄였습니다.",
+          "highlights": [
+            {
+              "title": "백신 오탐 추가 감소",
+              "detail": "충돌 기록 모듈을 개선해 Windows Defender 등 백신 프로그램의 오탐 가능성을 크게 낮추었으며, 일반 업데이트에서는 변경되지 않도록 유지했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.5.0",
       "languages": {
         "english": {

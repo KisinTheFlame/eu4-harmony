@@ -2,6 +2,12 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.5.1
+
+**New features & improvements**
+
+- **Further reduced antivirus false positives**: Updated the crash-dump helper so Windows Defender and other antivirus programs are far less likely to flag it as a false positive, and kept it unchanged across routine Harmony updates.
+
 ## 1.5.0
 
 **New features & improvements**
