@@ -58,6 +58,13 @@ const TEMPLATES: [&[u8]; 33] = [
 ];
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x132c2c5, "83 fb 3f 77 10 48 ba 03 00 32 06 00 00 00 80 48 0f a3 da 72 09 83 fb 46 74 04 32 d2 eb 02 b2 01 48 8b c1 49 b8 ff ff ff ff ff bf ff ff 49 23 c0 49 b8 00 00 00 00 00 40 00 00 49 0b c8 84 d2 48 0f 44 c8 48 89 0e", "Map modes setting fort marker bit 46"),
+        Point::keep(0x133460c, "41 c6 85 9c 01 00 00 01", "Suppress the inactive siege label"),
+        Point::keep(0x1334313, "41 c6 85 9c 01 00 00 00", "Allow the active siege label"),
+        Point::keep(0x1333b97, "ff 90 60 03 00 00 48 8b f8 48 8b 08 48 8b 99 a0 00 00 00", "Unit morale sprite and frame setter"),
+        Point::keep(0x1334346, "ff 90 60 03 00 00 48 8b 08 4c 8b 81 a0 00 00 00", "Siege progress sprite and frame setter"),
+        Point::keep(0x1229ae0, "48 8b 90 30 01 00 00 48 85 d2", "Current GUI hit for unit map priority"),
+        Point::keep(0x1229af5, "48 8b 41 30 48 83 c1 30 ff 90 58 01 00 00", "Test whether a unit map window contains the hit"),
         Point::keep(0x132e1a4,"48 8d 1d 55 a2 02 01 48 8d 2d 66 a5 02 01","map icon window pool range").uses(&[POOLS]),
         Point::keep(0x132e4c8,"48 8b 0d 21 b0 01 01 48 8b d3 48 8b 01 ff 50 48 48 8b f8 48 8b 4f 30 48 8b 94 24 d0 00 00 00 4c 8b 81 18 01 00 00 48 8d 4f 30 41 ff d0 48 8b 57 30 48 8d 4f 30 4c 8b 82 c8 01 00 00 41 8b d6 41 ff d0 48 8b 47 30 48 8d 4f 30 ff 90 88 00 00 00 48 8b 47 30 48 8d 4f 30 33 d2 ff 90 68 01 00 00 48 8b cf e8 c0 fd 21 00","initialize a pooled map window"),
         Point::keep(0x132e13e,"ff 90 c0 02 00 00 48 8b 03 48 8b cb ff 50 48 48 8b 54 2e 08 48 3b 54 2e 10 74 0a 48 89 1a 48 83 47 08 08 eb 15 4c 8d 44 24 40 48 8b cf e8 b0 e0 d9 fe eb 06 ff 90 30 01 00 00","return a window or destroy it"),
@@ -169,6 +176,8 @@ struct Binding {
 }
 struct ActiveIconWindow {
     window: Window,
+    hovered: bool,
+    selected: usize,
     size: Size,
     bindings: HashMap<DisplayedObjectId, Binding>,
     fields: Vec<Field>,
@@ -198,7 +207,9 @@ pub(super) fn clear() {
         return;
     }
     let _pass = MarkerPass::enter();
-    for (key, a) in old.windows {
+    let mut windows = old.windows.into_iter().collect::<Vec<_>>();
+    windows.sort_unstable_by_key(|(key, _)| holder_order(*key));
+    for (key, a) in windows {
         if let Err(e) = retire(&m, key, a) {
             log_once!("drawing: could not return icon window: {e}");
         }
@@ -211,7 +222,7 @@ impl ActiveIconWindow {
         let mut size = 0u64;
         let output = m.call(m.vslot(window.0, 0x158)?, &[window.0, &raw mut size as usize])?;
         let size = Size { width: m.i32(output)?, height: m.i32(output + 4)? };
-        Ok(Self { window, size, bindings: HashMap::new(), fields: Vec::new() })
+        Ok(Self { window, hovered: false, selected: 0, size, bindings: HashMap::new(), fields: Vec::new() })
     }
     fn bind(&mut self, button: DisplayedObjectId, action: &Action) -> Result<()> {
         if self.bindings.get(&button).is_some_and(|b| b.action == *action) && drawing::actions::published(button).is_some() {
@@ -229,8 +240,8 @@ impl ActiveIconWindow {
         self.bindings.insert(button, Binding { action: action.clone(), _receiver: receiver });
         Ok(())
     }
-    fn fill(&mut self, m: &Memory, idler: usize, icon: &MapIcon, generation: u64) -> Result<()> {
-        if self.fields == icon.fields && self.bindings.keys().all(|button| drawing::actions::published(*button).is_some()) {
+    fn fill(&mut self, m: &Memory, idler: usize, icon: &MapIcon, generation: u64, selected: usize) -> Result<()> {
+        if self.selected == selected && self.fields == icon.fields && self.bindings.keys().all(|button| drawing::actions::published(*button).is_some()) {
             return Ok(());
         }
         let root = self.window.0;
@@ -288,24 +299,60 @@ impl ActiveIconWindow {
                         pass.text(label, text)?;
                     }
                 }
-                Field::Sprite(name, frame) => {
+                Field::SiegeProgress(chance) => {
+                    if let Some(label) = pass.label(w, c"siege_progress")? {
+                        // Hiding must preserve the template text or the last
+                        // value written by a previous occupant of the pool.
+                        pass.scripted(label.0, chance.is_some())?;
+                        if let Some(n) = chance {
+                            pass.text(label, format!("{n}%").as_bytes())?;
+                        }
+                    }
+                }
+                Field::Sprite(..) | Field::OwnGroup(..) => {
+                    let Sprite { name, frame } = field.sprite_frame(selected).unwrap();
+                    let visible = |at| {
+                        if matches!(icon.key.pool.0, 0 | 1)
+                            && !matches!(
+                                name.to_bytes(),
+                                b"unit_panel_relation" | b"unit_progressframe" | b"relocation_icon" | b"unit_low_morale_icon" | b"leader_stars"
+                            )
+                        {
+                            pass.scripted(at, frame.is_some())
+                        } else {
+                            pass.visible(at, frame.is_some())
+                        }
+                    };
                     if let Some(i) = pass.icon(w, name)? {
-                        pass.visible(i.0, frame.is_some())?;
+                        visible(i.0)?;
                         if let Some(f) = frame.filter(|f| *f > 0) {
                             pass.frame(FrameTarget::Icon(i), f)?;
                         }
                     } else if let Some(b) = pass.button(w, name)? {
-                        pass.visible(b.0, frame.is_some())?;
+                        visible(b.0)?;
                         if let Some(f) = frame.filter(|f| *f > 0) {
                             pass.button_frame(b, f)?;
                         }
                     }
                 }
-                Field::Progress(name, value) => {
+                Field::Progress(name, value) | Field::BarFrame(name, value) => {
                     if let Some(i) = pass.icon(w, name)? {
-                        pass.visible(i.0, value.is_some())?;
+                        if *name == c"siege_progress_bar" {
+                            pass.scripted(i.0, value.is_some())?;
+                        } else {
+                            pass.visible(i.0, value.is_some())?;
+                        }
                         if let Some(n) = *value {
-                            pass.set(i.0, 0xa8, &[i.0, n.clamp(0, 100) as usize])?;
+                            // Morale and land sieges set the sprite directly.
+                            // Blockades use the control's frame setter.
+                            if matches!(field, Field::BarFrame(..)) {
+                                let sprite = pass.call(i.0, 0x360, &[i.0])?;
+                                if sprite != 0 {
+                                    pass.set(sprite, 0xa0, &[sprite, n as usize])?;
+                                }
+                            } else {
+                                pass.set(i.0, 0xa8, &[i.0, n.clamp(0, 100) as usize])?;
+                            }
                         }
                     }
                 }
@@ -341,7 +388,9 @@ impl ActiveIconWindow {
                 }
                 Field::Image(name, key) => {
                     if let Some(i) = pass.icon(w, name)? {
-                        panels::development::icons::sprite(&pass, i.0, key)?;
+                        if *name != c"seige_icon" || !self.fields.contains(field) {
+                            panels::development::icons::sprite(&pass, i.0, key)?;
+                        }
                     }
                 }
                 Field::TradeModifiers { center, images } => {
@@ -375,6 +424,7 @@ impl ActiveIconWindow {
             }
         }
         self.bindings.retain(|k, _| keep.contains(k));
+        self.selected = selected;
         self.fields.clone_from(&icon.fields);
         pass.check()
     }
@@ -390,9 +440,14 @@ fn accepts(icon: &MapIcon, open: bool, tab: Option<eu4_harmony_core_world::domai
     }
 }
 
-fn fort_icon(fort: &Fort, selected: Option<&ArmyPosition>, hovered: bool) -> Option<MapIcon> {
+fn forts_enabled(mode: i32, tab: Option<eu4_harmony_core_world::domain::builders::Tab>) -> bool {
+    use eu4_harmony_core_world::domain::builders::Tab;
+    matches!(mode, 0 | 1 | 17 | 20 | 21 | 25 | 26 | 63 | 70) || matches!(tab, Some(Tab::Land | Tab::Navy | Tab::Buildings))
+}
+
+fn fort_icon(fort: &Fort, selected: Option<&ArmyPosition>, hovered: bool, enabled: bool) -> Option<MapIcon> {
     let previous = selected.and_then(|army| army.return_province) == Some(fort.province);
-    if !(fort.visible || previous || (selected.is_some() && fort.with_army)) {
+    if !(fort.allied || previous || enabled && (fort.visible || selected.is_some() && fort.with_army)) {
         return None;
     }
     let frame = if !fort.in_range {
@@ -427,9 +482,34 @@ fn depth(pool: PoolId) -> (f32, f32) {
     }
 }
 
+// The province pass visits fort holders before unit slots. Releasing a
+// holder during this walk makes it available to the next province through
+// the native LIFO pool. Depth sorting happens only after all placements.
+fn holder_order(key: IconKey) -> (u32, u8, usize, u8) {
+    let pool = key.pool.0;
+    let phase = match pool {
+        11 => return (0, 0, key.index, pool),
+        0..=3 => 2,
+        19 => 0,
+        _ => 1,
+    };
+    (key.province.get(), phase, key.index, pool)
+}
+
+fn contains_hit(m: &Memory, window: Window) -> Result<bool> {
+    let manager = m.ptr(m.at(globals::MANAGER))?;
+    if manager == 0 {
+        return Ok(false);
+    }
+    let hit = m.ptr(manager + 0x130)?;
+    let gui = window.0 + GuiWindow::GUI;
+    Ok(hit != 0 && m.call(m.vslot(gui, 0x158)?, &[gui, hit])? as u8 != 0)
+}
+
 pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publication) -> Result<Snapshot> {
     let _scope = MarkerPass::enter();
-    let icons = &p.scene.as_ref().ok_or("missing map icons")?.icons;
+    let scene = p.scene.as_ref().ok_or("missing map icons")?;
+    let icons = &scene.icons;
     let camera = Camera::read(m, idler)?;
     let lease = drawing::WORLD_EXECUTOR.acquire();
     use panels::builders::MapBuilder;
@@ -450,7 +530,8 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let map = if app == 0 { 0 } else { m.ptr(app + 0x360)? };
         let hovered = if map == 0 { 0 } else { m.u32(map + 0x2c)? };
         let army = selected.first().and_then(|id| icons.armies.get(id));
-        extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get())));
+        let enabled = forts_enabled(scene.map_mode, builder.as_ref().map(|b| b.tab));
+        extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), enabled)));
     }
     let generation = GENERATION.load(Ordering::Acquire);
     let mut old = std::mem::take(&mut *ACTIVE.lock().unwrap());
@@ -461,7 +542,12 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
     let selected_province = interaction::selected_province();
     state().frames.begin(camera);
     let mut sizes = [None; 33];
-    for icon in icons.items.iter().chain(&extra) {
+    let mut pending = icons.items.iter().chain(&extra).collect::<Vec<_>>();
+    pending.sort_by_key(|icon| holder_order(icon.key));
+    let mut previous = old.windows.keys().copied().collect::<Vec<_>>();
+    previous.sort_unstable_by_key(|&key| holder_order(key));
+    let mut previous = previous.into_iter().peekable();
+    for icon in pending {
         let key = icon.key;
         let pool = key.pool.0 as usize;
         if !accepts(icon, open, builder.as_ref().map(|b| b.tab)) {
@@ -470,12 +556,18 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         if generation != GENERATION.load(Ordering::Acquire) {
             return Err("map was reset".into());
         }
+        while let Some(expired) = previous.next_if(|&old| holder_order(old) < holder_order(key)) {
+            if let Some(active) = old.windows.remove(&expired) {
+                retire(m, expired, active)?;
+            }
+        }
         let (near, far) = depth(key.pool);
         let Some(&province) = icons.geometry.get(key.province.get() as usize) else { continue };
         let anchor = Anchor { point: icon.anchor.0, near, far, province: Some(province), route: icon.route };
         let size = sizes[pool].unwrap_or(Size { width: 0, height: 0 });
         let Some(projected) = camera.project(anchor, size) else { continue };
-        if sizes[pool].is_some() && !projected.position.intersects(size, camera.viewport) {
+        let keep_offscreen = matches!(pool, 0 | 1 | 19);
+        if !keep_offscreen && sizes[pool].is_some() && !projected.position.intersects(size, camera.viewport) {
             continue;
         }
         let mut active = match old.windows.remove(&key).filter(|a| live(m, a.window.0)) {
@@ -489,7 +581,8 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             },
         };
         sizes[pool] = Some(active.size);
-        let priority = if icon.units.iter().any(|id| selected.contains(id)) { 1000 } else { 0 };
+        let selected_count = icon.units.iter().filter(|id| selected.contains(id)).count();
+        let priority = if active.hovered || matches!(pool, 2 | 3) && selected_count != 0 { 1000 } else { 0 };
         let scale = match pool {
             12 => scaling::Scale::Trade { selected: selected_province == Some(key.province) },
             13 => scaling::Scale::Conversion,
@@ -504,24 +597,39 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             scale,
         };
         if placement.project(&camera).is_none() {
-            retire(m, key, active)?;
+            if keep_offscreen {
+                // A rectangle miss hides the holder but keeps its registration.
+                // No controls are rebound until the next successful placement.
+                active.hovered = false;
+                active.bindings.clear();
+                active.fields.clear();
+                if m.u8(active.window.0 + GuiWindow::OPEN)? != 0 {
+                    m.call(m.vslot(active.window.0, GuiWindow::HIDE_ROOT)?, &[active.window.0])?;
+                }
+                next.windows.insert(key, active);
+            } else {
+                retire(m, key, active)?;
+            }
             continue;
         }
-        if let Err(e) = active.fill(m, idler, icon, generation) {
+        if let Err(e) = active.fill(m, idler, icon, generation, selected_count) {
             log_once!("drawing: could not fill map window {pool}: {e}");
             if generation == GENERATION.load(Ordering::Acquire) {
                 retire(m, key, active)?;
             }
             continue;
         }
+        active.hovered = matches!(pool, 0 | 1) && contains_hit(m, active.window)?;
         state().frames.building.insert(active.window, placement);
         next.windows.insert(key, active);
     }
-    for (key, active) in old.windows {
+    for key in previous {
         if generation != GENERATION.load(Ordering::Acquire) {
             return Err("scene retired".into());
         }
-        retire(m, key, active)?;
+        if let Some(active) = old.windows.remove(&key) {
+            retire(m, key, active)?;
+        }
     }
     if generation != GENERATION.load(Ordering::Acquire) {
         return Err("scene retired".into());
@@ -565,12 +673,30 @@ mod tests {
     }
 
     #[test]
+    fn fort_mode_mask_and_builder_override_match_the_marker_update() {
+        let enabled = (0..=84).filter(|&mode| forts_enabled(mode, None)).collect::<Vec<_>>();
+        assert_eq!(enabled, [0, 1, 17, 20, 21, 25, 26, 63, 70]);
+        for tab in Tab::ALL {
+            assert_eq!(forts_enabled(48, Some(tab)), matches!(tab, Tab::Land | Tab::Navy | Tab::Buildings));
+        }
+    }
+
+    #[test]
+    fn holder_walk_precedes_depth_sort_and_orders_slots_across_pools() {
+        let key = |province, pool, index| IconKey { province: ProvinceId::new(province).unwrap(), pool: PoolId(pool), index };
+        let mut keys = [key(2, 19, 0), key(1, 0, 19), key(1, 1, 1), key(1, 19, 0)];
+        keys.sort_by_key(|&k| holder_order(k));
+        assert_eq!(keys, [key(1, 19, 0), key(1, 1, 1), key(1, 0, 19), key(2, 19, 0)]);
+    }
+
+    #[test]
     fn army_selection_and_hover_change_forts_in_the_same_publication() {
         let id = ProvinceId::new(1).unwrap();
         let fort = Fort {
             province: id,
             anchor: MapPoint([0.; 3]),
             visible: false,
+            allied: false,
             with_army: true,
             base: 1,
             in_range: true,
@@ -579,20 +705,63 @@ mod tests {
             origin: true,
         };
         let army = ArmyPosition { return_province: Some(id) };
-        assert!(fort_icon(&fort, None, true).is_none());
-        let previous = fort_icon(&fort, Some(&army), false).unwrap();
+        assert!(fort_icon(&fort, None, true, true).is_none());
+        let previous = fort_icon(&fort, Some(&army), false, false).unwrap();
         assert_eq!(previous.fields[0], Field::Sprite(c"fort_icon", Some(5)));
         assert_eq!(previous.fields[1], Field::Sprite(c"prev_no_zoc_icon", Some(0)));
-        let hovered = fort_icon(&fort, Some(&army), true).unwrap();
+        let hovered = fort_icon(&fort, Some(&army), true, true).unwrap();
         assert_eq!(hovered.fields[0], Field::Sprite(c"fort_icon", Some(8)));
         let other = ArmyPosition { return_province: None };
-        let adjacent = fort_icon(&Fort { origin: false, ..fort }, Some(&other), true).unwrap();
+        assert!(fort_icon(&fort, Some(&other), false, false).is_none());
+        let adjacent = fort_icon(&Fort { origin: false, ..fort }, Some(&other), true, true).unwrap();
         assert_eq!(adjacent.fields[0], Field::Sprite(c"fort_icon", Some(7)));
         assert_eq!(adjacent.fields[1], Field::Sprite(c"prev_no_zoc_icon", None));
     }
 
     extern "C" fn noop(_: usize) -> usize {
         0
+    }
+    #[test]
+    fn hidden_siege_labels_preserve_both_template_and_reused_text() {
+        use eu4_harmony_core_native::objects::gui::{functions, GuiElement};
+        extern "C" fn find(window: usize, _: usize) -> usize {
+            unsafe { *((window + 8) as *const usize) }
+        }
+        extern "C" fn show(label: usize) {
+            unsafe { *((label + 8) as *mut u8) = 1 }
+        }
+        extern "C" fn hide(label: usize) {
+            unsafe { *((label + 8) as *mut u8) = 0 }
+        }
+        extern "C" fn write(label: usize, _: usize, _: usize) {
+            unsafe { *((label + 9) as *mut u8) += 1 }
+        }
+        let _lock = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .u64(classes::WINDOW + GuiWindow::FIND_TEXT, find as *const () as u64)
+            .u64(classes::TEXT_BOX + GuiElement::SHOW, show as *const () as u64)
+            .u64(classes::TEXT_BOX + GuiElement::HIDE, hide as *const () as u64)
+            .function(functions::TEXT_SET.rva(), write as *const ());
+        let label = Object::new(0x200).u64(0, m.at(classes::TEXT_BOX) as u64).u8(8, 1);
+        let root = Object::new(0x200).u64(0, m.at(classes::WINDOW) as u64).u64(8, label.at() as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        let mut active = ActiveIconWindow {
+            window: Window(root.at()),
+            hovered: false,
+            selected: 0,
+            size: Size { width: 30, height: 15 },
+            bindings: HashMap::new(),
+            fields: vec![],
+        };
+        let mut icon = MapIcon::new(0, ProvinceId::new(1).unwrap(), MapPoint([0.; 3]));
+        for (chance, writes) in [(None, 0), (Some(-28), 1), (None, 1), (Some(100), 2)] {
+            icon.fields = vec![Field::SiegeProgress(chance)];
+            active.fill(m, 0, &icon, GENERATION.load(Ordering::Acquire), 0).unwrap();
+            assert_eq!(m.u8(label.at() + 8).unwrap(), u8::from(chance.is_some()));
+            assert_eq!(m.u8(label.at() + 9).unwrap(), writes);
+        }
     }
     extern "C" fn record(gui: usize, id: usize) -> usize {
         unsafe {
@@ -629,7 +798,7 @@ mod tests {
         assert_eq!(window.0, live.at());
         assert_eq!(m.ptr(live.at() + GuiWindow::GUI + 8).unwrap(), 183);
         assert_eq!(m.ptr(pool(m, key.pool).unwrap() + 8).unwrap(), list.at());
-        let active = ActiveIconWindow { window, size: Size { width: 30, height: 15 }, bindings: HashMap::new(), fields: vec![] };
+        let active = ActiveIconWindow { window, hovered: false, selected: 0, size: Size { width: 30, height: 15 }, bindings: HashMap::new(), fields: vec![] };
         retire(m, key, active).unwrap();
         assert_eq!(m.ptr(pool(m, key.pool).unwrap() + 8).unwrap(), list.at() + 8);
         assert_eq!(acquire(m, key).unwrap(), window);

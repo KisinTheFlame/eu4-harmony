@@ -31,11 +31,16 @@ struct Candidate {
 }
 #[derive(Default)]
 struct Stack {
-    members: Vec<game::domain::MapUnitId>,
     winner: Option<Candidate>,
     strengths: [i32; 4],
 }
 impl Stack {
+    fn group(&self, representative: Candidate) -> map_icons::UnitGroup {
+        // The model uses all four totals. The label takes only the
+        // representative's priority bucket, even in a mixed fleet.
+        map_icons::UnitGroup { army: representative.army, strength: self.strengths[representative.priority] }
+    }
+
     fn add(&mut self, c: Candidate, strength: i32) {
         self.strengths[c.priority] = self.strengths[c.priority].wrapping_add(strength);
         if let Some(old) = &mut self.winner {
@@ -194,8 +199,8 @@ pub(super) fn select(
             }
             strength
         };
-        if let Some(id) = game::commands::movement::identity(m, Unit::from_addr(u).ok_or("missing unit")?).map_err(|e| format!("{e:?}"))? {
-            if own && army {
+        if own && army {
+            if let Some(id) = game::commands::movement::identity(m, Unit::from_addr(u).ok_or("missing unit")?).map_err(|e| format!("{e:?}"))? {
                 let previous = m.ptr(u + 0xf8)?;
                 let location = m.ptr(u + Unit::LOCATION)?;
                 let back = if previous != 0 && location != 0 && functions::PROVINCE_FORT_ZOC.call(m, [location, owner.0 as usize])? != 0 {
@@ -205,7 +210,6 @@ pub(super) fn select(
                 };
                 icons.armies.insert(id, crate::drawing::icons::values::ArmyPosition { return_province: back });
             }
-            stack.members.push(id);
         }
         stack.add(Candidate { unit: u, priority, own, army, moving: moving(m, place)?, progress: float(m, place + 0x30)? }, strength);
     }
@@ -246,7 +250,7 @@ pub(super) fn select(
             fallback_anim,
             strengths: stack.strengths,
         });
-        let group = map_icons::UnitGroup { army: c.army, progress: c.progress, moving: c.moving, members: stack.members };
+        let group = stack.group(c);
         if let Some(icon) = map_icons::unit(src, p, u, result.last().unwrap(), group)? {
             icons.items.push(icon);
         }
@@ -255,6 +259,15 @@ pub(super) fn select(
 }
 fn moving(m: &Memory, place: usize) -> Result<bool> {
     Ok(m.ptr(place + 16)?.saturating_sub(m.ptr(place + 8)?) >= 20)
+}
+
+#[test]
+fn mixed_fleet_keeps_foreign_ships_out_of_the_player_label() {
+    let mut stack = Stack::default();
+    stack.add(Candidate { unit: 1, ..Default::default() }, 13000);
+    stack.add(Candidate { unit: 2, priority: 2, own: true, ..Default::default() }, 1000);
+    assert_eq!(stack.group(stack.winner.unwrap()).strength, 1000);
+    assert_eq!(stack.strengths, [13000, 0, 1000, 0]);
 }
 
 #[test]

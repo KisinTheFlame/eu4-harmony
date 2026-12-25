@@ -48,6 +48,7 @@ pub struct Fort {
     pub anchor: MapPoint,
     pub visible: bool,
     pub with_army: bool,
+    pub allied: bool,
     pub base: i32,
     pub in_range: bool,
     pub own_control: bool,
@@ -64,13 +65,29 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Field {
     Text(&'static CStr, Vec<u8>),
+    SiegeProgress(Option<i32>),
+    OwnGroup(&'static CStr, usize),
     Sprite(&'static CStr, Option<i32>),
     Progress(&'static CStr, Option<i32>),
+    BarFrame(&'static CStr, Option<i32>),
     Shield(&'static CStr, Option<Tag>),
     Button(&'static CStr, Option<Action>),
     Image(&'static CStr, Vec<u8>),
     Wind(i32),
     TradeModifiers { center: Option<Vec<u8>>, images: Vec<Vec<u8>> },
+}
+pub struct Sprite {
+    pub name: &'static CStr,
+    pub frame: Option<i32>,
+}
+impl Field {
+    pub fn sprite_frame(&self, selected: usize) -> Option<Sprite> {
+        match self {
+            Self::OwnGroup(name, ordinal) => Some(Sprite { name, frame: Some(if *ordinal < selected { 5 } else { 1 }) }),
+            Self::Sprite(name, frame) => Some(Sprite { name, frame: *frame }),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, PartialEq)]
 pub struct MapIcon {
@@ -78,12 +95,12 @@ pub struct MapIcon {
     pub anchor: MapPoint,
     pub route: Option<routes::Bounds>,
     pub tab: Option<Tab>,
-    pub fields: Vec<Field>,
     pub units: Vec<MapUnitId>,
+    pub fields: Vec<Field>,
 }
 impl MapIcon {
     pub fn new(pool: u8, province: ProvinceId, anchor: MapPoint) -> Self {
-        Self { key: IconKey { pool: PoolId(pool), province, index: 0 }, anchor, route: None, tab: None, fields: vec![], units: vec![] }
+        Self { key: IconKey { pool: PoolId(pool), province, index: 0 }, anchor, route: None, tab: None, units: vec![], fields: vec![] }
     }
     pub fn text(&mut self, name: &'static CStr, text: impl AsRef<[u8]>) {
         self.fields.push(Field::Text(name, text.as_ref().to_vec()));

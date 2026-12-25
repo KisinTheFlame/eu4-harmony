@@ -73,7 +73,7 @@ pub(super) struct PublishedScene {
     pub(in crate::drawing) icons: super::icons::values::PublishedMapIcons,
     in_game_world: bool,
     rnw_generating: bool,
-    map_mode: i32,
+    pub(in crate::drawing) map_mode: i32,
     speed: GameSpeedStep,
     trade_nodes_enabled: bool,
     papal_smoke_province: Option<ProvinceId>,

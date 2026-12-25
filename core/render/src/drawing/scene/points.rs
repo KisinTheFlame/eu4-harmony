@@ -69,7 +69,8 @@ pub(super) const COIN_Z: usize = 0x1d76ca8;
 pub(super) const TEXT_CLASS: usize = 0x1d99da8;
 use eu4_harmony_core_native::points::Point;
 pub(in crate::drawing) fn points() -> Vec<Point> {
-    vec![
+    let mut points = super::map_icons::badges::points();
+    points.extend([
         Point::keep(0x1332327, "41 0f b6 84 24 03 02 00 00", "retreat state"),
         Point::keep(0x1332337, "41 0f b6 84 24 04 02 00 00", "shattered retreat"),
         Point::keep(0x1332352, "41 0f b6 84 24 01 02 00 00", "forced march"),
@@ -362,5 +363,6 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
         Point::method(TEXT_CLASS, 0, 0x15ab7a0, "Destroy floating text"),
         Point::method(TEXT_CLASS, 8, 0x15a1eb0, "Test floating text visibility"),
         Point::method(TEXT_CLASS, 0x78, 0x15abc40, "Submit floating text"),
-    ]
+    ]);
+    points
 }

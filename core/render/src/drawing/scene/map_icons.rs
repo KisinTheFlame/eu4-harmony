@@ -5,15 +5,15 @@ use crate::drawing::icons::values::*;
 use capture::Source;
 use eu4_harmony_core_native::objects::{Battle, Leader, Regiment};
 use game::domain::{self, alerts::TradeNodeId, builders::Tab, foreign::trade as t, DomainCommand};
+pub(super) mod badges;
 
-fn strength(n: i32, army: bool) -> String {
+fn strength(n: i32, army: bool, full: bool) -> String {
     if !army {
         return (n / 1000).to_string();
     }
     match n {
-        0..=999 => n.to_string(),
-        1000..=99999 if n % 1000 != 0 => format!("{}.{}k", n / 1000, n / 100 % 10),
-        1_000_000.. => format!("{}.{}M", n / 1_000_000, n / 100_000 % 10),
+        1_000_000.. => format!("{}.{}m", n / 1_000_000, n / 100_000 % 10),
+        ..=99999 if !full => format!("{}.{}k", n / 1000, n / 100 % 10),
         _ => format!("{}k", n / 1000),
     }
 }
@@ -91,7 +91,12 @@ fn combat(src: &Source, battle: Battle, id: ProvinceId, army: bool) -> Result<Ma
                 total = total.saturating_add(if army { m.i32(r.addr() + Regiment::STRENGTH)? } else { 1000 });
             }
         }
-        icon.text([c"attacker_unit_strength", c"defender_unit_strength"][i], strength(total, army));
+        let label = match total {
+            0..=999 if army => total.to_string(),
+            1_000_000.. if army => format!("{}.{}M", total / 1_000_000, total / 100_000 % 10),
+            _ => strength(total, army, total % 1000 == 0),
+        };
+        icon.text([c"attacker_unit_strength", c"defender_unit_strength"][i], label);
         icon.bar([c"attackar_panel_moral_bar", c"defender_panel_moral_bar"][i], Some(info.morale));
         icon.shield([c"attackar_shield", c"defender_shield"][i], Some(info.owner));
         icon.sprite([c"unit_attacker_panel_relation", c"unit_defender_panel_relation"][i], Some(frame));
@@ -104,12 +109,10 @@ fn combat(src: &Source, battle: Battle, id: ProvinceId, army: bool) -> Result<Ma
 
 pub(super) struct UnitGroup {
     pub army: bool,
-    pub progress: f32,
-    pub moving: bool,
-    pub members: Vec<game::domain::MapUnitId>,
+    pub strength: i32,
 }
 pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, group: UnitGroup) -> Result<Option<MapIcon>> {
-    let UnitGroup { army, progress, moving, members } = group;
+    let UnitGroup { army, strength: total } = group;
     let m = src.m;
     let id = ProvinceId::new(m.u32(p + 0x20)?).ok_or("invalid unit province")?;
     let unit = Unit::from_addr(u).ok_or("missing unit")?;
@@ -120,27 +123,13 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
     icon.key.index = slot.slot as usize;
     let key = game::commands::movement::identity(m, unit).map_err(|e| format!("{e:?}"))?;
     let action = key.map_or(Action::Province(id), Action::Unit);
-    let morale = domain::units::map_morale(m, unit).map_err(|e| format!("{e:?}"))?;
-    let total = slot.strengths.iter().copied().fold(0i32, i32::saturating_add);
-    let country = src.country(slot.owner);
-    let yellow = country != 0
-        && unit.battle(m)?.is_none()
-        && m.i32(country + if army { 0xe0c } else { 0xe10 })? < 1000
-        && (slot.owner == src.viewer || m.u8(src.ctx.world.addr() + 0x1e67)? == 0);
-    icon.text(c"unit_strength", strength(total, army));
-    icon.bar(c"unit_panel_moral_bar", (!yellow).then_some(morale));
-    icon.bar(c"unit_panel_moral_bar_yellow", yellow.then_some(morale));
+    let province = Province::from_addr(p).ok_or("missing icon province")?;
+    let full = !army || total >= 100_000 || badges::full_strength(m, u)?;
+    icon.text(c"unit_strength", strength(total, army, full));
+    badges::morale(src, unit, army, &mut icon)?;
     icon.shield(c"holder_shield", Some(slot.owner));
     icon.shield(c"condottieri_shield", employer(m, u, army)?);
-    icon.sprite(c"unit_panel_relation", Some(relation(src, u, slot.owner, army)?));
-    // Pips count the units sharing the slot, independently of regiment count.
-    let pips = members.len().min(if army { 6 } else { 5 });
-    icon.units = members;
-    for (i, name) in
-        [c"unitgroup_icon_1", c"unitgroup_icon_2", c"unitgroup_icon_3", c"unitgroup_icon_4", c"unitgroup_icon_5", c"unitgroup_icon_6"].into_iter().enumerate()
-    {
-        icon.show(name, i < pips);
-    }
+    badges::stack(src, province, unit, slot.slot, army, &mut icon)?;
     let task = unit.task(m)?;
     let navy = if army { 0 } else { method(m, u, 0x78)? };
     icon.show(c"mothball", !army && unit.mothballed(m)?);
@@ -164,40 +153,25 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
     );
     icon.show(c"connected_to_ship", m.u8(u + 0x20d)? != 0);
     icon.sprite(c"leader_stars", stars(m, unit.leader(m)?)?);
-    icon.show(c"unit_low_morale_icon", morale < 25);
     let embark = if army { method(m, u, 0x68)? } else { 0 };
     let embarking = embark != 0 && m.u8(embark + 0x248)? != 0;
-    let percent = if embarking {
+    let progress = if embarking {
         let day = |date| -> Result<i64> {
             Ok(GameFunction::at(functions::DATE_YEAR_FN).call(m, [date])? as i32 as i64 * 365
                 + GameFunction::at(functions::DATE_DAY_OF_YEAR_FN).call(m, [date])? as i32 as i64)
         };
         let start = day(embark + 0x244)?;
-        ((day(src.ctx.world.addr() + 0x1dd0)? - start) * 100 / (day(embark + 0x240)? - start).max(1)) as i32
-    } else {
-        (progress * 100.) as i32
-    };
-    let moving = moving || embarking;
-    icon.bar(c"unit_progress", moving.then_some(percent));
-    icon.show(c"unit_progressframe", moving);
-    icon.show(c"relocation_icon", moving);
-    let siege = unit.siege(m)?.map_or(0, |v| v.addr());
-    let blockade = !army && m.u8(p + 0x958)? & 64 != 0;
-    let show = siege != 0 || blockade;
-    icon.show(c"seige_panel_extension", show);
-    icon.sprite(c"seige_icon", show.then_some(if blockade { 2 } else { 1 }));
-    icon.show(c"breach_icon", siege != 0 && m.i32(siege + 0x60)? > 0);
-    icon.show(c"too_few_men", siege != 0 && GameFunction::at(points::SIEGE_SHORTAGE).call(m, [siege])? as u8 != 0);
-    let mut chance = 0i32;
-    let phase = if siege != 0 {
-        GameFunction::at(points::SIEGE_CHANCE).call(m, [siege, &raw mut chance as usize, m.i32(siege + 0x5c)? as usize])?;
-        let period = GameFunction::at(points::SIEGE_PERIOD).call(m, [siege, 0])? as i32;
-        Some(m.i32(siege + 0x38)?.saturating_mul(100) / period.max(1))
+        let ratio = ((day(src.ctx.world.addr() + 0x1dd0)? - start) * 1000).checked_div(day(embark + 0x240)? - start).unwrap_or(-1);
+        (ratio != 1000).then_some((ratio / 10) as i32)
     } else {
         None
     };
-    icon.bar(c"siege_progress_bar", phase);
-    icon.text(c"siege_progress", if siege != 0 { format!("{}%", chance / 1000) } else { String::new() });
+    if army {
+        icon.bar(c"unit_progress", progress);
+        icon.show(c"unit_progressframe", progress.is_some());
+        icon.show(c"relocation_icon", progress.is_some());
+    }
+    badges::siege(src, unit, navy, &mut icon)?;
     for name in [c"unit_panel_bg", c"unit_panel_relation", c"holder_shield"] {
         icon.button(name, Some(action.clone()));
     }
@@ -350,7 +324,7 @@ fn loot(src: &Source, p: usize, owner: Tag) -> Result<Option<Vec<u8>>> {
     Ok(Some(text))
 }
 
-fn fort(src: &Source, p: Province, id: ProvinceId, marker: usize, enabled: bool) -> Result<Fort> {
+fn fort(src: &Source, p: Province, id: ProvinceId, marker: usize) -> Result<Fort> {
     let m = src.m;
     let inactive = p.fort_level_mothballed(m)?;
     let city = m.u8(p.addr() + 0x2dd8)? != 0;
@@ -379,7 +353,7 @@ fn fort(src: &Source, p: Province, id: ProvinceId, marker: usize, enabled: bool)
     let hostile = c != 0 && functions::PROVINCE_FORT_ZOC.call(m, [p.addr(), src.viewer.0 as usize])? != 0;
     let own = src.viewer.valid() && owner.index() == src.viewer.index();
     let mut shared = false;
-    if enabled && c != 0 && (in_range || city || level > 0) {
+    if c != 0 && (in_range || city || level > 0) {
         for tag in span(m, c + 0x1a30, 8)? {
             if functions::PROVINCE_FORT_ZOC.call(m, [p.addr(), m.u64(tag)? as usize])? != 0 {
                 shared = true;
@@ -387,8 +361,8 @@ fn fort(src: &Source, p: Province, id: ProvinceId, marker: usize, enabled: bool)
             }
         }
     }
-    let visible = allied || enabled && (city || level > 0) && (own || hostile);
-    let with_army = enabled && (city || level > 0 || in_range) && (own || hostile || shared);
+    let visible = (city || level > 0) && (own || hostile);
+    let with_army = (city || level > 0 || in_range) && (own || hostile || shared);
     let own_control = own && (!hostile || GameFunction::at(functions::HIGHEST_FORT).call(m, [p.addr()])? != 0);
     let base = if mothballed {
         2 + i32::from(inactive > 0)
@@ -406,6 +380,7 @@ fn fort(src: &Source, p: Province, id: ProvinceId, marker: usize, enabled: bool)
         anchor: MapPoint(position(m, marker + 0x510)?),
         visible,
         with_army,
+        allied,
         base,
         in_range,
         own_control,
@@ -472,12 +447,20 @@ pub(super) fn capture(src: &Source, scene: &mut PublishedScene) -> Result<()> {
         let center = MapPoint([x, y + 2., z]);
         icons.centers[i] = Some(center);
         let marker = markers + i * MARKER_SIZE;
+        // The fort holder receives discovery, not the unit visibility flag.
+        // The GUI may enable forts through the recruitment or building tabs.
+        let province = Province::from_addr(p).unwrap();
+        if value.land && (!icons.armies.is_empty() || province.fort_level(m)? > 0 || province.fort_level_mothballed(m)? > 0 || m.u8(p + 0x2dd8)? != 0) {
+            let fort = fort(src, province, id, marker)?;
+            if fort.visible || fort.with_army || fort.allied || returns.contains(&id) {
+                icons.forts.push(fort);
+            }
+        }
         if value.under_fog {
             continue;
         }
         let flags = m.u64(marker)?;
         let bit = |b: u32| flags & (1u64 << b) != 0;
-        let province = Province::from_addr(p).unwrap();
         construction(src, province, id, value, center, out)?;
         if bit(28) {
             let node = m.ptr(p + 0xe8)?;
@@ -560,12 +543,6 @@ pub(super) fn capture(src: &Source, scene: &mut PublishedScene) -> Result<()> {
             let mut icon = MapIcon::new(14, id, center);
             icon.fields.push(Field::Wind(m.i32(shape + 0x19c)?));
             out.push(icon);
-        }
-        if value.land && (bit(46) || returns.contains(&id) || province.fort_level(m)? > 0 || province.fort_level_mothballed(m)? > 0) {
-            let fort = fort(src, province, id, marker, bit(46))?;
-            if fort.visible || fort.with_army || returns.contains(&id) {
-                icons.forts.push(fort);
-            }
         }
         let flip = m.i32(p + 0x8e8)?;
         if flip > 0 {
@@ -661,8 +638,11 @@ pub(super) fn capture(src: &Source, scene: &mut PublishedScene) -> Result<()> {
 
 #[test]
 fn unit_counts_keep_ship_and_land_units_distinct() {
-    assert_eq!(strength(8300, true), "8.3k");
-    assert_eq!(strength(100000, true), "100k");
-    assert_eq!(strength(1250000, true), "1.2M");
-    assert_eq!(strength(83000, false), "83");
+    assert_eq!(strength(8300, true, false), "8.3k");
+    assert_eq!(strength(8000, true, false), "8.0k");
+    assert_eq!(strength(8000, true, true), "8k");
+    assert_eq!(strength(950, true, false), "0.9k");
+    assert_eq!(strength(100000, true, false), "100k");
+    assert_eq!(strength(1250000, true, true), "1.2m");
+    assert_eq!(strength(83000, false, true), "83");
 }
