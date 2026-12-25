@@ -123,12 +123,19 @@ usage:
       skips [rsp/rbp + offset] stack-slot accesses in refs:.
   cargo xtask decompile --init [--rebuild] [--module <file>] [--game-dir <dir>]
   cargo xtask decompile --status | --stop [--module <file>]
-  cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] <rva>...
+  cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] [--addrs] [--context <n> | --lines <start..end>] [--no-types] [--type <param_n=type>...] [--sig <signature>] <rva>...
       Decompiles functions to C pseudocode using a persistent local Ghidra
       project under %LOCALAPPDATA%\\eu4-harmony-dev\\ghidra\\ (docs/dev-tools.md).
       Run --init once per binary to import and auto-analyze it, then query any
-      RVA via the auto-started warm server (or --oneshot). For eu4.exe, rewrites
-      default VA symbols to RVAs and annotates addresses named in
+      RVA (including `eu4+0x...` / `eu4.exe+0x...` prefixes) via the
+      auto-started warm server (or --oneshot). Interior RVAs highlight their
+      matching C line(s); --addrs prints per-line RVAs, --context <n> slices
+      around matched interior lines, and --lines <start..end> slices by line
+      number. For eu4.exe, verified layouts, globals, and signatures in
+      docs/game/types.toml are applied in memory (--no-types disables them);
+      --type and --sig apply temporary single-query overrides that roll back
+      immediately. Rewrites Ghidra default VA symbols and VA literals to RVAs
+      for every module, and annotates eu4.exe addresses named in
       docs/game/addresses.toml.
   cargo xtask addresses
       Writes docs/game/addresses.toml again from the research notes and
