@@ -6,6 +6,7 @@ mod civic;
 pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
 mod recruit;
+pub(in crate::domain) use recruit::GOLDEN;
 pub use recruit::{QueuedUnit, Recruitment, RecruitmentPanel, RecruitmentRow, RecruitmentValue};
 mod clients;
 pub use clients::ClientSetup;

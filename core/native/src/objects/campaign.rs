@@ -80,6 +80,14 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    use crate::points::GameFunction;
+    pub const OPINION: GameFunction<3> = GameFunction::at(0x383860);
+    pub const REFORMS: GameFunction<1> = GameFunction::at(0x40a6d0);
+    pub const NOMAD: GameFunction<1> = GameFunction::at(0x7ac7f0);
+    pub const HAS_MERITOCRACY: GameFunction<1> = GameFunction::at(0x7ac710);
+    pub const HAS_DEVOTION: GameFunction<1> = GameFunction::at(0x7ac6e0);
+    pub const HAS_LEGITIMACY: GameFunction<1> = GameFunction::at(0x7ac5a0);
+    pub const REPUBLIC: GameFunction<1> = GameFunction::at(0x7ac3a0);
     pub const MAY_MOVE_CAPITAL: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x3781c0);
     pub const MAY_MOVE_TRADE_PORT: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x378c20);
 
@@ -231,6 +239,7 @@ pub mod tag {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Tag(pub u64);
 impl Tag {
+    pub const NONE: Self = Self(super::RouteOptions::NO_TAG);
     pub fn index(self) -> i16 {
         (self.0 >> tag::INDEX) as u16 as i16
     }
@@ -280,6 +289,13 @@ pub fn points() -> Vec<Point> {
     };
     vec![
 
+        Point::keep(OPINION, "48 89 54 24 10 53 56 48 83 ec 28 48 8b da 48 8b f1 4d 85 c0", "opinion"),
+        Point::keep(REFORMS, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db 74 06 48 8b", "country's reforms"),
+        Point::keep(NOMAD, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 80 3d 25 37", "government is a horde"),
+        Point::keep(HAS_MERITOCRACY, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 08 38 b9 01 00 74 09 80 3d", "government has meritocracy"),
+        Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),
+        Point::keep(HAS_LEGITIMACY, "40 53 48 83 ec 20 48 8b d9 e8 42 02 00 00 84 c0", "government has legitimacy"),
+        Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
         Point::keep(MAY_MOVE_CAPITAL, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 44 88 4c 24 20 55 41 54 41 55", "may move the capital"),
         Point::keep(MAY_MOVE_TRADE_PORT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 56 41 57 48 8d 6c 24 b9", "may move the trade port"),
         Point::keep(0x13496fe, "39 82 b8 14 00 00", "Capital province number").uses(&[Country::CAPITAL_ID]),

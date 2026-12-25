@@ -293,10 +293,22 @@ native_object! {
 native_object! {
     /// A subject type definition (`common/subject_types`).
     pub struct SubjectType {
-        show_revolts: bool @ 0x157,
-        allow_conversion: bool @ 0x15b,
         /// Subject type key (`std::string`, e.g. `vassal`).
         sub key: NativeString @ 0x10,
+        sub subject_sprite: NativeString @ 0xb8,
+        tariffs: bool @ 0x11d,
+        can_release_and_play: bool @ 0x142,
+        focus_all: bool @ 0x14f,
+        isolationism: bool @ 0x155,
+        show_revolts: bool @ 0x157,
+        military_focus: bool @ 0x15a,
+        allow_conversion: bool @ 0x15b,
+        benefit_threshold: i32 @ 0x168,
+        tax: i32 @ 0x170,
+        first_benefit: usize @ 0x428,
+        end_benefit: usize @ 0x430,
+        first_penalty: usize @ 0x440,
+        end_penalty: usize @ 0x448,
     }
 }
 
@@ -915,6 +927,8 @@ native_object! {
         power_dip: i32 @ 0x264,
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
+        sub last_income: InlineArray<i32, INCOME_CATEGORIES> @ 0x770,
+        sub last_expenses: InlineArray<i32, EXPENSE_CATEGORIES> @ 0x7bc,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
         sub income: InlineArray<i32, INCOME_CATEGORIES> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
@@ -941,8 +955,10 @@ native_object! {
         manpower: i32 @ 0xdb8,
         /// Maximum manpower in men (`i32` thousandths of 1,000 men).
         max_manpower: i32 @ 0xdbc,
+        sailors: i32 @ 0xdc0,
         /// Active loans (`list` of `CLoan*`).
         sub loans: PtrList<Loan> @ 0xde8,
+        development: i32 @ 0xe1c,
         /// Used governing capacity (`i32` thousandths).
         used_governing_capacity: i32 @ 0xe2c,
         /// Army tradition (`i32` thousandths).
@@ -975,12 +991,13 @@ native_object! {
         /// Commissioned Orthodox icon pointer.
         icon: usize @ 0xf90,
         piety: i32 @ 0xf9c,
-        karma: i32 @ 0xfd0,
-        harmony: i32 @ 0x1038,
         /// Personal deity pointer (`0` for none).
         personal_deity: usize @ 0xfa0,
         /// Fetishist cult pointer.
         cult: usize @ 0xfa8,
+        karma: i32 @ 0xfd0,
+        isolationism: i32 @ 0xfd4,
+        harmony: i32 @ 0x1038,
         /// Religion currently being harmonized (`CReligion*`).
         harmonizing: Option<Religion> @ 0x1040,
         /// Religion group currently being harmonized.
@@ -1028,7 +1045,6 @@ native_object! {
         capital: Option<Province> @ 0x14b0,
         capital_id: i32 @ 0x14b8,
         trade_port_id: i32 @ 0x14d0,
-        graphical_culture: usize @ 0x1890,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
         sub diplomacy: CountryDiplomacy @ 0x14f8,
         /// Relation records by other country index (`std::vector<CountryRelation>`).
@@ -1037,18 +1053,25 @@ native_object! {
         hostile: usize @ 0x1548,
         /// Number of hostile countries (`i32`).
         hostile_count: i32 @ 0x1554,
+        graphical_culture: usize @ 0x1890,
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
         /// Coalition members (`list` of `Tag`).
         sub coalition: ValList<Tag> @ 0x1928,
+        gold_provinces: i32 @ 0x1980,
         /// Support-independence relations (`list` of `Tag`).
         sub support_independence: ValList<Tag> @ 0x19a0,
         /// Allies (`list` of `Tag`).
         sub allies: ValList<Tag> @ 0x19b8,
         /// Subjects (`std::vector<Tag>`).
         sub subjects: ValVec<Tag> @ 0x1a18,
+        companies: usize @ 0x1a78,
+        cities: i32 @ 0x1fc8,
+        home_cores: i32 @ 0x200c,
         /// Counts used to choose the most represented religion in each tolerance class.
         religion_counts: usize @ 0x20c0,
+        treasure: i32 @ 0x2118,
+        gold_income: i32 @ 0x211c,
         /// Estates (`std::vector` of `EstateEntry`).
         sub estates: StructVec<EstateEntry> @ 0x21b0,
         ruling_faction: usize @ 0x21e8,
@@ -1063,14 +1086,17 @@ native_object! {
         tech_group: Option<TechGroup> @ 0x2448,
         /// Unit group for preferred regiments.
         unit_group: i32 @ 0x2450,
+        tariff_rate: i32 @ 0x24d0,
         /// Golden era start date (`i32`).
         golden_era_start: i32 @ 0x2788,
         /// Months the golden era has been extended (`i32`).
         golden_era_months: i32 @ 0x278c,
         /// Current government rank, starting at one.
         government_rank: i32 @ 0x2860,
+        military_focus: i32 @ 0x2864,
         /// Raise maintenance and activate forts when entering a war.
         automatic_maintenance: u8 @ 0x2871,
+        tribute_type: u8 @ 0x28a6,
         /// Islamic school pointer (`0` for none).
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).

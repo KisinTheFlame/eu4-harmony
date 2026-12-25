@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
 };
 pub use eu4_harmony_remote::countries::LegitimacyKind;
 
-const SAILORS: usize = 0xdc0;
+const SAILORS: usize = Country::SAILORS;
 const MAX_SAILORS: usize = 0xdc4;
 const POWER_PROJECTION: usize = 0x227c;
 const HRE: usize = 0x20;
@@ -158,11 +158,8 @@ pub(crate) fn points() -> Vec<Point> {
             .uses(&[DISCOVERY + WORD_COUNT, Province::DISCOVERED_BY]),
         Point::keep(0xa2ec9a, "8b 59 10 8d 72 ff 8b 69 14", "discovery word capacity and count").uses(&[WORD_CAPACITY, WORD_COUNT]),
         Point::keep(0xa2ed14, "89 77 14 8b 87 18 02 00 00", "discovery bit count").uses(&[BIT_COUNT]),
-        Point::keep(REFORMS.target(), "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db 74 06 48 8b", "country's reforms"),
         REFORMS.point(),
-        Point::keep(NOMAD.target(), "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 80 3d 25 37", "government is a horde"),
         NOMAD.point(),
-        Point::keep(HAS_MERITOCRACY.target(), "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 08 38 b9 01 00 74 09 80 3d", "government has meritocracy"),
         HAS_MERITOCRACY.point(),
         MONARCHY.point(),
         REPUBLIC.point(),

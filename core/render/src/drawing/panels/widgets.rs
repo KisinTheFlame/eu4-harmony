@@ -67,6 +67,15 @@ impl<'a> WidgetPass<'a> {
         Ok(())
     }
 
+    pub fn set_f32(&self, object: usize, slot: usize, value: f32) -> Result<()> {
+        self.check()?;
+        if object != 0 {
+            self.m.call_ptr_f32(self.m.vslot(object, slot)?, object, value)?;
+            self.changed.set(true);
+        }
+        self.check()
+    }
+
     // The checked +0x78 method writes through an output pointer. The
     // separate +0x68 method used by the top bar returns a pointer directly.
     pub fn button(&self, window: usize, name: &CStr) -> Result<Option<Button>> {
@@ -130,21 +139,27 @@ impl<'a> WidgetPass<'a> {
 
     // SET_COUNTRY resolves colonial colors and custom patterns through the staged flags.
     pub fn country_shield(&self, idler: usize, button: Button, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
+        self.shield(idler, button.0, tag, detach_diplomacy)
+    }
+    pub fn icon_shield(&self, idler: usize, icon: Icon, tag: Tag) -> Result<bool> {
+        self.shield(idler, icon.0, tag, false)
+    }
+    fn shield(&self, idler: usize, at: usize, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
         self.check()?;
-        if button.0 == 0 || idler == 0 {
+        if at == 0 || idler == 0 {
             return Ok(false);
         }
         let mut applied = Ok(());
         let current = crate::drawing::flags::with_shield_flags(self.m, idler, || {
             applied = (|| {
                 let argument = [tag.0, 1];
-                self.set(button.0, GuiButton::SET_COUNTRY, &[button.0, argument.as_ptr() as usize])?;
+                self.set(at, GuiButton::SET_COUNTRY, &[at, argument.as_ptr() as usize])?;
                 if detach_diplomacy {
-                    self.detach_diplomacy(idler, button.0)?;
+                    self.detach_diplomacy(idler, at)?;
                 } else {
-                    self.set(button.0, GuiElement::INDEX, &[button.0, tag.index() as i32 as usize])?;
+                    self.set(at, GuiElement::INDEX, &[at, tag.index() as i32 as usize])?;
                 }
-                self.scripted(button.0, true)
+                self.scripted(at, true)
             })();
         });
         applied?;

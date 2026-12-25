@@ -9,7 +9,7 @@ use eu4_harmony_core_native::{
 };
 use std::ffi::CStr;
 
-const GOLDEN: usize = 0x233ff34;
+pub(in crate::domain) const GOLDEN: usize = 0x233ff34;
 const FLAG_DAYS: usize = 0x233e11c;
 const FLAG_MEN: usize = 0x233e114;
 const FLAG_DB: usize = 0x242bc28;

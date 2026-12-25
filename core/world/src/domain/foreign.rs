@@ -56,7 +56,7 @@ pub enum Snapshot {
 pub use commerce::{Node, Trade};
 pub(in crate::domain) use countries::tech_tip;
 pub use countries::{Action, Diplomacy, Opinion, OpinionValue};
-pub use dependencies::{Colony, Interaction, Subject, Subjects};
+pub use dependencies::{Colony, Government, Interaction, Metric, Ongoing, Subject, Subjects};
 // The common tab strip asks these questions even while opening a single
 // country page. Keep both answers in the same publication as that page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub struct Tabs {
     pub subjects: bool,
     pub estates: bool,
 }
-const COMPANIES: usize = 0x1a78;
+const COMPANIES: usize = crate::Country::COMPANIES;
 pub fn tabs(m: &Memory, c: crate::Country) -> GResult<Tabs> {
     Ok(Tabs {
         subjects: c.overlord(m)?.valid() || c.subjects().len(m, 32768)? != 0 || m.ptr(c.addr() + COMPANIES)? != m.ptr(c.addr() + COMPANIES + 8)?,
@@ -250,12 +250,19 @@ mod tests {
     fn nested_arrays_commands_and_native_text_are_charged_once() {
         let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()) };
         let subject = Subjects {
-            buttons: Box::new([]),
             selected: Some(ENG),
-            focus: Box::new([]),
-            entries: Box::new([]),
-            interactions: Box::new([Interaction { provinces: None, token: 21, name: text("action").unwrap(), active: true, choice: choice.clone() }]),
+            interactions: Box::new([Interaction {
+                provinces: None,
+                token: 21,
+                name: text("action").unwrap(),
+                sprite: GameText::empty(),
+                can: true,
+                ongoing_capable: true,
+                tip: choice.tooltip.clone().into(),
+                command: choice.command.clone(),
+            }]),
             tribute: Box::new([choice]),
+            ..Default::default()
         };
         assert_eq!(
             Snapshot::Subjects(Box::new(subject)).variable_bytes(),

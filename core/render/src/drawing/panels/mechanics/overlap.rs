@@ -5,17 +5,17 @@ use eu4_harmony_core_native::objects::gui::overlapping;
 use eu4_harmony_core_native::{containers, objects::GuiManager};
 
 #[derive(Default)]
-pub(super) struct Overlap {
+pub(in crate::drawing::panels) struct Overlap {
     keys: Vec<u64>,
     entries: Vec<panels::lists::NewRow>,
 }
 impl Overlap {
-    pub(super) fn clear(&mut self, w: &WidgetPass, at: usize) -> Result<()> {
+    pub(in crate::drawing::panels) fn clear(&mut self, w: &WidgetPass, at: usize) -> Result<()> {
         self.entries.clear();
         self.keys.clear();
         w.set(at, overlapping::CLEAR, &[at])
     }
-    pub(super) fn update(&mut self, w: &WidgetPass, at: usize, template: &[u8], keys: Vec<u64>) -> Result<Vec<usize>> {
+    pub(in crate::drawing::panels) fn update(&mut self, w: &WidgetPass, at: usize, template: &[u8], keys: Vec<u64>) -> Result<Vec<usize>> {
         w.check()?;
         let m = w.m;
         let Some(manager) = GuiManager::current(m)? else { return Ok(Vec::new()) };

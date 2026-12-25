@@ -206,6 +206,15 @@ extern "C" unsigned eu4h_native_call(Word target, const Word* args, unsigned cou
         return GetExceptionCode();
     }
 }
+extern "C" unsigned eu4h_native_call_ptr_f32(Word target, Word first, float second, Word* fault) {
+    if (!target || !fault) return ERROR_INVALID_PARAMETER;
+    __try {
+        reinterpret_cast<void (*)(Word, float)>(target)(first, second);
+        return 0;
+    } __except (note_fault(GetExceptionInformation(), fault)) {
+        return GetExceptionCode();
+    }
+}
 // Only the faults a read can meet are handled; anything else is not ours.
 static int read_fault(unsigned code) {
     return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR || code == STATUS_GUARD_PAGE_VIOLATION ? EXCEPTION_EXECUTE_HANDLER

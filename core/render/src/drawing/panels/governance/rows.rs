@@ -7,34 +7,14 @@ use eu4_harmony_core_native::objects::gui::grid;
 use eu4_harmony_core_native::{
     containers, game_heap, game_string, hooked_memory,
     objects::{gui::classes, list},
-    points::GameFunction,
 };
-const SMOOTH_ROW: usize = 0x1d96508;
-const SMOOTH_NEW: GameFunction<3> = GameFunction::at(0x1582ae0);
-const SMOOTH_ADD: GameFunction<3> = GameFunction::at(0x1583c30);
-const SMOOTH_CLEAR: GameFunction<1> = GameFunction::at(0x1584340);
-const SMOOTH_FIRST: usize = 0xe0;
-const SMOOTH_SNAP: usize = 0x41;
-const SMOOTH_WINDOW: usize = 0x60;
-const SMOOTH_SIZE: usize = 0x68;
-const FIND_SMOOTH: usize = 0x1a0;
+use lists::{SMOOTH_ADD, SMOOTH_CLEAR, SMOOTH_FIRST, SMOOTH_NEW, SMOOTH_ROW, SMOOTH_SIZE, SMOOTH_SNAP, SMOOTH_WINDOW};
 pub(super) const ESTATE_GRID: usize = 0x168;
 pub(super) const SHARE_GRID: usize = 0x188;
 const LIMIT: usize = 4096;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::method(classes::WINDOW, FIND_SMOOTH, 0x1548490, "smooth list lookup"),
-        Point::keep(0x158310c, "48 8d 05 bd 36 81 00 48 89 06", "smooth list class").uses(&[SMOOTH]),
-        Point::method(SMOOTH, GuiListBox::ADD, SMOOTH_ADD.rva(), "add smooth row"),
-        Point::method(SMOOTH, GuiListBox::CLEAR, SMOOTH_CLEAR.rva(), "clear smooth rows"),
-        Point::method(SMOOTH_ROW, 0, 0x1582be0, "destroy smooth row"),
-        Point::keep(SMOOTH_NEW, "48 89 5c 24 18 48 89 74 24 20 48 89 4c 24 08", "create smooth entry"),
-        Point::keep(0x1582b80, "48 89 43 60", "smooth entry window").uses(&[SMOOTH_WINDOW]),
-        Point::keep(0x1058e1d, "41 c6 47 41 01", "snap smooth entry to initial position").uses(&[SMOOTH_SNAP]),
-        Point::keep(0xf28072, "b9 68 00 00 00", "smooth entry allocation").uses(&[SMOOTH_SIZE]),
-        Point::keep(0x1583cba, "48 89 83 e0 00 00 00", "smooth list head").uses(&[SMOOTH_FIRST]),
-        Point::keep(0x1583c72, "48 8d 7e 38", "smooth entry interface").uses(&[lists::ENTRY_INTERFACE]),
         Point::keep(0xf281a0, "49 89 87 68 01 00 00", "estate grid").uses(&[ESTATE_GRID]),
         Point::keep(0xf27a31, "48 89 86 88 01 00 00", "estate shares grid").uses(&[SHARE_GRID]),
         Point::replace_hook(0xf2be50, "48 89 74 24 10 57 48 83 ec 20", "release projected grid entries on native detach", &DETACH),
@@ -95,7 +75,7 @@ impl View<'_> {
         if !smooth {
             return self.widgets.grid(root, name);
         }
-        game_string::with_string(self.widgets.m, name, |n| self.widgets.call(root, FIND_SMOOTH, &[root, n]))
+        lists::smooth(&self.widgets, root, name)
     }
 
     pub(super) fn windows(&mut self, at: usize, smooth: bool, template: &[u8], count: usize) -> Result<Vec<usize>> {

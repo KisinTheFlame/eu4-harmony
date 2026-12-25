@@ -9,6 +9,19 @@ pub(super) fn empty(out: usize) -> usize {
 }
 
 pub(super) fn owner_hover(owner: usize, root_offset: usize, out: usize, hit: usize, scope_offsets: Option<(usize, usize)>) -> usize {
+    owner_hover_with_target(owner, root_offset, out, hit, scope_offsets, None)
+}
+pub(super) fn subject_hover(page: usize, out: usize, hit: usize) -> usize {
+    owner_hover_with_target(page, super::ROOT, out, hit, None, Some(super::Tag::NONE))
+}
+fn owner_hover_with_target(
+    owner: usize,
+    root_offset: usize,
+    out: usize,
+    hit: usize,
+    scope_offsets: Option<(usize, usize)>,
+    target_override: Option<super::Tag>,
+) -> usize {
     use crate::drawing::{
         publication::{ScriptedHostScope, ScriptedProvince},
         tooltip,
@@ -45,7 +58,7 @@ pub(super) fn owner_hover(owner: usize, root_offset: usize, out: usize, hit: usi
             let target = m.u64(owner + target_off).ok().map(Tag).filter(|t| t.valid()).unwrap_or(viewer);
             (from, target)
         }
-        None => (viewer, viewer),
+        None => (viewer, target_override.unwrap_or(viewer)),
     };
     let _ = tooltip::host_window_hover(&m, HostWindowId::from_addr(window), out, hit_id, ScriptedHostScope::new(from, target, ScriptedProvince::NONE));
     out

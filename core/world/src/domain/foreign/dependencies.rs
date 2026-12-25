@@ -2,7 +2,7 @@ use super::{countries::name, len, rows, subjects::*, text, Choice, Command, Game
 use crate::{
     commands::movement,
     country,
-    domain::{CheckedCall, ConfirmPrompt, MapUnitKind, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE},
+    domain::{CheckedCall, ConfirmPrompt, Tip, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE},
     modifiers, Country, Ctx, GResult, Tag,
 };
 use eu4_harmony_core_native::{
@@ -12,17 +12,17 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 const COMMAND_INDEX: usize = 0x68;
-const SPRITE: usize = 0xb8;
-const TAX: usize = 0x170;
-const TARIFF: usize = 0x11d;
-const RATE: usize = 0x24d0;
-const SPECIAL: usize = 0x18f7;
-const FLAGS: usize = 0x78;
+const SPRITE: usize = SubjectType::SUBJECT_SPRITE;
+const TAX: usize = SubjectType::TAX;
+const TARIFF: usize = SubjectType::TARIFFS;
+const RATE: usize = Country::TARIFF_RATE;
+const SPECIAL: usize = OVERLORD_VALID;
+const FLAGS: usize = ONGOING_BITS;
 const BONUS: usize = 0x233e180;
 static INCOME: CheckedCall<2> = CheckedCall::direct(0xf6042a, "e8 e1 93 3d ff", "subject tax payment");
 static TARIFF_INCOME: CheckedCall<4> = CheckedCall::direct(0xf60860, "e8 8b 95 46 ff", "tariff payment");
 static EFFICIENCY: CheckedCall<4> = CheckedCall::direct(0xf5e205, "e8 46 aa 46 ff", "tariff efficiency");
-const FOCUS: usize = 0x2864;
+const FOCUS: usize = Country::MILITARY_FOCUS;
 const FOCUS_NAMES: usize = 0x1fd6ab0;
 const FOCUS_END: usize = 0x1fd6b70;
 const MAKE: GameFunction<4> = GameFunction::at(0xaf3860);
@@ -30,8 +30,27 @@ const DESTROY: GameFunction<2> = GameFunction::at(0xa7180);
 const CLASS: usize = 0x1c3a650;
 const SIZE: usize = 0xa0;
 pub(in crate::domain) const CONQUEST_OF_PARADISE: usize = 0x233ff60;
+mod details;
+mod values;
+pub use details::Government;
+use std::ffi::{CStr, CString};
+const FOCUS_ALLOWED: GameFunction<1> = GameFunction::at(0x975360);
+const FOCUS_TITLE: GameFunction<2> = GameFunction::at(0xf4e510);
+const FOCUS_DESC: GameFunction<3> = GameFunction::at(0xf4e620);
+const TRIBUTE_DESC: GameFunction<2> = GameFunction::at(0xb1b750);
+const REFRESH_CANCEL: GameFunction<1> = GameFunction::at(0xaf4030);
+const COMMAND_TITLE: GameFunction<2> = GameFunction::at(0xaf3910);
+const DESCRIPTION: usize = 0x18;
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
+        Point::keep(FOCUS_ALLOWED, "40 53 48 83 ec 20 83 f9 05 77 57 48 63 c1 48 8d", "military focus availability"),
+        Point::keep(FOCUS_TITLE, "40 53 48 83 ec 20 48 8b d9 83 fa 05 0f 87 ca 00", "military focus name"),
+        Point::keep(FOCUS_DESC, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 48", "military focus description"),
+        Point::keep(TRIBUTE_DESC, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "tribute details"),
+        Point::keep(REFRESH_CANCEL, "48 89 5c 24 08 57 48 83 ec 20 48 8b 41 58 48 8b", "refresh subject command cancellation"),
+        Point::keep(COMMAND_TITLE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 48", "localized subject command title"),
+        Point::keep(0xf5c644, "ff 50 18", "subject interaction tooltip body").uses(&[DESCRIPTION]),
+        Point::keep(0xf4faf5, "44 38 a0 4f 01 00 00", "subject accepts a group focus").uses(&[SubjectType::FOCUS_ALL]),
         Point::keep(0xf667e2, "80 3d 77 97 3d 01 00 74 0d 80 3d e4 96 3d 01 00", "Conquest of Paradise allows playing a released colony")
             .uses(&[CONQUEST_OF_PARADISE, crate::domain::development::DLC_DISABLED]),
         Point::keep(0xaf38cd, "c7 43 68 ff ff ff ff", "interaction command index").uses(&[COMMAND_INDEX]),
@@ -56,46 +75,99 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(CLASS, 0, DESTROY.rva(), "subject command destructor"),
         Point::keep(DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 8b da 48 83 c1 70 e8 c8 e4 fe ff", "destroy a subject command"),
         Point::keep(0xa71ab, "f6 c3 01 74 0d ba a0 00 00 00", "subject command size and deleting flag").uses(&[SIZE]),
-    ]
+    ];
+    points.extend(values::points());
+    points.extend(details::points());
+    points
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subjects {
     pub buttons: Box<[super::ButtonTip]>,
+    pub title: GameText,
+    pub has_overlord: bool,
+    pub has_subjects_or_companies: bool,
+    pub overlord: Option<OverlordInfo>,
+    pub info: values::Info,
+    pub can_set_mil_focus: bool,
+    pub may_release_colony: bool,
     pub focus: Box<[Focus]>,
     pub entries: Box<[Subject]>,
     pub selected: Option<Tag>,
+    pub details: Option<details::Details>,
     pub interactions: Box<[Interaction]>,
     pub tribute: Box<[Choice]>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Focus {
-    pub button: GameText,
-    pub active: bool,
-    pub choice: Choice,
+pub struct OverlordInfo {
+    pub title: GameText,
+    pub liberty: Metric,
+    pub tribute: Option<GameText>,
+    pub interactions: GameText,
+    pub ongoing: Box<[Ongoing]>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Focus {
+    pub button: GameText,
+    pub allowed: bool,
+    pub choice: Choice,
+    pub all: Box<[Command]>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Metric {
+    pub label: GameText,
+    pub tip: Tip,
+}
+impl Metric {
+    fn bytes(&self) -> usize {
+        len(&self.label) + self.tip.bytes()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Subject {
-    pub focus: i32,
-    pub relation: i16,
     pub tag: Tag,
     pub name: GameText,
     pub kind: GameText,
     pub sprite: GameText,
-    pub income: i32,
-    pub tariff: Option<i32>,
     pub provinces: GameText,
-    pub relation_label: GameText,
-    pub troop_label: GameText,
-    pub income_label: GameText,
-    pub tariff_label: GameText,
-    pub liberty_label: GameText,
+    pub tip: Tip,
+    pub relation: i16,
+    pub opinion: Metric,
+    pub troops: i32,
+    pub army: Metric,
+    pub income: i32,
+    pub payment: Metric,
+    pub efficiency_sort: i32,
+    pub tariff: Option<Metric>,
     pub liberty: i32,
-    pub breakdown: GameText,
-    pub troops: usize,
+    pub desire: Metric,
+    pub focus: i32,
+    pub show_mil_focus: bool,
+    pub focus_tip: Tip,
+    pub isolationism_frame: Option<i32>,
+    pub tribute_frame: Option<i32>,
+    pub tribute_tip: Tip,
+    pub treasure_fleet: Option<i32>,
+    pub bonus: Option<Tip>,
+    pub bonus_active: bool,
+    pub trade_power: i32,
+    pub ongoing: Box<[Ongoing]>,
     pub release: Option<Colony>,
+    accepts_focus: bool,
+    owned: usize,
 }
-
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ongoing {
+    pub token: u32,
+    pub name: GameText,
+    pub sprite: GameText,
+    pub tip: Tip,
+}
+impl Ongoing {
+    fn bytes(&self) -> usize {
+        len(&self.name) + len(&self.sprite) + self.tip.bytes()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Colony {
     pub tooltip: GameText,
@@ -138,29 +210,95 @@ pub struct Interaction {
     pub provinces: Option<Box<[ProvinceChoice]>>,
     pub token: u32,
     pub name: GameText,
-    pub active: bool,
-    pub choice: Choice,
+    pub ongoing_capable: bool,
+    pub sprite: GameText,
+    pub tip: Tip,
+    pub can: bool,
+    pub command: Option<Command>,
 }
 impl Subjects {
     pub(super) fn bytes(&self) -> usize {
         rows(&self.buttons, |t| len(&t.main))
-            + rows(&self.focus, |f| len(&f.button) + f.choice.bytes())
+            + len(&self.title)
+            + self.info.bytes()
+            + self
+                .overlord
+                .as_ref()
+                .map_or(0, |o| len(&o.title) + o.liberty.bytes() + o.tribute.as_ref().map_or(0, len) + len(&o.interactions) + rows(&o.ongoing, Ongoing::bytes))
+            + self.details.as_ref().map_or(0, details::Details::bytes)
+            + rows(&self.focus, |f| len(&f.button) + f.choice.bytes() + rows(&f.all, Command::bytes))
             + rows(&self.entries, |s| {
                 len(&s.name)
                     + len(&s.kind)
                     + len(&s.sprite)
                     + len(&s.provinces)
-                    + len(&s.relation_label)
-                    + len(&s.troop_label)
-                    + len(&s.income_label)
-                    + len(&s.tariff_label)
-                    + len(&s.liberty_label)
-                    + len(&s.breakdown)
-                    + s.release.as_ref().map_or(0, |choice| len(&choice.tooltip) + choice.confirm.as_ref().map_or(0, ConfirmPrompt::bytes))
+                    + s.tip.bytes()
+                    + s.opinion.bytes()
+                    + s.army.bytes()
+                    + s.payment.bytes()
+                    + s.desire.bytes()
+                    + s.tariff.as_ref().map_or(0, Metric::bytes)
+                    + s.focus_tip.bytes()
+                    + s.tribute_tip.bytes()
+                    + s.bonus.as_ref().map_or(0, Tip::bytes)
+                    + rows(&s.ongoing, Ongoing::bytes)
+                    + s.release.as_ref().map_or(0, |c| len(&c.tooltip) + c.confirm.as_ref().map_or(0, ConfirmPrompt::bytes))
             })
-            + rows(&self.interactions, |i| len(&i.name) + i.choice.bytes() + i.provinces.as_ref().map_or(0, |p| rows(p, |e| len(&e.name) + e.choice.bytes())))
+            + rows(&self.interactions, |i| {
+                len(&i.name)
+                    + len(&i.sprite)
+                    + i.tip.bytes()
+                    + i.command.as_ref().map_or(0, Command::bytes)
+                    + i.provinces.as_ref().map_or(0, |p| rows(p, |e| len(&e.name) + e.choice.bytes()))
+            })
             + rows(&self.tribute, Choice::bytes)
     }
+}
+fn local(m: &Memory, key: &CStr) -> GResult<GameText> {
+    text(game_string::localized(m, key.as_ptr() as usize)?)
+}
+fn localized(m: &Memory, key: &CStr, args: &[(&CStr, &[u8])]) -> GResult<GameText> {
+    text(game_string::localized_with(m, key.as_ptr() as usize, args)?)
+}
+fn yellow(title: &GameText, end: &[u8]) -> GResult<GameText> {
+    text([b"\xa7Y".as_slice(), title.as_bytes(), b"\xa7!", end].concat())
+}
+fn dlc(m: &Memory, switch: usize) -> GResult<bool> {
+    Ok(movement::SETTING.call(m, [m.at(switch)])? as u8 != 0)
+}
+fn sprite(key: &str) -> GResult<GameText> {
+    text(format!("GFX_{key}_button_icon"))
+}
+fn written(m: &Memory, f: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<GameText> {
+    text(game_string::written(m, f)?.1)
+}
+fn with_command<T>(m: &Memory, actor: Tag, tag: Tag, object: usize, f: impl FnOnce(usize) -> GResult<T>) -> GResult<T> {
+    let mut storage = [0u64; SIZE / 8];
+    let at = storage.as_mut_ptr() as usize;
+    if MAKE.call(m, [at, object, actor.0 as usize, tag.0 as usize])? != at {
+        return Err("invalid subject command".to_string().into());
+    }
+    let result = (|| {
+        REFRESH_CANCEL.call(m, [at])?;
+        f(at)
+    })();
+    DESTROY.call(m, [at, 0])?;
+    result
+}
+fn description(m: &Memory, object: usize, at: usize) -> GResult<GameText> {
+    written(m, |out| m.call(m.vslot(object, DESCRIPTION)?, &[object, out, at]))
+}
+fn active(m: &Memory, actor: Tag, tag: Tag, c: Country) -> GResult<Box<[Ongoing]>> {
+    let mut rows = Vec::new();
+    for i in INTERACTIONS {
+        let object = object(m, i)?;
+        if ongoing(m, c, object)? {
+            let name = written(m, |out| m.call(m.vslot(object, NAME)?, &[object, out]))?;
+            let body = with_command(m, actor, tag, object, |at| description(m, object, at))?;
+            rows.push(Ongoing { token: i.token, sprite: sprite(i.key)?, tip: Tip::new(yellow(&name, b"")?, body), name });
+        }
+    }
+    Ok(rows.into())
 }
 // Only the open picker needs the list. The interaction's command check
 // runs with the same index that will be written to the order.
@@ -188,16 +326,13 @@ fn provinces(m: &Memory, ctx: &Ctx, tag: Tag, i: &super::subjects::Interaction, 
         if CHECK.call(m, [at, 0])? as u8 == 0 {
             continue;
         }
-        let (_, why) = game_string::written(m, |out| CHECK.call(m, [at, out]))?;
+        let body = description(m, object(m, i)?, at)?;
         let name = if let Some(g) = p.geometry(m)? {
             text(game_string::read(m, g.addr() + eu4_harmony_core_native::objects::ProvinceGeometry::NAME)?)?
         } else {
             text(id.to_string())?
         };
-        let choice = Choice {
-            tooltip: if why.is_empty() { name.clone() } else { text(why)? },
-            command: Some(Command::subject(ctx.player, tag, command(ctx, tag, i, false, None, Some(id)))?),
-        };
+        let choice = Choice { tooltip: body, command: Some(Command::subject(ctx.player, tag, command(ctx, tag, i, false, None, Some(id)))?) };
         entries.push(ProvinceChoice { id, name, choice });
     }
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
@@ -212,29 +347,26 @@ fn options(m: &Memory, ctx: &Ctx, tag: Tag, c: Country, picker: Option<u32>) -> 
             continue;
         }
         let active = ongoing(m, c, object)?;
-        let name = text(game_string::written(m, |s| m.call(m.vslot(object, NAME)?, &[object, s]))?.1)?;
-        // The same temporary as the native selected-subject panel. Flag zero
-        // releases both strings without freeing our stack storage.
-        let mut storage = [0u64; SIZE / 8];
-        let at = storage.as_mut_ptr() as usize;
-        if MAKE.call(m, [at, object, ctx.player.0 as usize, tag.0 as usize])? != at {
-            return Err("invalid subject command".to_string().into());
-        }
-        let check = game_string::written(m, |s| CHECK.call(m, [at, s]));
-        let indexed = matches!(i.key, "grant_province" | "grant_core_claim" | "fortify_march" | "return_land" | "seize_territory");
-        let candidates = if indexed && picker == Some(i.token) { Some(provinces(m, ctx, tag, i, at)) } else { None };
-        DESTROY.call(m, [at, 0])?;
-        let (can, why) = check?;
-        let needs_selection = indexed || matches!(i.key, "start_colonial_war" | "customize_subject" | "change_colonial_type" | "upgrade_subject_type");
-        let provinces = if indexed { Some(candidates.transpose()?.unwrap_or_default()) } else { None };
-        let choice = Choice {
-            tooltip: if why.is_empty() { name.clone() } else { text(why)? },
-            command: if can as u8 != 0 && !needs_selection { Some(Command::subject(ctx.player, tag, command(ctx, tag, i, active, None, None))?) } else { None },
-        };
-        interactions.push(Interaction { provinces, token: i.token, name, active, choice });
+        interactions.push(with_command(m, ctx.player, tag, object, |at| {
+            let name = written(m, |out| COMMAND_TITLE.call(m, [at, out]))?;
+            let tip = Tip::new(yellow(&name, b"")?, description(m, object, at)?);
+            let can = CHECK.call(m, [at, 0])? as u8 != 0;
+            let indexed = matches!(i.key, "grant_province" | "grant_core_claim" | "fortify_march" | "return_land" | "seize_territory");
+            let provinces = if indexed { Some(if can && picker == Some(i.token) { provinces(m, ctx, tag, i, at)? } else { Box::default() }) } else { None };
+            let needs_selection = indexed || matches!(i.key, "start_colonial_war" | "customize_subject" | "change_colonial_type" | "upgrade_subject_type");
+            let command = if can && !needs_selection { Some(Command::subject(ctx.player, tag, command(ctx, tag, i, active, None, None))?) } else { None };
+            let ongoing_capable = m.call(m.vslot(object, ONGOING)?, &[object])? as i32 != 0;
+            Ok(Interaction { token: i.token, name, ongoing_capable, can, provinces, command, tip, sprite: sprite(i.key)? })
+        })?);
     }
+    sort_interactions(&mut interactions);
     Ok(interactions)
 }
+
+fn sort_interactions(rows: &mut [Interaction]) {
+    rows.sort_by(|a, b| b.ongoing_capable.cmp(&a.ongoing_capable).then_with(|| a.name.cmp(&b.name)));
+}
+
 fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>> {
     let mut choices = Vec::new();
     if can_send_tribute(m, tag, c)? {
@@ -245,10 +377,11 @@ fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>>
             let at = std::ptr::addr_of!(tribute) as usize;
             let mut amount = 0i32;
             TRIBUTE_AMOUNT.call(m, [at, std::ptr::addr_of_mut!(amount) as usize])?;
-            let mut tip = game_string::written(m, |out| TRIBUTE_TYPE_NAME.call(m, [at, out]))?.1;
-            let (blocked, why) = game_string::written(m, |out| TRIBUTE_BLOCKED.call(m, [at, out]))?;
-            tip.extend_from_slice(format!(" {:.2}\n", amount as f64 / 1000.0).as_bytes());
-            tip.extend(why);
+            let title = written(m, |out| TRIBUTE_TYPE_NAME.call(m, [at, out]))?;
+            let main = localized(m, c"DEMAND_TRIBUTE_TYPE", &[(c"TYPE", title.as_bytes())])?;
+            let body = written(m, |out| TRIBUTE_DESC.call(m, [at, out]))?;
+            let blocked = TRIBUTE_BLOCKED.call(m, [at, 0])?;
+            let tip = [main.as_bytes(), b"\n", body.as_bytes()].concat();
             choices.push(Choice {
                 tooltip: text(tip)?,
                 command: if current != code && blocked as u8 == 0 && (code == 0 || amount > 0) {
@@ -261,126 +394,132 @@ fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>>
     }
     Ok(choices)
 }
+
+fn focuses(m: &Memory, ctx: &Ctx, s: &Subjects) -> GResult<Box<[Focus]>> {
+    let key = crate::commands::type_name(m, 0x3019).ok_or_else(|| "unknown military focus key".to_string())?;
+    let selected = s.entries.iter().find(|e| Some(e.tag) == s.selected);
+    let mut choices = Vec::new();
+    for code in 0..(FOCUS_END - FOCUS_NAMES) / game_string::OBJECT {
+        let allowed = FOCUS_ALLOWED.call(m, [code])? as u8 != 0;
+        let button = text(game_string::read(m, m.at(FOCUS_NAMES) + code * game_string::OBJECT)?)?;
+        let title = if code == 5 { local(m, c"MIL_FOCUS_SIEGE")? } else { written(m, |out| FOCUS_TITLE.call(m, [out, code]))? };
+        let body = written(m, |out| FOCUS_DESC.call(m, [out, code, 0]))?;
+        let tooltip = text([yellow(&title, b"\n")?.as_bytes(), body.as_bytes()].concat())?;
+        let order = |entry: &Subject| {
+            let command = crate::commands::write(
+                "set_subject_military_focus",
+                crate::commands::Block::new().tag("subject_country", entry.tag.letters()).word(&key, code),
+            );
+            Command::subject(ctx.player, entry.tag, command)
+        };
+        let command = selected.filter(|e| allowed && e.owned > 0 && e.focus != code as i32).map(order).transpose()?;
+        let all = s.entries.iter().filter(|e| s.can_set_mil_focus && allowed && e.accepts_focus).map(order).collect::<GResult<Vec<_>>>()?;
+        choices.push(Focus { button, allowed, choice: Choice { tooltip, command }, all: all.into() });
+    }
+    Ok(choices.into())
+}
+
 pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option<u32>) -> GResult<Subjects> {
+    let lord = ctx.country.overlord(m)?;
+    let mut s = Subjects {
+        buttons: super::button_tips(
+            m,
+            &[
+                (c"sort_subjects_button", "SUBJECT_SORT_TYPE"),
+                (c"sort_name_button", "SUBJECT_SORT_NAME"),
+                (c"sort_income_button", "SUBJECT_SORT_INCOME"),
+                (c"sort_tariff_button", "SUBJECT_SORT_EFFICIENCY"),
+                (c"sort_bonus_button", "SUBJECT_SORT_BONUS"),
+                (c"sort_liberty_desire_button", "SUBJECT_SORT_BREAK"),
+                (c"sort_armysize_button", "SUBJECT_SORT_ARMY"),
+                (c"sort_tradepower_button", "SUBJECT_SORT_TRADE"),
+                (c"sort_relation_button", "SUBJECT_SORT_OPINION"),
+            ],
+        )?,
+        title: local(m, c"HEADER_SUBJECTS")?,
+        has_overlord: lord.valid(),
+        can_set_mil_focus: dlc(m, movement::AUTO)?,
+        ..Default::default()
+    };
+    if s.has_overlord {
+        s.overlord = Some(values::overlord(m, ctx, lord)?)
+    }
+    let (may, why) = game_string::written(m, |out| MAY_RELEASE.call(m, [ctx.country.addr(), out]))?;
+    let may = may as u8 != 0;
     let mut entries = Vec::new();
-    let mut interactions = Vec::new();
-    let mut tribute = Vec::new();
-    let mut selected = None;
-    let mut focus = Vec::new();
+    let mut totals = values::Totals::default();
+    let army = values::army(m, ctx.country)?;
     for tag in ctx.country.subjects().read(m, 32768)? {
         let c = country(m, ctx, tag)?;
         if c.overlord(m)? != ctx.player {
             continue;
         }
         let Some(kind) = SubjectType::from_addr(functions::SUBJECT_TYPE.call(m, [c.addr()])?) else { continue };
-        let release = if m.u8(kind.addr() + CAN_RELEASE_AND_PLAY)? != 0 {
-            let (may, tip) = game_string::written(m, |out| MAY_RELEASE.call(m, [ctx.country.addr(), out]))?;
-            Some(Colony {
-                tooltip: if may as u8 != 0 { text(game_string::localized(m, c"SUBJECT_RELEASE_COLONY".as_ptr() as usize)?)? } else { text(tip)? },
-                confirm: if may as u8 != 0 { Some(liberation(m, ctx, c)?) } else { None },
+        let mut entry = values::entry(m, ctx, c, tag, kind, s.can_set_mil_focus, &army)?;
+        totals.add(m, c, kind)?;
+        if kind.can_release_and_play(m)? {
+            entry.release = Some(Colony {
+                tooltip: if may { local(m, c"SUBJECT_RELEASE_COLONY")? } else { text(&why)? },
+                confirm: if may { Some(liberation(m, ctx, c)?) } else { None },
                 can_play: can_play(m)?,
-            })
-        } else {
-            None
-        };
-        let sprite = text(game_string::read(m, kind.addr() + SPRITE)?)?;
-        let mut income = 0i32;
-        if m.i32(kind.addr() + TAX)? > 0 {
-            INCOME.target().call(m, [c.addr(), std::ptr::addr_of_mut!(income) as usize])?;
-            if m.u8(c.addr() + SPECIAL)? != 0 && m.u8(c.addr() + FLAGS)? & 0x10 != 0 {
-                income = (i64::from(income) * (1000 + i64::from(m.i32(m.at(BONUS))?)) / 1000) as i32;
-            }
+            });
         }
-        let tariff = if m.u8(kind.addr() + TARIFF)? != 0 {
-            let mut efficiency = 0i32;
-            EFFICIENCY.target().call(m, [ctx.country.addr(), std::ptr::addr_of_mut!(efficiency) as usize, tag.0 as usize, 0])?;
-            let mut amount = 0i32;
-            let rate = m.i32(c.addr() + RATE)?;
-            TARIFF_INCOME.target().call(m, [c.addr(), std::ptr::addr_of_mut!(amount) as usize, 1, std::ptr::addr_of!(rate) as usize])?;
-            income = income.saturating_add(amount);
-            Some(efficiency.clamp(0, 1000))
-        } else {
-            None
-        };
-        let key = std::ffi::CString::new(kind.key().read(m)?).map_err(|e| e.to_string())?;
-        let kind = text(game_string::localized(m, key.as_ptr() as usize)?)?;
-        let mut raw = 0i32;
-        let values = modifiers::values(m, c.addr())?;
-        let (_, tip) = game_string::written(m, |out| LIBERTY_DESIRE.call(m, [c.addr(), std::ptr::addr_of_mut!(raw) as usize, values, out, 1, 0]))?;
-        let liberty = clamp_i32(raw, MIN_LIBERTY_DESIRE.read(m)?, MAX_LIBERTY_DESIRE.read(m)?);
-        let mut troops = 0;
-        for unit in c.units().read(m, crate::MAX_UNITS)? {
-            if movement::identity(m, unit)?.is_some_and(|id| id.kind == MapUnitKind::Army) {
-                troops += unit.regiments().len(m, crate::MAX_UNITS)?;
-            }
+        if Some(tag) == requested {
+            s.selected = requested;
+            s.details = Some(details::capture(m, ctx, c, &entry)?);
+            s.interactions = options(m, ctx, tag, c, picker)?.into();
+            s.tribute = tributes(m, ctx, tag, c)?.into();
         }
-        let current = m.i32(c.addr() + FOCUS)?;
-        let relation = crate::domain::opinion(m, c, ctx.player)?;
-        entries.push(Subject {
-            provinces: text(c.owned_count(m)?.to_string())?,
-            relation_label: text(relation.to_string())?,
-            troop_label: text(troops.to_string())?,
-            sprite,
-            income,
-            tariff,
-            income_label: text(format!("{:.2}", income as f64 / 1000.0))?,
-            tariff_label: if let Some(t) = tariff { text(format!("{:.1}%", t as f64 / 10.0))? } else { GameText::empty() },
-            liberty_label: text(format!("{:.1}%", liberty as f64 / 1000.0))?,
-            focus: current,
-            relation,
-            tag,
-            kind,
-            liberty,
-            breakdown: text(tip)?,
-            name: name(m, c)?,
-            troops,
-            release,
-        });
-        if requested == Some(tag) {
-            selected = requested;
-            let key = crate::commands::type_name(m, 0x3019).ok_or_else(|| "unknown military focus key".to_string())?;
-            for code in 0..(FOCUS_END - FOCUS_NAMES) / game_string::OBJECT {
-                let button = text(game_string::read(m, m.at(FOCUS_NAMES) + code * game_string::OBJECT)?)?;
-                let written =
-                    crate::commands::write("set_subject_military_focus", crate::commands::Block::new().tag("subject_country", tag.letters()).word(&key, code));
-                let active = current == code as i32;
-                let choice = Choice {
-                    tooltip: kind_name(m, &button, &entries.last().unwrap().name)?,
-                    command: if active || c.owned_count(m)? == 0 { None } else { Some(Command::subject(ctx.player, tag, written)?) },
-                };
-                focus.push(Focus { button, active, choice });
-            }
-            interactions = options(m, ctx, tag, c, picker)?;
-            tribute = tributes(m, ctx, tag, c)?;
-        }
+        entries.push(entry);
     }
-    let buttons = super::button_tips(
-        m,
-        &[
-            (c"sort_subjects_button", "SUBJECT_SORT_TYPE"),
-            (c"sort_name_button", "SUBJECT_SORT_NAME"),
-            (c"sort_income_button", "SUBJECT_SORT_INCOME"),
-            (c"sort_tariff_button", "SUBJECT_SORT_EFFICIENCY"),
-            (c"sort_bonus_button", "SUBJECT_SORT_BONUS"),
-            (c"sort_liberty_desire_button", "SUBJECT_SORT_BREAK"),
-            (c"sort_armysize_button", "SUBJECT_SORT_ARMY"),
-            (c"sort_tradepower_button", "SUBJECT_SORT_TRADE"),
-            (c"sort_relation_button", "SUBJECT_SORT_OPINION"),
-        ],
-    )?;
-    Ok(Subjects { buttons, focus: focus.into(), entries: entries.into(), selected, interactions: interactions.into(), tribute: tribute.into() })
+    s.has_subjects_or_companies = !entries.is_empty() || m.ptr(ctx.country.addr() + super::COMPANIES)? != m.ptr(ctx.country.addr() + super::COMPANIES + 8)?;
+    s.may_release_colony = may && entries.iter().any(|e| e.release.is_some());
+    s.entries = entries.into();
+    s.focus = focuses(m, ctx, &s)?;
+    s.info = totals.info(m, ctx, may, &why)?;
+    Ok(s)
 }
 
-fn kind_name(m: &Memory, button: &GameText, subject: &GameText) -> GResult<GameText> {
-    let mode = button.as_bytes().strip_prefix(b"focus_select_button_").unwrap_or(button.as_bytes());
-    let mut key = b"SUBJECT_FOCUS_".to_vec();
-    key.extend_from_slice(if mode == b"no_focus" { b"NONE" } else { mode });
-    key.make_ascii_uppercase();
-    key.extend_from_slice(b"_DESC");
-    let key = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
-    let mut title = game_string::localized(m, key.as_ptr() as usize)?;
-    if let Some(pos) = title.windows(5).position(|w| w == b"$WHO$") {
-        title.splice(pos..pos + 5, subject.as_bytes().iter().copied());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orleans_interactions_group_ongoing_actions_before_other_titles() {
+        let names = [
+            "Enable Divert Trade",
+            "Enable Embargo Rivals",
+            "Enable Scutage",
+            "Allow Settlement Growth",
+            "Block Settlement Growth",
+            "Conscript General",
+            "Contribute to Capital",
+            "Grant Administrative Autonomy",
+            "Grant Core/Claim",
+            "Grant Province",
+            "Knowledge Sharing",
+            "Pay Off Debt",
+            "Placate Local Rulers",
+            "Request Extra Levies",
+            "Return Land",
+            "Seize Court Resources",
+        ];
+        let mut actions = names
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, name)| Interaction {
+                name: text(name).unwrap(),
+                token: index as u32,
+                ongoing_capable: index < 3,
+                provinces: None,
+                command: None,
+                can: matches!(index, 0..=2 | 4 | 6 | 8 | 9 | 12),
+                sprite: GameText::default(),
+                tip: Tip::default(),
+            })
+            .collect::<Vec<_>>();
+        sort_interactions(&mut actions);
+        assert!(actions.iter().zip(names).all(|(row, name)| row.name.as_bytes() == name.as_bytes()));
     }
-    text(title)
 }

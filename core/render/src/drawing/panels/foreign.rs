@@ -30,6 +30,8 @@ use std::{
 
 const SUBJECTS_LOCKED: usize = 0x12eb;
 const QUERY: usize = 0xa78;
+const SUBJECT_VIEWER: usize = 0xc0;
+const SELECTED_SUBJECT: usize = 0xc8;
 const CAPTION: usize = 0x290;
 pub(super) fn points() -> Vec<Point> {
     let mut points = hooks::points();
@@ -69,6 +71,9 @@ enum Sort {
     Liberty,
     Army,
     Relation,
+    Bonus,
+    TradePower,
+    Action,
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 struct State {
@@ -80,6 +85,9 @@ struct State {
     merchant: Option<i32>,
     subject: Option<Tag>,
     colonies: bool,
+    subjects_page: bool,
+    overlord_mode: bool,
+    all_focus: bool,
     interaction: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,17 +101,28 @@ enum Local {
     Merchant(Option<i32>),
     Subject(Option<Tag>),
     Colonies(bool),
+    ToggleOverlord,
+    AllFocus(bool),
     Interaction(Option<u32>),
 }
 impl State {
     fn for_page(page: Page) -> Self {
-        Self { sort: if page == Page::Trade { Sort::Power } else { Sort::Name }, ..Self::default() }
+        Self {
+            subjects_page: page == Page::Subjects,
+            reverse: page == Page::Subjects,
+            sort: if page == Page::Trade { Sort::Power } else { Sort::Name },
+            ..Self::default()
+        }
     }
 
     fn change(&mut self, action: &Local) {
         match *action {
             Local::Sort(s) => {
-                self.reverse = self.sort == s && !self.reverse;
+                if self.sort == s {
+                    self.reverse = !self.reverse
+                } else if !self.subjects_page {
+                    self.reverse = false
+                }
                 self.sort = s;
             }
             Local::Filter(f) => self.filter = f,
@@ -115,12 +134,24 @@ impl State {
             Local::Rivals(show) => self.rivals = show,
             Local::Merchant(node) => self.merchant = node,
             Local::Interaction(token) => self.interaction = token,
+            Local::ToggleOverlord => {
+                self.overlord_mode = !self.overlord_mode;
+                self.change(&Local::Subject(None));
+            }
+            Local::AllFocus(open) => {
+                if open {
+                    self.change(&Local::Subject(None));
+                }
+                self.all_focus = open;
+            }
             Local::Subject(tag) => {
+                self.all_focus = false;
                 self.interaction = None;
                 self.subject = tag;
                 self.colonies = false;
             }
             Local::Colonies(show) => {
+                self.all_focus = false;
                 self.colonies = show;
                 self.interaction = None;
                 self.subject = None;
@@ -133,6 +164,7 @@ impl State {
 enum Binding {
     Local(Local),
     Order(Command),
+    SubmitAndClose(Box<[Command]>, Local),
     Colony { tag: Tag, can_play: bool, text: eu4_harmony_core_world::domain::ConfirmPrompt },
 }
 struct Held {
@@ -147,7 +179,8 @@ enum Row {
     Category(u32),
     Action(usize),
     Node(i32),
-    Interaction(u32),
+    Interaction(Tag, u32),
+    SubjectProvince(Tag, u32, u32),
     Province(u32),
 }
 #[derive(Default)]
@@ -157,7 +190,10 @@ struct Display {
     context: Option<panels::PublicationRoot>,
     viewer: Tag,
     state: State,
+    efficiencies: [i32; 2],
     lists: BTreeMap<usize, ManagedList<Row>>,
+    smooth: BTreeMap<usize, panels::lists::ManagedSmoothList<Row>>,
+    icons: BTreeMap<usize, panels::mechanics::overlap::Overlap>,
     buttons: BTreeMap<DisplayedObjectId, Held>,
 }
 thread_local! {
@@ -180,6 +216,10 @@ impl Display {
     fn retire(&mut self, m: &Memory) {
         self.buttons.clear();
         tooltips::retire_host(self.host);
+        self.icons.clear();
+        for (_, list) in std::mem::take(&mut self.smooth) {
+            let _ = list.retire(m);
+        }
         for (_, mut list) in std::mem::take(&mut self.lists) {
             let _ = list.retire(m);
         }
@@ -300,23 +340,21 @@ impl Paint<'_> {
                 hide(b"trade_node_list_window")?;
             }
             Page::Subjects => {
-                hide(b"colony_select_window")?;
-                hide(b"subject_interaction_window")?;
-                hide(b"selected_subject_window")?;
-                self.disable(
-                    root,
-                    &[
-                        c"sort_name_button",
-                        c"sort_subjects_button",
-                        c"sort_relation_button",
-                        c"sort_income_button",
-                        c"sort_armysize_button",
-                        c"sort_tariff_button",
-                        c"sort_liberty_desire_button",
-                    ],
-                )?;
-                self.disable(self.subject_info(root)?, &[c"release_colony"])?;
-                self.list_visible(root, b"subjects_listbox", false)?;
+                for name in [
+                    b"colony_select_window".as_slice(),
+                    b"subject_interaction_window",
+                    b"selected_subject_window",
+                    b"subject_military_focus_window",
+                    b"country_subjects_info",
+                ] {
+                    hide(name)?;
+                }
+                for name in [b"subjects_listbox".as_slice(), b"interactions_listbox"] {
+                    let at = panels::lists::smooth(&self.widgets, root, name)?;
+                    if at != 0 {
+                        panels::lists::smooth_visible(&self.widgets, at, false)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -377,6 +415,23 @@ impl Paint<'_> {
                 Binding::Order(cmd) => {
                     held._order =
                         Some(PublishedReceiver::publish(host, id, Some(self.display.viewer), DomainCommand::Foreign(cmd)).ok_or("foreign command capacity")?)
+                }
+                Binding::SubmitAndClose(commands, close) => {
+                    let actor = self.display.viewer;
+                    let context = self.display.context.ok_or("missing subject context")?;
+                    held._local = Some(
+                        local_actions::register(host, id, move |m, _| {
+                            if !commands.is_empty() {
+                                let orders = commands
+                                    .iter()
+                                    .cloned()
+                                    .map(|cmd| panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Foreign(cmd) });
+                                panels::map_prompts::submit(context, orders).map_err(|e| format!("subject order refused: {e:?}"))?;
+                            }
+                            local(m, page, host, &close)
+                        })
+                        .ok_or("subject button capacity")?,
+                    );
                 }
                 Binding::Colony { tag, can_play, text } => {
                     let actor = self.display.viewer;
@@ -442,13 +497,15 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
     let host = HostWindowId::from_addr(root);
     let mut d = DISPLAYS.with_borrow_mut(|map| map.remove(&page)).unwrap_or_default();
     if d.host != host || !d.context.is_some_and(|c| c.same_context(&lease.root())) {
-        if d.host == host {
-            d.retire(m)
+        let efficiencies = if d.host == host {
+            d.retire(m);
+            d.efficiencies
         } else {
             tooltips::retire_host(d.host);
-        }
+            [0, 0]
+        };
         DEMANDS.remove(&page);
-        d = Display { host, viewer, owner, state: State::for_page(page), context: Some(lease.root()), ..Default::default() };
+        d = Display { host, viewer, owner, efficiencies, state: State::for_page(page), context: Some(lease.root()), ..Default::default() };
     }
     d.owner = owner;
     let current = || valid() && m.ptr(owner + panels::ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
@@ -482,9 +539,8 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
                 paint.widgets.window(paint.widgets.subwindow(root, b"vassal_select_window")?, false)?;
             }
             Page::Subjects => {
-                paint.disable(root, &[c"sort_bonus_button", c"sort_action_button", c"sort_tradepower_button"])?;
-                paint.disable(paint.subject_info(root)?, &[c"subject_military_focus", c"toggle_overlord"])?;
-                paint.widgets.window(paint.widgets.subwindow(root, b"subject_military_focus_window")?, false)?;
+                target = Tag::NONE;
+                m.write(owner + SUBJECT_VIEWER, &viewer.0.to_le_bytes())?;
             }
             Page::Trade => {}
         }
@@ -497,6 +553,9 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             }
         } else {
             paint.pending(root)?;
+        }
+        if page == Page::Subjects {
+            m.write(owner + SELECTED_SUBJECT, &paint.display.state.subject.unwrap_or(Tag::NONE).0.to_le_bytes())?;
         }
         paint.display.buttons.retain(|id, _| paint.keep.contains(id));
         paint.widgets.refresh_scripted_host(root, viewer, target)?;
@@ -630,6 +689,24 @@ mod tests {
         assert!(trade.reverse);
         assert_eq!(State::for_page(Page::Subjects).sort, Sort::Name);
         assert_eq!(State::for_page(Page::Diplomacy).sort, Sort::Name);
+    }
+
+    #[test]
+    fn subjects_keep_direction_across_columns_and_close_popups_on_mode_change() {
+        let mut state = State::for_page(Page::Subjects);
+        assert!(state.reverse);
+        state.change(&Local::Sort(Sort::Income));
+        assert!(state.reverse);
+        state.change(&Local::Sort(Sort::Income));
+        state.change(&Local::Sort(Sort::Action));
+        assert!(!state.reverse);
+        state.change(&Local::Subject(Some(Tag(3))));
+        state.change(&Local::Interaction(Some(4)));
+        state.change(&Local::ToggleOverlord);
+        assert!(state.overlord_mode && state.subject.is_none() && state.interaction.is_none());
+        state.change(&Local::AllFocus(true));
+        state.change(&Local::ToggleOverlord);
+        assert!(!state.all_focus && !state.overlord_mode);
     }
 
     #[test]

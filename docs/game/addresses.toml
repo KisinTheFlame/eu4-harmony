@@ -5560,16 +5560,25 @@
 "0xf4a4f0" = { kind = "function", name = "refresh scripted controls in natives_window", notes = ["game/scripts/scripted-gui.md"] }
 "0xf4bba0" = { kind = "function", name = "scripted tooltip lookup in natives_window", notes = ["game/scripts/scripted-gui.md"] }
 "0xf4cfb0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
-"0xf4edd0" = { kind = "function", name = "create the subjects page", notes = ["game/day/simulation-interface.md"] }
+"0xf4edd0" = { kind = "function", name = "create the subjects page", notes = ["game/day/simulation-interface.md", "game/interface/gui-world-reads.md"] }
 "0xf4f770" = { kind = "leaf", name = "scripted button click in countrysubjectview", notes = ["game/scripts/scripted-gui.md"] }
+"0xf4f9e0" = { kind = "function", name = "set military focus for eligible subjects", notes = ["game/interface/gui-world-reads.md"] }
 "0xf4fc10" = { kind = "function", name = "bind scripted buttons in countrysubjectview", notes = ["game/scripts/scripted-gui.md"] }
 "0xf50d20" = { kind = "function", name = "refresh scripted controls in countrysubjectview", notes = ["game/interface/gui-world-reads.md", "game/scripts/scripted-gui.md"] }
 "0xf52d10" = { kind = "function", name = "refresh the subjects page", notes = ["game/interface/gui-world-reads.md"] }
-"0xf53210" = { kind = "function", name = "scripted tooltip lookup in countrysubjectview", notes = ["game/scripts/scripted-gui.md"] }
+"0xf53210" = { kind = "function", name = "scripted tooltip lookup in countrysubjectview", notes = ["game/interface/gui-world-reads.md", "game/scripts/scripted-gui.md"] }
 "0xf54508" = { kind = "code", notes = ["game/countries/power-spending.md"] }
+"0xf55ad0" = { kind = "function", name = "colony income breakdown", notes = ["game/interface/gui-world-reads.md"] }
+"0xf56030" = { kind = "function", name = "vassal income breakdown", notes = ["game/interface/gui-world-reads.md"] }
+"0xf57560" = { kind = "function", name = "build the subject interaction list", notes = ["game/interface/gui-world-reads.md"] }
+"0xf58b10" = { kind = "function", name = "update selected subject statistics", notes = ["game/interface/gui-world-reads.md"] }
 "0xf58ed1" = { kind = "code", name = "total expenses for the selected subject's balance", notes = ["game/day/simulation-interface.md"] }
 "0xf59660" = { kind = "function", name = "subjects view refresh buttons", notes = ["game/countries/subjects.md"] }
+"0xf5adf0" = { kind = "function", name = "change subject sort order", notes = ["game/interface/gui-world-reads.md"] }
+"0xf5c060" = { kind = "function", name = "subject interaction row", notes = ["game/interface/gui-world-reads.md"] }
 "0xf5f646" = { kind = "code", notes = ["game/day/dates.md"] }
+"0xf60370" = { kind = "function", name = "subject payment and tooltip", notes = ["game/interface/gui-world-reads.md"] }
+"0xf60fd0" = { kind = "function", name = "subject income efficiency", notes = ["game/interface/gui-world-reads.md"] }
 "0xf61e87" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0xf669e0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xf80d03" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -8734,6 +8743,8 @@
 "0x1581ff0" = { kind = "function", name = "cast a ray through a viewport position", notes = ["game/interface/camera.md", "game/interface/minimap.md"] }
 "0x1582ae0" = { kind = "function", name = "build a window by definition name", notes = ["game/countries/mechanic-windows.md"] }
 "0x1583000" = { kind = "function", notes = ["game/interface/window-elements.md"] }
+"0x1583a60" = { kind = "function", name = "show smooth list and scrollbar", notes = ["game/interface/gui-world-reads.md"] }
+"0x1583b30" = { kind = "function", name = "hide smooth list and scrollbar", notes = ["game/interface/gui-world-reads.md"] }
 "0x1583c30" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x1584340" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x15857d0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }

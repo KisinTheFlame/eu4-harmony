@@ -1,4 +1,4 @@
-//! Standard fixed-size list boxes. Native rows retain their original owner.
+//! Fixed and smooth list boxes. Native rows retain their original owner.
 //! Only entries constructed here can be reused or destroyed by this list.
 use super::{on_gui_thread, widgets::WidgetPass, world_executor, BindingLifetime};
 use eu4_harmony_core_base::Result;
@@ -24,8 +24,37 @@ pub(super) const SCROLLBAR: usize = 0x1e8;
 pub(super) const SLIDER: usize = 0xc8;
 pub(super) const VALUE: usize = 0x424;
 
+use classes::SMOOTH_LIST_BOX as SMOOTH;
+pub(super) const SMOOTH_ROW: usize = 0x1d96508;
+pub(super) const SMOOTH_NEW: GameFunction<3> = GameFunction::at(0x1582ae0);
+pub(super) const SMOOTH_ADD: GameFunction<3> = GameFunction::at(0x1583c30);
+pub(super) const SMOOTH_CLEAR: GameFunction<1> = GameFunction::at(0x1584340);
+pub(super) const SMOOTH_FIRST: usize = 0xe0;
+pub(super) const SMOOTH_SNAP: usize = 0x41;
+pub(super) const SMOOTH_WINDOW: usize = 0x60;
+pub(super) const SMOOTH_SIZE: usize = 0x68;
+pub(super) const FIND_SMOOTH: usize = 0x1a0;
+
+const SMOOTH_SHOW: usize = 0xa0;
+const SMOOTH_HIDE: usize = 0xa8;
+const SMOOTH_SCROLLBAR: usize = 0x230;
+
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::method(classes::WINDOW, FIND_SMOOTH, 0x1548490, "smooth list lookup"),
+        Point::keep(0x158310c, "48 8d 05 bd 36 81 00 48 89 06", "smooth list class").uses(&[SMOOTH]),
+        Point::method(SMOOTH, GuiListBox::ADD, SMOOTH_ADD.rva(), "add smooth row"),
+        Point::method(SMOOTH, GuiListBox::CLEAR, SMOOTH_CLEAR.rva(), "clear smooth rows"),
+        Point::method(SMOOTH_ROW, 0, 0x1582be0, "destroy smooth row"),
+        Point::keep(SMOOTH_NEW, "48 89 5c 24 18 48 89 74 24 20 48 89 4c 24 08", "create smooth entry"),
+        Point::keep(0x1582b80, "48 89 43 60", "smooth entry window").uses(&[SMOOTH_WINDOW]),
+        Point::keep(0x1058e1d, "41 c6 47 41 01", "snap smooth entry to initial position").uses(&[SMOOTH_SNAP]),
+        Point::keep(0xf28072, "b9 68 00 00 00", "smooth entry allocation").uses(&[SMOOTH_SIZE]),
+        Point::keep(0x1583cba, "48 89 83 e0 00 00 00", "smooth list head").uses(&[SMOOTH_FIRST]),
+        Point::keep(0x1583c72, "48 8d 7e 38", "smooth entry interface").uses(&[ENTRY_INTERFACE]),
+        Point::method(SMOOTH, SMOOTH_SHOW, 0x1583a60, "show smooth list"),
+        Point::method(SMOOTH, SMOOTH_HIDE, 0x1583b30, "hide smooth list"),
+        Point::keep(0x1583ad2, "48 8b 8f 30 02 00 00", "smooth scrollbar").uses(&[SMOOTH_SCROLLBAR]),
         Point::method(classes::LIST_BOX, GuiListBox::ADD, functions::LIST_ADD.rva(), "Add a standard list entry"),
         Point::method(classes::LIST_BOX, GuiListBox::CLEAR, functions::LIST_CLEAR.rva(), "Clear standard list entries"),
     ]
@@ -74,14 +103,20 @@ pub(super) fn detach_native(pass: &WidgetPass, list: usize) -> Result<()> {
 }
 
 pub(super) fn scroll_position(m: &Memory, list: usize) -> Result<Option<f32>> {
-    let bar = m.ptr(list + SCROLLBAR)?;
+    scroll_value(m, list + SCROLLBAR)
+}
+fn scroll_value(m: &Memory, field: usize) -> Result<Option<f32>> {
+    let bar = m.ptr(field)?;
     (bar != 0).then(|| m.u32(bar + SLIDER + VALUE).map(f32::from_bits)).transpose()
 }
 
 pub(super) fn restore_scroll(pass: &WidgetPass, list: usize, position: Option<f32>) -> Result<()> {
+    restore_value(pass, list + SCROLLBAR, position)
+}
+fn restore_value(pass: &WidgetPass, field: usize, position: Option<f32>) -> Result<()> {
     let Some(value) = position else { return Ok(()) };
     pass.check()?;
-    let bar = pass.m.ptr(list + SCROLLBAR)?;
+    let bar = pass.m.ptr(field)?;
     if bar != 0 {
         let slider = bar + SLIDER;
         // The scrollbar value setter checked by interaction::scroll clamps
@@ -98,6 +133,98 @@ pub(super) fn restore_scroll(pass: &WidgetPass, list: usize, position: Option<f3
         pass.check()?;
     }
     Ok(())
+}
+
+pub(super) fn smooth(pass: &WidgetPass, window: usize, name: &[u8]) -> Result<usize> {
+    if window == 0 {
+        return Ok(0);
+    }
+    let at = game_string::with_string(pass.m, name, |n| pass.call(window, FIND_SMOOTH, &[window, n]))?;
+    Ok(if at != 0 && pass.m.ptr(at)? == pass.m.at(SMOOTH) { at } else { 0 })
+}
+pub(super) fn smooth_visible(pass: &WidgetPass, at: usize, show: bool) -> Result<()> {
+    pass.set(at, if show { SMOOTH_SHOW } else { SMOOTH_HIDE }, &[at])
+}
+
+pub(super) struct ManagedSmoothList<K> {
+    at: usize,
+    keys: Vec<K>,
+    roots: Vec<usize>,
+}
+impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
+    pub fn new(at: usize) -> Self {
+        Self { at, keys: Vec::new(), roots: Vec::new() }
+    }
+    fn matches(&self, m: &Memory) -> Result<bool> {
+        let mut node = m.ptr(self.at + SMOOTH_FIRST)?;
+        for &root in &self.roots {
+            if node == 0 {
+                return Ok(false);
+            }
+            let row = m.ptr(node)?.checked_sub(ENTRY_INTERFACE).ok_or("invalid smooth row")?;
+            if m.ptr(row)? != m.at(SMOOTH_ROW) || m.ptr(row + SMOOTH_WINDOW)? != root {
+                return Ok(false);
+            }
+            node = m.ptr(node + list::NEXT)?;
+        }
+        Ok(node == 0)
+    }
+    pub fn update(&mut self, pass: &WidgetPass, template: &[u8], keys: &[K]) -> Result<&[usize]> {
+        let m = pass.m;
+        pass.check()?;
+        if !on_gui_thread() || m.ptr(self.at)? != m.at(SMOOTH) {
+            return Err("invalid smooth list owner".into());
+        }
+        if self.keys == keys && self.roots.len() == keys.len() && self.matches(m)? {
+            return Ok(&self.roots);
+        }
+        if keys.len() > MAX_ROWS || keys.iter().collect::<HashSet<_>>().len() != keys.len() {
+            return Err("too many smooth rows or duplicate keys".into());
+        }
+        let manager = GuiManager::current(m)?.ok_or("no GUI manager")?;
+        let field = self.at + SMOOTH_SCROLLBAR;
+        let position = scroll_value(m, field)?;
+        self.keys.clear();
+        self.roots.clear();
+        SMOOTH_CLEAR.call(m, [self.at])?;
+        pass.check()?;
+        for _ in keys {
+            game_string::with_string(m, template, |name| {
+                let row = game_heap::new(m, SMOOTH_SIZE)?;
+                if let Err(e) = SMOOTH_NEW.call(m, [row, manager.addr(), name]) {
+                    game_heap::delete(m, row, SMOOTH_SIZE)?;
+                    return Err(e);
+                }
+                let root = (|| {
+                    pass.check()?;
+                    let root = m.ptr(row + SMOOTH_WINDOW)?;
+                    if root == 0 {
+                        return Err("missing smooth row window".into());
+                    }
+                    m.write(row + SMOOTH_SNAP, &[1])?;
+                    SMOOTH_ADD.call(m, [self.at, row, 1])?;
+                    Ok(root)
+                })();
+                match root {
+                    Ok(root) => self.roots.push(root),
+                    Err(e) => {
+                        m.call(m.vslot(row, 0)?, &[row, 1])?;
+                        return Err(e);
+                    }
+                }
+                pass.check()
+            })?;
+        }
+        restore_value(pass, field, position)?;
+        self.keys.extend_from_slice(keys);
+        Ok(&self.roots)
+    }
+    pub fn retire(self, m: &Memory) -> Result<()> {
+        if on_gui_thread() && m.ptr(self.at)? == m.at(SMOOTH) && self.matches(m)? {
+            SMOOTH_CLEAR.call(m, [self.at])?;
+        }
+        Ok(())
+    }
 }
 
 pub struct ManagedRow<K> {
@@ -237,6 +364,70 @@ mod tests {
 
     thread_local! {
         static NEXT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn smooth_rows_keep_windows_until_the_keys_change_and_recover_scroll() {
+        extern "C" fn allocate(size: usize) -> usize {
+            NEXT.replace(NEXT.get() + size)
+        }
+        extern "C" fn build(entry: usize, methods: usize, _: usize) {
+            unsafe {
+                (entry as *mut usize).write(methods);
+                ((entry + SMOOTH_WINDOW) as *mut usize).write(entry);
+            }
+        }
+        extern "C" fn add(list: usize, entry: usize, _: usize) {
+            // Keep the test node inside the row, after its method table.
+            unsafe {
+                let mut next = (list + SMOOTH_FIRST) as *mut usize;
+                while next.read() != 0 {
+                    next = (next.read() + list::NEXT) as *mut usize;
+                }
+                let node = entry + 8;
+                next.write(node);
+                (node as *mut usize).write(entry + ENTRY_INTERFACE);
+                ((node + list::NEXT) as *mut usize).write(0);
+            }
+        }
+        extern "C" fn clear(list: usize) {
+            unsafe {
+                *((list + 8) as *mut usize) += 1;
+                ((list + SMOOTH_FIRST) as *mut usize).write(0);
+                let bar = ((list + SMOOTH_SCROLLBAR) as *const usize).read();
+                ((bar + SLIDER + VALUE) as *mut f32).write(0.0);
+            }
+        }
+        extern "C" fn set(slider: usize, value: f32, _: usize, _: u8) {
+            unsafe { ((slider + VALUE) as *mut f32).write(value) };
+        }
+        let _guard = test_publication_lock();
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .function(game_heap::NEW.rva(), allocate as *const ())
+            .function(SMOOTH_NEW.rva(), build as *const ())
+            .function(SMOOTH_ADD.rva(), add as *const ())
+            .function(SMOOTH_CLEAR.rva(), clear as *const ())
+            .u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, m.at(SMOOTH_ROW) as u64);
+        let pool = Object::new(6 * SMOOTH_SIZE);
+        NEXT.set(pool.at());
+        let bar = Object::new(SLIDER + VALUE + 8).points_to(SLIDER, Object::new(64).u64(0x38, set as *const () as u64));
+        let list = Object::new(SMOOTH_SCROLLBAR + 8).u64(0, m.at(SMOOTH) as u64).u64(SMOOTH_SCROLLBAR, bar.at() as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        let mut view = ManagedSmoothList::new(list.at());
+        let first = view.update(&pass, b"row", &[1, 2]).unwrap().to_vec();
+        assert_eq!(m.u8(first[0] + SMOOTH_SNAP), Ok(1));
+        bar.set(SLIDER + VALUE, &1.5f32.to_ne_bytes());
+        assert_eq!(view.update(&pass, b"row", &[1, 2]).unwrap(), first);
+        assert!(view.update(&pass, b"row", &[1, 1]).is_err());
+        assert_eq!(m.ptr(list.at() + 8), Ok(1));
+        assert_ne!(view.update(&pass, b"row", &[2, 1]).unwrap(), first);
+        assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1.5f32.to_bits()));
+        view.retire(m).unwrap();
+        assert_eq!(m.ptr(list.at() + SMOOTH_FIRST), Ok(0));
+        assert_eq!(m.ptr(list.at() + 8), Ok(3));
     }
 
     #[test]

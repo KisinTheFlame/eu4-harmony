@@ -17,6 +17,12 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xef7bd4, "48 8d 05 65 30 e4 00", "diplomacy page class").uses(&[DIP]),
         Point::keep(0x101f2be, "48 8d 05 53 16 d3 00", "trade page class").uses(&[TRADE]),
+        Point::keep(0xf532bf, "4d 8b 8d c0 00 00 00", "subject viewer").uses(&[super::SUBJECT_VIEWER]),
+        Point::keep(0xf53391, "49 8b 8d c8 00 00 00", "selected subject").uses(&[super::SELECTED_SUBJECT]),
+        Point::keep(0xf5e7ee, "41 ff 90 60 02 00 00", "subject benefit icon state").uses(&[super::subjects::BONUS_STATE]),
+        Point::keep(0xf5cbda, "f3 0f 10 0d e6 49 e6 00 ff 90 e8 02 00 00", "subject benefit icon scale")
+            .uses(&[super::subjects::BONUS_SCALE, super::subjects::ICON_SCALE_SLOT]),
+        Point::keep(0xf5c758, "4c 8b 82 80 00 00 00", "interaction icon availability").uses(&[eu4_harmony_core_native::objects::GuiElement::ENABLE]),
         Point::keep(0xf4ee86, "48 8d 05 2b 52 df 00", "subjects page class").uses(&[SUBJECTS]),
         Point::keep(0xf5caa8, "ff 90 18 02 00 00", "subject flag country").uses(&[eu4_harmony_core_native::objects::GuiButton::SET_COUNTRY]),
         Point::keep(0xf5dc63, "ff 90 b0 02 00 00", "subject type sprite").uses(&[super::subjects::SUBJECT_SPRITE_SLOT]),
@@ -132,7 +138,7 @@ replace_hook! { TRADE_HOVER(ctx)=>{
 }}
 replace_hook! { SUBJECT_HOVER(ctx)=>{
     if !panels::uses_ordered_inputs(){return Replace::Original}
-    ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, None);
+    ctx.rax = panels::tooltips::subject_hover(ctx.rcx, ctx.rdx, ctx.r8);
     Replace::Return
 }}
 

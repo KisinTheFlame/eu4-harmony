@@ -196,6 +196,36 @@ lists with the target's at `+0x99f0`, down to individual eight-byte
 entries. Decisions tests potential and allow through slot `+0x30`
 before a tail jump to `+0x48` at `0xfcb0ff`.
 
+### Subject page and interaction rows
+
+The page constructor at `0xf4edd0` selects descending name order.
+The sort handler at `0xf5adf0` flips the direction only on a second
+click in the same column. The page stores the viewer at `+0xc0` and
+the selected subject at `+0xc8`. The scripted tooltip lookup at
+`0xf53210` uses the viewer as the source and the empty tag as the
+target. The five lists use the smooth list lookup at window slot
+`+0x1a0`. Show and hide at `0x1583a60` and `0x1583b30` change both
+the embedded element and the scrollbar at list `+0x230`.
+
+The colony and vassal income breakdowns at `0xf55ad0` and `0xf56030`
+read the viewer tag from the page. The subject payment method at
+`0xf60370` uses the entry's tag at `+0x68`, its subject type pointer at
+`+0x98` and the efficiency method at slot `+0x90` (`0xf60fd0`).
+The payment method fills both strings of the tooltip. The page sums
+payments in thousandths before dropping the last decimal digit.
+The selected subject update at `0xf58b10` uses the same thirteen
+income categories as the top bar and computes the balance before
+formatting either total.
+
+The interaction list builder at `0xf57560` groups interactions that
+can stay active ahead of one-time actions. The row at `0xf5c060`
+uses the command's current cancellation state for the title and
+passes the command to interaction slot `+0x18` for the description.
+The group focus handler at `0xf4f9e0` checks the subject type's
+`+0x14f` flag before issuing an order for each eligible subject.
+These reads do not describe the lifetime of a button across a
+change of subjects.
+
 ### Country page state and row order
 
 Adding an entry to an overlapping box at `0x163d9e0` positions it.

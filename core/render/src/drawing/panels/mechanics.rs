@@ -3,7 +3,7 @@
 //! demand even if the game keeps the same window for the next open.
 mod grid;
 mod hooks;
-mod overlap;
+pub(super) mod overlap;
 mod project;
 use super::{
     self as panels,

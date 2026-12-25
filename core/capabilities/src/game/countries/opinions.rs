@@ -13,10 +13,7 @@ use eu4_harmony_remote::{
     CountryTag,
 };
 
-/// A country's opinion of another as the game's panels show it, the one it
-/// last counted: (country, the other's tag, a `std::string` for its tooltip
-/// or 0), an i16.
-const OPINION: GameFunction<3> = GameFunction::at(0x383860);
+use eu4_harmony_core_native::objects::campaign::functions::OPINION;
 /// The opinion counted again with its parts written, one a line, each its
 /// text, `: ` and its value: (country, the other's tag, the yearly change's
 /// i32, the `std::string`, 0, 0), an i16.
@@ -30,7 +27,6 @@ const MOST: i32 = 4096;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(OPINION, "48 89 54 24 10 53 56 48 83 ec 28 48 8b da 48 8b f1 4d 85 c0", "opinion"),
         Point::keep(PARTS, "48 89 5c 24 20 4c 89 44 24 18 48 89 54 24 10 55 56 57 41 54", "opinion parts"),
     ]
 }

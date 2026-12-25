@@ -137,6 +137,24 @@ fn scalar(m: &Memory, call: &CheckedCall<2>, c: Country) -> GResult<i32> {
     call.target().call(m, [c.addr(), std::ptr::from_mut(&mut value) as usize])?;
     Ok(value)
 }
+pub(super) struct MonthlyBudget {
+    pub income: i32,
+    pub expenses: i32,
+}
+
+impl MonthlyBudget {
+    pub fn balance(&self) -> i32 {
+        self.income.wrapping_sub(self.expenses)
+    }
+}
+
+pub(super) fn monthly_budget(m: &Memory, c: Country) -> GResult<MonthlyBudget> {
+    let mut items = [0i32; 17];
+    INCOME.target().call(m, [c.addr(), items.as_mut_ptr() as usize])?;
+    let income = [0, 2, 4, 6, 7].into_iter().chain(9..=16).fold(0i32, |sum, i| sum.wrapping_add(items[i]));
+    Ok(MonthlyBudget { income, expenses: scalar(m, &EXPENSES, c)? })
+}
+
 fn rank(m: &Memory, ctx: &World, tags: &[Tag], actor: Tag, score: i32) -> GResult<GameText> {
     if score <= 0 {
         return Ok(GameText::empty());
@@ -197,10 +215,7 @@ pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<Publ
     bar.player_nation_text = nation(m, ctx, tag)?;
     bar.player_shield_glow =
         GLOW_RULE.target().call(m, [])? & 255 != 0 && GLOW_TAG.target().call(m, [tag.0 as usize])? & 255 != 0 && m.u8(c.addr() + GLOW)? != 0;
-    let mut items = [0i32; 17];
-    INCOME.target().call(m, [c.addr(), items.as_mut_ptr() as usize])?;
-    let total = [0, 2, 4, 6, 7].into_iter().chain(9..=16).fold(0i32, |sum, i| sum.wrapping_add(items[i]));
-    bar.net_balance_negative = total.wrapping_sub(scalar(m, &EXPENSES, c)?) < 0;
+    bar.net_balance_negative = monthly_budget(m, c)?.balance() < 0;
     let cap = |i| POWER_CAP.target().call(m, [c.addr(), i]).map(|v| v as i32);
     bar.adm_power_cap = cap(0)?;
     bar.dip_power_cap = cap(1)?;

@@ -116,7 +116,7 @@ pub const RELEASE_CHECK: GameFunction<1> = GameFunction::at(0x2a2910);
 pub const MAY_RELEASE: GameFunction<2> = GameFunction::at(0x3ce0b0);
 /// A subject type's `can_release_and_play`, a byte: the subjects view
 /// offers releasing a subject of it.
-pub const CAN_RELEASE_AND_PLAY: usize = 0x142;
+pub const CAN_RELEASE_AND_PLAY: usize = eu4_harmony_core_native::objects::SubjectType::CAN_RELEASE_AND_PLAY;
 /// What the player does releasing a colony, as its refusals say.
 pub const RELEASE: &str = "release this colony";
 /// The tokens `release_colony`'s writer writes the subject and the overlord
@@ -148,7 +148,7 @@ pub const SET_TRIBUTE_VTABLE: usize = 0x1c53090;
 pub const SET_TRIBUTE_CHECK_RVA: usize = 0x2bf050;
 pub const SET_TRIBUTE_COMMAND_TOKEN: u32 = 0x35c0;
 /// Current tribute type byte (`0..=5`, `6` unset) on `CCountry`.
-pub const COUNTRY_TRIBUTE_TYPE: usize = 0x28a6;
+pub const COUNTRY_TRIBUTE_TYPE: usize = Country::TRIBUTE_TYPE;
 /// Subject cooldown vector `{ token: u32, expiry: i32 }` begin/end on `CCountry`.
 pub const COUNTRY_COOLDOWNS_BEGIN: usize = 0xeb8;
 pub const COUNTRY_COOLDOWNS_END: usize = 0xec0;
@@ -195,7 +195,7 @@ pub struct SubjectTribute {
     subject: u64,
     pub tribute_type: u8,
     _pad1: [u8; 3],
-    _neg: i32,
+    pub(super) base: i32,
 }
 
 impl SubjectTribute {
@@ -207,7 +207,7 @@ impl SubjectTribute {
             subject: subject.0,
             tribute_type: tribute_code(tribute_type),
             _pad1: [0; 3],
-            _neg: -1000,
+            base: -1000,
         }
     }
 }

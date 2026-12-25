@@ -179,7 +179,7 @@ fn percentage(m: &Memory, formatter: GameFunction<4>, raw: i32) -> GResult<GameT
     text(game_string::written(m, |out| formatter.call(m, [out, std::ptr::from_ref(&amount) as usize, 0, 0]))?.1)
 }
 
-fn number(m: &Memory, raw: i32) -> GResult<GameText> {
+pub(in crate::domain) fn number(m: &Memory, raw: i32) -> GResult<GameText> {
     text(game_string::written(m, |out| NUMBER.call(m, [out, std::ptr::from_ref(&raw) as usize]))?.1)
 }
 

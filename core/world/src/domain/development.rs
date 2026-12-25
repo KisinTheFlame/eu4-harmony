@@ -8,6 +8,7 @@ use super::ConfirmPrompt;
 pub use super::Tip;
 pub(in crate::domain) use maintenance::DRILLING;
 mod effects;
+pub(in crate::domain) use effects::number;
 mod unlocks;
 pub use effects::{Benefit, Effect};
 pub(in crate::domain) use unlocks::unit_text;

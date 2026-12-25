@@ -8,7 +8,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::classes,
+    campaign::{classes,functions::{REFORMS,NOMAD,HAS_MERITOCRACY,HAS_DEVOTION,REPUBLIC}},
     CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, RebelFactionType, SubjectEntry,
     Technology as NativeTechnology, War as NativeWar,
 };
@@ -50,16 +50,7 @@ const MOST: usize = 4096;
 /// The maximum governing capacity: (country, out, modifier values, text).
 const MAX_GOVERNING_CAPACITY: GameFunction<4> = GameFunction::at(0x3f2e10);
 
-/// A country's government reforms, as the game finds them: (country).
-const REFORMS: GameFunction<1> = GameFunction::at(0x40a6d0);
-/// What the reforms make the government, each (reforms) -> bool: a horde,
-/// whose legitimacy is horde unity; one with meritocracy; a monarchy; a
-/// republic; one with devotion.
-const NOMAD: GameFunction<1> = GameFunction::at(0x7ac7f0);
-const HAS_MERITOCRACY: GameFunction<1> = GameFunction::at(0x7ac710);
 const MONARCHY: GameFunction<1> = GameFunction::at(0x7ac1a0);
-const REPUBLIC: GameFunction<1> = GameFunction::at(0x7ac3a0);
-const HAS_DEVOTION: GameFunction<1> = GameFunction::at(0x7ac6e0);
 /// A horde's horde unity and a monarchy's legitimacy, as the game shows
 /// them: (country, out). A personal union's junior partner has its senior
 /// partner's legitimacy.
@@ -98,8 +89,6 @@ pub fn points() -> Vec<Point> {
         // government (0x3f78e0) asks it: a horde, meritocracy, a monarchy, a
         // republic, devotion, in that order, each kind whole at 100.
         Point::keep(MONARCHY, "40 53 48 83 ec 60 48 8b 99 f0 00 00 00 48 85 db 74 45 44 8b 03 41 8b c0", "government is a monarchy"),
-        Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
-        Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),
         Point::keep(HORDE_UNITY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b da 48 8b f1 48 8b b9", "horde unity"),
         Point::keep(0x362a01usize, "8b 86 90 10 00 00", "horde unity's place").uses(&[NativeCountry::LEGITIMACY]),
         Point::keep(MONARCH_LEGITIMACY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b da 48", "monarch's legitimacy"),
