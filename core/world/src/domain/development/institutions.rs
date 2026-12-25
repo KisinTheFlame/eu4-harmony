@@ -27,7 +27,7 @@ pub const COST: GameFunction<4> = GameFunction::at(0x3f6b50);
 /// thousandths, optionally writing both the summary and the province costs.
 pub const SHARE: GameFunction<4> = GameFunction::at(0x3f5510);
 pub const MOST: usize = 1_000;
-const BONUS: usize = 0x1d8;
+pub(in crate::domain) const BONUS: usize = 0x1d8;
 const EMBRACED_EFFECT: usize = 0x3c0;
 const SOURCES: GameFunction<3> = GameFunction::at(0x8e8ca0);
 

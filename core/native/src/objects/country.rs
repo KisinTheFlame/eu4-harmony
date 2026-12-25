@@ -25,6 +25,7 @@ const EXPENSE_CATEGORIES: usize = 38;
 native_object! {
     /// A religion (`CReligion`, pointed to by [`Country::STATE_RELIGION`] and [`Province::RELIGION`]).
     pub struct Religion {
+        sub key: NativeString @ 0x90,
         /// One-based index among religions (`i32`).
         index: i32 @ 0x70,
         /// Localized religion name.
@@ -53,6 +54,8 @@ native_object! {
 }
 
 impl Religion {
+    /// Content key within the religion group definition.
+    pub const GROUP_KEY: usize = 0x18;
     /// Inline script effect shown when converting to the religion.
     pub const CONVERSION_EFFECT: usize = 0x5a8;
 }
@@ -134,6 +137,7 @@ native_object! {
         /// Global settler increase and administrative efficiency from technology.
         colonial_growth: i32 @ 0x30,
         administrative_efficiency: i32 @ 0x6c,
+        flagship: bool @ 0x87,
         /// Technology levels vector (`std::vector<i32>`, indexed by category).
         sub levels: ValVec<i32> @ 0x128,
     }
@@ -270,6 +274,7 @@ native_object! {
 native_object! {
     /// Static definition of an opinion modifier (`OpinionModifier::TYPE`).
     pub struct OpinionModifierType {
+        opinion_change: i32 @ 0x50,
         /// Opinion modifier key (`std::string`, e.g. `aggressive_expansion`).
         sub key: NativeString @ 0x10,
     }
@@ -448,6 +453,10 @@ native_object! {
         fire_defensive: i32 @ 0x28,
         shock_offensive: i32 @ 0x2c,
         shock_defensive: i32 @ 0x30,
+        hull: i32 @ 0x34,
+        cannons: i32 @ 0x38,
+        speed: i32 @ 0x3c,
+        trade_power: i32 @ 0x50,
         /// Level at which the type becomes available.
         level: i32 @ 0x4c,
         /// Manpower in whole men.
@@ -463,6 +472,7 @@ native_object! {
 }
 
 impl UnitType {
+    pub const KIND_NAME: usize = 0x50;
     pub const ALL_GROUPS: i32 = 0x165;
     pub const DISPLAY_NAME: usize = 0x40;
     pub const DESCRIPTION: usize = 0x58;
@@ -768,6 +778,9 @@ native_object! {
 }
 
 impl CountryRelation {
+    pub const TRUCE_DATE: usize = 0x34;
+    pub const TRUCE_BONUS: usize = 0x24;
+    pub const NETWORK: usize = 0x18;
     /// Returns the relation record at `index` inside a `Country::RELATIONS` buffer.
     #[inline(always)]
     pub const fn at_index(base: usize, index: usize) -> Option<Self> {
@@ -908,6 +921,7 @@ native_object! {
         sub expenses: InlineArray<i32, EXPENSE_CATEGORIES> @ 0xb00,
         /// Treasury in thousandths of a ducat (`i32`).
         treasury: i32 @ 0xbb0,
+        client_overlord: Tag @ 0xbc8,
         /// Inflation in fixed-point percent (`i32` thousandths).
         inflation: i32 @ 0xbd4,
         /// Stability (`i32` thousandths).
@@ -1012,6 +1026,9 @@ native_object! {
         automatic_missionaries: i32 @ 0x14a0,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
+        capital_id: i32 @ 0x14b8,
+        trade_port_id: i32 @ 0x14d0,
+        graphical_culture: usize @ 0x1890,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
         sub diplomacy: CountryDiplomacy @ 0x14f8,
         /// Relation records by other country index (`std::vector<CountryRelation>`).
@@ -1034,6 +1051,7 @@ native_object! {
         religion_counts: usize @ 0x20c0,
         /// Estates (`std::vector` of `EstateEntry`).
         sub estates: StructVec<EstateEntry> @ 0x21b0,
+        ruling_faction: usize @ 0x21e8,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
         /// Cached signed opinions indexed by country tag.
@@ -1049,6 +1067,8 @@ native_object! {
         golden_era_start: i32 @ 0x2788,
         /// Months the golden era has been extended (`i32`).
         golden_era_months: i32 @ 0x278c,
+        /// Current government rank, starting at one.
+        government_rank: i32 @ 0x2860,
         /// Raise maintenance and activate forts when entering a war.
         automatic_maintenance: u8 @ 0x2871,
         /// Islamic school pointer (`0` for none).
@@ -1063,6 +1083,8 @@ native_object! {
 }
 
 impl Country {
+    /// Content key within the graphical culture definition.
+    pub const GRAPHICS_KEY: usize = 0x18;
     /// Three advisor pointers, one seat per monarch power.
     pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const HOSTILE_SIZE: usize = 16;

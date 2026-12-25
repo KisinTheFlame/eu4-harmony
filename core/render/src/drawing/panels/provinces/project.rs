@@ -1,13 +1,22 @@
 use super::*;
 mod charts;
+pub(super) use charts::TradeChart;
+mod center;
+mod economics;
 mod geography;
+mod military;
+mod overview;
 mod rows;
+mod society;
+mod subviews;
+mod top_tips;
+mod values;
 use super::Local;
 use eu4_harmony_core_native::{
     containers,
     objects::{
         gui::{classes, overlapping},
-        GuiEditBox, GuiListBox, GuiManager,
+        GuiEditBox, GuiElement, GuiListBox, GuiManager,
     },
 };
 use eu4_harmony_core_world::{domain::CheckedCall, economy::GameText};
@@ -18,12 +27,13 @@ pub(in crate::drawing::panels) const SET_REBEL_FLAG: usize = 0x130;
 pub(in crate::drawing::panels) const SHOW_REBEL_FLAG: usize = 0x300;
 const SET_PROGRESS: usize = 0xa8;
 const ROW_CAPTION: usize = 0x290;
-const SET_EDITOR_TEXT: usize = 0x80;
-static DRAW_NAME: CheckedCall<1> = CheckedCall::direct(0x134764c, "e8 5f d5 1e 00", "display province name");
-static CARET: CheckedCall<1> = CheckedCall::direct(0x134765b, "e8 40 e2 1e 00", "update province name caret");
+pub(in crate::drawing::panels) const SET_EDITOR_TEXT: usize = 0x80;
+pub(in crate::drawing::panels) static DRAW_NAME: CheckedCall<1> = CheckedCall::direct(0x134764c, "e8 5f d5 1e 00", "display province name");
+pub(in crate::drawing::panels) static CARET: CheckedCall<1> = CheckedCall::direct(0x134765b, "e8 40 e2 1e 00", "update province name caret");
 pub(super) fn points() -> Vec<Point> {
     let mut all = rows::points();
     all.extend(charts::points());
+    all.extend(center::points());
     all.extend(geography::points());
     all.extend([
         Point::keep(0x1370733, "4c 8b b9 a8 00 00 00", "set construction percent").uses(&[SET_PROGRESS]),
@@ -41,12 +51,13 @@ struct Pass<'a> {
     idler: usize,
     lease: &'a PublicationLease<'a>,
     page: &'a Page,
+    right_clicks: BTreeMap<DisplayedObjectId, RightClick>,
     wanted: BTreeMap<DisplayedObjectId, Intent>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     windows: Vec<HostWindowId>,
 }
 pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, host: &mut Host, page: &Page) -> Result<()> {
-    let mut pass = Pass { w, idler, lease, page, wanted: BTreeMap::new(), tips: BTreeMap::new(), windows: vec![] };
+    let mut pass = Pass { w, idler, lease, page, right_clicks: BTreeMap::new(), wanted: BTreeMap::new(), tips: BTreeMap::new(), windows: vec![] };
     let root = host.live.root.addr();
     if matches!(page.query.view, View::Province | View::Colony) {
         pass.geography(host, root)?
@@ -78,6 +89,10 @@ pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, ho
     host.scripted = pass.windows;
     w.check()?;
     host.bind(page.actor, pass.wanted)?;
+    host.right_clicks = pass.right_clicks;
+    pass.tips.retain(|hit, tip| {
+        !tip.is_empty() && GuiElement::from_addr(hit.addr()).is_some_and(|element| element.visible(w.m) == Ok(true) && element.dead(w.m) == Ok(false))
+    });
     if !tooltips::publish_host(host.live.root, lease.sequence(), pass.tips) {
         return Err("province tooltip capacity".into());
     }
@@ -91,7 +106,7 @@ impl Pass<'_> {
         if root == 0 {
             return Ok(0);
         }
-        let at = self.w.subwindow(root, name)?;
+        let at = self.w.child_window(root, name)?;
         Ok(if at != 0 && self.w.m.ptr(at)? == self.w.m.at(classes::WINDOW) { at } else { 0 })
     }
     fn show(&self, root: usize, name: &[u8], show: bool) -> Result<usize> {
@@ -165,7 +180,13 @@ impl Pass<'_> {
                 }
             }
             if let Some(command) = &c.command {
-                self.wanted.insert(id, Intent::Order(command.clone(), c.confirm.clone()));
+                let intent = match (&c.confirm, command.action) {
+                    (Some(prompt), Action::CreateClientState | Action::TradingCity) => {
+                        Intent::Setup(command.clone(), prompt.clone(), Box::new(self.page.client_setup.clone()))
+                    }
+                    _ => Intent::Order(command.clone(), c.confirm.clone()),
+                };
+                self.wanted.insert(id, intent);
             }
         }
         Ok(())
@@ -192,9 +213,7 @@ impl Pass<'_> {
             self.w.visible(strip.0, bar.is_some())?;
             if let Some(bar) = bar {
                 self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(bar.percent)])?;
-                if let Some(choice) = self.page.choices.iter().find(|c| c.action == bar.action) {
-                    self.tips.insert(DisplayedObjectId::from_addr(strip.0), HoverContent::new(choice.tip.clone(), choice.delayed.clone()));
-                }
+                self.tips.insert(DisplayedObjectId::from_addr(strip.0), HoverContent::new(bar.tip.main.clone(), bar.tip.delayed.clone()));
             }
         }
         let target = if military {
@@ -209,13 +228,15 @@ impl Pass<'_> {
             };
             self.w.visible(object, bar.is_some())?;
             if let Some(bar) = bar {
-                self.w.frame(target, bar.icon)?
+                self.w.frame(target, bar.icon)?;
+                self.tips.insert(DisplayedObjectId::from_addr(object), HoverContent::new(bar.tip.main.clone(), bar.tip.delayed.clone()));
             }
         }
         if let Some(b) = self.w.button(root, cancel)? {
             self.w.visible(b.0, bar.is_some())?;
             if let Some(bar) = bar {
-                self.choice(root, cancel, bar.action, false)?
+                self.choice(root, cancel, bar.action, false)?;
+                self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(bar.cancel_tip.clone(), GameText::empty()));
             }
         }
         Ok(())
@@ -236,29 +257,52 @@ impl Pass<'_> {
         if top == 0 {
             return Ok(());
         }
+        let own = self.page.owner == self.page.actor;
+        let data = &self.page.overview;
+        for (name, show) in [
+            (c"province_banner", own),
+            (c"province_banner_foreign", !own),
+            (c"have_capital", data.capital),
+            (c"have_trade_port", data.trade_port),
+            (c"have_parliament", data.seat),
+        ] {
+            self.icon(top, name, show, None)?;
+        }
         for (button, remove) in [(c"add_parliament", false), (c"remove_parliament", true)] {
             let action = Action::Seat(remove);
             if let Some(b) = self.w.button(top, button)? {
-                self.w.visible(b.0, self.page.choices.iter().any(|c| c.action == action))?;
-                self.choice(top, button, action, false)?;
+                let show = self.page.choices.iter().any(|c| c.action == action);
+                self.w.scripted(b.0, show)?;
+                if show {
+                    self.choice(top, button, action, false)?;
+                } else {
+                    self.w.enabled(b, false)?;
+                }
             }
         }
         self.local(top, c"close_button", Local::Close)?;
         for (name, active, action) in [(c"states_tab_button", true, Local::ToggleState), (c"province_tab_button", false, Local::State(false))] {
             self.local(top, name, action)?;
             if let Some(b) = self.w.button(top, name)? {
+                self.caption(b.0, if active { Area } else { Name })?;
                 self.w.button_frame(b, if state == active { 1 } else { 2 })?
             }
         }
         self.values(top, &[(c"area_name", Area), (c"region_name", Region)])?;
-        self.orders(top, &[(c"move_capital", Action::MoveCapital), (c"move_trade_port", Action::MovePort)])?;
+        self.offer(top, c"move_capital", data.move_capital, Action::MoveCapital)?;
+        self.offer(top, c"move_trade_port", data.move_port, Action::MovePort)?;
         use eu4_harmony_core_world::domain::dialogs::rename::Place;
         use panels::dialogs::rename::{self, Target};
         for (key, field, place) in [(c"provincename", Name, Place::Province), (c"capitalname", CapitalName, Place::Capital)] {
             let at = self.w.call(top, GuiWindow::FIND_EDIT_BOX, &[top, key.as_ptr() as usize])?;
             let Some(edit) = GuiEditBox::from_addr(at) else { continue };
             let Some((_, name)) = self.page.values.iter().find(|(f, _)| *f == field) else { continue };
-            if self.w.m.ptr(at)? == self.w.m.at(classes::EDIT_BOX) && rename::bind(self.w, edit, Target::Place(self.page.province, place), name)? {
+            if self.w.m.ptr(at)? != self.w.m.at(classes::EDIT_BOX) {
+                continue;
+            }
+            self.w.check()?;
+            self.w.m.write(at + GuiEditBox::READ_ONLY, &[u8::from(!data.editable)])?;
+            if rename::bind(self.w, edit, Target::Place(self.page.province, place), name)? {
                 let editor = edit.editor().addr();
                 game_string::with_string(self.w.m, name.as_bytes(), |s| self.w.set(editor, SET_EDITOR_TEXT, &[editor, s]))?;
                 DRAW_NAME.target().call(self.w.m, [at])?;
@@ -271,9 +315,11 @@ impl Pass<'_> {
     }
     fn province(&mut self, root: usize, host: &mut Host) -> Result<()> {
         let local = host.local;
+        self.background(root)?;
         self.header(self.child(root, b"top_section_window")?, local.state)?;
         let state = self.show(root, b"state_window", local.state)?;
         let province = self.show_root(root, b"province_window", true)?;
+        host.clear_trade_chart();
         let buildings = self.show_root(root, b"buildings_window", !local.state && local.buildings)?;
         let institutions = self.show(root, b"institutions_window", !local.state && local.institutions)?;
         for window in [state, province, buildings] {
@@ -288,63 +334,41 @@ impl Pass<'_> {
             self.button_tip(b.0, Institutions);
         }
         self.local(institutions, c"institution_close_button", Local::Institutions)?;
-        self.local(buildings, c"building_close_button", Local::Buildings)?;
-        self.values(state, &[(c"state_name", Area), (c"current_edict", Edict), (c"income_value", StateIncome)])?;
+        self.label(state, c"state_name", value(self.page, Area))?;
+        self.values(state, &[(c"current_edict", Edict), (c"income_value", StateIncome)])?;
         if state != 0 {
             if let Some(strip) = self.w.icon(state, c"prosperity_progress")? {
                 self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(self.page.prosperity_percent)])?;
             }
-            if let Some(label) = self.w.label(state, c"income_value")? {
-                if let Some((_, maintenance)) = self.page.values.iter().find(|(f, _)| *f == Maintenance) {
-                    self.tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(maintenance.clone(), GameText::empty()));
-                }
-            }
         }
-        self.orders(
-            state,
-            &[
-                (c"concentrate_development", Action::Concentrate),
-                (c"centralize_state", Action::Centralize),
-                (c"make_state", Action::State),
-                (c"abandon_state", Action::Territory),
-            ],
-        )?;
-        if state != 0 {
-            if let Some(icon) = self.w.icon(state, c"prosperity")? {
-                if let Some((_, tip)) = self.page.values.iter().find(|(f, _)| *f == Prosperity) {
-                    self.tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(tip.clone(), GameText::empty()));
-                }
-            }
-        }
+        self.state_buttons(state)?;
+        self.top_tips(root, state)?;
         if province == 0 {
             return Ok(());
         }
         self.development(province)?;
-        for (name, field) in [(c"build_landunit_button", RecruitArmy), (c"build_merc_button", HireMercenaries), (c"build_navy_button", BuildNavy)] {
+        self.overview(host, province)?;
+        self.cores(host, province)?;
+        self.military_tips(province)?;
+        for (name, field) in [
+            (c"client_state_button", ClientState),
+            (c"tradepost_button", TradePostTip),
+            (c"trading_city_button", CityTip),
+            (c"select_allied_objective", Objective),
+        ] {
             if let Some(b) = self.w.button(province, name)? {
                 self.button_tip(b.0, field);
             }
         }
-        self.cores(host, province)?;
-        self.icon_tip(province, c"loot_icon", Loot)?;
+        self.icon_tip(province, c"trade_company_icon", CompanyIcon)?;
+        self.icon_tip(province, c"hre_icon", EmpireIcon)?;
+        self.society(province, !local.cultures && local.recruit.is_none())?;
         if let Some(loot) = self.w.icon(province, c"loot_progress")? {
             self.w.set(loot.0, SET_PROGRESS, &[loot.0, usize::from(self.page.loot)])?
         }
-        let bars = self.show(province, b"progress_bar_window", self.page.recruitment.is_some() || self.page.construction.is_some())?;
+        let bars = self.show(province, b"progress_bar_window", self.page.overview.progress)?;
         self.progress(bars, self.page.recruitment.as_ref(), true)?;
         self.progress(bars, self.page.construction.as_ref(), false)?;
-        let action = self.page.choices.iter().find(|c| matches!(c.action, Action::Empire(_))).map_or(Action::Empire(false), |c| c.action);
-        self.choice(province, c"hre_button", action, false)?;
-        for (button, action) in [
-            (c"fort_maintenance_checkbox", self.page.choices.iter().find(|c| matches!(c.action, Action::Mothball(_)))),
-            (c"trade_company_button", self.page.choices.iter().find(|c| matches!(c.action, Action::Company(_)))),
-        ] {
-            if let Some(c) = action {
-                self.choice(province, button, c.action, false)?
-            } else if let Some(b) = self.w.button(province, button)? {
-                self.w.enabled(b, false)?
-            }
-        }
         self.choice(province, c"change_culture_button", Action::CultureOptions, false)?;
         if !self.page.cultures.is_empty() {
             self.local(province, c"change_culture_button", Local::Cultures)?;
@@ -362,9 +386,7 @@ impl Pass<'_> {
                     }
                 }
             }
-            if let Some(icon) = self.w.icon(at, c"culture_acceptance_icon")? {
-                self.w.visible(icon.0, row.accepted)?;
-            }
+            self.icon(at, c"culture_acceptance_icon", row.acceptance.is_some(), row.acceptance)?;
             self.choice(at, c"change_culture", Action::Convert(row.token), false)?;
         }
         self.values(
@@ -380,31 +402,19 @@ impl Pass<'_> {
                 (c"sailor_value", Sailors),
                 (c"supply_value", Supply),
                 (c"tradepower_value", TradePower),
-                (c"resource_price_value", MarketPrice),
+                (c"resource_price_value", ResourcePrice),
                 (c"tradevalue_value", TradeValue),
                 (c"goodsproduced_value", Produced),
             ],
         )?;
-        for (icon, field) in [
-            (c"tradepower", TradePower),
-            (c"tradevalue", TradeValue),
-            (c"goodsproduced", Produced),
-            (c"manpower", AvailableManpower),
-            (c"sailor", Sailors),
-            (c"supply", Supply),
-            (c"devastation_icon", Devastation),
-            (c"resource_price_gold", MarketPrice),
-            (c"religion_icon", Religion),
-            (c"building_fort", Fort),
-            (c"no_building_fort", Fort),
-        ] {
-            self.icon_tip(province, icon, field)?;
-        }
         self.local(province, c"buildings_button", Local::Buildings)?;
         if let Some(b) = self.w.button(province, c"buildings_button")? {
-            self.w.scripted(b.0, !local.buildings && !local.institutions)?;
+            self.w.scripted(b.0, !local.state)?;
         }
-        if let Some(id) = self.page.trade_node {
+        if let Some(b) = self.w.button(province, c"tradenode_button")? {
+            self.caption(b.0, NodeName)?;
+        }
+        if let Some(id) = self.page.trade_node.filter(|_| self.page.overview.node_known) {
             self.local(province, c"tradenode_button", Local::TradeNode(id))?;
         } else if let Some(b) = self.w.button(province, c"tradenode_button")? {
             self.w.enabled(b, false)?;
@@ -415,6 +425,9 @@ impl Pass<'_> {
             self.button_tip(button.0, GoodDescription);
         }
         if let Some(b) = self.w.button(province, c"likely_rebel_shield")? {
+            if self.page.owner == self.page.actor {
+                self.w.set(b.0, GuiElement::INDEX, &[b.0, self.page.province.get() as usize])?;
+            }
             self.w.visible(b.0, self.page.rebel_shield.is_some())?;
             if let Some(index) = self.page.rebel_shield {
                 self.w.set(b.0, SET_REBEL_FLAG, &[b.0, index as u32 as usize])?;
@@ -424,7 +437,8 @@ impl Pass<'_> {
         }
 
         let allies = self.page.choices.iter().filter_map(|c| if let Action::HandOver(tag) = c.action { Some((tag, c)) } else { None }).collect::<Vec<_>>();
-        self.choice(province, c"transfer_occupation_button", Action::Occupation, false)?;
+        let transfer_visible = self.page.choices.iter().any(|choice| choice.action == Action::Occupation);
+        self.offer(province, c"transfer_occupation_button", transfer_visible, Action::Occupation)?;
         if !allies.is_empty() {
             self.local(province, c"transfer_occupation_button", Local::Transfer)?;
         }
@@ -449,14 +463,26 @@ impl Pass<'_> {
                 (c"tradegoods_name", Goods),
                 (c"tradegoods_base_price_value", BasePrice),
                 (c"tradegoods_current_price_value", MarketPrice),
-                (c"tradegoods_production_value", Produced),
+                (c"tradegoods_production_value", GoodsProduction),
             ],
         )?;
-        for (icon, field) in [(c"tradegoods_base_price_value_gold", BasePrice), (c"tradegoods_current_price_value_gold", MarketPrice)] {
-            self.icon_tip(goods, icon, field)?;
+        self.economic_tips(province, goods)?;
+        host.trade_chart = self.trade_chart(province)?;
+        let occupied = self.page.controller != self.page.owner;
+        if let Some(label) = self.w.label(province, c"occupied_by")? {
+            self.w.scripted(label.0, occupied)?;
         }
-        self.shield(province, c"occupied_by_shield", self.page.controller)?;
-        self.shield(self.child(province, b"foreign_province_window")?, c"shield", self.page.owner)?;
+        if occupied {
+            self.diplomatic_shield(province, c"occupied_by_shield", self.page.controller)?;
+            if let Some(b) = self.w.button(province, c"occupied_by_shield")? {
+                self.button_tip(b.0, Controller);
+            }
+            if let Some(label) = self.w.label(province, c"occupied_by")? {
+                self.button_tip(label.0, Controller);
+            }
+        } else {
+            self.button_visible(province, c"occupied_by_shield", false)?;
+        }
         self.orders(
             province,
             &[
@@ -468,8 +494,6 @@ impl Pass<'_> {
                 (c"mp_base_exploit_button", Action::Exploit(2)),
                 (c"inc_autonomy_button", Action::Raise),
                 (c"dec_autonomy_button", Action::Lower),
-                (c"add_core_button", Action::Core),
-                (c"raze_button", Action::Raze),
                 (c"religion_button", Action::Missionary),
             ],
         )
@@ -477,8 +501,6 @@ impl Pass<'_> {
     fn button_tip(&mut self, at: usize, field: Field) {
         if let Some((_, tip)) = self.page.explanations.iter().find(|(f, _)| *f == field) {
             self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
-        } else if let Some((_, tip)) = self.page.values.iter().find(|(f, _)| *f == field) {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(tip.clone(), GameText::empty()));
         }
     }
     fn colony(&mut self, root: usize, host: &mut Host) -> Result<()> {

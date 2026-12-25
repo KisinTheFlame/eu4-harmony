@@ -2,7 +2,7 @@ use super::*;
 use eu4_harmony_core_native::{
     game_string,
     objects::{
-        gui::{classes, functions},
+        gui::{classes, functions, window_gui},
         GuiEditBox, GuiListBox, GuiManager,
     },
 };
@@ -25,7 +25,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1050fc5, "4c 8b 80 88 00 00 00", "Create combat icon").uses(&[0x88]),
         Point::keep(0x105107f, "48 8b b0 48 01 00 00", "Register combat counter").uses(&[0x148]),
         Point::keep(0x146543f, "48 8b 88 c8 00 00 00 48 8b 99 80 00 00 00", "Unit name editor and text setter").uses(&[GuiEditBox::EDITOR, 0x80]),
-        Point::keep(0x1052a99, "48 8b 98 e8 01 00 00", "Battle counter lookup").uses(&[0x1e8]),
+        Point::keep(0x1052a99, "48 8b 98 e8 01 00 00", "Battle counter lookup").uses(&[window_gui::FIND_ELEMENT]),
         Point::keep(0x1052b86, "49 8d 4c 24 30 ff d3", "Battle side GUI").uses(&[GuiWindow::GUI]),
     ]
 }
@@ -958,7 +958,7 @@ impl<'a> Paint<'a> {
         let gui = window + GuiWindow::GUI;
         for (rank, cells) in [("front", &side.formation.front), ("back", &side.formation.back)] {
             for (column, (key, troop)) in deployment(rank, cells, &side.troops).enumerate() {
-                let mut at = game_string::with_string(self.w.m, key.as_bytes(), |s| self.w.call(gui, 0x1e8, &[gui, s]))?;
+                let mut at = game_string::with_string(self.w.m, key.as_bytes(), |s| self.w.call(gui, window_gui::FIND_ELEMENT, &[gui, s]))?;
                 if at == 0 && troop.is_some() {
                     let (Some(start), Some(step)) = (start, step) else { continue };
                     at = game_string::with_string(self.w.m, b"counter", |s| self.w.call(manager, 0x88, &[manager, s]))?;

@@ -39,7 +39,7 @@ pub const HAS: GameFunction<2> = GameFunction::at(0x8e7b60);
 pub const VALUES: usize = CountryModifiers::OWN;
 /// `(set, out, modifier) -> out`: what a set has of one modifier, as the
 /// game's getters total it.
-const VALUE: GameFunction<3> = GameFunction::at(0x8e6bd0);
+pub(crate) const VALUE: GameFunction<3> = GameFunction::at(0x8e6bd0);
 
 /// The most kinds of modifier believed: the game builds 0x287.
 const MOST_TYPES: usize = 0x1000;

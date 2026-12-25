@@ -195,6 +195,7 @@ struct LedgerButton {
 }
 thread_local! {
     static HOSTS: RefCell<BTreeMap<Kind, Host>> = const { RefCell::new(BTreeMap::new()) };
+    static COMPANIES: RefCell<Option<PublicationRoot>> = const { RefCell::new(None) };
     static LEDGER_BUTTON: RefCell<Option<LedgerButton>> = const { RefCell::new(None) };
 }
 static DEMANDS: PageDemands<Kind> = PageDemands::new();
@@ -332,9 +333,14 @@ pub(in crate::drawing) fn close_all_on_gui(m: &Memory, idler: usize) -> Result<(
     Ok(())
 }
 
+pub(super) fn open_companies(m: &Memory, idler: usize, context: PublicationRoot) -> Result<()> {
+    open_tab_on_gui(m, idler, Tab::Land as u32)?;
+    COMPANIES.replace(Some(context));
+    Ok(())
+}
 pub(in crate::drawing) fn open_tab_on_gui(m: &Memory, idler: usize, tab: u32) -> Result<()> {
     panels::close_conflicting_panels(m, idler)?;
-    hooks::show(m, m.ptr(idler + MACRO)?, tab)
+    open_builder_on_gui(m, m.ptr(idler + MACRO)?, tab)
 }
 
 fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local) -> Result<ApplyOutcome> {
@@ -439,6 +445,7 @@ pub(super) fn points() -> Vec<Point> {
     p
 }
 pub(super) fn reset() {
+    COMPANIES.take();
     LEDGER_BUTTON.take();
     hooks::reset();
     for (kind, mut host) in HOSTS.take() {
@@ -495,6 +502,7 @@ pub(in crate::drawing) fn map_rows<'a>(m: &Memory, idler: usize, lease: Option<&
 
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Host>) -> Result<()> {
     bind_ledger(m, idler, lease.root())?;
+    let companies = COMPANIES.take().is_some_and(|root| root.same_context(&lease.root()));
     for kind in [Kind::Builder, Kind::Ledger] {
         let owner = m.ptr(idler + kind.owner_offset())?;
         let root = if owner == 0 { 0 } else { m.ptr(owner + kind.root())? };
@@ -539,7 +547,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         });
         let mut pass = Pass { w: &w, actor: lease.root().viewer.seen_as(), wanted: BTreeMap::new(), tips: BTreeMap::new() };
         let q = match kind {
-            Kind::Builder => construction::query(m.u32(owner + TAB)?, host.query),
+            Kind::Builder => construction::query(m.u32(owner + TAB)?, if companies { Some(Query::Companies) } else { host.query }),
             Kind::Ledger => ledger::query(&mut pass, host)?,
         };
         host.select(q);

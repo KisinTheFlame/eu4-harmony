@@ -154,7 +154,7 @@ pub const GROUP_SCHOOLS: usize = 0xa0;
 pub const SCHOOLS_DATA: usize = 0x20;
 pub const SCHOOLS_COUNT: usize = 0x2c;
 /// A religion group's key, a `std::string`, as the school's writer writes it.
-pub const GROUP_KEY: usize = 0x18;
+pub const GROUP_KEY: usize = Religion::GROUP_KEY;
 /// A school's key, a `std::string`; its religion group; its
 /// `potential_invite_scholar` and its `can_invite_scholar`, content
 /// triggers, asked of the inviting country with the sending one as FROM.

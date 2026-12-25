@@ -127,9 +127,13 @@ pub use types::*;
 // Local presses never arm the native receivers. Each route consumes its
 // own stamp once, even when release lands in a different GUI pass.
 enum PanelTarget {
+    Building(PressStamp),
+    Province(provinces::RightPress),
     Row(outliner::Held),
     Banner(PressStamp),
 }
+
+pub use provinces::building_choice;
 
 pub struct PanelPress {
     button: DisplayedObjectId,
@@ -142,7 +146,12 @@ impl PanelPress {
         if button.is_null() || !on_gui_thread() || !uses_ordered_inputs() {
             return None;
         }
-        let target = if let Some(row) = outliner::capture(button.addr(), right) {
+        let target = if !right && building_choice(button) {
+            let binding = actions::published(button)?.lifetime();
+            PanelTarget::Building(world_executor().capture_press(binding)?)
+        } else if let Some(held) = provinces::right_press(button, right) {
+            PanelTarget::Province(held)
+        } else if let Some(row) = outliner::capture(button.addr(), right) {
             PanelTarget::Row(row)
         } else {
             PanelTarget::Banner(super::alerts::capture(button.addr())?)
@@ -159,6 +168,14 @@ impl PanelPress {
             return Ok(());
         }
         match self.target {
+            PanelTarget::Building(stamp) => {
+                if building_choice(self.button) {
+                    if let Some(current) = actions::published(self.button) {
+                        Action::from(current).apply(m, idler.addr(), Some(stamp))?;
+                    }
+                }
+            }
+            PanelTarget::Province(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Row(held) => outliner::release_held(m, self.button.addr(), self.right, held),
             PanelTarget::Banner(stamp) => super::alerts::gui_release(m, idler.addr(), self.button.addr(), self.right, stamp)?,
         }
@@ -487,7 +504,7 @@ pub(in crate::drawing) fn on_world_reset() {
     foreign::reset();
     internal::reset();
     mechanics::reset();
-    provinces::reset();
+    provinces::reset(known_idler);
     units::reset(known_idler);
     builders::reset();
     dialogs::reset();

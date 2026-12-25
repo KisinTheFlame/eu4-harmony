@@ -701,6 +701,7 @@
 "0x1eebc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1ef660" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x1f0240" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x1f6740" = { kind = "function", name = "select a client state name rule", notes = ["game/provinces/province-view.md"] }
 "0x1f68d0" = { kind = "function", name = "find a string in a vector", notes = ["game/interface/canal-rendering.md"] }
 "0x1f6b20" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x1f7860" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -1110,6 +1111,7 @@
 "0x2b1740" = { kind = "leaf", notes = ["game/countries/power-spending.md"] }
 "0x2b1780" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x2b1a20" = { kind = "leaf", notes = ["game/countries/power-spending.md"] }
+"0x2b37b0" = { kind = "function", name = "construct a client state creation command", notes = ["game/provinces/province-view.md"] }
 "0x2b8b30" = { kind = "function", name = "set ruler personality command", notes = ["game/countries/names.md"] }
 "0x2bac00" = { kind = "function", notes = ["game/countries/government.md"] }
 "0x2bace0" = { kind = "function", notes = ["game/countries/government.md"] }
@@ -1395,6 +1397,7 @@
 "0x347dd0" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x348000" = { kind = "function", name = "naval force limit", notes = ["game/countries/power-spending.md"] }
 "0x348330" = { kind = "function", notes = ["game/military/recruiting.md", "game/provinces/provinces.md"] }
+"0x349a90" = { kind = "function", name = "provincial recruitment details", notes = ["game/provinces/province-view.md"] }
 "0x34a7f0" = { kind = "function", name = "calculate the fifteen army upkeep terms", notes = ["game/day/monthly-update.md", "game/day/simulation-interface.md"] }
 "0x34a9c0" = { kind = "function", name = "calculate army reinforcement costs", notes = ["game/day/simulation-interface.md", "game/interface/alerts.md"] }
 "0x34ac60" = { kind = "function", notes = ["game/day/monthly-update.md"] }
@@ -1588,6 +1591,7 @@
 "0x3dca00" = { kind = "function", name = "lower autonomy check", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x3dd160" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x3dd170" = { kind = "code", notes = ["game/countries/countries.md"] }
+"0x3ddc70" = { kind = "function", name = "client state creation limit", notes = ["game/provinces/province-view.md"] }
 "0x3e3940" = { kind = "function", name = "joining a coalition", notes = ["game/countries/countries.md"] }
 "0x3e5030" = { kind = "function", name = "may enforce faithful adherence", notes = ["game/provinces/religion.md"] }
 "0x3e5560" = { kind = "function", name = "may call on religious followers", notes = ["game/provinces/religion.md"] }
@@ -3870,6 +3874,8 @@
 "0xa00ce4" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md"] }
 "0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
+"0xa034f0" = { kind = "function", name = "count free building plots", notes = ["game/provinces/province-view.md"] }
+"0xa035a0" = { kind = "function", name = "possible buildings in a province", notes = ["game/provinces/province-view.md"] }
 "0xa07290" = { kind = "function", notes = ["game/interface/alerts.md", "game/provinces/provinces.md"] }
 "0xa07294" = { kind = "code", name = "province claims", notes = ["game/provinces/provinces.md"] }
 "0xa07320" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -3927,6 +3933,8 @@
 "0xa1d330" = { kind = "function", notes = ["game/countries/country-knowledge.md"] }
 "0xa1e970" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0xa1ea80" = { kind = "function", notes = ["game/military/sieges.md"] }
+"0xa1f4e0" = { kind = "function", name = "recruitable regiment types", notes = ["game/provinces/province-view.md"] }
+"0xa1fc70" = { kind = "function", name = "recruitable ship types", notes = ["game/provinces/province-view.md"] }
 "0xa1fe50" = { kind = "function", name = "recruit place check", notes = ["game/provinces/provinces.md"] }
 "0xa228a0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xa255d0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
@@ -5165,9 +5173,17 @@
 "0xe1ade0" = { kind = "function", name = "map highlighting for trigger descriptions", notes = ["game/scripts/triggers.md"] }
 "0xe1af10" = { kind = "function", name = "map highlighting for trigger descriptions", notes = ["game/scripts/triggers.md"] }
 "0xe1b030" = { kind = "leaf", name = "a province flag bit cleared across the array", notes = ["game/interface/map-drawing-reads.md"] }
+"0xe1d5d0" = { kind = "function", name = "attach ship recruitment windows", notes = ["game/provinces/province-view.md"] }
+"0xe1e460" = { kind = "function", name = "populate ship recruitment", notes = ["game/provinces/province-view.md"] }
+"0xe1fab0" = { kind = "function", name = "ship recruitment tooltip", notes = ["game/provinces/province-view.md"] }
 "0xe214b0" = { kind = "function", notes = ["game/military/recruiting.md"] }
 "0xe2151f" = { kind = "code", notes = ["game/military/recruiting.md"] }
 "0xe2156e" = { kind = "code", notes = ["game/provinces/provinces.md"] }
+"0xe217b0" = { kind = "function", name = "construct a recruitment queue row", notes = ["game/provinces/province-view.md"] }
+"0xe22030" = { kind = "function", name = "cancel queued recruitment", notes = ["game/provinces/province-view.md"] }
+"0xe222a0" = { kind = "function", name = "attach regiment recruitment windows", notes = ["game/provinces/province-view.md"] }
+"0xe22810" = { kind = "function", name = "populate regiment recruitment", notes = ["game/provinces/province-view.md"] }
+"0xe238b0" = { kind = "function", name = "regiment recruitment tooltip", notes = ["game/provinces/province-view.md"] }
 "0xe25030" = { kind = "function", name = "summary statistics deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0xe25f30" = { kind = "function", name = "bind scripted buttons in celestial_window", notes = ["game/scripts/scripted-gui.md"] }
 "0xe27b60" = { kind = "function", name = "refresh scripted controls in celestial_window", notes = ["game/scripts/scripted-gui.md"] }
@@ -7119,6 +7135,11 @@
 "0x136215c" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
 "0x13626b0" = { kind = "function", name = "core and claim flag tooltip", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13626e7" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x1363ae0" = { kind = "function", name = "assign a province to an existing client state", notes = ["game/provinces/province-view.md"] }
+"0x1363d40" = { kind = "function", name = "open client state or trading city setup", notes = ["game/provinces/province-view.md"] }
+"0x1364ad0" = { kind = "function", name = "update client state setup choices", notes = ["game/provinces/province-view.md"] }
+"0x1364fc0" = { kind = "function", name = "submit client state or trading city creation", notes = ["game/provinces/province-view.md"] }
+"0x1365890" = { kind = "function", name = "client state shield tooltip", notes = ["game/provinces/province-view.md"] }
 "0x1366070" = { kind = "function", name = "confirm making a core", notes = ["game/interface/window-activation.md"] }
 "0x13674c0" = { kind = "function", name = "confirm a culture change", notes = ["game/interface/window-activation.md"] }
 "0x1367a30" = { kind = "function", notes = ["game/provinces/province-view.md"] }
@@ -7148,8 +7169,11 @@
 "0x137b682" = { kind = "code", name = "primary culture", notes = ["game/provinces/province-view.md"] }
 "0x137b9eb" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0x137d9bc" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13812c0" = { kind = "function", name = "collect neighboring client states", notes = ["game/provinces/province-view.md"] }
+"0x1381480" = { kind = "function", name = "select a client state for a province", notes = ["game/provinces/province-view.md"] }
 "0x13860d0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x1386260" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
+"0x138ae80" = { kind = "function", name = "test for a building that opens another plot", notes = ["game/provinces/province-view.md"] }
 "0x138b310" = { kind = "function", notes = ["game/provinces/province-view.md"] }
 "0x138dc30" = { kind = "leaf", name = "scripted button click in buildings_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x138dc80" = { kind = "function", name = "bind scripted buttons in buildings_window", notes = ["game/scripts/scripted-gui.md"] }

@@ -3,7 +3,10 @@ pub(in crate::drawing) mod colony;
 use super::*;
 use crate::drawing::gui_queue;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_world::domain::ConfirmPrompt;
+use eu4_harmony_core_native::objects::{GuiDialog, GuiEditBox, GuiWindow};
+use eu4_harmony_core_world::domain::provinces::{Action as ProvinceAction, ClientSetup};
+use eu4_harmony_core_world::domain::{provinces::Command as ProvinceCommand, ConfirmPrompt};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
@@ -45,6 +48,7 @@ enum Prompt {
     Transport(AutoTransportPrompt),
     Domain { actor: Tag, command: Box<DomainCommand>, after_accept: Option<fn(&Memory, usize)> },
     Colony(colony::Release),
+    Setup { actor: Tag, command: Box<ProvinceCommand>, object: usize, form: Rc<ClientForm> },
 }
 
 impl Prompt {
@@ -52,7 +56,7 @@ impl Prompt {
         let actor = match self {
             Self::Mission(p) => p.actor,
             Self::Transport(p) => p.actor,
-            Self::Domain { actor, .. } => *actor,
+            Self::Domain { actor, .. } | Self::Setup { actor, .. } => *actor,
             Self::Colony(release) => release.actor(),
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
@@ -61,7 +65,7 @@ impl Prompt {
         use eu4_harmony_core_world::domain::governance::{Command, RoyalAction};
         match self {
             Self::Mission(_) | Self::Transport(_) => true,
-            Self::Colony(_) => false,
+            Self::Colony(_) | Self::Setup { .. } => false,
             Self::Domain { command, .. } => match command.as_ref() {
                 DomainCommand::Builders(_) | DomainCommand::Governance(Command::Written(_)) => true,
                 DomainCommand::Governance(Command::Succession(s)) => s.action() == RoyalAction::Introduce,
@@ -85,6 +89,20 @@ impl Prompt {
                 Ok(admission)
             }
             Self::Colony(release) => release.accept(root),
+            Self::Setup { actor, command, object, form } => {
+                if !ordered_root().is_some_and(|now| now.same_context(&root)) {
+                    return Err(SubmitRefusal::Expired);
+                }
+                let name = city_name(&eu4_harmony_core_native::hooked_memory(), *object).map_err(|_| SubmitRefusal::Expired)?;
+                let selection = form.government.get();
+                let named = if command.action == ProvinceAction::TradingCity {
+                    command.with_city_name(&name)
+                } else {
+                    command.with_client_name(&name, selection.kind, selection.local)
+                }
+                .ok_or(SubmitRefusal::Expired)?;
+                submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: DomainCommand::Provinces(named) }])
+            }
             Self::Mission(p) => submit(root, OrderedCommand::confirmed_mission_move(p)),
             Self::Transport(p) => {
                 let Some(order) = ConfirmedTransport::new(&p.armies, &p.candidate_fleets, p.force, p.shift) else { return Err(SubmitRefusal::Expired) };
@@ -106,7 +124,7 @@ struct Answer {
 #[derive(Clone)]
 struct Callback {
     table: &'static Table,
-    answer: Arc<Answer>,
+    answer: Rc<Answer>,
 }
 #[repr(C)]
 struct Table {
@@ -174,7 +192,7 @@ pub(in crate::drawing) fn confirm_domain(
 
 fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: &ConfirmPrompt) -> Result<()> {
     let country_message = prompt.uses_country_message_dialog();
-    let callback = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
+    let callback = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
     let mut agree = [0usize; 8];
     agree[7] = std::ptr::from_ref(&callback) as usize;
     let decline = [0usize; 8];
@@ -220,6 +238,179 @@ fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: &
     Ok(())
 }
 
+fn city_name(m: &Memory, object: usize) -> Result<Vec<u8>> {
+    let window = m.ptr(object + GuiDialog::WINDOW)?;
+    let at = m.call(m.vslot(window, GuiWindow::FIND_EDIT_BOX)?, &[window, c"client_state_name".as_ptr() as usize])?;
+    let edit = GuiEditBox::from_addr(at).ok_or("Missing client state name field")?;
+    edit.editor().text().read(m)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Government {
+    kind: u32,
+    local: bool,
+    revolution: bool,
+    own: bool,
+}
+
+impl Government {
+    fn enabled(self, index: usize) -> bool {
+        match index {
+            0 | 1 => true,
+            2 => self.revolution,
+            3 => self.kind == 0 && self.own,
+            4 => self.kind == 0,
+            _ => false,
+        }
+    }
+    fn selected(self, index: usize) -> bool {
+        match index {
+            0..=2 => self.kind == index as u32,
+            3 => self.kind == 0 && !self.local,
+            4 => self.kind == 0 && self.local,
+            _ => false,
+        }
+    }
+    fn choose(&mut self, index: usize) {
+        if self.enabled(index) {
+            match index {
+                0..=2 => self.kind = index as u32,
+                3 | 4 => self.local = index == 4,
+                _ => {}
+            }
+        }
+    }
+}
+
+struct ClientForm {
+    government: std::cell::Cell<Government>,
+    bindings: std::cell::RefCell<Vec<local_actions::PublishedLocalAction>>,
+}
+
+const OPTIONS: [(&std::ffi::CStr, &std::ffi::CStr); 5] = [
+    (c"monarchy_checkbox", c"MonarchyText"),
+    (c"republic_checkbox", c"RepublicText"),
+    (c"revolution_checkbox", c"RevolutionText"),
+    (c"own_dynasty_checkbox", c"OwnDynastyText"),
+    (c"local_dynasty_checkbox", c"LocalDynastyText"),
+];
+
+impl ClientForm {
+    fn display(&self, pass: &widgets::WidgetPass, window: usize, city: bool) -> Result<()> {
+        let government = self.government.get();
+        for (index, (field, label)) in OPTIONS.iter().enumerate() {
+            let visible = !city && (index != 2 || government.revolution);
+            if let Some(label) = pass.label(window, label)? {
+                pass.scripted(label.0, visible)?;
+            }
+            if let Some(b) = pass.button(window, field)? {
+                pass.scripted(b.0, visible)?;
+                if visible {
+                    pass.enabled(b, government.enabled(index))?;
+                    pass.button_frame(b, 1 + i32::from(government.selected(index)))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(self: &Rc<Self>, pass: &widgets::WidgetPass, window: usize, root: PublicationRoot) -> Result<()> {
+        for (index, (field, _)) in OPTIONS.iter().enumerate() {
+            let Some(button) = pass.button(window, field)? else { continue };
+            let weak = Rc::downgrade(self);
+            let binding = local_actions::register(HostWindowId::from_addr(window), DisplayedObjectId::from_addr(button.0), move |m, idler| {
+                let current = || idler.addr() == gui_idler_addr() && ordered_root().is_some_and(|now| now.same_context(&root));
+                let Some(form) = weak.upgrade().filter(|_| current()) else { return Ok(actions::ApplyOutcome::Handled) };
+                let mut next = form.government.get();
+                next.choose(index);
+                form.government.set(next);
+                form.display(&widgets::WidgetPass::new(m, &current), window, false)?;
+                scene_changed();
+                Ok(actions::ApplyOutcome::Handled)
+            })
+            .ok_or("Client state control capacity")?;
+            self.bindings.borrow_mut().push(binding);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn client_state(
+    m: &Memory,
+    idler: usize,
+    root: PublicationRoot,
+    actor: Tag,
+    command: ProvinceCommand,
+    text: &ConfirmPrompt,
+    setup: &ClientSetup,
+) -> Result<()> {
+    let current = || idler == gui_idler_addr() && ordered_root().is_some_and(|now| now.same_context(&root));
+    if !on_gui_thread() || idler == 0 || root.viewer.sender_tag() != actor || root.viewer.acting_country() != Some(actor) || !current() {
+        return Ok(());
+    }
+    let pass = widgets::WidgetPass::new(m, &current);
+    let city = command.action == ProvinceAction::TradingCity;
+    let form = Rc::new(ClientForm {
+        government: std::cell::Cell::new(Government {
+            kind: 0,
+            local: !setup.own_dynasty_available,
+            revolution: setup.revolution_available,
+            own: setup.own_dynasty_available,
+        }),
+        bindings: Default::default(),
+    });
+    game_string::with_string(m, b"ClientStateSetup", |name| {
+        gui_queue::construct(
+            m,
+            idler,
+            SIZE,
+            |object| {
+                let prompt = Prompt::Setup { actor, command: Box::new(command), object, form: form.clone() };
+                let accept = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
+                let mut agree = [0usize; 8];
+                agree[7] = std::ptr::from_ref(&accept) as usize;
+                let decline = [0usize; 8];
+                gui_queue::MAKE.call(m, [object, idler, name, agree.as_ptr() as usize, decline.as_ptr() as usize])
+            },
+            |object| {
+                let window = m.ptr(object + GuiDialog::WINDOW)?;
+                if window == 0 {
+                    return Err("Missing ClientStateSetup".into());
+                }
+                for (field, value) in [(c"Title", &text.title), (c"Description", &text.body)] {
+                    if let Some(label) = pass.label(window, field)? {
+                        pass.text(label, value.as_bytes())?;
+                    }
+                }
+                if city {
+                    for (name, value) in [(c"GovDescription", &setup.city_government), (c"trading_city_text", &setup.city_description)] {
+                        if let Some(label) = pass.label(window, name)? {
+                            pass.text(label, value.as_bytes())?;
+                        }
+                    }
+                }
+                let at = pass.call(window, GuiWindow::FIND_EDIT_BOX, &[window, c"client_state_name".as_ptr() as usize])?;
+                let edit = GuiEditBox::from_addr(at).ok_or("Missing client state name field")?;
+                if m.ptr(at)? != m.at(eu4_harmony_core_native::objects::gui::classes::EDIT_BOX) {
+                    return Err("Invalid client state name field".into());
+                }
+                let editor = edit.editor().addr();
+                game_string::with_string(m, setup.default_name.as_bytes(), |s| pass.set(editor, provinces::SET_EDITOR_TEXT, &[editor, s]))?;
+                provinces::DRAW_NAME.target().call(m, [at])?;
+                pass.check()?;
+                provinces::CARET.target().call(m, [at])?;
+                pass.check()?;
+                if !city {
+                    form.bind(&pass, window, root)?;
+                }
+                form.display(&pass, window, city)
+            },
+        )
+    })?;
+    scene_changed();
+    Ok(())
+}
+
 fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Option<()> {
     let offset = match kind {
         ArmyMissionKind::RebelHunt => 0x228,
@@ -238,6 +429,28 @@ fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn government_choices_preserve_the_last_monarchy_and_reject_unavailable_choices() {
+        let mut form = Government { kind: 0, local: false, revolution: true, own: true };
+        form.choose(4);
+        form.choose(2);
+        assert!(form.selected(2));
+        for index in [3, 4] {
+            assert!(!form.enabled(index) && !form.selected(index));
+            form.choose(index);
+        }
+        form.choose(0);
+        assert!(form.selected(4));
+        form.choose(3);
+        assert!(form.selected(3) && !form.selected(4));
+        let mut restricted = Government { kind: 0, local: true, revolution: false, own: false };
+        restricted.choose(2);
+        restricted.choose(3);
+        assert!(restricted.selected(0) && restricted.selected(4));
+        restricted.choose(1);
+        assert!(restricted.selected(1) && !restricted.enabled(4));
+    }
+
     use super::*;
     use crate::drawing::publication::{MissionCancelKind, MissionCancelOrder, SimulationCompletion, SimulationWork};
     const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
@@ -253,7 +466,7 @@ mod tests {
         let make = |count| {
             let command = Box::new(DomainCommand::Development(Command::Debase(count)));
             let prompt = Prompt::Domain { actor: ACTOR, command, after_accept: None };
-            Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) }
+            Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) }
         };
         drop(make(1));
         let agree = make(4);
@@ -290,7 +503,7 @@ mod tests {
             cancel_armies: Box::new([ARMY]),
         };
         let expected: Vec<_> = OrderedCommand::confirmed_mission_move(&prompt).collect();
-        let source = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt: Prompt::Mission(prompt), used: AtomicBool::new(false) }) };
+        let source = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt: Prompt::Mission(prompt), used: AtomicBool::new(false) }) };
         GuiInputs::fill_for_test(root);
         unsafe { (TABLE.invoke)(&source) };
         assert!(!source.answer.used.load(Ordering::Acquire));

@@ -21,8 +21,7 @@ use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 /// capital or its trade port there, with the tooltip's reasons, the points
 /// among them. The capital's fourth argument lets the capital itself
 /// through; the buttons pass 0, as the framework.
-pub(super) const MAY_MOVE_CAPITAL: GameFunction<4> = GameFunction::at(0x3781c0);
-pub(super) const MAY_MOVE_TRADE_PORT: GameFunction<4> = GameFunction::at(0x378c20);
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::{MAY_MOVE_CAPITAL, MAY_MOVE_TRADE_PORT};
 /// `(country, province, _, text or null)`: whether the country may start a
 /// Siberian frontier there; its text comes last, and the buttons pass 0
 /// before it.
@@ -57,8 +56,6 @@ const ADD_TRIBAL_LAND: i32 = 41;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(MAY_MOVE_CAPITAL, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 44 88 4c 24 20 55 41 54 41 55", "may move the capital"),
-        Point::keep(MAY_MOVE_TRADE_PORT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 56 41 57 48 8d 6c 24 b9", "may move the trade port"),
         Point::keep(
             MAY_SIBERIAN_FRONTIER,
             "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57 48 8d ac 24 40 ff ff ff",

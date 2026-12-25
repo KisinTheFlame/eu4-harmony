@@ -66,7 +66,7 @@ const CALC_ATTITUDES: usize = 0x184180;
 const POST_17DB00: usize = 0x17db00;
 const POST_1802C0: usize = 0x1802c0;
 
-const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
+use eu4_harmony_core_native::objects::campaign::globals::OPINION_MODIFIERS_GLOBAL;
 
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 

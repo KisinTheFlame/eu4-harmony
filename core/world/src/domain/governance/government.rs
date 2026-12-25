@@ -186,14 +186,22 @@ fn mechanics(m: &Memory, c: &Ctx) -> GResult<Box<[Mechanic]>> {
     Ok(result.into_boxed_slice())
 }
 
+pub(in crate::domain) fn government_title(m: &Memory, country: crate::Country) -> GResult<Vec<u8>> {
+    Ok(game_string::read(m, GOVERNMENT_NAME.target().call(m, [country.addr()])?)?)
+}
+
+pub(in crate::domain) fn government_frame(m: &Memory, kind: usize) -> GResult<i32> {
+    Ok(TYPE_FRAME.target().call(m, [kind + TYPE_REFORMS])? as i32)
+}
+
 pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Government> {
     let at = c.country.addr();
     let gov = c.country.government(m)?;
     if gov == 0 {
         return Err("country has no government".to_string().into());
     }
-    let name = text(game_string::read(m, GOVERNMENT_NAME.target().call(m, [at])?)?)?;
-    let type_frame = TYPE_FRAME.target().call(m, [m.ptr(gov + r::TYPE)? + TYPE_REFORMS])? as u8;
+    let name = text(government_title(m, c.country)?)?;
+    let type_frame = government_frame(m, m.ptr(gov + r::TYPE)?)? as u8;
     let rank = m.i32(at + r::RANK)?;
     let upgrade = rank::upgrade(m, c, rank)?;
     let strengthen = rank::strengthen(m, c)?;

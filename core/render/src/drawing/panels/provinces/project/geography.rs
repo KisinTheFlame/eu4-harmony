@@ -2,9 +2,9 @@ use super::*;
 use eu4_harmony_core_native::game_heap;
 
 const TERRAIN_NAME: usize = 0x2b8;
-const SET_TERRAIN: usize = 0x2b0;
-const PROVINCE_IMAGE_DIMENSIONS: usize = 0x488;
+pub(super) const SET_TERRAIN: usize = 0x2b0;
 use crate::drawing::panels::widgets::IMAGE_SIZE;
+use eu4_harmony_core_native::objects::GuiScene;
 const SET_TEXTURE: usize = 0x2a8;
 const RESET_TEXTURE: usize = 0x168;
 static LOOKUP: CheckedCall<2> = CheckedCall::direct(0x1347e68, "e8 13 77 19 00", "resolve terrain sprite");
@@ -12,16 +12,59 @@ static IMAGE: CheckedCall<5> = CheckedCall::direct(0x1341e8a, "e8 b1 69 21 00", 
 pub(super) fn points() -> Vec<Point> {
     vec![
         LOOKUP.point(),
+        Point::keep(0x13471a3, "48 8b 8a 88 04 00 00 48 c1 e9 20", "Province background height").uses(&[GuiScene::VIEWPORT]),
         IMAGE.point(),
         Point::keep(0x1347e93, "ff 92 b8 02 00 00", "current terrain sprite").uses(&[TERRAIN_NAME]),
         Point::keep(0x1347ee7, "4c 8b 81 b0 02 00 00", "change terrain sprite").uses(&[SET_TERRAIN]),
-        Point::keep(0x1341e65, "49 8b 87 88 04 00 00", "province modifier viewport").uses(&[PROVINCE_IMAGE_DIMENSIONS]),
+        Point::keep(0x1341e65, "49 8b 87 88 04 00 00", "province modifier viewport").uses(&[GuiScene::VIEWPORT]),
         Point::keep(0x1341daf, "b9 20 02 00 00", "province modifier image allocation").uses(&[IMAGE_SIZE]),
         Point::keep(0x1341eba, "4c 8b 81 a8 02 00 00", "attach province modifier image").uses(&[SET_TEXTURE]),
         Point::keep(0x1341ee1, "4c 8b 81 68 01 00 00", "reset province modifier image").uses(&[RESET_TEXTURE]),
     ]
 }
 impl Pass<'_> {
+    pub(super) fn background(&self, root: usize) -> Result<()> {
+        let m = self.w.m;
+        let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
+        let Some(scene) = manager.scene(m)? else { return Ok(()) };
+        let large = (scene.viewport(m)? >> 32) as i32 > 813;
+        let own = self.page.owner == self.page.actor;
+        for (name, show) in [
+            (c"provinceview_bg", own && !large),
+            (c"provinceview_bg_large", own && large),
+            (c"provinceview_foreign_bg", !own && !large),
+            (c"provinceview_foreign_bg_large", !own && large),
+        ] {
+            self.icon(root, name, show, None)?;
+        }
+        Ok(())
+    }
+    pub(super) fn sprite(&self, at: usize, name: &[u8]) -> Result<()> {
+        let old = self.w.call(at, TERRAIN_NAME, &[at])?;
+        if old == 0 || game_string::read(self.w.m, old)? != name {
+            game_string::with_string(self.w.m, name, |s| self.w.set(at, SET_TERRAIN, &[at, s]))?;
+        }
+        Ok(())
+    }
+    pub(super) fn fort_sprite(&self, root: usize) -> Result<()> {
+        let m = self.w.m;
+        let Some(fort) = self.w.icon(root, c"building_fort")? else { return Ok(()) };
+        let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
+        let Some(scene) = manager.scene(m)? else { return Ok(()) };
+        let names = [FortReligion, FortGroup, FortCulture]
+            .into_iter()
+            .map(|f| value(self.page, f))
+            .filter(|s| !s.is_empty())
+            .map(|s| [b"GFX_fort_".as_slice(), s].concat())
+            .chain([b"GFX_fort".to_vec(), b"GFX_building_default".to_vec()]);
+        for name in names {
+            if game_string::with_string(m, &name, |s| LOOKUP.target().call(m, [scene.addr(), s]))? != 0 {
+                self.sprite(fort.0, &name)?;
+                break;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn building_sprite(&self, button: usize, key: &[u8]) -> Result<()> {
         let w = self.w;
         let m = w.m;
@@ -86,6 +129,8 @@ impl Pass<'_> {
             if host.images.get(&id) != Some(&modifier.image) && !modifier.image.is_empty() {
                 self.modifier_texture(icon.0, modifier.image.as_bytes())?
             }
+            w.scripted(icon.0, true)?;
+            self.icon(entry, c"prov_modifier_bg", true, None)?;
             applied.insert(id, modifier.image.clone());
         }
         host.images = applied;
@@ -97,7 +142,7 @@ impl Pass<'_> {
         let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
         let Some(scene) = manager.scene(m)? else { return Ok(()) };
         let scene = scene.addr();
-        let viewport = m.u64(scene + PROVINCE_IMAGE_DIMENSIONS)?;
+        let viewport = m.u64(scene + GuiScene::VIEWPORT)?;
         let size = (viewport & 0xffff) | ((viewport >> 16) & 0xffff0000);
         let fallback = game_string::with_string(m, b"GFX_idea_unknown", |s| LOOKUP.target().call(m, [scene, s]))?;
         game_string::with_string(m, path, |s| {

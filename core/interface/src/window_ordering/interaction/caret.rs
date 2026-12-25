@@ -10,7 +10,6 @@ use eu4_harmony_core_native::{
 
 use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
-const DISABLED: usize = 0x261;
 const SHOWN: usize = 0x270;
 const TIMER: usize = 0x278;
 const CLOCK: usize = 0x1d9de50;
@@ -19,7 +18,7 @@ const BLINK: GameFunction<1> = GameFunction::at(0x1534b10);
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::method(classes::EDIT_BOX, 0x40, 0x1534ad0, "edit box input tick"),
-        Point::keep(0x1535256, "80 b9 61 02 00 00 00", "disabled edit box").uses(&[DISABLED]),
+        Point::keep(0x1535256, "80 b9 61 02 00 00 00", "disabled edit box").uses(&[GuiEditBox::READ_ONLY]),
         Point::keep(BLINK, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 89 78 02 00 00", "blink the edit box caret").uses(&[TIMER]),
         Point::keep(0x1534b6d, "3a 9f 70 02 00 00 74 25 48 8b 8f f0 01 00 00 88 9f 70 02 00 00", "caret visibility transition")
             .uses(&[SHOWN, GuiEditBox::CARET_SPRITE]),
@@ -41,7 +40,7 @@ fn focused(m: &Memory, manager: usize) -> Result<Option<usize>> {
         || m.u8(edit + GuiElement::DEAD)? != 0
         || m.u8(edit + GuiElement::VISIBLE)? == 0
         || m.u8(edit + GuiEditBox::FOCUSED)? == 0
-        || m.u8(edit + DISABLED)? != 0
+        || m.u8(edit + GuiEditBox::READ_ONLY)? != 0
     {
         return Ok(None);
     }
@@ -96,7 +95,7 @@ mod tests {
         let scene = Scene { manager: manager.at(), scene: 0, gui_cursor: GuiPos::new(0, 0) };
         assert!(!advance(m, &scene).unwrap());
         manager.set(GuiManager::FOCUSED_LISTENER, &(edit.at() + GuiEditBox::LISTENER).to_le_bytes());
-        for field in [GuiElement::DEAD, GuiElement::VISIBLE, GuiEditBox::FOCUSED, DISABLED] {
+        for field in [GuiElement::DEAD, GuiElement::VISIBLE, GuiEditBox::FOCUSED, GuiEditBox::READ_ONLY] {
             let old = m.u8(edit.at() + field).unwrap();
             edit.set(field, &[old ^ 1]);
             assert!(!advance(m, &scene).unwrap());

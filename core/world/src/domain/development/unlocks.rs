@@ -15,7 +15,6 @@ const BUILDING_DETAILS: GameFunction<9> = GameFunction::at(0x1e5f40);
 const BUILT: GameFunction<4> = GameFunction::at(0x1e1f60);
 const REMOVED: GameFunction<4> = GameFunction::at(0x1e2920);
 const STARTED: GameFunction<4> = GameFunction::at(0x1e2e30);
-const BUILDING_MODIFIER: usize = 0x70;
 const DESCRIBE_MODIFIER: usize = 0x58;
 const PREVIOUS: usize = 0x20;
 const ON_BUILT: usize = 0x638;
@@ -46,7 +45,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(BUILT, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d", "Describe effects of completing a building"),
         Point::keep(REMOVED, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d", "Describe effects of removing a building"),
         Point::keep(STARTED, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d", "Describe effects of starting construction"),
-        Point::keep(0x1e5fa9usize, "4c 8d 69 70", "Building modifier").uses(&[BUILDING_MODIFIER]),
+        Point::keep(0x1e5fa9usize, "4c 8d 69 70", "Building modifier").uses(&[Building::MODIFIERS]),
         Point::keep(0x1e63fbusize, "4c 8b 50 58", "Describe the building modifier").uses(&[DESCRIBE_MODIFIER]),
         Point::keep(0x1e6575usize, "49 8b 4f 20", "Building replaced by an upgrade").uses(&[PREVIOUS]),
         Point::keep(0x1e64bbusize, "49 8b 87 40 06 00 00 49 2b 87 38 06 00 00", "Construction completion effects").uses(&[ON_BUILT, ON_BUILT + 8]),
@@ -97,7 +96,7 @@ fn building_tooltip(m: &Memory, def: Building, c: Country, name: &GameText) -> G
     };
     // There is no province in the technology page. Describe the definition's
     // modifier and pass the viewed country to each effect explicitly.
-    let modifier = def.addr() + BUILDING_MODIFIER;
+    let modifier = def.modifiers().addr();
     let scale = 1000i32;
     let no_tag = usize::from_le_bytes(*b"---\0\0\0\0\0");
     let method = m.vslot(modifier, DESCRIBE_MODIFIER)?;
@@ -198,6 +197,20 @@ fn unit_types(m: &Memory, level: usize) -> GResult<Vec<UnitType>> {
 }
 
 impl technology::Category {
+    pub(in crate::domain) fn building_level(&self, m: &Memory, index: usize) -> GResult<Option<i32>> {
+        let levels = m.ptr(self.address + technology::CATEGORY_LEVELS)?;
+        for number in 0..=self.last {
+            let level = m.ptr(levels + number as usize * size_of::<usize>())?;
+            if level != 0 {
+                let flags = m.ptr(level + BUILDING_FLAGS)?;
+                if flags != 0 && m.u8(flags + index)? != 0 {
+                    return Ok(Some(number));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(in crate::domain) fn unit_types(&self, m: &Memory, index: i32) -> GResult<Vec<UnitType>> {
         if !(0..=self.last).contains(&index) {
             return Err("invalid technology level".to_owned().into());

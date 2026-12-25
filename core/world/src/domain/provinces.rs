@@ -5,16 +5,32 @@ pub(super) use actions::DEVELOP;
 mod civic;
 pub(super) use civic::{AREA_KEY, OWNER_KEY};
 mod construction;
+mod recruit;
+pub use recruit::{QueuedUnit, Recruitment, RecruitmentPanel, RecruitmentRow, RecruitmentValue};
+mod clients;
+pub use clients::ClientSetup;
+mod economics;
+mod military;
+mod society;
+mod values;
 pub(in crate::domain) use construction::progress as construction_progress;
 pub use construction::{map_constructions, MapConstruction};
+pub use construction::{Plot, PlotKind};
+pub use values::Revolution;
 mod cores;
 mod details;
 pub(super) use details::ENACT;
 mod geography;
 pub use geography::trade_modifier_images;
+mod claim;
+mod controls;
+mod foreign;
 mod hover;
+mod overview;
 mod prompts;
+mod razing;
 mod reads;
+mod status;
 pub(super) use reads::{region_name, unrest};
 mod state;
 pub(super) use state::PRICE;
@@ -99,6 +115,68 @@ impl Query {
 pub enum Field {
     Name,
     CapitalName,
+    ImproveCost,
+    TaxIncome,
+    ProductionIncome,
+    TotalIncome,
+    Attrition,
+    Defense,
+    WarScore,
+    LandQueue,
+    NavalQueue,
+    NodeName,
+    Objective,
+    Controller,
+    CompanyIcon,
+    EmpireIcon,
+    ClientState,
+    TradePostTip,
+    CityTip,
+    FortReligion,
+    FortGroup,
+    FortCulture,
+    ForeignName,
+    ForeignGovernment,
+    ForeignAttitude,
+    ForeignProgress,
+    ForeignSubject,
+    BuildAllowed,
+    BuildCost,
+    BuildTime,
+    LandLimit,
+    NavalLimit,
+    RevolutionCenter,
+    RevolutionSpread,
+    RevolutionProgress,
+    TradeCenter,
+    CenterSprite,
+    CapitalIcon,
+    TradePortIcon,
+    SeatIcon,
+    StateKind,
+    ProsperityProgress,
+    ToggleEdicts,
+    SortState(u8),
+    History,
+    Rivers,
+    Straits,
+    CentralizeState,
+    ConcentrateDevelopment,
+    GrowthModifier,
+    LatentGoods,
+    ResourcePrice,
+    GoodsProduction,
+    TradeLeader,
+    TradeLeaves,
+    TradeStays,
+    ReligiousConversion,
+    ReligionTitle,
+    CultureTitle,
+    UnrestTitle,
+    AutonomyTitle,
+    ClaimsTitle,
+    Opinion,
+    MilitaryTech,
     Area,
     Region,
     Tax,
@@ -115,6 +193,8 @@ pub enum Field {
     Goods,
     GoodDescription,
     MarketPrice,
+    InstitutionName(u32),
+    InstitutionProgress(u32),
     Spread(u32),
     Institutions,
     RecruitArmy,
@@ -197,6 +277,19 @@ pub enum Action {
     Occupation,
     HandOver(Tag),
     Mothball(bool),
+    LockFort(u8),
+    Return(Tag),
+    TradePost,
+    Abandon,
+    Claim,
+    StopIntegration(bool),
+    AlliedObjective(Tag),
+    Settle,
+    TradingCity,
+    AddClientState(Tag),
+    CreateClientState,
+    Recruit(bool, u8),
+    CancelQueued(usize, i32),
     Company(bool),
     Empire(bool),
     Seat(bool),
@@ -213,6 +306,8 @@ pub enum Action {
     StopConversion(i32),
     Convert(u32),
     CultureOptions,
+    CenterUpgrade(i32),
+    CenterDowngrade(i32),
     Build(i32),
     Destroy(i32),
     Cancel(i32, i32),
@@ -233,13 +328,32 @@ pub struct Command {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Order {
+    TradingCity(Option<GameText>),
+    AddClientState(Tag),
+    CreateClientState { name: Option<GameText>, government: u32, local_dynasty: bool },
     Cancel(GameText),
     Written(GameText),
+}
+impl Command {
+    pub fn with_client_name(&self, name: &[u8], government: u32, local_dynasty: bool) -> Option<Self> {
+        if !matches!(self.order, Order::CreateClientState { name: None, .. }) || name.is_empty() || name.contains(&0) || government > 2 {
+            return None;
+        }
+        Some(Self { order: Order::CreateClientState { name: Some(text(name).ok()?), government, local_dynasty }, ..self.clone() })
+    }
+    pub fn with_city_name(&self, name: &[u8]) -> Option<Self> {
+        if !matches!(self.order, Order::TradingCity(None)) || name.is_empty() || name.contains(&0) {
+            return None;
+        }
+        Some(Self { order: Order::TradingCity(Some(text(name).ok()?)), ..self.clone() })
+    }
 }
 impl Order {
     fn bytes(&self) -> usize {
         match self {
-            Self::Written(s) | Self::Cancel(s) => s.byte_len(),
+            Self::AddClientState(_) | Self::TradingCity(None) => 0,
+            Self::CreateClientState { name, .. } => name.as_ref().map_or(0, GameText::byte_len),
+            Self::TradingCity(Some(s)) | Self::Written(s) | Self::Cancel(s) => s.byte_len(),
         }
     }
 }
@@ -256,7 +370,7 @@ pub struct CultureRow {
     pub token: u32,
     pub name: GameText,
     pub cost: GameText,
-    pub accepted: bool,
+    pub acceptance: Option<i32>,
     pub cost_tip: GameText,
     pub origin_tip: GameText,
 }
@@ -298,6 +412,8 @@ pub struct CountryRow {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgressBar {
+    pub tip: Tip,
+    pub cancel_tip: GameText,
     pub action: Action,
     pub percent: u8,
     pub icon: i32,
@@ -332,8 +448,71 @@ pub struct BuildingSlot {
     pub key: GameText,
     pub manufactory: bool,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overview {
+    pub move_capital: bool,
+    pub integration: Option<Integration>,
+    pub capital: bool,
+    pub trade_port: bool,
+    pub move_port: bool,
+    pub seat: bool,
+    pub editable: bool,
+    pub state: bool,
+    pub state_tools: bool,
+    pub religion: i32,
+    pub conversion: bool,
+    pub conversion_percent: u8,
+    pub bad_religion: bool,
+    pub fort: bool,
+    pub maintenance: Option<u8>,
+    pub siege: bool,
+    pub objective: Option<bool>,
+    pub node_known: bool,
+    pub trade_leader: Option<Tag>,
+    pub latent: Option<i32>,
+    pub trade_post: Option<bool>,
+    pub raze: bool,
+    pub returnable: bool,
+    pub core: bool,
+    pub abandon: bool,
+    pub client: bool,
+    pub client_allowed: bool,
+    pub trading_city: Option<bool>,
+    pub empire: Option<bool>,
+    pub company: Option<bool>,
+    pub settle: Option<bool>,
+    pub army: bool,
+    pub navy: bool,
+    pub mercenaries: bool,
+    pub progress: bool,
+    pub queue: bool,
+    pub government: i32,
+    pub attitude: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Integration {
+    pub integrating: bool,
+    pub percent: i32,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiplomaticStatus {
+    pub sprite: GameText,
+    pub tip: Tip,
+    pub target: Option<Tag>,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
+    pub revolution: Revolution,
+    pub buildable: bool,
+    pub native_buildings: bool,
+    pub empty_enabled: bool,
+    pub plots: Vec<Plot>,
+    pub statuses: Vec<DiplomaticStatus>,
+    pub overview: Overview,
+    pub client_setup: ClientSetup,
+    pub recruiting: Recruitment,
+    pub inactive_cores: Vec<Tag>,
     pub slots: Vec<BuildingSlot>,
     pub state_views: Vec<StateView>,
     pub categories: Vec<Category>,
@@ -361,6 +540,7 @@ pub struct Page {
     pub explanations: Vec<(Field, Tip)>,
     pub choices: Vec<Choice>,
     pub shares: TradeShares,
+    pub trade_outgoing: Option<i32>,
     pub countries: Vec<CountryRow>,
     pub cultures: Vec<CultureRow>,
     pub rows: Vec<Row>,
@@ -378,6 +558,16 @@ impl Page {
             owner,
             controller,
             attacker: None,
+            revolution: Revolution::default(),
+            buildable: false,
+            native_buildings: false,
+            empty_enabled: false,
+            plots: vec![],
+            statuses: vec![],
+            overview: Overview::default(),
+            client_setup: ClientSetup::default(),
+            recruiting: Recruitment::default(),
+            inactive_cores: vec![],
             modifiers: vec![],
             state_views: vec![],
             categories: vec![],
@@ -398,6 +588,7 @@ impl Page {
             explanations: vec![],
             choices: vec![],
             shares: TradeShares::default(),
+            trade_outgoing: None,
             countries: vec![],
             cultures: vec![],
             slots: vec![],
@@ -427,11 +618,30 @@ impl Page {
         self.offer(action, Tip::new(text(main)?, text(delayed)?), written, None)
     }
     fn offer(&mut self, action: Action, tip: Tip, written: Option<String>, confirm: Option<ConfirmPrompt>) -> GResult<()> {
-        let needs_dialog = matches!(action, Action::Convert(_) | Action::Destroy(_) | Action::Cancel(..) | Action::Upgrade(..) | Action::Move(..));
+        let needs_dialog = matches!(
+            action,
+            Action::Claim
+                | Action::StopIntegration(_)
+                | Action::TradePost
+                | Action::Abandon
+                | Action::Settle
+                | Action::Return(_)
+                | Action::Convert(_)
+                | Action::CenterUpgrade(_)
+                | Action::CenterDowngrade(_)
+                | Action::Destroy(_)
+                | Action::Cancel(..)
+                | Action::Upgrade(..)
+                | Action::Move(..)
+        );
         if (needs_dialog && written.is_some()) != confirm.is_some() {
             return Err("province dialog does not match its order".to_string().into());
         }
         let order = written.map(|s| text(s).map(Order::Written)).transpose()?;
+        self.publish_choice(action, tip, order, confirm);
+        Ok(())
+    }
+    fn publish_choice(&mut self, action: Action, tip: Tip, order: Option<Order>, confirm: Option<ConfirmPrompt>) {
         let command = order.map(|order| Command {
             query: self.query,
             actor: self.actor,
@@ -443,10 +653,16 @@ impl Page {
             order,
         });
         self.choices.push(Choice { action, tip: tip.main, delayed: tip.delayed, command, confirm });
-        Ok(())
     }
     fn bytes(&self) -> usize {
-        self.slots.capacity() * size_of::<BuildingSlot>()
+        self.recruiting.bytes()
+            + self.client_setup.bytes()
+            + self.construction.iter().chain(&self.recruitment).map(|bar| bar.tip.bytes() + bar.cancel_tip.byte_len()).sum::<usize>()
+            + self.plots.capacity() * size_of::<Plot>()
+            + self.plots.iter().map(Plot::bytes).sum::<usize>()
+            + self.statuses.capacity() * size_of::<DiplomaticStatus>()
+            + self.statuses.iter().map(|s| s.sprite.byte_len() + s.tip.bytes()).sum::<usize>()
+            + self.slots.capacity() * size_of::<BuildingSlot>()
             + self.slots.iter().map(|s| s.key.byte_len()).sum::<usize>()
             + self.state_views.capacity() * size_of::<StateView>()
             + self.categories.capacity() * size_of::<Category>()
@@ -461,7 +677,7 @@ impl Page {
             + self.rows.iter().map(|r| r.name.byte_len() + r.amount.byte_len()).sum::<usize>()
             + self.cultures.capacity() * size_of::<CultureRow>()
             + self.cultures.iter().map(|r| r.name.byte_len() + r.cost.byte_len() + r.cost_tip.byte_len() + r.origin_tip.byte_len()).sum::<usize>()
-            + (self.cores.capacity() + self.claims.capacity()) * size_of::<Tag>()
+            + (self.cores.capacity() + self.claims.capacity() + self.inactive_cores.capacity()) * size_of::<Tag>()
             + self.core_tips.capacity() * size_of::<Tip>()
             + self.core_tips.iter().map(Tip::bytes).sum::<usize>()
             + self.explanations.capacity() * size_of::<(Field, Tip)>()
@@ -482,6 +698,10 @@ impl Page {
             + self.countries.capacity() * size_of::<CountryRow>()
             + self.countries.iter().map(|r| r.name.byte_len()).sum::<usize>()
     }
+}
+fn tooltip(m: &Memory, write: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<Tip> {
+    let (main, delayed) = super::dialogs::hover::topbar::with_tooltip_aggregate(m, |out| write(out).map(|_| ()))?;
+    Ok(Tip::new(text(main)?, text(delayed)?))
 }
 fn text(bytes: impl AsRef<[u8]>) -> GResult<GameText> {
     Ok(GameText::from_bytes(bytes).map_err(|_| "province text exceeds capacity".to_string())?)
@@ -505,6 +725,12 @@ pub fn points() -> Vec<Point> {
         vec![Point::keep(0x13d1323, "38 98 30 01 00 00", "trade company node").uses(&[TRADE_COMPANY_NODE])],
         prompts::points(),
         hover::points(),
+        controls::points(),
+        razing::points(),
+        values::points(),
+        economics::points(),
+        military::points(),
+        society::points(),
         state::points(),
         actions::points(),
         construction::points(),
@@ -513,6 +739,12 @@ pub fn points() -> Vec<Point> {
         details::points(),
         geography::points(),
         reads::points(),
+        overview::points(),
+        clients::points(),
+        recruit::points(),
+        foreign::points(),
+        status::points(),
+        claim::points(),
         trade::points(),
     ]
     .into_iter()
@@ -581,7 +813,7 @@ fn capture(m: &Memory, world: &World, query: &Query, admitted: Option<ProvinceId
         if let Some(trade) = p.trade_node(m)? {
             page.trade_node = super::alerts::TradeNodeId::identify(m, ctx.world, trade.addr())?;
         }
-        reads::province(m, p, &mut page)?;
+        reads::province(m, &ctx, p, &mut page)?;
         hover::capture(m, p, &mut page)?;
         geography::capture(m, p, &array, &mut page)?;
         if query.view == View::Colony {
@@ -590,10 +822,23 @@ fn capture(m: &Memory, world: &World, query: &Query, admitted: Option<ProvinceId
             actions::province(m, &ctx, p, &mut page)?;
             civic::capture(m, &ctx, p, &mut page)?;
             details::capture(m, &ctx, p, &mut page)?;
-            construction::capture(m, p, &mut page)?
+            overview::capture(m, &ctx, p, &mut page)?;
+            clients::capture(m, &ctx, p, &mut page)?;
+            if query.detail == Detail::Buildings {
+                values::capture(m, &ctx, p, &mut page)?;
+                trade::center(m, &ctx, p, &mut page)?;
+            }
+            construction::capture(m, &ctx, p, &mut page)?;
+            controls::capture(m, &ctx, p, &mut page)?;
+            if page.overview.raze {
+                razing::capture(m, &ctx, p, &mut page)?;
+            }
+            actions::core_buttons(m, &ctx, p, &mut page)?;
+            military::capture(m, &ctx, p, &mut page)?;
+            economics::capture(m, &ctx, p, &mut page)?;
+            society::capture(m, &ctx, p, &mut page)?;
         }
     }
-    hover::describe(m, &mut page)?;
     Ok(Snapshot::Page(Box::new(page)))
 }
 fn province_view(owned: bool, city: bool, size: i32) -> Option<View> {
@@ -618,11 +863,48 @@ pub fn build_command<'m>(m: &'m Memory, world: &World, _session: GameSession, ac
         return NativeCommand::from_written(m, std::str::from_utf8(written.as_bytes()).ok()?).ok();
     }
     let Snapshot::Page(page) = capture(m, world, &command.query, Some(command.province)).ok()? else { return None };
+    if let Order::TradingCity(Some(name)) | Order::CreateClientState { name: Some(name), .. } = &command.order {
+        let setup = &page.client_setup;
+        let initial = Command {
+            order: match command.order {
+                Order::CreateClientState { government, local_dynasty, .. } => {
+                    if government > 2 || (government == 2 && !setup.revolution_available) || (!local_dynasty && !setup.own_dynasty_available) {
+                        return None;
+                    }
+                    setup.initial()
+                }
+                _ => Order::TradingCity(None),
+            },
+            ..command.clone()
+        };
+        if !page.choices.iter().any(|c| c.command.as_ref() == Some(&initial)) {
+            return None;
+        }
+        let manager = eu4_harmony_core_native::objects::CountryManager::current(m).ok()??;
+        let count = manager.named_count(m).ok()?;
+        if !(0..=manager.count(m).ok()?).contains(&count) {
+            return None;
+        }
+        for index in 0..count as usize {
+            if index != command.actor.index() as usize {
+                let tag = world.countries.get(m, index).ok()??.tag(m).ok()?;
+                if details::country_name(m, tag).ok()? == name.as_bytes() {
+                    return None;
+                }
+            }
+        }
+        let p = crate::province_array(m, world.world).ok()?.get(command.province.get() as usize)?;
+        if let Order::CreateClientState { government, local_dynasty, .. } = command.order {
+            return NativeCommand::create_client_state(m, command.actor, p, name.as_bytes(), government, local_dynasty).ok();
+        }
+        return NativeCommand::trading_city(m, command.actor, p, name.as_bytes()).ok();
+    }
     if !page.choices.iter().any(|c| c.command.as_ref() == Some(command)) {
         return None;
     }
     match &command.order {
-        Order::Cancel(_) => None,
+        Order::Cancel(_) | Order::TradingCity(_) | Order::CreateClientState { .. } => None,
+        Order::AddClientState(tag) => clients::add(m, *tag, command.province),
         Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
     }
 }
@@ -758,7 +1040,7 @@ mod tests {
             token: 23,
             name: text("French").unwrap(),
             cost: text("15").unwrap(),
-            accepted: false,
+            acceptance: None,
             cost_tip: text("cost").unwrap(),
             origin_tip: text("origin").unwrap(),
         });

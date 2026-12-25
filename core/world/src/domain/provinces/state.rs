@@ -1,5 +1,7 @@
 use super::*;
+mod descriptions;
 use crate::domain::CheckedCall;
+pub(super) use descriptions::{adjective, income_header, income_line, tips};
 use eu4_harmony_core_native::{containers, game_heap};
 static STATE_TYPES: CheckedCall<0> = CheckedCall::direct(0x135174d, "e8 be 5d 78 ff", "state view definitions");
 static SELECT: CheckedCall<3> = CheckedCall::direct(0x1351760, "e8 6b 66 78 ff", "visible state views");
@@ -12,7 +14,8 @@ const COUNT: usize = 0x94;
 const NUMBER: usize = 0x10;
 const GROUP: usize = 0x40;
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut all = descriptions::points();
+    all.extend([
         STATE_TYPES.point(),
         SELECT.point(),
         DATABASE.point(),
@@ -26,7 +29,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xb40b32, "49 63 86 94 00 00 00", "investment count").uses(&[COUNT]),
         Point::keep(0x11a417, "41 8b 5e 10", "investment command number").uses(&[NUMBER]),
         Point::keep(0x13c625b, "48 83 c2 40", "investment category key").uses(&[GROUP]),
-    ]
+    ]);
+    all
 }
 #[repr(C)]
 #[derive(Default)]

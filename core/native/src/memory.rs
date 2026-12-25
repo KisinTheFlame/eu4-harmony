@@ -191,8 +191,8 @@ impl Memory {
 
     /// Calls `target` with integer/pointer arguments inside an SEH guard.
     pub fn call(&self, target: usize, args: &[usize]) -> Result<usize> {
-        if args.len() > 12 {
-            return Err("more than 12 arguments".into());
+        if args.len() > 12 && args.len() != 47 {
+            return Err(format!("unsupported native argument count {}", args.len()));
         }
         let mut result = 0;
         let mut fault = [0usize; 3];

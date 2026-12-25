@@ -4,13 +4,13 @@ use eu4_harmony_core_native::objects::{Adjacency, ProvinceGeometry};
 use std::ffi::CString;
 
 const STRAITS: usize = 0x1b0;
-const LOOT: usize = 0x8c8;
+
 static IMAGE: CheckedCall<2> = CheckedCall::direct(0x1341cdf, "e8 1c dc 5a ff", "resolve province modifier texture");
 pub(super) fn points() -> Vec<Point> {
     vec![
         IMAGE.point(),
         Point::keep(0x1347ab5, "44 8b b6 b0 01 00 00", "province straits").uses(&[STRAITS]),
-        Point::keep(0x13754da, "6b 89 c8 08 00 00 64", "loot progress").uses(&[LOOT]),
+        Point::keep(0x13754da, "6b 89 c8 08 00 00 64", "loot progress").uses(&[Province::LOOT_FRACTION]),
     ]
 }
 /// The center's own modifier has its own row. Only the seven trade
@@ -64,7 +64,7 @@ pub(super) fn capture(m: &Memory, p: Province, provinces: &crate::ProvinceArray,
             }
         }
     }
-    let loot = m.i32(p.addr() + LOOT)?.clamp(0, 1000);
+    let loot = p.loot_fraction(m)?.clamp(0, 1000);
     page.loot = (loot / 10) as u8;
     page.put(Field::Loot, format!("{:.1}%", f64::from(loot) / 10.))?;
     for modifier in p.named_modifiers().read(m, 4096)? {

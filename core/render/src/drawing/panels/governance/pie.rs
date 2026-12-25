@@ -63,15 +63,21 @@ impl Display {
     }
 }
 
+pub(in crate::drawing::panels) fn pick_slice(m: &Memory, chart: usize, cursor: crate::input::GameCursor) -> Option<usize> {
+    let [x, y] = cursor.xy();
+    let cursor = x as u32 as usize | ((y as u32 as usize) << 32);
+    let mut index = -1i32;
+    let mut weight = 0i32;
+    let hit = PICK.call(m, [chart, cursor, &raw mut index as usize, &raw mut weight as usize]).ok()?;
+    (hit as u8 != 0).then_some(index as usize)
+}
+
 impl Chart {
     fn pick(&self, m: &Memory, cursor: usize) -> Option<usize> {
         if m.ptr(self.page + CHART).ok()? != self.chart || m.ptr(self.page + ELEMENT).ok()? != self.element {
             return None;
         }
-        let mut index = -1i32;
-        let mut weight = 0i32;
-        let hit = PICK.call(m, [self.chart, cursor, &raw mut index as usize, &raw mut weight as usize]).ok()?;
-        (hit as u8 != 0 && (index as usize) < self.slices.len()).then_some(index as usize)
+        pick_slice(m, self.chart, game_cursor(cursor as u64)).filter(|&index| index < self.slices.len())
     }
 
     // Keep the chart separate from the root's fixed bindings. Moving within
@@ -174,17 +180,21 @@ pub(super) fn hover(page: usize, out: usize, hit: usize) -> Option<usize> {
 
 // Ordered presentation resolves the hit directly from published controls,
 // bypassing the page provider. Use the cursor passed to the scene test.
+fn game_cursor(packed: u64) -> crate::input::GameCursor {
+    crate::input::GameCursor::from_raw([packed as i32, (packed >> 32) as i32])
+}
+
 fn refresh(cursor: usize) {
     if cursor == 0 || !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
         return;
     }
+    let m = hooked_memory();
+    let Ok(pos) = m.u64(cursor) else { return };
+    panels::provinces::trade_cursor(&m, game_cursor(pos));
     DISPLAYS.with_borrow_mut(|pages| {
         let Some(chart) = pages.get_mut(&13).and_then(|d| d.pie.as_mut()) else { return };
         if panels::pass::display_sequence() == Some(chart.sequence) {
-            let m = hooked_memory();
-            if let Ok(pos) = m.u64(cursor) {
-                chart.select(&m, pos as usize);
-            }
+            chart.select(&m, pos as usize);
         }
     });
 }

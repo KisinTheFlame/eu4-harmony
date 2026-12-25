@@ -7,7 +7,7 @@ use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 const OVER_LIMIT: usize = 0x7004;
 const FREE_SLOTS: usize = 0x7008;
-const LEAGUE: usize = 0x1948;
+pub(in crate::domain) const LEAGUE: usize = 0x1948;
 const MEMBERS: usize = 0x20;
 const MEMBERS_END: usize = 0x28;
 const COALITION_TARGET: usize = 0x18f8;

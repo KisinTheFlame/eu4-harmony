@@ -4,9 +4,11 @@ pub mod acts;
 mod commerce;
 mod countries;
 mod dependencies;
+pub(in crate::domain) use dependencies::CONQUEST_OF_PARADISE;
 pub mod diplomacy;
 pub mod merchants;
 mod relations;
+pub(in crate::domain) use relations::LEAGUE;
 pub mod subjects;
 pub mod trade;
 
@@ -52,6 +54,7 @@ pub enum Snapshot {
     Subjects(Box<dependencies::Subjects>),
 }
 pub use commerce::{Node, Trade};
+pub(in crate::domain) use countries::tech_tip;
 pub use countries::{Action, Diplomacy, Opinion, OpinionValue};
 pub use dependencies::{Colony, Interaction, Subject, Subjects};
 // The common tab strip asks these questions even while opening a single

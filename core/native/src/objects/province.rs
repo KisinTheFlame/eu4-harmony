@@ -46,10 +46,17 @@ native_object! {
 native_object! {
     /// A kind of building (`common/buildings`).
     pub struct Building {
+        fort: bool @ 0x778,
         /// Index in the building database (`i32`; `0` for the none placeholder).
         index: i32 @ 0x14,
+        /// Next definition in this building's upgrade chain.
+        upgrade: Option<Building> @ 0x18,
         /// Building key (`std::string`, e.g. `marketplace`).
         sub name: NativeString @ 0x28,
+        /// Key used to name the building's province subwindow.
+        sub default_name: NativeString @ 0x48,
+        /// Effects of the building, including local building slots.
+        sub modifiers: ModifierSet @ 0x70,
     }
 }
 
@@ -216,7 +223,16 @@ native_object! {
         makes: usize @ 0x80,
         /// Builder country tag (`Tag`, checked by great project cancel/boost commands).
         builder: Tag @ 0x88,
+        addr company_id @ 0x90,
+        flagship: usize @ 0xc0,
     }
+}
+
+impl Construction {
+    /// Upkeep factor on missionary projects.
+    pub const MISSIONARY_UPKEEP_FACTOR: usize = 0x88;
+    /// Base that provides the construction's two-part progress tooltip.
+    pub const DESCRIPTION: usize = 0x10;
 }
 
 native_object! {
@@ -234,6 +250,7 @@ native_object! {
 native_object! {
     /// A trade good definition (`Province::TRADE_GOOD`).
     pub struct TradeGood {
+        frame: i32 @ 0x78,
         /// Save/script token ID (`u32`).
         token: u32 @ 0x10,
     }
@@ -242,9 +259,23 @@ native_object! {
 native_object! {
     /// Static data of a center of trade (`CenterOfTrade::DATA`).
     pub struct CenterOfTradeData {
+        /// Inland (0) or coastal (1).
+        kind: i32 @ 0x10,
         /// Center of trade level (`i32`, `1..=3`).
         level: i32 @ 0x14,
+        sub key: NativeString @ 0x488,
     }
+}
+
+pub mod centers_of_trade {
+    use crate::points::GameFunction;
+
+    /// Each test accepts a center, a country tag and an optional string for reasons.
+    pub const MAY_CHANGE: GameFunction<3> = GameFunction::at(0x476ac0);
+    pub const MAY_UPGRADE: GameFunction<3> = GameFunction::at(0x476260);
+    pub const MAY_DOWNGRADE: GameFunction<3> = GameFunction::at(0x4760a0);
+    /// The center, an output in thousandths of a ducat and the actor's tag.
+    pub const UPGRADE_COST: GameFunction<3> = GameFunction::at(0x476d60);
 }
 
 native_object! {
@@ -258,6 +289,7 @@ native_object! {
 native_object! {
     /// Static definition of a trade node (`TradeNode::DEFINITION`).
     pub struct TradeNodeDefinition {
+        sub name: NativeString @ 0x30,
         /// Trade node key (`std::string`).
         sub key: NativeString @ 0x10,
     }
@@ -266,6 +298,8 @@ native_object! {
 native_object! {
     /// A trade node (`Province::TRADE_NODE`).
     pub struct TradeNode {
+        power_begin: usize @ 0x28,
+        power_end: usize @ 0x30,
         /// Static definition pointer.
         definition: Option<TradeNodeDefinition> @ 0xa8,
     }
@@ -366,16 +400,20 @@ native_object! {
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
         discovered_by: usize @ 0x5e0,
+        religious_conversion_progress: i32 @ 0x830,
         /// Missionary progress (`i32` thousandths, `100_000` when done).
         missionary_progress: i32 @ 0x894,
         /// Colonial region (`CColonialRegion*`, `0` outside colonial regions).
         colonial_region: usize @ 0x8a0,
+        loot_fraction: i32 @ 0x8c8,
         /// Fort mothball state (`MOTHBALLED` when mothballed).
         mothball: u8 @ 0x8f4,
         /// Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`).
         hidden: u8 @ 0x958,
         /// Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).
         fogged: u8 @ 0x959,
+        /// Bit zero marks a province the revolution has reached.
+        revolution_flags: u8 @ 0x95a,
         /// Center of trade pointer (`None` for none).
         center_of_trade: Option<CenterOfTrade> @ 0x960,
         /// Embedded modifier set (`CModifierSet`).
@@ -384,6 +422,7 @@ native_object! {
         fort_level_mothballed: i32 @ 0x2ddc,
         /// Active fort level (`i32`).
         fort_level: i32 @ 0x2de0,
+        has_fort: bool @ 0x2dd8,
         /// Unrest before applying country effects.
         base_unrest: i32 @ 0x2de4,
         /// Minimum local autonomy.

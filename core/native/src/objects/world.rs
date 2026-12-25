@@ -16,6 +16,27 @@ use crate::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
+native_object! {
+    /// The world's revolution manager.
+    pub struct RevolutionManager {
+        center: Option<RevolutionCenter> @ 0x20,
+    }
+}
+native_object! {
+    /// The center and the provinces it is currently reaching.
+    pub struct RevolutionCenter {
+        province: Option<Province> @ 0x0,
+        sub targets: PtrCArray<RevolutionTarget> @ 0x08,
+    }
+}
+native_object! {
+    /// Progress in thousandths of a percent.
+    pub struct RevolutionTarget {
+        province: Option<Province> @ 0x10,
+        progress: i32 @ 0x18,
+    }
+}
+
 /// Decision database, definition, and command scope fields shared by the
 /// decision list, bound rows and ordered commands.
 pub mod decision {
@@ -377,6 +398,8 @@ impl CountryTable {
 native_object! {
     /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
+        /// Country names checked when creating a trading city.
+        named_count: i32 @ 0x100,
         /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
         sub array: PtrCArray<Country> @ 0x110,
         /// Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index.
@@ -497,6 +520,7 @@ native_object! {
         fog: bool @ 0x23a6,
         /// Set to `1` before entering single-player setup to continue a save.
         mut setup: i32 @ 0x23b4,
+        addr client_names @ 0x23b8,
         /// HRE religious status (`hre_religion_status`, `0` at a new start).
         mut hre_religion_status: u32 @ 0x2418,
         /// Current age pointer.
@@ -507,6 +531,8 @@ native_object! {
         religion_states: Option<ReligionStates> @ 0x25a8,
         /// Great projects manager.
         great_projects: Option<GreatProjects> @ 0x25b0,
+        /// Revolution spread and its center.
+        revolution: Option<RevolutionManager> @ 0x7470,
         /// `0` in single player (`i32`).
         mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.

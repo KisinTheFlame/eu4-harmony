@@ -9,6 +9,7 @@ pub const LOAN_INFLATION: usize = 0x233e178;
 
 /// Globals, by RVA.
 pub mod globals {
+    pub const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
     /// The world, the campaign's state. It is not null in the main menu
     /// either, so it is no sign of a game (docs/game/day/safe-points.md).
     pub const WORLD: usize = 0x233fe78;
@@ -79,6 +80,9 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    pub const MAY_MOVE_CAPITAL: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x3781c0);
+    pub const MAY_MOVE_TRADE_PORT: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x378c20);
+
     pub const REBEL_FACTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0xa929f0);
     pub const STATIC_MODIFIERS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8ecec0);
     pub const STRIP_LAYOUT: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c9f0);
@@ -275,6 +279,15 @@ pub fn points() -> Vec<Point> {
         },
     };
     vec![
+
+        Point::keep(MAY_MOVE_CAPITAL, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 44 88 4c 24 20 55 41 54 41 55", "may move the capital"),
+        Point::keep(MAY_MOVE_TRADE_PORT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 56 41 57 48 8d 6c 24 b9", "may move the trade port"),
+        Point::keep(0x13496fe, "39 82 b8 14 00 00", "Capital province number").uses(&[Country::CAPITAL_ID]),
+        Point::keep(0x134a8bd, "39 82 d0 14 00 00", "Main trade port number").uses(&[Country::TRADE_PORT_ID]),
+        Point::keep(0x1372d22, "80 b9 78 07 00 00 00", "Fort building").uses(&[Building::FORT]),
+        Point::keep(0x1376fe3, "48 83 c2 30", "Trade node name").uses(&[super::TradeNodeDefinition::NAME]),
+        Point::keep(0x13726d1, "48 8b 51 28 48 8b 41 30", "Trade power ranking").uses(&[super::TradeNode::POWER_BEGIN, super::TradeNode::POWER_END]),
+        Point::keep(0x13770b6, "8b 53 78", "Latent trade good frame").uses(&[super::TradeGood::FRAME]),
         Point::keep(REBEL_FACTIONS, "48 89 5c 24 10 57 48 83 ec 20", "Rebel definitions"),
         Point::keep(STATIC_MODIFIERS, "40 53 48 83 ec 20 48 8b 05 3b ee b3 01 48 85 c0", "static modifiers database"),
         Point::keep(QUEUE_POPUP, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue a popup on the idler"),

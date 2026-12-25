@@ -465,6 +465,20 @@ impl From<Live> for Controller {
     }
 }
 
+// A closed province window may still own our attached plots. Check its
+// current controller without following any pointer kept by the old host.
+pub(super) fn owns_province(m: &Memory, idler: usize, live: Live) -> bool {
+    use eu4_harmony_core_native::objects::campaign::classes;
+    if live.query.view != View::Province || idler == 0 || m.ptr(idler) != Ok(m.at(classes::MAP_MANAGER)) {
+        return false;
+    }
+    let Ok(manager) = m.ptr(idler + PROVINCE_MANAGER) else { return false };
+    manager != 0
+        && m.ptr(manager + PROVINCE_VIEW) == Ok(live.owner)
+        && m.ptr(live.owner + PROVINCE_ROOT) == Ok(live.root.addr())
+        && m.u8(live.root.addr() + GuiWindow::DEAD) == Ok(0)
+}
+
 fn controller(m: &Memory, idler: usize, view: View) -> Result<Option<Controller>> {
     if idler == 0 {
         return Ok(None);

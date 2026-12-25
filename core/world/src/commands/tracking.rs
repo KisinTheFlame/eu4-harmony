@@ -58,6 +58,10 @@ pub const MAKE_CLICK_CUSTOM_BUTTON: GameFunction<5> = GameFunction::at(0x998d0);
 pub const CLICK_CUSTOM_BUTTON_SIZE: usize = 0x88;
 // The allocator receives the checked frame (one) plus this displacement.
 const COLONY_ORDER_BASE: usize = 0x5f;
+const CLIENT_SIZE: usize = 0xb8;
+static CREATE_CLIENT: crate::domain::CheckedCall<7> = crate::domain::CheckedCall::direct(0x1365278, "e8 33 e5 f4 fe", "Create a client state");
+const CITY_SIZE: usize = 0xa0;
+static CREATE_CITY: crate::domain::CheckedCall<5> = crate::domain::CheckedCall::direct(0x136515c, "e8 0f f1 f4 fe", "Create a trading city");
 static CONTROL_COLONY: crate::domain::CheckedCall<6> =
     crate::domain::CheckedCall::direct(0xf66bf3, "e8 18 07 31 ff", "construct the released colony's controller command");
 
@@ -124,6 +128,10 @@ const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x2af6f0, "48 c7 41 30 0f 00 00 00 48 8d 05 a1", "construct AI preferences command"),
+        CREATE_CITY.point(),
+        CREATE_CLIENT.point(),
+        Point::keep(0x136522d, "b9 b8 00 00 00", "Client state command allocation").uses(&[CLIENT_SIZE]),
+        Point::keep(0x136512a, "b9 a0 00 00 00", "Trading city command allocation").uses(&[CITY_SIZE]),
         CONTROL_COLONY.point(),
         Point::keep(0xf66bad, "41 8d 4e 5f e8 1e c7 ac 00", "controller command size for checkbox frame one").uses(&[COLONY_ORDER_BASE]),
         Point::keep(
@@ -389,6 +397,31 @@ impl<'m> NativeCommand<'m> {
         let sender = session.sender(m)?;
         let storage = CommandStorage::allocate(m, COLONY_ORDER_BASE + 1)?;
         let cmd = CONTROL_COLONY.target().call(m, [storage.raw, colony.0 as usize, sender as usize, 0, 1, 0])?;
+        storage.constructed(cmd)
+    }
+
+    pub(crate) fn create_client_state(
+        m: &'m Memory,
+        actor: Tag,
+        province: crate::Province,
+        name: &[u8],
+        government: u32,
+        local_dynasty: bool,
+    ) -> GResult<Self> {
+        let storage = CommandStorage::allocate(m, CLIENT_SIZE)?;
+        let provinces = [province.addr()];
+        let first = provinces.as_ptr() as usize;
+        let end = first + size_of_val(&provinces);
+        let vector = [first, end, end];
+        let cmd = game_string::with_string(m, name, |s| {
+            CREATE_CLIENT.target().call(m, [storage.raw, actor.0 as usize, vector.as_ptr() as usize, s, s, government as usize, local_dynasty as usize])
+        })?;
+        storage.constructed(cmd)
+    }
+
+    pub(crate) fn trading_city(m: &'m Memory, actor: Tag, province: crate::Province, name: &[u8]) -> GResult<Self> {
+        let storage = CommandStorage::allocate(m, CITY_SIZE)?;
+        let cmd = game_string::with_string(m, name, |s| CREATE_CITY.target().call(m, [storage.raw, actor.0 as usize, province.addr(), s, s]))?;
         storage.constructed(cmd)
     }
 

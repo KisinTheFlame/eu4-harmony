@@ -577,6 +577,12 @@ pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate]
             continue;
         }
         let owner = candidate.owner;
+        if !right && m.ptr(owner)? == m.at(classes::TOGGLE) && panels::building_choice(DisplayedObjectId::from_addr(owner)) {
+            if m.u8(owner + eu4_harmony_core_native::objects::gui::checkbox::ENABLED)? != 0 {
+                target = Some(owner);
+            }
+            break;
+        }
         if m.ptr(owner)? == m.at(classes::BUTTON) {
             if button_visible_and_eligible(m, owner, true, !right)? && (!right || m.u8(owner + GuiButton::RIGHT_CLICK)? != 0) {
                 target = Some(owner);

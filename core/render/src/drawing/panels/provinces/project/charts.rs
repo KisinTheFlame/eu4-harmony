@@ -45,9 +45,13 @@ fn retention(shares: TradeShares) -> Vec<Sector> {
         return vec![];
     }
     let percent = |n: i32| ((i64::from(n) * 1000 / total + 5) / 10) as i32;
+    let [red, green] = flows(percent(shares.pull), percent(shares.retain));
+    vec![green, red]
+}
+fn flows(leaves: i32, stays: i32) -> [Sector; 2] {
     let green = TradeColor { kind: 357, red: 0.23f32.to_bits(), green: 0.65f32.to_bits(), blue: 0.23f32.to_bits(), alpha: 1f32.to_bits(), flags: 0 };
     let red = TradeColor { red: green.green, green: green.red, ..green.clone() };
-    vec![Sector::new(percent(shares.retain), &green), Sector::new(percent(shares.pull), &red)]
+    [Sector::new(leaves, &red), Sector::new(stays, &green)]
 }
 #[repr(C, align(8))]
 struct Sectors {
@@ -55,16 +59,68 @@ struct Sectors {
     end: usize,
     capacity: usize,
 }
+struct ChartTarget {
+    element: usize,
+    sprite: usize,
+}
+pub(in crate::drawing::panels::provinces) struct TradeChart {
+    window: HostWindowId,
+    target: ChartTarget,
+    sequence: panels::PublicationSeq,
+    tips: [Option<HoverContent>; 2],
+    selected: Option<usize>,
+}
+
+impl Host {
+    pub(in crate::drawing::panels::provinces) fn clear_trade_chart(&mut self) {
+        if let Some(chart) = self.trade_chart.take() {
+            tooltips::retire_host(chart.window);
+        }
+    }
+}
+
+impl TradeChart {
+    fn pick(&self, m: &Memory, cursor: crate::input::GameCursor) -> Option<usize> {
+        let element = GuiElement::from_addr(self.target.element)?;
+        if !element.visible(m).ok()? || element.dead(m).ok()? || m.ptr(element.addr()).ok()? != m.at(classes::ICON) {
+            return None;
+        }
+        let sprite = m.call(m.vslot(element.addr(), SPRITE).ok()?, &[element.addr()]).ok()?;
+        if sprite != self.target.sprite || m.ptr(sprite).ok()? != m.at(PIE) {
+            return None;
+        }
+        panels::governance::pick_slice(m, sprite, cursor).filter(|&index| index < self.tips.len())
+    }
+    pub(in crate::drawing::panels::provinces) fn select(&mut self, m: &Memory, cursor: crate::input::GameCursor) {
+        if panels::pass::display_sequence() != Some(self.sequence) {
+            return;
+        }
+        let next = self.pick(m, cursor);
+        if next == self.selected {
+            return;
+        }
+        self.selected = None;
+        if let Some(tip) = next.and_then(|index| self.tips[index].clone()) {
+            let entries = BTreeMap::from([(DisplayedObjectId::from_addr(self.target.element), tip)]);
+            if tooltips::publish_host(self.window, self.sequence, entries) {
+                self.selected = next;
+            }
+        } else {
+            tooltips::retire_host(self.window);
+        }
+    }
+}
+
 impl Pass<'_> {
-    fn chart(&mut self, root: usize, icon: &CStr, field: Field, items: &[Sector]) -> Result<()> {
-        let Some(target) = self.w.icon(root, icon)? else { return Ok(()) };
+    fn populate(&self, root: usize, icon: &CStr, items: &[Sector]) -> Result<Option<ChartTarget>> {
+        let Some(target) = self.w.icon(root, icon)? else { return Ok(None) };
         let m = self.w.m;
         if m.ptr(target.0)? != m.at(classes::ICON) {
-            return Ok(());
+            return Ok(None);
         }
         let sprite = self.w.call(target.0, SPRITE, &[target.0])?;
         if sprite == 0 || m.ptr(sprite)? != m.at(PIE) {
-            return Ok(());
+            return Ok(None);
         }
         let begin = items.as_ptr() as usize;
         let end = begin + size_of_val(items);
@@ -72,7 +128,24 @@ impl Pass<'_> {
         self.w.check()?;
         SET_CHART.target().call(m, [sprite, &raw const sectors as usize])?;
         self.w.check()?;
-        self.icon_tip(root, icon, field)
+        Ok(Some(ChartTarget { element: target.0, sprite }))
+    }
+    fn chart(&mut self, root: usize, icon: &CStr, field: Field, items: &[Sector]) -> Result<()> {
+        if let Some(target) = self.populate(root, icon, items)? {
+            self.button_tip(target.element, field);
+        }
+        Ok(())
+    }
+    pub(super) fn trade_chart(&self, root: usize) -> Result<Option<TradeChart>> {
+        let Some(leaves) = self.page.trade_outgoing else { return Ok(None) };
+        let Some(target) = self.populate(root, c"trade_pie", &flows(leaves, 100i32.wrapping_sub(leaves)))? else { return Ok(None) };
+        let tips = [TradeLeaves, TradeStays]
+            .map(|field| self.page.explanations.iter().find(|(f, _)| *f == field).map(|(_, tip)| HoverContent::new(tip.main.clone(), tip.delayed.clone())));
+        let mut chart = TradeChart { window: HostWindowId::from_addr(root), target, sequence: self.lease.sequence(), tips, selected: None };
+        if let Some(cursor) = crate::input::game_cursor(self.w.m) {
+            chart.select(self.w.m, cursor);
+        }
+        Ok(Some(chart))
     }
     pub(super) fn siege_timer(&mut self, root: usize) -> Result<()> {
         self.chart(root, c"siege_tick_pie", Timer, &timer(self.page.siege_percent))
@@ -109,5 +182,12 @@ mod tests {
         assert_eq!([sectors[0].weight, sectors[1].weight], [33, 67]);
         assert_eq!(sectors[0].rgba[1], sectors[1].rgba[0]);
         assert_eq!(std::mem::offset_of!(Sector, flags), 40);
+    }
+    #[test]
+    fn province_chart_picks_outgoing_before_retained_trade() {
+        let [leaves, stays] = flows(33, 67);
+        assert_eq!([leaves.weight, stays.weight], [33, 67]);
+        assert_eq!(leaves.rgba[0], 0.65f32.to_bits());
+        assert_eq!(stays.rgba[1], 0.65f32.to_bits());
     }
 }

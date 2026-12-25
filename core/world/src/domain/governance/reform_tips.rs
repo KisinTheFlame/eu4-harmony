@@ -35,6 +35,11 @@ const RANK_LIMIT: usize = 0x319d;
 const DEFAULT_RANK_LIMIT: usize = 0x233e35c;
 const MAX_PER_TIER: usize = 0x233fc34;
 
+pub(in crate::domain) fn benefits(m: &Memory, actor: Tag, reform: usize) -> GResult<Vec<u8>> {
+    let mut scope = Scope::new(m, actor, 0)?;
+    Ok(game_string::written(m, |out| BENEFITS.call(m, [reform, out, scope.address()]))?.1)
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(NAME, "48 89 5c 24 08 57 48 83 ec 20 48 8d 59 10 4c 8b", "localized reform name"),

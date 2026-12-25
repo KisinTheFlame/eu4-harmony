@@ -38,7 +38,7 @@ pub(super) const BUTTON_ATTACHMENT: usize = super::super::pointer::POPUP;
 
 // The window operation visitor also covers subwindows and seven associative
 // groups. Those can include other lists or controls with their own handlers.
-const GROUPS: [usize; 7] = [0xa18, 0x970, 0x9a0, 0x9d0, 0x9e8, 0xa00, 0x9b8];
+const GROUPS: [usize; 7] = [0xa18, 0x970, 0x9a0, 0x9d0, 0x9e8, 0xa00, GuiWindow::TOGGLE_NAMES];
 const VECTORS: [usize; 8] = [0x5b8, 0x618, 0x708, 0x738, 0x648, 0x678, 0x6a8, 0x768];
 
 pub(super) fn points() -> Vec<Point> {

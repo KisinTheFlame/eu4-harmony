@@ -133,7 +133,7 @@ pub(in crate::drawing) fn confirm_colony(
             COLONY_SIZE,
             |dialog| {
                 let prompt = Prompt::Colony(Release { actor, subject, can_play, dialog });
-                let callback = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
+                let callback = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
                 let mut agree = [0usize; 8];
                 agree[7] = std::ptr::from_ref(&callback) as usize;
                 let decline = [0usize; 8];

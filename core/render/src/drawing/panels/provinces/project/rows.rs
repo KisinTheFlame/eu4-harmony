@@ -2,8 +2,8 @@ use super::*;
 use eu4_harmony_core_native::{game_heap, objects::list};
 use panels::widgets::FrameTarget;
 
-const PROVINCE_BUILDINGS: usize = 0x2160;
-static SELECTOR: CheckedCall<1> = CheckedCall::direct(0x138e8b2, "e8 29 03 00 00", "building selector for the GUI resolution");
+mod buildings;
+static TOGGLE_SPRITE: CheckedCall<2> = CheckedCall::direct(0x124e6f1, "e8 da ef 2d 00", "Set the artwork on a building toggle");
 const PROJECT_LIST: usize = 0x1a0;
 const PROJECT_FIRST: usize = 0xe0;
 const PROJECT_ROOT: usize = 0x60;
@@ -11,14 +11,14 @@ static NEW: CheckedCall<3> = CheckedCall::direct(0x1398cd0, "e8 0b 9e 1e 00", "g
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        SELECTOR.point(),
-        Point::keep(0x1347c22, "48 8d 8f 60 21 00 00", "building panel in the province controller").uses(&[PROVINCE_BUILDINGS]),
+        TOGGLE_SPRITE.point(),
         NEW.point(),
         Point::keep(0x138e105, "48 8b b9 a0 01 00 00", "find great project list").uses(&[PROJECT_LIST]),
         Point::keep(0x139b59a, "48 8b 78 20", "attach great project row").uses(&[GuiListBox::ADD]),
         Point::keep(0x139b575, "ff 90 b8 00 00 00", "clear great project rows").uses(&[GuiListBox::CLEAR]),
         Point::keep(0x139b5e5, "48 8b 81 e0 00 00 00", "first great project node").uses(&[PROJECT_FIRST]),
         Point::keep(0x13993ef, "48 8b 4e 60", "great project row root").uses(&[PROJECT_ROOT]),
+        Point::keep(0x138a160, "b2 01 ff 90 68 01 00 00", "reset plot left-click state").uses(&[eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK]),
     ]
 }
 impl Pass<'_> {
@@ -62,6 +62,10 @@ impl Pass<'_> {
         for (at, (&tag, tip)) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(shields) {
             self.shield(at, c"CoreShieldButton", tag)?;
             if let Some(b) = self.w.button(at, c"CoreShieldButton")? {
+                let enabled = !self.page.inactive_cores.contains(&tag);
+                self.w.detach_diplomacy(self.idler, b.0)?;
+                self.right_diplomacy(b.0, tag, enabled)?;
+                self.w.enabled(b, enabled)?;
                 self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
             }
         }
@@ -89,6 +93,14 @@ impl Pass<'_> {
     }
     pub(super) fn details(&mut self, host: &mut Host, state: usize, buildings: usize, institutions: usize) -> Result<()> {
         let keys = self.page.rows.iter().map(|r| r.identity).collect::<Vec<_>>();
+        if self.page.query.detail != Detail::Buildings {
+            host.plots.retire(self.w, host.live.root.addr())?;
+            host.building_art.clear();
+            host.local.building_list = false;
+            let root = self.child(host.live.root.addr(), b"buildings_window")?;
+            self.show(root, b"select_building", false)?;
+            self.show(root, b"select_building_large", false)?;
+        }
         match self.page.query.detail {
             Detail::Main => {}
             Detail::State => {
@@ -102,9 +114,6 @@ impl Pass<'_> {
                         self.w.enabled(button, enabled)?;
                         if enabled {
                             self.wanted.insert(id, Intent::StateCores(commands));
-                        }
-                        if let Some((_, cost)) = self.page.values.iter().find(|(f, _)| *f == CoreCost) {
-                            self.tips.insert(id, HoverContent::new(cost.clone(), GameText::empty()));
                         }
                     }
                 }
@@ -127,18 +136,20 @@ impl Pass<'_> {
                 for (at, row) in self.list(host, institutions, b"institutions", b"province_institution_entry", &keys)?.into_iter().zip(&self.page.rows) {
                     self.label(at, c"name", row.name.as_bytes())?;
                     self.label(at, c"progress_label", row.amount.as_bytes())?;
-                    let field = Spread(row.identity as u32);
+                    let i = row.identity as u32;
+                    let field = Spread(i);
                     self.label(at, c"growth_per_month", value(self.page, field))?;
-                    for name in [c"name", c"growth_per_month", c"progress_label"] {
+                    for (name, field) in [(c"name", InstitutionName(i)), (c"growth_per_month", field), (c"progress_label", InstitutionProgress(i))] {
                         if let Some(label) = self.w.label(at, name)? {
                             self.button_tip(label.0, field);
                         }
                     }
                     if let Some(strip) = self.w.icon(at, c"progress")? {
                         self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(row.progress)])?;
-                        self.button_tip(strip.0, field);
+                        self.button_tip(strip.0, InstitutionProgress(i));
                     }
-                    self.icon_tip(at, c"icon", field)?;
+                    self.icon_tip(at, c"power_progress_frame", InstitutionProgress(i))?;
+                    self.icon_tip(at, c"icon", InstitutionName(i))?;
                     if let Some(icon) = self.w.icon(at, c"icon")? {
                         self.w.frame(FrameTarget::Icon(icon), row.identity as i32 + 1)?
                     }
@@ -157,58 +168,9 @@ impl Pass<'_> {
                     }
                 }
             }
-            Detail::Buildings => {
-                self.orders(
-                    self.child(buildings, b"province_values_window")?,
-                    &[(c"expand_infrastructure_button", Action::Expand), (c"reduce_infrastructure_button", Action::Reduce)],
-                )?;
-                self.values(self.child(buildings, b"province_values_window")?, &[(c"capacity_value", GoverningCost)])?;
-                let rows = self.page.rows.iter().filter(|r| !matches!(r.choice, Some(Action::Upgrade(..)))).collect::<Vec<_>>();
-                let keys = rows.iter().map(|r| r.identity).collect::<Vec<_>>();
-                if buildings == 0 {
-                    return Ok(());
-                }
-                let small = self.child(buildings, b"select_building")?;
-                let large = self.child(buildings, b"select_building_large")?;
-                self.w.check()?;
-                let preferred = SELECTOR.target().call(self.w.m, [host.live.owner + PROVINCE_BUILDINGS])?;
-                let selector = if large != 0 && (preferred == large || small == 0) { large } else { small };
-                self.w.window(small, !rows.is_empty() && selector == small)?;
-                self.w.window(large, !rows.is_empty() && selector == large)?;
-                self.local(selector, c"back_button", Local::BuildingList)?;
-                if !rows.is_empty() && !host.local.building_list && self.grid(host, selector)? {
-                    return self.projects(host, buildings);
-                }
-                for (at, row) in self.list(host, selector, b"list1", b"possible_building_entry", &keys)?.into_iter().zip(rows) {
-                    self.label(at, c"name", row.name.as_bytes())?;
-                    self.label(at, c"cost", row.amount.as_bytes())?;
-                    if let Some(action) = row.choice {
-                        self.choice(at, c"building", action, false)?;
-                    }
-                }
-                self.projects(host, buildings)?
-            }
+            Detail::Buildings => self.buildings(host, buildings)?,
         }
         Ok(())
-    }
-    fn grid(&mut self, host: &mut Host, selector: usize) -> Result<bool> {
-        use std::ffi::CString;
-        let windows = self.list(host, selector, b"list1", b"new_buildings_entry2", &[u64::MAX])?;
-        let Some(&root) = windows.first() else { return Ok(false) };
-        let mut found = false;
-        for slot in &self.page.slots {
-            let Some(row) = self.page.rows.iter().find(|r| r.identity == slot.identity && !matches!(r.choice, Some(Action::Upgrade(..)))) else { continue };
-            let Some(action) = row.choice else { continue };
-            let key = if slot.manufactory { b"manufactory".as_slice() } else { slot.key.as_bytes() };
-            let button = CString::new([b"build_".as_slice(), key].concat()).map_err(|e| e.to_string())?;
-            let Some(b) = self.w.button(root, &button)? else { continue };
-            let cost = CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
-            self.building_sprite(b.0, slot.key.as_bytes())?;
-            self.choice(root, &button, action, false)?;
-            self.label(root, &cost, row.amount.as_bytes())?;
-            found = true;
-        }
-        Ok(found)
     }
     fn state_controls(&mut self, host: &mut Host, root: usize) -> Result<()> {
         use eu4_harmony_core_world::domain::provinces::StateView;

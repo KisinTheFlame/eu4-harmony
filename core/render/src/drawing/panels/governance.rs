@@ -5,6 +5,7 @@ mod hooks;
 mod land;
 mod pages;
 mod pie;
+pub(super) use pie::pick_slice;
 mod privileges;
 mod rows;
 #[cfg(test)]

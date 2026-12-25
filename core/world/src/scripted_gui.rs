@@ -575,7 +575,7 @@ impl<'m> ScriptedHost<'m> {
     }
 
     /// Raw address of the active `ROOT` scope (`CEventScope*`).
-    fn root_scope_addr(&mut self) -> usize {
+    pub(crate) fn root_scope_addr(&mut self) -> usize {
         self.root_scope.address()
     }
 

@@ -68,6 +68,7 @@ pub mod classes {
     pub const DERIVED_WINDOW: usize = 0x1d57768;
     pub const DERIVED_WINDOW_GUI: usize = 0x1d57510;
     pub const WINDOW_TRIE: usize = 0x1d8dc00;
+    pub const TOGGLE: usize = 0x1d8ffc8;
     /// Drawing container shared by windows and attached scrollbars.
     pub const CONTAINER: usize = 0x1d60238;
     pub const ARMY_PANEL: usize = 0x1d87088;
@@ -115,6 +116,8 @@ native_object! {
     pub struct GuiManager {
         /// Scene in which windows are drawn ([`GuiScene`]).
         scene: Option<GuiScene> @ 0xc0,
+        /// Embedded definition database, including named positions.
+        addr definitions @ 0xc8,
         /// Keyboard listener holding focus (an edit box's [`GuiEditBox::LISTENER`], or null).
         /// The game may leave it set after the box lets go, so check [`GuiEditBox::FOCUSED`] too.
         focused_listener: usize @ 0x210,
@@ -135,6 +138,12 @@ impl GuiManager {
     }
 }
 
+/// Named positions resolved from the active interface files.
+pub mod positions {
+    pub const FIND: usize = 0x08;
+    pub const VALUE: usize = 0xe0;
+}
+
 native_object! {
     /// The GUI scene (`GuiManager::SCENE`).
     pub struct GuiScene {
@@ -144,6 +153,7 @@ native_object! {
         sub draw_list: ValVec<usize> @ 0x298,
         /// Screen width and height in GUI units (`[i32; 2]`).
         sub size: InlineArray<i32, 2> @ 0x490,
+        viewport: u64 @ 0x488,
         /// Client cursor pixels to GUI units, horizontal (`f32`, `0x14debe0`).
         cursor_scale_x: f32 @ 0x4d8,
         /// Client cursor pixels to GUI units, vertical (`f32`, `0x14debe0`).
@@ -270,6 +280,8 @@ impl GuiButton {
     pub const BACKGROUND_TRANSPARENT: usize = 0x1e8;
     /// Vtable offset of enabling/disabling double-click reporting.
     pub const SET_DOUBLE_CLICK: usize = 0x160;
+    pub const SET_LEFT_CLICK: usize = 0x168;
+    pub const SET_CONSTRUCTING: usize = 0x320;
     /// Vtable offset of enabling/disabling right-click reporting.
     pub const SET_RIGHT_CLICK: usize = 0x170;
     /// Vtable offset setting a flag button's country (`(button, &tag, 1, 0)`).
@@ -384,6 +396,8 @@ native_object! {
         sub position: InlineArray<i32, 2> @ 0x598,
         /// Subwindow table (`std::vector<SubwindowEntry>`).
         sub subwindows: StructVec<SubwindowEntry> @ 0x958,
+        addr toggle_index @ 0x818,
+        toggle_names: usize @ 0x9b8,
         /// Container node in the GUI scene.
         node: usize @ 0xa30,
     }
@@ -423,6 +437,10 @@ impl GuiWindow {
     pub const FIND_CHECKBOX: usize = 0x120;
     /// Vtable offset starting window teardown.
     pub const KILL: usize = 0x130;
+    pub const ADD_SUBWINDOW: usize = 0x140;
+    pub const CLEAR_ATTACHMENTS: usize = 0x1c8;
+    pub const DETACH_SUBWINDOWS: usize = 0x1d8;
+    pub const KILL_SUBWINDOWS: usize = 0x1e0;
     /// Vtable offset finding a [`GuiListBox`] by `std::string*` name.
     pub const FIND_LIST_BOX: usize = 0x1a8;
     /// Vtable offset finding a subwindow by `std::string*` name.
@@ -443,6 +461,8 @@ impl GuiWindow {
 pub mod checkbox {
     pub const FRAME: usize = 0x100;
     pub const HIDDEN: usize = 0x230;
+    pub const ENABLED: usize = 0x212;
+    pub const NAME_NEXT: usize = 0x28;
 }
 
 /// A window's interface, [`classes::WINDOW_GUI`], at [`GuiWindow::GUI`]: its
@@ -450,6 +470,8 @@ pub mod checkbox {
 pub mod window_gui {
     pub const SHOW: usize = 0x88;
     pub const HIDE: usize = 0x90;
+    pub const SET_TOOLTIP_GROUP: usize = 0x118;
+    pub const FIND_ELEMENT: usize = 0x1e8;
 }
 
 native_object! {
@@ -810,6 +832,7 @@ native_object! {
         text_size_y: i32 @ 0x25c,
         /// Nonzero while the edit box has keyboard focus.
         focused: bool @ 0x260,
+        read_only: bool @ 0x261,
         /// Nonzero when masking characters with `*`.
         password: bool @ 0x262,
         /// Outer horizontal caret inset (`i32`, first entry of [`Self::INSET_X`]).
@@ -1267,6 +1290,21 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[GuiWindow::SUBWINDOWS, GuiWindow::SUBWINDOWS_END, SubwindowEntry::WINDOW, GuiWindow::GUI, window_gui::HIDE, SubwindowEntry::SIZE]),
         Point::method(classes::WINDOW, GuiWindow::SET_POSITION, SET_POSITION.rva(), "window position method"),
+        Point::keep(0x138f06c, "48 81 c1 c8 00 00 00 48 8b 01 48 8d 55 a8 ff 50 08", "look up a named GUI position")
+            .uses(&[GuiManager::DEFINITIONS, positions::FIND]),
+        Point::keep(0x138f22e, "49 8b 9e e0 00 00 00", "read position in GUI units").uses(&[positions::VALUE]),
+        Point::method(classes::WINDOW, GuiWindow::ADD_SUBWINDOW, 0x154a300, "attach a named subwindow"),
+        Point::method(classes::WINDOW, GuiWindow::KILL_SUBWINDOWS, 0x1549f60, "retire all subwindows"),
+        Point::method(classes::WINDOW, GuiWindow::DETACH_SUBWINDOWS, 0x1549fb0, "detach named subwindows"),
+        Point::method(classes::WINDOW, GuiWindow::CLEAR_ATTACHMENTS, 0x154a1a0, "clear dynamic elements"),
+        Point::method(classes::WINDOW_GUI, window_gui::SET_TOOLTIP_GROUP, 0x154a7f0, "assign a tooltip group to window elements"),
+        Point::method(classes::WINDOW_GUI, window_gui::FIND_ELEMENT, 0x1548040, "find a window child GUI interface by name"),
+        Point::method(classes::BUTTON, GuiButton::SET_CONSTRUCTING, 0xfaab60, "mark a building under construction"),
+        Point::keep(0x152cb2d, "48 8d 05 94 34 86 00 48 89 01", "toggle class").uses(&[classes::TOGGLE]),
+        Point::method(classes::TOGGLE, GuiElement::ENABLE, 0x10b3b60, "enable a toggle"),
+        Point::keep(0x152cf0a, "80 b9 12 02 00 00 00", "toggle accepts input").uses(&[checkbox::ENABLED]),
+        Point::keep(0x154e8f3, "48 8d 8d 18 08 00 00", "window toggle index").uses(&[GuiWindow::TOGGLE_INDEX]),
+        Point::keep(0x154e912, "48 8b 5b 28", "next toggle name").uses(&[checkbox::NAME_NEXT]),
         Point::method(classes::WINDOW, GuiWindow::RAISE_NODE, 0x1546560, "window raise node method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_LIST_BOX, FIND_LIST_BOX.rva(), "window list box method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_WINDOW, FIND_WINDOW.rva(), "window subwindow method"),

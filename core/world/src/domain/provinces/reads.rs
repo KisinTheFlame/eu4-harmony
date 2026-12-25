@@ -1,13 +1,19 @@
 use super::*;
 use crate::domain::CheckedCall;
+use crate::{domain::governance::cultures, modifiers, Country};
+use eu4_harmony_core_native::objects::Culture as NativeCulture;
 use eu4_harmony_core_native::objects::{campaign::functions::SUPPLY_LIMIT, EdictDefinition, Leader as ArmyLeader, ProvinceGeometry};
 use Field::*;
 
+pub(super) const WAR_SCALE: usize = 0x233fa50;
+pub(super) const PROVINCE_DEFENSE: i32 = 0x80;
+pub(super) const COUNTRY_DEFENSE: i32 = 0x7f;
+
 static UNREST: CheckedCall<3> = CheckedCall::direct(0x1375748, "e8 d3 1b 69 ff", "local unrest");
-static MEN: CheckedCall<7> = CheckedCall::direct(0x1371275, "e8 c6 a4 69 ff", "manpower from the province");
-static SAILORS: CheckedCall<6> = CheckedCall::direct(0x1371308, "e8 c3 b3 69 ff", "sailors from the province");
-static TRADE: CheckedCall<7> = CheckedCall::direct(0x137214d, "e8 7e 1e 6a ff", "trade value from the province");
-static OUTPUT: CheckedCall<5> = CheckedCall::direct(0x1372267, "e8 34 f0 69 ff", "goods produced");
+pub(super) static MEN: CheckedCall<7> = CheckedCall::direct(0x1371275, "e8 c6 a4 69 ff", "manpower from the province");
+pub(super) static SAILORS: CheckedCall<6> = CheckedCall::direct(0x1371308, "e8 c3 b3 69 ff", "sailors from the province");
+pub(super) static TRADE: CheckedCall<7> = CheckedCall::direct(0x137214d, "e8 7e 1e 6a ff", "trade value from the province");
+pub(super) static OUTPUT: CheckedCall<5> = CheckedCall::direct(0x1372267, "e8 34 f0 69 ff", "goods produced");
 static SETTLERS: CheckedCall<4> = CheckedCall::direct(0xe320a7, "e8 74 66 bc ff", "yearly settlers");
 const PHASE_DAY: usize = 0x38;
 static LENGTH: CheckedCall<2> = CheckedCall::direct(0x13ae784, "e8 b7 3b e9 fe", "siege phase length");
@@ -39,8 +45,41 @@ const ATTACKING: usize = 0x20;
 const FIRST_COUNTRY: usize = 0x10;
 const BREACH: usize = 0x60;
 const DIE: usize = 0x6c;
+pub(super) static IMPROVE: CheckedCall<6> = CheckedCall::direct(0x1375251, "e8 ca 47 07 ff", "Development price");
+pub(super) static MONTHLY_TAX: CheckedCall<6> = CheckedCall::direct(0x1375301, "e8 fa b0 69 ff", "Monthly tax");
+pub(super) static MONTHLY_OUTPUT: CheckedCall<4> = CheckedCall::direct(0x1375386, "e8 25 c7 69 ff", "Monthly production");
+static PERCENT: CheckedCall<4> = CheckedCall::direct(0x1375492, "e8 09 8d 14 00", "Devastation percentage");
+static TOLERATED: CheckedCall<3> = CheckedCall::direct(0x13766f5, "e8 06 7c ff fe", "Accepted religion");
+static CONVERTING: CheckedCall<1> = CheckedCall::direct(0x136f2b7, "e8 64 b0 6a ff", "Missionary present");
+static MAY_CONVERT: CheckedCall<2> = CheckedCall::direct(0x136f2aa, "e8 21 56 fe fe", "Religion warning");
+static FORMAT_MEN: CheckedCall<3> = CheckedCall::direct(0x13712c2, "e8 49 79 77 ff", "Format manpower");
+pub(super) static WAR_COST: CheckedCall<6> = CheckedCall::direct(0x137193b, "e8 00 6c 6a ff", "Province war score");
+pub(super) static ATTRITION: CheckedCall<3> = CheckedCall::direct(0x1371570, "e8 6b b0 68 ff", "Province attrition");
+pub(super) static GARRISON: CheckedCall<3> = CheckedCall::direct(0x1371653, "e8 08 d2 69 ff", "Maximum garrison");
+static FORMAT_SUPPLY: CheckedCall<2> = CheckedCall::direct(0x1371549, "e8 32 09 01 00", "Supply limit text");
+static FORMAT_INTEGER: CheckedCall<4> = CheckedCall::direct(0x1371375, "e8 d6 24 39 00", "Province whole number");
+pub(super) static FORMAT_COST: CheckedCall<4> = CheckedCall::direct(0x13752ab, "e8 90 e9 38 00", "Province cost text");
+static FORMAT_UNREST: CheckedCall<2> = CheckedCall::direct(0x13757dc, "e8 7f c3 00 00", "Province unrest text");
 pub(super) fn points() -> Vec<Point> {
     vec![
+        FORMAT_SUPPLY.point(),
+        FORMAT_INTEGER.point(),
+        FORMAT_COST.point(),
+        FORMAT_UNREST.point(),
+        IMPROVE.point(),
+        MONTHLY_TAX.point(),
+        MONTHLY_OUTPUT.point(),
+        PERCENT.point(),
+        TOLERATED.point(),
+        CONVERTING.point(),
+        MAY_CONVERT.point(),
+        FORMAT_MEN.point(),
+        WAR_COST.point(),
+        ATTRITION.point(),
+        GARRISON.point(),
+        Point::keep(0x1371940, "48 63 0d 09 e1 fc 00", "Province war score scale").uses(&[WAR_SCALE]),
+        Point::keep(0x137171b, "41 b8 80 00 00 00", "Local fort defense").uses(&[PROVINCE_DEFENSE as usize]),
+        Point::keep(0x137175f, "41 b8 7f 00 00 00", "National fort defense").uses(&[COUNTRY_DEFENSE as usize]),
         UNREST.point(),
         MEN.point(),
         SAILORS.point(),
@@ -124,7 +163,64 @@ pub(in crate::domain) fn unrest(m: &Memory, p: Province) -> GResult<i32> {
     Ok(value)
 }
 
-pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
+pub(super) fn colored(color: u8, name: &[u8]) -> Vec<u8> {
+    [&[0xa7, color][..], name, b"\xa7!"].concat()
+}
+
+pub(super) fn acceptance(m: &Memory, owner: Country, culture: NativeCulture) -> GResult<Option<i32>> {
+    let primary = owner.primary_culture(m)?;
+    Ok(if primary == Some(culture) {
+        Some(1)
+    } else if cultures::accepts(m, owner, culture)? {
+        Some(2)
+    } else if primary.map(|c| c.group(m)).transpose()? == Some(culture.group(m)?) {
+        Some(3)
+    } else {
+        None
+    })
+}
+
+pub(super) fn decimal(value: i32, precision: usize) -> String {
+    let absolute = value.unsigned_abs();
+    let sign = if value < 0 { "-" } else { "" };
+    let whole = absolute / 1000;
+    if precision == 0 {
+        return format!("{sign}{whole}");
+    }
+    let fraction = absolute % 1000 / 10u32.pow(3 - precision as u32);
+    format!("{sign}{whole}.{fraction:0precision$}")
+}
+
+pub(super) fn income(value: i32) -> Vec<u8> {
+    [&[0xa7, if value > 0 { b'G' } else { b'R' }][..], decimal(value, 2).as_bytes()].concat()
+}
+
+fn military(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    let a = p.addr();
+    let controller = crate::country(m, ctx, page.controller)?;
+    let defense = modifiers::value(m, p.modifiers().addr(), PROVINCE_DEFENSE)?.wrapping_add(modifiers::value(
+        m,
+        modifiers::values(m, controller.addr())?,
+        COUNTRY_DEFENSE,
+    )?);
+    let percent = format!("{}%", decimal(defense.wrapping_mul(100), 0));
+    page.put(Defense, colored(if defense < 0 { b'R' } else { b'G' }, percent.as_bytes()))?;
+    let mut raw = 0;
+    WAR_COST.target().call(m, [a, out(&mut raw), page.actor.0 as usize, 0, 1, 0])?;
+    let scaled = (i64::from(raw) * i64::from(m.i32(m.at(WAR_SCALE))?) / 1000) as i32;
+    let mut score = game_string::written(m, |out| FORMAT_COST.target().call(m, [out, &raw const scaled as usize, 0, 0]))?.1;
+    score.push(b'%');
+    page.put(WarScore, score)?;
+    page.put(Attrition, (ATTRITION.target().call(m, [a, 0, 0])? as i32).to_string())?;
+    let level = p.fort_level(m)?;
+    let mut maximum = 0;
+    GARRISON.target().call(m, [a, out(&mut maximum), 0])?;
+    page.put(Fort, if level > 0 { level.to_string() } else { String::new() })?;
+    let men = if level > 0 { m.i32(a + FORT_MEN)? } else { 0 };
+    page.put(Garrison, if maximum == 0 { "-".into() } else { decimal(men, 0) })
+}
+
+pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     if let Some(g) = p.geometry(m)? {
         let name = g.name().read(m)?;
         page.put(Name, &name)?;
@@ -142,16 +238,40 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
     for (field, n) in [(Tax, d.tax), (Production, d.production), (Manpower, d.manpower), (Development, total)] {
         page.put(field, crate::domain::whole_development(n).to_string())?
     }
-    if let Some(token) = crate::domain::culture_token(m, p)? {
-        page.put(Culture, localized(m, token.0)?)?
-    }
-    if let Some(r) = p.religion(m)? {
-        page.put(Religion, localized(m, r.token(m)?)?)?
+    if page.query.view == View::Colony {
+        if let Some(token) = crate::domain::culture_token(m, p)? {
+            page.put(Culture, localized(m, token.0)?)?
+        }
+        if let Some(r) = p.religion(m)? {
+            page.put(Religion, localized(m, r.token(m)?)?)?
+        }
+    } else {
+        let owner = crate::country(m, ctx, page.owner)?;
+        if let Some(culture) = p.culture(m)? {
+            let color = match acceptance(m, owner, culture)? {
+                Some(1 | 2) => b'G',
+                Some(3) => b'Y',
+                _ => b'R',
+            };
+            page.put(Culture, colored(color, &game_string::read(m, culture.addr() + cultures::culture::NAME)?))?;
+        }
+        if let Some(r) = p.religion(m)? {
+            let accepted = TOLERATED.target().call(m, [owner.addr(), r.addr(), 0])? as u8 != 0;
+            page.put(Religion, colored(if accepted { b'G' } else { b'R' }, &r.name().read(m)?))?;
+            page.overview.religion = r.icon(m)?;
+        }
+        let missionary = CONVERTING.target().call(m, [p.addr()])? as u8 != 0;
+        page.overview.bad_religion = page.owner == page.actor && !missionary && MAY_CONVERT.target().call(m, [owner.addr(), p.addr()])? as u8 != 0;
     }
     if let Some(g) = p.trade_good(m)? {
         page.put(Goods, localized(m, g.token(m)?)?)?
     }
-    page.put(Devastation, format!("{:.1}%", crate::thousandths(p.devastation(m)?)))?;
+    let dev = p.devastation(m)?;
+    if page.query.view == View::Colony {
+        page.put(Devastation, format!("{:.1}%", crate::thousandths(dev)))?;
+    } else {
+        page.put(Devastation, game_string::written(m, |s| PERCENT.target().call(m, [s, &raw const dev as usize, 2, 0]))?.1)?;
+    }
     let a = p.addr();
     let mut value = 0;
     if page.query.view == View::Colony {
@@ -174,9 +294,15 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
         return Ok(());
     }
     let autonomy = m.i32(a + Province::LOCAL_AUTONOMY)?.max(m.i32(a + Province::AUTONOMY_FLOOR)?).min(m.i32(a + Province::AUTONOMY_CEILING)?);
-    page.put(Autonomy, format!("{:.1}%", crate::thousandths(autonomy)))?;
-    value = unrest(m, p)?;
-    page.put(Unrest, format!("{:.1}", crate::thousandths(value)))?;
+    page.put(Autonomy, colored(b'Y', format!("{:.1}%", autonomy.max(0) as f32 / 1000.0).as_bytes()))?;
+    let hidden = p.fogged(m)? & Province::FOGGED_BIT != 0 && p.hidden(m)? & Province::HIDDEN_BIT != 0;
+    let shown = if hidden {
+        colored(b'Y', b"---")
+    } else {
+        let raw = unrest(m, p)?;
+        game_string::written(m, |out| FORMAT_UNREST.target().call(m, [out, &raw const raw as usize]))?.1
+    };
+    page.put(Unrest, shown)?;
     if let Some(state) = p.state(m)? {
         page.prosperity_percent = (state.prosperity(m)? / 1000).clamp(0, 100) as u8;
         page.put(Prosperity, format!("{:.1}%", crate::thousandths(state.prosperity(m)?)))?;
@@ -186,20 +312,23 @@ pub(super) fn province(m: &Memory, p: Province, page: &mut Page) -> GResult<()> 
             page.put(Edict, game_string::localized(m, key.as_ptr() as usize)?)?;
         }
     }
-    fort(m, p, page)?;
+    military(m, ctx, p, page)?;
     SUPPLY_LIMIT.call(m, [a, out(&mut value), page.actor.0 as usize, 0, 0])?;
-    page.put(Supply, (value / 1000).to_string())?;
+    page.put(Supply, game_string::written(m, |out| FORMAT_SUPPLY.target().call(m, [out, &raw const value as usize]))?.1)?;
     let mut scratch = [0u64; 2];
     let mut args = [0i32; 4];
     let (_, why) =
         game_string::written(m, |tip| MEN.target().call(m, [a, out(&mut value), tip, scratch.as_mut_ptr() as usize, out(&mut args[0]), out(&mut args[1]), 0]))?;
-    page.explain(AvailableManpower, why)?;
-    page.put(AvailableManpower, (value / 1000).to_string())?;
+    page.explain_pair(AvailableManpower, why, game_string::localized(m, c"PROV_MANPOWER_AMOUNT".as_ptr() as usize)?)?;
+    page.put(AvailableManpower, game_string::written(m, |s| FORMAT_MEN.target().call(m, [s, out(&mut value), 1000]))?.1)?;
     args.fill(0);
     let (_, why) = game_string::written(m, |tip| SAILORS.target().call(m, [a, out(&mut value), tip, 0, out(&mut args[0]), out(&mut args[1])]))?;
-    page.explain(Sailors, why)?;
-    page.put(Sailors, (value / 1000).to_string())?;
-    page.put(TradePower, format!("{:.2}", crate::thousandths(m.i32(a + LOCAL_POWER)?)))?;
+    page.explain_pair(Sailors, why, game_string::localized(m, c"PROV_SAILORS_AMOUNT".as_ptr() as usize)?)?;
+    let mut sailors_buf = [0u8; 32];
+    FORMAT_INTEGER.target().call(m, [sailors_buf.as_mut_ptr() as usize, &raw const value as usize, 0, 0])?;
+    let sailors_len = sailors_buf.iter().position(|&b| b == 0).unwrap_or(sailors_buf.len());
+    page.put(Sailors, &sailors_buf[..sailors_len])?;
+    page.put(TradePower, decimal(m.i32(a + LOCAL_POWER)?, 1))?;
     args.fill(0);
     let (_, why) = game_string::written(m, |tip| {
         TRADE.target().call(m, [a, out(&mut value), out(&mut args[0]), out(&mut args[1]), tip, out(&mut args[2]), out(&mut args[3])])
@@ -275,4 +404,23 @@ pub(super) fn siege(m: &Memory, p: Province, s: usize, page: &mut Page) -> GResu
         page.put(field, n.to_string())?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn monthly_amounts_keep_their_sign_and_sum_before_truncation() {
+        assert_eq!(income(29), b"\xa7G0.02");
+        assert_eq!(income(18), b"\xa7G0.01");
+        assert_eq!(income(29 + 18), b"\xa7G0.04");
+        assert_eq!(income(0), b"\xa7R0.00");
+        assert_eq!(income(-1209), b"\xa7R-1.20");
+    }
+    #[test]
+    fn power_displays_one_digit_without_rounding() {
+        assert_eq!(decimal(1860, 1), "1.8");
+        assert_eq!(decimal(16530, 1), "16.5");
+        assert_eq!(decimal(i32::MIN, 1), "-2147483.6");
+    }
 }

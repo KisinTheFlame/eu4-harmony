@@ -29,7 +29,7 @@ const MAKE: GameFunction<4> = GameFunction::at(0xaf3860);
 const DESTROY: GameFunction<2> = GameFunction::at(0xa7180);
 const CLASS: usize = 0x1c3a650;
 const SIZE: usize = 0xa0;
-const CONQUEST_OF_PARADISE: usize = 0x233ff60;
+pub(in crate::domain) const CONQUEST_OF_PARADISE: usize = 0x233ff60;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xf667e2, "80 3d 77 97 3d 01 00 74 0d 80 3d e4 96 3d 01 00", "Conquest of Paradise allows playing a released colony")

@@ -19,8 +19,31 @@ const UPGRADE_COST: usize = 0x70;
 const UPGRADE_DAYS: usize = 0x68;
 const UPGRADE_BENEFITS: usize = 0x88;
 
+static MAY_RETURN: CheckedCall<2> = CheckedCall::direct(0x137491d, "e8 ce 95 68 ff", "Province return requirements");
+static RECIPIENT: CheckedCall<3> = CheckedCall::direct(0x1380707, "e8 a4 db 67 ff", "Province return recipient");
+static OPINION_TEXT: CheckedCall<4> = CheckedCall::direct(0x13806f1, "e8 ea e0 13 00", "Format opinion change");
+static COST_APPLIES: CheckedCall<1> = CheckedCall::direct(0x1380788, "e8 53 cc 06 ff", "Province return cost applies");
+static KARMA: CheckedCall<1> = CheckedCall::direct(0x13808d0, "e8 7b dd 6f ff", "Religion uses karma");
+static KARMA_GAIN: CheckedCall<3> = CheckedCall::direct(0x138099c, "e8 ff 9b 07 ff", "Karma from province return");
+static BASE_TAX: CheckedCall<4> = CheckedCall::direct(0x1380917, "e8 94 cd 68 ff", "Tax for karma");
+static BASE_PRODUCTION: CheckedCall<4> = CheckedCall::direct(0x138092c, "e8 bf d6 68 ff", "Production for karma");
+static BASE_MEN: CheckedCall<4> = CheckedCall::direct(0x1380942, "e8 09 d2 68 ff", "Manpower for karma");
 pub(super) fn points() -> Vec<Point> {
     vec![
+        MAY_RETURN.point(),
+        RECIPIENT.point(),
+        OPINION_TEXT.point(),
+        COST_APPLIES.point(),
+        KARMA.point(),
+        KARMA_GAIN.point(),
+        BASE_TAX.point(),
+        BASE_PRODUCTION.point(),
+        BASE_MEN.point(),
+        Point::keep(0x13806a9, "48 8b 05 58 f8 fb 00", "Opinion modifier database")
+            .uses(&[eu4_harmony_core_native::objects::campaign::globals::OPINION_MODIFIERS_GLOBAL]),
+        Point::keep(0x13806d6, "48 8b 88 18 10 00 00", "Province return opinion modifier").uses(&[RETURN_MODIFIER]),
+        Point::keep(0x13806e2, "8b 51 50", "Opinion change").uses(&[eu4_harmony_core_native::objects::OpinionModifierType::OPINION_CHANGE]),
+        Point::keep(0x138079c, "48 63 0d 75 dd fb 00", "Province return cost").uses(&[RETURN_COST]),
         CULTURE_MONTHS.point(),
         BUILDING_NAME.point(),
         DESTROY_EFFECT.point(),
@@ -50,7 +73,7 @@ pub(super) fn culture(m: &Memory, ctx: &Ctx, p: Province, page: &Page, culture: 
     Ok(ConfirmPrompt { title: localized(m, c"CONFIRMCHANGECULTURE", [])?, body: text(body)? })
 }
 
-fn building_name(m: &Memory, building: Building, p: Province) -> GResult<Vec<u8>> {
+pub(super) fn building_name(m: &Memory, building: Building, p: Province) -> GResult<Vec<u8>> {
     Ok(game_string::written(m, |out| BUILDING_NAME.target().call(m, [building.addr(), out, p.addr()]))?.1)
 }
 
@@ -132,6 +155,104 @@ pub(super) fn upgrade(m: &Memory, ctx: &Ctx, page: &Page, project: GreatProject,
     Ok(ConfirmPrompt { title: localized(m, c"CONFIRMGREATPROJECTUPGRADETITLE", [])?, body: text(body)? })
 }
 
+const RETURN_MODIFIER: usize = 0x1018;
+
+const RETURN_COST: usize = 0x233e518;
+
+pub(super) fn total_development(m: &Memory, p: Province) -> GResult<i32> {
+    let mut total = 0i32;
+    for get in [&BASE_TAX, &BASE_PRODUCTION, &BASE_MEN] {
+        let mut value = 0i32;
+        get.target().call(m, [p.addr(), &raw mut value as usize, 1, 0])?;
+        total = total.wrapping_add(value);
+    }
+    Ok(total)
+}
+
+pub(super) fn return_province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    use eu4_harmony_core_native::objects::campaign::globals::OPINION_MODIFIERS_GLOBAL;
+    let (can, tip) = game_string::written(m, |s| MAY_RETURN.target().call(m, [p.addr(), s]))?;
+    if can as u8 == 0 {
+        return page.choice(Action::Return(page.owner), tip, None);
+    }
+    let mut recipient = 0u64;
+    RECIPIENT.target().call(m, [p.addr(), &raw mut recipient as usize, 0])?;
+    let recipient = Tag(recipient);
+    let name = details::country_name(m, recipient)?;
+    let db = m.ptr(m.at(OPINION_MODIFIERS_GLOBAL))?;
+    let modifier = if db != 0 { m.ptr(db + RETURN_MODIFIER)? } else { 0 };
+    let value = if modifier != 0 { m.i32(modifier + eu4_harmony_core_native::objects::OpinionModifierType::OPINION_CHANGE)? } else { 0 };
+    let (_, amt) = game_string::written(m, |s| OPINION_TEXT.target().call(m, [s, value as usize, 1, 0]))?;
+    let mut body = game_string::localized_with(
+        m,
+        c"RETURN_PROVINCE_DESC_1".as_ptr() as usize,
+        &[(c"PROV", details::province_name(page)), (c"COUNTRY", &name), (c"AMT", &amt)],
+    )?;
+    if COST_APPLIES.target().call(m, [ctx.country.addr()])? as u8 != 0 {
+        let cost = reads::decimal(m.i32(m.at(RETURN_COST))?.wrapping_neg(), 0);
+        body.push(b' ');
+        body.extend(game_string::localized_with(m, c"RETURN_PROVINCE_DESC_2".as_ptr() as usize, &[(c"COST", cost.as_bytes())])?);
+    }
+    if ctx.country.state_religion(m)?.map(|religion| KARMA.target().call(m, [religion.addr()])).transpose()?.is_some_and(|v| v as u8 != 0) {
+        let total = total_development(m, p)?;
+        let mut gain = 0i32;
+        KARMA_GAIN.target().call(m, [ctx.country.addr(), &raw mut gain as usize, &raw const total as usize])?;
+        body.push(b' ');
+        body.extend(game_string::localized_with(m, c"KARMA_INCREASE".as_ptr() as usize, &[(c"VAL", reads::decimal(gain, 0).as_bytes())])?);
+    }
+    let title = game_string::localized(m, c"RETURN_PROVINCE_TITLE".as_ptr() as usize)?;
+    let prompt = ConfirmPrompt { title: text(&title)?, body: text(body)? };
+    let command = write("return_province_command", Block::new().tag("country", page.actor.letters()).word("province", page.province.get()));
+    page.offer(Action::Return(recipient), Tip::new(text(title)?, text(tip)?), Some(command), Some(prompt))
+}
+
+pub(super) fn ask(page: &mut Page, kind: Action, title: Vec<u8>, body: Vec<u8>, command: String) -> GResult<()> {
+    let prompt = ConfirmPrompt { title: text(&title)?, body: text(body)? };
+    page.offer(kind, Tip::new(text(title)?, GameText::empty()), Some(command), Some(prompt))
+}
+pub(super) fn settle(m: &Memory, page: &mut Page, costs: [i32; 3], gains: [i32; 3]) -> GResult<()> {
+    let title = game_string::localized(m, c"CONFIRM_SETTLE".as_ptr() as usize)?;
+    let mut prices = Vec::new();
+    for (key, cost) in [c"ADM", c"DIP", c"MIL"].into_iter().zip(costs) {
+        if cost > 0 {
+            let power = game_string::localized(m, key.as_ptr() as usize)?;
+            prices.push(game_string::localized_with(
+                m,
+                c"CONFIRM_SETTLE_DESC_COST".as_ptr() as usize,
+                &[(c"POWER", &power), (c"COST", cost.to_string().as_bytes())],
+            )?);
+        }
+    }
+    let [adm, dip, mil] = gains.map(|v| v.to_string());
+    let cost = prices.join(b", ".as_slice());
+    let body = game_string::localized_with(
+        m,
+        c"CONFIRM_SETTLE_DESC".as_ptr() as usize,
+        &[(c"PROV", details::province_name(page)), (c"ADM", adm.as_bytes()), (c"DIP", dip.as_bytes()), (c"MIL", mil.as_bytes()), (c"COST", &cost)],
+    )?;
+    let name = crate::commands::type_name(m, 0x3b0c).ok_or_else(|| "missing settlement command".to_string())?;
+    let members = Block::new().word("dummy", page.province.get()).tag("dummy", page.actor.letters()).word("dummy", "no");
+    ask(page, Action::Settle, title, body, write(&name, Block::new().block("members", members)))
+}
+pub(super) fn abandon(m: &Memory, page: &mut Page) -> GResult<()> {
+    let title = game_string::localized(m, c"ABANDON_CORE_TITLE".as_ptr() as usize)?;
+    let cost = reads::decimal(m.i32(m.at(RETURN_COST))?.wrapping_neg(), 0);
+    let body = game_string::localized_with(m, c"ABANDON_CORE_COST".as_ptr() as usize, &[(c"COST", cost.as_bytes())])?;
+    let command = write("abandon_core_command", Block::new().tag("country", page.actor.letters()).word("province", page.province.get()));
+    ask(page, Action::Abandon, title, body, command)
+}
+pub(super) fn trade_post(m: &Memory, p: Province, page: &mut Page, modifier: usize) -> GResult<()> {
+    use eu4_harmony_core_native::objects::RouteOptions;
+    let effects = crate::domain::dialogs::hover::topbar::describe(m, modifier, Tag(RouteOptions::NO_TAG))?;
+    let title = game_string::localized(m, c"CONFIRCREATETRADEPOST".as_ptr() as usize)?;
+    let mut body =
+        game_string::localized_with(m, c"CONFIRCREATETRADEPOSTTEXT".as_ptr() as usize, &[(c"NAME", details::province_name(page)), (c"EFFECTS", &effects)])?;
+    let cost = crate::power::Spending::about_province(m, 29, p.addr(), 0)?.cost(m, page.actor)?;
+    let kind = game_string::localized(m, c"MON_ADM_LONG".as_ptr() as usize)?;
+    body.push(b'\n');
+    body.extend(game_string::localized_with(m, c"CONFIRCREATETRADEPOSTCOST".as_ptr() as usize, &[(c"COST", cost.to_string().as_bytes()), (c"TYPE", &kind)])?);
+    ask(page, Action::TradePost, title, body, actions::spend(page.actor, page.province, 29, 0))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

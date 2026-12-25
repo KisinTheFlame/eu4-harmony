@@ -91,6 +91,22 @@ impl<'a> WidgetPass<'a> {
         game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_WINDOW, &[window, at, 0]))
     }
 
+    pub fn child_window(&self, window: usize, name: &[u8]) -> Result<usize> {
+        let sub = self.subwindow(window, name)?;
+        if sub != 0 || window == 0 {
+            return Ok(sub);
+        }
+        let gui = window + GuiWindow::GUI;
+        let elem = game_string::with_string(self.m, name, |at| self.call(gui, window_gui::FIND_ELEMENT, &[gui, at]))?;
+        if elem >= GuiWindow::GUI && self.m.ptr(elem)? == self.m.at(classes::WINDOW_GUI) {
+            let candidate = elem - GuiWindow::GUI;
+            if self.m.ptr(candidate)? == self.m.at(classes::WINDOW) {
+                return Ok(candidate);
+            }
+        }
+        Ok(0)
+    }
+
     pub fn grid(&self, window: usize, name: &[u8]) -> Result<usize> {
         self.check()?;
         game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_GRID, &[window, at]))
@@ -125,6 +141,8 @@ impl<'a> WidgetPass<'a> {
                 self.set(button.0, GuiButton::SET_COUNTRY, &[button.0, argument.as_ptr() as usize])?;
                 if detach_diplomacy {
                     self.detach_diplomacy(idler, button.0)?;
+                } else {
+                    self.set(button.0, GuiElement::INDEX, &[button.0, tag.index() as i32 as usize])?;
                 }
                 self.scripted(button.0, true)
             })();
@@ -134,7 +152,7 @@ impl<'a> WidgetPass<'a> {
         Ok(current.is_some())
     }
 
-    fn detach_diplomacy(&self, idler: usize, shield: usize) -> Result<()> {
+    pub(super) fn detach_diplomacy(&self, idler: usize, shield: usize) -> Result<()> {
         self.check()?;
         let helper = self.m.ptr(idler + scripted::IDLER_SHIELD_HELPER)?;
         if helper == 0 {

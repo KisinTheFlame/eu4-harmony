@@ -5,7 +5,7 @@ use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::{containers, game_string};
 
 /// The country's rank and reform progress.
-pub const RANK: usize = 0x2860;
+pub const RANK: usize = Country::GOVERNMENT_RANK;
 pub const REFORM_PROGRESS: usize = 0x9a68;
 /// The government: its type, and its reform stack, a `std::deque` of reform
 /// pointers, two to a block: the block map, its size, the first element's

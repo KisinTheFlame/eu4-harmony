@@ -3,7 +3,7 @@ use crate::domain::{dialogs::hover::topbar::with_tooltip_aggregate, CheckedCall}
 use eu4_harmony_core_native::{
     containers,
     layout::NativeObject,
-    objects::{Building, EdictDefinition, GreatProject, Institution, ProvinceGeometry, PtrVec, ValVec},
+    objects::{EdictDefinition, GreatProject, Institution, ProvinceGeometry, PtrVec, ValVec},
     points::GameFunction,
 };
 use std::ffi::CString;
@@ -17,9 +17,10 @@ const LIST: usize = 0x10;
 const EDICT_NUMBER: usize = 0x2d0;
 const UPGRADE: usize = 0x60;
 const MOVE_TO_CAPITAL: usize = 0x98;
-const CAN_DESTROY: GameFunction<3> = GameFunction::at(0x32b460);
+static SHARED_WAR: CheckedCall<3> = CheckedCall::direct(0x1375c9a, "e8 01 ed ff fe", "War shared with the occupying subject");
+static TOP_OVERLORD: CheckedCall<3> = CheckedCall::direct(0x1375cdd, "e8 1e 1f 06 ff", "Senior overlord of the occupying country");
 static OCCUPATION: CheckedCall<4> = CheckedCall::direct(0x136d6e9, "e8 f2 e5 06 ff", "eligible occupation recipients");
-static MOTHBALL: CheckedCall<3> = CheckedCall::direct(0x137a2b7, "e8 e4 12 26 ff", "fort maintenance requirements");
+pub(super) static MOTHBALL: CheckedCall<3> = CheckedCall::direct(0x137a2b7, "e8 e4 12 26 ff", "fort maintenance requirements");
 static ADD: CheckedCall<3> = CheckedCall::direct(0x137c295, "e8 f6 e4 03 ff", "add to trade company");
 static REMOVE: CheckedCall<3> = CheckedCall::direct(0x137c33e, "e8 ed e4 03 ff", "remove from trade company");
 static TARGETS: CheckedCall<3> = CheckedCall::direct(0x1375006, "e8 a5 fa 69 ff", "eligible province cultures");
@@ -27,25 +28,33 @@ static CONVERT: CheckedCall<3> = CheckedCall::direct(0x137b56c, "e8 cf 04 01 ff"
 static COST: CheckedCall<5> = CheckedCall::direct(0x136763e, "e8 1d d8 6a ff", "culture price");
 const CULTURE_CHANGE_TIP: GameFunction<4> = GameFunction::at(0x9dd920);
 static INSTITUTIONS: CheckedCall<0> = CheckedCall::direct(0x134b61d, "e8 ae a4 50 ff", "province institutions");
-static MANUFACTORY: CheckedCall<2> = CheckedCall::direct(0x1328726, "e8 e5 52 ec fe", "manufactory for the selected province trade good");
-static BUILDINGS: CheckedCall<0> = CheckedCall::direct(0x1388fba, "e8 d1 c3 e5 fe", "province buildings");
-static CAN_BUILD: CheckedCall<7> = CheckedCall::direct(0x1389084, "e8 27 1c fa fe", "province building requirements");
-static PRICE: CheckedCall<4> = CheckedCall::direct(0x138909b, "e8 80 13 fa fe", "province building price");
 static EDICTS: CheckedCall<0> = CheckedCall::direct(0x13bce25, "e8 d6 db 6f ff", "state edicts");
 static AVAILABLE: CheckedCall<2> = CheckedCall::direct(0x13bce48, "e8 23 b7 6f ff", "state edict availability");
 pub(in crate::domain) static ENACT: CheckedCall<3> = CheckedCall::direct(0x13bc581, "e8 2a 06 70 ff", "state edict requirements");
-static FACTOR: CheckedCall<4> = CheckedCall::direct(0x1394385, "e8 66 9d 69 ff", "province governing cost factor");
+pub(super) static FACTOR: CheckedCall<4> = CheckedCall::direct(0x1394385, "e8 66 9d 69 ff", "province governing cost factor");
 static GOVERN: CheckedCall<4> = CheckedCall::direct(0x133ee14, "e8 d7 f8 6e ff", "province governing cost");
 
 const SPREAD_CONDITIONS: usize = 0x138;
+static INSTITUTION_AMOUNT: CheckedCall<4> = CheckedCall::direct(0x134afa4, "e8 c7 2d 17 00", "Institution progress as a percentage");
 static SPREAD: CheckedCall<7> = CheckedCall::direct(0x13845d8, "e8 63 01 4d ff", "institution spread and contributing factors");
+static TITLE: CheckedCall<2> = CheckedCall::direct(0x1158520, "e8 db 66 36 00", "Title of a religious community");
+static BENEFITS: CheckedCall<4> = CheckedCall::direct(0x115858a, "e8 21 74 69 ff", "Benefits from a religious community");
+static DESCRIPTION: CheckedCall<2> = CheckedCall::direct(0x115859a, "e8 41 34 f3 fe", "Description of a religious community");
+const POWER_KEY: usize = 0x318;
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x3f1310, "4c 8b 95 88 00 00 00 48 8b 85 90 00 00 00", "governing cost area members").uses(&[AREA_IDS]),
+        TITLE.point(),
+        BENEFITS.point(),
+        DESCRIPTION.point(),
+        Point::keep(0x115884b, "48 8d 91 18 03 00 00", "Power spent on a religious community").uses(&[POWER_KEY]),
         IS_STATE.point(),
         MAINTENANCE.point(),
         CORE_ALL.point(),
         Point::keep(0x1349e8c, "48 8d 35 ed 06 8f 00", "state core candidates array").uses(&[CORE_ARRAY]),
+        SHARED_WAR.point(),
+        TOP_OVERLORD.point(),
         OCCUPATION.point(),
         MOTHBALL.point(),
         ADD.point(),
@@ -56,22 +65,17 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(CULTURE_CHANGE_TIP, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "Province culture change tooltip"),
         INSTITUTIONS.point(),
         SPREAD.point(),
+        INSTITUTION_AMOUNT.point(),
         Point::keep(0x1384611, "48 81 c1 38 01 00 00", "conditions for local spread").uses(&[SPREAD_CONDITIONS]),
-        MANUFACTORY.point(),
-        BUILDINGS.point(),
-        CAN_BUILD.point(),
-        PRICE.point(),
         EDICTS.point(),
         AVAILABLE.point(),
         ENACT.point(),
         FACTOR.point(),
         GOVERN.point(),
-        Point::keep(0x1388fc2, "48 8b 40 10", "building list").uses(&[LIST]),
         Point::keep(0x13bce2a, "4c 8b 70 10", "edict list").uses(&[LIST]),
         Point::keep(0x2bd435, "44 8b 80 d0 02 00 00", "edict order number").uses(&[EDICT_NUMBER]),
         Point::keep(0x1399de2, "ff 50 60", "great project upgrade requirements").uses(&[UPGRADE]),
         Point::keep(0x1399d9f, "ff 90 98 00 00 00", "great project move requirements").uses(&[MOVE_TO_CAPITAL]),
-        Point::keep(CAN_DESTROY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 4d 8b c8", "building destruction requirements"),
     ]
 }
 pub(super) fn name(m: &Memory, key: &str) -> GResult<GameText> {
@@ -96,12 +100,6 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     let id = page.province.get();
     let c = ctx.country.addr();
     if actor == page.owner {
-        let (allowed, tip) = game_string::written(m, |out| MOTHBALL.target().call(m, [actor.0 as usize, id as usize, out]))?;
-        page.choice(
-            Action::Mothball(p.is_mothballed(m)?),
-            tip,
-            (allowed as u8 != 0).then(|| write("mothball_fort", Block::new().word("province", id).tag("country", actor.letters()))),
-        )?;
         let member = p.hidden(m)? & Province::TRADE_COMPANY_BIT != 0;
         let (check, verb) = if member { (&REMOVE, "remove_from_trade_company") } else { (&ADD, "add_to_trade_company") };
         let (allowed, tip) = game_string::written(m, |out| check.target().call(m, [c, p.addr(), out]))?;
@@ -115,15 +113,8 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     match page.query.detail {
         Detail::Main | Detail::Institutions => Ok(()),
         Detail::Buildings => {
-            if page.owner.valid() {
-                let cost = governing(m, p, page.owner)?;
-                page.put(Field::GoverningCost, format!("{:.2}", crate::thousandths(cost)))?;
-            }
             projects(m, ctx, page)?;
-            if actor == page.owner {
-                buildings(m, ctx, p, page)?
-            }
-            Ok(())
+            construction::buildings(m, ctx, p, page)
         }
         Detail::State | Detail::Edicts => {
             state_members(m, ctx, p, page)?;
@@ -144,7 +135,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
 }
 fn recruitment(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     let siege = p.active_siege(m)? != 0;
-    let core = page.owner.normal() && page.cores.contains(&page.owner);
+    let core = page.cores.iter().any(|tag| tag.index() == page.owner.index());
     for (field, key, core_key) in [(Field::RecruitArmy, c"TIP_CONSTR_UNIT", c"ARMY_CORE_ONLY"), (Field::BuildNavy, c"TIP_CONSTR_NAVY", c"NAVY_CORE_ONLY")] {
         let mut delayed = Vec::new();
         if siege {
@@ -171,7 +162,7 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
     use crate::domain::governance::cultures;
     use eu4_harmony_core_native::{game_heap, objects::Culture};
     let (allowed, reasons) = game_string::written(m, |out| CONVERT.target().call(m, [ctx.country.addr(), p.addr(), out]))?;
-    page.choice(Action::CultureOptions, reasons, None)?;
+    page.offer(Action::CultureOptions, actions::culture_tip(m, ctx, p, reasons)?, None, None)?;
     if allowed as u8 == 0 {
         return Ok(());
     }
@@ -211,9 +202,14 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
         page.offer(action, Tip::new(text(main)?, text(delayed)?), written, confirm)?;
         page.cultures.push(CultureRow {
             token,
-            name: text(label)?,
+            name: text(match kind {
+                1 => reads::colored(b'O', &label),
+                2 => reads::colored(b'G', &label),
+                3 => reads::colored(b'Y', &label),
+                _ => label,
+            })?,
             cost: text(cost.to_string())?,
-            accepted: cultures::accepts(m, ctx.country, culture)?,
+            acceptance: reads::acceptance(m, ctx.country, culture)?,
             cost_tip: text(cost_tip)?,
             origin_tip: text(origin_tip)?,
         });
@@ -231,23 +227,35 @@ fn holy_orders(m: &Memory, ctx: &Ctx, state: usize, page: &mut Page) -> GResult<
         let identity = KEYS.hash_one(&key);
         let action = Action::HolyOrder(identity);
         let label = name(m, &key)?;
-        let mut tip = label.as_bytes().to_vec();
-        let mut written = None;
-        if current == 0 {
-            let choice = orders::order_choice(m, ctx.player, ctx.country, order)?;
-            for cost in &choice.cost {
-                tip.extend_from_slice(format!("  {} {:?}", cost.amount, cost.resource).as_bytes());
-            }
-            tip.extend_from_slice(&reasons);
-            for reason in choice.reasons {
-                tip.push(b'\n');
-                tip.extend_from_slice(reason.as_bytes());
-            }
-            if allowed as u8 != 0 && choice.can {
-                written = Some(orders::holy_order_text(page.actor, page.province.get(), &key));
-            }
+        let main = game_string::with_string(m, label.as_bytes(), |s| game_string::written(m, |out| TITLE.target().call(m, [out, s])))?.1;
+        let actor = ctx.player.0 as usize;
+        let (cost, modifiers) = game_string::written(m, |out| orders::ORDER_COST.call(m, [order, actor, out]))?;
+        let (_, benefits) = game_string::written(m, |out| BENEFITS.target().call(m, [order, out, actor, 1]))?;
+        let (_, mut delayed) = game_string::written(m, |out| DESCRIPTION.target().call(m, [order, out]))?;
+        let separator = game_string::read(m, m.at(crate::domain::internal::missionaries::PROGRESS_SEPARATOR))?;
+        delayed.extend(&separator);
+        delayed.extend(&separator);
+        delayed.extend(modifiers);
+        delayed.extend(&separator);
+        delayed.extend(benefits);
+        let power = match m.u32(order + orders::ORDER_POWER)? {
+            1 => ctx.country.power_dip(m)?,
+            2 => ctx.country.power_mil(m)?,
+            _ => ctx.country.power(m)?,
+        };
+        let refusal = if power < cost as i32 {
+            let short = name(m, &format!("{}_short", game_string::key(m, order + POWER_KEY)?))?;
+            game_string::localized_with(m, c"HOLY_ORDER_CANNOT_AFFORD".as_ptr() as usize, &[(c"TYPESHORT", short.as_bytes())])?
+        } else {
+            reasons.clone()
+        };
+        if !refusal.is_empty() {
+            delayed.extend(&separator);
+            delayed.extend(&separator);
+            delayed.extend(refusal);
         }
-        page.choice(action, tip, written)?;
+        let enabled = current == 0 && allowed as u8 != 0 && orders::order_choice(m, ctx.player, ctx.country, order)?.can;
+        page.choice_pair(action, main, delayed, enabled.then(|| orders::holy_order_text(page.actor, page.province.get(), &key)))?;
         page.rows.push(Row { identity, name: label, amount: GameText::empty(), progress: 0, choice: Some(action) });
     }
     Ok(())
@@ -268,6 +276,7 @@ fn state_members(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult
     }
     let mut total = 0i64;
     let mut annual = 0i64;
+    let mut income = state::income_header(m, page)?;
     let provinces = crate::province_array(m, ctx.world)?;
     let members = ValVec::<i32>::from_addr(area + AREA_IDS).unwrap().read(m, 4096)?;
     if page.actor == page.owner
@@ -282,6 +291,7 @@ fn state_members(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult
         if member.owner(m)? == page.owner {
             total += i64::from(governing(m, member, page.owner)?);
             annual += reads::annual_income(m, member)?;
+            state::income_line(m, member, &mut income)?;
         }
         if page.query.detail == Detail::State && super::super::visibility(m, member, Some(page.actor))? != super::super::ProvinceVisibility::TerraIncognita {
             let Some(geometry) = member.geometry(m)? else { continue };
@@ -297,12 +307,19 @@ fn state_members(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult
         }
     }
     let mut maintenance = 0i32;
+    income.push(b'\n');
+    income.extend(game_string::localized(m, c"STATE_INCOME_DEDUCTIONS".as_ptr() as usize)?);
+    income.push(b'\n');
+    let mut expenses = game_string::localized(m, c"CV_EXPENSES".as_ptr() as usize)?;
+    expenses.push(b'\n');
     if let Ok(country) = crate::country(m, ctx, page.owner) {
         if IS_STATE.target().call(m, [country.addr(), area])? as u8 != 0 {
-            MAINTENANCE.target().call(m, [country.addr(), &raw mut maintenance as usize, area, 0])?;
+            let (_, lines) = game_string::written(m, |out| MAINTENANCE.target().call(m, [country.addr(), &raw mut maintenance as usize, area, out]))?;
+            income.extend(lines);
         }
     }
     page.put(Field::Maintenance, format!("{:.2}", crate::thousandths(maintenance)))?;
+    page.explain_pair(Field::StateIncome, income, expenses)?;
     page.put(Field::StateIncome, format!("{:.2}", (annual / 12 - i64::from(maintenance)) as f64 / 1000.))?;
     page.put(Field::StateCost, format!("{:.2}", total as f64 / 1000.))
 }
@@ -341,16 +358,13 @@ fn state_cores(m: &Memory, ctx: &Ctx, page: &mut Page, area: usize, members: &[i
     Ok(())
 }
 fn institutions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
-    use crate::{conditions::Scope, domain::development::institutions as national};
+    use crate::conditions::Scope;
+    use eu4_harmony_core_native::objects::RouteOptions;
     let mut main = game_string::localized(m, c"OPEN_CLOSE_INSTITUTIONS".as_ptr() as usize)?;
     main.push(b'\n');
-    let mut delayed = game_string::localized(m, c"HEADER_PRESENT_INSTITUTIONS".as_ptr() as usize)?;
-    delayed.push(b'\n');
-    let header_len = delayed.len();
-    let mut scope = (page.query.detail == Detail::Institutions)
-        .then(|| Scope::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), page.province.get()))
-        .transpose()?;
-    let owner = crate::country(m, ctx, page.owner).ok();
+    let mut growing = Vec::new();
+    let mut present = Vec::new();
+    let mut scope = Scope::new(m, Tag(RouteOptions::NO_TAG), page.province.get())?;
     let appeared = ctx.world.institutions().read(m, 4096)?;
     let progress = p.institutions().read(m, 4096)?;
     for it in definitions::<Institution>(m, &INSTITUTIONS)?.into_iter().flatten() {
@@ -359,64 +373,100 @@ fn institutions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<
             continue;
         }
         let Some(&raw) = progress.get(i) else { continue };
-        if raw < 100_000 && scope.is_none() {
+        let label = name(m, &it.key().key(m)?)?;
+        let conditions = it.addr() + SPREAD_CONDITIONS;
+        let possible = raw < 100_000 && scope.holds(conditions)?;
+        let mut yearly = 0i32;
+        if raw >= 100_000 {
+            if present.is_empty() {
+                present.extend(game_string::localized(m, c"HEADER_PRESENT_INSTITUTIONS".as_ptr() as usize)?);
+                present.push(b'\n');
+            }
+            present.extend(label.as_bytes());
+            present.push(b'\n');
+        } else if possible {
+            if growing.is_empty() {
+                growing.extend(game_string::localized(m, c"HEADER_GROWING_INSTITUTIONS".as_ptr() as usize)?);
+                growing.push(b'\n');
+            }
+            SPREAD.target().call(m, [it.addr(), &raw mut yearly as usize, scope.address(), 0, p.addr(), 0, 1])?;
+            let monthly = yearly / 12;
+            let speed = game_string::written(m, |out| crate::domain::mechanics::SIGNED_BALANCE.call(m, [out, &raw const monthly as usize, 1, 1, 0]))?.1;
+            growing.extend(game_string::localized_with(
+                m,
+                c"GROWING_INSTITUTION".as_ptr() as usize,
+                &[(c"NAME", label.as_bytes()), (c"VAL", &institution_amount(m, raw)?), (c"PER_MONTH", &speed)],
+            )?);
+            growing.push(b'\n');
+        }
+        if page.query.detail != Detail::Institutions {
             continue;
         }
-        let label = name(m, &it.key().key(m)?)?;
-        if raw >= 100_000 {
-            delayed.extend(label.as_bytes());
-            delayed.push(b'\n');
-        }
-        let Some(scope) = scope.as_mut() else { continue };
-        let percent = crate::thousandths(raw);
+        let amount = institution_amount(m, raw)?;
+        let row = Row { identity: i as u64, name: label, amount: text(amount)?, progress: (raw / 1000).clamp(0, 100) as u8, choice: None };
         let field = Field::Spread(i as u32);
-        let mut tip = label.as_bytes().to_vec();
-        tip.extend_from_slice(format!("  {percent:.2}%").as_bytes());
-        if raw < 100_000 {
-            let conditions = it.addr() + SPREAD_CONDITIONS;
-            let mut yearly = 0i32;
-            let why = if scope.holds(conditions)? {
-                game_string::written(m, |out| SPREAD.target().call(m, [it.addr(), &raw mut yearly as usize, scope.address(), out, p.addr(), 1, 1]))?.1
-            } else {
-                scope.formatted_lines(conditions)?
-            };
-            let speed = format!("{:+.2}", crate::thousandths(yearly / 12));
-            let summary = if yearly != 0 {
-                game_string::localized_with(m, c"MBRACE_INSTITUTI".as_ptr() as usize, &[(c"SPEED", speed.as_bytes())])?
-            } else {
-                game_string::localized_with(m, c"EMBRACE_STALLED_AT".as_ptr() as usize, &[(c"PROGRESS", format!("{percent:.2}%").as_bytes())])?
-            };
+        if possible {
+            let (_, why) = game_string::written(m, |out| SPREAD.target().call(m, [it.addr(), &raw mut yearly as usize, scope.address(), out, p.addr(), 1, 1]))?;
+            let speed = institution_amount(m, yearly / 12)?;
+            let mut body = game_string::localized_with(m, c"MBRACE_INSTITUTI".as_ptr() as usize, &[(c"SPEED", &speed)])?;
+            body.push(b'\n');
+            body.extend(why);
             page.put(field, speed)?;
-            tip.push(b'\n');
-            tip.extend(summary);
-            if !why.is_empty() {
-                tip.push(b'\n');
-                tip.extend(why);
-            }
+            page.explain_pair(field, body, game_string::localized(m, c"INSTITUTION_SPREAD_HELP".as_ptr() as usize)?)?;
+        } else if raw < 100_000 {
+            let mut body = vec![b'\n'];
+            body.extend(game_string::localized_with(m, c"MBRACE_INSTITUTI_NOT_POSS".as_ptr() as usize, &[(c"WHY", &scope.formatted_lines(conditions)?)])?);
+            page.explain(field, body)?;
         }
-        if let Some(country) = owner {
-            let date = country.embraced().get(m, i, national::MOST)?.unwrap_or_default();
-            if date != 0 {
-                tip.push(b'\n');
-                tip.extend(game_string::localized(m, c"EMBRACED".as_ptr() as usize)?);
-                tip.push(b' ');
-                tip.extend(crate::domain::date_text(m, date)?.as_bytes());
-            } else if page.owner == ctx.player {
-                let (_, why) = game_string::written(m, |out| national::CAN_EMBRACE.call(m, [country.addr(), it.addr(), out, 1]))?;
-                if !why.is_empty() {
-                    tip.push(b'\n');
-                    tip.extend(why);
-                }
-            }
-        }
-        page.explain(field, tip)?;
-        page.rows.push(Row { identity: i as u64, name: label, amount: text(format!("{percent:.2}%"))?, progress: percent.clamp(0., 100.) as u8, choice: None });
+        let mut rate = 0i32;
+        SPREAD.target().call(m, [it.addr(), &raw mut rate as usize, scope.address(), 0, p.addr(), 0, 1])?;
+        institution_tips(m, ctx, page, it, &row, raw, rate)?;
+        page.rows.push(row);
     }
-    if delayed.len() == header_len {
-        delayed.extend(game_string::localized(m, c"NONE".as_ptr() as usize)?);
-        delayed.push(b'\n');
+    if !growing.is_empty() {
+        growing.push(b'\n');
     }
-    page.explain_pair(Field::Institutions, main, delayed)
+    growing.extend(present);
+    page.explain_pair(Field::Institutions, main, growing)
+}
+
+fn institution_amount(m: &Memory, amount: i32) -> GResult<Vec<u8>> {
+    Ok(game_string::written(m, |out| INSTITUTION_AMOUNT.target().call(m, [out, &raw const amount as usize, 2, 1]))?.1)
+}
+
+fn institution_tips(m: &Memory, ctx: &Ctx, page: &mut Page, it: Institution, row: &Row, raw: i32, rate: i32) -> GResult<()> {
+    use crate::domain::{development::institutions as national, dialogs::hover::topbar::describe};
+    use eu4_harmony_core_native::objects::RouteOptions;
+    let i = row.identity as u32;
+    let mut name = reads::colored(b'Y', row.name.as_bytes());
+    name.push(b'\n');
+    let gains = describe(m, it.addr() + national::BONUS, Tag(RouteOptions::NO_TAG))?;
+    name.extend(game_string::localized_with(m, c"INSTI_PROVIDES".as_ptr() as usize, &[(c"BONUS", &gains)])?);
+    page.explain(Field::InstitutionName(i), name)?;
+    let mut progress = vec![b'\n'];
+    let amount = row.amount.as_bytes();
+    progress.extend(if raw >= 100_000 {
+        game_string::localized_with(m, c"EMBRACE_DONE".as_ptr() as usize, &[(c"PROVINCE_NAME", province_name(page))])?
+    } else if rate > 0 {
+        let remaining = (100_000 - i64::from(raw)) * 1000 / i64::from(rate);
+        let year = i64::from(eu4_harmony_remote::Date(ctx.date).ymd().0) + (remaining + 999) / 1000;
+        game_string::localized_with(m, c"EMBRACE_DONE_WHEN".as_ptr() as usize, &[(c"PROGRESS", amount), (c"YEAR", year.to_string().as_bytes())])?
+    } else {
+        game_string::localized_with(m, c"EMBRACE_STALLED_AT".as_ptr() as usize, &[(c"PROGRESS", amount)])?
+    });
+    let owner = crate::country(m, ctx, page.owner)?;
+    let mut delayed = Vec::new();
+    if owner.embraced().get(m, i as usize, national::MOST)?.unwrap_or_default() != 0 {
+        let mut share = 0i32;
+        national::SHARE.call(m, [owner.addr(), &raw mut share as usize, it.addr(), 0])?;
+        let key = if share < 1000 { c"PROV_VIEW_EMBRACED_INSTITUTION" } else { c"PROV_VIEW_EMBRACED_INSTITUTION_2" };
+        delayed = game_string::localized_with(
+            m,
+            key.as_ptr() as usize,
+            &[(c"WHO", &country_name(m, page.owner)?), (c"NAME", row.name.as_bytes()), (c"ADJ", &state::adjective(m, page.owner)?)],
+        )?;
+    }
+    page.explain_pair(Field::InstitutionProgress(i), progress, delayed)
 }
 fn projects(m: &Memory, ctx: &Ctx, page: &mut Page) -> GResult<()> {
     let Some(manager) = ctx.world.great_projects(m)? else { return Ok(()) };
@@ -467,56 +517,6 @@ pub(super) fn building_order(action: Action, actor: Tag, id: u32) -> Option<Stri
         _ => return None,
     })
 }
-fn buildings(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
-    let country = ctx.country.addr();
-    let mut orders = Vec::new();
-    for construction in p.constructions().read(m, 4096)? {
-        if crate::commands::type_name(m, construction.kind(m)?).as_deref() == Some("building_construction") && construction.builder(m)? == page.actor {
-            orders.push((construction.makes(m)?, construction.start(m)?, construction::completion(m, construction)?));
-        }
-    }
-    let db = BUILDINGS.target().call(m, [])?;
-    if db == 0 {
-        return Ok(());
-    }
-    let manufactory = match p.trade_good(m)? {
-        Some(good) => MANUFACTORY.target().call(m, [db, good.addr()])?,
-        None => 0,
-    };
-    for b in definitions::<Building>(m, &BUILDINGS)?.into_iter().flatten() {
-        let index = b.index(m)?;
-        if index <= 0 {
-            continue;
-        }
-        let exists = p.buildings().get(m, index as usize, 4096)?.map(|s| s.building(m)).transpose()?.flatten() == Some(b);
-        let mut confirm = None;
-        let (action, amount, mut tip, allowed, progress) = if let Some(&(_, start, raw)) = orders.iter().find(|j| j.0 == b.addr()) {
-            let percent = (raw / 10).clamp(0, 100) as u8;
-            confirm = Some(prompts::cancel(m, p, page, b, raw)?);
-            (Action::Cancel(index, start), format!("{percent}%"), name(m, "CANCEL")?.as_bytes().to_vec(), true, percent)
-        } else if exists {
-            let allowed = CAN_DESTROY.call(m, [country, b.addr(), p.addr()])? as u8 != 0;
-            if allowed {
-                confirm = Some(prompts::destroy(m, p, page, b)?);
-            }
-            (Action::Destroy(index), String::new(), name(m, "DESTROY_BUILDING")?.as_bytes().to_vec(), allowed, 0)
-        } else {
-            let (may, reasons) = game_string::written(m, |out| CAN_BUILD.target().call(m, [country, b.addr(), p.addr(), out, 0, 0, 0]))?;
-            let mut price = 0i32;
-            PRICE.target().call(m, [country, &raw mut price as usize, b.addr(), p.addr()])?;
-            (Action::Build(index), format!("{:.2}", crate::thousandths(price)), reasons, may as u8 != 0 && price >= 0 && price <= ctx.country.treasury(m)?, 0)
-        };
-        let key = b.name().key(m)?;
-        let label = name(m, &format!("building_{key}"))?;
-        page.slots.push(BuildingSlot { identity: index as u64, key: text(key)?, manufactory: manufactory == b.addr() });
-        tip.extend_from_slice(b"\n");
-        tip.extend_from_slice(label.as_bytes());
-        let written = if allowed { building_order(action, page.actor, page.province.get()) } else { None };
-        page.offer(action, text(tip)?.into(), written, confirm)?;
-        page.rows.push(Row { identity: index as u64, name: label, amount: text(amount)?, progress, choice: Some(action) });
-    }
-    Ok(())
-}
 fn edicts(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     if page.owner != page.actor {
         return Ok(());
@@ -543,8 +543,24 @@ fn edicts(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
 }
 fn occupation(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     use eu4_harmony_core_native::{game_heap, objects::list};
-    if page.controller != ctx.player || page.owner == ctx.player {
+    if page.controller == page.owner {
         return Ok(());
+    }
+    if page.controller != ctx.player {
+        if !page.controller.normal() {
+            return Ok(());
+        }
+        let controller = crate::country(m, ctx, page.controller)?;
+        if controller.overlord(m)? != ctx.player {
+            let mut senior = 0u64;
+            TOP_OVERLORD.target().call(m, [controller.addr(), &raw mut senior as usize, 1])?;
+            if Tag(senior) != ctx.player {
+                return Ok(());
+            }
+        }
+        if SHARED_WAR.target().call(m, [ctx.country.addr(), page.controller.0 as usize, page.owner.0 as usize])? as u8 == 0 {
+            return Ok(());
+        }
     }
     let mut allies = [0u64; list::SIZE / 8];
     let at = allies.as_mut_ptr() as usize;
@@ -557,6 +573,7 @@ fn occupation(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()
         game_heap::delete(m, node, list::NODE_SIZE)?
     }
     let (may, tip) = checked?;
+    let tip = if may as u8 != 0 { [b"\n".as_slice(), &game_string::localized(m, c"TRANSFER_OCCUPATION_SHIELD_DESC".as_ptr() as usize)?].concat() } else { tip };
     page.choice(Action::Occupation, tip, None)?;
     page.put(Field::TransferTitle, game_string::localized(m, c"TRANSFER_OCCUPATION_TITLE".as_ptr() as usize)?)?;
     if may as u8 == 0 {

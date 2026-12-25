@@ -32,7 +32,6 @@ const FROM: usize = 0x28e2;
 const TO: usize = 0x28e3;
 static MANUAL: CheckedCall<1> = CheckedCall::direct(0xefa8b3, "e8 08 b0 b7 ff", "manual player attitude");
 static SCORE: CheckedCall<2> = CheckedCall::direct(0xefe292, "e8 99 81 3c ff", "diplomacy target score");
-const GOVERNMENT_RANK: usize = 0x2860;
 const IMPROVE: usize = 0x94;
 const REPUTATION: usize = 0x85;
 const SLOTS: usize = 0x9f;
@@ -72,7 +71,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x2a9080, "ba cc 32 00 00", "attitude command value").uses(&[ATTITUDE_FIELD]),
         Point::keep(0x2a8729, "ba e2 28 00 00", "offensive alliance sender").uses(&[FROM]),
         Point::keep(0x2a87ca, "ba e3 28 00 00", "offensive alliance target").uses(&[TO]),
-        Point::keep(0xefd747, "8b 92 60 28 00 00", "government rank").uses(&[GOVERNMENT_RANK]),
+        Point::keep(0xefd747, "8b 92 60 28 00 00", "government rank").uses(&[Country::GOVERNMENT_RANK]),
         Point::keep(0xefd8a0, "41 b8 94 00 00 00", "improve relations modifier").uses(&[IMPROVE]),
         Point::keep(0xefe748, "41 b8 9f 00 00 00", "relations limit modifier").uses(&[SLOTS]),
         Point::keep(0xefeff1, "41 b8 85 00 00 00", "diplomatic reputation modifier").uses(&[REPUTATION]),
@@ -140,6 +139,10 @@ pub struct OpinionValue {
     pub tooltip: GameText,
 }
 impl OpinionValue {
+    pub(in crate::domain) fn for_player(m: &Memory, ctx: &Ctx, source: Country, player: Tag) -> GResult<Self> {
+        Self::read(m, source, player, describe_opinions(m, ctx)?)
+    }
+
     fn read(m: &Memory, source: Country, target: Tag, describe: bool) -> GResult<Self> {
         let score = opinion(m, source, target)?;
         Self::with_score(m, source, target, score, describe)
@@ -239,7 +242,11 @@ fn shield(m: &Memory, ctx: &Ctx, c: Country, target: Tag) -> GResult<GameText> {
     text(title)
 }
 
-fn tech_tip(m: &Memory, kind: usize, level: &GameText) -> GResult<GameText> {
+fn describe_opinions(m: &Memory, ctx: &Ctx) -> GResult<bool> {
+    Ok(m.u8(ctx.world.addr() + OPINION_CHECK_PLAYER)? == 0 || m.u8(ctx.world.addr() + OPINION_PLAYER_ACTIVE)? != 0)
+}
+
+pub(in crate::domain) fn tech_tip(m: &Memory, kind: usize, level: &GameText) -> GResult<GameText> {
     let (_, category) = game_string::written(m, |out| TECH_TYPE.call(m, [out, kind]))?;
     text(game_string::localized_with(m, c"CV_DIPLOMACY_TECH_LEVEL".as_ptr() as usize, &[(c"NAME", &category), (c"LEVEL", level.as_bytes())])?)
 }
@@ -371,7 +378,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         hostile.insert(Tag(m.u64(extra + i * 8)?).index());
     }
     let target_name = name(m, c)?;
-    let describe = m.u8(ctx.world.addr() + OPINION_CHECK_PLAYER)? == 0 || m.u8(ctx.world.addr() + OPINION_PLAYER_ACTIVE)? != 0;
+    let describe = describe_opinions(m, ctx)?;
     let mut opinions = Vec::new();
     let base = ctx.world.countries(m)?;
     let count = ctx.world.countries_count(m)? as usize;
@@ -441,7 +448,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag, tab: Tab, rivals: bool) -
         tech_tips: [tech_tip(m, 0, &adm)?, tech_tip(m, 1, &dip)?, tech_tip(m, 2, &mil)?],
         interests: if tab == Tab::Feedback && ctx.player == target { interests(m, ctx, provinces)? } else { Box::new([]) },
         feedback: if tab == Tab::Feedback && ctx.player != target { feedback(m, ctx, c, target)? } else { Box::new([]) },
-        rank: m.i32(c.addr() + GOVERNMENT_RANK)?,
+        rank: c.government_rank(m)?,
         score: text((score / 1000).to_string())?,
         reputation: text(format!("{:+.2}", value(REPUTATION)? as f64 / 1000.0))?,
         improve: text(format!("{:+.1}%", value(IMPROVE)? as f64 / 10.0))?,

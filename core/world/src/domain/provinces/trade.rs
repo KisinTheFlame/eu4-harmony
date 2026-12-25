@@ -3,6 +3,9 @@ use crate::domain::foreign::trade as t;
 use eu4_harmony_core_native::{containers, objects::campaign::functions::COUNTRY_NAME};
 use eu4_harmony_remote::merchants::Mission;
 
+mod center;
+pub(super) use center::capture as center;
+
 use crate::domain::CheckedCall;
 static PROVINCIAL: CheckedCall<3> = CheckedCall::direct(0x13c77c6, "e8 75 ff 78 ff", "provincial trade power");
 static EFFICIENCY: CheckedCall<3> = CheckedCall::direct(0x13c7913, "e8 f8 12 79 ff", "node income multiplier");
@@ -41,7 +44,8 @@ const PRIVATEER_MONEY: usize = 0x24;
 const PROVINCE_POWER: usize = 0x28;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut all = center::points();
+    all.extend([
         PROVINCIAL.point(),
         EFFICIENCY.point(),
         COMPETITION.point(),
@@ -62,7 +66,8 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[LIGHT_SHIPS, PRIVATEER_MONEY]),
         Point::keep(0xb5e488, "41 8b 5e 1c", "ship power").uses(&[SHIP_POWER]),
         Point::keep(0x13d2935, "83 7b 28 00", "province power").uses(&[PROVINCE_POWER]),
-    ]
+    ]);
+    all
 }
 fn fixed(n: i32) -> String {
     format!("{:.2}", crate::thousandths(n))

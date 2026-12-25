@@ -1,6 +1,7 @@
 //! All native window references stay with the GUI. Equal orders retain
 //! their registrations across frames. Changing selection retires the press.
 mod controllers;
+mod plots;
 pub(in crate::drawing) use controllers::{close_all_on_gui, close_siege, open_trade_node_on_gui, select_province_on_gui};
 pub use controllers::{close_map_panels, close_province_panels};
 pub(in crate::drawing) use controllers::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
@@ -20,7 +21,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooked_memory, memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_world::domain::provinces::{Action, Command, CountryRow, Detail, Field, Page, ProgressBar, Query, Snapshot, View};
 use eu4_harmony_core_world::domain::ConfirmPrompt;
-pub(super) use project::{SET_REBEL_FLAG, SHOW_REBEL_FLAG};
+pub(super) use project::{CARET, DRAW_NAME, SET_EDITOR_TEXT, SET_REBEL_FLAG, SHOW_REBEL_FLAG};
 use std::{cell::RefCell, collections::BTreeMap};
 
 pub(super) fn points() -> Vec<Point> {
@@ -55,9 +56,15 @@ enum Local {
     SelectProvince(ProvinceId),
     TradeNode(eu4_harmony_core_world::domain::alerts::TradeNodeId),
     Buildings,
-    BuildingList,
+    BuildingList(bool),
     Institutions,
     Goods,
+    Diplomacy(panels::Tag),
+    Siege(ProvinceId),
+    ClientStates,
+    Flagship,
+    Objectives,
+    Recruit(Recruitment),
     Cultures,
     Edicts,
     Transfer,
@@ -71,6 +78,9 @@ struct Settings {
     building_list: bool,
     institutions: bool,
     goods: bool,
+    client_states: bool,
+    objectives: bool,
+    recruit: Option<Recruitment>,
     cultures: bool,
     edicts: bool,
     transfer: bool,
@@ -85,6 +95,9 @@ impl Default for Settings {
             building_list: false,
             institutions: false,
             goods: false,
+            client_states: false,
+            objectives: false,
+            recruit: None,
             cultures: false,
             edicts: false,
             transfer: false,
@@ -95,7 +108,7 @@ impl Default for Settings {
 }
 impl Settings {
     fn preserved_across_selection(self) -> Self {
-        Self { state: self.state, buildings: self.buildings, building_list: self.building_list, institutions: self.institutions, ..Self::default() }
+        Self { state: self.state, buildings: self.buildings, institutions: self.institutions, ..Self::default() }
     }
     fn apply(&mut self, action: Local) {
         match action {
@@ -111,23 +124,35 @@ impl Settings {
                 self.state = false;
                 self.edicts = false
             }
-            Local::TradeNode(_) => {}
+            Local::TradeNode(_) | Local::Siege(_) | Local::Diplomacy(_) => {}
+            Local::ClientStates => self.client_states = !self.client_states,
+            Local::Objectives => self.objectives = !self.objectives,
+            Local::Flagship | Local::Recruit(Recruitment::Mercenaries) => self.recruit = None,
+            Local::Recruit(mode) => {
+                self.cultures = false;
+                self.transfer = false;
+                self.recruit = (self.recruit != Some(mode)).then_some(mode);
+            }
             Local::Edicts => self.edicts = !self.edicts,
-            Local::BuildingList => self.building_list = !self.building_list,
+            Local::BuildingList(open) => self.building_list = open,
             Local::Buildings => {
+                self.building_list = false;
                 self.buildings = !self.buildings;
                 self.institutions = false
             }
             Local::Institutions => {
+                self.building_list = false;
                 self.institutions = !self.institutions;
                 self.buildings = false
             }
             Local::Goods => self.goods = !self.goods,
             Local::Transfer => {
+                self.recruit = None;
                 self.cultures = false;
                 self.transfer = !self.transfer;
             }
             Local::Cultures => {
+                self.recruit = None;
                 self.transfer = false;
                 self.cultures = !self.cultures;
             }
@@ -175,7 +200,9 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Intent {
     Local(Local),
+    Construct(Command),
     Order(Command, Option<ConfirmPrompt>),
+    Setup(Command, ConfirmPrompt, Box<eu4_harmony_core_world::domain::provinces::ClientSetup>),
     StateCores(Vec<Command>),
 }
 struct Binding {
@@ -191,12 +218,18 @@ struct Host {
     live: Live,
     context: PublicationRoot,
     local: Settings,
+    right_clicks: BTreeMap<DisplayedObjectId, RightClick>,
+    center_sprite: Option<eu4_harmony_core_world::economy::GameText>,
+    trade_chart: Option<project::TradeChart>,
     bindings: BTreeMap<DisplayedObjectId, Binding>,
     lists: BTreeMap<usize, ManagedList<u64>>,
     scripted: Vec<HostWindowId>,
     scope: Option<ScriptedHostScope>,
     overlaps: BTreeMap<usize, Vec<OverlapRow>>,
     projects: Vec<usize>,
+    plots: plots::PlotWindows,
+    building_art: BTreeMap<DisplayedObjectId, Vec<u8>>,
+    row_selector: Option<usize>,
     state_rows: Vec<usize>,
     state_templates: Vec<&'static [u8]>,
     state_lists: BTreeMap<usize, ManagedList<u64>>,
@@ -208,12 +241,18 @@ impl Host {
             live,
             context,
             local: Settings::default(),
+            right_clicks: BTreeMap::new(),
+            center_sprite: None,
+            trade_chart: None,
             bindings: BTreeMap::new(),
             lists: BTreeMap::new(),
             scripted: vec![],
             scope: None,
             overlaps: BTreeMap::new(),
             projects: vec![],
+            plots: plots::PlotWindows::default(),
+            building_art: BTreeMap::new(),
+            row_selector: None,
             state_rows: vec![],
             state_templates: vec![],
             state_lists: BTreeMap::new(),
@@ -221,12 +260,27 @@ impl Host {
         }
     }
     fn retire(&mut self) {
+        self.building_art.clear();
+        self.right_clicks.clear();
+        self.center_sprite = None;
+        self.clear_trade_chart();
         self.bindings.clear();
         tooltips::retire_host(self.live.root);
         for id in self.scripted.drain(..) {
             scripted::scripted_window_destroyed(id)
         }
         self.scope = None;
+    }
+    fn retire_windows(&mut self, m: &Memory, idler: usize) -> Result<()> {
+        let live = self.live;
+        let valid = || controllers::owns_province(m, idler, live);
+        if valid() {
+            self.plots.retire(&WidgetPass::new(m, &valid), live.root.addr())?;
+            for list in self.lists.values_mut() {
+                list.retire(m)?;
+            }
+        }
+        Ok(())
     }
     fn bind(&mut self, actor: panels::Tag, mut wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
         self.bindings.retain(|button, b| {
@@ -241,6 +295,31 @@ impl Host {
         for (button, intent) in wanted {
             let mut b = Binding { intent: intent.clone(), _order: None, _local: None };
             match intent {
+                Intent::Construct(command) => {
+                    let context = self.context;
+                    b._local = Some(
+                        local_actions::register(live.root, button, move |m, idler| {
+                            use crate::drawing::publication::OrderedCommand;
+                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                                return Ok(ApplyOutcome::Handled);
+                            }
+                            let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                            let active = HOSTS.with_borrow(|hosts| hosts.get(&View::Province).is_some_and(|h| h.live == live && h.local.building_list));
+                            if !active {
+                                return Ok(ApplyOutcome::Handled);
+                            }
+                            let build = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(command.clone()) };
+                            panels::map_prompts::submit(root, [build]).map_err(|e| format!("building command refused {e:?}"))?;
+                            HOSTS.with_borrow_mut(|hosts| {
+                                if let Some(host) = hosts.get_mut(&View::Province).filter(|h| h.live == live) {
+                                    host.local.apply(Local::BuildingList(false));
+                                }
+                            });
+                            Ok(ApplyOutcome::Rebuild)
+                        })
+                        .ok_or("building selection capacity")?,
+                    );
+                }
                 Intent::StateCores(commands) => {
                     let context = self.context;
                     b._local = Some(
@@ -271,7 +350,12 @@ impl Host {
                         .ok_or("state core action capacity")?,
                     );
                 }
-                Intent::Order(command, Some(text)) => {
+                Intent::Order(_, Some(_)) | Intent::Setup(..) => {
+                    let (command, text, setup) = match intent {
+                        Intent::Setup(command, text, setup) => (command, text, Some(setup)),
+                        Intent::Order(command, Some(text)) => (command, text, None),
+                        _ => unreachable!(),
+                    };
                     let context = self.context;
                     b._local = Some(
                         local_actions::register(live.root, button, move |m, idler| {
@@ -279,10 +363,30 @@ impl Host {
                                 return Ok(ApplyOutcome::Handled);
                             }
                             let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
-                            panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, DomainCommand::Provinces(command.clone()), text.clone(), None)?;
-                            Ok(ApplyOutcome::Handled)
+                            let close = matches!(command.action, Action::AddClientState(_) | Action::CreateClientState);
+                            if close {
+                                HOSTS.with_borrow_mut(|hosts| {
+                                    if let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) {
+                                        host.local.client_states = false;
+                                    }
+                                });
+                            }
+                            if let Some(setup) = &setup {
+                                panels::map_prompts::client_state(m, idler.addr(), root, actor, command.clone(), &text, setup)?;
+                            } else {
+                                panels::map_prompts::confirm_domain(
+                                    m,
+                                    idler.addr(),
+                                    root,
+                                    actor,
+                                    DomainCommand::Provinces(command.clone()),
+                                    text.clone(),
+                                    None,
+                                )?;
+                            }
+                            Ok(if close { ApplyOutcome::Rebuild } else { ApplyOutcome::Handled })
                         })
-                        .ok_or("province dialog capacity")?,
+                        .ok_or("province prompt capacity")?,
                     );
                 }
                 Intent::Order(command, None) => {
@@ -316,6 +420,24 @@ impl Host {
                                     let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
                                     controllers::select_from_page(m, live.owner, context, id)?;
                                 }
+                                Local::Flagship => {
+                                    panels::builders::open_tab_on_gui(m, idler.addr(), eu4_harmony_core_world::domain::builders::Tab::Navy as u32)?
+                                }
+                                Local::Recruit(Recruitment::Mercenaries) => panels::builders::open_companies(m, idler.addr(), context)?,
+                                Local::Diplomacy(tag) => panels::open_diplomacy(m, idler.addr(), tag)?,
+                                Local::Siege(id) => {
+                                    let siege = panels::with_interface_session(
+                                        |p| p.root().same_context(&context).then(|| p.provinces().get(id)?.displayable_siege).flatten(),
+                                        || None,
+                                    )
+                                    .flatten();
+                                    if let Some(siege) = siege {
+                                        let view = m.ptr(idler.addr() + SIEGE_VIEW)?;
+                                        if view != 0 && m.u8(idler.addr() + SHOW_SIEGE)? != 0 {
+                                            OPEN_SIEGE.call(m, [view, siege.get()])?;
+                                        }
+                                    }
+                                }
                                 Local::TradeNode(id) => {
                                     panels::with_interface_session(
                                         |p| p.root().same_context(&context).then(|| controllers::open_trade_node_on_gui(m, idler.addr(), p, id)),
@@ -339,13 +461,75 @@ impl Host {
         Ok(())
     }
 }
+pub fn building_choice(button: DisplayedObjectId) -> bool {
+    HOSTS.with_borrow(|hosts| {
+        hosts.get(&View::Province).is_some_and(|host| {
+            host.local.building_list
+                && host.building_art.contains_key(&button)
+                && host.bindings.get(&button).is_some_and(|binding| matches!(binding.intent, Intent::Construct(_)))
+        })
+    })
+}
+#[derive(Clone, PartialEq, Eq)]
+enum RightClick {
+    Diplomacy(panels::Tag),
+    Downgrade { actor: panels::Tag, command: Box<Command>, prompt: ConfirmPrompt },
+}
+pub(super) struct RightPress {
+    live: Live,
+    context: PublicationRoot,
+    target: RightClick,
+}
+pub(super) fn right_press(button: DisplayedObjectId, right: bool) -> Option<RightPress> {
+    if !right {
+        return None;
+    }
+    HOSTS.with_borrow(|hosts| {
+        let host = hosts.get(&View::Province)?;
+        let target = host.right_clicks.get(&button)?.clone();
+        Some(RightPress { live: host.live, context: host.context, target })
+    })
+}
+impl RightPress {
+    pub(super) fn release(self, m: &Memory, idler: usize, button: DisplayedObjectId) -> Result<()> {
+        let Some(current) = right_press(button, true) else { return Ok(()) };
+        let Some(root) = panels::ordered_root().filter(|root| root.same_context(&self.context)) else { return Ok(()) };
+        if self.live == current.live
+            && self.target == current.target
+            && self.context.same_context(&current.context)
+            && controllers::live(m, idler, View::Province)? == Some(self.live)
+        {
+            match self.target {
+                RightClick::Diplomacy(tag) => panels::open_diplomacy(m, idler, tag)?,
+                RightClick::Downgrade { actor, command, prompt } => {
+                    panels::map_prompts::confirm_domain(m, idler, root, actor, DomainCommand::Provinces(*command), prompt, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 static DEMANDS: PageDemands<View> = PageDemands::new();
 thread_local! {static HOSTS:RefCell<BTreeMap<View,Host>>=const{RefCell::new(BTreeMap::new())};}
-pub(super) fn reset() {
+pub(super) fn trade_cursor(m: &Memory, cursor: crate::input::GameCursor) {
+    HOSTS.with(|hosts| {
+        let Ok(mut hosts) = hosts.try_borrow_mut() else { return };
+        let Some(host) = hosts.get_mut(&View::Province) else { return };
+        if let Some(chart) = &mut host.trade_chart {
+            chart.select(m, cursor);
+        }
+    });
+}
+pub(super) fn reset(known_idler: usize) {
     controllers::cancel_open();
     DEMANDS.reset();
     for mut host in HOSTS.take().into_values() {
-        host.retire()
+        host.retire();
+        if crate::drawing::on_main() {
+            if let Some(m) = eu4_harmony_core_native::memory() {
+                let _ = host.retire_windows(m, known_idler);
+            }
+        }
     }
 }
 fn hover(view: View, owner: usize, out: usize, hit: usize) -> usize {
@@ -405,7 +589,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             }
             DEMANDS.remove(&view);
             stale.retire();
-            if live.is_some_and(|v| v.root == stale.live.root) {
+            if view == View::Province {
+                stale.retire_windows(m, idler)?;
+            } else if live.is_some_and(|v| v.root == stale.live.root) {
                 for list in stale.lists.values_mut() {
                     list.retire(m)?
                 }
@@ -451,10 +637,12 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     }
                     Snapshot::Redirect(destination) if matches!(view, View::Province | View::Colony) => {
                         host.retire();
+                        host.retire_windows(m, idler)?;
                         return controllers::redirect(&pass, live, *destination);
                     }
                     Snapshot::Empty => {
                         host.retire();
+                        host.retire_windows(m, idler)?;
                         controllers::dismiss(&WidgetPass::new(m, valid), idler, live)?;
                         return Ok(());
                     }
@@ -468,6 +656,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             HOSTS.with_borrow_mut(|hosts| hosts.insert(view, host));
         } else {
             host.retire();
+            host.retire_windows(m, idler)?;
             DEMANDS.remove(&view);
         }
         result?;
@@ -489,6 +678,35 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
 mod tests {
     use super::*;
     use eu4_harmony_core_world::economy::GameText;
+    #[test]
+    fn building_chooser_is_local_to_the_current_province() {
+        let mut ui = Settings::default();
+        assert!(!ui.building_list);
+        ui.apply(Local::BuildingList(true));
+        ui.apply(Local::BuildingList(true));
+        assert!(ui.building_list);
+        assert!(!ui.preserved_across_selection().building_list);
+        ui.apply(Local::BuildingList(false));
+        assert!(!ui.building_list);
+        ui.apply(Local::BuildingList(true));
+        ui.apply(Local::Buildings);
+        assert!(!ui.building_list);
+    }
+    #[test]
+    fn objectives_and_recruitment_belong_to_one_selection() {
+        let mut ui = Settings::default();
+        assert!(!ui.objectives);
+        ui.apply(Local::Objectives);
+        assert!(ui.objectives);
+        ui.apply(Local::Cultures);
+        ui.apply(Local::Recruit(Recruitment::Navy));
+        assert!(!ui.cultures);
+        assert_eq!(ui.recruit, Some(Recruitment::Navy));
+        let next = ui.preserved_across_selection();
+        assert!(!next.objectives && next.recruit.is_none());
+        ui.apply(Local::Cultures);
+        assert!(ui.cultures && ui.recruit.is_none());
+    }
     #[test]
     fn tabs_preserve_the_province_subwindow_until_close() {
         let mut ui = Settings::default();
@@ -543,4 +761,11 @@ mod tests {
         assert_eq!(ids(ui), [3, 2, 1]);
         assert_eq!(rows[0].tag.0, 3);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recruitment {
+    Army,
+    Navy,
+    Mercenaries,
 }
