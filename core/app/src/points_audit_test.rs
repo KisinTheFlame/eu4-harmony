@@ -957,6 +957,13 @@ fn every_function_the_game_calls_is_guarded() {
                 // and uses non-unwinding `"system"` ABI so `eu4_harmony_bootstrap` in
                 // `.text$zzz` compiles to a tail jump without a trailing EH funclet.
                 || (src.path.ends_with("app/src/lib.rs") && code.starts_with("extern \"system\" fn bootstrap_entry("))
+                // Windows Error Reporting callbacks run out-of-process in WerFault.exe
+                // (never inside eu4.exe); the entry wrapper uses its own `catch_unwind`
+                // and non-unwinding `"system"` ABI so the `.text$zzz` exports stay
+                // funclet-free tail jumps or constant returns.
+                || (src.path.ends_with("app/src/wer_callback.rs")
+                    && (code.starts_with("extern \"system\" fn exception_event_callback_entry(")
+                        || code.starts_with("extern \"system\" fn OutOfProcessExceptionEvent")))
             {
                 continue;
             }
