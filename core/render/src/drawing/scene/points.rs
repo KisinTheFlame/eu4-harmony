@@ -36,7 +36,7 @@ pub(super) const REMOVE_INACTIVE: usize = 0x13290f0;
 pub(super) const APPEND_TERRAIN: usize = 0x13291e0;
 pub(super) const HEIGHT: usize = 0x8905b0;
 pub(super) const CULTURES: usize = 0x7dc140;
-pub(super) const FIND_CULTURE: usize = 0x47dcc0;
+pub(super) const FIND_CULTURE: usize = eu4_harmony_core_native::objects::campaign::functions::FIND_NAMED_ENTRY.rva();
 pub(super) const PORT_NAME: usize = 0x13203d0;
 pub(super) const CULTURAL_NAME: usize = 0x131f9f0;
 pub(super) const BUILDING_NAME: usize = 0x13205e0;
@@ -186,7 +186,6 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
         Point::keep(APPEND_POSITIONED, "40 53 48 83 ec 50 f3 0f 10 94 24 88 00 00 00", "Append positioned graphics"),
         Point::keep(HEIGHT, "4c 8b c1 0f 28 e1 f3 0f 59 61 54 0f 28 ea", "Sample map height"),
         Point::keep(CULTURES, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 47 fb c4 01", "Get graphical cultures"),
-        Point::keep(FIND_CULTURE, "48 89 5c 24 18 48 89 7c 24 20 41 56", "Find western graphical culture"),
         Point::keep(PORT_NAME, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9", "Resolve port name"),
         Point::keep(CULTURAL_NAME, "48 89 5c 24 18 48 89 74 24 20 48 89 4c 24 08", "Resolve cultural name"),
         Point::keep(REFORMATION_NAME, "48 89 5c 24 10 48 89 4c 24 08 57 48 83 ec 30", "Resolve reformation name"),

@@ -7,6 +7,11 @@
 /// Inflation per bank loan, in thousandths.
 pub const LOAN_INFLATION: usize = 0x233e178;
 
+/// Return from results calculation when one unit leaves combat.
+pub const UNIT_TAKEN_OUT: usize = 0x23b304;
+
+pub use super::world::scope as scope_fields;
+
 /// Globals, by RVA.
 pub mod globals {
     pub const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
@@ -119,6 +124,11 @@ pub mod functions {
     /// Military access (country, target tag, include subjects, conditional, tooltip).
     pub const COUNTRY_ACCESS: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x368560);
     pub const COUNTRY_ACCESS_BYTES: &str = "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55";
+    /// Run the named action's events and effects (manager, action, scope).
+    pub const PERFORM_ACTION: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x943d00);
+    pub const PERFORM_ACTION_BYTES: &str = "48 85 d2 0f 84 70 01 00 00 48 89 5c 24 18 48 89 4c 24 08 55";
+    /// Look up a named database entry by `std::string` (`(table, &name) -> ptr`).
+    pub const FIND_NAMED_ENTRY: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x47dcc0);
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
     pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
@@ -172,6 +182,9 @@ pub mod functions {
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
+    /// Finish a building construction, including temporary ones created by effects.
+    pub const FINISH_BUILDING: usize = 0x253810;
+    pub const FINISH_BUILDING_BYTES: &str = "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24";
     /// Autosave entry point (`()`) tail-called by `CInGameIdler::CheckAutoSave`.
     pub const DO_AUTOSAVE: usize = 0x5cbb00;
     pub const DO_AUTOSAVE_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83";
@@ -907,6 +920,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
         Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
+        Point::keep(FIND_NAMED_ENTRY, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b", "find named database entry"),
         Point::keep(
             UNIT_SPLINE_SEGMENT_SEARCH,
             "f3 0f 10 47 30 41 8b de 41 0f 2f 40 10 72 15 8b 57 4c 3b da 7d 0e ff c3 48 8d 0c 9b 41 0f 2f 44 88 10 73 ee",

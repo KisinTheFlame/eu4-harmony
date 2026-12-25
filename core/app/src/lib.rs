@@ -75,6 +75,7 @@ fn wire_all() {
     world::commands::set_before_untracked_post(render::drawing::ready_for_untracked_session_post);
     world::commands::set_perform_action_interceptor(render::drawing::intercept_perform_action);
     world::commands::set_defer_untracked_local_post(render::drawing::defer_untracked_local_post);
+    capabilities::game::diplomacy::on_diplomacy(eu4_harmony_core_script::diplomacy);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);
@@ -215,11 +216,16 @@ fn wire_all() {
                 capabilities::game::map::reset_session();
             }
             Happening::Began(session) => {
+                eu4_harmony_core_script::session_began(session::sessions::last_load_read());
                 render::drawing::note_session_began(session);
                 render::input::session_began();
+                render::drawing::wake_sim_for_safe_point();
             }
             Happening::Ended(session, end) => {
                 native::probes::thread_boundary_disarm_main();
+                if matches!(end, session::sessions::End::Return | session::sessions::End::NewGame) {
+                    eu4_harmony_core_script::reset();
+                }
                 if !base::is_sim_thread() {
                     render::drawing::quiesce_for_transition();
                     let _ = world::on_world_reset();
@@ -233,6 +239,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                eu4_harmony_core_script::transition(true);
                 interface::windows::world_reset();
                 render::drawing::quiesce_for_transition();
                 capabilities::game::clear_lookup_caches();
@@ -243,6 +250,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                eu4_harmony_core_script::transition(session::sessions::loading());
                 interface::windows::world_reset();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
@@ -257,6 +265,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                eu4_harmony_core_script::reset();
                 render::drawing::quiesce_for_transition();
                 capabilities::game::clear_lookup_caches();
                 let _ = world::on_world_reset();
@@ -279,6 +288,9 @@ fn wire_all() {
         // replacement `eu4.exe`, so detach our subclass first and flush final
         // checkpoints before releasing log leases for the new process.
         let _ = render::window_input::detach();
+        let _ = base::telemetry::shutdown(std::time::Duration::from_millis(500));
+        base::report::write();
+        base::report::close();
         base::log::checkpoint_for_shutdown();
         lua::close_logs();
         base::log::close();

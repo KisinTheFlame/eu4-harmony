@@ -1,7 +1,7 @@
 use super::*;
 use eu4_harmony_core_native::containers;
 
-const STATES: usize = 0x24b0;
+const STATES: usize = crate::Country::STATES;
 const TERRITORIES: usize = 0x98a0;
 const STATE_RECORD: usize = 0x10;
 const AREA: usize = 0x10;

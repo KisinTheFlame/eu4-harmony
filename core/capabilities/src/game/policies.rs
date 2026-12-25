@@ -14,9 +14,6 @@ use eu4_harmony_remote::{choices::Choice, policies::Policy};
 use eu4_harmony_core_world::domain::internal::policies::*;
 pub use eu4_harmony_core_world::domain::internal::policies_points as points;
 
-
-
-
 fn category(category: u32) -> &'static str {
     match category {
         1 => "dip",
@@ -28,7 +25,7 @@ fn category(category: u32) -> &'static str {
 /// Whether the player can enable `policy`, and why not, as the game's check
 /// writes it.
 fn choice(m: &Memory, country: Country, policy: usize) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country.addr() + ACTIVE, policy, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country.addr() + Country::ACTIVE_POLICIES, policy, reasons])?))?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
@@ -113,10 +110,10 @@ mod tests {
         let (spy, land) = (Object::new(KEY + 0x20).string(KEY, "spy_act"), Object::new(KEY + 0x20).string(KEY, "land_act"));
         let database = Object::new(POLICIES + 0x10).vector(POLICIES, &[spy.at() as u64, land.at() as u64]);
         image.u64(DATABASE, database.at() as u64);
-        let enabled = Object::new(ACTIVE_POLICY + 8).u64(ACTIVE_POLICY, spy.at() as u64);
-        let country = Object::country(fra, ACTIVE + ACTIVE_LISTS + 3 * ACTIVE_STRIDE)
-            .vector(ACTIVE + ACTIVE_LISTS, &[enabled.at() as u64])
-            .i32(ACTIVE + ACTIVE_LISTS - containers::ARRAY_DATA + containers::ARRAY_COUNT, 1);
+        let enabled = Object::new(Country::POLICY_DEFINITION + 8).u64(Country::POLICY_DEFINITION, spy.at() as u64);
+        let country = Object::country(fra, Country::ACTIVE_POLICIES + Country::POLICY_LISTS + 3 * Country::POLICY_STRIDE)
+            .vector(Country::ACTIVE_POLICIES + Country::POLICY_LISTS, &[enabled.at() as u64])
+            .i32(Country::ACTIVE_POLICIES + Country::POLICY_LISTS - containers::ARRAY_DATA + containers::ARRAY_COUNT, 1);
         let countries = Object::countries(&[&country]);
         let result = disable(buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player)), args::Disable { policy: key.into() });
         drop((spy, land, database, enabled, country, countries, image));

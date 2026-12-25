@@ -179,6 +179,7 @@ mod tests {
         commands::record,
         Caller, Fail, Status,
     };
+    use eu4_harmony_core_native::objects::IdeaGroup;
 
     /// France, of the idea groups `defensive_ideas` and `trade_ideas`, of
     /// two ideas each, the first taken with `bought` of them bought; the
@@ -186,7 +187,7 @@ mod tests {
     /// session.
     fn france(bought: i32, action: impl FnOnce(Session) -> GResult<()>) -> GResult<()> {
         let image = Image::new();
-        let group = |key: &str| Object::new(0x600).string(group::KEY, key).vector(group::IDEAS, &[1, 2]);
+        let group = |key: &str| Object::new(0x600).string(group::KEY, key).vector(IdeaGroup::IDEAS, &[1, 2]);
         let (defensive, trade) = (group("defensive_ideas"), group("trade_ideas"));
         let database = Object::new(GROUPS + 0x10).vector(GROUPS, &[defensive.at() as u64, trade.at() as u64]);
         image.u64(DATABASE, database.at() as u64);

@@ -57,6 +57,16 @@ native_object! {
         sub default_name: NativeString @ 0x48,
         /// Effects of the building, including local building slots.
         sub modifiers: ModifierSet @ 0x70,
+        /// Number of eligible trade goods.
+        manufactory_goods_count: i32 @ 0x75c,
+        /// Exclusion from generic manufactory resolution.
+        not_generic_manufactory: u8 @ 0x77b,
+    }
+}
+
+impl Building {
+    pub fn is_goods_manufactory(self, m: &Memory) -> Result<bool> {
+        Ok(self.manufactory_goods_count(m)? > 0 && self.not_generic_manufactory(m)? == 0)
     }
 }
 
@@ -217,6 +227,8 @@ native_object! {
         end: i32 @ 0x24,
         /// Completion progress (`i32`, fixed-point thousandths from 0 to 1000).
         progress: i32 @ 0x30,
+        /// Province hosting this construction.
+        province: Option<Province> @ 0x38,
         /// Owning country tag (`Tag`).
         country: Tag @ 0x40,
         /// Pointer to what is being constructed (`CBuilding`, `CUnitType`, or great project definition).
@@ -292,6 +304,15 @@ native_object! {
         sub name: NativeString @ 0x30,
         /// Trade node key (`std::string`).
         sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// A country's entry in the trade node's country array.
+    pub struct TradeNodeEntry {
+        country: Tag @ 0x10,
+        /// Current trading policy pointer, or null before assignment.
+        policy: usize @ 0xb0,
     }
 }
 

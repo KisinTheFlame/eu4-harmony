@@ -40,9 +40,9 @@ pub const MOST: usize = 10_000;
 /// The agenda in progress (country `+0x21c8`, null for none): its
 /// definition, the day it expires, its estate, and its own scope, which
 /// keeps the provinces and countries its script picked (`agenda_province`).
-pub const ACTIVE_AGENDA: usize = 0x21c8;
+pub const ACTIVE_AGENDA: usize = Country::ACTIVE_AGENDA;
 pub const ACTIVE_DEFINITION: usize = 0x0;
-pub const ACTIVE_EXPIRES: usize = 0x8;
+pub const ACTIVE_EXPIRES: usize = Country::AGENDA_EXPIRES;
 pub const ACTIVE_ESTATE: usize = 0x10;
 pub const ACTIVE_SCOPE: usize = 0x18;
 /// An agenda's key and its requirements (`task_requirements`), a block of

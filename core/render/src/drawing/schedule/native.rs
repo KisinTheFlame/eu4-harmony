@@ -176,6 +176,7 @@ impl FrameHost for LiveHost<'_> {
         if self.m.u8(idler + IDLER_INPUT_ENABLED).ok()? == 0 {
             return None;
         }
+        coalesce_mouse_motion_events(self.m, idler + InGameIdler::EVENTS);
         #[cfg(feature = "dev")]
         use eu4_harmony_core_native::probes;
         #[cfg(feature = "dev")]
@@ -413,6 +414,7 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         self.executed_before_frame = eu4_harmony_core_world::commands::executed_commands_seq();
         if let Some(orig) = self.orig {
+            coalesce_mouse_motion_events(self.m, idler + InGameIdler::EVENTS);
             restore_panel_lists(self.m);
             if TURN.with(Scheduler::cancelled) {
                 return;

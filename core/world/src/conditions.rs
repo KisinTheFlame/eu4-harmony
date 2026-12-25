@@ -86,15 +86,13 @@ impl<'m> Scope<'m> {
         Ok((from, scope))
     }
 
-    /// A scope of `from`'s own, and a province `ROOT` scope of `province`
-    /// (`tag = ---`) whose `FROM` is `from`, as scripted GUI hosts evaluate
-    /// province-targeted controls (`0x149bd50`, `0x149af80`): bound as
-    /// `let (_from, scope)`, so that the first outlives the second.
+    /// Keep the former controller or acting country alive until its
+    /// province scope has been dropped, as in `with_country_from`.
     pub fn province_with_country_from(m: &'m Memory, province: u32, from: Tag) -> GResult<(Box<Self>, Box<Self>)> {
         let mut from = Self::new(m, from, 0)?;
-        let mut scope = Self::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), province)?;
-        scope.bytes[FROM / 8] = from.address() as u64;
-        Ok((from, scope))
+        let mut root = Self::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), province)?;
+        root.bytes[FROM / 8] = from.address() as u64;
+        Ok((from, root))
     }
 
     pub fn address(&mut self) -> usize {

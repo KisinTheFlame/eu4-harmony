@@ -226,6 +226,7 @@ pub fn needs_sim_safe_point() -> bool {
         || remote::needs_sim_game_safe_point()
         || lua::needs_safe_frame()
         || game::signals::has_changes()
+        || eu4_harmony_core_script::needs_frame()
 }
 
 pub fn sim_game_frame() {
@@ -276,6 +277,7 @@ fn frame(m: eu4_harmony_core_native::memory::Memory) {
         Ok(frame) => {
             eu4_harmony_core_speed::on_game_frame();
             sessions::frame_ran();
+            eu4_harmony_core_script::frame(&m, frame.world());
             if frame.new_session() {
                 eu4_harmony_core_dev::new_session();
                 #[cfg(feature = "dev")]

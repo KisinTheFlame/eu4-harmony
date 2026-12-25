@@ -64,8 +64,10 @@ pub mod scope {
     pub const PROVINCE: usize = 0x28;
     /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
     pub const COUNTRY: usize = 0x2c;
+    pub const TAG: usize = COUNTRY;
     /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
     pub const EXTRA: usize = 0x44;
+    pub const OVERRIDE_TAG: usize = EXTRA;
     /// Nonzero (`u8`) when [`EXTRA`] overrides [`COUNTRY`].
     pub const OVERRIDE_VALID: usize = 0x4b;
     pub const FLAGS: usize = 0x34;

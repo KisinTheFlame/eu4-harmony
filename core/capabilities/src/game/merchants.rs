@@ -12,6 +12,7 @@ use super::{
 #[cfg(test)] use super::trade::{DEFINITION, ENTRIES, ENTRY_SIZE, LINKS, LINK_SIZE, LINK_TO, NAME, STEER_LINK};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::TradeNodeEntry;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -174,7 +175,7 @@ pub fn policies(Session { m, ctx, .. }: Session, key: &str) -> GResult<TradingPo
 }
 
 fn read_policies(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<TradingPolicies> {
-    let following = m.ptr(entry(m, ctx, node)? + POLICY)?;
+    let following = TradeNodeEntry::from_addr(entry(m, ctx, node)?).ok_or_else(|| "missing trade node entry".to_string())?.policy(m)?;
     let mut current = None;
     let mut policies = Vec::new();
     for (policy, key) in all_policies(m)? {
@@ -328,7 +329,7 @@ mod tests {
         let venice = definition("venice", 1).u64(LINKS, link.at() as u64).u64(LINKS + 8, (link.at() + LINK_SIZE) as u64);
         let entry = ven.index() as usize * ENTRY_SIZE;
         let entries = |size| Object::new(entry + ENTRY_SIZE).u8(entry + HAS_MERCHANT, size).i32(entry + STEER_LINK, 0);
-        let (in_venice, in_genoa) = (entries(1).u64(entry + POLICY, policies[0].at() as u64), entries(0));
+        let (in_venice, in_genoa) = (entries(1).u64(entry + TradeNodeEntry::POLICY, policies[0].at() as u64), entries(0));
         let nodes = Object::new(3 * NODE_SIZE);
         for (place, (definition, entries)) in [(1, (&venice, &in_venice)), (2, (&genoa, &in_genoa))] {
             nodes.set(place * NODE_SIZE + DEFINITION, &(definition.at() as u64).to_le_bytes());

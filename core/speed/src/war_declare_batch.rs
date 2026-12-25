@@ -60,6 +60,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::{
+    campaign::functions::{PERFORM_ACTION, PERFORM_ACTION_BYTES},
     diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN,
     map_rva::{DIPLO_MINIMAP_NEXT, MINIMAP_REDRAW},
     DiplomaticAction, World,
@@ -81,7 +82,6 @@ use eu4_harmony_core_native::objects::diplomacy::functions::STABILITY_HIT_CHECK;
 const DISPATCH_CALL_ALLY: usize = 0x4e51e0;
 const ADD_TEMP_MODIFIER: usize = 0x328c70;
 
-const ON_ACTION_EXECUTE: usize = 0x943d00;
 const ON_ACTION_HAS_WORK_VTABLE_OFF: usize = 0x40;
 
 const SCRIPTED_DIPLO_ALLOWED: usize = 0x4ebdb0;
@@ -346,8 +346,8 @@ fn points() -> Vec<Point> {
             &ORIGINAL_ADD_TEMP_MODIFIER,
         ),
         Point::replace(
-            ON_ACTION_EXECUTE,
-            "48 85 d2 0f 84 70 01 00 00 48 89 5c 24 18 48 89 4c 24 08 55",
+            PERFORM_ACTION.rva(),
+            PERFORM_ACTION_BYTES,
             "scoped war batch barrier around non-empty on_action execution",
             on_action_execute as OnActionExecute,
             &ORIGINAL_ON_ACTION_EXECUTE,
