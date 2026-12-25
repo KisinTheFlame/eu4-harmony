@@ -1,6 +1,243 @@
 {
   "releases": [
     {
+      "version": "1.5.0",
+      "languages": {
+        "english": {
+          "summary": "Smoother map panning at high speed, coexistence and in-game switching with other version.dll mods, fewer antivirus false positives, more helpful troubleshooting bundles, faster Harmony Mods, and a fix for cut-off CJK tooltip text.",
+          "highlights": [
+            {
+              "title": "Smoother map panning while time is advancing",
+              "detail": "Eliminated periodic stutters when dragging or panning the map at high speed while keeping clicks, zooming, and tooltips responsive."
+            },
+            {
+              "title": "Coexistence and in-game switching with other version.dll mods",
+              "detail": "Harmony can now share the game folder with another mod that uses version.dll, and you can switch between them from the Advanced settings page without moving files by hand."
+            },
+            {
+              "title": "Fewer antivirus false positives",
+              "detail": "Routine Harmony updates now leave version.dll untouched unless it actually needs a change, reducing Windows Defender and other antivirus false-positive alerts."
+            },
+            {
+              "title": "More helpful troubleshooting bundles",
+              "detail": "Troubleshooting bundles and startup reports now include your PC hardware details and basic CPU, GPU, memory, and disk usage summaries to help diagnose crashes and slowdowns (saved locally only, never uploaded)."
+            },
+            {
+              "title": "Faster Harmony Mods",
+              "detail": "Sped up Harmony Mods so mods built on Harmony respond noticeably faster in game."
+            },
+            {
+              "title": "Harmony fix: garbled or cut-off CJK text in institution tooltips",
+              "detail": "Fixed an issue where certain Chinese, Japanese, or Korean characters in institution spread and other tooltips could cut off the rest of the line and show garbled symbols."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Déplacement de la carte plus fluide à grande vitesse, coexistence et bascule en jeu avec d'autres mods utilisant version.dll, moins de faux positifs antivirus, archives de dépannage plus complètes, Harmony Mods plus rapides et correctif de texte CJK dans les infobulles.",
+          "highlights": [
+            {
+              "title": "Déplacement de la carte plus fluide lorsque le temps défile",
+              "detail": "Suppression des saccades périodiques lors du déplacement de la carte à grande vitesse, tout en gardant les clics, le zoom et les infobulles réactifs."
+            },
+            {
+              "title": "Coexistence et bascule en jeu avec d'autres mods utilisant version.dll",
+              "detail": "Harmony peut désormais partager le dossier du jeu avec un autre mod utilisant version.dll, et vous pouvez passer de l'un à l'autre depuis les paramètres Avancés sans déplacer de fichiers manuellement."
+            },
+            {
+              "title": "Moins de faux positifs antivirus",
+              "detail": "Les mises à jour courantes d'Harmony ne remplacent plus version.dll tant qu'aucun changement n'est nécessaire, réduisant les fausses alertes de Windows Defender et d'autres antivirus."
+            },
+            {
+              "title": "Archives de dépannage plus complètes",
+              "detail": "Les archives de dépannage et rapports de démarrage incluent désormais la configuration de votre PC ainsi qu'un résumé d'utilisation CPU, GPU, mémoire et disque pour faciliter l'analyse des plantages et ralentissements (enregistrés uniquement en local, jamais envoyés)."
+            },
+            {
+              "title": "Harmony Mods plus rapides",
+              "detail": "Accélération des Harmony Mods pour une réponse nettement plus rapide en jeu."
+            },
+            {
+              "title": "Correctif Harmony : texte CJK coupé ou corrompu dans les infobulles d'institutions",
+              "detail": "Correction d'un problème où certains caractères chinois, japonais ou coréens dans les infobulles de propagation des institutions pouvaient couper la fin de la ligne et afficher des symboles erronés."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Flüssigeres Kartenverschieben bei hoher Geschwindigkeit, Koexistenz und Umschalten im Spiel mit anderen version.dll-Mods, weniger Antivirus-Fehlalarme, hilfreichere Fehlerdiagnosepakete, schnellere Harmony-Mods und eine Korrektur für abgeschnittene CJK-Tooltips.",
+          "highlights": [
+            {
+              "title": "Flüssigeres Kartenverschieben bei laufender Zeit",
+              "detail": "Periodische Ruckler beim Ziehen oder Verschieben der Karte auf hoher Geschwindigkeit wurden beseitigt, während Klicks, Zoomen und Tooltips reaktionsschnell bleiben."
+            },
+            {
+              "title": "Koexistenz und Umschalten im Spiel mit anderen version.dll-Mods",
+              "detail": "Harmony kann sich den Spielordner nun mit einer weiteren Mod teilen, die version.dll nutzt, und du kannst direkt in den erweiterten Einstellungen zwischen beiden umschalten, ohne Dateien manuell zu verschieben."
+            },
+            {
+              "title": "Weniger Antivirus-Fehlalarme",
+              "detail": "Reguläre Harmony-Updates lassen version.dll künftig unverändert, solange dort keine Änderung nötig ist, was Fehlalarme von Windows Defender und anderen Antivirusprogrammen verringert."
+            },
+            {
+              "title": "Hilfreichere Fehlerdiagnosepakete",
+              "detail": "Fehlerdiagnosepakete und Startberichte enthalten nun deine PC-Hardwareangaben sowie eine grundlegende Übersicht der CPU-, GPU-, Speicher- und Datenträgerauslastung zur leichteren Ursachensuche bei Abstürzen und Rucklern (nur lokal gespeichert, niemals hochgeladen)."
+            },
+            {
+              "title": "Schnellere Harmony-Mods",
+              "detail": "Harmony-Mods wurden beschleunigt, sodass auf Harmony aufbauende Mods im Spiel spürbar schneller reagieren."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: abgeschnittener oder fehlerhafter CJK-Text in Institutions-Tooltips",
+              "detail": "Ein Problem wurde behoben, bei dem bestimmte chinesische, japanische oder koreanische Zeichen in Tooltips zur Institutionsverbreitung den Rest der Zeile abschneiden und fehlerhafte Zeichen anzeigen konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Desplazamiento del mapa más fluido a alta velocidad, convivencia y cambio en el juego con otros mods que usan version.dll, menos falsos positivos de antivirus, paquetes de diagnóstico más útiles, Harmony Mods más rápidos y corrección de texto CJK cortado en descripciones.",
+          "highlights": [
+            {
+              "title": "Desplazamiento del mapa más fluido con el tiempo en marcha",
+              "detail": "Se eliminaron los tirones periódicos al arrastrar o mover el mapa a alta velocidad, manteniendo los clics, el zoom y las descripciones ágiles."
+            },
+            {
+              "title": "Convivencia y cambio en el juego con otros mods que usan version.dll",
+              "detail": "Harmony ahora puede compartir la carpeta del juego con otro mod que utilice version.dll, y puedes alternar entre ambos desde los ajustes Avanzados sin mover archivos manualmente."
+            },
+            {
+              "title": "Menos falsos positivos de antivirus",
+              "detail": "Las actualizaciones habituales de Harmony ya no reemplazan version.dll a menos que necesite cambios reales, reduciendo las alertas falsas de Windows Defender y otros antivirus."
+            },
+            {
+              "title": "Paquetes de diagnóstico más útiles",
+              "detail": "Los paquetes de diagnóstico e informes de inicio incluyen ahora la configuración de tu PC y un resumen básico del uso de CPU, GPU, memoria y disco para ayudar a localizar cierres y ralentizaciones (guardados solo en local, nunca se suben)."
+            },
+            {
+              "title": "Harmony Mods más rápidos",
+              "detail": "Se aceleró el funcionamiento de los Harmony Mods para que respondan con mayor rapidez durante la partida."
+            },
+            {
+              "title": "Corrección de Harmony: texto CJK cortado o corrupto en descripciones de instituciones",
+              "detail": "Se corrigió un problema por el que ciertos caracteres chinos, japoneses o coreanos en las descripciones de propagación de instituciones podían cortar el resto de la línea y mostrar símbolos erróneos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "高速推进时拖动地图更流畅，支持与其他使用 version.dll 的模组共存并一键切换，进一步减少杀毒软件误报，排错包信息更完整，和鸣扩展运行更流畅，并修复思潮传播等提示文字出现截断或乱码的问题。",
+          "highlights": [
+            {
+              "title": "高速推进时拖动地图更流畅",
+              "detail": "消除了游戏加速运行时拖动或平移地图的周期性顿挫，同时保持点击、缩放和悬停提示的跟手响应。"
+            },
+            {
+              "title": "支持与其他使用 version.dll 的模组共存并一键切换",
+              "detail": "现在和鸣可以与游戏目录里其他同样使用 version.dll 的模组共存，直接在「高级」设置页就能切换，无需手动挪动文件。"
+            },
+            {
+              "title": "进一步减少杀毒软件误报",
+              "detail": "常规版本更新不再反复替换游戏目录中的 version.dll，大幅减少 Windows Defender 等杀毒软件的误报提示。"
+            },
+            {
+              "title": "排错包信息更完整",
+              "detail": "生成的排错包和启动报告现会附带电脑配置以及运行时的 CPU、显卡、内存和磁盘占用情况，方便定位闪退和卡顿原因（仅保存在本地，绝不联网上传）。"
+            },
+            {
+              "title": "和鸣扩展运行更流畅",
+              "detail": "降低了和鸣扩展运行时的性能开销，使用和鸣扩展时响应更快。"
+            },
+            {
+              "title": "和鸣修复：思潮传播等提示文字出现截断或乱码",
+              "detail": "修复了一个问题，曾导致思潮传播等提示框中的部分中日韩文字（如「口」「圣」「士」）后半行丢失并显示为乱码。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "高速推進時拖曳地圖更流暢，支援與其他使用 version.dll 的模組共存並一鍵切換，進一步減少防毒軟體誤報，排錯包資訊更完整，和鳴擴充執行更流暢，並修復思潮傳播等提示文字出現截斷或亂碼的問題。",
+          "highlights": [
+            {
+              "title": "高速推進時拖曳地圖更流暢",
+              "detail": "消除了遊戲加速執行時拖曳或平移地圖的週期性頓挫，同時保持點擊、縮放與懸停提示的跟手回應。"
+            },
+            {
+              "title": "支援與其他使用 version.dll 的模組共存並一鍵切換",
+              "detail": "現在和鳴可以與遊戲目錄裡其他同樣使用 version.dll 的模組共存，直接在「進階」設定頁就能切換，無需手動搬移檔案。"
+            },
+            {
+              "title": "進一步減少防毒軟體誤報",
+              "detail": "常規版本更新不再反覆替換遊戲目錄中的 version.dll，大幅減少 Windows Defender 等防毒軟體的誤報提示。"
+            },
+            {
+              "title": "排錯包資訊更完整",
+              "detail": "產生的排錯包與啟動報告現會附帶電腦配備以及執行時的 CPU、顯示卡、記憶體與磁碟使用情況，方便定位閃退與卡頓原因（僅保存在本機，絕不連網上傳）。"
+            },
+            {
+              "title": "和鳴擴充執行更流暢",
+              "detail": "降低了和鳴擴充執行時的效能開銷，使用和鳴擴充時回應更快。"
+            },
+            {
+              "title": "和鳴修復：思潮傳播等提示文字出現截斷或亂碼",
+              "detail": "修復了一個問題，曾導致思潮傳播等提示框中的部分中日韓文字（如「口」「聖」「士」）後半行遺失並顯示為亂碼。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "高速進行中のマップ移動をより滑らかにし、他の version.dll を使う Mod との共存・ゲーム内切替に対応、ウイルス対策ソフトの誤検知低減、トラブルシューティング情報の充実、Harmony Mod の高速化、制度ツールチップの文字化け修正を行いました。",
+          "highlights": [
+            {
+              "title": "時間進行中のマップ移動をより滑らかに",
+              "detail": "高速進行中にマップをドラッグ・移動した際の周期的な引っかかりを解消し、クリックやズーム、ツールチップの応答性を維持しました。"
+            },
+            {
+              "title": "他の version.dll を使う Mod との共存・ゲーム内切替",
+              "detail": "version.dll を使う別の Mod と同じゲームフォルダ内で共存できるようになり、手動でファイルを動かさずに「詳細」設定画面から切り替えられます。"
+            },
+            {
+              "title": "ウイルス対策ソフトの誤検知をさらに低減",
+              "detail": "通常の更新では必要がない限り version.dll を書き換えなくなり、Windows Defender などの誤検知を減らしました。"
+            },
+            {
+              "title": "トラブルシューティング情報をより詳しく",
+              "detail": "トラブルシューティング ZIP と起動レポートに PC の構成や CPU・GPU・メモリ・ディスクの使用状況サマリーを含め、クラッシュや処理落ちの原因を調べやすくしました（ローカル保存のみで外部には送信されません）。"
+            },
+            {
+              "title": "Harmony Mod の動作をより軽快に",
+              "detail": "Harmony Mod の処理負荷を減らし、ゲーム内での応答をより速くしました。"
+            },
+            {
+              "title": "Harmony 修正：制度ツールチップで日中韓文字が途切れる・文字化けする問題",
+              "detail": "制度伝播などのツールチップで特定の日中韓文字があると、行の後半が途切れて文字化けが表示されていた問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "고속 진행 중 지도 이동을 더 부드럽게 개선하고, version.dll을 사용하는 다른 모드와의 공존 및 게임 내 전환, 백신 오탐 감소, 더욱 유용한 문제 해결 번들, Harmony 모드 속도 향상, 시대관 툴팁의 한중일 문자 잘림·깨짐 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "시간 진행 중 더 부드러워진 지도 이동",
+              "detail": "고속 진행 중 지도를 드래그하거나 이동할 때 생기던 주기적인 끊김을 없애면서 클릭, 확대/축소, 툴팁 반응성을 유지했습니다."
+            },
+            {
+              "title": "version.dll을 사용하는 다른 모드와 공존 및 게임 내 전환",
+              "detail": "version.dll을 사용하는 다른 모드와 게임 폴더를 함께 쓸 수 있으며, 파일을 직접 옮기지 않고 고급 설정 화면에서 바로 전환할 수 있습니다."
+            },
+            {
+              "title": "백신 오탐 추가 감소",
+              "detail": "일반 업데이트에서는 꼭 필요한 경우가 아니면 version.dll을 교체하지 않아 Windows Defender 등 백신 프로그램의 오탐을 줄였습니다."
+            },
+            {
+              "title": "더 유용해진 문제 해결 번들",
+              "detail": "문제 해결 번들과 시작 보고서에 PC 사양과 기본적인 CPU·GPU·메모리·디스크 사용량 요약이 포함되어 충돌과 속도 저하 원인을 파악하기 쉬워졌습니다(로컬에만 저장되며 외부로 전송되지 않습니다)."
+            },
+            {
+              "title": "더 빨라진 Harmony 모드",
+              "detail": "Harmony 모드의 실행 부담을 줄여 게임 내 반응 속도를 눈에 띄게 높였습니다."
+            },
+            {
+              "title": "Harmony 수정: 시대관 툴팁의 한중일 문자 잘림 및 깨짐",
+              "detail": "시대관 전파 등 툴팁에서 일부 한중일 문자가 있으면 뒷부분이 잘리고 깨진 기호가 표시되던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.4.2",
       "languages": {
         "english": {

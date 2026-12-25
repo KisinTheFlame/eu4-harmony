@@ -2,6 +2,26 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.5.0
+
+**New features & improvements**
+
+- **Smoother map panning while time is advancing**: Eliminated periodic stutters when dragging or panning the map at high speed while keeping clicks, zooming, and tooltips responsive.
+- **Coexistence and in-game switching with other `version.dll` mods**: Harmony can now share the game folder with another mod that uses `version.dll`, and you can switch between them from the Advanced settings page without moving files by hand.
+- **Fewer antivirus false positives**: Routine Harmony updates now leave `version.dll` untouched unless it actually needs a change, reducing Windows Defender and other antivirus false-positive alerts.
+- **More helpful troubleshooting bundles**: Troubleshooting bundles and startup reports now include your PC hardware details and basic CPU, GPU, memory, and disk usage summaries to help diagnose crashes and slowdowns (saved locally only, never uploaded).
+- **Faster Harmony Mods**: Sped up Harmony Mods so mods built on Harmony respond noticeably faster in game.
+
+**Harmony fixes**
+
+- **Garbled or cut-off CJK text in institution tooltips**: Fixed an issue where certain Chinese, Japanese, or Korean characters in institution spread and other tooltips could cut off the rest of the line and show garbled symbols.
+
+**For mod authors**
+
+- **Backward-compatible API 0.4 and expanded army & monument capabilities**: Minor API versions are now backward compatible across `0.x`. Updated army state fields and order checks for API `0.4` (including exiled and sieging status), added `army.travel_time` to estimate land army march duration without issuing a move order, added acting-country overrides for scoped queries, and added world-wide monument queries (`monument.all`) along with monument upgrade duration and boost days.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` updates automatically only when needed). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.4.2.
+
 ## 1.4.2
 
 **New features & improvements**
