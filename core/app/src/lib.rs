@@ -34,7 +34,6 @@ mod speed_registry;
 mod startup;
 mod startup_failure;
 mod this_build;
-mod wer_callback;
 
 use eu4_harmony_core_base::{self as base, heap, icu, lang, log, notice, paths, report, settings};
 use eu4_harmony_core_capabilities as capabilities;
