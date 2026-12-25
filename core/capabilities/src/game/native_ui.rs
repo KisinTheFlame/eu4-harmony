@@ -82,8 +82,25 @@ fn element_name(m: &Memory, elem: GuiElement) -> Result<Option<String>> {
     NativeString::from_addr(get.call(m, [elem.addr()])?).map(|s| s.read(m).map(|bytes| encode_game_text(&bytes))).transpose()
 }
 
-fn settled() -> bool {
-    crate::hooks().is_none_or(|h| (h.interface_settled)())
+fn camera_settled(m: &Memory, idler: InGameIdler) -> bool {
+    use eu4_harmony_core_native::objects::Camera;
+    let Ok(Some(cam)) = idler.camera(m) else { return true };
+    if cam.is_class(m, Camera::CLASS) != Ok(true) {
+        return true;
+    }
+    if cam.moving(m) != Ok(false) {
+        return false;
+    }
+    let Ok(snap) = cam.snapshot(m) else { return true };
+    if snap.locked {
+        return true;
+    }
+    let sq = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>();
+    sq(snap.goal_position, snap.position) <= 0.02 && sq(snap.goal_look_at, snap.look_at) <= 0.02
+}
+
+fn settled(m: &Memory, idler: InGameIdler) -> bool {
+    crate::hooks().is_none_or(|h| (h.interface_settled)()) && camera_settled(m, idler)
 }
 
 fn tree(_: Caller, args: args::Tree) -> GResult<NativeUiTree> {
@@ -96,7 +113,7 @@ fn tooltip(_: Caller) -> GResult<NativeTooltipSnapshot> {
 
 fn inspect_tooltip(m: &Memory) -> GResult<NativeTooltipSnapshot> {
     let idler = active_idler(m)?;
-    let settled = settled();
+    let settled = settled(m, idler);
     let addr = idler.tooltips(m)?;
     let owner = match TooltipOwner::from_addr(addr) {
         Some(owner) if owner.is_class(m, classes::TOOLTIP_OWNER)? => owner,

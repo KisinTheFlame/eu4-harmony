@@ -195,6 +195,7 @@
 "0x99df0" = { kind = "leaf", name = "platform achievement name", notes = ["game/countries/achievements.md"] }
 "0x9a1f0" = { kind = "function", name = "governing capacity share", notes = ["game/countries/countries.md"] }
 "0x9a205" = { kind = "code", notes = ["game/countries/countries.md"] }
+"0x9a520" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
 "0x9a670" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x9a920" = { kind = "leaf", notes = ["game/countries/names.md", "game/interface/window-activation.md", "game/provinces/religion.md"] }
 "0x9aa80" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/gui-world-reads.md", "game/provinces/provinces.md", "game/provinces/trade.md"] }
@@ -6972,10 +6973,15 @@
 "0x1279d90" = { kind = "function", notes = ["game/countries/names.md"] }
 "0x127a550" = { kind = "function", notes = ["game/countries/names.md"] }
 "0x1289ad8" = { kind = "code", name = "offer window checks condottieri acceptance", notes = ["game/day/simulation-interface.md"] }
-"0x128c690" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x128c690" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x128c770" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128cce0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128cd30" = { kind = "function", name = "outliner update", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md"] }
+"0x128d18a" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x128d1da" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x128dfae" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x128fac4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x128faf1" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x128feb4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x129009f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12900cf" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6984,6 +6990,7 @@
 "0x12905f0" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/main-menu.md"] }
 "0x1290640" = { kind = "code", name = "outliner entries deleted", notes = ["game/interface/main-menu.md"] }
 "0x1290aa0" = { kind = "function", name = "relink outliner headers and rows", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
+"0x1290ce0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1290e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12914b4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12915b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7016,11 +7023,18 @@
 "0x1298824" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1298b80" = { kind = "function", name = "outliner category re-insert", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1298dc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1298fc0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1299820" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x129d390" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x12ad8f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x12b1580" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x12b30c0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12b3710" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x12b3ba0" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12b3bb0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x12b5870" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12b5f20" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12ba610" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12bf3a0" = { kind = "function", name = "bind scripted buttons in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12bf6c0" = { kind = "function", name = "scripted button click in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
 "0x12bfa40" = { kind = "function", name = "scripted tooltip lookup in parliament_window", notes = ["game/scripts/scripted-gui.md"] }
@@ -10432,10 +10446,11 @@
 "0x1d6ac00" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1d6bad0" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d6d138" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
-"0x1d70db8" = { kind = "data", notes = ["game/interface/main-menu.md"] }
+"0x1d70db8" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x1d71000" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d71a40" = { kind = "data", notes = ["game/interface/main-menu.md"] }
-"0x1d72020" = { kind = "data", notes = ["game/interface/main-menu.md"] }
+"0x1d72020" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
+"0x1d72168" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1d748c8" = { kind = "data", notes = ["game/interface/canal-rendering.md", "game/interface/map-drawing-reads.md"] }
 "0x1d74910" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1d74958" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }

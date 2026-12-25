@@ -259,11 +259,30 @@ impl Walk<'_> {
     }
 }
 
+fn scene_root_ranks(m: &Memory, scene: Option<GuiScene>) -> Result<BTreeMap<usize, usize>> {
+    let mut ranks = BTreeMap::new();
+    let Some(scene) = scene else { return Ok(ranks) };
+    let mut seen = BTreeSet::new();
+    for parent in [scene.root_addr(), scene.addr() + GuiScene::SECOND_ROOT] {
+        let mut child = m.ptr(parent + GuiScene::FIRST_CHILD)?;
+        while child != 0 && seen.len() < MAX_REGISTERED && seen.insert(child) {
+            if m.ptr(child + GuiScene::PARENT)? == parent {
+                let rank = ranks.len();
+                ranks.entry(child).or_insert(rank);
+            }
+            child = m.ptr(child + GuiScene::NEXT_SIBLING)?;
+        }
+    }
+    Ok(ranks)
+}
+
 pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::Tree) -> GResult<NativeUiTree> {
     let idler = active_idler(m)?;
     let open_only = open_only.unwrap_or(true);
     let manager = GuiManager::current(m)?;
-    let scene_root = manager.map(|mgr| mgr.scene(m)).transpose()?.flatten().map(GuiScene::root_addr);
+    let scene = manager.map(|mgr| mgr.scene(m)).transpose()?.flatten();
+    let scene_root = scene.map(GuiScene::root_addr);
+    let scene_ranks = scene_root_ranks(m, scene)?;
     let mut idler_roots = BTreeSet::new();
     let mut live = Vec::new();
     let mut seen = BTreeSet::new();
@@ -326,6 +345,7 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             nested.push(win);
         }
     }
+    roots.sort_by_key(|win| win.node(m).ok().and_then(|node| scene_ranks.get(&node).copied()).unwrap_or(usize::MAX));
     let screen = Screen::read(m, manager)?;
     let client_size = screen.and_then(Screen::client_size);
     let mut walk = Walk { m, screen, open_only, pending, visited: BTreeSet::new(), windows: Vec::new() };
@@ -334,5 +354,5 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             walk.visit(win, data.name.clone(), "root", 0)?;
         }
     }
-    Ok(NativeUiTree { settled: settled(), client_size, windows: walk.windows })
+    Ok(NativeUiTree { settled: settled(m, idler), client_size, windows: walk.windows })
 }

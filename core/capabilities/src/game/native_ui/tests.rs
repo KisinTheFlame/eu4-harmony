@@ -347,3 +347,36 @@ fn derived_dialog_windows_expose_their_extra_button_map() {
     assert_eq!(tree.windows[0].name, "DefaultDialog");
     assert_eq!(tree.windows[0].controls[0].name, "DeclineButton");
 }
+
+#[test]
+fn top_level_roots_follow_scene_sibling_order_and_wait_for_camera_glides() {
+    use eu4_harmony_core_native::objects::Camera;
+    let image = image();
+    let m = image.memory();
+    let scene = scene();
+    let root_node = scene.at() + GuiScene::ROOT;
+    let back_node = Object::new(0x120).u64(GuiScene::PARENT, root_node as u64);
+    let front_node = Object::new(0x120).u64(GuiScene::PARENT, root_node as u64);
+    scene.set(GuiScene::ROOT + GuiScene::FIRST_CHILD, &back_node.at().to_le_bytes());
+    back_node.set(GuiScene::NEXT_SIBLING, &front_node.at().to_le_bytes());
+    let front = window_object(m, "unit_mapicon").i32(GuiWindow::POSITION, 10).u64(GuiWindow::NODE, front_node.at() as u64);
+    let back = window_object(m, "unit_mapicon").i32(GuiWindow::POSITION, 20).u64(GuiWindow::NODE, back_node.at() as u64);
+    let mgr = Object::new(0x220)
+        .points_to(GuiManager::SCENE, scene)
+        .vector(GuiManager::REGISTERED_WIDGETS, &[&front, &back].map(|w| (w.at() + GuiWindow::GUI) as u64));
+    let camera = Object::new(0x780).u64(0, m.at(Camera::CLASS) as u64).u32(Camera::GOAL_POSITION, 5f32.to_bits());
+    let idler = Object::new(0x1300).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64).u64(InGameIdler::CAMERA, camera.at() as u64);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
+
+    let gliding = inspect_tree(m, tree_args()).unwrap();
+    assert!(!gliding.settled);
+    assert_eq!(gliding.windows.iter().map(|w| w.position.x).collect::<Vec<_>>(), [20, 10]);
+
+    camera.set(Camera::POSITION, &5f32.to_le_bytes());
+    camera.set(Camera::MOVING, &[1]);
+    assert!(!inspect_tree(m, tree_args()).unwrap().settled);
+
+    camera.set(Camera::MOVING, &[0]);
+    assert!(inspect_tree(m, tree_args()).unwrap().settled);
+}

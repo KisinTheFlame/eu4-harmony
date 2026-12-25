@@ -1667,6 +1667,7 @@ pub fn interface_settled() -> bool {
         return true;
     }
     !panels::GuiInputs::has_pending()
+        && !has_pending_camera_orders()
         && !WORLD_EXECUTOR.has_pending_ordered_or_deferred_session()
         && !WORLD_EXECUTOR.needs_capture()
         && !WORLD_EXECUTOR.sim_active()

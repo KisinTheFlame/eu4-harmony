@@ -19,7 +19,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x11c48f0, "40 57 48 83 ec 20 48 8b f9", "Refresh the secondary construction window", &SECONDARY),
         Point::replace_hook(0x11c5180, "48 89 5c 24 08 48 89 74 24 10", "Rebuild construction choices", &REBUILD),
         Point::replace_hook(0x11c4ad0, "48 89 5c 24 10 48 89 74 24 18", "Update construction window", &UPDATE),
-        Point::mid_hook(0x12368a3, "48 8b 88 00 1e 00 00", "Skip the mercenary map mode reset on ordered input", &MERCENARY_MAP).uses(&[World::MAP_MANAGER]),
+        Point::mid_hook(0x123689c, "48 8b 05 d5 95 10 01", "Skip the mercenary map mode reset on ordered input", &MERCENARY_MAP)
+            .uses(&[eu4_harmony_core_native::objects::campaign::globals::WORLD]),
+        Point::keep(0x12368a3, "48 8b 88 00 1e 00 00", "Load the map manager before resetting the mercenary map mode").uses(&[World::MAP_MANAGER]),
         Point::keep(0x12368c3, "48 8b 5c 24 50 48 8b 74 24 58 48 83 c4 40 5f", "Restore registers after hiding the mercenary list"),
         Point::keep(0x12368d2, "c3", "Return after hiding the mercenary list"),
         Point::keep(0x13289c8, "41 8b 55 20", "Map icon province number").uses(&[0x20]),
@@ -69,9 +71,10 @@ replace_hook! {UPDATE(_ctx)=>{
 }}
 // The GUI derives temporary construction highlights. Take the native
 // no-change branch through the full epilogue after the list has closed.
-mid_hook! {MERCENARY_MAP(ctx)->Native=0x12368aa,Done=0x12368c3=>{
+mid_hook! {MERCENARY_MAP(ctx)->Native=0x12368a3,Done=0x12368c3=>{
     if panels::uses_ordered_inputs(){return Exit::Done}
-    ctx.rcx=hooked_memory().ptr(ctx.rax+World::MAP_MANAGER).unwrap_or_default();
+    let m=hooked_memory();
+    ctx.rax=m.ptr(m.at(eu4_harmony_core_native::objects::campaign::globals::WORLD)).unwrap_or_default();
     Exit::Native
 }}
 replace_hook! {REFRESH(ctx)=>{

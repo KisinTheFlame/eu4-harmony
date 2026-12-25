@@ -437,7 +437,7 @@ pub(in crate::drawing) fn owns_button(hit: usize) -> bool {
 /// pass. A retired or hidden binding cannot fall back to its control name.
 pub(super) fn projected_hover(m: &Memory, hit: usize) -> Result<panels::SnapshotHover> {
     use panels::SnapshotHover;
-    if !panels::owns_passthrough_button(panels::DisplayedObjectId::from_addr(hit)) {
+    if !owns_button(hit) && !panels::outliner::owns_button(hit) {
         return Ok(SnapshotHover::Unmanaged);
     }
     let idler = panels::gui_idler_addr();

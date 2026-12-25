@@ -83,10 +83,13 @@ struct History {
 impl History {
     fn next(root: PublicationRoot, enabled: Vec<OutlinerCategory>, relink: bool) -> Self {
         HISTORY.with_borrow(|history| {
-            let old = history.as_ref().filter(|h| h.root.session == root.session && h.root.incarnation == root.incarnation);
+            let old = history.as_ref().filter(|h| h.root.incarnation == root.incarnation);
             let (headers, estates) = match old {
                 _ if relink => (enabled, Vec::new()),
-                Some(h) => (display_order(&enabled, h.headers.clone(), h.root.viewer != root.viewer), h.estates.clone()),
+                Some(h) => {
+                    let estates = if enabled.contains(&OutlinerCategory::Estates) { h.estates.clone() } else { Vec::new() };
+                    (display_order(&enabled, h.headers.clone(), h.root.viewer != root.viewer), estates)
+                }
                 None => (display_order(&enabled, Vec::new(), false), Vec::new()),
             };
             Self { root, headers, estates }
@@ -626,9 +629,13 @@ mod tests {
         let aztec = [DiplomacyConstructions, MerchantConstructions, Armies, Estates];
         assert_eq!(project(player(2), &aztec), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
         detach();
-        for new_world in [PublicationRoot { session: root.session.next(), ..root }, PublicationRoot { incarnation: root.incarnation.next(), ..root }] {
-            assert_eq!(History::next(new_world, england.to_vec(), false).headers, england);
-        }
+        let same_world_tag_switch = PublicationRoot { session: root.session.next(), viewer: player(1), ..root };
+        assert_eq!(
+            History::next(same_world_tag_switch, england.to_vec(), false).headers,
+            [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies]
+        );
+        let new_world = PublicationRoot { session: root.session.next(), incarnation: root.incarnation.next(), ..root };
+        assert_eq!(History::next(new_world, england.to_vec(), false).headers, england);
         reset();
         assert!(HISTORY.with_borrow(Option::is_none));
         let observer = Viewer::Observe { session_sender: Tag::NONE, country_in_view: None };
@@ -769,6 +776,49 @@ mod tests {
         retain_estates(&[estate(1), estate(2)], &mut wanted);
         assert_eq!(wanted[0].identity, estate(1));
         assert_eq!(wanted[0].position, 1);
+    }
+
+    #[test]
+    fn switching_country_sessions_within_one_world_retains_only_estates() {
+        use crate::drawing::{
+            panels::{SessionId, Viewer},
+            publication::{Revision, ViewerSerial, WorldIncarnation},
+        };
+        use eu4_harmony_core_native::objects::campaign::Tag;
+        use OutlinerCategory::*;
+        reset();
+        let root = |session, world, tag| PublicationRoot {
+            session: SessionId::new(session).unwrap(),
+            incarnation: WorldIncarnation::new(world),
+            viewer: Viewer::Player(Tag(tag)),
+            viewer_serial: ViewerSerial::new(session),
+            revision: Revision::new(1),
+        };
+        let estate = |id| Identity::Item(OutlinerRowKey { category: Estates, target: Target::Estate(id) });
+        let mut first = History::next(root(2, 5, 1), vec![Estates, Armies, Navies], false);
+        assert_eq!(first.headers, vec![Estates, Armies, Navies]);
+        first.estates = vec![estate(2), estate(1), estate(0)];
+        HISTORY.set(Some(first));
+
+        let switched = History::next(root(3, 5, 2), vec![Armies, DiplomacyConstructions, Estates], false);
+        assert_eq!(switched.headers, vec![Estates, Armies, DiplomacyConstructions]);
+        assert_eq!(switched.estates, vec![estate(2), estate(1), estate(0)]);
+        HISTORY.set(Some(switched));
+
+        let observed =
+            History::next(PublicationRoot { viewer: Viewer::Observe { session_sender: Tag::NONE, country_in_view: None }, ..root(4, 5, 0) }, Vec::new(), false);
+        assert!(observed.headers.is_empty());
+        assert!(observed.estates.is_empty());
+        HISTORY.set(Some(observed));
+
+        let after_observe = History::next(root(5, 5, 3), vec![Armies, Estates], false);
+        assert_eq!(after_observe.headers, vec![Armies, Estates]);
+        assert!(after_observe.estates.is_empty());
+        HISTORY.set(Some(after_observe));
+
+        let fresh = History::next(root(6, 6, 3), vec![Armies, Estates], false);
+        assert_eq!(fresh.headers, vec![Armies, Estates]);
+        reset();
     }
 
     #[test]

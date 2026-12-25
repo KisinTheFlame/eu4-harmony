@@ -166,8 +166,14 @@ native_object! {
 }
 
 impl GuiScene {
+    /// Offset of the next sibling pointer on each scene node.
+    pub const NEXT_SIBLING: usize = 0xf8;
+    /// Offset of the first child pointer on each scene node.
+    pub const FIRST_CHILD: usize = 0x100;
     /// Offset of the parent pointer on each child node.
     pub const PARENT: usize = 0x110;
+    /// Offset of the embedded second scene root on [`GuiScene`].
+    pub const SECOND_ROOT: usize = 0x2b0;
     /// Start of the first GUI scene's prepared draw/hit/owner list rebuild in
     /// `0x14dd010`, immediately after `functions::SETUP_RENDER_STATE`.
     pub const FIRST_SCENE_WALK_START: usize = 0x14dd051;
@@ -1281,6 +1287,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CREATE_WINDOW, "48 89 5c 24 10 57 48 83 ec 40 48 8b f9 48 8b da 48 81 c1 c8 00 00 00", "building a window"),
         Point::keep(0x14e9099usize, "48 8b 97 c0 00 00 00", "window scene").uses(&[GuiManager::SCENE]),
         Point::keep(0x14e90b2usize, "4c 8b 8a 90 04 00 00", "scene size").uses(&[GuiScene::SIZE]),
+        Point::keep(0x154e4dausize, "48 8d 93 b0 02 00 00", "second GUI scene root").uses(&[GuiScene::SECOND_ROOT]),
         // Show/hide entry bytes are owned by window_ordering's observers.
         Point::keep(SET_POSITION, "48 83 ec 28 4c 8b 99 30 0a 00 00 4c 8b c2 48 89 91 98 05 00 00", "window position").uses(&[GuiWindow::POSITION]),
         Point::keep(FIND_LIST_BOX, "48 83 ec 28 48 83 7a 18 10 48 8b 01", "window list box by name"),

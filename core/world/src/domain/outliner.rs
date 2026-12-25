@@ -370,12 +370,13 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
     for p in owned(m, c, map)? {
         cap.constructions(m, p, actor, ProvinceList::Owned, ctx.date)?;
     }
+    let mut units = Vec::new();
     for unit in c.units().read(m, MAX_ITEMS)? {
         let Some(id) = movement::identity(m, unit)? else {
             continue;
         };
         let army = id.kind == MapUnitKind::Army;
-        cap.unit(m, unit, id)?;
+        units.push((unit, id));
         if let Some(battle) = unit.battle(m)? {
             cap.combat(m, battle, actor, army)?;
         }
@@ -384,6 +385,13 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
                 cap.place(m, p, Sieges)?;
             }
         }
+    }
+    // 0x128cd30 collects units through 0x1290ce0 in descending address order
+    // before pushing new rows, which 0x1299820's right-first tie break reverses
+    // to ascending address order when two units share the same sort strength.
+    units.sort_by_key(|(unit, _)| std::cmp::Reverse(unit.addr()));
+    for (unit, id) in units {
+        cap.unit(m, unit, id)?;
     }
     cap.assignments(m, ctx, c)?;
     cap.annexations(m, c)?;
@@ -574,6 +582,7 @@ pub(super) fn points() -> Vec<Point> {
         ESTATE_NAME.point(),
         ESTATE_VALUES.point(),
         Point::keep(0x1299820, "48 89 4c 24 08 57 41 55 41 56 41 57", "Outliner row comparison"),
+        Point::keep(0x1290ce0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56", "Outliner unit pointer collection"),
         Point::keep(0x12950b6, "48 8b 9b 10 01 00 00", "Traveling colonist assignments").uses(&[0x110]),
         Point::keep(0x12950d3, "4c 8b 40 38", "Colonist destination").uses(&[0x38]),
         Point::keep(0x128c583, "81 78 08 c9 28 00 00 0f 85 7c 00 00 00 48 8b 80 80 00 00 00", "Missionary sponsor").uses(&[0x28c9, 0x80]),
@@ -700,5 +709,21 @@ mod tests {
         assert_eq!(rows[0].label.as_bytes(), b"a");
         sort_rows(ArmyRecruitments, rows, &capture.names, &capture.sort_values);
         assert_eq!(rows[0].label.as_bytes(), b"B");
+    }
+
+    #[test]
+    fn equal_strength_units_collected_in_descending_address_order_finish_in_ascending_address_order() {
+        let mut capture = Capture::default();
+        let mut collected = [(0x1000usize, 1u32, "3rd Army", 12_000), (0x2000, 2, "4th Army", 12_000), (0x1800, 3, "1st Army", 20_000)];
+        collected.sort_by_key(|(addr, ..)| std::cmp::Reverse(*addr));
+        for (_, raw, label, strength) in collected {
+            let unit = MapUnitId { kind: MapUnitKind::Army, id: raw as u64 };
+            capture.push(Armies, Target::Unit(unit), number(label).unwrap(), GameText::empty(), None, Open::Unit(unit)).unwrap();
+            capture.sort_values.insert(OutlinerRowKey { category: Armies, target: Target::Unit(unit) }, strength);
+        }
+        let rows = &mut capture.rows[index(Armies)];
+        sort_rows(Armies, rows, &capture.names, &capture.sort_values);
+        let labels: Vec<_> = rows.iter().map(|r| std::str::from_utf8(r.label.as_bytes()).unwrap()).collect();
+        assert_eq!(labels, ["1st Army", "3rd Army", "4th Army"]);
     }
 }

@@ -203,6 +203,7 @@ struct ActiveIconWindow {
 #[derive(Default)]
 struct Table {
     generation: u64,
+    incarnation: Option<crate::drawing::publication::WorldIncarnation>,
     sequence: Option<PublicationSeq>,
     reset_serial: u64,
     windows: HashMap<IconKey, ActiveIconWindow>,
@@ -620,12 +621,20 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), enabled)));
     }
     let generation = GENERATION.load(Ordering::Acquire);
+    let incarnation = Some(p.root().incarnation);
     let mut old = std::mem::take(&mut *ACTIVE.lock().unwrap());
     if old.generation != generation {
-        old = Table { generation, ..Default::default() };
+        old = Table { generation, incarnation, ..Default::default() };
+    } else if old.incarnation != incarnation {
+        let mut expired = old.windows.into_iter().collect::<Vec<_>>();
+        expired.sort_unstable_by_key(|(key, _)| holder_order(*key));
+        for (key, active) in expired {
+            retire(m, key, active)?;
+        }
+        old = Table { generation, incarnation, ..Default::default() };
     }
     old.reset_markers(m, &icons.resets)?;
-    let mut next = Table { generation, sequence: Some(p.sequence()), reset_serial: old.reset_serial, ..Default::default() };
+    let mut next = Table { generation, incarnation, sequence: Some(p.sequence()), reset_serial: old.reset_serial, ..Default::default() };
     let selected_province = interaction::selected_province();
     state().frames.begin(camera);
     let mut sizes = [None; 33];

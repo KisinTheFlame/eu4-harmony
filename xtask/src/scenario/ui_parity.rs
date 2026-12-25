@@ -129,7 +129,7 @@ struct Note {
     reason: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct TooltipSample {
     window_path: String,
     control_name: String,
@@ -323,6 +323,75 @@ fn presence(in_vanilla: bool) -> &'static str {
     }
 }
 
+// Vanilla 0x128cd30 -> 0x1290ce0 breaks equal-strength ties among Armies and
+// Navies by raw CUnit* heap address, which Windows LFH randomizes across two
+// separate eu4.exe processes. Canonicalize only contiguous outliner_unit_entry
+// runs that share the exact same displayed numeric strength, keeping strength
+// order, category headers, and every other list strict.
+fn unit_strength_key(w: &NativeWindowEntry) -> Option<&str> {
+    if w.name != "outliner_unit_entry" || !w.path.starts_with("outliner/outliner_list[") {
+        return None;
+    }
+    let info = w.controls.iter().find(|c| c.name == "info_text")?.text.as_deref()?;
+    let rest = info.strip_prefix("§R").unwrap_or(info);
+    let len = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b',').count();
+    (len > 0).then_some(&rest[..len])
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct UnitTieKey {
+    entry_text: Option<String>,
+    info_text: Option<String>,
+    action_visible: Option<bool>,
+    action_frame: Option<i32>,
+}
+
+fn unit_tie_order_key(w: &NativeWindowEntry) -> UnitTieKey {
+    let text = |name| w.controls.iter().find(|c| c.name == name).and_then(|c| c.text.clone());
+    let action = w.controls.iter().find(|c| c.name == "action");
+    UnitTieKey {
+        entry_text: text("entry_text"),
+        info_text: text("info_text"),
+        action_visible: action.map(|c| c.visible),
+        action_frame: action.and_then(|c| c.frame),
+    }
+}
+
+fn canonicalize_equal_strength_outliner_units(capture: &Capture) -> (Vec<NativeWindowEntry>, Vec<TooltipSample>) {
+    let mut windows = capture.tree.windows.clone();
+    let mut remapped = BTreeMap::new();
+    let mut i = 0;
+    while i < windows.len() {
+        let Some(strength) = unit_strength_key(&windows[i]).map(str::to_owned) else {
+            i += 1;
+            continue;
+        };
+        let mut end = i + 1;
+        while end < windows.len() && unit_strength_key(&windows[end]) == Some(strength.as_str()) {
+            end += 1;
+        }
+        if end - i > 1 {
+            let slots: Vec<String> = windows[i..end].iter().map(|w| w.path.clone()).collect();
+            windows[i..end].sort_by_key(unit_tie_order_key);
+            for (row, slot_path) in windows[i..end].iter_mut().zip(slots) {
+                if row.path != slot_path {
+                    remapped.insert(std::mem::replace(&mut row.path, slot_path.clone()), slot_path);
+                }
+            }
+        }
+        i = end;
+    }
+    let mut tooltips = capture.tooltips.clone();
+    if !remapped.is_empty() {
+        for sample in &mut tooltips {
+            if let Some(next) = remapped.get(&sample.window_path) {
+                sample.window_path = next.clone();
+            }
+        }
+    }
+    (windows, tooltips)
+}
+
 fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
     let mut out = Vec::new();
     for id in vanilla.keys().chain(three_thread.keys()).collect::<BTreeSet<_>>() {
@@ -334,7 +403,9 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
             add("open_window", "", 0, json!({"scope":"stop","change":presence(sides[0].is_some())}));
             continue;
         };
-        for ((path, nth), windows) in pairs(&a.tree.windows, &b.tree.windows, |w| w.path.as_str()) {
+        let (a_windows, a_tooltips) = canonicalize_equal_strength_outliner_units(a);
+        let (b_windows, b_tooltips) = canonicalize_equal_strength_outliner_units(b);
+        for ((path, nth), windows) in pairs(&a_windows, &b_windows, |w| w.path.as_str()) {
             let [Some(wa), Some(wb)] = windows else {
                 add("open_window", path, nth, json!({"change":presence(windows[0].is_some())}));
                 continue;
@@ -365,7 +436,11 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
                 if x.disabled != y.disabled {
                     field("control_disabled", json!(x.disabled), json!(y.disabled));
                 }
-                if x.text != y.text {
+                // Pooled *_mapicon windows intentionally leave hidden labels untouched
+                // when recycled across provinces (frame-lifecycle.md, 0x132e0c0), so two
+                // runs whose camera glide transiently visited one extra border province
+                // can retain different stale strings on a label that is hidden in both.
+                if (x.visible || y.visible || !wa.name.ends_with("_mapicon")) && x.text != y.text {
                     field("control_text", json!(x.text), json!(y.text));
                 }
                 if x.visible && y.visible && (x.frame != y.frame || x.index != y.index) {
@@ -373,7 +448,7 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
                 }
             }
         }
-        for (((path, name, kind), _), samples) in pairs(&a.tooltips, &b.tooltips, TooltipSample::key) {
+        for (((path, name, kind), _), samples) in pairs(&a_tooltips, &b_tooltips, TooltipSample::key) {
             let [Some(left), Some(right)] = samples else {
                 add(
                     "tooltip",
@@ -1592,5 +1667,62 @@ mod tests {
         hung.process_hangs.clear();
         ledger.audit(vec!["thread-boundary: violation kind=overflow".into()]);
         assert!(ledger.check(&ledger.summary(Path::new("."))).is_err());
+    }
+
+    #[test]
+    fn equal_strength_outliner_unit_ties_ignore_heap_order_without_masking_strength_or_estate_order() {
+        let unit_row = |idx: usize, label: &str, info: &str| {
+            let mut entry = control("entry_text");
+            entry.kind = "text_box".into();
+            entry.text = Some(label.into());
+            let mut strength = control("info_text");
+            strength.kind = "text_box".into();
+            strength.text = Some(info.into());
+            NativeWindowEntry {
+                path: format!("outliner/outliner_list[{idx}]"),
+                name: "outliner_unit_entry".into(),
+                relation: "list_row".into(),
+                open: true,
+                slide_state: 0,
+                position: GuiPoint::default(),
+                controls: vec![entry, strength],
+                containers: Vec::new(),
+            }
+        };
+        let mut a = capture();
+        let mut b = capture();
+        a.tree.windows = vec![unit_row(1, "Free Company", "12,000"), unit_row(2, "Frisian Free Company", "12,000 £general_16 ")];
+        b.tree.windows = vec![unit_row(1, "Frisian Free Company", "12,000 £general_16 "), unit_row(2, "Free Company", "12,000")];
+        assert!(diff_runs(&run(a), &run(b)).is_empty());
+
+        let mut wrong_strength = capture();
+        let mut reference = capture();
+        reference.tree.windows = vec![unit_row(1, "1st Army", "20,000"), unit_row(2, "2nd Army", "12,000")];
+        wrong_strength.tree.windows = vec![unit_row(1, "2nd Army", "12,000"), unit_row(2, "1st Army", "20,000")];
+        assert!(!diff_runs(&run(reference), &run(wrong_strength)).is_empty());
+
+        let mut estate_a = capture();
+        let mut estate_b = capture();
+        estate_a.tree.windows = vec![unit_row(1, "Clergy", "50%"), unit_row(2, "Nobility", "50%")];
+        estate_b.tree.windows = vec![unit_row(1, "Nobility", "50%"), unit_row(2, "Clergy", "50%")];
+        estate_a.tree.windows[0].name = "outliner_standard_entry".into();
+        estate_a.tree.windows[1].name = "outliner_standard_entry".into();
+        estate_b.tree.windows[0].name = "outliner_standard_entry".into();
+        estate_b.tree.windows[1].name = "outliner_standard_entry".into();
+        assert!(!diff_runs(&run(estate_a), &run(estate_b)).is_empty());
+
+        let mut mapicon_a = capture();
+        let mut mapicon_b = capture();
+        mapicon_a.tree.windows = vec![window("unit_mapicon")];
+        mapicon_b.tree.windows = vec![window("unit_mapicon")];
+        mapicon_a.tree.windows[0].controls[0].visible = false;
+        mapicon_b.tree.windows[0].controls[0].visible = false;
+        mapicon_a.tree.windows[0].controls[0].text = Some("-100%".into());
+        mapicon_b.tree.windows[0].controls[0].text = Some("100%".into());
+        let ra = run(mapicon_a);
+        let mut rb = run(mapicon_b);
+        assert!(diff_runs(&ra, &rb).is_empty());
+        rb.get_mut("stop").unwrap().tree.windows[0].controls[0].visible = true;
+        assert!(!diff_runs(&ra, &rb).is_empty());
     }
 }

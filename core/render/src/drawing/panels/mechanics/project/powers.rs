@@ -27,6 +27,9 @@ impl Pass<'_> {
                         self.tip(icon.0, tip(key));
                     }
                 }
+                if let Some(label) = self.w.label(root, c"great_power_name_label")? {
+                    self.tip(label.0, tip(Field::Name));
+                }
                 self.overlap(h, root, p, Group::Hegemons, c"hegemons", b"hegemony_entry")?;
                 let template = if p.rows.iter().any(|r| r.group == Group::Hegemons) { b"gp_entry".as_slice() } else { b"gp_entry_old" };
                 self.list(h, root, p, Group::Ranking, b"gp_list", template)?;
