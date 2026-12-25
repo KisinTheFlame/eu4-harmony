@@ -27,6 +27,7 @@ static PROJECTS: CheckedCall<0> = CheckedCall::direct(0x118f142, "e8 b9 b8 64 ff
 static PROJECT: CheckedCall<2> = CheckedCall::direct(0x118f151, "e8 4a c2 64 ff", "Ledger project type");
 static PROJECT_ICON: CheckedCall<2> = CheckedCall::direct(0x118f1d6, "e8 05 b5 fe ff", "Ledger project sprite name");
 static DECIMAL: CheckedCall<4> = CheckedCall::direct(0x118e07b, "e8 d0 57 57 00", "Ledger decimal amount");
+static INTEGER: CheckedCall<2> = CheckedCall::direct(0x118ce61, "e8 3a 6b 57 00", "Ledger integer text");
 static WIDE: CheckedCall<3> = CheckedCall::direct(0x118e440, "e8 5b 58 57 00", "Ledger wide amount");
 static DATE: CheckedCall<3> = CheckedCall::direct(0x118e790, "e8 9b 70 55 ff", "Ledger calendar date");
 static COUNT: CheckedCall<3> = CheckedCall::direct(0x118e742, "e8 19 0a 33 00", "Ledger rounded count");
@@ -65,6 +66,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x117a8af, "89 51 48 c7 41 4c 01 00 00 00", "Ledger button state").uses(&[0x48, 0x4c]),
         DROP_VECTOR.point(),
         DECIMAL.point(),
+        INTEGER.point(),
         WIDE.point(),
         DATE.point(),
         COUNT.point(),
@@ -113,13 +115,16 @@ pub struct Line {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ledger {
     pub table: Table,
+    pub filters: Box<[GameText]>,
     pub years: Option<[i32; 5]>,
     pub nations: Box<[Nation]>,
     pub lines: Box<[Line]>,
 }
 impl Ledger {
     pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.nations)
+        size_of_val(&*self.filters)
+            + self.filters.iter().map(GameText::byte_len).sum::<usize>()
+            + size_of_val(&*self.nations)
             + self.nations.iter().map(|n| n.name.byte_len()).sum::<usize>()
             + size_of_val(&*self.lines)
             + self.lines.iter().map(|l| size_of_val(&*l.cells) + size_of_val(&*l.series) + l.cells.iter().map(Cell::bytes).sum::<usize>()).sum::<usize>()
@@ -190,28 +195,24 @@ impl Cell {
         }
     }
     fn format(&self, m: &Memory, at: usize) -> GResult<GameText> {
-        let decimals = m.u32(at + 4)?.min(6) as usize;
+        let precision = m.i32(at + 4)?;
         let number = self.number as u32 as usize;
-        if !matches!(self.kind,9..=15|18..=20) {
-            return text(game_string::read(m, at + 0xc0)?);
-        }
-        let (_, mut bytes) = game_string::written::<_, crate::Fail>(m, |out| {
-            match self.kind {
-                9..=12 => {
-                    let amount = if self.kind == 11 { self.number.wrapping_mul(100) } else { self.number };
-                    DECIMAL.target().call(m, [out, std::ptr::from_ref(&amount) as usize, decimals, 0])?
-                }
-                13..=15 => {
-                    let amount = if self.kind == 15 { self.wide.wrapping_mul(100) } else { self.wide };
-                    WIDE.target().call(m, [out, std::ptr::from_ref(&amount) as usize, decimals])?
-                }
-                18 => COUNT.target().call(m, [out, number, 2])?,
-                19 => TOTAL.target().call(m, [out, number])?,
-                20 => DATE.target().call(m, [at + 0x70, out, 0])?,
-                _ => unreachable!(),
-            };
-            Ok(())
-        })?;
+        let mut bytes = match self.kind {
+            9..=12 => {
+                let amount = if self.kind == 11 { self.number.wrapping_mul(100) } else { self.number };
+                decimal(m, amount, precision)?
+            }
+            13..=15 => {
+                // The wide percentage path multiplies by Q15(100) before shifting.
+                let amount = if self.kind == 15 { self.wide.wrapping_mul(100 << 15) >> 15 } else { self.wide };
+                game_string::written(m, |out| WIDE.target().call(m, [out, &raw const amount as usize, precision.clamp(0, 7) as usize]))?.1
+            }
+            17 => integer(m, self.number)?,
+            18 => game_string::written(m, |out| COUNT.target().call(m, [out, number, 2]))?.1,
+            19 => game_string::written(m, |out| TOTAL.target().call(m, [out, number]))?.1,
+            20 => game_string::written(m, |out| DATE.target().call(m, [at + 0x70, out, 0]))?.1,
+            _ => return text(game_string::read(m, at + 0xc0)?),
+        };
         match self.kind {
             10 | 14 => bytes.push(0xa4),
             11 | 12 | 15 => bytes.push(b'%'),
@@ -220,6 +221,20 @@ impl Cell {
         text(bytes)
     }
 }
+pub(super) fn integer(m: &Memory, value: i32) -> GResult<Vec<u8>> {
+    Ok(game_string::written(m, |out| INTEGER.target().call(m, [out, value as u32 as usize]))?.1)
+}
+
+// Unlike the wide and count formatters, the fixed-point writer takes a
+// character buffer in RCX. Its return address points past the digits.
+pub(super) fn decimal(m: &Memory, amount: i32, precision: i32) -> GResult<Vec<u8>> {
+    let mut buffer = [0u8; 32];
+    let digits = precision.clamp(-1, 3) as u32 as usize;
+    DECIMAL.target().call(m, [buffer.as_mut_ptr() as usize, &raw const amount as usize, digits, 0])?;
+    let end = buffer.iter().position(|&b| b == 0).ok_or("unterminated ledger decimal".to_string())?;
+    Ok(buffer[..end].to_vec())
+}
+
 fn decorations(m: &Memory, ctx: &World, cell: &mut Cell, at: usize) -> GResult<()> {
     match cell.kind {
         3 | 4 => {
@@ -241,7 +256,7 @@ fn decorations(m: &Memory, ctx: &World, cell: &mut Cell, at: usize) -> GResult<(
             }
             cell.flags = flags.into_boxed_slice();
         }
-        23 if cell.number >= 0 => {
+        23 if cell.number > 0 => {
             if let Some(c) = ctx.countries.get(m, cell.number as usize)? {
                 cell.flags = Box::new([c.tag(m)?]);
             }
@@ -376,7 +391,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, table: Table, columns: u16) -> GR
         if columns != 4 {
             return Err("unexpected pie chart count".to_string().into());
         }
-        return Ok(Ledger { table, years: None, nations: Box::new([]), lines: (0..4).map(|i| pie(m, i)).collect::<GResult<_>>()? });
+        return Ok(Ledger { table, filters: Box::new([]), years: None, nations: Box::new([]), lines: (0..4).map(|i| pie(m, i)).collect::<GResult<_>>()? });
     }
     if columns == 0 || columns > 512 || (!table.graph() && columns > 96) || FILTER.original_addr() == 0 || WALK.with_borrow(Option::is_some) {
         return Err("invalid ledger enumeration".to_string().into());
@@ -483,11 +498,53 @@ pub(super) fn capture(m: &Memory, ctx: &World, table: Table, columns: u16) -> GR
         } else {
             None
         };
-        Ok(Ledger { table, years, nations: nations.into_boxed_slice(), lines: lines.into_boxed_slice() })
+        // The graph shortcuts use the higher membership bits independently.
+        let keys = [c"FILTER_ALLIES", c"FILTER_RIVALS", c"FILTER_WAR_ENEMIES", c"FILTER_WAR_ALLIES", c"FILTER_POS_OPINION", c"FILTER_NEG_OPINION"];
+        let filters = keys.iter().map(|key| text(game_string::localized(m, key.as_ptr() as usize)?)).collect::<GResult<_>>()?;
+        Ok(Ledger { table, filters, years, nations: nations.into_boxed_slice(), lines: lines.into_boxed_slice() })
     })();
     let release = |data: &[usize], offset: usize| game_heap::free_vector(m, [data[offset / 8], data[offset / 8 + 1], data[offset / 8 + 2]]);
     let rows = release(&scratch, ROWS);
     release(&page, SELECTED)?;
     rows?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixed_point_cells_read_a_character_buffer_and_preserve_the_native_precision() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+
+        extern "C" fn write(out: *mut u8, value: *const i32, digits: i32, trim: u8) -> usize {
+            let bytes = match (unsafe { *value }, digits, trim) {
+                (0, 0, 0) => b"0\0".as_slice(),
+                (5000, 0, 0) => b"5\0",
+                (2650, 2, 0) => b"2.65\0",
+                (52050, 2, 0) => b"52.05\0",
+                (2000, 1, 0) => b"2.0\0",
+                (25000, -1, 0) => b"25\0",
+                _ => b"unexpected\0",
+            };
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+            out as usize + bytes.len()
+        }
+        let image = Image::new();
+        image.function(DECIMAL.target().rva(), write as *const ());
+        for (kind, number, digits, expected) in [
+            (9, 0, 0, b"0".as_slice()),
+            (9, 5000, 0, b"5"),
+            (10, 2650, 2, b"2.65\xa4"),
+            (10, 52050, 2, b"52.05\xa4"),
+            (11, 0, 0, b"0%"),
+            (11, 250, -1, b"25%"),
+            (12, 5000, 0, b"5%"),
+            (9, 2000, 1, b"2.0"),
+        ] {
+            let data = Object::new(8).i32(4, digits);
+            let cell = Cell { kind, number, ..Cell::default() };
+            assert_eq!(cell.format(image.memory(), data.at()).unwrap().as_bytes(), expected);
+        }
+    }
 }

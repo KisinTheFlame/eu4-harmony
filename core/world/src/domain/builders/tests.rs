@@ -7,6 +7,7 @@ fn demands_contain_only_scalar_identities() {
     assert_eq!(Query::Ledger { table: Table::Countries, columns: 14 }.variable_bytes(), 0);
     assert_eq!(Snapshot::Empty.variable_bytes(), 0);
     let page = Snapshot::Ledger(Ledger {
+        filters: Box::new([]),
         years: None,
         table: Table::Countries,
         nations: Box::new([Nation { tag: Tag(1), name: text("Spain").unwrap(), groups: 1, viewer: false }]),
@@ -66,6 +67,7 @@ fn special_cells_include_their_images_shields_and_help_in_the_page_size() {
         ..Cell::default()
     };
     let page = Ledger {
+        filters: Box::new([]),
         years: None,
         table: Table::Wars,
         nations: Box::new([]),

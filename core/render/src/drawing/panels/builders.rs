@@ -7,6 +7,7 @@ mod diplomacy;
 mod hooks;
 pub(in crate::drawing) use hooks::pick_province;
 pub use hooks::show as open_builder_on_gui;
+mod land;
 mod ledger;
 mod templates;
 use super::{
@@ -87,6 +88,7 @@ enum Local {
     Diplomacy(Tag),
     Estate(usize),
     Edit(Composition),
+    LandTemplates(bool),
     Group(&'static [u8]),
     Close,
     Select(Query),
@@ -120,9 +122,11 @@ struct Host {
     estate: Option<usize>,
     plans: [Composition; 2],
     chart: chart::Chart,
-    headers: Vec<usize>,
+    highlights: BTreeMap<(Table, usize), usize>,
+    shield_lists: BTreeMap<(usize, usize), panels::mechanics::overlap::Overlap>,
+    land: land::Picker,
     bindings: BTreeMap<DisplayedObjectId, Binding>,
-    lists: BTreeMap<usize, ManagedList<(Query, usize)>>,
+    lists: BTreeMap<usize, ManagedList<(Option<Query>, usize)>>,
     targets: BTreeMap<u32, DisplayedObjectId>,
     province_rows: BTreeMap<u32, usize>,
 }
@@ -141,7 +145,8 @@ impl Host {
             self.query = q;
             self.autonomy = None;
             self.chart.clear();
-            self.sort = Sort::default();
+            self.sort = ledger::initial_sort(q);
+            self.land.templates = false;
             self.targets.clear();
             self.province_rows.clear();
         }
@@ -182,8 +187,16 @@ impl Host {
         let Some(control) = GuiListBox::from_addr(list) else { return Ok(vec![]) };
         let Some(manager) = GuiManager::current(w.m)? else { return Ok(vec![]) };
         let query = self.query.ok_or("list without active page")?;
-        let keys = keys.map(|i| (query, i)).collect::<Vec<_>>();
+        let page = (!ledger::reuse_slots(query, template)).then_some(query);
+        let keys = keys.map(|i| (page, i)).collect::<Vec<_>>();
         let live = self.lists.entry(list).or_insert_with(|| ManagedList::new(control)).update(w, manager, template, &keys)?;
+        // ManagedList retains each window until its key leaves the list.
+        // A detached entry cannot be reused until its replacement is built.
+        if template == b"default_listbox_entry" {
+            let roots = live.iter().map(|r| r.root.addr()).collect::<std::collections::HashSet<_>>();
+            self.highlights.retain(|&(_, root), _| roots.contains(&root));
+            self.shield_lists.retain(|&(root, _), _| roots.contains(&root));
+        }
         Ok(live.iter().map(|r| r.root.addr()).collect())
     }
 }
@@ -365,6 +378,11 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
                 host.select(Some(q));
             }
             Local::Estate(id) => host.estate = (host.estate != Some(id)).then_some(id),
+            Local::LandTemplates(show) => {
+                host.select(Some(Query::Tab(Tab::Land)));
+                m.write(owner + TAB, &(Tab::Land as u32).to_le_bytes())?;
+                host.land.templates = show;
+            }
             Local::Edit(plan) => host.plans[usize::from(plan.fleet)] = plan,
             Local::Filter(bit) => host.groups ^= bit,
             Local::Autonomy(column) => host.autonomy = (host.autonomy != Some(column)).then_some(column),
@@ -413,6 +431,17 @@ impl Pass<'_> {
             self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
         }
         Ok(b)
+    }
+    fn checkbox(&mut self, root: usize, checked: bool, name: &[u8], action: Local) -> Result<Option<Button>> {
+        use eu4_harmony_core_native::objects::gui::checkbox;
+        let at = game_string::with_string(self.w.m, name, |key| self.w.call(root, GuiWindow::FIND_CHECKBOX, &[root, key]))?;
+        if at == 0 {
+            return Ok(None);
+        }
+        self.w.m.write(at + checkbox::FRAME, &u32::from(checked).to_le_bytes())?;
+        self.w.frame(panels::widgets::FrameTarget::Button(Button(at)), 1 + i32::from(checked))?;
+        self.wanted.insert(DisplayedObjectId::from_addr(at), Intent::Local(action));
+        Ok(Some(Button(at)))
     }
     fn label(&self, root: usize, name: &CStr, bytes: impl AsRef<[u8]>) -> Result<()> {
         if let Some(l) = self.w.row_label(root, name)? {
@@ -510,6 +539,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             let mut old = hosts.remove(&kind).unwrap();
             old.hide(kind);
             if old.owner == owner && old.root.addr() == root && m.u8(root + GuiWindow::DEAD)? == 0 {
+                old.land.retire(m)?;
                 for list in old.lists.values_mut() {
                     list.retire(m)?
                 }
@@ -539,7 +569,9 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             estate: None,
             plans: [Composition::new(false), Composition::new(true)],
             chart: chart::Chart::default(),
-            headers: Vec::new(),
+            highlights: BTreeMap::new(),
+            shield_lists: BTreeMap::new(),
+            land: land::Picker::default(),
             bindings: BTreeMap::new(),
             lists: BTreeMap::new(),
             targets: BTreeMap::new(),

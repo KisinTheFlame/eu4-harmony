@@ -324,9 +324,7 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
             p.local(at, c"back_template_button", Local::Select(Query::Tab(back)))?;
             templates::edit(p, host, at, t == Tab::FleetTemplate)?;
         } else if t == Tab::Land {
-            p.local(at, c"land_templates_button", Local::Select(Query::Tab(Tab::ArmyTemplate)))?;
-            p.local(at, c"build_troops_button", Local::Select(Query::Tab(Tab::Land)))?;
-            p.local(at, c"recruit_mercs_button", Local::Select(Query::Companies))?;
+            land::header(p, host, at, data)?;
         } else if t == Tab::Culture {
             p.local(at, c"select", Local::Select(Query::Cultures))?;
         } else if t == Tab::Autonomy {
@@ -365,7 +363,6 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
             p.local(at, name, Local::Sort(column))?;
         }
     }
-    let list = p.w.listbox(root, b"content_list")?;
     let choosing = host.query == Some(Query::Cultures);
     let picker = p.child(root, b"select_culture_window", choosing)?;
     let investing = active == Some(Tab::States);
@@ -376,10 +373,26 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
     let targets = p.child(root, b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_))))?;
     let companies = host.query == Some(Query::Companies);
     let panel = p.child(root, b"hire_mercenary_company_window", companies)?;
-    if list == 0 {
-        return Ok(());
+    p.child(root, b"improve_relations_window", diplomatic && host.query == Some(Query::Tab(Tab::Diplomacy)))?;
+    if !investing {
+        p.child(root, b"states_tab_states", false)?;
+        p.child(root, b"states_tab_edicts", false)?;
     }
-    p.w.visible(list + GuiListBox::ELEMENT, !choosing && !companies && !diplomatic && !investing)?;
+    if let Some(Snapshot::Land(menu)) = data {
+        return land::project(p, host, menu);
+    }
+    if active != Some(Tab::Land) || companies {
+        host.land.retire(p.w.m)?;
+        for name in [c"force_limit", c"units_in_production"] {
+            if let Some(field) = p.w.row_label(root, name)? {
+                p.w.visible(field.0, false)?;
+            }
+        }
+    }
+    let list = p.w.listbox(root, b"content_list")?;
+    if list != 0 {
+        p.w.visible(list + GuiListBox::ELEMENT, !choosing && !companies && !diplomatic && !investing)?;
+    }
     if choosing && picker != 0 {
         p.local(picker, c"cancel_button", Local::Select(Query::Tab(Tab::Culture)))?;
         let choices = p.w.listbox(picker, b"listbox")?;
@@ -394,7 +407,7 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
         }
         return Ok(());
     }
-    if areas::project(p, host, investing, list, data)? {
+    if investing && (list != 0 || host.query != Some(Query::Estates)) && areas::project(p, host, true, list, data)? {
         return Ok(());
     }
     if investing && tc != 0 {
@@ -446,6 +459,9 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
                 }
             }
         }
+        return Ok(());
+    }
+    if list == 0 {
         return Ok(());
     }
     match (active, data) {

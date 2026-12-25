@@ -109,7 +109,7 @@ fn read(m: &Memory, c: Country, offset: usize) -> GResult<Vec<Template>> {
 pub(in crate::domain) fn local_templates(m: &Memory, c: Country) -> GResult<Vec<Template>> {
     read(m, c, LOCAL)
 }
-fn all(m: &Memory, c: Country) -> GResult<Vec<Template>> {
+pub(super) fn all(m: &Memory, c: Country) -> GResult<Vec<Template>> {
     let synced = read(m, c, SYNCED)?;
     if synced.is_empty() {
         read(m, c, LOCAL)

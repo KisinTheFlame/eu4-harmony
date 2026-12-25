@@ -1,5 +1,5 @@
 use super::*;
-use eu4_harmony_core_native::game_heap;
+use eu4_harmony_core_native::{game_heap, objects::GuiTextBox};
 use panels::widgets::{FrameTarget, Icon};
 const PROJECT_SPRITE: usize = 0x2b0;
 const LEDGER_IMAGE: usize = 0x2a8;
@@ -28,6 +28,16 @@ pub(super) use panels::widgets::LABEL_POS;
 const HEADER_POS: usize = 0x288;
 pub(super) const LABEL: GameFunction<3> = GameFunction::at(0x117b080);
 const HEADER: GameFunction<5> = GameFunction::at(0x117b430);
+const TEXT_ALIGN: usize = 0x194;
+const RENDER_ALIGN: usize = 0x244;
+const RIGHT_MARGIN: usize = 0x233e838;
+const BASELINE: usize = 0x233e83c;
+const SHIELDS_SIZE: usize = 0xd0;
+const SHIELDS_POS: usize = 0x2d8;
+static SHIELDS: CheckedCall<2> = CheckedCall::direct(0x118e7c8, "e8 33 cb fe ff", "Find or create an overlapping ledger column");
+const SEND_BACK: usize = 0x108;
+static BACKGROUND: CheckedCall<4> = CheckedCall::direct(0x118efe0, "e8 db c6 3b 00", "Create ledger viewer highlight");
+static LABEL_WIDTH: CheckedCall<2> = CheckedCall::direct(0x118fdfb, "e8 d0 b3 39 00", "Set the width of a ledger label");
 static WIDTH: CheckedCall<2> = CheckedCall::direct(0x118d41a, "e8 01 2f f3 ff", "Ledger list size");
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -62,6 +72,21 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[LABEL_POS]),
         Point::keep(0x118ff3d, "48 8b ce ff 90 88 02 00 00", "Position ledger button").uses(&[HEADER_POS]),
         WIDTH.point(),
+        LABEL_WIDTH.point(),
+        BACKGROUND.point(),
+        SHIELDS.point(),
+        Point::keep(0x118e828, "49 89 84 24 d0 00 00 00", "Overlapping ledger column size").uses(&[SHIELDS_SIZE]),
+        Point::keep(0x118e851, "ff 90 d8 02 00 00", "Position overlapping ledger column").uses(&[SHIELDS_POS]),
+        Point::keep(0x118efee, "ff 92 08 01 00 00", "Send viewer highlight behind cells").uses(&[SEND_BACK]),
+        Point::keep(0x118dea2, "2b 05 90 09 1b 01", "Right-aligned ledger margin").uses(&[RIGHT_MARGIN]),
+        Point::keep(0x118f6f7, "03 05 3f f1 1a 01", "Ledger vertical alignment adjustment").uses(&[BASELINE]),
+        Point::keep(0x118ff7f, "89 8f 94 01 00 00 48 8b 87 18 01 00 00 89 88 44 02 00 00", "Ledger label alignment").uses(&[
+            TEXT_ALIGN,
+            GuiTextBox::RENDERER,
+            RENDER_ALIGN,
+        ]),
+        Point::keep(0x118ffab, "ff 90 d0 02 00 00", "Ledger sort button size").uses(&[panels::widgets::ICON_SIZE]),
+        Point::keep(0x118d29e, "ff 90 90 00 00 00 48 8b 03 48 8b cb ff 50 40", "Reopen only the ledger row root").uses(&[GuiWindow::SHOW_ROOT]),
         Point::keep(0x11922f4, "49 8b 4e 70 49 2b 4e 68 48 c1 f9 06", "Ledger pie descriptors").uses(&[0x68, 0x70]),
     ]
 }
@@ -124,7 +149,7 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
     }
     let layout = m.u32(page + 0xa8)?;
     p.child(root, b"ledger_index", layout == 0)?;
-    p.label(root, c"page_number", m.u32(h.owner + INDEX)?.to_string())?;
+    p.label(root, c"page_number", (index + 1).to_string())?;
     p.label(root, c"ledger_header", title(m, page + 0x30)?)?;
     let rows = if layout == 3 { 0 } else { m.ptr(page + 0x18)?.wrapping_sub(m.base) };
     let Some(table) = Table::identify(rows, m.ptr(page + 8)?.wrapping_sub(m.base)) else { return Ok(None) };
@@ -156,7 +181,7 @@ fn search(w: &WidgetPass, root: usize, show: bool) -> Result<Option<LedgerSearch
     let text = w.call(editor, EDIT_TEXT, &[editor])?;
     Ok(LedgerSearch::new(game_string::read(w.m, text)?, lang::player() == lang::Language::SimpChinese))
 }
-fn filters(p: &mut Pass, h: &mut Host, show: bool) -> Result<()> {
+fn filters(p: &mut Pass, h: &mut Host, show: bool, data: Option<&Snapshot>) -> Result<()> {
     let list = p.w.listbox(h.root.addr(), b"filter_list")?;
     if list == 0 {
         return Ok(());
@@ -165,27 +190,29 @@ fn filters(p: &mut Pass, h: &mut Host, show: bool) -> Result<()> {
     if !show {
         return Ok(());
     }
-    let labels = [
-        c"FILTER_ALLIES",
-        c"FILTER_RIVALS",
-        c"FILTER_WAR_ENEMIES",
-        c"FILTER_WAR_ALLIES",
-        c"FILTER_POS_OPINION",
-        c"FILTER_NEG_OPINION",
-        c"MSG_FILTER_NEIGHBOURS",
-        c"MSG_FILTER_ENEMIES",
-        c"ALL_KNOWN_COUNTRY_STARTS",
-    ];
+    let Some(Snapshot::Ledger(page)) = data else { return Ok(()) };
+    let labels = &page.filters;
     let live = h.rows(p.w, list, b"filter_list_item", 0..labels.len())?;
     for (i, root) in live.into_iter().enumerate() {
         let mask = 1 << i;
-        p.label(root, c"label", game_string::localized(p.w.m, labels[i].as_ptr() as usize)?)?;
-        if let Some(b) = p.local(root, c"checkbox", Local::Filter(mask))? {
-            p.w.button_frame(b, 1 + i32::from(h.groups & mask != 0))?
-        }
+        p.label(root, c"label", labels[i].as_bytes())?;
+        p.checkbox(root, h.groups & mask != 0, b"checkbox", Local::Filter(mask))?;
     }
     Ok(())
 }
+pub(super) fn initial_sort(query: Option<Query>) -> Sort {
+    let column = match query {
+        Some(Query::Ledger { table: Table::Countries | Table::Government, .. }) => Some(1),
+        Some(Query::Ledger { table: Table::Scores | Table::AgeScores, .. }) => Some(0),
+        _ => None,
+    };
+    Sort { column, descending: false }
+}
+
+pub(super) fn reuse_slots(query: Query, template: &[u8]) -> bool {
+    template == b"default_listbox_entry" && initial_sort(Some(query)).column.is_some()
+}
+
 pub(super) fn order(data: &Ledger, groups: u16, mut search: Option<LedgerSearch>, sort: Sort) -> Vec<usize> {
     let keep = data
         .nations
@@ -201,22 +228,60 @@ pub(super) fn order(data: &Ledger, groups: u16, mut search: Option<LedgerSearch>
     }
     indices
 }
-fn display(c: &Cell) -> Vec<u8> {
-    if !c.text.is_empty() {
-        return c.text.as_bytes().to_vec();
+// Ledger widgets are named by column, and retained when their column
+// disappears. Hide all descendants before revealing just this page's set.
+fn reset_window(w: &WidgetPass, root: usize) -> Result<()> {
+    let gui = root + GuiWindow::GUI;
+    w.set(gui, eu4_harmony_core_native::objects::gui::window_gui::HIDE, &[gui])?;
+    w.show_root(root)
+}
+
+#[derive(Clone, Copy)]
+struct Column {
+    x: i32,
+    width: i32,
+    margin: i32,
+    height: i32,
+    baseline: i32,
+}
+
+impl Column {
+    fn center(self, w: &WidgetPass, at: usize, slot: usize) -> Result<i32> {
+        let mut size = [0i32; 2];
+        w.call(at, slot, &[at, size.as_mut_ptr() as usize])?;
+        Ok((self.height - size[1]) / 2 + self.baseline)
     }
-    match c.kind {
-        17..=19 => c.number.to_string().into_bytes(),
-        _ => Vec::new(),
+    fn label_x(self, kind: u32) -> i32 {
+        self.x - if matches!(kind, 7 | 9..=15 | 17..=19) { self.margin } else { 0 }
+    }
+    fn button_x(self, kind: u32, width: i32) -> i32 {
+        match kind {
+            6 => self.x + (self.width - width) / 2 - self.margin,
+            7 | 9..=15 | 17..=19 => self.label_x(kind) + self.width - width,
+            _ => self.x,
+        }
     }
 }
-fn label(w: &WidgetPass, root: usize, i: usize, x: i32, header: bool, text: &[u8]) -> Result<usize> {
+
+fn label(w: &WidgetPass, root: usize, i: usize, col: Column, kind: u32, header: bool, text: &[u8]) -> Result<usize> {
     let at = LABEL.call(w.m, [i, root, if header { c"ledger_default_button_text".as_ptr() as usize } else { 0 }])?;
     w.check()?;
     if at != 0 {
-        let pos = crate::input::GuiPos::new(x, if header { 10 } else { 0 });
-        w.set(at, LABEL_POS, &[at, std::ptr::from_ref(&pos) as usize])?;
+        let align: u32 = match kind {
+            6 => 2,
+            7 | 9..=15 | 17..=19 => 1,
+            _ => 0,
+        };
+        LABEL_WIDTH.target().call(w.m, [at, col.width as usize])?;
+        w.check()?;
+        let renderer = w.m.ptr(at + GuiTextBox::RENDERER)?;
+        w.m.write(at + TEXT_ALIGN, &align.to_ne_bytes())?;
+        w.m.write(renderer + RENDER_ALIGN, &align.to_ne_bytes())?;
         w.text(Label(at), text)?;
+        w.visible(at, true)?;
+        let y = if header { 10 } else { col.center(w, at, chart::LABEL_SIZE)? };
+        let pos = crate::input::GuiPos::new(col.label_x(kind) + i32::from(header), y);
+        w.set(at, LABEL_POS, &[at, std::ptr::from_ref(&pos) as usize])?;
     }
     Ok(at)
 }
@@ -239,11 +304,11 @@ fn header_tip(m: &Memory, col: usize, main: Vec<u8>) -> Result<HoverContent> {
     Ok(HoverContent::new(ledger_text(main)?, ledger_text(delayed)?))
 }
 
-fn headers(p: &mut Pass, previous: &mut Vec<usize>, header: usize, list: usize, page: usize, n: usize) -> Result<Vec<i32>> {
+fn headers(p: &mut Pass, header: usize, list: usize, page: usize, n: usize, last: &[Cell], height: i32) -> Result<Vec<Column>> {
     let w = p.w;
     let m = w.m;
-    for old in previous.drain(..) {
-        w.visible(old, false)?;
+    if header != 0 {
+        reset_window(w, header)?;
     }
     let start = m.ptr(page + COLUMNS)?;
     let mut size = [0i32; 2];
@@ -256,31 +321,39 @@ fn headers(p: &mut Pass, previous: &mut Vec<usize>, header: usize, list: usize, 
         remaining -= m.i32(col + 0x44)?.max(0);
         weight += m.i32(col + 0x40)?.max(0);
     }
+    let baseline = m.i32(m.at(BASELINE))?;
+    let margin = m.i32(m.at(RIGHT_MARGIN))?;
+    let unit = remaining.max(0) / weight.max(1);
     let mut x = 0;
     let mut result = Vec::new();
     for (i, col) in columns.into_iter().enumerate() {
-        result.push(x);
+        let fixed = m.i32(col + 0x44)?;
+        let width = if fixed > 0 { fixed } else { unit * m.i32(col + 0x40)?.max(0) };
+        let geometry = Column { x, width, margin, height, baseline };
+        let kind = last.get(i).map_or(0, |c| c.kind);
+        result.push(geometry);
         if header != 0 {
             let at = HEADER.call(m, [i, col + 0x20, m.u32(col + 0x48)? as usize, header, 0])?;
             w.check()?;
             if at != 0 {
-                w.set(at, HEADER_POS, &[at, x as u32 as usize])?;
-                previous.push(at);
+                let mut size = [0i32; 2];
+                w.call(at, panels::widgets::ICON_SIZE, &[at, size.as_mut_ptr() as usize])?;
+                w.set(at, HEADER_POS, &[at, geometry.button_x(kind, size[0]) as u32 as usize])?;
+                w.visible(at, true)?;
                 w.enabled(Button(at), true)?;
                 p.wanted.insert(DisplayedObjectId::from_addr(at), Intent::Local(Local::Sort(i)));
             }
             let main = title(m, col)?;
-            let field = label(w, header, i, x + 1, true, &main)?;
+            let field = label(w, header, i, geometry, kind, true, &main)?;
             let tip = header_tip(m, col, main)?;
             if at != 0 && game_string::read(m, col + 0x20)? == b"ledger_default_button" {
                 p.tips.insert(DisplayedObjectId::from_addr(at), tip.clone());
             }
             if field != 0 {
                 p.tips.insert(DisplayedObjectId::from_addr(field), tip);
-                previous.push(field);
             }
         }
-        x += m.i32(col + 0x44)?.max(0) + remaining.max(0) * m.i32(col + 0x40)?.max(0) / weight.max(1);
+        x += width;
     }
     Ok(result)
 }
@@ -306,8 +379,9 @@ fn texture(w: &WidgetPass, icon: usize, path: &[u8]) -> Result<()> {
         w.set(icon, REFIT, &[icon])
     })
 }
-fn place(w: &WidgetPass, at: usize, x: i32) -> Result<()> {
-    let pos = x as u32 as usize | ((-5i32 as u32 as usize) << 32);
+fn place(w: &WidgetPass, at: usize, col: Column) -> Result<()> {
+    let y = col.center(w, at, panels::widgets::ICON_SIZE)?;
+    let pos = col.x as u32 as usize | ((y as u32 as usize) << 32);
     w.set(at, HEADER_POS, &[at, pos])?;
     w.visible(at, true)
 }
@@ -316,19 +390,52 @@ fn tip(p: &mut Pass, at: usize, c: &Cell) {
         p.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(c.help.clone(), c.delayed.clone()));
     }
 }
-fn render(p: &mut Pass, idler: usize, row: usize, j: usize, x: i32, c: &Cell) -> Result<()> {
+fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col: Column, c: &Cell) -> Result<()> {
+    let x = col.x;
     let w = p.w;
     let at = match c.kind {
-        3 | 4 | 23 => {
-            for (i, &tag) in c.flags.iter().enumerate() {
-                let at = game_string::with_string(w.m, b"ledger_default_shield", |s| HEADER.call(w.m, [j + 128 * i, s, 1, row, 0]))?;
-                w.check()?;
-                if at != 0 {
-                    w.country_shield(idler, Button(at), tag, true)?;
-                    place(w, at, x + 22 * i as i32)?;
-                    tip(p, at, c);
+        23 => {
+            let at = chart::ICON.target().call(w.m, [j, row, c"ledger_shield".as_ptr() as usize, b'i' as usize])?;
+            w.check()?;
+            if at != 0 {
+                if let Some(&tag) = c.flags.first() {
+                    w.icon_shield(idler, Icon(at), tag)?;
+                    place(w, at, col)?;
+                } else {
+                    w.visible(at, false)?;
                 }
             }
+            at
+        }
+        3 | 4 => {
+            // Titles and belligerents use nested shield buttons, unlike
+            // the single country icon. The list owns the nested windows.
+            if c.flags.is_empty() {
+                return Ok(());
+            }
+            let at = SHIELDS.target().call(w.m, [j, row])?;
+            w.check()?;
+            if at == 0 {
+                return Ok(());
+            }
+            let template: &[u8] = if c.kind == 3 { b"ledger_title_entry" } else { b"ledger_war_entry" };
+            let group = host.shield_lists.entry((row, j)).or_default();
+            let items = group.update(w, at, template, c.flags.iter().map(|t| t.0).collect())?;
+            if let Some(&first) = items.first() {
+                let mut size = [0i32; 2];
+                w.call(first, GuiWindow::GET_SIZE, &[first, size.as_mut_ptr() as usize])?;
+                let dimensions = col.width as u32 as u64 | ((size[1] as u32 as u64) << 32);
+                w.m.write(at + SHIELDS_SIZE, &dimensions.to_ne_bytes())?;
+                let y = (col.height - size[1]) / 2 + col.baseline;
+                w.set(at, SHIELDS_POS, &[at, x as u32 as usize | ((y as u32 as usize) << 32)])?;
+            }
+            for (item, &tag) in items.into_iter().zip(&c.flags) {
+                if let Some(button) = w.button(item, c"shield")? {
+                    w.country_shield(idler, button, tag, true)?;
+                    tip(p, button.0, c);
+                }
+            }
+            w.set(at, eu4_harmony_core_native::objects::gui::overlapping::FORMAT, &[at])?;
             return Ok(());
         }
         21 | 22 | 25 => {
@@ -345,7 +452,7 @@ fn render(p: &mut Pass, idler: usize, row: usize, j: usize, x: i32, c: &Cell) ->
                 } else {
                     w.frame(FrameTarget::Icon(Icon(at)), c.number)?;
                 }
-                place(w, at, x)?;
+                place(w, at, col)?;
             }
             at
         }
@@ -355,7 +462,7 @@ fn render(p: &mut Pass, idler: usize, row: usize, j: usize, x: i32, c: &Cell) ->
             if at != 0 {
                 w.set(at, LEDGER_STATE, &[at, c.state as usize])?;
                 w.enabled(Button(at), c.enabled)?;
-                place(w, at, x)?;
+                place(w, at, col)?;
             }
             at
         }
@@ -373,7 +480,7 @@ fn render(p: &mut Pass, idler: usize, row: usize, j: usize, x: i32, c: &Cell) ->
             }
             at
         }
-        _ => label(w, row, j, x, false, &display(c))?,
+        _ => label(w, row, j, col, c.kind, false, c.text.as_bytes())?,
     };
     tip(p, at, c);
     Ok(())
@@ -395,8 +502,9 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
     let w = p.w;
     let root = h.root.addr();
     let page = current(w.m, h)?;
+    let index_page = w.m.u32(page + 0xa8)? == 0;
     let filtered = h.query.is_some() && w.m.u8(page + 0xac)? != 0;
-    filters(p, h, filtered)?;
+    filters(p, h, filtered, data)?;
     let text = search(w, root, filtered)?;
     let list = w.listbox(root, b"default_listbox")?;
     let graph = matches!(h.query,Some(Query::Ledger{table,..}) if table.graph());
@@ -406,13 +514,13 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
     let pie = pie && ready;
     let shown = h.query.is_some() && ready && !graph && !pie;
     if let Some(bg) = w.icon(root, c"ledger_great_projects_bg")? {
-        w.visible(bg.0, shown && matches!(h.query, Some(Query::Ledger { table: Table::Projects, .. })))?;
+        w.visible(bg.0, index_page || shown && matches!(h.query, Some(Query::Ledger { table: Table::Projects, .. })))?;
     }
     let lines = p.child(root, b"ledger_linegraphs", graph)?;
     let legend = p.child(root, b"ledger_linegraph_legend", graph)?;
     let pies = p.child(root, b"ledger_piecharts", pie)?;
     if let Some(bg) = w.icon(root, c"ledger_linegraph_bg")? {
-        w.visible(bg.0, graph)?
+        w.visible(bg.0, index_page || graph)?
     }
     let header = p.child(root, b"ledger_sort_buttons", shown)?;
     if list == 0 {
@@ -420,9 +528,7 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
     }
     w.visible(list + GuiListBox::ELEMENT, shown)?;
     let (Some(Query::Ledger { table, columns }), Some(Snapshot::Ledger(data))) = (h.query, data) else {
-        if let Some(rows) = h.lists.get_mut(&list) {
-            rows.retire(w.m)?
-        }
+        // A pending demand must not destroy the preceding page's row slots.
         return Ok(());
     };
     if table != data.table {
@@ -435,13 +541,36 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
     if pie {
         return chart::pies(p, h, pies, data);
     }
-    let positions = headers(p, &mut h.headers, header, list, page, columns as usize)?;
-    let live = h.rows(w, list, b"default_listbox_entry", indices.iter().map(|&i| row_key(i, &data.lines[i].cells)))?;
+    let template = b"default_listbox_entry";
+    let reuse = h.query.is_some_and(|q| reuse_slots(q, template));
+    let live = h.rows(w, list, template, indices.iter().enumerate().map(|(slot, &i)| if reuse { slot } else { row_key(i, &data.lines[i].cells) }))?;
+    // Native measurement uses the first row, including on the first page.
+    let last = indices.last().map_or(&[][..], |&i| data.lines[i].cells.as_ref());
+    let mut size = [0i32; 2];
+    if let Some(&row) = live.first() {
+        w.call(row, GuiWindow::GET_SIZE, &[row, size.as_mut_ptr() as usize])?;
+    }
+    let positions = headers(p, header, list, page, columns as usize, last, size[1])?;
     for (row, i) in live.into_iter().zip(indices) {
+        reset_window(w, row)?;
         let line = &data.lines[i];
-        for (j, (c, &x)) in line.cells.iter().zip(&positions).enumerate() {
-            render(p, idler, row, j, x, c)?;
+        for (j, (c, &col)) in line.cells.iter().zip(&positions).enumerate() {
+            render(p, h, idler, row, j, col, c)?;
+            if c.kind == 23 && c.flags.first() == Some(&p.actor) {
+                let at = if let Some(&old) = h.highlights.get(&(table, row)) {
+                    old
+                } else {
+                    let name = c"ledger_item_background".as_ptr() as usize;
+                    let at = BACKGROUND.target().call(w.m, [row, name, name, 0])?;
+                    w.check()?;
+                    w.set(at, SEND_BACK, &[at])?;
+                    at
+                };
+                w.visible(at, true)?;
+                h.highlights.insert((table, row), at);
+            }
         }
     }
-    Ok(())
+    // Resetting a row opens its root. Restore the native scroll viewport.
+    w.set(list, GuiListBox::LAYOUT, &[list])
 }

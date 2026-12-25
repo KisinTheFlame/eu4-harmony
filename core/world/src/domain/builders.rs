@@ -10,7 +10,9 @@ mod companies;
 pub use catalog::Table;
 pub use companies::{Company, CompanyId};
 mod investments;
+mod land;
 mod ledger;
+pub use land::{LandMenu, LandUnit};
 mod metrics;
 mod province;
 mod templates;
@@ -96,6 +98,7 @@ impl Query {
 pub enum Snapshot {
     Empty,
     Ledger(Ledger),
+    Land(Box<LandMenu>),
     Areas(Box<[Area]>),
     Estates(governance::Snapshot),
     Provinces(Box<[Row]>),
@@ -248,6 +251,7 @@ impl Snapshot {
             Self::Templates(items) => size_of_val(&**items) + items.iter().map(|t| t.name.byte_len()).sum::<usize>(),
             Self::Diplomacy(menu) => menu.variable_bytes(),
             Self::Companies(items) => size_of_val(&**items) + items.iter().map(|c| c.name.byte_len() + c.tooltip.byte_len()).sum::<usize>(),
+            Self::Land(menu) => menu.variable_bytes(),
             Self::Menu(items) => size_of_val(&**items) + items.iter().map(|s| s.key.byte_len() + s.name.byte_len()).sum::<usize>(),
             Self::Provinces(rows) => {
                 size_of_val(&**rows)
@@ -274,6 +278,7 @@ pub fn points() -> Vec<Point> {
     p.extend(diplomacy::points());
     p.extend(companies::points());
     p.extend(ledger::points());
+    p.extend(land::points());
     p.extend(investments::points());
     p.extend(templates::points());
     p.extend(metrics::points());
@@ -292,6 +297,9 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     }
     if *query == Query::Estates {
         return governance::evaluate(m, ctx, &governance::Query::Estates).map(Snapshot::Estates);
+    }
+    if *query == Query::Tab(Tab::Land) {
+        return land::capture(m, crate::country(m, ctx, actor)?).map(Box::new).map(Snapshot::Land);
     }
     if let Query::Tab(tab @ (Tab::ArmyTemplate | Tab::FleetTemplate)) = query {
         return templates::page(m, crate::country(m, ctx, actor)?, *tab == Tab::FleetTemplate);

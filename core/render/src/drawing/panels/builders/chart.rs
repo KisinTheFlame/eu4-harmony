@@ -11,7 +11,7 @@ const COLOR_SLOT: usize = 0xf0;
 const LEGEND_DEFAULT: usize = 0x1de;
 use panels::widgets::ICON_SIZE as GRAPH_SIZE;
 const GRAPH_ORIGIN: usize = 0x98;
-const TICK_SIZE: usize = 0x270;
+pub(super) const LABEL_SIZE: usize = 0x270;
 const GET_CHART: usize = 0x360;
 const CHART_RANGE: usize = 0x1f0;
 const CHART_SIZE: usize = 0x158;
@@ -23,7 +23,7 @@ pub(super) fn points() -> Vec<Point> {
         ICON.point(),
         Point::keep(0x1190939, "4c 8b 81 d0 02 00 00", "Ledger graph dimensions").uses(&[GRAPH_SIZE]),
         Point::keep(0x1190950, "4c 8b 81 98 00 00 00", "Ledger graph position").uses(&[GRAPH_ORIGIN]),
-        Point::keep(0x1190ab1, "ff 90 70 02 00 00", "Ledger scale label dimensions").uses(&[TICK_SIZE]),
+        Point::keep(0x1190ab1, "ff 90 70 02 00 00", "Ledger scale label dimensions").uses(&[LABEL_SIZE]),
         Point::keep(COLOR_METHODS, "48 8d 05 1e 73 ab 00", "Ledger color methods"),
         Point::keep(0x119196b, "4c 8b 81 f0 00 00 00", "Ledger legend color").uses(&[COLOR_SLOT]),
         Point::keep(0x11919ab, "c6 83 de 01 00 00 00", "Retain legend color").uses(&[LEGEND_DEFAULT]),
@@ -152,7 +152,7 @@ fn axes(w: &WidgetPass, parent: usize, icon: usize, data: &Ledger, max: i32) -> 
         if at == 0 {
             continue;
         }
-        let [label_width, label_height] = pair(at, TICK_SIZE)?;
+        let [label_width, label_height] = pair(at, LABEL_SIZE)?;
         let tick = (i % 5 + 1) as i32;
         let (dx, dy, value) = if let Some(year) = years.get(i) {
             (tick * (width / 5), height, year.to_string().into_bytes())

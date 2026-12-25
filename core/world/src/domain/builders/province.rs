@@ -60,7 +60,7 @@ fn buildings(m: &Memory) -> GResult<PtrVec<Building>> {
     }
     Ok(PtrVec::from_addr(db + 0x10).ok_or_else(|| "missing building list".to_string())?)
 }
-fn selected(m: &Memory, c: Country, kind: u8) -> GResult<Option<eu4_harmony_core_native::objects::UnitType>> {
+pub(super) fn selected(m: &Memory, c: Country, kind: u8) -> GResult<Option<eu4_harmony_core_native::objects::UnitType>> {
     if kind >= 7 {
         return Ok(None);
     }
@@ -80,7 +80,7 @@ fn menu(m: &Memory, c: Country, tab: Tab) -> GResult<Snapshot> {
             }
         }
     } else {
-        for kind in if tab == Tab::Land { 0..3 } else { 3..7 } {
+        for kind in 3..7 {
             if let Some(u) = selected(m, c, kind)? {
                 options.push(selection(m, Query::Recruit(kind), u.name().key(m)?)?)
             }
@@ -284,7 +284,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
     if q == Query::Companies {
         return companies::list(m, c);
     }
-    if let Query::Tab(tab @ (Tab::Land | Tab::Navy | Tab::Buildings)) = q {
+    if let Query::Tab(tab @ (Tab::Navy | Tab::Buildings)) = q {
         return menu(m, c, tab);
     }
     let mut rows = Vec::new();

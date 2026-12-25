@@ -120,7 +120,7 @@ fn ledger_joins_the_group_union_with_name_search_and_preserves_the_viewer() {
         .enumerate()
         .map(|(i, number)| Line { nation: Some(i), cells: Box::new([Cell { kind: 17, number, ..Cell::default() }]), selected: false, series: Box::new([]) })
         .collect();
-    let data = Ledger { years: None, table: Table::Countries, nations, lines };
+    let data = Ledger { filters: Box::new([]), years: None, table: Table::Countries, nations, lines };
     let mut sort = Sort::default();
     let search = || LedgerSearch::new(b"PO".to_vec(), false);
     assert_eq!(ledger::order(&data, 0, search(), sort), [0, 1, 2]);
@@ -190,5 +190,34 @@ fn state_tools_remain_on_the_same_tab_when_the_demand_changes() {
     for query in [Query::Investments, Query::Invest(42), Query::Estates, Query::Edicts, Query::PickEdict(183)] {
         assert_eq!(construction::query(Tab::States as u32, Some(query)), Some(query));
         assert_eq!(construction::query(Tab::Development as u32, Some(query)), Some(Query::Tab(Tab::Development)));
+    }
+}
+
+#[test]
+fn country_and_score_pages_reuse_visible_slots_but_order_by_different_values() {
+    let mut data = Ledger {
+        table: Table::Countries,
+        years: None,
+        filters: Box::new([]),
+        nations: Box::new([]),
+        lines: [(19, "Sweden"), (1, "Ming"), (886, "Aachen")]
+            .into_iter()
+            .map(|(rank, name)| Line {
+                nation: None,
+                cells: Box::new([Cell { kind: 17, number: rank, ..Cell::default() }, Cell { kind: 5, text: text(name), ..Cell::default() }]),
+                series: Box::new([]),
+                selected: false,
+            })
+            .collect(),
+    };
+    for (table, expected) in [(Table::Countries, [2, 1, 0]), (Table::Government, [2, 1, 0]), (Table::Scores, [1, 0, 2]), (Table::AgeScores, [1, 0, 2])] {
+        data.table = table;
+        let query = Query::Ledger { table, columns: 2 };
+        let mut sort = ledger::initial_sort(Some(query));
+        assert_eq!(ledger::order(&data, 0, None, sort), expected);
+        sort.select(sort.column.unwrap());
+        assert_eq!(ledger::order(&data, 0, None, sort), [expected[2], expected[1], expected[0]]);
+        assert!(ledger::reuse_slots(query, b"default_listbox_entry"));
+        assert!(!ledger::reuse_slots(query, b"filter_list_item"));
     }
 }
