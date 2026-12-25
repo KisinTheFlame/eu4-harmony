@@ -58,6 +58,8 @@ pub mod classes {
     pub const TEXT_RENDERER: usize = 0x1da1d40;
     /// A button's click signal.
     pub const SIGNAL: usize = 0x1d581f8;
+    /// An icon's click signal.
+    pub const ICON_SIGNAL: usize = 0x1d585a8;
     /// What a signal calls: a [`super::GuiCallback`].
     pub const CALLBACK: usize = 0x1cb80c8;
     /// A window built from a `windowType`, its derived `eu3dialogtype`
@@ -1174,6 +1176,8 @@ pub fn points() -> Vec<Point> {
         // Classes, where their constructors set them.
         Point::keep(0x10b55fcusize, "48 8d 05 15 2c ca 00 49 89 04 24 48 8d 05 ea 2b ca 00", "button and signal classes")
             .uses(&[classes::BUTTON, classes::SIGNAL]),
+        Point::keep(0x10b5840usize, "48 8d 05 61 2d ca 00 48 89 83 c8 00 00 00", "icon signal class")
+            .uses(&[classes::ICON_SIGNAL, GuiButton::SIGNAL]),
         Point::keep(0x1529d66usize, "48 8d 0d a3 5f 86 00", "text box class").uses(&[classes::TEXT_BOX]),
         Point::keep(0x15857fcusize, "48 8d 05 fd 14 81 00", "base icon class").uses(&[classes::BASE_ICON]),
         Point::keep(0x152e2c6, "48 8d 05 0b 2d 86 00", "list element handling the wheel").uses(&[GuiListBox::ELEMENT_CLASS]),

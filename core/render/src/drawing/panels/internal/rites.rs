@@ -370,7 +370,8 @@ extern "system" fn slot_clicked(_: usize, sender: usize) {
 fn listen_to_slot(w: &WidgetPass, icon: usize) -> Result<()> {
     static RECEIVER: std::sync::OnceLock<[usize; GuiCallback::SIZE / 8]> = std::sync::OnceLock::new();
     let signal = icon + GuiButton::SIGNAL;
-    if w.m.ptr(signal)? != w.m.at(classes::SIGNAL) {
+    let vtable = w.m.ptr(signal)?;
+    if vtable != w.m.at(classes::ICON_SIGNAL) && vtable != w.m.at(classes::SIGNAL) {
         return Err("missing church aspect click signal".into());
     }
     let receiver = RECEIVER
@@ -578,5 +579,30 @@ mod tests {
             assert_eq!(fallback.religion, religion);
             assert_ne!(exact, template(&religion, |_| Ok(2)).unwrap());
         }
+    }
+
+    #[test]
+    fn slot_listener_accepts_icon_and_button_signals_and_rejects_other_vtables() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SUBSCRIBED: AtomicUsize = AtomicUsize::new(0);
+        #[called_by_game]
+        extern "C" fn subscribe(_signal: usize, _receiver: usize) {
+            SUBSCRIBED.fetch_add(1, Ordering::Relaxed);
+        }
+        let image = Image::new();
+        let m = image.memory();
+        for class in [classes::ICON_SIGNAL, classes::SIGNAL] {
+            image.u64(class + GuiSignal::SUBSCRIBE, subscribe as *const () as usize as u64);
+        }
+        let w = WidgetPass::new(m, &|| true);
+        SUBSCRIBED.store(0, Ordering::Relaxed);
+        for class in [classes::ICON_SIGNAL, classes::SIGNAL] {
+            let icon = Object::new(0x1f0).u64(GuiButton::SIGNAL, m.at(class) as u64);
+            listen_to_slot(&w, icon.at()).unwrap();
+        }
+        assert_eq!(SUBSCRIBED.load(Ordering::Relaxed), 2);
+        let invalid = Object::new(0x1f0).u64(GuiButton::SIGNAL, m.at(classes::ICON) as u64);
+        assert!(listen_to_slot(&w, invalid.at()).is_err());
     }
 }
