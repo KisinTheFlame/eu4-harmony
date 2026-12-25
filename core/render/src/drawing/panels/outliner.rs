@@ -1,5 +1,6 @@
 //! GUI-only list ownership. Native buckets own their entries and detach the
 //! list before deleting them. Projected entries belong to the list itself.
+mod recall;
 mod rows;
 use super::lists::{self, DETACH, ENTRY_INTERFACE, HIDE_ENTRY, SCROLLBAR, SLIDER, VALUE};
 use super::{gui_idler_addr, next_input_serial, on_gui_thread, uses_ordered_inputs, widgets::WidgetPass, with_interface_session};
@@ -24,7 +25,7 @@ use eu4_harmony_core_native::{
     replace_hook,
 };
 
-use eu4_harmony_core_world::domain::outliner::{Open, OutlinerCategory, Row, CATEGORIES};
+use eu4_harmony_core_world::domain::outliner::{Open, OutlinerCategory, Row, Target, CATEGORIES};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -61,6 +62,7 @@ struct Entry {
     lifetime: BindingLifetime,
     text: Option<GameText>,
     value: Option<GameText>,
+    frame: Option<u8>,
     action: Option<Open>,
 }
 #[derive(Default)]
@@ -78,6 +80,7 @@ pub(super) struct Held {
 }
 
 thread_local! {
+    static RELINK_PENDING: Cell<bool> = const { Cell::new(false) };
     static DISPLAY: RefCell<Display> = RefCell::new(Display::default());
     static HELD: Cell<Option<Held>> = const { Cell::new(None) };
 }
@@ -91,6 +94,7 @@ fn ordered() -> bool {
 pub(super) fn reset() {
     // EMPTY still needs OWNED to retire the list's native rows.
     DISPLAY.take();
+    RELINK_PENDING.set(false);
     HELD.take();
 }
 
@@ -137,6 +141,7 @@ replace_hook! {
 replace_hook! {
     RELINK(ctx) => {
         if ordered() {
+            RELINK_PENDING.set(true);
             Replace::Return
         } else {
             Replace::Original
@@ -220,33 +225,103 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
     }
     let mut wanted = Vec::new();
     if let Some(out) = p.outliner.as_deref() {
-        // Use the live configuration order, including changes between publications.
-        let mut visited = 0u32;
+        let mut enabled = Vec::new();
         for i in 0..0x1a {
             let at = owner + i * 0x28;
-            if m.u8(at + 0x38)? == 0 {
+            if m.u8(at + 0x39)? == 0 {
                 continue;
             }
             let id = m.u8(at + 0x18)?;
             let Some(&category) = CATEGORIES.iter().find(|&&c| c as u8 == id) else {
                 continue;
             };
-            let bit = 1u32 << id;
-            if visited & bit != 0 {
-                continue;
+            if !out.get(category).rows.is_empty() && !enabled.contains(&category) {
+                enabled.push(category);
             }
-            visited |= bit;
+        }
+        let root = p.root();
+        let relink = RELINK_PENDING.take();
+        let mut estates = Vec::new();
+        let order = DISPLAY.with_borrow(|d| {
+            let Some(old) = d.root.filter(|old| d.list == list && old.session == root.session && old.incarnation == root.incarnation) else {
+                return display_order(&enabled, Vec::new(), false);
+            };
+            // The game matches estates by definition across a country switch.
+            // Carry over only the order, never a button or its press lifetime.
+            if !relink {
+                estates.extend(d.entries.iter().filter_map(|e| match e.identity {
+                    Identity::Item(OutlinerRowKey { target: Target::Estate(_), .. }) => Some(e.identity),
+                    _ => None,
+                }));
+            }
+            let previous = d
+                .entries
+                .iter()
+                .filter_map(|e| match e.identity {
+                    Identity::Header(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            display_order(&enabled, previous, old.viewer != root.viewer)
+        });
+        for category in if relink { enabled } else { order } {
             let bucket = out.get(category);
-            if bucket.rows.is_empty() {
-                continue;
-            }
             wanted.push(Desired { position: 0, identity: Identity::Header(category), title: &bucket.title, row: None });
+            let start = wanted.len();
             for (position, row) in bucket.rows.iter().enumerate() {
                 wanted.push(Desired { position, identity: Identity::Item(row.key), title: &row.label, row: Some(row) });
+            }
+            if category == OutlinerCategory::Estates {
+                retain_estates(&estates, &mut wanted[start..]);
             }
         }
     }
     rows::apply(m, owner, list, manager, p.root(), wanted)
+}
+
+// Changing only the localized name updates the text in place. A membership
+// change triggers a new sort. Keep the publication index for live hit tests.
+fn retain_estates(previous: &[Identity], wanted: &mut [Desired<'_>]) {
+    if previous.len() != wanted.len() || previous.iter().zip(wanted.iter()).all(|(old, row)| *old == row.identity) {
+        return;
+    }
+    let slots: HashMap<_, _> = previous.iter().copied().enumerate().map(|(i, id)| (id, i)).collect();
+    if wanted.iter().all(|row| slots.contains_key(&row.identity)) {
+        wanted.sort_by_key(|row| slots[&row.identity]);
+    }
+}
+
+// The regular refresh short-circuits on the first changed province bucket.
+// It then processes the country buckets in the same pass. Later passes
+// append each newly populated bucket after the existing headers. A full
+// relink, by contrast, walks the configuration slots in order.
+fn display_order(enabled: &[OutlinerCategory], mut previous: Vec<OutlinerCategory>, switched: bool) -> Vec<OutlinerCategory> {
+    use OutlinerCategory::*;
+    const PROVINCE_PASS: &[OutlinerCategory] = &[
+        Provinces,
+        Sieges,
+        EnemySieges,
+        Combats,
+        NavalCombat,
+        ArmyRecruitments,
+        NavyRecruitments,
+        Colonies,
+        ColonistsEnroute,
+        BuildingConstructions,
+        MissionaryConstructions,
+        CultureConstructions,
+        CoreConstructions,
+        CentralizeState,
+        GreatProjects,
+    ];
+    let first_change = PROVINCE_PASS.iter().find(|c| previous.contains(c) != enabled.contains(c)).copied();
+    previous.retain(|c| enabled.contains(c) && (!switched || *c == Estates));
+    for c in first_change.into_iter().chain(enabled.iter().copied().filter(|c| !PROVINCE_PASS.contains(c))).chain(PROVINCE_PASS.iter().copied()) {
+        if enabled.contains(&c) && !previous.contains(&c) {
+            previous.push(c);
+        }
+    }
+    previous
 }
 
 pub(in crate::drawing) fn press(button: usize, right: bool) {
@@ -311,6 +386,12 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
                 };
                 let root = p.root();
                 let command = OrderedCommand::Outliner { actor, key: row.key, order };
+                if let Some(prompt) = &row.confirmation {
+                    if let Err(error) = recall::show(m, root, command, prompt) {
+                        log_once!("drawing: cannot show diplomat recall: {error}");
+                    }
+                    return;
+                }
                 let payload = InputPayload::Command { binding, command };
                 let input = OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload).with_press(held.stamp);
                 let retry = input.clone();
@@ -344,6 +425,8 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
             let idler = gui_idler_addr();
             let action = match row.left {
                 Open::Province(id) => AlertAction::SelectProvince(id),
+                Open::Center(id) => AlertAction::CenterProvince(id),
+                Open::Trade(id) => AlertAction::OpenTradeNode(id),
                 Open::Unit(id) => AlertAction::CycleUnits(Box::new([id])),
                 Open::Diplomacy(tag) => AlertAction::Diplomacy(tag),
                 Open::Page(page) => AlertAction::CountryPage(page),
@@ -354,7 +437,13 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
                     return;
                 }
             };
+            if let (Target::Diplomat { province, .. }, Open::Diplomacy(_)) = (row.key.target, row.left) {
+                alerts::dispatch(m, idler, held.stamp, AlertAction::CenterProvince(province));
+            }
             alerts::dispatch(m, idler, held.stamp, action);
+            if let (Target::Envoy { province, .. } | Target::Available { province, .. }, Open::Trade(_)) = (row.key.target, row.left) {
+                alerts::dispatch(m, idler, held.stamp, AlertAction::CenterProvince(province));
+            }
         },
         || (),
     );
@@ -394,7 +483,15 @@ pub(in crate::drawing) fn tooltips(p: &Publication, only: Option<usize>, mut add
                 continue;
             }
             if let Some(row) = live(p, d, entry) {
-                add(entry.button, TooltipContent { main: row.tooltip.as_bytes().to_vec(), delayed: Vec::new(), flags: [0; 4], position: GuiPos::new(0, 0) });
+                add(
+                    entry.button,
+                    TooltipContent {
+                        main: row.tooltip.as_bytes().to_vec(),
+                        delayed: row.delayed.as_bytes().to_vec(),
+                        flags: [0; 4],
+                        position: GuiPos::new(0, 0),
+                    },
+                );
             }
         }
     });
@@ -454,6 +551,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x128cd8c, "44 38 a0 f5 00 00 00", "Outliner visibility").uses(&[GuiWindow::OPEN]),
         Point::keep(0x128cd7f, "48 8b 89 b0 04 00 00", "Outliner list").uses(&[LIST]),
         Point::keep(0x1290af4, "48 8d 0c 80 48 8d 1c cd 00 00 00 00", "Outliner category stride"),
+        Point::keep(0x128c19a, "c6 44 d0 39 01", "Requested category visibility").uses(&[0x39]),
         Point::keep(0x1290b00, "44 38 7c 33 38", "Category enabled").uses(&[0x38]),
         Point::keep(0x1290b0b, "0f b6 44 33 18", "Category identity").uses(&[0x18]),
         Point::keep(0x1290c04, "41 83 fe 1a", "Number of categories").uses(&[0x1a]),
@@ -475,6 +573,84 @@ pub(super) fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn initial_refresh_and_country_switches_preserve_native_header_order() {
+        use OutlinerCategory::*;
+        let england = [DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates];
+        assert_eq!(display_order(&england, vec![], false), england);
+        let aztec = [DiplomacyConstructions, MerchantConstructions, Armies, Estates];
+        assert_eq!(display_order(&aztec, england.to_vec(), true), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
+        let late = [
+            Sieges,
+            EnemySieges,
+            ArmyRecruitments,
+            ColonistsEnroute,
+            CoreConstructions,
+            DiplomacyConstructions,
+            MerchantConstructions,
+            Armies,
+            Navies,
+            Colonies,
+            RebelFactions,
+            Estates,
+            CentralizeState,
+        ];
+        assert_eq!(
+            display_order(&late, vec![], false),
+            [
+                Sieges,
+                DiplomacyConstructions,
+                MerchantConstructions,
+                Armies,
+                Navies,
+                RebelFactions,
+                Estates,
+                EnemySieges,
+                ArmyRecruitments,
+                Colonies,
+                ColonistsEnroute,
+                CoreConstructions,
+                CentralizeState
+            ]
+        );
+        let spain = [
+            Sieges,
+            ColonistsEnroute,
+            BuildingConstructions,
+            DiplomacyConstructions,
+            MerchantConstructions,
+            Armies,
+            Navies,
+            Colonies,
+            RebelFactions,
+            SubjectsRebelFactions,
+            Estates,
+            GreatProjects,
+        ];
+        let initial = display_order(&spain, vec![], false);
+        assert_eq!(
+            initial,
+            [
+                Sieges,
+                DiplomacyConstructions,
+                MerchantConstructions,
+                Armies,
+                Navies,
+                RebelFactions,
+                SubjectsRebelFactions,
+                Estates,
+                Colonies,
+                ColonistsEnroute,
+                BuildingConstructions,
+                GreatProjects
+            ]
+        );
+        let sweden = [ColonistsEnroute, BuildingConstructions, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, Estates];
+        let next = display_order(&sweden, initial, true);
+        assert_eq!(next, [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, ColonistsEnroute, BuildingConstructions]);
+        assert!(display_order(&[], next, true).is_empty());
+    }
+
     use super::*;
     use eu4_harmony_core_world::domain::{outliner::Target, ProvinceId};
 
@@ -485,6 +661,8 @@ mod tests {
             label: GameText::empty(),
             info: GameText::empty(),
             tooltip: GameText::from_bytes("Siege").unwrap(),
+            delayed: GameText::empty(),
+            confirmation: None,
             progress: None,
             frame: 1,
             left: Open::Province(province),
@@ -502,7 +680,42 @@ mod tests {
             lifetime: world_executor().next_binding_lifetime(),
             text: None,
             value: None,
+            frame: None,
             action: Some(row.left),
+        }
+    }
+
+    #[test]
+    fn renaming_an_estate_preserves_its_slot_and_publication_index() {
+        let estate = |id| Identity::Item(OutlinerRowKey { category: OutlinerCategory::Estates, target: Target::Estate(id) });
+        let title = GameText::empty();
+        let mut wanted = [(2, 0), (1, 1)].map(|(id, position)| Desired { identity: estate(id), position, title: &title, row: None });
+        retain_estates(&[estate(1), estate(3)], &mut wanted);
+        assert_eq!(wanted[0].position, 0);
+        retain_estates(&[estate(1), estate(2)], &mut wanted);
+        assert_eq!(wanted[0].identity, estate(1));
+        assert_eq!(wanted[0].position, 1);
+    }
+
+    #[test]
+    fn row_categories_select_their_native_child_controls() {
+        use OutlinerCategory::*;
+        let mut key = province_row(183).key;
+        for (category, template) in [
+            (Estates, &b"outliner_standard_entry"[..]),
+            (DiplomacyConstructions, b"outliner_standard_entry"),
+            (MerchantConstructions, b"outliner_merchant_entry"),
+            (Sieges, b"outliner_siege_entry"),
+            (EnemySieges, b"outliner_siege_entry"),
+            (Armies, b"outliner_unit_entry"),
+            (Navies, b"outliner_unit_entry"),
+            (ColonistsEnroute, b"outliner_buildcolony_entry"),
+            (Colonies, b"outliner_province_entry"),
+            (ArmyRecruitments, b"outliner_buildarmy_entry"),
+            (NavyRecruitments, b"outliner_buildnavy_entry"),
+        ] {
+            key.category = category;
+            assert_eq!(Identity::Item(key).template(), template);
         }
     }
 

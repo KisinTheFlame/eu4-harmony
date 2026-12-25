@@ -1,18 +1,26 @@
 //! Single-player outliner data. The GUI owns visibility, category order and scroll.
 //! The producer never retains a list node, construction pointer or GUI address.
-use super::{alerts::AlertSlotId, bar::text, GameText, MapUnitId, MapUnitKind, ProvinceId, Tag};
+mod envoys;
+mod forces;
+mod projects;
+use super::{
+    alerts::{AlertSlotId, TradeNodeId},
+    bar::text,
+    foreign::merchants,
+    CheckedCall, GameText, MapUnitId, MapUnitKind, ProvinceId, Tag,
+};
 use crate::{
     commands::movement,
-    envoys::{self, Kind},
+    envoys::{self as pool, Kind},
     Country, GResult, Province, World,
 };
 use eu4_harmony_core_native::{
     containers, game_string,
     memory::Memory,
-    objects::{province::Building, ProvinceGeometry, RebelFaction},
+    objects::{province::Building, ProvinceGeometry},
     points::{GameFunction, Point},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_ROWS: usize = 8192;
 const MAX_BYTES: usize = 2 << 20;
@@ -84,6 +92,8 @@ pub enum Target {
     Construction { province: ProvinceId, kind: u32, start: i32, owner: Tag, building: Option<u32> },
     Envoy { province: ProvinceId, id: u32 },
     Faction { country: Tag, id: u64 },
+    Available { province: ProvinceId, id: u32 },
+    Diplomat { id: u32, province: ProvinceId, mission: Option<u32>, automated: bool },
     Estate(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +106,8 @@ pub enum Open {
     Province(ProvinceId),
     Unit(MapUnitId),
     Diplomacy(Tag),
+    Center(ProvinceId),
+    Trade(TradeNodeId),
     Page(u8),
     Enable(AlertSlotId),
 }
@@ -104,6 +116,8 @@ pub enum Order {
     RecallMissionary,
     CancelBuilding,
     RecallMerchant,
+    RecallDiplomat,
+    StopAutomation,
     RecallColonist,
     CancelCulture,
     CancelCore,
@@ -116,12 +130,19 @@ pub struct Row {
     pub progress: Option<u16>,
     pub frame: u8,
     pub tooltip: GameText,
+    pub delayed: GameText,
+    pub confirmation: Option<super::ConfirmPrompt>,
     pub left: Open,
     pub right: Option<Order>,
 }
 impl Row {
     fn bytes(&self) -> usize {
-        size_of::<Self>() + self.label.byte_len() + self.info.byte_len() + self.tooltip.byte_len()
+        size_of::<Self>()
+            + self.label.byte_len()
+            + self.info.byte_len()
+            + self.tooltip.byte_len()
+            + self.delayed.byte_len()
+            + self.confirmation.as_ref().map_or(0, super::ConfirmPrompt::bytes)
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -153,11 +174,21 @@ fn index(category: OutlinerCategory) -> usize {
     category as usize - 1 - usize::from(category as u8 > 0x12)
 }
 
+// Occupation can split these lists, including in a subject country.
+// Each job is considered by only one pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProvinceList {
+    Controlled,
+    Owned,
+}
+
 #[derive(Default)]
 struct Capture {
     out: PublishedOutliner,
     rows: [Vec<Row>; 24],
     keys: HashSet<OutlinerRowKey>,
+    names: HashMap<OutlinerRowKey, GameText>,
+    sort_values: HashMap<OutlinerRowKey, i32>,
     bytes: usize,
 }
 impl Capture {
@@ -173,7 +204,7 @@ impl Capture {
                 hint.extend_from_slice(field.as_bytes());
             }
         }
-        let row = Row { key, label, info, progress, frame: category as u8, tooltip: text(hint)?, left, right: key.order() };
+        let row = Row { key, label, info, progress, frame: 0, tooltip: text(hint)?, delayed: GameText::empty(), confirmation: None, left, right: key.order() };
         self.bytes += row.bytes();
         if self.keys.len() > MAX_ROWS || self.bytes > MAX_BYTES {
             return Err("outliner publication exceeds its limit".to_string().into());
@@ -182,9 +213,17 @@ impl Capture {
         Ok(())
     }
 
+    fn decorate(&mut self, key: OutlinerRowKey, name: GameText, frame: u8) {
+        if let Some(row) = self.rows[index(key.category)].last_mut().filter(|r| r.key == key) {
+            row.frame = frame;
+            self.names.insert(key, name);
+        }
+    }
+
     fn place(&mut self, m: &Memory, p: Province, category: OutlinerCategory) -> GResult<()> {
         let Some(id) = province_id(m, p)? else { return Ok(()) };
         let (info, progress) = match category {
+            Sieges | EnemySieges => (forces::siege(m, p, category == EnemySieges)?, None),
             Colonies => {
                 let size = p.colony_size(m)? / 1000;
                 (number(size)?, Some(size.clamp(0, 1000) as u16))
@@ -194,39 +233,42 @@ impl Capture {
         self.push(category, Target::Province(id), name(m, p)?, info, progress, Open::Province(id))
     }
 
-    fn constructions(&mut self, m: &Memory, p: Province, actor: Tag, controlled: bool) -> GResult<()> {
+    fn constructions(&mut self, m: &Memory, p: Province, actor: Tag, list: ProvinceList, date: i32) -> GResult<()> {
         let Some(province) = province_id(m, p)? else { return Ok(()) };
-        let owned = p.owner(m)? == actor;
-        let mut military = false;
+        let controlled = list == ProvinceList::Controlled;
+        let owned = !controlled && p.owner(m)?.index() == actor.index();
         for c in p.constructions().read(m, 4096)? {
             let kind = c.kind(m)?;
             let category = if kind == 0x28c9 {
-                if Tag(c.makes(m)? as u64) != actor {
+                if controlled || Tag(c.makes(m)? as u64).index() != actor.index() {
                     continue;
                 }
                 MissionaryConstructions
             } else {
                 match kind {
-                    0x28c8 if controlled && !military && c.country(m)? == actor => {
-                        military = true;
+                    0x28c8 if controlled && c.country(m)?.index() == actor.index() => {
                         let definition = c.makes(m)?;
                         if definition == 0 {
                             continue;
                         }
-                        if m.u32(definition + 0x10)? <= 2 {
+                        let naval = m.u32(definition + 0x10)? > 2;
+                        if !naval {
                             ArmyRecruitments
                         } else {
                             NavyRecruitments
                         }
                     }
-                    0x28c7 if controlled && c.builder(m)? == actor => BuildingConstructions,
+                    0x28c7 if controlled && c.builder(m)?.index() == actor.index() => BuildingConstructions,
                     0x2dfe if owned => CultureConstructions,
                     0x2dfd if owned => CoreConstructions,
                     0x3be8 if owned => CentralizeState,
-                    0x2fa2 if owned && c.builder(m)? == actor => GreatProjects,
+                    0x2fa2 if !controlled && c.builder(m)?.index() == actor.index() => GreatProjects,
                     _ => continue,
                 }
             };
+            if self.rows[index(category)].last().is_some_and(|row| matches!(row.key.target, Target::Construction{province:at,..} if at==province)) {
+                continue;
+            }
             let building = if category == BuildingConstructions {
                 let definition = c.makes(m)?;
                 if definition == 0 {
@@ -238,26 +280,13 @@ impl Capture {
             };
             let target = Target::Construction { province, kind, start: c.start(m)?, owner: p.owner(m)?, building };
             let progress = c.progress(m)?.clamp(0, 1000) as u16;
-            self.push(category, target, name(m, p)?, percent(i32::from(progress) * 100)?, Some(progress), Open::Province(province))?;
-        }
-        Ok(())
-    }
-
-    fn factions(&mut self, m: &Memory, c: Country, category: OutlinerCategory) -> GResult<()> {
-        let country = c.tag(m)?;
-        for f in c.rebel_factions().read(m, MAX_ITEMS)? {
-            let value = f.progress(m)?;
-            if value <= 0 {
-                continue;
+            let name = name(m, p)?;
+            let fields = projects::fields(m, p, c, category, &name, date)?;
+            if matches!(category, ArmyRecruitments | NavyRecruitments) {
+                self.sort_values.insert(OutlinerRowKey { category, target }, projects::days(c.end(m)?, date));
             }
-            self.push(
-                category,
-                Target::Faction { country, id: f.id(m)? },
-                text(game_string::read(m, f.addr() + RebelFaction::NAME)?)?,
-                percent(value)?,
-                Some((value / 100).clamp(0, 1000) as u16),
-                Open::Page(1),
-            )?;
+            self.push(category, target, fields.label, fields.info, Some(progress), Open::Province(province))?;
+            self.decorate(OutlinerRowKey { category, target }, name, fields.frame);
         }
         Ok(())
     }
@@ -276,8 +305,11 @@ impl Capture {
                     continue;
                 }
                 let job = m.ptr(record + 8)?;
-                if job != 0 && m.call(m.vslot(job, 0x48)?, &[job])? as u32 == 0x2dd5 {
-                    self.push(AnnexIntegrate, Target::Country(tag), text(tag.letters().to_vec())?, GameText::empty(), None, Open::Diplomacy(tag))?;
+                if job != 0 {
+                    let kind = m.call(m.vslot(job, 0x48)?, &[job])? as u32;
+                    if matches!(kind, 0x2dcd | 0x2dd5) {
+                        self.integration(m, c.tag(m)?, job, kind)?;
+                    }
                 }
                 break;
             }
@@ -313,31 +345,6 @@ fn owned(m: &Memory, c: Country, map: crate::ProvinceArray) -> GResult<Vec<Provi
     Ok(rows)
 }
 
-fn assignments(m: &Memory, c: Country, cap: &mut Capture) -> GResult<()> {
-    let traveling = containers::items(m, c.addr() + 0x110, MAX_ITEMS)?;
-    for (kind, category) in [(Kind::Diplomat, DiplomacyConstructions), (Kind::Merchant, MerchantConstructions), (Kind::Colonist, ColonistsEnroute)] {
-        for envoy in envoys::published_entries(m, c, kind)? {
-            if m.call(m.vslot(envoy, 0x40)?, &[envoy])? as u8 == 0 {
-                continue;
-            }
-            let mission = m.ptr(envoy + 0x10)?;
-            if mission == 0 || (category == ColonistsEnroute && !traveling.contains(&mission)) {
-                continue;
-            }
-            let Some(p) = Province::from_addr(m.ptr(mission + 0x38)?) else {
-                continue;
-            };
-            let Some(province) = province_id(m, p)? else {
-                continue;
-            };
-            let target = Target::Envoy { province, id: m.u32(envoy + 0x44)? };
-            let left = if category == DiplomacyConstructions && p.owner(m)?.normal() { Open::Diplomacy(p.owner(m)?) } else { Open::Province(province) };
-            cap.push(category, target, name(m, p)?, GameText::empty(), None, left)?;
-        }
-    }
-    Ok(())
-}
-
 pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, GameText)]) -> GResult<PublishedOutliner> {
     let c = crate::country(m, ctx, actor)?;
     let map = crate::province_array(m, ctx.world)?;
@@ -347,7 +354,6 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
         cap.bytes += bytes.len();
         cap.out.buckets[index(b)].title = text(bytes)?;
     }
-    let mut seen = HashSet::new();
     for node in containers::nodes(m, c.addr() + 0x1348, MAX_ITEMS)? {
         let Some(p) = map.get(node.item as u32 as usize) else {
             continue;
@@ -359,32 +365,19 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
         if !p.is_city(m)? && p.colony_size(m)? > 0 {
             cap.place(m, p, Colonies)?;
         }
-        seen.insert(p.addr());
-        cap.constructions(m, p, actor, true)?;
+        cap.constructions(m, p, actor, ProvinceList::Controlled, ctx.date)?;
     }
     for p in owned(m, c, map)? {
-        if seen.insert(p.addr()) {
-            cap.constructions(m, p, actor, false)?;
-        }
+        cap.constructions(m, p, actor, ProvinceList::Owned, ctx.date)?;
     }
     for unit in c.units().read(m, MAX_ITEMS)? {
         let Some(id) = movement::identity(m, unit)? else {
             continue;
         };
         let army = id.kind == MapUnitKind::Army;
-        let count = unit.regiments().len(m, MAX_ITEMS)?;
-        cap.push(
-            if army { Armies } else { Navies },
-            Target::Unit(id),
-            text(game_string::read(m, unit.addr() + 0x148)?)?,
-            number(count)?,
-            None,
-            Open::Unit(id),
-        )?;
-        if unit.battle(m)?.is_some() {
-            if let Some(p) = unit.location(m)? {
-                cap.place(m, p, if army { Combats } else { NavalCombat })?;
-            }
+        cap.unit(m, unit, id)?;
+        if let Some(battle) = unit.battle(m)? {
+            cap.combat(m, battle, actor, army)?;
         }
         if let Some(siege) = unit.siege(m)? {
             if let Some(p) = Province::from_addr(m.ptr(siege.addr() + 0x30)?) {
@@ -392,56 +385,69 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
             }
         }
     }
-    assignments(m, c, &mut cap)?;
+    cap.assignments(m, ctx, c)?;
     cap.annexations(m, c)?;
-    cap.factions(m, c, RebelFactions)?;
+    cap.factions(m, ctx, c, RebelFactions)?;
     for tag in c.subjects().read(m, MAX_ITEMS)? {
         if !tag.normal() {
             continue;
         }
         let subject = crate::country(m, ctx, tag)?;
-        cap.factions(m, subject, SubjectsRebelFactions)?;
-        for p in owned(m, subject, map)? {
-            if seen.insert(p.addr()) {
-                cap.constructions(m, p, actor, false)?;
+        use eu4_harmony_core_native::objects::{campaign::functions::SUBJECT_TYPE, SubjectType};
+        if let Some(kind) = SubjectType::from_addr(SUBJECT_TYPE.call(m, [subject.addr()])?) {
+            if kind.show_revolts(m)? {
+                cap.factions(m, ctx, subject, SubjectsRebelFactions)?;
             }
         }
+        for node in containers::nodes(m, subject.addr() + 0x1348, MAX_ITEMS)? {
+            if let Some(p) = map.get(node.item as u32 as usize) {
+                cap.constructions(m, p, actor, ProvinceList::Controlled, ctx.date)?;
+            }
+        }
+        for p in owned(m, subject, map)? {
+            cap.constructions(m, p, actor, ProvinceList::Owned, ctx.date)?;
+        }
     }
-    for (ordinal, estate) in c.estates().read(m, 4096)?.into_iter().enumerate() {
+    for estate in c.estates().read(m, 4096)? {
         let def = estate.estate(m)?;
         if def == 0 {
             continue;
         }
-        let key = game_string::text_address(m, def + 0x10)?;
+        let handle = &raw const def as usize;
+        let name = text(game_string::written(m, |out| ESTATE_NAME.target().call(m, [handle, out]))?.1)?;
+        let values = text(game_string::written(m, |out| ESTATE_VALUES.target().call(m, [handle, out]))?.1)?;
         let loyalty = estate.loyalty(m)?;
-        cap.push(
-            Estates,
-            Target::Estate(ordinal as u32),
-            text(game_string::localized(m, key)?)?,
-            percent(loyalty)?,
-            Some((loyalty / 100).clamp(0, 1000) as u16),
-            Open::Page(13),
-        )?;
+        let index = super::governance::estates::estate_index(m, def)?;
+        cap.push(Estates, Target::Estate(index as u32), values, name, Some((loyalty / 100).clamp(0, 1000) as u16), Open::Page(13))?;
     }
     for (slot, label) in disabled {
         cap.push(DisabledAlerts, Target::Alert(*slot), label.clone(), GameText::empty(), None, Open::Enable(*slot))?;
     }
     for ((bucket, mut rows), category) in cap.out.buckets.iter_mut().zip(cap.rows).zip(CATEGORIES) {
-        sort_rows(category, &mut rows);
+        sort_rows(category, &mut rows, &cap.names, &cap.sort_values);
         bucket.rows = rows.into_boxed_slice();
     }
     Ok(cap.out)
 }
 
-// 0x1299820 orders recruitment by increasing progress and units by
+// 0x1299820 orders recruitment by increasing days remaining and units by
 // decreasing strength. Other categories compare the display name.
-fn sort_rows(category: OutlinerCategory, rows: &mut [Row]) {
-    match category {
-        ArmyRecruitments | NavyRecruitments => rows.sort_by_key(|r| r.progress),
-        Armies | Navies => {
-            rows.sort_by_key(|r| std::cmp::Reverse(std::str::from_utf8(r.info.as_bytes()).ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or_default()))
+fn sort_rows(category: OutlinerCategory, rows: &mut [Row], names: &HashMap<OutlinerRowKey, GameText>, sort_values: &HashMap<OutlinerRowKey, i32>) {
+    fn name<'a>(row: &'a Row, names: &'a HashMap<OutlinerRowKey, GameText>) -> &'a [u8] {
+        match row.key.category {
+            Estates => &row.info,
+            _ => names.get(&row.key).unwrap_or(&row.label),
         }
-        _ => rows.sort_by(|a, b| a.label.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.label.as_bytes().iter().map(u8::to_ascii_lowercase))),
+        .as_bytes()
+    }
+    // The native merge takes the right run first on ties.
+    rows.reverse();
+    match category {
+        ArmyRecruitments | NavyRecruitments => rows.sort_by_key(|r| sort_values.get(&r.key).copied().unwrap_or_default()),
+        Armies | Navies => rows.sort_by_key(|r| std::cmp::Reverse(sort_values.get(&r.key).copied().unwrap_or_default())),
+        _ => {
+            rows.sort_by(|a, b| name(a, names).iter().map(|&v| v.to_ascii_lowercase() as i8).cmp(name(b, names).iter().map(|&v| v.to_ascii_lowercase() as i8)))
+        }
     }
 }
 
@@ -454,6 +460,8 @@ impl OutlinerRowKey {
             (CultureConstructions, Target::Construction { kind: 0x2dfe, .. }) => Some(Order::CancelCulture),
             (ColonistsEnroute, Target::Envoy { .. }) => Some(Order::RecallColonist),
             (MerchantConstructions, Target::Envoy { .. }) => Some(Order::RecallMerchant),
+            (DiplomacyConstructions, Target::Diplomat { automated: true, .. }) => Some(Order::StopAutomation),
+            (DiplomacyConstructions, Target::Diplomat { mission: Some(_), .. }) => Some(Order::RecallDiplomat),
             _ => None,
         }
     }
@@ -510,10 +518,11 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
                 }
             }
         }
+        Target::Diplomat { .. } => return envoys::recall(m, country, key.target, &tag),
         Target::Envoy { province, id } => {
             let merchant = order == Order::RecallMerchant;
-            for envoy in envoys::published_entries(m, country, if merchant { Kind::Merchant } else { Kind::Colonist })? {
-                if m.u32(envoy + 0x44)? != id || m.call(m.vslot(envoy, 0x40)?, &[envoy])? as u8 == 0 {
+            for envoy in pool::published_entries(m, country, if merchant { Kind::Merchant } else { Kind::Colonist })? {
+                if envoy == 0 || m.u32(envoy + merchants::ENVOY_ID)? != id || m.call(m.vslot(envoy, 0x40)?, &[envoy])? as u8 == 0 {
                     continue;
                 }
                 let job = m.ptr(envoy + 0x10)?;
@@ -527,15 +536,27 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
                     continue;
                 }
                 if merchant {
-                    let node = m.ptr(job + 0x80)?;
-                    if node == 0 || m.i32(job + 0x98)? == 2 {
+                    if m.u8(envoy + pool::AWAY)? != 2 {
                         continue;
                     }
-                    let definition = m.ptr(node + 0xa8)?;
-                    if definition == 0 || m.u32(definition + 0xdc)? != province.get() {
+                    let node = m.ptr(job + merchants::MISSION_NODE)?;
+                    if node == 0 || m.i32(job + merchants::PHASE)? == merchants::RETURNING {
                         continue;
                     }
-                    return Ok(Some(format!("cancel_merchant={{ node={} country=\"{tag}\" }}", province.get())));
+                    let Some(trade) = p.trade_node(m)? else {
+                        continue;
+                    };
+                    let Some(definition) = trade.definition(m)? else {
+                        continue;
+                    };
+                    if node != trade.addr() {
+                        continue;
+                    }
+                    let location = m.u32(definition.addr() + merchants::LOCATION)?;
+                    if location == 0 {
+                        continue;
+                    }
+                    return Ok(Some(format!("cancel_merchant={{ node={} country=\"{tag}\" }}", location)));
                 }
                 return Ok(Some(format!("cancel_colonist={{ country=\"{tag}\" location={} }}", province.get())));
             }
@@ -545,8 +566,13 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
     Ok(None)
 }
 
+static ESTATE_NAME: CheckedCall<2> = CheckedCall::direct(0x12ba633, "e8 e8 c9 45 ff", "Outliner estate name for the current country");
+static ESTATE_VALUES: CheckedCall<2> = CheckedCall::direct(0x12ba6d9, "e8 f2 c9 45 ff", "Outliner estate loyalty, influence and land share");
+
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
+        ESTATE_NAME.point(),
+        ESTATE_VALUES.point(),
         Point::keep(0x1299820, "48 89 4c 24 08 57 41 55 41 56 41 57", "Outliner row comparison"),
         Point::keep(0x12950b6, "48 8b 9b 10 01 00 00", "Traveling colonist assignments").uses(&[0x110]),
         Point::keep(0x12950d3, "4c 8b 40 38", "Colonist destination").uses(&[0x38]),
@@ -565,7 +591,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x128d240, "41 8b c7 48 8d 04 c0 48 8b 0c c2 48 8b 44 c2 10", "Relation and partner tag").uses(&[0x10]),
         Point::keep(0x128d255, "48 8b 91 00 02 00 00 4c 63 81 0c 02 00 00", "Diplomatic action array").uses(&[0x200, 0x20c]),
         Point::keep(0x128d2db, "ff 50 48 8b 7d 34 3d d5 2d 00 00", "Identify annexation").uses(&[0x48, 0x2dd5]),
-        Point::keep(0xe0abad, "48 8d 90 48 01 00 00", "Unit display name").uses(&[0x148]),
+        Point::keep(0x12a84e0, "66 0f 6e 41 60 0f 5b c0 c3", "Recruitment sort value in days").uses(&[0x60]),
         Point::keep(0x128c490, "48 89 5c 24 08 48 89 6c 24", "Missionary province enumeration"),
         Point::keep(0x128c350, "48 89 5c 24 18 48 89 6c 24", "Combat enumeration"),
         Point::keep(0x1290e20, "4c 89 4c 24 20 4c 89 44", "Controlled provinces"),
@@ -583,7 +609,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1296fd0, "4c 89 4c 24 20 4c 89 44", "Cores"),
         Point::keep(0x12977b0, "4c 89 4c 24 20 4c 89 44", "Centralization"),
         Point::keep(0x1297f90, "4c 89 4c 24 20 4c 89 44", "Great projects"),
-    ]
+    ];
+    points.extend(envoys::points());
+    points.extend(forces::points());
+    points.extend(projects::points());
+    points
 }
 
 #[cfg(test)]
@@ -597,6 +627,35 @@ mod tests {
         for (i, c) in CATEGORIES.into_iter().enumerate() {
             assert_eq!(index(c), i);
         }
+    }
+
+    #[test]
+    fn an_envoy_change_invalidates_the_previous_recall() {
+        let province = ProvinceId::new(183).unwrap();
+        let diplomat =
+            |mission, automated| OutlinerRowKey { category: DiplomacyConstructions, target: Target::Diplomat { id: 12, province, mission, automated } };
+        assert_eq!(diplomat(None, false).order(), None);
+        assert_eq!(diplomat(None, true).order(), Some(Order::StopAutomation));
+        assert_eq!(diplomat(Some(3), false).order(), Some(Order::RecallDiplomat));
+        assert_ne!(diplomat(Some(3), false), diplomat(Some(4), false));
+        let merchant = |target| OutlinerRowKey { category: MerchantConstructions, target };
+        assert_eq!(merchant(Target::Available { province, id: 1 }).order(), None);
+        assert_eq!(merchant(Target::Envoy { province, id: 1 }).order(), Some(Order::RecallMerchant));
+    }
+
+    #[test]
+    fn sort_envoys_by_their_names_even_during_a_mission() {
+        let mut capture = Capture::default();
+        let province = ProvinceId::new(183).unwrap();
+        for (id, name, label) in [(1, &b"Firmin"[..], "A"), (2, b"\xc9tienne", "Z"), (3, b"Jean", "B")] {
+            let category = DiplomacyConstructions;
+            let target = Target::Diplomat { id, province, mission: Some(1), automated: false };
+            capture.push(category, target, number(label).unwrap(), GameText::empty(), None, Open::Center(province)).unwrap();
+            capture.decorate(OutlinerRowKey { category, target }, text(name.to_vec()).unwrap(), 0);
+        }
+        let rows = &mut capture.rows[index(DiplomacyConstructions)];
+        sort_rows(DiplomacyConstructions, rows, &capture.names, &capture.sort_values);
+        assert_eq!(rows.iter().map(|r| r.label.as_bytes()[0]).collect::<Vec<_>>(), b"ZAB");
     }
 
     #[test]
@@ -633,10 +692,13 @@ mod tests {
             let id = ProvinceId::new(1 + i as u32).unwrap();
             capture.push(ArmyRecruitments, Target::Province(id), number(label).unwrap(), GameText::empty(), Some(i as u16), Open::Province(id)).unwrap();
         }
+        for (row, days) in capture.rows[index(ArmyRecruitments)].iter().zip([25, 40]) {
+            capture.sort_values.insert(row.key, days);
+        }
         let rows = &mut capture.rows[index(ArmyRecruitments)];
-        sort_rows(Provinces, rows);
+        sort_rows(Provinces, rows, &capture.names, &capture.sort_values);
         assert_eq!(rows[0].label.as_bytes(), b"a");
-        sort_rows(ArmyRecruitments, rows);
+        sort_rows(ArmyRecruitments, rows, &capture.names, &capture.sort_values);
         assert_eq!(rows[0].label.as_bytes(), b"B");
     }
 }

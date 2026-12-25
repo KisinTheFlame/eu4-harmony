@@ -1,9 +1,30 @@
 //! Native row ownership and scroll restoration for the outliner.
+use super::super::widgets::FrameTarget;
 use super::*;
+use OutlinerCategory::*;
+
+impl Identity {
+    pub(super) fn template(self) -> &'static [u8] {
+        let Self::Item(key) = self else { return b"outliner_header_entry" };
+        match key.category {
+            Provinces | Colonies => b"outliner_province_entry",
+            Sieges | EnemySieges => b"outliner_siege_entry",
+            Combats | NavalCombat => b"outliner_combat_entry",
+            ArmyRecruitments => b"outliner_buildarmy_entry",
+            NavyRecruitments => b"outliner_buildnavy_entry",
+            ColonistsEnroute => b"outliner_buildcolony_entry",
+            MerchantConstructions => b"outliner_merchant_entry",
+            Armies | Navies => b"outliner_unit_entry",
+            DisabledAlerts => b"outliner_disabled_alert_entry",
+            _ => b"outliner_standard_entry",
+        }
+    }
+}
+
 fn create(pass: &WidgetPass, list: usize, manager: usize, identity: Identity) -> Result<Entry> {
     let m = pass.m;
     let header = matches!(identity, Identity::Header(_));
-    let template: &[u8] = if header { b"outliner_header_entry" } else { b"outliner_standard_entry" };
+    let template = identity.template();
     let row = lists::create(pass, manager, template)?;
     let root = row.root.addr();
     let entry = row.entry.addr();
@@ -12,7 +33,18 @@ fn create(pass: &WidgetPass, list: usize, manager: usize, identity: Identity) ->
         return Err(error);
     }
     let button = if header { 0 } else { pass.button(root, c"outliner_standard")?.map_or(0, |b| b.0) };
-    Ok(Entry { native: entry, root, position: 0, identity, button, text: None, value: None, lifetime: world_executor().next_binding_lifetime(), action: None })
+    Ok(Entry {
+        native: entry,
+        root,
+        position: 0,
+        identity,
+        button,
+        text: None,
+        value: None,
+        frame: None,
+        lifetime: world_executor().next_binding_lifetime(),
+        action: None,
+    })
 }
 
 impl Entry {
@@ -32,12 +64,31 @@ impl Entry {
             || self.text = Some(want.title.clone()),
         )?;
         if let Some(row) = want.row {
+            let province = matches!(row.key.category, Provinces | Colonies);
             pass.update_text(
                 self.value.as_ref() == Some(&row.info),
                 row.info.as_bytes(),
-                || pass.row_label(self.root, c"info_text"),
+                || pass.row_label(self.root, if province { c"occupied" } else { c"info_text" }),
                 || self.value = Some(row.info.clone()),
             )?;
+            if self.frame != Some(row.frame) {
+                let icon = match row.key.category {
+                    Armies | Navies | MerchantConstructions | ColonistsEnroute => Some(c"action"),
+                    ArmyRecruitments | NavyRecruitments => Some(c"unit_type"),
+                    Provinces | Colonies => Some(c"siege"),
+                    _ => None,
+                };
+                if let Some(name) = icon {
+                    if let Some(icon) = pass.icon(self.root, name)? {
+                        // Frame zero is a visible empty merchant action. An idle
+                        // unit instead hides the first frame across list layouts.
+                        let show = row.frame != 0 || row.key.category == MerchantConstructions;
+                        pass.frame(FrameTarget::Icon(icon), if show { row.frame.into() } else { 1 })?;
+                        pass.row_scripted(self.root, icon.0, show)?;
+                    }
+                }
+                self.frame = Some(row.frame);
+            }
             if self.button != 0 {
                 let enabled = u8::from(row.right.is_some());
                 if m.u8(self.button + RIGHT_CLICK)? != enabled {
@@ -103,7 +154,7 @@ fn reconcile(
     let same = list == display.list && OWNED.load(Ordering::Acquire) == list && display.root.is_some_and(|old| old.same_context(&root));
     let rebuild = !same
         || display.entries.len() != wanted.len()
-        || display.entries.iter().zip(&wanted).any(|(entry, w)| matches!(entry.identity, Identity::Header(_)) != matches!(w.identity, Identity::Header(_)));
+        || display.entries.iter().zip(&wanted).any(|(entry, w)| entry.identity.template() != w.identity.template());
     let generation = super::super::actions::generation();
     let current = || super::super::actions::generation() == generation;
     let valid = || OWNED.load(Ordering::Acquire) == list && current();
@@ -245,6 +296,7 @@ mod tests {
                     button: 0,
                     text: None,
                     value: None,
+                    frame: None,
                     lifetime: world_executor().next_binding_lifetime(),
                     action: None,
                 })
