@@ -557,11 +557,9 @@ pub fn scripted_control_destroyed(control: DisplayedObjectId) {
         Some(windows.get(&owner).map_or(owner, |w| w.root))
     });
     if let Some(host) = host {
-        super::scene::bindings::retire(host);
         demand::remove(host);
         expire_bindings(host);
     }
-    // War taxes and unbound native buttons can also hold hover pins.
     invalidate_hover_element(control);
 }
 
@@ -602,11 +600,10 @@ pub fn scripted_window_destroyed(host_window: HostWindowId) {
         }
         true
     });
+    super::actions::retire_hosts(|host| removed.contains(&host));
     for host in removed {
         super::tooltips::retire_host(host);
-        super::scene::bindings::retire(host);
         demand::remove(host);
-        crate::drawing::actions::war_host_destroyed(host);
         invalidate_hover_window(host);
     }
     for ctrl in doomed {

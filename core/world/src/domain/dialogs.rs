@@ -84,7 +84,9 @@ impl Snapshot {
             Self::GoTo(_) | Self::DeclarationExpired => 0,
             Self::Action(value) => value.variable_bytes(),
             Self::Declare(value) => size_of::<declare::Evaluation>() + value.variable_bytes(),
-            Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.progress) + row.tip.size() + row.enthusiasm.size()).sum::<usize>(),
+            Self::Wars(rows) => {
+                size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.progress) + row.tip.bytes() + row.enthusiasm.bytes()).sum::<usize>()
+            }
             Self::Find(value) => value.variable_bytes(),
             Self::Offers(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.sender)).sum::<usize>(),
             Self::Peace(value) => size_of::<peace::Evaluation>() + value.variable_bytes(),

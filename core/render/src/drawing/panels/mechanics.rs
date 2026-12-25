@@ -7,14 +7,8 @@ mod hooks;
 pub(super) mod overlap;
 mod project;
 use super::{
-    self as panels,
-    actions::ApplyOutcome,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
-    page_demand::PageDemands,
-    tooltips,
-    widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+    self as panels, actions::ApplyOutcome, bindings::BindingSet, lists::ManagedList, page_demand::PageDemands, tooltips, widgets::WidgetPass,
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
@@ -304,58 +298,24 @@ enum Intent {
     Prompt(Tag, Command, eu4_harmony_core_world::domain::ConfirmPrompt),
     Order(Tag, Command),
 }
-struct Binding {
-    intent: Intent,
-    _order: Option<PublishedReceiver>,
-    _local: Option<PublishedLocalAction>,
-}
 struct Host {
     root: HostWindowId,
     context: PublicationRoot,
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BindingSet<Intent>,
     overlaps: BTreeMap<usize, overlap::Overlap>,
     grids: BTreeMap<usize, grid::Grid>,
     lists: BTreeMap<usize, ManagedList<u64>>,
 }
 impl Host {
     fn new(root: HostWindowId, context: PublicationRoot) -> Self {
-        Self { root, context, bindings: BTreeMap::new(), lists: BTreeMap::new(), grids: BTreeMap::new(), overlaps: BTreeMap::new() }
+        Self { root, context, bindings: BindingSet::default(), lists: BTreeMap::new(), grids: BTreeMap::new(), overlaps: BTreeMap::new() }
     }
-    fn bind(&mut self, mut desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        self.bindings.retain(|key, b| {
-            if desired.get(key) == Some(&b.intent) && panels::actions::published(*key).is_some() {
-                desired.remove(key);
-                true
-            } else {
-                false
-            }
-        });
-        for (button, intent) in desired {
-            let mut binding = Binding { intent: intent.clone(), _order: None, _local: None };
-            match intent {
-                Intent::Prompt(actor, command, text) => {
-                    let root = self.context;
-                    binding._local = Some(
-                        local_actions::register(self.root, button, move |m, idler| {
-                            panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, DomainCommand::Mechanic(command.clone()), text.clone(), None)?;
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("mechanic confirmation capacity")?,
-                    );
-                }
-                Intent::Local(action) => {
-                    binding._local = Some(
-                        local_actions::register(self.root, button, move |m, idler| action.apply(m, idler.addr())).ok_or("mechanic local action capacity")?,
-                    );
-                }
-                Intent::Order(actor, command) => {
-                    binding._order =
-                        Some(PublishedReceiver::publish(self.root, button, Some(actor), DomainCommand::Mechanic(command)).ok_or("mechanic order capacity")?);
-                }
-            }
-            self.bindings.insert(button, binding);
-        }
-        Ok(())
+    fn bind(&mut self, desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
+        self.bindings.sync(self.root, desired, |button, intent| match intent {
+            Intent::Prompt(actor, command, text) => button.confirm(self.context, actor, DomainCommand::Mechanic(command), text, None),
+            Intent::Local(action) => button.local(move |m, idler| action.apply(m, idler.addr())),
+            Intent::Order(actor, command) => button.command(actor, DomainCommand::Mechanic(command)),
+        })
     }
     fn hide(&mut self) {
         self.bindings.clear();

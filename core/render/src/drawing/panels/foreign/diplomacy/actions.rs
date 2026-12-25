@@ -1,4 +1,5 @@
 use super::super::{panels, subjects::ICON_SCALE_SLOT, Binding, GameText, Local, ManagedList, Paint, Row};
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -65,7 +66,7 @@ impl Paint<'_> {
                     let a = &s.actions.entries[index];
                     self.caption(button, &a.caption)?;
                     self.widgets.button_frame(button, if a.category.is_some() || a.allowed { 1 } else { 2 })?;
-                    self.tip_full(button.0, &a.button.main, &a.button.delayed);
+                    self.tips.tip(button.0, &a.button);
                     self.bind(button, Binding::Outgoing(a.outgoing.clone()))?;
                     self.widgets.enabled(button, a.category.is_none() || a.enabled)?;
                     self.action_sprite(manager, w, c"action_icon", &a.sprite)?;
@@ -89,7 +90,7 @@ impl Paint<'_> {
             self.widgets.row_scripted(w, icon.0, tip.is_some())?;
             self.widgets.frame(FrameTarget::Icon(icon), frame)?;
             if let Some(tip) = tip {
-                self.tip_full(icon.0, &tip.main, &tip.delayed);
+                self.tips.tip(icon.0, tip);
             }
         }
         Ok(())

@@ -131,15 +131,15 @@ fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
         state: State::default(),
         sequence: panels::PublicationSeq::new(1),
         tips: BTreeMap::new(),
-        old: BTreeMap::new(),
+        wanted: BTreeMap::new(),
         display: &mut display,
     };
     let hint = GameText::from_bytes("Delayed").unwrap();
-    view.tip(0, &hint);
-    view.tip(1, &GameText::empty());
+    view.tips.tip(0, &hint);
+    view.tips.tip(1, &GameText::empty());
     assert!(view.tips.is_empty());
-    view.tip_full(1, &GameText::empty(), &hint);
-    view.tip(1, &GameText::empty());
+    view.tips.pair(1, &GameText::empty(), &hint);
+    view.tips.tip(1, &GameText::empty());
     assert_eq!(view.tips[&DisplayedObjectId::from_addr(1)].delayed, hint);
 
     let vt = Object::new(0x100).u64(GuiWindow::RAISE_NODE, raise as *const () as u64);

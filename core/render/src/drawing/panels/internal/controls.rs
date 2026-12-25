@@ -202,7 +202,7 @@ impl Pass<'_> {
         self.widgets.set(button.0, GuiElement::INDEX, &[button.0, index as usize])?;
         self.widgets.enabled(button, true)?;
         if tag.normal() {
-            self.bind(button, Action::Diplomacy(tag))?;
+            self.bind(button, Action::Diplomacy(tag));
         }
         Ok(current)
     }
@@ -292,18 +292,18 @@ impl Pass<'_> {
         for (row, item) in roots.into_iter().zip(entries) {
             self.labels(row, &[(c"title", &item.values[0]), (c"effect", &item.values[1])])?;
             if let Some(label) = self.widgets.label(row, c"title")? {
-                self.tip(label.0, &item.choice);
+                self.tips.tip(label.0, &item.choice);
             }
             if let Some(icon) = self.widgets.icon(row, c"policy_icon")? {
-                self.tip(icon.0, &item.choice);
+                self.tips.tip(icon.0, &item.choice);
             }
             if let Some(label) = self.widgets.label(row, c"effect")? {
                 let m = self.widgets.m;
                 let renderer = GuiTextBox::from_addr(label.0).ok_or("missing policy effect label")?.renderer(m)?;
                 if renderer.map(|r| r.truncated(m)).transpose()?.unwrap_or(false) {
-                    self.tip_text(label.0, &item.values[1], &GameText::empty());
+                    self.tips.pair(label.0, &item.values[1], &GameText::empty());
                 } else {
-                    self.tip(label.0, &item.choice);
+                    self.tips.tip(label.0, &item.choice);
                 }
             }
             self.command(row, c"select", &item.choice)?;
@@ -350,10 +350,10 @@ impl Pass<'_> {
             for (root, item) in roots.into_iter().zip(items) {
                 self.label(root, c"modifier_value", &item.values[0])?;
                 if let Some(icon) = self.widgets.icon(root, c"modifier_icon")? {
-                    self.tip(icon.0, &item.choice);
+                    self.tips.tip(icon.0, &item.choice);
                 }
                 if let Some(label) = self.widgets.label(root, c"modifier_value")? {
-                    self.tip(label.0, &item.choice);
+                    self.tips.tip(label.0, &item.choice);
                 }
             }
         }
@@ -415,7 +415,7 @@ impl Pass<'_> {
                 } else {
                     if let Some(b) = self.widgets.button(row, c"button")? {
                         self.sprite(b.0, if j < c.free { b"GFX_policy_icon_frame_free" } else { b"GFX_policy_icon_frame_empty" })?;
-                        self.tip_pair(b.0, if j < c.free { &d.vacant_free } else { &d.vacant });
+                        self.tips.tip(b.0, if j < c.free { &d.vacant_free } else { &d.vacant });
                     }
                     self.local(row, c"button", Local::Policies)?
                 }
@@ -482,7 +482,7 @@ impl Pass<'_> {
             self.list(window, b"harmonized_listbox", b"harmonized_listbox_item", &g.harmony.rows, |pass, row, item| {
                 pass.frame(row, c"icon", item.frame)?;
                 if let Some(icon) = pass.widgets.icon(row, c"icon")? {
-                    pass.tip(icon.0, &item.choice);
+                    pass.tips.tip(icon.0, &item.choice);
                 }
                 Ok(())
             })?;
@@ -540,14 +540,14 @@ impl Pass<'_> {
             self.list(root, list, b"religion_modifier_item", items, |pass, row, item| {
                 if let Some(label) = pass.widgets.label(row, c"modifier_bonus")? {
                     pass.widgets.text(label, item.values[0].as_bytes())?;
-                    pass.tip(label.0, &item.choice);
+                    pass.tips.tip(label.0, &item.choice);
                 }
                 if let Some(icon) = pass.widgets.icon(row, c"modifier_icon")? {
                     let texture = item.values[1].as_bytes();
                     if !texture.is_empty() {
                         panels::development::icons::texture(&pass.widgets, icon.0, texture)?;
                     }
-                    pass.tip(icon.0, &item.choice);
+                    pass.tips.tip(icon.0, &item.choice);
                 }
                 Ok(())
             })?;
@@ -565,7 +565,7 @@ impl Pass<'_> {
             self.widgets.scripted(icon.0, defender.tier.is_some())?;
             if let Some(tier) = &defender.tier {
                 self.widgets.frame(FrameTarget::Icon(icon), tier.frame)?;
-                self.tip_pair(icon.0, &tier.description);
+                self.tips.tip(icon.0, &tier.description);
             }
         }
         let (button, shield) = if defender.tier.is_some() {
@@ -577,7 +577,7 @@ impl Pass<'_> {
             if let Some(b) = self.widgets.button(root, shield)? {
                 self.widgets.scripted(b.0, true)?;
                 self.diplomacy_shield(b, tag)?;
-                self.tip(b.0, &defender.claim);
+                self.tips.tip(b.0, &defender.claim);
             }
         } else if let Some(b) = self.widgets.button(root, button)? {
             self.widgets.scripted(b.0, true)?;
@@ -592,7 +592,7 @@ impl Pass<'_> {
             self.icon_tip(catholic, c"reform_desire_icon", &h.desire)?;
             self.label_tip(catholic, c"reform_desire_value", &h.desire)?;
             if let Some(button) = self.widgets.button(catholic, c"papacy_icon")? {
-                self.tip_pair(button.0, &h.open_papacy);
+                self.tips.tip(button.0, &h.open_papacy);
             }
             let rows = self.group(catholic, c"active_cardinals", h.cardinals.iter().map(|c| c.id).collect(), |_| b"countryreligionview_cardinalitem")?;
             for (row, card) in rows.into_iter().zip(&h.cardinals) {
@@ -601,7 +601,7 @@ impl Pass<'_> {
             if let Some(label) = self.widgets.label(catholic, c"no_active_cardinals")? {
                 self.widgets.scripted(label.0, h.no_cardinals.is_some())?;
                 if let Some(tip) = &h.no_cardinals {
-                    self.tip_pair(label.0, tip);
+                    self.tips.tip(label.0, tip);
                 }
             }
             self.label(catholic, c"reform_resistance_value", &h.resistance_label)?;
@@ -610,7 +610,7 @@ impl Pass<'_> {
             if let Some(button) = self.widgets.button(catholic, c"papacy_controller")? {
                 if let Some(tag) = h.controller {
                     self.diplomacy_shield(button, tag)?;
-                    self.tip_pair(button.0, &h.controller_tip);
+                    self.tips.tip(button.0, &h.controller_tip);
                 } else {
                     self.widgets.scripted(button.0, false)?;
                 }
@@ -692,9 +692,9 @@ impl Pass<'_> {
                 .zip(&h.sort)
         {
             if let Some(button) = self.widgets.button(root, name)? {
-                self.tip_pair(button.0, tip);
+                self.tips.tip(button.0, tip);
                 self.widgets.enabled(button, true)?;
-                self.bind(button, Action::Local(action))?;
+                self.bind(button, Action::Local(action));
             }
         }
         self.local(root, c"sort_mission", Local::SortMission)?;
@@ -721,7 +721,7 @@ impl Pass<'_> {
             for name in [c"missionary_progress", c"missionary_progress_frame"] {
                 if let Some(icon) = pass.widgets.icon(row, name)? {
                     pass.widgets.scripted(icon.0, conversion.progress.is_some())?;
-                    pass.tip_pair(icon.0, &conversion.progress_tip);
+                    pass.tips.tip(icon.0, &conversion.progress_tip);
                 }
             }
             if let Some(progress) = conversion.progress {
@@ -743,10 +743,10 @@ impl Pass<'_> {
             if let Some(label) = pass.widgets.label(row, c"time")? {
                 pass.widgets.scripted(label.0, conversion.progress.is_none())?;
                 pass.widgets.text(label, conversion.time.as_bytes())?;
-                pass.tip_pair(label.0, &conversion.time_tip);
+                pass.tips.tip(label.0, &conversion.time_tip);
             }
             if let Some(label) = pass.widgets.label(row, c"send_missionary_text")? {
-                pass.tip(label.0, &conversion.send);
+                pass.tips.tip(label.0, &conversion.send);
             }
             pass.command(row, c"send_missionary", &conversion.send)
         })
@@ -806,12 +806,12 @@ impl Pass<'_> {
             if let Some(icon) = self.widgets.icon(row, c"icon")? {
                 self.sprite(icon.0, disaster.sprite.as_bytes())?;
                 self.widgets.frame(FrameTarget::Icon(icon), if disaster.frame >= 0 { 1 } else { -disaster.frame })?;
-                self.tip_pair(icon.0, &disaster.icon);
+                self.tips.tip(icon.0, &disaster.icon);
             }
             for name in [c"progress", c"progress_frame"] {
                 if let Some(icon) = self.widgets.icon(row, name)? {
                     self.widgets.scripted(icon.0, disaster.frame >= 0)?;
-                    self.tip_pair(icon.0, &disaster.progress);
+                    self.tips.tip(icon.0, &disaster.progress);
                 }
             }
             self.frame(row, c"progress", disaster.frame.max(0))?;
@@ -824,10 +824,10 @@ impl Pass<'_> {
             self.command(root, name, choice)?;
         }
         if let Some(button) = self.widgets.button(root, c"overex_manage")? {
-            self.tip_pair(button.0, &s.manage);
+            self.tips.tip(button.0, &s.manage);
             self.widgets.enabled(button, !s.provinces.is_empty())?;
             if !s.provinces.is_empty() {
-                self.bind(button, Action::Local(Local::Overextension))?;
+                self.bind(button, Action::Local(Local::Overextension));
             }
         }
         let popup = self.window(root, b"manage_overext_window", self.state.selection.popup == Some(Local::Overextension))?;
@@ -854,7 +854,7 @@ impl Pass<'_> {
                 for name in [c"province_coreprogress_frame", c"province_coreprogress_bar"] {
                     if let Some(icon) = pass.widgets.icon(row, name)? {
                         pass.widgets.scripted(icon.0, running)?;
-                        pass.tip_pair(icon.0, &item.progress_tip);
+                        pass.tips.tip(icon.0, &item.progress_tip);
                     }
                 }
                 if let Some(progress) = item.progress {
@@ -862,7 +862,7 @@ impl Pass<'_> {
                 }
                 if let Some(label) = pass.widgets.label(row, c"build_text")? {
                     pass.widgets.scripted(label.0, !running)?;
-                    pass.tip(label.0, &item.build);
+                    pass.tips.tip(label.0, &item.build);
                 }
                 for (name, visible, choice) in [(c"build", !running, &item.build), (c"province_coreprogress_cancel", running, &item.cancel)] {
                     if let Some(button) = pass.widgets.button(row, name)? {
@@ -875,17 +875,17 @@ impl Pass<'_> {
                 Ok(())
             })?;
             if let Some(button) = self.widgets.button(popup, c"core_all")? {
-                self.tip_pair(button.0, &stats.core_all);
+                self.tips.tip(button.0, &stats.core_all);
                 self.widgets.enabled(button, !orders.is_empty())?;
                 if !orders.is_empty() {
-                    self.bind(button, Action::CoreAll(orders.into()))?
+                    self.bind(button, Action::CoreAll(orders.into()));
                 }
             }
         }
         self.local(root, c"show_subject_revolts", Local::SubjectRevolts)?;
         if let Some(b) = self.widgets.button(root, c"show_subject_revolts")? {
             self.widgets.button_frame(b, 1 + i32::from(self.state.selection.subject_revolts))?;
-            self.tip_pair(b.0, &s.show_subjects);
+            self.tips.tip(b.0, &s.show_subjects);
         }
         self.list(root, b"revolters_listbox", b"countrystabilityview_nonactiverevolterlistitem", &s.rebels, |pass, row, item| {
             let d = &item.details;
@@ -920,23 +920,23 @@ impl Pass<'_> {
                     pass.widgets.set(shield.0, panels::provinces::SET_REBEL_FLAG, &[shield.0, d.image as u32 as usize])?;
                     pass.widgets.set(shield.0, panels::provinces::SHOW_REBEL_FLAG, &[shield.0])?;
                 }
-                pass.tip_pair(shield.0, &d.shield);
+                pass.tips.tip(shield.0, &d.shield);
             }
             let subject = d.owner != pass.viewer;
             if let Some(button) = pass.widgets.button(row, c"handlethem")? {
                 pass.widgets.scripted(button.0, !subject)?;
-                pass.tip_pair(button.0, &d.handle);
+                pass.tips.tip(button.0, &d.handle);
             }
             if let Some(icon) = pass.widgets.icon(row, c"subject_revolter_icon")? {
                 pass.widgets.scripted(icon.0, subject)?;
-                pass.tip_pair(icon.0, &d.subject);
+                pass.tips.tip(icon.0, &d.subject);
             }
             if let Some(button) = pass.widgets.button(row, c"subject_revolter_shield")? {
                 pass.widgets.scripted(button.0, subject)?;
                 if subject {
                     pass.diplomacy_shield(button, d.owner)?;
                 }
-                pass.tip_pair(button.0, &d.subject);
+                pass.tips.tip(button.0, &d.subject);
             }
             if !subject {
                 pass.local(row, c"handlethem", Local::Rebel(item.id))?;
@@ -1106,10 +1106,10 @@ impl Pass<'_> {
         for (i, (name, picker)) in [c"infantry_type_button", c"cavalry_type_button", c"artillery_type_button"].into_iter().zip(&s.available).enumerate() {
             if let Some(b) = self.widgets.button(root, name)? {
                 self.caption(b, &picker.caption)?;
-                self.tip_pair(b.0, &picker.tooltip);
+                self.tips.tip(b.0, &picker.tooltip);
                 self.widgets.enabled(b, picker.active)?;
                 if picker.active {
-                    self.bind(b, Action::Local(Local::Units(i)))?;
+                    self.bind(b, Action::Local(Local::Units(i)));
                 }
             }
         }
@@ -1128,9 +1128,9 @@ impl Pass<'_> {
             if let Some(button) = self.widgets.button(root, name)? {
                 self.widgets.scripted(button.0, show_leaders && available)?;
                 self.widgets.enabled(button, choice.command.is_some())?;
-                self.tip(button.0, choice);
+                self.tips.tip(button.0, choice);
                 if let Some(command) = choice.command.as_ref().filter(|_| show_leaders && available) {
-                    self.bind(button, Action::Post(command.clone()))?;
+                    self.bind(button, Action::Post(command.clone()));
                 }
             }
         }
@@ -1155,7 +1155,7 @@ impl Pass<'_> {
                 self.list(unit_window, b"domesticpanel_unit_select_list", b"domesticpanel_unit_selection_entry", &rows, |pass, row, item| {
                     if let Some(label) = pass.widgets.label(row, c"name")? {
                         pass.widgets.text(label, item.name.as_bytes())?;
-                        pass.tip(label.0, &item.selection);
+                        pass.tips.tip(label.0, &item.selection);
                     }
                     pass.label(row, c"level_required", &item.required)?;
                     pass.label_tip(row, c"level_required", &item.level_tip)?;
@@ -1163,7 +1163,7 @@ impl Pass<'_> {
                     for (name, pip) in names.into_iter().zip(&item.pips) {
                         if let Some(icon) = pass.widgets.icon(row, name)? {
                             pass.widgets.frame(FrameTarget::Icon(icon), pip.frame)?;
-                            pass.tip_pair(icon.0, &pip.tooltip);
+                            pass.tips.tip(icon.0, &pip.tooltip);
                         }
                     }
                     pass.command(row, c"unit_selection_button", &item.selection)
@@ -1188,7 +1188,7 @@ impl Pass<'_> {
         if prof != 0 {
             if let Some(icon) = self.widgets.icon(prof, c"army_professionalism_progress")? {
                 self.widgets.frame(FrameTarget::Icon(icon), s.professionalism_frame)?;
-                self.tip_pair(icon.0, &stats.progress);
+                self.tips.tip(icon.0, &stats.progress);
             }
             self.icon_tip(prof, c"army_professionalism_progress_frame", &stats.progress)?;
             self.icon_tip(prof, c"army_professionalism_icon", &stats.professionalism)?;
@@ -1197,13 +1197,13 @@ impl Pass<'_> {
         for (name, pool) in [c"army_label", c"navy_label"].into_iter().zip(&s.upkeep) {
             if let Some(label) = self.widgets.label(window, name)? {
                 self.widgets.text(label, pool.title.as_bytes())?;
-                self.tip_pair(label.0, &pool.tip);
+                self.tips.tip(label.0, &pool.tip);
             }
         }
         for (index, name) in [c"icon_leader_fire", c"icon_leader_shock", c"icon_leader_maneuver", c"icon_leader_siege"].into_iter().enumerate() {
             self.local(window, name, Local::SortLeader(index))?;
             if let Some(button) = self.widgets.button(window, name)? {
-                self.tip_pair(button.0, &s.leader_headers[index]);
+                self.tips.tip(button.0, &s.leader_headers[index]);
             }
         }
         // The game prepends each leader and favors the right half on ties.
@@ -1217,17 +1217,17 @@ impl Pass<'_> {
                 pass.label_tip(row, name, &item.overview)?;
             }
             if let Some(banner) = pass.widgets.button(row, c"leader_banner2")? {
-                pass.tip_pair(banner.0, &item.overview);
+                pass.tips.tip(banner.0, &item.overview);
             }
             if let Some(kind) = pass.widgets.button(row, c"leader_types")? {
                 pass.widgets.button_frame(kind, item.frame)?;
-                pass.tip_pair(kind.0, &item.kind);
+                pass.tips.tip(kind.0, &item.kind);
             }
             if let Some(icon) = pass.widgets.icon(row, c"leader_personality")? {
                 pass.widgets.scripted(icon.0, item.personality.is_some())?;
                 if let Some(personality) = &item.personality {
                     crate::drawing::panels::development::icons::texture(&pass.widgets, icon.0, personality.texture.as_bytes())?;
-                    pass.tip_pair(icon.0, &personality.tip);
+                    pass.tips.tip(icon.0, &personality.tip);
                 }
             }
             pass.frame(row, c"leader_gender", if item.female { 1 } else { 2 })?;
@@ -1245,9 +1245,9 @@ impl Pass<'_> {
             if let Some(frame) = s.doctrines.frame {
                 self.widgets.button_frame(button, frame)?;
                 self.widgets.enabled(button, popup != 0 && s.doctrines.enabled)?;
-                self.tip_pair(button.0, &s.doctrines.tip);
+                self.tips.tip(button.0, &s.doctrines.tip);
                 if popup != 0 && s.doctrines.enabled {
-                    self.bind(button, Action::Local(Local::Doctrine))?;
+                    self.bind(button, Action::Local(Local::Doctrine));
                 }
             }
         }

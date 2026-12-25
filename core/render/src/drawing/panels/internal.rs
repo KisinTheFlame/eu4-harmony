@@ -7,13 +7,14 @@ mod rites;
 use super::{
     self as panels,
     actions::ApplyOutcome,
+    bindings::BindingSet,
     lists::{self, ManagedList},
-    local_actions::{self, PublishedLocalAction},
     page_demand::PageDemands,
     scripted, tooltips,
     widgets::{Button, FrameTarget, WidgetPass},
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
+use crate::drawing::panels::tooltips::TipSet;
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -141,11 +142,6 @@ fn submit_cores(root: PublicationRoot, actor: Tag, orders: &[Command]) -> Result
     bus.submit_batch(inputs).map(drop).map_err(|error| format!("core batch refused: {error:?}"))
 }
 
-struct Binding {
-    action: Action,
-    _command: Option<PublishedReceiver>,
-    _local: Option<PublishedLocalAction>,
-}
 #[derive(Default)]
 struct Group {
     ids: Vec<u64>,
@@ -176,7 +172,7 @@ struct State {
     context: PublicationRoot,
     host: HostWindowId,
     selection: Selection,
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BindingSet<Action>,
     lists: BTreeMap<usize, ManagedList<u64>>,
     policy_rows: BTreeMap<usize, ManagedList<u64>>,
     faith_rows: BTreeMap<usize, rites::ConversionRow>,
@@ -466,9 +462,15 @@ struct Pass<'a> {
     idler: usize,
     viewer: Tag,
     state: &'a mut State,
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BTreeMap<DisplayedObjectId, Action>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
 }
+impl tooltips::HoverSource for Choice {
+    fn hover(&self) -> HoverContent {
+        (&self.title, &self.detail).hover()
+    }
+}
+
 impl Pass<'_> {
     fn project(&mut self, index: usize, at: usize, lease: &PublicationLease<'_>) -> Result<()> {
         let viewer = self.viewer;
@@ -543,7 +545,7 @@ impl Pass<'_> {
             m.write(at + scripted::MISSIONS_TARGET_COUNTRY, &target.0.to_le_bytes())?;
         }
         self.widgets.refresh_scripted_host(root, viewer, target)?;
-        self.state.bindings = std::mem::take(&mut self.bindings);
+        self.sync()?;
         if !tooltips::publish_host(host, lease.sequence(), std::mem::take(&mut self.tips)) {
             return Err("country page tooltip capacity".into());
         }
@@ -552,87 +554,44 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    fn bind(&mut self, b: Button, action: Action) -> Result<()> {
-        let id = DisplayedObjectId::from_addr(b.0);
+    fn bind(&mut self, b: Button, action: Action) {
+        self.bindings.insert(DisplayedObjectId::from_addr(b.0), action);
+    }
+    fn sync(&mut self) -> Result<()> {
         let host = self.state.host;
-        // Rebuilding a list may destroy and reallocate a button at the same
-        // address in this pass. Destruction retires its published receiver.
-        if let Some(old) = self.state.bindings.remove(&id).filter(|old| old.action == action && crate::drawing::actions::published(id).is_some()) {
-            self.bindings.insert(id, old);
-            return Ok(());
-        }
-        let mut binding = Binding { action: action.clone(), _command: None, _local: None };
-        match action {
-            Action::Local(change) => {
-                binding._local = Some(
-                    local_actions::register(host, id, move |_, _| {
-                        VISITED.with_borrow_mut(|current| {
-                            if let Some(s) = current.values_mut().find(|s| s.visible && s.host == host) {
-                                s.selection.apply(change)
-                            }
-                        });
-                        Ok(ApplyOutcome::Rebuild)
-                    })
-                    .ok_or("local button capacity")?,
-                );
-            }
-            Action::Diplomacy(tag) => {
-                binding._local = Some(
-                    local_actions::register(host, id, move |m, _| {
-                        let idler = panels::gui_idler_addr();
-                        if idler != 0
-                            && tag.normal()
-                            && panels::with_interface_session(
-                                |p| p.countries().find_by_tag(tag).is_some_and(|c| !p.player().has_player || c.known_to_viewer),
-                                || false,
-                            ) == Some(true)
-                        {
-                            panels::open_diplomacy(m, idler, tag)?;
-                        }
-                        Ok(ApplyOutcome::Rebuild)
-                    })
-                    .ok_or("diplomacy button capacity")?,
-                );
-            }
+        let root = self.state.context;
+        let actor = self.viewer;
+        self.state.bindings.sync(host, std::mem::take(&mut self.bindings), |button, action| match action {
+            Action::Local(change) => button.local(move |_, _| {
+                VISITED.with_borrow_mut(|current| {
+                    if let Some(s) = current.values_mut().find(|s| s.visible && s.host == host) {
+                        s.selection.apply(change)
+                    }
+                });
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Action::Diplomacy(tag) => button.local(move |m, _| {
+                let idler = panels::gui_idler_addr();
+                if idler != 0
+                    && tag.normal()
+                    && panels::with_interface_session(|p| p.countries().find_by_tag(tag).is_some_and(|c| !p.player().has_player || c.known_to_viewer), || false)
+                        == Some(true)
+                {
+                    panels::open_diplomacy(m, idler, tag)?;
+                }
+                Ok(ApplyOutcome::Rebuild)
+            }),
             Action::Aspect(confirmation) => {
-                let actor = self.viewer;
-                let root = self.state.context;
-                binding._local = Some(
-                    local_actions::register(host, id, move |m, idler| {
-                        let command = Command::Aspect(Box::new(confirmation.change.clone()));
-                        let close = if confirmation.change.remove { None } else { Some(rites::close_picker as fn(&Memory, usize)) };
-                        panels::map_prompts::confirm_domain(
-                            m,
-                            idler.addr(),
-                            root,
-                            actor,
-                            DomainCommand::Internal(command),
-                            confirmation.prompt.clone(),
-                            close,
-                        )?;
-                        Ok(ApplyOutcome::Handled)
-                    })
-                    .ok_or("church confirmation capacity")?,
-                );
+                let close = if confirmation.change.remove { None } else { Some(rites::close_picker as fn(&Memory, usize)) };
+                let command = Command::Aspect(Box::new(confirmation.change));
+                button.confirm(root, actor, DomainCommand::Internal(command), confirmation.prompt, close)
             }
-            Action::CoreAll(orders) => {
-                let root = self.state.context;
-                let actor = self.viewer;
-                binding._local = Some(
-                    local_actions::register(host, id, move |_, _| {
-                        submit_cores(root, actor, &orders)?;
-                        Ok(ApplyOutcome::Rebuild)
-                    })
-                    .ok_or("core all button capacity")?,
-                );
-            }
-            Action::Post(command) => {
-                binding._command =
-                    Some(PublishedReceiver::publish(host, id, Some(self.viewer), DomainCommand::Internal(command)).ok_or("country button capacity")?);
-            }
-        }
-        self.bindings.insert(id, binding);
-        Ok(())
+            Action::CoreAll(orders) => button.local(move |_, _| {
+                submit_cores(root, actor, &orders)?;
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Action::Post(command) => button.command(actor, DomainCommand::Internal(command)),
+        })
     }
     fn label(&mut self, root: usize, name: &CStr, text: &GameText) -> Result<()> {
         if let Some(label) = self.widgets.label(root, name)? {
@@ -640,36 +599,24 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    fn tip(&mut self, at: usize, c: &Choice) {
-        self.tip_text(at, &c.title, &c.detail);
-    }
-    fn tip_text(&mut self, at: usize, main: &GameText, delayed: &GameText) {
-        // Leave the definition's tooltip and keyboard shortcut reachable.
-        if !main.is_empty() || !delayed.is_empty() {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
-        }
-    }
-    fn tip_pair(&mut self, at: usize, tip: &Tip) {
-        self.tip_text(at, &tip.main, &tip.delayed);
-    }
     fn icon_tip(&mut self, root: usize, name: &CStr, tip: &Tip) -> Result<()> {
         if let Some(icon) = self.widgets.icon(root, name)? {
-            self.tip_pair(icon.0, tip);
+            self.tips.tip(icon.0, tip);
         }
         Ok(())
     }
     fn label_tip(&mut self, root: usize, name: &CStr, tip: &Tip) -> Result<()> {
         if let Some(label) = self.widgets.label(root, name)? {
-            self.tip_pair(label.0, tip);
+            self.tips.tip(label.0, tip);
         }
         Ok(())
     }
     fn command(&mut self, root: usize, name: &CStr, choice: &Choice) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
-            self.tip(button.0, choice);
+            self.tips.tip(button.0, choice);
             self.widgets.enabled(button, choice.command.is_some())?;
             if let Some(command) = &choice.command {
-                self.bind(button, Action::Post(command.clone()))?
+                self.bind(button, Action::Post(command.clone()));
             }
         }
         Ok(())
@@ -677,7 +624,7 @@ impl Pass<'_> {
     fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
             self.widgets.enabled(button, true)?;
-            self.bind(button, Action::Local(action))?;
+            self.bind(button, Action::Local(action));
         }
         Ok(())
     }
@@ -750,12 +697,12 @@ mod tests {
         let context = bus.install_world(true, SessionId::FIRST, Viewer::Player(viewer)).unwrap().root();
         let mut state = State::new(*m, context, HostWindowId::from_addr(1));
         let mut pass = Pass { widgets: WidgetPass::new(m, &|| true), idler: 0, viewer, state: &mut state, bindings: BTreeMap::new(), tips: BTreeMap::new() };
-        pass.tip(1, &Choice::default());
-        pass.tip_pair(2, &Tip::default());
+        pass.tips.tip(1, &Choice::default());
+        pass.tips.tip(2, &Tip::default());
         assert!(pass.tips.is_empty());
         let delayed = GameText::from_bytes(b"\xa7G1\xa7!").unwrap();
-        pass.tip_pair(2, &Tip::new(GameText::empty(), delayed.clone()));
-        pass.tip_pair(2, &Tip::default());
+        pass.tips.tip(2, &Tip::new(GameText::empty(), delayed.clone()));
+        pass.tips.tip(2, &Tip::default());
         assert_eq!(pass.tips[&DisplayedObjectId::from_addr(2)].delayed, delayed);
     }
 

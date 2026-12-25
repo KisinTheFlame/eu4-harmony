@@ -11,7 +11,6 @@ pub(crate) use event::event_retirement_point;
 pub(super) use event::{clear_deferred_native_removals, clear_world_event_state, flush_deferred_native_removals, maintain_windows};
 pub(super) use event::{is_question_retired, mark_question_retired, release_window_pause_hold, reserve_window_pause_hold, OPTION_INDEX};
 mod queue;
-mod taxes;
 pub(super) mod time;
 pub use time::{TimeControl, TimeShortcutRefusal};
 
@@ -30,11 +29,12 @@ use eu4_harmony_core_native::{
 };
 
 use queue::Target;
-pub(super) use queue::{custom_button_order, generation, posted, settled, war_taxes_order};
-pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
+pub(super) use queue::{custom_button_order, generation, posted, settled};
+pub use queue::{BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
-pub use taxes::{active_war_taxes_snapshot, play_named_sound_once, play_war_taxes_sound_once, BUTTON_DISABLED};
-pub(super) use taxes::{war_binding, war_host_destroyed};
+pub const BUTTON_DISABLED: usize = GuiButton::TRANSPARENT;
+// The interaction facade still exports this name.
+pub use eu4_harmony_core_world::domain::development::Command::WarTaxes as war_taxes;
 
 const TEXT_LIMIT: u64 = 64 * 1024;
 /// Second shortcut record immediately following `GuiButton::KEY` (16 bytes each).
@@ -53,7 +53,6 @@ pub enum BindingScope {
 /// Explicit state transition locked in at button press.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntendedChange {
-    ToggleWarTaxes { raise: bool },
     ClickCustomButton { button_name: ControlName, target_country: Tag, province: ScriptedProvince },
     Navigate(panels::Intent),
     NativePublished(BoundAction),
@@ -139,7 +138,17 @@ pub struct PublishedReceiver {
 
 impl PublishedReceiver {
     pub fn publish(host: HostWindowId, button: DisplayedObjectId, actor: Option<Tag>, command: panels::DomainCommand) -> Option<Self> {
-        Self::install(host, button, |binding| Target::Domain { binding, actor, command })
+        Self::with_sound(host, button, actor, command, None)
+    }
+
+    pub(super) fn with_sound(
+        host: HostWindowId,
+        button: DisplayedObjectId,
+        actor: Option<Tag>,
+        command: panels::DomainCommand,
+        sound: Option<&'static [u8]>,
+    ) -> Option<Self> {
+        Self::install(host, button, |binding| Target::Domain { binding, actor, command, sound })
     }
 
     pub(super) fn local(host: HostWindowId, button: DisplayedObjectId, id: panels::local_actions::LocalAction) -> Option<Self> {
@@ -188,7 +197,11 @@ pub(super) fn panel_button_destroyed(button: DisplayedObjectId) {
 }
 
 pub(super) fn reset_panel_receivers() {
-    let retired: Vec<_> = RECEIVERS.lock().unwrap().extract_if(.., |_, order| order.target.panel_host().is_some()).collect();
+    retire_hosts(|_| true);
+}
+
+pub(super) fn retire_hosts(removed: impl Fn(HostWindowId) -> bool) {
+    let retired: Vec<_> = RECEIVERS.lock().unwrap().extract_if(.., |_, order| order.target.panel_host().is_some_and(&removed)).collect();
     for (_, order) in retired {
         world_executor().invalidate_binding(order.lifetime());
     }
@@ -218,7 +231,11 @@ pub(super) fn published(owner: DisplayedObjectId) -> Option<BoundAction> {
 impl BoundAction {
     fn submit_serial(&self, m: &Memory, idler: usize, stamp: Option<PressStamp>, serial: panels::InputSerial) -> std::result::Result<(), Refusal> {
         match self.target {
-            Target::WarTaxes { .. } => taxes::submit(m, self, stamp, serial),
+            Target::Domain { sound: Some(name), .. } => {
+                self.enqueue_serial(stamp, serial)?;
+                let _ = panels::play_named_sound_once(m, name);
+                Ok(())
+            }
             Target::Time { control, .. } => time::click(m, panels::IdlerId::from_addr(idler), control, Some(time::ButtonPress { order: self, stamp }), serial),
             _ => self.enqueue_serial(stamp, serial).map(drop),
         }
@@ -264,10 +281,6 @@ impl BoundAction {
 
     pub(super) fn current(&self, m: &Memory, owner: usize) -> Option<Self> {
         match &self.target {
-            Target::WarTaxes { lifetime, .. } => {
-                let snap = active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal())?;
-                panels::current_page_action(m, DisplayedObjectId::from_addr(owner), *lifetime).filter(|order| *order == war_taxes_order(&snap, *lifetime))
-            }
             Target::CustomButton { command, lifetime } => panels::scripted::current_receiver_order(m, DisplayedObjectId::from_addr(owner), *lifetime, command),
             Target::Domain { .. } | Target::LocalGui { .. } | Target::Time { .. } | Target::EventOption { .. } | Target::Decision { .. } => {
                 published(DisplayedObjectId::from_addr(owner))
@@ -290,15 +303,6 @@ impl PressCredential {
             None => world_executor().active_context().is_none(),
         }
     }
-
-    pub fn matches_display(&self) -> bool {
-        match &self.intended {
-            IntendedChange::ToggleWarTaxes { raise } if !self.lifetime.is_none() => {
-                self.fingerprint.as_ref().is_some_and(|fp| fp.frame.raw() == 1 + i32::from(!raise))
-            }
-            _ => true,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,7 +318,6 @@ pub(super) struct CurrentBinding {
 pub(super) enum Command {
     Ready(BoundAction),
     Navigation(panels::Intent),
-    Stale,
 }
 
 impl Command {
@@ -347,10 +350,6 @@ pub struct Action {
 impl From<BoundAction> for Action {
     fn from(order: BoundAction) -> Self {
         let (lifetime, scope, intended) = match &order.target {
-            Target::WarTaxes { lifetime, actor, raised } => {
-                let sender = panels::with_active_lease(|l| l.root().viewer.sender_tag()).unwrap_or(*actor);
-                (*lifetime, BindingScope::Actor { actor: *actor, sender }, IntendedChange::ToggleWarTaxes { raise: !*raised })
-            }
             Target::CustomButton { command: cmd, lifetime } => (
                 *lifetime,
                 BindingScope::Scripted(panels::ScriptedHostScope { from: cmd.from, target_country: cmd.target_country, province: cmd.province }),
@@ -393,16 +392,6 @@ impl Action {
 
     pub fn resolve(idler: usize, owner: usize) -> Option<Self> {
         panels::resolve(idler, owner).or_else(|| panels::ordered_root().and_then(|_| published(DisplayedObjectId::from_addr(owner))).map(Self::from))
-    }
-
-    /// The ordinary input pass may run without a staged country scene.
-    /// Recover the host from the GUI-owned page and use this pass's publication.
-    pub fn native_war_taxes(m: &Memory, owner: DisplayedObjectId) -> Result<Option<Self>> {
-        let Some(host) = panels::economy_war_taxes_button(m, owner)? else { return Ok(None) };
-        let Some(snapshot) = active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal()) else { return Ok(None) };
-        let mut action = Self::from(war_taxes_order(&snapshot, war_binding(host, owner, &snapshot)));
-        action.host = host;
-        Ok(Some(action))
     }
 
     pub fn is_local_gui(&self) -> bool {
@@ -463,7 +452,6 @@ impl Action {
 
     fn matches_binding(&self, m: &Memory, owner: usize, credential: &PressCredential) -> Result<bool> {
         if !credential.valid_stamp()
-            || !credential.matches_display()
             || credential.object.addr() != owner
             || credential.host != self.host
             || credential.scope != self.scope
@@ -475,9 +463,6 @@ impl Action {
         }
         let now = match (&self.page, &self.value) {
             (Some(page), _) => page.current(m, owner, &self.value)?,
-            (None, Command::Ready(order)) if order.is_war_taxes() && !self.host.is_null() => {
-                return Ok(Self::native_war_taxes(m, credential.object)?.as_ref() == Some(self) && order.accepts_native(Some(order)));
-            }
             (None, Command::Ready(order)) => {
                 if let Some(bound) = panels::bound_scripted_control(DisplayedObjectId::from_addr(owner)) {
                     if !bound.visible || !bound.eligible || bound.open_country != self.native_receivers {
@@ -526,8 +511,6 @@ impl Action {
     }
 
     /// Only a local change in navigation requires a new candidate walk.
-    /// Accepted war taxes clicks play the native `war_taxes` sound once on the
-    /// GUI if no matching voice is already active.
     pub fn apply(&self, m: &Memory, idler: usize, press_stamp: Option<PressStamp>) -> Result<ApplyOutcome> {
         self.apply_serial(m, idler, press_stamp, panels::next_input_serial())
     }
@@ -588,12 +571,11 @@ fn single_use_targets_stay_claimed_while_their_tickets_are_pending() {
     let second = option(1);
     let _first = Receiver::publish(DisplayedObjectId::from_addr(3), first.clone());
     let _second = Receiver::publish(DisplayedObjectId::from_addr(4), second.clone());
-    let taxes = war_taxes(actor, false);
-    for (order, duplicate) in [(&first, &second), (&decision, &decision), (&taxes, &taxes)] {
+    for (order, duplicate) in [(&first, &second), (&decision, &decision)] {
         order.enqueue().unwrap();
         assert_eq!(duplicate.enqueue(), Err(Refusal::Duplicate));
     }
-    assert_eq!(bus.pending_input_count(), 3);
+    assert_eq!(bus.pending_input_count(), 2);
 }
 
 #[test]
@@ -632,14 +614,12 @@ fn repeated_domain_clicks_share_a_binding_but_dispatch_each_serial_in_order() {
 pub(super) fn points() -> Vec<Point> {
     let mut points = event::points();
     points.extend(decision::points());
-    points.extend(taxes::points());
     points.extend(time::points());
     points
 }
 
 pub(super) fn reset() {
     queue::reset();
-    taxes::reset();
     time::reset();
     event::reset();
     decision::reset();
@@ -798,13 +778,13 @@ fn answer(window: HostWindowId, button: DisplayedObjectId) -> bool {
 
 #[test]
 fn nested_receivers_restore_the_outer_press_and_consume_each_once() {
-    let order = war_taxes(Tag(1), false);
+    let order = custom_button_order(super::publication::ClickCustomButton::for_host(Tag(1), "test", Tag(1), ScriptedProvince::NONE), BindingLifetime::NONE);
     let credential = PressCredential {
         object: DisplayedObjectId::from_addr(7),
         host: HostWindowId::from_addr(8),
         lifetime: BindingLifetime::NONE,
         scope: BindingScope::Actor { actor: Tag(1), sender: Tag(1) },
-        intended: IntendedChange::ToggleWarTaxes { raise: true },
+        intended: Action::from(order.clone()).intended().clone(),
         press_stamp: None,
         fingerprint: None,
     };

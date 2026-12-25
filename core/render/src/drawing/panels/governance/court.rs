@@ -37,7 +37,7 @@ impl View<'_> {
                 self.label_pair(entry, c"advisor_desc", &item.text, &a.title.clone().into())?;
                 if let Some(icon) = self.widgets.icon(entry, c"advisor_modifier_icon")? {
                     icons::texture(&self.widgets, icon.0, item.texture.as_bytes())?;
-                    self.tip(icon.0, &a.title);
+                    self.tips.tip(icon.0, &a.title);
                 }
             }
         }
@@ -52,7 +52,7 @@ impl View<'_> {
             self.widgets.visible(label.0, value.is_some())?;
             if let Some(text) = value {
                 self.widgets.text(label, text.as_bytes())?;
-                self.tip_pair(label.0, tip);
+                self.tips.tip(label.0, tip);
             }
         }
         Ok(())
@@ -96,7 +96,7 @@ impl View<'_> {
                 if let Some(icon) = self.widgets.icon(row, c"personality_icon")? {
                     if t.progress.is_none() {
                         icons::texture(&self.widgets, icon.0, t.texture.as_bytes())?;
-                        self.tip_pair(icon.0, &t.tip);
+                        self.tips.tip(icon.0, &t.tip);
                     }
                     self.widgets.scripted(icon.0, t.progress.is_none())?;
                 }
@@ -106,12 +106,12 @@ impl View<'_> {
                             if key == c"no_personality_icon" {
                                 self.personality_chart(icon.0, progress)?;
                             }
-                            self.tip_pair(icon.0, &t.tip);
+                            self.tips.tip(icon.0, &t.tip);
                         }
                         self.widgets.scripted(icon.0, t.progress.is_some())?;
                     }
                 }
-                self.tip_pair(row, &t.tip);
+                self.tips.tip(row, &t.tip);
             }
         }
         for (i, name) in [c"national_focus_ADM", c"national_focus_DIP", c"national_focus_MIL"].into_iter().enumerate() {
@@ -141,7 +141,7 @@ impl View<'_> {
                 self.indicators(row, Some(a), &c.seats[seat])?;
                 let Some(hire) = a.hire.as_ref() else { continue };
                 let tip = data::Tip::new(hire.tooltip.clone(), hire.delayed.clone());
-                self.tip_pair(row, &tip);
+                self.tips.tip(row, &tip);
                 self.label_pair(row, c"name", &a.name, &a.name_tip)?;
                 self.label_pair(row, c"skill_value", &a.skill, &a.skill_tip)?;
                 self.label_pair(row, c"effect", &a.effect, &a.effect_tip)?;
@@ -152,10 +152,10 @@ impl View<'_> {
                 }
                 if let Some(icon) = self.widgets.icon(row, c"effect_icon")? {
                     icons::texture(&self.widgets, icon.0, a.texture.as_bytes())?;
-                    self.tip_pair(icon.0, &a.effect_tip);
+                    self.tips.tip(icon.0, &a.effect_tip);
                 }
                 if let Some(icon) = self.widgets.icon(row, c"banner")? {
-                    self.tip_pair(icon.0, &tip);
+                    self.tips.tip(icon.0, &tip);
                 }
                 for (i, icon) in [c"skill_icon_ADM", c"skill_icon_DIP", c"skill_icon_MIL"].into_iter().enumerate() {
                     self.icon_pair(row, icon, (i == seat).then_some(1), &a.skill_tip)?;

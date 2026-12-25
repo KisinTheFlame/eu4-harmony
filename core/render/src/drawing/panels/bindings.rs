@@ -30,8 +30,26 @@ impl Button {
         Ok(Registration::Local { _action: action })
     }
 
+    pub fn confirm(
+        self,
+        root: super::PublicationRoot,
+        actor: Tag,
+        command: DomainCommand,
+        text: eu4_harmony_core_world::domain::ConfirmPrompt,
+        after: Option<fn(&Memory, usize)>,
+    ) -> Result<Registration> {
+        self.local(move |m, idler| {
+            super::map_prompts::confirm_domain(m, idler.addr(), root, actor, command.clone(), text.clone(), after)?;
+            Ok(actions::ApplyOutcome::Handled)
+        })
+    }
+
     pub fn command(self, actor: Tag, command: DomainCommand) -> Result<Registration> {
-        let receiver = PublishedReceiver::publish(self.host, self.id, Some(actor), command).ok_or("panel command unavailable")?;
+        self.command_with_sound(actor, command, None)
+    }
+
+    pub fn command_with_sound(self, actor: Tag, command: DomainCommand, sound: Option<&'static [u8]>) -> Result<Registration> {
+        let receiver = PublishedReceiver::with_sound(self.host, self.id, Some(actor), command, sound).ok_or("panel command unavailable")?;
         Ok(Registration::Command { _receiver: receiver })
     }
 }

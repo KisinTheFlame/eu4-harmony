@@ -5,19 +5,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::points::GameFunction;
 use std::{cell::Cell, ffi::CStr};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Tip {
-    pub main: GameText,
-    pub delayed: GameText,
-}
-impl Tip {
-    pub(in crate::domain) fn size(&self) -> usize {
-        len(&self.main) + len(&self.delayed)
-    }
-    pub(in crate::domain) fn main(main: GameText) -> Self {
-        Self { main, ..Self::default() }
-    }
-}
+pub use crate::domain::Tip;
 
 #[repr(C)]
 struct Selector {
@@ -127,7 +115,7 @@ impl<const N: usize> Drop for Values<'_, N> {
 }
 
 pub(in crate::domain) fn tip_bytes(tips: &[(&CStr, Tip)]) -> usize {
-    size_of_val(tips) + tips.iter().map(|(_, t)| t.size()).sum::<usize>()
+    size_of_val(tips) + tips.iter().map(|(_, t)| t.bytes()).sum::<usize>()
 }
 pub(super) fn yellow(value: impl std::fmt::Display) -> GResult<GameText> {
     let mut bytes = b"\xa7Y".to_vec();

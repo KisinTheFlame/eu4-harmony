@@ -325,19 +325,14 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
         return Ok(Dispatch::Pass);
     }
     let object = DisplayedObjectId::from_addr(owner);
-    let war_taxes = m.ptr(owner)? == m.at(classes::BUTTON)
-        && crate::native_gui::element_name(m, GuiButton::from_addr(owner).ok_or("null button")?).is_ok_and(|name| name == b"raise_wartaxes");
-    let missing = panels::scripted::missing_scripted_button_snapshot(object)
-        || (war_taxes
-            && panels::active_war_taxes_snapshot()
-                .is_none_or(|snap| !snap.eligible || !snap.actor.normal() || m.i32(owner + GuiButton::FRAME) != Ok(snap.frame.raw())));
+    let missing = panels::scripted::missing_scripted_button_snapshot(object);
     if missing && !activates {
         return Ok(Dispatch::Pass);
     }
     // Native input can restore the old binding after the release has
     // already been reserved for a different row. Require both edges.
     let direct = if !missing && held.is_none() && reserved.is_none() && (down || activates) {
-        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(panels::gui_idler_addr(), owner) };
+        let action = Action::resolve(panels::gui_idler_addr(), owner);
         action.map(|action| Press::capture(m, owner, action)).transpose()?
     } else {
         None
@@ -699,7 +694,7 @@ fn dispatch_with(
     let action = match input {
         Input::Press => {
             let Some(press) = binding else { return Ok(false) };
-            if !press.credential.valid_stamp() || !press.credential.matches_display() || !button_visible_and_eligible(m, press.key, true, true)? {
+            if !press.credential.valid_stamp() || !button_visible_and_eligible(m, press.key, true, true)? {
                 return Ok(false);
             }
             if !pointer::press(m, press.key, true, true)? {
@@ -735,11 +730,7 @@ fn dispatch_with(
         }
         Input::Key(_) => {
             let Some(binding) = binding else { return Ok(false) };
-            if !binding.credential.valid_stamp()
-                || !binding.credential.matches_display()
-                || !button_visible_and_eligible(m, binding.key, true, false)?
-                || m.u8(binding.key + KEYBOARD)? == 0
-            {
+            if !binding.credential.valid_stamp() || !button_visible_and_eligible(m, binding.key, true, false)? || m.u8(binding.key + KEYBOARD)? == 0 {
                 return Ok(false);
             }
             binding.trace("shortcut", "local");

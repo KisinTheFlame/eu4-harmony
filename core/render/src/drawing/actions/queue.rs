@@ -3,7 +3,6 @@ use crate::drawing::{
     panels,
     publication::{
         self, world_executor, BindingLifetime, ClickCustomButton, InputPayload, OrderedCommand, OrderedInput, PressStamp, TicketDelivery, TicketOutcome,
-        WarTaxesSnapshot,
     },
 };
 use eu4_harmony_core_native::{memory::Memory, objects::campaign::Tag};
@@ -26,6 +25,7 @@ pub(super) enum Target {
         binding: Binding,
         actor: Option<Tag>,
         command: publication::DomainCommand,
+        sound: Option<&'static [u8]>,
     },
     LocalGui {
         binding: Binding,
@@ -50,11 +50,6 @@ pub(super) enum Target {
         decision_name: ScriptedName,
         seed: DecisionSeed,
     },
-    WarTaxes {
-        actor: Tag,
-        raised: bool,
-        lifetime: BindingLifetime,
-    },
     CustomButton {
         command: ClickCustomButton,
         lifetime: BindingLifetime,
@@ -77,16 +72,8 @@ impl PartialEq for BoundAction {
 }
 impl Eq for BoundAction {}
 
-pub(in crate::drawing) fn war_taxes_order(snap: &WarTaxesSnapshot, lifetime: BindingLifetime) -> BoundAction {
-    BoundAction::new(Target::WarTaxes { actor: snap.actor, raised: snap.raised, lifetime })
-}
-
 pub(in crate::drawing) fn custom_button_order(command: ClickCustomButton, lifetime: BindingLifetime) -> BoundAction {
     BoundAction::new(Target::CustomButton { command, lifetime })
-}
-
-pub fn war_taxes(actor: Tag, raised: bool) -> BoundAction {
-    BoundAction::new(Target::WarTaxes { actor, raised, lifetime: BindingLifetime::NONE })
 }
 
 pub(in crate::drawing) fn generation() -> u64 {
@@ -154,7 +141,6 @@ impl Target {
         match (self, other) {
             (Self::EventOption { pending_id, .. }, Self::EventOption { pending_id: other, .. }) => pending_id == other,
             (Self::Decision { binding, .. }, Self::Decision { binding: other, .. }) => binding.stamp.binding == other.stamp.binding,
-            (Self::WarTaxes { actor, raised, .. }, Self::WarTaxes { actor: a, raised: r, .. }) => actor == a && raised == r,
             _ => false,
         }
     }
@@ -182,10 +168,6 @@ impl BoundAction {
         }
     }
 
-    pub fn is_war_taxes(&self) -> bool {
-        matches!(self.target, Target::WarTaxes { .. })
-    }
-
     pub(in crate::drawing) fn accepts_native(&self, current: Option<&Self>) -> bool {
         if current != Some(self) || self.generation != generation() {
             return false;
@@ -195,7 +177,7 @@ impl BoundAction {
 
     pub(in crate::drawing) fn lifetime(&self) -> BindingLifetime {
         match self.target {
-            Target::WarTaxes { lifetime, .. } | Target::CustomButton { lifetime, .. } => lifetime,
+            Target::CustomButton { lifetime, .. } => lifetime,
             Target::Domain { binding, .. }
             | Target::LocalGui { binding, .. }
             | Target::Time { binding, .. }
@@ -222,7 +204,6 @@ impl BoundAction {
             Target::Time { control, .. } => return super::time::enqueue_serial(*control, press, serial).map(Ticket::Ordered),
             Target::LocalGui { .. } => return Err(Refusal::Expired),
             Target::Domain { actor, command, .. } => OrderedCommand::Domain { actor: *actor, command: command.clone() },
-            Target::WarTaxes { actor, raised, .. } => OrderedCommand::WarTaxes { actor: *actor, expected_raised: *raised, target_raised: !*raised },
             Target::EventOption { actor, pending_id, event_id, seed, option, .. } => {
                 OrderedCommand::SelectEventOption { actor: *actor, pending_id: *pending_id, event_id: *event_id, seed: *seed, option: *option }
             }
@@ -241,7 +222,6 @@ impl BoundAction {
         #[cfg(feature = "dev")]
         if result == Err(Refusal::Full) {
             let kind = match &self.target {
-                Target::WarTaxes { .. } => "war_taxes",
                 Target::CustomButton { .. } => "custom_button",
                 Target::EventOption { .. } => "event",
                 Target::Decision { .. } => "decision",

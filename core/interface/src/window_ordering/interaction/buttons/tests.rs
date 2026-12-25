@@ -4,12 +4,9 @@ use eu4_harmony_core_native::{
     test_image::{Image, Object},
 };
 use eu4_harmony_core_render::{
-    drawing::{
-        interaction::war_taxes,
-        panels::{
-            scripted, scripted_window_destroyed, world_executor, GuiPassGuard, HostWindowId, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedHostScope,
-            SpriteFrame,
-        },
+    drawing::panels::{
+        scripted, scripted_window_destroyed, world_executor, GuiPassGuard, HostWindowId, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedHostScope,
+        SpriteFrame,
     },
     input::GuiPos,
 };
@@ -98,6 +95,17 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
     assert!(Shortcut::read(m, manager.at(), key.at()).unwrap().is_none());
 }
 
+fn publish_button(host: usize, owner: usize, actor: Tag, raised: bool) -> panels::PublishedReceiver {
+    let command = eu4_harmony_core_world::domain::development::Command::WarTaxes { expected_raised: raised, target_raised: !raised };
+    panels::PublishedReceiver::publish(
+        HostWindowId::from_addr(host),
+        DisplayedObjectId::from_addr(owner),
+        Some(actor),
+        panels::DomainCommand::Development(command),
+    )
+    .unwrap()
+}
+
 #[test]
 fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
     let _lock = panels::test_publication_lock();
@@ -108,8 +116,12 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
     let node = node(&button);
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[node.at() as u64]).vector(native::HIT_LIST, &[node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
-    let original = Action::from(war_taxes(Tag(7), false));
-    let other = Action::from(war_taxes(Tag(7), true));
+    let actor = scripted_clicks::FRA;
+    world_executor().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(actor)).unwrap();
+    let _previous = publish_button(manager.at(), button.at(), actor, true);
+    let other = Action::resolve(0, button.at()).unwrap();
+    let _current = publish_button(manager.at(), button.at(), actor, false);
+    let original = Action::resolve(0, button.at()).unwrap();
     // A retired target is only an identity. A release elsewhere must never
     // use that address to read eligibility or mutate a pressed latch.
     let mut retired = Press::capture(m, button.at(), original.clone()).unwrap();
@@ -160,7 +172,10 @@ fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_canc
     let btn_node = node(&btn);
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
-    let action = Action::from(war_taxes(Tag(0x0100_0001_0041_5246), false));
+    let actor = scripted_clicks::FRA;
+    world_executor().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(actor)).unwrap();
+    let _receiver = publish_button(manager.at(), btn.at(), actor, false);
+    let action = Action::resolve(0, btn.at()).unwrap();
 
     // Mutate each binding-sensitive field or visibility/eligibility flag at the
     // EXACT SAME button address between Press and Release: every single one

@@ -4,6 +4,7 @@ use eu4_harmony_core_native::objects::{GuiElement, GuiScrollbar};
 use eu4_harmony_core_world::domain::development::{Amount, Budget, Effect, Group, Ideas, Offer, PowerKind, Research, Tip};
 use rows::Template;
 use std::ffi::CStr;
+use tooltips::{HoverSource, TipSet};
 
 // Build controls before sampling the native pricing events. The viewer
 // publication already carries the settings, even before the first answer.
@@ -146,29 +147,16 @@ impl<'a, 'm> Projection<'a, 'm> {
         self.state.images = self.images;
         let host = HostWindowId::from_addr(self.state.root);
         self.w.refresh_scripted_host(self.state.root, self.actor, self.actor)?;
-        self.state.receivers.retain(|button, r| self.actions.get(button) == Some(&r.action) && super::super::actions::published(*button).is_some());
-        for (button, a) in self.actions {
-            if let std::collections::btree_map::Entry::Vacant(entry) = self.state.receivers.entry(button) {
-                entry.insert(bind(kind, host, button, self.actor, a)?);
-            }
-        }
+        self.state.receivers.sync(host, self.actions, |button, action| bind(kind, host, button, self.actor, action))?;
         if !tooltips::publish_host(host, sequence, self.tips) {
             return Err("country tooltip capacity exceeded".into());
         }
         Ok(())
     }
-    fn tip(&mut self, at: usize, text: &GameText) {
-        self.tip_full(at, text, &GameText::empty());
-    }
-    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
-        if at != 0 && !(main.is_empty() && delayed.is_empty()) {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
-        }
-    }
-    fn label(&mut self, root: usize, name: &CStr, text: &GameText, tip: &GameText) -> Result<()> {
+    fn label(&mut self, root: usize, name: &CStr, text: &GameText, tip: &impl HoverSource) -> Result<()> {
         if let Some(field) = self.w.label(root, name)? {
             self.w.text(field, text.as_bytes())?;
-            self.tip(field.0, tip)
+            self.tips.tip(field.0, tip)
         }
         Ok(())
     }
@@ -178,28 +166,12 @@ impl<'a, 'm> Projection<'a, 'm> {
         }
         Ok(())
     }
-    fn label_pair(&mut self, root: usize, name: &CStr, value: &GameText, tip: &Tip) -> Result<()> {
-        if let Some(field) = self.w.label(root, name)? {
-            self.w.text(field, value.as_bytes())?;
-            self.tip_full(field.0, &tip.main, &tip.delayed);
-        }
-        Ok(())
-    }
-    fn icon_pair(&mut self, root: usize, name: &CStr, frame: Option<i32>, tip: &Tip) -> Result<()> {
-        if let Some(icon) = self.w.icon(root, name)? {
-            if let Some(frame) = frame {
-                self.w.frame(FrameTarget::Icon(icon), frame)?;
-            }
-            self.tip_full(icon.0, &tip.main, &tip.delayed);
-        }
-        Ok(())
-    }
-    fn icon(&mut self, root: usize, name: &CStr, frame: Option<i32>, tip: &GameText) -> Result<()> {
+    fn icon(&mut self, root: usize, name: &CStr, frame: Option<i32>, tip: &impl HoverSource) -> Result<()> {
         if let Some(icon) = self.w.icon(root, name)? {
             if let Some(frame) = frame {
                 self.w.frame(FrameTarget::Icon(icon), frame)?
             }
-            self.tip(icon.0, tip)
+            self.tips.tip(icon.0, tip)
         }
         Ok(())
     }
@@ -229,7 +201,7 @@ impl<'a, 'm> Projection<'a, 'm> {
     fn button(&mut self, root: usize, name: &CStr, action: Action, enabled: bool, main: &GameText, delayed: &GameText) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
             self.w.enabled(button, enabled)?;
-            self.tip_full(button.0, main, delayed);
+            self.tips.pair(button.0, main, delayed);
             if enabled {
                 self.actions.insert(DisplayedObjectId::from_addr(button.0), action);
             }
@@ -265,8 +237,31 @@ impl<'a, 'm> Projection<'a, 'm> {
 
     fn amount(&mut self, root: usize, a: &Amount) -> Result<()> {
         self.value(root, c"name", &a.name)?;
-        self.label_pair(root, c"value", &a.value, &a.tooltip)?;
-        self.label_pair(root, c"value2", &a.secondary, &a.secondary_tooltip)
+        self.label(root, c"value", &a.value, &a.tooltip)?;
+        self.label(root, c"value2", &a.secondary, &a.secondary_tooltip)
+    }
+
+    fn taxes(&mut self, taxes: &eu4_harmony_core_world::domain::development::WarTaxes) -> Result<()> {
+        if let Some(button) = self.w.button(self.state.root, c"raise_wartaxes")? {
+            // Vanilla leaves this enabled so the player can read the reason.
+            self.w.enabled(button, true)?;
+            self.w.button_frame(button, 1 + i32::from(taxes.raised))?;
+            self.tips.tip(button.0, &taxes.tip);
+            let action = if taxes.eligible {
+                Action::Post(Command::WarTaxes { expected_raised: taxes.raised, target_raised: !taxes.raised })
+            } else {
+                Action::Ineligible
+            };
+            self.actions.insert(DisplayedObjectId::from_addr(button.0), action);
+        }
+        if self.state.page != 0 {
+            let at = self.state.page + guards::PAGE_WAR_TAXES_INVERSE;
+            let inverse = u8::from(!taxes.raised);
+            if self.w.m.u8(at)? != inverse {
+                self.w.m.write(at, &[inverse])?;
+            }
+        }
+        Ok(())
     }
 
     pub fn budget(&mut self, b: &Budget, expenses: &[usize]) -> Result<()> {
@@ -283,12 +278,12 @@ impl<'a, 'm> Projection<'a, 'm> {
             (c"inflation_info", &b.inflation, &h.inflation_info),
             (c"development_base", &b.development, &h.development_base),
         ] {
-            self.label_pair(root, name, value, tip)?;
+            self.label(root, name, value, tip)?;
         }
-        self.icon_pair(root, c"inflation_dev_icon", Some(b.inflation_trend), &h.inflation_dev_icon)?;
-        self.icon_pair(root, c"inflation_linechart_bg", None, &h.inflation_linechart)?;
+        self.icon(root, c"inflation_dev_icon", Some(b.inflation_trend), &h.inflation_dev_icon)?;
+        self.icon(root, c"inflation_linechart_bg", None, &h.inflation_linechart)?;
         if let Some(icon) = self.w.icon(root, c"inflation_linechart")? {
-            self.tip_full(icon.0, &h.inflation_linechart.main, &h.inflation_linechart.delayed);
+            self.tips.tip(icon.0, &h.inflation_linechart);
             if self.state.chart.as_ref().is_none_or(|(id, samples)| *id != icon.0 || *samples != b.inflation_history) {
                 chart::show(self.w, icon.0, &b.inflation_history)?;
                 self.state.chart = Some((icon.0, b.inflation_history.clone()));
@@ -309,17 +304,18 @@ impl<'a, 'm> Projection<'a, 'm> {
             let tip = &a.slider_tip;
             for name in [c"name", c"value"] {
                 if let Some(field) = self.w.label(slider_row, name)? {
-                    self.tip_full(field.0, &tip.main, &tip.delayed);
+                    self.tips.tip(field.0, tip);
                 }
             }
             let bar = self.w.m.ptr(self.state.page + slot)?;
             if bar != 0 {
-                self.tip_full(bar, &tip.main, &tip.delayed);
+                self.tips.tip(bar, tip);
                 for child in [GuiScrollbar::THUMB, GuiScrollbar::TRACK, GuiScrollbar::DECREMENT, GuiScrollbar::INCREMENT] {
-                    self.tip_full(self.w.m.ptr(bar + child)?, &tip.main, &tip.delayed);
+                    self.tips.tip(self.w.m.ptr(bar + child)?, tip);
                 }
             }
         }
+        self.taxes(&b.war_taxes)?;
         self.offer_with_shift(root, c"debase_currency", &b.debase, Some(&b.debase_all))?;
         self.offer(root, c"take_loan", &b.take)?;
         self.offer(root, c"repay_all_loans", &b.repay_all)?;
@@ -350,8 +346,8 @@ impl<'a, 'm> Projection<'a, 'm> {
             self.w.scripted(field.0, t.innovation.is_some())?;
         }
         if let Some(v) = &t.innovation {
-            self.label_pair(root, c"innovativeness_text", v, &t.innovation_tip)?;
-            self.icon_pair(root, c"innovativeness_icon", None, &t.innovation_tip)?;
+            self.label(root, c"innovativeness_text", v, &t.innovation_tip)?;
+            self.icon(root, c"innovativeness_icon", None, &t.innovation_tip)?;
         }
         let mut tables = Vec::new();
         for table in &t.tables {
@@ -391,20 +387,20 @@ impl<'a, 'm> Projection<'a, 'm> {
                 (2, c"tech_unit_artillery", c"tech_unit_artillery_name", c"tech_unit_artillery_unlock"),
             ] {
                 let history = &table.history.units[kind];
-                self.icon_pair(row, icon, None, history)?;
+                self.icon(row, icon, None, history)?;
                 if let Some(unit) = t.units.get(kind) {
-                    self.label_pair(row, label, &unit.name, &unit.tooltip)?;
+                    self.label(row, label, &unit.name, &unit.tooltip)?;
                 }
                 if kind == 2 {
                     if let Some(field) = self.w.label(row, c"tech_unit_artillery_value")? {
-                        self.tip_full(field.0, &history.main, &history.delayed);
+                        self.tips.tip(field.0, history);
                     }
                 }
                 if let Some(badge) = self.w.icon(row, unlock)? {
                     let next = table.units.get(kind).filter(|t| !t.is_empty());
                     self.w.visible(badge.0, next.is_some())?;
                     if let Some(tip) = next {
-                        self.tip_full(badge.0, &history.main, &history.delayed);
+                        self.tips.tip(badge.0, history);
                         let item = Template { key: (2 << 32) | kind as u64, name: b"countrytechnologyview_researchunititem" };
                         icons.push((if kind < 3 { 7 } else { 2 }, item, tip, None, Some(kind as i32 + 1)));
                     }
@@ -447,8 +443,8 @@ impl<'a, 'm> Projection<'a, 'm> {
             self.value(row, c"tech_cost", &table.cost)?;
             self.icon(row, c"power_progress", Some(table.progress), &table.progress_tip)?;
             self.icon(row, c"power_progress_frame", None, &table.progress_tip)?;
-            self.icon_pair(row, c"time_icon", None, &table.time_icon_tip)?;
-            self.label_pair(row, c"time_value", &table.time, &table.time_value_tip)?;
+            self.icon(row, c"time_icon", None, &table.time_icon_tip)?;
+            self.label(row, c"time_value", &table.time, &table.time_value_tip)?;
             self.visible(row, c"power_progress", table.research.is_some())?;
             let keys = table.requirements.iter().map(|i| i.index as u64).collect::<Vec<_>>();
             let icons = self.state.rows.box_items(self.w, row, c"required_institutions_box", b"countrytechnologyview_requiredinstitution", &keys)?;
@@ -501,15 +497,15 @@ impl<'a, 'm> Projection<'a, 'm> {
                 self.icon(child, c"institution_red_banner", None, &i.desc)?;
                 self.value(child, c"when_embraced_label", &i.when)?;
                 self.value(child, c"when_embraced", &i.bonus)?;
-                self.label_pair(child, c"country_progress_label", &t.progress_label, &i.share_tip)?;
-                self.icon_pair(child, c"country_progress", Some(i.progress), &i.share_tip)?;
-                self.icon_pair(child, c"country_progress_frame", None, &i.share_tip)?;
+                self.label(child, c"country_progress_label", &t.progress_label, &i.share_tip)?;
+                self.icon(child, c"country_progress", Some(i.progress), &i.share_tip)?;
+                self.icon(child, c"country_progress_frame", None, &i.share_tip)?;
                 if let Some(field) = self.w.label(child, c"embrace_cost")? {
                     self.w.visible(field.0, !i.cost.is_empty())?;
                     // Vanilla leaves the template or last displayed cost in the hidden field.
                     if !i.cost.is_empty() {
                         self.w.text(field, i.cost.as_bytes())?;
-                        self.tip_full(field.0, &i.share_tip.main, &i.share_tip.delayed);
+                        self.tips.tip(field.0, &i.share_tip);
                     }
                 }
                 if let Some(button) = self.w.button(child, c"embrace_button")? {
@@ -535,8 +531,8 @@ impl<'a, 'm> Projection<'a, 'm> {
             let complete = g.unlocked >= g.ideas.len();
             if complete {
                 self.artwork(row, c"unique_ideas_bonus_icon", &g.bonus_icon, true)?;
-                self.label_pair(row, c"unique_ideas_bonus_desc", &g.bonus, tip)?;
-                self.icon_pair(row, c"unique_ideas_bonus_icon", None, tip)?;
+                self.label(row, c"unique_ideas_bonus_desc", &g.bonus, tip)?;
+                self.icon(row, c"unique_ideas_bonus_icon", None, tip)?;
             } else {
                 self.value(row, c"unique_ideas_bonus_desc", &GameText::empty())?;
             }
@@ -551,20 +547,20 @@ impl<'a, 'm> Projection<'a, 'm> {
             {
                 self.artwork(row, icon, path, true)?;
                 let line = GameText::from_bytes(lines.next().unwrap_or_default()).map_err(|_| "invalid tradition")?;
-                self.label_pair(row, name, &line, tip)?;
-                self.icon_pair(row, icon, None, tip)?;
+                self.label(row, name, &line, tip)?;
+                self.icon(row, icon, None, tip)?;
             }
         } else {
             self.artwork(row, c"ideas_category", &g.sprite, false)?;
-            self.label_pair(row, title, &g.name, &g.category_tip)?;
-            self.icon_pair(row, c"ideas_category", None, &g.category_tip)?;
+            self.label(row, title, &g.name, &g.category_tip)?;
+            self.icon(row, c"ideas_category", None, &g.category_tip)?;
             if mode == Mode::Taken {
-                self.icon_pair(row, c"ideas_category_bg", None, &g.category_tip)?;
+                self.icon(row, c"ideas_category_bg", None, &g.category_tip)?;
             }
             self.artwork(row, c"ideas_cost", &g.power_icon, false)?;
             self.value(row, c"unlocked_count", &g.count)?;
             self.icon(row, c"ideas_cost", None, &g.cost)?;
-            self.icon_pair(row, c"ideas_bonus_icon", Some(1 + i32::from(g.unlocked >= g.ideas.len())), &g.bonus_tip)?;
+            self.icon(row, c"ideas_bonus_icon", Some(1 + i32::from(g.unlocked >= g.ideas.len())), &g.bonus_tip)?;
             if let Some(o) = &g.action {
                 if mode == Mode::Choice {
                     self.offer(row, c"ideagroup_background", o)?
@@ -593,7 +589,7 @@ impl<'a, 'm> Projection<'a, 'm> {
             if let Some(icon) = self.w.icon(entry, c"idea_icon")? {
                 self.image(icon.0, &i.texture, true)?;
                 icons::tint(self.w, icon.0, mode == Mode::Choice || pos < g.unlocked)?;
-                self.tip_full(icon.0, &i.tooltip, &i.delayed)
+                self.tips.pair(icon.0, &i.tooltip, &i.delayed)
             }
             if mode == Mode::Taken {
                 self.visible(entry, c"idea_icon_can_unlock", i.buy.as_ref().is_some_and(|o| o.enabled))?;
@@ -602,7 +598,7 @@ impl<'a, 'm> Projection<'a, 'm> {
                     self.offer(entry, c"idea_button", o)?
                 } else if let Some(button) = self.w.button(entry, c"idea_button")? {
                     self.w.enabled(button, false)?;
-                    self.tip_full(button.0, &i.tooltip, &i.delayed)
+                    self.tips.pair(button.0, &i.tooltip, &i.delayed)
                 }
             }
         }
@@ -677,11 +673,11 @@ fn only_nonempty_tooltips_override_the_definition() {
     let mut view = Projection::new(&pass, &mut state, Tag(1));
     let empty = GameText::empty();
     let line = GameText::from_bytes(b"detail").unwrap();
-    view.tip_full(1, &empty, &empty);
-    view.tip_full(0, &line, &empty);
+    view.tips.pair(1, &empty, &empty);
+    view.tips.pair(0, &line, &empty);
     assert!(view.tips.is_empty());
-    view.tip_full(2, &empty, &line);
-    view.tip(2, &empty);
+    view.tips.pair(2, &empty, &line);
+    view.tips.tip(2, &empty);
     assert_eq!(view.tips[&DisplayedObjectId::from_addr(2)].delayed, line);
 }
 
@@ -690,4 +686,102 @@ enum Mode<'a> {
     National(&'a Tip),
     Taken,
     Choice,
+}
+
+#[test]
+fn war_taxes_keep_hover_and_only_sound_after_submission() {
+    use crate::drawing::{
+        animations::APP_SERVICES,
+        audio::{ACTIVE_VOICE, LOOK_UP_SOUND, PLAY_SOUND},
+        panels::{self, world_executor, Revision, SessionId, Viewer, BUTTON},
+    };
+    use eu4_harmony_core_native::{
+        objects::{application, gui::classes, GuiButton},
+        points::register_checked,
+        test_image::{Image, Object},
+    };
+    use eu4_harmony_core_world::domain::development::WarTaxes;
+    thread_local! {
+        static VOICE_ACTIVE: Cell<bool> = const { Cell::new(false) };
+        static PLAYED_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+        assert_eq!(unsafe { CStr::from_ptr(name) }, c"raise_wartaxes");
+        *out = Memory { base: 0 }.ptr(root + 8).unwrap();
+        1
+    }
+    extern "C" fn enable(button: usize, value: usize) {
+        Memory { base: 0 }.write(button + GuiButton::TRANSPARENT, &[u8::from(value == 0)]).unwrap();
+    }
+    let _lock = panels::test_publication_lock();
+    extern "C" fn lookup_sound(_system: usize, name_ptr: usize, flag: u8) -> usize {
+        let text = unsafe { std::ffi::CStr::from_ptr(name_ptr as *const std::ffi::c_char) }.to_bytes();
+        assert_eq!(text, b"war_taxes");
+        assert_eq!(flag, 1);
+        0xdead_beef
+    }
+    extern "C" fn active_voice(sound: usize) -> u8 {
+        assert_eq!(sound, 0xdead_beef);
+        u8::from(VOICE_ACTIVE.get())
+    }
+    extern "C" fn play_sound(_system: usize, sound: usize, flags: u32, volume: f32, pan: f32) {
+        assert_eq!(sound, 0xdead_beef);
+        assert_eq!(flags, 0);
+        assert_eq!(volume.to_bits(), 1.0f32.to_bits());
+        assert_eq!(pan.to_bits(), 0.0f32.to_bits());
+        PLAYED_COUNT.set(PLAYED_COUNT.get() + 1);
+    }
+
+    register_checked(&crate::drawing::tests::declared());
+    PLAYED_COUNT.set(0);
+    let audio_sys = Object::new(0x20).u64(0, 1);
+    let holder = Object::new(0x10).u64(0, audio_sys.at() as u64);
+    let app = Object::new(APP_SERVICES + 8).u64(APP_SERVICES, holder.at() as u64);
+    let image = Image::new();
+    image
+        .u64(application::globals::APP, app.at() as u64)
+        .function(LOOK_UP_SOUND.rva(), lookup_sound as *const ())
+        .function(ACTIVE_VOICE.rva(), active_voice as *const ())
+        .function(PLAY_SOUND, play_sound as *const ());
+    let m = image.memory();
+
+    image
+        .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
+        .u64(classes::BUTTON + GuiElement::ENABLE, enable as *const () as usize as u64)
+        .u64(classes::BUTTON + GuiElement::FRAME, 0)
+        .function(BUTTON.rva(), find as *const ());
+    let button = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(GuiButton::TRANSPARENT, 1);
+    let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
+    let page = Object::new(0x600);
+    let actor = Tag(0x0100_0001_0041_5246);
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let _pass = GuiPassGuard::enter(m, None);
+    let widgets = WidgetPass::new(m, &|| true);
+    let mut state = State { page: page.at(), root: root.at(), ..Default::default() };
+    let id = DisplayedObjectId::from_addr(button.at());
+    let host = HostWindowId::from_addr(root.at());
+    let tip = Tip::new(GameText::from_bytes("Tax").unwrap(), GameText::from_bytes("Cost").unwrap());
+    let mut previous = None;
+    for (raised, eligible, active, queued, played) in [(false, false, false, 0, 0), (false, true, true, 1, 0), (true, true, false, 2, 1)] {
+        VOICE_ACTIVE.set(active);
+        let mut projection = Projection::new(&widgets, &mut state, actor);
+        projection.taxes(&WarTaxes { raised, eligible, tip: tip.clone() }).unwrap();
+        assert_eq!(projection.tips[&id], tip.hover());
+        projection.state.receivers.sync(host, projection.actions, |button, action| bind(Page::Economy, host, button, actor, action)).unwrap();
+        assert_eq!(m.u8(button.at() + GuiButton::TRANSPARENT), Ok(0));
+        assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(1 + i32::from(raised)));
+        assert_eq!(m.u8(page.at() + guards::PAGE_WAR_TAXES_INVERSE), Ok(u8::from(!raised)));
+        if let Some(old) = previous.take() {
+            assert!(!panels::PressCredential::valid_stamp(&old));
+        }
+        let action = crate::drawing::actions::Action::resolve(0, button.at()).unwrap();
+        let credential = action.credential(m, id).unwrap();
+        assert_eq!(action.is_local_gui(), !eligible);
+        action.apply(m, 0, credential.press_stamp).unwrap();
+        previous = Some(credential);
+        assert_eq!(bus.metrics().pending_ordered_inputs, queued);
+        assert_eq!(PLAYED_COUNT.get(), played);
+    }
 }

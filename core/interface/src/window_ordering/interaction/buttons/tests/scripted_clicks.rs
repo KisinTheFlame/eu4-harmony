@@ -12,7 +12,7 @@ pub(super) const ENG: Tag = Tag(0x0100_0002_0047_4e45);
 pub(super) const HAB: Tag = Tag(0x0100_0003_0042_4148);
 const REFRESH: &str = "update scripted window controls";
 const POST: &str = "post custom button click with host scopes";
-const WAR_TAXES: &str = "toggle war taxes";
+const WAR_TAXES: &str = "Toggle war taxes";
 
 fn entry<const N: usize>(what: &str) -> GameFunction<N> {
     let point = (SPEED_UP.points)().into_iter().find(|p| p.what == what).unwrap();
@@ -210,54 +210,33 @@ fn scripted_hooks_preserve_an_admitted_shield_click_and_handle_player_hosts_with
 }
 
 #[test]
-fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_once() {
-    use eu4_harmony_core_native::objects::gui::GuiWindow;
-
+fn only_the_published_economy_button_can_toggle_war_taxes_in_ordered_mode() {
     if !in_child() {
         return;
-    }
-    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: *mut usize) {
-        assert_eq!(unsafe { std::ffi::CStr::from_ptr(name) }, c"raise_wartaxes");
-        unsafe { *out = eu4_harmony_core_native::hooked_memory().ptr(root + 0x10).unwrap() };
     }
     let _lock = panels::test_publication_lock();
     let image = hooked_image();
     let m = image.memory();
     let bus = world_executor();
-    let find_rva = entry::<3>("look up a button without a placeholder").rva();
-    image.function(find_rva, find as *const ()).u64(eu4_harmony_core_native::objects::application::globals::APP, 0);
-    let manager = Object::new(0x250);
-    let button = control(m, &manager).i32(GuiButton::FRAME, 2);
-    let root = Object::new(0x100).points_to(0, Object::new(0x80).u64(0x78, m.at(find_rva) as u64)).u64(0x10, button.at() as u64).u8(GuiWindow::OPEN, 1);
-    let page = Object::new(0x100).u64(0xa0, root.at() as u64);
+    let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
+    let key = Object::new(0x58).u32(0, u32::from(b'w'));
+    let button = control(m, &manager).i32(GuiButton::FRAME, 1).u32(GuiButton::KEY, u32::from(b'w'));
+    let node = node(&button);
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+    let page = Object::new(0x600);
     let click = || entry(WAR_TAXES).call(m, [page.at()]).unwrap();
-    let before = panels::war_taxes_projection_replacements();
     click();
-    let snapshot = panels::WarTaxesSnapshot {
-        actor: FRA,
-        raised: false,
-        frame: SpriteFrame::new(1),
-        eligible: true,
-        main_tooltip: Default::default(),
-        delayed_tooltip: Default::default(),
-    };
-    bus.publish_initial(panels::Revision::new(2), |b| {
-        b.set_player(panels::PublishedPlayerState { session_sender: FRA, actor_country: Some(FRA), war_taxes: Some(snapshot), ..Default::default() }).unwrap();
-        Ok(())
-    })
-    .unwrap();
+    let _receiver = publish_button(page.at(), button.at(), FRA, false);
     click();
     assert_eq!(bus.metrics().pending_ordered_inputs, 0);
-    assert_eq!(panels::war_taxes_projection_replacements(), before);
-    button.set(GuiButton::FRAME, &1i32.to_le_bytes());
+    assert!(dispatch(m, 0, &scene, Input::Key(key.at()), || Ok(())).unwrap());
     click();
-    click();
-    assert_eq!(panels::war_taxes_projection_replacements(), before + 1);
     assert_eq!(bus.metrics().pending_ordered_inputs, 1);
     let item = &bus.test_post_command();
     assert!(matches!(item.payload, panels::InputPayload::Command {
-        command: panels::OrderedCommand::WarTaxes {actor, expected_raised:false, target_raised:true}, binding
-    } if actor==FRA && !binding.is_none()));
+        command: panels::OrderedCommand::Domain {actor: Some(FRA), command: panels::DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::WarTaxes { expected_raised:false, target_raised:true })}, binding
+    } if !binding.is_none()));
     speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
     if speed_up::game_path(&SPEED_UP) {
         extern "C" fn original(page: usize) -> usize {
@@ -267,7 +246,6 @@ fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_on
         let Hook::Replace { original: slot, .. } = point.action else { panic!("missing war taxes replacement") };
         slot.store(original as *const () as usize, std::sync::atomic::Ordering::Release);
         assert_eq!(click(), page.at());
-        assert_eq!(panels::war_taxes_projection_replacements(), before + 1);
         assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     }
 }

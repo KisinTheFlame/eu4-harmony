@@ -5,6 +5,7 @@ mod status;
 mod vassals;
 
 use super::{panels, Binding, Local, Paint, Row, Sort, State, Tab, QUERY};
+use crate::drawing::panels::tooltips::TipSet;
 use crate::input::GuiPos;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -143,7 +144,7 @@ impl Paint<'_> {
             } else {
                 continue;
             };
-            self.tip_full(at, &tip.main, &tip.delayed);
+            self.tips.tip(at, tip);
         }
         Ok(())
     }
@@ -200,10 +201,10 @@ impl Paint<'_> {
         let windows = self.rows(root, b"diploopinion_list", template, rows.iter().map(|c| Row::Country(c.tag)))?;
         for (window, c) in windows.into_iter().zip(rows) {
             let at = self.label(window, c"country_name", c.name.as_bytes())?;
-            self.tip(at, &c.name);
+            self.tips.tip(at, &c.name);
             for (name, value) in [(c"country_opinion", &c.towards), (c"country_opinion_2", &c.from)] {
                 let at = self.label(window, name, value.label.as_bytes())?;
-                self.tip(at, &value.tooltip);
+                self.tips.tip(at, &value.tooltip);
             }
             if let Some(button) = self.widgets.button(window, c"country_flag")? {
                 self.widgets.row_country_shield(self.idler, window, button, c.tag, true)?;

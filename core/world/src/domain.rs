@@ -269,6 +269,10 @@ pub struct Tip {
 }
 
 impl Tip {
+    pub fn is_empty(&self) -> bool {
+        self.main.is_empty() && self.delayed.is_empty()
+    }
+
     pub fn new(main: GameText, delayed: GameText) -> Self {
         Self { main, delayed }
     }

@@ -610,7 +610,14 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
         inflation_dev_icon: Tip::new(text(main)?, text(delayed)?),
         inflation_linechart: chart_info(m, current, &inflation_history)?,
     };
+    let taxes = crate::economy::evaluate_war_taxes(m, ctx, None)?;
     Ok(Budget {
+        war_taxes: WarTaxes {
+            raised: taxes.state.raised,
+            // The button stays enabled even when the viewer cannot send a change.
+            eligible: taxes.state.eligible && taxes.state.is_normal_country && ctx.player.acting() == Some(taxes.state.actor),
+            tip: Tip::new(taxes.tooltip.main, taxes.tooltip.delayed),
+        },
         debase,
         debase_all,
         repay,

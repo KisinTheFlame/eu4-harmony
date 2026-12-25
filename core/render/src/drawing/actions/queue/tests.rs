@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn a_full_queue_rejects_each_click_without_recording_a_pending_toggle() {
+fn a_full_queue_rejects_each_click_without_recording_a_pending_order() {
     use publication::{ScriptedProvince, SessionId, Viewer, MAX_ORDERED_INPUTS};
     let _lock = panels::test_publication_lock();
     let bus = world_executor();
@@ -10,9 +10,17 @@ fn a_full_queue_rejects_each_click_without_recording_a_pending_toggle() {
     for _ in 0..MAX_ORDERED_INPUTS {
         button.enqueue().unwrap();
     }
-    let taxes = war_taxes(actor, false);
-    assert_eq!(taxes.enqueue(), Err(Refusal::Full));
-    assert!(taxes.accepts_native(Some(&taxes)));
+    let id = panels::DisplayedObjectId::from_addr(2);
+    let _receiver = super::super::PublishedReceiver::publish(
+        panels::HostWindowId::from_addr(1),
+        id,
+        Some(actor),
+        publication::DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::TakeLoan),
+    )
+    .unwrap();
+    let order = super::super::published(id).unwrap();
+    assert_eq!(order.enqueue(), Err(Refusal::Full));
+    assert!(order.accepts_native(Some(&order)));
     assert_eq!(button.enqueue(), Err(Refusal::Full));
     assert_eq!(bus.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS);
 }
@@ -24,7 +32,10 @@ fn a_press_from_the_previous_viewer_is_rejected_before_reading_the_button() {
     let bus = world_executor();
     let actor = Tag(0x0100_0001_0041_5246);
     bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
-    let action = super::super::Action::from(war_taxes(actor, false));
+    let action = super::super::Action::from(custom_button_order(
+        ClickCustomButton::for_host(actor, "test", actor, publication::ScriptedProvince::NONE),
+        bus.next_binding_lifetime(),
+    ));
     let m = Memory { base: 0 };
     let credential = action.credential(&m, panels::DisplayedObjectId::NONE).unwrap();
     assert!(credential.valid_stamp());
@@ -36,7 +47,7 @@ fn a_press_from_the_previous_viewer_is_rejected_before_reading_the_button() {
 #[test]
 fn reset_retires_orders_from_the_previous_generation() {
     let _lock = panels::test_publication_lock();
-    let action = war_taxes(Tag(1), false);
+    let action = custom_button_order(ClickCustomButton::for_host(Tag(1), "test", Tag(1), publication::ScriptedProvince::NONE), BindingLifetime::NONE);
     reset();
     assert_eq!(action.enqueue(), Err(Refusal::Expired));
 }

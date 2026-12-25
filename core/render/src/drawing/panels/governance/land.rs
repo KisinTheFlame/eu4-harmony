@@ -16,14 +16,14 @@ impl View<'_> {
                 self.widgets.visible(label.0, value.is_some())?;
                 if let Some(t) = value {
                     self.widgets.text(label, t.text.as_bytes())?;
-                    self.tip_pair(label.0, tip);
+                    self.tips.tip(label.0, tip);
                 }
             }
             if let Some(icon) = icon {
                 if let Some(effect) = value.filter(|_| icons) {
                     panels::development::icons::texture(&self.widgets, icon.0, effect.texture.as_bytes())?;
                     self.widgets.scripted(icon.0, true)?;
-                    self.tip_pair(icon.0, tip);
+                    self.tips.tip(icon.0, tip);
                 } else {
                     self.widgets.scripted(icon.0, false)?;
                 }
@@ -36,7 +36,7 @@ impl View<'_> {
         self.pie(page, c)?;
         self.effects(root, "crown_land_", &c.effects, &c.modifier_tip, c.has_crown_range)?;
         if let Some(title) = self.widgets.label(root, c"agenda_title")? {
-            self.tip(title.0, &c.agenda_title);
+            self.tips.tip(title.0, &c.agenda_title);
         }
         let expanded = self.state.menu == Menu::Agenda && c.agenda_icon.is_some();
         self.label(root, c"agenda_effects", if expanded { &c.requirements } else { &c.agenda })?;
@@ -61,7 +61,7 @@ impl View<'_> {
                 self.label_pair(row, c"dev_share_text", &c.crown, &c.share_tip)?;
                 if let Some(icon) = self.widgets.icon(row, c"estate_icon")? {
                     self.sprite(icon.0, b"GFX_crownland")?;
-                    self.tip_pair(icon.0, &c.share_tip);
+                    self.tips.tip(icon.0, &c.share_tip);
                 }
             }
         }
@@ -76,7 +76,7 @@ impl View<'_> {
             ] {
                 self.label_pair(row, name, value, tip)?;
                 if let Some(icon) = self.widgets.icon(row, icon)? {
-                    self.tip_pair(icon.0, tip);
+                    self.tips.tip(icon.0, tip);
                 }
             }
             self.effects(row, "", &item.effects, &item.modifier_tip, true)?;

@@ -4,7 +4,7 @@ use eu4_harmony_core_world::domain::ConfirmPrompt;
 
 impl Pass<'_> {
     fn prompt_choice(&mut self, button: usize, row: &Row) {
-        self.tip(button, &row.choice);
+        self.tips.tip(button, &row.choice);
         if let Some(command) = &row.choice.command {
             let prompt = ConfirmPrompt { title: row.value.clone(), body: row.detail.clone() };
             self.wanted.insert(DisplayedObjectId::from_addr(button), Intent::Prompt(self.actor, command.clone(), prompt));
@@ -24,11 +24,11 @@ impl Pass<'_> {
                     (c"great_power_tech_cost_sort", Field::Tech),
                 ] {
                     if let Some(icon) = self.w.icon(root, name)? {
-                        self.tip(icon.0, tip(key));
+                        self.tips.tip(icon.0, tip(key));
                     }
                 }
                 if let Some(label) = self.w.label(root, c"great_power_name_label")? {
-                    self.tip(label.0, tip(Field::Name));
+                    self.tips.tip(label.0, tip(Field::Name));
                 }
                 self.overlap(h, root, p, Group::Hegemons, c"hegemons", b"hegemony_entry")?;
                 let template = if p.rows.iter().any(|r| r.group == Group::Hegemons) { b"gp_entry".as_slice() } else { b"gp_entry_old" };
@@ -111,7 +111,7 @@ impl Pass<'_> {
                         }
                         // The frame can be the hit without supplying a tooltip.
                         if active && name != c"progress_frame" {
-                            self.tip(icon.0, tip(Field::Influence));
+                            self.tips.tip(icon.0, tip(Field::Influence));
                         }
                     }
                 }
@@ -120,7 +120,7 @@ impl Pass<'_> {
                 if let Some(icon) = self.w.icon(root, c"icon")? {
                     sprite(self.w, icon.0, &row.sprite)?;
                     self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected)])?;
-                    self.tip(icon.0, help);
+                    self.tips.tip(icon.0, help);
                 }
                 if let Some(button) = self.w.button(root, c"button")? {
                     self.w.enabled(button, help.command.is_some())?;

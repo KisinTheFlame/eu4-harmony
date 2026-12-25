@@ -169,7 +169,7 @@ impl Pass<'_> {
                 if let Some(b) = self.widgets.button(cell, key)? {
                     self.widgets.scripted(b.0, visible)?;
                     if i < taken {
-                        self.tip(b.0, &teachings[i].choice)
+                        self.tips.tip(b.0, &teachings[i].choice)
                     }
                 }
             }
@@ -228,12 +228,12 @@ impl Pass<'_> {
                     return Err("country shield flags unavailable".into());
                 }
                 self.widgets.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
-                self.bind(b, Action::Local(Local::Country(tag)))?;
-                self.tip_pair(b.0, &entry.tip);
+                self.bind(b, Action::Local(Local::Country(tag)));
+                self.tips.tip(b.0, &entry.tip);
             }
             if let Some(icon) = self.widgets.icon(window, c"country_higlight")? {
                 self.widgets.scripted(icon.0, tag == tree.target)?;
-                self.tip_pair(icon.0, &entry.tip);
+                self.tips.tip(icon.0, &entry.tip);
             }
         }
         let w = &self.widgets;
@@ -325,7 +325,7 @@ impl Pass<'_> {
             for arrow in node.requirements.iter().filter_map(|&from| incoming(from, node.cell)) {
                 let slot = self.state.grid.roots[&arrow.slot];
                 if let Some(icon) = self.widgets.icon(slot, arrow.name)? {
-                    self.tip(icon.0, &node.overview);
+                    self.tips.tip(icon.0, &node.overview);
                 }
             }
             if let Some(label) = self.widgets.label(window, c"mission_title")? {
@@ -335,13 +335,13 @@ impl Pass<'_> {
             if let Some(b) = self.widgets.button(window, c"mission_entry_button")? {
                 self.widgets.enabled(b, true)?;
                 self.widgets.scripted(b.0, node.eligible)?;
-                self.tip(b.0, &node.overview);
+                self.tips.tip(b.0, &node.overview);
                 if let Some(command) = &node.overview.command {
-                    self.bind(b, Action::Post(command.clone()))?;
+                    self.bind(b, Action::Post(command.clone()));
                 }
             }
             if let Some(b) = self.widgets.button(window, c"mission_entry_conditions_button")? {
-                self.tip_pair(b.0, &node.conditions);
+                self.tips.tip(b.0, &node.conditions);
                 self.widgets.enabled(b, true)?;
                 self.widgets.scripted(b.0, node.highlight)?
             }
@@ -351,18 +351,18 @@ impl Pass<'_> {
                         return Err("mission country shield flags unavailable".into());
                     }
                     self.widgets.set(icon.0, GuiElement::INDEX, &[icon.0, 0])?;
-                    self.tip_pair(icon.0, tip);
+                    self.tips.tip(icon.0, tip);
                 } else {
                     self.widgets.scripted(icon.0, false)?;
                 }
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_rewards_glow")? {
                 self.widgets.scripted(icon.0, node.eligible)?;
-                self.tip(icon.0, &node.overview);
+                self.tips.tip(icon.0, &node.overview);
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_conditions")? {
                 self.widgets.scripted(icon.0, !node.highlight)?;
-                self.tip_pair(icon.0, &node.conditions);
+                self.tips.tip(icon.0, &node.conditions);
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_icon")? {
                 let sprite: &[u8] = if node.completed {
@@ -374,11 +374,11 @@ impl Pass<'_> {
                 };
                 self.sprite(icon.0, sprite)?;
                 self.widgets.scripted(icon.0, !node.eligible)?;
-                self.tip(icon.0, &node.overview);
+                self.tips.tip(icon.0, &node.overview);
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_entry_rewards")? {
                 self.widgets.scripted(icon.0, true)?;
-                self.tip_pair(icon.0, &node.rewards);
+                self.tips.tip(icon.0, &node.rewards);
                 self.widgets.frame(
                     FrameTarget::Icon(icon),
                     if node.completed {
@@ -392,7 +392,7 @@ impl Pass<'_> {
             }
             if let Some(icon) = self.widgets.icon(window, c"mission_icon")? {
                 self.sprite(icon.0, node.icon.as_bytes())?;
-                self.tip(icon.0, &node.overview)
+                self.tips.tip(icon.0, &node.overview)
             }
         }
         Ok(())

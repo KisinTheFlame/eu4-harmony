@@ -74,11 +74,11 @@ pub struct Participant {
 impl Participant {
     fn bytes(&self) -> usize {
         len(&self.name)
-            + self.call_tip.size()
-            + self.land_tip.size()
-            + self.acceptance_tip.size()
-            + self.coalition.as_ref().map_or(0, Tip::size)
-            + self.cost_tip.size()
+            + self.call_tip.bytes()
+            + self.land_tip.bytes()
+            + self.acceptance_tip.bytes()
+            + self.coalition.as_ref().map_or(0, Tip::bytes)
+            + self.cost_tip.bytes()
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,21 +120,21 @@ impl Evaluation {
             + len(&self.description)
             + len(&self.left)
             + len(&self.right)
-            + self.agree.size()
+            + self.agree.bytes()
             + self.confirm_prompt.as_ref().map_or(0, ConfirmPrompt::bytes)
             + self.expansion.as_ref().map_or(0, len)
-            + self.expansion_tip.size()
-            + self.colonial_tip.size()
+            + self.expansion_tip.bytes()
+            + self.colonial_tip.bytes()
             + len(&self.allies_title)
             + len(&self.cost)
-            + self.fog.size()
+            + self.fog.bytes()
             + self
                 .goals
                 .iter()
-                .map(|r| size_of::<GoalRow>() + r.goal.as_ref().map_or(0, Goal::bytes) + len(&r.name) + len(&r.sprite) + r.tip.size())
+                .map(|r| size_of::<GoalRow>() + r.goal.as_ref().map_or(0, Goal::bytes) + len(&r.name) + len(&r.sprite) + r.tip.bytes())
                 .sum::<usize>()
             + self.allies.iter().chain(&self.enemies).map(|r| size_of::<Participant>() + r.bytes()).sum::<usize>()
-            + self.forces.iter().map(|r| size_of::<Force>() + len(&r.value) + r.tip.size()).sum::<usize>()
+            + self.forces.iter().map(|r| size_of::<Force>() + len(&r.value) + r.tip.bytes()).sum::<usize>()
     }
 }
 

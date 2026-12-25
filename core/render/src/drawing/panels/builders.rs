@@ -13,12 +13,13 @@ mod templates;
 use super::{
     self as panels,
     actions::ApplyOutcome,
+    bindings::BindingSet,
     lists::ManagedList,
     local_actions::{self, PublishedLocalAction},
     page_demand::PageDemands,
     tooltips,
     widgets::{Button, Label, WidgetPass},
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
@@ -105,11 +106,6 @@ enum Intent {
     Cores(Tag, Box<[Command]>),
     Order(Tag, Command),
 }
-struct Binding {
-    intent: Intent,
-    order: Option<PublishedReceiver>,
-    local: Option<PublishedLocalAction>,
-}
 struct Host {
     root: HostWindowId,
     owner: usize,
@@ -125,7 +121,7 @@ struct Host {
     highlights: BTreeMap<(Table, usize), usize>,
     shield_lists: BTreeMap<(usize, usize), panels::mechanics::overlap::Overlap>,
     land: land::Picker,
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BindingSet<Intent>,
     lists: BTreeMap<usize, ManagedList<(Option<Query>, usize)>>,
     targets: BTreeMap<u32, DisplayedObjectId>,
     province_rows: BTreeMap<u32, usize>,
@@ -151,37 +147,16 @@ impl Host {
             self.province_rows.clear();
         }
     }
-    fn bind(&mut self, kind: Kind, mut wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        self.bindings.retain(|key, b| {
-            if wanted.get(key) == Some(&b.intent) && panels::actions::published(*key).is_some() {
-                wanted.remove(key);
-                true
-            } else {
-                false
+    fn bind(&mut self, kind: Kind, wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
+        let root = self.root;
+        self.bindings.sync(root, wanted, |button, intent| match intent {
+            Intent::Cores(actor, orders) => {
+                let id = button.id;
+                button.local(move |_, _| areas::core_all(id, actor, &orders))
             }
-        });
-        for (button, intent) in wanted {
-            let mut binding = Binding { intent: intent.clone(), order: None, local: None };
-            match intent {
-                Intent::Cores(actor, orders) => {
-                    binding.local =
-                        Some(local_actions::register(self.root, button, move |_, _| areas::core_all(button, actor, &orders)).ok_or("area command capacity")?);
-                }
-                Intent::Order(actor, cmd) => {
-                    binding.order =
-                        Some(PublishedReceiver::publish(self.root, button, Some(actor), DomainCommand::Builders(cmd)).ok_or("construction order capacity")?)
-                }
-                Intent::Local(action) => {
-                    let root = self.root;
-                    binding.local = Some(
-                        local_actions::register(root, button, move |m, idler| apply(m, idler.addr(), kind, root, action))
-                            .ok_or("construction navigation capacity")?,
-                    );
-                }
-            }
-            self.bindings.insert(button, binding);
-        }
-        Ok(())
+            Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Builders(cmd)),
+            Intent::Local(action) => button.local(move |m, idler| apply(m, idler.addr(), kind, root, action)),
+        })
     }
     fn rows(&mut self, w: &WidgetPass, list: usize, template: &[u8], keys: impl Iterator<Item = usize>) -> Result<Vec<usize>> {
         let Some(control) = GuiListBox::from_addr(list) else { return Ok(vec![]) };
@@ -572,7 +547,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             highlights: BTreeMap::new(),
             shield_lists: BTreeMap::new(),
             land: land::Picker::default(),
-            bindings: BTreeMap::new(),
+            bindings: BindingSet::default(),
             lists: BTreeMap::new(),
             targets: BTreeMap::new(),
             province_rows: BTreeMap::new(),

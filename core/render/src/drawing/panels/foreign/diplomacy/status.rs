@@ -1,4 +1,5 @@
 use super::super::{panels, Binding, Local, Paint, Row};
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -19,7 +20,7 @@ impl Paint<'_> {
                 if game_string::with_string(m, key, |at| FIND_SPRITE.call(m, [scene, at]))? != 0 {
                     icons::sprite(&self.widgets, icon.0, key)?;
                 }
-                self.tip_full(icon.0, &row.tip.main, &row.tip.delayed);
+                self.tips.tip(icon.0, &row.tip);
             }
             if let Some(label) = self.widgets.label(window, c"infotext")? {
                 self.widgets.scripted(label.0, false)?;
@@ -33,11 +34,11 @@ impl Paint<'_> {
                     } else {
                         self.widgets.enabled(button, false)?;
                     }
-                    self.tip_full(button.0, &shield.tip.main, &shield.tip.delayed);
+                    self.tips.tip(button.0, &shield.tip);
                 }
                 if let Some(text) = &shield.value {
                     let at = self.label(child, c"value", text.as_bytes())?;
-                    self.tip_full(at, &shield.tip.main, &shield.tip.delayed);
+                    self.tips.tip(at, &shield.tip);
                 }
                 if row.template != b"countrydiplomacyview_shieldprogressitem" {
                     continue;
@@ -48,7 +49,7 @@ impl Paint<'_> {
                             self.widgets.frame(FrameTarget::Icon(icon), value)?;
                         }
                         self.widgets.row_scripted(child, icon.0, shield.progress.is_some())?;
-                        self.tip_full(icon.0, &shield.tip.main, &shield.tip.delayed);
+                        self.tips.tip(icon.0, &shield.tip);
                     }
                 }
             }

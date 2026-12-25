@@ -1,5 +1,4 @@
 //! Country window layout, caption preparation and GUI traversal.
-pub(super) mod bindings;
 mod children;
 pub(super) use children::show_open_page_elements;
 #[cfg(test)]
@@ -7,10 +6,7 @@ pub(super) use children::VISIT;
 mod walk;
 
 use super::{Roots, Selection, TABS};
-use crate::drawing::actions::CurrentBinding;
 use crate::input::GuiPos;
-pub(in crate::drawing) use bindings::current_page_action;
-pub(super) use bindings::live_entry;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point};
 const ICON_HIDDEN: usize = eu4_harmony_core_native::objects::gui::GuiElement::ICON_HIDDEN;
@@ -228,14 +224,6 @@ impl Scene {
 
     pub(super) fn selection(&self, original: Selection) -> Selection {
         self.choice.lock().unwrap().map_or(original, |choice| Selection { last: choice.page, open: !choice.closing })
-    }
-
-    pub(super) fn entry(&self, page: usize, owner: usize) -> Option<CurrentBinding> {
-        bindings::entry(self.layout.pages.get(page)?.root, owner)
-    }
-    pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
-        let selected = self.choice.lock().unwrap().map_or(roots.selected, |c| (!c.closing).then_some(c.page));
-        bindings::unchanged(m, roots, selected)
     }
 
     pub(super) fn prepare_captions(&self, m: &Memory, page: usize, common: usize) -> Result<()> {

@@ -4,6 +4,7 @@ use super::{
     panels::{lists, widgets::FrameTarget},
     Binding, GameText, Local, Paint, Row, Sort, State,
 };
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -82,9 +83,6 @@ impl Paint<'_> {
         lists::smooth_visible(&self.widgets, at, show)?;
         Ok(windows)
     }
-    fn subject_tip(&mut self, at: usize, tip: &Tip) {
-        self.tip_full(at, &tip.main, &tip.delayed)
-    }
     fn metric(&mut self, w: usize, name: &CStr, metric: Option<&Metric>) -> Result<()> {
         if let Some(field) = self.widgets.label(w, name)? {
             self.widgets.scripted(field.0, metric.is_some())?;
@@ -92,7 +90,7 @@ impl Paint<'_> {
                 if !metric.label.is_empty() {
                     self.widgets.text(field, metric.label.as_bytes())?;
                 }
-                self.subject_tip(field.0, &metric.tip);
+                self.tips.tip(field.0, &metric.tip);
             }
         }
         Ok(())
@@ -105,7 +103,7 @@ impl Paint<'_> {
                     self.widgets.frame(FrameTarget::Icon(icon), frame)?;
                 }
                 if let Some(tip) = tip {
-                    self.subject_tip(icon.0, tip);
+                    self.tips.tip(icon.0, tip);
                 }
             }
         }
@@ -120,14 +118,14 @@ impl Paint<'_> {
     fn subject_icons(&mut self, w: usize, name: &CStr, s: &Subject, tip: &Tip, indexed: bool) -> Result<()> {
         if let Some(flag) = self.widgets.icon(w, c"flag")? {
             self.widgets.icon_shield(self.idler, flag, s.tag)?;
-            self.subject_tip(flag.0, tip);
+            self.tips.tip(flag.0, tip);
         }
         if let Some(icon) = self.widgets.icon(w, name)? {
             self.subject_sprite(icon.0, &s.sprite)?;
             if indexed {
                 self.widgets.set(icon.0, GuiElement::INDEX, &[icon.0, s.tag.index() as i32 as usize])?;
             }
-            self.subject_tip(icon.0, tip);
+            self.tips.tip(icon.0, tip);
         }
         Ok(())
     }
@@ -135,7 +133,7 @@ impl Paint<'_> {
         for name in [c"interaction_icon", c"interact_icon"] {
             let Some(icon) = self.widgets.icon(w, name)? else { continue };
             self.subject_sprite(icon.0, &i.sprite)?;
-            self.subject_tip(icon.0, &i.tip);
+            self.tips.tip(icon.0, &i.tip);
             break;
         }
         Ok(())
@@ -143,7 +141,7 @@ impl Paint<'_> {
     fn subject_row(&mut self, w: usize, s: &Subject, at: usize) -> Result<()> {
         self.subject_icons(w, c"subject_type_icon", s, &s.tip, true)?;
         let label = self.label(w, c"name", s.name.as_bytes())?;
-        self.subject_tip(label, &s.tip);
+        self.tips.tip(label, &s.tip);
         self.metric(w, c"relation", Some(&s.opinion))?;
         self.metric(w, c"liberty_value", Some(&s.desire))?;
         self.metric(w, c"armysize", Some(&s.army))?;
@@ -161,7 +159,7 @@ impl Paint<'_> {
             self.widgets.scripted(icon.0, s.bonus.is_some())?;
             if let Some(tip) = &s.bonus {
                 self.widgets.set(icon.0, BONUS_STATE, &[icon.0, if s.bonus_active { 0 } else { 3 }])?;
-                self.subject_tip(icon.0, tip);
+                self.tips.tip(icon.0, tip);
             }
         }
         if at != 0 {
@@ -173,7 +171,7 @@ impl Paint<'_> {
             self.widgets.set(at, overlapping::FORMAT, &[at])?;
         }
         if let Some(b) = self.widgets.button(w, c"interactions_dropdown_button")? {
-            self.subject_tip(b.0, &s.tip);
+            self.tips.tip(b.0, &s.tip);
             let selected = (self.display.state.subject != Some(s.tag)).then_some(s.tag);
             self.bind(b, Binding::Local(Local::Subject(selected)))?;
         }
@@ -198,7 +196,7 @@ impl Paint<'_> {
                         self.display.efficiencies[slot] = raw;
                         self.widgets.text(field, metric.label.as_bytes())?;
                     }
-                    self.subject_tip(field.0, &metric.tip);
+                    self.tips.tip(field.0, &metric.tip);
                 }
             }
         }
@@ -213,7 +211,7 @@ impl Paint<'_> {
         if let Some(b) = self.widgets.button(info, c"release_colony")? {
             self.widgets.scripted(b.0, !mode)?;
             if !mode {
-                self.subject_tip(b.0, &s.info.release);
+                self.tips.tip(b.0, &s.info.release);
                 if s.may_release_colony {
                     self.bind(b, Binding::Local(Local::Colonies(true)))?;
                 } else {
@@ -224,7 +222,7 @@ impl Paint<'_> {
         if let Some(b) = self.widgets.button(info, c"subject_military_focus")? {
             self.widgets.scripted(b.0, !mode && s.can_set_mil_focus)?;
             if !mode && s.can_set_mil_focus {
-                self.tip(b.0, &s.info.focus);
+                self.tips.tip(b.0, &s.info.focus);
                 if s.entries.is_empty() {
                     self.widgets.enabled(b, false)?;
                 } else {
@@ -235,7 +233,7 @@ impl Paint<'_> {
         if let Some(b) = self.widgets.button(info, c"toggle_overlord")? {
             self.widgets.scripted(b.0, s.has_overlord)?;
             if s.has_overlord {
-                self.tip(b.0, if mode { &s.info.show_subjects } else { &s.info.show_overlord });
+                self.tips.tip(b.0, if mode { &s.info.show_subjects } else { &s.info.show_overlord });
                 self.bind(b, Binding::Local(Local::ToggleOverlord))?;
             }
         }
@@ -249,7 +247,7 @@ impl Paint<'_> {
                 self.widgets.scripted(b.0, show)?;
                 if show {
                     if all {
-                        self.tip(b.0, &focus.choice.tooltip);
+                        self.tips.tip(b.0, &focus.choice.tooltip);
                         self.bind(b, Binding::SubmitAndClose(focus.all.clone(), Local::AllFocus(false)))?;
                     } else {
                         self.order(b, &focus.choice)?;
@@ -311,7 +309,7 @@ impl Paint<'_> {
         {
             self.metric(panel, name, Some(value))?;
             if let Some(field) = self.widgets.label(panel, label)? {
-                self.subject_tip(field.0, &value.tip);
+                self.tips.tip(field.0, &value.tip);
             }
         }
         for (kind, icon, name) in [
@@ -333,7 +331,7 @@ impl Paint<'_> {
             self.label(w, c"name", action.name.as_bytes())?;
             self.interaction_icon(w, &action.sprite, action.can)?;
             if let Some(b) = self.widgets.button(w, c"interact_button")? {
-                self.subject_tip(b.0, &action.tip);
+                self.tips.tip(b.0, &action.tip);
                 if !action.can {
                     self.widgets.enabled(b, false)?;
                 } else if picker != 0 && action.provinces.is_some() {
@@ -366,7 +364,7 @@ impl Paint<'_> {
                     self.shield(w, c"colony_selection_button", e.tag, false)?;
                     self.label(w, c"provinces", e.provinces.as_bytes())?;
                     if let Some(b) = self.widgets.button(w, c"colony_selection_button")? {
-                        self.tip(b.0, &choice.tooltip);
+                        self.tips.tip(b.0, &choice.tooltip);
                         if let Some(text) = &choice.confirm {
                             self.bind(b, super::Binding::Colony { tag: e.tag, colony: true, can_play: choice.can_play, text: text.clone() })?;
                         } else {
@@ -398,7 +396,7 @@ impl Paint<'_> {
                 self.label(w, c"name", p.name.as_bytes())?;
                 self.interaction_icon(w, &action.sprite, p.choice.command.is_some())?;
                 if let Some(b) = self.widgets.button(w, c"interact_button")? {
-                    self.tip_full(b.0, &action.tip.main, &p.choice.tooltip);
+                    self.tips.pair(b.0, &action.tip.main, &p.choice.tooltip);
                     if let Some(cmd) = &p.choice.command {
                         self.bind(b, Binding::SubmitAndClose(Box::new([cmd.clone()]), Local::Interaction(None)))?;
                     } else {
@@ -454,7 +452,7 @@ impl Paint<'_> {
             if at == 0 {
                 at = self.label(w, c"name", i.name.as_bytes())?;
             }
-            self.subject_tip(at, &i.tip);
+            self.tips.tip(at, &i.tip);
             self.ongoing_icon(w, i)?;
         }
         let mut rows = s.entries.iter().filter(|_| !mode).collect::<Vec<_>>();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::panels::tooltips::TipSet;
 mod charts;
 pub(super) use charts::TradeChart;
 mod center;
@@ -213,7 +214,7 @@ impl Pass<'_> {
             self.w.visible(strip.0, bar.is_some())?;
             if let Some(bar) = bar {
                 self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(bar.percent)])?;
-                self.tips.insert(DisplayedObjectId::from_addr(strip.0), HoverContent::new(bar.tip.main.clone(), bar.tip.delayed.clone()));
+                self.tips.tip(strip.0, &bar.tip);
             }
         }
         let target = if military {
@@ -229,7 +230,7 @@ impl Pass<'_> {
             self.w.visible(object, bar.is_some())?;
             if let Some(bar) = bar {
                 self.w.frame(target, bar.icon)?;
-                self.tips.insert(DisplayedObjectId::from_addr(object), HoverContent::new(bar.tip.main.clone(), bar.tip.delayed.clone()));
+                self.tips.tip(object, &bar.tip);
             }
         }
         if let Some(b) = self.w.button(root, cancel)? {
@@ -500,7 +501,7 @@ impl Pass<'_> {
     }
     fn button_tip(&mut self, at: usize, field: Field) {
         if let Some((_, tip)) = self.page.explanations.iter().find(|(f, _)| *f == field) {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
+            self.tips.tip(at, tip);
         }
     }
     fn colony(&mut self, root: usize, host: &mut Host) -> Result<()> {

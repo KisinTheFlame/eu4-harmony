@@ -113,7 +113,7 @@ pub struct Shield {
 }
 impl Statuses {
     pub(super) fn bytes(&self) -> usize {
-        rows(&self.rows, |r| r.sprite.byte_len() + r.tip.size() + rows(&r.shields, |s| s.tip.size() + s.value.as_ref().map_or(0, GameText::byte_len)))
+        rows(&self.rows, |r| r.sprite.byte_len() + r.tip.bytes() + rows(&r.shields, |s| s.tip.bytes() + s.value.as_ref().map_or(0, GameText::byte_len)))
     }
 }
 

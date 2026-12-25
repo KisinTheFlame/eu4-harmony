@@ -20,6 +20,16 @@ fn commands_use_native_tokens_and_keep_distinct_loan_id_parts() {
     }
 }
 #[test]
+fn war_taxes_require_a_normal_country_and_an_explicit_change() {
+    for raised in [false, true] {
+        let toggle = Command::WarTaxes { expected_raised: raised, target_raised: !raised };
+        assert_eq!(write_command(&toggle, FRA, None), Some(crate::economy::written_war_taxes(FRA, !raised)));
+        assert_eq!(write_command(&toggle, Tag::NONE, None), None);
+        assert_eq!(write_command(&Command::WarTaxes { expected_raised: raised, target_raised: raised }, FRA, None), None);
+    }
+}
+
+#[test]
 fn group_commands_need_a_resolved_key() {
     for abandon in [true, false] {
         let command = Command::Choose { index: 57, abandon };
@@ -151,6 +161,7 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         || Amount { secondary: one(), name: one(), value: one(), tooltip: Tip::new(one(), one()), slider_tip: one().into(), secondary_tooltip: one().into() };
     let loan = Loan { id: LoanId { id: 42, kind: 7 }, lender: one(), amount: one(), expiry: one(), pay: offer() };
     let budget = Budget {
+        war_taxes: WarTaxes { raised: true, eligible: true, tip: Tip::new(one(), one()) },
         income: vec![row()],
         expenses: vec![row(), row()],
         income_total: one(),
@@ -175,5 +186,8 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         repay_all: offer(),
         loans: vec![loan],
     };
-    assert_eq!(Snapshot::Economy(Box::new(budget)).variable_bytes(), size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 21 + 11 + 12 + 5 + 10);
+    assert_eq!(
+        Snapshot::Economy(Box::new(budget)).variable_bytes(),
+        size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 21 + 11 + 12 + 5 + 10 + 2
+    );
 }

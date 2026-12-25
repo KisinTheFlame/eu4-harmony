@@ -267,10 +267,10 @@ impl Settlement<'_> {
         let overex = text(game_string::written(m, |s| PERCENT.target().call(m, [s, input(&(r.overextension / 100)), 1, 0]))?.1)?;
         let adm = yellow(r.adm)?;
         r.tips.extend([
-            (c"dip_value", Tip::main(text(power(dip.as_bytes())?)?)),
+            (c"dip_value", Tip::from(text(power(dip.as_bytes())?)?)),
             (
                 c"adm_value",
-                Tip::main(text(game_string::localized_with(
+                Tip::from(text(game_string::localized_with(
                     m,
                     c"PEACE_PROVINCE_CORING_COST".as_ptr() as usize,
                     &[(c"COUNTRY", who.as_bytes()), (c"ADM", adm.as_bytes())],
@@ -278,14 +278,14 @@ impl Settlement<'_> {
             ),
             (
                 c"overex_value",
-                Tip::main(text(game_string::localized_with(
+                Tip::from(text(game_string::localized_with(
                     m,
                     c"PEACE_EFFECT_OVEREX".as_ptr() as usize,
                     &[(c"WHO", who.as_bytes()), (c"VALUE", overex.as_bytes())],
                 )?)?),
             ),
-            (c"opponent_shield", Tip::main(country_name(m, self.ctx, target)?)),
-            (c"player_shield", Tip::main(who)),
+            (c"opponent_shield", Tip::from(country_name(m, self.ctx, target)?)),
+            (c"player_shield", Tip::from(who)),
         ]);
         r.labels.extend([
             (c"desc", text(desc)?),

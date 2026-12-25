@@ -1,6 +1,6 @@
 //! Time prediction and live list layout may change between publications.
 //! Page data and scripted demands need one complete pass per publication.
-use super::{actions::time, economy, on_gui_thread, outliner, scripted, topbar, uses_ordered_inputs, with_interface_session, IdlerId, PublicationLease};
+use super::{actions::time, on_gui_thread, outliner, scripted, topbar, uses_ordered_inputs, with_interface_session, IdlerId, PublicationLease};
 use crate::drawing::alerts;
 use eu4_harmony_core_native::memory::Memory;
 
@@ -30,9 +30,7 @@ pub(super) fn pages(m: &Memory, idler: usize, lease: &PublicationLease<'_>, vali
     }
     current()
         && (idler == 0
-            || (economy::reproject(m, idler, lease).is_ok()
-                && current()
-                && super::development::reproject(m, idler, lease, &current)
+            || (super::development::reproject(m, idler, lease, &current)
                 && current()
                 && super::governance::reproject(m, idler, lease, &current)
                 && current()

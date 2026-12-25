@@ -1,4 +1,5 @@
 use super::{panels::widgets::FrameTarget, Local, Paint, Row, Sort};
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::objects::GuiElement;
 use eu4_harmony_core_world::domain::foreign::Trade;
@@ -21,24 +22,24 @@ impl Paint<'_> {
             (c"global_tradegoods_value", Some(c"global_tradegoods_label"), None, &t.goods, &tips.goods),
         ] {
             let at = self.label(root, name, value.as_bytes())?;
-            self.tip_full(at, &tip.main, &tip.delayed);
+            self.tips.tip(at, tip);
             if let Some(name) = label {
                 if let Some(field) = self.widgets.label(root, name)? {
-                    self.tip_full(field.0, &tip.main, &tip.delayed);
+                    self.tips.tip(field.0, tip);
                 }
             }
             if let Some(name) = icon {
                 if let Some(icon) = self.widgets.icon(root, name)? {
-                    self.tip_full(icon.0, &tip.main, &tip.delayed);
+                    self.tips.tip(icon.0, tip);
                 }
             }
         }
         if let Some(icon) = self.widgets.icon(root, c"trade_income_from_trade_pie")? {
-            self.tip_full(icon.0, &tips.pie.main, &tips.pie.delayed);
+            self.tips.tip(icon.0, &tips.pie);
         }
         if let Some(button) = self.widgets.button(root, c"promote_mercantilism")? {
             self.order(button, &t.promote)?;
-            self.tip_full(button.0, &t.promote.tooltip, &t.promote_delayed);
+            self.tips.pair(button.0, &t.promote.tooltip, &t.promote_delayed);
         }
         let list = self.widgets.subwindow(root, b"trade_node_list_window")?;
         if list == 0 {
@@ -86,7 +87,7 @@ impl Paint<'_> {
                 if let Some(tag) = n.leader {
                     self.widgets.country_shield(self.idler, button, tag, true)?;
                     self.widgets.set(button.0, GuiElement::INDEX, &[button.0, tag.index() as usize])?;
-                    self.tip(button.0, &n.leader_tip);
+                    self.tips.tip(button.0, &n.leader_tip);
                 } else {
                     self.widgets.set(button.0, GuiElement::INDEX, &[button.0, 0])?;
                     self.widgets.scripted(button.0, false)?;
@@ -99,13 +100,13 @@ impl Paint<'_> {
                 (c"current_value", &n.value_label, &n.value_tip),
             ] {
                 let at = self.label(w, name, value.as_bytes())?;
-                self.tip_full(at, &tip.main, &tip.delayed);
+                self.tips.tip(at, tip);
             }
             if let Some(icon) = self.widgets.icon(w, c"income_indicator")? {
                 self.widgets.scripted(icon.0, n.income_frame.is_some())?;
                 if let Some(frame) = n.income_frame {
                     self.widgets.frame(FrameTarget::Icon(icon), frame)?;
-                    self.tip_full(icon.0, &n.indicator_tip.main, &n.indicator_tip.delayed);
+                    self.tips.tip(icon.0, &n.indicator_tip);
                 }
                 // The node button behind the indicator receives left clicks.
                 self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
@@ -120,11 +121,11 @@ impl Paint<'_> {
                     },
                 )?;
                 self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
-                self.tip_full(icon.0, &n.mission_tip.main, &n.mission_tip.delayed);
+                self.tips.tip(icon.0, &n.mission_tip);
             }
             if let Some(button) = self.widgets.button(w, c"send_merchant")? {
                 self.caption(button, &n.send_label)?;
-                self.tip(button.0, &n.send_tip);
+                self.tips.tip(button.0, &n.send_tip);
                 if n.may_send {
                     self.bind(button, super::Binding::Local(Local::Merchant(Some(n.location))))?;
                 } else {
@@ -153,7 +154,7 @@ impl Paint<'_> {
                     if let Some(button) = self.widgets.button(row, c"item")? {
                         self.caption(button, &node.merchant_name)?;
                         self.order(button, choice)?;
-                        self.tip_full(button.0, &choice.tooltip, delayed);
+                        self.tips.pair(button.0, &choice.tooltip, delayed);
                     }
                 }
             }

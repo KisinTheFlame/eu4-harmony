@@ -368,10 +368,9 @@ fn sprite(w: &WidgetPass, root: usize, name: &std::ffi::CStr, key: &[u8]) -> Res
 }
 
 type Tips = BTreeMap<DisplayedObjectId, crate::drawing::publication::HoverContent>;
-fn tip(tips: &mut Tips, at: usize, value: &eu4_harmony_core_world::domain::dialogs::formatting::Tip) {
-    if at != 0 && (!value.main.as_bytes().is_empty() || !value.delayed.as_bytes().is_empty()) {
-        tips.insert(DisplayedObjectId::from_addr(at), crate::drawing::publication::HoverContent::new(value.main.clone(), value.delayed.clone()));
-    }
+fn tip(tips: &mut Tips, at: usize, value: &eu4_harmony_core_world::domain::Tip) {
+    use super::tooltips::TipSet;
+    tips.tip(at, value);
 }
 
 #[cfg(test)]

@@ -121,32 +121,23 @@ fn retired_economy_page_expires_a_deferred_war_taxes_click() {
     let m = image.memory();
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
-    let snap = WarTaxesSnapshot {
-        actor: ACTOR,
-        raised: false,
-        eligible: true,
-        frame: SpriteFrame::new(1),
-        main_tooltip: Default::default(),
-        delayed_tooltip: Default::default(),
-    };
-    bus.publish_initial(Revision::new(1), |b| {
-        b.set_player(PublishedPlayerState { actor_country: Some(ACTOR), session_sender: ACTOR, war_taxes: Some(snap.clone()), ..Default::default() })?;
-        Ok(())
-    })
-    .unwrap();
+    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
     let _pass = GuiPassGuard::enter(m, None);
-    let host = HostWindowId::from_addr(1);
+    let window = eu4_harmony_core_native::test_image::Object::new(0x400);
+    let host = HostWindowId::from_addr(window.at());
     let control = eu4_harmony_core_native::test_image::Object::new(0x400);
     let button = DisplayedObjectId::from_addr(control.at());
-    let lifetime = actions::war_binding(host, button, &snap);
-    let order = actions::war_taxes_order(&snap, lifetime);
     for retired in [true, false] {
-        test_war_taxes_page(host, button, order.clone());
+        let command =
+            DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::WarTaxes { expected_raised: false, target_raised: true });
+        let _receiver = PublishedReceiver::publish(host, button, Some(ACTOR), command).unwrap();
+        let order = actions::published(button).unwrap();
+        let lifetime = order.lifetime();
         let slots = bus.saturate_events();
         order.clone().submit_receiver(m, button, bus.capture_press(lifetime), 0);
         assert!(GuiInputs::has_pending());
         if retired {
-            scene::bindings::retire(host);
+            scripted_window_destroyed(host);
         }
         bus.release_events(slots);
         GuiInputs::retry(m, 0);
@@ -314,15 +305,7 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     bus.publish_initial(Revision::new(1), |b| {
-        let snap = WarTaxesSnapshot {
-            actor: ACTOR,
-            eligible: true,
-            raised: false,
-            frame: SpriteFrame::new(1),
-            main_tooltip: GameText::empty(),
-            delayed_tooltip: GameText::empty(),
-        };
-        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), war_taxes: Some(snap), ..Default::default() })?;
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
         Ok(())
     })
     .unwrap();
@@ -331,7 +314,17 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     {
         let _guard = enter(m, id, &panels).unwrap();
         for (b, selected) in [(&shield, Some(0)), (&war, Some(0)), (&missions, Some(7)), (&economy, Some(0)), (&close, None)] {
-            let action = resolve(id, b.at()).unwrap();
+            let _receiver = (b.at() == war.at()).then(|| {
+                let host = HostWindowId::from_addr(m.ptr(pages[0].at() + ROOT).unwrap());
+                PublishedReceiver::publish(
+                    host,
+                    DisplayedObjectId::from_addr(war.at()),
+                    Some(ACTOR),
+                    DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::WarTaxes { expected_raised: false, target_raised: true }),
+                )
+                .unwrap()
+            });
+            let action = Action::resolve(id, b.at()).unwrap();
             let credential = action.credential(m, DisplayedObjectId::from_addr(b.at())).unwrap();
             assert!(action.still_bound(m, b.at(), &credential).unwrap());
             let sequence = with_active_lease(|l| l.sequence()).unwrap();
@@ -396,7 +389,19 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
             if i == 0 || i == 4 { EconomyPricingAction::SeedFromCountrySettings { actor: ACTOR } } else { EconomyPricingAction::VisibilityOnly }
         );
     }
-    assert!(matches!(inputs[1], InputPayload::Command { command: OrderedCommand::WarTaxes { actor: ACTOR, .. }, .. }));
+    assert!(matches!(
+        inputs[1],
+        InputPayload::Command {
+            command: OrderedCommand::Domain {
+                actor: Some(ACTOR),
+                command: DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::WarTaxes {
+                    expected_raised: false,
+                    target_raised: true
+                })
+            },
+            ..
+        }
+    ));
     assert!(bus.metrics().unread_events > 0);
     drop(GuiPassGuard::enter(m, None));
     assert_eq!(bus.metrics().occupied_event_slots, 0);
@@ -547,8 +552,7 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
         .filter(|p| {
             matches!(
                 p.what,
-                "toggle war taxes"
-                    | "click an event option"
+                "click an event option"
                     | "take a decision"
                     | "increase game speed"
                     | "decrease game speed"
@@ -575,13 +579,12 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
             _ => {}
         }
     }
-    // Include the country pages, mechanic windows, panels, and their direct callbacks.
+    // Include the country pages, mechanic windows, panels, and their native handlers.
     assert!(replacements >= 168);
     assert_eq!(replacements, expected_replacements);
     assert!(observed >= 4);
     assert_eq!(observed, expected_observed);
     assert_eq!(scripted_window_replacements(), 0);
-    assert_eq!(war_taxes_projection_replacements(), 0);
     assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     assert_eq!(bus.metrics().tracked_demands, 0);
 }

@@ -283,7 +283,7 @@ pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &Public
         let choice = row.choices.first()?;
         let button = *host.targets.get(&id.get())?;
         if let Some(order) = choice.order.as_ref() {
-            let Intent::Order(actor, displayed) = &host.bindings.get(&button)?.intent else { return None };
+            let Intent::Order(actor, displayed) = host.bindings.intent(button)? else { return None };
             if displayed != order || Some(*actor) != lease.root().viewer.acting_country() {
                 return None;
             }

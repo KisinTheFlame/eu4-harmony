@@ -89,7 +89,15 @@ pub struct Amount {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarTaxes {
+    pub raised: bool,
+    pub eligible: bool,
+    pub tip: Tip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budget {
+    pub war_taxes: WarTaxes,
     pub war_exhaustion: GameText,
     pub income: Vec<Amount>,
     pub expenses: Vec<Amount>,
@@ -245,6 +253,7 @@ pub struct Idea {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    WarTaxes { expected_raised: bool, target_raised: bool },
     Written(GameText),
     TakeLoan,
     Debase(i32),
@@ -308,6 +317,7 @@ impl Snapshot {
                     ])
                     + b.inflation_history.capacity() * size_of::<i32>()
                     + b.hovers.bytes()
+                    + b.war_taxes.tip.bytes()
                     + offer(&b.take)
                     + offer(&b.debase)
                     + offer(&b.debase_all)
@@ -426,6 +436,12 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 fn write_command(command: &Command, actor: Tag, key: Option<&str>) -> Option<String> {
     let country = || Block::new().tag("country", actor.letters());
     Some(match *command {
+        Command::WarTaxes { expected_raised, target_raised } => {
+            if expected_raised == target_raised || !actor.normal() {
+                return None;
+            }
+            crate::economy::written_war_taxes(actor, target_raised)
+        }
         Command::Written(ref t) => std::str::from_utf8(t.as_bytes()).ok()?.to_owned(),
         Command::Debase(n) if n > 1 => write("debase_currency", country().word("multiples", n)),
         Command::Debase(1) => write("debase_currency", country()),
@@ -449,6 +465,11 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     let country = crate::country(m, ctx, actor).ok()?;
     let mut key = None;
     match *command {
+        Command::WarTaxes { expected_raised, .. } => {
+            if country.war_taxes(m).ok()? != expected_raised {
+                return None;
+            }
+        }
         Command::Debase(n) => {
             if !budget::may_debase(m, ctx, country, n).ok()? {
                 return None;

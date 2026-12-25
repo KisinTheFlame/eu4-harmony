@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_native::{
     game_heap,
     objects::{gui::classes, list},
@@ -107,10 +108,6 @@ impl Picker {
     }
 }
 
-fn tip(p: &mut Pass, at: usize, main: &GameText) {
-    p.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), GameText::empty()));
-}
-
 pub(super) fn header(p: &mut Pass, host: &Host, at: usize, data: Option<&Snapshot>) -> Result<()> {
     let selected = if host.query == Some(Query::Companies) {
         1
@@ -128,7 +125,7 @@ pub(super) fn header(p: &mut Pass, host: &Host, at: usize, data: Option<&Snapsho
         if let Some(b) = p.local(at, name, action)? {
             p.w.button_frame(b, 1 + i32::from(selected == i))?;
             if let Some(Snapshot::Land(menu)) = data {
-                tip(p, b.0, &menu.tabs[i]);
+                p.tips.tip(b.0, &menu.tabs[i]);
             }
         }
     }
@@ -157,7 +154,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
     p.label(content.banner, c"title", title.as_bytes())?;
     for (icon, help) in icons.into_iter().zip(tips) {
         if let Some(at) = p.w.icon(content.banner, icon)? {
-            tip(p, at.0, help);
+            p.tips.tip(at.0, help);
         }
     }
     let manager = GuiManager::current(p.w.m)?.ok_or("missing recruitment GUI manager")?;
@@ -199,7 +196,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
                 }
             }
             if let Some(button) = p.checkbox(at, false, b"build_button", Local::Select(Query::Recruit(unit.kind)))? {
-                p.tips.insert(DisplayedObjectId::from_addr(button.0), HoverContent::new(unit.tooltip.clone(), unit.delayed.clone()));
+                p.tips.pair(button.0, &unit.tooltip, &unit.delayed);
             }
         }
     }

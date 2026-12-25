@@ -392,12 +392,6 @@ impl From<HoverContent> for TooltipContent {
     }
 }
 
-pub(in crate::drawing) fn war_taxes() -> Option<TooltipContent> {
-    panels::record_war_taxes_replacement();
-    let snap = panels::active_war_taxes_snapshot()?;
-    Some(HoverContent::new(snap.main_tooltip, snap.delayed_tooltip).into())
-}
-
 /// A pending script must not fall through to a retained native provider.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SnapshotHover {
@@ -443,10 +437,6 @@ fn resolve_snapshot(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover>
         return crate::input::game_cursor(m).map_or(Ok(SnapshotHover::Dismiss), |pos| super::demands::map(m, pos));
     }
     let _changed = coordinator::leave_unless(hit);
-    if panels::economy_war_taxes_button(m, hit)?.is_some() {
-        super::demands::clear();
-        return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
-    }
     if let Some(content) = crate::drawing::gui_queue::events::destination_tip(hit) {
         super::demands::clear();
         coordinator::leave_hover();

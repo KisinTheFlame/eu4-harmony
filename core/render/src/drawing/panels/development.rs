@@ -1,18 +1,18 @@
 //! The country page and each of its child controls belong to the GUI thread.
 //! Keep receivers through equal projections so an outstanding press survives.
-mod callbacks;
 mod chart;
+mod guards;
 pub(in crate::drawing) mod icons;
 mod project;
 pub(super) mod rows;
 use super::{
     actions::ApplyOutcome,
+    bindings::{self, BindingSet},
     economy::{self, Pricing},
-    local_actions,
     page_demand::PageDemands,
     pass, sliders, staged, tooltips,
     widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, GuiPassGuard, HostWindowId, PublicationLease, PublishedReceiver, ResolvedDemand, Tag, ROOT,
+    DisplayedObjectId, DomainCommand, GuiPassGuard, HostWindowId, PublicationLease, ResolvedDemand, Tag, ROOT,
 };
 use crate::drawing::publication::{DemandKey, DemandScope, EconomyControlSlots, EconomyPricingAction, EconomySliders, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
@@ -103,17 +103,10 @@ impl Questions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     Post(Command),
+    Ineligible,
     Ask(Box<Questions>),
     Local(Toggle),
     Origin(eu4_harmony_core_world::domain::ProvinceId),
-}
-enum Registration {
-    Order { _guard: PublishedReceiver },
-    Local { _guard: local_actions::PublishedLocalAction },
-}
-struct Receiver {
-    action: Action,
-    _registration: Registration,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sample {
@@ -150,7 +143,7 @@ struct State {
     chart: Option<(usize, Vec<i32>)>,
     rows: rows::Rows,
     images: BTreeMap<usize, super::GameText>,
-    receivers: BTreeMap<DisplayedObjectId, Receiver>,
+    receivers: BindingSet<Action>,
 }
 impl State {
     // Keep the ordinary budget registered while pricing a drag. The next
@@ -241,74 +234,51 @@ fn picker_visibility(w: &WidgetPass, idler: usize, root: usize, open: bool) -> R
     Ok(())
 }
 
-fn bind(kind: Page, host: HostWindowId, button: DisplayedObjectId, actor: Tag, action: Action) -> Result<Receiver> {
-    let registration = match &action {
-        Action::Post(c) => Registration::Order {
-            _guard: PublishedReceiver::publish(host, button, Some(actor), DomainCommand::Development(c.clone()))
-                .ok_or("country command receiver unavailable")?,
-        },
-        Action::Ask(choices) => {
-            let choices = choices.clone();
-            Registration::Local {
-                _guard: local_actions::register(host, button, move |m, idler| {
-                    let Some(root) = PAGES.with_borrow(|pages| {
-                        pages
-                            .get(&kind)
-                            .filter(|state| state.visible && state.root == host.addr() && state.actor == Some(actor))
-                            .and_then(|state| state.context)
-                    }) else {
-                        return Ok(ApplyOutcome::Handled);
-                    };
-                    let question = choices.select(crate::input::modifiers_held().shift);
-                    let after = matches!(question.command, Command::Choose { abandon: false, .. }).then_some(close_picker as fn(&Memory, usize));
-                    super::map_prompts::confirm_domain(
-                        m,
-                        idler.addr(),
-                        root,
-                        actor,
-                        DomainCommand::Development(question.command.clone()),
-                        question.text.clone(),
-                        after,
-                    )?;
-                    Ok(ApplyOutcome::Rebuild)
-                })
-                .ok_or("country confirmation receiver unavailable")?,
-            }
-        }
-        Action::Origin(id) => {
-            let id = *id;
-            Registration::Local {
-                _guard: local_actions::register(host, button, move |m, idler| {
-                    use eu4_harmony_core_native::objects::{camera::functions::LOOK_AT_PROVINCE, Map};
-                    // Like the top bar, resolve only against stable CMap geometry.
-                    if let Some(map) = Map::current(m)? {
-                        if let Some(p) = map.provinces().get(m, id.get() as usize, eu4_harmony_core_world::MAX_PROVINCES + 1)? {
-                            if idler.addr() != 0 && p.id(m)? as u32 == id.get() {
-                                LOOK_AT_PROVINCE.call(m, [idler.addr(), p.addr()])?;
-                            }
-                        }
+fn bind(kind: Page, host: HostWindowId, button: bindings::Button, actor: Tag, action: Action) -> Result<bindings::Registration> {
+    match action {
+        Action::Ineligible => button.local(|_, _| Ok(ApplyOutcome::Handled)),
+        Action::Post(c @ Command::WarTaxes { .. }) => button.command_with_sound(actor, DomainCommand::Development(c), Some(b"war_taxes")),
+        Action::Post(c) => button.command(actor, DomainCommand::Development(c)),
+        Action::Ask(choices) => button.local(move |m, idler| {
+            let Some(root) = PAGES.with_borrow(|pages| {
+                pages.get(&kind).filter(|state| state.visible && state.root == host.addr() && state.actor == Some(actor)).and_then(|state| state.context)
+            }) else {
+                return Ok(ApplyOutcome::Handled);
+            };
+            let question = choices.select(crate::input::modifiers_held().shift);
+            let after = matches!(question.command, Command::Choose { abandon: false, .. }).then_some(close_picker as fn(&Memory, usize));
+            super::map_prompts::confirm_domain(
+                m,
+                idler.addr(),
+                root,
+                actor,
+                DomainCommand::Development(question.command.clone()),
+                question.text.clone(),
+                after,
+            )?;
+            Ok(ApplyOutcome::Rebuild)
+        }),
+        Action::Origin(id) => button.local(move |m, idler| {
+            use eu4_harmony_core_native::objects::{camera::functions::LOOK_AT_PROVINCE, Map};
+            // Like the top bar, resolve only against stable CMap geometry.
+            if let Some(map) = Map::current(m)? {
+                if let Some(p) = map.provinces().get(m, id.get() as usize, eu4_harmony_core_world::MAX_PROVINCES + 1)? {
+                    if idler.addr() != 0 && p.id(m)? as u32 == id.get() {
+                        LOOK_AT_PROVINCE.call(m, [idler.addr(), p.addr()])?;
                     }
-                    Ok(ApplyOutcome::Rebuild)
-                })
-                .ok_or("institution origin receiver unavailable")?,
+                }
             }
-        }
-        Action::Local(change) => {
-            let change = *change;
-            Registration::Local {
-                _guard: local_actions::register(host, button, move |_, _| {
-                    PAGES.with_borrow_mut(|pages| {
-                        if let Some(page) = pages.get_mut(&kind).filter(|s| s.visible && s.root == host.addr() && s.actor == Some(actor)) {
-                            page.local.apply(change);
-                        }
-                    });
-                    Ok(ApplyOutcome::Rebuild)
-                })
-                .ok_or("country toggle receiver unavailable")?,
-            }
-        }
-    };
-    Ok(Receiver { action, _registration: registration })
+            Ok(ApplyOutcome::Rebuild)
+        }),
+        Action::Local(change) => button.local(move |_, _| {
+            PAGES.with_borrow_mut(|pages| {
+                if let Some(page) = pages.get_mut(&kind).filter(|s| s.visible && s.root == host.addr() && s.actor == Some(actor)) {
+                    page.local.apply(change);
+                }
+            });
+            Ok(ApplyOutcome::Rebuild)
+        }),
+    }
 }
 
 fn key(query: Query) -> DemandKey {
@@ -599,7 +569,7 @@ pub(super) fn points() -> Vec<Point> {
     }
     p.extend(rows::points());
     p.extend(icons::points());
-    p.extend(callbacks::points());
+    p.extend(guards::points());
     p.extend(chart::points());
     p
 }

@@ -114,9 +114,9 @@ impl Pass<'_> {
                 }
                 self.widgets.enabled(button, visible && group.enabled)?;
                 if visible && group.enabled {
-                    self.bind(button, Action::Local(Local::Rite(kind)))?;
+                    self.bind(button, Action::Local(Local::Rite(kind)));
                 }
-                self.tip_pair(button.0, &group.button);
+                self.tips.tip(button.0, &group.button);
             }
             if kind == Scholar {
                 let current = group.items.iter().find(|e| e.frame == 2);
@@ -139,7 +139,7 @@ impl Pass<'_> {
                         if name == image || kind != Icon {
                             self.widgets.frame(FrameTarget::Icon(icon), frame)?;
                         }
-                        self.tip_pair(icon.0, &group.current);
+                        self.tips.tip(icon.0, &group.current);
                     }
                 }
             }
@@ -156,11 +156,11 @@ impl Pass<'_> {
                     self.widgets.scripted(b.0, options(kind).is_some())?;
                 }
                 let Some(group) = options(kind) else { continue };
-                self.tip_pair(b.0, &group.button);
+                self.tips.tip(b.0, &group.button);
                 let enabled = group.enabled && active(kind);
                 self.widgets.enabled(b, enabled)?;
                 if enabled {
-                    self.bind(b, Action::Local(Local::Rite(kind)))?
+                    self.bind(b, Action::Local(Local::Rite(kind)));
                 }
             }
         }
@@ -200,7 +200,7 @@ impl Pass<'_> {
                     pass.label_tip(row, p.title, tip)?;
                     if let Some(icon) = pass.widgets.icon(row, image)? {
                         pass.widgets.frame(FrameTarget::Icon(icon), item.frame)?;
-                        pass.tip_pair(icon.0, tip);
+                        pass.tips.tip(icon.0, tip);
                     }
                     if let Some(effect) = effect {
                         pass.label(row, effect, &item.values[1])?;
@@ -237,7 +237,7 @@ impl Pass<'_> {
                     self.caption(button, &item.values[0])?;
                 }
                 if let Some(icon) = self.widgets.icon(row, c"power_enabled")? {
-                    self.tip(icon.0, &item.choice);
+                    self.tips.tip(icon.0, &item.choice);
                     self.widgets.scripted(icon.0, item.frame == 2)?
                 }
             }
@@ -262,8 +262,8 @@ impl Pass<'_> {
                         self.widgets.frame(FrameTarget::Icon(icon), r.icon)?;
                         controls::site_color(&self.widgets, icon.0, site.held)?;
                         self.widgets.text(label, site.name.as_bytes())?;
-                        self.tip_pair(label.0, &site.tip);
-                        self.tip_pair(icon.0, &site.tip);
+                        self.tips.tip(label.0, &site.tip);
+                        self.tips.tip(icon.0, &site.tip);
                     }
                 }
             }
@@ -276,7 +276,7 @@ impl Pass<'_> {
                         panels::development::icons::aspect_texture(&self.widgets, icon.0, path)?;
                         self.widgets.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(item.frame == 1)])?;
                     }
-                    self.tip(icon.0, &item.choice)
+                    self.tips.tip(icon.0, &item.choice)
                 }
             }
         }
@@ -325,10 +325,10 @@ impl Pass<'_> {
         for (root, item) in roots.into_iter().zip(items) {
             if let Some(label) = self.widgets.label(root, c"modifier_bonus")? {
                 self.widgets.text(label, item.values[0].as_bytes())?;
-                self.tip(label.0, &item.choice);
+                self.tips.tip(label.0, &item.choice);
             }
             if let Some(icon) = self.widgets.icon(root, c"modifier_icon")? {
-                self.tip(icon.0, &item.choice);
+                self.tips.tip(icon.0, &item.choice);
             }
         }
         Ok(())
@@ -349,7 +349,7 @@ extern "system" fn slot_clicked(_: usize, sender: usize) {
         pages.get(&6).is_some_and(|state| {
             state.visible
                 && panels::ordered_root().is_some_and(|root| state.context.same_context(&root))
-                && matches!(state.bindings.get(&id).map(|b| &b.action), Some(Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican))))
+                && matches!(state.bindings.intent(id), Some(Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican))))
         })
     });
     if !live {
@@ -440,9 +440,9 @@ impl Pass<'_> {
         let enabled = action.is_some() || open.is_some();
         self.widgets.enabled(button, enabled)?;
         if let Some(confirmation) = action {
-            self.bind(button, Action::Aspect(Box::new(confirmation.clone())))?;
+            self.bind(button, Action::Aspect(Box::new(confirmation.clone())));
         } else if let Some(kind) = open {
-            self.bind(button, Action::Local(Local::Rite(kind)))?;
+            self.bind(button, Action::Local(Local::Rite(kind)));
         }
         Ok(())
     }
@@ -473,8 +473,8 @@ impl Pass<'_> {
                 self.sprite(button.0, church.view_sprite.as_bytes())?;
             }
             self.widgets.enabled(button, true)?;
-            self.tip_pair(button.0, &church.view_tip);
-            self.bind(button, Action::Local(Local::Rite(church.kind)))?;
+            self.tips.tip(button.0, &church.view_tip);
+            self.bind(button, Action::Local(Local::Rite(church.kind)));
         }
         // Recreate the native click sender when a slot changes under a held press.
         let ids = church
@@ -497,12 +497,12 @@ impl Pass<'_> {
             // optional button lookup first for definitions with a button.
             if let Some(button) = self.widgets.button(row, c"aspect_icon")? {
                 self.sprite(button.0, slot.texture.as_bytes())?;
-                self.tip(button.0, &slot.choice);
+                self.tips.tip(button.0, &slot.choice);
                 self.aspect_action(button, slot.remove.as_ref(), slot.empty.then_some(church.kind))?;
             } else if let Some(icon) = self.widgets.icon(row, c"aspect_icon")? {
                 panels::development::icons::aspect_texture(&self.widgets, icon.0, slot.texture.as_bytes())?;
                 panels::development::icons::tint(&self.widgets, icon.0, slot.available)?;
-                self.tip(icon.0, &slot.choice);
+                self.tips.tip(icon.0, &slot.choice);
                 listen_to_slot(&self.widgets, icon.0)?;
                 self.widgets.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(slot.empty || slot.remove.is_some())])?;
                 self.aspect_action(Button(icon.0), slot.remove.as_ref(), slot.empty.then_some(church.kind))?;
@@ -538,7 +538,7 @@ impl Pass<'_> {
             for name in [c"aspect_name", c"title"] {
                 if let Some(label) = pass.widgets.row_label(row, name)? {
                     pass.widgets.text(label, aspect.description.main.as_bytes())?;
-                    pass.tip_pair(label.0, &aspect.description);
+                    pass.tips.tip(label.0, &aspect.description);
                     break;
                 }
             }
@@ -546,10 +546,10 @@ impl Pass<'_> {
             pass.label_tip(row, c"aspect_effect", &aspect.description)?;
             if let Some(icon) = pass.widgets.icon(row, c"aspect_icon")? {
                 panels::development::icons::aspect_texture(&pass.widgets, icon.0, aspect.texture.as_bytes())?;
-                pass.tip_pair(icon.0, &aspect.description);
+                pass.tips.tip(icon.0, &aspect.description);
             }
             if let Some(button) = pass.widgets.button(row, c"pick_aspect")? {
-                pass.tip(button.0, &aspect.pick);
+                pass.tips.tip(button.0, &aspect.pick);
                 pass.aspect_action(button, aspect.add.as_ref(), None)?;
             }
             Ok(())

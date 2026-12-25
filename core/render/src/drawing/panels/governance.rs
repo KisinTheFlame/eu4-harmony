@@ -1,4 +1,4 @@
-//! Projection of the selected country page. Native callbacks can run
+//! Projection of the selected country page. Native handlers can run
 //! while the vector is being constructed, so only the outer pass projects.
 mod court;
 mod hooks;
@@ -13,13 +13,14 @@ mod tests;
 use super::{
     self as panels,
     actions::ApplyOutcome,
+    bindings::BindingSet,
     lists::{self, ManagedList},
-    local_actions::{self, PublishedLocalAction},
     page_demand::PageDemands,
     tooltips,
     widgets::{FrameTarget, WidgetPass},
-    DisplayedObjectId, DomainCommand, GameText, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+    DisplayedObjectId, DomainCommand, GameText, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
+use crate::drawing::panels::tooltips::TipSet;
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -118,16 +119,11 @@ enum Intent {
     Order(data::Command),
     Prompt(data::Command, ConfirmPrompt),
 }
-struct Binding {
-    intent: Intent,
-    _local: Option<PublishedLocalAction>,
-    _order: Option<PublishedReceiver>,
-}
 #[derive(Default)]
 struct Display {
     state: State,
     owner: Option<(HostWindowId, PublicationRoot)>,
-    buttons: BTreeMap<DisplayedObjectId, Binding>,
+    buttons: BindingSet<Intent>,
     lists: BTreeMap<usize, ManagedList<usize>>,
     children: BTreeMap<usize, Vec<usize>>,
     templates: BTreeMap<usize, Vec<GameText>>,
@@ -202,22 +198,10 @@ struct View<'a> {
     state: State,
     sequence: panels::PublicationSeq,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
-    old: BTreeMap<DisplayedObjectId, Binding>,
+    wanted: BTreeMap<DisplayedObjectId, Intent>,
     display: &'a mut Display,
 }
 impl View<'_> {
-    fn tip(&mut self, at: usize, t: &GameText) {
-        self.tip_full(at, t, &GameText::empty())
-    }
-    fn tip_pair(&mut self, at: usize, t: &data::Tip) {
-        self.tip_full(at, &t.main, &t.delayed)
-    }
-    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
-        if at == 0 || (main.is_empty() && delayed.is_empty()) {
-            return;
-        }
-        self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
-    }
     fn label(&mut self, root: usize, name: &CStr, t: &GameText) -> Result<()> {
         if let Some(field) = self.widgets.label(root, name)? {
             self.widgets.text(field, t.as_bytes())?;
@@ -227,7 +211,7 @@ impl View<'_> {
     fn label_pair(&mut self, root: usize, name: &CStr, t: &GameText, tip: &data::Tip) -> Result<()> {
         if let Some(field) = self.widgets.label(root, name)? {
             self.widgets.text(field, t.as_bytes())?;
-            self.tip_pair(field.0, tip)
+            self.tips.tip(field.0, tip)
         }
         Ok(())
     }
@@ -239,72 +223,43 @@ impl View<'_> {
             self.widgets.visible(icon.0, frame.is_some())?;
             if let Some(frame) = frame {
                 self.widgets.frame(FrameTarget::Icon(icon), frame)?;
-                self.tip_pair(icon.0, tip)
+                self.tips.tip(icon.0, tip)
             }
         }
         Ok(())
     }
-    fn bind(&mut self, at: usize, intent: Intent) -> Result<()> {
-        let key = DisplayedObjectId::from_addr(at);
-        let binding = if let Some(existing) = self.old.remove(&key).filter(|b| b.intent == intent) {
-            existing
-        } else {
-            let mut b = Binding { intent: intent.clone(), _local: None, _order: None };
-            match intent {
-                Intent::Local(local) => {
-                    let host = self.host;
-                    b._local = Some(
-                        local_actions::register(self.host, key, move |_, _| {
-                            DISPLAYS.with_borrow_mut(|pages| {
-                                if let Some(d) = pages.values_mut().find(|d| d.owner.is_some_and(|(h, _)| h == host)) {
-                                    d.state.apply(local)
-                                }
-                            });
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("cannot register governance control")?,
-                    )
-                }
-                Intent::Prompt(order, text) => {
-                    let (_, root) = self.display.owner.ok_or("missing governance viewer")?;
-                    let actor = self.viewer;
-                    let hire = matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. });
-                    b._local = Some(
-                        local_actions::register(self.host, key, move |m, idler| {
-                            panels::map_prompts::confirm_domain(
-                                m,
-                                idler.addr(),
-                                root,
-                                actor,
-                                DomainCommand::Governance(order.clone()),
-                                text.clone(),
-                                hire.then_some(close_pool),
-                            )?;
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("cannot register governance confirmation")?,
-                    );
-                }
-                Intent::Order(order) => {
-                    b._order = Some(
-                        PublishedReceiver::publish(self.host, key, Some(self.viewer), DomainCommand::Governance(order))
-                            .ok_or("cannot publish governance order")?,
-                    )
-                }
+    fn bind(&mut self, at: usize, intent: Intent) {
+        self.wanted.insert(DisplayedObjectId::from_addr(at), intent);
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        let host = self.host;
+        let actor = self.viewer;
+        let (_, root) = self.display.owner.ok_or("missing governance viewer")?;
+        self.display.buttons.sync(host, std::mem::take(&mut self.wanted), |button, intent| match intent {
+            Intent::Local(local) => button.local(move |_, _| {
+                DISPLAYS.with_borrow_mut(|pages| {
+                    if let Some(d) = pages.values_mut().find(|d| d.owner.is_some_and(|(h, _)| h == host)) {
+                        d.state.apply(local)
+                    }
+                });
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Intent::Prompt(order, text) => {
+                let hire = matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. });
+                button.confirm(root, actor, DomainCommand::Governance(order), text, hire.then_some(close_pool))
             }
-            b
-        };
-        self.display.buttons.insert(key, binding);
-        Ok(())
+            Intent::Order(order) => button.command(actor, DomainCommand::Governance(order)),
+        })
     }
     fn local(&mut self, root: usize, name: &CStr, local: Local, tip: &GameText) -> Result<()> {
         self.local_pair(root, name, local, &tip.clone().into())
     }
     fn local_pair(&mut self, root: usize, name: &CStr, local: Local, tip: &data::Tip) -> Result<()> {
         if let Some(button) = self.widgets.button(root, name)? {
-            self.bind(button.0, Intent::Local(local))?;
+            self.bind(button.0, Intent::Local(local));
             self.widgets.enabled(button, true)?;
-            self.tip_pair(button.0, tip)
+            self.tips.tip(button.0, tip)
         }
         Ok(())
     }
@@ -324,8 +279,8 @@ impl View<'_> {
                     Some(text) => Intent::Prompt(action.command.clone(), text.clone()),
                     None => Intent::Order(action.command.clone()),
                 };
-                self.bind(button.0, intent)?;
-                self.tip_full(button.0, &action.tooltip, &action.delayed);
+                self.bind(button.0, intent);
+                self.tips.pair(button.0, &action.tooltip, &action.delayed);
                 self.widgets.enabled(button, action.enabled)?;
             }
         }
@@ -448,7 +403,7 @@ fn project(
         viewer,
         manager: GuiManager::current(m)?.ok_or("missing GUI manager")?,
         tips: BTreeMap::new(),
-        old: std::mem::take(&mut display.buttons),
+        wanted: BTreeMap::new(),
         state: display.state,
         sequence: lease.sequence(),
         display,
@@ -460,6 +415,7 @@ fn project(
         Snapshot::Empty => return Err("missing page data".into()),
     }
     view.widgets.refresh_scripted_host(root, viewer, viewer)?;
+    view.sync()?;
     if !tooltips::publish_host(host, lease.sequence(), view.tips) {
         return Err("governance tooltip capacity exceeded".into());
     }

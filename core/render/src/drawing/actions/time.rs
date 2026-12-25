@@ -434,7 +434,7 @@ pub(super) fn click(m: &Memory, idler: IdlerId, control: TimeControl, button: Op
     };
     admitted?;
     if control != TimeControl::Toggle {
-        let _ = super::taxes::click(m);
+        let _ = crate::drawing::audio::click(m);
     }
     Ok(())
 }

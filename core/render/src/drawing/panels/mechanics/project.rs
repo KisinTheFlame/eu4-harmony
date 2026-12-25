@@ -1,3 +1,5 @@
+use super::tooltips::HoverSource;
+use crate::drawing::panels::tooltips::TipSet;
 pub(super) mod celestial;
 mod imperial;
 pub(super) mod papal;
@@ -106,25 +108,12 @@ fn strip_kind(kind: StripKind) -> i32 {
     }
 }
 
-trait Help {
-    fn hover(&self) -> HoverContent;
-}
-impl Help for Slot {
+impl HoverSource for Slot {
     fn hover(&self) -> HoverContent {
         HoverContent::new(self.main_tooltip.clone(), self.delayed_tooltip.clone())
     }
 }
-impl Help for GameText {
-    fn hover(&self) -> HoverContent {
-        HoverContent::new(self.clone(), GameText::empty())
-    }
-}
-impl Help for Tip {
-    fn hover(&self) -> HoverContent {
-        HoverContent::new(self.main.clone(), self.delayed.clone())
-    }
-}
-impl Help for Choice {
+impl HoverSource for Choice {
     fn hover(&self) -> HoverContent {
         HoverContent::new(self.tooltip.clone(), self.delayed.clone())
     }
@@ -135,24 +124,18 @@ fn field(tips: &[(Field, Tip)], key: Field) -> &Tip {
 }
 
 impl Pass<'_> {
-    fn tip(&mut self, element: usize, help: &impl Help) {
-        let content = help.hover();
-        if element != 0 && !content.is_empty() {
-            self.tips.insert(DisplayedObjectId::from_addr(element), content);
-        }
-    }
-    fn label(&mut self, root: usize, name: &CStr, text: &GameText, tip: &impl Help) -> Result<()> {
+    fn label(&mut self, root: usize, name: &CStr, text: &GameText, tip: &impl HoverSource) -> Result<()> {
         if let Some(label) = self.w.label(root, name)? {
             self.w.text(label, text.as_bytes())?;
-            self.tip(label.0, tip)
+            self.tips.tip(label.0, tip)
         }
         Ok(())
     }
-    fn icon(&mut self, root: usize, name: &CStr, show: bool, tip: &impl Help) -> Result<()> {
+    fn icon(&mut self, root: usize, name: &CStr, show: bool, tip: &impl HoverSource) -> Result<()> {
         if let Some(icon) = self.w.icon(root, name)? {
             self.w.visible(icon.0, show)?;
             if show {
-                self.tip(icon.0, tip)
+                self.tips.tip(icon.0, tip)
             }
         }
         Ok(())
@@ -167,9 +150,9 @@ impl Pass<'_> {
     fn choice(&mut self, root: usize, name: &CStr, c: &Choice) -> Result<()> {
         self.choice_with_help(root, name, c, c)
     }
-    fn choice_with_help(&mut self, root: usize, name: &CStr, c: &Choice, tip: &impl Help) -> Result<()> {
+    fn choice_with_help(&mut self, root: usize, name: &CStr, c: &Choice, tip: &impl HoverSource) -> Result<()> {
         if let Some(b) = self.w.button(root, name)? {
-            self.tip(b.0, tip);
+            self.tips.tip(b.0, tip);
             self.w.enabled(b, c.command.is_some())?;
             if let Some(command) = &c.command {
                 self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Order(self.actor, command.clone()));
@@ -177,11 +160,11 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    fn shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl Help) -> Result<()> {
+    fn shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl HoverSource) -> Result<()> {
         if let Some(b) = self.w.button(root, name)? {
             if let Some(tag) = country {
                 if self.w.country_shield(self.idler, b, tag, false)? {
-                    self.tip(b.0, tooltip);
+                    self.tips.tip(b.0, tooltip);
                     return Ok(());
                 }
             }
@@ -190,11 +173,11 @@ impl Pass<'_> {
         Ok(())
     }
 
-    fn row_shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl Help) -> Result<()> {
+    fn row_shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl HoverSource) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
             if let Some(tag) = country {
                 if self.w.row_country_shield(self.idler, root, button, tag, false)? {
-                    self.tip(button.0, tooltip);
+                    self.tips.tip(button.0, tooltip);
                     return Ok(());
                 }
             }
@@ -224,7 +207,7 @@ impl Pass<'_> {
                 self.w.visible(field.0, value.is_some())?;
                 if let Some(s) = value {
                     self.w.text(field, s.number.as_bytes())?;
-                    self.tip(field.0, s)
+                    self.tips.tip(field.0, s)
                 }
             }
             let Some(button) = button else { continue };
@@ -238,14 +221,14 @@ impl Pass<'_> {
             if let StripKind::Revolution(tag) = s.kind {
                 revolution = Some(tag);
             }
-            self.tip(button.0, s);
+            self.tips.tip(button.0, s);
             if let Some(v) = view(s.kind) {
                 self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Toggle(v)));
             }
             if s.kind == StripKind::Panel(Window::Empire) {
                 if let Some(icon) = glow {
                     self.w.set(icon.0, GuiElement::PLACE, &[icon.0, packed(placed(self.w, button.0)?)])?;
-                    self.tip(icon.0, s);
+                    self.tips.tip(icon.0, s);
                     lit = s.glow;
                 }
             }
@@ -263,7 +246,7 @@ impl Pass<'_> {
         let tip = |name| field(&p.tips, name);
         let ruler = p.ruler.or_else(|| {
             let title = tip(Field::Ruler);
-            (!title.main.is_empty() || !title.delayed.is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG))
+            (!title.is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG))
         });
         for (action, choice) in &p.actions {
             self.choice(
@@ -300,7 +283,7 @@ impl Pass<'_> {
                             for (name, help) in &p.age_icons {
                                 let name = CString::new(name.as_bytes()).map_err(|_| "invalid age icon name")?;
                                 if let Some(icon) = self.w.icon(child, &name)? {
-                                    self.tip(icon.0, help);
+                                    self.tips.tip(icon.0, help);
                                 }
                             }
                         }
@@ -315,7 +298,7 @@ impl Pass<'_> {
                     self.w.visible(label.0, p.era != Era::Available)?;
                     if p.era != Era::Available {
                         self.w.text(label, p.secondary.as_bytes())?;
-                        self.tip(label.0, tip(Field::GoldenEra));
+                        self.tips.tip(label.0, tip(Field::GoldenEra));
                     }
                 }
                 self.icon(root, c"icon_absolutism", true, tip(Field::Absolutism))?;
@@ -358,11 +341,11 @@ impl Pass<'_> {
                 }
                 if let Some(b) = self.w.button(root, c"start_issue")? {
                     self.w.scripted(b.0, !p.debating)?;
-                    self.tip(b.0, tip(Field::StartDebate));
+                    self.tips.tip(b.0, tip(Field::StartDebate));
                 }
                 if let Some(b) = self.w.button(root, c"reset_button")? {
                     self.w.enabled(b, p.can_reset)?;
-                    self.tip(b.0, tip(Field::ResetDebate));
+                    self.tips.tip(b.0, tip(Field::ResetDebate));
                 }
                 self.label(root, c"current_issue", &p.title, &p.description)?;
                 self.label(root, c"current_issue_effect", &p.description, &empty)?;
@@ -479,12 +462,12 @@ impl Pass<'_> {
                 self.label(root, c"progress_text", &row.value, &empty)?;
                 if let Some(bar) = self.w.icon(root, c"progress")? {
                     self.w.frame(FrameTarget::Icon(bar), i32::from(row.progress))?;
-                    self.tip(bar.0, help);
+                    self.tips.tip(bar.0, help);
                 }
                 self.icon(root, c"progress_overlay", true, help)?;
                 if let Some(icon) = self.w.icon(root, c"icon")? {
                     self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected)])?;
-                    self.tip(icon.0, help);
+                    self.tips.tip(icon.0, help);
                 }
             }
             Group::Abilities => {
@@ -501,13 +484,13 @@ impl Pass<'_> {
                     if let Some(icon) = self.w.icon(root, name)? {
                         self.w.row_scripted(root, icon.0, show)?;
                         if show {
-                            self.tip(icon.0, help);
+                            self.tips.tip(icon.0, help);
                         }
                     }
                 }
                 if let Some(icon) = self.w.icon(root, c"icon")? {
                     self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected)])?;
-                    self.tip(icon.0, help);
+                    self.tips.tip(icon.0, help);
                 }
             }
             Group::Issues => {

@@ -13,7 +13,7 @@ impl View<'_> {
                 for key in BUTTONS {
                     self.button(root, key, Some(&p.action))?;
                     if let Some(button) = self.widgets.button(root, key)? {
-                        self.tip_pair(button.0, &p.granted_tip);
+                        self.tips.tip(button.0, &p.granted_tip);
                     }
                 }
             } else {
@@ -34,19 +34,19 @@ impl View<'_> {
         if root == 0 {
             return Ok(());
         }
-        self.tip(root, &impact.tooltip);
+        self.tips.tip(root, &impact.tooltip);
         if let Some(field) = self.widgets.label(root, &pages::field(key)?)? {
             self.widgets.text(field, impact.value.as_bytes())?;
-            self.tip(field.0, &impact.tooltip);
+            self.tips.tip(field.0, &impact.tooltip);
         }
         if let Some(background) = self.widgets.icon(root, &pages::field(&format!("{key}_entry_background"))?)? {
-            self.tip(background.0, &impact.tooltip);
+            self.tips.tip(background.0, &impact.tooltip);
         }
         if let Some(icon) = self.widgets.icon(root, &pages::field(&format!("{key}_icon"))?)? {
             if !impact.texture.is_empty() {
                 panels::development::icons::texture(&self.widgets, icon.0, impact.texture.as_bytes())?;
             }
-            self.tip(icon.0, &impact.tooltip);
+            self.tips.tip(icon.0, &impact.tooltip);
         }
         Ok(())
     }
@@ -67,9 +67,9 @@ impl View<'_> {
         let keys: Vec<_> = available.clone().map(|(p, _)| p.id).collect();
         let rows = self.list(window, b"privileges_listbox", b"estate_privilege_entry", &keys)?;
         for (row, (p, item)) in rows.into_iter().zip(available) {
-            self.tip(row, &item.description);
+            self.tips.tip(row, &item.description);
             if let Some(banner) = self.widgets.icon(row, c"title_banner")? {
-                self.tip(banner.0, &item.description);
+                self.tips.tip(banner.0, &item.description);
             }
             for (key, value, delayed) in [
                 (c"title", &item.title, &GameText::empty()),
@@ -79,7 +79,7 @@ impl View<'_> {
             ] {
                 if let Some(field) = self.widgets.label(row, key)? {
                     self.widgets.text(field, value.as_bytes())?;
-                    self.tip_full(field.0, &item.description, delayed);
+                    self.tips.pair(field.0, &item.description, delayed);
                 }
             }
             self.button_sprite(row, c"privilege_button", p.sprite.as_bytes())?;

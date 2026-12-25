@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_native::{game_heap, objects::GuiTextBox};
 use panels::widgets::{FrameTarget, Icon};
 const PROJECT_SPRITE: usize = 0x2b0;
@@ -391,11 +392,6 @@ fn place(w: &WidgetPass, at: usize, col: Column) -> Result<()> {
     w.set(at, HEADER_POS, &[at, pos])?;
     w.visible(at, true)
 }
-fn tip(p: &mut Pass, at: usize, c: &Cell) {
-    if at != 0 && (!c.help.is_empty() || !c.delayed.is_empty()) {
-        p.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(c.help.clone(), c.delayed.clone()));
-    }
-}
 fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col: Column, c: &Cell) -> Result<()> {
     let x = col.x;
     let w = p.w;
@@ -438,7 +434,7 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             for (item, &tag) in items.into_iter().zip(&c.flags) {
                 if let Some(button) = w.button(item, c"shield")? {
                     w.country_shield(idler, button, tag, true)?;
-                    tip(p, button.0, c);
+                    p.tips.pair(button.0, &c.help, &c.delayed);
                 }
             }
             w.set(at, eu4_harmony_core_native::objects::gui::overlapping::FORMAT, &[at])?;
@@ -481,14 +477,14 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
                 p.label(at, c"ledger_great_project_name_label", c.text.as_bytes())?;
                 if let Some(icon) = w.icon(at, c"ledger_great_project_icon")? {
                     game_string::with_string(w.m, c.image.as_bytes(), |s| w.set(icon.0, PROJECT_SPRITE, &[icon.0, s]))?;
-                    tip(p, icon.0, c);
+                    p.tips.pair(icon.0, &c.help, &c.delayed);
                 }
             }
             at
         }
         _ => label(w, row, j, col, c.kind, false, c.text.as_bytes())?,
     };
-    tip(p, at, c);
+    p.tips.pair(at, &c.help, &c.delayed);
     Ok(())
 }
 // Recreate a row when its widget types or the number of shields change.

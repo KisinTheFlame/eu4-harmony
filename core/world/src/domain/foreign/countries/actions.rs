@@ -88,10 +88,10 @@ impl Actions {
             + rows(&self.entries, |e| {
                 len(&e.caption)
                     + len(&e.sprite)
-                    + e.button.size()
-                    + e.diplomat.as_ref().map_or(0, Tip::size)
-                    + e.casus_belli.as_ref().map_or(0, Tip::size)
-                    + e.acceptance.as_ref().map_or(0, |(_, tip)| tip.size())
+                    + e.button.bytes()
+                    + e.diplomat.as_ref().map_or(0, Tip::bytes)
+                    + e.casus_belli.as_ref().map_or(0, Tip::bytes)
+                    + e.acceptance.as_ref().map_or(0, |(_, tip)| tip.bytes())
                     + match &e.outgoing {
                         Outgoing::Declare { title, .. } => len(title),
                         Outgoing::Confirm { action, .. } => action.variable_bytes(),

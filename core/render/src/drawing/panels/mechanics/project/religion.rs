@@ -85,7 +85,7 @@ impl Pass<'_> {
                             if name == value {
                                 self.w.text(control, amount.as_bytes())?;
                             }
-                            self.tip(control.0, field(&p.tips, kind));
+                            self.tips.tip(control.0, field(&p.tips, kind));
                         }
                     }
                 }
@@ -126,7 +126,7 @@ impl Pass<'_> {
                     self.w.visible(button.0, open)?;
                     if open {
                         sprite(self.w, button.0, &row.branch)?;
-                        self.tip(button.0, &row.choice);
+                        self.tips.tip(button.0, &row.choice);
                         let owner = self.w.m.ptr(self.idler + BLESSINGS.slot)?;
                         if owner != 0 {
                             let parent = self.w.m.ptr(owner + BLESSINGS.root)?;
@@ -144,10 +144,10 @@ impl Pass<'_> {
                     }
                     self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(!row.selected || row.progress != 0)])?;
                     self.w.visible(icon.0, !row.sprite.is_empty())?;
-                    self.tip(icon.0, &row.choice);
+                    self.tips.tip(icon.0, &row.choice);
                 }
                 if let Some(icon) = self.w.icon(root, c"blessing_icon_slot")? {
-                    self.tip(icon.0, &row.choice);
+                    self.tips.tip(icon.0, &row.choice);
                 }
             }
             Group::AvailableBlessings => {
@@ -155,7 +155,7 @@ impl Pass<'_> {
                 self.label(root, c"mod_desc", &row.detail, &row.choice)?;
                 if let Some(icon) = self.w.icon(root, c"blessing_icon")? {
                     icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
-                    self.tip(icon.0, &row.choice);
+                    self.tips.tip(icon.0, &row.choice);
                 }
                 self.choice(root, c"select_button", &row.choice)?;
             }
@@ -167,7 +167,7 @@ impl Pass<'_> {
                     icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
                     icons::tint(self.w, icon.0, row.selected)?;
                     self.w.scripted(icon.0, !available)?;
-                    self.tip(icon.0, &row.choice);
+                    self.tips.tip(icon.0, &row.choice);
                 }
                 if let Some(icon) = self.w.icon(root, c"idea_icon_can_unlock")? {
                     self.w.scripted(icon.0, available)?;
@@ -213,22 +213,22 @@ impl Pass<'_> {
                     site_color(self.w, icon.0, row.site.controlled && row.site.converted)?;
                 }
                 self.w.frame(FrameTarget::Icon(icon), frame)?;
-                self.tip(icon.0, tip);
+                self.tips.tip(icon.0, tip);
             }
         }
         if let Some(icon) = self.w.icon(root, c"site_icon")? {
             sprite(self.w, icon.0, &row.sprite)?;
-            self.tip(icon.0, title);
+            self.tips.tip(icon.0, title);
         }
         if let Some(button) = self.w.button(root, c"goto_button")? {
             self.w.enabled(button, row.site.discovered)?;
             if row.site.discovered {
-                self.tip(button.0, title);
+                self.tips.tip(button.0, title);
                 if let Some(id) = ProvinceId::new(row.key as u32) {
                     self.local(root, c"goto_button", Local::Center(id))?;
                 }
             } else {
-                self.tip(button.0, &row.choice);
+                self.tips.tip(button.0, &row.choice);
             }
         }
         Ok(())

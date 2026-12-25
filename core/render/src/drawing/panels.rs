@@ -91,22 +91,12 @@ pub use super::tooltip::*;
 #[cfg(feature = "testing")]
 pub use actions::test_decision_binding;
 
-#[cfg(any(test, feature = "testing"))]
-#[doc(hidden)]
-pub fn test_war_taxes_page(host: HostWindowId, button: DisplayedObjectId, order: actions::BoundAction) {
-    let action = Action::from(order.clone());
-    let binding =
-        CurrentBinding { host, lifetime: action.lifetime(), scope: action.scope(), intended: action.intended().clone(), command: Command::Ready(order) };
-    scene::bindings::publish(host, [scene::bindings::DisplayedAction { button, binding, live: |_, _, _| Ok(true) }]);
-}
-
+pub use super::audio::play_named_sound_once;
 pub use actions::defer_native_pause_removal;
 pub use actions::{
-    active_war_taxes_snapshot, consume_admitted_domain, play_named_sound_once, play_war_taxes_sound_once, with_admitted_receiver, BindingScope,
-    ButtonFingerprint, IntendedChange, PressCredential, PublishedReceiver, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
+    consume_admitted_domain, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange, PressCredential, PublishedReceiver, TimeControl,
+    TimeShortcutRefusal, BUTTON_DISABLED,
 };
-pub(super) use economy::record_war_taxes_replacement;
-pub use economy::war_taxes_projection_replacements;
 #[cfg(feature = "dev")]
 pub(super) use pass::display_sequence;
 pub(super) use pass::ordered_mode;
@@ -117,7 +107,7 @@ pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
 pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
 pub use pass::{on_gui_thread, ordered_root};
-pub(super) use scene::{current_page_action, tab_frame};
+pub(super) use scene::tab_frame;
 pub use scene::{projected, visible};
 pub use scripted::{
     bound_scripted_control, extract_diplomacy_host_scope, extract_missions_host_scope, extract_scripted_window_tree_spec, replace_shield_script_receiver,
@@ -504,12 +494,11 @@ pub(in crate::drawing) fn on_world_reset() {
     super::gui_queue::clear();
     map_prompts::reset();
     let known_idler = pass::idler();
-    scene::bindings::reset();
     topbar::invalidate();
     super::alerts::reset();
     outliner::reset();
     #[cfg(feature = "dev")]
-    log!("publication: gui_replacements war_taxes={} scripted={}", economy::war_taxes_projection_replacements(), scripted::scripted_window_replacements());
+    log!("publication: gui_replacements scripted={}", scripted::scripted_window_replacements());
     pass::reset();
     reset_navigation();
     super::tooltip::reset();
@@ -574,20 +563,6 @@ pub fn country_page_index(window: HostWindowId) -> Option<CountryPageIndex> {
         .with_borrow(|active| active.0.as_ref().and_then(|p| p.navigation.controls.roots.pages.iter().position(|&root| root == addr)))
         .or_else(|| previous().and_then(|p| p.navigation.controls.roots.pages.iter().position(|&root| root == addr)))?;
     CountryPageIndex::try_from_usize(idx)
-}
-
-/// Identify the hit even while the first publication is pending.
-pub fn economy_war_taxes_button(m: &Memory, hit: DisplayedObjectId) -> Result<Option<HostWindowId>> {
-    let idler = gui_idler_addr();
-    if hit.is_null() || idler == 0 {
-        return Ok(None);
-    }
-    let page = economy::page0(m, idler)?;
-    if page == 0 {
-        return Ok(None);
-    }
-    let root = m.ptr(page + ROOT)?;
-    Ok((find_button_direct(m, root, c"raise_wartaxes")? == hit.addr()).then(|| HostWindowId::from_addr(root)))
 }
 
 /// A crossing may replace a child even when all of the page roots
@@ -712,10 +687,7 @@ pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels
 pub(super) fn unchanged(m: &Memory, idler: usize, panels: &Panels) -> bool {
     let _pass = GuiPassGuard::enter(m, Some(idler));
     panels.0.as_ref().is_none_or(|p| {
-        p.touched.load(Ordering::Acquire) == 0
-            && player() == Some(p.navigation.player)
-            && controls(m, idler).is_ok_and(|live| live == p.navigation.controls)
-            && p.scene.unchanged(m, &p.navigation.controls.roots)
+        p.touched.load(Ordering::Acquire) == 0 && player() == Some(p.navigation.player) && controls(m, idler).is_ok_and(|live| live == p.navigation.controls)
     })
 }
 
@@ -818,9 +790,7 @@ pub(super) fn resolve(idler: usize, owner: usize) -> Option<Action> {
                 IntendedChange::Navigate(intent),
             ));
         }
-        let page = before.selected()?;
-        let entry = p.scene.entry(page, owner)?;
-        Some(Action::page_bound(Context { navigation: p.navigation.clone(), before }, entry.command, entry.host, entry.lifetime, entry.scope, entry.intended))
+        None
     }) {
         return Some(action);
     }
@@ -866,7 +836,7 @@ impl Context {
                 intended: IntendedChange::Navigate(intent),
             }));
         }
-        scene::live_entry(m, &live.roots, selected, owner)
+        Ok(None)
     }
 }
 
@@ -1270,12 +1240,6 @@ fn local_preview(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
         sliders::commit(m, page).map_err(|e| format!("maintenance skipped: {e:?}"))?;
     }
     let action = if intent.after.selected() == Some(0) {
-        if let Some(snap) = active_war_taxes_snapshot() {
-            let page = economy::page0(m, idler)?;
-            if page != 0 {
-                economy::project(m, page, m.ptr(page + ROOT)?, &snap)?;
-            }
-        }
         EconomyPricingAction::SeedFromCountrySettings { actor: intent.player }
     } else {
         EconomyPricingAction::VisibilityOnly

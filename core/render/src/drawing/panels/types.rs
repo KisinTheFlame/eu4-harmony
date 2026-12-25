@@ -6,8 +6,8 @@ pub use crate::drawing::publication::{
     PublicationEvent, PublicationLease, PublicationRoot, PublicationSeq, PublishedMapUnit, PublishedPlayerState, PublishedTime, ReceiptTransition,
     ResolvedDemand, Revision, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedControlName as ControlName, ScriptedHostScope, ScriptedName,
     ScriptedProvince, ScriptedWindowTreeEval, SessionDate, SessionId, ShieldVisual, SimulationWriteback, SpeedPermissions, SpeedStepDirection, SpriteFrame,
-    SubmitRefusal, Ticket as BusTicket, TicketOutcome, UnitMove, UnitSortKey, Viewer, WarTaxesSnapshot, WindowHoldId, WorldIncarnation, WritebackKind,
-    MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_WINDOW_HOLDS,
+    SubmitRefusal, Ticket as BusTicket, TicketOutcome, UnitMove, UnitSortKey, Viewer, WindowHoldId, WorldIncarnation, WritebackKind, MAX_INPUT_BATCH_PREFIX,
+    MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_WINDOW_HOLDS,
 };
 
 /// Address of the in-game idler that received a time control.

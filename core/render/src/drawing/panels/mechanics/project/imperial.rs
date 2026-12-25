@@ -22,7 +22,7 @@ impl Pass<'_> {
                 self.w.visible(b.0, show)?;
                 if show {
                     self.w.enabled(b, enabled)?;
-                    self.tip(b.0, field(&p.tips, key));
+                    self.tips.tip(b.0, field(&p.tips, key));
                 }
             }
         }
@@ -108,7 +108,7 @@ impl Pass<'_> {
                 self.label(root, c"name", &row.name, help)?;
                 if let Some(icon) = self.w.icon(root, c"incident_icon")? {
                     self.w.row_scripted(root, icon.0, true)?;
-                    self.tip(icon.0, help);
+                    self.tips.tip(icon.0, help);
                 }
             }
             Group::Incidents => {
@@ -148,7 +148,7 @@ impl Pass<'_> {
                     self.w.enabled(b, !vote.is_some_and(|v| v.locked))?;
                     if let Some(vote) = vote {
                         self.w.button_frame(b, 1 + i32::from(vote.supports))?;
-                        self.tip(b.0, field(&row.tips, Field::ReformToggle));
+                        self.tips.tip(b.0, field(&row.tips, Field::ReformToggle));
                     }
                 }
                 self.icon(root, c"reform_selected_frame", row.selected, &row.choice)?;

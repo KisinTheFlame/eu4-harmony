@@ -1,4 +1,5 @@
 use super::super::{close_rivals, panels, Binding, Command, DisplayedObjectId, DomainCommand, Local, Page, Paint, Row, Sort, Tag, DISPLAYS};
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_world::domain::{foreign::Diplomacy, ConfirmPrompt};
@@ -19,7 +20,7 @@ pub(in crate::drawing::panels) fn right_press(button: DisplayedObjectId, right: 
     }
     DISPLAYS.with_borrow(|map| {
         let display = map.get(&Page::Diplomacy)?;
-        let Binding::Local(Local::ReplaceRival(tag, Some(prompt))) = &display.buttons.get(&button)?.binding else { return None };
+        let Binding::Local(Local::ReplaceRival(tag, Some(prompt))) = display.buttons.intent(button)? else { return None };
         Some(RightPress {
             context: display.context?,
             viewer: display.viewer,
@@ -56,7 +57,7 @@ impl Paint<'_> {
         for (name, tip) in [(c"label_rivals", &r.rival_tip), (c"label_enemies", &r.enemy_tip)] {
             if let Some(label) = self.widgets.label(root, name)? {
                 self.widgets.scripted(label.0, !r.unavailable)?;
-                self.tip_full(label.0, &tip.main, &tip.delayed);
+                self.tips.tip(label.0, tip);
             }
         }
         if let Some(label) = self.widgets.label(root, c"label_rivals_not_possible")? {
@@ -76,7 +77,7 @@ impl Paint<'_> {
             for (window, slot) in windows.into_iter().zip(shields.iter()) {
                 let Some(button) = self.widgets.button(window, c"shield")? else { continue };
                 self.widgets.row_country_shield(self.idler, window, button, slot.tag, true)?;
-                self.tip_full(button.0, &slot.tip.main, &slot.tip.delayed);
+                self.tips.tip(button.0, &slot.tip);
                 self.widgets.set(button.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button.0, usize::from(slot.remove.is_some())])?;
                 if !slot.enabled {
                     self.widgets.enabled(button, false)?;
@@ -127,18 +128,18 @@ impl Paint<'_> {
                 [(c"opinion", &row.opinion.label, &row.opinion.tooltip), (c"army", &row.army.label, &row.army.tip), (c"navy", &row.navy.label, &row.navy.tip)]
             {
                 let at = self.label(w, key, label.as_bytes())?;
-                self.tip(at, tip);
+                self.tips.tip(at, tip);
             }
             if let Some(icon) = self.widgets.icon(w, c"is_our_rival")? {
                 self.widgets.row_scripted(w, icon.0, row.hostile)?;
-                self.tip(icon.0, &r.hostile_tip);
+                self.tips.tip(icon.0, &r.hostile_tip);
             }
             for name in [c"flag", c"button_action"] {
                 let Some(button) = self.widgets.button(w, name)? else { continue };
                 if name == c"flag" {
                     self.widgets.row_country_shield(self.idler, w, button, row.tag, true)?;
                 }
-                self.tip(button.0, &row.tip);
+                self.tips.tip(button.0, &row.tip);
                 if let Some((command, prompt)) = &row.confirm {
                     self.bind(button, Binding::Rival(command.clone(), prompt.clone()))?;
                 } else {

@@ -6,13 +6,15 @@ mod trade;
 use super::{
     self as panels,
     actions::ApplyOutcome,
+    bindings::BindingSet,
     lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
+    local_actions,
     page_demand::PageDemands,
     tooltips,
     widgets::{Button, WidgetPass},
-    DisplayedObjectId, DomainCommand, GameText, HostWindowId, PublicationLease, PublishedReceiver, ResolvedDemand, Tag,
+    DisplayedObjectId, DomainCommand, GameText, HostWindowId, PublicationLease, ResolvedDemand, Tag,
 };
+use crate::drawing::panels::tooltips::TipSet;
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -205,11 +207,6 @@ enum Binding {
     Rival(Command, eu4_harmony_core_world::domain::ConfirmPrompt),
     Colony { colony: bool, tag: Tag, can_play: bool, text: eu4_harmony_core_world::domain::ConfirmPrompt },
 }
-struct Held {
-    binding: Binding,
-    _local: Option<PublishedLocalAction>,
-    _order: Option<PublishedReceiver>,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Row {
     Country(Tag),
@@ -233,7 +230,7 @@ struct Display {
     lists: BTreeMap<usize, ManagedList<Row>>,
     smooth: BTreeMap<usize, panels::lists::ManagedSmoothList<Row>>,
     icons: BTreeMap<usize, panels::mechanics::overlap::Overlap>,
-    buttons: BTreeMap<DisplayedObjectId, Held>,
+    buttons: BindingSet<Binding>,
 }
 thread_local! {
     static DISPLAYS:RefCell<BTreeMap<Page,Display>>=const{RefCell::new(BTreeMap::new())};
@@ -350,7 +347,7 @@ struct Paint<'a> {
     idler: usize,
     display: &'a mut Display,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
-    keep: BTreeSet<DisplayedObjectId>,
+    wanted: BTreeMap<DisplayedObjectId, Binding>,
     boxes: BTreeSet<usize>,
 }
 impl Paint<'_> {
@@ -442,18 +439,10 @@ impl Paint<'_> {
             let Some(button) = self.widgets.button(root, tip.name)? else { continue };
             let def = m.ptr(button.0 + eu4_harmony_core_native::objects::GuiElement::DEFINITION)?;
             if def == 0 || (m.u64(def + MAIN_HASH)? == 0 && m.u64(def + DELAYED_HASH)? == 0) {
-                self.tip(button.0, &tip.main);
+                self.tips.tip(button.0, &tip.main);
             }
         }
         Ok(())
-    }
-    fn tip(&mut self, at: usize, t: &GameText) {
-        self.tip_full(at, t, &GameText::empty());
-    }
-    fn tip_full(&mut self, at: usize, main: &GameText, delayed: &GameText) {
-        if at != 0 && !(main.is_empty() && delayed.is_empty()) {
-            self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(main.clone(), delayed.clone()));
-        }
     }
     fn label(&self, window: usize, name: &CStr, value: impl AsRef<[u8]>) -> Result<usize> {
         if window != 0 {
@@ -468,90 +457,39 @@ impl Paint<'_> {
         game_string::with_string(self.widgets.m, value.as_bytes(), |s| self.widgets.set(b.0, CAPTION, &[b.0, s, 0]))
     }
     fn bind(&mut self, button: Button, binding: Binding) -> Result<()> {
-        let id = DisplayedObjectId::from_addr(button.0);
+        self.wanted.insert(DisplayedObjectId::from_addr(button.0), binding);
+        self.widgets.enabled(button, true)
+    }
+    fn sync(&mut self) -> Result<()> {
         let host = self.display.host;
         let page = self.page;
-        self.keep.insert(id);
-        if !self.display.buttons.get(&id).is_some_and(|h| h.binding == binding) || panels::actions::published(id).is_none() {
-            let mut held = Held { binding: binding.clone(), _local: None, _order: None };
-            match binding {
-                Binding::Local(a) => {
-                    held._local = Some(local_actions::register(host, id, move |m, _| local(m, page, host, &a)).ok_or("foreign local button capacity")?)
+        let actor = self.display.viewer;
+        let context = self.display.context.ok_or("missing foreign context")?;
+        self.display.buttons.sync(host, std::mem::take(&mut self.wanted), |button, binding| match binding {
+            Binding::Local(a) => button.local(move |m, _| local(m, page, host, &a)),
+            Binding::Order(cmd) => button.command(actor, DomainCommand::Foreign(cmd)),
+            Binding::SubmitAndClose(commands, close) => button.local(move |m, _| {
+                if !commands.is_empty() {
+                    let orders =
+                        commands.iter().cloned().map(|cmd| panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Foreign(cmd) });
+                    panels::map_prompts::submit(context, orders).map_err(|e| format!("subject order refused: {e:?}"))?;
                 }
-                Binding::Order(cmd) => {
-                    held._order =
-                        Some(PublishedReceiver::publish(host, id, Some(self.display.viewer), DomainCommand::Foreign(cmd)).ok_or("foreign command capacity")?)
+                local(m, page, host, &close)
+            }),
+            Binding::Province(province) => button.local(move |m, idler| {
+                crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
+                local_actions::invoke(local_actions::LocalAction::Province(province), m, idler)
+            }),
+            Binding::Outgoing(action) => button.local(move |m, idler| panels::dialogs::outgoing::open(m, idler, context, &action)),
+            Binding::Rival(command, text) => button.confirm(context, actor, DomainCommand::Foreign(command), text, Some(close_rivals)),
+            Binding::Colony { colony, tag, can_play, text } => button.local(move |m, idler| {
+                if let Some(root) = panels::ordered_root().filter(|root| root.same_context(&context)) {
+                    let confirm = if colony { panels::map_prompts::colony::confirm_colony } else { panels::map_prompts::colony::confirm_vassal };
+                    confirm(m, idler.addr(), root, actor, tag, can_play, &text)?;
                 }
-                Binding::SubmitAndClose(commands, close) => {
-                    let actor = self.display.viewer;
-                    let context = self.display.context.ok_or("missing subject context")?;
-                    held._local = Some(
-                        local_actions::register(host, id, move |m, _| {
-                            if !commands.is_empty() {
-                                let orders = commands
-                                    .iter()
-                                    .cloned()
-                                    .map(|cmd| panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Foreign(cmd) });
-                                panels::map_prompts::submit(context, orders).map_err(|e| format!("subject order refused: {e:?}"))?;
-                            }
-                            local(m, page, host, &close)
-                        })
-                        .ok_or("subject button capacity")?,
-                    );
-                }
-                Binding::Province(province) => {
-                    held._local = Some(
-                        local_actions::register(host, id, move |m, idler| {
-                            crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
-                            local_actions::invoke(local_actions::LocalAction::Province(province), m, idler)
-                        })
-                        .ok_or("province button capacity")?,
-                    );
-                }
-                Binding::Outgoing(action) => {
-                    let context = self.display.context.ok_or("missing diplomacy context")?;
-                    held._local = Some(
-                        local_actions::register(host, id, move |m, idler| panels::dialogs::outgoing::open(m, idler, context, &action))
-                            .ok_or("diplomacy action capacity")?,
-                    );
-                }
-                Binding::Rival(command, text) => {
-                    let actor = self.display.viewer;
-                    let context = self.display.context.ok_or("missing rival context")?;
-                    held._local = Some(
-                        local_actions::register(host, id, move |m, idler| {
-                            panels::map_prompts::confirm_domain(
-                                m,
-                                idler.addr(),
-                                context,
-                                actor,
-                                DomainCommand::Foreign(command.clone()),
-                                text.clone(),
-                                Some(close_rivals),
-                            )?;
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("rival button capacity")?,
-                    );
-                }
-                Binding::Colony { colony, tag, can_play, text } => {
-                    let actor = self.display.viewer;
-                    let context = self.display.context.ok_or("missing colony context")?;
-                    held._local = Some(
-                        local_actions::register(host, id, move |m, idler| {
-                            if let Some(root) = panels::ordered_root().filter(|root| root.same_context(&context)) {
-                                let confirm = if colony { panels::map_prompts::colony::confirm_colony } else { panels::map_prompts::colony::confirm_vassal };
-                                confirm(m, idler.addr(), root, actor, tag, can_play, &text)?;
-                            }
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("colony button capacity")?,
-                    );
-                }
-            }
-            self.display.buttons.insert(id, held);
-        }
-        self.widgets.enabled(button, true)
+                Ok(ApplyOutcome::Handled)
+            }),
+        })
     }
     fn button(&mut self, window: usize, name: &CStr, action: Local) -> Result<()> {
         if let Some(b) = self.widgets.button(window, name)? {
@@ -560,7 +498,7 @@ impl Paint<'_> {
         Ok(())
     }
     fn order(&mut self, b: Button, c: &Choice) -> Result<()> {
-        self.tip(b.0, &c.tooltip);
+        self.tips.tip(b.0, &c.tooltip);
         if let Some(command) = &c.command {
             self.bind(b, Binding::Order(command.clone()))
         } else {
@@ -640,8 +578,15 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             },
         };
         DEMANDS.request(page, lease.root(), key(query.clone())).map_err(|e| format!("foreign demand: {e:?}"))?;
-        let mut paint =
-            Paint { widgets: WidgetPass::new(m, &current), page, idler, display: &mut d, tips: BTreeMap::new(), keep: BTreeSet::new(), boxes: BTreeSet::new() };
+        let mut paint = Paint {
+            widgets: WidgetPass::new(m, &current),
+            page,
+            idler,
+            display: &mut d,
+            tips: BTreeMap::new(),
+            wanted: BTreeMap::new(),
+            boxes: BTreeSet::new(),
+        };
         match page {
             Page::Diplomacy => {}
             Page::Subjects => {
@@ -663,7 +608,7 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
         if page == Page::Subjects {
             m.write(owner + SELECTED_SUBJECT, &paint.display.state.subject.unwrap_or(Tag::NONE).0.to_le_bytes())?;
         }
-        paint.display.buttons.retain(|id, _| paint.keep.contains(id));
+        paint.sync()?;
         paint.widgets.refresh_scripted_host(root, viewer, target)?;
         if !tooltips::publish_host(host, lease.sequence(), paint.tips) {
             return Err("foreign tooltip capacity".into());

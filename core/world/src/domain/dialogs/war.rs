@@ -159,7 +159,7 @@ pub(super) fn shields(m: &Memory, ctx: &World) -> GResult<Snapshot> {
             progress,
             sprite,
             tip: strip_tip(m, war, viewer, leaders.enemy, &opponents)?,
-            enthusiasm: Tip::main(text(enthusiasm)?),
+            enthusiasm: Tip::from(text(enthusiasm)?),
         });
     }
     Ok(Snapshot::Wars(shields.into_boxed_slice()))
@@ -462,7 +462,7 @@ impl Overview {
             + len(&self.cb)
             + tip_bytes(&self.tips)
             + size_of_val(self.counts.as_slice())
-            + self.counts.iter().map(|(_, v, t)| len(v) + t.size()).sum::<usize>()
+            + self.counts.iter().map(|(_, v, t)| len(v) + t.bytes()).sum::<usize>()
             + size_of_val(self.us.as_ref())
             + size_of_val(self.them.as_ref())
             + self
@@ -869,7 +869,7 @@ fn overview_tips(m: &Memory, ctx: &World, war: War, us: &[Tag], them: &[Tag], vi
         OPPOSITE.target().call(m, [war.addr(), std::ptr::from_mut(&mut opposite) as usize, actor.0 as usize])?;
         let reason = game_string::written(m, |s| CAN_LEAD.target().call(m, [c.addr(), std::ptr::from_ref(&opposite) as usize, s]))?.1;
         view.leadership = can_lead(m, ctx, actor, us[0])?;
-        view.tips.push((c"assume_leadership_button", Tip::main(text(reason)?)));
+        view.tips.push((c"assume_leadership_button", Tip::from(text(reason)?)));
         let (enabled, tip) = peace::offer_check(m, ctx, enemy, |at| {
             args.put(layout::OFFER, &at.to_le_bytes())?;
             Ok((CAN_OFFER.target().call(m, [at, 0, 1])? as u8 != 0, native(m, layout::WAR_HOVER, args.addr(), c"goto_peace_view")?))
@@ -884,7 +884,7 @@ fn overview_tips(m: &Memory, ctx: &World, war: War, us: &[Tag], them: &[Tag], vi
         if reason.is_empty() {
             reason = game_string::written(m, |s| DESCRIPTION.target().call(m, [at, s]))?.1;
         }
-        view.tips.push((c"goto_unconditional_surrender", Tip::main(text(reason)?)));
+        view.tips.push((c"goto_unconditional_surrender", Tip::from(text(reason)?)));
     }
     Ok(())
 }

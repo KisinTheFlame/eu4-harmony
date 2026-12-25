@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_native::{
     game_string,
     objects::{
@@ -74,17 +75,6 @@ impl<'a> Paint<'a> {
         }
         Ok(())
     }
-    fn help(&mut self, object: usize, tip: &Tip) {
-        self.tip_pair(object, &tip.main, &tip.delayed)
-    }
-    fn tip(&mut self, object: usize, text: &GameText) {
-        self.tip_pair(object, text, &GameText::empty());
-    }
-    fn tip_pair(&mut self, object: usize, main: &GameText, delayed: &GameText) {
-        if object != 0 && (!main.is_empty() || !delayed.is_empty()) {
-            self.tips.insert(DisplayedObjectId::from_addr(object), HoverContent::new(main.clone(), delayed.clone()));
-        }
-    }
     fn label(&self, root: usize, name: &CStr, value: impl AsRef<[u8]>) -> Result<()> {
         if let Some(label) = self.w.row_label(root, name)? {
             self.w.text(label, value.as_ref())?
@@ -112,7 +102,7 @@ impl<'a> Paint<'a> {
         if let Some(icon) = self.w.icon(root, name)? {
             self.w.visible(icon.0, show)?;
             if show {
-                self.tip_pair(icon.0, help, delayed)
+                self.tips.pair(icon.0, help, delayed)
             }
         }
         Ok(())
@@ -131,7 +121,7 @@ impl<'a> Paint<'a> {
     }
     fn local_tip(&mut self, root: usize, name: &CStr, action: Option<Local>, tip: &Tip) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
-            self.tip_pair(button.0, &tip.main, &tip.delayed);
+            self.tips.tip(button.0, tip);
             self.w.enabled(button, action.is_some())?;
             if let Some(action) = action {
                 self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
@@ -142,7 +132,7 @@ impl<'a> Paint<'a> {
     fn action(&mut self, root: usize, name: &CStr, choices: &[Choice], action: Action) -> Result<()> {
         let Some(button) = self.w.button(root, name)? else { return Ok(()) };
         let Some(choice) = choices.iter().find(|c| c.action == action) else { return self.w.enabled(button, false) };
-        self.tip_pair(button.0, &choice.help, &choice.delayed);
+        self.tips.pair(button.0, &choice.help, &choice.delayed);
         self.w.enabled(button, choice.enabled)?;
         if let Some(cmd) = &choice.command {
             let intent = match &choice.confirm {
@@ -226,7 +216,7 @@ impl<'a> Paint<'a> {
             self.w.visible(label.0, show)?;
             if show {
                 self.w.text(label, value.as_bytes())?;
-                self.help(label.0, tip);
+                self.tips.tip(label.0, tip);
             }
         }
         Ok(())
@@ -242,7 +232,7 @@ impl<'a> Paint<'a> {
             self.w.scripted(icon.0, !d.level.is_empty())?;
             if !d.level.is_empty() {
                 self.sprite(icon.0, d.level.as_bytes())?;
-                self.help(icon.0, &d.level_tip);
+                self.tips.tip(icon.0, &d.level_tip);
             }
         }
         let cargo = self.w.subwindow(root, b"embarked_unit")?;
@@ -264,7 +254,7 @@ impl<'a> Paint<'a> {
         ] {
             self.bar(root, key, percent)?;
             if let Some(icon) = self.w.icon(root, key)? {
-                self.help(icon.0, tip);
+                self.tips.tip(icon.0, tip);
             }
         }
         self.local_tip(root, c"leader_button", d.may_choose.then_some(Local::OpenLeaders(c.id)), &c.leader_tip)?;
@@ -272,7 +262,7 @@ impl<'a> Paint<'a> {
         if let Some(icon) = self.w.icon(root, c"no_leader_glow_button")? {
             self.w.scripted(icon.0, c.leader.is_none() && d.may_choose)?;
             if c.leader.is_none() {
-                self.help(icon.0, &c.leader_tip);
+                self.tips.tip(icon.0, &c.leader_tip);
             }
         }
         self.leader_icons(root, c.leader.as_ref(), false)?;
@@ -305,13 +295,13 @@ impl<'a> Paint<'a> {
         if let Some(icon) = self.w.icon(root, c"unit_destination")? {
             self.w.visible(icon.0, true)?;
             self.w.frame(FrameTarget::Icon(icon), d.destination_frame)?;
-            self.help(icon.0, &d.destination_tip);
+            self.tips.tip(icon.0, &d.destination_tip);
         }
         let embarked = c.choices.iter().find(|a| a.action == Action::Embark && a.active);
         if let Some(icon) = self.w.icon(root, c"connected_overlay")? {
             self.w.visible(icon.0, embarked.is_some())?;
             if let Some(choice) = embarked {
-                self.tip_pair(icon.0, &choice.help, &choice.delayed);
+                self.tips.pair(icon.0, &choice.help, &choice.delayed);
             }
         }
         for (name, show) in [(b"land_units".as_slice(), !naval), (b"naval_units", naval)] {
@@ -334,7 +324,7 @@ impl<'a> Paint<'a> {
                         }
                         shortcut.make_ascii_uppercase();
                         let delayed = replace_key(&choice.delayed, &shortcut)?;
-                        self.tip_pair(button.0, &choice.help, &delayed);
+                        self.tips.pair(button.0, &choice.help, &delayed);
                         let intent = choice.command.as_ref().map_or(Intent::Local(Local::Ignore), |cmd| Intent::Order(self.actor, cmd.clone()));
                         self.wanted.insert(id, intent);
                     }
@@ -390,7 +380,7 @@ impl<'a> Paint<'a> {
         let find = |action| c.choices.iter().find(|v| v.action == action);
         if let Some(button) = self.w.button(root, c"reorganize_units_button")? {
             if let Some(choice) = find(NewUnit) {
-                self.tip_pair(button.0, &choice.help, &choice.delayed);
+                self.tips.pair(button.0, &choice.help, &choice.delayed);
                 self.w.enabled(button, choice.enabled)?;
                 if let Some(cmd) = &choice.command {
                     self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Create(self.actor, c.id, cmd.clone()));
@@ -450,7 +440,7 @@ impl<'a> Paint<'a> {
                 if show && action == Settings && matches!(self.selection.mission, Some(Mission::Fleet)) {
                     self.w.enabled(button, false)?;
                     if let Some(v) = choice {
-                        self.tip_pair(button.0, &v.help, &v.delayed);
+                        self.tips.pair(button.0, &v.help, &v.delayed);
                     }
                 } else if show {
                     self.action(root, name, &c.choices, action)?;
@@ -493,7 +483,7 @@ impl<'a> Paint<'a> {
                     self.label(settings, key, choice.help.as_bytes())?;
                     for name in [key, label] {
                         if let Some(value) = self.w.label(settings, name)? {
-                            self.tip(value.0, &choice.delayed);
+                            self.tips.tip(value.0, &choice.delayed);
                         }
                     }
                 }
@@ -503,7 +493,7 @@ impl<'a> Paint<'a> {
                     self.action(settings, name, &c.choices, choice.action)?;
                     if let Some(b) = self.w.button(settings, name)? {
                         if let Some(setting) = find(if index < 2 { Repair } else { Aggression }) {
-                            self.tip(b.0, &setting.delayed);
+                            self.tips.tip(b.0, &setting.delayed);
                         }
                     }
                 }
@@ -526,7 +516,7 @@ impl<'a> Paint<'a> {
                 self.w.visible(icon.0, show)?;
                 if let Some(category) = cat {
                     self.w.frame(FrameTarget::Icon(icon), index as i32 + 1)?;
-                    self.help(icon.0, &category.tip);
+                    self.tips.tip(icon.0, &category.tip);
                 }
             }
             for suffix in ["_count", "_value"] {
@@ -539,7 +529,7 @@ impl<'a> Paint<'a> {
                     if let Some(category) = cat {
                         let value = if suffix == "_count" { &category.count } else { &category.value };
                         self.w.text(label, value.as_bytes())?;
-                        self.help(label.0, &category.tip);
+                        self.tips.tip(label.0, &category.tip);
                     }
                 }
             }
@@ -549,7 +539,7 @@ impl<'a> Paint<'a> {
         }
         if let Some(icon) = self.w.icon(root, c"sailor_maintenance")? {
             self.w.scripted(icon.0, naval)?;
-            self.help(icon.0, &d.sailors_tip);
+            self.tips.tip(icon.0, &d.sailors_tip);
         }
         self.field(root, c"load_capacity", naval, &d.load, &d.embarked_tip)?;
         self.field(root, c"mission_desc", true, &d.mission, &d.mission_tip)?;
@@ -557,7 +547,7 @@ impl<'a> Paint<'a> {
             self.w.scripted(icon.0, d.mission_frame != 0)?;
             if d.mission_frame != 0 {
                 self.w.frame(FrameTarget::Icon(icon), d.mission_frame)?;
-                self.help(icon.0, &d.mission_tip);
+                self.tips.tip(icon.0, &d.mission_tip);
             }
         }
         self.controls(root, c)?;
@@ -565,13 +555,13 @@ impl<'a> Paint<'a> {
         for (window, row) in rows.into_iter().zip(&c.rows) {
             self.name(window, c"subunit_name", Target::Subunit(c.id, row.id), &row.name)?;
             let edit = functions::FIND_EDIT_BOX.call(self.w.m, [window, c"subunit_name".as_ptr() as usize])?;
-            self.tip_pair(edit, &row.help, &row.delayed);
+            self.tips.pair(edit, &row.help, &row.delayed);
             let company = c.company;
             let mut band = |key: &CStr, show: bool| -> Result<()> {
                 if let Some(icon) = self.w.icon(window, key)? {
                     self.w.row_scripted(window, icon.0, show)?;
                     if show {
-                        self.tip_pair(icon.0, &row.help, &row.delayed);
+                        self.tips.pair(icon.0, &row.help, &row.delayed);
                     }
                 }
                 Ok(())
@@ -613,7 +603,7 @@ impl<'a> Paint<'a> {
                 if let Some(icon) = self.w.icon(window, key)? {
                     self.w.row_scripted(window, icon.0, row.flagship)?;
                     if row.flagship {
-                        self.help(icon.0, &row.flagship_tip);
+                        self.tips.tip(icon.0, &row.flagship_tip);
                     }
                 }
             }
@@ -623,7 +613,7 @@ impl<'a> Paint<'a> {
                     self.w.row_scripted(window, icon.0, item.is_some())?;
                     if let Some(item) = item {
                         self.sprite(icon.0, item.texture.as_bytes())?;
-                        self.help(icon.0, &item.tip);
+                        self.tips.tip(icon.0, &item.tip);
                     }
                 }
             }
@@ -634,19 +624,19 @@ impl<'a> Paint<'a> {
                         if key == c"subunit_drill" {
                             self.w.frame(FrameTarget::Icon(icon), drill.clamp(0, 100))?;
                         }
-                        self.help(icon.0, &row.drill_tip);
+                        self.tips.tip(icon.0, &row.drill_tip);
                     }
                 }
             }
             for (key, value) in [(c"subunit_type", row.model.as_bytes()), (c"subunit_amount", row.amount.as_bytes())] {
                 if let Some(label) = self.w.row_label(window, key)? {
                     self.w.text(label, value)?;
-                    self.tip_pair(label.0, &row.help, &row.delayed);
+                    self.tips.pair(label.0, &row.help, &row.delayed);
                 }
             }
             if let Some(icon) = self.w.icon(window, c"icon_type")? {
                 self.w.frame(FrameTarget::Icon(icon), row.kind as i32 + 1)?;
-                self.tip_pair(icon.0, &row.help, &row.delayed);
+                self.tips.pair(icon.0, &row.help, &row.delayed);
             }
         }
         Ok(())
@@ -728,7 +718,7 @@ impl<'a> Paint<'a> {
             show(icon.0, leader.is_some())?;
             if let Some(l) = leader {
                 self.w.frame(FrameTarget::Icon(icon), l.frame)?;
-                self.help(icon.0, &l.kind_tip);
+                self.tips.tip(icon.0, &l.kind_tip);
             }
         }
         if let Some(icon) = self.w.icon(root, c"leader_personality")? {
@@ -736,7 +726,7 @@ impl<'a> Paint<'a> {
             show(icon.0, personality.is_some())?;
             if let Some(p) = personality {
                 panels::development::icons::texture(self.w, icon.0, p.texture.as_bytes())?;
-                self.help(icon.0, &p.tip);
+                self.tips.tip(icon.0, &p.tip);
             }
         }
         Ok(())
@@ -758,7 +748,7 @@ impl<'a> Paint<'a> {
         };
         self.wanted.insert(DisplayedObjectId::from_addr(b.0), intent);
         if let Some(c) = choice.filter(|_| id != 0) {
-            self.tip_pair(b.0, &c.help, &c.delayed);
+            self.tips.pair(b.0, &c.help, &c.delayed);
         }
         Ok(())
     }
@@ -779,7 +769,7 @@ impl<'a> Paint<'a> {
         {
             self.local_tip(root, key, Some(Local::Sort(skill)), tip)?;
             if let Some(icon) = self.w.icon(root, icon)? {
-                self.help(icon.0, tip);
+                self.tips.tip(icon.0, tip);
             }
         }
         let can = |index| page.actions.iter().any(|v| v.action == Action::Recruit(index) && v.command.is_some());
@@ -822,7 +812,7 @@ impl<'a> Paint<'a> {
             let Some(choice) = page.actions.iter().find(|c| matches!(c.action,Action::Assign{leader,..} if leader==l.id)) else { continue };
             if let Some(label) = self.w.row_label(window, c"leader_name")? {
                 self.w.text(label, l.name.as_bytes())?;
-                self.tip_pair(label.0, &choice.help, &choice.delayed);
+                self.tips.pair(label.0, &choice.help, &choice.delayed);
             }
             self.leader_icons(window, Some(l), true)?;
             for (key, frame) in [
@@ -834,13 +824,13 @@ impl<'a> Paint<'a> {
             ] {
                 if let Some(icon) = self.w.icon(window, key)? {
                     self.w.frame(FrameTarget::Icon(icon), frame)?;
-                    self.tip_pair(icon.0, &choice.help, &choice.delayed);
+                    self.tips.pair(icon.0, &choice.help, &choice.delayed);
                 }
             }
             if let Some(icon) = self.w.icon(window, c"leader_drill")? {
                 self.w.row_scripted(window, icon.0, l.drilling.is_some())?;
                 if let Some(tip) = &l.drilling {
-                    self.help(icon.0, tip);
+                    self.tips.tip(icon.0, tip);
                 }
             }
             if l.unassigned {
@@ -860,7 +850,7 @@ impl<'a> Paint<'a> {
                     self.local(root, key, Local::Menu(Some(Mission::Retreat)))?;
                 } else {
                     self.w.enabled(button, false)?;
-                    self.tip(button.0, &b.retreat_help);
+                    self.tips.tip(button.0, &b.retreat_help);
                 }
             }
         }
@@ -893,7 +883,7 @@ impl<'a> Paint<'a> {
                 self.label(window, c"militarytactics_value", format!("{:.1}", s.tactics as f64 / 1000.0))?;
                 if let Some(label) = self.w.label(window, c"dicipline_value")? {
                     self.w.text(label, format!("{:.0}%", s.discipline as f64 / 10.0).as_bytes())?;
-                    self.tip(label.0, &s.discipline_help);
+                    self.tips.tip(label.0, &s.discipline_help);
                 }
             }
             self.label(window, c"modifier_value", s.roll.to_string())?;
@@ -929,7 +919,7 @@ impl<'a> Paint<'a> {
                     self.label(ship, c"ship_str", format!("{}%", r.strength / 10))?;
                     if let Some(icon) = self.w.icon(ship, c"navy_icon")? {
                         self.w.frame(FrameTarget::Icon(icon), r.kind as i32 + 1)?;
-                        self.tip_pair(icon.0, &r.help, &r.delayed);
+                        self.tips.pair(icon.0, &r.help, &r.delayed);
                     }
                 }
             } else {
@@ -974,7 +964,7 @@ impl<'a> Paint<'a> {
                 self.w.visible(at, troop.is_some())?;
                 if let Some(r) = troop {
                     self.w.frame(FrameTarget::Icon(Icon(at)), r.kind as i32 + 1)?;
-                    self.tip_pair(at, &r.help, &r.delayed);
+                    self.tips.pair(at, &r.help, &r.delayed);
                 }
             }
         }
@@ -1089,7 +1079,7 @@ impl Paint<'_> {
                 }
                 if let Some(button) = self.w.button(window, c"build_button")? {
                     self.w.enabled(button, choice.enabled)?;
-                    self.tip_pair(button.0, &choice.help, &choice.delayed);
+                    self.tips.pair(button.0, &choice.help, &choice.delayed);
                     if let Some(cmd) = &choice.command {
                         self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Template(self.actor, cmd.clone()));
                     }
@@ -1134,7 +1124,7 @@ impl Paint<'_> {
             name.extend(choice.help.as_bytes());
             self.label(row, c"name", name)?;
             if let Some(b) = self.w.button(row, button)? {
-                self.tip_pair(b.0, &choice.help, &choice.delayed);
+                self.tips.pair(b.0, &choice.help, &choice.delayed);
             }
             match choice.action {
                 Action::Area(i) => self.local(row, button, Local::Area(i))?,

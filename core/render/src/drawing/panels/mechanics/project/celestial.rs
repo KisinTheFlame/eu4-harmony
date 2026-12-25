@@ -171,7 +171,7 @@ impl Pass<'_> {
             let button = if create { create_shield(w, manager, owner, entry, i + 1)? } else { m.ptr(entry + tributary::BUTTON)? };
             if w.country_shield(self.idler, Button(button), tag, false)? {
                 w.set(button, GuiElement::PLACE, &[button, packed(pos)])?;
-                self.tip(button, field(&row.tips, Field::Name));
+                self.tips.tip(button, field(&row.tips, Field::Name));
             } else {
                 w.visible(button, false)?;
             }
@@ -200,7 +200,7 @@ impl Pass<'_> {
             Group::Decrees => {
                 // The seal blocks left clicks without graying the button.
                 if let Some(b) = self.w.button(root, c"select_button")? {
-                    self.tip(b.0, help);
+                    self.tips.tip(b.0, help);
                     self.w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(row.choice.command.is_some())])?;
                     if let Some(command) = &row.choice.command {
                         self.w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
@@ -219,7 +219,7 @@ impl Pass<'_> {
                 if let Some(icon) = self.w.icon(root, c"enacted_decision")? {
                     self.w.scripted(icon.0, row.selected)?;
                     if row.selected {
-                        self.tip(icon.0, tip(Field::Enacted));
+                        self.tips.tip(icon.0, tip(Field::Enacted));
                     }
                 }
                 if let Some(icon) = self.w.icon(root, c"mutualy_exclusive_reforms")? {

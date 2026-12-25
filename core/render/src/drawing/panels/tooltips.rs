@@ -1,7 +1,55 @@
 //! Published text follows the displayed frame, even when a newer publication is available.
-use super::{on_gui_thread, pass, DisplayedObjectId, HostWindowId, PublicationRoot, PublicationSeq, TooltipContent};
+use super::{on_gui_thread, pass, DisplayedObjectId, GameText, HostWindowId, PublicationRoot, PublicationSeq, TooltipContent};
 use crate::drawing::publication::{HoverContent, MAX_PUBLICATION_VARIABLE_BYTES};
 use std::{cell::RefCell, collections::BTreeMap};
+
+pub(super) trait HoverSource {
+    fn hover(&self) -> HoverContent;
+}
+
+impl HoverSource for GameText {
+    fn hover(&self) -> HoverContent {
+        HoverContent::new(self.clone(), GameText::empty())
+    }
+}
+
+impl HoverSource for eu4_harmony_core_world::domain::Tip {
+    fn hover(&self) -> HoverContent {
+        (&self.main, &self.delayed).hover()
+    }
+}
+
+impl HoverSource for (&GameText, &GameText) {
+    fn hover(&self) -> HoverContent {
+        HoverContent::new(self.0.clone(), self.1.clone())
+    }
+}
+
+impl HoverSource for HoverContent {
+    fn hover(&self) -> HoverContent {
+        self.clone()
+    }
+}
+
+pub(super) trait TipSet {
+    fn tip(&mut self, at: usize, source: &impl HoverSource);
+
+    fn pair(&mut self, at: usize, main: &GameText, delayed: &GameText) {
+        self.tip(at, &(main, delayed));
+    }
+}
+
+impl TipSet for BTreeMap<DisplayedObjectId, HoverContent> {
+    fn tip(&mut self, at: usize, source: &impl HoverSource) {
+        // Empty text leaves the definition and its keyboard shortcut available.
+        if at != 0 {
+            let content = source.hover();
+            if !content.is_empty() {
+                self.insert(DisplayedObjectId::from_addr(at), content);
+            }
+        }
+    }
+}
 
 pub(super) fn empty(out: usize) -> usize {
     use eu4_harmony_core_native::{hooked_memory, objects::gui::functions::EMPTY_TOOLTIP};
@@ -33,8 +81,7 @@ fn owner_hover_with_target(
     }
     let m = hooked_memory();
     let hit_id = DisplayedObjectId::from_addr(hit);
-    let content = if super::economy_war_taxes_button(&m, hit_id).ok().flatten().is_some() { tooltip::war_taxes() } else { lookup(hit_id) };
-    if let Some(tip) = content {
+    if let Some(tip) = lookup(hit_id) {
         let _ = game_string::append_checked(&m, out, &tip.main);
         let _ = game_string::append_checked(&m, out + game_string::OBJECT, &tip.delayed);
         let _ = m.write(out + 2 * game_string::OBJECT, &tip.flags);

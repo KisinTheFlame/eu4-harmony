@@ -952,48 +952,25 @@ mod tests {
             test_image::Image,
         };
 
-        extern "C" fn find(window: usize, _: usize, out: usize) -> usize {
-            let m = Memory { base: 0 };
-            m.write(out, &m.ptr(window + 8).unwrap().to_le_bytes()).unwrap();
-            1
-        }
         let _lock = panels::test_publication_lock();
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
-        image.u64(classes::WINDOW + 0x78, m.at(0x1548920usize) as u64).function(0x1548920, find as *const ());
         let button = Object::new(0x300)
             .u64(0, m.at(classes::BUTTON) as u64)
             .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + 32).string(GuiButton::SHORTCUT, "W"));
         let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
-        let page = Object::new(0x600).u64(0, m.at(0x1d38d68usize) as u64).u64(0xa0, root.at() as u64);
-        // GuiPassGuard also reads the top bar and multiplayer flag.
-        let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8).vector(0x1110, &[page.at() as u64]);
         let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
         let bus = world_executor();
         let actor = Tag(0x0100_0001_0041_5246);
         bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
         let hit = DisplayedObjectId::from_addr(button.at());
         let native = || native_provider(m, 0, aggregate.at(), hit.addr(), 0).unwrap();
-        {
-            let _pass = GuiPassGuard::enter(m, Some(idler.at()));
-            assert_eq!(native(), Some(false));
-            assert_eq!(panels::snapshot_hover(m, hit).unwrap(), SnapshotHover::Dismiss);
-        }
-        let taxes = WarTaxesSnapshot {
-            actor,
-            raised: false,
-            eligible: false,
-            frame: SpriteFrame::new(1),
-            main_tooltip: GameText::from_bytes("Tax").unwrap(),
-            delayed_tooltip: GameText::from_bytes("Cost").unwrap(),
-        };
-        bus.publish_initial(Revision::new(1), |b| {
-            b.set_player(PublishedPlayerState { session_sender: actor, actor_country: Some(actor), war_taxes: Some(taxes), ..Default::default() })?;
-            Ok(())
-        })
-        .unwrap();
-        let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let _pass = GuiPassGuard::enter(m, None);
+        let content = HoverContent::new(GameText::from_bytes("Tax").unwrap(), GameText::from_bytes("Cost").unwrap());
+        let host = panels::HostWindowId::from_addr(root.at());
+        assert!(panels::tooltips::publish_host(host, bus.acquire().unwrap().sequence(), std::collections::BTreeMap::from([(hit, content)])));
         assert_eq!(native(), Some(true));
         assert_eq!(game_string::read(m, aggregate.at()).unwrap(), b"Tax\nShortcut: W");
         assert_eq!(game_string::read(m, aggregate.at() + game_string::OBJECT).unwrap(), b"Cost");

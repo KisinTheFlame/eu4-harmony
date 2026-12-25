@@ -68,7 +68,7 @@ impl Pass<'_> {
         let tip = |name| field(&p.tips, name);
         let ruler = p.ruler.or_else(|| {
             let title = tip(Field::Ruler);
-            (!title.main.is_empty() || !title.delayed.is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG))
+            (!title.is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG))
         });
         let emperor = p.papacy.emperor;
         let pope = p.papacy.papal_state;
@@ -104,7 +104,7 @@ impl Pass<'_> {
             (c"sort_chance", Field::Chance),
         ] {
             if let Some(button) = self.w.button(root, name)? {
-                self.tip(button.0, tip(field));
+                self.tips.tip(button.0, tip(field));
             }
         }
         if let Some(icon) = self.w.icon(root, c"tithe_state")? {
@@ -155,14 +155,14 @@ impl Pass<'_> {
             self.w.scripted(icon.0, emperor && active.is_some())?;
             if let Some(row) = active {
                 sprite(self.w, icon.0, &row.sprite)?;
-                self.tip(icon.0, &row.choice);
+                self.tips.tip(icon.0, &row.choice);
             }
         }
         self.child(h, root, p, Group::Bulls)?;
         if let Some(b) = self.w.button(root, c"pick_golden_bull_button")? {
             self.w.scripted(b.0, emperor && active.is_none())?;
             if active.is_none() {
-                self.tip(b.0, tip(Field::PickBull));
+                self.tips.tip(b.0, tip(Field::PickBull));
             } else {
                 self.w.enabled(b, true)?;
             }

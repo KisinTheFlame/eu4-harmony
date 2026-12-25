@@ -331,8 +331,8 @@ mod tests {
         test_image::{Image, Object},
     };
     use eu4_harmony_core_render::drawing::{
-        interaction::war_taxes,
-        panels::{test_publication_lock, world_executor, GuiPassGuard, PublishedPlayerState, Revision, SessionId, SpriteFrame, Viewer, WarTaxesSnapshot},
+        interaction::Action,
+        panels::{test_publication_lock, world_executor, GuiPassGuard, Revision, SessionId, Viewer},
     };
 
     #[test]
@@ -354,33 +354,26 @@ mod tests {
         let bus = world_executor();
         bus.install_world(true, SessionId::new(1).unwrap(), Viewer::Player(player)).unwrap();
         let guard = RefCell::new(None);
-        let set_war_taxes_root = |viewer_tag: Tag, snap_actor: Tag, raised: bool| {
+        let receiver = RefCell::new(None);
+        let publish = |viewer: Tag, raised: bool| {
             guard.take();
-            if bus.active_context().unwrap().viewer != Viewer::Player(viewer_tag) {
-                bus.switch_viewer(true, Viewer::Player(viewer_tag)).unwrap();
+            if bus.active_context().unwrap().viewer != Viewer::Player(viewer) {
+                bus.switch_viewer(true, Viewer::Player(viewer)).unwrap();
             }
-            let snap = WarTaxesSnapshot {
-                actor: snap_actor,
-                raised,
-                frame: SpriteFrame::new(1 + i32::from(raised)),
-                eligible: true,
-                main_tooltip: Default::default(),
-                delayed_tooltip: Default::default(),
-            };
-            bus.publish_initial(Revision::new(1), |b| {
-                b.set_player(PublishedPlayerState { session_sender: viewer_tag, actor_country: Some(viewer_tag), war_taxes: Some(snap), ..Default::default() })
-                    .unwrap();
-                Ok(())
-            })
-            .unwrap();
+            bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
             guard.replace(Some(GuiPassGuard::enter(m, None)));
-            panels::test_war_taxes_page(panels::HostWindowId::from_addr(node.at()), panels::DisplayedObjectId::from_addr(owner), war_taxes(snap_actor, raised));
+            let command = eu4_harmony_core_world::domain::development::Command::WarTaxes { expected_raised: raised, target_raised: !raised };
+            receiver.replace(panels::PublishedReceiver::publish(
+                panels::HostWindowId::from_addr(node.at()),
+                panels::DisplayedObjectId::from_addr(owner),
+                Some(viewer),
+                panels::DomainCommand::Development(command),
+            ));
         };
-        let capture = |key, order: eu4_harmony_core_render::drawing::interaction::BoundAction| Some(buttons::Press::capture(m, key, order.into()).unwrap());
-        for mode in ["unchanged", "late", "wrong player", "release", "missing snapshot", "queued"] {
+        let capture = |key| Some(buttons::Press::capture(m, key, Action::resolve(0, key).unwrap()).unwrap());
+        for mode in ["unchanged", "late", "wrong player", "release", "retired", "queued"] {
             forget_input();
-            set_war_taxes_root(player, player, false);
-            let order = war_taxes(player, false);
+            publish(player, false);
             let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1).u32(0, 42)];
             let queue = list_of(&nodes);
             let mut pending = Pending::default();
@@ -388,18 +381,19 @@ mod tests {
             for event in input_events(m, queue.at()).unwrap() {
                 if event.button <= 1 {
                     let destination = destination(event);
-                    let buttons = destination.buttons(|key| capture(key, order.clone()));
+                    let buttons = destination.buttons(capture);
                     pending.events.insert(event, Reservation { destination, buttons });
                 }
             }
             match mode {
-                "late" => set_war_taxes_root(player, player, true),
-                "wrong player" => set_war_taxes_root(other_player, player, false),
-                "missing snapshot" => {
-                    guard.take();
+                "late" => publish(player, true),
+                "wrong player" => publish(other_player, false),
+                "retired" => {
+                    receiver.take();
                 }
                 "queued" => {
-                    order.clone().enqueue().unwrap();
+                    Action::resolve(0, owner).unwrap().receiver_order().unwrap().enqueue().unwrap();
+                    receiver.take();
                 }
                 _ => {}
             }
@@ -410,29 +404,31 @@ mod tests {
             if matches!(mode, "unchanged" | "release") {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 5);
                 assert!(buttons::native_allowed(m, owner, nodes[2].at()).unwrap());
-                // An earlier callback in the same native batch can
-                // change a binding after the whole list was admitted.
-                set_war_taxes_root(player, player, true);
-                assert!(buttons::native_allowed(m, owner + 1, nodes[4].at()).unwrap());
-                assert!(!buttons::native_allowed(m, owner, nodes[4].at()).unwrap());
-                assert_ne!(m.u16(nodes[4].at() + HANDLED).unwrap(), 0);
-                set_war_taxes_root(player, player, false);
+                // A new registration invalidates the shortcut and the held press,
+                // even when the displayed value returns to its original state.
+                if mode == "release" {
+                    publish(player, true);
+                    assert!(buttons::native_allowed(m, owner + 1, nodes[4].at()).unwrap());
+                    assert!(!buttons::native_allowed(m, owner, nodes[4].at()).unwrap());
+                    assert_ne!(m.u16(nodes[4].at() + HANDLED).unwrap(), 0);
+                    publish(player, false);
+                }
                 control.set(pointer::STATE, &1i32.to_le_bytes());
                 buttons::native_end(m, nodes[2].at()).unwrap();
                 batch_end(queue.at());
                 if mode == "release" {
-                    set_war_taxes_root(player, player, true);
+                    publish(player, true);
                 }
                 assert_eq!(buttons::native_allowed(m, owner, nodes[3].at()).unwrap(), mode == "unchanged");
                 assert_eq!(m.i32(owner + pointer::STATE).unwrap(), i32::from(mode == "unchanged"));
                 buttons::native_end(m, nodes[3].at()).unwrap();
                 assert!(native_press(owner, false).is_none());
-                set_war_taxes_root(player, player, false);
+                publish(player, false);
                 let right = [button(3, 2), button(4, 2)];
                 let queue = list_of(&right);
                 let mut pending = Pending::default();
                 let event = input_events(m, queue.at()).unwrap()[0];
-                let buttons = mouse.buttons(|key| capture(key, order.clone()));
+                let buttons = mouse.buttons(capture);
                 pending.events.insert(event, Reservation { destination: mouse.clone(), buttons });
                 pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone()))).unwrap();
                 assert!(buttons::native_allowed(m, owner, right[0].at()).unwrap());
@@ -440,25 +436,27 @@ mod tests {
                 buttons::native_end(m, right[0].at()).unwrap();
                 batch_end(queue.at());
                 if mode == "release" {
-                    set_war_taxes_root(player, player, true);
+                    publish(player, true);
                 }
                 assert_eq!(buttons::native_allowed(m, owner, right[1].at()).unwrap(), mode == "unchanged");
                 assert_eq!(m.u8(owner + pointer::RELEASING).unwrap(), u8::from(mode == "unchanged"));
                 buttons::native_end(m, right[1].at()).unwrap();
                 assert!(native_press(owner, true).is_none());
                 // Press on A, reserve the release on B, then have an
-                // earlier native callback restore A before dispatch.
-                set_war_taxes_root(player, player, false);
+                // earlier native handler restore A before dispatch.
+                publish(player, false);
                 let edges = [button(3, 1), button(4, 1)];
                 for (index, edge) in edges.iter().enumerate() {
                     let queue = list_of(std::slice::from_ref(edge));
-                    set_war_taxes_root(player, player, index == 1);
+                    publish(player, index == 1);
                     let event = input_events(m, queue.at()).unwrap()[0];
-                    let buttons = mouse.buttons(|key| capture(key, war_taxes(player, index == 1)));
+                    let buttons = mouse.buttons(capture);
                     let mut pending = Pending::default();
                     pending.events.insert(event, Reservation { destination: mouse.clone(), buttons });
                     pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone()))).unwrap();
-                    set_war_taxes_root(player, player, false);
+                    if index == 1 {
+                        publish(player, false);
+                    }
                     assert_eq!(buttons::native_allowed(m, owner, edge.at()).unwrap(), index == 0);
                     buttons::native_end(m, edge.at()).unwrap();
                     batch_end(queue.at());

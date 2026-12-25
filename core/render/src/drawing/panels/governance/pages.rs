@@ -93,7 +93,7 @@ impl View<'_> {
             self.widgets.scripted(icon.0, item.selected)?;
             if item.selected {
                 self.sprite(icon.0, item.sprite.as_bytes())?;
-                self.tip_full(icon.0, &item.action.tooltip, &item.action.delayed);
+                self.tips.pair(icon.0, &item.action.tooltip, &item.action.delayed);
             }
         }
         if let Some(frame) = self.widgets.icon(row, c"reform_selected_frame")? {
@@ -280,7 +280,7 @@ impl View<'_> {
             self.local(modifiers, c"back_button", Local::Toggle(Menu::Closed), &GameText::empty())?;
             let rows = self.list(modifiers, b"modifier_listbox", b"gov_view_modifierviewitem", &indices(c.modifiers.len()))?;
             for (row, v) in rows.into_iter().zip(&c.modifiers) {
-                self.tip_pair(row, &v.tip);
+                self.tips.tip(row, &v.tip);
                 self.label_pair(row, c"modifier_text", &v.text, &v.tip)?;
                 if let Some(icon) = self.widgets.icon(row, c"modifier_icon")? {
                     let path = [b"gfx/interface/ideas_EU4/".as_slice(), v.key.as_bytes(), b".dds"].concat();
@@ -301,7 +301,7 @@ impl View<'_> {
                 self.label(window, c"reform_upgrades_next", &c.next_upgrade)?;
                 if let Some(bar) = self.widgets.icon(window, c"reform_progress")? {
                     self.widgets.set(bar.0, PROGRESS, &[bar.0, c.progress_percent as usize])?;
-                    self.tip(bar.0, &c.progress);
+                    self.tips.tip(bar.0, &c.progress);
                 }
                 self.button(window, c"expand_administration_button", Some(&c.expand))?;
                 self.reform_levels(window, &c.tiers)?;
@@ -344,7 +344,7 @@ impl View<'_> {
                     if key == c"government_power_bar" {
                         self.widgets.set(icon.0, PROGRESS, &[icon.0, bar.percent as usize])?;
                     }
-                    self.tip_pair(icon.0, &bar.tip);
+                    self.tips.tip(icon.0, &bar.tip);
                 }
             }
         }
