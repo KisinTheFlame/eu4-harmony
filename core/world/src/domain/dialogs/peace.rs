@@ -41,7 +41,7 @@ use eu4_harmony_core_native::{
 use std::ffi::CStr;
 const MIN_DIP: usize = 0x233df10;
 const LAND_BASE: usize = 0x9990;
-const EMPEROR: usize = 0x15e0;
+pub(super) const EMPEROR: usize = 0x15e0;
 const ROW: GameFunction<3> = GameFunction::at(0x1312710);
 const AFFECTED: GameFunction<3> = GameFunction::at(0x1314d10);
 static FAVOR_RULE: CheckedCall<0> = CheckedCall::direct(0x13147fb, "e8 10 09 66 ff", "affected allies use favors");

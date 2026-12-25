@@ -59,6 +59,25 @@ const SET_TEXT_POSITION: usize = 0x168;
 const MOVE_SCROLLBAR: eu4_harmony_core_native::points::GameFunction<2> = eu4_harmony_core_native::points::GameFunction::at(0x15545c0);
 use eu4_harmony_core_native::objects::gui::GuiTextRenderer;
 
+/// Moving a text renderer also moves the scrollbar to its new right edge.
+pub(in crate::drawing::panels) fn move_label(w: &WidgetPass, label: panels::widgets::Label, target: crate::input::GuiPos) -> Result<()> {
+    let m = w.m;
+    let renderer = m.ptr(label.0 + GuiTextBox::RENDERER)?;
+    if renderer != 0 {
+        let xy = target.xy();
+        w.set(renderer, SET_TEXT_POSITION, &[renderer, xy.as_ptr() as usize])?;
+        let bar = m.ptr(label.0 + GuiTextBox::SCROLLBAR)?;
+        if bar != 0 {
+            let pos = renderer + GuiTextRenderer::POS;
+            let right = m.i32(pos)?.saturating_add(m.i32(renderer + GuiTextRenderer::WIDTH)?);
+            let packed = right as u32 as usize | ((m.i32(pos + 4)? as u32 as usize) << 32);
+            MOVE_SCROLLBAR.call(m, [bar, packed])?;
+            w.check()?;
+        }
+    }
+    Ok(())
+}
+
 const UNIT_PICKER: usize = 0x660;
 const DOCTRINES: usize = 0x668;
 pub(super) fn points() -> Vec<Point> {
@@ -976,13 +995,8 @@ impl Pass<'_> {
             let renderer = m.ptr(title.0 + GuiTextBox::RENDERER)?;
             if renderer != 0 {
                 let pos = renderer + GuiTextRenderer::POS;
-                let target = packed(m.i32(pos)?, m.i32(pos + 4)?.saturating_sub(dy));
-                w.set(renderer, SET_TEXT_POSITION, &[renderer, &raw const target as usize])?;
-                let bar = m.ptr(title.0 + GuiTextBox::SCROLLBAR)?;
-                if bar != 0 {
-                    let right = m.i32(pos)?.saturating_add(m.i32(renderer + GuiTextRenderer::WIDTH)?);
-                    MOVE_SCROLLBAR.call(m, [bar, packed(right, m.i32(pos + 4)?)])?;
-                }
+                let target = crate::input::GuiPos::new(m.i32(pos)?, m.i32(pos + 4)?.saturating_sub(dy));
+                move_label(w, title, target)?;
             }
         }
         let doctrine = m.ptr(page + DOCTRINES)?;

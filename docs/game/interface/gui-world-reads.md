@@ -347,8 +347,10 @@ candidate it can search all owned provinces for the first one discovered
 by the viewer, even with a narrow text query. Name matching follows at
 `0xefc38f`. Further filters can consult the selected country's neighbor
 bits, hostility records, relations or the world's players. The separate
-relation list refresh clears country `+0x2884` and page `+0xde8` at
-`0xf01e09`. Hovering over an opinion column can [post a cache correction](../diplomacy/diplomacy.md)
+relation list refresh (`0xf01fb0`) clears country `+0x2884` and page `+0xde8` at
+`0xf01e09`, while the [rival picker](../diplomacy/diplomacy.md#rival-selection)
+at `0xf14f10` walks `country+0x698` and `country+0x2218..+0x2220` and calls
+`0x3d1c30` with both permissive flags set. Hovering over an opinion column can [post a cache correction](../diplomacy/diplomacy.md)
 through `0xef4560` and `0x383860`.
 
 ## Province and unit windows

@@ -8,7 +8,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{classes,functions::{REFORMS,NOMAD,HAS_MERITOCRACY,HAS_DEVOTION,REPUBLIC}},
+    campaign::{classes,functions::{AGE,REFORMS,NOMAD,HAS_MERITOCRACY,HAS_DEVOTION,REPUBLIC}},
     CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, RebelFactionType, SubjectEntry,
     Technology as NativeTechnology, War as NativeWar,
 };
@@ -58,7 +58,6 @@ const HORDE_UNITY: GameFunction<2> = GameFunction::at(0x362990);
 const MONARCH_LEGITIMACY: GameFunction<2> = GameFunction::at(0x362b70);
 /// A person's age in whole years, as the court view and the `heir_age`
 /// scope value work it out from their birth date and the world's: (person).
-const AGE: GameFunction<1> = GameFunction::at(0xa4e2d0);
 /// Every kind of legitimacy is whole at 100, in thousandths, as strengthening
 /// the government checks it.
 const WHOLE: usize = 100_000;

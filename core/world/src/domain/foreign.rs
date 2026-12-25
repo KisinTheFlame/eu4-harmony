@@ -11,6 +11,7 @@ mod relations;
 pub(in crate::domain) use relations::LEAGUE;
 pub mod subjects;
 pub mod trade;
+mod vassals;
 
 use crate::{commands::NativeCommand, country, economy::GameText, Ctx, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
@@ -35,7 +36,7 @@ pub enum Tab {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
     Empty,
-    Diplomacy { target: Target, tab: Tab, rivals: bool },
+    Diplomacy { target: Target, tab: Tab, rivals: Option<Target> },
     Trade,
     Subjects { selected: Option<Target> },
     SubjectProvinces { subject: Target, interaction: u32 },
@@ -55,7 +56,7 @@ pub enum Snapshot {
 }
 pub use commerce::{Node, Trade};
 pub(in crate::domain) use countries::tech_tip;
-pub use countries::{Action, Diplomacy, Opinion, OpinionValue};
+pub use countries::{Diplomacy, Opinion, OpinionValue, Outgoing};
 pub use dependencies::{Colony, Government, Interaction, Metric, Ongoing, Subject, Subjects};
 // The common tab strip asks these questions even while opening a single
 // country page. Keep both answers in the same publication as that page.
@@ -90,18 +91,23 @@ pub struct Command {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Order {
+    Rival { previous: Tag },
+    Feedback { index: usize, checked: bool },
     Written(GameText),
     Interaction(GameText),
-    Release { play_as: bool },
+    Release { colony: bool, play_as: bool },
     Diplomatic { token: u32, offer: bool, key: GameText },
 }
 impl Command {
     pub fn release(actor: Tag, subject: Tag, play_as: bool) -> Self {
-        Self { actor, subject: Some(subject), order: Order::Release { play_as } }
+        Self { actor, subject: Some(subject), order: Order::Release { colony: true, play_as } }
+    }
+    pub fn release_vassal(actor: Tag, subject: Tag, play_as: bool) -> Self {
+        Self { actor, subject: Some(subject), order: Order::Release { colony: false, play_as } }
     }
     pub fn play_as(&self) -> Option<Tag> {
         match self.order {
-            Order::Release { play_as: true } => self.subject,
+            Order::Release { play_as: true, .. } => self.subject,
             _ => None,
         }
     }
@@ -110,7 +116,7 @@ impl Command {
     }
     fn bytes(&self) -> usize {
         match &self.order {
-            Order::Release { .. } => 0,
+            Order::Rival { .. } | Order::Release { .. } | Order::Feedback { .. } => 0,
             Order::Written(s) | Order::Interaction(s) | Order::Diplomatic { key: s, .. } => len(s),
         }
     }
@@ -156,6 +162,7 @@ pub fn points() -> Vec<Point> {
     let mut points = trade::points();
     points.extend(merchants::points());
     points.extend(subjects::points());
+    points.extend(vassals::points());
     points.extend(diplomacy::points());
     points.extend(countries::points());
     points.extend(relations::points());
@@ -173,7 +180,7 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
     let ctx = Ctx { world: world.world, date: world.date, countries: world.countries, player, country: country(m, world, player)? };
     match *query {
         Query::Empty => Ok(Snapshot::Empty),
-        Query::Diplomacy { target, tab, rivals } => countries::read(m, &ctx, target.tag(), tab, rivals).map(Box::new).map(Snapshot::Diplomacy),
+        Query::Diplomacy { target, tab, rivals } => countries::read(m, &ctx, target.tag(), tab, rivals.map(Target::tag)).map(Box::new).map(Snapshot::Diplomacy),
         Query::Trade => commerce::read(m, &ctx).map(Box::new).map(Snapshot::Trade),
         Query::SubjectProvinces { subject, interaction } => {
             dependencies::read(m, &ctx, Some(subject.tag()), Some(interaction)).map(Box::new).map(Snapshot::Subjects)
@@ -182,20 +189,26 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
     }
 }
 
-pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
+pub fn build_command<'m>(m: &'m Memory, ctx: &World, session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     if actor != Some(command.actor) || ctx.player.acting() != actor {
         return None;
     }
     let source = country(m, ctx, command.actor).ok()?;
     if let Some(tag) = command.subject {
         let target = country(m, ctx, tag).ok()?;
-        if matches!(command.order, Order::Interaction(_) | Order::Release { .. }) && target.overlord(m).ok()? != command.actor {
+        if matches!(command.order, Order::Interaction(_) | Order::Release { colony: true, .. }) && target.overlord(m).ok()? != command.actor {
             return None;
         }
     }
+    let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
     match &command.order {
-        Order::Release { play_as } => {
-            let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
+        Order::Feedback { index, checked } => {
+            let written = countries::feedback_command(m, &view, command.subject?, *index, *checked).ok()??;
+            NativeCommand::from_written(m, &written).ok()
+        }
+        Order::Rival { previous } => countries::rivals::build(m, source, command.actor, command.subject?, *previous),
+        Order::Release { colony: false, play_as } => vassals::command(m, &view, command.subject?, session, *play_as),
+        Order::Release { colony: true, play_as } => {
             let tag = command.subject?;
             let target = country(m, ctx, tag).ok()?;
             let kind = eu4_harmony_core_native::objects::campaign::functions::SUBJECT_TYPE.call(m, [target.addr()]).ok()?;
@@ -210,7 +223,6 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         }
         Order::Interaction(s) | Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
         Order::Diplomatic { token, offer, key } => {
-            let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
             let written = countries::make(m, &view, command.subject?, *token, *offer, key).ok()??;
             NativeCommand::from_written(m, &written).ok()
         }
@@ -226,9 +238,12 @@ mod tests {
     const ENG: Tag = Tag(u64::from_le_bytes(*b"ENG\0\x02\0\0\0"));
 
     #[test]
-    fn only_the_confirmed_colony_can_become_the_player() {
+    fn only_the_confirmed_country_can_become_the_player() {
         assert_eq!(Command::release(FRA, ENG, false).play_as(), None);
         assert_eq!(Command::release(FRA, ENG, true).play_as(), Some(ENG));
+        assert_eq!(Command::release_vassal(FRA, ENG, false).play_as(), None);
+        assert_eq!(Command::release_vassal(FRA, ENG, true).play_as(), Some(ENG));
+        assert_ne!(Command::release(FRA, ENG, true), Command::release_vassal(FRA, ENG, true));
         assert_eq!(Command::subject(FRA, ENG, "subject".into()).unwrap().play_as(), None);
     }
 
@@ -239,7 +254,7 @@ mod tests {
             Query::Trade,
             Query::Subjects { selected: Some(Target::new(ENG)) },
             Query::SubjectProvinces { subject: Target::new(ENG), interaction: 21 },
-            Query::Diplomacy { target: Target::new(FRA), tab: Tab::Feedback, rivals: true },
+            Query::Diplomacy { target: Target::new(FRA), tab: Tab::Feedback, rivals: Some(Target::new(Tag::NONE)) },
         ] {
             assert_eq!(q.variable_bytes(), 0);
         }

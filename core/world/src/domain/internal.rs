@@ -21,7 +21,7 @@ pub use policies::points as policies_points;
 pub use stability::points as stability_points;
 pub mod aspects;
 mod conversion;
-mod council;
+pub(in crate::domain) mod council;
 pub mod decisions;
 pub mod denominations;
 pub mod faith;

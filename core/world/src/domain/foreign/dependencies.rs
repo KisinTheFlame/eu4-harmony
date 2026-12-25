@@ -31,7 +31,7 @@ const CLASS: usize = 0x1c3a650;
 const SIZE: usize = 0xa0;
 pub(in crate::domain) const CONQUEST_OF_PARADISE: usize = 0x233ff60;
 mod details;
-mod values;
+pub(super) mod values;
 pub use details::Government;
 use std::ffi::{CStr, CString};
 const FOCUS_ALLOWED: GameFunction<1> = GameFunction::at(0x975360);

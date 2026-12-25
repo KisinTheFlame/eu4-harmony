@@ -11,10 +11,10 @@ pub struct Tip {
     pub delayed: GameText,
 }
 impl Tip {
-    pub(super) fn size(&self) -> usize {
+    pub(in crate::domain) fn size(&self) -> usize {
         len(&self.main) + len(&self.delayed)
     }
-    pub(super) fn main(main: GameText) -> Self {
+    pub(in crate::domain) fn main(main: GameText) -> Self {
         Self { main, ..Self::default() }
     }
 }
@@ -23,6 +23,11 @@ impl Tip {
 struct Selector {
     methods: *const usize,
     name: usize,
+    frame: i32,
+}
+#[called_by_game]
+extern "C" fn frame(selector: &Selector) -> i32 {
+    selector.frame
 }
 #[called_by_game]
 extern "C" fn name(selector: &Selector) -> usize {
@@ -59,11 +64,20 @@ pub fn formatting(owner: usize, selector: usize) -> bool {
     owner != 0 && selector != 0 && INPUT.get() == (owner, selector)
 }
 
-pub(super) fn native(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr) -> GResult<Tip> {
-    let mut methods = [0usize; 21];
+/// Private selectors carry a name and frame and have no scripted GUI tree.
+pub fn private_selector(selector: usize) -> bool {
+    selector != 0 && INPUT.get().1 == selector
+}
+
+pub(in crate::domain) fn native(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr) -> GResult<Tip> {
+    native_frame(m, writer, owner, key, 1)
+}
+pub(super) fn native_frame(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr, value: i32) -> GResult<Tip> {
+    let mut methods = [0usize; 23];
+    methods[22] = frame as *const () as usize;
     methods[20] = name as *const () as usize;
     let (main, delayed) = game_string::with_string(m, key.to_bytes(), |at| {
-        let selector = Selector { methods: methods.as_ptr(), name: at };
+        let selector = Selector { methods: methods.as_ptr(), name: at, frame: value };
         let input = std::ptr::from_ref(&selector) as usize;
         hover::topbar::with_tooltip_aggregate(m, |out| {
             let prior = INPUT.replace((owner, input));
@@ -79,7 +93,7 @@ pub(super) fn native(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CS
 // objects such as `CPeaceTreaty` store self-pointers into their own buffer.
 // Boxing `words` keeps that address stable across moves while keeping strings
 // alive until both parts of the last tooltip have been copied.
-pub(super) struct Values<'a, const N: usize> {
+pub(in crate::domain) struct Values<'a, const N: usize> {
     m: &'a Memory,
     words: Box<[usize; N]>,
     strings: Vec<usize>,
@@ -112,7 +126,7 @@ impl<const N: usize> Drop for Values<'_, N> {
     }
 }
 
-pub(super) fn tip_bytes(tips: &[(&CStr, Tip)]) -> usize {
+pub(in crate::domain) fn tip_bytes(tips: &[(&CStr, Tip)]) -> usize {
     size_of_val(tips) + tips.iter().map(|(_, t)| t.size()).sum::<usize>()
 }
 pub(super) fn yellow(value: impl std::fmt::Display) -> GResult<GameText> {

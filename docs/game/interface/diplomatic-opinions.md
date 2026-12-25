@@ -55,8 +55,9 @@ Each direction reads a signed 16-bit value from the owning country's
 vector at `+0x2380` through `+0x2388`, indexed by the other tag, with
 zero past the end. Only changed values trigger text box writes at
 `0x152ae10`. The decimal digits come from `0x1706270`. Positive numbers
-start with bytes `a7 47 2b`, all others with `a7 52`. The game then
-refreshes the flag and action buttons, removes excess rows and sorts
+start with bytes `a7 47 2b`, all others with `a7 52`. Both strings end
+after the last digit, with no color reset. The game then refreshes
+the flag and action buttons, removes excess rows and sorts
 the list starting at list box `+0xe0`. Nodes here refer to the row's
 interface at `+0x38`.
 
@@ -80,7 +81,8 @@ Hover at `0xef4560` calls `0xe1acc0` for highlighting before testing
 which column was hit. Even the name gets this effect. The two opinion
 columns call `0x383860` in opposite directions. A fresh breakdown can
 [post a command to correct the cache](../diplomacy/diplomacy.md).
-These paths stay with native input processing.
+The inner opinion formatter builds the breakdown before the outer
+function decides whether to post that correction.
 
 ## Opening the page and changing countries
 
@@ -92,9 +94,11 @@ target. Closing (`0xf006e0`, `0xf00840`) leaves that target in place.
 Opening on a particular country through `0x821420` selects the requested
 tag after opening page 4.
 
-Selection writes the viewer at `+0x148`. It switches from actions to
-opinions for the viewer and from opinions to actions for another country.
-Changing countries refreshes rival and enemy shields. In map modes 5,
+Selection writes the viewer at `+0x148`. A target change switches from
+actions to opinions for the viewer and from opinions to actions for
+another country. Feedback stays selected in both directions. Changing
+countries closes the rival and vassal selectors and refreshes rival
+and enemy shields. In map modes 5,
 8 and 9, selection can also register the capital with the map manager.
 The layout update `0xf0dcb0` shows the opinion controls through
 `0xf00980`. Tab 2 can switch to the diplomacy feedback map (mode 51)
@@ -102,11 +106,9 @@ and another tab can switch back.
 
 ### Refreshing a closed page
 
-Harmony does not refresh a closed diplomacy page ahead of time: the
-[GUI projects the page](../../../core/render/src/drawing/panels.rs) from the
-publication when it opens, and the game's own refresh and selection run in the
-next normal frame. A native refresh of a closed page (`+0x48`, `+0x50`)
-does the following.
+The [GUI projects the page](../../../core/render/src/drawing/panels/foreign/diplomacy.rs)
+from the publication when it opens. A native refresh of a closed page
+(`+0x48`, `+0x50`) does the following.
 
 - `0xefd450` fills country details and refreshes the selected tab.
   Its map invalidation through `0x6ea0b0` only affects mode 51.

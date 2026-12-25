@@ -365,6 +365,9 @@ pub mod events {
 
 /// The country and tab selected in the diplomacy page.
 pub mod diplomacy_page {
+    pub const HOVER: usize = 0xf0eef0;
+    pub const VIEWER: usize = 0x148;
+    pub const ROOT: usize = 0xa0;
     pub const TARGET: usize = 0x138;
     pub const TAB: usize = 0x9b8;
 }

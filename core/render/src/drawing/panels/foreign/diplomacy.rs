@@ -1,15 +1,46 @@
-use super::{panels, Local, Paint, Row, Sort, State, Tab, QUERY};
+pub(super) mod actions;
+pub(super) mod header;
+pub(in crate::drawing::panels) mod rivals;
+mod status;
+mod vassals;
+
+use super::{panels, Binding, Local, Paint, Row, Sort, State, Tab, QUERY};
+use crate::input::GuiPos;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
-    objects::{gui::functions, GuiEditBox},
+    memory::Memory,
+    objects::{
+        gui::{functions, overlapping},
+        GuiEditBox, GuiElement,
+    },
+    points::Point,
 };
 use eu4_harmony_core_text::unicode::CountrySearchKey;
-use eu4_harmony_core_world::domain::{
-    foreign::{Diplomacy, Opinion},
-    RelationFlags,
-};
-use panels::widgets::FrameTarget;
+use eu4_harmony_core_world::domain::foreign::{Diplomacy, Opinion};
+use panels::widgets::{WidgetPass, ICON_SIZE, LABEL_POS};
+use std::ffi::{CStr, CString};
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0xefb14c, "4c 8b 81 d0 02 00 00", "Feedback bar dimensions").uses(&[ICON_SIZE]),
+        Point::keep(0xefb177, "4c 8b 88 88 02 00 00", "Feedback indicator position").uses(&[GuiElement::PLACE]),
+        Point::keep(0xefb1bc, "4c 8b 88 60 02 00 00", "Feedback value position").uses(&[LABEL_POS]),
+    ]
+}
+
+fn search(m: &Memory, root: usize) -> Result<Option<GuiEditBox>> {
+    Ok(GuiEditBox::from_addr(functions::FIND_EDIT_BOX.call(m, [root, c"sort_search_edit".as_ptr() as usize])?))
+}
+pub(super) fn clear_search(m: &Memory, root: usize) -> Result<()> {
+    if let Some(edit) = search(m, root)? {
+        let editor = edit.editor().addr();
+        let w = WidgetPass::new(m, &|| true);
+        game_string::with_string(m, b"", |s| w.set(editor, panels::provinces::SET_EDITOR_TEXT, &[editor, s]))?;
+        panels::provinces::DRAW_NAME.target().call(m, [edit.addr()])?;
+    }
+    Ok(())
+}
 
 fn opinions<'a>(input: &'a [Opinion], state: &State, query: &[u8]) -> Vec<&'a Opinion> {
     let mut rows: Vec<_> = input
@@ -35,85 +66,189 @@ fn opinions<'a>(input: &'a [Opinion], state: &State, query: &[u8]) -> Vec<&'a Op
     });
     rows
 }
+
+struct Positions {
+    indicator: GuiPos,
+    label: GuiPos,
+}
+fn positions(bar: GuiPos, width: i32, value: i32) -> Positions {
+    let [x, y] = bar.xy();
+    let dx = ((i64::from(width) - 20) * i64::from(value.clamp(0, 100)) / 100) as i32;
+    Positions { indicator: GuiPos::new(x - 12 + dx, y - 8), label: GuiPos::new(x - 5 + dx, y - 4) }
+}
+
 impl Paint<'_> {
     pub(super) fn diplomacy(&mut self, root: usize, tab: Tab, s: &Diplomacy) -> Result<()> {
-        self.button_tips(root, &s.buttons)?;
-        self.shield(root, c"countryshield", s.target, false)?;
-        self.label(root, c"label_nation", s.name.as_bytes())?;
-        for (name, tip) in [(c"countryshield", &s.shield), (c"show_opinions", &s.show_opinions)] {
-            if let Some(button) = self.widgets.button(root, name)? {
-                self.tip(button.0, tip);
-            }
-        }
-        if let Some(icon) = self.widgets.icon(root, c"government_rank")? {
-            self.widgets.frame(FrameTarget::Icon(icon), s.rank)?;
-        }
         let own = s.target == self.display.viewer;
-        self.label(root, c"score_value", s.score.as_bytes())?;
-        for (name, t) in [(c"num_relations_value", &s.slots), (c"improve_relation_value", &s.improve), (c"reputation_value", &s.reputation)] {
-            let at = self.label(root, name, t.as_bytes())?;
-            if at != 0 {
-                self.widgets.visible(at, own)?;
+        let may_release = s.vassals.as_ref().is_some_and(|v| v.enabled);
+        self.display.state.create_vassals &= may_release;
+        let creating = self.display.state.create_vassals;
+        let masked = creating || self.display.state.rivals || panels::dialogs::outgoing::modal_open(self.widgets.m, self.idler)?;
+        self.header(root, s)?;
+        for (key, show) in [(c"domesticpanel_bg_top", masked), (c"domesticpanel_bg_bottom", !masked), (c"topGold", !masked)] {
+            if let Some(icon) = self.widgets.icon(root, key)? {
+                self.widgets.scripted(icon.0, show)?;
             }
         }
-        self.label(root, c"label_ruler", s.ruler.as_bytes())?;
-        self.label(root, c"monarch_heir_name", s.heir.as_bytes())?;
-        for ((icon, label, level), tip) in
-            [(c"adm_icon", c"adm_value", &s.adm), (c"dip_icon", c"dip_value", &s.dip), (c"mil_icon", c"mil_value", &s.mil)].into_iter().zip(&s.tech_tips)
-        {
-            let at = self.label(root, label, level.as_bytes())?;
-            self.tip(at, tip);
-            if let Some(icon) = self.widgets.icon(root, icon)? {
-                self.tip(icon.0, tip);
+        if let Some(icon) = self.widgets.icon(root, c"sort_search")? {
+            self.widgets.visible(icon.0, tab == Tab::Opinions)?;
+        }
+        for (name, select) in [(c"show_diploactions", Tab::Actions), (c"show_opinions", Tab::Opinions), (c"show_diplofeedback", Tab::Feedback)] {
+            if let Some(button) = self.widgets.button(root, name)? {
+                self.widgets.visible(button.0, !masked)?;
+                self.widgets.button_frame(button, 1 + i32::from(tab == select))?;
+                let enable = select != Tab::Actions || !own;
+                if enable && !masked {
+                    self.bind(button, Binding::Local(Local::Tab(select)))?;
+                }
+                self.widgets.enabled(button, enable)?;
             }
         }
-        for (name, n) in [
-            (c"ideas_value", &s.ideas),
-            (c"ruler_adm_value", &s.ruler_adm),
-            (c"ruler_dip_value", &s.ruler_dip),
-            (c"ruler_mil_value", &s.ruler_mil),
-            (c"prestige_value", &s.prestige),
-            (c"stability_value", &s.stability),
-            (c"manpower_value", &s.manpower),
-            (c"corruption_value", &s.corruption),
-            (c"legitimacy_value", &s.legitimacy),
-            (c"provinces_value", &s.provinces),
+        for (name, show, enable, action) in [
+            (c"button_createvassals", own && tab != Tab::Feedback, (!own || may_release) && !creating, Local::Vassals(true)),
+            (c"button_view_player_country", !own, true, Local::Select(self.display.viewer)),
         ] {
-            self.label(root, name, n.as_bytes())?;
-        }
-        self.label(root, c"development_value", s.development.as_bytes())?;
-        for (name, value) in [(c"relation_value", &s.towards), (c"relation_value_2", &s.from)] {
-            let at = self.label(root, name, value.label.as_bytes())?;
-            self.tip(at, &value.tooltip);
-            if at != 0 {
-                self.widgets.visible(at, !own)?;
+            if let Some(button) = self.widgets.button(root, name)? {
+                self.widgets.visible(button.0, show && !masked)?;
+                if enable && show && !masked {
+                    self.bind(button, Binding::Local(action))?;
+                }
+                self.widgets.enabled(button, enable)?;
             }
         }
-        for (button, t) in [(c"show_diploactions", Tab::Actions), (c"show_opinions", Tab::Opinions), (c"show_diplofeedback", Tab::Feedback)] {
-            self.button(root, button, Local::Tab(t))?;
+
+        // Populate every container, including those behind another tab or a child window.
+        self.opinion_rows(root, tab, &s.opinions)?;
+        self.actions(root, s)?;
+        self.statuses(root, s)?;
+        self.rivals(root, s)?;
+        self.display.icons.retain(|at, _| self.boxes.contains(at));
+        self.vassals(root, s)?;
+        self.feedback(root, tab, masked, s)?;
+        for (name, show) in [
+            (b"diploaction_list".as_slice(), tab == Tab::Actions),
+            (b"diploopinion_list", tab == Tab::Opinions),
+            (b"diplomatic_listbox", true),
+            (b"provincelist", tab == Tab::Feedback && own && !s.interests.is_empty()),
+        ] {
+            self.list_visible(root, name, !masked && show)?;
         }
-        self.button(root, c"button_view_player_country", Local::Select(self.display.viewer))?;
+        for &(name, ref tip) in &s.tips {
+            let at = if let Some(b) = self.widgets.button(root, name)? {
+                b.0
+            } else if let Some(label) = self.widgets.label(root, name)? {
+                label.0
+            } else if let Some(icon) = self.widgets.icon(root, name)? {
+                icon.0
+            } else {
+                continue;
+            };
+            self.tip_full(at, &tip.main, &tip.delayed);
+        }
+        Ok(())
+    }
+
+    fn overlap(&mut self, window: usize, name: &[u8], template: &[u8], keys: impl Iterator<Item = Row>) -> Result<Vec<usize>> {
+        let name = CString::new(name).map_err(|e| e.to_string())?;
+        let at = self.widgets.overlapping_box(window, &name)?;
+        if at == 0 {
+            return Ok(Vec::new());
+        }
+        self.boxes.insert(at);
+        let tags = keys
+            .map(|r| match r {
+                Row::Country(t) | Row::RivalSlot(_, t) => t.0,
+                _ => unreachable!(),
+            })
+            .collect();
+        let windows = self.display.icons.entry(at).or_default().update(&self.widgets, at, template, tags)?;
+        self.widgets.set(at, overlapping::FORMAT, &[at])?;
+        Ok(windows)
+    }
+    fn opinion_rows(&mut self, root: usize, tab: Tab, input: &[Opinion]) -> Result<()> {
         let table = tab == Tab::Opinions;
+        for (name, action) in [
+            (c"sort_name", Local::Sort(Sort::Name)),
+            (c"sort_opinion", Local::Sort(Sort::Opinion)),
+            (c"sort_opinion_1", Local::Filter(0)),
+            (c"sort_opinion_2", Local::Filter(1)),
+            (c"sort_opinion_3", Local::Filter(2)),
+            (c"sort_opinion_4", Local::Filter(3)),
+            (c"sort_opinion_5", Local::Filter(4)),
+        ] {
+            if let Some(button) = self.widgets.button(root, name)? {
+                self.widgets.visible(button.0, table)?;
+                self.widgets.button_frame(button, 0)?;
+                self.bind(button, Binding::Local(action))?;
+            }
+        }
+        let m = self.widgets.m;
+        let mut query = Vec::new();
+        if let Some(edit) = search(m, root)? {
+            self.widgets.visible(edit.addr(), table)?;
+            if edit.editor().text().len(m)? != 0 {
+                query = game_string::read(m, self.display.owner + QUERY)?;
+            }
+        }
+        let rows = opinions(input, &self.display.state, &query);
+        let template: &[u8] = if panels::development::rows::template(&self.widgets, b"diploopinionentry")? != 0 {
+            b"diploopinionentry"
+        } else {
+            // The baseline defines the opinion controls in countryactionentry.
+            b"countryactionentry"
+        };
+        let windows = self.rows(root, b"diploopinion_list", template, rows.iter().map(|c| Row::Country(c.tag)))?;
+        for (window, c) in windows.into_iter().zip(rows) {
+            let at = self.label(window, c"country_name", c.name.as_bytes())?;
+            self.tip(at, &c.name);
+            for (name, value) in [(c"country_opinion", &c.towards), (c"country_opinion_2", &c.from)] {
+                let at = self.label(window, name, value.label.as_bytes())?;
+                self.tip(at, &value.tooltip);
+            }
+            if let Some(button) = self.widgets.button(window, c"country_flag")? {
+                self.widgets.row_country_shield(self.idler, window, button, c.tag, true)?;
+                self.bind(button, Binding::Local(Local::Select(c.tag)))?;
+            }
+            self.button(window, c"button_diploaction", Local::Select(c.tag))?;
+        }
+        Ok(())
+    }
+
+    fn feedback(&mut self, root: usize, tab: Tab, masked: bool, s: &Diplomacy) -> Result<()> {
+        let active = tab == Tab::Feedback;
+        let visible = active && !masked;
+        let own = s.target == self.display.viewer;
+        let foreign = visible && !own;
         for (i, name) in
             [c"manual_manage_checkbox", c"friendly_checkbox", c"hostile_checkbox", c"threat_checkbox", c"neutral_checkbox", c"join_offensive_wars_checkbox"]
                 .into_iter()
                 .enumerate()
         {
-            if let Some(button) = self.widgets.button(root, name)? {
-                let option = s.feedback.get(i);
-                self.widgets.visible(button.0, option.is_some())?;
-                if let Some(f) = option {
-                    self.widgets.button_frame(button, if f.checked { 2 } else { 1 })?;
-                    self.order(button, &f.choice)?;
+            if let Some(b) = self.widgets.button(root, name)? {
+                self.widgets.visible(b.0, foreign)?;
+                if i == 5 && (!active || own) {
+                    continue;
+                }
+                if let Some(f) = s.feedback.get(i) {
+                    self.widgets.button_frame(b, 1 + i32::from(f.checked))?;
+                    if let Some(cmd) = &f.command {
+                        self.bind(b, Binding::Order(cmd.clone()))?;
+                    } else {
+                        self.widgets.enabled(b, false)?;
+                    }
+                } else {
+                    self.widgets.button_frame(b, 1)?;
+                    self.widgets.enabled(b, i == 0)?;
                 }
             }
         }
-        for label in [c"manual_manage_label", c"neutral_label", c"friendly_label", c"hostile_label", c"threat_label", c"trust_label", c"favors_label"] {
-            if let Some(field) = self.widgets.label(root, label)? {
-                self.widgets.visible(field.0, !s.feedback.is_empty())?;
+        for key in [c"manual_manage_label", c"neutral_label", c"friendly_label", c"hostile_label", c"threat_label", c"trust_label", c"favors_label"] {
+            if let Some(t) = self.widgets.label(root, key)? {
+                self.widgets.scripted(t.0, foreign)?;
             }
         }
-        for name in [
+        for key in [
+            c"feedback_bg",
             c"neutral_icon",
             c"friendly_icon",
             c"hostile_icon",
@@ -125,173 +260,53 @@ impl Paint<'_> {
             c"diplomacy_favors_progress_frame",
             c"diplomacy_favors_progress_indicator",
         ] {
-            if let Some(icon) = self.widgets.icon(root, name)? {
-                self.widgets.visible(icon.0, !s.feedback.is_empty())?;
+            if let Some(icon) = self.widgets.icon(root, key)? {
+                self.widgets.visible(icon.0, foreign)?;
             }
         }
-        let interests = own && tab == Tab::Feedback;
-        for (name, show) in [(c"provincelist_label", interests), (c"provincelist_desc", interests && s.interests.is_empty())] {
-            if let Some(label) = self.widgets.label(root, name)? {
-                self.widgets.visible(label.0, show)?;
-            }
-        }
-        if interests {
-            let windows = self.rows(root, b"provincelist", b"province_overview_entry", s.interests.iter().map(|p| Row::Province(p.id)))?;
-            for (w, p) in windows.into_iter().zip(&s.interests) {
-                self.label(w, c"info_text", p.name.as_bytes())?;
-                self.disable(w, &[c"prov_button"])?;
-            }
-        }
-        for (name, show) in
-            [(b"diploopinion_list".as_slice(), table), (b"diploaction_list", tab == Tab::Actions), (b"provincelist", interests && !s.interests.is_empty())]
-        {
-            self.list_visible(root, name, show)?;
-        }
-        for (name, action) in [
-            (c"sort_name", Local::Sort(Sort::Name)),
-            (c"sort_opinion", Local::Sort(Sort::Opinion)),
-            (c"sort_opinion_1", Local::Filter(0)),
-            (c"sort_opinion_2", Local::Filter(1)),
-            (c"sort_opinion_3", Local::Filter(2)),
-            (c"sort_opinion_4", Local::Filter(3)),
-            (c"sort_opinion_5", Local::Filter(4)),
+        for (bar, indicator, label, value) in [
+            (c"diplomacy_trust_progress_bar", c"diplomacy_trust_progress_indicator", c"trust_value", s.trust),
+            (c"diplomacy_favors_progress_bar", c"diplomacy_favors_progress_indicator", c"favors_value", s.favors),
         ] {
-            if let Some(b) = self.widgets.button(root, name)? {
-                self.widgets.visible(b.0, table)?;
-                if table {
-                    self.bind(b, super::Binding::Local(action))?;
-                }
+            if let Some(t) = self.widgets.label(root, label)? {
+                self.widgets.scripted(t.0, foreign)?;
+            }
+            if active {
+                self.gauge(root, bar, indicator, label, value, if own { 50 } else { value })?;
             }
         }
-        for (name, value) in [(c"trust_value", &s.trust), (c"favors_value", &s.favors)] {
-            let at = self.label(root, name, value.as_bytes())?;
-            if at != 0 {
-                self.widgets.visible(at, !s.feedback.is_empty())?
+        for (key, show) in [(c"provincelist_label", true), (c"provincelist_desc", s.interests.is_empty())] {
+            if let Some(t) = self.widgets.label(root, key)? {
+                self.widgets.scripted(t.0, visible && own && show)?;
             }
         }
-        let m = self.widgets.m;
-        let edit = GuiEditBox::from_addr(functions::FIND_EDIT_BOX.call(m, [root, c"sort_search_edit".as_ptr() as usize])?);
-        if let Some(edit) = edit {
-            self.widgets.visible(edit.addr(), table)?;
-        }
-        if table {
-            // The native edit handler has already normalized the query before
-            // the direct list refresh. An empty edit always clears the mask.
-            let query = if let Some(edit) = edit {
-                if edit.editor().text().len(m)? == 0 {
-                    Vec::new()
-                } else {
-                    game_string::read(m, self.display.owner + QUERY)?
-                }
-            } else {
-                Vec::new()
-            };
-            let rows = opinions(&s.opinions, &self.display.state, &query);
-            self.country_rows(root, b"diploopinion_list", &rows, None)?;
-        } else if tab == Tab::Actions {
-            self.actions(root, s)?;
-        }
-        self.list_visible(root, b"diplomatic_listbox", true)?;
-        let related: Vec<_> = s.opinions.iter().filter(|o| !o.relationships.as_bytes().is_empty()).collect();
-        self.country_rows(root, b"diplomatic_listbox", &related, own.then_some(&s.rivals_label))?;
-        self.rivals(root, s)
-    }
-    fn country_rows(&mut self, root: usize, list: &[u8], rows: &[&Opinion], picker: Option<&super::GameText>) -> Result<()> {
-        let keys = picker.map(|_| Row::RivalPicker).into_iter().chain(rows.iter().map(|c| Row::Country(c.tag)));
-        let mut windows = self.rows(root, list, b"countryactionentry", keys)?.into_iter();
-        if let (Some(title), Some(w)) = (picker, picker.and_then(|_| windows.next())) {
-            self.label(w, c"country_name", title.as_bytes())?;
-            self.label(w, c"country_opinion", [])?;
-            self.label(w, c"country_opinion_2", [])?;
-            self.shield(w, c"country_flag", self.display.viewer, false)?;
-            self.button(w, c"country_flag", Local::Rivals(true))?;
-            self.button(w, c"button_diploaction", Local::Rivals(true))?;
-        }
-        for (w, c) in windows.zip(rows) {
-            let name = self.label(w, c"country_name", c.name.as_bytes())?;
-            if !c.relationships.as_bytes().is_empty() {
-                self.tip(name, &c.relationships);
-                for key in [c"country_flag", c"button_diploaction"] {
-                    if let Some(b) = self.widgets.button(w, key)? {
-                        self.tip(b.0, &c.relationships);
-                    }
-                }
-            }
-            for (name, value) in [(c"country_opinion", &c.towards), (c"country_opinion_2", &c.from)] {
-                let at = self.label(w, name, value.label.as_bytes())?;
-                self.tip(at, &value.tooltip);
-            }
-            self.shield(w, c"country_flag", c.tag, true)?;
-            self.button(w, c"button_diploaction", Local::Select(c.tag))?;
-        }
-        Ok(())
-    }
-    fn actions(&mut self, root: usize, s: &Diplomacy) -> Result<()> {
-        let mut groups = Vec::new();
-        for a in &s.actions {
-            if !groups.contains(&a.category) {
-                groups.push(a.category);
-            }
-        }
-        let mut rows = Vec::new();
-        for group in groups {
-            rows.push(Row::Category(group));
-            if !self.display.state.collapsed.contains(&group) {
-                rows.extend(s.actions.iter().enumerate().filter(|(_, a)| a.category == group).map(|(i, _)| Row::Action(i)));
-            }
-        }
-        let windows = self.rows(root, b"diploaction_list", b"diploactionentry", rows.iter().copied())?;
-        for (w, row) in windows.into_iter().zip(rows) {
-            let Some(b) = self.widgets.button(w, c"button_diploaction")? else { continue };
-            let ai = self.widgets.icon(w, c"ai_accept")?;
-            if let Some(icon) = ai {
-                self.widgets.visible(icon.0, false)?;
-            }
-            match row {
-                Row::Category(group) => {
-                    let a = s.actions.iter().find(|a| a.category == group).ok_or("missing action category")?;
-                    self.caption(b, &a.group)?;
-                    self.bind(b, super::Binding::Local(Local::Category(group)))?;
-                }
-                Row::Action(index) => {
-                    let a = &s.actions[index];
-                    self.caption(b, &a.name)?;
-                    self.order(b, &a.choice)?;
-                    if let (Some(icon), Some(score)) = (ai, a.score) {
-                        self.widgets.visible(icon.0, true)?;
-                        self.widgets.frame(FrameTarget::Icon(icon), if score > 0 { 1 } else { 2 })?;
-                        self.tip(icon.0, &a.reasons);
-                    }
-                }
-                _ => unreachable!(),
+        let rows = self.rows(root, b"provincelist", b"province_overview_entry", s.interests.iter().map(|p| Row::Province(p.id)))?;
+        for (row, p) in rows.into_iter().zip(&s.interests) {
+            self.label(row, c"info_text", p.name.as_bytes())?;
+            if let Some(b) = self.widgets.button(row, c"prov_button")? {
+                let id = panels::ProvinceId::new(p.id).ok_or("invalid interest province")?;
+                self.bind(b, Binding::Province(id))?;
             }
         }
         Ok(())
     }
-    fn rivals(&mut self, root: usize, s: &Diplomacy) -> Result<()> {
-        let own = s.target == self.display.viewer;
-        if own {
-            self.button(root, c"add_rival", Local::Rivals(true))?;
+    fn gauge(&self, root: usize, bar: &CStr, indicator: &CStr, label: &CStr, text_value: i32, bar_percent: i32) -> Result<()> {
+        let label = self.widgets.label(root, label)?;
+        if let Some(t) = label {
+            self.widgets.text(t, text_value.to_string().as_bytes())?;
         }
-        let window = self.widgets.subwindow(root, b"select_rivals_window")?;
-        let open = own && self.display.state.rivals;
-        self.widgets.window(window, open)?;
-        if !open || window == 0 {
-            return Ok(());
+        let Some(bar) = self.widgets.icon(root, bar)? else { return Ok(()) };
+        let mut origin = [0i32; 2];
+        let mut size = [0i32; 2];
+        self.widgets.call(bar.0, GuiElement::PLACED, &[bar.0, origin.as_mut_ptr() as usize])?;
+        self.widgets.call(bar.0, ICON_SIZE, &[bar.0, size.as_mut_ptr() as usize])?;
+        let pos = positions(GuiPos::from_raw(origin), size[0], bar_percent);
+        if let Some(i) = self.widgets.icon(root, indicator)? {
+            let [x, y] = pos.indicator.xy();
+            self.widgets.set(i.0, GuiElement::PLACE, &[i.0, x as u32 as usize | ((y as u32 as usize) << 32)])?;
         }
-        self.button(window, c"back", Local::Rivals(false))?;
-        let candidates: Vec<_> = s.opinions.iter().filter(|o| o.rival.is_some()).collect();
-        let windows = self.rows(window, b"list", b"possible_rival_entry", candidates.iter().map(|o| Row::Country(o.tag)))?;
-        for (w, o) in windows.into_iter().zip(candidates) {
-            self.shield(w, c"flag", o.tag, true)?;
-            self.label(w, c"name", o.name.as_bytes())?;
-            self.label(w, c"opinion", o.towards.label.as_bytes())?;
-            if let Some(i) = self.widgets.icon(w, c"is_our_rival")? {
-                self.widgets.visible(i.0, o.flags.bits() & RelationFlags::RIVAL != 0)?;
-            }
-            if let Some(choice) = &o.rival {
-                self.choice(w, c"button_action", choice)?;
-            }
+        if let Some(t) = label {
+            self.widgets.set(t.0, LABEL_POS, &[t.0, std::ptr::from_ref(&pos.label) as usize])?;
         }
         Ok(())
     }
@@ -302,6 +317,20 @@ mod tests {
     use super::*;
     use crate::drawing::panels::{GameText, Tag};
     #[test]
+    fn progress_follows_the_effective_bar() {
+        let trust = GuiPos::new(409, 354);
+        let own = positions(trust, 94, 50);
+        assert_eq!(own.indicator.xy(), [434, 346]);
+        assert_eq!(own.label.xy(), [441, 350]);
+        let foreign = positions(trust, 93, 40);
+        assert_eq!(foreign.indicator.xy(), [426, 346]);
+        assert_eq!(foreign.label.xy(), [433, 350]);
+        let favors = positions(GuiPos::new(409, 384), 94, 50);
+        assert_eq!(favors.indicator.xy(), [434, 376]);
+        assert_eq!(favors.label.xy(), [441, 380]);
+        assert_eq!(positions(trust, 120, 130).label.xy(), [504, 350]);
+    }
+    #[test]
     fn opinions_intersect_search_with_each_filter_and_keep_ties_stable() {
         let value = |score| eu4_harmony_core_world::domain::foreign::OpinionValue { score, label: GameText::empty(), tooltip: GameText::empty() };
         let row = |n, name, score| Opinion {
@@ -309,13 +338,10 @@ mod tests {
             name: GameText::from_bytes(name).unwrap(),
             towards: value(score),
             from: value(0),
-            flags: RelationFlags::default(),
-            relationships: GameText::empty(),
             neighbor: n == 1,
             human: n == 2,
             hostile: n == 3,
             access: n < 3,
-            rival: None,
         };
         let rows = [row(1, "France", 55), row(2, "England", -2), row(3, "Austria", 55)];
         let ids = |filter, sort, reverse, query: &[u8]| {

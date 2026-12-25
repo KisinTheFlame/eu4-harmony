@@ -1,5 +1,6 @@
 //! Project the selected page from a single pinned publication.
 mod controls;
+pub(super) use controls::move_label;
 mod grid;
 mod hooks;
 mod rites;

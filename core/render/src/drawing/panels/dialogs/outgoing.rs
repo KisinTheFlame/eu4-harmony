@@ -15,6 +15,9 @@ use panels::{
 };
 
 mod choices;
+pub(in crate::drawing) mod declare;
+mod panel;
+pub(in crate::drawing) use panel::{modal_open, open};
 
 use eu4_harmony_core_world::domain::ProvinceId;
 const DECREASE: usize = 0xeebd51;
@@ -23,12 +26,16 @@ const SEND: usize = 0xedfa40;
 const CALL: usize = 0xeebc10;
 
 pub(super) fn is_managed_dialog(m: &Memory, dialog: GuiDialog) -> bool {
-    dialog
-        .vslot(m, GuiDialog::ACCEPT)
-        .is_ok_and(|a| claims::accepts(m, a) || a == m.at(CALL) || a == m.at(SEND) || choices::special(m, a) || countries::war_choice(m, a))
+    matches!(panel::identity(m, dialog), Ok(Some(_)))
+        || dialog
+            .vslot(m, GuiDialog::ACCEPT)
+            .is_ok_and(|a| claims::accepts(m, a) || a == m.at(CALL) || a == m.at(SEND) || choices::special(m, a) || countries::war_choice(m, a))
 }
 
 fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Action>> {
+    if let Some(action) = panel::identity(m, dialog)? {
+        return Ok(action);
+    }
     let accept = dialog.vslot(m, GuiDialog::ACCEPT)?;
     if claims::accepts(m, accept) {
         let Some(view) = DiplomacyDialog::from_addr(dialog.addr()) else { return Ok(None) };
@@ -160,6 +167,7 @@ replace_hook! {SUPPORT_OPEN(ctx)=>{
 pub(super) fn points() -> Vec<Point> {
     let mut points = choices::points();
     points.extend(claims::points());
+    points.extend(declare::points());
     points.extend(countries::points());
     points.extend([
         Point::replace_hook(0xeeddc0, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "project the recipient factions", &FACTIONS),
@@ -219,6 +227,7 @@ thread_local! {static PAGES:RefCell<Pages>=const{RefCell::new(BTreeMap::new())};
 static DEMAND: PageDemands<HostWindowId> = PageDemands::new();
 
 pub(super) fn reset() {
+    panel::reset();
     for host in PAGES.take().into_keys() {
         tooltips::retire_host(host);
     }
@@ -377,7 +386,7 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
     }
     page.allowed = verdict.is_some_and(|v| v.allowed);
     for (name, tag) in [(c"LeftShield", page.draft.sender()), (c"RightShield", eu4_harmony_core_world::Tag(page.draft.to))] {
-        if let Some(button) = pass.button(host.addr(), name)? {
+        if let Some(button) = pass.button_or_shield(host.addr(), name)? {
             pass.country_shield(idler, button, tag, true)?;
         }
     }
@@ -559,7 +568,10 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     let root = lease.root();
     let mut old = PAGES.take();
     let mut next = Pages::new();
-    for dialog in super::open_popup_dialogs(m, idler)? {
+    let dialogs = super::open_popup_dialogs(m, idler)?;
+    panel::retain(m, &dialogs, root)?;
+    declare::project(m, idler, lease, valid)?;
+    for dialog in dialogs {
         if dialog.done(m)? {
             continue;
         }

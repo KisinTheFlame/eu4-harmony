@@ -31,7 +31,7 @@ use eu4_harmony_core_native::objects::{
         functions::{COUNTRY_ARMY_STRENGTH as CALC_STRENGTH_93C790, STATIC_LOGGER_INIT},
         globals::{RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
     },
-    CountryManager, World,
+    Country, CountryCachedData, CountryManager, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -70,9 +70,9 @@ use eu4_harmony_core_native::objects::campaign::globals::OPINION_MODIFIERS_GLOBA
 
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 
-const COUNTRY_STRATEGY: usize = 0x3d8;
+const COUNTRY_STRATEGY: usize = Country::STRATEGY;
 const COUNTRY_STRATEGY_DIRTY: usize = 0x2889;
-const COUNTRY_CACHED_STRENGTH: usize = 0x96c0;
+const COUNTRY_CACHED_STRENGTH: usize = Country::MODIFIERS + CountryCachedData::ARMY_STRENGTH;
 const REBEL_KIND: u8 = 7;
 
 const STRATEGY_TAG_IDX: usize = 0x20;
@@ -471,7 +471,7 @@ unsafe fn run_call2_batch(world_ptr: usize) {
         return;
     }
 
-    // Ensure cached country strength (`+0x96c0`) is populated for every
+    // Ensure cached country strength is populated for every
     // living country before worker threads enter `0x189e70` / `0x18b370`.
     let calc_strength = CALC_STRENGTH_FN.get();
     for &c_opt in all_countries {

@@ -7,6 +7,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 
+pub mod declare;
 pub mod finder;
 pub mod formatting;
 pub mod loans;
@@ -29,6 +30,7 @@ pub enum Query {
     Loans(Box<[LoanKey]>),
     GoTo(goto::Request),
     Action(outgoing::Action),
+    Declare(declare::DeclareWarDraft),
     Wars,
     Find { input: GameText, exact: bool },
     Offers(Box<[Check]>),
@@ -45,6 +47,7 @@ impl Query {
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) | Self::Action(_) => 0,
+            Self::Declare(draft) => draft.variable_bytes(),
             Self::Find { input, .. } => len(input),
             Self::Offers(keys) => size_of_val(keys.as_ref()),
             Self::Wars | Self::War { .. } | Self::Suggest { .. } => 0,
@@ -60,6 +63,8 @@ pub enum Snapshot {
     Loans(Box<[LoanState]>),
     GoTo(goto::Navigation),
     Action(outgoing::Verdict),
+    Declare(Box<declare::Evaluation>),
+    DeclarationExpired,
     Wars(Box<[war::Shield]>),
     Find(finder::Results),
     Offers(Box<[Offer]>),
@@ -75,8 +80,9 @@ impl Snapshot {
         match self {
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
-            Self::GoTo(_) => 0,
+            Self::GoTo(_) | Self::DeclarationExpired => 0,
             Self::Action(value) => value.variable_bytes(),
+            Self::Declare(value) => size_of::<declare::Evaluation>() + value.variable_bytes(),
             Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.progress) + row.tip.size() + row.enthusiasm.size()).sum::<usize>(),
             Self::Find(value) => value.variable_bytes(),
             Self::Offers(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.sender)).sum::<usize>(),
@@ -108,12 +114,13 @@ pub enum Command {
     StopImproving { target: Tag },
     RenameUnit(rename::UnitChange),
     Confirm(outgoing::Action, Option<GameText>),
+    Declare(Box<(declare::DeclareWarDraft, Option<crate::domain::ConfirmPrompt>)>),
     RenameSubunit(rename::Subunit),
     Rename(rename::Rename),
     Name(names::Rename),
     SuccessionWar { key: SuccessionWarKey, accept: bool },
     Answer { offer: OfferId, accept: bool, automatic: bool },
-    Send(peace::Draft),
+    Send(Box<peace::Draft>),
     AssumeWarLeadership { enemy: Tag },
 }
 
@@ -126,6 +133,7 @@ pub fn points() -> Vec<Point> {
     points.push(hover::RANK_TEXT.point());
     points.extend(hover::points());
     points.extend(outgoing::points());
+    points.extend(declare::points());
     points.extend(rename::points());
     points.extend(names::points());
     points.extend(peace::points());
@@ -138,6 +146,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         Query::Loans(keys) => loans::read(m, ctx, keys).map(Snapshot::Loans),
         Query::GoTo(request) => goto::read(m, ctx, *request).map(Snapshot::GoTo),
         Query::Action(key) => outgoing::evaluate(m, ctx, *key),
+        Query::Declare(draft) => declare::evaluate(m, ctx, draft),
         Query::Wars => war::shields(m, ctx),
         Query::Find { input, exact } => finder::search(m, ctx, input, *exact),
         Query::SuccessionWars(keys) => succession::read(m, ctx, keys),
@@ -158,6 +167,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         Command::StopImproving { target } => goto::stop(m, ctx, actor, *target),
         Command::RenameUnit(change) => change.build(m, ctx, actor),
         Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),
+        Command::Declare(boxed) => declare::send(m, ctx, actor, &boxed.0, boxed.1.as_ref()),
         Command::Rename(change) => change.build(m, ctx, actor),
         Command::Name(change) => change.build(m, ctx, actor),
         Command::RenameSubunit(change) => change.build(m, ctx, actor),

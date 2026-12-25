@@ -24,6 +24,32 @@ pub mod globals {
 pub mod functions {
     use crate::points::GameFunction;
 
+    /// The constructor of a declaration of war: (action, from, to, flag, date,
+    /// war goal), the war goal copied; the flag 0 as the diplomacy panel's.
+    pub const DECLARE_WAR_NEW: GameFunction<6> = GameFunction::at(0x500480);
+    /// The war goals the game offers a country against another: (from, to,
+    /// list, filter), into a `classes::WAR_GOALS` list; the filter an empty
+    /// `std::function`.
+    pub const WAR_GOAL_LIST: GameFunction<4> = GameFunction::at(0xd9eb40);
+    /// The list's destructor, its vtable's first method: (list, flags), which
+    /// destroys the war goals.
+    pub const WAR_GOAL_LIST_DESTROY: GameFunction<2> = GameFunction::at(0x114b80);
+    /// What the declare war window gathers about a declaration of war: (action,
+    /// out `WarSides`, 1 as the window passes it).
+    pub const GATHER: GameFunction<3> = GameFunction::at(0x503e70);
+    /// Frees a `std::vector` of `WarSide` items: (vector).
+    pub const SIDES_FREE: GameFunction<1> = GameFunction::at(0x124150);
+    /// The declare war window's check whether the player may call the country
+    /// of one of its entries (`WarEntry`): (entry, action, whether the
+    /// country is not among those promised land, reasons), the reasons a
+    /// `std::string` or null. Its call box asks it before it calls an ally.
+    pub const MAY_CALL: GameFunction<4> = GameFunction::at(0xee03f0);
+    /// A full `std::vector` of tags growing to take one more, as the call box
+    /// grows the allies called: (vector, where, the tag's address).
+    pub const TAGS_GROW: GameFunction<3> = GameFunction::at(0xdfde0);
+    /// Stability cost and optional explanation for a declaration.
+    pub const STABILITY_HIT_CHECK: GameFunction<5> = GameFunction::at(0x507200);
+
     /// Whether the AI would accept a diplomatic action (`CDiplomaticAction` vtable `+0xb8`).
     pub const ACCEPTS: GameFunction<2> = GameFunction::at(0x4ea1e0);
 }
@@ -150,12 +176,16 @@ impl DiplomaticAction {
 native_object! {
     /// A declaration of war action (`CDeclareWarAction`, subclass of [`DiplomaticAction`]).
     pub struct DeclareWarAction (size = 0x98) {
+        /// Call colonial allies only.
+        mut colonial: bool @ 0x42,
         /// Owned war goal pointer (`WarGoal*`).
         war_goal: Option<WarGoal> @ 0x48,
         /// Allies called (`attacker` in a save, `std::vector<Tag>`).
         sub called: ValVec<Tag> @ 0x50,
         /// Allies promised land (`promised_land`, `std::vector<Tag>`).
         sub promised_land: ValVec<Tag> @ 0x68,
+        /// Additional co-belligerents.
+        sub co_belligerents: ValVec<Tag> @ 0x80,
     }
 }
 
@@ -438,6 +468,13 @@ native_object! {
 pub fn points() -> Vec<Point> {
     use super::{campaign::globals::WORLD, DiplomacyDialog, GuiDialog, GuiListBox, GuiWindow, InGameIdler, World};
     vec![
+        Point::keep(functions::DECLARE_WAR_NEW, "48 89 5c 24 10 48 89 4c 24 08 57 48 83 ec 20 48 8b d9", "declaration of war constructor"),
+        Point::keep(functions::GATHER, "44 88 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "countries gathered"),
+        Point::keep(functions::SIDES_FREE, "40 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9 74 54", "countries gathered freed"),
+        Point::keep(functions::MAY_CALL, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "ally check"),
+        Point::keep(functions::TAGS_GROW, "48 89 5c 24 18 56 57 41 56 48 83 ec 20 48 8b 41 08 48 8b da 48 8b 11", "tags grown"),
+        Point::keep(functions::WAR_GOAL_LIST, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 50", "war goals offered"),
+        Point::keep(functions::WAR_GOAL_LIST_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8 bc 14 00 00", "war goal list destructor"),
         // The declaration of war's constructor: the fields of every action,
         // and its class.
         Point::keep(
@@ -471,6 +508,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x5130d4usize, "48 8d 05 45 d6 76 01 49 89 00", "alliance").uses(&[classes::ALLIANCE]),
         // The destructors free this much.
         Point::keep(0x129468usize, "ba 40 00 00 00", "alliance size").uses(&[DiplomaticAction::ALLIANCE_SIZE]),
+        Point::keep(0xee3420usize, "4d 8d 93 80 00 00 00", "additional co-belligerents").uses(&[DeclareWarAction::CO_BELLIGERENTS]),
+        Point::keep(0xee45bausize, "88 43 42", "colonial war selection").uses(&[DeclareWarAction::COLONIAL]),
         Point::keep(0x500539usize, "ba 98 00 00 00", "declaration of war size").uses(&[DeclareWarAction::SIZE]),
         Point::keep(0x598b87usize, "ba 10 02 00 00", "peace offer size").uses(&[PeaceAction::SIZE]),
         // Making the command: its class and the action it carries.

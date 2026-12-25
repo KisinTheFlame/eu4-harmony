@@ -129,6 +129,7 @@ pub use types::*;
 enum PanelTarget {
     Building(PressStamp),
     Province(provinces::RightPress),
+    Rival(foreign::diplomacy::rivals::RightPress),
     Peace(dialogs::peace::RightPress),
     WarStrip(dialogs::war::strip::RightPress),
     Row(outliner::Held),
@@ -157,6 +158,8 @@ impl PanelPress {
             PanelTarget::WarStrip(held)
         } else if let Some(held) = provinces::right_press(button, right) {
             PanelTarget::Province(held)
+        } else if let Some(held) = foreign::diplomacy::rivals::right_press(button, right) {
+            PanelTarget::Rival(held)
         } else if let Some(row) = outliner::capture(button.addr(), right) {
             PanelTarget::Row(row)
         } else {
@@ -184,6 +187,7 @@ impl PanelPress {
             PanelTarget::WarStrip(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Peace(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Province(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Rival(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Row(held) => outliner::release_held(m, self.button.addr(), self.right, held),
             PanelTarget::Banner(stamp) => super::alerts::gui_release(m, idler.addr(), self.button.addr(), self.right, stamp)?,
         }
@@ -197,7 +201,7 @@ const END: usize = 0x1118;
 const COMMON: usize = 0x16f0;
 pub(super) const TOP: usize = 0x12d8;
 const TOP_WINDOW: usize = 0x658;
-pub(super) const ROOT: usize = 0xa0;
+pub(super) use eu4_harmony_core_native::objects::gui::diplomacy_page::ROOT;
 const PROHIBITED: usize = 0xdb;
 pub(super) const COUNTRY_VIEW_LOCKED: usize = 0x12eb;
 const OPEN: GameFunction<1> = GameFunction::at(0x8208a0);

@@ -368,7 +368,7 @@ impl Paint<'_> {
                     if let Some(b) = self.widgets.button(w, c"colony_selection_button")? {
                         self.tip(b.0, &choice.tooltip);
                         if let Some(text) = &choice.confirm {
-                            self.bind(b, super::Binding::Colony { tag: e.tag, can_play: choice.can_play, text: text.clone() })?;
+                            self.bind(b, super::Binding::Colony { tag: e.tag, colony: true, can_play: choice.can_play, text: text.clone() })?;
                         } else {
                             self.widgets.enabled(b, false)?;
                         }

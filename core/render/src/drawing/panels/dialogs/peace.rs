@@ -348,7 +348,7 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
                 if draft != sent {
                     return Ok(false);
                 }
-                let command = DomainCommand::Dialogs(Command::Send(sent.clone()));
+                let command = DomainCommand::Dialogs(Command::Send(Box::new(sent.clone())));
                 panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: root.viewer.acting_country(), command }])
                     .map_err(|e| format!("peace offer refused: {e:?}"))?;
                 return Ok(true);

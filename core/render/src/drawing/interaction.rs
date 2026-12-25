@@ -207,6 +207,10 @@ struct Selection {
     units: Vec<MapUnitId>,
     province: Option<ProvinceId>,
 }
+struct RightPress {
+    origin: GameCursor,
+    units: Vec<MapUnitId>,
+}
 #[derive(Default)]
 struct MapInput {
     root: Option<PublicationRoot>,
@@ -215,7 +219,7 @@ struct MapInput {
     groups: [Vec<MapUnitId>; 10],
     last_group: Option<usize>,
     left: Option<GameCursor>,
-    right: Option<Vec<MapUnitId>>,
+    right: Option<RightPress>,
 }
 thread_local! {
     static MAP_INPUT: RefCell<MapInput> = RefCell::default();
@@ -526,14 +530,29 @@ fn map_mouse_with(
                 s.last_group = None;
                 (s.selected.units.clone(), s.right.take())
             });
-            if !press && pressed.as_deref() != Some(ids.as_slice()) {
-                return Ok(true);
-            }
-            let Some(actor) = p.player().actor_country.filter(|&tag| tag == p.player().session_sender && !ids.is_empty()) else { return Ok(false) };
+            let actor = p.player().actor_country.filter(|&tag| tag == p.player().session_sender);
             if press {
-                MAP_INPUT.with_borrow_mut(|s| s.right = Some(ids));
+                if !ids.is_empty() && actor.is_none() {
+                    return Ok(false);
+                }
+                MAP_INPUT.with_borrow_mut(|s| s.right = Some(RightPress { origin: pos, units: ids }));
                 return Ok(true);
             }
+            let Some(pressed) = pressed.filter(|held| held.units == ids) else { return Ok(true) };
+            if ids.is_empty() {
+                if !drag_distance(pressed.origin, pos) {
+                    let province = picking::province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
+                    if let Some(owner) = province
+                        .filter(|v| v.visibility != super::publication::ProvinceVisibility::TerraIncognita)
+                        .and_then(|v| v.owner)
+                        .filter(|tag| tag.normal())
+                    {
+                        panels::open_diplomacy(m, idler, owner)?;
+                    }
+                }
+                return Ok(true);
+            }
+            let Some(actor) = actor else { return Ok(false) };
             if let Some(destination) = picking::province(m, idler, pos)? {
                 let commands = movement(p.map_units(), &ids, actor, destination, mods, |a, b| picking::landing(m, a, b))?;
                 if !commands.is_empty() {
@@ -1099,6 +1118,19 @@ mod map_tests {
     }
 
     #[test]
+    fn an_empty_right_drag_never_picks_a_diplomacy_target() {
+        with_selected_army(|m, idler, _| {
+            let click = |pos, press| map_mouse(m, idler, GameCursor::from_raw(pos), 2, press, MapModifiers::default()).unwrap();
+            MAP_INPUT.with_borrow_mut(|s| s.selected.units.clear());
+            assert!(click([4, 6], true));
+            assert!(map_held(2));
+            assert!(click([34, 6], false));
+            assert!(!map_held(2));
+            assert!(click([4, 6], false));
+        });
+    }
+
+    #[test]
     fn unit_card_changes_replace_the_next_move_and_cancel_the_previous_press() {
         with_selected_army(|m, idler, a| {
             let b = MapUnitId { kind: MapUnitKind::Army, id: 2 };
@@ -1115,7 +1147,7 @@ mod map_tests {
                 assert!(map_mouse(m, idler, GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
                 assert!(press());
                 MAP_INPUT.with_borrow(|s| {
-                    assert_eq!(s.right.as_deref(), Some([retained].as_slice()));
+                    assert_eq!(s.right.as_ref().unwrap().units, [retained]);
                 });
             }
             let province = ProvinceId::new(9).unwrap();

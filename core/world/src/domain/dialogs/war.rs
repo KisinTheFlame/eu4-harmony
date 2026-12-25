@@ -16,7 +16,7 @@ const DASH: usize = 0xb7eaef;
 const NEW_LINE: usize = 0xb7ebad;
 const FAVORABLE: usize = 0x148baf2;
 const FACTOR_END: usize = 0x148bb71;
-fn append_literal(m: &Memory, target: usize, site: usize) -> Result<(), String> {
+pub(in crate::domain) fn append_literal(m: &Memory, target: usize, site: usize) -> Result<(), String> {
     let instruction = m.at(site);
     let literal = (instruction + 7).wrapping_add_signed(m.i32(instruction + 3)? as isize);
     APPEND.target().call(m, [target, literal])?;
@@ -71,7 +71,7 @@ static STABILITY: CheckedCall<5> = CheckedCall::direct(0x148c09e, "e8 cd d1 ff f
 const PARTICIPANT_TIP: GameFunction<3> = GameFunction::at(0x148cce0);
 const BATTLE_TIP: GameFunction<3> = GameFunction::at(0x148a6d0);
 const NO_CB: usize = 0x233d8b8;
-const GLOW_RULE: usize = 0x288f;
+const GLOW_RULE: usize = crate::Country::SHIELD_GLOW;
 struct Sides {
     attackers: Vec<Tag>,
     defenders: Vec<Tag>,

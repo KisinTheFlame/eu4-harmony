@@ -36,7 +36,7 @@ static SUPPORT_COST: CheckedCall<4> = CheckedCall::direct(0xeef49e, "e8 1d 81 bb
 const EXCHANGE: u32 = 0x3bd3;
 const DETAILS: usize = 0x40;
 const TRUST: usize = 0x44;
-const TITLE: usize = 0x58;
+pub(in crate::domain) const TITLE: usize = 0x58;
 const DESCRIPTION: usize = 0x70;
 const LAND: usize = 0x53;
 const CALL_WAR: usize = 0x4c;
@@ -64,15 +64,6 @@ pub(super) fn points() -> Vec<Point> {
     ]);
     points
 }
-
-macro_rules! supported {
-    ($d:tt;custom {$($custom:tt)*} detailed {$($details:tt)*} simple {$( $simple:ident $token:literal $offer:literal $name:literal $at:literal $key:literal; )*})=>{
-        fn simple(token:u32,offer:bool)->bool{
-            token!=0x3028 &&matches!((token,u8::from(offer)),(0x293d,1) $(| ($token,$offer))*)
-        }
-    }
-}
-crate::foreign_actions!(supported,$);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Exchange {
@@ -147,7 +138,7 @@ impl Action {
             INSULT => Detail::Insult(None),
             _ => Picker::for_token(token).map_or(Detail::Plain, |picker| Detail::Country(picker, None)),
         };
-        if detail == Detail::Plain && !call && token != REBELS && token != EXCHANGE && !simple(token, offer) {
+        if detail == Detail::Plain && !call && token != REBELS && token != EXCHANGE && !acts::immediate(token, offer) {
             return Ok(None);
         }
         Ok(Some(Self {

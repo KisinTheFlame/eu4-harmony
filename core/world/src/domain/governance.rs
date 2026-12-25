@@ -90,7 +90,7 @@ pub use reforms::points as reforms_points;
 mod advisor_tips;
 pub(super) use advisor_tips::texture as modifier_texture;
 mod court;
-pub(in crate::domain) use court::RIGHTS;
+pub(in crate::domain) use court::{election, CLAIM, CLAIM_VALUE, ELECTIVE, HEREDITARY, RIGHTS};
 mod royal;
 pub use court::{Advisor, AdvisorModifier, Court, Person, RoyalAction, Seat, Succession};
 pub mod cultures;

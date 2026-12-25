@@ -101,6 +101,7 @@ pub mod functions {
     pub const RELIGION_TABLE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x99b60);
     pub const DATE_YEAR_FN: usize = 0xcfd70;
     pub const MONTH_YEAR: usize = 0x6e6100;
+    pub const AGE: GameFunction<1> = GameFunction::at(0xa4e2d0);
     pub const PERSON_FULL_NAME: usize = 0xa4b2c0;
     pub const RELATION_AT_WAR: usize = 0xa68a00;
     pub const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;

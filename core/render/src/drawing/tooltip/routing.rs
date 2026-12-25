@@ -340,6 +340,10 @@ fn write_answer(m: &Memory, out: usize, answer: Option<HoverRouteOutcome>, windo
 
 replace_hook! {
     WINDOW_HOVER(ctx) => {
+        if eu4_harmony_core_world::domain::dialogs::formatting::private_selector(ctx.r8) {
+            ctx.rax=0;
+            return Replace::Return;
+        }
         if !panels::uses_ordered_inputs() {
             return Replace::Original;
         }

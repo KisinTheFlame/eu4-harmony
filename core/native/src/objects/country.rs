@@ -899,6 +899,8 @@ native_object! {
         owner: Option<Country> @ 0x00,
         /// Embedded modifier cache (`CCountryModifiers`, at `country + 0x28c8`).
         sub modifiers: CountryModifiers @ 0x08,
+        /// Cached land strength in Q15. Negative values require a fresh calculation.
+        army_strength: i64 @ 0x6e00,
     }
 }
 
@@ -1101,6 +1103,8 @@ native_object! {
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
         sub modifiers: CountryCachedData @ 0x28c0,
+        /// Cached naval strength in Q15.
+        navy_strength: i64 @ 0x9968,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
@@ -1109,6 +1113,9 @@ native_object! {
 }
 
 impl Country {
+    /// Embedded AI strategy, also used to display a ruler's personality.
+    pub const STRATEGY: usize = 0x3d8;
+    pub const SHIELD_GLOW: usize = 0x288f;
     /// Content key within the graphical culture definition.
     pub const GRAPHICS_KEY: usize = 0x18;
     /// Three advisor pointers, one seat per monarch power.

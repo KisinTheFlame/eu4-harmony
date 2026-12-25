@@ -1,5 +1,5 @@
 //! GUI ownership for the diplomacy, trade and subjects country pages.
-mod diplomacy;
+pub(super) mod diplomacy;
 mod hooks;
 mod subjects;
 mod trade;
@@ -32,9 +32,12 @@ const SUBJECTS_LOCKED: usize = 0x12eb;
 const QUERY: usize = 0xa78;
 const SUBJECT_VIEWER: usize = 0xc0;
 const SELECTED_SUBJECT: usize = 0xc8;
-const CAPTION: usize = 0x290;
+pub(in crate::drawing::panels) const CAPTION: usize = 0x290;
 pub(super) fn points() -> Vec<Point> {
     let mut points = hooks::points();
+    points.extend(diplomacy::header::points());
+    points.extend(diplomacy::actions::points());
+    points.extend(diplomacy::points());
     points.push(Point::keep(0x101db5f, "4c 8b 81 68 01 00 00", "Trade row icon left clicks").uses(&[trade::LEFT_CLICKS]));
     points
 }
@@ -70,6 +73,8 @@ enum Sort {
     Kind,
     Liberty,
     Army,
+    Navy,
+    Rival,
     Relation,
     Bonus,
     TradePower,
@@ -80,8 +85,12 @@ struct State {
     sort: Sort,
     reverse: bool,
     filter: u8,
-    collapsed: BTreeSet<u32>,
+    expanded: BTreeSet<u32>,
     rivals: bool,
+    replace_rival: Option<Tag>,
+    rival_sort: Sort,
+    rival_reverse: bool,
+    create_vassals: bool,
     merchant: Option<i32>,
     subject: Option<Tag>,
     colonies: bool,
@@ -98,6 +107,9 @@ enum Local {
     Tab(Tab),
     Category(u32),
     Rivals(bool),
+    ReplaceRival(Tag, Option<eu4_harmony_core_world::domain::ConfirmPrompt>),
+    RivalSort(Sort),
+    Vassals(bool),
     Merchant(Option<i32>),
     Subject(Option<Tag>),
     Colonies(bool),
@@ -127,11 +139,31 @@ impl State {
             }
             Local::Filter(f) => self.filter = f,
             Local::Category(c) => {
-                if !self.collapsed.insert(c) {
-                    self.collapsed.remove(&c);
+                if !self.expanded.insert(c) {
+                    self.expanded.remove(&c);
                 }
             }
-            Local::Rivals(show) => self.rivals = show,
+            Local::Rivals(show) => {
+                self.rivals = show;
+                self.replace_rival = None;
+                if show {
+                    self.create_vassals = false;
+                }
+            }
+            Local::ReplaceRival(tag, _) => {
+                self.change(&Local::Rivals(true));
+                self.replace_rival = Some(tag);
+            }
+            Local::Vassals(show) => {
+                self.create_vassals = show;
+                if show {
+                    self.change(&Local::Rivals(false));
+                }
+            }
+            Local::RivalSort(sort) => {
+                self.rival_reverse = self.rival_sort == sort && !self.rival_reverse;
+                self.rival_sort = sort;
+            }
             Local::Merchant(node) => self.merchant = node,
             Local::Interaction(token) => self.interaction = token,
             Local::ToggleOverlord => {
@@ -156,7 +188,10 @@ impl State {
                 self.interaction = None;
                 self.subject = None;
             }
-            Local::Tab(_) | Local::Select(_) => self.rivals = false,
+            Local::Tab(_) | Local::Select(_) => {
+                self.change(&Local::Rivals(false));
+                self.create_vassals = false;
+            }
         }
     }
 }
@@ -165,7 +200,10 @@ enum Binding {
     Local(Local),
     Order(Command),
     SubmitAndClose(Box<[Command]>, Local),
-    Colony { tag: Tag, can_play: bool, text: eu4_harmony_core_world::domain::ConfirmPrompt },
+    Province(crate::drawing::publication::ProvinceId),
+    Outgoing(eu4_harmony_core_world::domain::foreign::Outgoing),
+    Rival(Command, eu4_harmony_core_world::domain::ConfirmPrompt),
+    Colony { colony: bool, tag: Tag, can_play: bool, text: eu4_harmony_core_world::domain::ConfirmPrompt },
 }
 struct Held {
     binding: Binding,
@@ -175,7 +213,8 @@ struct Held {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Row {
     Country(Tag),
-    RivalPicker,
+    RivalSlot(usize, Tag),
+    Status(usize),
     Category(u32),
     Action(usize),
     Node(i32),
@@ -201,11 +240,22 @@ thread_local! {
 }
 static DEMANDS: PageDemands<Page> = PageDemands::new();
 
+fn close_rivals(_: &Memory, _: usize) {
+    if let Some(root) = panels::ordered_root() {
+        close_child(root, Page::Diplomacy, Local::Rivals(false));
+    }
+}
+pub(super) fn close_vassals(root: panels::PublicationRoot) {
+    close_child(root, Page::Diplomacy, Local::Vassals(false));
+}
 pub(super) fn close_colonies(root: panels::PublicationRoot) {
+    close_child(root, Page::Subjects, Local::Colonies(false));
+}
+fn close_child(root: panels::PublicationRoot, page: Page, action: Local) {
     DISPLAYS.with_borrow_mut(|map| {
-        if let Some(display) = map.get_mut(&Page::Subjects) {
+        if let Some(display) = map.get_mut(&page) {
             if display.context.is_some_and(|c| c.same_context(&root)) {
-                display.state.change(&Local::Colonies(false));
+                display.state.change(&action);
                 display.buttons.clear();
             }
         }
@@ -239,6 +289,13 @@ pub(in crate::drawing) fn select_diplomacy_target(m: &Memory, idler: usize, tag:
     select(m, page, tag)
 }
 
+fn target_tab(current: i32, own: bool) -> i32 {
+    match (current, own) {
+        (0, true) => 1,
+        (1, false) => 0,
+        _ => current,
+    }
+}
 fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
     if !tag.normal() {
         return Ok(());
@@ -249,14 +306,17 @@ fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
         return Ok(());
     }
     m.write(page + panels::scripted::DIPLOMACY_FROM_COUNTRY, &viewer.0.to_le_bytes())?;
+    let current = m.i32(page + diplomacy_page::TAB)?;
+    let next = target_tab(current, viewer == tag);
+    if current != next {
+        m.write(page + diplomacy_page::TAB, &next.to_le_bytes())?;
+    }
     if m.u64(page + diplomacy_page::TARGET)? != tag.0 {
         m.write(page + diplomacy_page::TARGET, &tag.0.to_le_bytes())?;
-        let tab = if viewer == tag { Tab::Opinions } else { Tab::Actions };
-        m.write(page + diplomacy_page::TAB, &(tab as i32).to_le_bytes())?;
         DISPLAYS.with_borrow_mut(|map| {
             if let Some(d) = map.get_mut(&Page::Diplomacy) {
                 d.buttons.clear();
-                d.state.rivals = false;
+                d.state.change(&Local::Select(tag));
                 tooltips::retire_host(d.host);
             }
         });
@@ -278,6 +338,7 @@ fn local(m: &Memory, page: Page, host: HostWindowId, action: &Local) -> Result<A
     let Some(owner) = owner else { return Ok(ApplyOutcome::Handled) };
     match *action {
         Local::Select(tag) => select(m, owner, tag)?,
+        Local::Filter(0) => diplomacy::clear_search(m, host.addr())?,
         Local::Tab(tab) => m.write(owner + diplomacy_page::TAB, &(tab as i32).to_le_bytes())?,
         _ => {}
     }
@@ -290,6 +351,7 @@ struct Paint<'a> {
     display: &'a mut Display,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     keep: BTreeSet<DisplayedObjectId>,
+    boxes: BTreeSet<usize>,
 }
 impl Paint<'_> {
     fn disable(&self, window: usize, names: &[&CStr]) -> Result<()> {
@@ -307,6 +369,11 @@ impl Paint<'_> {
         match self.page {
             Page::Diplomacy => {
                 hide(b"select_rivals_window")?;
+                hide(b"vassal_select_window")?;
+                // Preserve the checkbox's scripted defaults or last feedback state.
+                if let Some(button) = self.widgets.button(root, c"join_offensive_wars_checkbox")? {
+                    self.widgets.visible(button.0, false)?;
+                }
                 self.disable(
                     root,
                     &[
@@ -314,13 +381,12 @@ impl Paint<'_> {
                         c"show_opinions",
                         c"show_diplofeedback",
                         c"button_view_player_country",
-                        c"add_rival",
+                        c"button_createvassals",
                         c"manual_manage_checkbox",
                         c"friendly_checkbox",
                         c"hostile_checkbox",
                         c"threat_checkbox",
                         c"neutral_checkbox",
-                        c"join_offensive_wars_checkbox",
                         c"sort_name",
                         c"sort_opinion",
                         c"sort_opinion_1",
@@ -433,13 +499,49 @@ impl Paint<'_> {
                         .ok_or("subject button capacity")?,
                     );
                 }
-                Binding::Colony { tag, can_play, text } => {
+                Binding::Province(province) => {
+                    held._local = Some(
+                        local_actions::register(host, id, move |m, idler| {
+                            crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
+                            local_actions::invoke(local_actions::LocalAction::Province(province), m, idler)
+                        })
+                        .ok_or("province button capacity")?,
+                    );
+                }
+                Binding::Outgoing(action) => {
+                    let context = self.display.context.ok_or("missing diplomacy context")?;
+                    held._local = Some(
+                        local_actions::register(host, id, move |m, idler| panels::dialogs::outgoing::open(m, idler, context, &action))
+                            .ok_or("diplomacy action capacity")?,
+                    );
+                }
+                Binding::Rival(command, text) => {
+                    let actor = self.display.viewer;
+                    let context = self.display.context.ok_or("missing rival context")?;
+                    held._local = Some(
+                        local_actions::register(host, id, move |m, idler| {
+                            panels::map_prompts::confirm_domain(
+                                m,
+                                idler.addr(),
+                                context,
+                                actor,
+                                DomainCommand::Foreign(command.clone()),
+                                text.clone(),
+                                Some(close_rivals),
+                            )?;
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("rival button capacity")?,
+                    );
+                }
+                Binding::Colony { colony, tag, can_play, text } => {
                     let actor = self.display.viewer;
                     let context = self.display.context.ok_or("missing colony context")?;
                     held._local = Some(
                         local_actions::register(host, id, move |m, idler| {
                             if let Some(root) = panels::ordered_root().filter(|root| root.same_context(&context)) {
-                                panels::map_prompts::colony::confirm_colony(m, idler.addr(), root, actor, tag, can_play, &text)?;
+                                let confirm = if colony { panels::map_prompts::colony::confirm_colony } else { panels::map_prompts::colony::confirm_vassal };
+                                confirm(m, idler.addr(), root, actor, tag, can_play, &text)?;
                             }
                             Ok(ApplyOutcome::Handled)
                         })
@@ -516,14 +618,20 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
                 target = Tag(m.u64(owner + diplomacy_page::TARGET)?);
                 if !target.normal() || m.u64(owner + panels::scripted::DIPLOMACY_FROM_COUNTRY)? != viewer.0 {
                     target = viewer;
+                    d.state.change(&Local::Select(viewer));
                     select(m, owner, viewer)?;
                 }
-                let tab = match m.i32(owner + diplomacy_page::TAB)? {
+                let mut raw_tab = m.i32(owner + diplomacy_page::TAB)?;
+                if target == viewer && raw_tab == 0 {
+                    raw_tab = 1;
+                    m.write(owner + diplomacy_page::TAB, &raw_tab.to_le_bytes())?;
+                }
+                let tab = match raw_tab {
                     1 => Tab::Opinions,
                     2 => Tab::Feedback,
                     _ => Tab::Actions,
                 };
-                Query::Diplomacy { target: Target::new(target), tab, rivals: d.state.rivals }
+                Query::Diplomacy { target: Target::new(target), tab, rivals: d.state.rivals.then(|| Target::new(d.state.replace_rival.unwrap_or(Tag::NONE))) }
             }
             Page::Trade => Query::Trade,
             Page::Subjects => match (d.state.subject, d.state.interaction) {
@@ -532,12 +640,10 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             },
         };
         DEMANDS.request(page, lease.root(), key(query.clone())).map_err(|e| format!("foreign demand: {e:?}"))?;
-        let mut paint = Paint { widgets: WidgetPass::new(m, &current), page, idler, display: &mut d, tips: BTreeMap::new(), keep: BTreeSet::new() };
+        let mut paint =
+            Paint { widgets: WidgetPass::new(m, &current), page, idler, display: &mut d, tips: BTreeMap::new(), keep: BTreeSet::new(), boxes: BTreeSet::new() };
         match page {
-            Page::Diplomacy => {
-                paint.disable(root, &[c"button_createvassals"])?;
-                paint.widgets.window(paint.widgets.subwindow(root, b"vassal_select_window")?, false)?;
-            }
+            Page::Diplomacy => {}
             Page::Subjects => {
                 target = Tag::NONE;
                 m.write(owner + SUBJECT_VIEWER, &viewer.0.to_le_bytes())?;
@@ -637,7 +743,12 @@ mod tests {
     use crate::drawing::publication::{Revision, SessionId, Viewer};
 
     fn diplomacy(tag: Tag, tab: Tab, rivals: bool) -> Query {
-        Query::Diplomacy { target: Target::new(tag), tab, rivals }
+        Query::Diplomacy { target: Target::new(tag), tab, rivals: rivals.then(|| Target::new(Tag::NONE)) }
+    }
+    #[test]
+    fn target_change_only_switches_between_the_two_default_tabs() {
+        assert_eq!((0..3).map(|t| target_tab(t, true)).collect::<Vec<_>>(), [1, 1, 2]);
+        assert_eq!((0..3).map(|t| target_tab(t, false)).collect::<Vec<_>>(), [0, 0, 2]);
     }
     #[test]
     fn keys_separate_tabs_targets_tag_generations_and_subwindows() {
@@ -649,6 +760,7 @@ mod tests {
             diplomacy(a, Tab::Opinions, false),
             diplomacy(a, Tab::Feedback, false),
             diplomacy(a, Tab::Feedback, true),
+            Query::Diplomacy { target: Target::new(a), tab: Tab::Feedback, rivals: Some(Target::new(b)) },
             Query::Trade,
             Query::SubjectProvinces { subject: Target::new(a), interaction: 5 },
             Query::SubjectProvinces { subject: Target::new(b), interaction: 5 },
@@ -718,12 +830,18 @@ mod tests {
         assert!(s.reverse);
         s.change(&Local::Filter(3));
         s.change(&Local::Category(17));
-        assert!(s.collapsed.contains(&17));
+        assert!(s.expanded.contains(&17));
         s.change(&Local::Category(17));
-        assert!(s.collapsed.is_empty());
-        s.change(&Local::Rivals(true));
+        assert!(s.expanded.is_empty());
+        s.change(&Local::Vassals(true));
+        s.change(&Local::ReplaceRival(Tag(2), None));
+        assert!(s.rivals && !s.create_vassals);
+        assert_eq!(s.replace_rival, Some(Tag(2)));
         s.change(&Local::Select(Tag(4)));
-        assert!(!s.rivals);
+        assert!(!s.rivals && s.replace_rival.is_none());
+        s.change(&Local::Vassals(true));
+        s.change(&Local::Select(Tag(5)));
+        assert!(!s.create_vassals);
         assert_eq!(s.filter, 3);
         s.change(&Local::Subject(Some(Tag(3))));
         s.change(&Local::Interaction(Some(4)));

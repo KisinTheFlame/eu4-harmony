@@ -112,7 +112,7 @@ values! {
 static AGE: CheckedCall<1> = CheckedCall::direct(0xed2fa0, "e8 2b b3 b7 ff", "age displayed in court");
 static FULL_NAME: CheckedCall<2> = CheckedCall::direct(0xed2e74, "e8 47 84 b7 ff", "full name in court");
 static TITLE: CheckedCall<3> = CheckedCall::direct(0xed2e8a, "e8 41 2c 44 ff", "ruler title");
-static CLAIM: CheckedCall<2> = CheckedCall::direct(0xed4906, "e8 d5 db b7 ff", "heir claim description");
+pub(in crate::domain) static CLAIM: CheckedCall<2> = CheckedCall::direct(0xed4906, "e8 d5 db b7 ff", "heir claim description");
 use crate::commands::{write, Block};
 use eu4_harmony_core_native::points::GameFunction;
 
@@ -122,7 +122,7 @@ const ASSIGN: GameFunction<2> = GameFunction::at(0x30c790);
 static PERSON_ID: CheckedCall<1> = CheckedCall::direct(0x2e05a0, "e8 7b a3 db ff", "person ID in the country writer");
 pub(super) const FEMALE_ADVISOR: usize = 0x2bd;
 const TRAITS: usize = 0x80;
-const CLAIM_VALUE: usize = 0x98;
+pub(in crate::domain) const CLAIM_VALUE: usize = 0x98;
 const LEVIATHAN: usize = 0x233ff48;
 pub(in crate::domain) const RIGHTS: usize = 0x233ff20;
 const PRESTIGE: usize = 0x233e4d4;
@@ -133,8 +133,8 @@ const MONARCHISTS: usize = 0x2278;
 static TERM: CheckedCall<1> = CheckedCall::direct(0xed3856, "e8 b5 86 53 ff", "Election term");
 static ELECTIONS: CheckedCall<1> = CheckedCall::direct(0xed3846, "e8 15 87 8d ff", "Regular elections");
 static ELECTION_DATE: CheckedCall<3> = CheckedCall::direct(0xed3897, "e8 94 1f 81 ff", "Next election date");
-static HEREDITARY: CheckedCall<1> = CheckedCall::direct(0xed213e, "e8 6d a8 8d ff", "Government has hereditary succession");
-static ELECTIVE: CheckedCall<1> = CheckedCall::direct(0xed217e, "e8 3d a3 8d ff", "Elective monarchy");
+pub(in crate::domain) static HEREDITARY: CheckedCall<1> = CheckedCall::direct(0xed213e, "e8 6d a8 8d ff", "Government has hereditary succession");
+pub(in crate::domain) static ELECTIVE: CheckedCall<1> = CheckedCall::direct(0xed217e, "e8 3d a3 8d ff", "Elective monarchy");
 static JUNIOR: CheckedCall<1> = CheckedCall::direct(0xed218a, "e8 51 63 50 ff", "Country under a union");
 static EXTEND: CheckedCall<2> = CheckedCall::direct(0xed21a5, "e8 36 ea 43 ff", "May extend a regency");
 static EXPAND: CheckedCall<2> = CheckedCall::direct(0x1058b9f, "e8 fc 4b 3b ff", "May expand administration");
@@ -366,7 +366,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Court> {
     })
 }
 
-fn election(m: &Memory, country: usize, reforms: usize) -> GResult<GameText> {
+pub(in crate::domain) fn election(m: &Memory, country: usize, reforms: usize) -> GResult<GameText> {
     let when = if m.i32(country + MONARCHISTS)? > 0 {
         local(m, "MONARCHISTS_DURATION")?
     } else if ELECTIONS.target().call(m, [reforms])? as u8 != 0 {

@@ -9,7 +9,7 @@ static SAMPLES: CheckedCall<2> = CheckedCall::direct(0x1191e97, "e8 94 b9 3f 00"
 const COLOR_METHODS: usize = 0x119197b;
 const COLOR_SLOT: usize = 0xf0;
 const LEGEND_DEFAULT: usize = 0x1de;
-const GRAPH_SIZE: usize = 0x2d0;
+use panels::widgets::ICON_SIZE as GRAPH_SIZE;
 const GRAPH_ORIGIN: usize = 0x98;
 const TICK_SIZE: usize = 0x270;
 const GET_CHART: usize = 0x360;

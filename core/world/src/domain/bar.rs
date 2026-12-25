@@ -7,7 +7,7 @@ use crate::{
 use eu4_harmony_core_native::{game_string, memory::Memory, objects::campaign::functions::COUNTRY_NAME, points::Point};
 static DATE: CheckedCall<3> = CheckedCall::new(Rva(0x1432256), "e8 35 56 09 00", "format the top bar date");
 static GLOW_RULE: CheckedCall<0> = CheckedCall::new(Rva(0x1435661), "e8 7a 3f cf fe", "shield rule enabled");
-static GLOW_TAG: CheckedCall<1> = CheckedCall::new(Rva(0x1435672), "e8 d9 99 39 ff", "shield glow eligibility");
+pub(super) static GLOW_TAG: CheckedCall<1> = CheckedCall::new(Rva(0x1435672), "e8 d9 99 39 ff", "shield glow eligibility");
 static INCOME: CheckedCall<2> = CheckedCall::new(Rva(0x1435bec), "e8 8f 46 f3 fe", "top bar income items");
 static EXPENSES: CheckedCall<2> = CheckedCall::new(Rva(0x1435c3d), "e8 5e 48 f3 fe", "top bar expense total");
 pub(in crate::domain) static POWER_CAP: CheckedCall<2> = CheckedCall::new(Rva(0x1436aa1), "e8 da 87 f4 fe", "power cap");
@@ -17,7 +17,7 @@ static ADD_MONTHS: CheckedCall<2> = CheckedCall::new(Rva(0x1432e4c), "e8 df 51 0
 pub(in crate::domain) static SCORE: CheckedCall<2> = CheckedCall::new(Rva(0x14329e7), "e8 44 3a e9 fe", "raw country score");
 static SUFFIX: CheckedCall<1> = CheckedCall::new(Rva(0x1432a22), "e8 69 cc 2e 00", "ordinal suffix key");
 
-const GLOW: usize = 0x288f;
+const GLOW: usize = Country::SHIELD_GLOW;
 use eu4_harmony_core_native::objects::Age;
 
 /// An integer define in the game image. Only dependency points and test images need its RVA.

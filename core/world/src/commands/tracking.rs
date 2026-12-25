@@ -126,8 +126,10 @@ pub const MAX_TRACKED_TICKETS: usize = 4096;
 const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 
 const LEADERSHIP_CLASS: usize = 0x1c53138;
+const THIRD_COUNTRY: usize = 0x60;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xeda8eb, "48 89 50 60", "replaced rival in the third country field").uses(&[THIRD_COUNTRY]),
         Point::keep(0x1492d42, "48 8d 15 ef 03 7c 00", "war leadership command class").uses(&[LEADERSHIP_CLASS]),
         Point::keep(0x2af6f0, "48 c7 41 30 0f 00 00 00 48 8d 05 a1", "construct AI preferences command"),
         CREATE_CITY.point(),
@@ -396,18 +398,36 @@ impl<'m> NativeCommand<'m> {
 
     /// The game constructs this command inline with the opposing leader as its second tag.
     pub(crate) fn assume_leadership(m: &'m Memory, actor: Tag, opponent: Tag) -> GResult<Self> {
-        let storage = CommandStorage::allocate(m, 0x60)?;
+        Self::two_countries(m, LEADERSHIP_CLASS, 0x35b6, actor, opponent)
+    }
+
+    /// These inline constructors use the same command header. The caller
+    /// supplies the countries in the order read by that command's class.
+    pub(crate) fn two_countries(m: &'m Memory, class: usize, opcode: u32, first: Tag, second: Tag) -> GResult<Self> {
+        Self::country_command(m, class, opcode, first, second, None)
+    }
+
+    pub(crate) fn three_countries(m: &'m Memory, class: usize, opcode: u32, first: Tag, second: Tag, third: Tag) -> GResult<Self> {
+        Self::country_command(m, class, opcode, first, second, Some(third))
+    }
+
+    fn country_command(m: &'m Memory, class: usize, opcode: u32, first: Tag, second: Tag, third: Option<Tag>) -> GResult<Self> {
+        let size = THIRD_COUNTRY + usize::from(third.is_some()) * size_of::<u64>();
+        let storage = CommandStorage::allocate(m, size)?;
         let at = storage.raw;
-        let mut bytes = [0u8; 0x60];
-        bytes[..8].copy_from_slice(&m.at(LEADERSHIP_CLASS).to_le_bytes());
+        let mut bytes = [0u8; THIRD_COUNTRY + size_of::<u64>()];
+        bytes[..8].copy_from_slice(&m.at(class).to_le_bytes());
         bytes[8..12].copy_from_slice(&0x165u32.to_le_bytes());
         bytes[0x30] = 15;
         bytes[0x38..0x3c].fill(255);
-        bytes[0x44..0x48].copy_from_slice(&0x35b6u32.to_le_bytes());
+        bytes[0x44..0x48].copy_from_slice(&opcode.to_le_bytes());
         bytes[0x48..0x4a].fill(255);
-        bytes[0x50..0x58].copy_from_slice(&actor.0.to_le_bytes());
-        bytes[0x58..].copy_from_slice(&opponent.0.to_le_bytes());
-        m.write(at, &bytes)?;
+        bytes[0x50..0x58].copy_from_slice(&first.0.to_le_bytes());
+        bytes[0x58..THIRD_COUNTRY].copy_from_slice(&second.0.to_le_bytes());
+        if let Some(tag) = third {
+            bytes[THIRD_COUNTRY..].copy_from_slice(&tag.0.to_le_bytes());
+        }
+        m.write(at, &bytes[..size])?;
         storage.constructed(at)
     }
 

@@ -49,7 +49,7 @@
 //! flush simulation at `0x5404a0` (right after the enemy loop, before HRE
 //! defense discovery checks at `0x540626` and `OTHERMILALLHONOUR` at
 //! `0x540880`). Before any reader or scripted hook that can inspect war status
-//! or country modifiers (`0x506810`, `0x542a00`, `0x4ea1e0`, `0x507200`,
+//! or country modifiers (`0x506810`, `0x542a00`, `0x4ea1e0`, `STABILITY_HIT_CHECK`,
 //! `0x328c70`, `0x4e51e0` when `enemy_tag` is empty or `param4 == 1 && param6
 //! != 0`, non-empty `on_action` execution `0x943d00`, or non-empty scripted
 //! diplomatic-action triggers/effects `0x4ebdb0` / `0x4ec4d0`), a scoped
@@ -77,7 +77,7 @@ const REFRESH_WAR_KNOWLEDGE: usize = 0xd8f790;
 const CALL_AI_ALLY: usize = 0x506810;
 const COPY_CALL_ALLY_ACTION: usize = 0x542a00;
 const WOULD_AI_ACCEPT: usize = WOULD_AI_ACCEPT_FN.rva();
-const STABILITY_HIT_CHECK: usize = 0x507200;
+use eu4_harmony_core_native::objects::diplomacy::functions::STABILITY_HIT_CHECK;
 const DISPATCH_CALL_ALLY: usize = 0x4e51e0;
 const ADD_TEMP_MODIFIER: usize = 0x328c70;
 
@@ -325,7 +325,7 @@ fn points() -> Vec<Point> {
             &ORIGINAL_WOULD_AI_ACCEPT,
         ),
         Point::replace(
-            STABILITY_HIT_CHECK,
+            STABILITY_HIT_CHECK.rva(),
             "48 89 5c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08",
             "flush war batch before stability hit check",
             stability_hit_check as StabilityHitCheck,

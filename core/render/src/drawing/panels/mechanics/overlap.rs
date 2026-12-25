@@ -7,6 +7,7 @@ use eu4_harmony_core_native::{containers, objects::GuiManager};
 #[derive(Default)]
 pub(in crate::drawing::panels) struct Overlap {
     keys: Vec<u64>,
+    template: Vec<u8>,
     entries: Vec<panels::lists::NewRow>,
 }
 impl Overlap {
@@ -23,13 +24,14 @@ impl Overlap {
         let first = w.call(signal, overlapping::CONTENTS, &[signal])?;
         let nodes = containers::chain(m, m.ptr(first)?, overlapping::NEXT, 4096)?;
         let attached = nodes.len() == self.entries.len() && nodes.iter().zip(&self.entries).all(|(&n, r)| m.ptr(n) == Ok(r.entry.addr()));
-        if !attached || self.keys != keys {
+        if !attached || self.keys != keys || self.template != template {
             self.clear(w, at)?;
             for _ in &keys {
                 let row = panels::lists::create(w, manager.addr(), template)?;
                 w.set(at, overlapping::ADD, &[at, row.entry.addr(), 1])?;
                 self.entries.push(row);
             }
+            self.template = template.to_vec();
             self.keys = keys;
         }
         Ok(self.entries.iter().map(|row| row.root.addr()).collect())

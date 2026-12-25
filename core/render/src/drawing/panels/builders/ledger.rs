@@ -24,7 +24,7 @@ const PAGES: usize = 0x50;
 const STRIDE: usize = 0xb0;
 const COLUMNS: usize = 0x50;
 pub(super) const EDIT_TEXT: usize = 0x98;
-pub(super) const LABEL_POS: usize = 0x260;
+pub(super) use panels::widgets::LABEL_POS;
 const HEADER_POS: usize = 0x288;
 pub(super) const LABEL: GameFunction<3> = GameFunction::at(0x117b080);
 const HEADER: GameFunction<5> = GameFunction::at(0x117b430);

@@ -1,5 +1,7 @@
 //! Native handles are valid only inside their owner's projection. Check
 //! both sides of a native call because the call may replace that owner.
+pub(in crate::drawing::panels) const LABEL_POS: usize = 0x260;
+pub(in crate::drawing::panels) const ICON_SIZE: usize = 0x2d0;
 pub(super) const IMAGE_SIZE: usize = 0x220;
 use super::{
     find_button_direct, scripted,
@@ -85,6 +87,46 @@ impl<'a> WidgetPass<'a> {
         Ok((at != 0).then_some(Button(at)))
     }
 
+    pub fn button_or_shield(&self, window: usize, name: &CStr) -> Result<Option<Button>> {
+        if let Some(button) = self.button(window, name)? {
+            return Ok(Some(button));
+        }
+        if window == 0 {
+            return Ok(None);
+        }
+        if self.m.ptr(window)? == self.m.at(classes::DERIVED_WINDOW) {
+            let head = self.m.ptr(window + GuiWindow::DERIVED_BUTTONS)?;
+            if head != 0 {
+                let mut cur = self.m.ptr(head)?;
+                for _ in 0..1024 {
+                    self.check()?;
+                    if cur == 0 || cur == head {
+                        break;
+                    }
+                    let elem = self.m.ptr(cur + GuiWindow::DERIVED_BUTTON_ELEMENT)?;
+                    if elem != 0 && self.m.vslot(elem, GuiElement::NAME)? == self.m.at(functions::ELEMENT_NAME) {
+                        let ptr = functions::ELEMENT_NAME.call(self.m, [elem])?;
+                        self.check()?;
+                        if ptr != 0 && game_string::read(self.m, ptr)? == name.to_bytes() {
+                            let ok = crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?
+                                || self.m.ptr(elem)? == self.m.at(classes::SHIELD_TYPE);
+                            if ok {
+                                return Ok(Some(Button(elem)));
+                            }
+                        }
+                    }
+                    cur = self.m.ptr(cur)?;
+                }
+            }
+        }
+        let gui = window + GuiWindow::GUI;
+        let elem = game_string::with_string(self.m, name.to_bytes(), |at| self.call(gui, window_gui::FIND_ELEMENT, &[gui, at]))?;
+        let ok = elem != 0
+            && (crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?
+                || self.m.ptr(elem)? == self.m.at(classes::SHIELD_TYPE));
+        Ok(ok.then_some(Button(elem)))
+    }
+
     pub fn find(&self, window: usize, slot: usize, name: &CStr) -> Result<usize> {
         debug_assert!(matches!(slot, GuiWindow::FIND_TEXT | GuiWindow::FIND_ICON | GuiWindow::FIND_BUTTON));
         self.call(window, slot, &[window, name.as_ptr() as usize])
@@ -139,12 +181,15 @@ impl<'a> WidgetPass<'a> {
 
     // SET_COUNTRY resolves colonial colors and custom patterns through the staged flags.
     pub fn country_shield(&self, idler: usize, button: Button, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
-        self.shield(idler, button.0, tag, detach_diplomacy)
+        self.shield(idler, button.0, tag, detach_diplomacy, None)
+    }
+    pub fn row_country_shield(&self, idler: usize, row_window: usize, button: Button, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
+        self.shield(idler, button.0, tag, detach_diplomacy, Some(row_window))
     }
     pub fn icon_shield(&self, idler: usize, icon: Icon, tag: Tag) -> Result<bool> {
-        self.shield(idler, icon.0, tag, false)
+        self.shield(idler, icon.0, tag, false, None)
     }
-    fn shield(&self, idler: usize, at: usize, tag: Tag, detach_diplomacy: bool) -> Result<bool> {
+    fn shield(&self, idler: usize, at: usize, tag: Tag, detach_diplomacy: bool, row: Option<usize>) -> Result<bool> {
         self.check()?;
         if at == 0 || idler == 0 {
             return Ok(false);
@@ -156,10 +201,12 @@ impl<'a> WidgetPass<'a> {
                 self.set(at, GuiButton::SET_COUNTRY, &[at, argument.as_ptr() as usize])?;
                 if detach_diplomacy {
                     self.detach_diplomacy(idler, at)?;
-                } else {
-                    self.set(at, GuiElement::INDEX, &[at, tag.index() as i32 as usize])?;
                 }
-                self.scripted(at, true)
+                self.set(at, GuiElement::INDEX, &[at, tag.index() as i32 as usize])?;
+                match row {
+                    Some(window) => self.row_scripted(window, at, true),
+                    None => self.scripted(at, true),
+                }
             })();
         });
         applied?;

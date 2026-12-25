@@ -317,6 +317,10 @@ fn undiscovered(m: &Memory, ctx: &World, target: Country, tag: Tag) -> GResult<b
         return Ok(false);
     }
     let viewer = crate::country(m, ctx, viewer)?;
+    lacks_contact(m, viewer, tag)
+}
+
+pub(in crate::domain) fn lacks_contact(m: &Memory, viewer: Country, tag: Tag) -> GResult<bool> {
     let Some(rel) = viewer.relations().get(m, tag.index() as usize, 32768)? else { return Ok(false) };
     let Some(diplomacy) = rel.diplomacy(m)? else { return Ok(false) };
     let index = rel.other(m)?.index();

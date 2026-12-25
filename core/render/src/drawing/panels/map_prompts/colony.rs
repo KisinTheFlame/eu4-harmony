@@ -65,6 +65,7 @@ pub(in crate::drawing::panels) fn adopt_viewer(m: &Memory, idler: usize, root: P
 pub(super) struct Release {
     actor: Tag,
     subject: Tag,
+    colony: bool,
     can_play: bool,
     dialog: usize,
 }
@@ -98,9 +99,14 @@ impl Release {
             return Err(SubmitRefusal::Expired);
         }
         let play_as = self.play_as(&eu4_harmony_core_native::hooked_memory()).map_err(|_| SubmitRefusal::Expired)?;
-        let command = DomainCommand::Foreign(Command::release(self.actor, self.subject, play_as));
+        let release = if self.colony { Command::release } else { Command::release_vassal };
+        let command = DomainCommand::Foreign(release(self.actor, self.subject, play_as));
         let admission = submit(root, [OrderedCommand::Domain { actor: Some(self.actor), command }])?;
-        foreign::close_colonies(root);
+        if self.colony {
+            foreign::close_colonies(root);
+        } else {
+            foreign::close_vassals(root);
+        }
         Ok(admission)
     }
 }
@@ -114,6 +120,23 @@ pub(in crate::drawing) fn confirm_colony(
     can_play: bool,
     text: &ConfirmPrompt,
 ) -> Result<()> {
+    confirm_release(m, idler, root, Release { actor, subject, colony: true, can_play, dialog: 0 }, text)
+}
+
+pub(in crate::drawing) fn confirm_vassal(
+    m: &Memory,
+    idler: usize,
+    root: PublicationRoot,
+    actor: Tag,
+    subject: Tag,
+    can_play: bool,
+    text: &ConfirmPrompt,
+) -> Result<()> {
+    confirm_release(m, idler, root, Release { actor, subject, colony: false, can_play, dialog: 0 }, text)
+}
+
+fn confirm_release(m: &Memory, idler: usize, root: PublicationRoot, release: Release, text: &ConfirmPrompt) -> Result<()> {
+    let Release { actor, subject, can_play, .. } = release;
     let current = || ordered_root().is_some_and(|now| now.same_context(&root));
     if !on_gui_thread()
         || idler == 0
@@ -132,7 +155,7 @@ pub(in crate::drawing) fn confirm_colony(
             idler,
             COLONY_SIZE,
             |dialog| {
-                let prompt = Prompt::Colony(Release { actor, subject, can_play, dialog });
+                let prompt = Prompt::Colony(Release { dialog, ..release });
                 let callback = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
                 let mut agree = [0usize; 8];
                 agree[7] = std::ptr::from_ref(&callback) as usize;
@@ -181,7 +204,7 @@ pub(in crate::drawing) fn confirm_colony(
 fn only_a_visible_checked_choice_requests_control() {
     use eu4_harmony_core_native::test_image::Object;
     let m = Memory { base: 0 };
-    let release = Release { actor: Tag(1), subject: Tag(2), can_play: false, dialog: 0 };
+    let release = Release { actor: Tag(1), subject: Tag(2), colony: true, can_play: false, dialog: 0 };
     assert!(!release.play_as(&m).unwrap());
     assert!(!checked(&m, 0).unwrap());
     let toggle = Object::new(checkbox::FRAME + 4).i32(checkbox::FRAME, 2);

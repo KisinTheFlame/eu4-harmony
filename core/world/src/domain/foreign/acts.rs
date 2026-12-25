@@ -130,7 +130,7 @@ macro_rules! foreign_actions {
 }
 macro_rules! immediate {
 ($d:tt; custom {$($custom:tt)*} detailed {$($details:tt)*} simple {$( $simple:ident $token:literal $offer:literal $name:literal $at:literal $key:literal; )*}) => {
-pub(super) fn immediate(token:u32,offer:bool)->bool {
+pub(in crate::domain) fn immediate(token:u32,offer:bool)->bool {
 token!=0x3028 && matches!((token,u8::from(offer)),(0x293d,1) $(| ($token,$offer))*)
 }
 };

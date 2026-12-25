@@ -35,12 +35,12 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0xf50d20, "40 55 53 56 57 41 54 41 55 41 56 41 57", "published subject update", &SUBJECT_UPDATE),
         Point::replace_hook(0xf0bdc0, "48 89 5c 24 10 48 89 4c 24 08 55 56", "published selected diplomacy tab", &TAB_REFRESH),
         Point::replace_hook(0xf0d9b0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "published refresh after diplomacy", &AFTER_ACTION),
-        Point::replace_hook(0xf0eef0, "48 89 5c 24 18 48 89 54 24 10", "published diplomacy tooltip", &DIP_HOVER),
+        Point::replace_hook(diplomacy_page::HOVER, "48 89 5c 24 18 48 89 54 24 10", "published diplomacy tooltip", &DIP_HOVER),
         Point::replace_hook(0x1024c40, "48 89 5c 24 18 48 89 54 24 10", "published trade tooltip", &TRADE_HOVER),
         Point::replace_hook(0xf53210, "4c 89 44 24 18 48 89 54 24 10", "published subjects tooltip", &SUBJECT_HOVER),
         Point::method(Page::Diplomacy.class(), 0x48, 0xefd450, "Diplomacy refresh"),
         Point::method(Page::Diplomacy.class(), 0x50, 0xefa000, "Diplomacy update"),
-        Point::method(Page::Diplomacy.class(), 0x60, 0xf0eef0, "Diplomacy tooltip"),
+        Point::method(Page::Diplomacy.class(), 0x60, diplomacy_page::HOVER, "Diplomacy tooltip"),
         Point::method(Page::Trade.class(), 0x48, 0x10230f0, "Trade refresh"),
         Point::method(Page::Trade.class(), 0x50, 0x10215a0, "Trade update"),
         Point::method(Page::Trade.class(), 0x60, 0x1024c40, "Trade tooltip"),
@@ -127,7 +127,9 @@ replace_hook! { AFTER_ACTION(_ctx)=>{
     Replace::Return
 }}
 replace_hook! { DIP_HOVER(ctx)=>{
-    if !panels::uses_ordered_inputs(){return Replace::Original}
+    if !panels::uses_ordered_inputs() || eu4_harmony_core_world::domain::dialogs::formatting::formatting(ctx.rcx,ctx.r8) {
+        return Replace::Original;
+    }
     ctx.rax = panels::tooltips::country_hover(ctx.rcx, ctx.rdx, ctx.r8, Some((panels::scripted::DIPLOMACY_FROM_COUNTRY, diplomacy_page::TARGET)));
     Replace::Return
 }}

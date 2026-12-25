@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
-const SIZE: usize = 0x1c0;
+pub(super) const SIZE: usize = 0x1c0;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
@@ -46,7 +46,7 @@ pub(in crate::drawing) fn submit(
 enum Prompt {
     Mission(MissionCancelPrompt),
     Transport(AutoTransportPrompt),
-    Domain { actor: Tag, command: Box<DomainCommand>, after_accept: Option<fn(&Memory, usize)> },
+    Domain { actor: Tag, command: Box<DomainCommand>, declaration: Option<Rc<()>>, after_accept: Option<fn(&Memory, usize)> },
     Colony(colony::Release),
     Setup { actor: Tag, command: Box<ProvinceCommand>, object: usize, form: Rc<ClientForm> },
 }
@@ -78,7 +78,12 @@ impl Prompt {
             return Err(SubmitRefusal::Expired);
         }
         match self {
-            Self::Domain { actor, command, after_accept } => {
+            Self::Domain { actor, command, declaration, after_accept } => {
+                if let DomainCommand::Dialogs(eu4_harmony_core_world::domain::dialogs::Command::Declare(boxed)) = command.as_ref() {
+                    if !declaration.as_ref().is_some_and(|token| dialogs::outgoing::declare::pending(root, &boxed.0, boxed.1.as_ref(), token)) {
+                        return Err(SubmitRefusal::Expired);
+                    }
+                }
                 let admission = submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: (**command).clone() }])?;
                 if let Some(close) = after_accept {
                     let idler = gui_idler_addr();
@@ -183,7 +188,12 @@ pub(in crate::drawing) fn confirm_domain(
     text: ConfirmPrompt,
     after_accept: Option<fn(&Memory, usize)>,
 ) -> Result<()> {
-    let prompt = Prompt::Domain { actor, command: Box::new(command), after_accept };
+    let declaration = if matches!(command, DomainCommand::Dialogs(eu4_harmony_core_world::domain::dialogs::Command::Declare(..))) {
+        Some(dialogs::outgoing::declare::reserve().ok_or("declaration confirmation already closed or pending")?)
+    } else {
+        None
+    };
+    let prompt = Prompt::Domain { actor, command: Box::new(command), declaration, after_accept };
     if !on_gui_thread() || idler == 0 || !prompt.valid_for(root) || !world_executor().active_context().is_some_and(|ctx| ctx.root().same_context(&root)) {
         return Ok(());
     }
@@ -465,7 +475,7 @@ mod tests {
         let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
         let make = |count| {
             let command = Box::new(DomainCommand::Development(Command::Debase(count)));
-            let prompt = Prompt::Domain { actor: ACTOR, command, after_accept: None };
+            let prompt = Prompt::Domain { actor: ACTOR, command, declaration: None, after_accept: None };
             Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) }
         };
         drop(make(1));

@@ -21,7 +21,7 @@ const FREE: GameFunction<3> = GameFunction::at(0x959d30);
 const COST: GameFunction<4> = GameFunction::at(0x95a000);
 const POWER: GameFunction<2> = GameFunction::at(0xa49170);
 const POWER_ICON: GameFunction<2> = GameFunction::at(0xa49280);
-const MONTHLY: GameFunction<3> = GameFunction::at(0x14be9f0);
+pub(in crate::domain) const MONTHLY: GameFunction<3> = GameFunction::at(0x14be9f0);
 const USED: GameFunction<10> = GameFunction::at(0xfd0430);
 
 pub(super) fn points() -> Vec<Point> {

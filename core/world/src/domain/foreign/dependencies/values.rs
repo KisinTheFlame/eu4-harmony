@@ -5,7 +5,7 @@ use crate::domain::{
     dialogs::hover::topbar::with_tooltip_aggregate,
 };
 use eu4_harmony_core_native::objects::gui::functions::EMPTY_TOOLTIP;
-const FORMAT_FIXED: GameFunction<4> = GameFunction::at(0x1703850);
+pub(in crate::domain::foreign) const FORMAT_FIXED: GameFunction<4> = GameFunction::at(0x1703850);
 const FORMAT_OPINION: GameFunction<3> = GameFunction::at(0x14be7e0);
 const FORMAT_LIBERTY: GameFunction<2> = GameFunction::at(0xaf32c0);
 const ARMY_STRENGTH: GameFunction<2> = GameFunction::at(0xd721c0);

@@ -122,7 +122,7 @@ pub const SHIELD_RIGHT_CLICK_RECEIVER: usize = 0x358;
 pub const MISSIONS_TARGET_COUNTRY: usize = 0x1d0;
 pub const MISSIONS_FROM_COUNTRY: usize = 0x1d8;
 pub const DIPLOMACY_TARGET_COUNTRY: usize = 0x138;
-pub const DIPLOMACY_FROM_COUNTRY: usize = 0x148;
+pub use eu4_harmony_core_native::objects::gui::diplomacy_page::VIEWER as DIPLOMACY_FROM_COUNTRY;
 
 /// Six host window offsets checked by the corresponding click handlers'
 /// instruction bytes, five province pointers and one trade node subobject.

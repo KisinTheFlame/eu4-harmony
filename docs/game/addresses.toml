@@ -1484,6 +1484,7 @@
 "0x36a7d8" = { kind = "code", notes = ["game/day/simulation-interface.md"] }
 "0x36dfa0" = { kind = "function", name = "secondary religion candidates", notes = ["game/provinces/religion.md"] }
 "0x36e300" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
+"0x36e7a0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0x36f63b" = { kind = "code", name = "test Empire membership of the capital", notes = ["game/interface/gui-world-reads.md"] }
 "0x374a70" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x374c50" = { kind = "function", notes = ["game/ai/ai.md", "game/military/armies.md", "game/provinces/provinces.md"] }
@@ -1548,6 +1549,7 @@
 "0x3bb250" = { kind = "function", notes = ["game/provinces/fog-of-war.md"] }
 "0x3bc640" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x3c2750" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0x3c2c50" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0x3c5d20" = { kind = "function", notes = ["game/military/units.md"] }
 "0x3c6143" = { kind = "code", name = "country technology levels", notes = ["game/countries/countries.md"] }
 "0x3c6970" = { kind = "function", notes = ["game/day/monthly-update.md", "game/military/leaders.md"] }
@@ -1568,6 +1570,9 @@
 "0x3ce0b0" = { kind = "function", name = "may release a colony", notes = ["game/countries/power-spending.md"] }
 "0x3cf480" = { kind = "function", notes = ["game/interface/gui-world-reads.md"] }
 "0x3d0051" = { kind = "code", name = "read current power projection", notes = ["game/interface/gui-world-reads.md"] }
+"0x3d1c30" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/interface/gui-world-reads.md"] }
+"0x3d2090" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
+"0x3d2970" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0x3d32b0" = { kind = "function", name = "opinion parts", notes = ["game/diplomacy/diplomacy.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x3d341c" = { kind = "code", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x3d6bf0" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -3563,7 +3568,7 @@
 "0x93ae10" = { kind = "function", name = "modifiers destructor", notes = ["game/day/monthly-update.md", "game/interface/main-menu.md"] }
 "0x93ae6d" = { kind = "code", name = "modifier copies' vector freed", notes = ["game/interface/main-menu.md"] }
 "0x93c5e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x93c790" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0x93c790" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/diplomacy/diplomacy.md"] }
 "0x93ca70" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0x93d130" = { kind = "function", notes = ["game/day/monthly-update.md", "game/diplomacy/diplomacy.md", "game/interface/main-menu.md", "game/military/army-checks-in-searches.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x93d146" = { kind = "code", notes = ["game/day/monthly-update.md"] }
@@ -5379,6 +5384,7 @@
 "0xed6860" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xed6d50" = { kind = "leaf", name = "scripted button click in countrycourtview", notes = ["game/scripts/scripted-gui.md"] }
 "0xed6d90" = { kind = "function", notes = ["game/countries/power-spending.md", "game/scripts/scripted-gui.md"] }
+"0xeda330" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xedc5d0" = { kind = "function", name = "construct the first derived diplomatic relation row", notes = ["game/interface/window-activation.md"] }
 "0xedc690" = { kind = "function", name = "construct a diplomatic relation row with values", notes = ["game/interface/window-activation.md"] }
 "0xedc750" = { kind = "function", name = "construct the third derived diplomatic relation row", notes = ["game/interface/window-activation.md"] }
@@ -5421,6 +5427,7 @@
 "0xef4560" = { kind = "function", name = "diplomatic opinion row hover", notes = ["game/interface/diplomatic-opinions.md", "game/interface/gui-world-reads.md"] }
 "0xef46f0" = { kind = "function", name = "construct a diplomatic shield", notes = ["game/interface/window-activation.md"] }
 "0xef49e0" = { kind = "function", name = "set the country on a diplomatic shield", notes = ["game/interface/window-activation.md"] }
+"0xef4d50" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef5740" = { kind = "leaf", name = "handle activation of a diplomatic shield", notes = ["game/interface/window-activation.md"] }
 "0xef5ab0" = { kind = "function", name = "construct a diplomatic shield with a value", notes = ["game/interface/window-activation.md"] }
 "0xef66c0" = { kind = "function", name = "construct a diplomatic relation row", notes = ["game/interface/window-activation.md"] }
@@ -5458,6 +5465,7 @@
 "0xf01dc0" = { kind = "function", name = "refresh the relations list", notes = ["game/day/country-daily-update.md", "game/interface/diplomatic-opinions.md"] }
 "0xf01df3" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0xf01e09" = { kind = "code", name = "consume the country and page relation flags", notes = ["game/day/country-daily-update.md", "game/interface/diplomatic-opinions.md", "game/interface/gui-world-reads.md"] }
+"0xf01fb0" = { kind = "function", notes = ["game/interface/gui-world-reads.md"] }
 "0xf0acd0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md"] }
 "0xf0afb6" = { kind = "code", notes = ["game/diplomacy/peace.md"] }
 "0xf0bdc0" = { kind = "function", name = "refresh the selected diplomacy tab", notes = ["game/diplomacy/diplomacy.md", "game/interface/diplomatic-opinions.md"] }
@@ -5469,6 +5477,7 @@
 "0xf0e2a0" = { kind = "function", name = "handle diplomatic opinion sort and filter changes", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf0eed0" = { kind = "leaf", name = "scripted button click in countrydiplomacyview", notes = ["game/scripts/scripted-gui.md"] }
 "0xf0eef0" = { kind = "function", name = "scripted tooltip lookup in countrydiplomacyview", notes = ["game/scripts/scripted-gui.md"] }
+"0xf14f10" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/interface/gui-world-reads.md"] }
 "0xf15c30" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0xf15e00" = { kind = "function", name = "update diplomatic action and opinion rows", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf15ed0" = { kind = "code", name = "first diplomatic action row", notes = ["game/interface/diplomatic-opinions.md"] }
