@@ -200,7 +200,7 @@ fn picked_concessions(m: &Memory, papacy: usize, at: usize, p: &mut Page) -> GRe
 
 pub(super) fn papacy(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
     use curia::*;
-    let Some((papacy, at)) = curia::papacy(m, c)? else { return Ok(()) };
+    let Some(curia::PapacyContext { papacy, curia: at }) = curia::papacy(m, c)? else { return Ok(()) };
     if at == 0 || m.u8(at + CURIA_ACTIVE)? == 0 {
         return Ok(());
     }

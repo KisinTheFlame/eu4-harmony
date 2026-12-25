@@ -1,8 +1,5 @@
 use super::{effect_lines, text, trim, Choice, GResult, GameText, Tip};
-use crate::{
-    commands::{restore_cursors, DecisionSeed},
-    conditions::Scope,
-};
+use crate::{commands::DecisionSeed, conditions::Scope};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
@@ -12,6 +9,24 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
+
+/// All four categories are rebuilt together. One signed seed therefore
+/// identifies the scopes of every row in this particular list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Binding {
+    list: u64,
+    seed: i32,
+}
+
+impl Binding {
+    pub(super) fn refresh(previous: Option<Self>, list: u64, current: DecisionSeed) -> Self {
+        previous.filter(|old| old.list == list).unwrap_or(Self { list, seed: current.0 })
+    }
+
+    pub(super) fn seed(self) -> DecisionSeed {
+        DecisionSeed(self.seed)
+    }
+}
 
 pub const MAJOR: usize = 0x20c;
 const TITLE: GameFunction<3> = GameFunction::at(0x487b30);
@@ -101,15 +116,16 @@ pub(super) fn row(m: &Memory, at: usize, key: &str, player: super::Tag, seed: De
     let mut scope = Scope::seeded(m, player, 0, seed)?;
     let major = m.u8(at + MAJOR)? != 0;
     let title = text(game_string::written(m, |out| TITLE.call(m, [at, out, scope.address()]))?.1)?;
-    // The game starts each hover with the row's original random cursors.
-    restore_cursors(m, scope.address(), seed)?;
+    // These branches are independent hovers in the game. Starting only
+    // the cursors over would leave scope values and event targets behind.
+    let mut scope = Scope::seeded(m, player, 0, seed)?;
     let raw = game_string::written(m, |out| DESCRIPTION.call(m, [at, out, scope.address()]))?.1;
     let description = Tip::from(text(event_text(m, scope.address(), &raw)?)?);
     // The remaining part of the native info branch changes map highlights.
     // Only the condition lines belong to the simulation.
-    restore_cursors(m, scope.address(), seed)?;
+    let mut scope = Scope::seeded(m, player, 0, seed)?;
     let info = Tip::from(trim(m, &scope.formatted_lines(at + eu4_harmony_core_native::objects::world::decision::ALLOW)?)?);
-    restore_cursors(m, scope.address(), seed)?;
+    let mut scope = Scope::seeded(m, player, 0, seed)?;
     let effects = effect_lines(m, at + EFFECT, scope.address())?;
     Ok(Row {
         major,

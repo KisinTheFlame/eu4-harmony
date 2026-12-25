@@ -1,6 +1,6 @@
 //! The GUI keeps one target identity, one outstanding ticket and its answer.
 //! An ordered evaluation can change the world, so a second hit with the same
-//! identity must not enqueue it again while it runs or after it settles.
+//! identity must not enqueue it again while it runs or within one projection.
 use crate::drawing::{
     panels::{self, DisplayedObjectId, HostWindowId},
     publication::*,
@@ -25,6 +25,7 @@ struct Request {
     intent: IntentSerial,
     ticket: Ticket,
     settled: bool,
+    displayed: bool,
     answer: Option<HoverRouteOutcome>,
 }
 
@@ -47,18 +48,32 @@ impl HoverCoordinator {
         false
     }
 
-    fn note_displayed(&mut self, root: PublicationRoot) {
+    fn note_displayed(&mut self, executor: &Executor, root: PublicationRoot) {
+        // A new GUI pass can project different values at the same revision.
+        // A pinned answer may have arrived *before* its first matching pass.
+        // Let it reach that pass, and never replay an in-flight script.
+        if self.current.as_ref().is_some_and(|r| {
+            !r.root.same_context(&root) || (r.settled && (r.root.revision < root.revision || (r.root.revision == root.revision && r.displayed)))
+        }) {
+            self.invalidate(executor, |_| true);
+        }
         if self.displayed.is_none_or(|old| !old.same_context(&root) || old.revision < root.revision) {
             self.displayed = Some(root);
         }
     }
 
     fn resolve(&mut self, executor: &Executor, root: PublicationRoot, target: HoverTarget) -> Option<HoverRouteOutcome> {
-        if let Some(request) = &self.current {
+        if self.displayed.is_some_and(|shown| shown.same_context(&root) && shown.revision > root.revision) {
+            return None;
+        }
+        if let Some(request) = &mut self.current {
             if request.target == target && request.root.same_context(&root) {
                 // The result can arrive before the matching lease is acquired.
                 // Never paint it onto another revision or re-submit in flight.
                 if request.root.revision == root.revision {
+                    // Unhandled delegates to a separate definition demand.
+                    // Its same-revision completion must not restart the script.
+                    request.displayed |= request.settled && !matches!(request.answer, Some(HoverRouteOutcome::Unhandled));
                     return request.answer.clone();
                 }
                 if !request.settled || request.root.revision > root.revision {
@@ -85,7 +100,7 @@ impl HoverCoordinator {
         let input = OrderedInput::new(panels::next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload);
         // Refusal leaves no ticket. A later GUI turn may try again.
         let ticket = executor.submit(input).ok()?;
-        self.current = Some(Request { target, id, root, intent, ticket, settled: false, answer: None });
+        self.current = Some(Request { target, id, root, intent, ticket, settled: false, displayed: false, answer: None });
         None
     }
 
@@ -146,7 +161,7 @@ pub(in crate::drawing) fn displayed_revision() -> Option<Revision> {
 }
 
 pub fn note_gui_displayed_revision(root: PublicationRoot) {
-    coordinator().note_displayed(root);
+    coordinator().note_displayed(world_executor(), root);
 }
 
 pub(super) fn leave_unless(hit: DisplayedObjectId) -> bool {
@@ -218,6 +233,33 @@ mod tests {
     }
 
     #[test]
+    fn a_same_revision_projection_retires_a_displayed_hover_but_keeps_the_first_answer() {
+        let bus = Executor::new();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let mut gui = HoverCoordinator::new();
+        gui.resolve(&bus, root, target());
+        gui.note_displayed(&bus, root);
+        let request = gui.current.as_ref().unwrap();
+        let event = ResolvedHoverEvent {
+            ticket: request.ticket,
+            serial: bus.ticket_status(request.ticket).unwrap().serial,
+            target: request.id,
+            intent: request.intent,
+            binding: request.target.binding,
+            root,
+            outcome: HoverRouteOutcome::TerminatedClaimedEmpty,
+        };
+        gui.receive(&bus, event);
+        gui.note_displayed(&bus, root);
+        assert!(gui.resolve(&bus, root, target()).is_some());
+        assert!(gui.resolve(&bus, root, target()).is_some());
+        gui.note_displayed(&bus, root);
+        assert!(gui.resolve(&bus, root, target()).is_none());
+        assert_eq!(gui.sequence, 2);
+    }
+
+    #[test]
     fn an_obsolete_answer_cannot_cross_a_binding_modifier_context_or_displayed_revision() {
         let bus = Executor::new();
         let viewer = Viewer::Player(Tag(0x0100_0001_0041_5246));
@@ -225,7 +267,7 @@ mod tests {
         let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
         let mut gui = HoverCoordinator::new();
         let mut current = target();
-        gui.note_displayed(root);
+        gui.note_displayed(&bus, root);
         assert!(gui.resolve(&bus, root, current.clone()).is_none());
         let request = gui.current.as_ref().unwrap();
         let answer = ResolvedHoverEvent {
@@ -246,7 +288,7 @@ mod tests {
             assert!(gui.resolve(&bus, root, current.clone()).is_none());
         }
         let newer = bus.publish_initial(root.revision.next(), |_| Ok(())).unwrap();
-        gui.note_displayed(newer);
+        gui.note_displayed(&bus, newer);
         gui.receive(&bus, answer.clone());
         assert!(gui.resolve(&bus, newer, current.clone()).is_none());
         assert_eq!(bus.metrics().pending_ordered_inputs, 1);

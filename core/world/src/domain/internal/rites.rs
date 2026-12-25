@@ -36,7 +36,6 @@ pub enum Rite {
     Cult,
     Icon,
     Aspect,
-    Hussite,
     Anglican,
     Scholar,
     Harmonize,

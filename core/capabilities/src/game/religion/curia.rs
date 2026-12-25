@@ -20,7 +20,7 @@ pub fn points() -> Vec<Point> {
     Vec::new()
 }
 
-fn own_papacy(m: &Memory, country: Country) -> GResult<(usize, usize)> {
+fn own_papacy(m: &Memory, country: Country) -> GResult<PapacyContext> {
     papacy(m, country)?.ok_or_else(|| super::checks::not_of_religion("papacy"))
 }
 
@@ -134,7 +134,7 @@ fn entry(action: &str, key: String, name: String, current: bool, choice: Choice)
 /// papacy: the papal actions, while the curia is active; the council,
 /// indulgence and investing; and the golden bulls.
 pub fn options(m: &Memory, ctx: &Ctx) -> GResult<Vec<ReligionOption>> {
-    let Some((papacy, curia)) = papacy(m, ctx.country)? else {
+    let Some(PapacyContext { papacy, curia }) = papacy(m, ctx.country)? else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
@@ -163,7 +163,7 @@ pub fn options(m: &Memory, ctx: &Ctx) -> GResult<Vec<ReligionOption>> {
 
 /// Takes a papal action.
 pub fn take_papal_action(Session { m, ctx, commands, .. }: Session, args::TakePapalAction { action: key }: args::TakePapalAction) -> GResult<()> {
-    let (papacy, curia) = own_papacy(m, ctx.country)?;
+    let PapacyContext { papacy, curia } = own_papacy(m, ctx.country)?;
     if m.u8(curia + CURIA_ACTIVE)? == 0 {
         return Err(content::checks::not_now("the curia is not active"));
     }
@@ -178,26 +178,26 @@ pub fn take_papal_action(Session { m, ctx, commands, .. }: Session, args::TakePa
 
 /// Calls the ecumenical council.
 pub fn call_ecumenical_council(Session { m, ctx, commands, .. }: Session, _: args::CallEcumenicalCouncil) -> GResult<()> {
-    let (_, curia) = own_papacy(m, ctx.country)?;
+    let curia = own_papacy(m, ctx.country)?.curia;
     action::carry_out(commands, &council_choice(m, &ctx, curia)?, "call the ecumenical council", || Ok(members_text("call_ecumenical_council", ctx.player)))
 }
 
 /// Buys indulgence.
 pub fn buy_indulgence(Session { m, ctx, commands, .. }: Session, _: args::BuyIndulgence) -> GResult<()> {
-    let (_, curia) = own_papacy(m, ctx.country)?;
+    let curia = own_papacy(m, ctx.country)?.curia;
     action::carry_out(commands, &indulgence_choice(m, &ctx, curia)?, "buy indulgence", || Ok(members_text("buy_indulgence", ctx.player)))
 }
 
 /// Invests papal influence in the curia, as much as the view's button does.
 pub fn invest_papal_influence(Session { m, ctx, commands, .. }: Session, _: args::InvestPapalInfluence) -> GResult<()> {
-    let (_, curia) = own_papacy(m, ctx.country)?;
+    let curia = own_papacy(m, ctx.country)?.curia;
     let amount = m.i32(m.at(INVEST_AMOUNT))?;
     action::carry_out(commands, &invest_choice(m, &ctx, curia)?, "invest papal influence", || Ok(invest_text(ctx.player, amount)))
 }
 
 /// Enacts a golden bull.
 pub fn pick_golden_bull(Session { m, ctx, commands, .. }: Session, args::PickGoldenBull { bull: key }: args::PickGoldenBull) -> GResult<()> {
-    let (_, curia) = own_papacy(m, ctx.country)?;
+    let curia = own_papacy(m, ctx.country)?.curia;
     let Some((_, bull)) = bulls(m)?.into_iter().find(|(k, _)| *k == key) else {
         return Err(content::checks::not_found("golden bull", &key));
     };

@@ -145,13 +145,19 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 /// The player's papacy and its curia, while its religion has a papacy.
-pub fn papacy(m: &Memory, country: Country) -> GResult<Option<(usize, usize)>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PapacyContext {
+    pub papacy: usize,
+    pub curia: usize,
+}
+
+pub fn papacy(m: &Memory, country: Country) -> GResult<Option<PapacyContext>> {
     let Some(religion) = country.state_religion(m)? else {
         return Ok(None);
     };
     match religion.papacy(m)? {
         0 => Ok(None),
-        papacy => Ok(Some((papacy, CURIA.call(m, [papacy])?))),
+        papacy => Ok(Some(PapacyContext { papacy, curia: CURIA.call(m, [papacy])? })),
     }
 }
 

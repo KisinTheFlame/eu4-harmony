@@ -33,6 +33,7 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) struct Grid {
     grid: usize,
     target: Tag,
+    signature: MissionSignature,
     keys: BTreeMap<Cell, GameText>,
     roots: BTreeMap<Cell, usize>,
 }
@@ -207,6 +208,16 @@ impl Pass<'_> {
             pass.command(row, c"button", &item.choice)
         })
     }
+    pub(super) fn clear_missions(&mut self, page: usize) -> Result<()> {
+        let w = &self.widgets;
+        let grid = w.m.ptr(page + GRID)?;
+        if grid != 0 && self.state.grid.grid == grid {
+            grid::CLEAR.call(w.m, [grid])?;
+            self.state.grid = Grid::default();
+        }
+        Ok(())
+    }
+
     pub(super) fn missions(&mut self, root: usize, page: usize, tree: &Tree) -> Result<()> {
         let countries = tree.countries.iter().map(|entry| entry.tag.0).collect();
         let roots = self.group(root, c"countrymissionsview_country_list", countries, |_| b"countrymissionsview_nation_entry")?;
@@ -249,7 +260,7 @@ impl Pass<'_> {
             keys.entry(slot).or_default();
         }
         let cache = &mut self.state.grid;
-        if cache.grid != grid || cache.target != tree.target || cache.keys != keys {
+        if cache.grid != grid || cache.target != tree.target || cache.signature != tree.signature || cache.keys != keys {
             let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
             w.set(list, 0x48, &[list])?;
             grid::CLEAR.call(w.m, [grid])?;
@@ -262,6 +273,7 @@ impl Pass<'_> {
             w.set(list, 0x20, &[list, row, 1])?;
             cache.grid = grid;
             cache.target = tree.target;
+            cache.signature = tree.signature;
             cache.keys = keys;
         }
         for (&slot, &window) in &cache.roots {

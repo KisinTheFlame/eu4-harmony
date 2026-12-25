@@ -38,14 +38,40 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(USED, "48 89 5c 24 10 48 89 6c 24 18 48 89 4c 24 08 57", "Used policy slots and monthly maintenance"),
     ]
 }
-fn national(m: &Memory, ctx: &Ctx) -> GResult<Box<[decisions::Row]>> {
+struct National {
+    binding: decisions::Binding,
+    rows: Box<[decisions::Row]>,
+}
+
+#[derive(Default)]
+struct ListIdentity {
+    names: std::hash::DefaultHasher,
+    counts: [usize; 4],
+}
+
+impl ListIdentity {
+    fn record(&mut self, name: &[u8], major: bool, allowed: bool) {
+        use std::hash::Hash;
+        name.hash(&mut self.names);
+        self.counts[2 * usize::from(major) + usize::from(allowed)] += 1;
+    }
+
+    fn finish(mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        self.counts.hash(&mut self.names);
+        self.names.finish()
+    }
+}
+
+fn national(m: &Memory, ctx: &Ctx, previous: Option<decisions::Binding>) -> GResult<National> {
     let db = m.ptr(m.at(DECISIONS))?;
     if db == 0 {
-        return Ok(Box::default());
+        return Ok(National { binding: Default::default(), rows: Box::default() });
     }
     let seed = DecisionSeed(m.i32(ctx.country.addr() + SEED)?);
     let mut scope = Scope::seeded(m, ctx.player, 0, seed)?;
-    let mut rows = Vec::new();
+    let mut visible = Vec::new();
+    let mut identity = ListIdentity::default();
     let begin = m.ptr(ctx.country.addr() + IGNORED)?;
     let end = m.ptr(ctx.country.addr() + END)?;
     let mut ignored = std::collections::BTreeSet::new();
@@ -62,6 +88,14 @@ fn national(m: &Memory, ctx: &Ctx) -> GResult<Box<[decisions::Row]>> {
         name.validate()?;
         let key = game_string::key(m, d + KEY)?;
         let enabled = scope.holds(d + ALLOW)?;
+        identity.record(name.as_bytes(), m.u8(d + decisions::MAJOR)? != 0, enabled);
+        visible.push((i, d, name, key, enabled));
+    }
+    // Finish the page's potential/allow walk before running any descriptions.
+    let binding = decisions::Binding::refresh(previous, identity.finish(), seed);
+    let seed = binding.seed();
+    let mut rows = Vec::with_capacity(visible.len());
+    for (i, d, name, key, enabled) in visible {
         let mut row = decisions::row(m, d, &key, ctx.player, seed)?;
         row.id = i as u64;
         row.muted = ignored.contains(&key);
@@ -73,7 +107,7 @@ fn national(m: &Memory, ctx: &Ctx) -> GResult<Box<[decisions::Row]>> {
     rows.sort_by(|a, b| {
         (a.muted, a.select.command.is_none(), !a.major, a.title.as_bytes()).cmp(&(b.muted, b.select.command.is_none(), !b.major, b.title.as_bytes()))
     });
-    Ok(rows.into_boxed_slice())
+    Ok(National { binding, rows: rows.into_boxed_slice() })
 }
 
 fn category(m: &Memory, base: usize, i: usize, active: Vec<Entry>, available: Vec<Entry>) -> GResult<Category> {
@@ -134,8 +168,8 @@ fn category(m: &Memory, base: usize, i: usize, active: Vec<Entry>, available: Ve
         available: available.into_boxed_slice(),
     })
 }
-pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Decisions> {
-    let decisions = national(m, ctx)?;
+pub(super) fn capture(m: &Memory, ctx: &Ctx, previous: Option<decisions::Binding>) -> GResult<Decisions> {
+    let National { binding, rows: decisions } = national(m, ctx, previous)?;
     let mut categories = Box::new(std::array::from_fn(|_| Category::default()));
     let mut slots: [Vec<Entry>; 3] = Default::default();
     let mut candidates: [Vec<Entry>; 3] = Default::default();
@@ -164,6 +198,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Decisions> {
         *c = category(m, base, i, std::mem::take(&mut slots[i]), std::mem::take(&mut candidates[i]))?;
     }
     Ok(Decisions {
+        binding,
         policies: categories,
         modifiers: policies::totals::capture(m, ctx.player, &active)?,
         decisions,
@@ -171,4 +206,23 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Decisions> {
         vacant_free: policies::vacant(m, true)?,
         no_policy: localized(m, "NO_POLICY_AVAILABLE")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decision_rows_retain_the_seed_only_for_the_same_open_list() {
+        let bind = |previous, key: &[u8], major, allowed, seed| {
+            let mut list = ListIdentity::default();
+            list.record(key, major, allowed);
+            decisions::Binding::refresh(previous, list.finish(), DecisionSeed(seed))
+        };
+        let old = Some(bind(None, b"a", false, true, -5));
+        assert_eq!(bind(old, b"a", false, true, 7).seed(), DecisionSeed(-5));
+        for fresh in [bind(None, b"a", false, true, 7), bind(old, b"b", false, true, 7), bind(old, b"a", true, true, 7), bind(old, b"a", false, false, 7)] {
+            assert_eq!(fresh.seed(), DecisionSeed(7));
+        }
+    }
 }

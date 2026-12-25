@@ -5,7 +5,11 @@ use eu4_harmony_core_native::{
     objects::{campaign::functions::COUNTRY_NAME, RouteOptions},
     points::GameFunction,
 };
-use std::{collections::BTreeMap, ffi::CStr};
+use std::{
+    collections::BTreeMap,
+    ffi::CStr,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 const HAS_HIGHLIGHT: usize = 0x194;
 const UNLOCKED: GameFunction<2> = GameFunction::at(0x8d4e50);
@@ -26,6 +30,10 @@ const PREREQUISITES: usize = 0x128;
 const COUNT: usize = 0x134;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xfc470b, "41 3b 82 fc 99 00 00", "Compare the number of mission columns")
+            .uses(&[missions::MISSIONS + missions::COLUMNS + containers::ARRAY_COUNT]),
+        Point::keep(0xfc4721, "4d 8b 92 f0 99 00 00", "Compare the selected country's mission columns")
+            .uses(&[missions::MISSIONS + missions::COLUMNS + containers::ARRAY_DATA]),
         Point::keep(0xfc1d46, "83 ba 94 01 00 00 00", "Mission province highlighting").uses(&[HAS_HIGHLIGHT]),
         Point::keep(UNLOCKED, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "Check the prerequisite missions"),
         Point::keep(TITLE_KEY, "48 89 54 24 10 53 48 83 ec 30 48 8b da", "Build a mission title key"),
@@ -83,10 +91,15 @@ pub struct MissionCountry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tree {
     pub target: Tag,
+    pub signature: MissionSignature,
     pub countries: Box<[MissionCountry]>,
     pub nodes: Box<[Mission]>,
     pub empty_cells: Box<[Cell]>,
 }
+/// Definition identity is local to this world. No native address leaves capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissionSignature(pub u64);
+
 impl Tree {
     pub(super) fn bytes(&self) -> usize {
         std::mem::size_of_val(&*self.countries)
@@ -240,21 +253,31 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
     let columns = country.addr() + missions::MISSIONS + missions::COLUMNS;
     let count = containers::bounded(m.i32(columns + containers::ARRAY_COUNT)?, containers::MOST)?;
     let data = m.ptr(columns + containers::ARRAY_DATA)?;
+    // Compare the ordered lists as at 0xfc4690, including empty columns
+    // and series boundaries even when the resulting grid looks identical.
+    let mut signature = DefaultHasher::new();
+    count.hash(&mut signature);
     let mut layout = Layout::default();
     let mut nodes = Vec::new();
     let mut positions = BTreeMap::new();
     for i in 0..count {
-        for series in containers::array(m, data + i * missions::COLUMN, containers::MOST)? {
+        let column = containers::array(m, data + i * missions::COLUMN, containers::MOST)?;
+        column.hash(&mut signature);
+        for series in column {
             if series == 0 {
                 continue;
             }
             let slot = m.i32(series + SLOT)?;
-            for mission in containers::array(m, series + missions::SERIES_MISSIONS, containers::MOST)? {
+            let definitions = containers::array(m, series + missions::SERIES_MISSIONS, containers::MOST)?;
+            slot.hash(&mut signature);
+            definitions.hash(&mut signature);
+            for mission in definitions {
                 if nodes.len() >= 4096 {
                     return Err("too many missions".to_string().into());
                 }
                 let cell = layout.place(slot, m.i32(mission + POSITION)?)?;
                 let key = game_string::key(m, mission + missions::KEY)?;
+                key.hash(&mut signature);
                 positions.insert(key.clone(), cell);
                 nodes.push((mission, cell, key));
             }
@@ -315,7 +338,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
             })
         })
         .collect::<GResult<Box<[_]>>>()?;
-    Ok(Tree { target, countries, nodes, empty_cells: layout.gaps.into() })
+    Ok(Tree { target, signature: MissionSignature(signature.finish()), countries, nodes, empty_cells: layout.gaps.into() })
 }
 
 #[cfg(test)]

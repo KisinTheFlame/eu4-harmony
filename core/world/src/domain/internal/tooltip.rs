@@ -22,8 +22,15 @@ pub(in crate::domain) fn trim(m: &Memory, bytes: &[u8]) -> GResult<GameText> {
 /// supply a separate empty string as the fifth argument. The caller trims
 /// after adding any heading to the returned lines.
 pub(super) fn effect_lines(m: &Memory, effect: usize, scope: usize) -> GResult<GameText> {
-    m.call(game_string::ASSIGN.get() as usize, &[m.at(EFFECT_TEXT), c"".as_ptr() as usize, 0])?;
-    describe(m, effect, scope)
+    // Eager publication also evaluates rows the player never hovers.
+    // Restore the shared formatter string even when a description fails.
+    let scratch = m.at(EFFECT_TEXT);
+    let saved = game_string::read(m, scratch)?;
+    let assign = |bytes: &[u8]| m.call(game_string::ASSIGN.get() as usize, &[scratch, bytes.as_ptr() as usize, bytes.len()]);
+    assign(b"")?;
+    let result = describe(m, effect, scope);
+    assign(&saved)?;
+    result
 }
 
 pub(super) fn describe(m: &Memory, effect: usize, scope: usize) -> GResult<GameText> {

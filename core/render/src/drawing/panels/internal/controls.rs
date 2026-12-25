@@ -833,7 +833,12 @@ impl Pass<'_> {
         let popup = self.window(root, b"manage_overext_window", self.state.selection.popup == Some(Local::Overextension))?;
         if popup != 0 {
             self.local(popup, c"back", Local::Back)?;
-            let mut orders = Vec::new();
+            let orders = s
+                .provinces
+                .iter()
+                .filter(|p| p.included)
+                .map(|p| p.build.command.clone().ok_or("missing included core order"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
             self.list(popup, b"list", b"countrystabilityview_overext_item", &s.provinces, |pass, row, item| {
                 for (name, text, tip) in [
                     (c"name", &item.name.main, &item.name),
@@ -864,13 +869,6 @@ impl Pass<'_> {
                         pass.widgets.scripted(button.0, visible)?;
                         if visible {
                             pass.command(row, name, choice)?;
-                        }
-                    }
-                }
-                if item.included {
-                    if let Some(button) = pass.widgets.button(row, c"build")? {
-                        if let Some(order) = crate::drawing::actions::published(DisplayedObjectId::from_addr(button.0)) {
-                            orders.push(order)
                         }
                     }
                 }

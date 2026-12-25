@@ -190,7 +190,7 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
         Ok(())
     };
     use StripKind::Panel;
-    if m.u8(r + PAPAL)? != 0 && curia::papacy(m, country)?.is_some_and(|(_, at)| at != 0 && m.u8(at + curia::CURIA_ACTIVE) == Ok(1)) {
+    if m.u8(r + PAPAL)? != 0 && curia::papacy(m, country)?.is_some_and(|context| context.curia != 0 && m.u8(context.curia + curia::CURIA_ACTIVE) == Ok(1)) {
         add(Panel(Window::Papacy), 1, Some(country.papal_influence(m)? / 1000), false)?;
     }
     if visible_empire(m, ctx, empire::HRE, empire::world_field::GONE)? {

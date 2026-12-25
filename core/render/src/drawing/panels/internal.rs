@@ -21,7 +21,7 @@ use eu4_harmony_core_native::{
     objects::{gui::classes, GuiListBox, GuiManager, GuiWindow},
     points::Point,
 };
-use eu4_harmony_core_world::domain::internal::{Choice, Command, Conversion, Entry, MissionTarget, Query, Rite, Snapshot, Tip};
+use eu4_harmony_core_world::domain::internal::{Choice, Command, Conversion, Entry, MissionSignature, MissionTarget, Query, Rite, Snapshot, Tip};
 use eu4_harmony_core_world::economy::GameText;
 use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
 
@@ -42,6 +42,8 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(grid::points());
     points.extend(controls::points());
     points.push(rites::conversion_position());
+    points.push(rites::definition_lookup());
+    points.push(rites::slot_signal());
     points
 }
 
@@ -118,8 +120,27 @@ enum Action {
     Local(Local),
     Diplomacy(Tag),
     Post(Command),
-    CoreAll(std::rc::Rc<[crate::drawing::actions::BoundAction]>),
+    Aspect(Box<eu4_harmony_core_world::domain::internal::aspects::Confirmation>),
+    CoreAll(std::rc::Rc<[Command]>),
 }
+fn submit_cores(root: PublicationRoot, actor: Tag, orders: &[Command]) -> Result<()> {
+    use crate::drawing::publication::{world_executor, InputPayload, OrderedCommand, OrderedInput, MAX_ORDERED_INPUTS};
+    if orders.is_empty() || orders.len() > MAX_ORDERED_INPUTS || panels::GuiInputs::has_pending() {
+        return Err("core batch refused".into());
+    }
+    let bus = world_executor();
+    let binding = bus.next_binding_lifetime();
+    let inputs = orders
+        .iter()
+        .cloned()
+        .map(|order| {
+            let command = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Internal(order) };
+            OrderedInput::new(panels::next_input_serial(), root.session, root.incarnation, root.viewer_serial, InputPayload::Command { command, binding })
+        })
+        .collect();
+    bus.submit_batch(inputs).map(drop).map_err(|error| format!("core batch refused: {error:?}"))
+}
+
 struct Binding {
     action: Action,
     _command: Option<PublishedReceiver>,
@@ -130,12 +151,26 @@ struct Group {
     ids: Vec<u64>,
     roots: Vec<usize>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DisplayedMissions {
+    target: Tag,
+    signature: MissionSignature,
+}
+
+impl DisplayedMissions {
+    fn replaced_by(self, next: Self) -> bool {
+        self.target == next.target && self.signature != next.signature
+    }
+}
+
 struct State {
     visible: bool,
     hid_country_tabs: bool,
     bottom_open: bool,
     teaching_picker: usize,
     missions_page: Option<usize>,
+    missions: Option<DisplayedMissions>,
+    decisions: Option<eu4_harmony_core_world::domain::internal::decisions::Binding>,
     military_page: Option<usize>,
     memory: Memory,
     context: PublicationRoot,
@@ -145,6 +180,7 @@ struct State {
     lists: BTreeMap<usize, ManagedList<u64>>,
     policy_rows: BTreeMap<usize, ManagedList<u64>>,
     faith_rows: BTreeMap<usize, rites::ConversionRow>,
+    church_template: Option<rites::Template>,
     groups: BTreeMap<usize, Group>,
     grid: grid::Grid,
 }
@@ -156,6 +192,8 @@ impl State {
             bottom_open: true,
             teaching_picker: 0,
             missions_page: None,
+            missions: None,
+            decisions: None,
             military_page: None,
             memory,
             context,
@@ -165,6 +203,7 @@ impl State {
             lists: Default::default(),
             policy_rows: Default::default(),
             faith_rows: Default::default(),
+            church_template: None,
             groups: Default::default(),
             grid: Default::default(),
         }
@@ -192,9 +231,13 @@ impl State {
             return;
         }
         self.visible = false;
+        if self.decisions.take().is_some() {
+            DEMANDS.remove(&self.host);
+        }
         self.selection.popup = None;
         if self.missions_page.is_some() {
             self.selection.target = None;
+            self.missions = None;
         }
         tooltips::retire_host(self.host);
         self.bindings.clear();
@@ -258,6 +301,8 @@ pub(super) fn leave_missions(m: &Memory, idler: usize) {
     VISITED.with_borrow_mut(|pages| {
         if let Some(state) = pages.get_mut(&7) {
             state.selection.target = None;
+            state.missions = None;
+            state.bindings.clear();
         }
     });
     let first = panels::pages(m, idler).unwrap_or(0);
@@ -283,6 +328,8 @@ pub(super) fn reset_missions_page(page: usize) {
     VISITED.with_borrow_mut(|pages| {
         if let Some(state) = pages.get_mut(&7) {
             state.selection.target = None;
+            state.missions = None;
+            state.bindings.clear();
         }
     });
     let root = m.ptr(page + panels::ROOT).unwrap_or(0);
@@ -438,7 +485,7 @@ impl Pass<'_> {
                 let target = self.state.selection.target.unwrap_or(if from == viewer && prior.valid() { prior } else { viewer });
                 Query::Missions(MissionTarget::new(target))
             }
-            8 => Query::Decisions,
+            8 => self.state.decisions.map_or(Query::Decisions, Query::BoundDecisions),
             10 if self.state.selection.subject_revolts => Query::StabilityWithSubjects,
             10 => Query::Stability,
             11 => Query::Military,
@@ -450,13 +497,37 @@ impl Pass<'_> {
             match (query, snapshot.as_ref()) {
                 (Query::Religion | Query::ReligionWithSubjects, Snapshot::Religion(s)) => self.religion(root, s)?,
                 (Query::Missions(_), Snapshot::Missions(s)) => {
-                    target = s.target;
+                    let next = DisplayedMissions { target: s.target, signature: s.signature };
+                    let replaced = self.state.missions.is_some_and(|old| old.replaced_by(next));
+                    if replaced || self.state.missions.is_some_and(|old| old.target != s.target) {
+                        self.state.bindings.clear();
+                        tooltips::retire_host(host);
+                    }
+                    target = if replaced { viewer } else { s.target };
                     self.state.selection.target = None;
                     m.write(at + scripted::MISSIONS_FROM_COUNTRY, &viewer.0.to_le_bytes())?;
                     m.write(at + scripted::MISSIONS_TARGET_COUNTRY, &target.0.to_le_bytes())?;
-                    self.missions(root, at, s)?;
+                    if target == s.target {
+                        self.missions(root, at, s)?;
+                        self.state.missions = Some(next);
+                    } else {
+                        self.state.missions = None;
+                        self.clear_missions(at)?;
+                        DEMANDS
+                            .request(host, lease.root(), demand(Query::Missions(MissionTarget::new(viewer))))
+                            .map_err(|e| format!("viewer mission demand failed: {e:?}"))?;
+                    }
                 }
-                (Query::Decisions, Snapshot::Decisions(s)) => self.decisions(root, s)?,
+                (Query::Decisions | Query::BoundDecisions(_), Snapshot::Decisions(s)) => {
+                    if self.state.decisions != Some(s.binding) {
+                        self.state.bindings.clear();
+                        self.state.decisions = Some(s.binding);
+                        DEMANDS
+                            .request(host, lease.root(), demand(Query::BoundDecisions(s.binding)))
+                            .map_err(|e| format!("decision row demand failed: {e:?}"))?;
+                    }
+                    self.decisions(root, s)?;
+                }
                 (Query::Stability | Query::StabilityWithSubjects, Snapshot::Stability(s)) => self.stability(root, s)?,
                 (Query::Military, Snapshot::Military(s)) => self.military(root, at, s)?,
                 _ => return Err("unexpected country page result".into()),
@@ -523,14 +594,33 @@ impl Pass<'_> {
                     .ok_or("diplomacy button capacity")?,
                 );
             }
+            Action::Aspect(confirmation) => {
+                let actor = self.viewer;
+                let root = self.state.context;
+                binding._local = Some(
+                    local_actions::register(host, id, move |m, idler| {
+                        let command = Command::Aspect(Box::new(confirmation.change.clone()));
+                        let close = if confirmation.change.remove { None } else { Some(rites::close_picker as fn(&Memory, usize)) };
+                        panels::map_prompts::confirm_domain(
+                            m,
+                            idler.addr(),
+                            root,
+                            actor,
+                            DomainCommand::Internal(command),
+                            confirmation.prompt.clone(),
+                            close,
+                        )?;
+                        Ok(ApplyOutcome::Handled)
+                    })
+                    .ok_or("church confirmation capacity")?,
+                );
+            }
             Action::CoreAll(orders) => {
-                // Keep the ordered row identities in the button fingerprint.
-                // Each affordable province posts its own spending, as in the view.
+                let root = self.state.context;
+                let actor = self.viewer;
                 binding._local = Some(
                     local_actions::register(host, id, move |_, _| {
-                        for order in orders.iter() {
-                            order.enqueue().map_err(|error| format!("core order refused: {error:?}"))?;
-                        }
+                        submit_cores(root, actor, &orders)?;
                         Ok(ApplyOutcome::Rebuild)
                     })
                     .ok_or("core all button capacity")?,
@@ -624,6 +714,31 @@ impl Pass<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn core_all_refuses_the_whole_batch_with_one_slot_left() {
+        use crate::drawing::publication::*;
+        let _guard = panels::test_publication_lock();
+        let actor = Tag(0x0100_0001_0041_5246);
+        let bus = world_executor();
+        let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap().root();
+        let slots = bus.saturate_events();
+        bus.release_events(1);
+        let orders = [b"1", b"2"].map(|key| Command::Written(GameText::from_bytes(key).unwrap()));
+        assert!(submit_cores(root, actor, &orders).is_err());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        bus.release_events(slots - 1);
+        submit_cores(root, actor, &orders).unwrap();
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
+        assert_eq!(task.inputs.len(), orders.len());
+        for (input, order) in task.inputs.iter().zip(orders) {
+            assert!(
+                matches!(&input.payload, InputPayload::Command { command: OrderedCommand::Domain {actor: Some(tag),command: DomainCommand::Internal(actual)}, .. } if *tag == actor && actual == &order)
+            );
+        }
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
+    }
+
+    #[test]
     fn empty_pairs_leave_definition_tooltips_reachable_and_delayed_text_survives() {
         use crate::drawing::publication::{world_executor, SessionId, Viewer};
         use eu4_harmony_core_native::test_image::Image;
@@ -646,6 +761,15 @@ mod tests {
 
     #[test]
     fn reopening_missions_reads_the_same_publication_until_the_host_dies() {
+        mission_projection(false);
+    }
+
+    #[test]
+    fn replacing_subject_missions_resets_the_target_before_scripted_controls() {
+        mission_projection(true);
+    }
+
+    fn mission_projection(replace: bool) {
         use crate::drawing::publication::{world_executor, Revision, SessionId, Viewer};
         use eu4_harmony_core_native::test_image::{Image, Object};
         use eu4_harmony_core_world::domain::internal::Tree;
@@ -680,6 +804,7 @@ mod tests {
             b.insert_demand(
                 query.clone(),
                 ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree {
+                    signature: Default::default(),
                     target: ACTOR,
                     countries: Box::default(),
                     nodes: Box::default(),
@@ -699,6 +824,34 @@ mod tests {
             for offset in [8, 16] {
                 assert_eq!(m.u64(root.at() + offset).unwrap(), if open { ACTOR.0 } else { 0 });
             }
+        }
+        if replace {
+            drop(lease);
+            let subject = Tag(0x0100_0002_0047_4e45);
+            let selected = demand(Query::Missions(MissionTarget::new(subject)));
+            VISITED.with_borrow_mut(|pages| pages.get_mut(&7).unwrap().selection.apply(Local::Country(subject)));
+            DEMANDS.request(host, context, selected.clone()).unwrap();
+            for (revision, signature, expected) in [(2, 7, subject), (3, 7, subject), (4, 8, ACTOR)] {
+                bus.publish_initial(Revision::new(revision), |b| {
+                    b.insert_demand(
+                        selected.clone(),
+                        ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree {
+                            target: subject,
+                            signature: MissionSignature(signature),
+                            countries: Box::default(),
+                            nodes: Box::default(),
+                            empty_cells: Box::default(),
+                        }))),
+                    )
+                })
+                .unwrap();
+                let current = bus.acquire().unwrap();
+                assert!(reproject(m, idler.at(), &current, &|| true));
+                assert_eq!(m.u64(page.at() + scripted::MISSIONS_TARGET_COUNTRY).unwrap(), expected.0);
+                assert_eq!(m.u64(root.at() + 16).unwrap(), expected.0);
+            }
+            reset();
+            return;
         }
         root.set(GuiWindow::DEAD, &[1]);
         assert!(reproject(m, idler.at(), &lease, &|| true));

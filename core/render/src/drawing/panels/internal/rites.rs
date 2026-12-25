@@ -1,6 +1,10 @@
 use super::*;
-use eu4_harmony_core_native::objects::GuiElement;
-use eu4_harmony_core_world::domain::internal::aspects::{Aspect as AspectRow, Church};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::{
+    game_string,
+    objects::{GuiButton, GuiCallback, GuiElement, GuiSignal},
+};
+use eu4_harmony_core_world::domain::internal::aspects::{Aspect as AspectRow, Church, Confirmation};
 use eu4_harmony_core_world::domain::internal::{GaugeKind, Religion};
 use std::ffi::CString;
 
@@ -55,17 +59,6 @@ fn picker(kind: Rite) -> Option<Picker> {
             template: b"religious_school_item",
             title: c"school_name",
             choose: c"pick_school",
-        },
-        Aspect | Anglican | Hussite => Picker {
-            screen: b"aspect_selection_screen",
-            list: b"aspect_listbox",
-            template: match kind {
-                Anglican => b"countryreligionview_aspectitem_anglican",
-                Hussite => b"countryreligionview_aspectitem_hussite",
-                _ => b"countryreligionview_aspectitem_protestant",
-            },
-            title: c"aspect_name",
-            choose: c"pick_aspect",
         },
         Harmonize => Picker {
             screen: b"select_harmonize_religion_window",
@@ -342,6 +335,100 @@ impl Pass<'_> {
     }
 }
 
+// The shipped unlocked row uses iconType. The GUI's shortcut dispatcher
+// only sees buttons, so listen to the icon's own signal as at 0xfdc6db.
+// One immutable receiver can outlive every row. The sender, never a saved
+// native pointer, identifies the current publication at the time of the click.
+#[called_by_game]
+extern "system" fn slot_clicked(_: usize, sender: usize) {
+    if !panels::on_gui_thread() || !panels::uses_ordered_inputs() {
+        return;
+    }
+    let id = DisplayedObjectId::from_addr(sender);
+    let live = VISITED.with_borrow(|pages| {
+        pages.get(&6).is_some_and(|state| {
+            state.visible
+                && panels::ordered_root().is_some_and(|root| state.context.same_context(&root))
+                && matches!(state.bindings.get(&id).map(|b| &b.action), Some(Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican))))
+        })
+    });
+    if !live {
+        return;
+    }
+    let Some(order) = crate::drawing::actions::published(id) else { return };
+    let action = crate::drawing::actions::Action::from(order);
+    if !action.is_local_gui() {
+        return;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    let stamp = panels::world_executor().capture_press(action.lifetime());
+    if let Err(error) = action.apply(&m, panels::gui_idler_addr(), stamp) {
+        log_once!("drawing: church aspect click failed: {error}");
+    }
+}
+
+fn listen_to_slot(w: &WidgetPass, icon: usize) -> Result<()> {
+    static RECEIVER: std::sync::OnceLock<[usize; GuiCallback::SIZE / 8]> = std::sync::OnceLock::new();
+    let signal = icon + GuiButton::SIGNAL;
+    if w.m.ptr(signal)? != w.m.at(classes::SIGNAL) {
+        return Err("missing church aspect click signal".into());
+    }
+    let receiver = RECEIVER
+        .get_or_init(|| {
+            let mut words = [0; GuiCallback::SIZE / 8];
+            words[0] = w.m.at(classes::CALLBACK);
+            words[GuiCallback::CLICKED / 8] = slot_clicked as *const () as usize;
+            words
+        })
+        .as_ptr() as usize;
+    if !eu4_harmony_core_native::containers::items(w.m, signal + GuiSignal::LISTENERS, 64)?.contains(&receiver) {
+        w.set(signal, GuiSignal::SUBSCRIBE, &[signal, receiver])?;
+    }
+    Ok(())
+}
+
+pub(super) fn slot_signal() -> Point {
+    Point::keep(0xfdc6db, "48 8d 88 c8 00 00 00 48 8b 01 48 8d 57 58 ff 50 08", "Subscribe to the unlocked church aspect icon")
+        .uses(&[GuiButton::SIGNAL, GuiSignal::SUBSCRIBE])
+}
+
+const FIND_DEFINITION: usize = 8;
+
+pub(super) fn definition_lookup() -> Point {
+    Point::keep(0x14e9040, "48 81 c1 c8 00 00 00 48 8b 01 ff 50 08", "Look up a church aspect row before constructing it")
+        .uses(&[GuiManager::DEFINITIONS, FIND_DEFINITION])
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Template {
+    religion: GameText,
+    name: Vec<u8>,
+    definition: usize,
+}
+
+fn template(religion: &GameText, mut lookup: impl FnMut(&[u8]) -> Result<usize>) -> Result<Template> {
+    let mut name = [b"countryreligionview_aspectitem_".as_slice(), religion.as_bytes()].concat();
+    let mut definition = lookup(&name)?;
+    if definition == 0 && religion.as_bytes() != b"protestant" {
+        name = b"countryreligionview_aspectitem_protestant".to_vec();
+        definition = lookup(&name)?;
+    }
+    Ok(Template { religion: religion.clone(), name, definition })
+}
+
+pub(super) fn close_picker(_: &Memory, _: usize) {
+    VISITED.with_borrow_mut(|pages| {
+        if let Some(state) = pages.get_mut(&6) {
+            if matches!(state.selection.popup, Some(Local::Rite(Rite::Aspect | Rite::Anglican))) {
+                state.selection.apply(Local::Back);
+                state.bindings.clear();
+                panels::pass::invalidate_projection();
+                panels::staged::bump_gui_reuse_epoch();
+            }
+        }
+    });
+}
+
 impl RowKey for AspectRow {
     fn key(&self) -> u64 {
         self.id
@@ -349,6 +436,17 @@ impl RowKey for AspectRow {
 }
 
 impl Pass<'_> {
+    fn aspect_action(&mut self, button: Button, action: Option<&Confirmation>, open: Option<Rite>) -> Result<()> {
+        let enabled = action.is_some() || open.is_some();
+        self.widgets.enabled(button, enabled)?;
+        if let Some(confirmation) = action {
+            self.bind(button, Action::Aspect(Box::new(confirmation.clone())))?;
+        } else if let Some(kind) = open {
+            self.bind(button, Action::Local(Local::Rite(kind)))?;
+        }
+        Ok(())
+    }
+
     fn church_controls(&mut self, root: usize, church: Option<&Church>) -> Result<bool> {
         let selection = self.state.selection.popup;
         let open = church.is_some_and(|c| selection == Some(Local::Rite(c.kind)));
@@ -378,30 +476,56 @@ impl Pass<'_> {
             self.tip_pair(button.0, &church.view_tip);
             self.bind(button, Action::Local(Local::Rite(church.kind)))?;
         }
-        let ids = (0..church.slots.len() as u64).collect();
+        // Recreate the native click sender when a slot changes under a held press.
+        let ids = church
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut id = DefaultHasher::new();
+                index.hash(&mut id);
+                church.religion.as_bytes().hash(&mut id);
+                slot.empty.hash(&mut id);
+                slot.remove.as_ref().map(|c| &c.change).hash(&mut id);
+                id.finish()
+            })
+            .collect();
         let rows = self.group(window, c"unlocked_aspects", ids, |_| b"countryreligionview_unlockedaspectitem")?;
         for (row, slot) in rows.into_iter().zip(&church.slots) {
             // A failed icon lookup can return a shared stand-in. Ask the
             // optional button lookup first for definitions with a button.
             if let Some(button) = self.widgets.button(row, c"aspect_icon")? {
                 self.sprite(button.0, slot.texture.as_bytes())?;
-                if slot.empty {
-                    self.tip(button.0, &slot.choice);
-                    self.local(row, c"aspect_icon", Local::Rite(church.kind))?;
-                } else {
-                    self.command(row, c"aspect_icon", &slot.choice)?;
-                }
+                self.tip(button.0, &slot.choice);
+                self.aspect_action(button, slot.remove.as_ref(), slot.empty.then_some(church.kind))?;
             } else if let Some(icon) = self.widgets.icon(row, c"aspect_icon")? {
                 panels::development::icons::aspect_texture(&self.widgets, icon.0, slot.texture.as_bytes())?;
                 panels::development::icons::tint(&self.widgets, icon.0, slot.available)?;
                 self.tip(icon.0, &slot.choice);
+                listen_to_slot(&self.widgets, icon.0)?;
+                self.widgets.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(slot.empty || slot.remove.is_some())])?;
+                self.aspect_action(Button(icon.0), slot.remove.as_ref(), slot.empty.then_some(church.kind))?;
             }
         }
         Ok(false)
     }
 
     fn aspect_picker(&mut self, screen: usize, church: &Church) -> Result<()> {
-        let Some(p) = picker(church.kind) else { return Ok(()) };
+        let manager = GuiManager::current(self.widgets.m)?.ok_or("missing GUI manager")?;
+        let db = manager.definitions_addr();
+        let template =
+            template(&church.religion, |name| game_string::with_string(self.widgets.m, name, |key| self.widgets.call(db, FIND_DEFINITION, &[db, key])))?;
+        let list = b"aspect_listbox";
+        let row = (template.definition != 0).then(|| template.name.clone());
+        if self.state.church_template.as_ref() != Some(&template) {
+            let addr = self.widgets.listbox(screen, list)?;
+            self.state.bindings.clear();
+            if let Some(view) = self.state.lists.get_mut(&addr) {
+                view.retire(self.widgets.m)?;
+            }
+            self.state.church_template = Some(template);
+        }
         let anglican = church.kind == Rite::Anglican;
         for (name, show) in [(c"protestant_aspects_bg", !anglican), (c"anglican_aspects_bg", anglican)] {
             if let Some(icon) = self.widgets.icon(screen, name)? {
@@ -409,16 +533,50 @@ impl Pass<'_> {
             }
         }
         self.local(screen, c"cancel", Local::Back)?;
-        self.list(screen, p.list, p.template, &church.candidates, |pass, row, aspect| {
-            pass.label(row, p.title, &aspect.description.main)?;
+        let Some(template) = row else { return Ok(()) };
+        self.list(screen, list, &template, &church.candidates, |pass, row, aspect| {
+            for name in [c"aspect_name", c"title"] {
+                if let Some(label) = pass.widgets.row_label(row, name)? {
+                    pass.widgets.text(label, aspect.description.main.as_bytes())?;
+                    pass.tip_pair(label.0, &aspect.description);
+                    break;
+                }
+            }
             pass.label(row, c"aspect_effect", &aspect.effect)?;
-            pass.label_tip(row, p.title, &aspect.description)?;
             pass.label_tip(row, c"aspect_effect", &aspect.description)?;
             if let Some(icon) = pass.widgets.icon(row, c"aspect_icon")? {
                 panels::development::icons::aspect_texture(&pass.widgets, icon.0, aspect.texture.as_bytes())?;
                 pass.tip_pair(icon.0, &aspect.description);
             }
-            pass.command(row, p.choose, &aspect.pick)
+            if let Some(button) = pass.widgets.button(row, c"pick_aspect")? {
+                pass.tip(button.0, &aspect.pick);
+                pass.aspect_action(button, aspect.add.as_ref(), None)?;
+            }
+            Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn church_rows_use_the_effective_definition_and_keep_the_religion_on_fallback() {
+        let base = b"countryreligionview_aspectitem_protestant";
+        for key in ["protestant", "anglican", "hussite", "jewish", "third_faith"] {
+            let religion = GameText::from_bytes(key.as_bytes()).unwrap();
+            let expected = format!("countryreligionview_aspectitem_{key}");
+            let exact = template(&religion, |name| {
+                assert_eq!(name, expected.as_bytes());
+                Ok(1)
+            })
+            .unwrap();
+            assert_eq!(exact.name, expected.as_bytes());
+            let fallback = template(&religion, |name| Ok(usize::from(name == base))).unwrap();
+            assert_eq!(fallback.name, base);
+            assert_eq!(fallback.religion, religion);
+            assert_ne!(exact, template(&religion, |_| Ok(2)).unwrap());
+        }
     }
 }

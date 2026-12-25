@@ -218,7 +218,7 @@ fn strength(m: &Memory, values: usize) -> GResult<Tip> {
 
 impl Header {
     fn papacy(&mut self, m: &Memory, ctx: &Ctx, values: usize, db: usize) -> GResult<()> {
-        let Some((_, at)) = curia::papacy(m, ctx.country)? else { return Ok(()) };
+        let Some(curia::PapacyContext { curia: at, .. }) = curia::papacy(m, ctx.country)? else { return Ok(()) };
         self.resistance_label = strength_label(m, values, RESISTANCE)?;
         self.resistance = Tip::new(
             text(sources(m, values, RESISTANCE as usize, "MODIFIER_RELIGIOUS_CONVERSION_RESISTANCE")?)?,
@@ -461,6 +461,13 @@ fn own_icon(m: &Memory, name: &[u8], secondary: Option<Faith>, harmonized: &[usi
     fill(m, c"TOLERANCE_OWN", [(c"FAITH", Text(name))])
 }
 
+fn tolerance_list(mut heading: Vec<u8>, names: &[u8]) -> GResult<Tip> {
+    heading.extend_from_slice(b":\xa7Y");
+    heading.extend_from_slice(names);
+    heading.extend_from_slice(b"\xa7!");
+    Ok(Tip::from(text(heading)?))
+}
+
 impl Header {
     fn icons(&mut self, m: &Memory, ctx: &Ctx, faith: Faith, name: &[u8], secondary: Option<Faith>) -> GResult<()> {
         let group = |r: Faith| m.ptr(r.addr() + denominations::RELIGION_GROUP);
@@ -468,10 +475,10 @@ impl Header {
         let other = ctx.country.secondary_religion(m)?.map(group).transpose()?;
         let harmony = secondary.is_none() && denominations::HAS_HARMONY.call(m, [faith.addr()])? as u8 != 0;
         let mut harmonized = Vec::new();
-        let mut heretic = localized(m, "TOLERANCE_HERETIC")?.into_bytes();
-        let mut heathen = localized(m, "TOLERANCE_HEATHEN")?.into_bytes();
-        heretic.extend_from_slice(b":\xa7Y");
-        heathen.extend_from_slice(b":\xa7Y");
+        let heretic = localized(m, "TOLERANCE_HERETIC")?.into_bytes();
+        let heathen = localized(m, "TOLERANCE_HEATHEN")?.into_bytes();
+        let mut heretic_names = Vec::new();
+        let mut heathen_names = Vec::new();
         let counts = ctx.country.religion_counts(m)?;
         let mut best = [-1; 3];
         self.frames = [faith.icon(m)?, 1, 1];
@@ -508,16 +515,17 @@ impl Header {
                 continue;
             }
             let list = if g == own && r != faith && Some(r) != secondary {
-                &mut heretic
+                &mut heretic_names
             } else if exists && g != own && Some(g) != other {
-                &mut heathen
+                &mut heathen_names
             } else {
                 continue;
             };
             list.push(b'\n');
             list.extend(r.name().read(m)?);
         }
-        self.icons = [Tip::from(own_icon(m, name, secondary, &harmonized)?), Tip::from(text(heretic)?), Tip::from(text(heathen)?)];
+        self.icons =
+            [Tip::from(own_icon(m, name, secondary, &harmonized)?), tolerance_list(heretic, &heretic_names)?, tolerance_list(heathen, &heathen_names)?];
         Ok(())
     }
 }
@@ -568,6 +576,16 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith, modifiers: usize, val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tolerance_lists_close_yellow_even_without_a_religion() {
+        for heading in [b"TOLERANCE_HERETIC", b"TOLERANCE_HEATHEN"] {
+            for names in [b"".as_slice(), b"\nA\nB"] {
+                let tip = tolerance_list(heading.to_vec(), names).unwrap();
+                assert_eq!(tip.main.as_bytes(), [heading.as_slice(), b":\xa7Y", names, b"\xa7!"].concat());
+            }
+        }
+    }
 
     #[test]
     fn tolerance_uses_game_text_colors_and_the_native_rounding_boundary() {

@@ -49,7 +49,7 @@ pub(in crate::domain) mod tooltip;
 mod tree;
 pub use super::Tip;
 use tooltip::{effect_lines, trim};
-pub use tree::{Cell, Mission, Tree};
+pub use tree::{Cell, Mission, MissionSignature, Tree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MissionTarget(u64);
@@ -69,6 +69,7 @@ pub enum Query {
     ReligionWithSubjects,
     Missions(MissionTarget),
     Decisions,
+    BoundDecisions(decisions::Binding),
     Stability,
     StabilityWithSubjects,
     Military,
@@ -82,6 +83,7 @@ impl Query {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Written(GameText),
+    Aspect(Box<aspects::Change>),
     Decision { name: ScriptedControlName, seed: DecisionSeed },
 }
 
@@ -89,6 +91,7 @@ impl Command {
     fn bytes(&self) -> usize {
         match self {
             Self::Written(text) => text.byte_len(),
+            Self::Aspect(change) => size_of::<aspects::Change>() + change.bytes(),
             Self::Decision { name, .. } => name.as_bytes().len(),
         }
     }
@@ -149,6 +152,7 @@ impl Category {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decisions {
+    pub binding: decisions::Binding,
     pub policies: Box<[Category; 3]>,
     pub modifiers: Box<[Entry]>,
     pub decisions: Box<[decisions::Row]>,
@@ -375,6 +379,9 @@ pub fn points() -> Vec<Point> {
         rebels::points(),
         tooltip::points(),
         aspects::points(),
+        // The capability registry is absent from world-only tests.
+        #[cfg(test)]
+        denominations::points(),
         council::points(),
         forces::points(),
         forts::points(),
@@ -432,7 +439,8 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
     Ok(match query {
         Query::Empty => Snapshot::Empty,
         Query::Missions(target) => Snapshot::Missions(tree::capture(m, &ctx, target.tag())?),
-        Query::Decisions => Snapshot::Decisions(council::capture(m, &ctx)?),
+        Query::Decisions => Snapshot::Decisions(council::capture(m, &ctx, None)?),
+        Query::BoundDecisions(binding) => Snapshot::Decisions(council::capture(m, &ctx, Some(*binding))?),
         Query::Religion | Query::ReligionWithSubjects => Snapshot::Religion(conversion::capture(m, &ctx, *query == Query::ReligionWithSubjects)?),
         Query::Stability | Query::StabilityWithSubjects => Snapshot::Stability(expansion::capture(m, &ctx, *query == Query::StabilityWithSubjects)?),
         Query::Military => Snapshot::Military(Box::new(forces::capture(m, &ctx)?)),
@@ -443,6 +451,11 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
         Command::Written(text) => NativeCommand::from_written(m, std::str::from_utf8(text.as_bytes()).ok()?).ok(),
+        Command::Aspect(change) => {
+            let country = crate::country(m, ctx, actor).ok()?;
+            let written = change.checked_order(m, country, actor).ok()??;
+            NativeCommand::from_written(m, &written).ok()
+        }
         Command::Decision { name, seed } => NativeCommand::execute_decision(m, ctx, actor, name, *seed).ok(),
     }
 }
@@ -486,6 +499,7 @@ mod tests {
         policies[1].count_tip = Tip::new(number(12).unwrap(), number(34).unwrap());
         let decision = decisions::Row { select: row.choice.clone(), title: number(42).unwrap(), info: Tip::from(number(123).unwrap()), ..Default::default() };
         let s = Snapshot::Decisions(Decisions {
+            binding: Default::default(),
             policies: Box::new(policies),
             modifiers: Box::new([row]),
             decisions: Box::new([decision]),
@@ -530,6 +544,7 @@ mod tests {
         };
         let countries = [Tag(1), Tag(2)].map(|tag| MissionCountry { tag, tip: Tip { main: number(3).unwrap(), delayed: number(456).unwrap() } });
         let s = Snapshot::Missions(Tree {
+            signature: Default::default(),
             target: Tag(1),
             countries: Box::new(countries),
             nodes: Box::new([node]),

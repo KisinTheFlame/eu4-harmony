@@ -103,7 +103,10 @@ intercept!(REOPEN_STABILITY, |page| root_operation(page, REOPEN));
 // close would clear map flags that the projected grid never installed.
 intercept_close!(CLOSE_RELIGION, |page| root_operation(page, HIDE));
 intercept_close!(DISMISS_RELIGION, |page| root_operation(page, DISMISS));
-intercept_close!(CLOSE_MISSIONS, |page| root_operation(page, HIDE));
+intercept_close!(CLOSE_MISSIONS, |page| {
+    root_operation(page, HIDE);
+    super::reset_missions_page(page);
+});
 intercept!(DISASTERS, refresh);
 intercept!(RESET_TREE, super::reset_missions_page);
 intercept!(REBUILD_TREE, refresh);
