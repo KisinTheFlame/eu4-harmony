@@ -8,6 +8,7 @@ use eu4_harmony_core_native::{
 };
 
 pub mod finder;
+pub mod formatting;
 pub mod loans;
 pub mod names;
 pub use loans::{LoanAction, LoanKey, LoanState};
@@ -76,7 +77,7 @@ impl Snapshot {
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) => 0,
             Self::Action(value) => value.variable_bytes(),
-            Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.name)).sum::<usize>(),
+            Self::Wars(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.progress) + row.tip.size() + row.enthusiasm.size()).sum::<usize>(),
             Self::Find(value) => value.variable_bytes(),
             Self::Offers(rows) => size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.sender)).sum::<usize>(),
             Self::Peace(value) => size_of::<peace::Evaluation>() + value.variable_bytes(),
@@ -113,6 +114,7 @@ pub enum Command {
     SuccessionWar { key: SuccessionWarKey, accept: bool },
     Answer { offer: OfferId, accept: bool, automatic: bool },
     Send(peace::Draft),
+    AssumeWarLeadership { enemy: Tag },
 }
 
 pub fn points() -> Vec<Point> {
@@ -161,5 +163,6 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         Command::RenameSubunit(change) => change.build(m, ctx, actor),
         Command::Answer { offer, accept, automatic } => offers::answer(m, ctx, actor, *offer, *accept, *automatic).ok().flatten(),
         Command::Send(draft) => peace::send(m, ctx, draft),
+        Command::AssumeWarLeadership { enemy } => war::assume(m, ctx, actor, *enemy),
     }
 }

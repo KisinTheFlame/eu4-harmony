@@ -19,7 +19,7 @@ use eu4_harmony_core_native::{
 };
 
 const CLAIM_ENTRY: GameFunction<3> = GameFunction::at(0x9fa090);
-const IS_PERMANENT_CLAIM: GameFunction<2> = GameFunction::at(0xa07290);
+pub(in crate::domain) const IS_PERMANENT_CLAIM: GameFunction<2> = GameFunction::at(0xa07290);
 const CLAIM_DURATION_YEARS: GameFunction<1> = GameFunction::at(0x3f93e0);
 const DATE_DAY: GameFunction<1> = GameFunction::at(0x14c8120);
 const SET_DATE_DAY: GameFunction<2> = GameFunction::at(0x14c7d10);

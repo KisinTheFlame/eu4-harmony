@@ -1,11 +1,8 @@
 //! The bottom bar owns an overlapping box, whose rows differ from list box entries.
 use super::*;
-use eu4_harmony_core_native::{
-    objects::{
-        campaign::Tag,
-        gui::{classes, overlapping},
-    },
-    points::GameFunction,
+use eu4_harmony_core_native::objects::{
+    campaign::Tag,
+    gui::{classes, overlapping},
 };
 use panels::{
     actions::ApplyOutcome,
@@ -17,7 +14,6 @@ use panels::{
 const MENU: usize = 0x11a0;
 const NATIVE: usize = 0x815dbc;
 const CHAT: usize = 0x8163d8;
-const OPEN: GameFunction<2> = GameFunction::at(0x1492610);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -25,7 +21,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x815db5, "48 8d 95 40 02 00 00", "choose active war shield source", &SOURCE),
         Point::keep(NATIVE, "49 8b cd e8 5c bd ff ff", "war shield player lookup"),
         Point::keep(CHAT, "49 8b bd 78 11 00 00 48 8b 07", "chat update after the war shields"),
-        Point::keep(OPEN, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9", "open the war overview on an opponent"),
     ]
 }
 
@@ -63,12 +58,45 @@ pub(in crate::drawing::panels::dialogs) fn reset() {
     WARS.reset();
 }
 
+pub(in crate::drawing::panels) struct RightPress {
+    context: PublicationRoot,
+    host: HostWindowId,
+    enemy: Tag,
+    lifetime: u64,
+}
+
+pub(in crate::drawing::panels) fn right_press(button: DisplayedObjectId, right: bool) -> Option<RightPress> {
+    if !right {
+        return None;
+    }
+    STRIP.with_borrow(|state| {
+        let state = state.as_ref()?;
+        let row = state.rows.iter().find(|r| r.button == button)?;
+        Some(RightPress { context: state.context, host: state.host, enemy: row.enemy, lifetime: panels::actions::published(button)?.lifetime().get() })
+    })
+}
+impl RightPress {
+    pub(in crate::drawing::panels) fn release(self, m: &Memory, idler: usize, button: DisplayedObjectId) -> Result<()> {
+        let Some(current) = right_press(button, true) else { return Ok(()) };
+        if active()
+            && idler != 0
+            && m.ptr(idler + MENU)? == self.host.addr()
+            && current.host == self.host
+            && current.enemy == self.enemy
+            && self.lifetime == current.lifetime
+            && self.context.same_context(&current.context)
+            && current.context.viewer.acting_country().is_some()
+        {
+            super::super::peace::open(m, idler, self.enemy)?;
+        }
+        Ok(())
+    }
+}
 fn open(m: &Memory, idler: usize, tag: Tag) -> Result<ApplyOutcome> {
     if active() && idler != 0 && STRIP.with_borrow(|s| s.as_ref().is_some_and(|s| s.rows.iter().any(|r| r.enemy == tag))) {
         let owner = m.ptr(idler + WAR_VIEW)?;
         if owner != 0 {
-            OPEN.call(m, [owner, tag.0 as usize])?;
-            invalidate();
+            super::open(m, owner, tag)?;
             return Ok(ApplyOutcome::Rebuild);
         }
     }
@@ -123,6 +151,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
                 let row = lists::create(&pass, manager, b"waroverview_shieldItem")?;
                 pass.set(list, overlapping::ADD, &[list, row.entry.addr(), 1])?;
                 let Some(button) = pass.button(row.root.addr(), c"button_war_overview_item")? else { return Err("missing war overview button".into()) };
+                pass.set(button.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[button.0, 1])?;
                 let button = DisplayedObjectId::from_addr(button.0);
                 let enemy = entry.enemy;
                 let receiver = local_actions::register(host, button, move |m, idler| open(m, idler.addr(), enemy)).ok_or("war strip capacity")?;
@@ -131,13 +160,18 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
             Strip { context, host, list, rows }
         }
     };
+    pass.visible(list, !entries.is_empty())?;
     let mut tips = BTreeMap::new();
     for (row, entry) in state.rows.iter().zip(entries) {
         if let Some(icon) = pass.icon(row.root.addr(), c"waroverview_icon")? {
             pass.country_shield(at, Button(icon.0), entry.enemy, false)?;
         }
-        label(&pass, row.root.addr(), c"progress", format!("{}%", entry.score).as_bytes())?;
-        tips.insert(row.button, HoverContent::new(entry.name.clone(), GameText::empty()));
+        label(&pass, row.root.addr(), c"progress", entry.progress.as_bytes())?;
+        sprite(&pass, row.root.addr(), c"war_enthusiasm_icon", entry.sprite)?;
+        tip(&mut tips, row.button.addr(), &entry.tip);
+        if let Some(icon) = pass.icon(row.root.addr(), c"war_enthusiasm_icon")? {
+            tip(&mut tips, icon.0, &entry.enthusiasm);
+        }
     }
     if !tooltips::publish_host(host, lease.sequence(), tips) {
         return Err("war shield tooltip capacity".into());

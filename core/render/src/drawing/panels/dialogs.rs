@@ -25,7 +25,7 @@ pub(in crate::drawing) mod messages;
 pub(super) mod outgoing;
 pub(super) mod peace;
 pub(super) mod rename;
-mod war;
+pub(super) mod war;
 
 const DIALOG_UPDATE_SLOT: usize = 0x18;
 const MESSAGE_POPUP_UPDATE: usize = 0x8ca5d0;
@@ -344,6 +344,34 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         return false;
     }
     valid()
+}
+
+fn reserve_pause(m: &Memory, owner: usize) -> Result<()> {
+    if m.u8(m.at(eu4_harmony_core_native::objects::gui::globals::OTHER_CAMERA))? != 0 {
+        panels::actions::reserve_window_pause_hold(HostWindowId::from_addr(owner));
+    }
+    Ok(())
+}
+fn invalidate() {
+    panels::pass::invalidate_projection();
+    panels::staged::bump_gui_reuse_epoch();
+}
+
+fn sprite(w: &WidgetPass, root: usize, name: &std::ffi::CStr, key: &[u8]) -> Result<()> {
+    if let Some(icon) = w.icon(root, name)? {
+        if !key.is_empty() {
+            eu4_harmony_core_native::game_string::with_string(w.m, key, |s| w.set(icon.0, 0x2b0, &[icon.0, s]))?;
+        }
+        w.scripted(icon.0, !key.is_empty())?;
+    }
+    Ok(())
+}
+
+type Tips = BTreeMap<DisplayedObjectId, crate::drawing::publication::HoverContent>;
+fn tip(tips: &mut Tips, at: usize, value: &eu4_harmony_core_world::domain::dialogs::formatting::Tip) {
+    if at != 0 && (!value.main.as_bytes().is_empty() || !value.delayed.as_bytes().is_empty()) {
+        tips.insert(DisplayedObjectId::from_addr(at), crate::drawing::publication::HoverContent::new(value.main.clone(), value.delayed.clone()));
+    }
 }
 
 #[cfg(test)]

@@ -228,7 +228,7 @@ pub(super) fn reset() {
 pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
     let choice = Choice::Claim(id);
     let Some(live) = InGameIdler::from_addr(idler) else { return Ok(false) };
-    for dialog in live.open_dialogs().read(m, 1024)?.into_iter().rev() {
+    for dialog in super::open_popup_dialogs(m, live)?.into_iter().rev() {
         let Some(window) = dialog.window(m)? else { continue };
         let host = HostWindowId::from_addr(window.addr());
         if PAGES.with_borrow(|pages| {
@@ -255,7 +255,7 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
         })
     });
     let Some((dialog, root, original, draft, allowed)) = page else { return Ok(ApplyOutcome::Handled) };
-    if !idler.open_dialogs().read(m, 1024)?.contains(&dialog)
+    if !super::open_popup_dialogs(m, idler)?.contains(&dialog)
         || dialog.done(m)?
         || dialog.window(m)?.map(|w| w.addr()) != Some(host.addr())
         || identity(m, dialog)? != Some(original)
@@ -559,7 +559,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     let root = lease.root();
     let mut old = PAGES.take();
     let mut next = Pages::new();
-    for dialog in idler.open_dialogs().read(m, 1024)? {
+    for dialog in super::open_popup_dialogs(m, idler)? {
         if dialog.done(m)? {
             continue;
         }

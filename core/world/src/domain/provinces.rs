@@ -17,7 +17,7 @@ pub(in crate::domain) use construction::progress as construction_progress;
 pub use construction::{map_constructions, MapConstruction};
 pub use construction::{Plot, PlotKind};
 pub use values::Revolution;
-mod cores;
+pub(super) mod cores;
 mod details;
 pub(super) use details::ENACT;
 mod geography;

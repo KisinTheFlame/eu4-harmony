@@ -2,7 +2,7 @@
 //! identities and cash return to the editor, never its working vectors.
 use super::*;
 
-const MAX_SCORE: usize = 0x233dbc0;
+pub(in crate::domain::dialogs) const MAX_SCORE: usize = 0x233dbc0;
 const MIN_SCORE: usize = 0x233dbbc;
 const CUBIC: usize = 0x233fcac;
 const SEPARATE: usize = 0x233fca8;
@@ -72,11 +72,40 @@ impl Rules {
     }
 }
 
+pub(super) fn possible(m: &Memory, ctx: &World, actor: Tag, draft: &Draft, base: usize, war: eu4_harmony_core_native::objects::War) -> GResult<bool> {
+    let opponent = crate::country(m, ctx, draft.target())?;
+    let evaluate = |at: usize, list: usize| -> GResult<i32> {
+        Ok(ACCEPTANCE.target().call(m, [opponent.addr(), list, 0, actor.0 as usize, at, 0x2d2d2d, 0, 0, usize::from(draft.demand), 0])? as i32)
+    };
+    if draft.demand {
+        let mut list = [0usize; 3];
+        let addr = list.as_mut_ptr() as usize;
+        let score = evaluate(base + 0x48, addr);
+        BREAKDOWN_CLEAR.call(m, [addr])?;
+        game_heap::free_vector(m, list)?;
+        return Ok(score? > 0);
+    }
+    let mut object = vec![0u64; PeaceTreaty::SIZE / 8].into_boxed_slice();
+    let at = object.as_mut_ptr() as usize;
+    NEW.target().call(m, [at, draft.target as usize, actor.0 as usize, 0])?;
+    let _owned = Treaty { m, object };
+    let score = super::super::war::SCORE.target().call(m, [war.addr(), draft.target as usize, actor.0 as usize, 0, 0])? as i32;
+    let mut limit = 1i32.saturating_sub(evaluate(at, 0)?).clamp(0, 100);
+    if score < m.i32(m.at(MIN_SCORE))? && limit < score {
+        limit = 0;
+    }
+    let mut scratch = [0usize; 3];
+    let choices = CHOICES.target().call(m, [at, limit as usize, scratch.as_mut_ptr() as usize, 0]);
+    game_heap::free_vector(m, scratch)?;
+    choices?;
+    Ok(evaluate(at, 0)? > 0)
+}
+
 pub(in crate::domain::dialogs) fn suggest(m: &Memory, ctx: &World, target: Tag, demand: bool) -> GResult<Snapshot> {
-    let actor = ctx.player.acting().ok_or_else(|| "missing peace actor".to_owned())?;
-    let opponent = crate::country(m, ctx, target)?;
+    let Some(actor) = ctx.player.acting() else { return Ok(Snapshot::Peace(Box::default())) };
     let (taker, giver) = if demand { (actor, target) } else { (target, actor) };
-    let war = super::super::war::negotiation(m, ctx, taker, giver)?;
+    let Ok(war) = super::super::war::negotiation(m, ctx, taker, giver) else { return Ok(Snapshot::Peace(Box::default())) };
+    let opponent = crate::country(m, ctx, target)?;
     let rules = Rules {
         min: m.i32(m.at(MIN_SCORE))?,
         max: m.i32(m.at(MAX_SCORE))?,

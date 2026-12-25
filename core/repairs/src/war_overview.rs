@@ -18,7 +18,7 @@
 //!
 //! 2. **Misspelled enemy war-exhaustion header button** (`CWarOverview::OnClick`, `0x1492790`):
 //!    `interface/waroverview.gui`, `CWarOverview`'s constructor (`0x148eb00`), and
-//!    its tooltip handler (`0x14934f0`) all use `"sort_them_war_exhaustion"`
+//!    its tooltip handler (`WAR_HOVER`) all use `"sort_them_war_exhaustion"`
 //!    (`0x1d89580`), but the click handler at `0x149299f` compares against
 //!    `"sort_them_war_exhaThemtion"` (`0x1d897a0`), so clicking the enemy
 //!    war-exhaustion sort button does nothing. Repointing the `lea rdx, [rip+...]`

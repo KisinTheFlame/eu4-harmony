@@ -125,8 +125,10 @@ pub const MAX_TRACKED_TICKETS: usize = 4096;
 // Bound traversal of a damaged list independently of the number of tracked commands.
 const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 
+const LEADERSHIP_CLASS: usize = 0x1c53138;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x1492d42, "48 8d 15 ef 03 7c 00", "war leadership command class").uses(&[LEADERSHIP_CLASS]),
         Point::keep(0x2af6f0, "48 c7 41 30 0f 00 00 00 48 8d 05 a1", "construct AI preferences command"),
         CREATE_CITY.point(),
         CREATE_CLIENT.point(),
@@ -390,6 +392,23 @@ impl<'m> NativeCommand<'m> {
             self.relinquish();
         }
         Ok(result)
+    }
+
+    /// The game constructs this command inline with the opposing leader as its second tag.
+    pub(crate) fn assume_leadership(m: &'m Memory, actor: Tag, opponent: Tag) -> GResult<Self> {
+        let storage = CommandStorage::allocate(m, 0x60)?;
+        let at = storage.raw;
+        let mut bytes = [0u8; 0x60];
+        bytes[..8].copy_from_slice(&m.at(LEADERSHIP_CLASS).to_le_bytes());
+        bytes[8..12].copy_from_slice(&0x165u32.to_le_bytes());
+        bytes[0x30] = 15;
+        bytes[0x38..0x3c].fill(255);
+        bytes[0x44..0x48].copy_from_slice(&0x35b6u32.to_le_bytes());
+        bytes[0x48..0x4a].fill(255);
+        bytes[0x50..0x58].copy_from_slice(&actor.0.to_le_bytes());
+        bytes[0x58..].copy_from_slice(&opponent.0.to_le_bytes());
+        m.write(at, &bytes)?;
+        storage.constructed(at)
     }
 
     /// Playing as a released colony posts a distinct command after release.

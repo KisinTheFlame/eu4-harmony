@@ -129,6 +129,8 @@ pub use types::*;
 enum PanelTarget {
     Building(PressStamp),
     Province(provinces::RightPress),
+    Peace(dialogs::peace::RightPress),
+    WarStrip(dialogs::war::strip::RightPress),
     Row(outliner::Held),
     Banner(PressStamp),
 }
@@ -149,6 +151,10 @@ impl PanelPress {
         let target = if !right && building_choice(button) {
             let binding = actions::published(button)?.lifetime();
             PanelTarget::Building(world_executor().capture_press(binding)?)
+        } else if let Some(held) = dialogs::peace::right_press(button, right) {
+            PanelTarget::Peace(held)
+        } else if let Some(held) = dialogs::war::strip::right_press(button, right) {
+            PanelTarget::WarStrip(held)
         } else if let Some(held) = provinces::right_press(button, right) {
             PanelTarget::Province(held)
         } else if let Some(row) = outliner::capture(button.addr(), right) {
@@ -175,6 +181,8 @@ impl PanelPress {
                     }
                 }
             }
+            PanelTarget::WarStrip(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Peace(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Province(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Row(held) => outliner::release_held(m, self.button.addr(), self.right, held),
             PanelTarget::Banner(stamp) => super::alerts::gui_release(m, idler.addr(), self.button.addr(), self.right, stamp)?,
@@ -1133,11 +1141,7 @@ fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<
     if intent.after.open {
         clear_map_views(m, idler)?;
         mechanics::close_all_on_gui(m, idler)?;
-        let war = m.ptr(idler + 0x10b8)?;
-        if war != 0 {
-            pass.window(m.ptr(war + 0x30)?, false)?;
-            defer_native_pause_removal(HostWindowId::from_addr(war));
-        }
+        dialogs::war::close_on_transition(m, idler)?;
         let focus = m.ptr(idler + 0x10d0)?;
         if focus != 0 && m.vslot(focus + GuiWindow::GUI, 0x108)? != 0 {
             let gui = focus + GuiWindow::GUI;

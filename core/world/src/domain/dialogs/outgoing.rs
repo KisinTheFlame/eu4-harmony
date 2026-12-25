@@ -30,6 +30,7 @@ const INSULT_ID: usize = 0x10;
 static ELIGIBLE: CheckedCall<3> = CheckedCall::direct(0x85a3db, "e8 b0 eb ff ff", "insult conditions");
 static WORDS: CheckedCall<4> = CheckedCall::direct(0xee9b0a, "e8 f1 f8 96 ff", "insult wording");
 const REBELS: u32 = 0x2dde;
+const SURRENDER: u32 = 0x33c4;
 static LAND_CHOICE: CheckedCall<0> = CheckedCall::direct(0xeec3b3, "e8 58 8d a8 ff", "land and favor rules for calling allies");
 static SUPPORT_COST: CheckedCall<4> = CheckedCall::direct(0xeef49e, "e8 1d 81 bb ff", "cost of supporting a faction");
 const EXCHANGE: u32 = 0x3bd3;
@@ -58,6 +59,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xedf103, "ff 50 70", "action description").uses(&[DESCRIPTION]),
         Point::keep(0xeec543, "80 7d 53 00", "land choice on a call to arms").uses(&[LAND]),
         Point::keep(0xeec3f3, "8b 45 4c", "call to arms war choice").uses(&[CALL_WAR]),
+        Point::method(eu4_harmony_core_native::objects::war_peace::SURRENDER_CLASS, DiplomaticAction::KIND, 0x5a2c30, "unconditional surrender token method"),
+        Point::keep(0x5a2c30, "b8 c4 33 00 00 c3", "unconditional surrender token").uses(&[SURRENDER as usize]),
     ]);
     points
 }
@@ -272,14 +275,42 @@ fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameT
     let ctx = Ctx { world: ctx.world, date: ctx.date, player: actor, country: crate::country(m, ctx, actor)?, countries: ctx.countries };
     let target = Tag(key.to);
     let recipient = crate::country(m, &ctx, target)?;
-    let panel = Panel::list(m, &ctx, target)?;
-    let mut selected = None;
-    for &a in &panel.actions {
-        if a.kind_token(m)? == key.token && Action::read(m, a)?.is_some_and(|id| key.matches(id)) && selected.replace(a).is_some() {
-            return Ok((result, None));
+    struct LocalSurrender<'a>(&'a Memory, usize);
+    impl Drop for LocalSurrender<'_> {
+        fn drop(&mut self) {
+            if let Some(action) = DiplomaticAction::from_addr(self.1) {
+                let _ = action.destroy(self.0, 0);
+            }
         }
     }
-    let Some(a) = selected else { return Ok((result, None)) };
+    let mut surrender_storage;
+    let _local_surrender;
+    let panel;
+    let a = if key.token == SURRENDER && key.offer {
+        surrender_storage = Box::new([
+            m.at(eu4_harmony_core_native::objects::war_peace::SURRENDER_CLASS) as u64,
+            u64::from(DiplomaticAction::TYPE_ACTION),
+            actor.0,
+            actor.0,
+            key.to,
+            u64::from(ctx.date as u32) * 0x1_0000_0001,
+            u64::from(u32::MAX),
+            1,
+        ]);
+        let addr = surrender_storage.as_mut_ptr() as usize;
+        _local_surrender = LocalSurrender(m, addr);
+        DiplomaticAction::from_addr(addr).unwrap()
+    } else {
+        panel = Panel::list(m, &ctx, target)?;
+        let mut selected = None;
+        for &a in &panel.actions {
+            if a.kind_token(m)? == key.token && Action::read(m, a)?.is_some_and(|id| key.matches(id)) && selected.replace(a).is_some() {
+                return Ok((result, None));
+            }
+        }
+        let Some(a) = selected else { return Ok((result, None)) };
+        a
+    };
     match key.federation() {
         Some(false) if !post => {
             let native = recipient.native(m)?;

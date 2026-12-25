@@ -288,3 +288,17 @@ pub fn points() -> Vec<Point> {
     ]);
     all
 }
+
+pub mod war_peace {
+    use super::GameFunction;
+    pub const WAR_HOVER: GameFunction<3> = GameFunction::at(0x14934f0);
+    pub const PEACE_HOVER: GameFunction<3> = GameFunction::at(0x130c540);
+    pub const SURRENDER_CLASS: usize = 0x1c7b210;
+    pub const DEMAND_TAB: usize = 0x660;
+    pub const TARGET: usize = 0x2c;
+    pub const ENEMY: usize = 0x48;
+    pub const OFFER: usize = 0x398;
+    pub const OPPONENTS: usize = 0x3c0;
+    pub const ALLIES: usize = 0x3d8;
+    pub const BATTLES: usize = 0x3f0;
+}
