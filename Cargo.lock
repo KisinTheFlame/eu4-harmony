@@ -438,14 +438,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eu4-harmony-crash-dumps"
-version = "1.5.1"
-dependencies = [
- "eu4-harmony-winres",
- "windows-sys",
-]
-
-[[package]]
 name = "eu4-harmony-folders"
 version = "1.5.1"
 dependencies = [

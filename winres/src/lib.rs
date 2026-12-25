@@ -2,7 +2,7 @@
 //! (`VS_VERSION_INFO`) resource with no external crates or `rc.exe` lookup.
 //!
 //! Every shipped binary (`version.dll`, `eu4_harmony_core.dll`,
-//! `eu4_harmony_crash_dumps.dll`, `eu4-harmony.exe`) links this resource from
+//! `eu4-harmony.exe`) links this resource from
 //! its `build.rs` so Windows Explorer, external tools, and security scanners
 //! see consistent product metadata.
 use std::{env, fs, path::PathBuf};

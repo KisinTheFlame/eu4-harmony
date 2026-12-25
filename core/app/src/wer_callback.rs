@@ -1,13 +1,23 @@
-//! A Windows Error Reporting callback, loaded into WerFault after a fatal
-//! exception. The saved exception and registers already live in this process.
+//! Windows Error Reporting runtime-exception callback, exported from
+//! `eu4_harmony_core.dll` and loaded out-of-process into `WerFault.exe` after a
+//! fatal exception (such as fail-fast heap corruption that bypasses the game's
+//! own exception filter).
+//!
+//! `eu4_harmony_core.dll` performs no hooking or thread creation in `DllMain`,
+//! and delay-loads `dbghelp.dll` (`/DELAYLOAD:dbghelp.dll`), so normal gameplay
+//! never loads `dbghelp.dll` while `WerFault.exe` can invoke these three
+//! callbacks cleanly without shipping a separate crash-dump DLL.
+//!
+//! Every exported WER symbol is a minimal tail trampoline in `.text$zzz`
+//! (matching `eu4_harmony_bootstrap`) so crash-stack resolution without a PDB
+//! never misattributes core frames to an exported symbol.
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::time::{Duration, SystemTime};
 use windows_sys::Win32::{
     Foundation::{E_INVALIDARG, E_UNEXPECTED, FILETIME, GENERIC_WRITE, HANDLE, S_OK},
     Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO},
@@ -28,7 +38,7 @@ fn write_dump(info: &WER_RUNTIME_EXCEPTION_INFORMATION) -> io::Result<()> {
     if !Path::new(&image).file_name().is_some_and(|name| name.eq_ignore_ascii_case("eu4.exe")) {
         return Ok(());
     }
-    let dir = windows_dump_root().ok_or_else(|| io::Error::other("no local app data folder"))?.join("eu4-harmony");
+    let dir = eu4_harmony_folders::windows_dump_root().ok_or_else(|| io::Error::other("no local app data folder"))?.join("eu4-harmony");
     let tid = unsafe { GetThreadId(info.hThread) };
     let mut record = info.exceptionRecord;
     // Nested record pointers would point into the faulting process.
@@ -85,66 +95,18 @@ fn delete_on_close(file: &File, delete: bool) -> io::Result<()> {
     Ok(())
 }
 
-const DUMP_MAX_FILES: usize = 5;
-const DUMP_MAX_BYTES: u64 = 256 * 1024 * 1024;
-const DUMP_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-fn windows_dump_root() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").filter(|path| !path.is_empty()).map(PathBuf::from).filter(|path| path.is_absolute()).map(|path| path.join("CrashDumps"))
-}
-
-fn is_captured_dump(name: &str) -> bool {
-    let Some((pid, created)) = name.strip_prefix("harmony-").and_then(|s| s.strip_suffix(".dmp")).and_then(|s| s.split_once('-')) else {
-        return false;
-    };
-    !pid.is_empty()
-        && pid.bytes().all(|b| b.is_ascii_digit())
-        && pid.parse::<u32>().is_ok()
-        && created.len() == 16
-        && created.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// Keep the last five completed Harmony captures within the total-size and age
 /// bounds (always keeping at least the newest). Leave Windows' own files alone.
 fn prune(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let now = SystemTime::now();
-    let mut dumps: Vec<(SystemTime, String, u64, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !is_captured_dump(&name) {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        let reparse = meta.file_attributes() & 0x400 != 0;
-        if !meta.is_file() || reparse {
-            continue;
-        }
-        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        dumps.push((modified, name, meta.len(), path));
-    }
-    if dumps.len() <= 1 {
-        return;
-    }
-    dumps.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut remaining_files = dumps.len();
-    let mut remaining_bytes: u64 = dumps.iter().map(|d| d.2).fold(0u64, u64::saturating_add);
-    for (modified, _, size, path) in &dumps[..dumps.len() - 1] {
-        let over_count = remaining_files > DUMP_MAX_FILES;
-        let over_bytes = remaining_bytes > DUMP_MAX_BYTES;
-        let expired = now.duration_since(*modified).unwrap_or_default() > DUMP_MAX_AGE;
-        if (over_count || over_bytes || expired) && fs::remove_file(path).is_ok() {
-            remaining_files -= 1;
-            remaining_bytes = remaining_bytes.saturating_sub(*size);
-        }
-    }
+    eu4_harmony_folders::prune_dumps(dir, Some(5), eu4_harmony_folders::DUMP_MAX_BYTES, eu4_harmony_folders::DUMP_MAX_AGE, |name| {
+        eu4_harmony_folders::captured_dump_id(name).is_some()
+    });
 }
 
 const MAX_ERROR_LOG_BYTES: u64 = 64 * 1024;
 
 fn note_error(detail: &str) {
-    let Some(root) = windows_dump_root() else { return };
+    let Some(root) = eu4_harmony_folders::windows_dump_root() else { return };
     let dir = root.join("eu4-harmony");
     if fs::create_dir_all(&dir).is_err() {
         return;
@@ -163,10 +125,32 @@ fn note_error(detail: &str) {
     }
 }
 
+#[inline(never)]
+unsafe extern "system" fn exception_event_callback_entry(info: *const WER_RUNTIME_EXCEPTION_INFORMATION, claimed: *mut i32) -> i32 {
+    if claimed.is_null() || info.is_null() {
+        return E_INVALIDARG;
+    }
+    *claimed = 0;
+    let _ = std::panic::catch_unwind(|| {
+        let size = (*info).dwSize as usize;
+        let expected = size_of::<WER_RUNTIME_EXCEPTION_INFORMATION>();
+        if size < expected {
+            note_error(&format!("WER_RUNTIME_EXCEPTION_INFORMATION too small: got {size}, expected at least {expected}"));
+        } else if (*info).bIsFatal != 0 {
+            if let Err(e) = write_dump(&*info) {
+                let pid = GetProcessId((*info).hProcess);
+                note_error(&format!("pid {pid}: write_dump failed: {e}"));
+            }
+        }
+    });
+    S_OK
+}
+
 // Windows requires these three export names. Declining ownership lets the
 // normal Windows reporting and any existing LocalDumps policy continue.
-#[no_mangle]
-unsafe extern "system" fn OutOfProcessExceptionEventCallback(
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text$zzz")]
+pub unsafe extern "system" fn OutOfProcessExceptionEventCallback(
     _: *const c_void,
     info: *const WER_RUNTIME_EXCEPTION_INFORMATION,
     claimed: *mut i32,
@@ -174,25 +158,12 @@ unsafe extern "system" fn OutOfProcessExceptionEventCallback(
     _: *mut u32,
     _: *mut u32,
 ) -> i32 {
-    if claimed.is_null() || info.is_null() {
-        return E_INVALIDARG;
-    }
-    *claimed = 0;
-    let size = (*info).dwSize as usize;
-    let expected = std::mem::size_of::<WER_RUNTIME_EXCEPTION_INFORMATION>();
-    if size < expected {
-        note_error(&format!("WER_RUNTIME_EXCEPTION_INFORMATION too small: got {size}, expected at least {expected}"));
-    } else if (*info).bIsFatal != 0 {
-        if let Err(e) = write_dump(&*info) {
-            let pid = GetProcessId((*info).hProcess);
-            note_error(&format!("pid {pid}: write_dump failed: {e}"));
-        }
-    }
-    S_OK
+    exception_event_callback_entry(info, claimed)
 }
 
-#[no_mangle]
-extern "system" fn OutOfProcessExceptionEventSignatureCallback(
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text$zzz")]
+pub extern "system" fn OutOfProcessExceptionEventSignatureCallback(
     _: *const c_void,
     _: *const WER_RUNTIME_EXCEPTION_INFORMATION,
     _: u32,
@@ -204,8 +175,9 @@ extern "system" fn OutOfProcessExceptionEventSignatureCallback(
     E_UNEXPECTED
 }
 
-#[no_mangle]
-extern "system" fn OutOfProcessExceptionEventDebuggerLaunchCallback(
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text$zzz")]
+pub extern "system" fn OutOfProcessExceptionEventDebuggerLaunchCallback(
     _: *const c_void,
     _: *const WER_RUNTIME_EXCEPTION_INFORMATION,
     _: *mut i32,
@@ -223,6 +195,7 @@ mod tests {
     #[test]
     fn retention_only_rotates_completed_harmony_captures() {
         let dir = std::env::temp_dir().join(format!("harmony-dump-retention-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
         let captures: Vec<_> = (1..=7).map(|n| dir.join(format!("harmony-123-{n:016x}.dmp"))).collect();
         for file in &captures {
