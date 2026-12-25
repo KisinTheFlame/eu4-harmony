@@ -1,4 +1,5 @@
 //! GUI-owned recall confirmation. The simulation revalidates the envoy on acceptance.
+use super::super::map_prompts;
 use super::*;
 use crate::drawing::gui_queue;
 use eu4_harmony_core_base::called_by_game;
@@ -32,17 +33,19 @@ const _: () = assert!(size_of::<Callback>() <= 0x38);
 #[called_by_game]
 unsafe extern "C" fn copy(src: *const Callback, dst: *mut Callback) -> *mut Callback {
     unsafe { dst.write((*src).clone()) };
+    map_prompts::track_agree(dst as usize);
     dst
 }
 #[called_by_game]
 unsafe extern "C" fn destroy(this: *mut Callback, _heap: u8) {
+    map_prompts::forget_agree(this as usize);
     unsafe { this.drop_in_place() };
 }
 #[called_by_game]
 unsafe extern "C" fn invoke(this: *const Callback) {
     let answer = unsafe { (*this).answer.clone() };
     if on_gui_thread() && !answer.used.replace(true) {
-        if let Err(reason) = super::super::map_prompts::submit(answer.root, [answer.command.clone()]) {
+        if let Err(reason) = map_prompts::submit(answer.root, [answer.command.clone()]) {
             eu4_harmony_core_base::log_once!("drawing: outliner confirmation refused: {reason:?}");
         }
     }
@@ -64,7 +67,7 @@ pub(super) fn show(m: &Memory, root: PublicationRoot, command: OrderedCommand, t
         gui_queue::construct(
             m,
             idler,
-            super::super::map_prompts::SIZE,
+            map_prompts::SIZE,
             |object| gui_queue::MAKE.call(m, [object, idler, name, agree.as_ptr() as usize, decline.as_ptr() as usize]),
             |object| {
                 let window = m.ptr(object + GuiDialog::WINDOW)?;

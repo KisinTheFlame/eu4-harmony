@@ -1,7 +1,7 @@
 //! The page owns the smooth list and its single row. Only replace grid
 //! entries. A base grid entry has no mission scope or native click handler.
 use super::*;
-use eu4_harmony_core_native::objects::gui::grid;
+use eu4_harmony_core_native::objects::{gui::grid, GuiElement};
 use eu4_harmony_core_native::{game_heap, game_string, points::GameFunction};
 use eu4_harmony_core_world::domain::internal::{Cell, Tree};
 pub(super) const GRID: usize = 0x190;
@@ -216,6 +216,7 @@ impl Pass<'_> {
                 if !self.widgets.country_shield(self.idler, b, tag, true)? {
                     return Err("country shield flags unavailable".into());
                 }
+                self.widgets.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
                 self.bind(b, Action::Local(Local::Country(tag)))?;
                 self.tip_pair(b.0, &entry.tip);
             }
@@ -337,6 +338,7 @@ impl Pass<'_> {
                     if !self.widgets.country_shield(self.idler, Button(icon.0), tree.target, true)? {
                         return Err("mission country shield flags unavailable".into());
                     }
+                    self.widgets.set(icon.0, GuiElement::INDEX, &[icon.0, 0])?;
                     self.tip_pair(icon.0, tip);
                 } else {
                     self.widgets.scripted(icon.0, false)?;

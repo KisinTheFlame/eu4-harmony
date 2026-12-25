@@ -11,13 +11,71 @@ use std::sync::atomic::AtomicBool;
 
 const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
 pub(super) const SIZE: usize = 0x1c0;
+const AGREE_STORAGE: usize = 0x138;
+const FUNCTION_TARGET: usize = 0x38;
+
+// Every confirmation, including colony release and envoy recall, copies
+// our agree function into the dialog before 0x10a06c0 builds its window.
+// Resolve the two native buttons on first input, once that window exists.
+#[derive(Default)]
+struct DialogButtons {
+    window: usize,
+    agree: usize,
+    decline: usize,
+}
+
+thread_local! {
+    static CONFIRMATIONS: RefCell<std::collections::BTreeMap<usize, DialogButtons>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+pub(super) fn track_agree(storage: usize) {
+    CONFIRMATIONS.with_borrow_mut(|dialogs| {
+        dialogs.insert(storage, DialogButtons::default());
+    });
+}
+
+pub(super) fn forget_agree(storage: usize) {
+    CONFIRMATIONS.with_borrow_mut(|dialogs| {
+        dialogs.remove(&storage);
+    });
+}
+
+pub(super) fn reset() {
+    CONFIRMATIONS.with_borrow_mut(|dialogs| dialogs.clear());
+}
+
+fn owns_live_button(m: &Memory, hit: usize) -> bool {
+    CONFIRMATIONS.with_borrow_mut(|dialogs| {
+        dialogs.retain(|&storage, buttons| {
+            let Some(dialog) = storage.checked_sub(AGREE_STORAGE) else { return false };
+            if m.ptr(storage + FUNCTION_TARGET) != Ok(storage) {
+                return false;
+            }
+            let Ok(window) = m.ptr(dialog + GuiDialog::WINDOW) else { return false };
+            if window == 0 || m.u8(window + GuiWindow::DEAD) != Ok(0) || m.u8(window + GuiWindow::OPEN).unwrap_or_default() == 0 {
+                return false;
+            }
+            if buttons.window != window {
+                buttons.window = window;
+                buttons.agree = find_button_direct(m, window, c"AgreeButton").unwrap_or_default();
+                buttons.decline = find_button_direct(m, window, c"DeclineButton").unwrap_or_default();
+            }
+            true
+        });
+        hit != 0 && dialogs.values().any(|b| b.agree == hit || b.decline == hit)
+    })
+}
+
+pub(super) fn owns_button(hit: usize) -> bool {
+    eu4_harmony_core_native::memory::memory().is_some_and(|m| owns_live_button(m, hit))
+}
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(DIALOG,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48 89 4c","construct confirmation with title and description"),
         Point::keep(0xe42833,"b9 c0 01 00 00","confirmation allocation").uses(&[SIZE]),
         Point::keep(0xe42845,"48 8b 84 24 80 00 00 00 48 89 44 24 30 48 89 5c 24 28 40 88 74 24 20 4c 8b cd 4d 8b c6 48 8b 97 00 1e 00 00 e8 d2 fe ff ff 48 8b d8 48 8b d0 48 8b 8f 00 1e 00 00 e8 60 a2 8a ff","dialog construction and popup ownership"),
-        Point::keep(0x10a0543,"48 8d bb 38 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 4e 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","copy agree function into dialog storage").uses(&[0x38]),
+        Point::keep(0x10a0543,"48 8d bb 38 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 4e 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","copy agree function into dialog storage").uses(&[AGREE_STORAGE, FUNCTION_TARGET]),
         Point::keep(0x10a0568,"48 8d bb 78 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 44 24 60 48 8b 48 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","optional decline function"),
         Point::keep(0x10a0f20,"48 83 ec 28 48 8b 49 38 48 85 c9 74 0b 48 8b 01 48 83 c4 28 48 ff 60 10","invoke callback").uses(&[0x10]),
         Point::keep(0x10a0661,"48 8d bb 38 01 00 00 48 8b 4f 38 48 85 c9 74 14 48 8b 01 48 3b cf 0f 95 c2 ff 50 20","destroy inline callback").uses(&[0x20]),
@@ -143,10 +201,12 @@ const _: () = assert!(size_of::<Callback>() <= 0x38);
 #[called_by_game]
 unsafe extern "C" fn copy(src: *const Callback, dst: *mut Callback) -> *mut Callback {
     unsafe { dst.write((*src).clone()) };
+    track_agree(dst as usize);
     dst
 }
 #[called_by_game]
 unsafe extern "C" fn destroy(this: *mut Callback, _heap: u8) {
+    forget_agree(this as usize);
     unsafe { this.drop_in_place() };
 }
 #[called_by_game]
@@ -439,6 +499,46 @@ fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_live_confirmation_buttons_pass_through_until_reset_or_destruction() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+
+        extern "C" fn find(window: usize, name: *const std::ffi::c_char, out: *mut usize) -> usize {
+            let offset = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+                b"AgreeButton" => 8,
+                b"DeclineButton" => 16,
+                _ => return 0,
+            };
+            unsafe { *out = window + offset };
+            1
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image.function(BUTTON.rva(), find as *const ());
+        let window = Object::new(0x100).points_to(0, Object::new(0x80).u64(0x78, m.at(BUTTON) as u64)).u8(GuiWindow::OPEN, 1);
+        let dialog = Object::new(SIZE).u64(GuiDialog::WINDOW, window.at() as u64);
+        let storage = dialog.at() + AGREE_STORAGE;
+        dialog.set(AGREE_STORAGE + FUNCTION_TARGET, &storage.to_ne_bytes());
+        let owns = |offset| owns_live_button(m, window.at() + offset);
+        track_agree(storage);
+        assert!(owns(8) && owns(16));
+        assert!(!owns(24));
+        window.set(GuiWindow::OPEN, &[0]);
+        assert!(!owns(8));
+        window.set(GuiWindow::OPEN, &[1]);
+        assert!(!owns(16));
+        track_agree(storage);
+        window.set(GuiWindow::DEAD, &[1]);
+        assert!(!owns(16));
+        window.set(GuiWindow::DEAD, &[0]);
+        track_agree(storage);
+        forget_agree(storage);
+        assert!(!owns(8));
+        track_agree(storage);
+        reset();
+        assert!(!owns(16));
+    }
+
     #[test]
     fn government_choices_preserve_the_last_monarchy_and_reject_unavailable_choices() {
         let mut form = Government { kind: 0, local: false, revolution: true, own: true };

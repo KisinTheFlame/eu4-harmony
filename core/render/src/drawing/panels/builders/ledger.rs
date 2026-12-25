@@ -231,9 +231,15 @@ pub(super) fn order(data: &Ledger, groups: u16, mut search: Option<LedgerSearch>
 // Ledger widgets are named by column, and retained when their column
 // disappears. Hide all descendants before revealing just this page's set.
 fn reset_window(w: &WidgetPass, root: usize) -> Result<()> {
+    let was_open = w.m.u8(root + GuiWindow::OPEN)? != 0;
     let gui = root + GuiWindow::GUI;
     w.set(gui, eu4_harmony_core_native::objects::gui::window_gui::HIDE, &[gui])?;
-    w.show_root(root)
+    // The list already laid out its rows. Another layout after filling the
+    // cells would recursively hide the active columns outside the viewport.
+    if was_open {
+        w.show_root(root)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -571,6 +577,51 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
             }
         }
     }
-    // Resetting a row opens its root. Restore the native scroll viewport.
-    w.set(list, GuiListBox::LAYOUT, &[list])
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_rows_keep_the_viewport_and_only_the_current_columns() {
+        use eu4_harmony_core_native::{
+            objects::{gui::window_gui, GuiElement},
+            test_image::Object,
+        };
+        const CURRENT: usize = 0x100;
+        const STALE: usize = 0x110;
+        const VISIBLE: usize = 8;
+        extern "C" fn hide(gui: usize) -> usize {
+            let row = gui - GuiWindow::GUI;
+            for offset in [GuiWindow::OPEN, CURRENT + VISIBLE, STALE + VISIBLE] {
+                unsafe { *((row + offset) as *mut u8) = 0 };
+            }
+            0
+        }
+        extern "C" fn open(row: usize) -> usize {
+            unsafe { *((row + GuiWindow::OPEN) as *mut u8) = 1 };
+            0
+        }
+        extern "C" fn show(cell: usize) -> usize {
+            unsafe { *((cell + VISIBLE) as *mut u8) = 1 };
+            0
+        }
+        let m = Memory { base: 0 };
+        let w = WidgetPass::new(&m, &|| true);
+        for in_view in [0, 1] {
+            let row = Object::new(0x120)
+                .points_to(0, Object::new(0x50).u64(GuiWindow::SHOW_ROOT, open as *const () as u64))
+                .points_to(GuiWindow::GUI, Object::new(0x98).u64(window_gui::HIDE, hide as *const () as u64))
+                .points_to(CURRENT, Object::new(0x90).u64(GuiElement::SHOW, show as *const () as u64))
+                .u8(GuiWindow::OPEN, in_view)
+                .u8(STALE + VISIBLE, 1);
+            reset_window(&w, row.at()).unwrap();
+            w.visible(row.at() + CURRENT, true).unwrap();
+            assert_eq!(m.u8(row.at() + GuiWindow::OPEN), Ok(in_view));
+            assert_eq!(m.u8(row.at() + CURRENT + VISIBLE), Ok(1));
+            assert_eq!(m.u8(row.at() + STALE + VISIBLE), Ok(0));
+        }
+    }
 }

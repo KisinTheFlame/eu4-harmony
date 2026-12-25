@@ -501,6 +501,7 @@ pub(super) fn invalidate_device() {
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
     super::gui_queue::clear();
+    map_prompts::reset();
     let known_idler = pass::idler();
     scene::bindings::reset();
     topbar::invalidate();
@@ -872,7 +873,7 @@ pub use builders::{close_builder_on_gui, ledger_button_on_gui, open_builder_on_g
 pub use provinces::{close_map_panels, close_province_panels};
 
 pub fn owns_passthrough_button(hit: DisplayedObjectId) -> bool {
-    outliner::owns_button(hit.addr()) || super::alerts::owns_button(hit.addr())
+    outliner::owns_button(hit.addr()) || super::alerts::owns_button(hit.addr()) || map_prompts::owns_button(hit.addr())
 }
 
 pub fn in_exclusive_normal_pass() -> bool {

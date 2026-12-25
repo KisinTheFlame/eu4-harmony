@@ -567,6 +567,7 @@ fn draw(page: &mut Page, pass: &WidgetPass, lease: &PublicationLease<'_>, result
                 let window = row.root.addr();
                 if let Some(b) = pass.button(window, c"ShieldButton")? {
                     pass.country_shield(idler, b, a.tag, true)?;
+                    pass.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
                     pass.enabled(b, a.enabled)?;
                     if a.separate {
                         desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Target(a.tag));

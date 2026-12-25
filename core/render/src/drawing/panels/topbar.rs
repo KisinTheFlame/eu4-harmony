@@ -592,7 +592,11 @@ impl Pass<'_> {
         if shield == 0 {
             return Ok(false);
         }
-        self.widgets.country_shield(self.idler, Button(shield), tag, true)
+        let applied = self.widgets.country_shield(self.idler, Button(shield), tag, true)?;
+        if applied {
+            self.widgets.set(shield, GuiElement::INDEX, &[shield, 0])?;
+        }
+        Ok(applied)
     }
 }
 

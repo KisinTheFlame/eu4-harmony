@@ -140,7 +140,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
     for (name, value) in [(c"macro_title", &menu.title), (c"force_limit", &menu.limit), (c"units_in_production", &menu.production)] {
         if let Some(field) = p.w.row_label(root, name)? {
             p.w.text(field, value.as_bytes())?;
-            p.w.visible(field.0, true)?;
+            p.w.scripted(field.0, true)?;
         }
     }
     let outer = lists::smooth(p.w, root, b"content_list")?;

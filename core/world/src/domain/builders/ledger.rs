@@ -184,6 +184,18 @@ fn memberships(m: &Memory, viewer: Country) -> GResult<BTreeMap<i16, u16>> {
 }
 
 impl Cell {
+    fn main_help(&self, m: &Memory, provided: Vec<u8>) -> GResult<GameText> {
+        // The ledger's shield hover path (0x118bc1a) names the displayed
+        // country, which need not be the country used to filter the row.
+        if self.kind == 23 && provided.is_empty() {
+            if let Some(tag) = self.flags.first() {
+                let name = COUNTRY_NAME.call(m, [&raw const tag.0 as usize, 0, 0, 0])?;
+                return text(game_string::read(m, name)?);
+            }
+        }
+        text(provided)
+    }
+
     fn bytes(&self) -> usize {
         size_of_val(&*self.flags) + self.image.byte_len() + self.text.byte_len() + self.help.byte_len() + self.delayed.byte_len()
     }
@@ -336,7 +348,7 @@ fn value(m: &Memory, ctx: &World, source: &super::catalog::Source, scratch: usiz
             let result = provider.call(m, [scratch, item, column, temp, info]);
             release_cell(m, temp)?;
             result?;
-            cell.help = text(game_string::read(m, info)?)?;
+            cell.help = cell.main_help(m, game_string::read(m, info)?)?;
             cell.delayed = text(game_string::read(m, info + game_string::OBJECT)?)?;
         }
         Ok(cell)
@@ -513,6 +525,30 @@ pub(super) fn capture(m: &Memory, ctx: &World, table: Table, columns: u16) -> GR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_unlabeled_country_shield_falls_back_to_its_localized_name() {
+        use eu4_harmony_core_native::test_image::Image;
+        const MING: Tag = Tag(0x0100_0001_0047_4e4d);
+        extern "C" fn name(tag: *const u64, a: usize, b: usize, c: usize) -> usize {
+            static NAME: [usize; 4] = [u32::from_le_bytes(*b"Ming") as usize, 0, 4, 15];
+            if (unsafe { *tag }, a, b, c) == (MING.0, 0, 0, 0) {
+                NAME.as_ptr() as usize
+            } else {
+                0
+            }
+        }
+        let image = Image::new();
+        image.function(COUNTRY_NAME.rva(), name as *const ());
+        let mut cell = Cell { kind: 23, flags: Box::new([MING]), ..Cell::default() };
+        let m = image.memory();
+        let help = |cell: &Cell, provided: &[u8]| cell.main_help(m, provided.to_vec()).unwrap();
+        assert_eq!(help(&cell, b"").as_bytes(), b"Ming");
+        assert_eq!(help(&cell, b"Custom").as_bytes(), b"Custom");
+        cell.kind = 4;
+        assert!(help(&cell, b"").is_empty());
+        assert!(help(&Cell { kind: 23, ..Cell::default() }, b"").is_empty());
+    }
+
     #[test]
     fn fixed_point_cells_read_a_character_buffer_and_preserve_the_native_precision() {
         use eu4_harmony_core_native::test_image::{Image, Object};
