@@ -14,12 +14,11 @@ static RETIRE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// the build output, and its path in the game folder. `install` puts these
 /// into the game folder. Never include an `.exe` here (ADR
 /// the-framework-ships-on-the-workshop).
-pub(super) const GAME_FILES: [(&str, &str); 3] = [
+pub(super) const GAME_FILES: [(&str, &str); 2] = [
     // The proxy, which loads the core into eu4.exe
     // (ADR version-proxy-injection).
     ("version.dll", "version.dll"),
     ("eu4_harmony_core.dll", "eu4-harmony\\eu4_harmony_core.dll"),
-    ("eu4_harmony_crash_dumps.dll", "eu4-harmony\\eu4_harmony_crash_dumps.dll"),
 ];
 
 /// Default fonts and third-party font licenses bundled beside the core: each
@@ -55,7 +54,7 @@ const KEPT_PROXY: &str = "eu4-harmony\\backup\\version.dll";
 const OLD_PROXY: &str = eu4_harmony_folders::OLD_PROXY_PREFIX;
 
 /// The packages that build them.
-const PLAYER_PACKAGES: [&str; 4] = ["eu4-harmony-proxy", "eu4-harmony-core", "eu4-harmony-crash-dumps", "eu4-harmony-cli"];
+const PLAYER_PACKAGES: [&str; 3] = ["eu4-harmony-proxy", "eu4-harmony-core", "eu4-harmony-cli"];
 
 /// The Cargo profile the player package is built in: the release build in
 /// one unit, which the release build is not (Cargo.toml).
@@ -243,6 +242,10 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
     if obsolete_writer.exists() {
         remove_file(&obsolete_writer)?;
     }
+    let obsolete_crash_helper = root.join("eu4-harmony").join("eu4_harmony_crash_dumps.dll");
+    if obsolete_crash_helper.exists() {
+        remove_file(&obsolete_crash_helper)?;
+    }
     let obsolete_license = root.join("eu4-harmony").join("fonts").join("LICENSE-HarmonySerifSC.txt");
     if obsolete_license.exists() {
         remove_file(&obsolete_license)?;
@@ -282,21 +285,20 @@ pub fn verify_binaries(args: &Args) -> Result<()> {
     verify_shipped_binaries(&dir)
 }
 
-/// Verifies PE invariants across all four shipped binaries in `dir`:
+/// Verifies PE invariants across all three shipped binaries in `dir`:
 /// - `version.dll` exports exactly the 17 `System32\version.dll` forwards at
 ///   ordinals 1..=17 plus `eu4_harmony_proxy_interface` (never `DllMain`), and
 ///   embeds `ProductName = "Harmony"` with an independent `ProxyRevision >= 2`;
-/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` (at the end of
-///   `.text`, with no unrelated `.pdata` function after it) and `eu4h_jump_stubs`
+/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` and the three
+///   Windows Error Reporting callbacks (all at the tail of `.text`, with no
+///   unrelated `.pdata` function at or after them) plus `eu4h_jump_stubs`
 ///   (outside `.text`), so crash stacks without a PDB do not misattribute frames
-///   to an exported symbol plus a multi-megabyte offset;
-/// - `eu4_harmony_crash_dumps.dll` exports only the three required Windows Error
-///   Reporting callbacks and delay-loads `dbghelp.dll` instead of statically
-///   importing it;
+///   to an exported symbol plus a multi-megabyte offset, and delay-loads
+///   `dbghelp.dll` instead of statically importing it;
 /// - every shipped binary's CodeView RSDS PDB path (when present) is a bare
 ///   filename without build-machine directory separators.
 pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
-    let shipped = [GAME_FILES[0].0, GAME_FILES[1].0, GAME_FILES[2].0, TOOL.0];
+    let shipped = [GAME_FILES[0].0, GAME_FILES[1].0, TOOL.0];
     for name in shipped {
         let path = dir.join(name);
         verify_one_binary(name, &path)?;
@@ -304,9 +306,8 @@ pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Verifies PE invariants for the three framework DLLs unpacked in their
-/// archive/Workshop layout (`version.dll`, `eu4-harmony\eu4_harmony_core.dll`,
-/// `eu4-harmony\eu4_harmony_crash_dumps.dll`).
+/// Verifies PE invariants for the two framework DLLs unpacked in their
+/// archive/Workshop layout (`version.dll`, `eu4-harmony\eu4_harmony_core.dll`).
 pub fn verify_framework_layout_binaries(root: &Path) -> Result<()> {
     for (name, rel) in GAME_FILES {
         verify_one_binary(name, &root.join(rel))?;
@@ -327,26 +328,6 @@ fn verify_one_binary(name: &str, path: &Path) -> Result<()> {
         verify_proxy_version_resource(name, path)?;
     } else if name == "eu4_harmony_core.dll" {
         verify_core_image(name, &image)?;
-    } else if name == "eu4_harmony_crash_dumps.dll" {
-        verify_crash_dumps_image(name, &image)?;
-    }
-    Ok(())
-}
-
-fn verify_crash_dumps_image(name: &str, image: &PeImage) -> Result<()> {
-    const EXPECTED_EXPORTS: [&str; 3] =
-        ["OutOfProcessExceptionEventCallback", "OutOfProcessExceptionEventDebuggerLaunchCallback", "OutOfProcessExceptionEventSignatureCallback"];
-    let mut names: Vec<String> = image.exports().into_iter().map(|e| e.name).collect();
-    names.sort();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    if refs != EXPECTED_EXPORTS {
-        return Err(format!("{name}: unexpected exports {refs:?}, expected {EXPECTED_EXPORTS:?}"));
-    }
-    if image.import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
-        return Err(format!("{name}: dbghelp.dll must be delay-loaded (/DELAYLOAD:dbghelp.dll), not statically imported"));
-    }
-    if !image.delay_import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
-        return Err(format!("{name}: missing delay-load import for dbghelp.dll"));
     }
     Ok(())
 }
@@ -407,7 +388,13 @@ fn verify_pdb_paths(name: &str, image: &PeImage) -> Result<()> {
 }
 
 fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
-    const EXPECTED_EXPORTS: [&str; 2] = ["eu4_harmony_bootstrap", "eu4h_jump_stubs"];
+    const EXPECTED_EXPORTS: [&str; 5] = [
+        "OutOfProcessExceptionEventCallback",
+        "OutOfProcessExceptionEventDebuggerLaunchCallback",
+        "OutOfProcessExceptionEventSignatureCallback",
+        "eu4_harmony_bootstrap",
+        "eu4h_jump_stubs",
+    ];
     let mut exports: Vec<(String, u32)> = image.exports().into_iter().map(|e| (e.name, e.rva)).collect();
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<&str> = exports.iter().map(|(n, _)| n.as_str()).collect();
@@ -415,22 +402,36 @@ fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
         return Err(format!("{name}: unexpected exports {names:?}, expected {EXPECTED_EXPORTS:?}"));
     }
     let text = image.section_bounds(b".text").ok_or_else(|| format!("{name}: missing .text section"))?;
-    let bootstrap_rva = exports[0].1;
-    let stubs_rva = exports[1].1;
-    if !text.contains(&bootstrap_rva) {
-        return Err(format!("{name}: eu4_harmony_bootstrap ({bootstrap_rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
+    let tail_exports: [(&str, u32); 4] = [
+        (exports[0].0.as_str(), exports[0].1),
+        (exports[1].0.as_str(), exports[1].1),
+        (exports[2].0.as_str(), exports[2].1),
+        (exports[3].0.as_str(), exports[3].1),
+    ];
+    let stubs_rva = exports[4].1;
+    for (export_name, rva) in tail_exports {
+        if !text.contains(&rva) {
+            return Err(format!("{name}: {export_name} ({rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
+        }
     }
     if text.contains(&stubs_rva) {
         return Err(format!("{name}: eu4h_jump_stubs ({stubs_rva:#x}) must not sit inside .text ({:#x}..{:#x})", text.start, text.end));
     }
+    let tail_start = tail_exports.iter().map(|&(_, rva)| rva).min().expect("four tail exports");
     let pdata = ExceptionTable::from_image(image).ok_or_else(|| format!("{name}: unreadable .pdata exception table"))?;
     for entry in pdata.entries() {
-        if text.contains(&entry.begin) && entry.end > bootstrap_rva && entry.primary != bootstrap_rva {
+        if text.contains(&entry.begin) && entry.end > tail_start && !tail_exports.iter().any(|&(_, rva)| entry.primary == rva) {
             return Err(format!(
-                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after eu4_harmony_bootstrap ({bootstrap_rva:#x})",
+                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after tail exports ({tail_start:#x})",
                 entry.begin, entry.end, entry.primary
             ));
         }
+    }
+    if image.import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
+        return Err(format!("{name}: dbghelp.dll must be delay-loaded (/DELAYLOAD:dbghelp.dll), not statically imported"));
+    }
+    if !image.delay_import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
+        return Err(format!("{name}: missing delay-load import for dbghelp.dll"));
     }
     Ok(())
 }
@@ -589,7 +590,6 @@ mod tests {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("version.dll"), proxy).unwrap();
         fs::write(dir.join("eu4_harmony_core.dll"), extra).unwrap();
-        fs::write(dir.join("eu4_harmony_crash_dumps.dll"), extra).unwrap();
         fs::write(dir.join("eu4-harmony.exe"), extra).unwrap();
     }
 
@@ -663,9 +663,12 @@ mod tests {
         fs::create_dir_all(root.join("eu4-harmony").join("fonts")).unwrap();
         let obsolete_license = root.join("eu4-harmony").join("fonts").join("LICENSE-HarmonySerifSC.txt");
         fs::write(&obsolete_license, b"obsolete").unwrap();
+        let obsolete_crash_helper = root.join("eu4-harmony").join("eu4_harmony_crash_dumps.dll");
+        fs::write(&obsolete_crash_helper, b"obsolete").unwrap();
         let options = dir.join("no-dev.toml");
         install_from(&first, &fonts, &options, &root).unwrap();
         assert!(!obsolete_license.exists(), "obsolete HarmonySerifSC license is removed on install");
+        assert!(!obsolete_crash_helper.exists(), "obsolete crash helper DLL is removed on install");
         for (name, to) in BUNDLED_FONTS {
             assert_eq!(fs::read(root.join(to)).unwrap(), fs::read(fonts.join(name)).unwrap());
         }
@@ -742,7 +745,7 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    fn synthetic_core_pe(exports: &[(&str, u32)], pdata: &[(u32, u32)], pdb_path: Option<&str>) -> PeImage {
+    fn synthetic_core_pe(exports: &[(&str, u32)], pdata: &[(u32, u32)], pdb_path: Option<&str>, static_dll: Option<&str>, delay_dll: Option<&str>) -> PeImage {
         let write_u16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
         let write_u32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
         let mut file = vec![0u8; 0x2000];
@@ -760,11 +763,19 @@ mod tests {
         write_u32(&mut file, opt + 108, 16);
         write_u32(&mut file, opt + 112, 0x4000);
         write_u32(&mut file, opt + 116, 0xa00);
+        if static_dll.is_some() {
+            write_u32(&mut file, opt + 112 + 8, 0x2100);
+            write_u32(&mut file, opt + 116 + 8, 40);
+        }
         write_u32(&mut file, opt + 112 + 3 * 8, 0x3000);
         write_u32(&mut file, opt + 116 + 3 * 8, (pdata.len() * 12) as u32);
         if pdb_path.is_some() {
             write_u32(&mut file, opt + 112 + 6 * 8, 0x2080);
             write_u32(&mut file, opt + 116 + 6 * 8, 28);
+        }
+        if delay_dll.is_some() {
+            write_u32(&mut file, opt + 112 + 13 * 8, 0x2130);
+            write_u32(&mut file, opt + 116 + 13 * 8, 64);
         }
         let sections: [([u8; 8], u32, u32, u32, u32); 5] = [
             (*b".text\0\0\0", 0x400, 0x1000, 0x200, 0x400),
@@ -813,34 +824,63 @@ mod tests {
             file[0x6b0..0x6b4].copy_from_slice(b"RSDS");
             file[0x6b0 + 24..0x6b0 + 24 + bytes.len()].copy_from_slice(bytes);
         }
+        if let Some(dll) = static_dll {
+            write_u32(&mut file, 0x700 + 12, 0x2180);
+            file[0x780..0x780 + dll.len()].copy_from_slice(dll.as_bytes());
+        }
+        if let Some(dll) = delay_dll {
+            write_u32(&mut file, 0x730 + 4, 0x21b0);
+            file[0x7b0..0x7b0 + dll.len()].copy_from_slice(dll.as_bytes());
+        }
         PeImage::from_file(file).unwrap()
     }
 
     #[test]
-    fn verify_core_image_and_pdb_paths_enforce_export_tail_and_rsds_invariants() {
-        let valid = synthetic_core_pe(
-            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
-            &[(0x1000, 0x1200), (0x1300, 0x1320)],
-            Some("eu4_harmony_core.pdb"),
-        );
+    fn verify_core_image_and_pdb_paths_enforce_export_tail_delay_load_and_rsds_invariants() {
+        let valid_exports = [
+            ("OutOfProcessExceptionEventCallback", 0x1300),
+            ("OutOfProcessExceptionEventDebuggerLaunchCallback", 0x1310),
+            ("OutOfProcessExceptionEventSignatureCallback", 0x1320),
+            ("eu4_harmony_bootstrap", 0x1330),
+            ("eu4h_jump_stubs", 0x5010),
+        ];
+        let valid_pdata = [(0x1000, 0x1200), (0x1300, 0x1310), (0x1310, 0x1320), (0x1320, 0x1330), (0x1330, 0x1340)];
+        let valid = synthetic_core_pe(&valid_exports, &valid_pdata, Some("eu4_harmony_core.pdb"), Some("kernel32.dll"), Some("dbghelp.dll"));
         verify_core_image("eu4_harmony_core.dll", &valid).unwrap();
         verify_pdb_paths("eu4_harmony_core.dll", &valid).unwrap();
 
-        let extra_export = synthetic_core_pe(
-            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010), ("eu4h_resolve_stub", 0x1100)],
-            &[(0x1000, 0x1200), (0x1300, 0x1320)],
-            None,
-        );
+        let mut extra = valid_exports.to_vec();
+        extra.push(("eu4h_resolve_stub", 0x1100));
+        let extra_export = synthetic_core_pe(&extra, &valid_pdata, None, Some("kernel32.dll"), Some("dbghelp.dll"));
         assert!(verify_core_image("eu4_harmony_core.dll", &extra_export).unwrap_err().contains("unexpected exports"));
 
-        let code_after_bootstrap =
-            synthetic_core_pe(&[("eu4_harmony_bootstrap", 0x1200), ("eu4h_jump_stubs", 0x5010)], &[(0x1000, 0x1100), (0x1200, 0x1220), (0x1280, 0x1300)], None);
-        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_bootstrap).unwrap_err().contains("lies at or after eu4_harmony_bootstrap"));
+        let code_after_tail = synthetic_core_pe(
+            &[
+                ("OutOfProcessExceptionEventCallback", 0x1200),
+                ("OutOfProcessExceptionEventDebuggerLaunchCallback", 0x1210),
+                ("OutOfProcessExceptionEventSignatureCallback", 0x1220),
+                ("eu4_harmony_bootstrap", 0x1230),
+                ("eu4h_jump_stubs", 0x5010),
+            ],
+            &[(0x1000, 0x1100), (0x1200, 0x1210), (0x1280, 0x1300)],
+            None,
+            Some("kernel32.dll"),
+            Some("dbghelp.dll"),
+        );
+        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_tail).unwrap_err().contains("lies at or after tail exports"));
+
+        let static_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("dbghelp.dll"), Some("dbghelp.dll"));
+        assert!(verify_core_image("eu4_harmony_core.dll", &static_dbghelp).unwrap_err().contains("not statically imported"));
+
+        let missing_delay_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("kernel32.dll"), None);
+        assert!(verify_core_image("eu4_harmony_core.dll", &missing_delay_dbghelp).unwrap_err().contains("missing delay-load import"));
 
         let leaked_pdb = synthetic_core_pe(
-            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
+            &valid_exports,
             &[(0x1000, 0x1200)],
             Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"),
+            Some("kernel32.dll"),
+            Some("dbghelp.dll"),
         );
         assert!(verify_pdb_paths("eu4_harmony_core.dll", &leaked_pdb).unwrap_err().contains("leaks a directory path"));
     }
@@ -871,95 +911,15 @@ mod tests {
         .enumerate()
         .map(|(i, name)| (name, 0x1000 + (i as u32) * 0x10))
         .collect();
-        let valid = synthetic_core_pe(&valid_exports, &[(0x1000, 0x1200)], Some("version.pdb"));
+        let valid = synthetic_core_pe(&valid_exports, &[(0x1000, 0x1200)], Some("version.pdb"), None, None);
         verify_proxy_image("version.dll", &valid).unwrap();
 
         let mut with_dllmain = valid_exports.clone();
         with_dllmain.push(("DllMain", 0x1200));
-        let bad_dllmain = synthetic_core_pe(&with_dllmain, &[(0x1000, 0x1200)], None);
+        let bad_dllmain = synthetic_core_pe(&with_dllmain, &[(0x1000, 0x1200)], None, None, None);
         assert!(verify_proxy_image("version.dll", &bad_dllmain).unwrap_err().contains("DllMain"));
 
-        let missing = synthetic_core_pe(&valid_exports[..17], &[(0x1000, 0x1200)], None);
+        let missing = synthetic_core_pe(&valid_exports[..17], &[(0x1000, 0x1200)], None, None, None);
         assert!(verify_proxy_image("version.dll", &missing).unwrap_err().contains("unexpected exports"));
-    }
-
-    #[test]
-    fn verify_crash_dumps_image_enforces_exports_and_delay_loaded_dbghelp() {
-        fn build_pe(exports: &[&str], static_dll: Option<&str>, delay_dll: Option<&str>) -> PeImage {
-            let write_u16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
-            let write_u32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
-            let mut file = vec![0u8; 0x2000];
-            file[0..2].copy_from_slice(b"MZ");
-            let pe = 0x80usize;
-            write_u32(&mut file, 0x3c, pe as u32);
-            file[pe..pe + 4].copy_from_slice(b"PE\0\0");
-            write_u16(&mut file, pe + 4, 0x8664);
-            write_u16(&mut file, pe + 6, 2);
-            write_u16(&mut file, pe + 20, 0xf0);
-            let opt = pe + 24;
-            write_u16(&mut file, opt, 0x20b);
-            write_u32(&mut file, opt + 56, 0x3000);
-            write_u32(&mut file, opt + 60, 0x400);
-            write_u32(&mut file, opt + 108, 16);
-            // Export dir at RVA 0x2000 (file 0x800).
-            write_u32(&mut file, opt + 112, 0x2000);
-            write_u32(&mut file, opt + 116, 0x400);
-            // Static import dir at RVA 0x2400 (file 0xc00).
-            if static_dll.is_some() {
-                write_u32(&mut file, opt + 112 + 8, 0x2400);
-                write_u32(&mut file, opt + 116 + 8, 40);
-            }
-            // Delay import dir at RVA 0x2500 (file 0xd00).
-            if delay_dll.is_some() {
-                write_u32(&mut file, opt + 112 + 13 * 8, 0x2500);
-                write_u32(&mut file, opt + 116 + 13 * 8, 64);
-            }
-            let sections: [([u8; 8], u32, u32, u32, u32); 2] =
-                [(*b".text\0\0\0", 0x200, 0x1000, 0x200, 0x400), (*b".rdata\0\0", 0x1000, 0x2000, 0x1000, 0x800)];
-            for (i, (name, vsize, rva, rsize, raw)) in sections.into_iter().enumerate() {
-                let s = opt + 0xf0 + 40 * i;
-                file[s..s + 8].copy_from_slice(&name);
-                write_u32(&mut file, s + 8, vsize);
-                write_u32(&mut file, s + 12, rva);
-                write_u32(&mut file, s + 16, rsize);
-                write_u32(&mut file, s + 20, raw);
-            }
-            let n = exports.len() as u32;
-            write_u32(&mut file, 0x800 + 16, 1);
-            write_u32(&mut file, 0x800 + 20, n);
-            write_u32(&mut file, 0x800 + 24, n);
-            write_u32(&mut file, 0x800 + 28, 0x2040);
-            write_u32(&mut file, 0x800 + 32, 0x2080);
-            write_u32(&mut file, 0x800 + 36, 0x20c0);
-            let mut str_off = 0x100usize;
-            for (i, name) in exports.iter().enumerate() {
-                write_u32(&mut file, 0x840 + 4 * i, 0x1000 + (i as u32) * 0x10);
-                write_u32(&mut file, 0x880 + 4 * i, 0x2000 + str_off as u32);
-                write_u16(&mut file, 0x8c0 + 2 * i, i as u16);
-                file[0x800 + str_off..0x800 + str_off + name.len()].copy_from_slice(name.as_bytes());
-                str_off += name.len() + 1;
-            }
-            if let Some(dll) = static_dll {
-                write_u32(&mut file, 0xc00 + 12, 0x2600);
-                file[0xe00..0xe00 + dll.len()].copy_from_slice(dll.as_bytes());
-            }
-            if let Some(dll) = delay_dll {
-                write_u32(&mut file, 0xd00 + 4, 0x2640);
-                file[0xe40..0xe40 + dll.len()].copy_from_slice(dll.as_bytes());
-            }
-            PeImage::from_file(file).unwrap()
-        }
-
-        let wer = ["OutOfProcessExceptionEventCallback", "OutOfProcessExceptionEventDebuggerLaunchCallback", "OutOfProcessExceptionEventSignatureCallback"];
-        verify_crash_dumps_image("eu4_harmony_crash_dumps.dll", &build_pe(&wer, Some("kernel32.dll"), Some("dbghelp.dll"))).unwrap();
-        assert!(verify_crash_dumps_image("eu4_harmony_crash_dumps.dll", &build_pe(&wer, Some("dbghelp.dll"), Some("dbghelp.dll")))
-            .unwrap_err()
-            .contains("not statically imported"));
-        assert!(verify_crash_dumps_image("eu4_harmony_crash_dumps.dll", &build_pe(&wer, Some("kernel32.dll"), None))
-            .unwrap_err()
-            .contains("missing delay-load import"));
-        assert!(verify_crash_dumps_image("eu4_harmony_crash_dumps.dll", &build_pe(&wer[..2], Some("kernel32.dll"), Some("dbghelp.dll")))
-            .unwrap_err()
-            .contains("unexpected exports"));
     }
 }
