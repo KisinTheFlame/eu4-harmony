@@ -100,7 +100,9 @@ fn combat(src: &Source, battle: Battle, id: ProvinceId, army: bool) -> Result<Ma
         icon.bar([c"attackar_panel_moral_bar", c"defender_panel_moral_bar"][i], Some(info.morale));
         icon.shield([c"attackar_shield", c"defender_shield"][i], Some(info.owner));
         icon.sprite([c"unit_attacker_panel_relation", c"unit_defender_panel_relation"][i], Some(frame));
-        icon.shield([c"attacker_condottieri_shield", c"defender_condottieri_shield"][i], hired);
+        if army {
+            icon.shield([c"attacker_condottieri_shield", c"defender_condottieri_shield"][i], hired);
+        }
         icon.sprite([c"attacker_leader_stars", c"defender_leader_stars"][i], stars(m, info.leader)?);
     }
     icon.button(c"unit_panel_bg", Some(action));
@@ -128,29 +130,34 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
     icon.text(c"unit_strength", strength(total, army, full));
     badges::morale(src, unit, army, &mut icon)?;
     icon.shield(c"holder_shield", Some(slot.owner));
-    icon.shield(c"condottieri_shield", employer(m, u, army)?);
+    if army {
+        icon.shield(c"condottieri_shield", employer(m, u, true)?);
+    }
     badges::stack(src, province, unit, slot.slot, army, &mut icon)?;
     let task = unit.task(m)?;
     let navy = if army { 0 } else { method(m, u, 0x78)? };
-    icon.show(c"mothball", !army && unit.mothballed(m)?);
     icon.show(c"attrition_indicator", m.i32(u + 0x138)? != 0);
-    icon.show(
-        c"fleet_hiding_icon",
-        navy != 0 && task != 0 && method(m, task, 0x60)? as u8 != 0 && GameFunction::at(points::FLEET_SHELTER).call(m, [task, navy])? as u8 != 0,
-    );
     icon.show(c"retreat", m.u8(u + 0x203)? != 0);
     icon.show(c"shattered_retreat", m.u8(u + 0x204)? != 0);
     icon.show(c"exile", unit.exiled(m)?);
-    icon.show(c"forced_march", army && m.u8(u + 0x201)? != 0);
-    let viewer = src.country(src.viewer);
-    icon.show(
-        c"repair",
-        !army
-            && viewer != 0
-            && !unit.mothballed(m)?
-            && functions::COUNTRY_ACCESS.call(m, [viewer, slot.owner.0 as usize, 0, 0, 0])? as u8 != 0
-            && GameFunction::at(points::FLEET_REPAIR).call(m, [navy])? as u8 != 0,
-    );
+    if army {
+        icon.show(c"forced_march", m.u8(u + 0x201)? != 0);
+    } else {
+        let mothballed = unit.mothballed(m)?;
+        icon.show(c"mothball", mothballed);
+        icon.show(
+            c"fleet_hiding_icon",
+            navy != 0 && task != 0 && method(m, task, 0x60)? as u8 != 0 && GameFunction::at(points::FLEET_SHELTER).call(m, [task, navy])? as u8 != 0,
+        );
+        let viewer = src.country(src.viewer);
+        icon.show(
+            c"repair",
+            viewer != 0
+                && !mothballed
+                && functions::COUNTRY_ACCESS.call(m, [viewer, slot.owner.0 as usize, 0, 0, 0])? as u8 != 0
+                && GameFunction::at(points::FLEET_REPAIR).call(m, [navy])? as u8 != 0,
+        );
+    }
     icon.show(c"connected_to_ship", m.u8(u + 0x20d)? != 0);
     let group_stars = badges::leader_stars(m, province, unit)?;
     icon.sprite(c"leader_stars", group_stars);

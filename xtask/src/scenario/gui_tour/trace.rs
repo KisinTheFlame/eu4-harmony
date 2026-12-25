@@ -363,7 +363,7 @@ impl PublicationTrace {
     pub fn verify_reference_zero_replacements(&self) -> Result<(), String> {
         if self.expenses != Some(0)
             || !self.observations.is_some_and(|n| n > 0)
-            || (self.war_taxes, self.scripted) != (Some(0), Some(0))
+            || (self.war_taxes.unwrap_or(0), self.scripted) != (0, Some(0))
             || !self.tickets.is_empty()
         {
             return Err(format!(
@@ -702,6 +702,7 @@ mod tests {
         let gui = "publication: gui_replacements scripted_replacements=0 war_taxes_replacements=0";
         let good = parse(&[sim, gui]);
         good.verify_reference_zero_replacements().unwrap();
+        parse(&[sim, "publication: gui_replacements scripted=0"]).verify_reference_zero_replacements().unwrap();
         assert_eq!(good.observations, Some(17));
         good.verify_simulation_clean(&redacted(&[
             "publication: GUI binding installed",

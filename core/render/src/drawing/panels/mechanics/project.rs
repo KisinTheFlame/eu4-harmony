@@ -213,10 +213,14 @@ impl Pass<'_> {
             let Some(button) = button else { continue };
             self.w.visible(button.0, slot.is_some())?;
             let kind = slot.map_or(0, |s| strip_kind(s.kind));
-            let shortcut = ["", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"][kind as usize];
-            eu4_harmony_core_native::game_string::with_string(self.w.m, shortcut.as_bytes(), |s| self.w.set(button.0, SET_BUTTON_SHORTCUT, &[button.0, s]))?;
             self.w.m.write(button.0 + KIND, &kind.to_ne_bytes())?;
             let Some(s) = slot else { continue };
+            let shortcut = ["", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"][kind as usize];
+            if !shortcut.is_empty() {
+                eu4_harmony_core_native::game_string::with_string(self.w.m, shortcut.as_bytes(), |s| {
+                    self.w.set(button.0, SET_BUTTON_SHORTCUT, &[button.0, s])
+                })?;
+            }
             self.w.button_frame(button, s.frame)?;
             if let StripKind::Revolution(tag) = s.kind {
                 revolution = Some(tag);

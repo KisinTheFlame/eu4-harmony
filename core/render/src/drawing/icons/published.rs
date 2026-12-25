@@ -392,15 +392,18 @@ impl ActiveIconWindow {
                             pass.visible(at, frame.is_some())
                         }
                     };
-                    if let Some(i) = pass.icon(w, name)? {
-                        visible(i.0)?;
-                        if let Some(f) = frame.filter(|f| *f > 0) {
-                            pass.frame(FrameTarget::Icon(i), f)?;
-                        }
-                    } else if let Some(b) = pass.button(w, name)? {
+                    // Probe the silent optional button lookup before FIND_ICON so
+                    // button controls such as `unit_panel_relation` do not log a
+                    // missing icon in `error.log`.
+                    if let Some(b) = pass.button(w, name)? {
                         visible(b.0)?;
                         if let Some(f) = frame.filter(|f| *f > 0) {
                             pass.button_frame(b, f)?;
+                        }
+                    } else if let Some(i) = pass.icon(w, name)? {
+                        visible(i.0)?;
+                        if let Some(f) = frame.filter(|f| *f > 0) {
+                            pass.frame(FrameTarget::Icon(i), f)?;
                         }
                     }
                 }
