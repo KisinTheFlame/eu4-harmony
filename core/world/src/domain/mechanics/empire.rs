@@ -1,4 +1,5 @@
 use crate::conditions;
+use crate::economy::GameText;
 use crate::{
     commands::{write, Block},
     GResult, Tag,
@@ -6,6 +7,38 @@ use crate::{
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub princes: GameText,
+    pub free_cities: GameText,
+    pub status_sprite: GameText,
+    pub official: i32,
+    pub heretic: i32,
+    pub status: u32,
+    pub leagues: bool,
+    pub may_vote: bool,
+}
+
+impl View {
+    pub(super) fn bytes(&self) -> usize {
+        self.princes.byte_len() + self.free_cities.byte_len() + self.status_sprite.byte_len()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub elector: bool,
+    pub free_city: bool,
+    pub vote_on_cooldown: bool,
+    pub toggle: Option<ReformVote>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReformVote {
+    pub supports: bool,
+    pub locked: bool,
+}
 
 /// The Holy Roman Empire and the Celestial Empire, in the world itself.
 pub const HRE: usize = 0x15d0;

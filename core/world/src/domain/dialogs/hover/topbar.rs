@@ -225,7 +225,7 @@ pub(super) fn read(m: &Memory, ctx: &World, name: &str) -> GResult<Option<Snapsh
         return answer(main, delayed).map(Some);
     }
     let resolve_country = || -> GResult<Country> {
-        if tag.normal() {
+        if tag.valid() && tag.index() >= 0 {
             crate::country(m, ctx, tag)
         } else {
             ctx.countries.get(m, 0)?.ok_or_else(|| "missing dummy country".to_string().into())

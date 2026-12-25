@@ -2,6 +2,8 @@
 //! native address or deferred query crosses the publication boundary.
 pub mod ages;
 mod capture;
+pub use capture::religion::Site;
+pub mod hints;
 pub(in crate::domain) use capture::{current_age_tooltip, AGE_ABSOLUTISM, POWERS, SIGNED_BALANCE};
 pub mod celestial_empire;
 pub mod curia;
@@ -26,25 +28,38 @@ pub enum Window {
     Factions,
     GreatPowers,
     Natives,
+    Blessings,
+    ReligiousReforms,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
     Empty,
     Strip,
+    Hints(Box<[u32]>),
     Window(Window),
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
-        0
+        match self {
+            Self::Hints(indices) => size_of_val(indices.as_ref()),
+            _ => 0,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
     Empty,
-    Strip(Box<[Slot]>),
+    Hints(hints::Selection),
+    Strip { slots: Box<[Slot]>, reforms: ReformStatus },
     Window(Box<Page>),
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ReformStatus {
+    pub enabled: bool,
+    pub progress: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,10 +80,18 @@ pub enum Group {
     Heretics,
     Electors,
     Cardinals,
+    Concessions,
     Tributaries,
     Incidents,
     Federation,
     Advancements,
+    Hegemons,
+    TribalDevelopment,
+    PastIncidents,
+    Blessings,
+    HolySites,
+    ReligiousReforms,
+    AvailableBlessings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +118,13 @@ pub enum Field {
     Rating,
     Development,
     Tech,
+    Doom,
+    Authority,
+    SiteControl,
+    SiteReligion,
+    SiteDescription,
+    StartDebate,
+    ResetDebate,
 }
 
 fn tips_bytes(tips: &Vec<(Field, Tip)>) -> usize {
@@ -103,6 +133,10 @@ fn tips_bytes(tips: &Vec<(Field, Tip)>) -> usize {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub applicable: bool,
+    pub site: Site,
+    pub imperial: empire::Entry,
+    pub mutually_exclusive: bool,
     pub group: Group,
     pub key: u64,
     pub branch: GameText,
@@ -122,6 +156,10 @@ pub struct Row {
 impl Row {
     fn new(group: Group, key: u64, name: GameText) -> Self {
         Self {
+            applicable: true,
+            imperial: Default::default(),
+            site: Site::default(),
+            mutually_exclusive: false,
             group,
             key,
             name,
@@ -172,6 +210,7 @@ pub enum Action {
     Invest,
     Council,
     Indulgence,
+    ReformReligion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +228,12 @@ pub enum Council {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
+    pub debating: bool,
+    pub enacted: bool,
+    pub can_start: bool,
+    pub can_reset: bool,
+    pub empire: empire::View,
+    pub papacy: curia::PapacyState,
     pub is_member: bool,
     pub can_change_membership: bool,
     pub can_add: bool,
@@ -217,10 +262,11 @@ pub struct Page {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         match self {
-            Self::Empty => 0,
-            Self::Strip(slots) => size_of_val(slots.as_ref()) + slots.iter().map(Slot::bytes).sum::<usize>(),
+            Self::Empty | Self::Hints(_) => 0,
+            Self::Strip { slots, .. } => size_of_val(slots.as_ref()) + slots.iter().map(Slot::bytes).sum::<usize>(),
             Self::Window(p) => {
                 size_of::<Page>()
+                    + p.empire.bytes()
                     + tips_bytes(&p.tips)
                     + p.age_icons.capacity() * size_of::<(GameText, Tip)>()
                     + p.age_icons.iter().map(|(name, tip)| name.byte_len() + tip.bytes()).sum::<usize>()
@@ -263,6 +309,7 @@ impl Command {
 pub fn points() -> Vec<Point> {
     [
         ages::points(),
+        hints::points(),
         empire::points(),
         celestial_empire::points(),
         curia::points(),
@@ -279,7 +326,11 @@ pub fn points() -> Vec<Point> {
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
         Query::Empty => Ok(Snapshot::Empty),
-        Query::Strip => Ok(Snapshot::Strip(strip::read(m, ctx)?)),
+        Query::Hints(indices) => Ok(Snapshot::Hints(hints::select(m, ctx, indices)?)),
+        Query::Strip => Ok(Snapshot::Strip {
+            slots: if ctx.player.seen_as().normal() { strip::read(m, ctx)? } else { Box::default() },
+            reforms: capture::government_reforms(m, ctx)?,
+        }),
         Query::Window(window) => Ok(Snapshot::Window(Box::new(capture::read(m, ctx, *window)?))),
     }
 }

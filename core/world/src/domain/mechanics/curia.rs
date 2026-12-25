@@ -15,6 +15,15 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_native::{game_string, objects::map};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PapacyState {
+    pub emperor: bool,
+    pub papal_state: bool,
+    pub crusade: Option<Tag>,
+    pub tithe_frame: i32,
+    pub can_appoint: bool,
+}
+
 /// The papacy's actions, the game's own array of pointers (its data at
 /// `+0x18`, its count at `+0x24`), which the papal action command names
 /// one by its place in.

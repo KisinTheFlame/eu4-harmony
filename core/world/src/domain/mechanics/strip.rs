@@ -8,23 +8,23 @@ use eu4_harmony_core_native::{
     memory::Memory,
     points::{GameFunction, Point},
 };
-const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
+pub(super) const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
 const NATIVE: GameFunction<1> = GameFunction::at(0x40a720);
-const REFORM_DLC: GameFunction<0> = GameFunction::at(0x9759c0);
+pub(super) const REFORM_DLC: GameFunction<0> = GameFunction::at(0x9759c0);
 const HAS_PARLIAMENT: GameFunction<1> = GameFunction::at(0x9623a0);
 const BLESSINGS: GameFunction<1> = GameFunction::at(0xa7fe50);
-const HOLY_SITES: GameFunction<1> = GameFunction::at(0xa7fed0);
-const DOOM: GameFunction<1> = GameFunction::at(0x9a4c0);
+pub(super) const HOLY_SITES: GameFunction<1> = GameFunction::at(0xa7fed0);
+pub(super) const DOOM: GameFunction<1> = GameFunction::at(0x9a4c0);
 const PAPAL: usize = 0x110;
 const FACTION_COUNT: usize = 0x21a8;
 pub(in crate::domain) const REVOLUTION: usize = crate::NativeWorld::REVOLUTION;
-const REFORMS: usize = 0x58b;
+pub(super) const REFORMS: usize = 0x58b;
 const REFORM_LIST: usize = 0x1450;
 const CELESTIAL_GONE: usize = 0x1b90;
-const DOOM_VALUE: usize = 0xfc8;
-const REFORMED: usize = 0x28a7;
+pub(super) const DOOM_VALUE: usize = 0xfc8;
+pub(super) const REFORMED: usize = 0x28a7;
 const AUTHORITY: usize = 0x58a;
-const AUTHORITY_VALUE: usize = 0xfcc;
+pub(super) const AUTHORITY_VALUE: usize = 0xfcc;
 const SEATS: usize = 0x4c;
 const RELIGION_NAME: usize = 0x90;
 const MERCHANT: GameFunction<1> = GameFunction::at(0x7acfa0);
@@ -112,13 +112,13 @@ fn tooltip(m: &Memory, ctx: &World, c: Country, kind: StripKind) -> GResult<(Gam
         }
         StripKind::Factions(_) | Panel(Window::Factions) => localized(m, "M_FACTION_BUTTON")?,
         Panel(Window::Natives) => GameText::from_vec(yellow("HEADER_NATIVES")?)?,
-        StripKind::ReligiousReforms => GameText::from_vec(yellow("HEADER_RELIGIOUS_REFORMS")?)?,
+        StripKind::ReligiousReforms | Panel(Window::ReligiousReforms) => GameText::from_vec(yellow("HEADER_RELIGIOUS_REFORMS")?)?,
         Panel(Window::Parliament) => {
             let par = m.ptr(c.addr() + parliament::PARLIAMENT)?;
             let name = game_string::written(m, |out| PARLIAMENT_NAME.call(m, [par, out]))?.1;
             GameText::from_vec(game_string::localized_with(m, c"M_PARLIAMENT_BUTTON".as_ptr() as usize, &[(c"NAME", &name)])?)?
         }
-        StripKind::Blessings => localized(m, "M_BLESSINGS_AND_HOLY_SITES")?,
+        StripKind::Blessings | Panel(Window::Blessings) => localized(m, "M_BLESSINGS_AND_HOLY_SITES")?,
         Panel(Window::Celestial) => localized(m, "CELESTIAL_EMPIRE")?,
         StripKind::Revolution(target) => {
             let mut main = yellow("revolution_target")?;
@@ -151,6 +151,10 @@ fn visible_empire(m: &Memory, ctx: &World, offset: usize, gone: usize) -> GResul
         return Ok(false);
     }
     discovered(m, country(m, ctx, emperor)?, ctx.player.seen_as())
+}
+
+pub(super) fn shows_authority(m: &Memory, country: Country, religion: usize) -> GResult<bool> {
+    Ok(m.u8(country.addr() + REFORMED)? == 0 && m.u8(religion + AUTHORITY)? != 0 && REFORM_DLC.call(m, [])? as u8 != 0 && !country.overlord(m)?.valid())
 }
 
 pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
@@ -206,7 +210,7 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     if native || reforms {
         let value = if DOOM.call(m, [c])? as u8 != 0 {
             Some(m.i32(c + DOOM_VALUE)? / 1000)
-        } else if m.u8(c + REFORMED)? == 0 && m.u8(r + AUTHORITY)? != 0 && REFORM_DLC.call(m, [])? as u8 != 0 && !country.overlord(m)?.valid() {
+        } else if shows_authority(m, country, r)? {
             Some(m.i32(c + AUTHORITY_VALUE)? / 1000)
         } else {
             None

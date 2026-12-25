@@ -8,7 +8,6 @@ use panels::{
     actions::ApplyOutcome,
     lists,
     local_actions::{self, PublishedLocalAction},
-    widgets::Button,
 };
 
 const MENU: usize = 0x11a0;
@@ -160,13 +159,18 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
             Strip { context, host, list, rows }
         }
     };
-    pass.visible(list, !entries.is_empty())?;
+    // The idler shows the overlapping box even when the last war ends.
+    pass.visible(list, true)?;
     let mut tips = BTreeMap::new();
     for (row, entry) in state.rows.iter().zip(entries) {
+        pass.scripted(row.button.addr(), true)?;
         if let Some(icon) = pass.icon(row.root.addr(), c"waroverview_icon")? {
-            pass.country_shield(at, Button(icon.0), entry.enemy, false)?;
+            pass.icon_shield(at, icon, entry.enemy)?;
         }
-        label(&pass, row.root.addr(), c"progress", entry.progress.as_bytes())?;
+        if let Some(progress) = pass.row_label(row.root.addr(), c"progress")? {
+            pass.text(progress, entry.progress.as_bytes())?;
+            pass.scripted(progress.0, true)?;
+        }
         sprite(&pass, row.root.addr(), c"war_enthusiasm_icon", entry.sprite)?;
         tip(&mut tips, row.button.addr(), &entry.tip);
         if let Some(icon) = pass.icon(row.root.addr(), c"war_enthusiasm_icon")? {

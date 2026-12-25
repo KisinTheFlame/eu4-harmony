@@ -172,10 +172,15 @@ fn rank(m: &Memory, ctx: &World, tags: &[Tag], actor: Tag, score: i32) -> GResul
             place += 1;
         }
     }
-    let mut bytes = place.to_string().into_bytes();
-    bytes.extend(localized(m, SUFFIX.target().call(m, [place])?)?);
+    let mut bytes = ordinal(m, place)?;
     bytes.push(b' ');
     text(bytes)
+}
+
+pub(in crate::domain) fn ordinal(m: &Memory, place: usize) -> GResult<Vec<u8>> {
+    let mut bytes = place.to_string().into_bytes();
+    bytes.extend(localized(m, SUFFIX.target().call(m, [place])?)?);
+    Ok(bytes)
 }
 
 /// One entry per pool position. Only locatable envoys advance the match

@@ -23,11 +23,16 @@ pub const IN_FORCE: usize = 0x68;
 pub const ENACTED: usize = 0x70;
 /// The game's dates count hours.
 pub const HOURS_A_DAY: i32 = 24;
-/// The decrees' database, an `std::unordered_map` from key to decree,
-/// whose list is at `+0x08`; a node's decree is at `+0x30`.
+/// The view enumerates the ordered vector after the database's hash table.
 pub const DECREES: usize = 0x242bb08;
-pub const LIST: usize = 0x8;
-pub const NODE_DECREE: usize = 0x30;
+const DECREE_ORDER: usize = 0x40;
+/// The on-screen array and the tooltip reader share this native record.
+/// Only the tag and the button comparison are read when building hover text.
+pub mod tributary {
+    pub const TAG: usize = 0x8;
+    pub const BUTTON: usize = 0x10;
+    pub const SIZE: usize = 0x18;
+}
 /// A decree's fields.
 pub mod decree {
     /// Its key.
@@ -63,6 +68,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x7f3e5cusize, "48 8b 5b 50", "enact command's decree"),
         Point::keep(0x7f3e68usize, "48 83 c3 10", "decree key").uses(&[decree::KEY]),
         Point::keep(0x47977ausize, "48 8b 05 87 23 fb 01", "decrees database").uses(&[DECREES]),
+        Point::keep(0xe267b9, "4d 8b 75 40", "Decrees in display order").uses(&[DECREE_ORDER]),
+        Point::keep(0xe299ec, "48 8d 79 08", "Tributary shield tag").uses(&[tributary::TAG]),
+        Point::keep(0xe299df, "48 3b 51 10", "Tributary shield button").uses(&[tributary::BUTTON]),
+        Point::keep(0xe26f44, "49 83 c6 18", "Tributary shield stride").uses(&[tributary::SIZE]),
         Point::keep(MAY_ENACT, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55 41 54 41 55 41 56 41 57", "may enact a decree"),
     ]
 }
@@ -73,7 +82,7 @@ pub fn all_decrees(m: &eu4_harmony_core_native::memory::Memory) -> GResult<Vec<u
     if database == 0 {
         return Ok(Vec::new());
     }
-    containers::linked(m, m.ptr(database + LIST)?, MOST)?.into_iter().map(|node| Ok(m.ptr(node + NODE_DECREE)?)).collect()
+    Ok(containers::pointers(m, database + DECREE_ORDER, MOST)?)
 }
 
 /// The decrees the view offers the player, with their keys.
@@ -91,4 +100,18 @@ pub fn offered_decrees(m: &eu4_harmony_core_native::memory::Memory, player: Tag)
 /// the game enacts it as the Celestial Emperor.
 pub fn written_enact(decree: &str) -> String {
     write("enact_decree", Block::new().quoted("decree_name", decree))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn decrees_keep_display_order_without_walking_the_key_index() {
+        let image = Image::new();
+        let database = Object::new(DECREE_ORDER + 24).vector(DECREE_ORDER, &[102, 7, 95]);
+        image.u64(DECREES, database.at() as u64);
+        assert_eq!(all_decrees(image.memory()).unwrap(), [102, 7, 95]);
+    }
 }

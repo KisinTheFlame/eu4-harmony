@@ -4,12 +4,10 @@ use super::*;
 use eu4_harmony_core_native::objects::gui::{classes, grid};
 use eu4_harmony_core_native::{containers, game_heap, game_string, objects::GuiManager};
 
-const SMOOTH: usize = 0x1a0;
 const ROWS: usize = 0x58;
 const ROW_WINDOW: usize = 0x60;
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x115e580, "48 8b 98 a0 01 00 00", "Smooth list by name").uses(&[SMOOTH]),
         Point::keep(0x115e5c9, "ff 52 58 48 8b 08 48 8b 19", "Smooth list entries").uses(&[ROWS]),
         Point::keep(0x115e632, "48 8b 7b 60", "Smooth list row window").uses(&[ROW_WINDOW]),
     ]
@@ -60,11 +58,12 @@ impl Grid {
     }
 }
 // The empire constructor already added a single scrolling grid wrapper.
-pub(super) fn wrapper(w: &WidgetPass, root: usize, name: &[u8]) -> Result<Option<usize>> {
-    let list = game_string::with_string(w.m, name, |s| w.call(root, SMOOTH, &[root, s]))?;
+pub(super) fn wrapper(w: &WidgetPass, root: usize, name: &[u8], visible: bool) -> Result<Option<usize>> {
+    let list = panels::lists::smooth(w, root, name)?;
     if list == 0 {
         return Ok(None);
     }
+    panels::lists::smooth_visible(w, list, visible)?;
     let rows = w.call(list, ROWS, &[list])?;
     if rows == 0 {
         return Ok(None);

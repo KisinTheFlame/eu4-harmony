@@ -2,6 +2,8 @@ use super::*;
 mod celestial;
 mod imperial;
 mod papal;
+mod powers;
+pub(super) mod religion;
 use crate::{
     conditions::{self, Scope},
     country,
@@ -15,9 +17,18 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_remote::choices::PowerKind;
 use std::ffi::{CStr, CString};
+#[cfg(test)]
+use {imperial::league_choice, powers::select_advancement};
 const GP_TECH_COST: GameFunction<3> = GameFunction::at(0x7cb730);
 const CONTINENT_NAME: usize = 0x48;
 const AGE_ABILITY_EFFECTS: GameFunction<3> = GameFunction::at(0x8b400);
+const ABILITY_POTENTIAL: usize = 0x20;
+const POSSESSIVE: GameFunction<1> = GameFunction::at(0x289600);
+const COUNT_TIERS: GameFunction<1> = GameFunction::at(0x7b1b50);
+const CAN_START: GameFunction<1> = GameFunction::at(0x960a00);
+const CAN_RESET: GameFunction<2> = GameFunction::at(0x964260);
+const DEBATE_YEARS: usize = 0x233f75c;
+const DEBATE_PRESTIGE: usize = 0x233f778;
 const AGE_ABSOLUTISM_FACTORS: GameFunction<2> = GameFunction::at(0x8ca30);
 const AGE_ICON_TOOLTIP: GameFunction<2> = GameFunction::at(0x8d1a0);
 pub(in crate::domain) const AGE_ABSOLUTISM: usize = 0xe8;
@@ -85,7 +96,19 @@ const ADVANCEMENTS: usize = 0x20;
 const ADOPTED: usize = 0x48;
 
 pub(super) fn points() -> Vec<Point> {
+    use crate::domain::governance::reforms;
     let mut points = vec![
+        Point::keep(0xdea3bc, "48 8b 58 28 48 63 40 34", "Age ability scope conditions")
+            .uses(&[ABILITY_POTENTIAL + containers::ARRAY_DATA, ABILITY_POTENTIAL + containers::ARRAY_COUNT]),
+        Point::keep(POSSESSIVE, "40 53 48 83 ec 20 48 8b 11 48 8b d9", "Possessive country name for golden eras"),
+        Point::keep(COUNT_TIERS, "48 83 ec 08 4c 8b 49 30 45 33 c0 4c 8b 51 38 4f", "Count reforms that advance the tier"),
+        Point::keep(0x1435a08, "49 63 bf 68 9a 00 00 4c 8d 68 38", "Top bar reform progress and reform stack")
+            .uses(&[reforms::REFORM_PROGRESS, reforms::STACK]),
+        Point::keep(0x1435a73, "41 39 44 24 74", "Final government reform tier").uses(&[reforms::TIERS + containers::ARRAY_COUNT]),
+        Point::keep(CAN_START, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 51", "Check parliament debate cooldown"),
+        Point::keep(CAN_RESET, "48 89 5c 24 10 48 89 74 24 18 57 48 81 ec c0 00", "Check parliament reset and describe blockers"),
+        Point::keep(0x12bfe13, "8b 05 43 f9 07 01", "Usual parliament debate length").uses(&[DEBATE_YEARS]),
+        Point::keep(0x12bfe31, "8b 05 41 f9 07 01", "Prestige at stake in a debate").uses(&[DEBATE_PRESTIGE]),
         Point::keep(GP_TECH_COST, "48 89 5c 24 10 55 56 57 41 56 41 57 48 8d 6c 24", "Great power technology cost"),
         Point::keep(0x115246e, "48 8b 98 60 05 00 00 48 83 c3 48", "Capital continent and name").uses(&[Province::CONTINENT, CONTINENT_NAME]),
         Point::keep(AGE_ABILITY_EFFECTS, "48 89 5c 24 18 48 89 54 24 10 55 56 57 48 8d 6c", "Age ability effects"),
@@ -161,6 +184,8 @@ pub(super) fn points() -> Vec<Point> {
     ];
     points.extend(celestial::points());
     points.extend(imperial::points());
+    points.extend(powers::points());
+    points.extend(religion::points());
     points.extend(papal::points());
     points
 }
@@ -200,6 +225,12 @@ fn fixed(value: i32) -> GResult<GameText> {
 impl Page {
     fn new(window: Window, actor: Tag) -> Self {
         Self {
+            debating: false,
+            enacted: false,
+            can_start: false,
+            can_reset: false,
+            empire: Default::default(),
+            papacy: Default::default(),
             is_member: false,
             can_change_membership: false,
             can_add: false,
@@ -248,77 +279,53 @@ pub(super) fn read(m: &Memory, ctx: &World, window: Window) -> GResult<Page> {
     let c = country(m, ctx, p.actor)?;
     match window {
         Window::Ages => age(m, ctx, c, &mut p)?,
-        Window::Empire | Window::Celestial => empire_page(m, ctx, &mut p)?,
+        Window::Empire | Window::Celestial => imperial::empire_page(m, ctx, &mut p)?,
         Window::Parliament => debate(m, c, &mut p)?,
         Window::Factions => faction_page(m, c, &mut p)?,
-        Window::GreatPowers => ranking(m, ctx, &mut p)?,
+        Window::GreatPowers => powers::ranking(m, ctx, &mut p)?,
         Window::Papacy => papal::papacy(m, ctx, c, &mut p)?,
-        Window::Natives => {
-            p.unified = m.u8(c.addr() + UNIFIED)? != 0;
-            let state = m.ptr(c.addr() + NATIVE_STATE)?;
-            if state != 0 {
-                let fed = m.ptr(state + FEDERATION)?;
-                if fed != 0 {
-                    p.ruler(m, Tag(m.u64(fed + LEADER)?))?;
-                    if p.ruler.is_none() {
-                        return Ok(p);
-                    }
-                    p.title = text(game_string::written(m, |out| FEDERATION_NAME.call(m, [fed, out]))?.1)?;
-                    p.unified = false;
-                    let cohesion = m.i32(fed + COHESION)?;
-                    p.value = fixed(cohesion)?;
-                    p.cohesion = progress(cohesion, 100_000);
-                    advancements(m, fed, &mut p)?;
-                    let mut members = vec![];
-                    for entry in containers::entries(m, fed + FED_MEMBERS, 8, 4096)? {
-                        let tag = Tag(m.u64(entry)?);
-                        if tag.normal() {
-                            let mut row = Row::new(Group::Federation, tag.0, nation(m, tag)?);
-                            members.push(row.name.clone());
-                            row.country = Some(tag);
-                            p.rows.push(row);
-                        }
-                    }
-                    p.breakdown = text(members.iter().map(GameText::as_bytes).collect::<Vec<_>>().join(&b'\n'))?;
-                }
-            }
-        }
+        Window::Natives => powers::natives(m, c, &mut p)?,
+        Window::ReligiousReforms | Window::Blessings => religion::read(m, ctx, c, &mut p)?,
     }
     if p.rows.len() > 4096 {
         return Err("mechanic row limit exceeded".to_string().into());
     }
     Ok(p)
 }
-
-// The command's tuple writer emits the key before the tag, even though
-// the tag precedes the string in the command's native storage.
-fn select_advancement(actor: Tag, key: &str) -> String {
-    use crate::commands::{write, Block};
-    write("select_federation_advancement", Block::new().block("members", Block::new().quoted("dummy", key).tag("dummy", actor.letters())))
+pub(super) fn government_reforms(m: &Memory, ctx: &World) -> GResult<ReformStatus> {
+    use crate::domain::governance::reforms;
+    let tag = ctx.player.seen_as();
+    if tag.kind() == 7 || !tag.normal() {
+        return Ok(ReformStatus::default());
+    }
+    let c = country(m, ctx, tag)?;
+    let government = c.government(m)?;
+    if government == 0 {
+        return Ok(ReformStatus::default());
+    }
+    let kind = m.ptr(government + reforms::TYPE)?;
+    if kind == 0 {
+        return Ok(ReformStatus::default());
+    }
+    let tiers = COUNT_TIERS.call(m, [government + reforms::STACK])? as i32;
+    let mut cost = 0i32;
+    reforms::SELECT_COST.call(m, [government, &raw mut cost as usize, tiers as usize])?;
+    let full = m.i32(kind + reforms::TIERS + containers::ARRAY_COUNT)? == tiers;
+    let progress = reform_frame(m.i32(c.addr() + reforms::REFORM_PROGRESS)?, cost, full);
+    let blocked = if let Some(religion) = c.state_religion(m)? {
+        m.u8(religion.addr() + strip::REFORMS)? != 0 && strip::REFORM_DLC.call(m, [])? as u8 != 0 && m.u8(c.addr() + strip::REFORMED)? == 0
+    } else {
+        false
+    };
+    Ok(ReformStatus { enabled: !blocked, progress: Some(progress) })
 }
-fn advancements(m: &Memory, fed: usize, p: &mut Page) -> GResult<()> {
-    let db = m.ptr(m.at(ADVANCEMENTS_DB))?;
-    let Some(leader) = p.ruler else { return Ok(()) };
-    if db == 0 {
-        return Ok(());
+
+fn reform_frame(value: i32, cost: i32, full: bool) -> i32 {
+    if full || cost <= 0 {
+        100
+    } else {
+        ((i64::from(value) * 1000 / i64::from(cost)) as i32).wrapping_mul(100) / 1000
     }
-    let taken = containers::array(m, fed + ADOPTED, 4096)?;
-    let actor = p.actor.0 as usize;
-    for (index, item) in containers::array(m, db + ADVANCEMENTS, 4096)?.into_iter().enumerate() {
-        if item == 0 {
-            continue;
-        }
-        let key = game_string::key(m, item + ADVANCEMENT_KEY)?;
-        let mut row = Row::new(Group::Advancements, index as u64, localized(m, &key)?);
-        row.sprite = text(game_string::read(m, item + ADVANCEMENT_SPRITE)?)?;
-        row.selected = taken.contains(&item);
-        let effects = game_string::written(m, |out| ADVANCEMENT_EFFECTS.call(m, [item, out, actor]))?.1;
-        let (allowed, unmet) = if row.selected { (0, vec![]) } else { game_string::written(m, |out| MAY_ADVANCE.call(m, [fed, item, actor, out]))? };
-        let help = combine(&combine(&row.name, &effects)?, &unmet)?;
-        row.choice = p.choice(&format!("{}/{}", leader.0, key), allowed as u8 != 0, help, select_advancement(p.actor, &key))?;
-        p.rows.push(row);
-    }
-    Ok(())
 }
 
 fn progress(value: i32, required: i32) -> u8 {
@@ -383,10 +390,14 @@ fn age_heading(name: &GameText) -> Vec<u8> {
     [b"\xa7Y".as_slice(), name.as_bytes(), b"\xa7!\n"].concat()
 }
 
+fn age_main(bytes: &[u8]) -> GResult<GameText> {
+    text(bytes.strip_suffix(b"\n").unwrap_or(bytes))
+}
+
 fn age_rules(m: &Memory, p: &mut Page, age: usize) -> GResult<()> {
     let rules = localized(m, if m.u8(age + AGE_ABSOLUTISM)? != 0 { "ABSOLUTISM_RULES_ON" } else { "ABSOLUTISM_NOT_YET_TOOLTIP" })?;
     let factors = game_string::written(m, |out| AGE_ABSOLUTISM_FACTORS.call(m, [age, out]))?.1;
-    p.tips.push((Field::Absolutism, text([rules.as_bytes(), &factors].concat())?.into()));
+    p.tips.push((Field::Absolutism, age_main(&[rules.as_bytes(), &factors].concat())?.into()));
     let religion = if m.u8(age + AGE_RELIGIOUS_CONFLICT)? != 0 { "RELIGIOUS_CONFLICT_RULES_ON" } else { "RELIGIOUS_CONFLICT_RULES_OFF" };
     p.tips.push((Field::ReligiousConflict, localized(m, religion)?.into()));
     let db = ages::AGES.call(m, [])?;
@@ -395,7 +406,9 @@ fn age_rules(m: &Memory, p: &mut Page, age: usize) -> GResult<()> {
         for at in containers::pointers(m, list, ages::MOST)? {
             let Some(item) = eu4_harmony_core_native::objects::Age::from_addr(at) else { continue };
             let name = text(format!("icon_{}", item.key().key(m)?))?;
-            p.age_icons.push((name, aggregate(m, |out| AGE_ICON_TOOLTIP.call(m, [at, out]))?));
+            let mut tip = aggregate(m, |out| AGE_ICON_TOOLTIP.call(m, [at, out]))?;
+            tip.main = age_main(tip.main.as_bytes())?;
+            p.age_icons.push((name, tip));
         }
     }
     Ok(())
@@ -414,12 +427,19 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
         let mut end = start.saturating_add(GOLDEN_ERA_YEARS.read(m)?.saturating_mul(YEAR));
         eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS.call(m, [std::ptr::from_mut(&mut end) as usize, c.golden_era_months(m)? as usize])?;
         p.era = if end > ctx.date { Era::Active } else { Era::Past };
-        p.secondary = date_text(m, end)?;
+        let whos = game_string::read(m, POSSESSIVE.call(m, [&raw const p.actor.0 as usize])?)?;
+        let year = GameFunction::<1>::at(eu4_harmony_core_native::objects::campaign::functions::DATE_YEAR_FN);
         if p.era == Era::Active {
+            p.secondary = format_text(m, c"IN_GOLDEN_AGE_TEXT", &[(c"WHOS", &whos)])?;
             let until = game_string::written(m, |out| GameFunction::<3>::at(MONTH_YEAR).call(m, [&raw const end as usize, out, 0]))?.1;
             let main = text(age_heading(&localized(m, "GOLDEN_ERA")?))?;
             let delayed = format_text(m, c"IN_GOLDEN_ERA_DESC", &[(c"UNTIL", &until)])?;
             p.tips.push((Field::GoldenEra, Tip::new(main, delayed)));
+        } else {
+            let from = year.call(m, [&raw const start as usize])? as i32;
+            let to = year.call(m, [&raw const end as usize])? as i32;
+            p.secondary =
+                format_text(m, c"AFTER_GOLDEN_AGE_TEXT", &[(c"WHOS", &whos), (c"START", from.to_string().as_bytes()), (c"END", to.to_string().as_bytes())])?;
         }
     }
     p.description = text(game_string::written(m, |out| AGE_DESCRIPTION.call(m, [age.addr(), out]))?.1)?;
@@ -479,7 +499,8 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
                 Ok((may, game_string::read(m, out)?))
             })?
         };
-        row.choice = p.choice(&key, may, text(help)?, command(p.actor, index))?;
+        row.applicable = row.selected || may || scope.holds(ab.addr() + ABILITY_POTENTIAL)?;
+        row.choice = p.choice(&key, may, age_main(&help)?, command(p.actor, index))?;
         p.rows.push(row);
     }
     Ok(())
@@ -488,218 +509,8 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
 fn growth(m: &Memory, p: &mut Page, call: impl FnOnce(usize, usize) -> Result<usize, String>) -> GResult<()> {
     let mut value = 0i32;
     let (_, lines) = game_string::written(m, |out| call(std::ptr::from_mut(&mut value) as usize, out))?;
-    p.growth = text(format!("{:+.2}", crate::thousandths(value)))?;
+    p.growth = text(game_string::written(m, |out| SIGNED_BALANCE.call(m, [out, &raw const value as usize, 2, 1, 0]))?.1)?;
     p.breakdown = text(lines)?;
-    Ok(())
-}
-
-fn empire_page(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
-    use celestial_empire as ce;
-    use empire::*;
-    let celestial = p.window == Window::Celestial;
-    let (offset, token, check) = if celestial { (CELESTIAL, CELESTIAL_TOKEN, ce::MAY_PASS) } else { (HRE, HRE_TOKEN, MAY_PASS) };
-    let at = ctx.world.addr() + offset;
-    let emperor = Tag(m.u64(at + field::EMPEROR)?);
-    p.ruler(m, emperor)?;
-    if celestial {
-        celestial::controls(m, p, at)?;
-    }
-    if !emperor.normal() {
-        return Ok(());
-    }
-    p.value = fixed(m.i32(at + field::VALUE)?)?;
-    let actor = p.actor.0 as usize;
-    if celestial {
-        growth(m, p, |out, tooltip| MANDATE.call(m, [at, out, tooltip]))?;
-        p.secondary = fixed(country(m, ctx, emperor)?.meritocracy(m)?)?;
-        for tag in country(m, ctx, emperor)?.subjects().read(m, 4096)? {
-            if !tag.normal() {
-                continue;
-            }
-            let subject = country(m, ctx, tag)?;
-            let kind = eu4_harmony_core_native::objects::campaign::functions::SUBJECT_TYPE.call(m, [subject.addr()])?;
-            if kind == 0 || TRIBUTE.target().call(m, [kind])? as u8 == 0 {
-                continue;
-            }
-            let mut row = Row::new(Group::Tributaries, tag.0, nation(m, tag)?);
-            row.country = Some(tag);
-            p.rows.push(row);
-        }
-        for (i, (key, decree)) in ce::offered_decrees(m, p.actor)?.into_iter().enumerate() {
-            let mut row = Row::new(Group::Decrees, i as u64, localized(m, &key)?);
-            row.selected = m.ptr(at + ce::IN_FORCE)? == decree;
-            row.value = fixed(m.i32(decree + ce::decree::COST)?)?;
-            let (may, help) = game_string::written(m, |out| ce::MAY_ENACT.call(m, [decree, actor, out]))?;
-            row.choice = p.choice(&key, may as u8 != 0 && p.actor == emperor, GameText::empty(), ce::written_enact(&key))?;
-            celestial::decree(m, decree, help, &mut row)?;
-            p.rows.push(row);
-        }
-    } else {
-        imperial::controls(m, ctx, p, at)?;
-        growth(m, p, |out, tooltip| AUTHORITY.call(m, [at, out, tooltip, 1]))?;
-        incident_options(m, ctx, p)?;
-        league_members(m, ctx, p)?;
-        let (may, help) = game_string::written(m, |out| MAY_REVOKE.call(m, [at, out]))?;
-        let previous = passed(m, at)?.last().map(|a| game_string::key(m, a + reform::KEY)).transpose()?.unwrap_or_default();
-        p.actions.push((Action::Revoke, p.choice(&previous, may as u8 != 0 && p.actor == emperor, text(help)?, written_revoke(emperor))?));
-        for node in containers::chain(m, m.ptr(at + ELECTORS)?, NEXT_ELECTOR, 4096)? {
-            let elector = Tag(m.u64(node)?);
-            if !elector.normal() {
-                continue;
-            }
-            let vote = Tag(m.u64(country(m, ctx, elector)?.addr() + VOTE)?);
-            let mut row = Row::new(Group::Electors, elector.0, nation(m, elector)?);
-            row.country = Some(elector);
-            if vote.normal() {
-                row.target = Some(vote);
-                row.detail = nation(m, vote)?;
-                row.choice.tooltip = combine(&row.name, row.detail.as_bytes())?;
-            }
-            p.rows.push(row);
-        }
-        let members = m.ptr(ctx.world.addr() + world_field::MEMBERS)?;
-        if members != 0 {
-            for tag in crate::countries(m, ctx)? {
-                let index = m.i32(country(m, ctx, tag)?.addr() + MEMBER_INDEX)?;
-                if index >= 0 && m.u8(members + index as usize)? != 0 {
-                    if p.rows.iter().any(|r| r.group == Group::Electors && r.country == Some(tag)) {
-                        continue;
-                    }
-                    let group = if FREE_CITY.call(m, [country(m, ctx, tag)?.addr()])? as u8 != 0 { Group::FreeCities } else { Group::Members };
-                    let mut row = Row::new(group, tag.0, nation(m, tag)?);
-                    row.country = Some(tag);
-                    p.rows.push(row);
-                }
-            }
-        }
-    }
-    let enacted = passed(m, at)?;
-    for (i, item) in offered(m, p.actor, token)?.into_iter().enumerate() {
-        let key = game_string::key(m, item + reform::KEY)?;
-        let name = text(game_string::written(m, |out| REFORM_NAME.call(m, [item, out]))?.1)?;
-        let mut row = Row::new(Group::Reforms, i as u64, name);
-        row.sprite = text(format!("GFX_{key}"))?;
-        row.branch = text(game_string::read(m, item + reform::CONTAINER)?)?;
-        row.selected = enacted.contains(&item);
-        let (may, help) = if celestial {
-            game_string::written(m, |out| check.call(m, [at, actor, item, out]))?
-        } else {
-            (if row.selected { 0 } else { check.call(m, [at, actor, item, 0])? }, vec![])
-        };
-        row.choice = p.choice(&key, !row.selected && may as u8 != 0 && p.actor == emperor, GameText::empty(), written_pass(&key))?;
-        if celestial {
-            celestial::reform(m, p, item, help, &mut row)?;
-        } else {
-            if enacted.last() == Some(&item) {
-                row.choice.command = p.actions.iter().find(|(a, _)| *a == Action::Revoke).and_then(|(_, revoke)| revoke.command.clone());
-            }
-            imperial::reform(m, p, item, &mut row)?;
-        }
-        p.rows.push(row)
-    }
-    Ok(())
-}
-
-// The same command toggles membership. Bind its direction too, so a
-// delayed join cannot turn into a departure when a publication changes.
-fn league_choice(page: &Page, key: &str, member: bool, allowed: bool, help: GameText) -> GResult<Choice> {
-    use crate::commands::{write, Block};
-    let written = write("join_religion_league", Block::new().tag("country", page.actor.letters()).word("religion", key));
-    page.choice(&format!("{key}/{member}"), allowed, help, written)
-}
-
-fn league_members(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
-    use eu4_harmony_core_native::objects::campaign::globals::RELIGIONS;
-    if m.i32(ctx.world.addr() + LEAGUE_STATE)? != 1 {
-        return Ok(());
-    }
-    let religions = m.ptr(m.at(RELIGIONS))?;
-    if religions == 0 {
-        return Ok(());
-    }
-    let official = m.ptr(religions + OFFICIAL)?;
-    let heretic = m.ptr(religions + HERETIC)?;
-    if official == 0 || heretic == 0 {
-        return Ok(());
-    }
-    let actor = country(m, ctx, p.actor)?;
-    for (group, faith, action) in [(Group::League, official, Action::OfficialLeague), (Group::Heretics, heretic, Action::HereticLeague)] {
-        let mut members = vec![];
-        for entry in containers::entries(m, faith + LEAGUE_COUNTRIES, 8, 4096)? {
-            let tag = Tag(m.u64(entry)?);
-            if !tag.normal() {
-                continue;
-            }
-            let mut row = Row::new(group, tag.0, nation(m, tag)?);
-            row.country = Some(tag);
-            row.selected = LEADS.call(m, [faith, tag.0 as usize])? as u8 != 0;
-            members.push(row);
-        }
-        let member = members.iter().any(|r| r.country.is_some_and(|tag| tag.index() == p.actor.index()));
-        let check = if member { LEAVE_LEAGUE } else { JOIN_LEAGUE };
-        let (allowed, reasons) = game_string::written(m, |out| check.call(m, [actor.addr(), out]))?;
-        if let Some(religion) = eu4_harmony_core_native::objects::Religion::from_addr(faith) {
-            if let Some(key) = crate::commands::type_name(m, religion.token(m)?) {
-                let faith_name = localized(m, &key)?;
-                let title = if member { c"HRE_LEAGUE_MEMBER_DESC" } else { c"HRE_LEAGUE_DESC" };
-                let help = text(game_string::localized_with(m, title.as_ptr() as usize, &[(c"RELIGION", faith_name.as_bytes())])?)?;
-                p.actions.push((action, league_choice(p, &key, member, allowed as u8 != 0, combine(&help, &reasons)?)?));
-            }
-        }
-        members.sort_by_key(|r| !r.selected);
-        p.rows.extend(members);
-    }
-    Ok(())
-}
-
-fn incident_options(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
-    use empire::*;
-    use eu4_harmony_core_native::objects::Event;
-    let world = ctx.world.addr();
-    let at = m.ptr(world + world_field::INCIDENT)?;
-    if at == 0 || m.u8(world + world_field::GONE)? != 0 {
-        return Ok(());
-    }
-    let def = m.ptr(at + incident::DEFINITION)?;
-    if def == 0 {
-        return Ok(());
-    }
-    let Some(event) = Event::from_addr(INCIDENT_EVENT.call(m, [def + definition::EVENT])?) else { return Ok(()) };
-    let id = game_string::key(m, def + definition::EVENT)?;
-    let ends = m.i32(at + incident::ENDS)?;
-    p.description = localized(m, &event.title().key(m)?)?;
-    p.secondary = date_text(m, ends)?;
-    let members = m.ptr(world + world_field::MEMBERS)?;
-    let index = m.i32(country(m, ctx, p.actor)?.addr() + MEMBER_INDEX)?;
-    let emperor = p.ruler == Some(p.actor);
-    let may = emperor || (index >= 0 && members != 0 && m.u8(members + index as usize)? != 0);
-    let princes = m.i32(world + world_field::PRINCES)?;
-    let mut picked = emperor.then(|| m.i32(at + incident::FAVORED)).transpose()?;
-    let mut votes = std::collections::BTreeMap::new();
-    let data = m.ptr(at + incident::VOTES + containers::ARRAY_DATA)?;
-    if data != 0 {
-        for i in 0..m.i32(at + incident::VOTES + containers::ARRAY_COUNT)?.clamp(0, MOST_VOTES as i32) as usize {
-            let record = data + i * incident::VOTE_SIZE;
-            let choice = m.i32(record + incident::VOTE_OPTION)?;
-            *votes.entry(choice).or_insert(0usize) += 1;
-            if !emperor && Tag(m.u64(record)?) == p.actor {
-                picked = Some(choice)
-            }
-        }
-    }
-    let mut scope = Scope::copy(m, at + incident::SCOPE)?;
-    for (index, option) in event.options().slots(m, 4096)?.into_iter().enumerate() {
-        let Some(option) = option else { continue };
-        if !scope.holds(option.trigger_addr())? {
-            continue;
-        }
-        let key = option.name().key(m)?;
-        let mut row = Row::new(Group::Incidents, index as u64, localized(m, &key)?);
-        row.selected = picked == Some(index as i32);
-        row.value = text(format!("{} / {princes}", votes.get(&(index as i32)).copied().unwrap_or_default()))?;
-        row.choice = p.choice(&format!("{id}/{ends}/{key}"), may, combine(&row.name, p.secondary.as_bytes())?, written_pick(p.actor, index as u32))?;
-        p.rows.push(row);
-    }
     Ok(())
 }
 
@@ -734,6 +545,19 @@ fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
         return Ok(());
     }
     let issue = debating(m, at)?;
+    p.debating = issue.is_some();
+    p.enacted = m.ptr(at + ENACTED)? != 0;
+    p.can_start = !p.debating && CAN_START.call(m, [at])? as u8 != 0;
+    let (can_reset, reason) = game_string::written(m, |out| CAN_RESET.call(m, [at, out]))?;
+    p.can_reset = can_reset as u8 != 0;
+    let reset = if p.can_reset { localized(m, "RESET_DEBATE_DELAYED")? } else { text(reason)? };
+    p.tips.push((Field::ResetDebate, Tip::new(localized(m, "RESET_DEBATE")?, reset)));
+    if p.can_start {
+        let years = m.i32(m.at(DEBATE_YEARS))?.to_string();
+        let prestige = m.i32(m.at(DEBATE_PRESTIGE))?.to_string();
+        let delayed = format_text(m, c"START_DEBATE_TOOLTIP_DELAYED", &[(c"YEARS", years.as_bytes()), (c"PRESTIGE", prestige.as_bytes())])?;
+        p.tips.push((Field::StartDebate, Tip::new(localized(m, "START_DEBATE_TOOLTIP")?, delayed)));
+    }
     if let Some(key) = &issue {
         p.title = localized(m, key)?;
         let issue = m.ptr(m.ptr(at + DEBATE)? + ISSUE_KEY)?;
@@ -756,7 +580,9 @@ fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
         }
     }
     let seats = containers::array(m, at + SEATS, 4096)?;
-    p.growth = number(seats.len())?;
+    let name = game_string::written(m, |out| strip::PARLIAMENT_NAME.call(m, [at, out]))?.1;
+    p.growth = format_text(m, c"PARL_NUM_SEATS", &[(c"NAME", &name), (c"NUM", seats.len().to_string().as_bytes())])?;
+    p.breakdown = text(name)?;
     for at in seats {
         let Some(province) = Province::from_addr(m.ptr(at + SEAT_PROVINCE)?) else { continue };
         let id = province.id(m)? as u32;
@@ -765,7 +591,7 @@ fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
             None => number(id)?,
         };
         let mut row = Row::new(Group::Seats, u64::from(id), name);
-        row.selected = m.u8(at + SEAT_BACKS)? != 0;
+        row.selected = !p.debating || m.u8(at + SEAT_BACKS)? != 0;
         let bribe = seat_bribe(m, at)?;
         if let Some(issue) = &issue {
             if bribe != 0 && !row.selected {
@@ -783,72 +609,26 @@ fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
     Ok(())
 }
 
-fn ranking(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
-    for (field, key) in [
-        (Field::Rank, "GREATPOWERWIN_RANK"),
-        (Field::Name, "GREATPOWERWIN_NAME"),
-        (Field::Rating, "GREATPOWERWIN_RATING"),
-        (Field::Development, "GREATPOWERWIN_DEV"),
-        (Field::Tech, "GREATPOWERWIN_TECH"),
-    ] {
-        p.tips.push((field, localized(m, key)?.into()));
-    }
-    let table = m.ptr(ctx.world.addr() + POWERS)?;
-    if table == 0 {
-        return Ok(());
-    }
-    let mut tags = Vec::new();
-    for entry in containers::entries(m, table + 0x10, RANK_STRIDE, 4096)? {
-        let tag = Tag(m.u64(entry)?);
-        if tag.normal() {
-            tags.push(tag)
-        }
-    }
-    let ranked = tags.len();
-    if p.actor.normal() && !tags.contains(&p.actor) {
-        tags.push(p.actor)
-    }
-    for (i, tag) in tags.into_iter().enumerate() {
-        let c = country(m, ctx, tag)?;
-        let mut row = Row::new(Group::Ranking, tag.0, nation(m, tag)?);
-        row.country = Some(tag);
-        row.rank = if i < ranked { number(i + 1)? } else { text("-")? };
-        row.value = number(m.i32(c.addr() + RATING)? / 1000)?;
-        let mut dev = 0i32;
-        let development = game_string::written(m, |out| DEVELOPMENT.call(m, [&raw mut dev as usize, tag.0 as usize, out, 1]))?.1;
-        row.tips.push((Field::Development, text(development)?.into()));
-        row.detail = number(dev / 1000)?;
-        let mut count = 0;
-        for entry in containers::entries(m, c.addr() + INSTITUTIONS, 4, 1024)? {
-            if m.i32(entry)? != 0 {
-                count += 1
-            }
-        }
-        row.tech = number(count)?;
-        let mut penalty = 0i32;
-        let tech = game_string::written(m, |out| GP_TECH_COST.call(m, [&raw mut penalty as usize, c.addr(), out]))?.1;
-        row.tips.push((Field::Tech, text(tech)?.into()));
-        let mut rating = localized(m, "GP_RATING_TT")?;
-        if c.overlord(m)?.normal() {
-            rating = combine(&rating, localized(m, "NO_SUBJECT_GREAT_POWERS")?.as_bytes())?;
-        }
-        row.tips.push((Field::Rating, rating.into()));
-        let continent = match c.capital(m)? {
-            Some(capital) => capital.continent(m)?,
-            None => 0,
-        };
-        let place = if continent == 0 { vec![] } else { game_string::read(m, continent + CONTINENT_NAME)? };
-        let key = if i < ranked { c"GP_NAME_TT" } else { c"GP_MINOR_NAME_TT" };
-        row.choice.tooltip = format_text(m, key, &[(c"WHO", row.name.as_bytes()), (c"WHERE", &place)])?;
-        p.rows.push(row)
-    }
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     const FRA: Tag = Tag(u64::from_le_bytes([b'F', b'R', b'A', 0, 1, 0, 0, 1]));
     const ENG: Tag = Tag(u64::from_le_bytes([b'E', b'N', b'G', 0, 2, 0, 0, 1]));
+
+    #[test]
+    fn reform_progress_uses_the_next_paid_tier() {
+        assert_eq!(reform_frame(44_999, 100_000, false), 44);
+        assert_eq!(reform_frame(0, 0, false), 100);
+        assert_eq!(reform_frame(20_000, 100_000, true), 100);
+        assert_eq!(reform_frame(3_000_000, 5_000_000, false), 60);
+    }
+
+    #[test]
+    fn age_tooltip_preserves_embedded_lines_and_color_bytes() {
+        assert_eq!(age_main(b"\xa7Yx\xa7!\ny\n").unwrap().as_bytes(), b"\xa7Yx\xa7!\ny");
+        assert_eq!(age_main(b"").unwrap().as_bytes(), b"");
+        assert_eq!(age_main(b"x").unwrap().as_bytes(), b"x");
+    }
 
     #[test]
     fn progress_is_bounded_for_modded_objectives_and_cohesion() {
@@ -873,7 +653,7 @@ mod tests {
             delayed_tooltip: text(b"20").unwrap(),
             glow: true,
         };
-        assert_eq!(Snapshot::Strip(vec![slot].into_boxed_slice()).variable_bytes(), size_of::<Slot>() + 7);
+        assert_eq!(Snapshot::Strip { slots: vec![slot].into_boxed_slice(), reforms: Default::default() }.variable_bytes(), size_of::<Slot>() + 7);
         let mut page = Page::new(Window::Ages, FRA);
         page.title = text([0xa7, 0xe0]).unwrap();
         page.actions.reserve(4);

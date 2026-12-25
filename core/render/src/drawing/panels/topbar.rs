@@ -189,13 +189,41 @@ fn power(n: i32, cap: i32) -> Vec<u8> {
     colored(color, n, true)
 }
 
-fn legitimacy(milli: i32) -> Vec<u8> {
+fn legitimacy(kind: LegitimacyKind, milli: i32) -> Vec<u8> {
     let color = match milli {
         ..=33000 => b'R',
         33001..=66000 => b'Y',
         _ => b'W',
     };
-    colored(color, milli / 1000, false)
+    let mut bytes = colored(color, milli / 1000, false);
+    if kind == LegitimacyKind::Meritocracy {
+        bytes.extend_from_slice(b"\xa7!");
+    }
+    bytes
+}
+
+pub(super) fn government_reforms(w: &WidgetPass, idler: usize, status: eu4_harmony_core_world::domain::mechanics::ReformStatus) -> Result<()> {
+    let top = w.m.ptr(idler + TOP)?;
+    if top == 0 {
+        return Ok(());
+    }
+    let root = w.m.ptr(top + TOP_WINDOW)?;
+    if root == 0 {
+        return Ok(());
+    }
+    if let Some(b) = w.button(root, c"government_reforms_button")? {
+        if (w.m.i32(b.0 + GuiButton::STATE)? == GuiButton::STATE_DISABLED) == status.enabled {
+            let sprite: &[u8] = if status.enabled { b"GFX_government_reforms_button" } else { b"GFX_government_reforms_button_disabled" };
+            with_string(w.m, sprite, |s| w.set(b.0, SPRITE, &[b.0, s]))?;
+            w.enabled(b, status.enabled)?;
+        }
+    }
+    if let Some(progress) = status.progress {
+        if let Some(icon) = w.icon(root, c"government_reforms_progress")? {
+            w.frame(FrameTarget::Icon(icon), progress)?;
+        }
+    }
+    Ok(())
 }
 
 fn envoy(EnvoyCount { free, total }: EnvoyCount) -> Vec<u8> {
@@ -406,6 +434,10 @@ impl Pass<'_> {
         if object != 0 {
             let key = if golden { format!("{base}_golden") } else { base.to_owned() };
             with_string(self.m, key.as_bytes(), |at| self.widgets.set(object, SPRITE, &[object, at]))?;
+            // Replacing a single-frame icon leaves the sprite setter's -1 sentinel.
+            if slot == GuiWindow::FIND_ICON {
+                self.widgets.frame(FrameTarget::Icon(Icon(object)), 1)?;
+            }
         }
         Ok(())
     }
@@ -532,7 +564,7 @@ impl Pass<'_> {
                 }
             }
             if show {
-                self.text(v, main, text, &legitimacy(b.legitimacy_equivalent_milli))?;
+                self.text(v, main, text, &legitimacy(kind, b.legitimacy_equivalent_milli))?;
             }
         }
         v.legitimacy = Some(b.legitimacy_kind);
@@ -669,10 +701,12 @@ mod tests {
         assert_eq!(signed(0, false), b"\xa7Y0");
         assert_eq!(signed(13, false), b"\xa7W+13");
         assert_eq!(signed(-2, true), b"\xa7R-2");
-        assert_eq!(legitimacy(33000), b"\xa7R33");
-        assert_eq!(legitimacy(33001), b"\xa7Y33");
-        assert_eq!(legitimacy(66000), b"\xa7Y66");
-        assert_eq!(legitimacy(66001), b"\xa7W66");
+        let ordinary = |n| legitimacy(LegitimacyKind::Legitimacy, n);
+        assert_eq!(ordinary(33000), b"\xa7R33");
+        assert_eq!(ordinary(33001), b"\xa7Y33");
+        assert_eq!(ordinary(66000), b"\xa7Y66");
+        assert_eq!(ordinary(66001), b"\xa7W66");
+        assert_eq!(legitimacy(LegitimacyKind::Meritocracy, 99710), b"\xa7W99\xa7!");
         assert_eq!(power(0, 999), b"\xa7g0\xa7W");
         assert_eq!(power(998, 999), b"\xa7W998\xa7W");
         assert_eq!(power(999, 999), b"\xa7G999\xa7W");
@@ -697,6 +731,37 @@ mod tests {
         assert_eq!(destination(&[IdleCapital(Some(capital))], &mut cursor, None), Some(capital));
         assert_eq!(destination(&[], &mut cursor, None), None);
         assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn replacing_an_age_sprite_restores_the_single_icon_frame_only() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            root
+        }
+        extern "C" fn replace(root: usize, _: usize) {
+            unsafe {
+                *((root + 8) as *mut i32) = -1;
+            }
+        }
+        extern "C" fn frame(root: usize, frame: i32) {
+            unsafe {
+                *((root + 8) as *mut i32) = frame;
+            }
+        }
+        let methods = Object::new(SPRITE + 8)
+            .u64(GuiWindow::FIND_ICON, find as *const () as u64)
+            .u64(GuiWindow::FIND_BUTTON, find as *const () as u64)
+            .u64(SPRITE, replace as *const () as u64)
+            .u64(GuiElement::FRAME, frame as *const () as u64);
+        let root = Object::new(16).points_to(0, methods);
+        let m = &Memory { base: 0 };
+        let pass = Pass { m, idler: 0, top: 0, main: root.at(), widgets: WidgetPass::new(m, &|| true) };
+        for golden in [false, true, false] {
+            pass.sprite(root.at(), GuiWindow::FIND_ICON, c"button_base", "GFX_test", golden).unwrap();
+            assert_eq!(m.i32(root.at() + 8), Ok(1));
+            pass.sprite(root.at(), GuiWindow::FIND_BUTTON, c"current_age_button", "GFX_test", golden).unwrap();
+            assert_eq!(m.i32(root.at() + 8), Ok(-1));
+        }
     }
 
     #[test]

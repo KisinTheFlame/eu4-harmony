@@ -3,15 +3,20 @@
 //! touching graphics. The GUI thread owns texture creation and sprite binding.
 pub(super) mod camera;
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
-use super::{Application, APP};
+use super::{
+    deferred::PanelMode,
+    panels::{self, builders, widgets::WidgetPass},
+    publication::{PublicationLease, PublicationRoot},
+    Application, APP, SETTINGS,
+};
 use crate::d3d9::uploads::Ticket;
 pub(super) use camera::follow_camera;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     application::{MINIMAP_ACQUIRE, MINIMAP_AFTER_ACQUIRE, SCRATCH_BYTES},
-    gui::functions::FIND_SPRITE,
-    InGameIdler,
+    gui::{diplomacy_page, functions::FIND_SPRITE},
+    GuiWindow, InGameIdler, ValVec,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::cell::Cell;
@@ -68,9 +73,25 @@ const SCRATCH: usize = 0x70;
 const SIXTH_ARGUMENT: usize = 0x28;
 const UPDATE: usize = 0x10b7e65;
 const BIND: usize = 0x10b7ea0;
+const CLEAR_SHORTCUTS: GameFunction<1> = GameFunction::at(0x12498f0);
+const SELECT_SHORTCUT: GameFunction<2> = GameFunction::at(0x1249820);
+const SHORTCUTS: usize = 0x290;
+const TUTORIAL_SHORTCUTS: usize = 0x2a8;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(CLEAR_SHORTCUTS, "48 89 5c 24 08 57 48 83 ec 20", "Clear minimap shortcut frames"),
+        Point::keep(SELECT_SHORTCUT, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20", "Highlight the named minimap shortcut"),
+        Point::keep(0x822326, "b9 a8 02 00 00 ba 90 02 00 00", "Tutorial and ordinary shortcut lists").uses(&[TUTORIAL_SHORTCUTS, SHORTCUTS]),
+        Point::keep(0x822370, "4b 8d 0c 40 49 8b 54 ca 08 49 8b 04 ca", "Map modes assigned to a shortcut").uses(&[8]),
+        Point::keep(0x130a55b, "48 8b 4f 38 0f b6 5f 40", "Peace window and its open flag").uses(&[0x38, 0x40]),
+        Point::keep(
+            0x11c4d5e,
+            "48 8b 4a 58 48 8b 81 38 01 00 00 48 85 c0 74 30 80 b8 f5 00 00 00 00 74 27 81 b9 50 01 00 00 65 01 00 00",
+            "Diplomatic construction tool map selection",
+        )
+        .uses(&[0x138, GuiWindow::OPEN, 0x150]),
+        Point::keep(0x11c4db3, "48 8b 4e 20 48 8b 14 c2 83 ba d8 00 00 00 01 74 10 83 79 2c 3b 74 19", "Construction tool map selection").uses(&[0xd8]),
         Point::keep(
             0x10b6b6a,
             "48 8b 8b 58 02 00 00 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10 48 8d 8b 68 02 00 00 e8 d4 ea fd fe 48 8d 8b 20 02 00 00",
@@ -107,6 +128,131 @@ pub(super) fn points() -> Vec<Point> {
     ];
     points.extend(camera::points());
     points
+}
+
+// These panels used to select a temporary map in their native opening
+// callbacks. The GUI now owns their navigation, including the feedback tab
+// underneath its rival picker. Never run a simulation map refresh here.
+fn temporary_mode(m: &Memory, idler: usize, base: u32, valid: &dyn Fn() -> bool) -> Result<Option<u32>> {
+    use eu4_harmony_core_world::domain::builders::Tab;
+
+    let peace = m.ptr(idler + 0x12a8)?;
+    if peace != 0 && m.u8(peace + 0x40)? != 0 {
+        return Ok(Some(0x27));
+    }
+    if let builders::MapBuilder::Open(_) = builders::map_rows(m, idler, None)? {
+        let builder = m.ptr(idler + 0x1100)?;
+        let index = m.u32(builder + 0x38)? as usize;
+        let Some(tab) = Tab::ALL.get(index) else { return Ok(None) };
+        let tools = m.ptr(builder + 8)?;
+        if *tab == Tab::States || tools == 0 {
+            return Ok(None);
+        }
+        let tool = m.ptr(tools + index * 8)?;
+        if tool == 0 {
+            return Ok(None);
+        }
+        if *tab == Tab::Diplomacy {
+            let dialog = m.ptr(tool + 0x138)?;
+            if dialog == 0 || m.u8(dialog + GuiWindow::OPEN)? == 0 || m.i32(tool + 0x150)? == 0x165 {
+                return Ok(Some(1));
+            }
+        } else if m.i32(tool + 0xd8)? == 1 {
+            return Ok(Some(0x49));
+        }
+        return Ok((base != 0x3b).then_some(0x30));
+    }
+    if let Some(page) = panels::mechanics::open_country_page(m, idler, 4)? {
+        if m.i32(page + diplomacy_page::TAB)? == 2 {
+            return Ok(Some(0x33));
+        }
+    }
+    if let Some(page) = panels::mechanics::open_country_page(m, idler, 1)? {
+        let root = m.ptr(page + panels::ROOT)?;
+        let child = WidgetPass::new(m, valid).subwindow(root, b"institutions_window")?;
+        if child != 0 && m.u8(child + GuiWindow::OPEN)? != 0 {
+            return Ok(Some(0x1d));
+        }
+    }
+    Ok(None)
+}
+
+// The first shortcut containing the mode wins, even when it is not the
+// first mode in that shortcut's cycle. Names are one-based.
+fn shortcut(m: &Memory, groups: usize, mode: u32) -> Result<Option<usize>> {
+    // The native LEA multiplies the group index by three, then scales by pointer size.
+    let stride = size_of::<[usize; 3]>();
+    for (index, at) in eu4_harmony_core_native::containers::entries(m, groups, stride, 256)?.into_iter().enumerate() {
+        let modes = ValVec::<u32>::from_addr(at).ok_or("missing map shortcut group")?;
+        if modes.read(m, 256)?.contains(&mode) {
+            return Ok(Some(index + 1));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+struct TemporaryShortcut {
+    root: PublicationRoot,
+    panel: usize,
+    base: PanelMode,
+    mode: u32,
+    overridden: bool,
+}
+
+thread_local! {
+    static TEMPORARY: Cell<Option<TemporaryShortcut>> = const { Cell::new(None) };
+}
+
+pub(super) fn project_shortcuts(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
+    if !super::on_main() || !panels::uses_ordered_inputs() || !valid() || lease.is_revoked() || lease.layers.is_none() {
+        return Ok(());
+    }
+    // A nested acquire pins the same publication. This also checks the
+    // idler and device generation before touching either GUI controller.
+    let Ok(layers) = super::snapshot::WorldSnapshot::published_layers(idler) else { return Ok(()) };
+    let base = layers.mode;
+    base.adopt(m, idler)?;
+    if !valid() || lease.is_revoked() {
+        return Ok(());
+    }
+    let panel = m.ptr(idler + InGameIdler::MINIMAP)?;
+    let root = lease.root();
+    let previous = TEMPORARY.get().filter(|p| p.root.same_context(&root) && p.panel == panel);
+    if panel == 0 {
+        TEMPORARY.set(None);
+        return Ok(());
+    }
+    let mode = if base.mode == 0x25 { None } else { temporary_mode(m, idler, base.mode, valid)? };
+    let next = mode.map(|mode| TemporaryShortcut {
+        root,
+        panel,
+        base,
+        mode,
+        // A real map switch while this panel stays open takes precedence.
+        overridden: previous.is_some_and(|p| p.mode == mode && (p.overridden || p.base.mode != base.mode)),
+    });
+    let target = match next {
+        Some(p) if !p.overridden && !previous.is_some_and(|old| old.mode == p.mode && old.base == base) => p.mode,
+        None if previous.is_some_and(|p| !p.overridden && p.base == base) => base.mode,
+        _ => {
+            TEMPORARY.set(next);
+            return Ok(());
+        }
+    };
+    let settings = m.ptr(m.at(SETTINGS))?;
+    if settings != 0 && valid() && !lease.is_revoked() && m.ptr(idler + InGameIdler::MINIMAP)? == panel {
+        let groups = settings + if lease.alerts.as_ref().is_some_and(|a| a.tutorial) { TUTORIAL_SHORTCUTS } else { SHORTCUTS };
+        if let Some(index) = shortcut(m, groups, target)? {
+            let name = format!("custom_mapmode_{index}");
+            eu4_harmony_core_native::game_string::with_string(m, name.as_bytes(), |s| SELECT_SHORTCUT.call(m, [panel, s]))?;
+        } else {
+            CLEAR_SHORTCUTS.call(m, [panel])?;
+        }
+        TEMPORARY.set(next);
+        super::staged::bump_gui_reuse_epoch();
+    }
+    Ok(())
 }
 
 pub(super) fn current_widget(m: &Memory, idler: usize) -> Option<usize> {
@@ -463,6 +609,7 @@ pub(super) fn drain(m: &Memory) {
 
 pub(super) fn reset() {
     before_draw();
+    TEMPORARY.set(None);
     STORE.lock().reset();
 }
 
@@ -613,6 +760,42 @@ replace_hook! {
 #[cfg(test)]
 pub(in crate::drawing) mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_temporary_modes_follow_live_gui_controllers() {
+        use eu4_harmony_core_native::test_image::Object;
+        let m = Memory { base: 0 };
+        let peace = Object::new(0x48).u8(0x40, 1);
+        let root = Object::new(0x400).u8(GuiWindow::OPEN, 1);
+        let tool = Object::new(0x100);
+        let builder = Object::new(0x40).points_to(0x30, root).points_to(8, Object::new(8).u64(0, tool.at() as u64));
+        let idler = Object::new(0x12b0).u64(0x12a8, peace.at() as u64).points_to(0x1100, builder);
+        let mode = |base| temporary_mode(&m, idler.at(), base, &|| true).unwrap();
+        assert_eq!(mode(1), Some(0x27));
+        peace.set(0x40, &[0]);
+        assert_eq!(mode(1), Some(0x30));
+        assert_eq!(mode(0x3b), None);
+        tool.set(0xd8, &1i32.to_le_bytes());
+        assert_eq!(mode(1), Some(0x49));
+    }
+
+    #[test]
+    fn minimap_shortcuts_use_the_first_matching_cycle_and_clear_missing_modes() {
+        let m = Memory { base: 0 };
+        let events = [0x33u32, 0x1d];
+        let map = [1u32, 0x1d];
+        let group = |values: &[u32]| {
+            let start = values.as_ptr() as usize;
+            let end = start + size_of_val(values);
+            [start, end, end]
+        };
+        let cycles = [group(&events), group(&map)];
+        let groups = [cycles.as_ptr() as usize, cycles.as_ptr() as usize + size_of_val(&cycles)];
+        let list = groups.as_ptr() as usize;
+        assert_eq!(shortcut(&m, list, 0x1d).unwrap(), Some(1));
+        assert_eq!(shortcut(&m, list, 1).unwrap(), Some(2));
+        assert_eq!(shortcut(&m, list, 0x30).unwrap(), None);
+    }
 
     fn image(value: u8) -> Image {
         Image { size: Extent { width: 1, height: 1 }, pixels: vec![value, 23, 71, 255] }

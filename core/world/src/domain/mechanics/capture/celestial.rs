@@ -9,6 +9,11 @@ const CELESTIAL_RULER_NAME: GameFunction<2> = GameFunction::at(0xe25910);
 const REFORM_EFFECTS: GameFunction<3> = GameFunction::at(0x800480);
 const DECREE_HEADER: GameFunction<2> = GameFunction::at(0x478930);
 const DECREE_EFFECTS: GameFunction<2> = GameFunction::at(0x478a20);
+const TRIBUTARY_TIP: GameFunction<3> = GameFunction::at(0xe299b0);
+const EXCLUSIVE_KEY: usize = 0xc08;
+static OTHER_REFORM: CheckedCall<2> = CheckedCall::direct(0xe2902e, "e8 bd 59 26 ff", "Find the opposing celestial reform");
+static TOP_OVERLORD: CheckedCall<2> = CheckedCall::direct(0xe2714c, "e8 0f 0a 5b ff", "Resolve the ultimate overlord of a tributary");
+static DECIMAL: CheckedCall<2> = CheckedCall::direct(0xe25880, "e8 eb 09 8e 00", "Celestial meritocracy integer");
 const HISTORY: usize = 0x38;
 const MONARCH_NUMBER: usize = 0x10;
 const MONARCH_KIND: usize = 0x30;
@@ -17,6 +22,11 @@ const REIGN_START: usize = 0x1c;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        OTHER_REFORM.point(),
+        TOP_OVERLORD.point(),
+        DECIMAL.point(),
+        Point::keep(TRIBUTARY_TIP, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "Tributary type, tribute and liberty desire"),
+        Point::keep(0xe29024, "48 8d 97 08 0c 00 00", "Mutually exclusive reform key").uses(&[EXCLUSIVE_KEY]),
         Point::keep(CELESTIAL_RULER_NAME, "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57", "Celestial emperor's name"),
         Point::keep(REFORM_EFFECTS, "48 89 5c 24 08 48 89 54 24 10 55 56 57 41 54 41", "Imperial reform effects"),
         Point::keep(DECREE_HEADER, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Decree title"),
@@ -102,6 +112,7 @@ pub(super) fn controls(m: &Memory, p: &mut Page, at: usize) -> GResult<()> {
     p.tips.push((Field::DiplomaticActions, actions.into()));
 
     let name = if p.ruler.is_some() { game_string::written(m, |out| CELESTIAL_RULER_NAME.call(m, [out, at]))?.1 } else { Vec::new() };
+    p.title = format_text(m, c"CELESTIAL_EMPEROR", &[(c"EMPERORNAME", &name)])?;
     let main =
         if name.is_empty() { localized(m, "CELESTIAL_EMPIRE_NO_EMPEROR")? } else { format_text(m, c"CURRENT_CELESTIAL_EMPEROR", &[(c"RULERNAME", &name)])? };
     let delayed = if p.ruler.is_some() { history(m, at)? } else { GameText::empty() };
@@ -109,8 +120,74 @@ pub(super) fn controls(m: &Memory, p: &mut Page, at: usize) -> GResult<()> {
     Ok(())
 }
 
+fn integer(m: &Memory, value: i32) -> GResult<GameText> {
+    let mut buf = [0u8; 12];
+    DECIMAL.target().call(m, [value as usize, buf.as_mut_ptr() as usize])?;
+    text(CStr::from_bytes_until_nul(&buf).map_err(|e| e.to_string())?.to_bytes())
+}
+
+pub(super) fn details(m: &Memory, ctx: &World, p: &mut Page, at: usize, emperor: Tag) -> GResult<()> {
+    use celestial_empire as ce;
+    let court = country(m, ctx, emperor)?;
+    p.secondary = integer(m, court.meritocracy(m)? / 1000)?;
+    let mut count = 0;
+    for tag in court.subjects().read(m, 4096)? {
+        if !tag.normal() {
+            continue;
+        }
+        let subject = country(m, ctx, tag)?;
+        let lord = subject.overlord(m)?;
+        if !lord.normal() || Tag(TOP_OVERLORD.target().call(m, [country(m, ctx, lord)?.addr(), 1])? as u64).index() != emperor.index() {
+            continue;
+        }
+        let kind = eu4_harmony_core_native::objects::campaign::functions::SUBJECT_TYPE.call(m, [subject.addr()])?;
+        if kind == 0 || TRIBUTE.target().call(m, [kind])? as u8 == 0 {
+            continue;
+        }
+        // The provider tests the hit by equality only. A null hit and a
+        // null button let it operate on the country without a GUI object.
+        let mut source = [0u64; ce::tributary::SIZE / 8];
+        source[ce::tributary::TAG / 8] = tag.0;
+        let tip = aggregate(m, |out| TRIBUTARY_TIP.call(m, [source.as_ptr() as usize, 0, out]))?;
+        let mut row = Row::new(Group::Tributaries, tag.0, GameText::empty());
+        row.tips.push((Field::Name, tip));
+        row.country = Some(tag);
+        p.rows.push(row);
+        count += 1;
+    }
+    p.description = format_text(m, c"CELESTIAL_TRIBUTARIES", &[(c"NUM", integer(m, count)?.as_bytes())])?;
+
+    // The court determines which versions appear. Only the viewer's own
+    // permission check can bind an order, even when observing another court.
+    let in_force = m.ptr(at + ce::IN_FORCE)?;
+    for (i, (key, item)) in ce::offered_decrees(m, emperor)?.into_iter().enumerate() {
+        let mut row = Row::new(Group::Decrees, i as u64, localized(m, &key)?);
+        row.selected = in_force == item;
+        let (may, help) = game_string::written(m, |out| ce::MAY_ENACT.call(m, [item, p.actor.0 as usize, out]))?;
+        row.choice = p.choice(&key, may as u8 != 0 && p.actor == emperor, GameText::empty(), ce::written_enact(&key))?;
+        decree(m, item, help, &mut row)?;
+        p.rows.push(row);
+    }
+    Ok(())
+}
+
+fn mutually_exclusive(m: &Memory, emperor: Tag, item: usize) -> GResult<bool> {
+    let key = item + EXCLUSIVE_KEY;
+    if m.u64(key + game_string::SIZE)? == 0 {
+        return Ok(false);
+    }
+    let db = m.ptr(m.at(empire::REFORMS))?;
+    if db == 0 {
+        return Ok(false);
+    }
+    let other = OTHER_REFORM.target().call(m, [db, key])?;
+    Ok(other != 0 && conditions::holds(m, other + empire::reform::POTENTIAL, emperor, 0)?)
+}
+
 pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
-    let mut scope = Scope::new(m, p.actor, 0)?;
+    let emperor = p.ruler.unwrap_or(p.actor);
+    row.mutually_exclusive = mutually_exclusive(m, emperor, item)?;
+    let mut scope = Scope::new(m, emperor, 0)?;
     let effects = text(game_string::written(m, |out| REFORM_EFFECTS.call(m, [item, out, scope.address()]))?.1)?;
     if reasons.is_empty() {
         row.choice.tooltip = effects;
@@ -124,7 +201,7 @@ pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &
     Ok(())
 }
 
-pub(super) fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
+fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
     let mut header = game_string::written(m, |out| DECREE_HEADER.call(m, [item, out]))?.1;
     if !header.is_empty() {
         header.push(b'\n');
@@ -132,7 +209,9 @@ pub(super) fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -
     header.extend(reasons);
     row.choice.tooltip = text(header)?;
     let effects = game_string::written(m, |out| DECREE_EFFECTS.call(m, [item, out]))?.1;
-    row.choice.delayed = with_line(localized(m, "ENACT_DECREE_ONLY_ONE")?.into_bytes(), &effects)?;
+    let mut delayed = localized(m, "ENACT_DECREE_ONLY_ONE")?.into_bytes();
+    delayed.extend(effects);
+    row.choice.delayed = text(delayed)?;
     Ok(())
 }
 
@@ -140,6 +219,35 @@ pub(super) fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn exclusive_marker_requires_an_opposing_reform_that_the_court_can_see() {
+        extern "C" fn find(db: usize, _: usize) -> usize {
+            db
+        }
+        extern "C" fn seed(scope: *mut usize, tag: usize, _: usize, _: usize) {
+            unsafe { *scope = tag };
+        }
+        extern "C" fn visible(condition: *const usize, scope: *const usize) -> usize {
+            usize::from(unsafe { *condition == *scope })
+        }
+        extern "C" fn destroy(_: usize) {}
+
+        let image = Image::new();
+        let opposing = Object::new(empire::reform::POTENTIAL + 8).u64(empire::reform::POTENTIAL, 42);
+        let reform = Object::new(EXCLUSIVE_KEY + game_string::OBJECT).string(EXCLUSIVE_KEY, "other");
+        image
+            .u64(empire::REFORMS, opposing.at() as u64)
+            .function(OTHER_REFORM.target().rva(), find as *const ())
+            .function(conditions::SCOPE.rva(), seed as *const ())
+            .function(conditions::EVALUATE.rva(), visible as *const ())
+            .function(conditions::SCOPE_DESTROY.rva(), destroy as *const ());
+        let m = image.memory();
+        assert!(mutually_exclusive(m, Tag(42), reform.at()).unwrap());
+        assert!(!mutually_exclusive(m, Tag(41), reform.at()).unwrap());
+        reform.set(EXCLUSIVE_KEY + game_string::SIZE, &0u64.to_le_bytes());
+        assert!(!mutually_exclusive(m, Tag(42), reform.at()).unwrap());
+    }
 
     #[test]
     fn previous_emperors_use_the_registry_person_and_the_next_start_year() {

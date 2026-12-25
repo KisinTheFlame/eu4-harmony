@@ -172,7 +172,7 @@ pub(super) const BUILD_FACTIONS: GameFunction<1> = GameFunction::at(0x10c2b70);
 fn faction_template() -> Vec<u8> {
     panels::with_active_lease(|lease| {
         let ResolvedDemand::Mechanic(data) = DEMANDS.read(&Query::Strip, lease)? else { return None };
-        let Snapshot::Strip(slots) = data.as_ref() else { return None };
+        let Snapshot::Strip { slots, .. } = data.as_ref() else { return None };
         slots.iter().find_map(|slot| match slot.kind {
             StripKind::Factions(layout) => Some(layout.template()),
             _ => None,

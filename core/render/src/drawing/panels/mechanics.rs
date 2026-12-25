@@ -2,6 +2,7 @@
 //! handles, list entries, and registrations. Closing a page retires its
 //! demand even if the game keeps the same window for the next open.
 mod grid;
+mod hints;
 mod hooks;
 pub(super) mod overlap;
 mod project;
@@ -29,6 +30,10 @@ use eu4_harmony_core_world::{
 use std::{cell::RefCell, collections::BTreeMap};
 pub(super) fn points() -> Vec<Point> {
     let mut all = hooks::points();
+    all.extend(hints::points());
+    all.extend(project::celestial::points());
+    all.extend(project::papal::points());
+    all.extend(project::religion::points());
     all.extend(grid::points());
     all.push(
         Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9 48 8b 99 48 06 00 00", "Open the ages popup from the top bar").uses(&[panels::topbar::IDLER]),
@@ -50,22 +55,22 @@ struct View {
     slot: usize,
     root: usize,
     flag: Option<usize>,
-    window: Option<Window>,
+    window: Window,
 }
-const HRE: View = View { slot: 0x1280, root: 0x28, flag: Some(0x30), window: Some(Window::Empire) };
-const NATIVES: View = View { slot: 0x1270, root: 0xa0, flag: Some(0xc0), window: Some(Window::Natives) };
-const CHINA: View = View { slot: 0x12c8, root: 0x3c0, flag: Some(0x440), window: Some(Window::Celestial) };
-const PAPACY: View = View { slot: 0x1298, root: 0, flag: Some(8), window: Some(Window::Papacy) };
-const PARLIAMENT: View = View { slot: 0x12c0, root: 0x30, flag: Some(0x38), window: Some(Window::Parliament) };
-const FACTIONS: View = View { slot: 0x12b0, root: 0xa0, flag: None, window: Some(Window::Factions) };
-const POWERS: View = View { slot: 0x12a0, root: 0x80, flag: Some(0), window: Some(Window::GreatPowers) };
+const HRE: View = View { slot: 0x1280, root: 0x28, flag: Some(0x30), window: Window::Empire };
+const NATIVES: View = View { slot: 0x1270, root: 0xa0, flag: Some(0xc0), window: Window::Natives };
+const CHINA: View = View { slot: 0x12c8, root: 0x3c0, flag: Some(0x440), window: Window::Celestial };
+const PAPACY: View = View { slot: 0x1298, root: 0, flag: Some(8), window: Window::Papacy };
+const PARLIAMENT: View = View { slot: 0x12c0, root: 0x30, flag: Some(0x38), window: Window::Parliament };
+const FACTIONS: View = View { slot: 0x12b0, root: 0xa0, flag: None, window: Window::Factions };
+const POWERS: View = View { slot: 0x12a0, root: 0x80, flag: Some(0), window: Window::GreatPowers };
 // These two neighbors occupy strip slots too. Neither is the ages popup.
-const RELIGION: View = View { slot: 0x1278, root: 0x190, flag: Some(0x1a0), window: None };
-const BLESSINGS: View = View { slot: 0x1288, root: 0x28, flag: Some(0x30), window: None };
+const RELIGION: View = View { slot: 0x1278, root: 0x190, flag: Some(0x1a0), window: Window::ReligiousReforms };
+const BLESSINGS: View = View { slot: 0x1288, root: 0x28, flag: Some(0x30), window: Window::Blessings };
 const VIEWS: [View; 9] = [HRE, NATIVES, CHINA, PAPACY, PARLIAMENT, FACTIONS, POWERS, RELIGION, BLESSINGS];
 fn view(kind: StripKind) -> Option<View> {
     match kind {
-        StripKind::Panel(w) => VIEWS.into_iter().find(|v| v.window == Some(w)),
+        StripKind::Panel(w) => VIEWS.into_iter().find(|v| v.window == w),
         StripKind::Factions(_) => Some(FACTIONS),
         StripKind::Blessings => Some(BLESSINGS),
         StripKind::ReligiousReforms => Some(RELIGION),
@@ -101,21 +106,27 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
     }
     let valid = || (if show { panels::uses_ordered_inputs() } else { panels::ordered_mode() }) && m.ptr(owner + v.root) == Ok(root);
     let pass = WidgetPass::new(m, &valid);
-    if v.window.is_none() && !show {
-        LOCAL_HOSTS.with_borrow_mut(|hosts| hosts.remove(&v.slot));
-    }
     if !show {
-        if let Some(q) = v.window.map(Query::Window) {
-            HOSTS.with_borrow_mut(|hosts| {
-                if let Some(host) = hosts.get_mut(&q) {
-                    host.hide()
-                }
-            });
-        }
+        let q = Query::Window(v.window);
+        HOSTS.with_borrow_mut(|hosts| {
+            if let Some(host) = hosts.get_mut(&q) {
+                host.hide()
+            }
+        });
+    }
+    if !show && v == CHINA {
+        project::celestial::clear_shields(&pass, owner)?;
     }
     pass.window(root, show)?;
-    if show && v.window.is_none() && panels::on_gui_thread() {
-        bind_local_view(&pass, v, root)?;
+    if show && (v == BLESSINGS || v == PARLIAMENT || v == PAPACY) {
+        let name: &[u8] = if v == BLESSINGS {
+            b"blessing_selection"
+        } else if v == PAPACY {
+            b"golden_bulls_window"
+        } else {
+            b"select_new_issue_window"
+        };
+        pass.window(pass.subwindow(root, name)?, false)?;
     }
     if !show && v == HRE {
         let incidents = m.ptr(owner + HRE_INCIDENTS)?;
@@ -217,6 +228,14 @@ fn change(m: &Memory, idler: usize, v: View, mode: Mode) -> Result<()> {
     }
     let mut root = m.ptr(owner + v.root)?;
     let show = mode.next(root != 0 && m.u8(root + GuiWindow::OPEN)? != 0);
+    if v == PAPACY && show {
+        let valid = || panels::uses_ordered_inputs() && m.ptr(idler + v.slot) == Ok(owner);
+        project::papal::ensure_root(&WidgetPass::new(m, &valid), owner)?;
+        if !valid() {
+            return Ok(());
+        }
+        root = m.ptr(owner + v.root)?;
+    }
     if v == FACTIONS && show && (root == 0 || m.u8(root + GuiWindow::OPEN)? == 0) {
         hooks::BUILD_FACTIONS.call(m, [owner])?;
         if m.ptr(idler + v.slot)? != owner {
@@ -241,6 +260,7 @@ fn change(m: &Memory, idler: usize, v: View, mode: Mode) -> Result<()> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Local {
+    Center(eu4_harmony_core_world::domain::ProvinceId),
     Toggle(View),
     Close(View),
     Dismiss(usize),
@@ -252,6 +272,7 @@ impl Local {
             return Ok(ApplyOutcome::Handled);
         }
         match *self {
+            Self::Center(id) => crate::drawing::meshes::picking::center(m, idler, id)?,
             Self::Toggle(v) => change(m, idler, v, Mode::Toggle)?,
             Self::Close(v) => change(m, idler, v, Mode::Hide)?,
             Self::Dismiss(owner) => {
@@ -280,6 +301,7 @@ fn popup(m: &Memory, idler: usize) -> Result<Option<usize>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Intent {
     Local(Local),
+    Prompt(Tag, Command, eu4_harmony_core_world::domain::ConfirmPrompt),
     Order(Tag, Command),
 }
 struct Binding {
@@ -311,6 +333,16 @@ impl Host {
         for (button, intent) in desired {
             let mut binding = Binding { intent: intent.clone(), _order: None, _local: None };
             match intent {
+                Intent::Prompt(actor, command, text) => {
+                    let root = self.context;
+                    binding._local = Some(
+                        local_actions::register(self.root, button, move |m, idler| {
+                            panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, DomainCommand::Mechanic(command.clone()), text.clone(), None)?;
+                            Ok(ApplyOutcome::Handled)
+                        })
+                        .ok_or("mechanic confirmation capacity")?,
+                    );
+                }
                 Intent::Local(action) => {
                     binding._local = Some(
                         local_actions::register(self.root, button, move |m, idler| action.apply(m, idler.addr())).ok_or("mechanic local action capacity")?,
@@ -338,36 +370,6 @@ impl Host {
 type Hosts = BTreeMap<Query, Host>;
 thread_local! {
     static HOSTS: RefCell<Hosts> = const { RefCell::new(BTreeMap::new()) };
-    static LOCAL_HOSTS: RefCell<BTreeMap<usize, Host>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-// These two strip windows have local controls even without a page demand.
-fn bind_local_view(pass: &WidgetPass, v: View, root: usize) -> Result<()> {
-    let mut wanted = BTreeMap::new();
-    let mut bind = |window, name, action| -> Result<()> {
-        if let Some(button) = pass.button(window, name)? {
-            wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
-        }
-        Ok(())
-    };
-    if v == BLESSINGS {
-        let name = b"blessing_selection";
-        let selection = pass.subwindow(root, name)?;
-        pass.window(selection, false)?;
-        if selection != 0 {
-            bind(selection, c"cancel_button", Local::Child { parent: root, name, show: false })?;
-        }
-    }
-    bind(root, c"close_button", Local::Close(v))?;
-    let id = HostWindowId::from_addr(root);
-    let context = panels::ordered_root().ok_or("missing mechanic context")?;
-    LOCAL_HOSTS.with_borrow_mut(|hosts| {
-        let host = hosts.entry(v.slot).or_insert_with(|| Host::new(id, context));
-        if host.root != id || !host.context.same_context(&context) {
-            *host = Host::new(id, context);
-        }
-        host.bind(wanted)
-    })
 }
 static DEMANDS: PageDemands<Query> = PageDemands::new();
 
@@ -381,7 +383,7 @@ fn retire(hosts: Hosts) {
     }
 }
 pub(super) fn reset() {
-    LOCAL_HOSTS.take();
+    hints::reset();
     retire(HOSTS.take());
     DEMANDS.reset()
 }
@@ -404,7 +406,7 @@ fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
         roots.push(LivePage { open: true, query: Query::Strip, owner: idler, root: strip })
     }
     for v in VIEWS {
-        let Some(window) = v.window else { continue };
+        let window = v.window;
         let owner = m.ptr(idler + v.slot)?;
         if owner == 0 {
             continue;
@@ -427,17 +429,22 @@ fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
     Ok(roots)
 }
 
-fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
-    for v in [BLESSINGS, RELIGION] {
-        let owner = m.ptr(idler + v.slot)?;
-        let root = if owner == 0 { 0 } else { m.ptr(owner + v.root)? };
-        if live_window(m, root)? && m.u8(root + GuiWindow::OPEN)? != 0 {
-            let current = || valid() && m.ptr(idler + v.slot) == Ok(owner) && m.ptr(owner + v.root) == Ok(root);
-            bind_local_view(&WidgetPass::new(m, &current), v, root)?;
-        } else {
-            LOCAL_HOSTS.with_borrow_mut(|hosts| hosts.remove(&v.slot));
-        }
+pub(in crate::drawing) fn open_country_page(m: &Memory, idler: usize, index: usize) -> Result<Option<usize>> {
+    let Ok(first) = panels::pages(m, idler) else { return Ok(None) };
+    if index >= panels::TABS.len() {
+        return Ok(None);
     }
+    let page = m.ptr(first + 8 * index)?;
+    if page == 0 {
+        return Ok(None);
+    }
+    let root = m.ptr(page + panels::ROOT)?;
+    Ok((live_window(m, root)? && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0)).then_some(page))
+}
+
+fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
+    crate::drawing::minimap::project_shortcuts(m, idler, lease, valid)?;
+    hints::update(m, idler, lease, valid)?;
     let live = roots(m, idler)?;
     let mut old = HOSTS.take();
     let mut active = Hosts::new();
@@ -471,7 +478,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                         Query::Strip => m.ptr(idler + STRIP) == Ok(root),
                         Query::Window(Window::Ages) => m.ptr(owner + AGE_ROOT) == Ok(root),
                         Query::Window(w) => view(StripKind::Panel(w)).is_some_and(|v| m.ptr(idler + v.slot) == Ok(owner) && m.ptr(owner + v.root) == Ok(root)),
-                        Query::Empty => false,
+                        Query::Empty | Query::Hints(_) => false,
                     }
             };
             let pass = WidgetPass::new(m, &still_live);
@@ -537,9 +544,7 @@ mod tests {
         let mut slots = BTreeSet::new();
         for v in VIEWS {
             assert!(slots.insert(v.slot));
-            if let Some(w) = v.window {
-                assert_eq!(view(StripKind::Panel(w)), Some(v))
-            }
+            assert_eq!(view(StripKind::Panel(v.window)), Some(v));
         }
     }
     #[test]
@@ -548,12 +553,12 @@ mod tests {
         let bus = world_executor();
         let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
         let demands = PageDemands::new();
-        let mut queries = vec![Query::Empty, Query::Strip, Query::Window(Window::Ages)];
-        queries.extend(VIEWS.iter().filter_map(|v| v.window.map(Query::Window)));
+        let mut queries = vec![Query::Empty, Query::Strip, Query::Window(Window::Ages), Query::Hints(Box::default())];
+        queries.extend(VIEWS.iter().map(|v| Query::Window(v.window)));
         let keys: Vec<_> = queries.iter().cloned().map(key).collect();
-        assert_eq!(keys.len(), 10);
-        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 10);
-        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), 10);
+        assert_eq!(keys.len(), 13);
+        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 13);
+        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), 13);
         for q in &queries {
             demands.request(q.clone(), root, key(q.clone())).unwrap();
         }

@@ -1,5 +1,5 @@
 use super::*;
-use eu4_harmony_core_native::objects::{campaign::classes, War};
+use eu4_harmony_core_native::objects::{campaign::classes, ValList, War};
 
 use super::formatting::{native, signed, tip_bytes, yellow, Tip, Values};
 use crate::commands::movement::SETTING;
@@ -45,6 +45,7 @@ fn strip_tip(m: &Memory, war: War, viewer: Tag, enemy: Tag, opponents: &[Tag]) -
     .1;
     Ok(Tip { main: text(main)?, delayed: text(game_string::unformatted(m, "WAR_PROGRESS_ICON_D")?)? })
 }
+const RELATION_WAR: GameFunction<1> = GameFunction::at(0xa68a40);
 static PROGRESS: CheckedCall<3> = CheckedCall::direct(0x8162af, "e8 1c 83 ca 00", "war strip score");
 static WAR_MOOD: CheckedCall<4> = CheckedCall::direct(0x816329, "e8 f2 f7 57 00", "opposing war enthusiasm");
 static OPPOSITE: CheckedCall<3> = CheckedCall::direct(0x149002f, "e8 4c 44 90 ff", "opposing war leader");
@@ -104,34 +105,62 @@ struct Leaders {
     enemy: Tag,
 }
 
+struct StripWar {
+    war: War,
+    leaders: Leaders,
+    opponents: Vec<Tag>,
+}
+
+// The menubar walks the viewer's enemy list, which can interleave
+// participants in different wars. Only a leader's node creates a row.
+fn strip_wars(m: &Memory, country: Country) -> GResult<Vec<StripWar>> {
+    let enemies = ValList::<Tag>::from_addr(country.addr() + 0x1b88).ok_or_else(|| "missing war enemies".to_owned())?;
+    let mut rows = Vec::new();
+    for enemy in enemies.read(m, 32768)? {
+        let Some(relation) = country.relations().get(m, enemy.index() as usize, 32768)? else { continue };
+        let Some(war) = War::from_addr(RELATION_WAR.call(m, [relation.addr()])?) else { continue };
+        if war.vtable(m)? != m.at(classes::WAR) {
+            continue;
+        }
+        let (Some(attacker), Some(defender)) = (war.attackers().get(m, 0, 4096)?, war.defenders().get(m, 0, 4096)?) else { continue };
+        let (ours, opponents) = if attacker == enemy {
+            (defender, war.attackers())
+        } else if defender == enemy {
+            (attacker, war.defenders())
+        } else {
+            continue;
+        };
+        rows.push(StripWar { war, leaders: Leaders { ours, enemy }, opponents: opponents.read(m, 4096)? });
+    }
+    Ok(rows)
+}
+
 pub(super) fn shields(m: &Memory, ctx: &World) -> GResult<Snapshot> {
     let mut shields = Vec::new();
-    for (war, sides) in active(m, ctx)? {
-        if let Some(leaders) = sides.leaders(ctx.player.seen_as()) {
-            let score = SCORE.target().call(m, [war.addr(), leaders.ours.0 as usize, leaders.enemy.0 as usize, 0, 0])? as i32;
-            let mut mood = 0i32;
-            let mut enthusiasm = game_string::unformatted(m, "WAR_ENTHUSIASM")?;
-            enthusiasm.extend(
-                game_string::written(m, |s| WAR_MOOD.target().call(m, [war.addr(), std::ptr::from_mut(&mut mood) as usize, leaders.enemy.0 as usize, s]))?.1,
-            );
-            let sprite: &[u8] = if mood < m.i32(m.at(HIGH_ENTHUSIASM))? {
-                b"GFX_war_enthusiasm_high"
-            } else if mood > m.i32(m.at(LOW_ENTHUSIASM))? {
-                b"GFX_war_enthusiasm_low"
-            } else {
-                b"GFX_war_enthusiasm_medium"
-            };
-            let progress = text(game_string::written(m, |s| PROGRESS.target().call(m, [s, score as usize, 1]))?.1)?;
-            let viewer = ctx.player.seen_as();
-            let opponents = if sides.attackers.contains(&viewer) { &sides.defenders } else { &sides.attackers };
-            shields.push(Shield {
-                enemy: leaders.enemy,
-                progress,
-                sprite,
-                tip: strip_tip(m, war, viewer, leaders.enemy, opponents)?,
-                enthusiasm: Tip::main(text(enthusiasm)?),
-            });
-        }
+    let viewer = ctx.player.seen_as();
+    for StripWar { war, leaders, opponents } in strip_wars(m, crate::country(m, ctx, viewer)?)? {
+        let score = SCORE.target().call(m, [war.addr(), leaders.ours.0 as usize, leaders.enemy.0 as usize, 0, 0])? as i32;
+        let mut mood = 0i32;
+        let mut enthusiasm = game_string::unformatted(m, "WAR_ENTHUSIASM")?;
+        enthusiasm.extend(
+            game_string::written(m, |s| WAR_MOOD.target().call(m, [war.addr(), std::ptr::from_mut(&mut mood) as usize, leaders.enemy.0 as usize, s]))?.1,
+        );
+        let sprite: &[u8] = if mood < m.i32(m.at(HIGH_ENTHUSIASM))? {
+            b"GFX_war_enthusiasm_high"
+        } else if mood > m.i32(m.at(LOW_ENTHUSIASM))? {
+            b"GFX_war_enthusiasm_low"
+        } else {
+            b"GFX_war_enthusiasm_medium"
+        };
+        // The native percentage writer owns the sign color, including neutral yellow.
+        let progress = text(game_string::written(m, |s| PROGRESS.target().call(m, [s, score as usize, 1]))?.1)?;
+        shields.push(Shield {
+            enemy: leaders.enemy,
+            progress,
+            sprite,
+            tip: strip_tip(m, war, viewer, leaders.enemy, &opponents)?,
+            enthusiasm: Tip::main(text(enthusiasm)?),
+        });
     }
     Ok(Snapshot::Wars(shields.into_boxed_slice()))
 }
@@ -227,6 +256,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(NEW_LINE, "48 8d 15 ac 7d 15 01", "war text new line"),
         Point::keep(FAVORABLE, "48 8d 15 cf 92 7b 00", "war text favorable"),
         Point::keep(FACTOR_END, "48 8d 15 94 6e 7a 00", "war text factor end"),
+        Point::keep(0x815e35, "48 8b bf 88 1b 00 00", "Menubar enemy list").uses(&[0x1b88]),
+        Point::keep(0x815e7f, "48 81 c1 10 15 00 00", "Menubar enemy relations").uses(&[Country::RELATIONS]),
+        Point::keep(RELATION_WAR, "48 8b 11 48 8b 41 10 48 c1 e8 20 98 48 8b 4a 50 4c 63 42 5c", "War with a diplomatic counterpart"),
         PROGRESS.point(),
         WAR_MOOD.point(),
         OPPOSITE.point(),
@@ -919,6 +951,36 @@ pub(super) fn read(m: &Memory, ctx: &World, enemy: Tag) -> GResult<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn war_strip_follows_enemy_leaders_in_list_order() {
+        use eu4_harmony_core_native::{
+            objects::{list, CountryRelation},
+            test_image::{Image, Object},
+        };
+        extern "C" fn lookup(relation: *const usize) -> usize {
+            unsafe { *relation }
+        }
+        let image = Image::new();
+        image.function(RELATION_WAR.rva(), lookup as *const ());
+        let m = image.memory();
+        let war = || Object::new(0x90).u64(0, m.at(classes::WAR) as u64);
+        let tag = |index: u64| index << 32;
+        let first = war().vector(War::ATTACKERS, &[tag(1)]).vector(War::DEFENDERS, &[tag(2), tag(3)]);
+        let second = war().vector(War::ATTACKERS, &[tag(4)]).vector(War::DEFENDERS, &[tag(1)]);
+        let relation = CountryRelation::SIZE / 8;
+        let mut relations = vec![0; 5 * relation];
+        relations[2 * relation] = first.at() as u64;
+        relations[3 * relation] = first.at() as u64;
+        relations[4 * relation] = second.at() as u64;
+        let node = |id| Object::new(list::NODE_SIZE).u64(list::ITEM, tag(id));
+        let enemies = node(3).points_to(list::NEXT, node(4).points_to(list::NEXT, node(2)));
+        let country = Object::new(0x1c00).vector(Country::RELATIONS, &relations).points_to(0x1b88, enemies);
+        let rows = strip_wars(m, Country::from_addr(country.at()).unwrap()).unwrap();
+        assert_eq!(rows.iter().map(|r| r.leaders.enemy.0).collect::<Vec<_>>(), [tag(4), tag(2)]);
+        assert_eq!(rows[1].opponents, [Tag(tag(2)), Tag(tag(3))]);
+    }
+
     #[test]
     fn truncated_participation_and_colored_battle() {
         for (value, expected) in [(637, 63), (199, 19), (800, 80)] {
