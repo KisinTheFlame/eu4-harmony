@@ -453,7 +453,6 @@ dependencies = [
 name = "eu4-harmony-crash-dumps"
 version = "1.5.0"
 dependencies = [
- "eu4-harmony-folders",
  "eu4-harmony-winres",
  "windows-sys",
 ]

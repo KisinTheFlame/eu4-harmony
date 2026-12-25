@@ -164,8 +164,9 @@ usage:
       eu4_harmony_proxy_interface (never DllMain) with ProductName \"Harmony\"
       and independent ProxyRevision >= 2; eu4_harmony_core.dll exports only
       eu4_harmony_bootstrap (at the end of .text) and eu4h_jump_stubs (outside
-      .text); and no shipped binary embeds a directory path in its CodeView
-      RSDS PDB record.
+      .text); eu4_harmony_crash_dumps.dll exports only the three WER callbacks
+      and delay-loads dbghelp.dll; and no shipped binary embeds a directory path
+      in its CodeView RSDS PDB record.
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
