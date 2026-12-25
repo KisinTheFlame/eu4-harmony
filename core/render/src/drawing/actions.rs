@@ -33,8 +33,6 @@ pub(super) use queue::{custom_button_order, generation, posted, settled};
 pub use queue::{BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 pub const BUTTON_DISABLED: usize = GuiButton::TRANSPARENT;
-// The interaction facade still exports this name.
-pub use eu4_harmony_core_world::domain::development::Command::WarTaxes as war_taxes;
 
 const TEXT_LIMIT: u64 = 64 * 1024;
 /// Second shortcut record immediately following `GuiButton::KEY` (16 bytes each).

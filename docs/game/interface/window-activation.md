@@ -69,7 +69,7 @@ itself and belongs to the GUI.
 
 Before offering local navigation, Harmony
 [walks the prepared windows](../../../core/render/src/drawing/panels/scene/children.rs)
-and [binds controls](../../../core/render/src/drawing/panels/scene/bindings.rs).
+and [binds controls](../../../core/render/src/drawing/panels/bindings.rs).
 Native list rows retain their own vtables and layouts.
 The visitor at `0x154e6fa` supplies the GUI element at list root `+8`.
 A list with an unrecognized interactive row leaves navigation to the

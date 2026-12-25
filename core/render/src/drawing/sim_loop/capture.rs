@@ -400,14 +400,6 @@ pub(super) fn populate_publication(
     })?;
     let viewer = Viewer::from_player(ctx.player);
     let session = session.and_then(|s| GameSession::from_addr(s.session));
-    let war_taxes = economy::evaluate_war_taxes(m, ctx, session).ok().map(|ev| WarTaxesSnapshot {
-        actor: ev.state.actor,
-        raised: ev.state.raised,
-        frame: ev.state.frame,
-        eligible: ev.state.eligible,
-        main_tooltip: ev.tooltip.main,
-        delayed_tooltip: ev.tooltip.delayed,
-    });
     let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
     let outliner = viewer.acting_country().and_then(|actor| {
         domain::outliner::evaluate(m, ctx, actor, &crate::drawing::alerts::disabled())
@@ -453,7 +445,6 @@ pub(super) fn populate_publication(
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
         topbar: displayed.map(|country| domain::topbar(m, ctx, country, &tags)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
-        war_taxes: war_taxes.clone(),
         country_tabs: displayed.map(|c| domain::foreign::tabs(m, c)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
@@ -519,13 +510,6 @@ pub(super) fn populate_publication(
             PureOperation::Units(q) => domain::units::evaluate(m, ctx, q).map(|s| ResolvedDemand::Units(Box::new(s))).unwrap_or_else(failed),
             PureOperation::Builders(q) => domain::builders::evaluate(m, ctx, q).map(|s| ResolvedDemand::Builders(Box::new(s))).unwrap_or_else(failed),
             PureOperation::Dialogs(q) => domain::dialogs::evaluate(m, ctx, q).map(|s| ResolvedDemand::Dialogs(Box::new(s))).unwrap_or_else(failed),
-            PureOperation::WarTaxes => {
-                if war_taxes.is_some() {
-                    ResolvedDemand::WarTaxes(war_taxes.clone())
-                } else {
-                    Unavailable(DemandUnavailable::EvaluationFailed)
-                }
-            }
             PureOperation::CustomGuiWindow { spec } => match key.scope {
                 DemandScope::HostWindow { scope, .. } => {
                     scripted_gui::evaluate_window_tree(m, scope, spec).map(ResolvedDemand::CustomGuiWindow).unwrap_or_else(failed)

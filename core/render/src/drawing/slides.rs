@@ -104,9 +104,9 @@ pub(super) fn reset() {
 
 /// Scopes `SLIDE_LENGTH_OVERRIDE` around `CInGameIdler::Update` (`0x8137c0`)
 /// so `0x6ea380` advances `idler + 0x90` slides by the exact wall-clock delta
-/// since the previous L1/full step rather than double-counting a full day.
+/// since the previous step rather than double-counting a full day.
 pub(super) fn enter_dt_guard(now: Instant) -> DtOverrideGuard {
-    let dt = SLIDE_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let dt = SLIDE_CLOCK.with(|c| c.borrow_mut().take_clamped(now));
     DtOverrideGuard::enter(&SLIDE_LENGTH_OVERRIDE, &SLIDE_LENGTH_VALUE, dt)
 }
 
@@ -132,7 +132,7 @@ fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
 /// frame. Returns `true` if any window changed its position, slide state, or
 /// open visibility so the caller marks the GUI scene dirty.
 pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
-    let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_l1(Instant::now())) else {
+    let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_unclamped(Instant::now())) else {
         return Ok(false);
     };
     if dt <= 0.0 {

@@ -258,12 +258,6 @@ pub(super) fn post_command(
         {
             NativeCommand::execute_decision(m, ctx, actor, &decision_name, seed).ok()?
         }
-        OrderedCommand::WarTaxes { actor, expected_raised, target_raised } if valid(actor) && expected_raised != target_raised => {
-            if game::country(m, ctx, actor).ok()?.war_taxes(m).ok()? != expected_raised {
-                return None;
-            }
-            NativeCommand::from_written(m, &economy::written_war_taxes(actor, target_raised)).ok()?
-        }
         OrderedCommand::ColonialMaintenance { actor, permille } if valid(actor) => {
             NativeCommand::from_written(m, &economy::written_colonial_maintenance(actor, permille.raw())).ok()?
         }

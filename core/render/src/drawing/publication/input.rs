@@ -112,12 +112,6 @@ pub enum OrderedCommand {
         decision_name: ScriptedName,
         seed: DecisionSeed,
     },
-    /// War taxes toggle targeting the explicit opposite setting of the bound actor.
-    WarTaxes {
-        actor: Tag,
-        expected_raised: bool,
-        target_raised: bool,
-    },
     /// Colonial maintenance slider post (`0x5d9d50`, permille `0..=1000`).
     ColonialMaintenance {
         actor: Tag,

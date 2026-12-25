@@ -18,7 +18,7 @@ The map manager's `+0x10e0` points to the [minimap panel](main-menu.md). The pan
 
 For a diplomatic action involving the player or observed country, `0x4eb086` tests `world+0x7484`. At `0x4eb08f` the game loads `world+0x1e00`, then the panel at `0x4eb096` and the widget at `0x4eb0a2`. Missing either pointer skips to `0x4eb0b5`. By the time `0x10b6c50` runs, the caller has already read both GUI pointers.
 
-[Harmony](../../../core/render/src/drawing/deferred/minimap.rs) hands off simulation requests at `0x4eb08f`, before either GUI lookup. The [war participant batch](../../../core/speed/src/war_declare_batch.rs) can hold the world identity and generation until the outermost batch exits. The thread producing the image checks that world and idler again and resolves the current widget. Requests with flag zero for that widget need only one redraw during replay.
+[Harmony](../../../core/render/src/drawing/map_dirty/minimap.rs) hands off simulation requests at `0x4eb08f`, before either GUI lookup. The [war participant batch](../../../core/speed/src/war_declare_batch.rs) can hold the world identity and generation until the outermost batch exits. The thread producing the image checks that world and idler again and resolves the current widget. Requests with flag zero for that widget need only one redraw during capture.
 
 ## Camera input and outline
 

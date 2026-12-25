@@ -174,7 +174,7 @@ impl Timing {
 
     fn display(&mut self, now: Instant) -> f32 {
         self.spent = true;
-        self.clock.take_l1(now).unwrap_or(0.)
+        self.clock.take_unclamped(now).unwrap_or(0.)
     }
 
     fn dismiss(&mut self, now: Instant) {
@@ -214,7 +214,7 @@ impl Timing {
     fn full(&mut self, now: Instant, native: f32) -> f32 {
         // A native pass owns any first visible pixels from now on.
         self.local = None;
-        let elapsed = self.clock.take_full(now);
+        let elapsed = self.clock.take_clamped(now);
         if std::mem::take(&mut self.spent) {
             elapsed.unwrap_or(native)
         } else {

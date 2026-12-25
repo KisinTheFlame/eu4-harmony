@@ -239,8 +239,8 @@ two more kinds of ordered work.
 
 Migrate war taxes and mission preview buttons through this interface together.
 
-- Replace the [war taxes binding](../../core/render/src/drawing/panels/scene/bindings.rs)
-  and [live toggle](../../core/render/src/drawing/actions/taxes.rs) with
+- Replace the war taxes binding (`core/render/src/drawing/panels/scene/bindings.rs`)
+  and live toggle (`core/render/src/drawing/actions/taxes.rs`) with
   the displayed country and setting, frame, eligibility and cost text.
   Replace the country read before setting the frame, the cached inverse
   and the balance update's refresh test together. The country in view can be the actor

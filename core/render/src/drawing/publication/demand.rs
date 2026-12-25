@@ -195,7 +195,6 @@ pub enum PureOperation {
     Units(domain::units::Query),
     Builders(domain::builders::Query),
     Dialogs(domain::dialogs::Query),
-    WarTaxes,
     Relations {
         target: Tag,
     },
@@ -216,7 +215,6 @@ pub enum PureOperation {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum PureOperationKey<'a> {
-    WarTaxes,
     Relations(u64),
     CustomGuiWindow(&'a ScriptedWindowTreeSpec),
     PureHover(HoverRoute, &'a HoverHitTarget, bool, bool, bool),
@@ -235,7 +233,6 @@ enum PureOperationKey<'a> {
 impl PureOperation {
     fn ord_key(&self) -> PureOperationKey<'_> {
         match self {
-            Self::WarTaxes => PureOperationKey::WarTaxes,
             Self::Relations { target } => PureOperationKey::Relations(target.0),
             Self::CustomGuiWindow { spec } => PureOperationKey::CustomGuiWindow(spec),
             Self::PureHover { route, hit, modifiers } => PureOperationKey::PureHover(*route, hit, modifiers.shift, modifiers.ctrl, modifiers.alt),
@@ -424,10 +421,6 @@ pub enum ResolvedDemand {
     Builders(Box<domain::builders::Snapshot>),
     Dialogs(Box<domain::dialogs::Snapshot>),
     Unavailable(DemandUnavailable),
-    /// Resolved war taxes state, or `None` when observe mode currently has no
-    /// country in view (allowing the pure demand to settle cleanly without
-    /// re-dispatching continuously).
-    WarTaxes(Option<WarTaxesSnapshot>),
     Relations(TargetRelationsSnapshot),
     CustomGuiWindow(ScriptedWindowTreeEval),
     PureHover(HoverRouteOutcome),
@@ -438,7 +431,6 @@ impl ResolvedDemand {
     pub fn variable_bytes(&self) -> usize {
         match self {
             Self::Unavailable(_) => 0,
-            Self::WarTaxes(v) => v.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes),
             Self::Relations(v) => v.variable_bytes(),
             Self::CustomGuiWindow(v) => v.variable_bytes(),
             Self::PureHover(v) => v.variable_bytes(),

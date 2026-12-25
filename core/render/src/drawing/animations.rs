@@ -62,13 +62,13 @@ impl WallClockDt64 {
         Self { last_step: None, min_full_dt, max_dt }
     }
 
-    pub(super) fn take_l1(&mut self, now: Instant) -> Option<f64> {
+    pub(super) fn take_unclamped(&mut self, now: Instant) -> Option<f64> {
         let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().min(self.max_dt));
         self.last_step = Some(now);
         dt
     }
 
-    pub(super) fn take_full(&mut self, now: Instant) -> Option<f64> {
+    pub(super) fn take_clamped(&mut self, now: Instant) -> Option<f64> {
         let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_full_dt, self.max_dt));
         self.last_step = Some(now);
         dt
@@ -159,7 +159,7 @@ pub(super) fn enter_dt_guard(now: Instant, capture_for_l1: bool) -> AnimDtGuard 
         ANIM_CLOCK.with(|c| c.borrow_mut().reset());
         return AnimDtGuard;
     }
-    let anim_dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let anim_dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_clamped(now));
     if let Some(dt) = anim_dt {
         ANIM_DT_VALUE.store(dt.to_bits(), Ordering::Relaxed);
         ANIM_DT_OVERRIDE.store(1, Ordering::Release);
@@ -201,7 +201,7 @@ pub(super) fn advance_visible(m: &Memory, instances: impl Iterator<Item = (usize
         return Ok(());
     }
     // A view can change with no elapsed time. Still resolve its visible poses.
-    let dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_l1(now)).unwrap_or_default();
+    let dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_unclamped(now)).unwrap_or_default();
     if m.u8(m.at(ANIM_ENABLED))? == 0 {
         return Ok(());
     }
@@ -343,20 +343,20 @@ mod tests {
     fn wall_clock_dt64_accumulates_uniform_wall_time_enforces_full_floor_and_clamps_spikes() {
         let t0 = Instant::now();
         let mut anim = WallClockDt64::new(0.0, MAX_ANIM_DT);
-        assert_eq!(anim.take_l1(t0), None);
+        assert_eq!(anim.take_unclamped(t0), None);
 
         let mut total = 0.0_f64;
         for ms in [7u64, 14, 21, 28, 35, 42] {
-            total += anim.take_l1(t0 + Duration::from_millis(ms)).expect("delta after seed");
+            total += anim.take_unclamped(t0 + Duration::from_millis(ms)).expect("delta after seed");
         }
         assert!((total - 0.042).abs() < 1e-9, "expected 0.042 s wall time, got {total}");
 
         // Large stall (e.g. month-start or alt-tab) is capped at MAX_ANIM_DT.
-        assert_eq!(anim.take_full(t0 + Duration::from_millis(542)), Some(MAX_ANIM_DT));
+        assert_eq!(anim.take_clamped(t0 + Duration::from_millis(542)), Some(MAX_ANIM_DT));
 
         // Reset discards anchor so the next frame falls back to native dt.
         anim.reset();
-        assert_eq!(anim.take_l1(t0 + Duration::from_millis(550)), None);
+        assert_eq!(anim.take_unclamped(t0 + Duration::from_millis(550)), None);
     }
 
     #[test]

@@ -88,26 +88,7 @@ pub struct PublishedTime {
     pub pause: PauseSnapshot,
 }
 
-/// Published war taxes state, signed button frame (`1 + i32::from(raised)`),
-/// eligibility, and both main and delayed formatted tooltip game strings for
-/// the current actor country (supporting observe mode's country in view).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WarTaxesSnapshot {
-    pub actor: Tag,
-    pub raised: bool,
-    pub frame: SpriteFrame,
-    pub eligible: bool,
-    pub main_tooltip: GameText,
-    pub delayed_tooltip: GameText,
-}
-
-impl WarTaxesSnapshot {
-    pub fn variable_bytes(&self) -> usize {
-        self.main_tooltip.byte_len().saturating_add(self.delayed_tooltip.byte_len())
-    }
-}
-
-/// Published session sender, actor country, war taxes, and economy settings.
+/// Published session sender, actor country, and economy settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedPlayerState {
     pub has_player: bool,
@@ -117,7 +98,6 @@ pub struct PublishedPlayerState {
     pub actor_country: Option<Tag>,
     pub topbar: Option<PublishedTopbar>,
     pub map_units: PublishedMapUnits,
-    pub war_taxes: Option<WarTaxesSnapshot>,
     pub country_tabs: Option<eu4_harmony_core_world::domain::foreign::Tabs>,
     pub economy_sliders: EconomySliders,
 }
@@ -126,7 +106,6 @@ impl PublishedPlayerState {
     pub fn variable_bytes(&self) -> usize {
         size_of_val(&*self.map_units.entries)
             + self.map_units.entries.iter().map(|unit| size_of_val(&*unit.aboard)).sum::<usize>()
-            + self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes)
             + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
     }
 }
@@ -671,7 +650,6 @@ impl<'a> PublicationBuilder<'a> {
             | (PureOperation::Units(_), ResolvedDemand::Units(_))
             | (PureOperation::Builders(_), ResolvedDemand::Builders(_))
             | (PureOperation::Dialogs(_), ResolvedDemand::Dialogs(_))
-            | (PureOperation::WarTaxes, ResolvedDemand::WarTaxes(_))
             | (PureOperation::PureHover { .. }, ResolvedDemand::PureHover(_))
             | (PureOperation::Rule { .. }, ResolvedDemand::Rule(_)) => {}
             (PureOperation::Relations { target }, ResolvedDemand::Relations(snapshot)) if snapshot.target == *target => {}

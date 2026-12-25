@@ -176,7 +176,7 @@ pub(super) fn arm(now: Instant, capture_for_l1: bool) {
         PARTICLE_CLOCK.with(|c| c.borrow_mut().reset());
         return;
     }
-    let part_dt = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let part_dt = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_clamped(now));
     if let Some(dt) = part_dt {
         PARTICLE_DT_VALUE.store(dt.to_bits(), Ordering::Relaxed);
         PARTICLE_FRAME_STATE.store(PARTICLE_GUARD_OVERRIDE_DT, Ordering::Release);
@@ -255,7 +255,7 @@ fn read_vec3(m: &Memory, addr: usize) -> eu4_harmony_core_base::Result<[f32; 3]>
 
 fn advance_particles_l1(m: &Memory, idler: usize, part_mgr: usize, visible: &[usize]) -> eu4_harmony_core_base::Result<()> {
     let now = Instant::now();
-    let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_l1(now)) else {
+    let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_unclamped(now)) else {
         return Ok(());
     };
     if !dt.is_finite() || dt <= 0.0 {
@@ -348,13 +348,13 @@ mod tests {
         // Particle clock floors immediate full frames to a strictly positive f32-surviving step
         // so `0x16b57b0` always executes `0x16b1570` and clears `+0x55`.
         let mut part = WallClockDt64::new(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT);
-        assert_eq!(part.take_l1(t0), None);
+        assert_eq!(part.take_unclamped(t0), None);
         let t1 = t0 + Duration::from_millis(7);
-        assert!((part.take_l1(t1).unwrap() - 0.007).abs() < 1e-6);
-        let full_dt = part.take_full(t1).expect("immediate full delta");
+        assert!((part.take_unclamped(t1).unwrap() - 0.007).abs() < 1e-6);
+        let full_dt = part.take_clamped(t1).expect("immediate full delta");
         assert_eq!(full_dt, FULL_FRAME_MIN_PARTICLE_DT);
         assert!((full_dt as f32) > 0.0);
-        assert_eq!(part.take_full(t1 + Duration::from_millis(500)), Some(MAX_ANIM_DT));
+        assert_eq!(part.take_clamped(t1 + Duration::from_millis(500)), Some(MAX_ANIM_DT));
     }
 
     #[test]

@@ -688,100 +688,105 @@ enum Mode<'a> {
     Choice,
 }
 
-#[test]
-fn war_taxes_keep_hover_and_only_sound_after_submission() {
-    use crate::drawing::{
-        animations::APP_SERVICES,
-        audio::{ACTIVE_VOICE, LOOK_UP_SOUND, PLAY_SOUND},
-        panels::{self, world_executor, Revision, SessionId, Viewer, BUTTON},
-    };
-    use eu4_harmony_core_native::{
-        objects::{application, gui::classes, GuiButton},
-        points::register_checked,
-        test_image::{Image, Object},
-    };
-    use eu4_harmony_core_world::domain::development::WarTaxes;
-    thread_local! {
-        static VOICE_ACTIVE: Cell<bool> = const { Cell::new(false) };
-        static PLAYED_COUNT: Cell<usize> = const { Cell::new(0) };
-    }
-    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
-        assert_eq!(unsafe { CStr::from_ptr(name) }, c"raise_wartaxes");
-        *out = Memory { base: 0 }.ptr(root + 8).unwrap();
-        1
-    }
-    extern "C" fn enable(button: usize, value: usize) {
-        Memory { base: 0 }.write(button + GuiButton::TRANSPARENT, &[u8::from(value == 0)]).unwrap();
-    }
-    let _lock = panels::test_publication_lock();
-    extern "C" fn lookup_sound(_system: usize, name_ptr: usize, flag: u8) -> usize {
-        let text = unsafe { std::ffi::CStr::from_ptr(name_ptr as *const std::ffi::c_char) }.to_bytes();
-        assert_eq!(text, b"war_taxes");
-        assert_eq!(flag, 1);
-        0xdead_beef
-    }
-    extern "C" fn active_voice(sound: usize) -> u8 {
-        assert_eq!(sound, 0xdead_beef);
-        u8::from(VOICE_ACTIVE.get())
-    }
-    extern "C" fn play_sound(_system: usize, sound: usize, flags: u32, volume: f32, pan: f32) {
-        assert_eq!(sound, 0xdead_beef);
-        assert_eq!(flags, 0);
-        assert_eq!(volume.to_bits(), 1.0f32.to_bits());
-        assert_eq!(pan.to_bits(), 0.0f32.to_bits());
-        PLAYED_COUNT.set(PLAYED_COUNT.get() + 1);
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    register_checked(&crate::drawing::tests::declared());
-    PLAYED_COUNT.set(0);
-    let audio_sys = Object::new(0x20).u64(0, 1);
-    let holder = Object::new(0x10).u64(0, audio_sys.at() as u64);
-    let app = Object::new(APP_SERVICES + 8).u64(APP_SERVICES, holder.at() as u64);
-    let image = Image::new();
-    image
-        .u64(application::globals::APP, app.at() as u64)
-        .function(LOOK_UP_SOUND.rva(), lookup_sound as *const ())
-        .function(ACTIVE_VOICE.rva(), active_voice as *const ())
-        .function(PLAY_SOUND, play_sound as *const ());
-    let m = image.memory();
-
-    image
-        .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
-        .u64(classes::BUTTON + GuiElement::ENABLE, enable as *const () as usize as u64)
-        .u64(classes::BUTTON + GuiElement::FRAME, 0)
-        .function(BUTTON.rva(), find as *const ());
-    let button = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(GuiButton::TRANSPARENT, 1);
-    let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
-    let page = Object::new(0x600);
-    let actor = Tag(0x0100_0001_0041_5246);
-    let bus = world_executor();
-    bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
-    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
-    let _pass = GuiPassGuard::enter(m, None);
-    let widgets = WidgetPass::new(m, &|| true);
-    let mut state = State { page: page.at(), root: root.at(), ..Default::default() };
-    let id = DisplayedObjectId::from_addr(button.at());
-    let host = HostWindowId::from_addr(root.at());
-    let tip = Tip::new(GameText::from_bytes("Tax").unwrap(), GameText::from_bytes("Cost").unwrap());
-    let mut previous = None;
-    for (raised, eligible, active, queued, played) in [(false, false, false, 0, 0), (false, true, true, 1, 0), (true, true, false, 2, 1)] {
-        VOICE_ACTIVE.set(active);
-        let mut projection = Projection::new(&widgets, &mut state, actor);
-        projection.taxes(&WarTaxes { raised, eligible, tip: tip.clone() }).unwrap();
-        assert_eq!(projection.tips[&id], tip.hover());
-        projection.state.receivers.sync(host, projection.actions, |button, action| bind(Page::Economy, host, button, actor, action)).unwrap();
-        assert_eq!(m.u8(button.at() + GuiButton::TRANSPARENT), Ok(0));
-        assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(1 + i32::from(raised)));
-        assert_eq!(m.u8(page.at() + guards::PAGE_WAR_TAXES_INVERSE), Ok(u8::from(!raised)));
-        if let Some(old) = previous.take() {
-            assert!(!panels::PressCredential::valid_stamp(&old));
+    #[test]
+    fn war_taxes_keep_hover_and_only_sound_after_submission() {
+        use crate::drawing::{
+            animations::APP_SERVICES,
+            audio::{ACTIVE_VOICE, LOOK_UP_SOUND, PLAY_SOUND},
+            panels::{self, world_executor, Revision, SessionId, Viewer, BUTTON},
+        };
+        use eu4_harmony_core_native::{
+            objects::{application, gui::classes, GuiButton},
+            points::register_checked,
+            test_image::{Image, Object},
+        };
+        use eu4_harmony_core_world::domain::development::WarTaxes;
+        thread_local! {
+            static VOICE_ACTIVE: Cell<bool> = const { Cell::new(false) };
+            static PLAYED_COUNT: Cell<usize> = const { Cell::new(0) };
         }
-        let action = crate::drawing::actions::Action::resolve(0, button.at()).unwrap();
-        let credential = action.credential(m, id).unwrap();
-        assert_eq!(action.is_local_gui(), !eligible);
-        action.apply(m, 0, credential.press_stamp).unwrap();
-        previous = Some(credential);
-        assert_eq!(bus.metrics().pending_ordered_inputs, queued);
-        assert_eq!(PLAYED_COUNT.get(), played);
+        extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+            assert_eq!(unsafe { CStr::from_ptr(name) }, c"raise_wartaxes");
+            *out = Memory { base: 0 }.ptr(root + 8).unwrap();
+            1
+        }
+        extern "C" fn enable(button: usize, value: usize) {
+            Memory { base: 0 }.write(button + GuiButton::TRANSPARENT, &[u8::from(value == 0)]).unwrap();
+        }
+        let _lock = panels::test_publication_lock();
+        extern "C" fn lookup_sound(_system: usize, name_ptr: usize, flag: u8) -> usize {
+            let text = unsafe { std::ffi::CStr::from_ptr(name_ptr as *const std::ffi::c_char) }.to_bytes();
+            assert_eq!(text, b"war_taxes");
+            assert_eq!(flag, 1);
+            0xdead_beef
+        }
+        extern "C" fn active_voice(sound: usize) -> u8 {
+            assert_eq!(sound, 0xdead_beef);
+            u8::from(VOICE_ACTIVE.get())
+        }
+        extern "C" fn play_sound(_system: usize, sound: usize, flags: u32, volume: f32, pan: f32) {
+            assert_eq!(sound, 0xdead_beef);
+            assert_eq!(flags, 0);
+            assert_eq!(volume.to_bits(), 1.0f32.to_bits());
+            assert_eq!(pan.to_bits(), 0.0f32.to_bits());
+            PLAYED_COUNT.set(PLAYED_COUNT.get() + 1);
+        }
+
+        register_checked(&crate::drawing::tests::declared());
+        PLAYED_COUNT.set(0);
+        let audio_sys = Object::new(0x20).u64(0, 1);
+        let holder = Object::new(0x10).u64(0, audio_sys.at() as u64);
+        let app = Object::new(APP_SERVICES + 8).u64(APP_SERVICES, holder.at() as u64);
+        let image = Image::new();
+        image
+            .u64(application::globals::APP, app.at() as u64)
+            .function(LOOK_UP_SOUND.rva(), lookup_sound as *const ())
+            .function(ACTIVE_VOICE.rva(), active_voice as *const ())
+            .function(PLAY_SOUND, play_sound as *const ());
+        let m = image.memory();
+
+        image
+            .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
+            .u64(classes::BUTTON + GuiElement::ENABLE, enable as *const () as usize as u64)
+            .u64(classes::BUTTON + GuiElement::FRAME, 0)
+            .function(BUTTON.rva(), find as *const ());
+        let button = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(GuiButton::TRANSPARENT, 1);
+        let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
+        let page = Object::new(0x600);
+        let actor = Tag(0x0100_0001_0041_5246);
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let _pass = GuiPassGuard::enter(m, None);
+        let widgets = WidgetPass::new(m, &|| true);
+        let mut state = State { page: page.at(), root: root.at(), ..Default::default() };
+        let id = DisplayedObjectId::from_addr(button.at());
+        let host = HostWindowId::from_addr(root.at());
+        let tip = Tip::new(GameText::from_bytes("Tax").unwrap(), GameText::from_bytes("Cost").unwrap());
+        let mut previous = None;
+        for (raised, eligible, active, queued, played) in [(false, false, false, 0, 0), (false, true, true, 1, 0), (true, true, false, 2, 1)] {
+            VOICE_ACTIVE.set(active);
+            let mut projection = Projection::new(&widgets, &mut state, actor);
+            projection.taxes(&WarTaxes { raised, eligible, tip: tip.clone() }).unwrap();
+            assert_eq!(projection.tips[&id], tip.hover());
+            projection.state.receivers.sync(host, projection.actions, |button, action| bind(Page::Economy, host, button, actor, action)).unwrap();
+            assert_eq!(m.u8(button.at() + GuiButton::TRANSPARENT), Ok(0));
+            assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(1 + i32::from(raised)));
+            assert_eq!(m.u8(page.at() + guards::PAGE_WAR_TAXES_INVERSE), Ok(u8::from(!raised)));
+            if let Some(old) = previous.take() {
+                assert!(!panels::PressCredential::valid_stamp(&old));
+            }
+            let action = crate::drawing::actions::Action::resolve(0, button.at()).unwrap();
+            let credential = action.credential(m, id).unwrap();
+            assert_eq!(action.is_local_gui(), !eligible);
+            action.apply(m, 0, credential.press_stamp).unwrap();
+            previous = Some(credential);
+            assert_eq!(bus.metrics().pending_ordered_inputs, queued);
+            assert_eq!(PLAYED_COUNT.get(), played);
+        }
     }
 }

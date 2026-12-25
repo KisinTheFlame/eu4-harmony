@@ -56,14 +56,6 @@ impl WallClockDt {
         Self { last_step: None, min_dt, max_dt }
     }
 
-    // Slides, particles and published tooltips still use these entry points.
-    pub(super) fn take_l1(&mut self, now: Instant) -> Option<f32> {
-        self.take_unclamped(now)
-    }
-    pub(super) fn take_full(&mut self, now: Instant) -> Option<f32> {
-        self.take_clamped(now)
-    }
-
     /// Apply only the upper bound so a repeated timestamp contributes no time.
     pub(super) fn take_unclamped(&mut self, now: Instant) -> Option<f32> {
         let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f32().min(self.max_dt));

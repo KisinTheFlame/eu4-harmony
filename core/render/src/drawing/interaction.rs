@@ -1,6 +1,6 @@
 //! The OS main thread handles local input
 //! without a normal world lease. The native queue stays in place.
-pub use super::actions::{war_taxes, Action, ApplyOutcome, BoundAction, Refusal, Status, Ticket};
+pub use super::actions::{Action, ApplyOutcome, BoundAction, Refusal, Status, Ticket};
 use super::meshes::picking;
 pub use super::minimap::camera::{minimap_pressed, press_minimap, MINIMAP_INPUT};
 use super::{staged, GUI_HOVERED, GUI_MANAGER, HOOKS};

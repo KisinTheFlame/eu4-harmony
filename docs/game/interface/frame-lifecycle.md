@@ -86,7 +86,7 @@ After a [decision's effect](../scripts/triggers.md), the game checks the player 
 
 For the in-game idler (`0x1cb8460`) that slot is `0x8297e0`, also called directly at `0x815d8e` in the interface frame. It requires a ledger at `idler+0x1678` and a visible window (`[ledger+0x38]+0xf5`) before jumping to `0x118c190`. The latter checks the current page and dirty byte (`ledger+0x48/+0x4c`), can rebuild filters, title and page content through GUI calls including `0x152ae10`, and clears the dirty byte.
 
-[Deferred calls](../../../core/render/src/drawing/deferred.rs) intercept `0x8297e0` before the ledger read. In single-player sessions with ordered inputs, the GUI projects the open ledger from the publication. Other deferred simulation requests retain the idler identity and their place among messages and events. Main-thread calls go directly to the original.
+[Simulation map guards](../../../core/render/src/drawing/map_dirty.rs) intercept `0x8297e0` before the ledger read during simulation work, while the GUI projects the open ledger from the publication. Main-thread calls outside simulation work go directly to the original.
 
 ## What the drawing reaches of the game state (read 2026-11-09)
 
@@ -295,7 +295,7 @@ Commands can also write the GUI without first opening a window. The [government 
 
 The [religion reform command](../provinces/religion.md) at `0x2ae680` can [open a page by index](message-pop-up-actions.md) directly at `0x2af1ec` (`0x820990`, index 1). Opening updates the selected index, can hide other pages, refreshes the tabs, and may add the root to the [windows holding the game paused](../day/time.md). The toggle `0x8205e0` tests the current open state and can either close the selected page or reopen it. Closing the big panels (`0x80c6e0`) also calls the toggle when a page is open.
 
-The [panel notifications](../../../core/render/src/drawing.rs) report toggle and open requests to the GUI thread. The [window observers](../../../core/interface/src/windows/live.rs) track opening by index and closing the big panels. During ordered play, simulation invalidates affected pages and [suppresses native tab and owner refreshes](../../../core/render/src/drawing/deferred.rs).
+The [panel notifications](../../../core/render/src/drawing.rs) report toggle and open requests to the GUI thread. The [window observers](../../../core/interface/src/windows/live.rs) track opening by index and closing the big panels. During ordered play, simulation invalidates affected pages and [suppresses native tab and owner refreshes](../../../core/render/src/drawing/map_dirty.rs).
 
 ## Outliner category re-sorting and `CListBox::RemoveItem` layout (read 2026-12-16)
 

@@ -7,9 +7,9 @@ use crate::drawing::publication::{
     ReceiptTransition, ResolvedDemand, ResolvedHoverEvent, RuleAnswer, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedChildWindowEval,
     ScriptedChildWindowSpec, ScriptedControlName, ScriptedControlRef, ScriptedHostScope, ScriptedIconEval, ScriptedNameError, ScriptedProvince,
     ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, SelectionTarget, SessionDate, ShieldVisual, SpriteFrame, TargetRelationsSnapshot,
-    TicketDelivery, WarTaxesSnapshot, WritebackKind, MAX_CONTENT_KEY_BYTES, MAX_DEMAND_ENTRIES, MAX_GAME_TEXT_BYTES, MAX_INPUT_BATCH_PREFIX,
-    MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_PUBLICATION_SLOTS, MAX_PUBLICATION_VARIABLE_BYTES, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH,
-    MAX_TASK_WRITEBACKS, MAX_TRACKED_TICKETS,
+    TicketDelivery, WritebackKind, MAX_CONTENT_KEY_BYTES, MAX_DEMAND_ENTRIES, MAX_GAME_TEXT_BYTES, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS,
+    MAX_OUTPUT_EVENTS, MAX_PUBLICATION_SLOTS, MAX_PUBLICATION_VARIABLE_BYTES, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_TASK_WRITEBACKS,
+    MAX_TRACKED_TICKETS,
 };
 use eu4_harmony_core_native::objects::campaign::Tag;
 use std::sync::atomic::AtomicUsize;
@@ -261,14 +261,17 @@ fn sample_hover_hit(button_name: &str) -> HoverHitTarget {
     HoverHitTarget::ScriptedControl(ScriptedControlRef { kind: CustomControlKind::Button, name: ContentKey::new(button_name).unwrap() })
 }
 
-fn sample_war_taxes(actor: Tag, raised: bool) -> WarTaxesSnapshot {
-    WarTaxesSnapshot {
-        actor,
-        raised,
-        frame: SpriteFrame::new(1 + i32::from(raised)),
-        eligible: true,
-        main_tooltip: GameText::from_bytes(b"Raise War Taxes").unwrap(),
-        delayed_tooltip: GameText::from_bytes(b"Costs 50 Military Power.").unwrap(),
+fn sample_dev_demand() -> ResolvedDemand {
+    ResolvedDemand::Development(Box::new(eu4_harmony_core_world::domain::development::Snapshot::Empty))
+}
+
+fn sample_war_taxes_command(actor: Tag, expected_raised: bool, target_raised: bool) -> OrderedCommand {
+    OrderedCommand::Domain {
+        actor: Some(actor),
+        command: crate::drawing::publication::DomainCommand::Development(eu4_harmony_core_world::domain::development::Command::WarTaxes {
+            expected_raised,
+            target_raised,
+        }),
     }
 }
 
@@ -342,8 +345,8 @@ fn finish_omitted_war_taxes(world: &Executor) {
     let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure read") };
     assert_eq!(task.queries.len(), 1);
     for key in task.queries {
-        assert_eq!(key.operation, PureOperation::WarTaxes);
-        task.build.builder().insert_demand(key, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
+        assert_eq!(key.operation, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
+        task.build.builder().insert_demand(key, sample_dev_demand()).unwrap();
     }
     world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
     assert!(!world.sim_active());
@@ -524,10 +527,7 @@ fn world_transitions_retire_unread_receipts_before_revocations() {
     for session in [SessionId::FIRST, SessionId::FIRST.next()] {
         let ctx = world.install_world(true, session, Viewer::Player(FRA)).unwrap();
         let submit = || {
-            let payload = InputPayload::Command {
-                binding: world.next_binding_lifetime(),
-                command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
-            };
+            let payload = InputPayload::Command { binding: world.next_binding_lifetime(), command: sample_war_taxes_command(FRA, false, true) };
             world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
         };
         let posted = submit();
@@ -621,7 +621,14 @@ fn normal_lease_raii_drop_wakes_worker_and_reentrant_device_reset_keeps_normal_h
 
         let binding = world.next_binding_lifetime();
         assert_eq!(
-            world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap(),
+            world
+                .request(DemandRequest::replace_scope(
+                    DemandScope::Viewer,
+                    IntentSerial::new(1),
+                    binding,
+                    [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)]
+                ))
+                .unwrap(),
             DemandOutcome::Pending
         );
         let _ticket = world
@@ -771,7 +778,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
 
     // Before the main thread consumes `Some(SESSION)`, request a pure read and admit an ordered input.
     let binding = world.next_binding_lifetime();
-    let demand_key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let demand_key = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(7), binding, [demand_key.clone()])).unwrap(), DemandOutcome::Pending);
     let held_ticket = world
         .submit(OrderedInput::new(
@@ -779,7 +786,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
             ctx.session,
             ctx.incarnation,
             ctx.viewer_serial,
-            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            InputPayload::Command { binding, command: sample_war_taxes_command(FRA, false, true) },
         ))
         .unwrap();
 
@@ -790,7 +797,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
         panic!("expected pure demand while completion is pending");
     };
     assert_eq!(pure_task.build.root().revision, Revision::new(2));
-    pure_task.build.builder().insert_demand(demand_key.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
+    pure_task.build.builder().insert_demand(demand_key.clone(), sample_dev_demand()).unwrap();
     world.complete_simulation(pure_dispatch.token, SimulationCompletion { build: Some(pure_task.build), ..Default::default() });
     assert_eq!(world.ticket_status(held_ticket).unwrap().delivery, TicketDelivery::Queued);
 
@@ -846,7 +853,6 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 map_units: Default::default(),
                 session_sender: OBSERVE_SENDER,
                 actor_country: Some(HAB),
-                war_taxes: Some(sample_war_taxes(HAB, false)),
                 country_tabs: None,
                 economy_sliders: EconomySliders::default(),
             })?;
@@ -1214,7 +1220,7 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
     // With `pickup` pinned at Rev 2 while `lease_rev1` holds `in_use`, build space is blocked:
     // `publish_initial` refuses without overwriting readers, remembering the latest dirty revision
     // and merging uncaptured pure demands across `replace_all` requests.
-    let key_a = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key_a = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     let key_b = DemandKey::new(DemandScope::Country { root: TUR, from: FRA }, PureOperation::Relations { target: HAB });
 
     assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(2), binding, [key_a.clone()])).unwrap(), DemandOutcome::Pending);
@@ -1248,7 +1254,7 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
                 let mut builder = task.build.builder();
                 for q in &task.queries {
                     let val = match &q.operation {
-                        PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true))),
+                        PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology) => sample_dev_demand(),
                         PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
                         _ => unreachable!(),
                     };
@@ -1514,7 +1520,14 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     assert!(!world.lock().can_dispatch_now());
     assert_eq!(world.lock().ring.dirty_revision(), Some(Revision::new(4)));
     let recovery_binding = world.next_binding_lifetime();
-    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), recovery_binding, [PureOperation::WarTaxes])).unwrap();
+    world
+        .request(DemandRequest::replace_scope(
+            DemandScope::Viewer,
+            IntentSerial::new(1),
+            recovery_binding,
+            [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)],
+        ))
+        .unwrap();
     let d_recovered = world.receive_simulation().unwrap();
     let SimulationWork::PureDemand(mut recovered_task) = d_recovered.work else {
         panic!("expected recovered dirty-revision rebuild after aborted build");
@@ -1522,7 +1535,12 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     assert_eq!(recovered_task.build.root().revision, Revision::new(4));
     {
         let mut builder = recovered_task.build.builder();
-        builder.insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
+        builder
+            .insert_demand(
+                DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)),
+                sample_dev_demand(),
+            )
+            .unwrap();
         builder
             .fill_countries(
                 [CountrySummary {
@@ -1569,19 +1587,33 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     // 4. `TimeStep` aborting with `(build: None, advanced_revision: None)` must still advance
     //    `WorldContext::revision` to `Revision(5)` so the subsequent `PureDemand` rebuild at
     //    `Revision(5)` hits `DemandOutcome::Ready { root: Revision(5) }` without revision drift
-    //    or regression; also test `ResolvedDemand::WarTaxes(None)` in observe mode without a
+    //    or regression; also test `sample_dev_demand()` in observe mode without a
     //    country in view settling cleanly without re-dispatching.
     let obs_ctx = world.switch_viewer(true, Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: None }).unwrap();
     assert_eq!(obs_ctx.revision, Revision::new(4));
     let wt_binding = world.next_binding_lifetime();
     assert_eq!(
-        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
+        world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(9),
+                wt_binding,
+                [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)]
+            ))
+            .unwrap(),
         DemandOutcome::Pending
     );
     {
         let d_init = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut t_init) = d_init.work else { panic!("expected pure demand") };
-        t_init.build.builder().insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
+        t_init
+            .build
+            .builder()
+            .insert_demand(
+                DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)),
+                sample_dev_demand(),
+            )
+            .unwrap();
         world.complete_simulation(d_init.token, SimulationCompletion { build: Some(t_init.build), ..Default::default() });
     }
     assert!(world.mark_time_step_due(SESSION));
@@ -1600,11 +1632,25 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     let d_rev5 = world.receive_simulation().unwrap();
     let SimulationWork::PureDemand(mut t_rev5) = d_rev5.work else { panic!("expected PureDemand rebuild for Revision 5") };
     assert_eq!(t_rev5.build.root().revision, Revision::new(5));
-    t_rev5.build.builder().insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
+    t_rev5
+        .build
+        .builder()
+        .insert_demand(
+            DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)),
+            sample_dev_demand(),
+        )
+        .unwrap();
     world.complete_simulation(d_rev5.token, SimulationCompletion { build: Some(t_rev5.build), ..Default::default() });
     world.test_sync_scene();
     assert_eq!(
-        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
+        world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(9),
+                wt_binding,
+                [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)]
+            ))
+            .unwrap(),
         DemandOutcome::Ready { root: world.active_context().unwrap().root() },
         "rebuilt Revision 5 with WarTaxes(None) must hit Ready without infinite PureDemand re-dispatch"
     );
@@ -1637,7 +1683,10 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
             .as_mut()
             .unwrap()
             .builder()
-            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None))
+            .insert_demand(
+                DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)),
+                sample_dev_demand(),
+            )
             .unwrap();
         world.complete_simulation(
             d_pin.token,
@@ -1967,7 +2016,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
 
     // 2. Post an asynchronous command ticket, then start a `TimeStep` (`Owner::Running`) while also leaving
     //    another `Save` wake and settling the posted ticket mid-day: `progress_event` MUST remain unsignaled
-    //    throughout the entire `Running` task so `wait_for_l1_deadline` never spins at 0 ns!
+    //    throughout the entire `Running` task so `wait_for_frame_deadline` never spins at 0 ns!
     let binding = world.next_binding_lifetime();
     let cmd_ticket = world
         .submit(OrderedInput::new(
@@ -1975,7 +2024,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
             ctx.session,
             ctx.incarnation,
             ctx.viewer_serial,
-            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            InputPayload::Command { binding, command: sample_war_taxes_command(FRA, false, true) },
         ))
         .unwrap();
     let d_cmd = world.receive_simulation().unwrap();
@@ -2121,10 +2170,10 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
     let _ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
 
     let binding_1 = world.next_binding_lifetime();
-    let war_taxes_key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let war_taxes_key = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
 
     // Publish Revision 1 containing `war_taxes_key`, acquire it into `in_use`, then clear the demand table.
-    world.publish_initial(Revision::new(1), |b| b.insert_demand(war_taxes_key.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))).unwrap();
+    world.publish_initial(Revision::new(1), |b| b.insert_demand(war_taxes_key.clone(), sample_dev_demand())).unwrap();
     drop(world.acquire().unwrap());
     assert_eq!(
         world.request(DemandRequest::replace_all(IntentSerial::new(2), binding_1, [])).unwrap(),
@@ -2135,7 +2184,14 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
     // `DemandOutcome::Pending` (never a stale Revision 1 `Ready` false hit!).
     world.note_world_dirty(Revision::new(2));
     assert_eq!(
-        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(3), binding_1, [PureOperation::WarTaxes])).unwrap(),
+        world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(3),
+                binding_1,
+                [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)]
+            ))
+            .unwrap(),
         DemandOutcome::Pending
     );
 
@@ -2169,7 +2225,7 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
 
     // Complete the Revision 2 build with `war_taxes_key` only; because `dynamic_rule_399` replaced it
     // mid-build, a follow-up PureDemand at Revision 2 is scheduled immediately.
-    build_task.build.builder().insert_demand(war_taxes_key, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true)))).unwrap();
+    build_task.build.builder().insert_demand(war_taxes_key, sample_dev_demand()).unwrap();
     world.complete_simulation(d_build.token, SimulationCompletion { build: Some(build_task.build), ..Default::default() });
 
     let d_followup = world.receive_simulation().unwrap();
@@ -2385,7 +2441,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
                 ctx.session,
                 ctx.incarnation,
                 ctx.viewer_serial,
-                InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+                InputPayload::Command { binding, command: sample_war_taxes_command(FRA, false, true) },
             ))
             .unwrap();
         posted_tickets.push(t);
@@ -2580,7 +2636,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
             ctx1.session,
             ctx1.incarnation,
             ctx1.viewer_serial,
-            InputPayload::Command { binding: press_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            InputPayload::Command { binding: press_binding, command: sample_war_taxes_command(FRA, false, true) },
         ))
         .unwrap();
     {
@@ -2606,10 +2662,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
                 ctx1.session,
                 ctx1.incarnation,
                 ctx1.viewer_serial,
-                InputPayload::Command {
-                    binding: wrong_payload_binding,
-                    command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true }
-                },
+                InputPayload::Command { binding: wrong_payload_binding, command: sample_war_taxes_command(FRA, false, true) },
             )
             .with_press(press),
         ),
@@ -2623,7 +2676,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
                 ctx1.session,
                 ctx1.incarnation,
                 ctx1.viewer_serial,
-                InputPayload::Command { binding: press_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: true, target_raised: false } },
+                InputPayload::Command { binding: press_binding, command: sample_war_taxes_command(FRA, true, false) },
             )
             .with_press(press),
         )
@@ -2694,7 +2747,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
             ctx_back_to_a.session,
             ctx_back_to_a.incarnation,
             ctx_back_to_a.viewer_serial,
-            InputPayload::Command { binding: rebound_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            InputPayload::Command { binding: rebound_binding, command: sample_war_taxes_command(FRA, false, true) },
         ))
         .unwrap();
     {
@@ -2922,11 +2975,18 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
     drop(world.acquire().unwrap());
 
     let binding = world.next_binding_lifetime();
-    let key_first = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key_first = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     let key_second = DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target: HAB });
 
     assert_eq!(
-        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap(),
+        world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(1),
+                binding,
+                [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)]
+            ))
+            .unwrap(),
         DemandOutcome::Pending
     );
 
@@ -2940,7 +3000,7 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
             assert_eq!(t1.queries.len(), 1);
             mid_build.wait();
             mid_demand_sent.wait();
-            t1.build.builder().insert_demand(key_first.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
+            t1.build.builder().insert_demand(key_first.clone(), sample_dev_demand()).unwrap();
             world.complete_simulation(d1.token, SimulationCompletion { build: Some(t1.build), ..Default::default() });
 
             let d2 = world.receive_simulation().unwrap();
@@ -2948,7 +3008,7 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
             assert_eq!(t2.build.root().revision, Revision::new(7));
             for q in &t2.queries {
                 let val = match &q.operation {
-                    PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))),
+                    PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology) => sample_dev_demand(),
                     PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
                     _ => unreachable!(),
                 };
@@ -2964,7 +3024,7 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
                     DemandScope::Viewer,
                     IntentSerial::new(2),
                     binding,
-                    [PureOperation::WarTaxes, PureOperation::Relations { target: HAB }],
+                    [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology), PureOperation::Relations { target: HAB }],
                 ))
                 .unwrap(),
             DemandOutcome::Pending
@@ -3046,7 +3106,14 @@ fn occluded_display_acknowledges_only_wakes_without_a_required_normal_frame() {
         let world = Executor::new();
         world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
         let binding = world.next_binding_lifetime();
-        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+        world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(1),
+                binding,
+                [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)],
+            ))
+            .unwrap();
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(task) = dispatch.work else { panic!() };
         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
@@ -3231,7 +3298,7 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
             ctx.session,
             ctx.incarnation,
             ctx.viewer_serial,
-            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            InputPayload::Command { binding, command: sample_war_taxes_command(FRA, false, true) },
         )
     };
     let tickets = world.submit_batch(vec![command(1), command(2), command(3)]).unwrap();
@@ -3290,11 +3357,11 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
 fn shared_reads_survive_independent_rebinding_and_revocation() {
     let world = Executor::new();
     let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
-    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     let request = |binding, intent| world.register_demand(root, key.clone(), binding, IntentSerial::new(intent)).unwrap();
     let a = request(world.next_binding_lifetime(), 1);
     let b = request(world.next_binding_lifetime(), 2);
-    let answer = ResolvedDemand::WarTaxes(None);
+    let answer = sample_dev_demand();
     let capture = |during: &dyn Fn()| {
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure read") };
@@ -3342,7 +3409,7 @@ fn demand_capacity_refusals_preserve_registered_consumers() {
     use crate::drawing::publication::{MAX_DEMAND_BYTES, MAX_DEMAND_CONSUMERS};
     let world = Executor::new();
     let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
-    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     let register = || world.register_demand(root, key.clone(), world.next_binding_lifetime(), IntentSerial::new(1));
     let first = register().unwrap();
     for _ in 1..MAX_DEMAND_CONSUMERS {
@@ -3436,7 +3503,7 @@ fn paused_ordered_abort_rebuilds_the_applied_revision_immediately() {
     let hold = world.reserve_window_hold().unwrap();
     let binding = world.next_binding_lifetime();
     let intent = IntentSerial::new(1);
-    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology));
     let request = DemandRequest::replace_all(intent, binding, [key.clone()]);
     assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Pending);
     let capture = || {
@@ -3444,7 +3511,7 @@ fn paused_ordered_abort_rebuilds_the_applied_revision_immediately() {
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected pure demand") };
         let meta = CheckedOutBuildMeta::from(&task.build);
-        task.build.builder().insert_demand(key.clone(), ResolvedDemand::WarTaxes(None)).unwrap();
+        task.build.builder().insert_demand(key.clone(), sample_dev_demand()).unwrap();
         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
         assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Ready { root: meta.root });
         assert!(world.lock().last_pure_attempt.is_none());
@@ -3786,7 +3853,14 @@ fn removing_the_last_demand_wakes_an_aborted_dirty_revision() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let binding = world.next_binding_lifetime();
-    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+    world
+        .request(DemandRequest::replace_scope(
+            DemandScope::Viewer,
+            IntentSerial::new(1),
+            binding,
+            [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)],
+        ))
+        .unwrap();
     let dispatch = world.receive_simulation().unwrap();
     drop(dispatch.work);
     world.complete_simulation(dispatch.token, SimulationCompletion::default());
@@ -3922,7 +3996,7 @@ fn ordered_inputs_keep_the_expected_war_taxes_state_and_selective_slider_writeba
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
-    let command = OrderedCommand::WarTaxes { actor: FRA, expected_raised: true, target_raised: false };
+    let command = sample_war_taxes_command(FRA, true, false);
     let payloads = [
         InputPayload::Command { binding: world.next_binding_lifetime(), command },
         InputPayload::EconomyPreview(EconomyPreviewInput { any_country_page_open: false, selected_page: None, action: EconomyPricingAction::PageRecreated }),
@@ -4393,8 +4467,10 @@ fn invalid_window_and_control_names_refuse_the_entire_demand() {
         let scope = DemandScope::HostWindow { host_window, scope: ScriptedHostScope::player(FRA) };
         let child = ScriptedChildWindowSpec { name, is_scripted: true, subtree: Default::default() };
         let spec = ScriptedWindowTreeSpec { children: vec![child], ..Default::default() };
-        let keys =
-            [DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: Arc::new(spec) })];
+        let keys = [
+            DemandKey::new(DemandScope::Viewer, PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)),
+            DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: Arc::new(spec) }),
+        ];
         world.request(DemandRequest::replace_all(IntentSerial::new(1), BindingLifetime::NONE, keys))
     };
     let host = ContentKey::new("host").unwrap();
@@ -4705,7 +4781,14 @@ fn pending_gui_allows_earlier_inputs_and_pure_reads_but_blocks_saves_and_session
     assert!(!world.sim_active());
     assert!(Executor::try_dispatch_idle(&mut world.lock()).is_none());
     let binding = world.next_binding_lifetime();
-    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+    world
+        .request(DemandRequest::replace_scope(
+            DemandScope::Viewer,
+            IntentSerial::new(1),
+            binding,
+            [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)],
+        ))
+        .unwrap();
     finish_omitted_war_taxes(&world);
 
     let mut expected = world.submit_batch_with_first_order(vec![input(), input()], Some(first)).unwrap();
@@ -4841,7 +4924,14 @@ fn ready_sessions_capture_changing_demands_before_a_pure_read() {
             world.defer_time_step(SESSION, 0.25);
         }
         for n in 1..=8 {
-            world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(n), binding, [PureOperation::WarTaxes])).unwrap();
+            world
+                .request(DemandRequest::replace_scope(
+                    DemandScope::Viewer,
+                    IntentSerial::new(n),
+                    binding,
+                    [PureOperation::Development(eu4_harmony_core_world::domain::development::Query::Technology)],
+                ))
+                .unwrap();
         }
         assert!(world.lock().pending_pure_root().is_some());
         let dispatch = world.receive_simulation().unwrap();
@@ -4889,10 +4979,7 @@ fn only_unsettled_posts_in_a_paused_session_schedule_commands_without_a_main_fra
         let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
         world.set_active_session(Some(SESSION));
         world.sync_native_player_paused(paused);
-        let payload = InputPayload::Command {
-            binding: world.next_binding_lifetime(),
-            command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
-        };
+        let payload = InputPayload::Command { binding: world.next_binding_lifetime(), command: sample_war_taxes_command(FRA, false, true) };
         let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
         let first = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(batch) = first.work else { panic!() };
@@ -4924,10 +5011,7 @@ fn paused_post_chains_into_commands_before_scene_sync() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     world.sync_native_player_paused(true);
-    let payload = InputPayload::Command {
-        binding: world.next_binding_lifetime(),
-        command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true },
-    };
+    let payload = InputPayload::Command { binding: world.next_binding_lifetime(), command: sample_war_taxes_command(FRA, false, true) };
     let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
     let first = world.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(batch) = first.work else { panic!() };
