@@ -4,7 +4,7 @@
 pub(super) mod camera;
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
 use super::{
-    deferred::PanelMode,
+    map_dirty::PanelMode,
     panels::{self, builders, widgets::WidgetPass},
     publication::{PublicationLease, PublicationRoot},
     Application, APP, SETTINGS,

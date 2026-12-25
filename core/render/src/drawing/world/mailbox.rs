@@ -192,7 +192,7 @@ impl Mailbox {
     // The native path hands the world back after each session. In ordered
     // play only a pinned or full ring and outstanding deliveries limit progress.
     pub(super) fn may_advance(&mut self) -> bool {
-        self.may_advance_with(crate::drawing::deferred::mesh_backpressure)
+        self.may_advance_with(crate::drawing::meshes::mesh_backpressure)
     }
 
     pub(super) fn may_advance_with(&mut self, mesh_pressure: impl FnOnce() -> bool) -> bool {

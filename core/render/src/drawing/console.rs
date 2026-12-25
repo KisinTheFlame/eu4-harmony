@@ -41,7 +41,7 @@ eu4_harmony_core_native::mid_hook! {
     CONSOLE_EVENT(ctx) -> Native=CONSOLE_EVENT_ALLOC, Deferred=CONSOLE_EVENT_DONE => {
         let m = eu4_harmony_core_native::hooked_memory();
         let idler = m.ptr(ctx.r14 + World::MAP_MANAGER).unwrap_or(0);
-        if super::deferred::try_queue_event(idler, ctx.r13, ctx.rbp.wrapping_sub(0x60), ctx.rbx as u32) {
+        if super::gui_queue::try_queue_event(idler, ctx.r13, ctx.rbp.wrapping_sub(0x60), ctx.rbx as u32) {
             return Exit::Deferred;
         }
         ctx.rsi = idler;

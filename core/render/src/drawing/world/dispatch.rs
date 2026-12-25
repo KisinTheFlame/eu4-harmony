@@ -261,7 +261,7 @@ impl Executor {
     }
 
     pub(super) fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
-        Self::dispatch_with_pressure(m, crate::drawing::deferred::mesh_backpressure)
+        Self::dispatch_with_pressure(m, crate::drawing::meshes::mesh_backpressure)
     }
 
     pub(super) fn dispatch_with_pressure(m: &mut Mailbox, mesh_pressure: impl FnOnce() -> bool) -> Option<SimulationDispatch> {

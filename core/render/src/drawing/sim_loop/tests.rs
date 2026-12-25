@@ -691,11 +691,11 @@ fn clearing_tracked_tickets_releases_all_buckets() {
 #[test]
 fn reference_drain_reports_expense_observations_and_capture_peaks_reset_together() {
     let counts = economy::ExpenseHookCounts { observations: 1, ..Default::default() };
-    assert!(should_log_summary(DeferredCleanup::Drain, false, counts));
-    assert!(!should_log_summary(DeferredCleanup::Drain, false, Default::default()));
-    assert!(should_log_summary(DeferredCleanup::Drain, true, Default::default()));
-    assert!(should_log_summary(DeferredCleanup::Discard, false, Default::default()));
-    assert!(!should_log_summary(DeferredCleanup::Keep, true, counts));
+    assert!(should_log_summary(QuiesceMode::DrainSession, false, counts));
+    assert!(!should_log_summary(QuiesceMode::DrainSession, false, Default::default()));
+    assert!(should_log_summary(QuiesceMode::DrainSession, true, Default::default()));
+    assert!(should_log_summary(QuiesceMode::Shutdown, false, Default::default()));
+    assert!(!should_log_summary(QuiesceMode::SuspendDevice, true, counts));
     let stats = CaptureStats::default();
     stats.record(Duration::from_micros(17), 80);
     stats.record(Duration::from_micros(3), 99);

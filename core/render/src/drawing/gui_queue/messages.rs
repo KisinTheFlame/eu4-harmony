@@ -1,9 +1,10 @@
 //! Keep the dispatcher's guards, pause command, map text, file output and
 //! construction of the owned log entry on the simulation thread. The GUI
 //! receives the same independent copies that the window and icon consume.
+use super::native::{MESSAGE_SETTINGS_ICON, MESSAGE_SETTINGS_LOG, MESSAGE_SETTINGS_PAUSE, MESSAGE_SETTINGS_POPUP};
+use super::pinned::{destroy_game_action, destroy_game_message, PinnedMessage};
 use super::*;
 use crate::drawing::{actions, panels::HostWindowId};
-use deferred::{DeferredMessage, MESSAGE_SETTINGS_ICON, MESSAGE_SETTINGS_LOG, MESSAGE_SETTINGS_PAUSE, MESSAGE_SETTINGS_POPUP};
 use eu4_harmony_core_native::objects::{
     campaign::{classes::MAP_MANAGER, globals::COUNTRY_MANAGER},
     gui::globals::OTHER_CAMERA,
@@ -78,11 +79,11 @@ pub(super) struct PreResolvedMessage {
 
 enum Display {
     Window { hold: bool, decorations: bool },
-    Icon(DeferredMessage),
+    Icon(PinnedMessage),
 }
 struct Presentation {
     action: Option<stored::StoredActionHandle>,
-    message: DeferredMessage,
+    message: PinnedMessage,
     display: Display,
 }
 
@@ -143,14 +144,14 @@ fn capturing(msg: usize) -> bool {
     CAPTURE.with_borrow(|s| s.as_ref().is_some_and(|c| c.source == msg))
 }
 
-pub(in crate::drawing) fn dispatch(handler: usize, msg: usize, action: usize) {
+pub(super) fn dispatch(handler: usize, msg: usize, action: usize) {
     if crate::drawing::on_sim() {
         stored::drain();
     }
     let context = owner();
     let scope = Scope::enter(&CAPTURE, Capture { source: msg, ready: None });
     // Even an early return must consume the caller's message.
-    unsafe { deferred::ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg, action) };
+    unsafe { native::ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg, action) };
     let ready = CAPTURE.take().and_then(|c| c.ready);
     drop(scope);
     if let Some(item) = ready {
@@ -159,21 +160,21 @@ pub(in crate::drawing) fn dispatch(handler: usize, msg: usize, action: usize) {
     }
 }
 
-pub(super) fn copy(m: &Memory, msg: usize, action: Option<usize>) -> DeferredMessage {
+pub(super) fn copy(m: &Memory, msg: usize, action: Option<usize>) -> PinnedMessage {
     type Constructor = unsafe extern "C" fn(usize, usize) -> usize;
     // The icon consumes just a message. A zeroed callable is empty.
     unsafe {
         let copy: Constructor = std::mem::transmute(m.at(COPY));
-        let clone: Constructor = std::mem::transmute(m.at(deferred::MESSAGE_ACTION_CLONE));
-        DeferredMessage::new_pinned(
+        let clone: Constructor = std::mem::transmute(m.at(native::MESSAGE_ACTION_CLONE));
+        PinnedMessage::new_pinned(
             |dst, target| {
                 copy(dst, msg);
                 if let Some(source) = action {
                     clone(target, source);
                 }
             },
-            deferred::destroy_game_message,
-            if action.is_some() { deferred::destroy_game_action } else { |_| {} },
+            destroy_game_message,
+            if action.is_some() { destroy_game_action } else { |_| {} },
         )
     }
 }
@@ -305,7 +306,7 @@ impl Presentation {
         if matches!(self.display, Display::Icon(_)) && m.ptr(idler + INTERFACE)? == 0 {
             return Ok(());
         }
-        let (msg, action) = self.message.take_for_dispatch();
+        let pinned::MessageParts { msg, action } = self.message.take_for_dispatch();
         let mut window = OwnedEntry(WINDOW.call(m, [0, msg, action])?);
         if window.0 == 0 {
             return Err("missing message window".into());
@@ -330,7 +331,7 @@ impl Presentation {
                 if addr == 0 {
                     return Err("out of game memory".into());
                 }
-                let (msg, _) = item.take_for_dispatch();
+                let msg = item.take_for_dispatch().msg;
                 if let Err(e) = ICON.call(m, [addr, idler, window.0, msg]) {
                     game_heap::delete(m, addr, ICON_SIZE)?;
                     return Err(e);
@@ -483,7 +484,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x8c0925, "49 8b 04 24 49 8b cc", "Order the message pause after earlier input", &PAUSE),
         Point::keep(0x8c092c, "ff 90 80 00 00 00", "Get the session for a pause").uses(&[0x80]),
         Point::keep(0x8c0991, "e8 ca 7e f8 ff 90 48 8b d0 48 8b cf e8 2e 99 c0 00", "Construct and post the pause command"),
-        Point::keep(0x8c0a8c, "48 8b bd 60 04 00 00 41 80 7f 10 00 0f 84 db 02 00 00", "Continue with map text").uses(&[deferred::MESSAGE_SETTINGS_MAP]),
+        Point::keep(0x8c0a8c, "48 8b bd 60 04 00 00 41 80 7f 10 00 0f 84 db 02 00 00", "Continue with map text").uses(&[native::MESSAGE_SETTINGS_MAP]),
         Point::mid_hook(0x8c0fa5, "49 8b 04 24 48 8d 54 24 50", "Take ownership of a completed log entry", &TAKE_ENTRY).uses(&[LOG_ENTRY]),
         Point::keep(0x8c0fae, "49 8b cc ff 90 28 02 00 00", "Forward an owned log entry").uses(&[ADD_LOG]),
         Point::keep(0x8c0fb8, "48 8b 4c 24 50 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10", "Release an unused log entry").uses(&[LOG_ENTRY, 0]),

@@ -19,8 +19,8 @@ use writeback::{writeback, Spending};
 pub(super) mod confirmation;
 use super::publication::*;
 use super::{
-    drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, Application, DeferredCleanup, GameSession,
-    Memory, Point, World, APP, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
+    drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, Application, GameSession, Memory, Point,
+    QuiesceMode, World, APP, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
 };
 use eu4_harmony_core_native::{
     mid_hook,
@@ -278,23 +278,23 @@ impl CaptureStats {
 }
 
 #[cfg(feature = "dev")]
-fn should_log_summary(cleanup: DeferredCleanup, active: bool, counts: economy::ExpenseHookCounts) -> bool {
-    cleanup == DeferredCleanup::Discard || (cleanup == DeferredCleanup::Drain && (active || counts != economy::ExpenseHookCounts::default()))
+fn should_log_summary(cleanup: QuiesceMode, active: bool, counts: economy::ExpenseHookCounts) -> bool {
+    cleanup == QuiesceMode::Shutdown || (cleanup == QuiesceMode::DrainSession && (active || counts != economy::ExpenseHookCounts::default()))
 }
 
-pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
+pub(super) fn transition(on_main: bool, cleanup: QuiesceMode) {
     #[cfg(feature = "dev")]
     let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
     match cleanup {
         // The caller holds dispatch through the entire device reset.
-        DeferredCleanup::Keep => return,
-        DeferredCleanup::ReplaceIdler => {
+        QuiesceMode::SuspendDevice => return,
+        QuiesceMode::ReplaceIdler => {
             WORLD_EXECUTOR.replace_idler(on_main);
         }
-        DeferredCleanup::Drain => {
+        QuiesceMode::DrainSession => {
             WORLD_EXECUTOR.reset_world(on_main);
         }
-        DeferredCleanup::Discard => WORLD_EXECUTOR.shutdown(on_main),
+        QuiesceMode::Shutdown => WORLD_EXECUTOR.shutdown(on_main),
     }
     super::MAIN_SAVE.store(false, Ordering::Release);
     super::camera_sync::clear();

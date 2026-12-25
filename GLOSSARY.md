@@ -183,22 +183,22 @@ A sensitive capability as a mod's manifest declares it. In this version the play
 _Avoid_: grant, right, access
 
 **Frame inside a day**:
-A whole frame (`is_normal = 0`) the game runs while a day is still being worked out, from the check at `0x769ea0`. It executes no commands and draws no random numbers. The simulation thread skips that check without running a frame, and the OS main thread never takes the world from it: while a day is in progress the interface is updated from the [publication](docs/game/interface/gui-world-reads.md), and what needs the world waits for the next normal frame or goes to the simulation thread as an ordered input. Where the day still runs on the OS main thread (multiplayer, or the reference path), the game runs the frame as usual.
+A frame the game can run from `0x769ea0` while computing a day. It executes no commands and draws no random numbers. In single-player ordered play the simulation thread skips this frame. The OS main thread continuously updates panels, tooltips, map scenes and the camera from immutable [publications](docs/game/interface/gui-world-reads.md) and local input. Interface reads never borrow the world or wait for a normal frame. Inputs that need the world go to the simulation thread in order. When the OS main thread runs the day, the game keeps its usual check.
 _Avoid_: inserted frame, nested frame
 
 **Simulation thread**:
-The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can [update controls locally](docs/game/interface/window-input-refresh.md#interaction-during-a-day) from the latest publication, move the camera and record a new view of a prepared frame, without ever taking the world from the simulation thread.
+The framework thread that owns the mutable world during single-player ordered play. It executes ordered inputs, daily updates and local autosaves and publishes immutable world and map data. The OS main thread handles input and prepares the interface and map without borrowing the world or taking a presentation lock ([ADR publish-game-data-for-interface-reads](docs/adr/2026-12-18-publish-game-data-for-interface-reads.md)).
 _Avoid_: worker thread (for the simulation thread)
 
 **Drawing thread**:
 The framework thread that executes recorded Direct3D 9 commands in order, including resource updates, draw calls and `Present` ([ADR record-device-commands-for-the-drawing-thread](docs/adr/2026-12-16-record-device-commands-for-the-drawing-thread.md)). It uses the data and graphics resources held by the commands. The OS main thread keeps device creation, `Reset` and final release.
 
 **Crossing**:
-A place where the simulation thread's day code reaches into the interface's or the graphics' own state, such as a popup made, the map mode set again or a unit's model let go. The simulation thread takes the presentation lock at each crossing, or, where it reads nothing back, defers the call to the OS main thread's next frame instead.
+A place where simulation code reaches an interface or graphics entry point. To open a question, show a message or add floating map text, the framework sends owned values through bounded queues. It marks retired 3D meshes with a stamp so the GUI releases only those covered by the scene it has reconciled.
 _Avoid_: callback, UI hook
 
 **Presentation lock**:
-The lock that protects the game's live interface and renderer objects during concurrent simulation. The OS main thread holds it while updating the interface, preparing a frame and walking the scene. The simulation thread takes it at a crossing that cannot be deferred or to preserve the order of game locks. The drawing thread executes recorded commands without this lock.
+An earlier mechanism that serialized access to live interface and renderer objects. Immutable publications and recorded device commands let the simulation, GUI and drawing threads work without this lock.
 _Avoid_: render lock, UI mutex
 
 **Performance window**:
@@ -210,7 +210,7 @@ The real time since the interface update represented by the last successfully su
 _Avoid_: input latency, world lag
 
 **Safe point**:
-A moment on the game's main thread when game state can be read and changed safely. The framework calls extensions only at safe points.
+A moment between complete batches when the sequential owner of the game world can safely read and change it. The simulation thread owns these safe points during single-player ordered play. The OS main thread owns them otherwise. The framework calls extensions only at safe points.
 _Avoid_: tick
 
 **Snapshot**:

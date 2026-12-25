@@ -1,6 +1,6 @@
 //! A GUI pass takes ownership without requesting exclusive world access.
 //! Never call game code (including destructors) under the queue mutex.
-use super::{deferred, panels, WORLD_EXECUTOR};
+use super::{panels, WORLD_EXECUTOR};
 use eu4_harmony_core_base::Result;
 #[cfg(feature = "dev")]
 use eu4_harmony_core_native::probes::{self, Boundary};
@@ -25,6 +25,9 @@ use std::{
 pub(in crate::drawing) mod age;
 mod combat;
 mod controls;
+mod native;
+mod pinned;
+pub(super) use native::{try_queue_event, WORLD_EVENT_WINDOW_OPEN};
 pub(super) mod edits;
 pub(super) mod effects;
 mod evaluate;
@@ -191,7 +194,7 @@ pub(super) fn drain(m: &Memory, idler: usize) {
             Item::RetireOffer(id) => offers::dismiss(m, idler, id),
             Item::PostSave(interface) => {
                 if interface == idler {
-                    deferred::finish_save(m, idler, || owner() == Some(key));
+                    native::finish_save(m, idler, || owner() == Some(key));
                 }
                 Ok(())
             }
@@ -240,7 +243,7 @@ const TEMPLATE: usize = 0x1fd6768;
 const TABLE: usize = 0x1d2aba8;
 const FLAG: usize = 0x1b8;
 const TEXT_BOX: usize = 0x98;
-const CLONE: GameFunction<2> = GameFunction::at(deferred::MESSAGE_ACTION_CLONE);
+const CLONE: GameFunction<2> = GameFunction::at(native::MESSAGE_ACTION_CLONE);
 
 // Both the caller and the constructor own independent copies. A small
 // callable can point inside its own storage, so never move that storage.
@@ -291,7 +294,7 @@ fn country_message(m: &Memory, title: usize, description: usize, flag: u8, sourc
         return Ok(());
     }
     let action = if m.ptr(source + 0x38)? != 0 {
-        let mut action = Action::new(deferred::destroy_game_action);
+        let mut action = Action::new(pinned::destroy_game_action);
         CLONE.call(m, [action.addr(), source])?;
         Some(stored::country(action)?)
     } else {
@@ -390,6 +393,31 @@ mid_hook! {
 }
 
 pub(super) fn points() -> Vec<Point> {
+    let mut points = native::points();
+    points.extend(gui_points());
+    points
+}
+
+// The crossing audit compares function entries with the enclosing function
+// and checks instruction ranges against the actual stack address.
+pub(super) fn guarded_ranges() -> impl Iterator<Item = (u32, u32)> {
+    use eu4_harmony_core_native::points::{Action, Place};
+    native::guarded_ranges().iter().copied().chain(gui_points().into_iter().filter_map(|point| {
+        let (Place::Rva(start), Action::Jump { .. }) = (point.place, point.action) else { return None };
+        let end = start + point.bytes.split_ascii_whitespace().count();
+        Some((start as u32, end as u32))
+    }))
+}
+
+pub(super) fn guarded_rvas() -> impl Iterator<Item = u32> {
+    use eu4_harmony_core_native::points::{Action, Place};
+    native::guarded_rvas().into_iter().chain(gui_points().into_iter().filter_map(|point| match (point.place, point.action) {
+        (Place::Rva(rva), Action::Replace { .. } | Action::Observe { .. }) => Some(rva as u32),
+        _ => None,
+    }))
+}
+
+fn gui_points() -> Vec<Point> {
     let mut points = vec![
         #[cfg(feature = "dev")]
         Point::replace_hook(MAKE, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 48 83 ec 20", "Create a window", &MAKE_WINDOW_HOOK),

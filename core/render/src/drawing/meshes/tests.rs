@@ -238,3 +238,22 @@ fn an_empty_scene_replaces_all_nine_lists() {
     assert!(b.objects.is_empty() && projected.visible.is_empty() && b.levels.is_empty());
     assert!(!b.contains(0xbeef));
 }
+
+#[test]
+fn reconciliation_releases_only_the_sealed_prefix_even_at_capacity() {
+    let mut pool = Retirements::default();
+    for mesh in 1..=MAX_DEFERRED_MESHES {
+        assert!(!pool.pressured());
+        pool.push(mesh, 1);
+    }
+    assert!(pool.pressured());
+    let stamp = pool.latest;
+    pool.push(0xfeed, 3);
+    let released = pool.take_through(stamp);
+    assert!(pool.take_through(stamp).is_empty());
+    assert!(!pool.pressured());
+    assert!(released.iter().map(|m| (m.mesh, m.free)).eq((1..=MAX_DEFERRED_MESHES).map(|mesh| (mesh, 1))));
+    let remaining = pool.take_through(pool.latest);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!((remaining[0].mesh, remaining[0].free), (0xfeed, 3));
+}

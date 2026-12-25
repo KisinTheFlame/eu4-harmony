@@ -1,5 +1,58 @@
 use super::*;
+use crate::drawing;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::VecDeque;
+
+const MAP_TEXT: usize = 0x6e9860;
+type MapText = unsafe extern "C" fn(usize, u32, usize, usize, usize, usize) -> usize;
+static ORIGINAL_MAP_TEXT: Function<MapText> = Function::new();
+
+impl FloatingMapTextQueue {
+    pub(in crate::drawing) fn points() -> [Point; 2] {
+        [
+            Point::replace(MAP_TEXT, "48 89 5c 24 10 4c 89 4c 24 20", "a text floating on the map", map_text as MapText, &ORIGINAL_MAP_TEXT),
+            // mov rcx, rsi; call string destructor: the text's type destroyed.
+            Point::keep(0x6e9f68, "48 8b ce e8 f0 b6 9a ff 90 48 8b 8d a8 00 00 00", "a floating text's strings destroyed"),
+        ]
+    }
+
+    pub(in crate::drawing) fn guarded_rvas() -> &'static [u32] {
+        &[MAP_TEXT as u32]
+    }
+
+    pub(in crate::drawing) fn guarded_ranges() -> &'static [(u32, u32)] {
+        &[]
+    }
+}
+
+// The game passes both strings by value. Consume them even if the scene
+// has expired or the queue refuses the text.
+#[called_by_game]
+unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: usize, number: usize, last: usize) -> usize {
+    if !drawing::on_sim_work() {
+        return unsafe { ORIGINAL_MAP_TEXT.get()(idler, province, kind, text, number, last) };
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    let strings = (game_string::read(&m, kind), game_string::read(&m, text));
+    let destroy: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(game_string::DESTROY_AT.rva())) };
+    unsafe {
+        destroy(kind);
+        destroy(text);
+    }
+    match strings {
+        (Ok(kind), Ok(text)) => {
+            if let Some((ctx, province)) = drawing::WORLD_EXECUTOR.active_context().zip(ProvinceId::new(province)) {
+                let item = drawing::scene::FloatingMapTextItem { province, kind, text, number, last: last as u32 };
+                if !FloatingMapTextQueue::push(ctx.root(), item) {
+                    log_once!("drawing: floating map text exceeded its limits");
+                }
+            }
+        }
+        (kind, text) => log_once!("drawing: cannot read floating map text (kind={:?}, text={:?})", kind.err(), text.err()),
+    }
+    0
+}
 
 const LIMIT: usize = 1024;
 pub(in crate::drawing) struct FloatingMapTextItem {
@@ -102,7 +155,7 @@ pub(super) fn drain(idler: usize, count: usize, lifetime: Lifetime) -> Result<()
         unsafe {
             game_string::append(a, &item.kind);
             game_string::append(b, &item.text);
-            super::super::super::deferred::ORIGINAL_MAP_TEXT.get()(idler, item.province.get(), a, b, item.number, item.last as usize);
+            ORIGINAL_MAP_TEXT.get()(idler, item.province.get(), a, b, item.number, item.last as usize);
         }
     }
     Ok(())

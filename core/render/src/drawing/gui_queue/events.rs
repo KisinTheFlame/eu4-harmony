@@ -2,10 +2,10 @@
 //! Never hold the registry across game code or a call into the executor.
 use super::{
     construct, controls,
-    deferred::DeferredEventScope,
     evaluate::{evaluate, EvaluatedEvent},
     owner,
     panels::{self, HostWindowId},
+    pinned::PinnedEventScope,
     Item, Owner, QUEUE,
 };
 use crate::drawing::{actions, WORLD_EXECUTOR};
@@ -212,12 +212,12 @@ pub(super) fn clear() {
 
 pub(super) struct Window {
     event: usize,
-    scope: DeferredEventScope,
+    scope: PinnedEventScope,
     pending: u32,
     open: Option<(Registration<'static>, Arc<EvaluatedEvent>)>,
 }
 
-pub(in crate::drawing) fn queue(m: &Memory, event: usize, scope: DeferredEventScope, pending: u32, opens_window: bool) -> Result<()> {
+pub(super) fn queue(m: &Memory, event: usize, scope: PinnedEventScope, pending: u32, opens_window: bool) -> Result<()> {
     let key = owner().ok_or("missing question owner")?;
     let open = if opens_window {
         let ptr = scope.scope_ptr();
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn only_an_undelivered_open_question_holds_the_day() {
-        use crate::drawing::{deferred, gui_queue};
+        use crate::drawing::gui_queue;
         use game::Tag;
         use panels::Viewer;
         let _guard = panels::test_publication_lock();
@@ -443,39 +443,38 @@ mod tests {
                 (registration, Arc::new(data))
             });
             // No native code consumes this scope or owns any of its fields.
-            let scope = unsafe { DeferredEventScope::new_pinned(|_| {}, |_| {}) };
+            let scope = unsafe { PinnedEventScope::new_pinned(|_| {}, |_| {}) };
             gui_queue::enqueue(Item::Event(Window { event: 7, scope, pending: pending as u32, open }));
         };
         add(3, false);
         add(0, true);
-        assert!(!deferred::has_deferred_events());
+        assert!(!crate::drawing::has_deferred_events());
         for _ in 0..gui_queue::MAX_GUI_QUEUE_ITEMS {
             gui_queue::enqueue(Item::PostSave(1));
         }
         add(4, true);
         assert_eq!(unhosted_questions(), [QuestionId::new(4)]);
-        assert!(deferred::has_deferred_events());
-        assert!(!deferred::has_pending());
+        assert!(crate::drawing::has_deferred_events());
         let batch = QUEUE.lock().unwrap().take();
-        assert!(deferred::has_deferred_events());
+        assert!(crate::drawing::has_deferred_events());
         batch.deliver(owner, |_, item| {
             if let Item::Event(Window { open: Some((registration, _)), pending, .. }) = item {
                 registration.bind(HostWindowId::from_addr(1 + pending as usize));
             }
         });
-        assert!(!deferred::has_deferred_events());
+        assert!(!crate::drawing::has_deferred_events());
         assert!(unhosted_questions().is_empty());
         add(5, true);
         assert_eq!(open_questions(), [QuestionId::new(4), QuestionId::new(5)]);
         retire_question(QuestionId::new(4));
         assert_eq!(open_questions(), [QuestionId::new(5)]);
         assert!(actions::is_question_retired(key.incarnation, QuestionId::new(4)));
-        assert!(deferred::has_deferred_events());
+        assert!(crate::drawing::has_deferred_events());
         retire_question(QuestionId::new(5));
-        assert!(!deferred::has_deferred_events());
+        assert!(!crate::drawing::has_deferred_events());
         assert!(unhosted_questions().is_empty());
         gui_queue::clear();
-        assert!(!deferred::has_deferred_events());
+        assert!(!crate::drawing::has_deferred_events());
         assert!(OPEN.0.lock().unwrap().is_empty());
     }
 

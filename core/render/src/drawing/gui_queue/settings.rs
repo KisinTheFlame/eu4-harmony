@@ -143,7 +143,7 @@ replace_hook! {
     }
 }
 pub(in crate::drawing) fn save(m: &Memory, slot: MessageSettingSlot, values: [bool; 5]) -> Result<WritebackKind> {
-    m.write(slot.0 + deferred::MESSAGE_SETTINGS_MAP, &values.map(u8::from))?;
+    m.write(slot.0 + native::MESSAGE_SETTINGS_MAP, &values.map(u8::from))?;
     SAVE.call(m, [SETTINGS.call(m, [])?])?;
     Ok(WritebackKind::MessageSettingsSaved)
 }

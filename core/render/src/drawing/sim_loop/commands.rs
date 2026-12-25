@@ -425,7 +425,7 @@ pub(super) fn execute_dispatched_input(
             let Ok(idler) = game::map_manager(m, &ctx) else { return rejected() };
             let Ok(out) = stored::execute(m, idler, input) else { return rejected() };
             if out.mode {
-                super::super::snapshot::produce(|| super::super::deferred::produce_map(m));
+                super::super::snapshot::produce(|| super::super::map_dirty::produce_map(m));
                 selection::mode_changed(root);
             }
             batch.selection_changed |= out.selection || out.mode;
@@ -453,7 +453,7 @@ pub(super) fn execute_dispatched_input(
                         return false;
                     }
                     super::super::snapshot::produce(|| {
-                        let applied = super::super::deferred::apply_map_mode(m, idler, mode, arg, force).is_ok();
+                        let applied = super::super::map_dirty::apply_map_mode(m, idler, mode, arg, force).is_ok();
                         if applied {
                             selection::mode_changed(root);
                         }

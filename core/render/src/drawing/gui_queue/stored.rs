@@ -35,7 +35,7 @@ pub(super) struct StoredActionHandle {
 }
 enum Stored {
     Country(Action),
-    Message(deferred::DeferredMessage),
+    Message(pinned::PinnedMessage),
 }
 static ACTIONS: Mutex<BTreeMap<Key, Stored>> = Mutex::new(BTreeMap::new());
 static RETIRED: Mutex<Vec<Key>> = Mutex::new(Vec::new());
@@ -60,7 +60,7 @@ fn current() -> Result<PublicationRoot> {
 pub(super) fn country(action: Action) -> Result<StoredActionHandle> {
     register(current()?, Stored::Country(action))
 }
-pub(super) fn message(action: deferred::DeferredMessage) -> Result<StoredActionHandle> {
+pub(super) fn message(action: pinned::PinnedMessage) -> Result<StoredActionHandle> {
     register(current()?, Stored::Message(action))
 }
 pub(in crate::drawing) fn drain() {
@@ -113,7 +113,7 @@ fn before_log_entry_destroy(call: &mut Call) {
 pub(super) fn detach_log(m: &Memory, ptr: usize) -> Result<()> {
     if ptr != 0 && m.ptr(ptr)? == m.at(CLICKABLE) && m.ptr(ptr + LOG_ACTION + IMPLEMENTATION)? != 0 {
         let handle = message(messages::copy(m, ptr, Some(ptr + LOG_ACTION)))?;
-        deferred::destroy_game_action(ptr + LOG_ACTION);
+        pinned::destroy_game_action(ptr + LOG_ACTION);
         m.write(ptr + LOG_ACTION + IMPLEMENTATION, &0usize.to_le_bytes())?;
         LOG_ACTIONS.lock().unwrap().insert(DisplayedObjectId::from_addr(ptr), handle);
     }
@@ -194,7 +194,7 @@ pub(in crate::drawing) fn execute(m: &Memory, idler: usize, input: GuiActionInpu
     }
     // The input pins both allocations through the native call. Only a
     // quiesced reset can remove a live key. Never hold a lock across the call.
-    let (msg, action) = {
+    let pinned::MessageParts { msg, action } = {
         let actions = ACTIONS.lock().unwrap();
         let Some(Stored::Message(value)) = actions.get(&key) else { return Err("missing message action".into()) };
         value.borrowed_parts()
@@ -244,7 +244,7 @@ fn only_the_simulation_or_a_quiescent_clear_releases_actions() {
         register(root, Stored::Country(action)).unwrap()
     };
     let entry = || {
-        let value = unsafe { deferred::DeferredMessage::new_pinned(|_, at| *(at as *mut usize) = at, |_| {}, destroy) };
+        let value = unsafe { pinned::PinnedMessage::new_pinned(|_, at| *(at as *mut usize) = at, |_| {}, destroy) };
         register(root, Stored::Message(value)).unwrap()
     };
     let window = HostWindowId::from_addr(123);

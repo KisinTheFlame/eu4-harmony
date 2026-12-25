@@ -124,10 +124,10 @@ pub(super) fn draw(lists: Lists, pass: usize, view: usize) {
     if count == 0 {
         return;
     }
-    let index = usize::from(lists.is_l1) * 9 + pass * 3 + view;
+    let index = usize::from(lists.is_display) * 9 + pass * 3 + view;
     let n = COUNTS[index].fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_power_of_two() {
-        let mode = if lists.is_l1 { "L1" } else { "prepared" };
+        let mode = if lists.is_display { "GUI" } else { "native" };
         log!("drawing: {mode} mesh pass {pass} view {view}, {count} draws, occurrence {n}");
     }
 }

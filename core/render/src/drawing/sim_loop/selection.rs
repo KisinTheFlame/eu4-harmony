@@ -2,8 +2,8 @@
 //! work updates them in the same order as the GUI writebacks.
 use super::*;
 use crate::drawing::{
-    deferred::IDLER_IS_IN_GAME_SLOT,
     interaction::{PROVINCE_SELECTABLE, SELECTION_COUNT, SELECTION_LIST},
+    map_dirty::IDLER_IS_IN_GAME_SLOT,
     prepare,
 };
 use eu4_harmony_core_base::Result;

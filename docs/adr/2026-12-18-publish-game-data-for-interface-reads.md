@@ -9,12 +9,14 @@ except that no world loans remain. The change concerns who supplies the inputs t
 the interface. The sections below keep the design's reasoning and its
 description of the code before the change ("At `4fcd922a`", "Today").
 
-**Current 3D map boundary.** GUI reads, panels, tooltips, camera updates and
-ordered inputs run without world loans. Once per completed session batch,
-a normal frame still captures 3D map layers in `WorldSnapshot`, replays
-deferred map graphics and stages native selection rings and arrows.
-These steps still need the normal frame until the map renderer receives
-its inputs by value.
+**Implemented boundary.** During single-player ordered play the simulation
+thread publishes immutable world and map data. The OS main thread uses
+these publications and local input to prepare 3D map layers, borders,
+units, trade routes, modal windows, panels, tooltips and camera updates.
+Bounded queues carry ordered inputs to the simulation thread and owned
+results back to the interface. The drawing thread executes recorded device
+commands. Ordinary interface and map updates require no world loan,
+presentation lock or synchronous handoff to a normal frame.
 
 At `4fcd922a`, the [refresh scope](../game/interface/frame-lifecycle.md#page-values-during-a-native-refresh)
 in `core/render/src/drawing/ui/refresh.rs` checks exclusive access so page

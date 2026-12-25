@@ -76,9 +76,9 @@ impl Executor {
         }
         // A save or safe point can retire meshes without producing a scene.
         // Allow a pure capture to cover them even while batches are paused.
-        if m.safe_points && crate::drawing::deferred::mesh_backpressure() {
+        if m.safe_points && crate::drawing::meshes::mesh_backpressure() {
             if let Some(ctx) = m.context {
-                if !m.ring.covers_retirements(&ctx, crate::drawing::deferred::mesh_stamp()) {
+                if !m.ring.covers_retirements(&ctx, crate::drawing::meshes::mesh_stamp()) {
                     m.ring.remember_dirty_revision(ctx.revision);
                 }
             }

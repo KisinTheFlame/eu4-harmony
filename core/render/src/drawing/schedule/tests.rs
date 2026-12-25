@@ -23,7 +23,7 @@ struct MockHost<'a> {
     saves: Arc<AtomicUsize>,
     fail_seal: bool,
     device_lost: bool,
-    drawing_full: bool,
+    drawing_queue_full: bool,
     submitted: u64,
     in_callbacks: bool,
     reset_at: Option<&'static str>,
@@ -34,13 +34,13 @@ struct MockHost<'a> {
     display_queries: Cell<usize>,
     wait_result: DeadlineWake,
     wait_calls: Vec<(Instant, MsgWakeMode)>,
-    camera_state: Option<L1CameraState>,
+    camera_state: Option<GuiCameraState>,
     progress: Option<Progress>,
     camera_state_reads: Cell<usize>,
     last_live_hit_test: Cell<Option<bool>>,
     camera_suppress_calls: Vec<bool>,
-    l1_advance_input: Vec<bool>,
-    l1_draw_succeeds: bool,
+    advance_input: Vec<bool>,
+    staged_draw_succeeds: bool,
     world: usize,
     session: Option<usize>,
     paused_before: bool,
@@ -53,7 +53,6 @@ struct MockHost<'a> {
     trigger_autosave: bool,
     autosave_requested: bool,
     input_pass: Option<InputPass<'a>>,
-    replay: Replay,
     quiesce_inside_frame: bool,
     prepared: usize,
     finished_updates: usize,
@@ -79,7 +78,7 @@ impl<'a> MockHost<'a> {
             saves: Arc::default(),
             fail_seal: false,
             device_lost: false,
-            drawing_full: false,
+            drawing_queue_full: false,
             submitted: 0,
             in_callbacks: false,
             reset_at: None,
@@ -90,13 +89,13 @@ impl<'a> MockHost<'a> {
             display_queries: Cell::new(0),
             wait_result: DeadlineWake::Reached,
             wait_calls: Vec::new(),
-            camera_state: Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false }),
+            camera_state: Some(GuiCameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false }),
             progress: Some(Progress::default()),
             camera_state_reads: Cell::new(0),
             last_live_hit_test: Cell::new(None),
             camera_suppress_calls: Vec::new(),
-            l1_advance_input: Vec::new(),
-            l1_draw_succeeds: true,
+            advance_input: Vec::new(),
+            staged_draw_succeeds: true,
             world: 0x1000,
             session: Some(0x20),
             paused_before: false,
@@ -109,7 +108,6 @@ impl<'a> MockHost<'a> {
             trigger_autosave: false,
             autosave_requested: false,
             input_pass: None,
-            replay: Replay::Other,
             quiesce_inside_frame: false,
             prepared: 0,
             finished_updates: 0,
@@ -124,8 +122,8 @@ impl FrameHost for MockHost<'_> {
     fn submitted(&self) -> u64 {
         self.submitted
     }
-    fn drawing_full(&self) -> bool {
-        self.drawing_full
+    fn drawing_queue_full(&self) -> bool {
+        self.drawing_queue_full
     }
     fn now(&self) -> Instant {
         self.clock
@@ -164,27 +162,20 @@ impl FrameHost for MockHost<'_> {
     }
     fn seal(&mut self, idler: usize) -> Option<Self::Frame> {
         if self.reset_at == Some("seal") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
         }
         self.events.push("sealed");
         (!self.fail_seal && self.prepared == idler).then_some(idler)
     }
-    fn replay_finished(&mut self, replay: Replay) {
-        if replay == Replay::Invalidated {
-            self.staged_active = false;
-        }
+    fn retire_unstaged_frame(&mut self) {
+        self.staged_active = false;
+        self.events.push("retire_unstaged_frame");
+    }
+    fn reconcile_command_frame(&mut self) {
         if self.reset_at == Some("replace idler") {
             self.current_idler += 1;
         }
-        if self.reset_at == Some("replay") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
-        }
-        self.events.push(match replay {
-            Replay::SaveCleanup { .. } => "save_cleanup",
-            Replay::InterfaceChanged => "interface_changed",
-            Replay::Invalidated => "invalidated",
-            Replay::Other => "replay_finished",
-        });
+        self.events.push("reconcile_command_frame");
     }
     fn finish_uploads(&mut self, _: &Self::Frame) {
         self.events.push("finish_uploads");
@@ -210,7 +201,7 @@ impl FrameHost for MockHost<'_> {
             self.complete_commands();
         }
         if self.reset_at == Some("interact") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
         }
         self.progress
     }
@@ -224,15 +215,15 @@ impl FrameHost for MockHost<'_> {
     fn screenshot_active(&self) -> bool {
         self.screenshot_active
     }
-    fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+    fn wait_for_frame_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
         self.wait_calls.push((until, wake_mode));
-        self.events.push("wait_l1_deadline");
+        self.events.push("wait_frame_deadline");
         self.wait_result
     }
     fn wait_unavailable(&mut self) {
         self.events.push("wait_unavailable");
     }
-    fn read_l1_camera_state(&self, _: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
+    fn read_gui_camera_state(&self, _: usize, can_live_hit_test: bool) -> Option<GuiCameraState> {
         self.camera_state_reads.set(self.camera_state_reads.get() + 1);
         self.last_live_hit_test.set(Some(can_live_hit_test));
         self.camera_state
@@ -240,25 +231,27 @@ impl FrameHost for MockHost<'_> {
     fn reset_camera_dt(&mut self) {
         self.events.push("reset_camera_dt");
     }
-    fn run_camera_update_l1(&mut self, _: usize, suppress_events: bool) {
+    fn run_gui_camera_update(&mut self, _: usize, suppress_events: bool) {
         self.camera_suppress_calls.push(suppress_events);
-        self.events.push(if suppress_events { "camera_l1_suppressed" } else { "camera_l1" });
+        self.events.push(if suppress_events { "gui_camera_suppressed" } else { "gui_camera" });
     }
-    fn draw_l1_staged(&mut self, _: usize, _: Instant, advance_input: bool) -> bool {
-        if self.l1_draw_succeeds {
-            self.l1_advance_input.push(advance_input);
+    fn draw_staged_frame(&mut self, _: usize, _: Instant, advance_input: bool) -> bool {
+        if self.staged_draw_succeeds {
+            self.advance_input.push(advance_input);
             self.submitted += u64::from(!self.device_lost);
-            self.events.push("draw_l1");
+            self.events.push("draw_staged");
             true
         } else {
-            self.events.push("skip_l1_held");
+            self.events.push("skip_staged_draw");
             false
         }
     }
-    fn note_l1_skipped(&mut self) {}
-    fn replay_deferred(&mut self) -> Replay {
-        self.events.push("replay_deferred");
-        std::mem::replace(&mut self.replay, Replay::Other)
+    fn note_frame_skipped(&mut self) {}
+    fn drain_gui_queue(&mut self) {
+        self.events.push("drain_gui_queue");
+        if self.reset_at == Some("gui_queue") {
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
+        }
     }
     fn world_ptr(&self) -> usize {
         self.world
@@ -294,7 +287,7 @@ impl FrameHost for MockHost<'_> {
     }
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         assert_eq!(is_normal, 1);
-        self.events.push("orig_full");
+        self.events.push("run_native_frame");
         if !crate::drawing::panels::uses_ordered_inputs() && self.session.is_some_and(|session| self.turn.resume_session(session)) {
             self.events.push("skipped_session_update");
             assert!(!self.session.is_some_and(|session| self.turn.resume_session(session)));
@@ -312,11 +305,11 @@ impl FrameHost for MockHost<'_> {
             }
         }
         if self.quiesce_inside_frame {
-            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+            self.turn.quiesce(self, true, QuiesceMode::DrainSession);
             return;
         }
         if self.reset_at == Some("frame") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
             return;
         }
         if let Some(p) = self.paused_after {
@@ -334,16 +327,16 @@ impl FrameHost for MockHost<'_> {
     }
     fn run_session_update_sync(&mut self, _: Session) {
         if self.reset_at == Some("sync") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
         }
         self.events.push("session_update_sync");
     }
     fn prepare_autosave(&mut self) {
         if self.reset_at == Some("data") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
         }
         if self.reset_at == Some("load") {
-            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+            self.turn.quiesce(self, true, QuiesceMode::DrainSession);
         }
         self.events.push("prepare_autosave");
     }
@@ -353,40 +346,40 @@ impl FrameHost for MockHost<'_> {
             saves.fetch_add(1, Ordering::Relaxed);
         })
     }
-    fn complete_prepared_full_frame(&mut self) {
-        self.events.push("complete_prepared_full_frame");
+    fn complete_native_frame(&mut self) {
+        self.events.push("complete_native_frame");
 
         if self.in_callbacks {
-            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+            self.turn.quiesce(self, true, QuiesceMode::DrainSession);
         }
     }
     fn draw(&mut self, _: &Self::Frame, _: Instant) -> bool {
         if self.reset_at == Some("draw") {
-            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            self.turn.quiesce(self, true, QuiesceMode::SuspendDevice);
         }
         assert_eq!(self.executor.active_normal_lease_id(), None);
-        self.events.push("draw_staged_full");
+        self.events.push("draw_native_frame");
         self.submitted += u64::from(!self.device_lost);
         true
     }
 
-    fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
+    fn drain_world(&mut self, on_main: bool, cleanup: QuiesceMode) {
         match cleanup {
-            DeferredCleanup::Keep => {
+            QuiesceMode::SuspendDevice => {
                 self.executor.device_reset(on_main);
             }
-            DeferredCleanup::Discard => self.executor.shutdown(on_main),
+            QuiesceMode::Shutdown => self.executor.shutdown(on_main),
             _ => {
                 self.executor.reset_world(on_main);
             }
         }
     }
-    fn cleanup_after_quiesce(&mut self, _: bool, deferred: DeferredCleanup) {
+    fn cleanup_after_quiesce(&mut self, _: bool, mode: QuiesceMode) {
         self.prepared = 0;
-        self.events.push(match deferred {
-            DeferredCleanup::Keep => "cleanup_after_quiesce_keep",
-            DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler => "cleanup_after_quiesce",
-            DeferredCleanup::Discard => "cleanup_after_quiesce_discard",
+        self.events.push(match mode {
+            QuiesceMode::SuspendDevice => "suspend_device",
+            QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler => "cleanup_after_quiesce",
+            QuiesceMode::Shutdown => "shutdown",
         });
     }
 }
@@ -422,7 +415,7 @@ impl MockHost<'_> {
 fn a_normal_frame_hands_off_after_input_and_only_consumes_its_receipt_once() {
     scenario(|h| {
         h.step();
-        assert!(h.events.contains(&"draw_staged_full"));
+        assert!(h.events.contains(&"draw_native_frame"));
         h.complete_commands();
         h.queue_nonempty = false;
         h.step();
@@ -437,11 +430,11 @@ fn paused_input_and_replies_reach_separate_batches_without_resuming_time() {
     scenario(|h| {
         h.paused_before = true;
         h.step();
-        assert!(h.events.contains(&"draw_staged_full"));
+        assert!(h.events.contains(&"draw_native_frame"));
         assert!(h.turn.take_paced_frame());
         h.events.clear();
         h.step();
-        assert!(!h.events.contains(&"orig_full"));
+        assert!(!h.events.contains(&"run_native_frame"));
         h.complete_commands();
         h.step();
         assert!(h.events.contains(&"skipped_session_update"));
@@ -456,7 +449,7 @@ fn unavailable_or_missing_draw_waits_outside_presentation() {
         h.step();
         assert_eq!(h.events, ["wait_unavailable"]);
         drop(access);
-        h.drawing_full = true;
+        h.drawing_queue_full = true;
         h.step();
         assert!(h.events.ends_with(&["finish_uploads", "wait_unavailable"]));
         h.complete_commands();
@@ -495,14 +488,14 @@ fn capped_frames_keep_the_existing_deadline_after_handoff() {
         h.step();
         assert_eq!(h.submitted, 1);
         assert!(h.turn.take_paced_frame());
-        assert!(h.events.ends_with(&["finish_uploads", "wait_l1_deadline"]));
+        assert!(h.events.ends_with(&["finish_uploads", "wait_frame_deadline"]));
         assert_eq!(h.wait_calls, [(h.turn.resource_deadline(), MsgWakeMode::AllInput)]);
         assert!(h.wait_calls[0].0 > h.clock);
         h.queue_nonempty = true;
         h.events.clear();
         h.step();
         assert!(h.executor.busy());
-        assert!(h.events.ends_with(&["finish_uploads", "wait_l1_deadline"]));
+        assert!(h.events.ends_with(&["finish_uploads", "wait_frame_deadline"]));
         assert!(h.turn.take_paced_frame());
         assert_eq!(h.wait_calls[0], h.wait_calls[1]);
         h.complete_commands();
@@ -516,12 +509,12 @@ fn display_waits_once_when_simulation_finishes_during_input_or_a_message_interru
         h.events.clear();
         h.wait_result = DeadlineWake::MessageArrived;
         h.step();
-        assert!(h.events.ends_with(&["wait_l1_deadline"]));
+        assert!(h.events.ends_with(&["wait_frame_deadline"]));
         assert!(!h.events.contains(&"wait_unavailable"));
         h.events.clear();
         h.reset_at = Some("complete");
         h.step();
-        assert!(h.events.ends_with(&["wait_l1_deadline"]));
+        assert!(h.events.ends_with(&["wait_frame_deadline"]));
         assert!(!h.events.contains(&"wait_unavailable"));
     });
 }
@@ -531,7 +524,7 @@ fn device_reset_during_a_live_frame_finishes_the_native_update_once() {
     scenario(|h| {
         h.reset_at = Some("frame");
         h.step();
-        assert!(h.events.contains(&"cleanup_after_quiesce_keep"));
+        assert!(h.events.contains(&"suspend_device"));
         assert_eq!(h.finished_updates, 1);
         assert!(!h.events.contains(&"sealed"));
         assert_eq!(h.executor.active_normal_lease_id(), None);
@@ -592,7 +585,7 @@ fn ordered_display_finishes_before_pacing_even_without_a_draw() {
         h.step();
         h.events.clear();
         h.ordered_input = true;
-        h.drawing_full = true;
+        h.drawing_queue_full = true;
         h.progress = Some(Progress { remaining: Remaining::Camera, ..Default::default() });
         let state = h.camera_state.as_mut().unwrap();
         state.has_wheel = true;
@@ -601,13 +594,13 @@ fn ordered_display_finishes_before_pacing_even_without_a_draw() {
         state.has_arrow = true;
         h.step();
         assert!(!h.turn.reserved_for_native.get());
-        assert!(h.events.windows(3).any(|w| w == ["interact", "camera_l1_suppressed", "finish_input"]));
+        assert!(h.events.windows(3).any(|w| w == ["interact", "gui_camera_suppressed", "finish_input"]));
         let state = h.camera_state.as_mut().unwrap();
         state.gui_blocks_wheel = false;
         state.edit_box_focused = false;
         h.progress = Some(Progress { remaining: Remaining::Camera, ..Default::default() });
         h.step();
-        assert!(h.events.windows(3).any(|w| w == ["interact", "camera_l1", "finish_input"]));
+        assert!(h.events.windows(3).any(|w| w == ["interact", "gui_camera", "finish_input"]));
         h.camera_state.as_mut().unwrap().camera_blocked = true;
         h.step();
         assert!(!h.turn.reserved_for_native.get());
@@ -623,7 +616,7 @@ fn display_reserves_the_native_suffix_and_paces_missed_draws() {
         h.step();
         h.events.clear();
         h.progress = Some(Progress { remaining: Remaining::World, ..Default::default() });
-        h.drawing_full = true;
+        h.drawing_queue_full = true;
         h.step();
         assert_eq!(h.camera_suppress_calls, [true]);
         h.step();
@@ -637,14 +630,29 @@ fn display_reserves_the_native_suffix_and_paces_missed_draws() {
 }
 
 #[test]
+fn device_reset_during_gui_drain_stops_native_dispatch() {
+    scenario(|h| {
+        h.queue_before_frame = true;
+        h.reset_at = Some("gui_queue");
+        h.step();
+        assert!(h.events.starts_with(&["drain_gui_queue", "suspend_device"]));
+        assert!(!h.events.contains(&"run_native_frame"));
+        assert!(!h.events.contains(&"reconcile_command_frame"));
+        assert!(!h.executor.busy());
+        assert_eq!(h.executor.active_normal_lease_id(), None);
+    });
+}
+
+#[test]
 fn replacing_the_idler_during_handoff_releases_normal_ownership() {
     scenario(|h| {
         h.queue_before_frame = true;
         h.reset_at = Some("replace idler");
         h.step();
+        assert!(h.events.starts_with(&["drain_gui_queue", "reconcile_command_frame"]));
         assert!(!h.executor.busy());
         assert_eq!(h.executor.active_normal_lease_id(), None);
-        assert!(!h.events.contains(&"orig_full"));
+        assert!(!h.events.contains(&"run_native_frame"));
     });
 }
 
@@ -734,8 +742,8 @@ fn idle_display_polls_and_draws_without_a_world_lease() {
             assert_eq!(h.polls, 2);
             assert_eq!(h.submitted, 2);
             assert!(h.events.contains(&"interact"));
-            assert!(h.events.contains(&"draw_l1"));
-            assert!(!h.events.contains(&"orig_full"));
+            assert!(h.events.contains(&"draw_staged"));
+            assert!(!h.events.contains(&"run_native_frame"));
             assert_eq!(h.finished_updates, 0);
         });
     }
@@ -899,25 +907,25 @@ fn unstaged_paused_frame_hands_off_posted_session_commands_before_requesting_sce
 }
 
 #[test]
-fn l1_display_frames_pause_remote_input_playback_only_while_native_dispatch_is_pending() {
+fn display_frames_pause_remote_input_playback_only_while_native_dispatch_is_pending() {
     ordered_scenario(|h, _| {
         let world = h.executor;
         world.set_next_unpaused_day_due(Some(Instant::now()));
         let running = world.receive_simulation().expect("simulation day running");
         h.needs_normal = false;
 
-        // Ordinary L1 turns (including local scrollbar drags) advance remote input playback.
+        // Ordinary GUI turns (including local scrollbar drags) advance remote input playback.
         h.progress = Some(Progress { drag: Drag::Scrollbar, remaining: Remaining::Empty, ..Default::default() });
         h.step();
-        assert_eq!(h.l1_advance_input, [true]);
+        assert_eq!(h.advance_input, [true]);
 
-        // Deferring an unhandled click edge to native pauses L1 remote input playback
-        // across subsequent L1 turns until the simulation task completes and a normal frame runs.
+        // Deferring an unhandled click edge to native pauses GUI remote input playback
+        // across subsequent GUI turns until the simulation task completes and a normal frame runs.
         h.progress = Some(Progress { remaining: Remaining::World, ..Default::default() });
         h.step();
         h.progress = Some(Progress::default());
         h.step();
-        assert_eq!(h.l1_advance_input, [true, false, false]);
+        assert_eq!(h.advance_input, [true, false, false]);
         assert!(h.turn.reserved_for_native.get());
 
         world.complete_simulation(running.token, crate::drawing::publication::SimulationCompletion { ran_session: true, ..Default::default() });
@@ -926,9 +934,9 @@ fn l1_display_frames_pause_remote_input_playback_only_while_native_dispatch_is_p
         assert!(!h.turn.reserved_for_native.get());
         assert_eq!(h.finished_updates, 1);
 
-        // Next L1 turn resumes remote input playback immediately.
+        // Next GUI turn resumes remote input playback immediately.
         h.step();
-        assert_eq!(h.l1_advance_input, [true, false, false, true]);
+        assert_eq!(h.advance_input, [true, false, false, true]);
     });
 }
 
@@ -951,7 +959,7 @@ fn unified_frames_wait_for_bootstrap_and_recapture_and_keep_displaying_after_sav
         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(first.build), ..Default::default() });
         h.staged_active = true;
         h.step();
-        assert!(h.events.contains(&"draw_l1"));
+        assert!(h.events.contains(&"draw_staged"));
         h.autosave_requested = true;
         let safe = world.receive_simulation().unwrap();
         assert!(matches!(safe.work, SimulationWork::SimSafePoint));
@@ -977,7 +985,7 @@ fn unified_frames_wait_for_bootstrap_and_recapture_and_keep_displaying_after_sav
         h.step();
         assert_eq!(h.sync_count, 6);
         assert_eq!(h.finished_updates, 0);
-        assert!(!h.events.contains(&"orig_full"));
+        assert!(!h.events.contains(&"run_native_frame"));
         assert_eq!(h.saves.load(Ordering::Relaxed), 1);
     });
 }
@@ -994,7 +1002,7 @@ fn leaving_debug_main_save_and_multiplayer_use_the_native_frame() {
             h.queue_nonempty = false;
             h.step();
             assert_eq!(h.sync_count, 0);
-            assert!(h.events.contains(&"orig_full"));
+            assert!(h.events.contains(&"run_native_frame"));
         });
     }
 }

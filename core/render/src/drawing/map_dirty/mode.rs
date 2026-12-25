@@ -20,9 +20,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x822062, "83 f8 41 77 60", "Branch on map mode range for label level"),
         Point::keep(0x8220cc, "48 8b 86 30 03 00 00", "The application for the map name level").uses(&[idler::APPLICATION]),
         Point::keep(0x8220d3, "48 8b 88 60 03 00 00 45 33 c0 e8 fe 7a 88 00", "Make the names for the new map mode").uses(&[Application::MAP]),
-        Point::mid_hook(0x8220f4, "83 fd 25 0f 85 e9 00 00 00", "Skip timeline HUD window updates during simulation map preparation", &TIMELINE_WINDOWS),
-        Point::keep(0x8220fd, "48 8b 86 d8 12 00 00", "Hide HUD windows when entering timeline mode"),
-        Point::keep(0x8221e6, "83 fb 25 0f 85 e1 00 00 00", "Restore HUD windows when leaving timeline mode"),
+        Point::mid_hook(0x8220f4, "83 fd 25 0f 85 e9 00 00 00", "Skip timeline window updates during simulation map preparation", &TIMELINE_WINDOWS),
+        Point::keep(0x8220fd, "48 8b 86 d8 12 00 00", "Hide interface windows when entering timeline mode"),
+        Point::keep(0x8221e6, "83 fb 25 0f 85 e1 00 00 00", "Restore interface windows when leaving timeline mode"),
         Point::mid_hook(0x8222d0, "83 7e 30 00 75 06", "Skip terrain layer state mutation when adopting map mode on the GUI thread", &TERRAIN_TRANSITION)
             .uses(&[InGameIdler::PREVIOUS_MODE]),
         Point::keep(0x8222d6, "85 ed 75 06 eb 24 85 ed 75 20", "Update terrain mode flag on map transition"),

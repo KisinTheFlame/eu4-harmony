@@ -1,6 +1,6 @@
-//! Freeze the ordered spatial trees and marker attachments while the main
-//! thread owns the world. Each draw selects its own three views and detail
-//! levels, using the original geometry, textures and animation resources.
+//! Bind geometry, textures and animations to the reconciled scene. Each
+//! draw selects its views and detail levels. A publication's mesh stamp
+//! identifies the objects that can be released after reconciliation.
 mod markers;
 pub(super) use markers::{CAPITAL_HEIGHT, DETAIL_RANGE};
 pub(super) use rings::LOOKUP as MESH_TYPE;
@@ -21,13 +21,21 @@ use super::{
     particles,
     prepare::{MESH_DRAW_ITEM_MESH, MESH_DRAW_ITEM_SIZE, MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, MESH_VIEW_COUNT},
 };
-use eu4_harmony_core_base::Result;
+use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::points::{Function, Point};
 use projection::Projected;
 use records::*;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(super) fn guarded_rvas() -> &'static [u32] {
+    &[MESH_LET_GO as u32]
+}
+
+pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
+    &[(0x15407ea, 0x15407f2), (0x1540d94, 0x1540d9b), (0x1541154, 0x154115b), (0x1327dbd, 0x1327dc7)]
+}
 
 pub(super) const MANAGER: usize = 0x2349518;
 const SHADOW: usize = 0x2358960;
@@ -42,6 +50,13 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(markers::points());
     points.extend(rings::points());
     points.extend([
+        Point::replace(
+            MESH_LET_GO,
+            "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18",
+            "a mesh object's destructor",
+            mesh_let_go as MeshLetGo,
+            &ORIGINAL_MESH_LET_GO,
+        ),
         #[cfg(feature = "dev")]
         Point::keep(0x10a7c52, "48 8b 4e 20 48 8d 41 30", "camera for comparing native mesh submissions").uses(&[validation::CAMERA]),
         Point::keep(0x15407b8, "80 bd 98 02 00 00 00 4c 8d 0c 76", "select the current map view and pass"),
@@ -198,7 +213,7 @@ impl Snapshot {
 struct Lists {
     bases: [usize; 3],
     #[cfg(feature = "dev")]
-    is_l1: bool,
+    is_display: bool,
 }
 thread_local! {
     static ACTIVE: Cell<Option<Lists>> = const { Cell::new(None) };
@@ -208,7 +223,7 @@ pub(super) fn activate(
     m: &Memory,
     idler: usize,
     frame: &Snapshot,
-    is_l1: bool,
+    is_display: bool,
     selected: &[super::publication::MapUnitId],
     units: &[super::publication::PublishedMapUnit],
 ) -> Result<impl Drop> {
@@ -224,19 +239,19 @@ pub(super) fn activate(
     };
     let views = projection::views(m, m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::CAMERA)?)?;
     projected.select(&bound, &views, &rings::selected(selected, units))?;
-    if is_l1 || super::panels::uses_ordered_inputs() {
+    if is_display || super::panels::uses_ordered_inputs() {
         animations::advance_visible(
             m,
             bound.objects.iter().zip(&projected.visible).filter_map(|(object, &visible)| (object.animation != 0).then_some((object.animation, visible))),
         )?;
     }
-    let particles = bound.particles.project(m, idler, &projected.roots, is_l1)?;
+    let particles = bound.particles.project(m, idler, &projected.roots, is_display)?;
     #[cfg(feature = "dev")]
     super::camera_test::meshes(projected.units, projected.models);
     let lists = Lists {
         bases: std::array::from_fn(|i| projected.headers[i].as_ptr() as usize),
         #[cfg(feature = "dev")]
-        is_l1,
+        is_display,
     };
     struct Restore<P> {
         _particles: P,
@@ -297,5 +312,103 @@ mid_hook! {
             _ => eu4_harmony_core_native::hooked_memory().at(SHADOW),
         };
         Exit::Next
+    }
+}
+
+// Stop admitting new batches at the threshold. A running batch must always
+// be able to record every destructor.
+const MAX_DEFERRED_MESHES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MeshStamp(u64);
+
+struct RetiredMesh {
+    stamp: MeshStamp,
+    mesh: usize,
+    free: u32,
+}
+
+#[derive(Default)]
+struct Retirements {
+    latest: MeshStamp,
+    pending: Vec<RetiredMesh>,
+}
+
+impl Retirements {
+    fn push(&mut self, mesh: usize, free: u32) {
+        self.latest.0 += 1;
+        self.pending.push(RetiredMesh { stamp: self.latest, mesh, free });
+    }
+
+    fn take_through(&mut self, through: MeshStamp) -> Vec<RetiredMesh> {
+        let end = self.pending.partition_point(|item| item.stamp <= through);
+        if end == 0 {
+            return Vec::new();
+        }
+        let newer = self.pending.split_off(end);
+        std::mem::replace(&mut self.pending, newer)
+    }
+
+    fn pressured(&self) -> bool {
+        self.pending.len() >= MAX_DEFERRED_MESHES
+    }
+}
+
+static RETIREMENTS: Mutex<Retirements> = Mutex::new(Retirements { latest: MeshStamp(0), pending: Vec::new() });
+
+fn retirements() -> MutexGuard<'static, Retirements> {
+    RETIREMENTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn mesh_backpressure() -> bool {
+    retirements().pressured()
+}
+
+pub(super) fn mesh_stamp() -> MeshStamp {
+    retirements().latest
+}
+
+// A scalar deleting destructor removes the object from its mesh and frees
+// its allocation. A marker can still reference it until scene reconciliation.
+const MESH_LET_GO: usize = 0x153e560;
+type MeshLetGo = unsafe extern "C" fn(usize, u32) -> usize;
+static ORIGINAL_MESH_LET_GO: Function<MeshLetGo> = Function::new();
+#[called_by_game]
+unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
+    if free & 1 != 0 && super::on_sim_work() {
+        retirements().push(mesh, free);
+        return mesh;
+    }
+
+    retire(mesh);
+    unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) }
+}
+
+fn release_through(through: MeshStamp) {
+    // Destructors can reenter the game. Detach the prefix before calling them.
+    let freed = retirements().take_through(through);
+    for item in freed {
+        retire(item.mesh);
+        unsafe { ORIGINAL_MESH_LET_GO.get()(item.mesh, item.free) };
+    }
+}
+
+pub(super) fn free_meshes(_m: &Memory) {
+    release_through(MeshStamp(u64::MAX));
+}
+
+pub(super) fn needs_mesh_release(through: MeshStamp) -> bool {
+    retirements().pending.first().is_some_and(|item| item.stamp <= through)
+}
+
+pub(super) fn release_reconciled(_m: &Memory, through: MeshStamp) {
+    if needs_mesh_release(through) {
+        // The old marker lists are gone. Finish any recorded draws using
+        // their resources before running destructors without the queue lock.
+        if !crate::present::drain() {
+            return;
+        }
+        release_through(through);
+        super::WORLD_EXECUTOR.capacity_released();
     }
 }

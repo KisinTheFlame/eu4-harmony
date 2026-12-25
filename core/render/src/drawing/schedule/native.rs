@@ -43,7 +43,7 @@ impl FrameHost for LiveHost<'_> {
     fn submitted(&self) -> u64 {
         crate::present::submitted()
     }
-    fn drawing_full(&self) -> bool {
+    fn drawing_queue_full(&self) -> bool {
         stream::full()
     }
     fn now(&self) -> Instant {
@@ -119,7 +119,6 @@ impl FrameHost for LiveHost<'_> {
             && !self.main_draws()
             && !MAIN_SAVE.load(Ordering::Acquire)
             && !HOOKS.get().is_some_and(|h| (h.needs_main_safe_point)())
-            && !deferred::has_pending()
     }
 
     #[cfg(feature = "dev")]
@@ -206,8 +205,8 @@ impl FrameHost for LiveHost<'_> {
         crate::screenshot::is_active()
     }
 
-    fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
-        wait_for_l1_deadline(until, wake_mode)
+    fn wait_for_frame_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+        wait_for_frame_deadline(until, wake_mode)
     }
 
     fn wait_unavailable(&mut self) {
@@ -217,10 +216,10 @@ impl FrameHost for LiveHost<'_> {
         unsafe { MsgWaitForMultipleObjectsEx(u32::from(event != 0), handles.as_ptr(), 8, QS_ALLINPUT, 0) };
     }
 
-    fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
-        let read = || -> eu4_harmony_core_base::Result<L1CameraState> {
+    fn read_gui_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<GuiCameraState> {
+        let read = || -> eu4_harmony_core_base::Result<GuiCameraState> {
             if !interaction::desktop_camera(self.m, idler)? {
-                return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
+                return Ok(GuiCameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
             }
             let events_addr = idler + InGameIdler::EVENTS;
             let has_wheel = event_list_has_wheel(self.m, events_addr);
@@ -234,7 +233,7 @@ impl FrameHost for LiveHost<'_> {
             } else {
                 staged::with_panels(self.m, idler, || Ok(gui_blocks_wheel(self.m) || gui_blocks_wheel_at_live_cursor(self.m)))?
             };
-            Ok(L1CameraState {
+            Ok(GuiCameraState {
                 camera_blocked: false,
                 gui_blocks_wheel: blocks_wheel,
                 edit_box_focused: gui_edit_box_focused(self.m),
@@ -245,7 +244,7 @@ impl FrameHost for LiveHost<'_> {
         match read() {
             Ok(state) => Some(state),
             Err(e) => {
-                log!("drawing: L1 camera update failed: {e}");
+                log!("drawing: GUI camera update failed: {e}");
                 None
             }
         }
@@ -255,11 +254,11 @@ impl FrameHost for LiveHost<'_> {
         staged::reset_camera_dt();
     }
 
-    fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool) {
+    fn run_gui_camera_update(&mut self, idler: usize, suppress_events: bool) {
         camera_sync::sync_from_main(self.m, idler);
         let update = || -> eu4_harmony_core_base::Result<()> {
             let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + InGameIdler::EVENTS };
-            let dt = staged::take_camera_l1_dt(Instant::now());
+            let dt = staged::take_camera_dt(Instant::now());
             let camera = self.m.ptr(idler + InGameIdler::CAMERA)?;
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
@@ -272,12 +271,12 @@ impl FrameHost for LiveHost<'_> {
             Ok(())
         };
         if let Err(e) = update() {
-            log!("drawing: L1 camera update failed: {e}");
+            log!("drawing: GUI camera update failed: {e}");
         }
         camera_sync::sync_from_main(self.m, idler);
     }
 
-    fn draw_l1_staged(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool {
+    fn draw_staged_frame(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool {
         camera_sync::sync_from_main(self.m, current);
         let length = MAIN_LOOP.with(|s| {
             let mut s = s.borrow_mut();
@@ -324,15 +323,15 @@ impl FrameHost for LiveHost<'_> {
         }
         #[cfg(feature = "dev")]
         staged::note_displayed(&frame);
-        STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
+        STATS.gui_drawn.fetch_add(1, Ordering::Relaxed);
         true
     }
 
-    fn note_l1_skipped(&mut self) {
-        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
+    fn note_frame_skipped(&mut self) {
+        STATS.frames_skipped.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn replay_deferred(&mut self) -> deferred::Replay {
+    fn drain_gui_queue(&mut self) {
         // The worker may have finished between SDL delivery and polling.
         // In that case the suffix never went through local_input.
         if panels::has_projection() || staged::is_active() {
@@ -345,33 +344,22 @@ impl FrameHost for LiveHost<'_> {
             }
         }
         if TURN.with(Scheduler::cancelled) {
-            return deferred::Replay::Other;
+            return;
         }
         restore_panel_lists(self.m);
         if TURN.with(Scheduler::cancelled) {
-            return deferred::Replay::Other;
+            return;
         }
-        let replay = minimap::prepare(|| {
-            glyphs::prepare(|| {
-                if panels::uses_ordered_inputs() && gui_queue::needs_gui_pass() {
-                    let idler = self.current_idler();
+        if panels::uses_ordered_inputs() && gui_queue::needs_gui_pass() {
+            let idler = self.current_idler();
+            minimap::prepare(|| {
+                glyphs::prepare(|| {
+                    // Entering the outer GUI pass drains the queue under its publication.
                     let _pass = panels::GuiPassGuard::frame(self.m, idler);
-                    if TURN.with(Scheduler::cancelled) {
-                        return deferred::Replay::Invalidated;
-                    }
-                }
-                let replay = deferred::done(self.m);
-                if TURN.with(Scheduler::cancelled) {
-                    return deferred::Replay::Invalidated;
-                }
-                if replay == deferred::Replay::Other && panels::navigation_changed() {
-                    return deferred::Replay::InterfaceChanged;
-                }
-                replay
-            })
-        });
+                })
+            });
+        }
         staged::bump_gui_reuse_epoch();
-        replay
     }
 
     fn world_ptr(&self) -> usize {
@@ -423,8 +411,8 @@ impl FrameHost for LiveHost<'_> {
             if TURN.with(Scheduler::cancelled) {
                 return;
             }
-            let capture_for_l1 = TURN.with(Scheduler::should_stage_draw);
-            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
+            let capture_for_display = TURN.with(Scheduler::should_stage_draw);
+            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_display);
             minimap::prepare(|| {
                 probes::thread_boundary(Boundary::MainNativeIngameFrame);
                 unsafe { orig(idler, is_normal) }
@@ -446,13 +434,18 @@ impl FrameHost for LiveHost<'_> {
     fn take_autosave(&mut self) -> Autosave {
         self.autosave.take().unwrap_or_else(|| Box::new(native_autosave))
     }
-    fn complete_prepared_full_frame(&mut self) {
+    fn complete_native_frame(&mut self) {
         crate::present::complete_prepared_full_frame();
     }
 
-    fn replay_finished(&mut self, replay: deferred::Replay) {
-        staged::replay_finished(self.m, replay);
+    fn retire_unstaged_frame(&mut self) {
+        staged::retire_unstaged_frame(self.m);
     }
+
+    fn reconcile_command_frame(&mut self) {
+        staged::reconcile_command_frame(self.m, panels::navigation_changed());
+    }
+
     fn seal(&mut self, idler: usize) -> Option<Self::Frame> {
         staged::seal(self.m, idler)
     }
@@ -469,18 +462,18 @@ impl FrameHost for LiveHost<'_> {
         if !run_prepared_draw(self.m, frame, length, false) {
             return false;
         }
-        STATS.full_drawn.fetch_add(1, Ordering::Relaxed);
+        STATS.native_drawn.fetch_add(1, Ordering::Relaxed);
         true
     }
 
-    fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
+    fn drain_world(&mut self, on_main: bool, cleanup: QuiesceMode) {
         // Stop producers before the final drain. The transition revokes
         // the context, so only the outgoing idler may receive this batch.
-        let hold = (on_main && matches!(cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) && panels::uses_ordered_inputs())
+        let hold = (on_main && matches!(cleanup, QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler) && panels::uses_ordered_inputs())
             .then(|| WORLD_EXECUTOR.suspend_dispatch());
         if hold.is_some() && gui_queue::needs_gui_pass() {
             let idler = self.current_idler();
-            if cleanup == DeferredCleanup::ReplaceIdler {
+            if cleanup == QuiesceMode::ReplaceIdler {
                 gui_queue::replace_idler(idler, 0);
             }
             if idler == panels::gui_idler_addr() {
@@ -488,8 +481,9 @@ impl FrameHost for LiveHost<'_> {
             }
         }
         sim_loop::transition(on_main, cleanup);
-        if cleanup != DeferredCleanup::Keep {
+        if cleanup != QuiesceMode::SuspendDevice {
             gui_queue::clear();
+            map_dirty::clear();
         }
         // No further world writes can enter the old stream. Complete
         // its draws before retiring any native or device resources.
@@ -498,19 +492,19 @@ impl FrameHost for LiveHost<'_> {
         }
     }
 
-    fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: schedule::DeferredCleanup) {
+    fn cleanup_after_quiesce(&mut self, on_main: bool, mode: QuiesceMode) {
         if on_main {
-            if deferred_cleanup != DeferredCleanup::Keep {
+            if mode != QuiesceMode::SuspendDevice {
                 actions::reset();
             }
             gui::release_projection(self.m);
         }
-        if on_main && matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
+        if on_main && matches!(mode, QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler) {
             snapshot::drain(self.m);
         } else {
             snapshot::release_resources();
         }
-        if deferred_cleanup != DeferredCleanup::Keep {
+        if mode != QuiesceMode::SuspendDevice {
             if let Err(e) = minimap::release_sim_stub(self.m) {
                 log_once!("drawing: minimap cleanup failed: {e}");
             }
@@ -520,20 +514,11 @@ impl FrameHost for LiveHost<'_> {
         if !on_main {
             return;
         }
-        match deferred_cleanup {
-            schedule::DeferredCleanup::Keep => {}
-            DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler => {
-                // Replaying a final popup can bind new controls in the
-                // outgoing world. They must not survive address reuse.
-                deferred::drain_and_free_meshes(self.m, actions::reset);
-            }
-            schedule::DeferredCleanup::Discard => {
-                deferred::discard_and_free_meshes(self.m);
-            }
+        if mode != QuiesceMode::SuspendDevice {
+            meshes::free_meshes(self.m);
         }
-        // Replaying deferred callbacks and draining layer snapshots can
-        // enqueue final uploads. Keep those in this world too.
-        if matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
+        // Keep final uploads from the outgoing layers in this session.
+        if matches!(mode, QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler) {
             crate::present::drain();
         }
     }

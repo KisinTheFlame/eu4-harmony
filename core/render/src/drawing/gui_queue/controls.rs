@@ -1,9 +1,10 @@
 //! Keep event content through GUI rebuilds. The game still creates, lays out,
 //! names and binds the controls. Only the in-game idler can resolve sprites.
 use super::{
-    deferred::DeferredEventScope,
     evaluate::{self, EvaluatedEvent, EvaluatedOption},
-    game_string, hooked_memory, panels, GameFunction, Memory, Point, Result, WORLD,
+    game_string, hooked_memory, panels,
+    pinned::PinnedEventScope,
+    GameFunction, Memory, Point, Result, WORLD,
 };
 use crate::drawing::{
     actions::OPTION_INDEX,
@@ -34,7 +35,7 @@ struct Controls {
     root: PublicationRoot,
     gui: HostWindowId,
     serial: u64,
-    scope: Option<Arc<Mutex<DeferredEventScope>>>,
+    scope: Option<Arc<Mutex<PinnedEventScope>>>,
     destinations: BTreeMap<DisplayedObjectId, Option<u32>>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
 }
@@ -305,7 +306,7 @@ mid_hook! {
 
 // The native constructor has finished copying the scope. Only the simulation
 // thread reads it from now on. A capture may outlive retirement of the host.
-pub(super) fn retain_scope(at: usize, scope: DeferredEventScope) {
+pub(super) fn retain_scope(at: usize, scope: PinnedEventScope) {
     let scope = Arc::new(Mutex::new(scope));
     edit(at, |c| {
         if c.data.has_window_goto || c.data.options.iter().any(|o| o.has_goto) {
@@ -463,7 +464,7 @@ mod tests {
         .unwrap();
         bind_option(at, 9, option.addr(), &data.options[0]);
         // No game code owns the test scope.
-        retain_scope(at, unsafe { DeferredEventScope::new_pinned(|_| {}, |_| {}) });
+        retain_scope(at, unsafe { PinnedEventScope::new_pinned(|_| {}, |_| {}) });
         let scope = edit(at, |c| Arc::downgrade(c.scope.as_ref().unwrap())).unwrap();
         assert_eq!(destination(first, option), Some(initial.clone()));
         assert_eq!(destination(first, window_hit), Some(initial));

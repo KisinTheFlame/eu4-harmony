@@ -198,7 +198,7 @@ impl PublicationRing {
         None
     }
 
-    pub(in crate::drawing) fn covers_retirements(&self, context: &WorldContext, through: crate::drawing::deferred::MeshStamp) -> bool {
+    pub(in crate::drawing) fn covers_retirements(&self, context: &WorldContext, through: crate::drawing::meshes::MeshStamp) -> bool {
         self.slots.iter().any(|slot| {
             matches!(slot,
             PhysicalSlot::Published { data, revoked: false, .. }
@@ -395,7 +395,7 @@ impl PublicationRing {
 
         // Seal the simulation batch before another dispatch can retire
         // meshes. A coalesced publication covers every preceding retirement.
-        checked_out.buffer.mesh_stamp = crate::drawing::deferred::mesh_stamp();
+        checked_out.buffer.mesh_stamp = crate::drawing::meshes::mesh_stamp();
         let data = Arc::new(*checked_out.buffer);
         let pin = RootPin::new(pinned_hovers);
         self.slots[idx] = PhysicalSlot::Published { epoch: self.epoch, data: data.clone(), leases: 0, in_use: false, pickup: true, revoked: false, pin };

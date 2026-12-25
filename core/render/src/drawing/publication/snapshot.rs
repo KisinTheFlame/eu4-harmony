@@ -332,7 +332,7 @@ pub struct Publication {
     pub(in crate::drawing) layers: Option<crate::drawing::snapshot::PublishedLayers>,
     root: PublicationRoot,
     sequence: PublicationSeq,
-    pub(in crate::drawing) mesh_stamp: crate::drawing::deferred::MeshStamp,
+    pub(in crate::drawing) mesh_stamp: crate::drawing::meshes::MeshStamp,
     time: PublishedTime,
     player: PublishedPlayerState,
     pub(crate) alerts: Option<PublishedAlerts>,

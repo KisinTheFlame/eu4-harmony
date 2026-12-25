@@ -36,7 +36,7 @@ impl Eq for PublishedLayers {}
 pub(super) struct MapLayersSnapshot {
     idler: usize,
     device: Option<super::publication::DeviceGeneration>,
-    pub(super) mode: super::deferred::PanelMode,
+    pub(super) mode: super::map_dirty::PanelMode,
     weather_fade_gen: u64,
     pub(super) borders: borders::Snapshot,
     pub(super) map: map::Inputs,
@@ -80,7 +80,7 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
             return Err("no map for simulation capture".into());
         }
         super::sim_loop::with_scoped_native_selection(m, idler, || {
-            super::deferred::produce_map(m);
+            super::map_dirty::produce_map(m);
             if super::FORCE_MAP_NAMES_REBUILD.swap(false, Ordering::AcqRel) {
                 if let Err(e) = GraphicalMap::REBUILD_NAMES.call(m, [map]) {
                     super::FORCE_MAP_NAMES_REBUILD.store(true, Ordering::Release);
@@ -93,7 +93,7 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
         let data = Arc::get_mut(&mut layers).unwrap();
         data.capture(m, idler)?;
         data.device = Some(super::WORLD_EXECUTOR.device_generation());
-        data.mode = super::deferred::PanelMode::read(m, idler)?;
+        data.mode = super::map_dirty::PanelMode::read(m, idler)?;
         Ok(PublishedLayers(layers))
     })
 }
