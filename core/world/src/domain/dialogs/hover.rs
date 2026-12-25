@@ -20,10 +20,18 @@ const REBEL_DISPLAY: usize = eu4_harmony_core_native::objects::RebelFaction::DIS
 const CONTACTS: usize = 0x38;
 const CONTACT_COUNT: usize = 0x14;
 const PORT_SEA_ZONE: usize = 0x28;
+const COUNTRY_CORES: usize = 0x1378;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = topbar::points();
     points.extend([
+        Point::keep(0xb81d8b, "33 d2 e8 2e 8f 29 00", "default shield marks only the country"),
+        Point::keep(0x13626e2, "b2 01 49 8b 0f e8 d4 85 ab ff", "core and claim shields include cores"),
+        Point::keep(0xe1ad02, "83 bb 44 13 00 00 00 75 06 80 7b 26 07 75 40", "country ownership and tag kind for highlights")
+            .uses(const { &[Country::OWNED_COUNT, Country::TAG + 6, 7] }),
+        Point::keep(0xe1ad56, "48 8b 83 78 13 00 00", "country core list for shield highlights").uses(&[COUNTRY_CORES]),
+        Point::keep(0xe1ad7a, "4c 63 08", "core province number at the start of a node"),
+        Point::keep(0xe1adb8, "48 8b 40 10", "next core province").uses(&[eu4_harmony_core_native::objects::list::NEXT]),
         Point::keep(UNIT_STACK_TOOLTIP, "48 8b c4 48 89 58 18 48 89 50 10 48 89 48 08 55", "Map unit stack tooltip"),
         Point::keep(REBEL_NAME, "40 53 48 83 ec 50 48 8b da 33 c0 89 44 24 20 48", "Rebel type name tooltip"),
         Point::keep(FORT_ZONE_TOOLTIP, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Province fort and zone of control tooltip"),
@@ -66,6 +74,28 @@ pub enum Hover {
     Map { target: MapTarget, mode: i32, selected: Option<MapUnitId> },
     Shield { index: i32 },
     Control { name: GameText, def_main: GameText, def_delayed: GameText },
+}
+
+impl Hover {
+    /// The simulation owns the core chain. Only province numbers cross into the GUI.
+    pub fn country_cores(m: &Memory, country: Country, ids: &mut Vec<ProvinceId>) -> GResult<()> {
+        use eu4_harmony_core_native::objects::list;
+        let mut node = m.ptr(country.addr() + COUNTRY_CORES)?;
+        ids.clear();
+        for _ in 0..crate::MAX_PROVINCES {
+            if node == 0 {
+                return Ok(());
+            }
+            if let Some(id) = ProvinceId::new(m.u32(node)?) {
+                ids.push(id);
+            }
+            node = m.ptr(node + list::NEXT)?;
+        }
+        if node != 0 {
+            return Err("invalid country core list".to_string().into());
+        }
+        Ok(())
+    }
 }
 
 fn trim_tooltip_bytes(bytes: &[u8]) -> &[u8] {

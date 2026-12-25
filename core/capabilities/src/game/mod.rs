@@ -211,8 +211,10 @@ pub fn clear_geography() {
 }
 
 pub fn begin_frame(m: &Memory) -> GResult<Frame> {
+    use eu4_harmony_core_session::sessions::{frame_read, SessionIdentity};
     let (world, fog) = signals::frame_campaign(m)?;
-    let seen = eu4_harmony_core_session::sessions::frame_read(world.world.addr(), world.player.own().0, || {
+    let identity = SessionIdentity { world: world.world.addr(), player_tag: world.player.own().0 };
+    let seen = frame_read(identity, || {
         let tag = |tag: Option<Tag>| tag.filter(|t| t.normal()).map(|t| String::from_utf8_lossy(&t.letters()).into_owned()).unwrap_or_else(|| "none".into());
         format!(
             "game_date={} own={} in_view={} observing={}",

@@ -58,6 +58,7 @@ impl Pass<'_> {
     pub(super) fn cores(&mut self, host: &mut Host, root: usize) -> Result<()> {
         let mut templates = vec![b"CoreShieldItem".as_slice(); self.page.cores.len()];
         templates.resize(templates.len() + self.page.claims.len(), b"ClaimShieldItem");
+        let mut highlights = BTreeMap::new();
         let shields = self.page.cores.iter().chain(&self.page.claims).zip(&self.page.core_tips);
         for (at, (&tag, tip)) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(shields) {
             self.shield(at, c"CoreShieldButton", tag)?;
@@ -66,9 +67,12 @@ impl Pass<'_> {
                 self.w.detach_diplomacy(self.idler, b.0)?;
                 self.right_diplomacy(b.0, tag, enabled)?;
                 self.w.enabled(b, enabled)?;
-                self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(tip.main.clone(), tip.delayed.clone()));
+                let hit = DisplayedObjectId::from_addr(b.0);
+                self.tips.insert(hit, HoverContent::new(tip.main.clone(), tip.delayed.clone()));
+                highlights.insert(hit, crate::drawing::tooltip::ShieldHighlight { tag, show_cores: true });
             }
         }
+        crate::drawing::tooltip::bind_shields(self.lease.sequence(), host.live.root, highlights);
         Ok(())
     }
     pub(super) fn icon_tip(&mut self, root: usize, name: &CStr, field: Field) -> Result<()> {

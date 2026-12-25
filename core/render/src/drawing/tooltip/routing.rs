@@ -59,8 +59,9 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
+#[cfg(test)]
 /// Formats a `SHORTCUT` localisation template by replacing `$KEY$` or `$KEY|C$`
-/// with `key` (wrapping colored `$KEY|C$` placeholders in `\x15C...\x15!`).
+/// with `key` (wrapping colored `$KEY|C$` placeholders in `\xa7C...\xa7!`).
 pub fn format_shortcut_template(template: &[u8], key: &[u8]) -> Vec<u8> {
     if key.is_empty() {
         return Vec::new();
@@ -76,9 +77,9 @@ pub fn format_shortcut_template(template: &[u8], key: &[u8]) -> Vec<u8> {
             rest = stripped;
         } else if after.len() >= 3 && after[0] == b'|' && after[2] == b'$' {
             out.extend_from_slice(&rest[..pos]);
-            out.extend_from_slice(&[0x15, after[1]]);
+            out.extend_from_slice(&[0xa7, after[1]]);
             out.extend_from_slice(key);
-            out.extend_from_slice(b"\x15!");
+            out.extend_from_slice(b"\xa7!");
             rest = &after[3..];
         } else {
             out.extend_from_slice(&rest[..pos + PREFIX.len()]);
@@ -87,6 +88,11 @@ pub fn format_shortcut_template(template: &[u8], key: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(rest);
     out
+}
+
+#[test]
+fn shortcut_colors_use_game_text_bytes() {
+    assert_eq!(format_shortcut_template(b"$KEY|Y$ / $KEY$", b"F1"), b"\xa7YF1\xa7! / F1");
 }
 
 /// Appends a formatted shortcut line after a line feed (`\n`) to `main` right
@@ -157,13 +163,16 @@ pub fn read_element_shortcut_line(m: &Memory, hit: DisplayedObjectId) -> Result<
     if key.is_empty() {
         return Ok(None);
     }
-    if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
-        let line = game_string::localized_with(m, c"SHORTCUT".as_ptr() as usize, &[(c"KEY", &key)])?;
-        if !line.is_empty() {
-            return Ok(Some(line));
-        }
+    #[cfg(test)]
+    if m.base == 0 || m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) == 0 {
+        return Ok(Some(format_shortcut_template(b"Shortcut: $KEY$", &key)));
     }
-    Ok(Some(format_shortcut_template(b"Shortcut: $KEY$", &key)))
+    #[cfg(not(test))]
+    if m.base == 0 {
+        return Ok(None);
+    }
+    let line = game_string::localized_with(m, c"SHORTCUT".as_ptr() as usize, &[(c"KEY", &key)])?;
+    Ok((!line.is_empty()).then_some(line))
 }
 
 /// The missions page already offered the hit to its mission entries before
@@ -225,6 +234,7 @@ thread_local! {
 }
 
 pub(super) fn begin_pass(hit: DisplayedObjectId) {
+    super::clear_highlight();
     NATIVE_TOOLTIP_PASS_SEQ.set(NATIVE_TOOLTIP_PASS_SEQ.get().wrapping_add(1));
     WINDOW_HANDLED.set(None);
     coordinator::leave_unless(hit);
@@ -417,6 +427,15 @@ fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>
 
 /// Resolve published controls and ordered scripts before ordinary names.
 pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover> {
+    super::clear_highlight();
+    let result = resolve_snapshot(m, hit)?;
+    if matches!(result, SnapshotHover::Ready(_)) {
+        super::highlight(m, hit);
+    }
+    Ok(result)
+}
+
+fn resolve_snapshot(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover> {
     if !panels::uses_ordered_inputs() {
         return Ok(SnapshotHover::Unmanaged);
     }
@@ -427,6 +446,11 @@ pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHove
     if panels::economy_war_taxes_button(m, hit)?.is_some() {
         super::demands::clear();
         return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
+    }
+    if let Some(content) = crate::drawing::gui_queue::events::destination_tip(hit) {
+        super::demands::clear();
+        coordinator::leave_hover();
+        return Ok(SnapshotHover::Ready(content.into()));
     }
     if let Some(content) = panels::tooltips::lookup(hit) {
         super::demands::clear();

@@ -10,7 +10,6 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_world::domain::units::ViewBinding;
 use eu4_harmony_core_world::{self as game, commands::movement, domain, GResult, Tag};
 pub(in crate::drawing) use place::simulating;
-use std::num::NonZeroUsize;
 
 use domain::units::CAN_DISPLAY;
 pub const MAX_PUBLISHED_ARROWS: usize = 512;
@@ -69,8 +68,7 @@ pub struct PublishedMapUnit {
     pub next_path_province: Option<ProvinceId>,
     pub in_combat: bool,
     pub displayable_battle: Option<ViewBinding>,
-    // SelectionViews consumes this native controller field directly.
-    pub(in crate::drawing) displayable_siege: Option<NonZeroUsize>,
+    pub displayable_siege: Option<SiegeIdentity>,
     pub stack_slot: u8,
     pub world_pos: [u32; 3],
     pub sort_key: UnitSortKey,
@@ -85,7 +83,7 @@ pub struct PublishedMapUnit {
 }
 impl PublishedMapUnit {
     pub fn siege(&self) -> Option<SiegeIdentity> {
-        self.displayable_siege.and_then(|binding| SiegeIdentity::from_native(binding.get()))
+        self.displayable_siege
     }
 
     /// Preserve the native cargo order for a single atomic submit_batch.
@@ -213,7 +211,7 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
             next_path_province,
             in_combat: battle != 0,
             displayable_battle: if displayable(battle)? { ViewBinding::from_binding(battle) } else { None },
-            displayable_siege: if displayable(siege)? { SiegeIdentity::from_native(siege).map(SiegeIdentity::unit_controller_binding) } else { None },
+            displayable_siege: if displayable(siege)? { SiegeIdentity::from_native(siege) } else { None },
             stack_slot: position.slot,
             world_pos: position.words,
             sort_key,

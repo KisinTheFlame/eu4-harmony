@@ -227,7 +227,7 @@ fn unhandled_script_keeps_one_definition_demand_across_display_turns() {
 }
 
 #[test]
-fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visible_on_l1() {
+fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visible() {
     let _lock = panels::test_publication_lock();
     let m = &Memory { base: 0 };
     let out = aggregate();
@@ -250,5 +250,5 @@ fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visibl
             assert_eq!(result, SnapshotHover::Ready(HoverContent::empty().into()));
         }
     }
-    assert_eq!(format_shortcut_template(b"Shortcut: $KEY|Y$", b"F1"), b"Shortcut: \x15YF1\x15!");
+    assert_eq!(format_shortcut_template(b"Shortcut: $KEY|Y$", b"F1"), b"Shortcut: \xa7YF1\xa7!");
 }

@@ -144,6 +144,13 @@ pub struct Seen {
     pub new_session: bool,
 }
 
+/// A world and the player's own tag, independent of the country in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub world: usize,
+    pub player_tag: u64,
+}
+
 /// What is known of sessions, and how each thing that happens to them
 /// changes it.
 #[derive(Debug)]
@@ -153,7 +160,7 @@ pub struct Lifecycle {
     /// last begins another.
     number: u64,
     /// The world and the player's own tag the last game frame showed.
-    identity: Option<(usize, u64)>,
+    identity: Option<SessionIdentity>,
     /// The number of the session the last game frame showed.
     framed: u64,
     /// The session going on, by its number.
@@ -199,7 +206,7 @@ impl Lifecycle {
     /// would have ended it: with nothing read or reset since it began, the
     /// player's country changed, and otherwise the game's world was
     /// replaced as at a load.
-    pub fn frame_read(&mut self, identity: (usize, u64)) -> (Seen, Vec<Happening>) {
+    pub fn frame_read(&mut self, identity: SessionIdentity) -> (Seen, Vec<Happening>) {
         self.failing = None;
         if self.identity != Some(identity) {
             self.identity = Some(identity);
@@ -329,12 +336,12 @@ fn tell(happened: Vec<Happening>) {
     }
 }
 
-/// A game's safe frame of the game `world` was read, before what happened
-/// in it is collected: what it shows of sessions. A session is the world and
-/// the player's own tag: a change of the country in view leaves it going on
+/// Record the session seen at a safe frame before collecting changes.
+/// The world and the player's own tag identify the session. Changing
+/// the country in view leaves the session running
 /// (ADR observe-mode-acts-as-the-country-in-view).
-pub fn frame_read(world: usize, own_tag: u64, context_line: impl FnOnce() -> String) -> Seen {
-    let (seen, happened) = lifecycle(|l| l.frame_read((world, own_tag)));
+pub fn frame_read(identity: SessionIdentity, context_line: impl FnOnce() -> String) -> Seen {
+    let (seen, happened) = lifecycle(|l| l.frame_read(identity));
     eu4_harmony_core_base::set_session_number(seen.session);
     tell(happened);
     if seen.new_session {
@@ -523,11 +530,11 @@ mod tests {
     use Happening::*;
 
     /// A world and the player's own tag, as a frame shows them.
-    const SPAIN: (usize, u64) = (0x1000, 1);
-    const FRANCE: (usize, u64) = (0x1000, 2);
-    const OTHER_WORLD: (usize, u64) = (0x2000, 1);
+    const SPAIN: SessionIdentity = SessionIdentity { world: 0x1000, player_tag: 1 };
+    const FRANCE: SessionIdentity = SessionIdentity { world: 0x1000, player_tag: 2 };
+    const OTHER_WORLD: SessionIdentity = SessionIdentity { world: 0x2000, player_tag: 1 };
 
-    fn began(l: &mut Lifecycle, identity: (usize, u64)) -> Vec<Happening> {
+    fn began(l: &mut Lifecycle, identity: SessionIdentity) -> Vec<Happening> {
         l.frame_read(identity).1
     }
 

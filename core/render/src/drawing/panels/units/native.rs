@@ -1,7 +1,7 @@
 //! Both providers return a tooltip in caller-owned storage. The unit view
 //! dispatches to the card and single panel before the latter's own provider.
 use super::*;
-use crate::drawing::publication::PublishedMapUnit;
+use crate::drawing::publication::{PublishedMapUnit, SiegeIdentity};
 use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory, mid_hook,
     objects::{
@@ -12,7 +12,9 @@ use eu4_harmony_core_native::{
     points::GameFunction,
     replace_hook,
 };
-use panels::provinces::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
+#[cfg(test)]
+use panels::provinces::OPEN_SIEGE;
+use panels::provinces::{SHOW_SIEGE, SIEGE_VIEW};
 
 const SELECTION_VIEW: usize = 0x5ba0;
 const BATTLE_VIEW: usize = 0x11b0;
@@ -49,7 +51,7 @@ fn game_path_does_not_enter_the_publication_pass() {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
-    use std::{cell::Cell, num::NonZeroUsize};
+    use std::cell::Cell;
 
     fn unit(id: u64, battle: usize, siege: usize) -> PublishedMapUnit {
         PublishedMapUnit {
@@ -59,7 +61,7 @@ mod tests {
             next_path_province: None,
             in_combat: battle != 0,
             displayable_battle: ViewBinding::from_binding(battle),
-            displayable_siege: NonZeroUsize::new(siege),
+            displayable_siege: SiegeIdentity::from_native(siege),
             stack_slot: 1,
             world_pos: [0; 3],
             sort_key: panels::UnitSortKey { regiment_count: 1, strength_milli: 1000 },
@@ -78,7 +80,7 @@ mod tests {
         let units = [unit(1, 0, 10), unit(2, 20, 11), unit(3, 30, 0), unit(4, 0, 10)];
         let views = |selected: &[MapUnitId]| SelectionViews::for_selection(selected, &units);
         assert_eq!(views(&[]), SelectionViews::default());
-        assert_eq!(views(&[army(1)]).siege, NonZeroUsize::new(10));
+        assert_eq!(views(&[army(1)]).siege, SiegeIdentity::from_native(10));
         assert_eq!(views(&[army(1), army(4)]).siege, None);
         assert_eq!(views(&[army(2)]).siege, None);
         assert_eq!(views(&[army(1), army(3), army(2)]).battle, units[2].displayable_battle);
@@ -345,7 +347,7 @@ fn move_chat(m: &Memory, idler: usize, selecting: bool) -> Result<()> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SelectionViews {
     pub battle: Option<ViewBinding>,
-    siege: Option<std::num::NonZeroUsize>,
+    siege: Option<SiegeIdentity>,
     selecting: bool,
 }
 
@@ -407,7 +409,7 @@ impl SelectionViews {
             }
         }
         if let Some(target) = self.siege.filter(|_| opening_siege) {
-            OPEN_SIEGE.call(m, [siege, target.get()])?;
+            target.open(m, siege)?;
         }
         if previous.selecting != self.selecting {
             move_chat(m, idler, self.selecting)?;

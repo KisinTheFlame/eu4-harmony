@@ -1,10 +1,15 @@
 //! Keep event content through GUI rebuilds. The game still creates, lays out,
 //! names and binds the controls. Only the in-game idler can resolve sprites.
 use super::{
-    evaluate::{EvaluatedEvent, EvaluatedOption, Target},
+    deferred::DeferredEventScope,
+    evaluate::{self, EvaluatedEvent, EvaluatedOption},
     game_string, hooked_memory, panels, GameFunction, Memory, Point, Result, WORLD,
 };
-use crate::drawing::{actions::OPTION_INDEX, interaction, publication::HoverContent};
+use crate::drawing::{
+    actions::OPTION_INDEX,
+    interaction,
+    publication::{EventGoto, EventTarget, HoverContent, PublicationBuilder},
+};
 use eu4_harmony_core_native::objects::{
     camera::functions::LOOK_AT_POSITION,
     campaign::functions::{EVENT_DESCRIPTION_SITE, EVENT_LABEL_SITE, EVENT_OPTION_SITE, EVENT_TITLE_SITE},
@@ -13,7 +18,10 @@ use eu4_harmony_core_native::objects::{
 use panels::{tooltips, DisplayedObjectId, HostWindowId, PublicationRoot};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 const MAX_WINDOWS: usize = 4096;
@@ -25,7 +33,9 @@ struct Controls {
     data: Arc<EvaluatedEvent>,
     root: PublicationRoot,
     gui: HostWindowId,
-    destinations: BTreeMap<DisplayedObjectId, Target>,
+    serial: u64,
+    scope: Option<Arc<Mutex<DeferredEventScope>>>,
+    destinations: BTreeMap<DisplayedObjectId, Option<u32>>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
 }
 
@@ -34,7 +44,16 @@ static WINDOWS: Mutex<BTreeMap<HostWindowId, Controls>> = Mutex::new(BTreeMap::n
 pub(super) fn building<T>(at: usize, data: Arc<EvaluatedEvent>, make: impl FnOnce() -> Result<T>) -> Result<T> {
     let root = panels::ordered_root().ok_or("missing event viewer")?;
     let window = HostWindowId::from_addr(at);
-    let controls = Controls { data, root, gui: HostWindowId::NONE, destinations: BTreeMap::new(), tips: BTreeMap::new() };
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let controls = Controls {
+        data,
+        root,
+        serial: NEXT.fetch_add(1, Ordering::Relaxed),
+        scope: None,
+        gui: HostWindowId::NONE,
+        destinations: BTreeMap::new(),
+        tips: BTreeMap::new(),
+    };
     {
         let mut windows = WINDOWS.lock().unwrap();
         if windows.len() >= MAX_WINDOWS || windows.contains_key(&window) {
@@ -95,10 +114,8 @@ fn bind_option(window: usize, button: usize, goto: usize, opt: &EvaluatedOption)
                 c.tips.insert(DisplayedObjectId::from_addr(button), tip.clone());
             }
         }
-        if goto != 0 && c.destinations.len() < MAX_ANSWERS + 1 {
-            if let Some(target) = opt.option_goto {
-                c.destinations.insert(DisplayedObjectId::from_addr(goto), target);
-            }
+        if goto != 0 && opt.has_goto && c.destinations.len() < MAX_ANSWERS + 1 {
+            c.destinations.insert(DisplayedObjectId::from_addr(goto), Some(opt.option_index));
         }
     });
 }
@@ -216,8 +233,8 @@ mid_hook! {
         ctx.rbx = ctx.rax;
         ctx.rax = hooked_memory().ptr(ctx.r15 + EventWindow::EVENT).unwrap_or_default();
         edit(ctx.r15, |c| {
-            if let Some(target) = c.data.window_goto {
-                c.destinations.insert(DisplayedObjectId::from_addr(ctx.rbx), target);
+            if c.data.has_window_goto && ctx.rbx != 0 {
+                c.destinations.insert(DisplayedObjectId::from_addr(ctx.rbx), None);
             }
         });
         Exit::Native
@@ -286,14 +303,59 @@ mid_hook! {
     }
 }
 
+// The native constructor has finished copying the scope. Only the simulation
+// thread reads it from now on. A capture may outlive retirement of the host.
+pub(super) fn retain_scope(at: usize, scope: DeferredEventScope) {
+    let scope = Arc::new(Mutex::new(scope));
+    edit(at, |c| {
+        if c.data.has_window_goto || c.data.options.iter().any(|o| o.has_goto) {
+            c.scope = Some(scope.clone());
+        }
+    });
+}
+
+pub(in crate::drawing) fn capture_destinations(m: &Memory, world: &eu4_harmony_core_world::World, builder: &mut PublicationBuilder<'_>) {
+    let root = builder.root();
+    let windows: Vec<_> =
+        WINDOWS.lock().unwrap().values().filter(|c| c.root.same_context(&root)).filter_map(|c| Some((c.serial, c.data.clone(), c.scope.clone()?))).collect();
+    for (window, data, scope) in windows {
+        let scope = scope.lock().unwrap();
+        if let Err(error) = evaluate::destinations(m, world, &data, scope.scope_ptr(), |option, target| {
+            builder.event_target(EventGoto { window, option }, target);
+        }) {
+            log_once!("drawing: event navigation unavailable: {error}");
+        }
+    }
+}
+
+fn destination(root: PublicationRoot, button: DisplayedObjectId) -> Option<EventTarget> {
+    let (key, initial, data) = WINDOWS.lock().unwrap().values().filter(|c| c.root.same_context(&root)).find_map(|c| {
+        let option = *c.destinations.get(&button)?;
+        Some((EventGoto { window: c.serial, option }, c.root, c.data.clone()))
+    })?;
+    if initial == root {
+        return match key.option {
+            Some(i) => data.options.iter().find(|o| o.option_index == i)?.option_goto.clone(),
+            None => data.window_goto.clone(),
+        };
+    }
+    // An absent target in a later revision means the script no longer
+    // resolves. Never navigate back to the construction-time province.
+    panels::with_interface_session(|p| (p.root() == root).then(|| p.event_targets.get(&key).cloned()).flatten(), || None)?
+}
+
+pub(in crate::drawing) fn destination_tip(button: DisplayedObjectId) -> Option<HoverContent> {
+    let target = destination(panels::ordered_root()?, button)?;
+    (!target.tooltip.is_empty()).then(|| HoverContent::new(target.tooltip, panels::GameText::empty()))
+}
+
 fn go_to(button: DisplayedObjectId) -> Result<()> {
     let Some(root) = panels::ordered_root() else { return Ok(()) };
     let idler = panels::gui_idler_addr();
     if idler == 0 || button.is_null() {
         return Ok(());
     }
-    let target = WINDOWS.lock().unwrap().values().filter(|c| c.root.same_context(&root)).find_map(|c| c.destinations.get(&button).copied());
-    if let Some(Target { province, dest }) = target {
+    if let Some(EventTarget { province, dest, .. }) = destination(root, button) {
         if interaction::selected_province() != Some(province) {
             interaction::select_map_province(root, province);
         }
@@ -367,12 +429,68 @@ mod tests {
     use panels::{GameText, ProvinceId, SessionId, Viewer};
 
     #[test]
+    fn navigation_follows_the_revision_without_retiring_the_question() {
+        use crate::drawing::publication::Revision;
+        let _lock = panels::test_publication_lock();
+        let bus = panels::world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let first = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let make = |id, text: &[u8]| EventTarget {
+            province: ProvinceId::new(id).unwrap(),
+            dest: Destination { x: id as i16, y: 20 },
+            tooltip: GameText::from_bytes(text).unwrap(),
+        };
+        let initial = make(12, b"A");
+        let changed = make(18, b"B");
+        let data = Arc::new(EvaluatedEvent {
+            number: 7,
+            has_window_goto: true,
+            title: vec![],
+            description: vec![],
+            picture_candidates: Box::new([]),
+            window_goto: Some(initial.clone()),
+            first_visible_option: 3,
+            options: Box::new([EvaluatedOption { option_index: 3, label: vec![], has_goto: true, option_goto: Some(initial.clone()), tooltip: None }]),
+        });
+        let at = 0x123;
+        let window_hit = DisplayedObjectId::from_addr(7);
+        let option = DisplayedObjectId::from_addr(8);
+        building(at, data.clone(), || Ok(())).unwrap();
+        let window = edit(at, |c| {
+            c.destinations.insert(window_hit, None);
+            c.serial
+        })
+        .unwrap();
+        bind_option(at, 9, option.addr(), &data.options[0]);
+        // No game code owns the test scope.
+        retain_scope(at, unsafe { DeferredEventScope::new_pinned(|_| {}, |_| {}) });
+        let scope = edit(at, |c| Arc::downgrade(c.scope.as_ref().unwrap())).unwrap();
+        assert_eq!(destination(first, option), Some(initial.clone()));
+        assert_eq!(destination(first, window_hit), Some(initial));
+        let second = bus
+            .publish_initial(first.revision.next(), |b| {
+                b.event_target(EventGoto { window, option: Some(3) }, changed.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(destination(second, option), Some(changed.clone()));
+        assert_eq!(destination_tip(option).unwrap().main, changed.tooltip);
+        assert_eq!(destination(second, window_hit), None);
+        assert!(content(at).is_some());
+        retire(at);
+        assert!(scope.upgrade().is_none());
+        assert_eq!(destination(second, option), None);
+    }
+
+    #[test]
     fn rebuilding_an_event_retires_old_buttons_and_reuses_the_evaluation() {
         let _guard = panels::test_publication_lock();
         panels::world_executor().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
-        let target = Target { province: ProvinceId::new(12).unwrap(), dest: Destination { x: 10, y: 20 } };
+        let target = EventTarget { tooltip: GameText::from_bytes(b"Go").unwrap(), province: ProvinceId::new(12).unwrap(), dest: Destination { x: 10, y: 20 } };
         let tip = HoverContent::new(GameText::from_bytes(b"option").unwrap(), GameText::empty());
         let data = Arc::new(EvaluatedEvent {
+            number: 7,
+            has_window_goto: false,
             title: Vec::new(),
             description: Vec::new(),
             picture_candidates: Box::new([]),

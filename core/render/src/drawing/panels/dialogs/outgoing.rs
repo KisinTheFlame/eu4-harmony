@@ -303,7 +303,7 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
                 }
             }
             let actor = draft.sender();
-            let command = DomainCommand::Dialogs(Command::Confirm(draft, name));
+            let command = DomainCommand::Dialogs(Command::Confirm(Box::new((draft, name))));
             panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: Some(actor), command }])
                 .map_err(|e| format!("diplomacy confirmation refused: {e:?}"))?;
             dialog.set_done(m, true)?;

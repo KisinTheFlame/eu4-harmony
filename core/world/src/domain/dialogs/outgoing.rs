@@ -507,7 +507,7 @@ mod tests {
         assert!(!key.matches(&other));
         assert!(!key.matches(&Action { offer: false, ..key.clone() }));
         assert_ne!(Query::Action(key.clone()), Query::Action(other.clone()));
-        assert_ne!(Command::Confirm(key.clone(), None), Command::Confirm(other, None));
+        assert_ne!(Command::Confirm(Box::new((key.clone(), None))), Command::Confirm(Box::new((other, None))));
         assert_eq!(Query::Action(key).variable_bytes(), 15);
     }
     #[test]

@@ -86,8 +86,9 @@ struct SaveData {
     /// Data written into a save if written right now.
     current: ExtensionData,
     /// True once the active session's initial data has been handed to
-    /// `on_session`, making live `save_data` handlers authoritative on the main
-    /// thread. False between `load_finished` and `begin_session`, protecting
+    /// `on_session`. Live `save_data` handlers then run on the sequential world
+    /// owner (the simulation thread in ordered single-player mode, the main
+    /// thread otherwise). False between `load_finished` and `begin_session`, protecting
     /// loaded data during an ironman setup save before the first safe frame.
     delivered: bool,
 }

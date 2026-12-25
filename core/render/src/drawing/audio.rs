@@ -200,7 +200,7 @@ fn read_sound_name(m: &Memory, sound: usize) -> Option<Vec<u8>> {
     let mut bytes = [0; 64];
     m.read_into(sound + SOUND_NAME, &mut bytes).ok()?;
     let name = &bytes[..bytes.iter().position(|b| *b == 0)?];
-    (!name.is_empty() && name.is_ascii()).then(|| name.to_vec())
+    (!name.is_empty()).then(|| name.to_vec())
 }
 
 fn defer_sound() -> bool {
@@ -256,6 +256,12 @@ struct SongFactors {
     db: usize,
     factors: Arc<[u32]>,
 }
+impl SongFactors {
+    fn matches(&self, root: PublicationRoot, month: i32) -> bool {
+        self.root == root && self.month == month
+    }
+}
+
 static FACTORS: Mutex<Option<SongFactors>> = Mutex::new(None);
 
 pub(super) fn reset() {
@@ -298,7 +304,7 @@ fn song_factor(m: &Memory, chance: usize, scope: &mut Scope<'_>) -> Result<u32> 
 
 pub(super) fn publish(m: &Memory, root: PublicationRoot, date: i32) -> Result<()> {
     let month = date / 32;
-    if FACTORS.lock().unwrap().as_ref().is_some_and(|f| f.root.same_context(&root) && f.month == month) {
+    if FACTORS.lock().unwrap().as_ref().is_some_and(|f| f.matches(root, month)) {
         return Ok(());
     }
     let app = m.ptr(m.at(APP))?;
@@ -388,6 +394,33 @@ replace_hook! {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn sound_names_preserve_game_bytes_and_reject_empty_names() {
+        let m = &Memory { base: 0 };
+        let asset = Object::new(SOUND_NAME + 64);
+        assert_eq!(read_sound_name(m, asset.at()), None);
+        for name in [b"caf\xe9".as_slice(), b"\xe5\xa4\xa7W"] {
+            m.write(asset.at() + SOUND_NAME, name).unwrap();
+            assert_eq!(read_sound_name(m, asset.at()).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn song_factors_expire_on_revision_or_month_change() {
+        use crate::drawing::publication::{Revision, SessionId, Viewer, ViewerSerial, WorldIncarnation};
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(eu4_harmony_core_world::Tag(1)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(1),
+        };
+        let cached = SongFactors { root, month: 3, db: 1, factors: Arc::from([1000]) };
+        assert!(cached.matches(root, 3));
+        assert!(!cached.matches(root, 4));
+        assert!(!cached.matches(PublicationRoot { revision: Revision::new(2), ..root }, 3));
+    }
 
     #[test]
     fn sound_names_copy_up_to_the_last_byte_before_the_terminator() {

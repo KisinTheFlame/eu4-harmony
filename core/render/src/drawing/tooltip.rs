@@ -20,7 +20,7 @@ pub(super) use coordinator::displayed_revision;
 pub fn tooltip_demands_settled() -> bool {
     coordinator::hover_is_settled() && demands::is_settled() && published::is_settled()
 }
-pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
+pub use coordinator::{hover_settled, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
 
@@ -28,15 +28,213 @@ use eu4_harmony_core_native::points::Point;
 #[cfg(test)]
 pub(super) use published::assert_projected_hover;
 pub(super) use published::dismiss_map;
-pub use published::{dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use published::{dismiss_tooltip_now, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 pub use routing::{
-    append_shortcut_before_commit, format_shortcut_template, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line,
-    resolve_hover_route, snapshot_hover, SnapshotHover, ELEMENT_SHORTCUT_SLOT,
+    append_shortcut_before_commit, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line, resolve_hover_route, snapshot_hover,
+    SnapshotHover, ELEMENT_SHORTCUT_SLOT,
 };
 pub(in crate::drawing) use routing::{host_window_hover, war_taxes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+use super::panels::{self, DisplayedObjectId, HostWindowId};
+use super::publication::{ProvinceId, PublicationSeq};
+use eu4_harmony_core_native::{objects::GuiButton, points::GameFunction};
+use eu4_harmony_core_world::Tag;
+use std::{cell::RefCell, collections::BTreeMap};
+
+const MARKS: usize = 0xb8;
+const PROVINCE_FLAGS: usize = 0xc0;
+const FLAG_COUNT: usize = MARKS + 0x14;
+const COUNTRY_BITS: usize = 0xe8;
+const WORDS: usize = 0xf0;
+const WORD_COUNT: usize = MARKS + 0x44;
+const LIMIT: usize = 0x300;
+const GROW: GameFunction<2> = GameFunction::at(0xa2ec80);
+
+#[derive(Clone, Copy)]
+pub(in crate::drawing) struct ShieldHighlight {
+    pub tag: Tag,
+    pub show_cores: bool,
+}
+
+// Core and claim rows share one province window. Their published text and
+// these bindings expire together, including when a row address is reused.
+struct ShieldRows {
+    sequence: PublicationSeq,
+    host: HostWindowId,
+    entries: BTreeMap<DisplayedObjectId, ShieldHighlight>,
+}
+
+thread_local! {
+    static ROWS: RefCell<Option<ShieldRows>> = const { RefCell::new(None) };
+    static APPLIED: RefCell<Option<Applied>> = const { RefCell::new(None) };
+}
+
+pub(in crate::drawing) fn bind_shields(sequence: PublicationSeq, host: HostWindowId, entries: BTreeMap<DisplayedObjectId, ShieldHighlight>) {
+    clear_highlight();
+    ROWS.replace(Some(ShieldRows { sequence, host, entries }));
+}
+
+// Keep only the bits this hover added. The normal clear at 0x815928 may
+// already have run. Always read the current arrays, never saved pointers.
+struct Applied {
+    memory: Memory,
+    idler: usize,
+    hit: DisplayedObjectId,
+    country: Option<usize>,
+    cores: Vec<ProvinceId>,
+}
+
+fn country_bit(m: &Memory, idler: usize, index: usize, set: bool) -> eu4_harmony_core_base::Result<bool> {
+    // The classifier at 0x12ddbb2 uses an exclusive limit. Include the
+    // indexed bit even when it starts a new word.
+    if set && index >= m.u32(idler + LIMIT)? as usize {
+        GROW.call(m, [idler + COUNTRY_BITS, index + 1])?;
+    }
+    let word = index >> 5;
+    if word >= m.u32(idler + WORD_COUNT)? as usize {
+        return Ok(false);
+    }
+    let words = m.ptr(idler + WORDS)?;
+    if words == 0 {
+        return Ok(false);
+    }
+    let at = words + word * 4;
+    let old = m.u32(at)?;
+    let mask = 1u32 << (index & 31);
+    let new = if set { old | mask } else { old & !mask };
+    if new != old {
+        m.write(at, &new.to_le_bytes())?;
+    }
+    Ok(new != old)
+}
+
+fn core_bit(m: &Memory, idler: usize, id: ProvinceId, set: bool) -> eu4_harmony_core_base::Result<bool> {
+    let flags = m.ptr(idler + PROVINCE_FLAGS)?;
+    if flags == 0 || id.get() >= m.u32(idler + FLAG_COUNT)? {
+        return Ok(false);
+    }
+    let at = flags + id.get() as usize;
+    let old = m.u8(at)?;
+    let new = if set { old | 4 } else { old & !4 };
+    if new != old {
+        m.write(at, &[new])?;
+    }
+    Ok(new != old)
+}
+
+impl Applied {
+    fn apply(m: &Memory, idler: usize, hit: DisplayedObjectId, shield: ShieldHighlight, owned: u32, cores: &[ProvinceId]) -> Self {
+        let mut applied = Self { memory: *m, idler, hit, country: None, cores: Vec::new() };
+        if owned != 0 || shield.tag.kind() == 7 {
+            applied.country = usize::try_from(shield.tag.index()).ok().filter(|&i| country_bit(m, idler, i, true) == Ok(true));
+        }
+        if shield.show_cores {
+            applied.cores.extend(cores.iter().copied().filter(|&id| core_bit(m, idler, id, true) == Ok(true)));
+        }
+        applied
+    }
+
+    fn clear(self) {
+        let m = &self.memory;
+        if let Some(index) = self.country {
+            let _ = country_bit(m, self.idler, index, false);
+        }
+        for id in self.cores {
+            let _ = core_bit(m, self.idler, id, false);
+        }
+    }
+}
+
+fn clear_highlight() -> bool {
+    if let Some(applied) = APPLIED.take() {
+        if applied.idler == panels::gui_idler_addr() {
+            applied.clear();
+        }
+        return true;
+    }
+    false
+}
+
+fn highlight(m: &Memory, hit: DisplayedObjectId) {
+    let idler = panels::gui_idler_addr();
+    if idler == 0 || hit.is_null() || !panels::on_gui_thread() {
+        return;
+    }
+    panels::with_active_lease(|lease| {
+        let row = ROWS.with_borrow(|rows| rows.as_ref().filter(|r| r.sequence == lease.sequence())?.entries.get(&hit).copied());
+        let shield = match row {
+            Some(row) => row,
+            None => {
+                if mounts_button_shortcut_method(m, hit) != Ok(true)
+                    || eu4_harmony_core_native::game_string::read(m, hit.addr() + GuiElement::TOOLTIP_TAG).ok()?.as_slice() != b"DefaultShieldTooltip"
+                {
+                    return None;
+                }
+                let index = i16::try_from(m.i32(hit.addr() + GuiButton::INDEX).ok()?).ok()?;
+                if index <= 0 {
+                    return None;
+                }
+                ShieldHighlight { tag: lease.countries().by_index(index)?.tag, show_cores: false }
+            }
+        };
+        let summary = lease.countries().find_by_tag(shield.tag)?;
+        let applied = Applied::apply(m, idler, hit, shield, summary.owned_provinces, lease.countries().unowned_cores(shield.tag));
+        APPLIED.replace(Some(applied));
+        Some(())
+    });
+}
+
+/// The exact hit can be the map even after the hit list selected a
+/// shield. A map hit bypasses the button provider entirely.
+pub fn display_tooltip(
+    m: &Memory,
+    idler: usize,
+    can_hit: bool,
+    request: Option<TooltipRequest>,
+    retained: Option<&Retained>,
+    was_local: impl FnOnce(usize) -> bool,
+    progress: &mut super::interaction::Progress,
+) -> eu4_harmony_core_base::Result<bool> {
+    if !can_hit || request.is_none() {
+        clear_highlight();
+    }
+    let result = published::display_tooltip(m, idler, can_hit, request, retained, was_local, progress);
+    if let Some(hit) = APPLIED.with_borrow(|a| a.as_ref().map(|a| a.hit)) {
+        let exact = m.ptr(idler + IDLER_TOOLTIPS).ok().filter(|&p| p != 0).and_then(|p| m.ptr(p + published::TARGET).ok());
+        if result.is_err() || exact != Some(hit.addr()) {
+            clear_highlight();
+        }
+    }
+    result
+}
+
+pub fn leave_hover() -> bool {
+    let cleared = clear_highlight();
+    coordinator::leave_hover() || cleared
+}
+
+pub fn invalidate_hover_element(hit: DisplayedObjectId) {
+    if APPLIED.with_borrow(|a| a.as_ref().is_some_and(|a| a.hit == hit)) {
+        clear_highlight();
+    }
+    ROWS.with_borrow_mut(|rows| {
+        if let Some(rows) = rows {
+            rows.entries.remove(&hit);
+        }
+    });
+    coordinator::invalidate_hover_element(hit);
+}
+
+pub fn invalidate_hover_window(host: HostWindowId) {
+    if ROWS.with_borrow(|rows| rows.as_ref().is_some_and(|r| r.host == host)) {
+        ROWS.take();
+        clear_highlight();
+    }
+    coordinator::invalidate_hover_window(host);
+}
 
 const INVALIDATE: usize = 0x1414e50;
 const DELETE_OWNER: usize = 0x1414b60;
@@ -60,6 +258,12 @@ pub struct TooltipContent {
 
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![
+        Point::keep(GROW, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "grow the country highlight bitset"),
+        Point::keep(0xe1ad18, "39 96 00 03 00 00 73 0c 48 8d 8e e8 00 00 00 e8 54 3f c1 ff 48 8b 86 f0 00 00 00", "country highlight storage")
+            .uses(const { &[LIMIT, COUNTRY_BITS, GROW.rva(), WORDS] }),
+        Point::keep(0xe1adac, "48 8b 8e c0 00 00 00 42 80 0c 09 04", "temporary core highlight").uses(&[PROVINCE_FLAGS, 4]),
+        Point::keep(0xe1ac9a, "49 63 43 44 33 d2 49 8b 4b 38", "country highlight word count").uses(&[WORD_COUNT - MARKS, WORDS - MARKS]),
+        Point::keep(0xe1b037, "4c 63 41 14", "province mark count").uses(&[FLAG_COUNT - MARKS]),
         Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner), None),
         Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner), None),
         Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder), None),
@@ -233,6 +437,8 @@ pub(super) fn clear() {
 }
 
 pub(super) fn reset() {
+    clear_highlight();
+    ROWS.take();
     retained::invalidate();
     published::reset();
     demands::clear();
@@ -300,6 +506,7 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
 pub(super) fn owner_invalidated(owner: usize) {
+    clear_highlight();
     retained::invalidate();
     published::owner_invalidated(owner);
     invalidate_hover_element(super::panels::DisplayedObjectId::from_addr(owner));
@@ -416,6 +623,81 @@ fn followed(place: GuiPos, was: GameCursor, now: GameCursor, to_gui: [f32; 2], s
 #[cfg(test)]
 mod tests {
     use super::{followed, GameCursor, GuiPos, GuiSize};
+
+    #[test]
+    fn shield_marks_preserve_other_bits_and_clear_on_leave_and_rebind() {
+        use super::*;
+        use eu4_harmony_core_native::test_image::Object;
+        let _lock = panels::test_publication_lock();
+        let m = &Memory { base: 0 };
+        let words = Object::new(8).u32(4, 8);
+        let flags = Object::new(4).u8(1, 3).u8(2, 4);
+        let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
+            .u32(LIMIT, 64)
+            .u32(WORD_COUNT, 2)
+            .u32(FLAG_COUNT, 4)
+            .u64(WORDS, words.at() as u64)
+            .u64(PROVINCE_FLAGS, flags.at() as u64);
+        let hit = DisplayedObjectId::from_addr(10);
+        let cores = [1, 2, 4].map(|p| ProvinceId::new(p).unwrap());
+        let shield = ShieldHighlight { tag: Tag(0x0100_0021_0041_5246), show_cores: true };
+        let apply = |shield, owned| Applied::apply(m, idler.at(), hit, shield, owned, &cores);
+        let marks = apply(shield, 1);
+        assert_eq!(m.u32(words.at() + 4), Ok(10));
+        assert_eq!(m.u8(flags.at() + 1), Ok(7));
+        assert_eq!(marks.cores, [cores[0]]);
+        marks.clear();
+        assert_eq!(m.u32(words.at() + 4), Ok(8));
+        assert_eq!(m.u8(flags.at() + 1), Ok(3));
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        let landless = apply(shield, 0);
+        assert_eq!(landless.country, None);
+        assert_eq!(landless.cores, [cores[0]]);
+        landless.clear();
+        let special = apply(ShieldHighlight { tag: Tag(shield.tag.0 | (7 << 48)), show_cores: false }, 0);
+        assert_eq!(special.country, Some(33));
+        assert!(special.cores.is_empty());
+        special.clear();
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(shield.tag)).unwrap();
+        let country = crate::drawing::publication::CountrySummary {
+            tag: shield.tag,
+            owned_provinces: 1,
+            interesting_to_viewer: false,
+            known_to_viewer: true,
+            capital_position: None,
+            overlord: None,
+            capital: None,
+            prestige_milli: 0,
+            treasury_milli: 0,
+            adm_power: 0,
+            dip_power: 0,
+            mil_power: 0,
+            war_taxes_raised: false,
+        };
+        bus.publish_initial(crate::drawing::publication::Revision::new(1), |builder| {
+            builder.fill_countries([country], [shield.tag])?;
+            Ok(())
+        })
+        .unwrap();
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        let tag = b"DefaultShieldTooltip";
+        use eu4_harmony_core_native::{game_string, objects::gui::classes};
+        let button = Object::new(0x300)
+            .u64(0, classes::BUTTON as u64)
+            .u64(GuiElement::TOOLTIP_TAG, tag.as_ptr() as u64)
+            .u64(GuiElement::TOOLTIP_TAG + game_string::SIZE, tag.len() as u64)
+            .u64(GuiElement::TOOLTIP_TAG + game_string::CAPACITY, tag.len() as u64)
+            .i32(GuiButton::INDEX, 33);
+        highlight(m, DisplayedObjectId::from_addr(button.at()));
+        assert_eq!(m.u32(words.at() + 4), Ok(10));
+        bind_shields(PublicationSeq::new(2), HostWindowId::from_addr(4), BTreeMap::new());
+        assert_eq!(m.u32(words.at() + 4), Ok(8));
+        APPLIED.replace(Some(apply(shield, 1)));
+        assert!(leave_hover());
+        assert_eq!(m.u8(flags.at() + 1), Ok(3));
+        ROWS.take();
+    }
 
     #[test]
     fn a_tooltip_moves_with_the_cursor_and_stays_on_the_screen() {

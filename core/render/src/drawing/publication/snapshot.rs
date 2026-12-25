@@ -154,6 +154,7 @@ pub struct CountrySummary {
 pub struct PublishedCountries {
     summaries: Vec<CountrySummary>,
     active_order: Vec<Tag>,
+    unowned_cores: std::collections::BTreeMap<i16, Box<[ProvinceId]>>,
 }
 
 impl PublishedCountries {
@@ -172,6 +173,10 @@ impl PublishedCountries {
         self.by_index(tag.index()).filter(|c| c.tag == tag)
     }
 
+    pub(in crate::drawing) fn unowned_cores(&self, tag: Tag) -> &[ProvinceId] {
+        self.unowned_cores.get(&tag.index()).map_or(&[], Box::as_ref)
+    }
+
     pub fn contains_tag(&self, tag: Tag) -> bool {
         self.find_by_tag(tag).is_some()
     }
@@ -179,6 +184,7 @@ impl PublishedCountries {
     pub fn clear(&mut self) {
         self.summaries.clear();
         self.active_order.clear();
+        self.unowned_cores.clear();
     }
 }
 
@@ -193,10 +199,6 @@ impl SiegeIdentity {
 
     pub(in crate::drawing) fn open(self, m: &eu4_harmony_core_native::memory::Memory, view: usize) -> eu4_harmony_core_base::Result<()> {
         crate::drawing::panels::provinces::OPEN_SIEGE.call(m, [view, self.0.get()]).map(drop)
-    }
-
-    pub(super) fn unit_controller_binding(self) -> std::num::NonZeroUsize {
-        self.0
     }
 }
 
@@ -307,6 +309,20 @@ impl TargetRelationsSnapshot {
     }
 }
 
+/// The serial distinguishes windows even when the game reuses their addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::drawing) struct EventGoto {
+    pub window: u64,
+    pub option: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::drawing) struct EventTarget {
+    pub province: ProvinceId,
+    pub dest: eu4_harmony_core_world::domain::dialogs::finder::Destination,
+    pub tooltip: GameText,
+}
+
 /// Immutable publication of world data and demand results for the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Publication {
@@ -321,6 +337,7 @@ pub struct Publication {
     player: PublishedPlayerState,
     pub(crate) alerts: Option<PublishedAlerts>,
     pub(crate) outliner: Option<Box<PublishedOutliner>>,
+    pub(in crate::drawing) event_targets: std::collections::BTreeMap<EventGoto, EventTarget>,
     countries: PublishedCountries,
     provinces: PublishedProvinces,
     trade_node_origin: Option<ControllerArrayOrigin<{ eu4_harmony_core_native::objects::world::trade_nodes::NODE_SIZE }>>,
@@ -343,6 +360,7 @@ impl Publication {
             player: PublishedPlayerState::default(),
             alerts: None,
             outliner: None,
+            event_targets: Default::default(),
             countries: PublishedCountries::default(),
             provinces: PublishedProvinces::default(),
             trade_node_origin: None,
@@ -365,6 +383,7 @@ impl Publication {
         self.player = PublishedPlayerState::default();
         self.alerts = None;
         self.outliner = None;
+        self.event_targets.clear();
         self.countries.clear();
         self.provinces.clear();
         self.trade_node_origin = None;
@@ -467,6 +486,14 @@ impl<'a> PublicationBuilder<'a> {
         self.target.sequence
     }
 
+    pub(in crate::drawing) fn event_target(&mut self, key: EventGoto, target: EventTarget) {
+        let requested = self.target.variable_bytes + size_of::<EventGoto>() + size_of::<EventTarget>() + target.tooltip.byte_len();
+        if requested <= MAX_PUBLICATION_VARIABLE_BYTES {
+            self.target.variable_bytes = requested;
+            self.target.event_targets.insert(key, target);
+        }
+    }
+
     pub fn set_time(&mut self, time: PublishedTime) -> Result<(), CapacityError> {
         let updated = self.target.variable_bytes - self.target.time.date_text.byte_len() + time.date_text.byte_len();
         if updated > MAX_PUBLICATION_VARIABLE_BYTES {
@@ -554,6 +581,19 @@ impl<'a> PublicationBuilder<'a> {
                 return Err(CapacityError { limit: MAX_PUBLISHED_COUNTRIES, requested: MAX_PUBLISHED_COUNTRIES + 1 });
             }
             self.target.countries.active_order.push(tag);
+        }
+        Ok(())
+    }
+
+    pub(in crate::drawing) fn shield_cores(&mut self, tag: Tag, cores: impl Iterator<Item = ProvinceId>) -> Result<(), CapacityError> {
+        let cores: Box<[_]> = cores.filter(|&id| self.target.provinces.get(id).is_some_and(|p| p.owner != Some(tag))).collect();
+        if !cores.is_empty() {
+            let requested = self.target.variable_bytes + size_of_val(&*cores);
+            if requested > MAX_PUBLICATION_VARIABLE_BYTES {
+                return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested });
+            }
+            self.target.variable_bytes = requested;
+            self.target.countries.unowned_cores.insert(tag.index(), cores);
         }
         Ok(())
     }
@@ -716,6 +756,32 @@ mod recycling_tests {
         assert_eq!(data.variable_bytes(), MAX_PUBLICATION_VARIABLE_BYTES);
         assert_eq!(data.get_demand(&key).unwrap().value, ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded));
         assert!(data.get_demand(&other).is_none());
+    }
+
+    #[test]
+    fn shield_cores_exclude_owned_and_missing_provinces_and_expire_on_recycle() {
+        let mut data = publication();
+        let mut builder = PublicationBuilder::wrap(&mut data);
+        let tag = Tag(0x0100_0001_0041_5246);
+        let ids = [1, 2, 3].map(|p| ProvinceId::new(p).unwrap());
+        builder
+            .fill_provinces(ids[..2].iter().map(|&id| ProvinceSummary {
+                id,
+                owner: (id == ids[0]).then_some(tag),
+                controller: None,
+                base_tax_milli: 0,
+                base_production_milli: 0,
+                base_manpower_milli: 0,
+                culture: ContentKey::default(),
+                state_flags: ProvinceStateFlags::from_bits(0),
+                visibility: ProvinceVisibility::Visible,
+                displayable_siege: None,
+            }))
+            .unwrap();
+        builder.shield_cores(tag, ids.into_iter()).unwrap();
+        assert_eq!(data.countries().unowned_cores(tag), &[ids[1]]);
+        data.recycle();
+        assert!(data.countries().unowned_cores(tag).is_empty());
     }
 
     #[test]

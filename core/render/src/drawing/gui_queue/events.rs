@@ -261,13 +261,14 @@ impl Window {
                 return Ok(());
             }
         }
+        let ptr = self.scope.scope_ptr();
         construct(
             m,
             idler,
             SIZE,
             |at| {
                 let _guard = Guard(ACTIVE_QUEUED_EVENT.replace(Some(Active { at, idler, open: self.open.is_some() })));
-                let make = || MAKE.call(m, [at, idler, self.event, self.scope.scope_ptr(), self.pending as usize]);
+                let make = || MAKE.call(m, [at, idler, self.event, ptr, self.pending as usize]);
                 if let Some((_, data)) = &self.open {
                     controls::building(at, data.clone(), make)
                 } else {
@@ -277,12 +278,15 @@ impl Window {
             |at| {
                 if let Some((registered, _)) = &self.open {
                     registered.bind(HostWindowId::from_addr(at));
+                    controls::retain_scope(at, self.scope);
                 }
                 Ok(())
             },
         )
     }
 }
+
+pub(in crate::drawing) use controls::{capture_destinations, destination_tip};
 
 pub(in crate::drawing) fn expire(m: &Memory, world_addr: usize, session: GameSession) -> Result<()> {
     let Some(key) = owner() else { return Ok(()) };
@@ -427,6 +431,8 @@ mod tests {
                     })
                     .unwrap();
                 let data = EvaluatedEvent {
+                    number: 7,
+                    has_window_goto: false,
                     title: Vec::new(),
                     picture_candidates: Box::new([]),
                     description: Vec::new(),

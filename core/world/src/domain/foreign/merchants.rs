@@ -127,11 +127,16 @@ pub struct Present {
 
 /// The player's merchant whose mission is in the node, not recalled, and
 /// the mission.
-pub fn sent(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<(usize, usize)>> {
+pub struct MerchantAssignment {
+    pub envoy: usize,
+    pub mission: usize,
+}
+
+pub fn sent(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<MerchantAssignment>> {
     for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {
         let mission = m.ptr(envoy + MISSION)?;
         if mission != 0 && m.ptr(mission + MISSION_NODE)? == node.address && m.i32(mission + PHASE)? != RETURNING {
-            return Ok(Some((envoy, mission)));
+            return Ok(Some(MerchantAssignment { envoy, mission }));
         }
     }
     Ok(None)
@@ -141,7 +146,7 @@ pub fn present(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<Present>> {
     let entry = entry(m, ctx, node)?;
     let arrived = m.u8(entry + HAS_MERCHANT)? != 0;
     let mission = match sent(m, ctx, node)? {
-        Some((_, mission)) => {
+        Some(MerchantAssignment { mission, .. }) => {
             if m.u8(mission + MISSION_KIND)? == 0 {
                 Mission::Collect
             } else {
@@ -168,7 +173,7 @@ pub fn merchant(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<i32>> {
 }
 
 pub(super) fn selected(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<usize>> {
-    if let Some((envoy, _)) = sent(m, ctx, node)? {
+    if let Some(MerchantAssignment { envoy, .. }) = sent(m, ctx, node)? {
         return Ok(Some(envoy));
     }
     for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {

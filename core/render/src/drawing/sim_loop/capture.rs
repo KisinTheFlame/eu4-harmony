@@ -460,7 +460,8 @@ pub(super) fn populate_publication(
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
     let mut failed = false;
     let summaries = tags
-        .into_iter()
+        .iter()
+        .copied()
         .map_while(|tag| country_summary(m, ctx, tag, has_player, displayed.filter(|_| viewer.seen_as().normal())).map_err(|_| failed = true).ok());
     builder.fill_countries(summaries, active_order.iter().copied())?;
     if failed {
@@ -488,6 +489,13 @@ pub(super) fn populate_publication(
         return Err(DemandWriteError::WorldRead);
     }
     builder.bind_provinces(provinces);
+    // Resolve ownership once from the same publication as the border colors.
+    let mut cores = Vec::new();
+    for tag in tags {
+        let country = game::country(m, ctx, tag).map_err(|_| DemandWriteError::WorldRead)?;
+        domain::dialogs::Hover::country_cores(m, country, &mut cores).map_err(|_| DemandWriteError::WorldRead)?;
+        builder.shield_cores(tag, cores.iter().copied())?;
+    }
     use eu4_harmony_core_native::{
         containers,
         objects::world::trade_nodes::{NODES, NODE_COUNT},
@@ -532,6 +540,9 @@ pub(super) fn populate_publication(
             PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
         };
         builder.capture_demand(key, resolved)?;
+    }
+    if on_sim() {
+        crate::drawing::gui_queue::events::capture_destinations(m, ctx, builder);
     }
     *LAST_NATIVE_TIME.lock().unwrap() = Some((builder.root(), time));
     Ok(())

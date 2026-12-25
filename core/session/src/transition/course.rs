@@ -1673,7 +1673,7 @@ mod tests {
         let course = Course::new();
         let mut joint =
             Joint { course: &course, lifecycle: Lifecycle::new(), happenings: Vec::new(), in_process_ok: true, load_succeeds: true, now: Instant::now() };
-        let (seen, h) = joint.lifecycle.frame_read((0x100, 1));
+        let (seen, h) = joint.lifecycle.frame_read(crate::sessions::SessionIdentity { world: 0x100, player_tag: 1 });
         assert!(seen.new_session);
         joint.happenings.extend(h);
         assert!(joint.lifecycle.is_going_on());
@@ -1687,7 +1687,7 @@ mod tests {
         assert!(joint.happenings.contains(&Happening::CampaignChanges));
 
         // New session begins on the next safe frame.
-        let (seen2, _) = joint.lifecycle.frame_read((0x100, 2));
+        let (seen2, _) = joint.lifecycle.frame_read(crate::sessions::SessionIdentity { world: 0x100, player_tag: 2 });
         assert!(seen2.new_session);
         assert!(joint.lifecycle.is_going_on());
 

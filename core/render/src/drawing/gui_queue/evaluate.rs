@@ -1,8 +1,9 @@
 //! The event scope is a private copy. Evaluate scripts and resolve destinations
 //! here, leaving sprite lookup and control layout to the GUI thread.
 use super::{game_string, GameFunction, Memory, Point, Result};
-use crate::drawing::publication::{GameText, HoverContent, ProvinceId};
+use crate::drawing::publication::{EventTarget, GameText, HoverContent, ProvinceId};
 use eu4_harmony_core_native::objects::{
+    army_rva::FIND_ID,
     campaign::{
         event_text,
         functions::{EVENT_DESCRIPTION_KEY, EVENT_OPTION_OPEN},
@@ -10,10 +11,7 @@ use eu4_harmony_core_native::objects::{
     world::scope,
     Country, Culture, Event, EventWindow,
 };
-use eu4_harmony_core_world::{
-    domain::dialogs::finder::{self, Destination},
-    province_array, world_context_any, World,
-};
+use eu4_harmony_core_world::{domain::dialogs::finder, province_array, world_context_any, World};
 
 const EFFECTS: GameFunction<4> = GameFunction::at(0x6ee110);
 const WINDOW_PROVINCE: GameFunction<2> = GameFunction::at(0x6effd0);
@@ -42,36 +40,64 @@ const MAX_OPTIONS: usize = 256;
 const MAX_PICTURES: i32 = 4096;
 const MAX_TRIGGERS: i32 = 65536;
 const MAX_PICTURE_CANDIDATES: usize = 13;
-const MISSING: &[u8] = b"Missing Localisation!";
+const MISSING: usize = 0x1d59380;
+const MISSING_OPTION: usize = 0x1d59308;
+const EVENT_KIND: u32 = 0x35;
 
-#[derive(Clone, Copy)]
-pub(super) struct Target {
-    pub(super) province: ProvinceId,
-    pub(super) dest: Destination,
+#[repr(C)]
+struct EventId {
+    kind: u32,
+    number: u32,
 }
 
 pub(super) struct EvaluatedOption {
     pub(super) option_index: u32,
     pub(super) label: Vec<u8>,
     pub(super) has_goto: bool,
-    pub(super) option_goto: Option<Target>,
+    pub(super) option_goto: Option<EventTarget>,
     pub(super) tooltip: Option<HoverContent>,
 }
 
 pub(super) struct EvaluatedEvent {
+    pub(super) number: u32,
+    pub(super) has_window_goto: bool,
     pub(super) title: Vec<u8>,
     pub(super) picture_candidates: Box<[Vec<u8>]>,
     pub(super) description: Vec<u8>,
-    pub(super) window_goto: Option<Target>,
+    pub(super) window_goto: Option<EventTarget>,
     pub(super) options: Box<[EvaluatedOption]>,
     pub(super) first_visible_option: i32,
 }
 
-fn target(m: &Memory, world: &World, raw: usize) -> Option<Target> {
+fn target(m: &Memory, world: &World, raw: usize) -> Option<EventTarget> {
     let province = ProvinceId::new(raw as u32)?;
     let p = province_array(m, world.world).ok()?.get(province.get() as usize)?;
     let dest = finder::position(m, world, p).ok()??;
-    Some(Target { province, dest })
+    let name = p.geometry(m).ok()??.name().read(m).ok()?;
+    let line = game_string::localized_with(m, c"GOTO_PROVINCE".as_ptr() as usize, &[(c"PROV", &name)]).unwrap_or_default();
+    let tooltip = GameText::from_vec(line).unwrap_or_else(|_| GameText::empty());
+    Some(EventTarget { province, dest, tooltip })
+}
+
+// Resolve the original indices, even if other options have become hidden.
+// The scope belongs to this question alone. No effects or answers run here.
+pub(super) fn destinations(m: &Memory, world: &World, data: &EvaluatedEvent, scope: usize, mut emit: impl FnMut(Option<u32>, EventTarget)) -> Result<()> {
+    let id = EventId { kind: EVENT_KIND, number: data.number };
+    let Some(event) = Event::from_addr(FIND_ID.call(m, [&raw const id as usize])?) else { return Ok(()) };
+    if data.has_window_goto && m.i32(event.addr() + GOTO)? != 0 {
+        if let Some(t) = target(m, world, WINDOW_PROVINCE.call(m, [event.addr(), scope])?) {
+            emit(None, t);
+        }
+    }
+    let slots = event.options().slots(m, MAX_OPTIONS)?;
+    for opt in data.options.iter().filter(|o| o.has_goto) {
+        if let Some(Some(option)) = slots.get(opt.option_index as usize) {
+            if let Some(t) = target(m, world, OPTION_PROVINCE.call(m, [option.addr(), scope])?) {
+                emit(Some(opt.option_index), t);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn picture(m: &Memory, event: Event, scope: usize) -> Result<Vec<u8>> {
@@ -163,9 +189,15 @@ fn add_graphics(m: &Memory, at: usize, fields: &[usize], mut add: impl FnMut(Vec
     Ok(())
 }
 
-fn localized(m: &Memory, scope: usize, key: &[u8], missing: &[u8]) -> Result<Vec<u8>> {
+fn localized(m: &Memory, scope: usize, key: &[u8], missing: usize) -> Result<Vec<u8>> {
     let text = event_text(m, scope, key)?;
-    Ok(if text == key { missing.to_vec() } else { text })
+    // 0x10ba351 and 0x94d00 compare length and bytes, including a
+    // translation identical to its key. Both native messages have 21 bytes.
+    if text == key {
+        m.bytes(m.at(missing), 21)
+    } else {
+        Ok(text)
+    }
 }
 
 fn reset_cursors(m: &Memory, at: usize) -> Result<()> {
@@ -180,10 +212,18 @@ fn effects(m: &Memory, event: Event, scope: usize, index: u32) -> Result<Vec<u8>
 
 fn description(mut text: Vec<u8>, mut immediate: Vec<u8>) -> Vec<u8> {
     fn recolor(bytes: &mut [u8], codes: &[u8]) {
-        for i in 1..bytes.len() {
-            if bytes[i - 1] == 0xa7 && codes.contains(&bytes[i]) {
-                bytes[i] = b'b';
-            }
+        let mut start = 0;
+        while start < bytes.len() {
+            let mut prefix = false;
+            let next = eu4_harmony_core_native::game_text::chars(&bytes[start..]).find_map(|(_, range)| {
+                let byte = bytes[start + range.start];
+                let replace = prefix && range.len() == 1 && byte.is_ascii() && codes.contains(&byte);
+                prefix = range.len() == 1 && byte == 0xa7;
+                replace.then_some(start + range.start)
+            });
+            let Some(index) = next else { break };
+            bytes[index] = b'b';
+            start = index + 1;
         }
     }
     recolor(&mut text, b"W");
@@ -211,7 +251,8 @@ pub(super) fn evaluate(m: &Memory, event: usize, scope: usize) -> Result<Evaluat
     let text = localized(m, scope, &key, MISSING)?;
     reset_cursors(m, scope)?;
     let description = description(text, effects(m, event, scope, u32::MAX)?);
-    let window_goto = if m.i32(event.addr() + GOTO)? != 0 { target(m, &world, WINDOW_PROVINCE.call(m, [event.addr(), scope])?) } else { None };
+    let has_window_goto = m.i32(event.addr() + GOTO)? != 0;
+    let window_goto = if has_window_goto { target(m, &world, WINDOW_PROVINCE.call(m, [event.addr(), scope])?) } else { None };
 
     let mut options = Vec::new();
     for (index, slot) in event.options().slots(m, MAX_OPTIONS)?.into_iter().enumerate() {
@@ -219,7 +260,7 @@ pub(super) fn evaluate(m: &Memory, event: usize, scope: usize) -> Result<Evaluat
         if EVENT_OPTION_OPEN.call(m, [option.addr(), scope])? as u8 == 0 {
             continue;
         }
-        let label = localized(m, scope, &option.name().read(m)?, b"Missing Localization!")?;
+        let label = localized(m, scope, &option.name().read(m)?, MISSING_OPTION)?;
         let has_goto = HAS_PROVINCE.call(m, [option.addr(), scope])? as u8 != 0;
         let option_goto = if has_goto { target(m, &world, OPTION_PROVINCE.call(m, [option.addr(), scope])?) } else { None };
         options.push(EvaluatedOption { option_index: index as u32, label, has_goto, option_goto, tooltip: None });
@@ -230,11 +271,24 @@ pub(super) fn evaluate(m: &Memory, event: usize, scope: usize) -> Result<Evaluat
         option.tooltip = tooltip(m, event, scope, option.option_index)?;
     }
     let first_visible_option = options.first().map_or(-1, |option| option.option_index as i32);
-    Ok(EvaluatedEvent { title, picture_candidates, description, window_goto, options: options.into_boxed_slice(), first_visible_option })
+    Ok(EvaluatedEvent {
+        number: event.number(m)?,
+        has_window_goto,
+        title,
+        picture_candidates,
+        description,
+        window_goto,
+        options: options.into_boxed_slice(),
+        first_visible_option,
+    })
 }
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(MISSING, "4d 69 73 73 69 6e 67 20 4c 6f 63 61 6c 69 73 61 74 69 6f 6e 21 00", "missing event title or description"),
+        Point::keep(MISSING_OPTION, "4d 69 73 73 69 6e 67 20 4c 6f 63 61 6c 69 7a 61 74 69 6f 6e 21 00", "missing event option label"),
+        Point::keep(0x10c0292, "c7 44 24 58 35 00 00 00 89 74 24 5c e8 8d f4 40 00", "look up a navigation event by number")
+            .uses(const { &[EVENT_KIND as usize, FIND_ID.rva()] }),
         Point::keep(EFFECTS, "40 53 48 81 ec 90 00 00 00 48 8b da 45 85 c9 79 5f", "format immediate or option effects"),
         Point::keep(WINDOW_PROVINCE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "resolve event province"),
         Point::keep(HAS_PROVINCE, "48 83 ec 28 e8 c7 d2 63 ff 85 c0 0f 95 c0 48 83 c4 28 c3", "check option province"),
@@ -282,6 +336,17 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_colors_only_start_at_single_byte_section_signs() {
+        let large = [0xe5, 0xa4, 0xa7, b'W'];
+        assert_eq!(description(large.to_vec(), vec![]), large);
+        assert_eq!(description(b"\xa7Wtext\xa7!".to_vec(), vec![]), b"\xa7btext\xa7!");
+        assert_eq!(
+            description(large.to_vec(), b"\xa7R\xe5\xa4\xa7Y\xa7Y\xe5\xa4\xa7R\xa7W".to_vec()),
+            b"\xe5\xa4\xa7W\n\n\xa7b\xe5\xa4\xa7Y\xa7b\xe5\xa4\xa7R\xa7b"
+        );
+    }
 
     #[test]
     fn event_effects_use_a_separate_paragraph_and_color_rules() {
