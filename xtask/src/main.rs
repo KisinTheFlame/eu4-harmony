@@ -34,8 +34,9 @@ usage:
       library that holds Europa Universalis IV. Every command that needs the
       game finds it so; game, install and scenario take --game-dir for
       another.
-  cargo xtask game start --owner <name> [--purpose <text>] [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>] [--game-dir <dir>]
+  cargo xtask game start --owner <name> [--purpose <text>] [--exclusive] [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>] [--game-dir <dir>]
   cargo xtask game stop --owner <name>
+  cargo xtask game exclusive --owner <name> [--purpose <text>] -- <program> [args...]
   cargo xtask game status
       Isolated test games started from the game folder with a pure synthetic
       user folder, a core and a pipe of their own (docs/dev-tools.md#test-games).
@@ -46,7 +47,10 @@ usage:
       dev.toml and each --save (an explicit .eu4 file path, or a save name in
       %LOCALAPPDATA%\\eu4-harmony-dev\\saves\\), then starts the game hidden and
       without sound and waits for its main menu, releasing automatically if
-      the start fails; --visible shows its window from startup, --sound keeps
+      the start fails; --exclusive queues a writer-preference exclusive hold
+      bound to that test game's lifetime (draining running test games, blocking
+      new shared starts until the game exits or is stopped, including across
+      vanilla restarts); --visible shows its window from startup, --sound keeps
       its sound, --player copies the player's current game settings, framework
       settings and active playset (relocated descriptors, without copying mod
       trees) into the test game's user folder (--player-settings,
@@ -56,10 +60,16 @@ usage:
       eu4-harmony game --test-game <owner>, or EU4_HARMONY_TEST_GAME. When the
       game ends (on quit, crash, or via stop), its claim is released
       automatically, keeping logs and crash folders in kept\\ for 7 days and
-      removing the rest. status lists active test games and any eu4.exe that
-      belongs to no test game, cleaning up any ended claims left behind.
-      --owner names the test game and its pipe; it has no default, so that no
-      two runs share a test game.
+      removing the rest. exclusive acquires a process-bound exclusive scope
+      (draining running test games in FIFO order), propagates its token via
+      EU4_HARMONY_EXCLUSIVE so child game start/stop/scenario calls run
+      reentrantly (at most one test game at a time inside the scope), cleans up
+      any leftover scope test games on exit, and forwards the child's exit code.
+      status lists active test games, any active or queued exclusive holds, and
+      any eu4.exe that belongs to no test game, cleaning up any ended claims or
+      exclusive holds left behind. --owner names the test game (or exclusive
+      hold) and its pipe; it has no default, so that no two runs share a test
+      game.
   cargo xtask install [--uninstall] [--game-dir <dir>]
       With no game running, copies the files the game loads as last built, a
       player build or a developer build, into the game folder: version.dll in
@@ -169,7 +179,7 @@ usage:
       arguments passed through to `cargo miri test`. Requires the nightly
       toolchain with the miri and rust-src components installed.
   cargo xtask scenario
-  cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>]
+  cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>] [--exclusive]
                        [--game-dir <dir>] [--<name>.<parameter> <value>]...
   cargo xtask scenario --from-report <dir>
       Plays scenarios in the game, driven through remote control, and
@@ -183,11 +193,12 @@ usage:
       build and released after it; the report is written again as each
       scenario ends. --<name>.<parameter> changes a parameter for this run.
       --jobs <n> plays n scenarios at a time, at most the 4 test games that
-      run at once (whole and release: 4 unless given; else 1), the longest
-      first; its builds made first and set aside in the report's
-      folder; perf (run separately, not part of whole), which measures what the
-      game costs the computer, plays alone after the rest, once other games
-      have ended or 20 minutes passed.
+      run at once (release and smoke: 4 unless given; else 1), the longest
+      first; its builds made first and set aside in the report's folder;
+      perf (and any alone() scenario) acquires one continuous exclusive hold
+      after shared scenarios finish (draining other test games and blocking new
+      shared starts until done); --exclusive runs all requested scenarios
+      sequentially under one exclusive hold (incompatible with --jobs > 1).
       --from-report writes report.md again from the report.json there.
   cargo xtask profile <out> [--seconds 60] [--hz 50] [--slice <seconds>] [--wait] [--threads] [--waiting-in <functions>] [--test-game <name>]
   cargo xtask profile <out>.folded --tree [--root <frame>] [--depth 6] [--min 1]
