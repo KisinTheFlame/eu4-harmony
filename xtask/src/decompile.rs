@@ -2,12 +2,13 @@
 mod bridge;
 mod config;
 mod format;
+mod types;
 
 use crate::{addresses, disasm, Result};
 use bridge::DecompileTarget;
 use eu4_harmony_analysis as analysis;
 use format::{FormatOptions, LineRange};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -16,10 +17,22 @@ const DEFAULT_TIMEOUT_SECONDS: u32 = 60;
 
 #[derive(Debug)]
 enum Mode {
-    Init { rebuild: bool },
+    Init {
+        rebuild: bool,
+    },
     Status,
-    Stop { module: Option<String> },
-    Query { rvas: Vec<u64>, oneshot: bool, timeout_seconds: u32, format_options: FormatOptions },
+    Stop {
+        module: Option<String>,
+    },
+    Query {
+        rvas: Vec<u64>,
+        oneshot: bool,
+        timeout_seconds: u32,
+        format_options: FormatOptions,
+        no_types: bool,
+        sig_spec: Option<String>,
+        type_specs: Vec<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -66,7 +79,7 @@ pub fn run(raw: &[String]) -> Result<()> {
             println!("ready: {} ({}) at {}", marker.module, &marker.sha256[..16.min(marker.sha256.len())], layout.root.display());
             Ok(())
         }
-        Mode::Query { rvas, oneshot, timeout_seconds, format_options } => {
+        Mode::Query { rvas, oneshot, timeout_seconds, format_options, no_types, sig_spec, type_specs } => {
             let sha256 = config::resolve_cached_sha256(&dev_dir, &module_path)?;
             let layout = config::project_layout(&dev_dir, &parsed.module, &sha256, &bridge_hash);
             let ready = layout.read_ready().ok_or_else(|| {
@@ -78,6 +91,17 @@ pub fn run(raw: &[String]) -> Result<()> {
                 )
             })?;
 
+            let is_eu4 = parsed.module.eq_ignore_ascii_case("eu4.exe");
+            let overlay = if is_eu4 && !no_types { types::load(&crate::repo())? } else { None };
+            let query_override = if let Some(ref sig) = sig_spec {
+                Some(types::parse_cli_signature(sig, overlay.as_ref())?)
+            } else if !type_specs.is_empty() {
+                let parsed_ov = types::parse_cli_type_overrides(&type_specs, overlay.as_ref())?;
+                (!parsed_ov.is_empty()).then_some(parsed_ov)
+            } else {
+                None
+            };
+
             let (image_base, mut results) = if oneshot {
                 // Oneshot pays JVM startup per invocation, so resolve `.pdata` upfront.
                 let exceptions = load_exception_table(&module_path);
@@ -87,16 +111,19 @@ pub fn run(raw: &[String]) -> Result<()> {
                         rva,
                         pdata_start: exceptions.as_ref().and_then(|ex| u32::try_from(rva).ok().and_then(|r| ex.primary(r)).map(u64::from)),
                         allow_transient_recovery: true,
+                        r#override: query_override.clone(),
                     })
                     .collect();
-                bridge::decompile_oneshot(&toolchain, &layout, &targets, timeout_seconds, ready.image_base)?
+                bridge::decompile_oneshot(&toolchain, &layout, &targets, timeout_seconds, ready.image_base, overlay.as_ref())?
             } else {
                 // Warm fast path: do not read `eu4.exe` from disk and forbid transient
                 // recovery on pass 1 so interior/chained RVAs never get recovered at a
                 // mid-function address before `.pdata` is consulted.
-                let initial_targets: Vec<DecompileTarget> =
-                    rvas.iter().map(|&rva| DecompileTarget { rva, pdata_start: None, allow_transient_recovery: false }).collect();
-                bridge::decompile_warm(&toolchain, &layout, &initial_targets, timeout_seconds)?
+                let initial_targets: Vec<DecompileTarget> = rvas
+                    .iter()
+                    .map(|&rva| DecompileTarget { rva, pdata_start: None, allow_transient_recovery: false, r#override: query_override.clone() })
+                    .collect();
+                bridge::decompile_warm(&toolchain, &layout, &initial_targets, timeout_seconds, overlay.as_ref())?
             };
 
             if results.len() != rvas.len() {
@@ -115,10 +142,11 @@ pub fn run(raw: &[String]) -> Result<()> {
                                 rva,
                                 pdata_start: exceptions.as_ref().and_then(|ex| u32::try_from(rva).ok().and_then(|r| ex.primary(r)).map(u64::from)),
                                 allow_transient_recovery: true,
+                                r#override: query_override.clone(),
                             }
                         })
                         .collect();
-                    let (_, retried) = bridge::decompile_warm(&toolchain, &layout, &retry_targets, timeout_seconds)?;
+                    let (_, retried) = bridge::decompile_warm(&toolchain, &layout, &retry_targets, timeout_seconds, overlay.as_ref())?;
                     if retried.len() != missed_indices.len() {
                         return Err(format!("Ghidra bridge returned {} retry result(s) for {} missed RVA(s)", retried.len(), missed_indices.len()));
                     }
@@ -128,7 +156,8 @@ pub fn run(raw: &[String]) -> Result<()> {
                 }
             }
 
-            let index = if parsed.module.eq_ignore_ascii_case("eu4.exe") { addresses::load(&crate::repo()).unwrap_or_default() } else { BTreeMap::new() };
+            let index = if is_eu4 { addresses::load(&crate::repo()).unwrap_or_default() } else { BTreeMap::new() };
+            let symbol_rvas = overlay.as_ref().map_or_else(HashMap::new, types::WireOverlay::symbol_rvas);
 
             let mut any_failed = false;
             for (i, item) in results.iter().enumerate() {
@@ -138,7 +167,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                 if i > 0 {
                     println!();
                 }
-                print!("{}", format::format_item(&parsed.module, item, image_base, ready.image_size, &index, format_options));
+                print!("{}", format::format_item(&parsed.module, item, image_base, ready.image_size, &index, &symbol_rvas, format_options));
             }
             if any_failed {
                 Err("one or more functions failed to decompile".into())
@@ -288,8 +317,11 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
     let mut stop = false;
     let mut oneshot = false;
     let mut show_addrs = false;
+    let mut no_types = false;
     let mut context: Option<usize> = None;
     let mut line_range: Option<LineRange> = None;
+    let mut sig_spec: Option<String> = None;
+    let mut type_specs: Vec<String> = Vec::new();
     let mut module: Option<String> = None;
     let mut game_dir: Option<PathBuf> = None;
     let mut timeout_seconds = DEFAULT_TIMEOUT_SECONDS;
@@ -321,6 +353,23 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
             "--addrs" => {
                 show_addrs = true;
                 i += 1;
+            }
+            "--no-types" => {
+                no_types = true;
+                i += 1;
+            }
+            "--sig" => {
+                let value = raw.get(i + 1).ok_or("--sig needs a function signature such as \"bool(Unit* u, Province* p)\"")?;
+                if sig_spec.is_some() {
+                    return Err("--sig may only be given once".into());
+                }
+                sig_spec = Some(value.clone());
+                i += 2;
+            }
+            "--type" => {
+                let value = raw.get(i + 1).ok_or("--type needs `<target>=<type>` such as `param_1=Unit*`")?;
+                type_specs.push(value.clone());
+                i += 2;
             }
             "--context" => {
                 let value = raw.get(i + 1).ok_or("--context needs a line count")?;
@@ -366,35 +415,41 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
     if action_flags > 1 {
         return Err("--init/--rebuild, --status, and --stop cannot be combined".into());
     }
-    let has_query_formatting = show_addrs || context.is_some() || line_range.is_some();
+    let has_query_formatting = show_addrs || no_types || context.is_some() || line_range.is_some() || sig_spec.is_some() || !type_specs.is_empty();
     if status {
         if !raw_rvas.is_empty() || module.is_some() || oneshot || has_query_formatting {
-            return Err("--status takes no RVA, --module, --oneshot, or formatting flags".into());
+            return Err("--status takes no RVA, --module, --oneshot, or query flags".into());
         }
         return Ok(ParsedDecompile { mode: Mode::Status, module: String::from("eu4.exe"), game_dir });
     }
     if stop {
         if !raw_rvas.is_empty() || oneshot || has_query_formatting {
-            return Err("--stop takes no RVA, --oneshot, or formatting flags".into());
+            return Err("--stop takes no RVA, --oneshot, or query flags".into());
         }
         return Ok(ParsedDecompile { mode: Mode::Stop { module }, module: String::from("eu4.exe"), game_dir });
     }
     if init || rebuild {
         if !raw_rvas.is_empty() || oneshot || has_query_formatting {
-            return Err("--init/--rebuild takes no RVA, --oneshot, or formatting flags".into());
+            return Err("--init/--rebuild takes no RVA, --oneshot, or query flags".into());
         }
         return Ok(ParsedDecompile { mode: Mode::Init { rebuild }, module: module.unwrap_or_else(|| String::from("eu4.exe")), game_dir });
     }
     if context.is_some() && line_range.is_some() {
         return Err("--context and --lines cannot be combined".into());
     }
+    if sig_spec.is_some() && !type_specs.is_empty() {
+        return Err("--sig and --type cannot be combined".into());
+    }
     if raw_rvas.is_empty() {
         return Err("decompile needs one or more RVAs, or --init / --status / --stop".into());
+    }
+    if (sig_spec.is_some() || !type_specs.is_empty()) && raw_rvas.len() > 1 {
+        return Err("--sig and --type apply to a single target RVA at a time".into());
     }
     let active_module = module.unwrap_or_else(|| String::from("eu4.exe"));
     let rvas = raw_rvas.iter().map(|raw| parse_rva(raw, &active_module)).collect::<Result<Vec<_>>>()?;
     Ok(ParsedDecompile {
-        mode: Mode::Query { rvas, oneshot, timeout_seconds, format_options: FormatOptions { show_addrs, context, line_range } },
+        mode: Mode::Query { rvas, oneshot, timeout_seconds, format_options: FormatOptions { show_addrs, context, line_range }, no_types, sig_spec, type_specs },
         module: active_module,
         game_dir,
     })
@@ -412,15 +467,27 @@ mod tests {
         assert!(matches!(parse_args(&s(&["--status"])).unwrap().mode, Mode::Status));
         assert!(matches!(parse_args(&s(&["--stop"])).unwrap().mode, Mode::Stop { module: None }));
         assert!(matches!(parse_args(&s(&["--stop", "--module", "pops_api.dll"])).unwrap().mode, Mode::Stop { module: Some(_) }));
-        match parse_args(&s(&["eu4.exe+0x8fa80", "eu4+8f450", "--oneshot", "--timeout", "90", "--addrs", "--context", "20"])).unwrap().mode {
-            Mode::Query { rvas, oneshot, timeout_seconds, format_options } => {
+        match parse_args(&s(&["eu4.exe+0x8fa80", "eu4+8f450", "--oneshot", "--timeout", "90", "--addrs", "--context", "20", "--no-types"])).unwrap().mode {
+            Mode::Query { rvas, oneshot, timeout_seconds, format_options, no_types, sig_spec, type_specs } => {
                 assert_eq!(rvas, [0x8fa80, 0x8f450]);
                 assert!(oneshot);
+                assert!(no_types);
                 assert_eq!(timeout_seconds, 90);
                 assert_eq!(format_options, FormatOptions { show_addrs: true, context: Some(20), line_range: None });
+                assert_eq!(sig_spec, None);
+                assert!(type_specs.is_empty());
             }
             _ => panic!("expected query mode"),
         }
+        match parse_args(&s(&["0x1a2280", "--type", "param_1=Unit*", "--type", "param_2=Province*"])).unwrap().mode {
+            Mode::Query { rvas, type_specs, .. } => {
+                assert_eq!(rvas, [0x1a2280]);
+                assert_eq!(type_specs, ["param_1=Unit*", "param_2=Province*"]);
+            }
+            _ => panic!("expected query mode"),
+        }
+        assert!(parse_args(&s(&["--sig", "bool(Unit* u)", "--type", "param_1=Unit*", "0x1a2280"])).is_err());
+        assert!(parse_args(&s(&["--type", "param_1=Unit*", "0x1a2280", "0x8fa80"])).is_err());
         match parse_args(&s(&["pops_api+0x6bd70", "--module", "pops_api.dll", "--lines", "10 ..= 40"])).unwrap().mode {
             Mode::Query { rvas, format_options, .. } => {
                 assert_eq!(rvas, [0x6bd70]);

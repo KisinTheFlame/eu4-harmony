@@ -37,16 +37,20 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
      cargo xtask decompile 0x8fa80 0x8f450
      cargo xtask decompile --addrs --context 25 eu4.exe+0x14484ef
      cargo xtask decompile --lines 120..220 0x758430
+     cargo xtask decompile --type param_1=Unit* --type param_2=Province* 0xd447d0
+     cargo xtask decompile --sig "bool(Unit* unit, Province* prov)" 0xd447d0
      cargo xtask decompile --module pops_api.dll 0x6bd70
      ```
+   - For `eu4.exe`, verified structs, globals, and function signatures in `docs/game/types.toml` are applied in memory automatically so Ghidra propagates field names (e.g. `unit->exiled`, `province->controller`) without mutating the cached `.gpr` project; pass `--no-types` to compare against raw untyped pseudocode. When exploring an unannotated function, probe parameter/return types temporarily with `--type` (`param_1=Unit*`, `param_2=Province*:prov`, `return=bool`) or `--sig` (rolled back after the query), then promote confirmed layouts/signatures into `docs/game/types.toml`.
    - Interior RVAs automatically highlight matching C line(s) with `>>>` and `<== RVA (+offset)`. Use `--addrs` to display per-line minimum RVAs (making it trivial to jump to exact `disasm RVA:N` / `bytes:` sites), `--context <n>` to slice large functions around crash/hook/write-watch sites, and `--lines <start..end>` to page through very large functions without truncating output.
    - Queries run against an auto-started read-only warm Ghidra server on `127.0.0.1` (15-minute idle exit, auto-restarting if the bridge script changes), so consecutive queries finish in under a second.
-   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes are overlaid live (scoped to displayed lines when sliced).
+   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes and RVAs for symbols renamed by `docs/game/types.toml` are overlaid live (scoped to displayed lines when sliced).
 4. **Verify exact instructions and dependency-point bytes (`disasm`)**:
    - Extract bytes and confirm calling conventions or hook sites with `uses:RVA:VALUE...`, `bytes:RVA:N`, `args:RVA`, or targeted disassembly `RVA:N` (note the colon, e.g. `0x8fa80:24`).
 5. **Record what you establish**:
    - Document verified behavior, RVAs, callers, state ownership, and limits in the relevant topic under `docs/game/`.
    - Run `cargo xtask addresses` to refresh `docs/game/addresses.toml`, and fill in learned `name` entries by hand.
+   - Add newly verified high-value struct fields, globals, or function signatures to `docs/game/types.toml` (checked by `cargo test -p xtask`).
 
 ## Setup and server management
 
@@ -55,5 +59,5 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
   cargo xtask decompile --init
   cargo xtask decompile --init --module pops_api.dll
   ```
-- **Server options**: `--oneshot` avoids leaving a warm server running, `--timeout <seconds>` overrides the 60-second per-function limit, `--status` inspects cached projects and live servers, `--stop [--module <file>]` stops warm servers (run `--stop` before opening the same `harmony.gpr` in the Ghidra GUI), and `--rebuild` re-runs full auto-analysis.
+- **Server options**: `--oneshot` avoids leaving a warm server running, `--timeout <seconds>` overrides the 60-second per-function limit, `--status` inspects cached projects and live servers, `--stop [--module <file>]` stops warm servers, and `--rebuild` re-runs full auto-analysis.
 - **Toolchain configuration** (if `decompile` reports Ghidra missing): configure `GHIDRA_INSTALL_DIR` and `JAVA_HOME` (or `PATH`), or `%LOCALAPPDATA%\eu4-harmony-dev\ghidra.toml` (outside the repository) with `ghidra_dir`, optional `java_home`, and optional `max_mem` (otherwise `GHIDRA_HEADLESS_MAXMEM`, `GHIDRA_MAXMEM`, or half of physical RAM clamped to `2G..=8G`).

@@ -1,5 +1,8 @@
 //! Process, socket, and headless orchestration for persistent Ghidra projects.
-use super::config::{self, atomic_write, NamedMutex, ProjectLayout, ReadyMarker, ServerInfo, Toolchain};
+use super::{
+    config::{self, atomic_write, NamedMutex, ProjectLayout, ReadyMarker, ServerInfo, Toolchain},
+    types::{QueryOverride, WireOverlay},
+};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,6 +30,8 @@ pub struct DecompileTarget {
     pub rva: u64,
     pub pdata_start: Option<u64>,
     pub allow_transient_recovery: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#override: Option<QueryOverride>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -66,6 +71,7 @@ struct BridgeReply {
     pid: Option<u32>,
     image_base_hex: Option<String>,
     bridge_hash: Option<String>,
+    overlay_hash: Option<String>,
     #[serde(default)]
     results: Vec<DecompileItemResult>,
 }
@@ -75,6 +81,8 @@ struct OneshotConfig<'a> {
     mode: &'static str,
     output_file: String,
     timeout_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<&'a WireOverlay>,
     requests: &'a [DecompileTarget],
 }
 
@@ -93,6 +101,10 @@ struct DaemonRequest<'a> {
     op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay_hash: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<&'a WireOverlay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     requests: Option<&'a [DecompileTarget]>,
 }
@@ -165,13 +177,34 @@ pub fn decompile_warm(
     layout: &ProjectLayout,
     targets: &[DecompileTarget],
     timeout_seconds: u32,
+    overlay: Option<&WireOverlay>,
 ) -> Result<(u64, Vec<DecompileItemResult>)> {
     let _guard = lock_project(&layout.key)?;
     ensure_bridge_script(layout)?;
-    let server = ensure_warm_server_locked(toolchain, layout)?;
-    let req = DaemonRequest { token: &server.token, op: "decompile", timeout_seconds: Some(timeout_seconds), requests: Some(targets) };
+    let (server, server_overlay_hash) = ensure_warm_server_locked(toolchain, layout)?;
+    let desired_hash = overlay.map_or("", |ov| ov.hash.as_str());
+    let send_overlay = if server_overlay_hash.as_deref() == Some(desired_hash) { None } else { overlay };
     let io_timeout = Duration::from_secs((u64::from(timeout_seconds) * (targets.len().max(1) as u64)).saturating_add(45));
-    let reply = send_tcp_request(server.port, &req, io_timeout)?;
+    let req = DaemonRequest {
+        token: &server.token,
+        op: "decompile",
+        timeout_seconds: Some(timeout_seconds),
+        overlay_hash: Some(desired_hash),
+        overlay: send_overlay,
+        requests: Some(targets),
+    };
+    let mut reply = send_tcp_request(server.port, &req, io_timeout)?;
+    if !reply.ok && reply.error.as_deref() == Some("overlay_mismatch") && overlay.is_some() {
+        let retry_req = DaemonRequest {
+            token: &server.token,
+            op: "decompile",
+            timeout_seconds: Some(timeout_seconds),
+            overlay_hash: Some(desired_hash),
+            overlay,
+            requests: Some(targets),
+        };
+        reply = send_tcp_request(server.port, &retry_req, io_timeout)?;
+    }
     if !reply.ok {
         return Err(reply.error.unwrap_or_else(|| "Ghidra daemon rejected decompile request".into()));
     }
@@ -186,6 +219,7 @@ pub fn decompile_oneshot(
     targets: &[DecompileTarget],
     timeout_seconds: u32,
     fallback_image_base: u64,
+    overlay: Option<&WireOverlay>,
 ) -> Result<(u64, Vec<DecompileItemResult>)> {
     ensure_bridge_script(layout)?;
     let nonce = random_token()?;
@@ -194,7 +228,7 @@ pub fn decompile_oneshot(
     let out_path = layout.root.join(format!("oneshot-{short}-out.json"));
     let log_path = layout.root.join(format!("oneshot-{short}.log"));
 
-    let cfg = OneshotConfig { mode: "oneshot", output_file: out_path.display().to_string(), timeout_seconds, requests: targets };
+    let cfg = OneshotConfig { mode: "oneshot", output_file: out_path.display().to_string(), timeout_seconds, overlay, requests: targets };
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
     atomic_write(&cfg_path, &format!("{cfg_json}\n"))?;
 
@@ -259,7 +293,7 @@ pub fn print_status(dev_dir: &Path) -> Result<()> {
         let server_state = match fs::read_to_string(&server_path).ok().and_then(|s| serde_json::from_str::<ServerInfo>(&s).ok()) {
             None => "stopped".to_string(),
             Some(info) => match ping_server(&info) {
-                Ok(reply_hash) => {
+                Ok((reply_hash, _)) => {
                     let current = reply_hash.as_deref() == Some(expected_hash.as_str()) && info.bridge_hash.as_deref() == Some(expected_hash.as_str());
                     if current {
                         format!("running (pid {}, 127.0.0.1:{})", info.pid, info.port)
@@ -320,8 +354,11 @@ fn stop_server_at(server_path: &Path) -> Result<bool> {
     let mut had_live = false;
     if is_process_alive(info.pid) {
         had_live = true;
-        let _ =
-            send_tcp_request(info.port, &DaemonRequest { token: &info.token, op: "shutdown", timeout_seconds: None, requests: None }, Duration::from_secs(3));
+        let _ = send_tcp_request(
+            info.port,
+            &DaemonRequest { token: &info.token, op: "shutdown", timeout_seconds: None, overlay_hash: None, overlay: None, requests: None },
+            Duration::from_secs(3),
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && is_process_alive(info.pid) {
             std::thread::sleep(Duration::from_millis(100));
@@ -334,13 +371,13 @@ fn stop_server_at(server_path: &Path) -> Result<bool> {
     Ok(had_live)
 }
 
-fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<ServerInfo> {
+fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<(ServerInfo, Option<String>)> {
     let expected_hash = bridge_hash();
     if let Some(info) = layout.read_server() {
         if is_process_alive(info.pid) && info.bridge_hash.as_deref() == Some(expected_hash.as_str()) {
-            if let Ok(reply_hash) = ping_server(&info) {
+            if let Ok((reply_hash, overlay_hash)) = ping_server(&info) {
                 if reply_hash.as_deref() == Some(expected_hash.as_str()) {
-                    return Ok(info);
+                    return Ok((info, overlay_hash));
                 }
             }
         }
@@ -379,14 +416,14 @@ fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> R
     wait_for_warm_server(&daemon, layout, &token, &expected_hash)
 }
 
-fn wait_for_warm_server(daemon: &DaemonProcess, layout: &ProjectLayout, expected_token: &str, expected_hash: &str) -> Result<ServerInfo> {
+fn wait_for_warm_server(daemon: &DaemonProcess, layout: &ProjectLayout, expected_token: &str, expected_hash: &str) -> Result<(ServerInfo, Option<String>)> {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if let Some(info) = layout.read_server() {
             if info.token == expected_token && info.bridge_hash.as_deref() == Some(expected_hash) && is_process_alive(info.pid) {
-                if let Ok(reply_hash) = ping_server(&info) {
+                if let Ok((reply_hash, overlay_hash)) = ping_server(&info) {
                     if reply_hash.as_deref() == Some(expected_hash) {
-                        return Ok(info);
+                        return Ok((info, overlay_hash));
                     }
                 }
             }
@@ -622,10 +659,14 @@ where
     Ok(block)
 }
 
-fn ping_server(info: &ServerInfo) -> Result<Option<String>> {
-    let reply = send_tcp_request(info.port, &DaemonRequest { token: &info.token, op: "ping", timeout_seconds: None, requests: None }, Duration::from_secs(2))?;
+fn ping_server(info: &ServerInfo) -> Result<(Option<String>, Option<String>)> {
+    let reply = send_tcp_request(
+        info.port,
+        &DaemonRequest { token: &info.token, op: "ping", timeout_seconds: None, overlay_hash: None, overlay: None, requests: None },
+        Duration::from_secs(2),
+    )?;
     if reply.ok && reply.pid == Some(info.pid) {
-        Ok(reply.bridge_hash)
+        Ok((reply.bridge_hash, reply.overlay_hash))
     } else {
         Err(reply.error.unwrap_or_else(|| "unexpected ping response".into()))
     }

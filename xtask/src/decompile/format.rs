@@ -2,7 +2,7 @@
 //! annotations, interior-RVA highlighting, slicing, and `addresses.toml` names.
 use super::bridge::{DecompileItemResult, DecompileLine};
 use crate::addresses::Index;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// 1-based inclusive line range for slicing decompiled output (`--lines`).
@@ -24,7 +24,15 @@ pub struct FormatOptions {
 ///
 /// For `eu4.exe`, `index` supplies known names and `docs/game/` links from
 /// `docs/game/addresses.toml`. For other modules, pass an empty `Index`.
-pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, image_size: u64, index: &Index, options: FormatOptions) -> String {
+pub fn format_item(
+    module: &str,
+    item: &DecompileItemResult,
+    image_base: u64,
+    image_size: u64,
+    index: &Index,
+    symbol_rvas: &HashMap<String, u64>,
+    options: FormatOptions,
+) -> String {
     let mut out = String::new();
     if !item.ok {
         let _ = writeln!(out, "=== {module} {:#x} ERROR ===", item.requested_rva);
@@ -108,6 +116,8 @@ pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, im
         0
     };
 
+    let rva_to_overlay_name: HashMap<u64, &str> = symbol_rvas.iter().map(|(name, &rva)| (rva, name.as_str())).collect();
+    let empty_symbols = HashMap::new();
     let mut all_refs: BTreeSet<u64> = BTreeSet::new();
     for (win_idx, &(start, end)) in windows.iter().enumerate() {
         if is_sliced {
@@ -119,8 +129,9 @@ pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, im
         for line_no in start..=end {
             let line = &lines[line_no - 1];
             let is_nearest = nearest_marker == Some(line_no);
-            let (rewritten, line_rvas) = rewrite_code(&line.text, image_base, image_size);
             let in_header = line_no < body_start_line;
+            let active_syms = if in_header { &empty_symbols } else { symbol_rvas };
+            let (rewritten, line_rvas) = rewrite_code_with_symbols(&line.text, image_base, image_size, active_syms);
 
             let mut annotations = Vec::new();
             let mut seen_on_line = HashSet::new();
@@ -130,7 +141,7 @@ pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, im
                 annotations.push(format!("nearest to {:#x} ({offset_str})", item.requested_rva));
             }
             for rva in line_rvas {
-                if rva != entry_rva && index.contains_key(&rva) {
+                if rva != entry_rva && (index.contains_key(&rva) || rva_to_overlay_name.contains_key(&rva)) {
                     all_refs.insert(rva);
                 }
                 if in_header && rva == entry_rva {
@@ -139,7 +150,11 @@ pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, im
                 if let Some(meta) = index.get(&rva) {
                     if !meta.name.is_empty() && seen_on_line.insert(rva) {
                         annotations.push(format!("{rva:#x}: {}", meta.name));
+                    } else if rva_to_overlay_name.contains_key(&rva) && seen_on_line.insert(rva) {
+                        annotations.push(format!("{rva:#x}"));
                     }
+                } else if rva_to_overlay_name.contains_key(&rva) && seen_on_line.insert(rva) {
+                    annotations.push(format!("{rva:#x}"));
                 }
             }
 
@@ -176,21 +191,32 @@ pub fn format_item(module: &str, item: &DecompileItemResult, image_base: u64, im
     if !all_refs.is_empty() {
         let _ = writeln!(out, "--- referenced addresses");
         for rva in all_refs {
-            let meta = &index[&rva];
-            let notes: Vec<&str> = meta.notes.iter().map(String::as_str).collect();
-            match (meta.name.is_empty(), notes.is_empty()) {
-                (false, false) => {
-                    let _ = writeln!(out, "  {rva:#x}: {} [{}]", meta.name, notes.join(", "));
+            if let Some(meta) = index.get(&rva) {
+                let notes: Vec<&str> = meta.notes.iter().map(String::as_str).collect();
+                match (meta.name.is_empty(), notes.is_empty()) {
+                    (false, false) => {
+                        let _ = writeln!(out, "  {rva:#x}: {} [{}]", meta.name, notes.join(", "));
+                    }
+                    (false, true) => {
+                        let _ = writeln!(out, "  {rva:#x}: {}", meta.name);
+                    }
+                    (true, false) => {
+                        if let Some(sym) = rva_to_overlay_name.get(&rva) {
+                            let _ = writeln!(out, "  {rva:#x}: {sym} [{}]", notes.join(", "));
+                        } else {
+                            let _ = writeln!(out, "  {rva:#x}: [{}]", notes.join(", "));
+                        }
+                    }
+                    (true, true) => {
+                        if let Some(sym) = rva_to_overlay_name.get(&rva) {
+                            let _ = writeln!(out, "  {rva:#x}: {sym}");
+                        } else {
+                            let _ = writeln!(out, "  {rva:#x}");
+                        }
+                    }
                 }
-                (false, true) => {
-                    let _ = writeln!(out, "  {rva:#x}: {}", meta.name);
-                }
-                (true, false) => {
-                    let _ = writeln!(out, "  {rva:#x}: [{}]", notes.join(", "));
-                }
-                (true, true) => {
-                    let _ = writeln!(out, "  {rva:#x}");
-                }
+            } else if let Some(sym) = rva_to_overlay_name.get(&rva) {
+                let _ = writeln!(out, "  {rva:#x}: {sym}");
             }
         }
     }
@@ -257,17 +283,23 @@ fn compute_windows(lines: &[DecompileLine], offset: i64, nearest_line: Option<us
 /// untouched (while allowing apostrophes inside `//` and `/* ... */` comments
 /// without disrupting scanning), and returns every rewritten RVA in order.
 pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Vec<u64>) {
+    rewrite_code_with_symbols(code, image_base, image_size, &HashMap::new())
+}
+
+fn rewrite_code_with_symbols(code: &str, image_base: u64, image_size: u64, symbol_rvas: &HashMap<String, u64>) -> (String, Vec<u64>) {
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len());
     let mut refs = Vec::new();
     let mut i = 0usize;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
+    let mut after_member_op = false;
 
     while i < bytes.len() {
         let b = bytes[i];
         if in_line_comment && b == b'\n' {
             in_line_comment = false;
+            after_member_op = false;
             out.push('\n');
             i += 1;
             continue;
@@ -281,6 +313,7 @@ pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Ve
         if !in_line_comment && !in_block_comment {
             if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
                 in_line_comment = true;
+                after_member_op = false;
                 out.push_str("//");
                 i += 2;
                 continue;
@@ -291,7 +324,20 @@ pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Ve
                 i += 2;
                 continue;
             }
+            if b == b'-' && bytes.get(i + 1) == Some(&b'>') {
+                after_member_op = true;
+                out.push_str("->");
+                i += 2;
+                continue;
+            }
+            if b == b'.' {
+                after_member_op = true;
+                out.push('.');
+                i += 1;
+                continue;
+            }
             if b == b'"' || b == b'\'' {
+                after_member_op = false;
                 let start = i;
                 let quote = b;
                 i += 1;
@@ -318,16 +364,24 @@ pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Ve
                 i += 1;
             }
             let ident = &code[start..i];
+            let was_member = after_member_op;
+            after_member_op = false;
             if let Some((rewritten, ident_rvas)) = rewrite_ident(ident, image_base, image_size) {
                 out.push_str(&rewritten);
                 refs.extend(ident_rvas);
             } else {
+                if !in_line_comment && !in_block_comment && !was_member {
+                    if let Some(&rva) = symbol_rvas.get(ident) {
+                        refs.push(rva);
+                    }
+                }
                 out.push_str(ident);
             }
             continue;
         }
 
         if b == b'0' && i + 2 < bytes.len() && matches!(bytes[i + 1], b'x' | b'X') && bytes[i + 2].is_ascii_hexdigit() {
+            after_member_op = false;
             let start = i;
             i += 2;
             let hex_start = i;
@@ -363,6 +417,7 @@ pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Ve
         }
 
         if b.is_ascii_digit() {
+            after_member_op = false;
             let start = i;
             i += 1;
             while i < bytes.len() && is_ident_cont(bytes[i]) {
@@ -372,6 +427,9 @@ pub fn rewrite_code(code: &str, image_base: u64, image_size: u64) -> (String, Ve
             continue;
         }
 
+        if !b.is_ascii_whitespace() {
+            after_member_op = false;
+        }
         let ch_len = code[i..].chars().next().map_or(1, char::len_utf8);
         out.push_str(&code[i..i + ch_len]);
         i += ch_len;
@@ -519,7 +577,8 @@ void FUN_14008fa80(longlong param_1)
             warnings: vec![],
         };
 
-        let formatted = format_item("eu4.exe", &item, base, size, &index, FormatOptions::default());
+        let empty_syms = HashMap::new();
+        let formatted = format_item("eu4.exe", &item, base, size, &index, &empty_syms, FormatOptions::default());
         assert!(formatted.contains("=== eu4.exe 0x8fa80 (+0x14 from 0x8fa94) (string insertion) ==="), "{formatted}");
         assert!(formatted.contains("notes: game/interface/stream-formatting.md"), "{formatted}");
         assert!(formatted.contains("signature: void FUN_0x8fa80(longlong param_1)"), "{formatted}");
@@ -529,12 +588,43 @@ void FUN_14008fa80(longlong param_1)
         assert!(formatted.contains("  0x8f450: answers no [game/countries/advisors.md]"), "{formatted}");
         assert!(formatted.contains("  0x1fd1310: [game/program/startup.md]"), "{formatted}");
 
-        let with_addrs = format_item("eu4.exe", &item, base, size, &index, FormatOptions { show_addrs: true, context: None, line_range: None });
+        let with_addrs = format_item("eu4.exe", &item, base, size, &index, &empty_syms, FormatOptions { show_addrs: true, context: None, line_range: None });
         assert!(with_addrs.contains(">>> 0x8fa94 |   FUN_0x8f450(param_1, 0x1fd1310);"), "{with_addrs}");
 
-        let dll_formatted = format_item("pops_api.dll", &item, base, size, &Index::new(), FormatOptions::default());
+        let dll_formatted = format_item("pops_api.dll", &item, base, size, &Index::new(), &empty_syms, FormatOptions::default());
         assert!(!dll_formatted.contains("answers no"), "{dll_formatted}");
         assert!(!dll_formatted.contains("referenced addresses"), "{dll_formatted}");
+
+        // Overlay-renamed globals and functions keep RVA provenance on lines and
+        // footer, while member accesses (`->`, `.`), comments, and header lines
+        // do not trigger false-positive symbol annotations.
+        let syms = HashMap::from([("g_world".into(), 0x1fd1310), ("check_no".into(), 0x8f450)]);
+        let renamed_item = DecompileItemResult {
+            ok: true,
+            requested_rva: 0x8fa80,
+            error: None,
+            needs_pdata: false,
+            entry_rva: Some(0x8fa80),
+            offset_in_function: Some(0),
+            ghidra_name: Some("check_no".into()),
+            signature: Some("void check_no(void)".into()),
+            c_code: None,
+            lines: vec![
+                DecompileLine { text: "void check_no(void)".into(), min_rva: None, hit: false },
+                DecompileLine { text: "{".into(), min_rva: None, hit: false },
+                DecompileLine { text: "  check_no(g_world);".into(), min_rva: Some(0x8fa88), hit: false },
+                DecompileLine { text: "  obj->g_world = s.check_no; /* g_world */ // check_no".into(), min_rva: Some(0x8fa90), hit: false },
+                DecompileLine { text: "}".into(), min_rva: None, hit: false },
+            ],
+            nearest_line: None,
+            nearest_kind: None,
+            warnings: vec![],
+        };
+        let renamed_out = format_item("eu4.exe", &renamed_item, base, size, &index, &syms, FormatOptions::default());
+        assert!(!renamed_out.contains("void check_no(void)  //"), "{renamed_out}");
+        assert!(renamed_out.contains("  check_no(g_world);  // 0x8f450: answers no; 0x1fd1310"), "{renamed_out}");
+        assert!(renamed_out.contains("  obj->g_world = s.check_no; /* g_world */ // check_no\n"), "{renamed_out}");
+        assert!(renamed_out.contains("  0x1fd1310: g_world [game/program/startup.md]"), "{renamed_out}");
     }
 
     #[test]
@@ -572,13 +662,16 @@ void FUN_14008fa80(longlong param_1)
             warnings: vec![],
         };
 
+        let empty_syms = HashMap::new();
         // Disjoint hit windows produce two separate slices.
-        let disjoint = format_item("eu4.exe", &multi_hit, base, size, &index, FormatOptions { show_addrs: false, context: Some(1), line_range: None });
+        let disjoint =
+            format_item("eu4.exe", &multi_hit, base, size, &index, &empty_syms, FormatOptions { show_addrs: false, context: Some(1), line_range: None });
         assert!(disjoint.contains("--- lines 2..=4 of 10"), "{disjoint}");
         assert!(disjoint.contains("--- lines 7..=9 of 10"), "{disjoint}");
 
         // Larger context merges overlapping windows into one slice.
-        let merged = format_item("eu4.exe", &multi_hit, base, size, &index, FormatOptions { show_addrs: false, context: Some(3), line_range: None });
+        let merged =
+            format_item("eu4.exe", &multi_hit, base, size, &index, &empty_syms, FormatOptions { show_addrs: false, context: Some(3), line_range: None });
         assert!(merged.contains("--- lines 1..=10 of 10") || !merged.contains("--- lines"), "{merged}");
 
         // Line range past EOF reports note without panicking.
@@ -588,6 +681,7 @@ void FUN_14008fa80(longlong param_1)
             base,
             size,
             &index,
+            &empty_syms,
             FormatOptions { show_addrs: false, context: None, line_range: Some(LineRange { start: 20, end: Some(30) }) },
         );
         assert!(past_eof.contains("past end of function (10 lines)"), "{past_eof}");
@@ -613,11 +707,12 @@ void FUN_14008fa80(longlong param_1)
             nearest_kind: Some("following".into()),
             warnings: vec![],
         };
-        let unsliced = format_item("eu4.exe", &prologue, base, size, &index, FormatOptions::default());
+        let unsliced = format_item("eu4.exe", &prologue, base, size, &index, &empty_syms, FormatOptions::default());
         assert!(unsliced.contains("nearest following line is L3"), "{unsliced}");
         assert!(unsliced.contains("~>  3:   FUN_0x8f450();  // nearest to 0x8fa84 (+0x4); 0x8f450: early helper"), "{unsliced}");
 
-        let ctx_nearest = format_item("eu4.exe", &prologue, base, size, &index, FormatOptions { show_addrs: false, context: Some(0), line_range: None });
+        let ctx_nearest =
+            format_item("eu4.exe", &prologue, base, size, &index, &empty_syms, FormatOptions { show_addrs: false, context: Some(0), line_range: None });
         assert!(ctx_nearest.contains("--- lines 3..=3 of 4"), "{ctx_nearest}");
         assert!(ctx_nearest.contains("~>  3:   FUN_0x8f450();"), "{ctx_nearest}");
 
@@ -637,7 +732,8 @@ void FUN_14008fa80(longlong param_1)
             nearest_kind: None,
             warnings: vec![],
         };
-        let entry_ctx = format_item("eu4.exe", &legacy_entry, base, size, &index, FormatOptions { show_addrs: false, context: Some(2), line_range: None });
+        let entry_ctx =
+            format_item("eu4.exe", &legacy_entry, base, size, &index, &empty_syms, FormatOptions { show_addrs: false, context: Some(2), line_range: None });
         assert!(entry_ctx.contains("--context applies to interior RVAs"), "{entry_ctx}");
         assert!(entry_ctx.contains("FUN_0x8f450();  // 0x8f450: early helper"), "{entry_ctx}");
     }
