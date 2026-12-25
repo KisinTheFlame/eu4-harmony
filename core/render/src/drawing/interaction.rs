@@ -644,14 +644,14 @@ fn finish_left_release(
         MAP_INPUT.with_borrow_mut(|s| s.selected.province = None);
         return panels::close_conflicting_panels(m, idler);
     };
-    use panels::provinces::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
+    use panels::provinces::{SHOW_SIEGE, SIEGE_VIEW};
     if let Some(siege) = summary.displayable_siege {
         if m.u8(idler + SHOW_SIEGE)? != 0 {
             panels::close_conflicting_panels(m, idler)?;
             select_map_province(p.root(), id);
             let view = m.ptr(idler + SIEGE_VIEW)?;
             if view != 0 {
-                OPEN_SIEGE.call(m, [view, siege.get()])?;
+                siege.open(m, view)?;
             }
             return Ok(());
         }
@@ -1259,7 +1259,7 @@ mod map_tests {
                     culture: ContentKey::default(),
                     state_flags: ProvinceStateFlags::from_bits(0),
                     visibility,
-                    displayable_siege: std::num::NonZeroUsize::new(77),
+                    displayable_siege: crate::drawing::publication::SiegeIdentity::from_native(77),
                 }])?;
                 builder.bind_provinces(eu4_harmony_core_world::ProvinceArray { first: 0x10000, count: 184 });
                 Ok(())

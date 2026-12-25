@@ -61,22 +61,32 @@ pub(super) enum Target {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BoundAction {
     generation: u64,
     pub(super) target: Target,
+    // A resolved receiver can be reached again through the same local click.
+    // Its serial is not part of the published binding's identity.
+    applied_serial: std::cell::Cell<Option<publication::InputSerial>>,
 }
 
+impl PartialEq for BoundAction {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.target == other.target
+    }
+}
+impl Eq for BoundAction {}
+
 pub(in crate::drawing) fn war_taxes_order(snap: &WarTaxesSnapshot, lifetime: BindingLifetime) -> BoundAction {
-    BoundAction { generation: generation(), target: Target::WarTaxes { actor: snap.actor, raised: snap.raised, lifetime } }
+    BoundAction::new(Target::WarTaxes { actor: snap.actor, raised: snap.raised, lifetime })
 }
 
 pub(in crate::drawing) fn custom_button_order(command: ClickCustomButton, lifetime: BindingLifetime) -> BoundAction {
-    BoundAction { generation: generation(), target: Target::CustomButton { command, lifetime } }
+    BoundAction::new(Target::CustomButton { command, lifetime })
 }
 
 pub fn war_taxes(actor: Tag, raised: bool) -> BoundAction {
-    BoundAction { generation: generation(), target: Target::WarTaxes { actor, raised, lifetime: BindingLifetime::NONE } }
+    BoundAction::new(Target::WarTaxes { actor, raised, lifetime: BindingLifetime::NONE })
 }
 
 pub(in crate::drawing) fn generation() -> u64 {
@@ -143,9 +153,7 @@ impl Target {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::EventOption { pending_id, .. }, Self::EventOption { pending_id: other, .. }) => pending_id == other,
-            (Self::Domain { binding, .. }, Self::Domain { binding: other, .. }) | (Self::Decision { binding, .. }, Self::Decision { binding: other, .. }) => {
-                binding.stamp.binding == other.stamp.binding
-            }
+            (Self::Decision { binding, .. }, Self::Decision { binding: other, .. }) => binding.stamp.binding == other.stamp.binding,
             (Self::WarTaxes { actor, raised, .. }, Self::WarTaxes { actor: a, raised: r, .. }) => actor == a && raised == r,
             _ => false,
         }
@@ -154,7 +162,13 @@ impl Target {
 
 impl BoundAction {
     pub(super) fn new(target: Target) -> Self {
-        Self { generation: generation(), target }
+        Self { generation: generation(), target, applied_serial: Default::default() }
+    }
+
+    pub(super) fn remember_application(&self, serial: publication::InputSerial) {
+        if matches!(self.target, Target::Domain { .. }) {
+            self.applied_serial.set(Some(serial));
+        }
     }
 
     fn live(&self) -> bool {
@@ -191,7 +205,8 @@ impl BoundAction {
     }
 
     pub fn enqueue(&self) -> Result<Ticket, Refusal> {
-        self.enqueue_with_press(world_executor().capture_press(self.lifetime()))
+        let serial = self.applied_serial.take().unwrap_or_else(panels::next_input_serial);
+        self.enqueue_serial(world_executor().capture_press(self.lifetime()), serial)
     }
 
     pub fn enqueue_with_press(&self, stamp: Option<PressStamp>) -> Result<Ticket, Refusal> {
@@ -238,7 +253,7 @@ impl BoundAction {
         let ticket = result?;
         if self.custom_button_command().is_some() {
             panels::scripted::count_click();
-        } else {
+        } else if !matches!(self.target, Target::Domain { .. }) {
             pending.push((ticket, self.target.clone()));
         }
         Ok(Ticket::Ordered(ticket))

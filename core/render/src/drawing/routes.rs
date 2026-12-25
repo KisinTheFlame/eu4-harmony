@@ -1,7 +1,5 @@
-//! A trade route can span several provinces. The original update also
-//! advances caravans, checks discovery and writes the trade icon. Keep
-//! those operations with the world owner. Repeat only the box test and
-//! the choice of view for a branch label when the camera moves.
+//! The simulation publishes route visibility and effects. The GUI binds
+//! graphics and repeats the box test for each camera view.
 use super::{icons::province::Frustum, Application, APP, WORLD};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{containers, memory::Memory, objects::Camera, points::Point};
@@ -136,6 +134,10 @@ impl Builder {
         if m.u8(address + FLAGS)? & 1 == 0 {
             return Ok(());
         }
+        self.append_graphics(m, address, m.u32(address + MODE)?, m.u64(address + CONSTANTS)?)
+    }
+
+    fn append_graphics(&mut self, m: &Memory, address: usize, mode: u32, constants: u64) -> Result<()> {
         if self.entries.len() >= containers::MOST || m.ptr(address)? != m.at(CLASS) {
             return Err("unexpected trade route".into());
         }
@@ -145,7 +147,7 @@ impl Builder {
         if index > i16::MAX as u16 || mesh == 0 {
             return Err("missing trade route graphics".into());
         }
-        let route = Route { bounds: Bounds::read(m, address)?, mode: m.u32(address + MODE)?, constants: m.u64(address + CONSTANTS)? };
+        let route = Route { bounds: Bounds::read(m, address)?, mode, constants };
         self.entries.push(Entry { route, index, style, mesh });
         Ok(())
     }
@@ -289,11 +291,11 @@ pub(super) fn capture() -> Result<Snapshot> {
     let resident = BUILD.take().ok_or("missing trade route update")?.finish(map)?;
     install(resident)
 }
-pub(super) fn capture_reconciled(m: &Memory, map: usize) -> Result<Snapshot> {
+pub(super) fn capture_reconciled<'a>(m: &Memory, map: usize, routes: impl Iterator<Item = (usize, &'a super::scene::PublishedTradeRoute)>) -> Result<Snapshot> {
     let mut builder = Builder::default();
-    for route in containers::pointers(m, map + ROUTES, containers::MOST)? {
-        if route != 0 {
-            builder.append(m, route)?;
+    for (route, value) in routes {
+        if route != 0 && value.visible {
+            builder.append_graphics(m, route, value.mode, value.constants)?;
         }
     }
     install(builder.finish(map)?)
@@ -427,6 +429,23 @@ mod tests {
     fn entry(index: u16, mesh: usize, x: f32) -> Entry {
         let bounds = Bounds { min: [x, 0., 0.], max: [x + 1., 1., 1.] };
         Entry { route: Route { bounds, mode: 1, constants: 42 }, style: 100 + index as usize, index, mesh }
+    }
+
+    #[test]
+    fn reconciled_routes_use_the_published_effect_even_when_native_fields_disagree() {
+        use super::super::scene::PublishedTradeRoute;
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let _guard = super::super::panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let route = Object::new(0x100).u64(0, m.at(CLASS) as u64).points_to(STYLE, Object::new(0x130)).u64(MESH, 7);
+        let shown = PublishedTradeRoute { visible: true, mode: 3, constants: 42 };
+        let hidden = PublishedTradeRoute { visible: false, mode: 0, constants: 0 };
+        let snapshot = capture_reconciled(m, 1, [(route.at(), &shown), (route.at(), &hidden)].into_iter()).unwrap();
+        assert_eq!(snapshot.0.len(), 1);
+        assert_eq!(snapshot.0[0].mode, 3);
+        assert_eq!(snapshot.0[0].constants, 42);
+        reset();
     }
 
     #[test]

@@ -74,6 +74,15 @@ impl Executor {
                 m.ring.remember_dirty_revision(ctx.revision.max(Revision::new(1)));
             }
         }
+        // A save or safe point can retire meshes without producing a scene.
+        // Allow a pure capture to cover them even while batches are paused.
+        if m.safe_points && crate::drawing::deferred::mesh_backpressure() {
+            if let Some(ctx) = m.context {
+                if !m.ring.covers_retirements(&ctx, crate::drawing::deferred::mesh_stamp()) {
+                    m.ring.remember_dirty_revision(ctx.revision);
+                }
+            }
+        }
         if let Some(session) = task.session.filter(|_| completion.ran_session) {
             m.pending_completion = Some(session);
         } else if !m.safe_points && matches!(task.kind, RunningKind::Save) {

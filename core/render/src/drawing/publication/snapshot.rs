@@ -182,6 +182,24 @@ impl PublishedCountries {
     }
 }
 
+/// A siege can be passed back to its native controller but never followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiegeIdentity(std::num::NonZeroUsize);
+
+impl SiegeIdentity {
+    pub(in crate::drawing) fn from_native(address: usize) -> Option<Self> {
+        std::num::NonZeroUsize::new(address).map(Self)
+    }
+
+    pub(in crate::drawing) fn open(self, m: &eu4_harmony_core_native::memory::Memory, view: usize) -> eu4_harmony_core_base::Result<()> {
+        crate::drawing::panels::provinces::OPEN_SIEGE.call(m, [view, self.0.get()]).map(drop)
+    }
+
+    pub(super) fn unit_controller_binding(self) -> std::num::NonZeroUsize {
+        self.0
+    }
+}
+
 /// Small shared summary of one province published in full.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvinceSummary {
@@ -194,12 +212,39 @@ pub struct ProvinceSummary {
     pub culture: ContentKey,
     pub state_flags: ProvinceStateFlags,
     pub visibility: ProvinceVisibility,
-    pub displayable_siege: Option<std::num::NonZeroUsize>,
+    pub displayable_siege: Option<SiegeIdentity>,
 }
 
 impl ProvinceSummary {
     pub fn variable_bytes(&self) -> usize {
         self.culture.byte_len()
+    }
+}
+
+// Controller references are compared and reconstructed only within the
+// array bound by this publication. Neither operation reads game memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ControllerArrayOrigin<const STRIDE: usize> {
+    first: std::num::NonZeroUsize,
+    count: usize,
+}
+
+impl<const STRIDE: usize> ControllerArrayOrigin<STRIDE> {
+    fn bind(first: usize, count: usize) -> Option<Self> {
+        Some(Self { first: std::num::NonZeroUsize::new(first)?, count })
+    }
+
+    fn slot(self, index: usize) -> Option<usize> {
+        if !(1..self.count).contains(&index) {
+            return None;
+        }
+        self.first.get().checked_add(index.checked_mul(STRIDE)?)
+    }
+
+    fn index(self, reference: usize) -> Option<usize> {
+        let offset = reference.checked_sub(self.first.get())?;
+        let index = offset / STRIDE;
+        (self.slot(index)? == reference).then_some(index)
     }
 }
 
@@ -209,18 +254,13 @@ pub struct PublishedProvinces {
     provinces: Vec<ProvinceSummary>,
     // Opaque origin for comparing native event references. The GUI never
     // follows it, and holes in the array must fail the summary lookup.
-    origin: Option<std::num::NonZeroUsize>,
+    origin: Option<ControllerArrayOrigin<{ eu4_harmony_core_native::objects::Province::SIZE }>>,
 }
 
 impl PublishedProvinces {
     /// Compare an opaque native GUI controller slot without following it.
     pub(in crate::drawing) fn identify(&self, reference: usize) -> Option<ProvinceId> {
-        let offset = reference.checked_sub(self.origin?.get())?;
-        let stride = eu4_harmony_core_native::objects::Province::SIZE;
-        if !offset.is_multiple_of(stride) {
-            return None;
-        }
-        let id = ProvinceId::new(u32::try_from(offset / stride).ok()?)?;
+        let id = ProvinceId::new(u32::try_from(self.origin?.index(reference)?).ok()?)?;
         self.get(id).map(|p| p.id)
     }
 
@@ -228,8 +268,7 @@ impl PublishedProvinces {
     /// The GUI must never dereference this value.
     pub(in crate::drawing) fn province_controller_slot(&self, id: ProvinceId) -> Option<usize> {
         let _ = self.get(id)?;
-        let offset = (id.get() as usize).checked_mul(eu4_harmony_core_native::objects::Province::SIZE)?;
-        self.origin?.get().checked_add(offset)
+        self.origin?.slot(id.get() as usize)
     }
 
     pub fn entries(&self) -> &[ProvinceSummary] {
@@ -277,14 +316,14 @@ pub struct Publication {
     pub(in crate::drawing) layers: Option<crate::drawing::snapshot::PublishedLayers>,
     root: PublicationRoot,
     sequence: PublicationSeq,
+    pub(in crate::drawing) mesh_stamp: crate::drawing::deferred::MeshStamp,
     time: PublishedTime,
     player: PublishedPlayerState,
     pub(crate) alerts: Option<PublishedAlerts>,
     pub(crate) outliner: Option<Box<PublishedOutliner>>,
     countries: PublishedCountries,
     provinces: PublishedProvinces,
-    trade_node_origin: Option<std::num::NonZeroUsize>,
-    trade_node_count: usize,
+    trade_node_origin: Option<ControllerArrayOrigin<{ eu4_harmony_core_native::objects::world::trade_nodes::NODE_SIZE }>>,
     pub(super) demand_generation: u64,
     demands: Vec<CapturedDemand>,
     variable_bytes: usize,
@@ -295,6 +334,7 @@ impl Publication {
         Self {
             root,
             sequence,
+            mesh_stamp: Default::default(),
             scene: None,
             layers: None,
             flags: None,
@@ -306,7 +346,6 @@ impl Publication {
             countries: PublishedCountries::default(),
             provinces: PublishedProvinces::default(),
             trade_node_origin: None,
-            trade_node_count: 0,
             demand_generation: 0,
             demands: Vec::new(),
             variable_bytes: 0,
@@ -316,6 +355,7 @@ impl Publication {
     /// Release nested payloads as soon as the slot is free. Keep room for
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
+        self.mesh_stamp = Default::default();
         self.scene = None;
         self.layers = None;
         self.flags = None;
@@ -328,7 +368,6 @@ impl Publication {
         self.countries.clear();
         self.provinces.clear();
         self.trade_node_origin = None;
-        self.trade_node_count = 0;
         self.demands.clear();
         self.countries.summaries.shrink_to(2048);
         self.countries.active_order.shrink_to(2048);
@@ -367,12 +406,7 @@ impl Publication {
 
     /// Opaque native GUI controller slot. Never dereference it on the GUI thread.
     pub(in crate::drawing) fn trade_node_controller_slot(&self, id: eu4_harmony_core_world::domain::alerts::TradeNodeId) -> Option<usize> {
-        use eu4_harmony_core_native::objects::world::trade_nodes::NODE_SIZE;
-        let index = id.slot_index();
-        if !(1..self.trade_node_count).contains(&index) {
-            return None;
-        }
-        self.trade_node_origin?.get().checked_add(index.checked_mul(NODE_SIZE)?)
+        self.trade_node_origin?.slot(id.slot_index())
     }
 
     pub fn map_units(&self) -> &[super::PublishedMapUnit] {
@@ -525,12 +559,11 @@ impl<'a> PublicationBuilder<'a> {
     }
 
     pub(in crate::drawing) fn bind_trade_nodes(&mut self, origin: usize, count: usize) {
-        self.target.trade_node_origin = std::num::NonZeroUsize::new(origin);
-        self.target.trade_node_count = count;
+        self.target.trade_node_origin = ControllerArrayOrigin::bind(origin, count);
     }
 
     pub(in crate::drawing) fn bind_provinces(&mut self, array: eu4_harmony_core_world::ProvinceArray) {
-        self.target.provinces.origin = std::num::NonZeroUsize::new(array.first);
+        self.target.provinces.origin = ControllerArrayOrigin::bind(array.first, array.count);
     }
 
     /// Populates province summaries in place, reusing the recycled slot's
@@ -713,6 +746,10 @@ mod recycling_tests {
         assert_eq!(data.provinces().identify(slot + 1), None);
         assert_eq!(data.provinces().identify(first + Province::SIZE), None);
         assert_eq!(data.provinces().province_controller_slot(ProvinceId::new(1).unwrap()), None);
+        PublicationBuilder::wrap(&mut data).bind_provinces(eu4_harmony_core_world::ProvinceArray { first, count: 2 });
+        assert_eq!(data.provinces().identify(slot), None);
+        assert_eq!(data.provinces().province_controller_slot(id), None);
+        assert_eq!(ControllerArrayOrigin::<8>::bind(usize::MAX, 3).unwrap().slot(1), None);
         data.recycle();
         assert_eq!(data.provinces().identify(slot), None);
         assert_eq!(data.provinces().province_controller_slot(id), None);
@@ -728,7 +765,6 @@ mod recycling_tests {
         PublicationBuilder::wrap(&mut data).bind_trade_nodes(1, 5);
         data.recycle();
         assert!(data.trade_node_origin.is_none());
-        assert_eq!(data.trade_node_count, 0);
         assert!(data.countries.summaries.capacity() <= 2048);
         assert!(data.countries.active_order.capacity() <= 2048);
         assert!(data.provinces.provinces.capacity() <= RETAINED_PROVINCES);

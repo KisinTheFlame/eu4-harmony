@@ -13,6 +13,7 @@ struct State {
     flags: flags::Snapshot,
     markers: Vec<Marker>,
     trips: HashMap<EnvoyTripKey, moving::Tracker>,
+    caravans: HashMap<usize, moving::Caravan>,
     owners: HashMap<usize, Tag>,
 }
 #[derive(Default)]
@@ -236,7 +237,7 @@ impl Frame<'_> {
         let cities = m.u8(m.ptr(m.at(SETTINGS))? + CITY_SETTING)? != 0;
         let mut owners = HashMap::new();
         let mut active = vec![false; geometry.len()];
-        let routes = self.caravans(&state.owners, &mut owners)?;
+        let routes = self.caravans(&mut state.caravans, &state.owners, &mut owners)?;
         state.markers.resize_with(geometry.len(), Marker::default);
         direct::drain(idler, geometry.len(), state.lifetime.unwrap())?;
         for (i, geom) in geometry.iter().enumerate().skip(1) {
@@ -576,7 +577,11 @@ mod tests {
         assert_eq!(position(m, unit.at() + 0x1a0).unwrap(), [3., 4., 5.]);
         assert_eq!(m.ptr(caravan.at() + 0x78).unwrap(), merchant.at());
         assert_eq!(m.u8(caravan.at() + 0x89).unwrap(), 0);
-        assert_eq!(m.u64(route.at() + 0x70).unwrap(), 42);
+        assert_eq!(m.u8(route.at() + 0x50).unwrap(), 0);
+        assert_eq!(m.u32(route.at() + 0x58).unwrap(), 0);
+        assert_eq!(m.u64(route.at() + 0x70).unwrap(), 0);
+        assert_eq!(float(m, caravan.at() + 0x58).unwrap(), 0.);
+        assert_eq!(STATE.lock().unwrap().caravans[&caravan.at()].progress(), 0.1);
         for e in [&flag, &unit, &envoy, &merchant] {
             assert_eq!(m.ptr(e.at() + 8).unwrap(), 1);
             assert_eq!(float(m, e.at() + 0x120).unwrap(), 1.);
@@ -600,6 +605,7 @@ mod tests {
         publication.recycle();
         assert!(weak.upgrade().is_none());
         reset();
+        assert!(STATE.lock().unwrap().caravans.is_empty());
         routes::reset();
         meshes::reset();
     }

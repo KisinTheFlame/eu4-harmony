@@ -1,4 +1,5 @@
 //! Country navigation belongs to the GUI. The simulation receives only the resulting preview inputs.
+mod bindings;
 pub(super) mod builders;
 pub(super) mod development;
 pub(super) mod dialogs;

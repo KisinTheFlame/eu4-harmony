@@ -7,14 +7,8 @@ pub use controllers::{close_map_panels, close_province_panels};
 pub(in crate::drawing) use controllers::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
 mod project;
 use super::{
-    self as panels,
-    actions::ApplyOutcome,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
-    page_demand::PageDemands,
-    scripted, tooltips,
-    widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand,
+    self as panels, actions::ApplyOutcome, bindings::BindingSet, lists::ManagedList, page_demand::PageDemands, scripted, tooltips, widgets::WidgetPass,
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand,
 };
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, ProvinceId, PureOperation, ScriptedHostScope, ScriptedProvince};
 use eu4_harmony_core_base::Result;
@@ -205,11 +199,6 @@ enum Intent {
     Setup(Command, ConfirmPrompt, Box<eu4_harmony_core_world::domain::provinces::ClientSetup>),
     StateCores(Vec<Command>),
 }
-struct Binding {
-    intent: Intent,
-    _order: Option<PublishedReceiver>,
-    _local: Option<PublishedLocalAction>,
-}
 struct OverlapRow {
     template: Vec<u8>,
     row: panels::lists::NewRow,
@@ -221,7 +210,7 @@ struct Host {
     right_clicks: BTreeMap<DisplayedObjectId, RightClick>,
     center_sprite: Option<eu4_harmony_core_world::economy::GameText>,
     trade_chart: Option<project::TradeChart>,
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BindingSet<Intent>,
     lists: BTreeMap<usize, ManagedList<u64>>,
     scripted: Vec<HostWindowId>,
     scope: Option<ScriptedHostScope>,
@@ -244,7 +233,7 @@ impl Host {
             right_clicks: BTreeMap::new(),
             center_sprite: None,
             trade_chart: None,
-            bindings: BTreeMap::new(),
+            bindings: BindingSet::default(),
             lists: BTreeMap::new(),
             scripted: vec![],
             scope: None,
@@ -282,191 +271,144 @@ impl Host {
         }
         Ok(())
     }
-    fn bind(&mut self, actor: panels::Tag, mut wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        self.bindings.retain(|button, b| {
-            if wanted.get(button) == Some(&b.intent) && panels::actions::published(*button).is_some() {
-                wanted.remove(button);
-                true
-            } else {
-                false
-            }
-        });
+    fn bind(&mut self, actor: panels::Tag, wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
         let live = self.live;
-        for (button, intent) in wanted {
-            let mut b = Binding { intent: intent.clone(), _order: None, _local: None };
-            match intent {
-                Intent::Construct(command) => {
-                    let context = self.context;
-                    b._local = Some(
-                        local_actions::register(live.root, button, move |m, idler| {
-                            use crate::drawing::publication::OrderedCommand;
-                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
-                            let active = HOSTS.with_borrow(|hosts| hosts.get(&View::Province).is_some_and(|h| h.live == live && h.local.building_list));
-                            if !active {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let build = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(command.clone()) };
-                            panels::map_prompts::submit(root, [build]).map_err(|e| format!("building command refused {e:?}"))?;
-                            HOSTS.with_borrow_mut(|hosts| {
-                                if let Some(host) = hosts.get_mut(&View::Province).filter(|h| h.live == live) {
-                                    host.local.apply(Local::BuildingList(false));
-                                }
-                            });
-                            Ok(ApplyOutcome::Rebuild)
+        let context = self.context;
+        self.bindings.sync(live.root, wanted, |button, intent| match intent {
+            Intent::Construct(command) => button.local(move |m, idler| {
+                use crate::drawing::publication::OrderedCommand;
+                if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                let active = HOSTS.with_borrow(|hosts| hosts.get(&View::Province).is_some_and(|h| h.live == live && h.local.building_list));
+                if !active {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let build = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(command.clone()) };
+                panels::map_prompts::submit(root, [build]).map_err(|e| format!("building command refused {e:?}"))?;
+                HOSTS.with_borrow_mut(|hosts| {
+                    if let Some(host) = hosts.get_mut(&View::Province).filter(|h| h.live == live) {
+                        host.local.apply(Local::BuildingList(false));
+                    }
+                });
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Intent::StateCores(commands) => {
+                let id = button.id;
+                button.local(move |m, idler| {
+                    use crate::drawing::publication::{InputPayload, OrderedCommand, OrderedInput};
+                    if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                        return Ok(ApplyOutcome::Handled);
+                    }
+                    let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                    let Some(bound) = panels::actions::published(id) else { return Ok(ApplyOutcome::Handled) };
+                    let binding = bound.lifetime();
+                    let batch = commands
+                        .iter()
+                        .map(|order| {
+                            let command = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(order.clone()) };
+                            OrderedInput::new(
+                                panels::next_input_serial(),
+                                root.session,
+                                root.incarnation,
+                                root.viewer_serial,
+                                InputPayload::Command { binding, command },
+                            )
                         })
-                        .ok_or("building selection capacity")?,
-                    );
-                }
-                Intent::StateCores(commands) => {
-                    let context = self.context;
-                    b._local = Some(
-                        local_actions::register(live.root, button, move |m, idler| {
-                            use crate::drawing::publication::{InputPayload, OrderedCommand, OrderedInput};
-                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
-                            let Some(bound) = panels::actions::published(button) else { return Ok(ApplyOutcome::Handled) };
-                            let binding = bound.lifetime();
-                            let batch = commands
-                                .iter()
-                                .map(|order| {
-                                    let command = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(order.clone()) };
-                                    OrderedInput::new(
-                                        panels::next_input_serial(),
-                                        root.session,
-                                        root.incarnation,
-                                        root.viewer_serial,
-                                        InputPayload::Command { binding, command },
-                                    )
-                                })
-                                .collect();
-                            panels::GuiInputs::batch(root, batch).map_err(|e| format!("state core admission: {e:?}"))?;
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("state core action capacity")?,
-                    );
-                }
-                Intent::Order(_, Some(_)) | Intent::Setup(..) => {
-                    let (command, text, setup) = match intent {
-                        Intent::Setup(command, text, setup) => (command, text, Some(setup)),
-                        Intent::Order(command, Some(text)) => (command, text, None),
-                        _ => unreachable!(),
-                    };
-                    let context = self.context;
-                    b._local = Some(
-                        local_actions::register(live.root, button, move |m, idler| {
-                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
-                            let close = matches!(command.action, Action::AddClientState(_) | Action::CreateClientState);
-                            if close {
-                                HOSTS.with_borrow_mut(|hosts| {
-                                    if let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) {
-                                        host.local.client_states = false;
-                                    }
-                                });
-                            }
-                            if let Some(setup) = &setup {
-                                panels::map_prompts::client_state(m, idler.addr(), root, actor, command.clone(), &text, setup)?;
-                            } else {
-                                panels::map_prompts::confirm_domain(
-                                    m,
-                                    idler.addr(),
-                                    root,
-                                    actor,
-                                    DomainCommand::Provinces(command.clone()),
-                                    text.clone(),
-                                    None,
-                                )?;
-                            }
-                            Ok(if close { ApplyOutcome::Rebuild } else { ApplyOutcome::Handled })
-                        })
-                        .ok_or("province prompt capacity")?,
-                    );
-                }
-                Intent::Order(command, None) => {
-                    b._order = Some(
-                        PublishedReceiver::publish(live.root, button, Some(actor), DomainCommand::Provinces(command)).ok_or("province receiver capacity")?,
-                    )
-                }
-                Intent::Local(change) => {
-                    let context = self.context;
-                    b._local = Some(
-                        local_actions::register(live.root, button, move |m, idler| {
-                            if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let changed = HOSTS.with_borrow_mut(|hosts| {
-                                let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) else { return false };
-                                host.local.apply(change);
-                                true
-                            });
-                            if !changed {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            match change {
-                                Local::Close => {
-                                    controllers::dismiss(&WidgetPass::new(m, &panels::uses_ordered_inputs), idler.addr(), live)?;
-                                }
-                                Local::SelectProvince(id) => {
-                                    if let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) {
-                                        crate::drawing::interaction::select_map_province(root, id);
-                                    }
-                                    let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
-                                    controllers::select_from_page(m, live.owner, context, id)?;
-                                }
-                                Local::Flagship => {
-                                    panels::builders::open_tab_on_gui(m, idler.addr(), eu4_harmony_core_world::domain::builders::Tab::Navy as u32)?
-                                }
-                                Local::Recruit(Recruitment::Mercenaries) => panels::builders::open_companies(m, idler.addr(), context)?,
-                                Local::Diplomacy(tag) => panels::open_diplomacy(m, idler.addr(), tag)?,
-                                Local::Siege(id) => {
-                                    let siege = panels::with_interface_session(
-                                        |p| p.root().same_context(&context).then(|| p.provinces().get(id)?.displayable_siege).flatten(),
-                                        || None,
-                                    )
-                                    .flatten();
-                                    if let Some(siege) = siege {
-                                        let view = m.ptr(idler.addr() + SIEGE_VIEW)?;
-                                        if view != 0 && m.u8(idler.addr() + SHOW_SIEGE)? != 0 {
-                                            OPEN_SIEGE.call(m, [view, siege.get()])?;
-                                        }
-                                    }
-                                }
-                                Local::TradeNode(id) => {
-                                    panels::with_interface_session(
-                                        |p| p.root().same_context(&context).then(|| controllers::open_trade_node_on_gui(m, idler.addr(), p, id)),
-                                        || None,
-                                    )
-                                    .flatten()
-                                    .unwrap_or(Ok(()))?;
-                                }
-                                _ => {}
-                            }
-                            panels::pass::invalidate_projection();
-                            panels::staged::bump_gui_reuse_epoch();
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("province local action capacity")?,
-                    )
-                }
+                        .collect();
+                    panels::GuiInputs::batch(root, batch).map_err(|e| format!("state core admission: {e:?}"))?;
+                    Ok(ApplyOutcome::Handled)
+                })
             }
-            self.bindings.insert(button, b);
-        }
-        Ok(())
+            Intent::Order(_, Some(_)) | Intent::Setup(..) => {
+                let (command, text, setup) = match intent {
+                    Intent::Setup(command, text, setup) => (command, text, Some(setup)),
+                    Intent::Order(command, Some(text)) => (command, text, None),
+                    _ => unreachable!(),
+                };
+                button.local(move |m, idler| {
+                    if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                        return Ok(ApplyOutcome::Handled);
+                    }
+                    let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                    let close = matches!(command.action, Action::AddClientState(_) | Action::CreateClientState);
+                    if close {
+                        HOSTS.with_borrow_mut(|hosts| {
+                            if let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) {
+                                host.local.client_states = false;
+                            }
+                        });
+                    }
+                    if let Some(setup) = &setup {
+                        panels::map_prompts::client_state(m, idler.addr(), root, actor, command.clone(), &text, setup)?;
+                    } else {
+                        panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, DomainCommand::Provinces(command.clone()), text.clone(), None)?;
+                    }
+                    Ok(if close { ApplyOutcome::Rebuild } else { ApplyOutcome::Handled })
+                })
+            }
+            Intent::Order(command, None) => button.command(actor, DomainCommand::Provinces(command)),
+            Intent::Local(change) => button.local(move |m, idler| {
+                if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let changed = HOSTS.with_borrow_mut(|hosts| {
+                    let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) else { return false };
+                    host.local.apply(change);
+                    true
+                });
+                if !changed {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                match change {
+                    Local::Close => {
+                        controllers::dismiss(&WidgetPass::new(m, &panels::uses_ordered_inputs), idler.addr(), live)?;
+                    }
+                    Local::SelectProvince(id) => {
+                        if let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) {
+                            crate::drawing::interaction::select_map_province(root, id);
+                        }
+                        let _ = crate::drawing::meshes::picking::center(m, idler.addr(), id);
+                        controllers::select_from_page(m, live.owner, context, id)?;
+                    }
+                    Local::Flagship => panels::builders::open_tab_on_gui(m, idler.addr(), eu4_harmony_core_world::domain::builders::Tab::Navy as u32)?,
+                    Local::Recruit(Recruitment::Mercenaries) => panels::builders::open_companies(m, idler.addr(), context)?,
+                    Local::Diplomacy(tag) => panels::open_diplomacy(m, idler.addr(), tag)?,
+                    Local::Siege(id) => {
+                        let siege = panels::with_interface_session(
+                            |p| p.root().same_context(&context).then(|| p.provinces().get(id)?.displayable_siege).flatten(),
+                            || None,
+                        )
+                        .flatten();
+                        if let Some(siege) = siege {
+                            let view = m.ptr(idler.addr() + SIEGE_VIEW)?;
+                            if view != 0 && m.u8(idler.addr() + SHOW_SIEGE)? != 0 {
+                                siege.open(m, view)?;
+                            }
+                        }
+                    }
+                    Local::TradeNode(id) => {
+                        panels::with_interface_session(
+                            |p| p.root().same_context(&context).then(|| controllers::open_trade_node_on_gui(m, idler.addr(), p, id)),
+                            || None,
+                        )
+                        .flatten()
+                        .unwrap_or(Ok(()))?;
+                    }
+                    _ => {}
+                }
+                panels::pass::invalidate_projection();
+                panels::staged::bump_gui_reuse_epoch();
+                Ok(ApplyOutcome::Rebuild)
+            }),
+        })
     }
 }
 pub fn building_choice(button: DisplayedObjectId) -> bool {
     HOSTS.with_borrow(|hosts| {
         hosts.get(&View::Province).is_some_and(|host| {
-            host.local.building_list
-                && host.building_art.contains_key(&button)
-                && host.bindings.get(&button).is_some_and(|binding| matches!(binding.intent, Intent::Construct(_)))
+            host.local.building_list && host.building_art.contains_key(&button) && matches!(host.bindings.intent(button), Some(Intent::Construct(_)))
         })
     })
 }

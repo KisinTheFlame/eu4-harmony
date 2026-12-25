@@ -110,7 +110,8 @@ fn province_summary(
     let dev = domain::development(m, p)?;
     let visibility = domain::visibility(m, p, actor)?;
     let displayable_siege = if visibility == ProvinceVisibility::Visible {
-        std::num::NonZeroUsize::new(p.active_siege(m)?).filter(|siege| domain::units::CAN_DISPLAY.call(m, [siege.get()]).is_ok_and(|v| v as u8 != 0))
+        let siege = p.active_siege(m)?;
+        SiegeIdentity::from_native(siege).filter(|_| domain::units::CAN_DISPLAY.call(m, [siege]).is_ok_and(|v| v as u8 != 0))
     } else {
         None
     };

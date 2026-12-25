@@ -279,7 +279,7 @@ fn take(m: &Memory, at: usize, delivery: Delivery) -> Result<QueuedOffer> {
         shields: c.shields,
         decline_call: c.decline_call,
         delivery,
-        from_poll: POLLING.get(),
+        from_poll: POLLING.get().is_some(),
         date: m.i32(m.ptr(m.at(WORLD))? + World::DATE)?,
     })
 }
@@ -305,8 +305,11 @@ fn harvest(at: usize, delivery: Delivery) -> Result<()> {
     } else {
         None
     };
-    let mut queue = QUEUE.lock().unwrap();
-    if queue.0.len() >= MAX_GUI_QUEUE_ITEMS {
+    admit(&mut QUEUE.lock().unwrap(), owner, offer, entry)
+}
+
+fn admit(queue: &mut Queue<Item>, owner: Owner, offer: QueuedOffer, entry: Option<Entry>) -> Result<()> {
+    if offer.from_poll && queue.pressured() {
         return Err("offer queue full".into());
     }
     if let Some(entry) = entry {
@@ -317,11 +320,18 @@ fn harvest(at: usize, delivery: Delivery) -> Result<()> {
         }
         offers.push(entry);
     }
-    queue.0.push_back((owner, Item::DiplomacyOffer(Box::new(offer))));
+    queue.mandatory(owner, Item::DiplomacyOffer(Box::new(offer)));
     Ok(())
 }
 fn deliver(at: usize, delivery: Delivery) {
-    if let Err(e) = harvest(at, delivery) {
+    report(harvest(at, delivery));
+}
+
+fn report(result: Result<()>) {
+    if POLLING.get().is_some() {
+        POLLING.set(Some(if result.is_ok() { PollResult::Queued } else { PollResult::Retry }));
+    }
+    if let Err(e) = result {
         log!("drawing: cannot deliver diplomacy dialog: {e}");
     }
 }
@@ -378,6 +388,48 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_queue_retries_the_offer_once_after_drain() {
+        let key = Owner { session: SessionId::FIRST, incarnation: WorldIncarnation::new(1) };
+        let actor = Tag(1);
+        let seen = Mutex::new(Handled { owner: Some(key), actor, ptrs: vec![] });
+        let mut queue = Queue(VecDeque::new());
+        for _ in 0..MODAL_THRESHOLD {
+            queue.mandatory(key, Item::ClearOffers);
+        }
+        let poll = |queue: &mut Queue<Item>| {
+            handle_once(&seen, Some(key), actor, 17, || {
+                show_polled(|| {
+                    let offer = QueuedOffer {
+                        payload: HostedDialog::SuccessionWar(SuccessionWarKey { actor, subject: Tag(2) }),
+                        table: 0,
+                        extra: 0,
+                        template: vec![],
+                        title: None,
+                        description: None,
+                        labels: [None, None],
+                        shields: [None, None],
+                        decline_call: false,
+                        delivery: Delivery::Open,
+                        from_poll: true,
+                        date: 0,
+                    };
+                    report(admit(queue, key, offer, None));
+                    Ok(())
+                })
+            })
+            .unwrap();
+        };
+        poll(&mut queue);
+        assert!(seen.lock().unwrap().ptrs.is_empty());
+        drop(queue.take());
+        poll(&mut queue);
+        poll(&mut queue);
+        assert_eq!(seen.lock().unwrap().ptrs, [17]);
+        assert_eq!(queue.0.len(), 1);
+        assert!(matches!(queue.0.front(), Some((_, Item::DiplomacyOffer(_)))));
+    }
 
     #[test]
     fn untouched_template_label_differs_from_explicit_zero_and_button_default() {

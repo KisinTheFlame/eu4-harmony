@@ -464,6 +464,27 @@ fn unavailable_or_missing_draw_waits_outside_presentation() {
 }
 
 #[test]
+fn main_handoff_waits_for_input_or_progress_after_returning_the_world() {
+    scenario(|h| {
+        h.step();
+        h.events.clear();
+        let executor = h.executor;
+        let dispatch = executor.receive_simulation().unwrap();
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| executor.run_on_main_from_sim(|| 42));
+            let wake = executor.progress_event();
+            use windows_sys::Win32::System::Threading::WaitForSingleObject;
+            assert_eq!(unsafe { WaitForSingleObject(wake as _, 5000) }, 0);
+            h.step();
+            assert_eq!(request.join().unwrap(), Ok(42));
+        });
+        assert_eq!(h.events, ["wait_unavailable"]);
+        assert!(h.turn.take_paced_frame());
+        executor.complete_simulation(dispatch.token, Default::default());
+    });
+}
+
+#[test]
 fn capped_frames_keep_the_existing_deadline_after_handoff() {
     scenario(|h| {
         h.vsync_active = false;
@@ -473,13 +494,17 @@ fn capped_frames_keep_the_existing_deadline_after_handoff() {
         h.events.clear();
         h.step();
         assert_eq!(h.submitted, 1);
-        assert!(!h.turn.take_paced_frame());
-        assert!(h.events.ends_with(&["finish_uploads"]));
+        assert!(h.turn.take_paced_frame());
+        assert!(h.events.ends_with(&["finish_uploads", "wait_l1_deadline"]));
+        assert_eq!(h.wait_calls, [(h.turn.resource_deadline(), MsgWakeMode::AllInput)]);
+        assert!(h.wait_calls[0].0 > h.clock);
         h.queue_nonempty = true;
         h.events.clear();
         h.step();
         assert!(h.executor.busy());
-        assert!(h.events.ends_with(&["finish_uploads"]));
+        assert!(h.events.ends_with(&["finish_uploads", "wait_l1_deadline"]));
+        assert!(h.turn.take_paced_frame());
+        assert_eq!(h.wait_calls[0], h.wait_calls[1]);
         h.complete_commands();
     });
 }

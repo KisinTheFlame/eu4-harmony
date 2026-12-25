@@ -32,6 +32,98 @@ fn staged_world() -> Arc<Executor> {
 }
 
 #[test]
+fn ordered_days_inputs_and_saves_coalesce_while_a_gui_lease_is_pinned() {
+    let world = staged_world();
+    let ctx = world.active_context().unwrap();
+    let first = world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let held = world.acquire().unwrap();
+    let safe_point = || {
+        let dispatch = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+        assert!(matches!(dispatch.work, SimulationWork::SimSafePoint));
+        world.complete_simulation(dispatch.token, Default::default());
+    };
+    safe_point();
+    for _ in 0..6 {
+        world.defer_time_step(SESSION, 1.);
+        assert!(world.lock().can_dispatch_now());
+        let day = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+        let SimulationWork::TimeStep(step) = day.work else { panic!() };
+        assert!(step.build.is_some());
+        world.complete_simulation(day.token, SimulationCompletion { build: step.build, ran_session: true, ..Default::default() });
+        safe_point();
+        assert!(world.lock().awaiting_scene());
+        let input = OrderedInput::new(
+            world.next_input_serial(),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Pause(PauseInput::SetPlayerPaused(false)),
+        );
+        let ticket = world.submit(input).unwrap();
+        let task = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+        let SimulationWork::OrderedInputs(batch) = task.work else { panic!() };
+        assert_eq!(batch.inputs[0].ticket, ticket);
+        assert!(batch.build.is_some());
+        let report = OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed };
+        world.complete_simulation(task.token, SimulationCompletion { build: batch.build, input_reports: vec![report], ..Default::default() });
+        safe_point();
+        assert_eq!(held.root(), first);
+        assert_eq!(world.lock().pending_completion, Some(SESSION));
+        assert!(world.lock().ring.occupied_slots() <= MAX_PUBLICATION_SLOTS);
+    }
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    assert!(Executor::dispatch_with_pressure(&mut world.lock(), || true).is_none());
+    let task = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+    let SimulationWork::Save(save) = task.work else { panic!() };
+    save();
+    world.complete_simulation(task.token, Default::default());
+    assert!(!world.acknowledge_published_scene(first));
+    drop(held);
+    let latest = world.acquire().unwrap();
+    assert_eq!(latest.root(), world.active_context().unwrap().root());
+    assert!(latest.root().revision > first.revision);
+    assert!(world.acknowledge_published_scene(latest.root()));
+    let m = world.lock();
+    assert!(!m.awaiting_scene() && !m.unseen_by_main_poll);
+}
+
+#[test]
+fn ordered_dispatch_requires_mesh_space_and_an_unpinned_pickup() {
+    let world = staged_world();
+    let ctx = world.active_context().unwrap();
+    let first = world.receive_simulation().unwrap();
+    world.complete_simulation(first.token, Default::default());
+    let binding = world.next_binding_lifetime();
+    let target = HoverTargetId::new(42);
+    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+    assert!(Executor::dispatch_with_pressure(&mut world.lock(), || true).is_none());
+    let task = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+    let SimulationWork::OrderedInputs(batch) = task.work else { panic!() };
+    let report = OrderedInputReport::HoverEvaluated {
+        ticket,
+        target,
+        intent: IntentSerial::new(1),
+        binding,
+        outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"hover")),
+    };
+    world.complete_simulation(task.token, SimulationCompletion { build: batch.build, input_reports: vec![report], ..Default::default() });
+    let safe = world.receive_simulation().unwrap();
+    world.complete_simulation(safe.token, Default::default());
+    world.defer_time_step(SESSION, 1.);
+    assert!(world.metrics().pickup_pinned);
+    assert!(!world.lock().can_dispatch_now());
+    assert!(Executor::try_dispatch_idle(&mut world.lock()).is_none());
+    drop(world.acquire().unwrap());
+    assert!(!world.lock().can_dispatch_now());
+    assert!(world.take_events().acknowledge());
+    assert!(world.lock().can_dispatch_now());
+    assert!(Executor::dispatch_with_pressure(&mut world.lock(), || true).is_none());
+    let day = Executor::try_dispatch_idle(&mut world.lock()).unwrap();
+    assert!(matches!(day.work, SimulationWork::TimeStep(_)));
+    world.complete_simulation(day.token, Default::default());
+}
+
+#[test]
 fn immediate_safe_points_preempt_scene_pickup_and_idle_polls_are_paced() {
     let world = staged_world();
     world.request_scene_sync();

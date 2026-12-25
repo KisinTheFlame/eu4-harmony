@@ -145,7 +145,8 @@ impl Executor {
                         return Some(dispatch);
                     }
                     let deadline = m.next_day_due.filter(|_| {
-                        !m.awaiting_scene()
+                        m.may_advance()
+                            && m.events.available_slots() >= MAX_TASK_WRITEBACKS
                             && !m.awaiting_dirty_capture()
                             && m.pending_gui_head_order.is_none()
                             && !m.has_ordered_prefix()
@@ -260,6 +261,10 @@ impl Executor {
     }
 
     pub(super) fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
+        Self::dispatch_with_pressure(m, crate::drawing::deferred::mesh_backpressure)
+    }
+
+    pub(super) fn dispatch_with_pressure(m: &mut Mailbox, mesh_pressure: impl FnOnce() -> bool) -> Option<SimulationDispatch> {
         let priority = if let Some(Bootstrap { idler, session_id }) = m.pending_bootstrap {
             Some((RunningKind::Bootstrap { idler, session_id }, SimulationWork::Bootstrap { idler, session_id }))
         } else if m.safe_due(Instant::now()) {
@@ -283,9 +288,10 @@ impl Executor {
             });
             return Some(SimulationDispatch { token, work });
         }
-        // 1. Ordered inputs (when no previous session completion awaits main-thread pickup).
+        // 1. Ordered inputs. A blocked prefix cannot be overtaken.
+        let ready = m.may_advance_with(mesh_pressure);
         let mut ordered_prefix_blocked = false;
-        if !m.awaiting_scene() && m.has_ordered_prefix() {
+        if ready && m.has_ordered_prefix() {
             if let Some((task, batch)) = Self::take_prefix(m) {
                 let token = TaskToken { number: task.number, kind: task.kind };
                 m.owner = Owner::Running(task);
@@ -295,7 +301,7 @@ impl Executor {
         }
 
         // 2. Pending autosave.
-        let can_advance = m.pending_gui_head_order.is_none() && !ordered_prefix_blocked && !m.awaiting_scene() && !m.awaiting_dirty_capture();
+        let can_advance = ready && m.pending_gui_head_order.is_none() && !ordered_prefix_blocked && !m.awaiting_dirty_capture();
         if can_advance && m.pending_save.is_some() {
             let save = m.pending_save.take().expect("checked is_some");
             let number = m.issue();

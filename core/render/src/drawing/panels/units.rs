@@ -3,14 +3,8 @@
 mod native;
 mod project;
 use super::{
-    self as panels,
-    actions::ApplyOutcome,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
-    page_demand::PageDemands,
-    scripted, tooltips,
-    widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+    self as panels, actions::ApplyOutcome, bindings::BindingSet, lists::ManagedList, page_demand::PageDemands, scripted, tooltips, widgets::WidgetPass,
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
 use crate::drawing::interaction::{self, UnitSelection};
 use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
@@ -146,14 +140,9 @@ enum Intent {
     Order(Tag, Command),
     Prompt(Tag, Command, Box<ConfirmPrompt>),
 }
-struct Binding {
-    intent: Intent,
-    _local: Option<PublishedLocalAction>,
-    _command: Option<PublishedReceiver>,
-}
 #[derive(Default)]
 struct Host {
-    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    bindings: BindingSet<Intent>,
     lists: BTreeMap<usize, ManagedList<u64>>,
 }
 impl Host {
@@ -164,153 +153,111 @@ impl Host {
         Ok(())
     }
 
-    fn bind(&mut self, root: HostWindowId, context: PublicationRoot, mut desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        self.bindings.retain(|id, b| {
-            if desired.get(id) == Some(&b.intent) && panels::actions::published(*id).is_some() {
-                desired.remove(id);
-                true
-            } else {
-                false
-            }
-        });
-        for (button, intent) in desired {
-            let mut binding = Binding { intent: intent.clone(), _local: None, _command: None };
-            match intent {
-                Intent::Template(actor, cmd) => {
-                    binding._local = Some(
-                        local_actions::register(root, button, move |m, idler| {
-                            if native::ordered()
-                                && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                                && Windows::get(m, idler.addr())?.bar == root.addr()
-                            {
-                                let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
-                                panels::map_prompts::submit(context, [order]).map_err(|e| format!("unit template refused: {e:?}"))?;
-                                STATE.with_borrow_mut(|s| s.selection.apply(&Local::Menu(None)));
-                            }
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("unit template action capacity")?,
-                    );
+    fn bind(&mut self, root: HostWindowId, context: PublicationRoot, desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
+        self.bindings.sync(root, desired, |button, intent| match intent {
+            Intent::Template(actor, cmd) => button.local(move |m, idler| {
+                if native::ordered()
+                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
+                    && Windows::get(m, idler.addr())?.bar == root.addr()
+                {
+                    let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
+                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("unit template refused: {e:?}"))?;
+                    STATE.with_borrow_mut(|s| s.selection.apply(&Local::Menu(None)));
                 }
-                Intent::Create(actor, id, cmd) => {
-                    binding._local = Some(
-                        local_actions::register(root, button, move |m, idler| {
-                            if native::ordered()
-                                && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                                && Windows::get(m, idler.addr())?.single == root.addr()
-                            {
-                                let created = std::sync::Arc::new(std::sync::OnceLock::new());
-                                let order = panels::OrderedCommand::Domain {
-                                    actor: Some(actor),
-                                    command: DomainCommand::Units(cmd.clone().with_new_unit(created.clone())),
-                                };
-                                panels::map_prompts::submit(context, [order]).map_err(|e| format!("new unit refused: {e:?}"))?;
-                                STATE.with_borrow_mut(|s| s.new_unit = Some(NewUnit { source: id, created }));
-                            }
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("new unit action capacity")?,
-                    );
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Intent::Create(actor, id, cmd) => button.local(move |m, idler| {
+                if native::ordered()
+                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
+                    && Windows::get(m, idler.addr())?.single == root.addr()
+                {
+                    let created = std::sync::Arc::new(std::sync::OnceLock::new());
+                    let order =
+                        panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone().with_new_unit(created.clone())) };
+                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("new unit refused: {e:?}"))?;
+                    STATE.with_borrow_mut(|s| s.new_unit = Some(NewUnit { source: id, created }));
                 }
-                Intent::Assign(actor, cmd) => {
-                    binding._local = Some(
-                        local_actions::register(root, button, move |m, idler| {
-                            if native::ordered()
-                                && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                                && Windows::get(m, idler.addr())?.leaders == root.addr()
-                            {
-                                let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
-                                panels::map_prompts::submit(context, [order]).map_err(|e| format!("leader assignment refused: {e:?}"))?;
-                                close_leaders_on_gui(m, idler.addr());
-                            }
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("leader assignment capacity")?,
-                    );
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Intent::Assign(actor, cmd) => button.local(move |m, idler| {
+                if native::ordered()
+                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
+                    && Windows::get(m, idler.addr())?.leaders == root.addr()
+                {
+                    let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
+                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("leader assignment refused: {e:?}"))?;
+                    close_leaders_on_gui(m, idler.addr());
                 }
-                Intent::Order(actor, cmd) => {
-                    binding._command = Some(PublishedReceiver::publish(root, button, Some(actor), DomainCommand::Units(cmd)).ok_or("unit order capacity")?)
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Units(cmd)),
+            Intent::Prompt(actor, cmd, prompt) => button.local(move |m, idler| {
+                if native::ordered()
+                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
+                    && Windows::get(m, idler.addr())?.roots().any(|r| r == root.addr())
+                {
+                    panels::map_prompts::confirm_domain(
+                        m,
+                        idler.addr(),
+                        context,
+                        actor,
+                        DomainCommand::Units(cmd.clone()),
+                        (*prompt).clone(),
+                        (Windows::get(m, idler.addr())?.leaders == root.addr()).then_some(close_leaders_on_gui),
+                    )?;
                 }
-                Intent::Prompt(actor, cmd, prompt) => {
-                    binding._local = Some(
-                        local_actions::register(root, button, move |m, idler| {
-                            if native::ordered()
-                                && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                                && Windows::get(m, idler.addr())?.roots().any(|r| r == root.addr())
-                            {
-                                panels::map_prompts::confirm_domain(
-                                    m,
-                                    idler.addr(),
-                                    context,
-                                    actor,
-                                    DomainCommand::Units(cmd.clone()),
-                                    (*prompt).clone(),
-                                    (Windows::get(m, idler.addr())?.leaders == root.addr()).then_some(close_leaders_on_gui),
-                                )?;
-                            }
-                            Ok(ApplyOutcome::Handled)
-                        })
-                        .ok_or("unit confirmation capacity")?,
-                    );
+                Ok(ApplyOutcome::Handled)
+            }),
+            Intent::Local(action) => button.local(move |m, idler| {
+                if !native::ordered() {
+                    return Ok(ApplyOutcome::Handled);
                 }
-                Intent::Local(action) => {
-                    binding._local = Some(
-                        local_actions::register(root, button, move |m, idler| {
-                            if !native::ordered() {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            let windows = Windows::get(m, idler.addr())?;
-                            if !windows.roots().any(|r| r == root.addr()) {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            if action == Local::Ignore {
-                                return Ok(ApplyOutcome::Handled);
-                            }
-                            if let Local::Cargo(id, armies) = &action {
-                                if interaction::replace_map_units(*id, armies) {
-                                    close_leaders_on_gui(m, idler.addr());
-                                }
-                                return Ok(ApplyOutcome::Rebuild);
-                            }
-                            if let Local::Cycle(id, next) = action {
-                                if let Some(target) = next {
-                                    interaction::cycle_units(m, idler.addr(), id, target)?;
-                                }
-                                return Ok(ApplyOutcome::Rebuild);
-                            }
-                            if action == Local::GotoSiege {
-                                m.write(idler.addr() + panels::provinces::SHOW_SIEGE, &[1])?;
-                                STATE.with_borrow_mut(|s| s.views = native::SelectionViews::default());
-                            }
-                            let change = action.selection_change();
-                            if change.is_some_and(|change| !interaction::edit_map_units(change)) {
-                                return Ok(ApplyOutcome::Rebuild);
-                            }
-                            if action == Local::Reorganize {
-                                Windows::show_reorg(m, idler.addr(), windows.reorg == 0)?;
-                            } else if (change.is_some() || action == Local::Clear) && windows.reorg != 0 {
-                                Windows::show_reorg(m, idler.addr(), false)?;
-                            }
-                            if matches!(action, Local::OpenLeaders(_)) {
-                                Windows::show_leaders(m, idler.addr())?;
-                            } else if action == Local::CloseLeaders || (windows.leaders != 0 && matches!(action, Local::Units(_) | Local::Clear)) {
-                                close_leaders_on_gui(m, idler.addr());
-                            }
-                            if action == Local::Clear {
-                                if let Some(context) = panels::ordered_root() {
-                                    interaction::clear_map(m, idler.addr(), context)?;
-                                }
-                            }
-                            STATE.with_borrow_mut(|s| s.selection.apply(&action));
-                            Ok(ApplyOutcome::Rebuild)
-                        })
-                        .ok_or("unit action capacity")?,
-                    );
+                let windows = Windows::get(m, idler.addr())?;
+                if !windows.roots().any(|r| r == root.addr()) {
+                    return Ok(ApplyOutcome::Handled);
                 }
-            }
-            self.bindings.insert(button, binding);
-        }
-        Ok(())
+                if action == Local::Ignore {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                if let Local::Cargo(id, armies) = &action {
+                    if interaction::replace_map_units(*id, armies) {
+                        close_leaders_on_gui(m, idler.addr());
+                    }
+                    return Ok(ApplyOutcome::Rebuild);
+                }
+                if let Local::Cycle(id, next) = action {
+                    if let Some(target) = next {
+                        interaction::cycle_units(m, idler.addr(), id, target)?;
+                    }
+                    return Ok(ApplyOutcome::Rebuild);
+                }
+                if action == Local::GotoSiege {
+                    m.write(idler.addr() + panels::provinces::SHOW_SIEGE, &[1])?;
+                    STATE.with_borrow_mut(|s| s.views = native::SelectionViews::default());
+                }
+                let change = action.selection_change();
+                if change.is_some_and(|change| !interaction::edit_map_units(change)) {
+                    return Ok(ApplyOutcome::Rebuild);
+                }
+                if action == Local::Reorganize {
+                    Windows::show_reorg(m, idler.addr(), windows.reorg == 0)?;
+                } else if (change.is_some() || action == Local::Clear) && windows.reorg != 0 {
+                    Windows::show_reorg(m, idler.addr(), false)?;
+                }
+                if matches!(action, Local::OpenLeaders(_)) {
+                    Windows::show_leaders(m, idler.addr())?;
+                } else if action == Local::CloseLeaders || (windows.leaders != 0 && matches!(action, Local::Units(_) | Local::Clear)) {
+                    close_leaders_on_gui(m, idler.addr());
+                }
+                if action == Local::Clear {
+                    if let Some(context) = panels::ordered_root() {
+                        interaction::clear_map(m, idler.addr(), context)?;
+                    }
+                }
+                STATE.with_borrow_mut(|s| s.selection.apply(&action));
+                Ok(ApplyOutcome::Rebuild)
+            }),
+        })
     }
 }
 struct NewUnit {

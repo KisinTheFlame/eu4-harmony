@@ -198,6 +198,14 @@ impl PublicationRing {
         None
     }
 
+    pub(in crate::drawing) fn covers_retirements(&self, context: &WorldContext, through: crate::drawing::deferred::MeshStamp) -> bool {
+        self.slots.iter().any(|slot| {
+            matches!(slot,
+            PhysicalSlot::Published { data, revoked: false, .. }
+                if data.root().same_context(&context.root()) && data.mesh_stamp >= through)
+        })
+    }
+
     pub fn is_pickup_pinned(&self) -> bool {
         self.slots.iter().any(PhysicalSlot::is_pinned_pickup)
     }
@@ -357,7 +365,7 @@ impl PublicationRing {
 
     /// Commits a finished `building` slot into `pickup`, clearing any
     /// `dirty_revision` covered by this build.
-    pub fn commit_build(&mut self, checked_out: CheckedOutBuild, pinned_hovers: Vec<PinnedHoverItem>) -> Option<Arc<Publication>> {
+    pub fn commit_build(&mut self, mut checked_out: CheckedOutBuild, pinned_hovers: Vec<PinnedHoverItem>) -> Option<Arc<Publication>> {
         let idx = checked_out.slot.0;
         if !self.slots[idx].matches_build(checked_out.epoch, checked_out.sequence) {
             return None;
@@ -385,6 +393,9 @@ impl PublicationRing {
             self.dirty_revision = None;
         }
 
+        // Seal the simulation batch before another dispatch can retire
+        // meshes. A coalesced publication covers every preceding retirement.
+        checked_out.buffer.mesh_stamp = crate::drawing::deferred::mesh_stamp();
         let data = Arc::new(*checked_out.buffer);
         let pin = RootPin::new(pinned_hovers);
         self.slots[idx] = PhysicalSlot::Published { epoch: self.epoch, data: data.clone(), leases: 0, in_use: false, pickup: true, revoked: false, pin };
@@ -555,7 +566,7 @@ impl PublicationRing {
     }
 
     /// Revokes all active and retained publications and releases unleased heap
-    /// buffers immediately. Called after the simulation worker has quiesced;
+    /// buffers immediately. Called after the simulation thread has quiesced;
     /// any orphaned `Building` slot (e.g. from an unwound task) is reset to
     /// `Empty` when `!worker_active`.
     pub fn revoke_all_and_release_storage(&mut self, worker_active: bool) {

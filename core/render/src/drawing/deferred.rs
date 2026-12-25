@@ -1,7 +1,6 @@
-//! Interface and graphics calls whose results the simulation does not use.
-//! The main thread replays them in order when it gets the world back, before
-//! the next native interface pass. A world transition drains the old calls
-//! before its objects can disappear. Shutdown discards them.
+//! The GUI replays deferred interface calls in order. Mesh destruction
+//! follows scene reconciliation, which can lag several simulation batches.
+//! A world transition drains the old calls. Shutdown discards them.
 use super::{drawing_on, idler_owners, on_sim_work, APP};
 use eu4_harmony_core_base::{called_by_game, thread_id};
 use eu4_harmony_core_native::game_string;
@@ -40,7 +39,42 @@ trait ReplayTarget {
     fn free_mesh(&mut self, mesh: usize, free: u32);
 }
 
+// Stop admitting new batches at the threshold. A running batch must always
+// be able to record every destructor, including during reentrant replay.
+const MAX_DEFERRED_MESHES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MeshStamp(u64);
+
+struct RetiredMesh {
+    stamp: MeshStamp,
+    mesh: usize,
+    free: u32,
+}
+
+struct Retirements {
+    latest: MeshStamp,
+    pending: Vec<RetiredMesh>,
+}
+
+impl Retirements {
+    fn pressured(&self) -> bool {
+        self.pending.len() >= MAX_DEFERRED_MESHES
+    }
+}
+
+pub(super) fn mesh_backpressure() -> bool {
+    DEFERRED.retirements().pressured()
+}
+
+pub(super) fn mesh_stamp() -> MeshStamp {
+    DEFERRED.retirements().latest
+}
+
 impl DeferredLog {
+    fn retirements(&self) -> std::sync::MutexGuard<'_, Retirements> {
+        self.meshes.lock().unwrap_or_else(|e| e.into_inner())
+    }
     /// Whether a mesh deletion (`0x153e560`) must be held back until after the
     /// next in-game marker update (`0x10a6d00`): true on simulation threads and
     /// reentrantly while [`Self::replay`] runs before `0x10a6d00`.
@@ -49,7 +83,10 @@ impl DeferredLog {
     }
 
     fn push_mesh_free(&self, mesh: usize, free: u32) {
-        self.meshes.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
+        let mut queue = self.retirements();
+        queue.latest.0 += 1;
+        let stamp = queue.latest;
+        queue.pending.push(RetiredMesh { stamp, mesh, free });
     }
 
     fn has_open_events(&self) -> bool {
@@ -77,15 +114,21 @@ impl DeferredLog {
     }
     /// Releases every deferred mesh object queued since the previous release.
     fn release_meshes(&self, target: &mut impl ReplayTarget) {
+        self.release_through(target, MeshStamp(u64::MAX));
+    }
+
+    fn release_through(&self, target: &mut impl ReplayTarget, through: MeshStamp) {
         let freed = {
-            let mut queue = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
-            if queue.is_empty() {
+            let mut queue = self.retirements();
+            let end = queue.pending.partition_point(|item| item.stamp <= through);
+            if end == 0 {
                 return;
             }
-            std::mem::take(&mut *queue)
+            let newer = queue.pending.split_off(end);
+            std::mem::replace(&mut queue.pending, newer)
         };
-        for (mesh, free) in freed {
-            target.free_mesh(mesh, free);
+        for item in freed {
+            target.free_mesh(item.mesh, item.free);
         }
     }
 
@@ -129,7 +172,7 @@ fn is_live_for_replay(d: &Deferred, idx: usize, last_flag_models: &HashMap<(usiz
 
 /// Simulation producers and a single, reentrant main-thread consumer.
 struct DeferredLog<T = Deferred> {
-    meshes: Mutex<Vec<(usize, u32)>>,
+    meshes: Mutex<Retirements>,
     items: Mutex<Vec<T>>,
     count: AtomicU64,
     replay_thread: AtomicU32,
@@ -178,7 +221,7 @@ enum DeferredAction {
 impl<T> DeferredLog<T> {
     const fn new() -> Self {
         Self {
-            meshes: Mutex::new(Vec::new()),
+            meshes: Mutex::new(Retirements { latest: MeshStamp(0), pending: Vec::new() }),
             items: Mutex::new(Vec::new()),
             count: AtomicU64::new(0),
             replay_thread: AtomicU32::new(0),
@@ -1135,6 +1178,22 @@ pub(super) fn free_meshes(m: &Memory) {
     DEFERRED.release_meshes(&mut NativeReplay::new(m));
 }
 
+pub(super) fn needs_mesh_release(through: MeshStamp) -> bool {
+    DEFERRED.retirements().pending.first().is_some_and(|item| item.stamp <= through)
+}
+
+pub(super) fn release_reconciled(m: &Memory, through: MeshStamp) {
+    if needs_mesh_release(through) {
+        // The old marker lists are gone. Finish any recorded draws using
+        // their resources before running destructors without the queue lock.
+        if !crate::present::drain() {
+            return;
+        }
+        DEFERRED.release_through(&mut NativeReplay::new(m), through);
+        super::WORLD_EXECUTOR.capacity_released();
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn save_error_popup(code: u32) {
     if deferring() {
@@ -1247,10 +1306,8 @@ pub(super) fn try_queue_event(idler: usize, event: usize, scope: usize, pending_
     false
 }
 
-/// Defers `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`)
-/// from simulation work to OS main-thread frame preparation by deep-copying
-/// `scope` (`0xcf6a0`) into pinned storage, eliminating the presentation-lock
-/// crossing and L1 hold-back during heavy/monthly event days.
+/// Copy the event scope into pinned storage so the GUI can show the
+/// question after the simulation has returned from ShowEvent.
 #[called_by_game]
 unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pending_id: u32) {
     if try_queue_event(idler, event, scope, pending_id) {
@@ -1899,6 +1956,25 @@ mod tests {
         fn free_mesh(&mut self, mesh: usize, free: u32) {
             self.freed_meshes.push((mesh, free));
         }
+    }
+
+    #[test]
+    fn reconciliation_releases_only_the_sealed_prefix_even_at_capacity() {
+        let log = DeferredLog::new();
+        let mut target = FakeReplay::new(LiveTargets { idler: 1, interface: 1, map: 2 });
+        for mesh in 1..=MAX_DEFERRED_MESHES {
+            log.push_mesh_free(mesh, 1);
+        }
+        assert!(log.retirements().pressured());
+        let stamp = log.retirements().latest;
+        log.push_mesh_free(0xfeed, 3);
+        log.release_through(&mut target, stamp);
+        log.release_through(&mut target, stamp);
+        assert!(!log.retirements().pressured());
+        assert!(target.freed_meshes.iter().copied().eq((1..=MAX_DEFERRED_MESHES).map(|mesh| (mesh, 1))));
+        log.discard_and_release_meshes(&mut target);
+        assert_eq!(target.freed_meshes.len(), MAX_DEFERRED_MESHES + 1);
+        assert_eq!(target.freed_meshes.last(), Some(&(0xfeed, 3)));
     }
 
     #[test]

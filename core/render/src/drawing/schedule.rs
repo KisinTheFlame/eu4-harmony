@@ -183,6 +183,8 @@ impl Scheduler {
         self.paced_frame.set(false);
         let _reset = Reset(self);
         if executor.poll_main_handoff() {
+            self.paced_frame.set(true);
+            host.wait_unavailable();
             return;
         }
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
@@ -203,8 +205,13 @@ impl Scheduler {
         }
         // The game may skip Present altogether during device loss, even
         // when drawing inline.
-        if host.submitted() == submitted && !self.native.get().skipped_for_cap {
-            host.wait_unavailable();
+        if host.submitted() == submitted {
+            self.paced_frame.set(true);
+            if self.native.get().skipped_for_cap {
+                host.wait_for_l1_deadline(self.resource_deadline(), MsgWakeMode::AllInput);
+            } else {
+                host.wait_unavailable();
+            }
         }
     }
 
@@ -638,7 +645,6 @@ impl Scheduler {
                 .borrow_mut()
                 .should_skip_full_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
         {
-            self.paced_frame.set(false);
             self.native.set(NativeFrame { skipped_for_cap: true, ..self.native.get() });
             host.finish_uploads(frame);
             return;

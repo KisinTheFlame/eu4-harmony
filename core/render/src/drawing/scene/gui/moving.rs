@@ -12,6 +12,35 @@ struct Cursor {
     pos: [f32; 3],
     yaw: f32,
 }
+// The route owns the entity slot used by bind and native teardown.
+// Only the GUI advances motion, including turns at the ends of the path.
+pub(super) struct Caravan {
+    cursor: Cursor,
+    turn: Option<Turn>,
+}
+struct Turn {
+    from: f32,
+    to: f32,
+}
+impl Caravan {
+    #[cfg(test)]
+    pub(super) fn progress(&self) -> f32 {
+        self.cursor.t
+    }
+
+    fn initial(m: &Memory, at: usize) -> Result<Self> {
+        Ok(Self {
+            cursor: Cursor {
+                index: m.i32(at + 0x80)?,
+                direction: if m.i32(at + 0x84)? > 0 { 1 } else { -1 },
+                pos: position(m, at + 0x14)?,
+                t: float(m, at + 0x58)?,
+                yaw: float(m, at + 0x48)?,
+            },
+            turn: if m.u8(at + 0x88)? != 0 { Some(Turn { from: float(m, at + 0x4c)?, to: float(m, at + 0x54)? }) } else { None },
+        })
+    }
+}
 impl Default for Cursor {
     fn default() -> Self {
         Self { index: 1, direction: 1, t: 0., pos: [0.; 3], yaw: 0. }
@@ -97,40 +126,43 @@ impl Frame<'_> {
         }
         Ok(())
     }
-    pub(super) fn caravans(&self, prior: &HashMap<usize, Tag>, owners: &mut HashMap<usize, Tag>) -> Result<routes::Snapshot> {
+    pub(super) fn caravans(
+        &self,
+        trackers: &mut HashMap<usize, Caravan>,
+        prior: &HashMap<usize, Tag>,
+        owners: &mut HashMap<usize, Tag>,
+    ) -> Result<routes::Snapshot> {
         let m = self.m;
         let routes = containers::pointers(m, self.map + 0x4b8, containers::MOST)?;
         if !routes.is_empty() && routes.len() != self.scene.routes.len() {
             return Err("trade routes changed".into());
         }
-        for (route, value) in routes.into_iter().zip(&self.scene.routes) {
+        let mut live = HashSet::new();
+        for (&route, value) in routes.iter().zip(&self.scene.routes) {
             if route == 0 {
                 continue;
             }
-            m.write(route + 0x50, &[m.u8(route + 0x50)? & !1 | value.visible as u8])?;
-            m.write(route + 0x58, &value.mode.to_le_bytes())?;
-            m.write(route + 0x70, &value.constants.to_le_bytes())?;
             let bounds = routes::Bounds::read(m, route)?;
             let advance = value.visible && value.mode != 0 && self.views.iter().flatten().any(|v| bounds.intersects(v));
             let points = if advance { span(m, route + 0x88, 12)?.map(|at| position(m, at)).collect::<Result<Vec<_>>>()? } else { vec![] };
             for at in span(m, route + 0xa0, 0x90)? {
+                use std::collections::hash_map::Entry;
+                live.insert(at);
+                let caravan = match trackers.entry(at) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(Caravan::initial(m, at)?),
+                };
                 if points.len() < 4 {
                     visible(m, m.ptr(at + 0x78)?, false)?;
                     continue;
                 }
-                let mut cursor = Cursor {
-                    index: m.i32(at + 0x80)?,
-                    direction: if m.i32(at + 0x84)? > 0 { 1 } else { -1 },
-                    pos: position(m, at + 0x14)?,
-                    t: float(m, at + 0x58)?,
-                    yaw: float(m, at + 0x48)?,
-                };
-                if m.u8(at + 0x88)? != 0 {
+                let cursor = &mut caravan.cursor;
+                if let Some(turn) = &caravan.turn {
                     cursor.t = (cursor.t + self.dt * float(m, m.at(points::TURN_SPEED))?).clamp(0., 1.);
-                    cursor.yaw = (1. - cursor.t) * float(m, at + 0x4c)? + cursor.t * float(m, at + 0x54)?;
+                    cursor.yaw = (1. - cursor.t) * turn.from + cursor.t * turn.to;
                     if cursor.t >= 1. {
                         cursor.t = 0.;
-                        m.write(at + 0x88, &[0])?;
+                        caravan.turn = None;
                     }
                 } else if cursor.advance(self, &points)? {
                     cursor.t = 0.;
@@ -138,17 +170,8 @@ impl Frame<'_> {
                     if cursor.direction < 0 && cursor.index < 2 || cursor.direction > 0 && cursor.index > points.len() as i32 - 3 {
                         cursor.direction = -cursor.direction;
                         cursor.index = if cursor.direction == 1 { 1 } else { points.len() as i32 - 2 };
-                        m.write(at + 0x4c, &cursor.yaw.to_le_bytes())?;
-                        m.write(at + 0x54, &(cursor.yaw + std::f32::consts::PI).to_le_bytes())?;
-                        m.write(at + 0x88, &[1])?;
+                        caravan.turn = Some(Turn { from: cursor.yaw, to: cursor.yaw + std::f32::consts::PI });
                     }
-                }
-                m.write(at + 0x80, &cursor.index.to_le_bytes())?;
-                m.write(at + 0x84, &cursor.direction.to_le_bytes())?;
-                m.write(at + 0x48, &cursor.yaw.to_le_bytes())?;
-                m.write(at + 0x58, &cursor.t.to_le_bytes())?;
-                for (i, f) in cursor.pos.iter().enumerate() {
-                    m.write(at + 0x14 + 4 * i, &f.to_le_bytes())?;
                 }
                 let origin = self.scene.provinces.get(m.u32(at + 0x68)? as usize);
                 let current = self.province(cursor.pos)?;
@@ -167,7 +190,8 @@ impl Frame<'_> {
                 }
             }
         }
-        routes::capture_reconciled(m, self.map)
+        trackers.retain(|slot, _| live.contains(slot));
+        routes::capture_reconciled(m, self.map, routes.into_iter().zip(&self.scene.routes))
     }
 }
 fn seen(p: &PublishedProvinceScene) -> bool {

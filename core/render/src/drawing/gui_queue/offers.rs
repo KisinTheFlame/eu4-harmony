@@ -53,7 +53,41 @@ pub(in crate::drawing) enum HostedDialog {
 }
 thread_local! {
     static HOSTED:RefCell<BTreeMap<usize,HostedDialog>>=const{RefCell::new(BTreeMap::new())};
-    static POLLING:Cell<bool>=const{Cell::new(false)};
+    static POLLING:Cell<Option<PollResult>>=const{Cell::new(None)};
+}
+
+#[derive(Clone, Copy)]
+enum PollResult {
+    NoWindow,
+    Queued,
+    Retry,
+}
+
+// The native show call returns no delivery result. Its nested capture
+// reports back to this call only, even if showing an offer reenters us.
+fn show_polled(show: impl FnOnce() -> Result<()>) -> Result<bool> {
+    struct Guard(Option<PollResult>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            POLLING.set(self.0);
+        }
+    }
+    let _guard = Guard(POLLING.replace(Some(PollResult::NoWindow)));
+    show()?;
+    Ok(!matches!(POLLING.get(), Some(PollResult::Retry)))
+}
+
+fn handle_once(seen: &Mutex<Handled>, current: Option<Owner>, actor: Tag, address: usize, deliver: impl FnOnce() -> Result<bool>) -> Result<()> {
+    let eligible = |seen: &Handled| seen.owner == current && seen.actor == actor && seen.ptrs.len() < LIMIT && !seen.ptrs.contains(&address);
+    let pending = eligible(&seen.lock().unwrap());
+    if !pending || !deliver()? {
+        return Ok(());
+    }
+    let mut seen = seen.lock().unwrap();
+    if eligible(&seen) {
+        seen.ptrs.push(address);
+    }
+    Ok(())
 }
 pub(in crate::drawing) fn hosted_dialog(at: usize) -> Option<HostedDialog> {
     HOSTED.with_borrow(|h| h.get(&at).copied())
@@ -228,26 +262,15 @@ fn poll(m: &Memory, world: usize, session: usize) -> Result<()> {
         if !incoming(m, country)?.iter().any(|p| p.addr() == a.addr()) || !a.needs_answer(m)? {
             continue;
         }
-        {
-            let mut seen = HANDLED.lock().unwrap();
-            if seen.ptrs.contains(&a.addr()) || seen.ptrs.len() >= LIMIT {
-                continue;
+        handle_once(&HANDLED, current, actor, a.addr(), || {
+            if m.call(a.vslot(m, 0xf0)?, &[a.addr()])? as u8 != 0 {
+                accept(m, session, a)?;
+                return Ok(true);
             }
-            seen.ptrs.push(a.addr());
-        }
-        if m.call(a.vslot(m, 0xf0)?, &[a.addr()])? as u8 != 0 {
-            accept(m, session, a)?;
-        } else {
-            struct Guard(bool);
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    POLLING.set(self.0)
-                }
-            }
-            let _guard = Guard(POLLING.replace(true));
-            m.call(a.vslot(m, 0xd8)?, &[a.addr(), idler])?;
+            let delivered = show_polled(|| m.call(a.vslot(m, 0xd8)?, &[a.addr(), idler]).map(drop))?;
             wake_main_loop();
-        }
+            Ok(delivered)
+        })?;
     }
     Ok(())
 }

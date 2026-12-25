@@ -1,8 +1,13 @@
 use super::*;
 use capture::Source;
+// Only trip equality crosses the publication boundary. The GUI cannot
+// recover an envoy pointer from its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct EnvoyIdentity(Address);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct EnvoyTripKey {
-    envoy: Address,
+    envoy: EnvoyIdentity,
     capital: ProvinceId,
     start: ProvinceId,
     end: ProvinceId,
@@ -24,7 +29,7 @@ pub(super) struct PublishedEnvoy {
     pub progress: i32,
 }
 #[derive(Debug, PartialEq)]
-pub(super) struct PublishedTradeRoute {
+pub(in crate::drawing) struct PublishedTradeRoute {
     pub visible: bool,
     pub mode: u32,
     pub constants: u64,
@@ -98,7 +103,7 @@ pub(super) fn envoys(src: &Source, publication: &Publication, cache: &mut Cache)
                 let from = method(m, action, 0xa8)?;
                 let (Some(start), Some(end)) = (province(from), province(to)) else { continue };
                 let target = if start == capital { end } else { start };
-                let key = EnvoyTripKey { envoy: Address::new(e).unwrap(), capital, start, end, owner };
+                let key = EnvoyTripKey { envoy: EnvoyIdentity(Address::new(e).unwrap()), capital, start, end, owner };
                 let path = match cache.trips.remove(&key) {
                     Some(old) => old,
                     None => spline(src, from, to)?,
@@ -117,26 +122,22 @@ pub(super) fn envoys(src: &Source, publication: &Publication, cache: &mut Cache)
     Ok(values)
 }
 
-// Keep the construction bit independent of the last viewer's range test.
-// The GUI writes the combined result back to the same route.
+// Only the capture settings are shared by routes. Always read the current
+// construction bit, independently of the previous viewer's range test.
 #[derive(Default)]
 pub(super) struct RouteSource {
-    address: Option<Address>,
-    enabled: bool,
+    mode: u32,
+    check_range: bool,
 }
 impl RouteSource {
-    fn read(&mut self, m: &Memory, route: usize, mode: i32, check_range: bool, mut in_range: impl FnMut(usize) -> Result<bool>) -> Result<PublishedTradeRoute> {
-        let address = Address::new(route);
-        if self.address != address {
-            self.enabled = route != 0 && m.u8(route + 0x50)? & 1 != 0;
-            self.address = address;
-        }
-        let mut value = PublishedTradeRoute { visible: self.enabled, mode: u32::from(mode != 4), constants: 0 };
+    fn read(&self, m: &Memory, route: usize, mut in_range: impl FnMut(usize) -> Result<bool>) -> Result<PublishedTradeRoute> {
+        let visible = route != 0 && m.u8(route + 0x50)? & 1 != 0;
+        let mut value = PublishedTradeRoute { visible, mode: self.mode, constants: 0 };
         if route == 0 {
             return Ok(value);
         }
         value.constants = m.u64(route + 0x70)?;
-        if !value.visible || !check_range {
+        if !value.visible || !self.check_range {
             return Ok(value);
         }
         let from = m.ptr(route + 0x78)?;
@@ -157,22 +158,18 @@ impl RouteSource {
     }
 }
 
-pub(super) fn routes(src: &Source, mode: i32, cache: &mut Vec<RouteSource>) -> Result<Vec<PublishedTradeRoute>> {
+pub(super) fn routes(src: &Source, mode: i32, source: &mut RouteSource) -> Result<Vec<PublishedTradeRoute>> {
     let m = src.m;
     let routes = containers::pointers(m, src.map + 0x4b8, containers::MOST)?;
-    cache.resize_with(routes.len(), Default::default);
     if routes.is_empty() {
         return Ok(vec![]);
     }
     let viewer = src.country(src.viewer);
     let state = m.ptr(src.ctx.world.addr() + 0x2260)?;
-    let check_range = state != 0 && m.i32(state + 0xb0)? >= 0;
-    cache
-        .iter_mut()
-        .zip(routes)
-        .map(|(source, route)| {
-            source.read(m, route, mode, check_range, |node| Ok(viewer != 0 && GameFunction::at(points::TRADE_RANGE).call(m, [viewer, node])? as u8 != 0))
-        })
+    *source = RouteSource { mode: u32::from(mode != 4), check_range: state != 0 && m.i32(state + 0xb0)? >= 0 };
+    routes
+        .into_iter()
+        .map(|route| source.read(m, route, |node| Ok(viewer != 0 && GameFunction::at(points::TRADE_RANGE).call(m, [viewer, node])? as u8 != 0)))
         .collect()
 }
 
@@ -185,17 +182,19 @@ fn restricted_routes_recover_after_the_viewer_gains_range() {
     let from = Object::new(0x80).vector(0x68, &[p.at() as u64]);
     let to = Object::new(0x80);
     let route = Object::new(0x90).u8(0x50, 1).u64(0x70, 42).u64(0x78, from.at() as u64).points_to(0x80, Object::new(56).u64(0x30, to.at() as u64));
-    let mut source = RouteSource::default();
-    assert!(!source.read(m, route.at(), 4, true, |node| Ok(node == from.at())).unwrap().visible);
+    let mut source = RouteSource { mode: 1, check_range: true };
+    assert!(!source.read(m, route.at(), |node| Ok(node == from.at())).unwrap().visible);
+    assert_eq!(source.read(m, route.at(), |_| Ok(true)).unwrap(), PublishedTradeRoute { visible: true, mode: 1, constants: 42 });
+    source.check_range = false;
+    assert!(source.read(m, route.at(), |_| unreachable!()).unwrap().visible);
     route.set(0x50, &[0]);
-    assert_eq!(source.read(m, route.at(), 0, true, |_| Ok(true)).unwrap(), PublishedTradeRoute { visible: true, mode: 1, constants: 42 });
-    assert!(source.read(m, route.at(), 4, false, |_| unreachable!()).unwrap().visible);
+    assert!(!source.read(m, route.at(), |_| unreachable!()).unwrap().visible);
 }
 
 #[cfg(test)]
 pub(super) fn trip(owner: Tag, capital: ProvinceId, desc: Address) -> PublishedEnvoy {
     PublishedEnvoy {
-        key: EnvoyTripKey { envoy: desc, capital, start: capital, end: capital, owner },
+        key: EnvoyTripKey { envoy: EnvoyIdentity(desc), capital, start: capital, end: capital, owner },
         owner,
         capital,
         target: capital,

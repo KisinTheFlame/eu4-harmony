@@ -189,6 +189,20 @@ impl Mailbox {
         self.pending_scene_sync || self.pending_completion.is_some()
     }
 
+    // The native path hands the world back after each session. In ordered
+    // play only a pinned or full ring and outstanding deliveries limit progress.
+    pub(super) fn may_advance(&mut self) -> bool {
+        self.may_advance_with(crate::drawing::deferred::mesh_backpressure)
+    }
+
+    pub(super) fn may_advance_with(&mut self, mesh_pressure: impl FnOnce() -> bool) -> bool {
+        if self.safe_points {
+            !mesh_pressure() && !crate::drawing::gui_queue::backpressure() && self.ring.can_reserve_build()
+        } else {
+            !self.awaiting_scene()
+        }
+    }
+
     pub(super) fn autonomous_time_step_due(&self, now: Instant) -> bool {
         !self.is_paused()
             && self.active_session.is_some()
@@ -205,15 +219,19 @@ impl Mailbox {
         if self.pending_bootstrap.is_some() {
             return true;
         }
-        if self.awaiting_scene() {
-            return false;
+        if !self.may_advance() {
+            return self.safe_points && self.pure_ready();
         }
         self.ordered_head_ready()
             || (self.pending_gui_head_order.is_none()
                 && !self.has_ordered_prefix()
                 && !self.awaiting_dirty_capture()
                 && (self.pending_save.is_some() || self.due_session_ready() || self.autonomous_time_step_due(Instant::now())))
-            || ((self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build())
+            || self.pure_ready()
+    }
+
+    fn pure_ready(&mut self) -> bool {
+        (self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build()
     }
 
     pub(super) fn due_session_ready(&self) -> bool {
@@ -236,9 +254,8 @@ impl Mailbox {
         if self.pending_bootstrap.is_some() || self.safe_due(Instant::now()) {
             return true;
         }
-        // Pure reads can run while a session receipt awaits pickup.
-        if self.awaiting_scene() {
-            return (self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build();
+        if !self.safe_points && self.awaiting_scene() {
+            return self.pure_ready();
         }
         self.has_ready_sim_only_work()
     }

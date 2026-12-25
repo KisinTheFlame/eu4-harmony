@@ -37,6 +37,10 @@ mod shields;
 pub(super) mod stored;
 
 const MAX_GUI_QUEUE_ITEMS: usize = 256;
+// Notices use the ordinary limit. Leave room for offers and stop starting
+// batches at the high water mark. Questions already being generated must
+// still be admitted, since their simulation state may already be pending.
+const MODAL_THRESHOLD: usize = MAX_GUI_QUEUE_ITEMS + 1024;
 static CACHE_TRIM_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SOUNDS: Mutex<Queue<super::audio::QueuedSound>> = Mutex::new(Queue(VecDeque::new()));
 
@@ -92,10 +96,24 @@ enum Item {
     Age(age::Window),
     Loan(repayment::Window),
 }
+impl Queue<Item> {
+    fn pressured(&self) -> bool {
+        self.0.len() >= MODAL_THRESHOLD
+    }
+
+    fn mandatory(&mut self, key: Owner, item: Item) {
+        self.0.push_back((key, item));
+    }
+}
+
+pub(super) fn backpressure() -> bool {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pressured()
+}
+
 fn enqueue(item: Item) {
-    let key = owner();
-    let rejected = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(key, item);
-    drop(rejected);
+    if let Some(key) = owner() {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).mandatory(key, item);
+    }
 }
 pub(super) fn save_error(code: u32) {
     enqueue(Item::SaveError(code))
@@ -117,6 +135,9 @@ pub(super) fn clear() {
     super::audio::reset();
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if retired.pressured() {
+        WORLD_EXECUTOR.capacity_released();
+    }
     drop(retired);
     offers::clear();
     events::clear();
@@ -127,6 +148,7 @@ pub(super) fn clear() {
 // Only a post-save update carries an interface address.
 pub(super) fn replace_idler(old: usize, new: usize) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let pressured = queue.pressured();
     queue.0.retain_mut(|(_, item)| {
         if let Item::PostSave(at) = item {
             if *at == old {
@@ -136,6 +158,10 @@ pub(super) fn replace_idler(old: usize, new: usize) {
         }
         true
     });
+    if pressured && !queue.pressured() {
+        drop(queue);
+        WORLD_EXECUTOR.capacity_released();
+    }
 }
 pub(super) fn drain(m: &Memory, idler: usize) {
     if !super::on_main() || !panels::uses_ordered_inputs() {
@@ -151,6 +177,9 @@ pub(super) fn drain(m: &Memory, idler: usize) {
         }
     });
     let batch = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if batch.pressured() {
+        WORLD_EXECUTOR.capacity_released();
+    }
     let mut changed = false;
     batch.deliver(owner, |key, item| {
         if idler == 0 || m.u8(idler + InGameIdler::RETURN) != Ok(0) {

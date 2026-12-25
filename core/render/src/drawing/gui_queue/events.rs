@@ -234,10 +234,7 @@ pub(in crate::drawing) fn queue(m: &Memory, event: usize, scope: DeferredEventSc
         None
     };
     let item = Item::Event(Window { event, scope, pending, open });
-    let rejected = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(Some(key), item);
-    if rejected.is_some() {
-        return Err("GUI queue full".into());
-    }
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).mandatory(key, item);
     Ok(())
 }
 
@@ -446,6 +443,9 @@ mod tests {
         add(3, false);
         add(0, true);
         assert!(!deferred::has_deferred_events());
+        for _ in 0..gui_queue::MAX_GUI_QUEUE_ITEMS {
+            gui_queue::enqueue(Item::PostSave(1));
+        }
         add(4, true);
         assert_eq!(unhosted_questions(), [QuestionId::new(4)]);
         assert!(deferred::has_deferred_events());

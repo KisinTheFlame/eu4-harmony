@@ -374,6 +374,7 @@ struct Mailbox {
     sim_safe_point_triggered: bool,
     next_safe_point_due: Option<Instant>,
     active_session: Option<Session>,
+    // Coalesced GUI work. Ordered inputs retain individual FIFO receipts.
     pending_scene_sync: bool,
     pending_completion: Option<Session>,
     queued_reserved_events: usize,
@@ -551,6 +552,12 @@ impl Executor {
             use windows_sys::Win32::System::Threading::CreateEventW;
             unsafe { CreateEventW(std::ptr::null(), 1, i32::from(signaled), std::ptr::null()) as isize }
         })
+    }
+
+    pub(super) fn capacity_released(&self) {
+        // Pair the notification with the readiness check before worker.wait.
+        let _mailbox = self.lock();
+        self.worker.notify_all();
     }
 
     fn sync_wake(&self, m: &Mailbox) {

@@ -1,6 +1,5 @@
-//! The native draw site builds an unpublished draft. The last world
-//! callback finishes before a single immutable frame becomes drawable.
-//! The first presentation and later L1 turns take the same lease.
+//! The GUI reconciles a publication into a draft and prepares its controls.
+//! A committed frame can be drawn repeatedly while the simulation advances.
 mod publication;
 use super::deferred::Replay;
 use super::meshes::picking::Models;
@@ -216,7 +215,7 @@ pub(super) fn has_matching_frame(idler: usize, root: super::publication::Publica
 fn reconcile_world(m: &Memory, idler: usize, p: &super::publication::Publication, flags: &flags::Snapshot) -> Result<Arc<snapshot::WorldSnapshot>> {
     let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_LENGTH)?);
     let world = super::scene::reconcile_published_scene(m, idler, p, flags, dt)?;
-    super::deferred::free_meshes(m);
+    super::deferred::release_reconciled(m, p.mesh_stamp);
     Ok(Arc::new(world))
 }
 
@@ -228,7 +227,10 @@ pub(super) fn sync_published_frame(m: &Memory, idler: usize, executor: &super::p
         return;
     }
     let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
-    if (current().is_none_or(|f| f.data.source != Some(source)) || super::scene::has_pending_floating_text() || super::gui_queue::needs_gui_pass())
+    if (current().is_none_or(|f| f.data.source != Some(source))
+        || super::deferred::needs_mesh_release(p.mesh_stamp)
+        || super::scene::has_pending_floating_text()
+        || super::gui_queue::needs_gui_pass())
         && prepare_published_frame(m, idler).is_none()
     {
         return;
@@ -249,7 +251,9 @@ fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
     p.layers.as_ref()?;
     p.scene.as_ref()?;
     let flags = p.flags.as_ref()?;
-    let old = FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && !super::scene::has_pending_floating_text());
+    let old = FRAMES
+        .matching(idler, source.root, source.device)
+        .filter(|f| f.data.world.meshes.current() && !super::scene::has_pending_floating_text() && !super::deferred::needs_mesh_release(p.mesh_stamp));
     let mut draft = if let Some(ref frame) = old { FRAMES.refresh(frame)? } else { FRAMES.begin(idler)? };
     draft.source = Some(source);
     let prepare = || -> Result<()> {

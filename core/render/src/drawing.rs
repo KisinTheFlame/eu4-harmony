@@ -1,7 +1,6 @@
-//! In single-player sessions with ordered input, the simulation thread advances time, runs
-//! session batches and writes local autosaves. The main thread serves input
-//! and draws from a staged scene even while paused. A scene change or native
-//! work can require a full frame. The drawing thread executes device commands.
+//! The simulation thread executes ordered inputs, days and local saves.
+//! The GUI processes input and prepares frames from immutable publications.
+//! The drawing thread executes the recorded device commands.
 mod actions;
 pub(crate) use actions::event_retirement_point;
 mod alerts;
@@ -1891,17 +1890,28 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
         stream::flush();
     }
     let normal = (call.arg(1) & 0xff) != 0;
+    // Count submissions on the main thread, including inline menu frames.
+    thread_local! {
+        static PREVIOUS_SUBMISSION: Cell<u64> = const { Cell::new(0) };
+    }
+    let submitted = super::present::submitted();
+    let presented = PREVIOUS_SUBMISSION.replace(submitted) != submitted;
     let paced_by_scheduler = TURN.with(Scheduler::take_paced_frame);
     if !normal || paced_by_scheduler {
         return;
     }
+    let now = Instant::now();
     if drawing_on() && !WORLD_EXECUTOR.can_pace_idle() {
+        if !presented {
+            wait_for_l1_deadline(now + Duration::from_millis(8), MsgWakeMode::AllInput);
+        }
         return;
     }
-    let now = Instant::now();
     let next_day_due = if drawing_on() { WORLD_EXECUTOR.next_unpaused_day_due() } else { sim_loop::day_deadline(&m) };
     let until = TURN.with(|t| t.plan_idle_frame_wait(&PACING, now, super::vsync::active(), next_day_due, super::d3d9::display_refresh_rate));
-    if let Some(until) = until {
+    if !presented {
+        wait_for_l1_deadline(until.unwrap_or(now + Duration::from_millis(8)), MsgWakeMode::AllInput);
+    } else if let Some(until) = until {
         wait_for_frame_deadline(until);
     }
 }

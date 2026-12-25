@@ -33,7 +33,8 @@ use std::{
     num::NonZeroUsize as Address,
     sync::{Arc, LazyLock, Mutex},
 };
-use travel::{EnvoyTripKey, PublishedEnvoy, PublishedTradeRoute};
+pub(super) use travel::PublishedTradeRoute;
+use travel::{EnvoyTripKey, PublishedEnvoy};
 pub(super) use units::PublishedUnitSlot;
 #[derive(Default)]
 pub(super) struct PlacePass {
@@ -60,7 +61,7 @@ struct Cache {
     lifetime: Option<Lifetime>,
     marker_resets: Arc<super::icons::values::MarkerResets>,
     cities: Vec<Option<city::CachedCity>>,
-    routes: Vec<travel::RouteSource>,
+    routes: travel::RouteSource,
     trips: HashMap<EnvoyTripKey, travel::Spline>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
