@@ -84,7 +84,12 @@ usage:
       or --channel beta for the beta item), unless --no-workshop is given.
       GitHub publication uses --no-workshop and needs neither the game nor
       Steam.
-  cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--game-dir <dir>]
+  cargo xtask workshop-pack-release [--archive <zip>] [--repo <owner/name>]
+      Packs target\\workshop\\harmony\\ directly from the published GitHub Release
+      framework ZIP for the checked-out vX.Y.Z tag (or from a local --archive
+      ZIP), verifying the exact commit, file set and PE invariants so Steam
+      Workshop and GitHub Release ship byte-identical binaries.
+  cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--visibility public|friends|private|unlisted] [--note <text>] [--allow-branch] [--allow-local-build] [--game-dir <dir>]
       Uploads target\\workshop\\harmony\\ (or harmony-beta\\ for --channel beta)
       to Harmony's Workshop item through the game folder's steam_api64.dll and
       the signed-in desktop Steam client, without displacing its session. By
@@ -93,12 +98,14 @@ usage:
       metadata alongside the upload, or --visibility to change visibility.
       Public updates need clean source merged into origin/release/X.Y.x (or
       origin/master for retired lines), the existing local and remote vX.Y.Z
-      tag at HEAD, a CHANGELOG.md section and the matching packed item. Beta
-      updates accept any clean commit merged into origin/master (or any clean
-      branch with --allow-branch) without requiring a version tag, using --note
-      or the commit subject as the change note. --create makes the channel's
-      item (private unless --visibility is given) and records its id in
-      workshop\\item.toml (docs/dev-tools.md).
+      tag at HEAD, a CHANGELOG.md section and a public item packed from the
+      matching GitHub Release ZIP (`cargo xtask workshop-pack-release`; pass
+      --allow-local-build only to override). Beta updates accept any clean
+      commit merged into origin/master (or any clean branch with --allow-branch)
+      without requiring a version tag, using --note or the commit subject as
+      the change note. --create makes the channel's item (private unless
+      --visibility is given) and records its id in workshop\\item.toml
+      (docs/dev-tools.md).
   cargo xtask workshop-sync-page [--channel public|beta] [--visibility public|friends|private|unlisted] [--game-dir <dir>]
       Syncs the 5 localized titles (workshop\\item.toml [titles]), BBCode
       descriptions (workshop\\description.<lang>.bbcode), tags
@@ -136,9 +143,12 @@ usage:
       docs/game/addresses.toml. --brief prints only function/index summaries.
   cargo xtask verify-binaries [--dir <dir>]
       Checks PE invariants on the built shipped binaries (in the release output
-      by default): eu4_harmony_core.dll exports only eu4_harmony_bootstrap (at
-      the end of .text) and eu4h_jump_stubs (outside .text), and no shipped
-      binary embeds a directory path in its CodeView RSDS PDB record.
+      by default): version.dll exports only the 17 System32 forwards and
+      eu4_harmony_proxy_interface (never DllMain) with ProductName \"Harmony\"
+      and independent ProxyRevision >= 2; eu4_harmony_core.dll exports only
+      eu4_harmony_bootstrap (at the end of .text) and eu4h_jump_stubs (outside
+      .text); and no shipped binary embeds a directory path in its CodeView
+      RSDS PDB record.
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
@@ -552,8 +562,10 @@ fn main() {
         Some("game") => claim::run(rest),
         Some("release") => Args::parse(rest, &["no-workshop"], &["out", "channel"]).and_then(|a| files::release(&a)),
         Some("release-check") => Args::parse(rest, &[], &["tag", "out", "branch"]).and_then(|a| release::run(&a)),
+        Some("workshop-pack-release") => Args::parse(rest, &[], &["archive", "repo"]).and_then(|a| workshop::pack_from_release(&a)),
         Some("workshop-upload") => {
-            Args::parse(rest, &["create", "sync-page", "allow-branch"], &["channel", "note", "visibility", "game-dir"]).and_then(|a| workshop::upload(&a))
+            Args::parse(rest, &["create", "sync-page", "allow-branch", "allow-local-build"], &["channel", "note", "visibility", "game-dir"])
+                .and_then(|a| workshop::upload(&a))
         }
         Some("workshop-sync-page") => Args::parse(rest, &[], &["channel", "visibility", "game-dir"]).and_then(|a| workshop::sync_page(&a)),
         Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),
