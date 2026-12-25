@@ -868,6 +868,7 @@
 "0x25c780" = { kind = "function", name = "assign merchant mission", notes = ["game/provinces/trade.md"] }
 "0x25cd60" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x25dbc0" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
+"0x25eca0" = { kind = "function", name = "great project construction start", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x25faf0" = { kind = "function", name = "great project manpower boost check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x25fbf0" = { kind = "function", name = "great project money boost check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x262060" = { kind = "function", name = "may promote settlement growth", notes = ["game/ai/ai.md", "game/diplomacy/envoys.md"] }
@@ -893,6 +894,8 @@
 "0x26b690" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x26b800" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x26b8e0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x26ba68" = { kind = "code", name = "great project money boost days define", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x26bdcc" = { kind = "code", name = "great project manpower boost days define", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x26c850" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x26cc70" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x26cda0" = { kind = "function", notes = ["game/military/recruiting.md"] }
@@ -2457,7 +2460,9 @@
 "0x7d0b40" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d0f80" = { kind = "function", name = "refresh great project modifiers", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d1560" = { kind = "function", name = "great project upgrade check", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7d1730" = { kind = "function", name = "great project upgrade duration", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d17a0" = { kind = "function", name = "great project upgrade cost", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7d1830" = { kind = "function", name = "great project upgrade tooltip", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d1ef0" = { kind = "function", name = "great project move check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d23a3" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d2550" = { kind = "function", name = "great project move cost", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -2468,6 +2473,7 @@
 "0x7d4800" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d49d0" = { kind = "function", name = "great project build check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d5f30" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7d6a50" = { kind = "function", name = "great project tier upgrade duration", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7430" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7b80" = { kind = "function", name = "great project build cost function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7daa00" = { kind = "function", name = "great project database getter", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -7418,6 +7424,7 @@
 "0x1c4a208" = { kind = "data", notes = ["game/military/drill.md"] }
 "0x1c4a2e0" = { kind = "data", notes = ["game/military/sieges.md"] }
 "0x1c4a420" = { kind = "data", notes = ["game/military/drill.md"] }
+"0x1c4af88" = { kind = "data", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x1c4b498" = { kind = "data", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x1c4d6c8" = { kind = "data", notes = ["game/diplomacy/envoys.md"] }
 "0x1c4d818" = { kind = "data", notes = ["game/diplomacy/envoys.md"] }
