@@ -289,12 +289,11 @@ pub fn verify_binaries(args: &Args) -> Result<()> {
 /// - `version.dll` exports exactly the 17 `System32\version.dll` forwards at
 ///   ordinals 1..=17 plus `eu4_harmony_proxy_interface` (never `DllMain`), and
 ///   embeds `ProductName = "Harmony"` with an independent `ProxyRevision >= 2`;
-/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` and the three
-///   Windows Error Reporting callbacks (all at the tail of `.text`, with no
-///   unrelated `.pdata` function at or after them) plus `eu4h_jump_stubs`
+/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` (at the end of
+///   `.text`, with no unrelated `.pdata` function after it) and `eu4h_jump_stubs`
 ///   (outside `.text`), so crash stacks without a PDB do not misattribute frames
-///   to an exported symbol plus a multi-megabyte offset, and delay-loads
-///   `dbghelp.dll` instead of statically importing it;
+///   to an exported symbol plus a multi-megabyte offset, and neither statically
+///   imports nor delay-loads `dbghelp.dll`;
 /// - every shipped binary's CodeView RSDS PDB path (when present) is a bare
 ///   filename without build-machine directory separators.
 pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
@@ -388,13 +387,7 @@ fn verify_pdb_paths(name: &str, image: &PeImage) -> Result<()> {
 }
 
 fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
-    const EXPECTED_EXPORTS: [&str; 5] = [
-        "OutOfProcessExceptionEventCallback",
-        "OutOfProcessExceptionEventDebuggerLaunchCallback",
-        "OutOfProcessExceptionEventSignatureCallback",
-        "eu4_harmony_bootstrap",
-        "eu4h_jump_stubs",
-    ];
+    const EXPECTED_EXPORTS: [&str; 2] = ["eu4_harmony_bootstrap", "eu4h_jump_stubs"];
     let mut exports: Vec<(String, u32)> = image.exports().into_iter().map(|e| (e.name, e.rva)).collect();
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<&str> = exports.iter().map(|(n, _)| n.as_str()).collect();
@@ -402,36 +395,27 @@ fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
         return Err(format!("{name}: unexpected exports {names:?}, expected {EXPECTED_EXPORTS:?}"));
     }
     let text = image.section_bounds(b".text").ok_or_else(|| format!("{name}: missing .text section"))?;
-    let tail_exports: [(&str, u32); 4] = [
-        (exports[0].0.as_str(), exports[0].1),
-        (exports[1].0.as_str(), exports[1].1),
-        (exports[2].0.as_str(), exports[2].1),
-        (exports[3].0.as_str(), exports[3].1),
-    ];
-    let stubs_rva = exports[4].1;
-    for (export_name, rva) in tail_exports {
-        if !text.contains(&rva) {
-            return Err(format!("{name}: {export_name} ({rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
-        }
+    let bootstrap_rva = exports[0].1;
+    let stubs_rva = exports[1].1;
+    if !text.contains(&bootstrap_rva) {
+        return Err(format!("{name}: eu4_harmony_bootstrap ({bootstrap_rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
     }
     if text.contains(&stubs_rva) {
         return Err(format!("{name}: eu4h_jump_stubs ({stubs_rva:#x}) must not sit inside .text ({:#x}..{:#x})", text.start, text.end));
     }
-    let tail_start = tail_exports.iter().map(|&(_, rva)| rva).min().expect("four tail exports");
     let pdata = ExceptionTable::from_image(image).ok_or_else(|| format!("{name}: unreadable .pdata exception table"))?;
     for entry in pdata.entries() {
-        if text.contains(&entry.begin) && entry.end > tail_start && !tail_exports.iter().any(|&(_, rva)| entry.primary == rva) {
+        if text.contains(&entry.begin) && entry.end > bootstrap_rva && entry.primary != bootstrap_rva {
             return Err(format!(
-                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after tail exports ({tail_start:#x})",
+                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after eu4_harmony_bootstrap ({bootstrap_rva:#x})",
                 entry.begin, entry.end, entry.primary
             ));
         }
     }
-    if image.import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
-        return Err(format!("{name}: dbghelp.dll must be delay-loaded (/DELAYLOAD:dbghelp.dll), not statically imported"));
-    }
-    if !image.delay_import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll")) {
-        return Err(format!("{name}: missing delay-load import for dbghelp.dll"));
+    if image.import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll"))
+        || image.delay_import_dlls().iter().any(|dll| dll.eq_ignore_ascii_case("dbghelp.dll"))
+    {
+        return Err(format!("{name}: must not import or delay-load dbghelp.dll"));
     }
     Ok(())
 }
@@ -836,52 +820,38 @@ mod tests {
     }
 
     #[test]
-    fn verify_core_image_and_pdb_paths_enforce_export_tail_delay_load_and_rsds_invariants() {
-        let valid_exports = [
-            ("OutOfProcessExceptionEventCallback", 0x1300),
-            ("OutOfProcessExceptionEventDebuggerLaunchCallback", 0x1310),
-            ("OutOfProcessExceptionEventSignatureCallback", 0x1320),
-            ("eu4_harmony_bootstrap", 0x1330),
-            ("eu4h_jump_stubs", 0x5010),
-        ];
-        let valid_pdata = [(0x1000, 0x1200), (0x1300, 0x1310), (0x1310, 0x1320), (0x1320, 0x1330), (0x1330, 0x1340)];
-        let valid = synthetic_core_pe(&valid_exports, &valid_pdata, Some("eu4_harmony_core.pdb"), Some("kernel32.dll"), Some("dbghelp.dll"));
+    fn verify_core_image_and_pdb_paths_enforce_export_tail_no_dbghelp_and_rsds_invariants() {
+        let valid_exports = [("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)];
+        let valid_pdata = [(0x1000, 0x1200), (0x1300, 0x1320)];
+        let valid = synthetic_core_pe(&valid_exports, &valid_pdata, Some("eu4_harmony_core.pdb"), Some("kernel32.dll"), None);
         verify_core_image("eu4_harmony_core.dll", &valid).unwrap();
         verify_pdb_paths("eu4_harmony_core.dll", &valid).unwrap();
 
-        let mut extra = valid_exports.to_vec();
-        extra.push(("eu4h_resolve_stub", 0x1100));
-        let extra_export = synthetic_core_pe(&extra, &valid_pdata, None, Some("kernel32.dll"), Some("dbghelp.dll"));
-        assert!(verify_core_image("eu4_harmony_core.dll", &extra_export).unwrap_err().contains("unexpected exports"));
-
-        let code_after_tail = synthetic_core_pe(
-            &[
-                ("OutOfProcessExceptionEventCallback", 0x1200),
-                ("OutOfProcessExceptionEventDebuggerLaunchCallback", 0x1210),
-                ("OutOfProcessExceptionEventSignatureCallback", 0x1220),
-                ("eu4_harmony_bootstrap", 0x1230),
-                ("eu4h_jump_stubs", 0x5010),
-            ],
-            &[(0x1000, 0x1100), (0x1200, 0x1210), (0x1280, 0x1300)],
+        let extra_export = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010), ("eu4h_resolve_stub", 0x1100)],
+            &valid_pdata,
             None,
             Some("kernel32.dll"),
-            Some("dbghelp.dll"),
+            None,
         );
-        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_tail).unwrap_err().contains("lies at or after tail exports"));
+        assert!(verify_core_image("eu4_harmony_core.dll", &extra_export).unwrap_err().contains("unexpected exports"));
 
-        let static_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("dbghelp.dll"), Some("dbghelp.dll"));
-        assert!(verify_core_image("eu4_harmony_core.dll", &static_dbghelp).unwrap_err().contains("not statically imported"));
-
-        let missing_delay_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("kernel32.dll"), None);
-        assert!(verify_core_image("eu4_harmony_core.dll", &missing_delay_dbghelp).unwrap_err().contains("missing delay-load import"));
-
-        let leaked_pdb = synthetic_core_pe(
-            &valid_exports,
-            &[(0x1000, 0x1200)],
-            Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"),
+        let code_after_bootstrap = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1200), ("eu4h_jump_stubs", 0x5010)],
+            &[(0x1000, 0x1100), (0x1200, 0x1220), (0x1280, 0x1300)],
+            None,
             Some("kernel32.dll"),
-            Some("dbghelp.dll"),
+            None,
         );
+        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_bootstrap).unwrap_err().contains("lies at or after eu4_harmony_bootstrap"));
+
+        let static_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("dbghelp.dll"), None);
+        assert!(verify_core_image("eu4_harmony_core.dll", &static_dbghelp).unwrap_err().contains("must not import or delay-load dbghelp.dll"));
+
+        let delay_dbghelp = synthetic_core_pe(&valid_exports, &valid_pdata, None, Some("kernel32.dll"), Some("dbghelp.dll"));
+        assert!(verify_core_image("eu4_harmony_core.dll", &delay_dbghelp).unwrap_err().contains("must not import or delay-load dbghelp.dll"));
+
+        let leaked_pdb = synthetic_core_pe(&valid_exports, &[(0x1000, 0x1200)], Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"), Some("kernel32.dll"), None);
         assert!(verify_pdb_paths("eu4_harmony_core.dll", &leaked_pdb).unwrap_err().contains("leaks a directory path"));
     }
 
