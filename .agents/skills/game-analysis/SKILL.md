@@ -11,8 +11,8 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
 
 ## Tool split
 
-- **Default to `decompile` for reading function logic** (control flow, field reads/writes, callee interactions, and state ownership).
-- **Use `disasm` for binary search and exact instruction ground truth**: strings, callers/callees, vtables, data dumps, dependency-point bytes, observer argument counts, short leaf/thunk functions, and verifying exact instructions when pseudocode looks ambiguous.
+- **Default to `decompile` for reading function logic** (control flow, field reads/writes, callee interactions, and state ownership). Batch related RVAs (e.g., a crash stack or call chain) into a single `cargo xtask decompile` invocation rather than spawning separate calls one by one.
+- **Switch to `disasm` for binary search and exact instruction ground truth**: strings, callers/callees, vtables (`vtable:`/`slots:`), data dumps, dependency-point bytes (`bytes:`/`uses:`/`chain:`), observer/hook register liveness and stack layout (`mid_hook!`/`replace_hook!`/`args:`), short leaf/thunk functions, and verifying exact instructions whenever pseudocode shows packed-value/bitfield/SIMD artifacts (`CONCAT44`/`SUB84`, such as 8-byte `Tag` values) or ambiguous argument counts.
 
 ## Workflow
 
@@ -32,13 +32,16 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
      - `refs:VALUE[:N]`, `chain:GLOBAL:OFFSET[:N]`: instruction scans for globals, vtables, struct offsets (pair `refs:` with `--no-stack` for field offsets), and pointer chains.
    - Once you have a target function RVA, switch to `decompile` to read its logic.
 3. **Read function logic (`decompile` — default)**:
-   - Query one or more RVAs (function starts or interior addresses):
+   - Query one or more RVAs (function starts or interior addresses, including `eu4+0x...` / `eu4.exe+0x...` pasted directly from crash records, `dbgeng`, or `profile`):
      ```powershell
      cargo xtask decompile 0x8fa80 0x8f450
+     cargo xtask decompile --addrs --context 25 eu4.exe+0x14484ef
+     cargo xtask decompile --lines 120..220 0x758430
      cargo xtask decompile --module pops_api.dll 0x6bd70
      ```
-   - Queries run against an auto-started read-only warm Ghidra server on `127.0.0.1` (15-minute idle exit), so consecutive queries finish in under a second.
-   - For `eu4.exe`, Ghidra default symbols (`FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) are rewritten to RVAs and `docs/game/addresses.toml` names/notes are overlaid live.
+   - Interior RVAs automatically highlight matching C line(s) with `>>>` and `<== RVA (+offset)`. Use `--addrs` to display per-line minimum RVAs (making it trivial to jump to exact `disasm RVA:N` / `bytes:` sites), `--context <n>` to slice large functions around crash/hook/write-watch sites, and `--lines <start..end>` to page through very large functions without truncating output.
+   - Queries run against an auto-started read-only warm Ghidra server on `127.0.0.1` (15-minute idle exit, auto-restarting if the bridge script changes), so consecutive queries finish in under a second.
+   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes are overlaid live (scoped to displayed lines when sliced).
 4. **Verify exact instructions and dependency-point bytes (`disasm`)**:
    - Extract bytes and confirm calling conventions or hook sites with `uses:RVA:VALUE...`, `bytes:RVA:N`, `args:RVA`, or targeted disassembly `RVA:N` (note the colon, e.g. `0x8fa80:24`).
 5. **Record what you establish**:
@@ -52,5 +55,5 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
   cargo xtask decompile --init
   cargo xtask decompile --init --module pops_api.dll
   ```
-- **Server options**: `--oneshot` avoids leaving a warm server running, `--timeout <seconds>` overrides the 60-second per-function limit, `--status` inspects cached projects and live servers, `--stop [--module <file>]` stops warm servers, and `--rebuild` re-runs full auto-analysis.
+- **Server options**: `--oneshot` avoids leaving a warm server running, `--timeout <seconds>` overrides the 60-second per-function limit, `--status` inspects cached projects and live servers, `--stop [--module <file>]` stops warm servers (run `--stop` before opening the same `harmony.gpr` in the Ghidra GUI), and `--rebuild` re-runs full auto-analysis.
 - **Toolchain configuration** (if `decompile` reports Ghidra missing): configure `GHIDRA_INSTALL_DIR` and `JAVA_HOME` (or `PATH`), or `%LOCALAPPDATA%\eu4-harmony-dev\ghidra.toml` (outside the repository) with `ghidra_dir`, optional `java_home`, and optional `max_mem` (otherwise `GHIDRA_HEADLESS_MAXMEM`, `GHIDRA_MAXMEM`, or half of physical RAM clamped to `2G..=8G`).
