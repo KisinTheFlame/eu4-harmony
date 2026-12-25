@@ -327,10 +327,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
         Query::Empty => Ok(Snapshot::Empty),
         Query::Hints(indices) => Ok(Snapshot::Hints(hints::select(m, ctx, indices)?)),
-        Query::Strip => Ok(Snapshot::Strip {
-            slots: if ctx.player.seen_as().normal() { strip::read(m, ctx)? } else { Box::default() },
-            reforms: capture::government_reforms(m, ctx)?,
-        }),
+        Query::Strip => Ok(Snapshot::Strip { slots: strip::read(m, ctx)?, reforms: capture::government_reforms(m, ctx)? }),
         Query::Window(window) => Ok(Snapshot::Window(Box::new(capture::read(m, ctx, *window)?))),
     }
 }

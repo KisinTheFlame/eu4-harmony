@@ -1,13 +1,14 @@
 //! Strip order follows the native slot counter. Unavailable panels never
 //! reserve space. The viewer, including the country in view, owns discovery.
-use super::capture::{localized, nation, number};
+use super::capture::{localized, nation};
 use super::{curia, empire, parliament, GameText, Window};
-use crate::{country, Country, GResult, Tag, World};
+use crate::{country, domain::CheckedCall, Country, GResult, Tag, World};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     points::{GameFunction, Point},
 };
+static SLOT_NUMBER: CheckedCall<2> = CheckedCall::direct(0x830efc, "e8 9f 2a ed 00", "Format the floating button number");
 pub(super) const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
 const NATIVE: GameFunction<1> = GameFunction::at(0x40a720);
 pub(super) const REFORM_DLC: GameFunction<0> = GameFunction::at(0x9759c0);
@@ -31,6 +32,7 @@ const MERCHANT: GameFunction<1> = GameFunction::at(0x7acfa0);
 const REVOLUTIONARY: GameFunction<1> = GameFunction::at(0x7ac230);
 pub(super) fn points() -> Vec<Point> {
     vec![
+        SLOT_NUMBER.point(),
         Point::keep(PARLIAMENT_NAME, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "Parliament name"),
         Point::keep(MERCHANT, "40 53 48 83 ec 60 48 8b 99 10 01 00 00 48 85 db", "Merchant republic factions"),
         Point::keep(REVOLUTIONARY, "40 53 48 83 ec 60 48 8b d9 e8 a2 01 00 00 84 c0", "Revolutionary republic factions"),
@@ -147,6 +149,11 @@ fn visible_empire(m: &Memory, ctx: &World, offset: usize, gone: usize) -> GResul
         return Ok(false);
     }
     let emperor = Tag(m.u64(w + offset + empire::field::EMPEROR)?);
+    if ctx.player.acting().is_none() {
+        // Observe mode bypasses discovery. Only the Celestial Empire
+        // checks the validity byte separately from the dismantled flag.
+        return Ok(offset == empire::HRE || emperor.valid());
+    }
     if !emperor.normal() {
         return Ok(false);
     }
@@ -159,7 +166,15 @@ pub(super) fn shows_authority(m: &Memory, country: Country, religion: usize) -> 
 
 pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     let tag = ctx.player.seen_as();
-    let country = country(m, ctx, tag)?;
+    // 0x80c9f0 indexes the country table even without a country in view.
+    // The observer's special tag need not match the tag stored in that slot.
+    let country = if ctx.player.acting().is_none() {
+        let Ok(index) = usize::try_from(tag.index()) else { return Ok(Box::default()) };
+        let Some(country) = ctx.countries.get(m, index)? else { return Ok(Box::default()) };
+        country
+    } else {
+        country(m, ctx, tag)?
+    };
     let c = country.addr();
     let w = ctx.world.addr();
     let Some(religion) = country.state_religion(m)? else { return Ok(Box::default()) };
@@ -167,7 +182,11 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     let mut slots = Vec::with_capacity(8);
     let mut add = |kind, frame, value: Option<i32>, glow| -> GResult<()> {
         let (main_tooltip, delayed_tooltip) = tooltip(m, ctx, country, kind)?;
-        slots.push(Slot { kind, frame, number: value.map(number).transpose()?.unwrap_or_default(), main_tooltip, delayed_tooltip, glow });
+        let number = match value {
+            Some(n) => GameText::from_vec(game_string::written(m, |out| SLOT_NUMBER.target().call(m, [out, n as usize]))?.1)?,
+            None => GameText::empty(),
+        };
+        slots.push(Slot { kind, frame, number, main_tooltip, delayed_tooltip, glow });
         Ok(())
     };
     use StripKind::Panel;
@@ -229,4 +248,57 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
         add(Panel(Window::Celestial), 8, Some(m.i32(w + empire::CELESTIAL + empire::field::VALUE)? / 1000), false)?
     }
     Ok(slots.into_boxed_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::mechanics::{evaluate, Query, Snapshot},
+        player::Player,
+        CountryTable, NativeWorld,
+    };
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn observer_strip_reads_the_special_country_slot_and_publishes_live_mandate() {
+        extern "C" fn zero(_: usize) -> usize {
+            0
+        }
+        extern "C" fn decimal(out: *mut u8, value: i32) {
+            unsafe { game_string::set_inline(out, value.to_string().as_bytes()) };
+        }
+        extern "C" fn localize(out: *mut u8, _: usize, _: usize, _: usize) {
+            unsafe { game_string::set_inline(out, b"test") };
+        }
+        let image = Image::new();
+        image
+            .function(NATIVE.rva(), zero as *const ())
+            .function(BLESSINGS.rva(), zero as *const ())
+            .function(HOLY_SITES.rva(), zero as *const ())
+            .function(SLOT_NUMBER.target().rva(), decimal as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(game_string::DESTROY_AT.rva(), zero as *const ());
+        let m = image.memory();
+        let world = Object::new(REVOLUTION + 8).u64(empire::CELESTIAL + empire::field::EMPEROR, 0x0100_0002_0047_4e4d);
+        let observer = Object::new(0x2a00).points_to(Country::STATE_RELIGION, Object::new(0x600));
+        let table = Object::new(16).points_to(8, observer);
+        let ctx = World {
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            date: 0,
+            countries: CountryTable::from_addr(table.at()).unwrap(),
+            player: Player::Observes { own: Tag(0x0107_0001_0053_424f), in_view: None },
+        };
+        assert!(visible_empire(m, &ctx, empire::HRE, empire::world_field::GONE).unwrap());
+        world.set(empire::world_field::GONE, &[1]);
+        for (value, expected) in [(0i32, "0"), (67_999, "67")] {
+            world.set(empire::CELESTIAL + empire::field::VALUE, &value.to_le_bytes());
+            let Snapshot::Strip { slots, .. } = evaluate(m, &ctx, &Query::Strip).unwrap() else { panic!() };
+            assert_eq!(slots.len(), 1);
+            assert_eq!(slots[0].kind, StripKind::Panel(Window::Celestial));
+            assert_eq!(slots[0].number.as_bytes(), expected.as_bytes());
+        }
+        world.set(CELESTIAL_GONE, &[1]);
+        assert!(read(m, &ctx).unwrap().is_empty());
+    }
 }

@@ -100,7 +100,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0xdea3bc, "48 8b 58 28 48 63 40 34", "Age ability scope conditions")
             .uses(&[ABILITY_POTENTIAL + containers::ARRAY_DATA, ABILITY_POTENTIAL + containers::ARRAY_COUNT]),
-        Point::keep(POSSESSIVE, "40 53 48 83 ec 20 48 8b 11 48 8b d9", "Possessive country name for golden eras"),
+        Point::keep(POSSESSIVE, "40 53 48 83 ec 20 48 8b 11 48 8b d9", "Country adjective for golden eras and parliament"),
         Point::keep(COUNT_TIERS, "48 83 ec 08 4c 8b 49 30 45 33 c0 4c 8b 51 38 4f", "Count reforms that advance the tier"),
         Point::keep(0x1435a08, "49 63 bf 68 9a 00 00 4c 8d 68 38", "Top bar reform progress and reform stack")
             .uses(&[reforms::REFORM_PROGRESS, reforms::STACK]),
@@ -582,7 +582,8 @@ fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
     let seats = containers::array(m, at + SEATS, 4096)?;
     let name = game_string::written(m, |out| strip::PARLIAMENT_NAME.call(m, [at, out]))?.1;
     p.growth = format_text(m, c"PARL_NUM_SEATS", &[(c"NAME", &name), (c"NUM", seats.len().to_string().as_bytes())])?;
-    p.breakdown = text(name)?;
+    let adjective = game_string::read(m, POSSESSIVE.call(m, [&raw const p.actor.0 as usize])?)?;
+    p.breakdown = format_text(m, c"PARL_TITLE_TEXT", &[(c"NAME", &name), (c"ADJ", &adjective)])?;
     for at in seats {
         let Some(province) = Province::from_addr(m.ptr(at + SEAT_PROVINCE)?) else { continue };
         let id = province.id(m)? as u32;

@@ -1,13 +1,17 @@
 //! The idler builds every hint root hidden before play. The missing frame
 //! call (0x814b45) both tests world triggers and edits GUI-owned windows and
 //! lists, so running the whole call on either thread would race the other.
-use super::{key, live_window, GuiWindow, InGameIdler, Memory, PageDemands, Point, PublicationLease, Query, ResolvedDemand, Result, Snapshot, WidgetPass};
+use super::{
+    key, live_window, tooltips, DisplayedObjectId, GameText, GuiWindow, HostWindowId, HoverContent, InGameIdler, Memory, PageDemands, Point, PublicationLease,
+    Query, ResolvedDemand, Result, Snapshot, WidgetPass,
+};
 use eu4_harmony_core_native::{
-    containers,
+    containers, game_string,
     objects::{list, GuiElement},
     points::GameFunction,
 };
 use eu4_harmony_core_world::domain::mechanics::hints::{definitions, manager, Selection};
+use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
 
 const DISABLED: usize = 0x29;
 const PENDING: usize = 0x88;
@@ -44,8 +48,49 @@ pub(super) fn points() -> Vec<Point> {
 
 static DEMAND: PageDemands<()> = PageDemands::new();
 
+thread_local! {
+    static TIP_HOSTS: RefCell<Vec<HostWindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+fn retire_tips() {
+    TIP_HOSTS.with_borrow_mut(|hosts| hosts.drain(..).for_each(tooltips::retire_host));
+}
+
 pub(super) fn reset() {
+    retire_tips();
     DEMAND.reset();
+}
+
+fn publish_tips(w: &WidgetPass, root: usize, minimized: bool, lease: &PublicationLease<'_>) -> Result<()> {
+    let localized = |key: &CStr| -> Result<GameText> {
+        GameText::from_vec(game_string::localized(w.m, key.as_ptr() as usize)?).map_err(|_| "hint tooltip too long".into())
+    };
+    let mut tips = BTreeMap::new();
+    let mut add = |name: &CStr, main: &CStr, delayed: Option<&CStr>| -> Result<()> {
+        if let Some(button) = w.button(root, name)? {
+            let content = HoverContent::new(localized(main)?, delayed.map(localized).transpose()?.unwrap_or_default());
+            tips.insert(DisplayedObjectId::from_addr(button.0), content);
+        }
+        Ok(())
+    };
+    // 0x11566e0 supplies both strings. The button adds its own shortcut.
+    add(c"hint_questionmark", c"HINT_MODE_BUTTON", Some(c"HINT_MODE_BUTTON_DESC"))?;
+    if minimized {
+        add(c"hint_maximize", c"HINT_MAXIMIZE", None)?;
+    } else {
+        add(c"hint_minimise", c"HINT_MINIMIZE", None)?;
+        add(c"button_close", c"HINT_CLOSE", None)?;
+        add(c"disable_hints", c"HINT_TURNOFF_TIP", None)?;
+        add(c"disable_this", c"HINT_DISABLETHIS_TIP", None)?;
+    }
+    if !tips.is_empty() {
+        let host = HostWindowId::from_addr(root);
+        if !tooltips::publish_host(host, lease.sequence(), tips) {
+            return Err("hint tooltip capacity".into());
+        }
+        TIP_HOSTS.with_borrow_mut(|hosts| hosts.push(host));
+    }
+    Ok(())
 }
 
 fn pending(m: &Memory, owner: usize, entries: &[usize]) -> Result<Box<[u32]>> {
@@ -84,6 +129,7 @@ fn show(w: &WidgetPass, owner: usize, entry: usize, index: u32) -> Result<()> {
 }
 
 pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
+    retire_tips();
     // The singleton outlives individual HUDs. A navigation-only pass can
     // have an idler but no HUD to which a pending hint could belong.
     if m.ptr(idler + InGameIdler::MINIMAP)? == 0 && m.ptr(idler + super::STRIP)? == 0 {
@@ -101,7 +147,13 @@ pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, val
         return Ok(());
     }
     let current = || valid() && manager(m) == Ok(owner) && m.ptr(owner + MINIMIZED) == Ok(minimized);
-    project(&WidgetPass::new(m, &current), idler, owner, minimized, lease)
+    let w = WidgetPass::new(m, &current);
+    project(&w, idler, owner, minimized, lease)?;
+    w.check()?;
+    if m.u8(minimized + GuiWindow::OPEN)? != 0 {
+        publish_tips(&w, minimized, true, lease)?;
+    }
+    Ok(())
 }
 
 fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: &PublicationLease<'_>) -> Result<()> {
@@ -117,6 +169,8 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
             let anchor = m.ptr(entry + ANCHOR)?;
             if disabled || m.u8(entry + EXCLUDED)? != 0 || (anchor != 0 && m.u8(anchor + GuiElement::VISIBLE)? == 0) {
                 w.window(root, false)?;
+            } else {
+                publish_tips(w, root, false, lease)?;
             }
         }
     }
@@ -143,6 +197,10 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
             if display {
                 show(w, owner, entry, index)?;
                 w.window(minimized, false)?;
+                let root = m.ptr(entry + ROOT)?;
+                if live_window(m, root)? && m.u8(root + GuiWindow::OPEN)? != 0 {
+                    publish_tips(w, root, false, lease)?;
+                }
             }
             // Remove the first match, even if either display gate failed.
             // The node is GUI-owned and may have changed during Show.
@@ -174,6 +232,56 @@ mod tests {
         test_image::{Image, Object},
     };
     use eu4_harmony_core_world::Tag;
+
+    #[test]
+    fn open_and_minimized_hint_buttons_publish_only_their_localized_strings() {
+        use crate::drawing::panels::{GuiPassGuard, BUTTON};
+        const CONTROLS: &[&[u8]] = &[b"hint_questionmark", b"hint_minimise", b"button_close", b"disable_hints", b"disable_this", b"hint_maximize"];
+        extern "C" fn find(_: usize, name: *const std::ffi::c_char, out: &mut usize) {
+            let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+            *out = CONTROLS.iter().position(|&control| control == name).map_or(0, |i| i + 1);
+        }
+        extern "C" fn localize(out: *mut u8, key: *const std::ffi::c_char, _: usize, _: usize) {
+            let value: &[u8] = match unsafe { CStr::from_ptr(key) }.to_bytes() {
+                b"HINT_MODE_BUTTON" => b"\xa7Ymode\xa7!",
+                b"HINT_MODE_BUTTON_DESC" => b"detail",
+                b"HINT_MINIMIZE" => b"min",
+                b"HINT_CLOSE" => b"close",
+                b"HINT_TURNOFF_TIP" => b"off",
+                b"HINT_DISABLETHIS_TIP" => b"this",
+                b"HINT_MAXIMIZE" => b"max",
+                _ => b"",
+            };
+            unsafe { game_string::set_inline(out, value) };
+        }
+        extern "C" fn destroy(_: usize) {}
+        let _guard = test_publication_lock();
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image
+            .function(BUTTON.rva(), find as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let m = image.memory();
+        let root = Object::new(8).points_to(0, Object::new(0x80).u64(0x78, m.at(BUTTON) as u64));
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let lease = bus.acquire().unwrap();
+        let _pass = GuiPassGuard::enter(m, None);
+        let tip = |id| tooltips::lookup(DisplayedObjectId::from_addr(id));
+        for minimized in [false, true] {
+            publish_tips(&WidgetPass::new(m, &|| true), root.at(), minimized, &lease).unwrap();
+            let mode = tip(1).unwrap();
+            assert_eq!(mode.main, b"\xa7Ymode\xa7!");
+            assert_eq!(mode.delayed, b"detail");
+            for (id, main) in [(2, "min"), (3, "close"), (4, "off"), (5, "this"), (6, "max")] {
+                assert_eq!(tip(id).map(|t| t.main), (minimized == (id == 6)).then(|| main.as_bytes().to_vec()));
+            }
+            retire_tips();
+            assert!(tip(1).is_none());
+        }
+    }
 
     #[test]
     fn a_consumed_hint_cannot_reopen_from_a_pinned_publication() {

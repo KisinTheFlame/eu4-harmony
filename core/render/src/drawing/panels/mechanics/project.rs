@@ -190,6 +190,19 @@ impl Pass<'_> {
         Ok(())
     }
 
+    fn row_shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl Help) -> Result<()> {
+        if let Some(button) = self.w.button(root, name)? {
+            if let Some(tag) = country {
+                if self.w.row_country_shield(self.idler, root, button, tag, false)? {
+                    self.tip(button.0, tooltip);
+                    return Ok(());
+                }
+            }
+            self.w.row_scripted(root, button.0, false)?;
+        }
+        Ok(())
+    }
+
     fn strip(&mut self, root: usize, slots: &[Slot]) -> Result<()> {
         let glow = self.w.icon(root, c"hre_strip_glow")?;
         let mut lit = false;

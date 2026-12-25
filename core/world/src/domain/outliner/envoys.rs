@@ -5,7 +5,7 @@ use eu4_harmony_core_native::objects::{Construction, RouteOptions};
 static DIPLOMAT_INFO: CheckedCall<3> = CheckedCall::direct(0x12bd1e1, "e8 ba 01 00 00", "Diplomatic mission target and progress");
 static FREE: CheckedCall<3> = CheckedCall::direct(0x12bd18e, "e8 ad 2c 44 ff", "Available diplomat status");
 static TRADE: CheckedCall<2> = CheckedCall::direct(0x12b09f3, "e8 58 e0 00 00", "Merchant collection or transfer");
-static POLICY: CheckedCall<1> = CheckedCall::direct(0x12b09a0, "e8 db ba 8a ff", "Active trade policy");
+static POLICY: CheckedCall<2> = CheckedCall::direct(0x12b09a0, "e8 db ba 8a ff", "Active trade policy");
 static ACTION: CheckedCall<2> = CheckedCall::direct(0x12bcbae, "e8 5d 06 0a ff", "Create the diplomat's action for its title");
 static ACTIVITY: CheckedCall<3> = CheckedCall::direct(0x12b0fc0, "e8 ab e6 44 ff", "Envoy activity tooltip");
 const DIPLOMAT_TIP: GameFunction<3> = GameFunction::at(0x12bbeb0);
@@ -211,7 +211,7 @@ impl Capture {
                     let info = match (status, node) {
                         (1, _) if job != 0 => days(m, ctx, job)?,
                         (2, Some(node)) => {
-                            let policy = POLICY.target().call(m, [node.addr()])?;
+                            let policy = POLICY.target().call(m, [node.addr(), ctx.player.seen_as().0 as usize])?;
                             if policy != 0 {
                                 frame = m.i32(policy + merchants::POLICY_INDEX)?.saturating_add(18) as u8;
                             }

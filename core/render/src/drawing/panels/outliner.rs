@@ -71,6 +71,28 @@ struct Display {
     list: usize,
     entries: Vec<Entry>,
 }
+
+// DETACH invalidates native entries and presses, but the game's buckets
+// keep their order across viewers until the world is replaced.
+struct History {
+    root: PublicationRoot,
+    headers: Vec<OutlinerCategory>,
+    estates: Vec<Identity>,
+}
+
+impl History {
+    fn next(root: PublicationRoot, enabled: Vec<OutlinerCategory>, relink: bool) -> Self {
+        HISTORY.with_borrow(|history| {
+            let old = history.as_ref().filter(|h| h.root.session == root.session && h.root.incarnation == root.incarnation);
+            let (headers, estates) = match old {
+                _ if relink => (enabled, Vec::new()),
+                Some(h) => (display_order(&enabled, h.headers.clone(), h.root.viewer != root.viewer), h.estates.clone()),
+                None => (display_order(&enabled, Vec::new(), false), Vec::new()),
+            };
+            Self { root, headers, estates }
+        })
+    }
+}
 #[derive(Clone, Copy)]
 pub(super) struct Held {
     stamp: PressStamp,
@@ -82,6 +104,7 @@ pub(super) struct Held {
 thread_local! {
     static RELINK_PENDING: Cell<bool> = const { Cell::new(false) };
     static DISPLAY: RefCell<Display> = RefCell::new(Display::default());
+    static HISTORY: RefCell<Option<History>> = const { RefCell::new(None) };
     static HELD: Cell<Option<Held>> = const { Cell::new(None) };
 }
 // The repair observer can detach the view during world teardown.
@@ -92,6 +115,11 @@ fn ordered() -> bool {
 }
 
 pub(super) fn reset() {
+    HISTORY.take();
+    clear_display();
+}
+
+fn clear_display() {
     // EMPTY still needs OWNED to retire the list's native rows.
     DISPLAY.take();
     RELINK_PENDING.set(false);
@@ -102,7 +130,7 @@ fn retire(m: &Memory, list: usize) -> Result<bool> {
     if list == 0 || OWNED.compare_exchange(list, 0, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Ok(false);
     }
-    reset();
+    clear_display();
     functions::LIST_CLEAR.call(m, [list])?;
     Ok(true)
 }
@@ -224,6 +252,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
         return Ok(());
     }
     let mut wanted = Vec::new();
+    let mut history = None;
     if let Some(out) = p.outliner.as_deref() {
         let mut enabled = Vec::new();
         for i in 0..0x1a {
@@ -239,32 +268,9 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
                 enabled.push(category);
             }
         }
-        let root = p.root();
-        let relink = RELINK_PENDING.take();
-        let mut estates = Vec::new();
-        let order = DISPLAY.with_borrow(|d| {
-            let Some(old) = d.root.filter(|old| d.list == list && old.session == root.session && old.incarnation == root.incarnation) else {
-                return display_order(&enabled, Vec::new(), false);
-            };
-            // The game matches estates by definition across a country switch.
-            // Carry over only the order, never a button or its press lifetime.
-            if !relink {
-                estates.extend(d.entries.iter().filter_map(|e| match e.identity {
-                    Identity::Item(OutlinerRowKey { target: Target::Estate(_), .. }) => Some(e.identity),
-                    _ => None,
-                }));
-            }
-            let previous = d
-                .entries
-                .iter()
-                .filter_map(|e| match e.identity {
-                    Identity::Header(c) => Some(c),
-                    _ => None,
-                })
-                .collect();
-            display_order(&enabled, previous, old.viewer != root.viewer)
-        });
-        for category in if relink { enabled } else { order } {
+        let mut next = History::next(p.root(), enabled, RELINK_PENDING.take());
+        let previous = std::mem::take(&mut next.estates);
+        for &category in &next.headers {
             let bucket = out.get(category);
             wanted.push(Desired { position: 0, identity: Identity::Header(category), title: &bucket.title, row: None });
             let start = wanted.len();
@@ -272,11 +278,21 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
                 wanted.push(Desired { position, identity: Identity::Item(row.key), title: &row.label, row: Some(row) });
             }
             if category == OutlinerCategory::Estates {
-                retain_estates(&estates, &mut wanted[start..]);
+                retain_estates(&previous, &mut wanted[start..]);
+                next.estates.extend(wanted[start..].iter().map(|row| row.identity));
             }
         }
+        history = Some(next);
+    } else if p.root().viewer.acting_country().is_none() {
+        // An observer without a country has no published outliner. A missing
+        // capture for a player, however, must not discard the last order.
+        history = Some(History::next(p.root(), Vec::new(), false));
     }
-    rows::apply(m, owner, list, manager, p.root(), wanted)
+    rows::apply(m, owner, list, manager, p.root(), wanted)?;
+    if history.is_some() {
+        HISTORY.set(history);
+    }
+    Ok(())
 }
 
 // Changing only the localized name updates the text in place. A membership
@@ -573,6 +589,64 @@ pub(super) fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn detaching_rows_keeps_header_order_only_within_the_same_world() {
+        use crate::drawing::panels::{self, SessionId, Viewer};
+        use eu4_harmony_core_native::{
+            objects::campaign::Tag,
+            points::register_checked,
+            test_image::{Image, Object},
+        };
+        use OutlinerCategory::*;
+
+        extern "C" fn clear(_: usize) {}
+        let _guard = panels::test_publication_lock();
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(functions::LIST_CLEAR.rva(), clear as *const ());
+        let list = Object::new(8);
+        let player = |index: u64| Viewer::Player(Tag(0x0100_0000_0000_0000 | (index << 32)));
+        let root = world_executor().install_world(true, SessionId::FIRST, player(1)).unwrap().root();
+        let project = |viewer, enabled: &[OutlinerCategory]| {
+            let root = PublicationRoot { viewer, ..root };
+            let next = History::next(root, enabled.to_vec(), false);
+            let order = next.headers.clone();
+            HISTORY.set(Some(next));
+            OWNED.store(list.at(), Ordering::Release);
+            DISPLAY.set(Display { root: Some(root), list: list.at(), entries: Vec::new() });
+            order
+        };
+        let detach = || {
+            assert!(retire(image.memory(), list.at()).unwrap());
+            assert!(DISPLAY.with_borrow(|display| display.root.is_none()));
+        };
+        let england = [DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates];
+        assert_eq!(project(player(1), &england), england);
+        detach();
+        let aztec = [DiplomacyConstructions, MerchantConstructions, Armies, Estates];
+        assert_eq!(project(player(2), &aztec), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
+        detach();
+        for new_world in [PublicationRoot { session: root.session.next(), ..root }, PublicationRoot { incarnation: root.incarnation.next(), ..root }] {
+            assert_eq!(History::next(new_world, england.to_vec(), false).headers, england);
+        }
+        reset();
+        assert!(HISTORY.with_borrow(Option::is_none));
+        let observer = Viewer::Observe { session_sender: Tag::NONE, country_in_view: None };
+        assert!(project(observer, &[]).is_empty());
+        let castile = [Sieges, ColonistsEnroute, BuildingConstructions, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, Estates];
+        assert_eq!(
+            project(player(3), &castile),
+            [Sieges, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates, Colonies, ColonistsEnroute, BuildingConstructions]
+        );
+        detach();
+        assert_eq!(
+            project(player(4), &castile[1..]),
+            [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, ColonistsEnroute, BuildingConstructions]
+        );
+        detach();
+        reset();
+    }
+
     #[test]
     fn initial_refresh_and_country_switches_preserve_native_header_order() {
         use OutlinerCategory::*;

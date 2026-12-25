@@ -106,7 +106,10 @@ impl Pass<'_> {
         match row.group {
             Group::PastIncidents => {
                 self.label(root, c"name", &row.name, help)?;
-                self.icon(root, c"incident_icon", true, help)?;
+                if let Some(icon) = self.w.icon(root, c"incident_icon")? {
+                    self.w.row_scripted(root, icon.0, true)?;
+                    self.tip(icon.0, help);
+                }
             }
             Group::Incidents => {
                 self.choice(root, c"select_button", &row.choice)?;

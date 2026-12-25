@@ -193,7 +193,7 @@ impl Pass<'_> {
                 }
             }
             Group::Cardinals => {
-                self.shield(root, c"cardinal_vote_shield", row.country, help)?;
+                self.row_shield(root, c"cardinal_vote_shield", row.country, help)?;
                 self.label(root, c"number_of_cardinals", &row.rank, tip(Field::Count))?;
                 self.label(root, c"influence", &row.value, tip(Field::Influence))?;
                 self.label(root, c"invested", &row.detail, tip(Field::Invested))?;

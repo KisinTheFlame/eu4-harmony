@@ -27,11 +27,6 @@ impl Pass<'_> {
                         self.tip(icon.0, tip(key));
                     }
                 }
-                // The name sort control is covered by its label. Native hover
-                // resolves both hits to the same localized sort description.
-                if let Some(label) = self.w.label(root, c"great_power_name_label")? {
-                    self.tip(label.0, tip(Field::Name));
-                }
                 self.overlap(h, root, p, Group::Hegemons, c"hegemons", b"hegemony_entry")?;
                 let template = if p.rows.iter().any(|r| r.group == Group::Hegemons) { b"gp_entry".as_slice() } else { b"gp_entry_old" };
                 self.list(h, root, p, Group::Ranking, b"gp_list", template)?;
@@ -95,6 +90,7 @@ impl Pass<'_> {
             Group::Hegemons => {
                 if let Some(button) = self.w.button(root, c"button")? {
                     sprite(self.w, button.0, &row.sprite)?;
+                    self.w.scripted(button.0, true)?;
                     self.w.enabled(button, help.command.is_some())?;
                     self.prompt_choice(button.0, row);
                 }
@@ -110,7 +106,8 @@ impl Pass<'_> {
                         if name == c"progress" {
                             self.w.frame(FrameTarget::Icon(icon), if active { i32::from(row.progress) } else { 1 })?;
                         }
-                        if active {
+                        // The frame can be the hit without supplying a tooltip.
+                        if active && name != c"progress_frame" {
                             self.tip(icon.0, tip(Field::Influence));
                         }
                     }
