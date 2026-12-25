@@ -24,6 +24,8 @@ pub mod definition {
 pub mod power {
     pub const TOKEN: usize = 0x8;
     pub const KEY: usize = 0x10;
+    pub const GUI: usize = 0x30;
+    pub const BEFORE: usize = 0x112;
     pub const MIN: usize = 0x58;
     pub const MAX: usize = 0x5c;
     pub const SCALED: usize = 0x70;
@@ -70,6 +72,10 @@ pub const MAY_USE: GameFunction<3> = GameFunction::at(0x7b6ab0);
 /// the name the government view gives it.
 pub const INTERACTION_NAME: GameFunction<3> = GameFunction::at(0x7b5df0);
 pub const POWER_NAME: GameFunction<3> = GameFunction::at(0x7b4b00);
+pub const COST: GameFunction<3> = GameFunction::at(0x7b6430);
+pub const EFFECT: GameFunction<3> = GameFunction::at(0x7b6670);
+pub const BUTTON_TIP: GameFunction<3> = GameFunction::at(0x7b67c0);
+pub const POWER_TIP: GameFunction<2> = GameFunction::at(0x7baa50);
 /// How many mechanics, powers, entries and pairs are read at most.
 pub const MOST: usize = 1_000;
 
@@ -111,6 +117,12 @@ pub fn points() -> Vec<Point> {
         Point::keep(POWER, "89 54 24 10 53 48 83 ec 20 44 8b d2 4c 8d 4c 24 30 48 8b d9", "mechanic power"),
         Point::keep(MAY_USE, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8d ac 24 20 fe", "may use an interaction"),
         Point::keep(INTERACTION_NAME, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 48 8d ac 24 b0 fc ff ff", "interaction name"),
+        Point::keep(0x13b631d, "41 0f b6 83 12 01 00 00", "power before interaction groups").uses(&[power::BEFORE]),
+        Point::keep(0x13b4c77, "48 83 c2 30", "power window template").uses(&[power::GUI]),
+        Point::keep(COST, "48 89 5c 24 08 48 89 74 24 18 48 89 54 24 10", "interaction cost text"),
+        Point::keep(EFFECT, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10", "interaction effect text"),
+        Point::keep(BUTTON_TIP, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20", "interaction tooltip"),
+        Point::keep(POWER_TIP, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "mechanic power tooltip"),
         Point::keep(POWER_NAME, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 48 8d ac 24 b0 fc ff ff", "power name"),
     ]
 }

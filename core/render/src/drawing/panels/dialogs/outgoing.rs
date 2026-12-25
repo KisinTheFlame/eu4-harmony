@@ -4,7 +4,7 @@ use super::*;
 use crate::drawing::publication::{HoverContent, OrderedCommand};
 use eu4_harmony_core_native::objects::{GuiListBox, GuiManager, SendDiplomacyWindow};
 use eu4_harmony_core_world::{
-    domain::dialogs::outgoing::{Action, Detail, Steps},
+    domain::dialogs::outgoing::{Action, Adjustment, Controls, Detail, Form, Input, Selection, Steps},
     economy::GameText,
 };
 use panels::lists::ManagedList;
@@ -16,6 +16,7 @@ use panels::{
 
 mod choices;
 pub(in crate::drawing) mod declare;
+mod forms;
 mod panel;
 pub(in crate::drawing) use panel::{modal_open, open};
 
@@ -40,7 +41,7 @@ fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Action>> {
     if claims::accepts(m, accept) {
         let Some(view) = DiplomacyDialog::from_addr(dialog.addr()) else { return Ok(None) };
         let Some(a) = view.action(m)? else { return Ok(None) };
-        return Ok(Action::read(m, a)?.filter(|a| matches!(a.detail, Detail::Claim(_))));
+        return Ok(Some(Action::read(m, a)?).filter(|a| matches!(a.detail, Detail::Claim(_))));
     }
     let call = accept == m.at(CALL);
     if !call && accept != m.at(SEND) && !choices::special(m, accept) && !countries::war_choice(m, accept) {
@@ -48,7 +49,7 @@ fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Action>> {
     }
     let Some(view) = SendDiplomacyWindow::from_addr(dialog.addr()) else { return Ok(None) };
     let Some(action) = view.action(m)? else { return Ok(None) };
-    Action::read(m, action)
+    Action::read(m, action).map(Some)
 }
 
 const SHIELDS: usize = 0xedf047;
@@ -61,7 +62,8 @@ mid_hook! { OPEN(ctx)->Native=SHIELDS,Projected=CONSTRUCTED=>{
     ctx.rdx=m.ptr(ctx.rsi+SendDiplomacyWindow::ACTION).unwrap_or_default();
     if !active(){return Exit::Native}
     if let Some(action)=eu4_harmony_core_native::objects::DiplomaticAction::from_addr(ctx.rdx){
-        if let Ok(Some(_))=Action::read(m,action){
+        if let Ok(key)=Action::read(m,action){
+            if matches!(key.detail,Detail::Form(_)){return Exit::Native;}
             panels::pass::invalidate_projection();
             return Exit::Projected
         }
@@ -167,6 +169,7 @@ replace_hook! {SUPPORT_OPEN(ctx)=>{
 pub(super) fn points() -> Vec<Point> {
     let mut points = choices::points();
     points.extend(claims::points());
+    points.extend(forms::points());
     points.extend(declare::points());
     points.extend(countries::points());
     points.extend([
@@ -204,12 +207,15 @@ enum Choice {
     Claim(ProvinceId),
     Faction(u64),
     Change(choices::Change),
+    Select(Selection),
+    Adjust(Adjustment),
 }
 
 struct Page {
     dialog: GuiDialog,
     root: PublicationRoot,
     original: Action,
+    form: forms::State,
     draft: Action,
     allowed: bool,
     steps: Option<Steps>,
@@ -258,9 +264,12 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
     }
     let page = PAGES.with_borrow(|pages| {
         pages.get(&host).map(|p| {
-            let mut draft = p.draft;
+            let mut draft = p.draft.clone();
+            if let Some(input) = p.form.displayed {
+                draft.detail = Detail::Form(input);
+            }
             draft.confirmed_insult = p.insult;
-            (p.dialog, p.root, p.original, draft, p.allowed)
+            (p.dialog, p.root, p.original.clone(), draft, p.allowed)
         })
     });
     let Some((dialog, root, original, draft, allowed)) = page else { return Ok(ApplyOutcome::Handled) };
@@ -287,12 +296,37 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
             } else {
                 None
             };
+            if let Detail::Form(input) = draft.detail {
+                if forms::changed(m, host, input)? {
+                    panels::pass::invalidate_projection();
+                    return Ok(ApplyOutcome::Rebuild);
+                }
+            }
+            let actor = draft.sender();
             let command = DomainCommand::Dialogs(Command::Confirm(draft, name));
-            panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: Some(draft.sender()), command }])
+            panels::map_prompts::submit(root, [OrderedCommand::Domain { actor: Some(actor), command }])
                 .map_err(|e| format!("diplomacy confirmation refused: {e:?}"))?;
             dialog.set_done(m, true)?;
         }
         Choice::Cancel => dialog.set_done(m, true)?,
+        Choice::Select(_) | Choice::Adjust(_) => PAGES.with_borrow_mut(|pages| {
+            if let Some(page) = pages.get_mut(&host) {
+                if let Detail::Form(input) = page.draft.detail {
+                    if page.buttons.contains_key(&choice) {
+                        let input = page.form.displayed.unwrap_or(input);
+                        let next = match choice {
+                            Choice::Select(value) => input.select(value),
+                            Choice::Adjust(change) => page.form.controls.adjust(input, change, crate::input::modifiers_held().shift),
+                            _ => unreachable!(),
+                        };
+                        page.draft.detail = Detail::Form(next);
+                        page.form.displayed = None;
+                        page.allowed = false;
+                        page.buttons.remove(&Choice::Send);
+                    }
+                }
+            }
+        }),
         Choice::Change(change) => PAGES.with_borrow_mut(|pages| {
             if let Some(page) = pages.get_mut(&host) {
                 let next = change.apply(page.draft.detail, page.today, page.limit, crate::input::modifiers_held().shift);
@@ -360,7 +394,8 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
 }
 
 fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, lease: &PublicationLease<'_>) -> Result<()> {
-    let query = Query::Action(page.draft);
+    forms::read_slider(pass.m, page, host)?;
+    let query = Query::Action(page.draft.clone());
     DEMAND.request(host, lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(query))).map_err(|e| format!("diplomacy demand: {e:?}"))?;
     let verdict = match DEMAND.read(&host, lease) {
         Some(ResolvedDemand::Dialogs(data)) => match data.as_ref() {
@@ -391,7 +426,9 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
         }
     }
     if let Some(v) = verdict {
-        for (name, text) in [(c"Title", &v.title), (c"Description", &v.description)] {
+        let (title, body) =
+            if matches!(page.draft.detail, Detail::Form(Input { form: Form::Subsidies, .. })) { (c"Header", c"desc") } else { (c"Title", c"Description") };
+        for (name, text) in [(title, &v.title), (body, &v.description)] {
             if let Some(label) = pass.label(host.addr(), name)? {
                 pass.text(label, text.as_bytes())?;
             }
@@ -399,6 +436,7 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
     }
     let mut tips = BTreeMap::new();
     let mut buttons = BTreeMap::new();
+    forms::draw(idler, page, host, pass, verdict.and_then(|v| v.parameters.as_deref()), &mut buttons)?;
     for (name, choice) in [
         (c"AgreeButton", Choice::Send),
         (c"DeclineButton", Choice::Cancel),
@@ -551,11 +589,20 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
         }
     }
     page.buttons = buttons;
+    let acceptance = verdict.and_then(|v| v.score.as_ref().map(|score| (score, &v.reasons)));
     if let Some(label) = pass.label(host.addr(), c"chance_string")? {
-        let score = verdict.and_then(|v| v.score).map(|s| s.to_string()).unwrap_or_default();
-        pass.text(label, score.as_bytes())?;
-        if let Some(v) = verdict {
-            tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(v.reasons.clone(), GameText::empty()));
+        pass.visible(label.0, acceptance.is_some())?;
+        if let Some((score, reasons)) = acceptance {
+            pass.text(label, score.as_bytes())?;
+            tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(reasons.clone(), GameText::empty()));
+        }
+    }
+    for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
+        if let Some(icon) = pass.icon(host.addr(), key)? {
+            pass.scripted(icon.0, acceptance.is_some())?;
+            if let Some((_, reasons)) = acceptance {
+                tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(reasons.clone(), GameText::empty()));
+            }
         }
     }
     if !tooltips::publish_host(host, lease.sequence(), tips) {
@@ -586,7 +633,8 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         let mut page = old.remove(&host).filter(|p| p.dialog == dialog && p.original == original && root.same_context(&p.root)).unwrap_or_else(|| Page {
             dialog,
             root,
-            original,
+            original: original.clone(),
+            form: forms::State::default(),
             draft: original,
             allowed: false,
             steps: None,

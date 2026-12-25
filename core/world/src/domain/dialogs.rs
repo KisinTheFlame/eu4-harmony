@@ -46,7 +46,8 @@ impl Query {
         match self {
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
-            Self::GoTo(_) | Self::Action(_) => 0,
+            Self::GoTo(_) => 0,
+            Self::Action(key) => key.variable_bytes(),
             Self::Declare(draft) => draft.variable_bytes(),
             Self::Find { input, .. } => len(input),
             Self::Offers(keys) => size_of_val(keys.as_ref()),
@@ -145,7 +146,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
         Query::Loans(keys) => loans::read(m, ctx, keys).map(Snapshot::Loans),
         Query::GoTo(request) => goto::read(m, ctx, *request).map(Snapshot::GoTo),
-        Query::Action(key) => outgoing::evaluate(m, ctx, *key),
+        Query::Action(key) => outgoing::evaluate(m, ctx, key),
         Query::Declare(draft) => declare::evaluate(m, ctx, draft),
         Query::Wars => war::shields(m, ctx),
         Query::Find { input, exact } => finder::search(m, ctx, input, *exact),
@@ -166,7 +167,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         Command::Loan { loan_id, action } => loans::build(m, ctx, actor, *loan_id, *action),
         Command::StopImproving { target } => goto::stop(m, ctx, actor, *target),
         Command::RenameUnit(change) => change.build(m, ctx, actor),
-        Command::Confirm(key, name) => outgoing::send(m, ctx, *key, name.as_ref()),
+        Command::Confirm(key, name) => outgoing::send(m, ctx, key, name.as_ref()),
         Command::Declare(boxed) => declare::send(m, ctx, actor, &boxed.0, boxed.1.as_ref()),
         Command::Rename(change) => change.build(m, ctx, actor),
         Command::Name(change) => change.build(m, ctx, actor),

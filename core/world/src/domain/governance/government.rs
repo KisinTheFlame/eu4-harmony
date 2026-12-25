@@ -154,34 +154,124 @@ pub(super) fn percent(value: i32, min: i32, max: i32) -> i32 {
     }
 }
 
-fn mechanics(m: &Memory, c: &Ctx) -> GResult<Box<[Mechanic]>> {
-    let mut result = Vec::new();
+struct Power {
+    token: u32,
+    before: bool,
+    template: GameText,
+    bar: PowerBar,
+}
+
+struct Definition {
+    cost: u32,
+    visible: Option<Interaction>,
+}
+
+fn layout(rows: &mut Vec<MechanicRow>, powers: Vec<Power>, definitions: Vec<Definition>) {
+    use std::collections::BTreeMap;
+    let mut usage = BTreeMap::new();
+    for d in &definitions {
+        *usage.entry(d.cost).or_insert(0usize) += 1;
+    }
+    let mut embedded = BTreeMap::new();
+    let mut after = Vec::new();
+    for p in powers {
+        if usage.get(&p.token) == Some(&1) {
+            embedded.insert(p.token, p.bar);
+        } else {
+            let row = MechanicRow::Power { template: p.template, bar: p.bar };
+            if p.before {
+                rows.push(row);
+            } else {
+                after.push(row);
+            }
+        }
+    }
+    let mut visible = definitions
+        .into_iter()
+        .filter_map(|d| {
+            let mut item = d.visible?;
+            item.bar = embedded.remove(&d.cost);
+            Some(item)
+        })
+        .peekable();
+    while visible.peek().is_some() {
+        rows.push(MechanicRow::Interactions(visible.by_ref().take(3).collect()));
+    }
+    rows.extend(after);
+}
+
+fn tooltip(m: &Memory, writer: impl FnOnce(usize) -> Result<usize, String>) -> GResult<Tip> {
+    let (main, delayed) = crate::domain::dialogs::hover::topbar::with_tooltip_aggregate(m, |out| writer(out).map(|_| ()))?;
+    Ok(Tip::new(text(main)?, text(delayed)?))
+}
+
+fn effect_text(mut cost: Vec<u8>, effect: &[u8]) -> Vec<u8> {
+    if !cost.is_empty() && !cost.ends_with(b"\n") {
+        cost.push(b'\n');
+    }
+    cost.extend_from_slice(effect);
+    cost
+}
+
+fn interaction_action(enabled: bool, tip: Tip, mechanic: GameText, interaction: GameText, title: GameText, body: GameText) -> Action {
+    Action::new(enabled, tip, Command::Interaction { mechanic, interaction }).confirmed(title, body)
+}
+
+fn interaction(m: &Memory, c: &Ctx, state: usize, key: &GameText, at: usize) -> GResult<Interaction> {
+    let name = text(game_string::written(m, |out| mech::INTERACTION_NAME.call(m, [at, out, c.country.addr()]))?.1)?;
+    let cost = game_string::written(m, |out| mech::COST.call(m, [at, out, state]))?.1;
+    let effect = game_string::written(m, |out| mech::EFFECT.call(m, [at, out, state]))?.1;
+    let body = loc(m, c"EFFECT_ARE_YOU_SURE", &[(c"EFFECT", &effect_text(cost, &effect))])?;
+    let tip = tooltip(m, |out| mech::BUTTON_TIP.call(m, [at, state, out]))?;
+    let enabled = mech::MAY_USE.call(m, [at, state, 0])? as u8 != 0;
+    let action = interaction_action(enabled, tip, key.clone(), text(game_string::key(m, at + mech::interaction::KEY)?)?, name.clone(), body);
+    let sprite = text(game_string::read(m, at + SPRITE)?)?;
+    let template = text(game_string::read(m, at + TEMPLATE)?)?;
+    Ok(Interaction { name, sprite, template, bar: None, action })
+}
+
+pub(super) fn interaction_order(m: &Memory, c: &Ctx, mechanic: &GameText, interaction: &GameText) -> GResult<Option<String>> {
     for state in mech::states(m, c.country)? {
         let def = m.ptr(state + mech::state::DEFINITION)?;
         let key = game_string::key(m, def + mech::definition::KEY)?;
+        if key.as_bytes() != mechanic.as_bytes() {
+            continue;
+        }
+        for at in containers::array(m, def + mech::definition::INTERACTIONS, mech::MOST)? {
+            let id = game_string::key(m, at + mech::interaction::KEY)?;
+            if id.as_bytes() == interaction.as_bytes() {
+                return Ok((mech::MAY_USE.call(m, [at, state, 0])? as u8 != 0).then(|| mech::written(c.player, &key, &id)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn mechanics(m: &Memory, c: &Ctx) -> GResult<Box<[MechanicRow]>> {
+    let mut result = Vec::new();
+    for state in mech::states(m, c.country)? {
+        let def = m.ptr(state + mech::state::DEFINITION)?;
+        let key = text(game_string::key(m, def + mech::definition::KEY)?)?;
         let mut powers = Vec::new();
-        let mut bars = std::collections::BTreeMap::new();
         for at in containers::array(m, def + mech::definition::POWERS, mech::MOST)? {
-            let entry = mech::POWER.call(m, [state, m.u32(at + mech::power::TOKEN)? as usize])?;
-            let value = if entry == 0 { 0 } else { m.i32(entry + mech::VALUE)? };
-            let (_, mut s) = game_string::written(m, |out| mech::POWER_NAME.call(m, [at, out, c.country.addr()]))?;
-            s.extend(format!(" {} / {}", thousandths(value), thousandths(m.i32(at + mech::power::MAX)?)).bytes());
-            let label = text(s)?;
-            let percent = percent(value, m.i32(at + mech::power::MIN)?, m.i32(at + mech::power::MAX)?);
-            bars.insert(m.u32(at + mech::power::TOKEN)?, PowerBar { label: label.clone(), percent });
-            powers.push(label)
+            let token = m.u32(at + mech::power::TOKEN)?;
+            let entry = mech::POWER.call(m, [state, token as usize])?;
+            if entry == 0 {
+                continue;
+            }
+            let percent = percent(m.i32(entry + mech::VALUE)?, m.i32(at + mech::power::MIN)?, m.i32(at + mech::power::MAX)?);
+            let tip = tooltip(m, |out| mech::POWER_TIP.call(m, [entry, out]))?;
+            let template = text(game_string::read(m, at + mech::power::GUI)?)?;
+            powers.push(Power { token, before: m.u8(at + mech::power::BEFORE)? != 0, template, bar: PowerBar { percent, tip } });
         }
-        let mut interactions = Vec::new();
-        for at in mech::interactions(m, c.player, def)? {
-            let name = text(game_string::written(m, |out| mech::INTERACTION_NAME.call(m, [at, out, c.country.addr()]))?.1)?;
-            let cmd = mech::written(c.player, &key, &game_string::key(m, at + mech::interaction::KEY)?);
-            let action = check(m, |out| mech::MAY_USE.call(m, [at, state, out]), &name, cmd)?;
-            let sprite = text(game_string::read(m, at + SPRITE)?)?;
-            let template = text(game_string::read(m, at + TEMPLATE)?)?;
-            let bar = bars.get(&m.u32(at + mech::interaction::COST_POWER)?).cloned();
-            interactions.push(Interaction { name, sprite, template, bar, action })
+        let mut definitions = Vec::new();
+        for at in containers::array(m, def + mech::definition::INTERACTIONS, mech::MOST)? {
+            let cost = m.u32(at + mech::interaction::COST_POWER)?;
+            let visible =
+                crate::conditions::holds(m, at + mech::interaction::POTENTIAL, c.player, 0)?.then(|| interaction(m, c, state, &key, at)).transpose()?;
+            definitions.push(Definition { cost, visible });
         }
-        result.push(Mechanic { name: local(m, &format!("ability_{key}"))?, powers: powers.into_boxed_slice(), interactions: interactions.into_boxed_slice() })
+        layout(&mut result, powers, definitions);
     }
     Ok(result.into_boxed_slice())
 }
@@ -290,4 +380,50 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Government> {
         modifiers: stats::capture(m, c)?,
         mechanics: mechanics(m, c)?,
     })
+}
+
+#[cfg(test)]
+mod mechanic_tests {
+    use super::*;
+    fn power(token: u32, before: bool) -> Power {
+        Power { token, before, template: text([token as u8]).unwrap(), bar: PowerBar { percent: token as i32, tip: Tip::default() } }
+    }
+    fn item(cost: u32) -> Definition {
+        let name = text(b"name").unwrap();
+        let action = interaction_action(true, Tip::default(), text(b"m").unwrap(), text(b"i").unwrap(), name.clone(), text(b"body").unwrap());
+        Definition { cost, visible: Some(Interaction { name, sprite: GameText::empty(), template: GameText::empty(), bar: None, action }) }
+    }
+    #[test]
+    fn groups_visible_interactions_in_threes_between_standalone_powers() {
+        let mut rows = Vec::new();
+        layout(&mut rows, vec![power(1, false), power(2, true), power(3, false)], vec![item(2), item(3), item(2), item(4)]);
+        let [MechanicRow::Power { bar: first, .. }, MechanicRow::Interactions(a), MechanicRow::Interactions(b), MechanicRow::Power { bar: last, .. }] =
+            rows.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!((first.percent, last.percent), (2, 1));
+        assert_eq!((a.len(), b.len()), (3, 1));
+        assert!(a[0].bar.is_none() && a[2].bar.is_none());
+        assert_eq!(a[1].bar.as_ref().unwrap().percent, 3);
+    }
+    #[test]
+    fn hidden_definition_still_shares_the_power() {
+        let mut rows = Vec::new();
+        layout(&mut rows, vec![power(1, false)], vec![item(1), Definition { cost: 1, visible: None }]);
+        let [MechanicRow::Interactions(items), MechanicRow::Power { .. }] = rows.as_slice() else { panic!() };
+        assert_eq!(items.len(), 1);
+        assert!(items[0].bar.is_none());
+    }
+    #[test]
+    fn interaction_prompts_with_both_parts_before_sending() {
+        let action = item(1).visible.unwrap().action;
+        let prompt = action.confirm.unwrap();
+        assert_eq!(prompt.title.as_bytes(), b"name");
+        assert_eq!(prompt.body.as_bytes(), b"body");
+        for cost in [b"cost".as_slice(), b"cost\n"] {
+            assert_eq!(effect_text(cost.to_vec(), b"effect"), b"cost\neffect");
+        }
+        assert_eq!(effect_text(vec![], b"effect"), b"effect");
+    }
 }

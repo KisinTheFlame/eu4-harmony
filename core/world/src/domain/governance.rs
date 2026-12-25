@@ -197,13 +197,20 @@ values! {
     }
 }
 values! {
-    PowerBar { label:GameText, } percent:i32,
+    PowerBar { tip: Tip, } percent:i32,
 }
-values! {
-    Mechanic {
-        name: GameText,
-        powers: Box<[GameText]>,
-        interactions: Box<[Interaction]>,
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MechanicRow {
+    Power { template: GameText, bar: PowerBar },
+    Interactions(Box<[Interaction]>),
+}
+impl Storage for MechanicRow {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Power { template, bar } => template.bytes() + bar.bytes(),
+            Self::Interactions(items) => items.bytes(),
+        }
     }
 }
 values! {
@@ -249,7 +256,7 @@ values! {
         sort_group: GameText,
         modifier_description: GameText,
         modifiers: Box<[Modifier]>,
-        mechanics: Box<[Mechanic]>,
+        mechanics: Box<[MechanicRow]>,
     }
     progress_percent: i32,
     type_frame: i32,
@@ -265,6 +272,7 @@ pub enum Command {
     Advisor { seat: usize, occupant: Option<u32>, order: AdvisorOrder },
     Succession(Succession),
     Written(GameText),
+    Interaction { mechanic: GameText, interaction: GameText },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvisorOrder {
@@ -277,6 +285,7 @@ impl Storage for Command {
     fn bytes(&self) -> usize {
         match self {
             Self::Written(s) => s.byte_len(),
+            Self::Interaction { mechanic, interaction } => mechanic.bytes() + interaction.bytes(),
             _ => 0,
         }
     }
@@ -307,10 +316,6 @@ impl Action {
 }
 fn action(enabled: bool, tooltip: impl Into<Tip>, written: String) -> GResult<Action> {
     Ok(Action::new(enabled, tooltip, Command::Written(text(written)?)))
-}
-fn check(m: &Memory, call: impl FnOnce(usize) -> Result<usize, String>, name: &GameText, written: String) -> GResult<Action> {
-    let (can, why) = game_string::written(m, call)?;
-    action(can as u8 != 0, lines(&[name.as_bytes(), &why])?, written)
 }
 pub fn points() -> Vec<Point> {
     let mut p = court::points();
@@ -347,6 +352,7 @@ pub fn build_command<'m>(m: &'m Memory, w: &World, _session: GameSession, actor:
     }
     let written = match command {
         Command::Succession(order) => court::succession_order(m, &ctx, *order).ok()??,
+        Command::Interaction { mechanic, interaction } => government::interaction_order(m, &ctx, mechanic, interaction).ok()??,
         Command::Written(s) => std::str::from_utf8(s.as_bytes()).ok()?.to_owned(),
         Command::Focus { before, after } => {
             if m.i32(ctx.country.addr() + focus::FOCUS).ok()? != *before || focus::MAY_CHANGE.call(m, [ctx.country.addr(), 0]).ok()? as u8 == 0 {

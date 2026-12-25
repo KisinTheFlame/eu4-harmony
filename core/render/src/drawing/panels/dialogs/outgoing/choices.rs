@@ -57,7 +57,7 @@ impl Change {
 
 pub(super) fn draw(page: &Page, host: HostWindowId, pass: &WidgetPass, v: Option<&Verdict>) -> Result<()> {
     let (name, checked) = match page.draft.detail {
-        Detail::Plain | Detail::Country(_, _) | Detail::Claim(_) => return Ok(()),
+        Detail::Plain | Detail::Form(_) | Detail::Country(_, _) | Detail::Claim(_) => return Ok(()),
         Detail::Gift(amount) => {
             if let Some(label) = pass.label(host.addr(), c"money_string")? {
                 pass.text(label, (amount / 1000).to_string().as_bytes())?;

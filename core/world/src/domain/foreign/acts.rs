@@ -1,9 +1,13 @@
-//! The token table feeds both the capability match and the page's immediate actions.
+//! Capabilities take only a country for some actions that need a picker in the panel.
 #[macro_export]
 macro_rules! foreign_actions {
     ($emit:ident,$d:tt) => {
-        $emit! {
-            $d;
+        $crate::foreign_actions! { @emit $emit, $d;
+            picker {
+                StealMaps 0x33c8 1 "steal_maps" 0x21d4978 "stealmap" (Steal);
+                SellShips 0x3028 1 "sell_ships" 0x21b12c0 "sell_ships_action" (Ships);
+                ShareMaps 0x3323 1 "share_maps" 0x21d3f50 "sharemap" (Share);
+            }
             custom {
                 OfferPeace 0x293c 1 "offer_peace" 0x2094090 "requestpeace";
                 DeclareWar 0x293b 1 "declare_war" 0x2093e88 "declarewar";
@@ -86,7 +90,6 @@ macro_rules! foreign_actions {
                 CounterEspionage 0x33f9 1 "counter_espionage" 0x2203f20 "counterespionage";
                 StopCounterEspionage 0x33f9 0 "stop_counter_espionage" 0x2203f20 "counterespionage";
                 JustifyTradeConflict 0x2f5e 1 "justify_trade_conflict" 0x21a6e38 "justify_trade_conflict";
-                StealMaps 0x33c8 1 "steal_maps" 0x21d4978 "stealmap";
                 SlanderMerchants 0x337b 1 "slander_merchants" 0x21fd378 "slander_merchants";
                 SabotageRecruitment 0x33bf 1 "sabotage_recruitment" 0x22022b0 "sabotage_recruitment";
                 SowDiscontent 0x2ddf 1 "sow_discontent" 0x2183168 "sow_discontent";
@@ -116,8 +119,6 @@ macro_rules! foreign_actions {
                 AskForKnowledgeSharing 0x3edc 1 "ask_for_knowledge_sharing" 0x2322398 "ask_knowledge_sharing";
                 ImperialRelations 0x2d46 1 "imperial_relations" 0x216fca8 "imperial_relations_action";
                 ImperialRealmWar 0x3a6b 1 "imperial_realm_war" 0x229d2d8 "imperial_realm_war_action";
-                SellShips 0x3028 1 "sell_ships" 0x21b12c0 "sell_ships_action";
-                ShareMaps 0x3323 1 "share_maps" 0x21d3f50 "sharemap";
                 TakeOnDebt 0x3469 1 "take_on_debt" 0x21d7830 "takeondebt";
                 Influence 0x346e 1 "influence" 0x21d8258 "influence_nation";
                 Insult 0x2947 1 "insult" 0x20956e8 "insultaction";
@@ -127,14 +128,37 @@ macro_rules! foreign_actions {
             }
         }
     };
+    (@emit panel_actions, $d:tt; $($table:tt)*) => {
+        panel_actions! { $d; $($table)* }
+    };
+    (@emit $emit:ident, $d:tt;
+        picker {$( $id:ident $token:literal $offer:literal $name:literal $at:literal $key:literal ($form:ident); )*}
+        custom $custom:tt detailed $details:tt simple { $($simple:tt)* }
+    ) => {
+        $emit! { $d; custom $custom detailed $details simple {
+            $($simple)* $( $id $token $offer $name $at $key; )*
+        } }
+    };
 }
-macro_rules! immediate {
-($d:tt; custom {$($custom:tt)*} detailed {$($details:tt)*} simple {$( $simple:ident $token:literal $offer:literal $name:literal $at:literal $key:literal; )*}) => {
-pub(in crate::domain) fn immediate(token:u32,offer:bool)->bool {
-token!=0x3028 && matches!((token,u8::from(offer)),(0x293d,1) $(| ($token,$offer))*)
-}
-};
-}
-foreign_actions!(immediate,$);
 pub const SCRIPTED: u32 = 0x3662;
 pub const NO_ACCEPTANCE: [u32; 12] = [0x3028, 0x2a29, 0x3bcc, 0x2de0, 0x2dda, 0x293c, 0x3307, 0x33b9, 0x3375, 0x3bcb, 0x3bcd, 0x3866];
+
+macro_rules! panel_actions {
+    ($d:tt;
+        picker {$( $id:ident $pt:literal $po:literal $pn:literal $pa:literal $pk:literal ($form:ident); )*}
+        custom {$( $c:ident $ct:literal $co:literal $cn:literal $ca:literal $ck:literal; )*}
+        detailed {$( $detailed:ident $dt:literal $offer:literal $dn:literal $da:literal $dk:literal ($($arg:ident),+); )*}
+        simple {$( $s:ident $st:literal $so:literal $sn:literal $sa:literal $sk:literal; )*}
+    ) => {
+        pub(in crate::domain) fn picker(token: u32) -> Option<crate::domain::dialogs::outgoing::Form> {
+            use crate::domain::dialogs::outgoing::Form;
+            match token {
+                $($pt => Some(Form::$form),)*
+                _ => None,
+            }
+        }
+        #[cfg(test)]
+        pub(in crate::domain) const ALL:&[u32]=&[$($pt,)* $($ct,)* $($dt,)* $($st,)* SCRIPTED];
+    };
+}
+foreign_actions!(panel_actions,$);

@@ -8,7 +8,7 @@ use crate::{
             formatting::{native, Tip, Values},
             outgoing::{self, Action as DialogAction},
         },
-        foreign::{acts, diplomacy::*, len, rows, text, Command, GameText, Order},
+        foreign::{acts, diplomacy::*, len, rows, text, GameText},
         CheckedCall,
     },
     Ctx, GResult, Tag,
@@ -31,7 +31,7 @@ const UNLAWFUL_PROVINCE: usize = 0x40;
 const HOVER: GameFunction<3> = GameFunction::at(0xef21e0);
 static OTHER_CBS: CheckedCall<3> = CheckedCall::direct(0xef2e98, "e8 b3 bf ea ff", "Casus belli from subjects");
 static DIRECT_CB: CheckedCall<2> = CheckedCall::direct(0xef2ef4, "e8 e7 9b 39 ff", "Casus belli of the sender");
-static UNLAWFUL: CheckedCall<3> = CheckedCall::direct(0xef303d, "e8 0e 56 4c ff", "Provinces considered for unlawful territory");
+pub(in crate::domain) static UNLAWFUL: CheckedCall<3> = CheckedCall::direct(0xef303d, "e8 0e 56 4c ff", "Provinces considered for unlawful territory");
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -50,6 +50,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outgoing {
+    Peace { sender: Tag, target: Tag },
     Declare { sender: Tag, target: Tag, title: GameText },
     Confirm { action: DialogAction, template: &'static [u8] },
 }
@@ -65,8 +66,7 @@ pub struct Entry {
     pub diplomat: Option<Tip>,
     pub casus_belli: Option<Tip>,
     pub acceptance: Option<(bool, Tip)>,
-    pub outgoing: Option<Outgoing>,
-    pub command: Option<Command>,
+    pub outgoing: Outgoing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,9 +92,9 @@ impl Actions {
                     + e.diplomat.as_ref().map_or(0, Tip::size)
                     + e.casus_belli.as_ref().map_or(0, Tip::size)
                     + e.acceptance.as_ref().map_or(0, |(_, tip)| tip.size())
-                    + e.command.as_ref().map_or(0, Command::bytes)
                     + match &e.outgoing {
-                        Some(Outgoing::Declare { title, .. }) => len(title),
+                        Outgoing::Declare { title, .. } => len(title),
+                        Outgoing::Confirm { action, .. } => action.variable_bytes(),
                         _ => 0,
                     }
             })
@@ -175,8 +175,12 @@ fn accepts(m: &Memory, ctx: &Ctx, target: Tag, a: DiplomaticAction, token: u32) 
     result
 }
 
-fn template(token: u32) -> &'static [u8] {
+fn template(token: u32, offer: bool) -> &'static [u8] {
+    if let Some(kind) = outgoing::Form::for_action(token, offer) {
+        return kind.template();
+    }
     match token {
+        0x2dde if !offer => b"DefaultDiplomacyDialog",
         CALL_TO_ARMS => b"CallAllyDialog",
         0x3375 | 0x3bcb | 0x3bcd => b"SubjectInteractionDialog",
         0x3bd3 => b"TradeFavorsForTrustDialog",
@@ -191,6 +195,17 @@ fn template(token: u32) -> &'static [u8] {
         0x2f0f => b"InviteToFederationDiplomacyDialog",
         _ => b"DefaultDiplomacyDialog",
     }
+}
+
+fn route(m: &Memory, sender: Tag, target: Tag, a: DiplomaticAction, token: u32, caption: &GameText) -> GResult<Outgoing> {
+    Ok(match token {
+        DECLARE => Outgoing::Declare { sender, target, title: caption.clone() },
+        0x293c => Outgoing::Peace { sender, target },
+        _ => {
+            let action = DialogAction::read(m, a)?;
+            Outgoing::Confirm { action, template: template(token, a.offer(m)?) }
+        }
+    })
 }
 
 fn entry(m: &Memory, ctx: &Ctx, target: Tag, a: DiplomaticAction, category: Option<u32>) -> GResult<Entry> {
@@ -210,17 +225,7 @@ fn entry(m: &Memory, ctx: &Ctx, target: Tag, a: DiplomaticAction, category: Opti
     let casus_belli = (token == DECLARE && has_cb(m, ctx, target)?).then(|| tip(c"cb_list_icon")).transpose()?;
     let acceptance =
         if !acts::NO_ACCEPTANCE.contains(&token) && a.needs_answer(m)? { Some((accepts(m, ctx, target, a, token)?, tip(c"ai_accept")?)) } else { None };
-    let outgoing = if token == DECLARE {
-        Some(Outgoing::Declare { sender: ctx.player, target, title: caption.clone() })
-    } else {
-        DialogAction::read(m, a)?.map(|action| Outgoing::Confirm { action, template: template(token) })
-    };
-    let command = if token == acts::SCRIPTED && allowed {
-        let key = text(game_string::written(m, |s| m.call(a.vslot(m, DiplomaticAction::NAME)?, &[a.addr(), s]))?.1)?;
-        Some(Command { actor: ctx.player, subject: Some(target), order: Order::Diplomatic { token, offer: a.offer(m)?, key } })
-    } else {
-        None
-    };
+    let outgoing = route(m, ctx.player, target, a, token, &caption)?;
     Ok(Entry {
         category,
         caption,
@@ -232,7 +237,6 @@ fn entry(m: &Memory, ctx: &Ctx, target: Tag, a: DiplomaticAction, category: Opti
         casus_belli,
         acceptance,
         outgoing,
-        command,
     })
 }
 
@@ -262,6 +266,49 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Actions> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_panel_token_binds_both_directions() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn kind(at: usize) -> usize {
+            // SAFETY: The test stores the token in the second word.
+            unsafe { *((at as *const usize).add(1)) }
+        }
+        extern "C" fn name(_: usize, out: usize) -> usize {
+            unsafe { game_string::set_inline(out as *mut u8, b"scripted") };
+            out
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image.function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let table = Object::new(0x100).u64(DiplomaticAction::KIND, kind as *const () as u64).u64(DiplomaticAction::NAME, name as *const () as u64);
+        for &token in acts::ALL {
+            for offer in [false, true] {
+                let object = Object::new(0x60).u64(0, table.at() as u64).u32(8, token).u64(0x10, 1).u64(0x20, 2).u8(0x38, u8::from(offer));
+                let a = DiplomaticAction::from_addr(object.at()).unwrap();
+                let outgoing = route(image.memory(), Tag(1), Tag(2), a, token, &GameText::empty()).unwrap();
+                match outgoing {
+                    Outgoing::Peace { .. } => assert_eq!(token, 0x293c),
+                    Outgoing::Declare { .. } => assert_eq!(token, DECLARE),
+                    Outgoing::Confirm { action, template } => {
+                        assert!(!template.is_empty());
+                        assert!(!matches!(token, 0x293c | DECLARE));
+                        if token == acts::SCRIPTED {
+                            assert_eq!(template, b"DefaultDiplomacyDialog");
+                            assert_eq!(action.variable_bytes(), 8);
+                        }
+                        let needs_form = matches!(token, 0x3028 | 0x3323 | 0x33c8 | 0x2e0b | 0x3307 | 0x3bcc | 0x2a24 | 0x2a29 | 0x3866)
+                            || offer && matches!(token, 0x2a25 | 0x2e09 | 0x33b9);
+                        assert_eq!(matches!(action.detail, outgoing::Detail::Form(_)), needs_form, "{token:#x} {offer}");
+                        if needs_form {
+                            assert_ne!(template, b"DefaultDiplomacyDialog");
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn categories_use_native_weights_and_preserve_other_groups() {
         let mut groups = [0x343a, 0x282f, 1, 0x2bb4, 0x282e, 0x28dd, 0x29c4, 0x2a81, 0x29eb, 0x32c9, 0];

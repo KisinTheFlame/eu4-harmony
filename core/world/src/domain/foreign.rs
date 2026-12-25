@@ -56,6 +56,7 @@ pub enum Snapshot {
 }
 pub use commerce::{Node, Trade};
 pub(in crate::domain) use countries::tech_tip;
+pub(in crate::domain) use countries::UNLAWFUL;
 pub use countries::{Diplomacy, Opinion, OpinionValue, Outgoing};
 pub use dependencies::{Colony, Government, Interaction, Metric, Ongoing, Subject, Subjects};
 // The common tab strip asks these questions even while opening a single
@@ -96,7 +97,6 @@ enum Order {
     Written(GameText),
     Interaction(GameText),
     Release { colony: bool, play_as: bool },
-    Diplomatic { token: u32, offer: bool, key: GameText },
 }
 impl Command {
     pub fn release(actor: Tag, subject: Tag, play_as: bool) -> Self {
@@ -117,7 +117,7 @@ impl Command {
     fn bytes(&self) -> usize {
         match &self.order {
             Order::Rival { .. } | Order::Release { .. } | Order::Feedback { .. } => 0,
-            Order::Written(s) | Order::Interaction(s) | Order::Diplomatic { key: s, .. } => len(s),
+            Order::Written(s) | Order::Interaction(s) => len(s),
         }
     }
     fn new(actor: Tag, subject: Option<Tag>, written: String) -> GResult<Self> {
@@ -222,10 +222,6 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, session: GameSession, actor
             NativeCommand::from_written(m, &subjects::release_command(m, &view, tag).ok()?).ok()
         }
         Order::Interaction(s) | Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
-        Order::Diplomatic { token, offer, key } => {
-            let written = countries::make(m, &view, command.subject?, *token, *offer, key).ok()??;
-            NativeCommand::from_written(m, &written).ok()
-        }
     }
 }
 
@@ -308,14 +304,15 @@ mod tests {
     }
 
     #[test]
-    fn scripted_actions_with_the_same_token_are_distinct() {
-        let action = |key| Command { actor: FRA, subject: Some(ENG), order: Order::Diplomatic { token: acts::SCRIPTED, offer: true, key: text(key).unwrap() } };
-        assert_ne!(action("action_a"), action("action_b"));
-        assert_eq!(action("action_a").bytes(), 8);
-        assert!(acts::immediate(0x293d, true));
-        assert!(!acts::immediate(0x3028, true)); // Requires ship selection.
-        assert!(!acts::immediate(0x294d, true)); // Requires choosing which wars to join.
-        assert!(!acts::immediate(0x2948, true)); // Requires a gift amount.
+    fn panel_pickers_distinguish_offers_from_cancellations() {
+        use crate::domain::dialogs::outgoing::Form;
+        for (token, form) in [(0x3323, Form::Share), (0x33c8, Form::Steal), (0x3028, Form::Ships)] {
+            assert_eq!(Form::for_action(token, true), Some(form));
+        }
+        for (token, form) in [(0x33b9, Form::Condottieri), (0x2a25, Form::Subsidies), (0x2e09, Form::Trade)] {
+            assert_eq!(Form::for_action(token, true), Some(form));
+            assert_eq!(Form::for_action(token, false), None);
+        }
     }
 
     #[test]

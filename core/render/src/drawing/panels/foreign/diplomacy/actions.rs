@@ -66,11 +66,7 @@ impl Paint<'_> {
                     self.caption(button, &a.caption)?;
                     self.widgets.button_frame(button, if a.category.is_some() || a.allowed { 1 } else { 2 })?;
                     self.tip_full(button.0, &a.button.main, &a.button.delayed);
-                    if let Some(outgoing) = &a.outgoing {
-                        self.bind(button, Binding::Outgoing(outgoing.clone()))?;
-                    } else if let Some(command) = &a.command {
-                        self.bind(button, Binding::Order(command.clone()))?;
-                    }
+                    self.bind(button, Binding::Outgoing(a.outgoing.clone()))?;
                     self.widgets.enabled(button, a.category.is_none() || a.enabled)?;
                     self.action_sprite(manager, w, c"action_icon", &a.sprite)?;
                     self.action_indicator(w, c"diplomat", a.diplomat.as_ref(), 1)?;

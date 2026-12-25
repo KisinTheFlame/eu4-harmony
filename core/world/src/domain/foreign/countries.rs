@@ -3,7 +3,7 @@ mod header;
 mod hover;
 pub(super) mod rivals;
 mod status;
-use super::{diplomacy::*, len, rows, text, Command, GameText, Order, Tab};
+use super::{len, rows, text, Command, GameText, Order, Tab};
 use crate::domain::dialogs::formatting;
 use crate::{
     commands::{self, Block},
@@ -12,11 +12,11 @@ use crate::{
     Country, Ctx, GResult, Tag,
 };
 pub use actions::Outgoing;
+pub(in crate::domain) use actions::UNLAWFUL;
 use eu4_harmony_core_native::{
     containers, game_string,
-    layout::NativeObject,
     memory::Memory,
-    objects::{campaign::functions, diplomacy::classes, DiplomaticAction},
+    objects::campaign::functions,
     points::{GameFunction, Point},
 };
 use std::{collections::HashSet, ffi::CString};
@@ -24,7 +24,6 @@ use std::{collections::HashSet, ffi::CString};
 const TECH_TYPE: GameFunction<2> = GameFunction::at(0xa491f0);
 const VITAL_LIST: usize = 0x13c0;
 pub(super) const INTEREST_LIST: usize = 0x1378;
-const EXCHANGE: u32 = 0x3bd3;
 const FAVORS_COST: usize = 0x40;
 const TRUST_GAIN: usize = 0x44;
 const PLAYER_ATTITUDE: usize = 0x25;
@@ -363,53 +362,6 @@ pub(super) fn localized(m: &Memory, key: Vec<u8>) -> GResult<GameText> {
     let key = CString::new(key).map_err(|e| e.to_string())?;
     text(game_string::localized(m, key.as_ptr() as usize)?)
 }
-fn trust_step(m: &Memory, ctx: &Ctx, target: Tag, action: DiplomaticAction) -> GResult<bool> {
-    let cost = m.i32(m.at(TRUST_STEP_FAVORS))?.checked_mul(1000).ok_or_else(|| "invalid favor step".to_string())?;
-    let gain = m.i32(m.at(TRUST_STEP_TRUST))?;
-    let Some(record) = country(m, ctx, target)?.relations().get(m, ctx.player.index() as usize, 32768)? else { return Ok(false) };
-    if cost <= 0 || gain <= 0 || record.trust(m)? >= 100 || record.favors(m)? < cost {
-        return Ok(false);
-    }
-    m.write(action.addr() + FAVORS_COST, &cost.to_le_bytes())?;
-    m.write(action.addr() + TRUST_GAIN, &gain.to_le_bytes())?;
-    Ok(true)
-}
-// Panel actions belong to one enumeration. Resolve the exact kind and script
-// key again at dispatch, before stamping the current simulation date.
-pub(super) fn make(m: &Memory, ctx: &Ctx, target: Tag, token: u32, offer: bool, key: &GameText) -> GResult<Option<String>> {
-    let panel = Panel::list(m, ctx, target)?;
-    let mut selected = None;
-    for &a in &panel.actions {
-        if a.kind_token(m)? != token || a.offer(m)? != offer {
-            continue;
-        }
-        let name = game_string::written(m, |s| m.call(a.vslot(m, DiplomaticAction::NAME)?, &[a.addr(), s]))?.1;
-        if name != key.as_bytes() {
-            continue;
-        }
-        if selected.replace(a).is_some() {
-            return Ok(None);
-        }
-    }
-    let Some(a) = selected else { return Ok(None) };
-    if token == EXCHANGE && !trust_step(m, ctx, target, a)? {
-        return Ok(None);
-    }
-    for slot in [DiplomaticAction::OFFERED, DiplomaticAction::ALLOWED] {
-        if m.call(a.vslot(m, slot)?, &[a.addr(), 0, 0])? as u8 == 0 {
-            return Ok(None);
-        }
-    }
-    a.set_made(m, ctx.date)?;
-    let Some(cmd) = a.make_command(m)? else { return Ok(None) };
-    if !cmd.is_class(m, classes::ACTION_COMMAND)? {
-        return Err("unexpected diplomatic command".to_string().into());
-    }
-    let written = commands::text(m, cmd.addr());
-    COMMAND_DESTROY.call(m, [cmd.addr(), 1])?;
-    written.map(Some)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

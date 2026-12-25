@@ -30,7 +30,7 @@ struct Areas {
     count: i32,
 }
 
-pub(super) fn choices(m: &Memory, ctx: &Ctx, recipient: Country, key: Action) -> GResult<Box<[Claim]>> {
+pub(super) fn choices(m: &Memory, ctx: &Ctx, recipient: Country, key: &Action) -> GResult<Box<[Claim]>> {
     let count = containers::bounded(recipient.owned_count(m)?, crate::MAX_PROVINCES)?;
     let map = crate::province_array(m, ctx.world)?;
     let mut rows = Vec::new();

@@ -308,26 +308,43 @@ impl View<'_> {
             }
         }
         let list = self.special(root, b"specific_governments_list", true)?;
-        let mechanics = self.windows(list, true, b"government_mechanic_interactions", c.mechanics.len())?;
+        let templates = c
+            .mechanics
+            .iter()
+            .map(|row| match row {
+                data::MechanicRow::Power { template, .. } => template.clone(),
+                data::MechanicRow::Interactions(_) => GameText::from_bytes(b"government_mechanic_interactions").expect("static template"),
+            })
+            .collect();
+        let mechanics = self.named_rows(list, b"government_shared_power", templates)?;
         if list != 0 {
             self.widgets.visible(list + GuiListBox::ELEMENT, !c.mechanics.is_empty())?;
         }
         for (row, m) in mechanics.into_iter().zip(&c.mechanics) {
-            let list = self.special(row, b"government_interaction_list", true)?;
-            let templates: Vec<_> = m.interactions.iter().map(|item| item.template.clone()).collect();
-            let buttons = self.named_rows(list, b"government_interaction_type", templates)?;
-            for (button, item) in buttons.into_iter().zip(&m.interactions) {
-                self.interaction(button, c"government_interaction_button", item)?;
-                for key in [c"government_power_bar", c"government_power_bar_frame"] {
-                    if let Some(icon) = self.widgets.icon(button, key)? {
-                        self.widgets.visible(icon.0, item.bar.is_some())?;
-                        if let Some(bar) = &item.bar {
-                            if key == c"government_power_bar" {
-                                self.widgets.set(icon.0, PROGRESS, &[icon.0, bar.percent as usize])?;
-                            }
-                            self.tip(icon.0, &bar.label);
-                        }
+            match m {
+                data::MechanicRow::Power { bar, .. } => self.power_bar(row, Some(bar))?,
+                data::MechanicRow::Interactions(items) => {
+                    let list = self.special(row, b"government_interaction_list", true)?;
+                    let templates = items.iter().map(|item| item.template.clone()).collect();
+                    let buttons = self.named_rows(list, b"government_interaction_type", templates)?;
+                    for (button, item) in buttons.into_iter().zip(items) {
+                        self.interaction(button, c"government_interaction_button", item)?;
+                        self.power_bar(button, item.bar.as_ref())?;
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn power_bar(&mut self, row: usize, bar: Option<&data::PowerBar>) -> Result<()> {
+        for key in [c"government_power_bar", c"government_power_bar_frame"] {
+            if let Some(icon) = self.widgets.icon(row, key)? {
+                self.widgets.visible(icon.0, bar.is_some())?;
+                if let Some(bar) = bar {
+                    if key == c"government_power_bar" {
+                        self.widgets.set(icon.0, PROGRESS, &[icon.0, bar.percent as usize])?;
+                    }
+                    self.tip_pair(icon.0, &bar.tip);
                 }
             }
         }

@@ -4,9 +4,9 @@ use super::*;
 use crate::drawing::gui_queue;
 use eu4_harmony_core_native::{game_string, objects::gui::diplomacy_page};
 use eu4_harmony_core_world::{domain::foreign::Outgoing, Tag};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Modal {
     root: PublicationRoot,
     dialog: GuiDialog,
@@ -14,16 +14,16 @@ struct Modal {
     action: Option<Action>,
 }
 thread_local! {
-    static MODAL: Cell<Option<Modal>> = const { Cell::new(None) };
+    static MODAL: RefCell<Option<Modal>> = const { RefCell::new(None) };
 }
 
 pub(super) fn reset() {
     declare::reset();
-    MODAL.set(None);
+    MODAL.replace(None);
 }
 
 pub(super) fn retain(m: &Memory, dialogs: &[GuiDialog], root: PublicationRoot) -> Result<()> {
-    let Some(modal) = MODAL.get() else { return Ok(()) };
+    let Some(modal) = MODAL.with_borrow(Clone::clone) else { return Ok(()) };
     if !dialogs.contains(&modal.dialog) || modal.dialog.done(m)? || modal.dialog.window(m)? != Some(modal.window) || modal.window.dead(m)? {
         reset();
     } else if !root.same_context(&modal.root) {
@@ -34,7 +34,7 @@ pub(super) fn retain(m: &Memory, dialogs: &[GuiDialog], root: PublicationRoot) -
 }
 
 pub(super) fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Option<Action>>> {
-    let Some(modal) = MODAL.get().filter(|modal| modal.dialog == dialog) else { return Ok(None) };
+    let Some(modal) = MODAL.with_borrow(Clone::clone).filter(|modal| modal.dialog == dialog) else { return Ok(None) };
     Ok((dialog.window(m)? == Some(modal.window)).then_some(modal.action))
 }
 
@@ -43,7 +43,7 @@ pub(in crate::drawing) fn modal_open(m: &Memory, idler: usize) -> Result<bool> {
     let dialogs = super::super::open_popup_dialogs(m, idler)?;
     let Some(root) = panels::ordered_root() else { return Ok(false) };
     retain(m, &dialogs, root)?;
-    if MODAL.get().is_some() {
+    if MODAL.with_borrow(Clone::clone).is_some() {
         return Ok(true);
     }
     for dialog in dialogs {
@@ -61,11 +61,19 @@ pub(in crate::drawing) fn open(m: &Memory, idler: panels::IdlerId, root: Publica
         return Ok(ApplyOutcome::Handled);
     }
     let (sender, target, template, action) = match outgoing {
+        Outgoing::Peace { sender, target } => (*sender, *target, b"".as_slice(), None),
         Outgoing::Declare { sender, target, .. } => (*sender, *target, b"DeclareWarDialog".as_slice(), None),
-        Outgoing::Confirm { action, template } => (action.sender(), Tag(action.to), *template, Some(*action)),
+        Outgoing::Confirm { action, template } => (action.sender(), Tag(action.to), *template, Some(action.clone())),
     };
     let owner = m.ptr(panels::pages(m, idler)? + 4 * 8)?;
     if owner == 0 || root.viewer.acting_country() != Some(sender) || sender == target || m.u64(owner + diplomacy_page::TARGET)? != target.0 {
+        return Ok(ApplyOutcome::Handled);
+    }
+    if matches!(outgoing, Outgoing::Peace { .. }) {
+        if super::super::peace::open(m, idler, target)? {
+            panels::scene_changed();
+            return Ok(ApplyOutcome::Rebuild);
+        }
         return Ok(ApplyOutcome::Handled);
     }
     let page = m.ptr(owner + panels::ROOT)?;
@@ -112,13 +120,13 @@ pub(in crate::drawing) fn open(m: &Memory, idler: panels::IdlerId, root: Publica
                         }
                     }
                 }
-                opened.set(Some(Modal { root, dialog, window, action }));
+                opened.set(Some(Modal { root, dialog, window, action: action.clone() }));
                 pass.check()
             },
         )
     })?;
-    let modal = opened.get().ok_or("missing outgoing dialog")?;
-    MODAL.set(Some(modal));
+    let modal = opened.take().ok_or("missing outgoing dialog")?;
+    MODAL.replace(Some(modal.clone()));
     if action.is_none() {
         declare::start(modal.dialog, modal.window, root, sender, target);
     }

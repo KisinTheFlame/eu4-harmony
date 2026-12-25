@@ -42,7 +42,7 @@ pub struct Candidate {
     pub reason: GameText,
 }
 
-pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: Action, picker: Picker) -> GResult<Box<[Candidate]>> {
+pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: &Action, picker: Picker) -> GResult<Box<[Candidate]>> {
     let mut rows = Vec::new();
     match picker {
         Picker::Ally => {

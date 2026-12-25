@@ -14,6 +14,8 @@ use crate::domain::CheckedCall;
 const FEDERATION_LINK: usize = 0x48;
 static INVITE_NAME: CheckedCall<3> = CheckedCall::direct(0xef1a02, "e8 09 37 1a ff", "write the federation name");
 static FEDERATION_LABEL: CheckedCall<2> = CheckedCall::direct(0xef1866, "e8 a5 f7 83 ff", "federation name");
+mod forms;
+pub use forms::{Adjustment, Controls, Form, Input, Parameters, Selection};
 mod claims;
 mod countries;
 use crate::domain::ProvinceId;
@@ -35,7 +37,7 @@ static LAND_CHOICE: CheckedCall<0> = CheckedCall::direct(0xeec3b3, "e8 58 8d a8 
 static SUPPORT_COST: CheckedCall<4> = CheckedCall::direct(0xeef49e, "e8 1d 81 bb ff", "cost of supporting a faction");
 const EXCHANGE: u32 = 0x3bd3;
 const DETAILS: usize = 0x40;
-const TRUST: usize = 0x44;
+const SECOND_DETAIL: usize = 0x44;
 pub(in crate::domain) const TITLE: usize = 0x58;
 const DESCRIPTION: usize = 0x70;
 const LAND: usize = 0x53;
@@ -44,6 +46,7 @@ const CALL_WAR: usize = 0x4c;
 pub(super) fn points() -> Vec<Point> {
     let mut points = claims::points();
     points.extend(countries::points());
+    points.extend(forms::points());
     points.extend([
         INVITE_NAME.point(),FEDERATION_LABEL.point(),
         Point::keep(0xef17f7,"48 8b 76 48","recipient federation").uses(&[FEDERATION_LINK]),
@@ -54,7 +57,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x85a4c1,"69 45 78 fd 43 03 00 05 c3 9e 26 00 8b c8 c1 e9 10 69 c0 fd 43 03 00 05 c3 9e 26 00 c1 e8 10 25 ff 7f 00 00 c1 e0 0f 81 e1 ff 7f 00 00 03 c1 99 41 f7 fa","select an insult from the displayed date"),
         SUPPORT_COST.point(),
         LAND_CHOICE.point(),
-        Point::keep(0xeebd5d, "41 8b 51 40 45 8b 41 44", "favors paid and trust gained").uses(&[DETAILS, TRUST]),
+        Point::keep(0xeebd5d, "41 8b 51 40 45 8b 41 44", "favors paid and trust gained").uses(&[DETAILS, SECOND_DETAIL]),
         Point::keep(0xedf089, "ff 50 58", "action title").uses(&[TITLE]),
         Point::keep(0xedf103, "ff 50 70", "action description").uses(&[DESCRIPTION]),
         Point::keep(0xeec543, "80 7d 53 00", "land choice on a call to arms").uses(&[LAND]),
@@ -105,6 +108,7 @@ impl Steps {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Detail {
     Plain,
+    Form(Input),
     Gift(i32),
     Claim(Option<ProvinceId>),
     Country(Picker, Option<u64>),
@@ -112,8 +116,9 @@ pub enum Detail {
     Insult(Option<u32>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Action {
+    script: Option<GameText>,
     from: u64,
     pub to: u64,
     token: u32,
@@ -127,21 +132,25 @@ pub struct Action {
 }
 
 impl Action {
-    pub fn read(m: &Memory, a: DiplomaticAction) -> eu4_harmony_core_base::Result<Option<Self>> {
+    pub fn read(m: &Memory, a: DiplomaticAction) -> eu4_harmony_core_base::Result<Self> {
         let token = a.kind_token(m)?;
         let offer = a.offer(m)?;
         let call = token == CALL_TO_ARMS;
+        let script = if token == acts::SCRIPTED {
+            let name = game_string::written(m, |out| m.call(a.vslot(m, DiplomaticAction::NAME)?, &[a.addr(), out]))?.1;
+            Some(GameText::from_vec(name).map_err(|_| "scripted diplomatic action key too long")?)
+        } else {
+            None
+        };
         let detail = match token {
             PROVINCE_CLAIM | STATE_CLAIM => Detail::Claim(None),
             GIFT => Detail::Gift(m.i32(a.addr() + DETAILS)?),
             CARDINAL => Detail::Cardinal(false),
             INSULT => Detail::Insult(None),
-            _ => Picker::for_token(token).map_or(Detail::Plain, |picker| Detail::Country(picker, None)),
+            _ => Self::detail(token, offer),
         };
-        if detail == Detail::Plain && !call && token != REBELS && token != EXCHANGE && !acts::immediate(token, offer) {
-            return Ok(None);
-        }
-        Ok(Some(Self {
+        Ok(Self {
+            script,
             confirmed_insult: None,
             detail,
             from: a.from(m)?.0,
@@ -150,28 +159,39 @@ impl Action {
             offer,
             war: if call { Some(m.i32(a.addr() + CALL_WAR)?) } else { None },
             faction: None,
-            exchange: if token == EXCHANGE { Some(Exchange { favors: m.i32(a.addr() + DETAILS)?, trust: m.i32(a.addr() + TRUST)? }) } else { None },
+            exchange: if token == EXCHANGE { Some(Exchange { favors: m.i32(a.addr() + DETAILS)?, trust: m.i32(a.addr() + SECOND_DETAIL)? }) } else { None },
             land: call && m.u8(a.addr() + LAND)? != 0,
-        }))
+        })
     }
-    pub fn federation(self) -> Option<bool> {
+    fn detail(token: u32, offer: bool) -> Detail {
+        if let Some(form) = Form::for_action(token, offer) {
+            return Detail::Form(Input::new(form));
+        }
+        Picker::for_token(token).map_or(Detail::Plain, |picker| Detail::Country(picker, None))
+    }
+    pub fn variable_bytes(&self) -> usize {
+        self.script.as_ref().map_or(0, len)
+    }
+    pub fn federation(&self) -> Option<bool> {
         (self.token == 0x2f0f).then_some(self.offer)
     }
-    pub fn sender(self) -> Tag {
+    pub fn sender(&self) -> Tag {
         Tag(self.from)
     }
-    pub fn selects_faction(self) -> bool {
+    pub fn selects_faction(&self) -> bool {
         self.token == REBELS && self.offer
     }
-    pub fn is_call(self) -> bool {
+    pub fn is_call(&self) -> bool {
         self.war.is_some()
     }
-    fn matches(self, other: Self) -> bool {
-        if std::mem::discriminant(&self.detail) != std::mem::discriminant(&other.detail) {
-            return false;
-        }
-        Self { confirmed_insult: other.confirmed_insult, detail: other.detail, faction: other.faction, land: other.land, exchange: other.exchange, ..self }
-            == other
+    fn matches(&self, other: &Self) -> bool {
+        self.from == other.from
+            && self.to == other.to
+            && self.token == other.token
+            && self.offer == other.offer
+            && self.script == other.script
+            && self.war == other.war
+            && std::mem::discriminant(&self.detail) == std::mem::discriminant(&other.detail)
     }
 }
 
@@ -191,6 +211,7 @@ pub struct Faction {
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
+    pub parameters: Option<Box<Parameters>>,
     pub max_gift: i32,
     pub wording: GameText,
     pub insult_id: Option<i32>,
@@ -202,14 +223,15 @@ pub struct Verdict {
     pub title: GameText,
     pub description: GameText,
     pub allowed: bool,
-    pub score: Option<i32>,
+    pub score: Option<GameText>,
     pub reasons: GameText,
     pub refusal: GameText,
 }
 
 impl Verdict {
     pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(self.candidates.as_ref())
+        self.parameters.as_ref().map_or(0, |p| p.bytes())
+            + size_of_val(self.candidates.as_ref())
             + self.candidates.iter().map(|c| len(&c.name) + len(&c.reason)).sum::<usize>()
             + size_of_val(self.claims.as_ref())
             + self.claims.iter().map(|c| len(&c.name)).sum::<usize>()
@@ -218,6 +240,7 @@ impl Verdict {
             + len(&self.wording)
             + len(&self.title)
             + len(&self.description)
+            + self.score.as_ref().map_or(0, len)
             + len(&self.reasons)
             + len(&self.refusal)
     }
@@ -233,7 +256,7 @@ fn pick(seed: u32, count: usize) -> Option<usize> {
     (value as usize).checked_rem(count)
 }
 
-fn insult(m: &Memory, key: Action, seed: u32) -> GResult<Option<(i32, GameText)>> {
+fn insult(m: &Memory, key: &Action, seed: u32) -> GResult<Option<(i32, GameText)>> {
     let db = m.ptr(m.at(INSULT_DB))?;
     if db == 0 {
         return Ok(None);
@@ -256,7 +279,7 @@ fn insult(m: &Memory, key: Action, seed: u32) -> GResult<Option<(i32, GameText)>
     Ok(Some((m.i32(at + INSULT_ID)?, text(words)?)))
 }
 
-fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameText>) -> GResult<(Verdict, Option<String>)> {
+fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&GameText>) -> GResult<(Verdict, Option<String>)> {
     let mut result = Verdict::default();
     if ctx.player.acting() != Some(key.sender()) || key.from == key.to {
         return Ok((result, None));
@@ -295,7 +318,7 @@ fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameT
         panel = Panel::list(m, &ctx, target)?;
         let mut selected = None;
         for &a in &panel.actions {
-            if a.kind_token(m)? == key.token && Action::read(m, a)?.is_some_and(|id| key.matches(id)) && selected.replace(a).is_some() {
+            if a.kind_token(m)? == key.token && key.matches(&Action::read(m, a)?) && selected.replace(a).is_some() {
                 return Ok((result, None));
             }
         }
@@ -331,6 +354,18 @@ fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameT
     }
     let mut valid = true;
     match key.detail {
+        Detail::Form(input) if Form::for_action(key.token, key.offer) == Some(input.form) => {
+            result.title = text(game_string::written(m, |out| m.call(a.vslot(m, TITLE)?, &[a.addr(), out]))?.1)?;
+            let mut p = forms::prepare(m, &ctx, recipient, a, input, post)?;
+            let ready = p.ready;
+            if !ready {
+                result.description = std::mem::take(&mut p.description);
+            }
+            result.parameters = Some(Box::new(p));
+            if !ready {
+                return Ok((result, None));
+            }
+        }
         Detail::Country(picker, pick) if Picker::for_token(key.token) == Some(picker) => {
             result.candidates = countries::choices(m, world, recipient, key, picker)?;
             let Some(country) = pick.filter(|id| result.candidates.iter().any(|row| row.tag.0 == *id && row.enabled)) else {
@@ -406,12 +441,15 @@ fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameT
             return Ok((result, None));
         }
         m.write(a.addr() + DETAILS, &choice.favors.to_le_bytes())?;
-        m.write(a.addr() + TRUST, &choice.trust.to_le_bytes())?;
+        m.write(a.addr() + SECOND_DETAIL, &choice.trust.to_le_bytes())?;
     }
     if !post {
         let label = |method_offset| text(game_string::written(m, |out| m.call(a.vslot(m, method_offset)?, &[a.addr(), out]))?.1);
         result.title = label(TITLE)?;
-        result.description = label(DESCRIPTION)?;
+        result.description = match result.parameters.as_mut() {
+            Some(p) if !p.description.is_empty() => std::mem::take(&mut p.description),
+            _ => label(DESCRIPTION)?,
+        };
     }
     if !valid {
         return Ok((result, None));
@@ -428,27 +466,50 @@ fn resolve(m: &Memory, ctx: &World, key: Action, post: bool, name: Option<&GameT
         a.set_made(m, ctx.date)?;
         return Ok((result, Some(offers::written(m, a, None)?)));
     }
-    if a.needs_answer(m)? && !acts::NO_ACCEPTANCE.contains(&key.token) {
+    if a.needs_answer(m)? && (result.parameters.is_some() || !acts::NO_ACCEPTANCE.contains(&key.token)) {
         if key.is_call() {
             m.write(a.addr() + CALL_TO_ARMS_ASKING, &[1])?;
         }
         let (score, reasons) = peace::factors(m, a)?;
-        result.score = Some(score);
+        result.score = Some(forms::number(m, score)?);
         result.reasons = reasons;
     }
     Ok((result, None))
 }
 
-pub(super) fn evaluate(m: &Memory, ctx: &World, key: Action) -> GResult<Snapshot> {
+pub(super) fn evaluate(m: &Memory, ctx: &World, key: &Action) -> GResult<Snapshot> {
     resolve(m, ctx, key, false, None).map(|(verdict, _)| Snapshot::Action(verdict))
 }
-pub(super) fn send<'m>(m: &'m Memory, ctx: &World, key: Action, name: Option<&GameText>) -> Option<NativeCommand<'m>> {
+pub(super) fn send<'m>(m: &'m Memory, ctx: &World, key: &Action, name: Option<&GameText>) -> Option<NativeCommand<'m>> {
     NativeCommand::from_written(m, &resolve(m, ctx, key, true, name).ok()?.1?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scripted_keys_and_directions_must_match_at_confirmation() {
+        let key = Action {
+            from: 1,
+            to: 2,
+            token: acts::SCRIPTED,
+            offer: true,
+            script: Some(text(b"common_prefix_a".to_vec()).unwrap()),
+            war: None,
+            land: false,
+            detail: Detail::Plain,
+            confirmed_insult: None,
+            faction: None,
+            exchange: None,
+        };
+        let other = Action { script: Some(text(b"common_prefix_b".to_vec()).unwrap()), ..key.clone() };
+        assert!(key.matches(&key));
+        assert!(!key.matches(&other));
+        assert!(!key.matches(&Action { offer: false, ..key.clone() }));
+        assert_ne!(Query::Action(key.clone()), Query::Action(other.clone()));
+        assert_ne!(Command::Confirm(key.clone(), None), Command::Confirm(other, None));
+        assert_eq!(Query::Action(key).variable_bytes(), 15);
+    }
     #[test]
     fn a_date_selects_only_an_available_insult() {
         assert_eq!(pick(10, 0), None);
@@ -477,6 +538,7 @@ mod tests {
     #[test]
     fn land_choice_is_part_of_the_request_but_cannot_retarget_a_war() {
         let key = Action {
+            script: None,
             confirmed_insult: None,
             detail: Detail::Plain,
             from: 1,
@@ -488,11 +550,11 @@ mod tests {
             faction: None,
             land: false,
         };
-        let land = Action { land: true, ..key };
+        let land = Action { land: true, ..key.clone() };
         assert_ne!(key, land);
-        assert!(key.matches(land));
-        assert!(!key.matches(Action { detail: Detail::Gift(25000), ..key }));
-        assert!(!key.matches(Action { war: Some(8), ..land }));
-        assert!(!key.matches(Action { to: 3, ..land }));
+        assert!(key.matches(&land));
+        assert!(!key.matches(&Action { detail: Detail::Gift(25000), ..key.clone() }));
+        assert!(!key.matches(&Action { war: Some(8), ..land.clone() }));
+        assert!(!key.matches(&Action { to: 3, ..land.clone() }));
     }
 }
