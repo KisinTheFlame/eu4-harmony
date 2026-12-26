@@ -15,3 +15,5 @@
  qa_repairs.5.t:0 "QA 战争面板测试"
  qa_repairs.5.d:0 "对勃艮第宣战，为讷韦尔增加厌战度，并生成两场陆战用于验证排序。"
  qa_repairs.5.a:0 "OK"
+ qa_repairs.6.t:0 "QA 脚本参数测试"
+ qa_repairs.6.d:0 "检查触发器和效果能否读取引号内的长参数。"

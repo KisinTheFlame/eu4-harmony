@@ -32,6 +32,11 @@ mod text_width;
 
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 
+/// Apply the same conversion as for a quoted token that fits in the lexer.
+pub fn normalize_argument(bytes: &[u8]) -> Option<Vec<u8>> {
+    ingest::normalize_token(bytes).map(|(text, _)| text)
+}
+
 /// Framework font files mounted into the game's file system at startup.
 pub fn files() -> Vec<File> {
     framework_fonts::files()

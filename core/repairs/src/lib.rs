@@ -40,6 +40,7 @@ mod reformation_centers;
 mod reset_leaks;
 mod ruler_personalities;
 mod save_checksum;
+mod scripted_arguments;
 mod session_interface;
 mod sprite_types;
 mod supporters;
@@ -53,6 +54,7 @@ mod waiting;
 mod war_overview;
 
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
+pub use scripted_arguments::set_argument_normalizer;
 pub use session_interface::around_in_process_reset;
 
 use eu4_harmony_core_native::{
@@ -247,6 +249,7 @@ macro_rules! repair_table {
 
 repair_table! {
     save_checksum::REPAIR,
+    scripted_arguments::REPAIR,
     canal_text::REPAIR,
     event_scope_log::REPAIR,
     font_color_log::REPAIR,

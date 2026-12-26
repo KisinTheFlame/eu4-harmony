@@ -18,6 +18,8 @@
 //! 5. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
+//! 6. Long quoted arguments in scripted triggers and effects, including an
+//!    escaped quote and a following short argument.
 use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest, RelationKind},
@@ -25,6 +27,7 @@ use eu4_harmony_remote::{
     menu::MenuRequest,
     mercenaries::{Company, MercenaryRequest},
     questions::{Question, QuestionRequest},
+    script::{FlagState, Scope, ScriptRequest},
     session::Session,
     time::TimeRequest,
     CountryTag, ProvinceId,
@@ -83,6 +86,13 @@ impl Scenario for Repairs {
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_all_questions(game)?;
         *record = json!({});
+
+        game.console("event qa_repairs.6")?;
+        for name in ["qa_before_quote_limit", "qa_after_quote_limit", "qa_next_argument", "qa_nested_literal_read", "qa_after_literal"] {
+            let flag: FlagState = game.ask_as_game(&ScriptRequest::Flag { scope: Scope::Global(true), name: name.into() })?;
+            game.check(flag.set, format!("long scripted arguments did not set {name}"))?;
+        }
+        record["scripted_arguments"] = json!(true);
 
         // 1. UTF-8 color-code removal during mercenary company hiring.
         game.console("cash 500")?;

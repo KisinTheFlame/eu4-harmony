@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::{GameSession, MemoryStream},
+    objects::{saves_rva::READ_TOKEN, GameSession, MemoryStream},
     points::{GameFunction, Point},
 };
 #[cfg(feature = "dev")]
@@ -62,7 +62,6 @@ const TEXT_TOKENIZER_VTABLE: usize = 0x1dbf958;
 const TEXT_TOKENIZER_DESTROY: GameFunction<2> = GameFunction::at(0x170ccb0);
 const READER: GameFunction<5> = GameFunction::at(0x17096f0);
 const END_READER: GameFunction<1> = GameFunction::at(0x1709950);
-const READ_TOKEN: GameFunction<1> = GameFunction::at(0x170ada0);
 const READER_TOKEN: usize = 0x30;
 const MAKE: GameFunction<3> = GameFunction::at(0x14c6500);
 const FACTORY_VTABLE: usize = 0x1c448b8;
@@ -172,7 +171,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(END_READER, "40 53 48 83 ec 20 80 b9 80 06 00 00 00 48 8d 05 6c 5e 6b 00", "end a reader"),
         Point::keep(READER_DELETE, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8 8c 02 00 00 f6 c3 01 74 0d ba a8 06 00 00", "a reader's size")
             .uses(&[READER_SIZE]),
-        Point::keep(READ_TOKEN, "48 89 5c 24 10 57 48 81 ec 30 02 00 00 48 8b 59 28 48 8b f9", "read a token"),
         Point::keep(TOKEN_STORED, "48 8d 57 30", "a token stored in its reader").uses(&[READER_TOKEN]),
         Point::keep(MAKE, "48 89 5c 24 08 55 56 57 48 8d 6c 24 c0 48 81 ec 40 01 00 00 41 8b f8", "make a command"),
         Point::keep(UPDATE_STATE, "8b 47 48 83 f8 07", "session state").uses(&[GameSession::STATE]),
