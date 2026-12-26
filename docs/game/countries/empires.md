@@ -103,6 +103,17 @@ The incidents are defined in `common/imperial_incidents/`, each with the id of a
 - **The pick command's check** (`0xc19b0`): the Empire must stand (world `+0x1620` is 0); the command's tag must be the emperor's (world `+0x15e0`, the Empire's `+0x10`) or a member's (the byte at the pointer world `+0x1648`, indexed by the country's `+0x14b8`, nonzero); an incident must be in progress, its event found, the option's number from 0 below the count of the event's options (`+0x790`); and the option's trigger (its `+0xa8`, a content trigger, children at `+0xb0`, count `+0xbc`) must hold in a copy of the incident's scope.
 - **The pick command's written form**: its writer (`0xc1900`) writes `members` (`0x2aa9`) as a block of the tuple at `+0x50` (vtable `0x1c38510`), whose writer (`0xc88b0`) writes `dummy` (`0xe6`) twice: the tag (`+0x54`) first, then the option's number (`+0x50`, `0xcbff0`, `"%d"`): `pick_imperial_incident_option={ members={ dummy="<tag>" dummy=<option> } }`.
 
+### Testing the current imperial incident
+
+The Empire writes `active_incident` (token `0x3a27`) in saves when its current incident pointer at `+0x548` is non-null (writer `0x7071b0`, reader `0x7074e0`). The [trigger factory](../scripts/runtime.md) sends this token to its default return at `0xb953d2`. It has no built-in trigger of that name.
+
+The next token, `active_imperial_incident` (`0x3a28`), reaches `0xb93eeb`. The constructor at `0xbbb600` sets vtable `0x1d05920`. The trigger resolves its argument at `0xd25600`, leaving `+0x88` null for `any` or storing the requested imperial incident definition there for a valid key.
+
+- Evaluation (slot `+0x30`, `0xd25840`) tests whether world `+0x1b18` is non-null for `any`.
+- For a specific definition, it loads the same pointer and compares its first field with the requested definition. With no incident in progress, `0xd25865` (`cmp [rax], rdx`) reads through a null pointer. This happens during evaluation, before any negation of the result.
+
+Reproduced on 1.37.5.0 as Austria on 1444.11.11. The game's `on_startup` evaluated `limit = { tag = HAB active_imperial_incident = incident_shadow_kingdom }` inside an `if` and crashed with RAX zero in the minidump. In an event trigger with the same starting state, `active_imperial_incident = any` returned false. Both `active_incident = any` and `active_incident = incident_shadow_kingdom` logged “Unknown trigger type” and left the otherwise empty trigger block passing.
+
 ## What the confirm dialog shows
 
 The reform's button in either view opens one dialog (vtable `0x1d621f0`, built by `0x1164460`), handed the command already made, which it posts (`0x14ca2d0`) when confirmed: `ARE_YOU_SURE_PASS_REFORM` with the reform's name, and for the Celestial Empire `ENACT_REFORM_COST_DESC` (`0x7f2820`), its cost in stability and mandate and its effects. The decree's button has a dialog of its own (`0xe29ee0`, `ARE_YOU_SURE_PASS_DECREE`, `ENACT_DECREE_ONLY_ONE`).
