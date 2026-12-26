@@ -39,6 +39,7 @@ type TellFn = unsafe extern "C" fn(Handle) -> i64;
 type EofFn = unsafe extern "C" fn(Handle) -> i32;
 type GetRealDirFn = unsafe extern "C" fn(*const c_char) -> *const c_char;
 type GetSearchPathFn = unsafe extern "C" fn() -> *mut *mut c_char;
+type EnumerateFilesFn = unsafe extern "C" fn(*const c_char) -> *mut *mut c_char;
 type FreeListFn = unsafe extern "C" fn(*mut c_void);
 type CloseFn = unsafe extern "C" fn(Handle) -> i32;
 type MountMemoryFn = unsafe extern "C" fn(*const c_void, u64, Option<unsafe extern "C" fn(*mut c_void)>, *const c_char, *const c_char, i32) -> i32;
@@ -52,6 +53,7 @@ static ORIG_TELL: Function<TellFn> = Function::new();
 static ORIG_EOF: Function<EofFn> = Function::new();
 static GET_REAL_DIR: Function<GetRealDirFn> = Function::new();
 static GET_SEARCH_PATH: Function<GetSearchPathFn> = Function::new();
+static ENUMERATE_FILES: Function<EnumerateFilesFn> = Function::new();
 static FREE_LIST: Function<FreeListFn> = Function::new();
 static CLOSE: Function<CloseFn> = Function::new();
 static MOUNT_MEMORY: Function<MountMemoryFn> = Function::new();
@@ -212,7 +214,7 @@ fn open_handle(
 /// without altering original bytes or corrupting UTF-8 additions.
 const RAW_BYTE_BASE: u32 = 0xE000;
 
-fn decode_splice_source(data: Vec<u8>) -> (String, bool) {
+pub fn decode_splice_source(data: Vec<u8>) -> (String, bool) {
     match String::from_utf8(data) {
         Ok(text) => (text, false),
         Err(err) => {
@@ -230,7 +232,7 @@ fn decode_splice_source(data: Vec<u8>) -> (String, bool) {
     }
 }
 
-fn encode_splice_output(text: String, had_raw_bytes: bool) -> Vec<u8> {
+pub fn encode_splice_output(text: String, had_raw_bytes: bool) -> Vec<u8> {
     if !had_raw_bytes {
         return text.into_bytes();
     }
@@ -384,7 +386,7 @@ unsafe extern "C" fn open_read_detour(path: *const c_char) -> Handle {
             return;
         }
         let raw = c_str(path);
-        match open_handle(&STATE, handle as usize, &raw, || read_handle_bytes(handle), || ORIG_SEEK.get()(handle, 0) != 0) {
+        match open_handle(&STATE, handle as usize, &raw, || read_handle_bytes(handle, 64 * 1024 * 1024), || ORIG_SEEK.get()(handle, 0) != 0) {
             OpenOutcome::Passthrough | OpenOutcome::Unchanged { rewound: true } => {}
             OpenOutcome::Served(len) => log!("served {raw:?}: {len} bytes"),
             OpenOutcome::Unchanged { rewound: false } => log!("rewind of the unchanged {raw:?} failed"),
@@ -407,9 +409,9 @@ unsafe extern "C" fn open_read_detour(path: *const c_char) -> Handle {
 }
 
 /// Reads the whole original file through the raw PhysFS trampolines.
-fn read_handle_bytes(handle: Handle) -> Result<Vec<u8>> {
+fn read_handle_bytes(handle: Handle, max: usize) -> Result<Vec<u8>> {
     let len = unsafe { ORIG_FILE_LENGTH.get()(handle) };
-    if !(0..=64 * 1024 * 1024).contains(&len) {
+    if len < 0 || len as usize > max {
         return Err(format!("unexpected file length {len}"));
     }
     let mut data = vec![0u8; len as usize];
@@ -597,9 +599,21 @@ pub fn search_path() -> Vec<String> {
     if GET_SEARCH_PATH.address() == 0 || FREE_LIST.address() == 0 {
         return Vec::new();
     }
-    let list = unsafe { GET_SEARCH_PATH.get()() };
+    unsafe { take_list(GET_SEARCH_PATH.get()()) }.unwrap_or_default()
+}
+
+/// Direct children as visible across all mounted directories and archives.
+pub fn enumerate(dir: &CStr) -> Result<Vec<String>> {
+    if ENUMERATE_FILES.address() == 0 || FREE_LIST.address() == 0 {
+        return Err("PhysFS enumeration unavailable".into());
+    }
+    unsafe { take_list(ENUMERATE_FILES.get()(dir.as_ptr())) }.ok_or_else(|| format!("could not enumerate {dir:?}"))
+}
+
+/// Takes ownership of a null-terminated list allocated by PhysFS.
+unsafe fn take_list(list: *mut *mut c_char) -> Option<Vec<String>> {
     if list.is_null() {
-        return Vec::new();
+        return None;
     }
     let mut out = Vec::new();
     let mut cur = list;
@@ -610,26 +624,26 @@ pub fn search_path() -> Vec<String> {
         }
         FREE_LIST.get()(list.cast());
     }
-    out
+    Some(out)
 }
 
 /// Reads the whole of a file in the game's file system, as the game sees it
 /// (a mod's file over the game's, a DLC's archive among them), without the
 /// framework's splicing. Any thread may call it.
 pub fn read(path: &str) -> Result<Vec<u8>> {
+    read_limited(path, usize::MAX)
+}
+
+/// Check the original length before allocating, including for archived scripts.
+pub fn read_limited(path: &str, max: usize) -> Result<Vec<u8>> {
     let name = std::ffi::CString::new(path).map_err(|_| format!("{path:?} holds a NUL"))?;
     let file = unsafe { ORIG_OPEN_READ.get()(name.as_ptr()) };
     if file.is_null() {
         return Err(format!("{path} could not be opened"));
     }
-    let length = unsafe { ORIG_FILE_LENGTH.get()(file) };
-    let mut data = vec![0u8; usize::try_from(length).unwrap_or(0)];
-    let read = unsafe { ORIG_READ_BYTES.get()(file, data.as_mut_ptr().cast(), data.len() as u64) };
+    let result = read_handle_bytes(file, max);
     unsafe { CLOSE.get()(file) };
-    if length < 0 || read != length {
-        return Err(format!("{path} could not be read"));
-    }
-    Ok(data)
+    result.map_err(|why| format!("{path} could not be read: {why}"))
 }
 
 #[called_by_game]
@@ -720,6 +734,7 @@ pub fn points() -> Vec<Point> {
         Point::observe(c"PHYSFS_close", "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 0d", "PhysFS close", 1, Some(close_before), None).recorded(CLOSE.slot()),
         Point::keep(c"PHYSFS_getRealDir", "48 83 ec 28 e8 37 38 00 00 48 85 c0 74 09 48 8b", "PhysFS real directory").recorded(GET_REAL_DIR.slot()),
         Point::keep(c"PHYSFS_getSearchPath", "40 57 41 54 48 83 ec 38 0f 57 c0 b9 08 00 00 00", "PhysFS search path").recorded(GET_SEARCH_PATH.slot()),
+        Point::keep(0x19f6d40usize, "40 53 48 83 ec 30 48 8b d9 0f 57 c0 b9 08 00 00", "PhysFS enumerate files").recorded(ENUMERATE_FILES.slot()),
         Point::keep(c"PHYSFS_freeList", "48 85 c9 74 44 57 48 83 ec 20 48 8b 01 48 8b f9", "PhysFS free list").recorded(FREE_LIST.slot()),
         Point::keep(c"PHYSFS_mountMemory", "48 89 6c 24 18 56 57 41 56 48 83 ec 20 49 8b f9", "PhysFS mount from memory").recorded(MOUNT_MEMORY.slot()),
         Point::keep(SET_ERROR, "85 c9 74 7f 57 48 83 ec 20 8b f9 48 89 5c 24 30", "PhysFS sets its error"),

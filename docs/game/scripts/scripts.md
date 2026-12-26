@@ -25,6 +25,24 @@
 
 ## Flags
 
+The country flag reader at `0x611410` takes the value at token+4. A plain
+name leaves the string empty and stores the id. For a dynamic name such
+as `prefix@ROOT`, it copies the prefix into the node at +0x40
+(`0x6114fa` passes the destination string to the copy routine) and
+parses the suffix as a scope reference (`0x5ed3e0`). The country flag
+executor at `0x611870` selects the packed tag at `0x611891`, using scope+0x44 when
+the validity byte at +0x4b is set, otherwise at scope+0x2c. With a valid
+tag it asks the node for the flag id, then sets that flag on the country.
+An invalid tag takes the wrong-scope diagnostic path.
+
+The scope constructor at `0x94590` initializes the ROOT, FROM and PREV
+links to the scope itself. The province resolver at `0x5edad0` follows
+ROOT at +0x10 (`0x5edaea`), FROM at +0x18 (`0x5edb3a`) and PREV
+at +0x20 (`0x5edb06`), then reads the signed
+province number at +0x28. Zero denotes no province. A scope switch can
+leave ROOT and PREV pointing to the same country. Firing a country event
+from that scope starts a new ROOT and can preserve the sender as FROM.
+
 - **A flag effect** (`0x60` bytes) keeps the flag's name, a `std::string`, at `+0x40`, and an id it has looked up at `+0x38` (u16). Its vtable's `+0x98` (`0x611680` for `set_country_flag`) answers the id: the name, with any saved scope's name put in for it (`0x5ed880`, `0x5edad0`), looked up by `0x737ea0`.
 - **A flag's id** is its name's place among every flag name the game has met: `0x737ea0(&name) -> u16` takes a lock (`0x737120`, `0x1581820`), looks the name up in a hash map by its FNV-1a hash (`0x738960`; the map's end at `[0x242bc38]`), and when the game has not met it yet gives it the next id (`[0x242bc40]`), adds it to the map (`0x738480`) and appends the name to the names, a `std::vector` of `std::string`s at `0x2357d80` (`0x1f6b20`). The id is the name's place in that vector: the logging of `set_country_flag` reads the name back as `[0x2357d80] + id × 0x20` (`0x611c12`).
 - **A flag set** is one layout wherever it is kept: `+0x10` a `std::vector` of u16 ids (begin, end at `+0x18`, capacity `+0x20`) and `+0x28` a `std::vector` of i32 days beside them (end `+0x30`, capacity `+0x38`), the day a flag was set at the same place as its id.

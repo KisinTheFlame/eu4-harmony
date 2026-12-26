@@ -214,7 +214,7 @@ pub fn context(m: &Memory) -> GResult<Ctx> {
 pub fn context_for(m: &Memory, tag: eu4_harmony_remote::CountryTag) -> GResult<Ctx> {
     let w = world_impl(m, true)?;
     let acting = country_named(m, &w, tag)?;
-    if !acting.normal() || special_countries(m)?.contains(&i32::from(acting.index())) {
+    if !acting.ordinary(&special_countries(m)?) {
         return fail(Status::NotFound, format!("{tag} is not a playable country"));
     }
     let Some(country) = w.countries.get(m, acting.index() as usize)? else {

@@ -190,6 +190,12 @@ pub mod tag {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tag(pub u64);
 impl Tag {
+    /// REB, NAT and PIR occupy normal slots. Their indices belong to the
+    /// current world and cannot be inferred from the tag kind alone.
+    pub fn ordinary(self, special: &[i32; 3]) -> bool {
+        self.normal() && !special.contains(&i32::from(self.index()))
+    }
+
     pub fn index(self) -> i16 {
         (self.0 >> tag::INDEX) as u16 as i16
     }

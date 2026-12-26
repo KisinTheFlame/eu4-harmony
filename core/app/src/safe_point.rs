@@ -144,11 +144,12 @@ impl Listener for Extensions {
     }
 
     fn ended(&self, end: End) {
+        super::effects::ended();
         lua::session_ended(end);
     }
 
-    fn frame(&self, _: u64, heard: &[Heard]) {
-        lua::safe_frame(heard);
+    fn frame(&self, session: u64, heard: &[Heard]) {
+        lua::safe_frame(heard, super::effects::batch(session));
     }
 }
 
@@ -220,6 +221,10 @@ pub fn game_frame() {
         Ok(frame) => {
             eu4_harmony_core_speed::on_game_frame();
             sessions::frame_ran();
+            // New-game and save-loaded actions may execute on this very frame.
+            if frame.new_session() {
+                super::effects::begin_session(frame.session());
+            }
             eu4_harmony_core_script::frame(&m, frame.world());
             if frame.new_session() {
                 eu4_harmony_core_dev::new_session();

@@ -12,6 +12,8 @@
 extern crate eu4_harmony_core_base;
 
 mod http;
+pub use eu4_harmony_lua::dispatch::{EffectSchema, EffectScope, EffectScopeKind, EffectTemplate, Target, BUDGET, EFFECT_TIME, MAX_CALLS, WARN_CALLS};
+pub use eu4_harmony_lua::Extension;
 
 use eu4_harmony_core_base::mods::DiscoveredMod;
 use eu4_harmony_core_base::notice::{Message, Repeat};
@@ -23,7 +25,7 @@ use eu4_harmony_core_interface::ui;
 use eu4_harmony_core_session::saves;
 use eu4_harmony_lua::{
     dispatch::{self, Heard},
-    fetch, Answered, Called, Element, Extension, Host, Mod, Output, Pending, Popup, WindowChange,
+    fetch, Answered, Called, Element, Host, Mod, Output, Pending, Popup, WindowChange,
 };
 use eu4_harmony_remote::extensions::args;
 use eu4_harmony_remote::{Code, Error, Request, Response};
@@ -77,6 +79,9 @@ trait Surface: Send + Sync + 'static {
     fn supported(&self) -> bool;
     fn with_catalogue(&self, caller: Caller, f: &mut dyn FnMut(&mut dyn Catalogue));
     fn session(&self) -> (u64, bool);
+    fn check_effect_targets(&self, scope: &EffectScope, args: &[Target]) -> Result<(), String> {
+        scope.check_targets(args, |_, _| Err("effect targets are unavailable on this host".into()))
+    }
 
     fn saves_begin_session(&self) -> bool;
     fn saves_get(&self, id: &str) -> Option<serde_json::Value>;
@@ -125,6 +130,24 @@ impl Surface for CoreSurface {
 
     fn session(&self) -> (u64, bool) {
         (eu4_harmony_core_session::sessions::number(), eu4_harmony_core_session::sessions::going_on())
+    }
+
+    fn check_effect_targets(&self, scope: &EffectScope, args: &[Target]) -> Result<(), String> {
+        let m = game::game().map_err(|e| e.message)?;
+        let world = game::world_context(m).map_err(|e| e.message)?;
+        let special = game::special_countries(m).map_err(|e| e.message)?;
+        scope.check_targets(args, |target, live| {
+            if let Some(tag) = target.country {
+                let id = game::country_named(m, &world, tag).map_err(|e| e.message)?;
+                if live && (!id.ordinary(&special) || game::country(m, &world, id).map_err(|e| e.message)?.owned_count(m)? <= 0) {
+                    return Err(format!("{tag} is not a living ordinary country"));
+                }
+            }
+            if let Some(id) = target.province {
+                game::script::province(m, &world, id.get()).map_err(|e| e.message)?;
+            }
+            Ok(())
+        })
     }
 
     fn saves_begin_session(&self) -> bool {
@@ -305,6 +328,7 @@ impl<S: Surface> ExtensionRuntime<S> {
             }
         }
         let mut loaded = Vec::new();
+        let mut effects = BTreeMap::new();
         let mut outcomes = Vec::new();
         for m in mods {
             let Some(entry) = &m.layout.extension else {
@@ -333,6 +357,19 @@ impl<S: Surface> ExtensionRuntime<S> {
                 };
                 eu4_harmony_lua::open(loaded.len(), &opening, host_dyn.clone())
             };
+            // Check the whole declaration before reserving any names. A
+            // rejected extension leaves the rest of the playset unaffected.
+            let result = result.and_then(|extension| {
+                for name in extension.effect_names() {
+                    if let Some(owner) = effects.get(name) {
+                        return Err(format!("effect {name:?} is already registered by {owner:?}"));
+                    }
+                }
+                for name in extension.effect_names() {
+                    effects.insert(name.to_owned(), &m.manifest.id);
+                }
+                Ok(extension)
+            });
             match result {
                 Ok(extension) => {
                     log!("extension {:?} loaded", m.manifest.id);
@@ -407,12 +444,12 @@ impl<S: Surface> ExtensionRuntime<S> {
         Ok(Reloaded { session, lost: reloaded.lost })
     }
 
-    fn frame(&self, heard: &[game::Heard]) {
+    fn frame(&self, heard: &[game::Heard], deliver: impl FnOnce(&[Arc<Extension>], &[Heard], &mut dyn dispatch::Feed)) {
         let Some(host) = self.host() else { return };
         let all = self.extensions();
         let heard: Vec<Heard> = heard.iter().map(|h| Heard::of(&h.signal)).collect();
         let mut feed = Fed::new(self, &host.surface);
-        dispatch::frame(&all, &heard, &mut feed);
+        deliver(&all, &heard, &mut feed);
         let began = feed.began;
         host.surface.finish_frame(dispatch::listened(&all).into_iter().collect());
         self.refresh_report(&host.surface, began);
@@ -490,6 +527,16 @@ pub fn mod_ids() -> Vec<String> {
 /// Maps discovery-order mod indices to extension indices.
 pub fn extension_indices(mods: &[DiscoveredMod]) -> BTreeMap<usize, usize> {
     RUNTIME.extension_indices(mods)
+}
+
+/// Descriptions and owner indices are immutable across compatible reloads.
+/// The script reader never needs a Lua handle.
+pub fn effect_schemas() -> BTreeMap<String, (usize, EffectSchema)> {
+    let mut names = BTreeMap::new();
+    for ext in RUNTIME.extensions() {
+        names.extend(ext.effect_schemas().map(|schema| (schema.name().to_owned(), (ext.index(), schema))));
+    }
+    names
 }
 
 // ---------- the unified Lua host ----------
@@ -686,6 +733,15 @@ impl<S: Surface> Host for LuaHost<S> {
         self.surface.session().0
     }
 
+    fn effect_session(&self) -> Option<u64> {
+        let (session, active) = self.surface.session();
+        active.then_some(session)
+    }
+
+    fn check_effect_targets(&self, scope: &EffectScope, args: &[Target]) -> Result<(), String> {
+        self.surface.check_effect_targets(scope, args)
+    }
+
     fn first_error(&self, extension: &Extension, from: &str, message: &str) {
         // The player is told in a game the framework runs in.
         if self.surface.supported() {
@@ -804,8 +860,8 @@ pub fn session_ended(end: eu4_harmony_core_session::sessions::End) {
     RUNTIME.tell_ended(end);
 }
 
-pub fn safe_frame(heard: &[game::Heard]) {
-    RUNTIME.frame(heard);
+pub fn safe_frame(heard: &[game::Heard], deliver: impl FnOnce(&[Arc<Extension>])) {
+    RUNTIME.frame(heard, |all, signals, feed| dispatch::frame_with_effects(all, signals, feed, || deliver(all)));
 }
 
 /// What the running game gives a frame: the extension save data of the save
@@ -1210,7 +1266,7 @@ mod tests {
         let surface = Arc::new(FakeSurface::new());
         let runtime = ExtensionRuntime::new();
         assert!(runtime.load(surface.clone(), &[m], &logs, &data)[0].included);
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         runtime.maintain_logs(true);
         assert_eq!(read_logged_messages(&logs, "calling"), ["integer 4294967377 1444.11.11 nil not_found"]);
         assert_eq!(surface.catalogue.lock().unwrap().calls, ["army 4294967377", "session", "army 1"]);
@@ -1243,17 +1299,17 @@ mod tests {
         assert!(runtime.load(surface.clone(), &[m], &logs, &data)[0].included);
 
         // Frame 1 spawns the coroutine and yields on `game.time.wait(2)`.
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         runtime.maintain_logs(true);
         assert!(read_logged_messages(&logs, "waiter").is_empty());
 
         // Frame 2 polls `Later` for the first time; `CountdownWait` still returns `None`.
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         runtime.maintain_logs(true);
         assert!(read_logged_messages(&logs, "waiter").is_empty());
 
         // Frame 3 polls `Later` again; `CountdownWait` resolves and resumes the coroutine.
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         runtime.maintain_logs(true);
         assert_eq!(read_logged_messages(&logs, "waiter"), ["waited:1444.11.13"]);
         assert_eq!(surface.catalogue.lock().unwrap().calls, ["wait 2"]);
@@ -1273,7 +1329,7 @@ mod tests {
 
         let day = [game::Heard { signal: eu4_harmony_remote::signals::Signal::Day { date: eu4_harmony_remote::Date(0x035D_7710) }, seen: true }];
         for _ in 0..6 {
-            runtime.frame(&day);
+            runtime.frame(&day, dispatch::frame);
         }
         runtime.tell_ended(eu4_harmony_core_session::sessions::End::Return);
         runtime.maintain_logs(true);
@@ -1354,6 +1410,47 @@ mod tests {
         assert!(text.contains("working again"));
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn effects_have_one_owner_and_reloads_keep_the_names() {
+        let first = "return { effects = { shared = { args = 'integer', run = function() end } } }";
+        let conflict = "return { effects = { another = function() end, shared = function() end } }";
+        let last = "return { effects = { another = function() end } }";
+        let (a, alpha) = temp_mod("effects", "alpha", eu4_harmony_remote::API_VERSION, Some(first));
+        let (b, beta) = temp_mod("effects", "beta", eu4_harmony_remote::API_VERSION, Some(conflict));
+        let (c, gamma) = temp_mod("effects", "gamma", eu4_harmony_remote::API_VERSION, Some(last));
+        let runtime = ExtensionRuntime::new();
+        let logs = a.join("logs");
+        let surface = Arc::new(FakeSurface::new());
+        surface.session_going_on.store(true, Ordering::Relaxed);
+        let outcomes = runtime.load(surface.clone(), &[alpha, beta, gamma], &logs, &a.join("data"));
+        assert!(outcomes[1].status.contains("already registered by \"alpha\""));
+        assert_eq!(runtime.mod_ids(), ["alpha", "gamma"]);
+        let path = a.join("eu4-harmony/lua/main.lua");
+        runtime.extensions()[0].queue_effect("shared".into(), 10.into(), dispatch::EffectScope::default()).unwrap();
+        std::fs::write(&path, last).unwrap();
+        assert!(runtime.reload("alpha").unwrap_err().message.contains("effect names"));
+        std::fs::write(&path, first.replace("integer", "boolean")).unwrap();
+        assert!(runtime.reload("alpha").unwrap_err().message.contains("parameter types"));
+        std::fs::write(&path, "return { effects = { shared = { args = 'integer', run = function(_, n) log('new ' .. n) end } } }").unwrap();
+        runtime.reload("alpha").unwrap();
+        runtime.frame(&[], dispatch::frame);
+        let ext = runtime.extensions()[0].clone();
+        ext.queue_effect("shared".into(), 11.into(), Default::default()).unwrap();
+        surface.session_number.store(2, Ordering::Relaxed);
+        ext.queue_effect("shared".into(), 12.into(), Default::default()).unwrap();
+        runtime.frame(&[], dispatch::frame);
+        surface.session_going_on.store(false, Ordering::Relaxed);
+        assert!(ext.queue_effect("shared".into(), 13.into(), Default::default()).is_err());
+        runtime.maintain_logs(true);
+        let messages = read_logged_messages(&logs, "alpha");
+        assert_eq!(messages.iter().filter(|line| line.starts_with("new ")).map(String::as_str).collect::<Vec<_>>(), ["new 10", "new 12"]);
+        drop(ext);
+        drop(runtime);
+        for dir in [a, b, c] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
@@ -1477,7 +1574,7 @@ mod tests {
         assert!(runtime.load(surface.clone(), &[m], &logs, &data)[0].included);
 
         let begin = vec![game::Heard { signal: eu4_harmony_remote::signals::Signal::Session { session: 1 }, seen: true }];
-        runtime.frame(&begin);
+        runtime.frame(&begin, dispatch::frame);
         assert_eq!(surface.begins.load(Ordering::Relaxed), 1);
         assert_eq!(surface.windows_frames.load(Ordering::Relaxed), 1);
         assert_eq!(surface.reports.load(Ordering::Relaxed), 1);
@@ -1485,10 +1582,10 @@ mod tests {
         assert!(read_logged_messages(&logs, "framed").iter().any(|l| l == "session:7"));
 
         // Report refresh throttles until 300s have elapsed.
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         assert_eq!(surface.reports.load(Ordering::Relaxed), 1);
         *surface.now.lock().unwrap() += Duration::from_secs(301);
-        runtime.frame(&[]);
+        runtime.frame(&[], dispatch::frame);
         assert_eq!(surface.reports.load(Ordering::Relaxed), 2);
 
         // Save collection polls live extensions.
