@@ -364,10 +364,12 @@ fn normalize_token_into(bytes: &[u8], has_legacy: bool, has_sigil_lead: bool, ou
     Some((decoded_len, true))
 }
 
-#[cfg(test)]
-fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+pub(super) fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
     let has_legacy = bytes.iter().any(|b| (0x10..=0x13).contains(b));
     let has_sigil_lead = bytes.contains(&0xc2);
+    if !has_legacy && !has_sigil_lead {
+        return None;
+    }
     let mut out = vec![0u8; bytes.len()];
     let mut scratch = vec![0u8; bytes.len()];
     let (len, was_legacy) = normalize_token_into(bytes, has_legacy, has_sigil_lead, &mut out, &mut scratch)?;

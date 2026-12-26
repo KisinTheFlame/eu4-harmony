@@ -4101,7 +4101,8 @@
 "0xb985b0" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0xb98910" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0xb98da0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
-"0xb99780" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xb99780" = { kind = "function", name = "read scripted trigger arguments", notes = ["game/scripts/parameterized-script.md"] }
+"0xb99871" = { kind = "code", name = "read one trigger argument", notes = ["game/scripts/parameterized-script.md"] }
 "0xb99b80" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xb99bc0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xb99c12" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
@@ -4114,6 +4115,7 @@
 "0xb9bea0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
 "0xb9c160" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xb9c9a0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
+"0xb9de40" = { kind = "function", name = "append scripted argument pair", notes = ["game/scripts/parameterized-script.md"] }
 "0xbb4060" = { kind = "function", name = "ironman condition constructor", notes = ["game/countries/achievements.md"] }
 "0xbbc0e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xbbd0b0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
@@ -4522,10 +4524,14 @@
 "0xdae5a0" = { kind = "function", name = "remove a reformation center by array index", notes = ["game/provinces/reformation-centers.md"] }
 "0xdb03f0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0xdb04d0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0524" = { kind = "code", name = "read the next scripted definition token", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb0860" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb08c0" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb08d2" = { kind = "code", name = "rescan resolved script parameters", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb095d" = { kind = "code", name = "use cached script parameter positions", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb0990" = { kind = "function", notes = ["game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
-"0xdb0d60" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0d60" = { kind = "function", name = "find scripted parameters", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0e5b" = { kind = "code", name = "recurse after a scripted parameter", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb0e90" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb1240" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb1410" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
@@ -4550,7 +4556,8 @@
 "0xdd2cb5" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0xdd2cf0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0xdd2d09" = { kind = "code", notes = ["game/scripts/triggers.md"] }
-"0xdd3ca0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd3ca0" = { kind = "function", name = "read scripted effect arguments", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd3d91" = { kind = "code", name = "read one effect argument", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd4050" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd4090" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd40dc" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
@@ -7045,7 +7052,7 @@
 "0x1709dd0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x1709e60" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x170a4e0" = { kind = "function", notes = ["game/program/saves.md"] }
-"0x170ada0" = { kind = "function", name = "read a token", notes = ["game/program/loading.md", "game/scripts/commands.md"] }
+"0x170ada0" = { kind = "function", name = "read a token", notes = ["game/program/loading.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md"] }
 "0x170cd10" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/unicode-text.md", "game/program/loading.md", "game/scripts/runtime.md"] }
 "0x170d079" = { kind = "code", notes = ["game/interface/gui-loading.md"] }
 "0x170d0b3" = { kind = "code", notes = ["game/interface/gui-loading.md"] }
@@ -7058,13 +7065,18 @@
 "0x170da50" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x170dd70" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md"] }
 "0x170ded0" = { kind = "function", notes = ["game/program/loading.md"] }
-"0x170df00" = { kind = "function", name = "text lexer quoted string", notes = ["game/program/saves.md", "game/scripts/triggers.md"] }
+"0x170df00" = { kind = "function", name = "text lexer quoted string", notes = ["game/program/saves.md", "game/scripts/parameterized-script.md", "game/scripts/triggers.md"] }
 "0x170df2e" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x170e2c8" = { kind = "code", name = "check quoted length after escapes", notes = ["game/scripts/parameterized-script.md"] }
+"0x170e2d4" = { kind = "code", name = "copy quoted text after the length check", notes = ["game/scripts/parameterized-script.md"] }
+"0x170e37e" = { kind = "code", name = "report quoted token length error", notes = ["game/scripts/parameterized-script.md"] }
+"0x170e67c" = { kind = "code", name = "clear overlong quoted token", notes = ["game/scripts/parameterized-script.md"] }
 "0x170e69d" = { kind = "code", notes = ["game/scripts/triggers.md"] }
-"0x170e700" = { kind = "function", name = "script lexer next token", notes = ["game/interface/unicode-text.md", "game/program/loading.md", "game/program/saves.md", "game/scripts/runtime.md"] }
+"0x170e700" = { kind = "function", name = "script lexer next token", notes = ["game/interface/unicode-text.md", "game/program/loading.md", "game/program/saves.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
 "0x170e722" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170e727" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170e77c" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x170e805" = { kind = "code", name = "read quoted token from text stream", notes = ["game/scripts/parameterized-script.md"] }
 "0x170e8bf" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170ea71" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170ebf0" = { kind = "function", name = "binary save lexer next token", notes = ["game/interface/unicode-text.md", "game/program/saves.md"] }

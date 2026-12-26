@@ -174,6 +174,7 @@ mod tests {
     fn every_native_repair_is_mapped_in_release_coverage() {
         const REGISTRY: &[(&str, Target)] = &[
             ("save_checksum", Target::Scenario("achievements")),
+            ("scripted_arguments", Target::Scenario("repairs")),
             ("canal_text", Target::Scenario("repairs")),
             (
                 "event_scope_log",

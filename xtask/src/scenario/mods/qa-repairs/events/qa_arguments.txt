@@ -1,0 +1,61 @@
+namespace = qa_repairs
+
+# Both quoted values exceed 510 bytes. The last condition must make the
+# trigger false, then both ends of the effect and the next argument must run.
+country_event = {
+    id = qa_repairs.6
+    title = "qa_repairs.6.t"
+    desc = "qa_repairs.6.d"
+    picture = RELIGION_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        if = {
+            limit = {
+                NOT = {
+                    qa_forward_check = {
+                        INPUT = "
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = no
+                        "
+                    }
+                }
+            }
+            qa_apply_script = {
+                BODY = "
+                    set_global_flag = qa_before_quote_limit
+                    if = {
+                        limit = {
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                            always = yes
+                        }
+                        set_global_flag = \"qa_after_quote_limit\"
+                    }
+                "
+                AFTER = qa_next_argument
+            }
+            qa_nested_literal = yes
+        }
+    }
+    option = { name = "OK" }
+}

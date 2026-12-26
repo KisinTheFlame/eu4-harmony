@@ -1,0 +1,24 @@
+qa_apply_script = {
+    $BODY$
+    set_global_flag = $AFTER$
+}
+
+# This literal goes through the definition reader before the argument reader.
+qa_nested_literal = {
+    qa_apply_script = {
+        BODY = "
+            if = {
+                limit = {
+                    has_global_flag = qa_before_quote_limit
+                    has_global_flag = qa_after_quote_limit
+                    has_global_flag = qa_next_argument
+                }
+                # Keep the final effect past the vanilla limit. The quotes
+                # around its flag must survive two lexer passes, and the
+                # newline below must still end this comment after expansion.
+                set_global_flag = \"qa_nested_literal_read\"
+            }
+        "
+        AFTER = qa_after_literal
+    }
+}

@@ -205,6 +205,8 @@ pub mod saves_rva {
     use crate::points::Function;
     use std::sync::atomic::AtomicUsize;
     pub const WRITE_TOKEN: GameFunction<2> = GameFunction::at(0x1708870);
+    pub const READ_TOKEN: GameFunction<1> = GameFunction::at(0x170ada0);
+    pub static READ_TOKEN_FN: Function<unsafe extern "C" fn(usize)> = Function::new();
     pub const WRITE_CLOSE: GameFunction<1> = GameFunction::at(0x17087e0);
     pub static WRITE_CLOSE_ADDR: AtomicUsize = AtomicUsize::new(0);
     pub const SKIP_BLOCK: usize = 0x170a4e0;
@@ -268,6 +270,9 @@ pub fn points() -> Vec<Point> {
     all.extend([
         Point::keep(army_rva::FIND_ID, "44 8b 09 41 81 f9 68 12 00 00 76 5c 4c 8b 05 15", "object lookup by ID"),
         Point::keep(army_rva::MORALE, "48 89 5c 24 18 55 56 57 48 83 ec 20 48 8b 41 38 33 db 48 2b 41 30", "unit morale").uses(&[Unit::REGIMENTS]),
+        Point::keep(saves_rva::READ_TOKEN, "48 89 5c 24 10 57 48 81 ec 30 02 00 00 48 8b 59 28 48 8b f9", "read a token")
+            .uses(&[saves_rva::READER_TOKENIZER])
+            .recorded(saves_rva::READ_TOKEN_FN.slot()),
         Point::keep(saves_rva::WRITE_TOKEN, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9", "save writer writes a token"),
         Point::keep(saves_rva::WRITE_CLOSE, "40 53 48 81 ec 30 02 00 00 ff 49 08 48 8b d9", "save writer closes a block")
             .uses(&[saves_rva::WRITER_DEPTH])

@@ -15,3 +15,5 @@
  qa_repairs.5.t:0 "QA War Overview Setup"
  qa_repairs.5.d:0 "Starts a war with Burgundy, adds war exhaustion to Nevers, and spawns two skirmishes."
  qa_repairs.5.a:0 "OK"
+ qa_repairs.6.t:0 "QA Scripted Arguments"
+ qa_repairs.6.d:0 "Check long quoted arguments in a trigger and an effect."

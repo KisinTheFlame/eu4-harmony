@@ -1,0 +1,7 @@
+qa_check_script = {
+    $BODY$
+}
+
+qa_forward_check = {
+    qa_check_script = { BODY = "$INPUT$" }
+}
