@@ -156,7 +156,42 @@ fn generic(f: &lua::Function) -> bool {
 }
 
 fn handlers(out: &mut String) {
+    out.push_str(
+        "---@class eu4.EffectTarget
+---@field country? string
+---@field province? integer
+
+---@class eu4.EffectScope: eu4.EffectTarget
+---@field root? eu4.EffectTarget
+---@field from? eu4.EffectTarget
+---@field prev? eu4.EffectTarget
+---@field targets? table<string, eu4.EffectTarget>
+
+---@alias eu4.EffectType 'integer'|'number'|'boolean'|'string'|'country'|'province'|'date'
+---@class eu4.EffectTooltip
+---@field key string A key from the mod's Harmony localisation.
+---@field values table<string,string> Placeholder names without dollar signs mapped to argument paths, such as reward.amount or places.1. Use value for a scalar.
+
+---@class eu4.EffectParameter
+---@field type eu4.EffectType|'enum'|'list'|'block'
+---@field min? number Inclusive numeric lower bound.
+---@field max? number Inclusive numeric upper bound.
+---@field values? string[] Case-sensitive enum choices.
+---@field optional? boolean Named fields only.
+---@field default? number|boolean|string Omitted named scalars only.
+---@field fields? table Named block fields.
+---@field items? eu4.EffectType|table List element declaration.
+
+---@class eu4.Effect
+---@field scope? 'country'|'province' Required current scope. Acting countries must be ordinary and own land.
+---@field tooltip? string|eu4.EffectTooltip A static key or a key with declarative argument bindings.
+---@field args eu4.EffectType|eu4.EffectParameter|table Named fields or a single element type for a list. Append ? to an optional scalar field's type.
+---@field run fun(game: eu4.Game, value: number|string|boolean|table, scope: eu4.EffectScope) Starts at a safe frame with the captured scope.
+
+",
+    );
     let _ = writeln!(out, "--- The table main.lua returns: a handler for each signal the mod hears.\n---@class eu4.Handlers");
+    out.push_str("---@field effects? table<string, eu4.Effect|fun(game: eu4.Game, value: number|string, scope: eu4.EffectScope)>\n");
     for h in lua::handlers() {
         let args: Vec<String> = std::iter::once("game: eu4.Game".to_string()).chain(h.args.iter().map(handler_arg)).collect();
         let returns = h.returns.as_ref().map_or(String::new(), |r| format!(": {}", arg_type(r)));

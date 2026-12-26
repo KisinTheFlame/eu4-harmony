@@ -89,6 +89,37 @@ signals, as the game raises them, through the dispatch the game uses:
                        the handler gets them (a date { year, month, day }),
                        held to the signal's shape:
                        mod:raise("war_declared", { war = "x", attacker = "CAS", defender = "GRA" })
+  mod:effect("my_effect", 10, { country = "FRA" })
+                       queues a registered effect in a session for mod:frame().
+                       Pass a scalar or a Lua table matching the declaration
+                       in main.lua (eu4-harmony wiki lua).
+                       The game reads these types in country and province
+                       events, country decisions, mission rewards, on actions
+                       and scripted effects. Pass the scopes the game would
+                       supply where the statement runs.
+  mod:effect_script([[
+    my_reward = { target = FROM amount = 2.5 notify = yes places = { 1 2 } }
+  ]], { country = "FRA", from = { country = "ENG" } })
+                       queues one or more registered effects in script order.
+                       A bad statement queues none. No vanilla effects run.
+                       Give country or province for THIS. Set root, from and
+                       prev to tables of the same form. For event_target:port
+                       supply targets = { port = { province = 183 } }.
+                       REB, NAT and PIR can describe a parent scope, never
+                       the acting country or a typed country argument.
+                       With mod:world, ordinary countries and provinces
+                       must exist both now and at delivery. Check mod:errors()
+                       for calls skipped after a target disappears.
+                       Each extension queues up to 4096 calls within a
+                       4 MiB argument budget. Overflow rejects the entire
+                       submission. A large batch may span several frames.
+                       Check completion with a signal from your handler
+                       or a log entry. Ending the session drops pending calls.
+                       Supply the required scope for a restricted effect.
+                       Try omitted defaults and invalid bounds with both
+                       effect and effect_script. Use the custom-effects
+                       scenario in a framework checkout for first-frame
+                       actions, cross-mod order and scripted parameters.
   mod:frame()          mod:button(name, { right, shift, ctrl })
   mod:army_ordered(army)   mod:army_defeated(army)   mod:map_lost()
   mod:poll()           takes up waiting tasks whose answer came; frame does it too
