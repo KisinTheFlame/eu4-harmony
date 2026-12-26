@@ -16,7 +16,7 @@ const EPOCH_YEAR: i32 = -5000;
 impl Date {
     pub fn from_ymd(year: i32, month: u32, day: u32) -> Option<Self> {
         let length = *MONTH_DAYS.get(month.checked_sub(1)? as usize)?;
-        if day == 0 || day as i32 > length {
+        if day == 0 || day > length as u32 {
             return None;
         }
         let before: i32 = MONTH_DAYS[..month as usize - 1].iter().sum();
@@ -137,7 +137,7 @@ mod tests {
             assert_eq!(Date::from_ymd(y, m, d), Some(Date(first.0 + day * 24)));
         }
         assert_eq!(Date(first.0 + 364 * 24).to_string(), "1450.12.31");
-        for bad in ["1444.2.29", "1444.13.1", "1444.0.1", "1444.1.0", "1444.11", "x.1.1", "-5001.1.1"] {
+        for bad in ["1444.2.29", "1444.13.1", "1444.0.1", "1444.1.0", "1444.1.4294967295", "1444.11", "x.1.1", "-5001.1.1"] {
             assert_eq!(Date::parse(bad), None, "{bad}");
         }
         assert_eq!(serde_json::to_value(start).unwrap(), json!("1444.11.11"));
