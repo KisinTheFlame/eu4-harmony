@@ -1,0 +1,50 @@
+namespace = qaeffects
+
+country_event = {
+    id = qaeffects.1
+    title = "qaeffects.t"
+    desc = "qaeffects.d"
+    picture = GREAT_BUILDING_eventPicture
+    option = { name = OK }
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        qa_digit = 1
+        qa_peer_step = yes
+        qa_digit = 3
+        183 = { save_event_target_as = qa_port }
+        qa_forward = { AMOUNT = 37 }
+        qa_forward = { AMOUNT = 11 DISABLE = yes }
+        qa_bad_call = { INPUT = invalid }
+        qa_country = REB
+        qa_country = NAT
+        qa_country = PIR
+        qa_country = ROM
+        qa_country = FRA
+        qa_country = event_target:qa_absent
+        qa_digit = 4
+    }
+}
+country_event = {
+    id = qaeffects.2
+    title = "qaeffects.t"
+    desc = "qaeffects.d"
+    picture = GREAT_BUILDING_eventPicture
+    option = { name = OK }
+    hidden = yes
+    is_triggered_only = yes
+    immediate = { qa_digit = 5 }
+}
+country_event = {
+    id = qaeffects.3
+    title = "qaeffects.t"
+    desc = "qaeffects.d"
+    picture = GREAT_BUILDING_eventPicture
+    option = { name = OK }
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        qa_4096 = yes
+        qa_tick = 2
+    }
+}

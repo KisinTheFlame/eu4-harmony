@@ -1,0 +1,18 @@
+qa_flags_16 = {
+    set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag
+    set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag
+    set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag
+    set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag set_country_flag = qa_ordinary_flag
+}
+qa_flags_256 = {
+    qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes
+    qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes
+    qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes
+    qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes qa_flags_16 = yes
+}
+qa_flags_4096 = {
+    qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes
+    qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes
+    qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes
+    qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes qa_flags_256 = yes
+}

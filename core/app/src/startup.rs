@@ -166,14 +166,16 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let mut plan = Plan::default();
     let every: Vec<_> = mods.iter().collect();
     let (loc_notes, loc_append) = loc::install(language, &every);
-    if let Some((path, text)) = loc_append {
+    let loc_path = loc_append.map(|(path, text)| {
         plan.add(&path, eu4_harmony_core_native::splice::Addition::Append(text));
-    }
+        path
+    });
     for note in &loc_notes {
         log!("localisation: {note}");
     }
     let data_dir = user_dir.join("eu4-harmony").join("data");
     let outcomes = lua::load(&mods, &logs, &data_dir);
+    super::effects::plan(&mut plan, &mods, loc_path.as_deref());
     let included = |i: usize| outcomes[i].included;
     let (ui_notes, frames) = eu4_harmony_core_interface::plan_ui(&mods, included, &mut plan);
     for note in &ui_notes {

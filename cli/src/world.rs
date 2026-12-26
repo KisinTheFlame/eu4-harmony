@@ -227,6 +227,16 @@ impl World {
         calendar.today.map(crate::fake::lua_form).unwrap_or_else(|| self.date())
     }
 
+    pub fn check_effect_target(&self, target: eu4_harmony_lua::dispatch::Target) -> Result<(), Error> {
+        if let Some(tag) = target.country {
+            self.actor_for(Some(tag))?;
+        }
+        if let Some(id) = target.province {
+            self.province(id.get())?;
+        }
+        Ok(())
+    }
+
     fn province(&self, id: u32) -> Result<&Place, Error> {
         self.provinces.iter().find(|p| p.id == id).ok_or_else(|| province_checks::not_found(id))
     }

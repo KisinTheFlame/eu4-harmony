@@ -110,6 +110,12 @@ impl Host for TestHost {
     fn session(&self) -> u64 {
         1
     }
+    fn effect_session(&self) -> Option<u64> {
+        Some(self.session())
+    }
+    fn check_effect_targets(&self, _: &dispatch::EffectScope, _: &[dispatch::Target]) -> Result<(), String> {
+        Ok(())
+    }
     fn first_error(&self, extension: &Extension, from: &str, _: &str) {
         self.told.lock().unwrap().push(format!("{}: {from}", extension.id()));
     }
@@ -161,6 +167,214 @@ fn errors(e: &Extension) -> Vec<String> {
     let mut keys: Vec<String> = e.state().errors.keys().cloned().collect();
     keys.sort();
     keys
+}
+
+#[test]
+fn typed_effects_reject_invalid_declarations_and_values() {
+    for (i, bad) in [
+        "{ args = 'integer' }",
+        "{ args = 'unknown', run = function() end }",
+        "{ args = { x = 'date??' }, run = function() end }",
+        "{ args = { 'country', 'number' }, run = function() end }",
+        "{ args = cycle, run = function() end }",
+        "{ args = 'number', extra = true, run = function() end }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let code = format!("local cycle = {{}} cycle.inner = cycle return {{ effects = {{ broken = {bad} }} }}");
+        let opened = load_one(&format!("bad-args-{i}"), &code, &[]);
+        assert!(opened.err().unwrap().contains("effects"));
+    }
+    let ext = load_one(
+        "effect-values",
+        r#"
+        return { effects = {
+            gift = { args = { where = "province", value = "number", start = "date" }, run = function() end },
+            group = { args = { "country" }, run = function(_, tags) result = table.concat(tags, ",") end },
+        } }
+    "#,
+        &[],
+    )
+    .unwrap();
+    let parse = |text| ext.queue_effect_script(text, dispatch::EffectScope::default());
+    for (script, key) in [
+        ("gift = { where = 0 value = 1 start = 1444.1.1 }", "gift.where"),
+        ("gift = { where = 1 value = NaN start = 1444.1.1 }", "gift.value"),
+        ("gift = { where = 1 value = 1 start = 1444.2.29 }", "gift.start"),
+        ("group = { FRA PREV }", "group[2]"),
+    ] {
+        let error = parse(script).err().unwrap();
+        assert!(error.contains(key), "{error}");
+    }
+    parse("group = { FRA ENG d01 }").unwrap();
+    dispatch::frame(std::slice::from_ref(&ext), &[], &mut TestFeed::default());
+    assert_eq!(ext.lua.globals().get::<String>("result").unwrap(), "FRA,ENG,D01");
+}
+
+#[test]
+fn effect_templates_only_resolve_typed_references_at_delivery() {
+    let e = load_one(
+        "effect-template",
+        r#"
+        return { effects = {
+            award = {
+                args = { rows = { { place = "province", who = "country" } }, memo = "string", flag = "boolean?" },
+                run = function(_, v, s)
+                    result = v.rows[1].who .. ":" .. v.rows[1].place .. ":" .. v.rows[2].who .. ":" .. v.memo
+                end,
+            },
+        } }
+    "#,
+        &[],
+    )
+    .unwrap();
+    let schema = e.effect_schemas().next().unwrap();
+    let template = schema
+        .parse(
+            r#"award = {
+        rows = { place = event_target:port who = FROM }
+        rows = { place = event_target:port who = PREV }
+        memo = "event_target:literal"
+    }"#,
+        )
+        .unwrap();
+    assert_eq!(template.event_targets(), ["port"]);
+    assert!(e.run_template(&template, Default::default()).unwrap_err().contains("rows[1]"));
+    for (country, place) in [("ENG", 183), ("CAS", 2)] {
+        let scope = serde_json::from_value(serde_json::json!({
+            "from":{"country":country},"prev":{"country":"FRA"},"targets":{"port":{"province":place}}
+        }))
+        .unwrap();
+        e.run_template(&template, scope).unwrap();
+        assert_eq!(e.lua.globals().get::<String>("result").unwrap(), format!("{country}:{place}:FRA:event_target:literal"));
+    }
+    for bad in [
+        r#"award = { rows = { place = "event_target:x }" who = ENG } memo = a }"#,
+        "award = { rows = { } memo = a flag = maybe }",
+        "award = { rows = { } memo = a } award = { rows = { } memo = b }",
+        "award = { rows = { place = 0 who = ENG } memo = a }",
+        "award = { rows = { place = 42 who = ENG } }",
+    ] {
+        assert!(schema.parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn effects_share_permissions_and_defer_calls_raised_during_dispatch() {
+    let (e, host) = load_with(
+        "effect-dispatch",
+        r#"
+        return { effects = {
+            denied = function() files.read("private") end,
+            follow = function() enqueue() end,
+            note = function(_, v) log(v) end,
+        } }
+    "#,
+        &[],
+    )
+    .unwrap();
+    let weak = Arc::downgrade(&e);
+    let enqueue = e
+        .lua
+        .create_function(move |_, ()| weak.upgrade().unwrap().queue_effect_script("note = next", Default::default()).map_err(mlua::Error::runtime))
+        .unwrap();
+    e.lua.globals().set("enqueue", enqueue).unwrap();
+    e.queue_effect_script("denied = yes follow = yes note = first", Default::default()).unwrap();
+    let frame = |heard: &[dispatch::Heard]| dispatch::frame(std::slice::from_ref(&e), heard, &mut TestFeed::default());
+    frame(&[]);
+    assert!(errors(&e)[0].contains("does not declare the files permission"));
+    assert_eq!(host.log.lock().unwrap().last().unwrap(), "first");
+    frame(&[]);
+    assert_eq!(host.log.lock().unwrap().last().unwrap(), "next");
+    e.queue_effect_script("note = stale", Default::default()).unwrap();
+    let ended = dispatch::Heard::new(eu4_harmony_remote::signals::Kind::SessionEnded, serde_json::json!({"reason":"load"})).unwrap();
+    frame(&[ended]);
+    assert_eq!(host.log.lock().unwrap().last().unwrap(), "next");
+}
+
+#[test]
+fn effect_capacity_rejects_whole_batches_and_resets_after_delivery_or_stop() {
+    let (e, host) = load_with(
+        "effect-queue",
+        r#"
+        count = 0
+        return { effects = {
+            add = function(_, n) count = count + n end,
+            text = { args = "string", run = function() end },
+        } }
+    "#,
+        &[],
+    )
+    .unwrap();
+    let queue = |s: &str| e.queue_effect_script(s, Default::default());
+    let frame = || dispatch::frame(std::slice::from_ref(&e), &[], &mut TestFeed::default());
+    queue(&"add = 1 ".repeat(4095)).unwrap();
+    assert!(queue("add = 7 add = 8").unwrap_err().contains("4096"));
+    e.queue_effect("add".into(), 2.into(), Default::default()).unwrap();
+    assert!(queue("add = 1").is_err());
+    for _ in 0..4096 {
+        frame();
+        if e.queued_effects() == 0 {
+            break;
+        }
+    }
+    assert_eq!(e.lua.globals().get::<i64>("count").unwrap(), 4097);
+    assert_eq!(host.log.lock().unwrap().iter().filter(|s| s.contains("high effect count")).count(), 1);
+
+    let large = || e.queue_effect("text".into(), "a".repeat(2 * 1024 * 1024).into(), Default::default());
+    large().unwrap();
+    assert!(large().unwrap_err().contains("argument budget"));
+    e.session_over();
+    large().unwrap();
+    queue("add = 10").unwrap();
+    e.stop("test");
+    assert_eq!(e.queued_effects(), 0);
+    assert!(queue("add = 1").unwrap_err().contains("stopped"));
+    frame();
+    assert_eq!(e.lua.globals().get::<i64>("count").unwrap(), 4097);
+}
+
+#[test]
+fn effect_declarations_bound_the_total_expansion_of_shared_tables() {
+    let opened = load_one(
+        "effect-declaration-budget",
+        r#"
+        local shared, effects = {}, {}
+        for i = 1, 256 do shared["v" .. i] = "integer" end
+        for i = 1, 64 do effects["e" .. i] = { args = shared, run = function() end } end
+        return { effects = effects }
+    "#,
+        &[],
+    );
+    assert!(opened.err().unwrap().contains("effect declaration"));
+}
+
+#[test]
+fn effect_declarations_are_frozen_and_errors_are_isolated() {
+    for (i, bad) in ["false", "{ [1] = function() end }", "{ ['bad key'] = function() end }", "{ broken = true }"].iter().enumerate() {
+        let opened = load_one(&format!("bad-effect-{i}"), &format!("return {{ effects = {bad} }}"), &[]);
+        assert!(opened.err().unwrap().contains("effects"));
+    }
+    let e = load_one(
+        "effects",
+        r#"
+        local effects = {
+            broken = function() error("bad effect") end,
+            add = function(game, n) result = n + 1 end,
+        }
+        return { effects = effects, change = function() effects.add = nil end }
+    "#,
+        &[],
+    )
+    .unwrap();
+    e.handle("change", &[]);
+    e.queue_effect_script("broken = yes add = 10", dispatch::EffectScope::default()).unwrap();
+    dispatch::frame(std::slice::from_ref(&e), &[], &mut TestFeed::default());
+    let errors = errors(&e);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("effects.broken:") && errors[0].contains("bad effect"));
+    assert_eq!(e.lua.globals().get::<i64>("result").unwrap(), 11);
 }
 
 #[test]
@@ -1871,4 +2085,118 @@ fn game_as_scopes_supported_country_capabilities_and_validates_tags() {
             ("army.list".to_string(), fra),
         ]
     );
+}
+
+#[test]
+fn effect_defaults_constraints_and_tooltip_use_the_same_values() {
+    let (e, _) = load_texts(
+        "effect-rules",
+        r#"
+        return { effects = { reward = {
+            scope = "country",
+            args = {
+                amount = { type="number", min=0, max=25.5, default=10 },
+                kind = { type="enum", values={"gold","silver"}, default="gold" },
+                notify = { type="boolean", default=false },
+                who = { type="country", default="event_target:ally" },
+                details = { type="block", optional=true, fields={ rank={type="integer",min=1,default=1} } },
+                ports = { type="list", optional=true, items="province" }
+            },
+            tooltip={ key="REWARD", values={ A="amount", K="kind", B="notify", T="who", R="details.rank", P="ports.1" } },
+            run = function(_,v)
+                result = table.concat({v.amount, v.kind, tostring(v.notify), v.who, v.details and v.details.rank or "-", v.ports and v.ports[1] or "-"},":")
+            end,
+        } } }
+    "#,
+        &[("REWARD", "reward")],
+    )
+    .unwrap();
+    let schema = e.effect_schemas().next().unwrap();
+    let scope = || serde_json::from_value(serde_json::json!({"country":"FRA","targets":{"ally":{"country":"ENG"}}})).unwrap();
+    let a = "reward = { }";
+    let b = "reward = { amount = 25.5 kind = silver notify = yes ports = { 183 } details = { } }";
+    let template = "$A$:$K$:$B$:$T$:$R$:$P$";
+    assert_eq!(schema.render_tooltip(a, template).unwrap(), "10:gold:no:[ally.GetName]::");
+    assert_eq!(schema.render_tooltip(b, template).unwrap(), "25.5:silver:yes:[ally.GetName]:1:[183.GetName]");
+    let parsed = schema.parse(a).unwrap();
+    assert_eq!(parsed.event_targets(), ["ally"]);
+    e.run_template(&parsed, scope()).unwrap();
+    assert_eq!(e.lua.globals().get::<String>("result").unwrap(), "10:gold:false:ENG:-:-");
+    e.queue_effect_script(b, scope()).unwrap();
+    dispatch::frame(std::slice::from_ref(&e), &[], &mut TestFeed::default());
+    assert_eq!(e.lua.globals().get::<String>("result").unwrap(), "25.5:silver:true:ENG:1:183");
+    for field in ["amount = -1", "amount = 26", "kind = iron", "details = { rank = 0 }"] {
+        let bad = format!("reward = {{ {field} }}");
+        let why = schema.parse(&bad).err().unwrap();
+        assert!(why.contains("reward."), "{why}");
+        assert!(e.queue_effect_script(&bad, scope()).unwrap_err().contains(&why));
+    }
+    let mut province = scope();
+    province.province = std::num::NonZeroU32::new(183);
+    assert!(e.run_template(&parsed, province).unwrap_err().contains("expected country scope, got province"));
+    assert!(e.queue_effect("reward".into(), serde_json::json!({"amount":50}), scope()).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn effect_bad_constraints_and_scopes_fail_at_load() {
+    for (i, field) in [
+        "{ type='integer',min=3,max=2 }",
+        "{ type='number',min=0,default=-1 }",
+        "{ type='integer',max=1.5 }",
+        "{ type='enum',values={} }",
+        "{ type='enum',values={'a','a'} }",
+        "{ type='enum',values={'a'},default='b' }",
+        "{ type='string',min=0 }",
+        "{ type='block',fields={},default={} }",
+        "{ type='list',items='integer',optional=1 }",
+        "{ type='country',default='event_target:!' }",
+        "{ type='integer',min=1,typo=true }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let main = format!("return {{effects={{reward={{args={{n={field}}},run=function() end}}}}}}");
+        assert!(load_one(&format!("bad-rules-{i}"), &main, &[]).is_err(), "{field}");
+    }
+    assert!(load_one("bad-scope", "return { effects={ gift={ scope='bad',args='number',run=function() end } } }", &[]).is_err());
+}
+
+#[test]
+fn effect_reference_limits_and_deferred_order() {
+    let e = load_one(
+        "effect-deferral",
+        r#"
+        result = ""
+        return {effects={
+            mark={ scope="province", args="string",run=function(_,v) result=result .. v end },
+            targets={args={"country"},run=function() end}
+        }}
+    "#,
+        &[],
+    )
+    .unwrap();
+    let mut scope = dispatch::EffectScope::default();
+    let mut refs = Vec::new();
+    for i in 0..33 {
+        let key = format!("a{i}");
+        scope.targets.insert(key.clone(), dispatch::Target { country: Some(eu4_harmony_remote::CountryTag(*b"FRA")), province: None });
+        refs.push(format!("event_target:{key}"));
+    }
+    let source = format!("targets = {{ {} }}", refs.join(" "));
+    let schema = e.effect_schemas().find(|s| s.name() == "targets").unwrap();
+    assert!(schema.parse(&source).err().unwrap().contains("32"));
+    assert!(e.queue_effect_script(&source, scope).unwrap_err().contains("32"));
+    assert!(e.queue_effect("targets".into(), serde_json::json!(["event_target:@"]), Default::default()).unwrap_err().contains("invalid event target"));
+    let province = || dispatch::EffectScope { province: std::num::NonZeroU32::new(183), ..Default::default() };
+    assert!(e.queue_effect_script("mark = x", Default::default()).unwrap_err().contains("province scope"));
+    e.queue_effect_script("mark = a mark = b mark = c", province()).unwrap();
+    e.run_effects(3, std::time::Instant::now());
+    assert_eq!(e.queued_effects(), 2);
+    e.queue_effect_script("mark = d", province()).unwrap();
+    e.run_effects(3, std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!(e.lua.globals().get::<String>("result").unwrap(), "abcd");
+    e.queue_effect_script("mark = e mark = f", province()).unwrap();
+    e.run_effects(2, std::time::Instant::now());
+    e.session_over();
+    assert_eq!(e.queued_effects(), 0);
 }

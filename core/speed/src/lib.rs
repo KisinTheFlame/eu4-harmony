@@ -55,6 +55,7 @@ mod triggered_modifiers;
 mod war_declare_batch;
 
 pub use loading::font_parse::{InstallHighGlyphs, VerifyHighGlyphs};
+pub use loading::parameters::preview_parameters;
 
 /// Callbacks wired once by `core/app` so `core/speed` stays decoupled from
 /// `core/text`.

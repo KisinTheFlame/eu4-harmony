@@ -5,7 +5,7 @@
 //! 1. has its waiting tasks taken up whose answer came;
 //! 2. hears what happened, in the order it happened ([`Heard`]), a session's
 //!    start with the save data it began from;
-//! 3. hears that its map coloring was taken over (`on_map_lost`);
+//! 3. runs its script effects and hears that its map coloring was taken over (`on_map_lost`);
 //! 4. hears its buttons clicked (`on_button`);
 //! 5. hears its windows opened and closed (`on_window`);
 //! 6. has its `on_frame` called.
@@ -76,6 +76,9 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 
+pub use crate::effects::{effect_input, EffectSchema, EffectScope, EffectScopeKind, EffectTemplate, Target, BUDGET, MAX_CALLS, WARN_CALLS};
+pub const EFFECT_TIME: std::time::Duration = std::time::Duration::from_millis(4);
+
 /// A click on one of an extension's buttons.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Click {
@@ -131,11 +134,33 @@ pub trait Feed {
 /// Dispatches one of the game's safe frames to `extensions`, in the order
 /// the module says.
 pub fn frame(extensions: &[Arc<Extension>], heard: &[Heard], feed: &mut dyn Feed) {
+    // Snapshot every queue before polling any Lua. Calls raised during this
+    // frame, including by another extension, wait for the following frame.
+    let effects: Vec<_> = extensions.iter().map(|e| (e, e.queued_effects())).filter(|&(_, n)| n != 0).collect();
+    frame_with_effects(extensions, heard, feed, || {
+        if effects.is_empty() {
+            return;
+        }
+        let end = std::time::Instant::now() + EFFECT_TIME;
+        let active = effects.len();
+        for (index, (e, count)) in effects.into_iter().enumerate() {
+            let now = std::time::Instant::now();
+            e.run_effects(count, now + end.saturating_duration_since(now) / (active - index) as u32);
+        }
+    });
+}
+
+/// Run the host's frozen batch after session setup, before UI and frame
+/// callbacks. A session boundary invalidates the entire snapshot.
+pub fn frame_with_effects(extensions: &[Arc<Extension>], heard: &[Heard], feed: &mut dyn Feed, deliver: impl FnOnce()) {
     for e in extensions {
         e.poll();
     }
-    for heard in heard {
-        hear(extensions, heard, feed);
+    for signal in heard {
+        hear(extensions, signal, feed);
+    }
+    if !heard.iter().any(|signal| signal.kind == Kind::SessionEnded) {
+        deliver();
     }
     for lost in feed.map_lost() {
         map_lost(extensions, lost);

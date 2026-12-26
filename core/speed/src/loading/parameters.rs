@@ -85,6 +85,58 @@ fn substitute(text: &[u8], parameters: &[Parameter], arguments: &[(&[u8], &[u8])
     true
 }
 
+// The game selects [[ARG] ... ] and [[!ARG] ... ] by presence before
+// finding the placeholders in the resulting text. Blocks do not nest.
+fn preview_blocks<'a>(source: &'a str, args: &[(&str, &str)]) -> Option<std::borrow::Cow<'a, str>> {
+    if !source.contains('[') {
+        return Some(source.into());
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some((before, block)) = rest.split_once('[') {
+        let (condition, tail) = block.strip_prefix('[')?.split_once(']')?;
+        let (body, after) = tail.split_once(']')?;
+        let name = condition.strip_prefix('!').unwrap_or(condition);
+        if name.is_empty() || name.contains('[') || body.contains('[') {
+            return None;
+        }
+        out.push_str(before);
+        if args.iter().any(|(key, _)| *key == name) != condition.starts_with('!') {
+            out.push_str(body);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out.into())
+}
+
+/// Prepare a localisation preview for a known use before the game reads
+/// effects. Use the same case-sensitive, first-argument substitution as
+/// the loading pass.
+pub fn preview_parameters(source: &str, args: &[(&str, &str)]) -> Option<String> {
+    if source.len() > 256 * 1024 || args.len() > 128 {
+        return None;
+    }
+    let source = preview_blocks(source, args)?;
+    let arguments: Vec<_> = args.iter().map(|(name, text)| (name.as_bytes(), text.as_bytes())).collect();
+    let text = source.as_bytes();
+    let mut params = Vec::new();
+    let mut from = 0;
+    let mut size = text.len();
+    while let Some(start) = source[from..].find('$').map(|i| from + i) {
+        let end = start + 1 + source[start + 1..].find('$')?;
+        let name = &text[start + 1..end];
+        size = size.checked_add(value(&arguments, name).len())?;
+        if size > 256 * 1024 || params.len() >= 128 {
+            return None;
+        }
+        from = end + 1;
+        params.push(Parameter { name, start: start as i32, end: from as i32 });
+    }
+    let mut out = Vec::new();
+    substitute(text, &params, &arguments, &mut out).then(|| String::from_utf8(out).ok())?
+}
+
 thread_local! {
     /// The text being made, kept between uses for its room.
     static MADE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };

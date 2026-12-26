@@ -1607,6 +1607,7 @@
 "0x42f92e" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x435c10" = { kind = "code", notes = ["game/ai/work-scheduling.md"] }
 "0x438650" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x43eaf0" = { kind = "function", name = "empty effect tooltip", notes = ["game/scripts/runtime.md"] }
 "0x43ebd0" = { kind = "leaf", name = "effect node GetType", notes = ["game/program/loading.md"] }
 "0x43f280" = { kind = "leaf", name = "idea group's token", notes = ["game/countries/countries.md"] }
 "0x442fe0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
@@ -1927,18 +1928,26 @@
 "0x5dc560" = { kind = "function", name = "make state command check", notes = ["game/provinces/province-view.md"] }
 "0x5dc760" = { kind = "function", name = "abandon state command check", notes = ["game/provinces/province-view.md"] }
 "0x5ddc30" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0x5ddce0" = { kind = "function", name = "read string effect value", notes = ["game/scripts/runtime.md"] }
+"0x5de3b0" = { kind = "function", name = "string effect deleting destructor", notes = ["game/scripts/runtime.md"] }
 "0x5de720" = { kind = "function", notes = ["game/program/loading.md"] }
-"0x5de8d0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x5de770" = { kind = "function", name = "base effect constructor", notes = ["game/scripts/runtime.md"] }
+"0x5de8d0" = { kind = "function", name = "base effect destructor", notes = ["game/program/loading.md", "game/scripts/runtime.md"] }
 "0x5dea80" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5debe0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
-"0x5dec50" = { kind = "function", notes = ["game/program/loading.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
+"0x5dec50" = { kind = "function", name = "parse an effect by token or name", notes = ["game/program/loading.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x5e2a05" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x5e4b04" = { kind = "code", name = "effect name lookup", notes = ["game/scripts/runtime.md"] }
+"0x5e4b6e" = { kind = "code", name = "append and read a scalar effect", notes = ["game/scripts/runtime.md"] }
+"0x5e4ecd" = { kind = "code", name = "unknown effect diagnostic", notes = ["game/scripts/runtime.md"] }
+"0x5e4efb" = { kind = "code", name = "release key and set effect token", notes = ["game/scripts/runtime.md"] }
 "0x5e4f34" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x5e5250" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x5e540c" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x5e546c" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x5e5a98" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x5e5ae8" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x5e7690" = { kind = "function", name = "string effect constructor", notes = ["game/scripts/runtime.md"] }
 "0x5e8640" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x5e8680" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x5e86c0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
@@ -1956,12 +1965,21 @@
 "0x5eae90" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x5ecc00" = { kind = "function", name = "CIfEffect constructor", notes = ["game/program/loading.md"] }
 "0x5ed370" = { kind = "function", name = "CIfEffect deleting destructor", notes = ["game/program/loading.md"] }
+"0x5ed3e0" = { kind = "function", name = "read effect scope reference", notes = ["game/scripts/scripts.md"] }
+"0x5ed800" = { kind = "function", name = "execute child effects", notes = ["game/scripts/runtime.md"] }
 "0x5ed880" = { kind = "function", notes = ["game/scripts/scripts.md"] }
-"0x5edad0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
+"0x5edad0" = { kind = "function", name = "resolve effect province reference", notes = ["game/scripts/scripts.md"] }
+"0x5edaea" = { kind = "code", name = "read ROOT province", notes = ["game/scripts/scripts.md"] }
+"0x5edb06" = { kind = "code", name = "read PREV province", notes = ["game/scripts/scripts.md"] }
+"0x5edb3a" = { kind = "code", name = "read FROM province", notes = ["game/scripts/scripts.md"] }
+"0x5ef140" = { kind = "leaf", name = "set effect token", notes = ["game/scripts/runtime.md"] }
 "0x5f0000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0x5ff320" = { kind = "function", name = "effect implementation that creates a reformation center", notes = ["game/provinces/reformation-centers.md"] }
+"0x611410" = { kind = "function", name = "read country flag effect value", notes = ["game/scripts/scripts.md"] }
+"0x6114fa" = { kind = "code", name = "copy dynamic country flag prefix", notes = ["game/scripts/scripts.md"] }
 "0x611680" = { kind = "function", notes = ["game/scripts/scripts.md"] }
-"0x611870" = { kind = "function", notes = ["game/scripts/scripts.md"] }
+"0x611870" = { kind = "function", name = "execute set country flag", notes = ["game/scripts/scripts.md"] }
+"0x611891" = { kind = "code", name = "select country flag effect scope tag", notes = ["game/scripts/scripts.md"] }
 "0x611bd7" = { kind = "code", name = "a country's flags", notes = ["game/scripts/scripts.md"] }
 "0x611c12" = { kind = "code", notes = ["game/scripts/scripts.md"] }
 "0x611ca0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
@@ -4522,11 +4540,15 @@
 "0xdae5a0" = { kind = "function", name = "remove a reformation center by array index", notes = ["game/provinces/reformation-centers.md"] }
 "0xdb03f0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0xdb04d0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
-"0xdb0860" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0860" = { kind = "function", name = "expand parameterized script for one use", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb08c0" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb0990" = { kind = "function", notes = ["game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
 "0xdb0d60" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
-"0xdb0e90" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0e90" = { kind = "function", name = "find scripted conditional blocks", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb0f6c" = { kind = "code", name = "test for negated scripted argument", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb1093" = { kind = "code", name = "missing conditional block terminator", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb111a" = { kind = "code", name = "advance past conditional block", notes = ["game/scripts/parameterized-script.md"] }
+"0xdb11bd" = { kind = "code", name = "find next scripted conditional block", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb1240" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb1410" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdb15f7" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
@@ -4555,12 +4577,16 @@
 "0xdd4090" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd40dc" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd4330" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
-"0xdd47b0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
-"0xdd4803" = { kind = "code", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd47b0" = { kind = "function", name = "compile one scripted effect use", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd47fb" = { kind = "code", name = "scripted effect output string argument", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd4803" = { kind = "code", name = "expand scripted effect arguments", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd4808" = { kind = "code", name = "read expanded effect length", notes = ["game/scripts/parameterized-script.md"] }
+"0xdd4829" = { kind = "code", name = "make expanded effect memory stream", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd4939" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0xdd49ac" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0xdd49c7" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0xdd49e2" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
+"0xdd4a8d" = { kind = "code", name = "read expanded effect statements", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd6bd0" = { kind = "function", name = "CIfEffect append else_if/else branch", notes = ["game/program/loading.md"] }
 "0xde12f4" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xde5000" = { kind = "code", notes = ["game/program/architecture.md"] }
@@ -7052,7 +7078,9 @@
 "0x170d0ee" = { kind = "code", notes = ["game/interface/gui-loading.md"] }
 "0x170d15e" = { kind = "code", notes = ["game/interface/gui-loading.md"] }
 "0x170d1d0" = { kind = "function", name = "make a tokenizer", notes = ["game/program/saves.md"] }
-"0x170d250" = { kind = "function", name = "save writer makes its texts", notes = ["game/program/architecture.md", "game/program/loading.md", "game/program/saves.md", "game/provinces/provinces.md", "game/scripts/parameterized-script.md"] }
+"0x170d250" = { kind = "function", name = "save writer makes its texts", notes = ["game/program/architecture.md", "game/program/loading.md", "game/program/saves.md", "game/provinces/provinces.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
+"0x170d2a3" = { kind = "code", name = "fixed script keyword bounds", notes = ["game/scripts/runtime.md"] }
+"0x170d2d9" = { kind = "code", name = "fixed script keyword stride", notes = ["game/scripts/runtime.md"] }
 "0x170d410" = { kind = "function", notes = ["game/program/load-preparation.md", "game/program/loading.md", "game/program/saves.md"] }
 "0x170d910" = { kind = "function", notes = ["game/program/saves.md", "game/program/startup.md"] }
 "0x170da50" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -7102,7 +7130,7 @@
 "0x1714d77" = { kind = "code", notes = ["game/program/user-folder.md"] }
 "0x1714d83" = { kind = "code", notes = ["game/program/user-folder.md"] }
 "0x1715bb0" = { kind = "function", name = "file move", notes = ["game/program/saves.md"] }
-"0x1716dd0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x1716dd0" = { kind = "function", notes = ["game/program/saves.md", "game/scripts/runtime.md"] }
 "0x17181d0" = { kind = "function", notes = ["game/program/user-folder.md"] }
 "0x1718300" = { kind = "function", name = "the game's open", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/text-input.md", "game/program/loading.md", "game/program/save-transfer-copy.md", "game/program/startup.md", "game/program/user-folder.md"] }
 "0x1718f80" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
@@ -7201,9 +7229,11 @@
 "0x19f637b" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x19f6690" = { kind = "function", notes = ["game/program/architecture.md"] }
 "0x19f66c0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
+"0x19f6d40" = { kind = "function", name = "PHYSFS_enumerateFiles", notes = ["game/scripts/runtime.md"] }
 "0x19f6e40" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x19f6ea0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x19f6ec0" = { kind = "leaf", notes = ["game/program/loading.md"] }
+"0x19f6f60" = { kind = "function", name = "PHYSFS_freeList", notes = ["game/scripts/runtime.md"] }
 "0x19f7270" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x19f7530" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x19f7cb0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
@@ -7534,6 +7564,8 @@
 "0x1c99758" = { kind = "data", notes = ["game/scripts/scripts.md"] }
 "0x1c997f8" = { kind = "data", notes = ["game/scripts/scripts.md"] }
 "0x1c99898" = { kind = "data", notes = ["game/scripts/scripts.md"] }
+"0x1c9c588" = { kind = "data", name = "string effect vtable", notes = ["game/scripts/runtime.md"] }
+"0x1c9e548" = { kind = "data", name = "base effect vtable", notes = ["game/scripts/runtime.md"] }
 "0x1c9f6c0" = { kind = "data", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x1ca1288" = { kind = "data", notes = ["game/scripts/triggers.md"] }
 "0x1caaab8" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
@@ -7951,7 +7983,8 @@
 "0x1fd5fa8" = { kind = "data", notes = ["game/scripts/scripts.md"] }
 "0x1fd70f0" = { kind = "data", notes = ["game/interface/camera.md"] }
 "0x1fd8428" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
-"0x1fd8660" = { kind = "data", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md", "game/military/units.md", "game/program/architecture.md", "game/program/province-records.md", "game/provinces/religion.md", "game/scripts/commands.md"] }
+"0x1fd8660" = { kind = "data", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md", "game/military/units.md", "game/program/architecture.md", "game/program/province-records.md", "game/provinces/religion.md", "game/scripts/commands.md", "game/scripts/runtime.md"] }
+"0x1fd8664" = { kind = "data", name = "first fixed script keyword name", notes = ["game/scripts/runtime.md"] }
 "0x1fe67dc" = { kind = "data", notes = ["game/interface/window-elements.md"] }
 "0x20744c0" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x20746c8" = { kind = "data", notes = ["game/provinces/provinces.md"] }
@@ -7962,6 +7995,7 @@
 "0x21337d0" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x216b590" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x218a328" = { kind = "data", name = "ironman script token", notes = ["game/countries/achievements.md"] }
+"0x2324620" = { kind = "data", name = "end of fixed script keyword records", notes = ["game/scripts/runtime.md"] }
 "0x2325220" = { kind = "data", notes = ["game/day/monthly-update.md", "game/day/random.md", "game/interface/frame-lifecycle.md", "game/program/architecture.md"] }
 "0x2326408" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
 "0x23266f8" = { kind = "data", notes = ["game/scripts/triggers.md"] }

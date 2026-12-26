@@ -56,7 +56,7 @@ pub(crate) enum Root {
 // A rebel faction has a distinct tag kind, but REB, NAT and PIR occupy
 // ordinary country slots. Use the indices of this world for both scopes.
 pub(super) fn ordinary(tag: Tag, special: &[i32; 3]) -> bool {
-    tag.normal() && !special.contains(&i32::from(tag.index()))
+    tag.ordinary(special)
 }
 
 #[derive(Debug, PartialEq)]

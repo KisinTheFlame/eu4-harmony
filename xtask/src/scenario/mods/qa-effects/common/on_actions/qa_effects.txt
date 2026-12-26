@@ -1,0 +1,10 @@
+on_new_game = {
+    FRA = {
+        set_variable = { which = qa_before value = 1 }
+        qa_begin = 1
+        set_variable = { which = qa_after value = 1 }
+    }
+}
+on_save_loaded = {
+    FRA = { qa_begin = 10 }
+}

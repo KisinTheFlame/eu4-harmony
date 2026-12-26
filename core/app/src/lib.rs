@@ -25,6 +25,7 @@ static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap
 
 #[cfg(test)]
 mod dag_test;
+mod effects;
 #[cfg(test)]
 mod points_audit_test;
 mod proxy;

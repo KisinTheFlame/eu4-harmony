@@ -210,6 +210,218 @@ the game or the system may make it fail returns nil, err; one called wrongly
 raises an error, which ends the handler's call, is logged, and the mod is
 called again with the next signal.
 
+Custom effects (experimental)
+
+  return { effects = {
+    my_effect = function(game, value, scope) log(scope.country, value) end,
+    my_reward = {
+      args = { target = \"country\", amount = \"number\", notify = \"boolean?\", places = { \"province\" } },
+      run = function(game, args, scope)
+        log(args.target, args.amount, args.notify, args.places[1])
+      end,
+    },
+  } }
+
+Use a lowercase ASCII letter first, then lowercase letters, digits or
+underscores, up to 127 characters. Use a prefix unique to your mod. A name
+already registered by another extension prevents the later extension from
+loading. Extension reload can replace functions. Changing effect names,
+argument types, scope requirements, constraints, defaults, tooltip keys
+or bindings takes a restart.
+
+To restrict an effect to the current scope, add scope = \"country\" or
+scope = \"province\" beside args. A province with an owner is a province
+scope. Omit scope to accept either. ROOT and FROM do not change this check.
+
+  give_reward = {
+    scope = \"country\",
+    args = {
+      amount = { type = \"number\", min = 0, max = 10000, default = 10 },
+      notify = { type = \"boolean\", default = true },
+      category = { type = \"enum\", values = { \"gold\", \"silver\" }, default = \"gold\" },
+      bonus = { type = \"block\", optional = true, fields = { rank = \"integer\" } },
+      ports = { type = \"list\", optional = true, items = \"province\" },
+    },
+    run = function(game, args, scope) log(scope.country, args.amount) end,
+  }
+
+Bounds on integer and number are inclusive. Enum values are unique,
+case-sensitive strings. Defaults apply to omitted named scalars in both Lua
+and tooltip text, including false (no). An explicit invalid value is an error.
+An optional block or list is nil when omitted. Nested defaults apply only
+inside a supplied block. Keep the short form for unconstrained scalars.
+
+In a running game, use .txt files directly under these folders of the
+same unpacked mod. Only the file that wins in the playset is edited.
+
+  events/                  country or province event immediate, option, after
+  decisions/               country decision effect
+  missions/                mission effect
+  common/on_actions/       direct effects of an on action
+  common/scripted_effects/ body of a scripted effect
+
+Built-in script keywords and names defined in the active scripted effect
+files take precedence, ignoring ASCII case. Harmony logs the conflict and
+leaves those statements to the game. If the name check fails, all statements
+stay unchanged. The dynamic country flag prefix __eu4h_effect_ is reserved.
+In a scripted effect, use $PARAMETER$ in scalar arguments, named fields
+and list items. For example, in common/scripted_effects/rewards.txt:
+
+  grant_reward = {
+    my_effect = $AMOUNT$
+    my_reward = {
+      target = $WHO$ amount = $AMOUNT$ notify = yes places = { $PORT$ }
+    }
+  }
+
+  # In an event's immediate block
+  grant_reward = { WHO = ROOT AMOUNT = 10 PORT = 183 }
+
+Keep the Lua effect name fixed. The game selects conditional blocks and
+substitutes its case-sensitive parameters for each use. Harmony checks the
+result against the declaration before queuing that statement. Scope
+references still resolve when the effect runs. A missing parameter gives
+empty text under the game's rules. Use a conditional block to omit a field.
+Use [[SHOW]notify = yes] or [[!SHOW]notify = no] for presence or absence.
+Keep these blocks separate. Nested conditions are unsupported. An invalid
+argument block skips that call. An invalid enclosing condition can skip
+its whole guarded range, through the enclosing brace if unclosed.
+The prefix __eu4h_param_ is reserved for this step.
+
+Bound tooltips follow calls through scripted effects in the same mod,
+including across files. Each layer can rename parameters, pass constants
+and select optional arguments with [[ARG] ... ] or [[!ARG] ... ].
+
+  # In common/scripted_effects/rewards.txt, alongside grant_reward
+  pay_port = {
+    grant_reward = { WHO = $RECIPIENT$ AMOUNT = $GOLD$ PORT = 183 }
+  }
+  pay_ally = {
+    pay_port = { RECIPIENT = FROM GOLD = $VALUE$ }
+  }
+
+  # In an event's immediate block
+  pay_ally = { VALUE = 25 }
+
+The preview for my_reward uses FROM, 25 and 183. Use fixed effect names
+and start with concrete scalar arguments in a supported file. Localisation
+loads first. Harmony follows up to 32 scripted effects per chain and skips
+cycles. Calls the preview cannot resolve can still run without a bound
+description. Static tooltip keys need no preview.
+
+For a visible description, add tooltip = \"MY_REWARD_TT\" beside args
+and run. Supply that key in eu4-harmony/localisation/ (up to 127 ASCII
+letters, digits, underscores, periods or hyphens). The game displays its
+custom_tooltip wherever it shows effect descriptions. Viewing the tooltip
+does not run Lua. Omit the key to keep the effect hidden.
+
+To fill a description from the arguments of each call, use this field
+in my_reward instead of the bare key.
+
+  tooltip = {
+    key = \"MY_REWARD_TT\",
+    values = { TARGET = \"target\", AMOUNT = \"amount\", PORT = \"places.1\" },
+  },
+
+  # In eu4-harmony/localisation/rewards_l_english.yml
+  l_english:
+   MY_REWARD_TT:0 \"Give $TARGET$ §G$AMOUNT$§! ducats at $PORT$.\"
+
+Each placeholder maps to a scalar. Use reward.amount for a nested field,
+places.1 for the first list item and value when args itself is a scalar.
+Omitted optional fields and absent list items contribute empty text.
+Country and province parameters use the game's GetName in the preview
+scope. A saved target must already be available when the game shows the
+description. Other types keep their script spelling, including yes/no.
+
+Bindings are checked when the extension loads. Use up to 32 per effect,
+with paths up to 256 bytes. Keep literals within 512 bytes and free of
+localisation markup, quotes, backslashes and control characters. A dotted
+event target cannot be bound. If a description cannot be prepared, Harmony
+logs the problem and leaves the effect active without that description.
+Templates and filled descriptions are limited to 4096 bytes each. All
+mods share 16384 generated descriptions and 4 MiB of localisation lines.
+Restart the game to refresh the generated descriptions.
+
+  immediate = {
+    my_effect = 10
+    183 = { save_event_target_as = port }
+    my_reward = {
+      target = ROOT amount = -2.5 notify = yes places = { 1 event_target:port }
+    }
+  }
+
+Country and province arguments accept THIS, ROOT, FROM, PREV and
+event_target:name. They resolve at the statement's position. The handler
+receives game, the converted argument and a scope table at the next safe
+frame. The table holds country or province, root, from and prev when
+available, and targets for referenced event targets. Up to 32 distinct
+target names per call may contain ASCII letters, digits, _, . and -
+(1 to 127 bytes). A string field keeps literal text, including ROOT.
+The game checks targets again before starting each handler. A country
+acting as the current scope or passed as a country argument must own
+land and cannot be REB, NAT or PIR. Parent scopes can describe historical
+or special countries. A province remains a province regardless of owner.
+Invalid arguments or a missing required target skip that call and produce
+a log entry. Later native statements in the script run before Lua.
+
+Supported containers include hidden_effect, if/else_if/else, while, random,
+integer-weight branches of random_list, country tags, province numbers,
+ROOT, FROM, PREV, owner, controller, overlord, emperor, capital_scope and
+event_target:name. The every_ and random_ loops cover country, province,
+owned_province, neighbor_country, neighbor_province and subject_country.
+
+The first playable frame accepts on_new_game and on_save_loaded effects.
+Earlier calls are ignored. Harmony snapshots the queue before polling Lua.
+After on_session and other signals, handlers start in script order across
+all mods, before on_frame. A handler that fires another event queues its
+effects for a later frame. A task that yields can finish out of order.
+
+The live game keeps up to 16 MiB of compiled statements. One queue across
+mods holds up to 4096 calls within a 4 MiB estimated budget, including
+carryover. At 1024 calls Harmony warns. Excess calls are dropped and logged.
+Each nonempty batch starts at least one call. A soft 4 ms budget covers
+argument conversion, target checks and Lua turns. Remaining calls keep
+their order and captured scopes for later frames. Ending the session
+discards the queue. The usual timeout still applies to each Lua turn.
+
+The function shorthand accepts one scalar. Numeric text becomes a number,
+other text stays a string. To choose a type, use args and run. For example,
+args = \"boolean\" turns yes and no into true and false. Available types are
+integer, number (finite), boolean, string, country (tag), province (positive
+number) and date (year.month.day, received as eu4.Date).
+
+A table of named fields declares a block. Fields may nest. Append ? to a
+scalar field's type to allow omission (nil). A one-item table declares a
+list. Repeated assignments to a list field keep their order. Other duplicate
+fields and unknown fields are errors. In the fake game, supply scopes
+explicitly when testing the same statements.
+
+  mod:session()
+  mod:effect_script([[
+    my_effect = 10
+    my_reward = { target = ROOT amount = 2.5 notify = yes places = { 1 2 } }
+  ]], { country = \"FRA\" })
+  mod:frame()
+
+Only registered effect statements are parsed. A bad statement rejects the
+whole input. Each call starts a task in order before on_frame. Country and
+province arguments accept THIS, ROOT, FROM, PREV and event_target:name using
+the supplied test scope. ROOT defaults to THIS. Missing targets fail.
+The fake game rejects REB, NAT and PIR as acting countries or typed country
+arguments even without mod:world. With a world, ordinary tags and provinces
+must exist when queued and again when the task starts. A stale call is
+skipped and logged. A partial fake world cannot establish land ownership.
+
+Each fake extension can queue 4096 calls with a combined argument budget of
+4 MiB (estimated from values, keys and scope targets). At 1024 calls in
+one frame the extension logs a warning. Excess submissions fail as a
+whole. A script can contain up to 256 KiB. Calls raised during dispatch
+wait for the next frame. Ending a session drops pending calls and tasks.
+Compatible reloads keep pending calls and use the new handlers. Effects
+share the extension's permissions, time limits and error reporting.
+Completed changes are not rolled back on a later handler error.
+
 handlers (each gets game first):
 ",
     );

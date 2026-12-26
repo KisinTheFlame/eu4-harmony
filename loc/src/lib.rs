@@ -152,7 +152,8 @@ impl std::fmt::Display for Error {
     }
 }
 
-fn valid_key(key: &str) -> bool {
+/// Whether a key can be written unquoted in a localisation file.
+pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 

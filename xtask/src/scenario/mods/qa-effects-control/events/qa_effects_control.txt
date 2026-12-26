@@ -1,0 +1,15 @@
+namespace = qaflags
+
+country_event = {
+    id = qaflags.1
+    title = "qaflags.1.t"
+    desc = "qaflags.1.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        qa_flags_4096 = yes
+        change_variable = { which = qa_rounds value = 1 }
+    }
+    option = { name = OK }
+}

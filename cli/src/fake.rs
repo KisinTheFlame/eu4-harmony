@@ -276,11 +276,14 @@ impl FakeMod {
 
     fn hear(&self, heard: &Heard, saved: Option<Value>) {
         let ext = self.ext();
-        dispatch::hear(std::slice::from_ref(&ext), heard, &mut Fed(saved, Vec::new()));
+        dispatch::hear(std::slice::from_ref(&ext), heard, &mut Fed { saved, ..Fed::default() });
     }
 
     /// Starts a new session and delivers `on_session` with `saved`.
     pub fn session(&self, saved: Option<Value>) {
+        if self.fake.calendar().going_on {
+            self.ext().session_over();
+        }
         let session = self.fake.start_session();
         self.hear(&Heard::of(&Signal::Session { session }), saved);
     }
@@ -320,6 +323,9 @@ impl FakeMod {
             return Err("mod:session(saved) starts a session, with the save data it began from".into());
         }
         let heard = Heard::new(named, fields)?;
+        if named == Kind::SessionEnded {
+            return self.session_ended(heard.field("reason").and_then(Value::as_str));
+        }
         match heard.field("date").filter(|_| named == Kind::Day).and_then(lua_date) {
             Some(date) => self.day(date),
             None => self.hear(&heard, None),
@@ -332,12 +338,24 @@ impl FakeMod {
         self.ext().poll();
     }
 
-    /// Runs a safe frame: polls waiting tasks, delivers pending `on_window`
+    /// An effect waits for the next safe frame, even when the game is paused.
+    pub fn effect(&self, name: String, value: Value, scope: dispatch::EffectScope) -> Result<(), String> {
+        self.ext().queue_effect(name, value, scope)
+    }
+
+    pub fn effect_script(&self, source: &str, scope: dispatch::EffectScope) -> Result<(), String> {
+        self.ext().queue_effect_script(source, scope)
+    }
+
+    /// Runs a safe frame: polls waiting tasks, delivers effects and pending `on_window`
     /// transitions, and calls `on_frame`.
     pub fn frame(&self) {
         let ext = self.ext();
-        let seen = self.fake.store().windows.take_seen();
-        dispatch::frame(std::slice::from_ref(&ext), &[], &mut Fed(None, seen));
+        let mut feed = {
+            let mut store = self.fake.store();
+            Fed { saved: None, seen: store.windows.take_seen() }
+        };
+        dispatch::frame(std::slice::from_ref(&ext), &[], &mut feed);
     }
 
     /// Raises `army_ordered` for `army`.
@@ -640,13 +658,17 @@ fn parse_code(name: &str) -> Result<Code, String> {
 /// What the fake game gives a dispatch: the save data a test starts a
 /// session with, and at a frame the windows the mod opened or closed itself.
 /// Maps and clicks are raised one at a time instead.
-struct Fed(Option<Value>, Vec<dispatch::WindowSeen>);
+#[derive(Default)]
+struct Fed {
+    saved: Option<Value>,
+    seen: Vec<dispatch::WindowSeen>,
+}
 
 impl dispatch::Feed for Fed {
     fn session_begins(&mut self, _: u64) {}
 
     fn saved(&mut self, _: &str) -> Option<Value> {
-        self.0.take()
+        self.saved.take()
     }
 
     fn map_lost(&mut self) -> Vec<usize> {
@@ -658,7 +680,7 @@ impl dispatch::Feed for Fed {
     }
 
     fn windows(&mut self) -> Vec<dispatch::WindowSeen> {
-        std::mem::take(&mut self.1)
+        std::mem::take(&mut self.seen)
     }
 
     fn popups_pressed(&mut self) -> Vec<dispatch::PopupPressed> {
@@ -950,6 +972,27 @@ impl Host for Fake {
         self.calendar().session
     }
 
+    fn effect_session(&self) -> Option<u64> {
+        let calendar = self.calendar();
+        calendar.going_on.then_some(calendar.session)
+    }
+
+    fn check_effect_targets(&self, scope: &dispatch::EffectScope, args: &[dispatch::Target]) -> Result<(), String> {
+        let store = self.store();
+        scope.check_targets(args, |mut target, live| {
+            if let Some(tag) = target.country.filter(|tag| matches!(&tag.0, b"REB" | b"NAT" | b"PIR")) {
+                if live {
+                    return Err(format!("{tag} is not a living ordinary country"));
+                }
+                target.country = None;
+            }
+            if let Some(world) = &store.world {
+                world.check_effect_target(target).map_err(|error| error.message)?;
+            }
+            Ok(())
+        })
+    }
+
     fn first_error(&self, _: &Extension, from: &str, message: &str) {
         self.store().told.push(format!("error in {from}: {message}"));
     }
@@ -1099,6 +1142,81 @@ mod tests {
         m.poll();
         assert_eq!(m.waiting(), 0);
         assert_eq!(m.log(), vec!["first:accepted", "second:rejected", "http1:201", "http2:timeout"]);
+    }
+
+    #[test]
+    fn effects_check_the_world_on_submission_and_before_each_handler() {
+        let dir = TempMod::new("effect-world", "targets", "");
+        dir.write(
+            "lua/main.lua",
+            r#"
+            return { effects = {
+                see = { args = { rows = { { who = "country", where = "province" } } },
+                        run = function(_, args) log(args.rows[1].who) end },
+                note = function(_, v) log(v) end,
+            } }
+        "#,
+        );
+        let m = dir.open();
+        m.session(None);
+        m.set_world(json!({"player":"CAS", "provinces":[{"id":1,"owner":"FRA"}]})).unwrap();
+        let script = |s: &str| m.effect_script(s, Default::default());
+        for bad in ["who = ENG where = 1", "who = FRA where = 2"] {
+            let why = script(&format!("note = partial\nsee = {{ rows = {{ {bad} }} }}")).unwrap_err();
+            assert!(why.contains("line 2"), "{why}");
+        }
+        for invalid in [
+            json!({"country":"ENG"}),
+            json!({"province":2}),
+            json!({"root":{"country":"ENG"}}),
+            json!({"from":{"province":2}}),
+            json!({"prev":{"country":"ENG"}}),
+            json!({"targets":{"port":{"province":2}}}),
+        ] {
+            assert!(m.effect("note".into(), "bad".into(), serde_json::from_value(invalid).unwrap()).is_err());
+        }
+        script("see = { rows = { who = FRA where = 1 } }").unwrap();
+        m.effect("note".into(), "stale".into(), serde_json::from_value(json!({"from":{"province":1}})).unwrap()).unwrap();
+        m.set_world(json!({"player":"CAS", "provinces":[{"id":2,"owner":"CAS"}]})).unwrap();
+        script("see = { rows = { who = CAS where = 2 } } note = after").unwrap();
+        m.frame();
+        assert_eq!(m.errors().len(), 2, "{:?}", m.log());
+        assert_eq!(m.told().len(), 1);
+        assert!(m.errors().iter().all(|e| e.contains("skipped invalid target")));
+        assert_eq!(&m.log()[2..], ["CAS", "after"]);
+    }
+
+    #[test]
+    fn effects_and_their_waits_do_not_cross_session_boundaries() {
+        let dir = TempMod::new("effect-sessions", "sessions", "");
+        dir.write(
+            "lua/main.lua",
+            r#"
+            return { effects = {
+                pause = function(game) game.time.wait(1) log("resumed") end,
+                note = function(_, v) log(v) end,
+            } }
+        "#,
+        );
+        let m = dir.open();
+        let queue = |s: &str| m.effect_script(s, Default::default());
+        m.session(None);
+        m.day(Date::from_ymd(1444, 11, 11).unwrap());
+        queue("pause = yes").unwrap();
+        m.frame();
+        assert_eq!(m.waiting(), 1);
+        queue("note = stale").unwrap();
+        m.session(None);
+        assert_eq!(m.waiting(), 0);
+        m.day(Date::from_ymd(1444, 11, 12).unwrap());
+        m.frame();
+        queue("note = stale").unwrap();
+        m.raise("session_ended", json!({"reason":"load"})).unwrap();
+        assert!(queue("note = stale").is_err());
+        m.session(None);
+        queue("note = current").unwrap();
+        m.frame();
+        assert_eq!(m.log(), ["the session ended: 1 waiting task(s) dropped", "current"]);
     }
 
     #[test]

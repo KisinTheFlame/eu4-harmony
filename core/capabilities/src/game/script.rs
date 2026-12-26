@@ -329,7 +329,7 @@ fn variables_of(m: &Memory, world: &World, scope: Scope) -> GResult<usize> {
     }
 }
 
-fn province(m: &Memory, world: &World, number: u32) -> GResult<Province> {
+pub fn province(m: &Memory, world: &World, number: u32) -> GResult<Province> {
     if number == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }

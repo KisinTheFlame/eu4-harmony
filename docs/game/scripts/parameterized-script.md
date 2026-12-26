@@ -31,6 +31,30 @@ The places are those of the text as it was before the step; taking the entries f
 `0xdd4330` was 10% of the samples of "What follows the flags" at the end of InitGame in a start sampled with the player's playset ([loading.md](../program/loading.md)), about 0.24 s of 2.4. Whether a use is made again when the trigger or effect runs in a game was not found.
 
 
+## Reading one expanded effect
+
+At `0xdd47fb` the effect reader passes its initialized local string at
+RBP-0x58 as the third argument of `0xdb0860`. When the name check fails
+the string stays empty. Both substitution paths return to `0xdd4808`,
+where the caller reads the length, adds one for the terminating NUL and
+selects the inline or heap buffer. The stream constructor at `0xdd4829`
+receives that byte range. The effect read at `0xdd4a8d` consumes it before
+the reader, stream and local string are destroyed. This return site is
+specific to effect parsing. The validation and trigger calls return elsewhere.
+
+## Negated conditional blocks
+
+The block finder recognizes a leading exclamation mark at `0xdb0f6c`,
+but the definition reader can truncate the input first. In an isolated
+1.37.5 game the stored definition ended at `[[ ` for an unquoted
+`[[!SHOW] ... ]`. When the closing delimiters are missing, the second
+search leaves -1 at `0xdb1093`. Adding one at `0xdb111a` gives zero
+for the recursive search at `0xdb11bd`. The same definition and offset
+recur until stack exhaustion. Quoting just the header leaves stray
+quotes in the expanded text. Keep the positive presence test intact
+and handle the negation before the expanded text reaches the effect
+reader.
+
 ## Limits of the reading
 
 The tokenizer keyword lookup, runtime re-expansion and the roles of several virtual methods remain unresolved. The large excess of uses over file definitions may come from nested expansion, but was not followed completely. Trigger-profile cost construction was subsequently read and is described under [localisation loading](../program/localisation-loading.md#trigger-profile-cost-construction).
