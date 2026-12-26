@@ -16,6 +16,7 @@ mod cli;
 mod concurrency;
 mod coverage;
 mod crash_dumps;
+mod custom_effects;
 mod drawing_crossings;
 mod extension_actions;
 mod extension_perf;
@@ -297,6 +298,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sessions::Sessions,
         &campaign::Campaign,
         &on_actions::OnActions,
+        &custom_effects::CustomEffects,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -351,6 +353,7 @@ const SETS: &[Set] = &[
             "sessions",
             "campaign",
             "on-actions",
+            "custom-effects",
             "features",
             "text",
             "mod-compat",

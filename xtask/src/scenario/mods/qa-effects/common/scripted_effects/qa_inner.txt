@@ -1,0 +1,37 @@
+qa_middle = { qa_inner = { N = $VALUE$ } }
+qa_inner = {
+    qa_grant = {
+        amount = $N$
+        [[!HIDE]notify = yes]
+        extra = { }
+        ports = { event_target:qa_port }
+    }
+}
+
+# Keep the vanilla statements on both sides of two invalid calls.
+qa_bad_call = {
+    set_variable = { which = qa_left value = 1 }
+    qa_grant = { [[A] [[B] amount = 6 ] ] }
+    qa_grant = { amount = $INPUT$ }
+    set_variable = { which = qa_right value = 1 }
+}
+
+# Reach the pending limit in a single event.
+qa_sixteen = {
+    qa_tick = 1 qa_tick = 1 qa_tick = 1 qa_tick = 1
+    qa_tick = 1 qa_tick = 1 qa_tick = 1 qa_tick = 1
+    qa_tick = 1 qa_tick = 1 qa_tick = 1 qa_tick = 1
+    qa_tick = 1 qa_tick = 1 qa_tick = 1 qa_tick = 1
+}
+qa_256 = {
+    qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes
+    qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes
+    qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes
+    qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes qa_sixteen = yes
+}
+qa_4096 = {
+    qa_256 = yes qa_256 = yes qa_256 = yes qa_256 = yes
+    qa_256 = yes qa_256 = yes qa_256 = yes qa_256 = yes
+    qa_256 = yes qa_256 = yes qa_256 = yes qa_256 = yes
+    qa_256 = yes qa_256 = yes qa_256 = yes qa_256 = yes
+}
