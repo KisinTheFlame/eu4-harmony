@@ -16,6 +16,7 @@
 //! sensitive capabilities (ADR sensitive-capabilities-are-declared) are `files`
 //! and `http.fetch`, with the clock in the sandbox.
 pub mod dispatch;
+mod effects;
 pub mod fetch;
 mod files;
 pub mod images;
@@ -34,7 +35,7 @@ use mlua::{Function, Lua, MultiValue, Table, Thread, ThreadStatus, Value as LuaV
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -104,6 +105,14 @@ pub trait Host: Send + Sync {
     /// The number of the session the game is in, for counting errors by
     /// session.
     fn session(&self) -> u64;
+    /// Hosts accepting custom effects must identify the currently active
+    /// session and check references against their own world.
+    fn effect_session(&self) -> Option<u64> {
+        None
+    }
+    fn check_effect_targets(&self, scope: &dispatch::EffectScope, args: &[dispatch::Target]) -> Result<(), String> {
+        scope.check_targets(args, |_, _| Err("effect targets are unavailable on this host".into()))
+    }
     /// The extension's first error of a session: what the player is told.
     fn first_error(&self, extension: &Extension, from: &str, message: &str);
     /// The extension was stopped for `reason`, for the rest of the game.
@@ -178,6 +187,14 @@ pub fn reload<B>(
             return Err(format!("the new code did not load, and the old goes on: {e}"));
         }
     };
+    if !new.effect_names().eq(old.effect_names()) {
+        restore_loc(earlier);
+        return Err("changing effect names takes a restart of the game; the old extension goes on".into());
+    }
+    if !new.same_effect_declarations(old) {
+        restore_loc(earlier);
+        return Err("changing effect parameter types, scopes or tooltip declarations takes a restart of the game; the old extension goes on".into());
+    }
     if new.images() != old.images() {
         restore_loc(earlier);
         return Err("entry images changed; their native resources take effect at the next start, and the old extension goes on".into());
@@ -203,6 +220,11 @@ fn reload_handoff(old: &Extension, new: &Extension, host: &dyn Host, in_session:
             None => (None, None),
         },
     };
+    // Only compatible reloads reach this point. Keep owned arguments, never
+    // handler functions or waiting tasks from the old Lua state.
+    if in_session {
+        new.state().pending_effects = std::mem::take(&mut old.state().pending_effects);
+    }
     old.session_over();
     host.reload_reset(new.index(), new);
     ReloadOutcome { saved, lost }
@@ -286,6 +308,7 @@ pub struct Extension {
     /// host runs is written.
     main: usize,
     handlers: Table,
+    effects: BTreeMap<String, effects::Definition>,
     /// The windows its `main.lua` returns (and any updated via `game.window.define`), laid out.
     /// Kept behind an immutable slice `Arc` so frequent `game.window` property writes read
     /// without cloning layouts or holding the lock across Lua table traversal.
@@ -323,6 +346,7 @@ struct State {
     told: Option<u64>,
     /// Tasks waiting for an answer.
     tasks: Vec<Task>,
+    pending_effects: effects::Queue,
     /// Spawned tasks cancelled while they ran or were being taken up, by
     /// their handle: dropped at their next wait, or forgotten when they end
     /// first (ADR tasks-are-awaited-like-promises).
@@ -464,11 +488,13 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         other if stopped => return Err(format!("main.lua {}; it returned {}", watch::STOPPED, other.type_name())),
         other => return Err(format!("main.lua returned {} instead of a table of handlers", other.type_name())),
     };
+    let has_text = |key: &str| host.text(m.id, key).is_some();
+    let effects = effects::read(&handlers, &has_text).map_err(|e| format!("main.lua's effects: {e}"))?;
     let mut windows = match handlers.raw_get::<LuaValue>("windows").map_err(|e| e.to_string())? {
         LuaValue::Nil => Vec::new(),
         declared => {
             let declared = values::to_json(&declared).map_err(|e| format!("main.lua's windows: {e}"))?;
-            layout::read(&declared, &|key| host.text(m.id, key).is_some()).map_err(|e| format!("main.lua's {e}"))?
+            layout::read(&declared, &has_text).map_err(|e| format!("main.lua's {e}"))?
         }
     };
     let images = images::load(m.harmony.parent().unwrap_or(&m.harmony), m.id, &mut windows)?;
@@ -481,6 +507,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         lua: opened.lua,
         main: opened.main_state as usize,
         handlers,
+        effects,
         windows: std::sync::RwLock::new(Arc::from(windows)),
         images,
         game: opened.game,
@@ -726,6 +753,12 @@ impl Extension {
         }
     }
 
+    /// Names are fixed when the game reads its scripts. Extension reload can
+    /// replace the functions under those names.
+    pub fn effect_names(&self) -> impl Iterator<Item = &str> {
+        self.effects.keys().map(String::as_str)
+    }
+
     /// Whether it has the handler `name` and is not stopped.
     pub fn has_handler(&self, name: &str) -> bool {
         self.state().stopped.is_none() && matches!(self.handlers.raw_get::<LuaValue>(name), Ok(LuaValue::Function(_)))
@@ -739,6 +772,10 @@ impl Extension {
             return;
         }
         let Ok(LuaValue::Function(handler)) = self.handlers.raw_get::<LuaValue>(name) else { return };
+        self.run_handler(name, handler, args);
+    }
+
+    fn run_handler(&self, name: &str, handler: Function, args: &[Arg]) {
         let started = (|| {
             let thread = self.lua.create_thread(handler)?;
             let mut all = MultiValue::from_iter([LuaValue::Table(self.game.clone())]);
@@ -948,6 +985,7 @@ impl Extension {
             }
             state.stopped = Some(reason.to_string());
             state.tasks.clear();
+            state.pending_effects = effects::Queue::default();
             state.cancelling.clear();
         }
         self.waits.lock().unwrap_or_else(|e| e.into_inner()).by_number.clear();
@@ -962,6 +1000,7 @@ impl Extension {
         let (dropped, counted) = {
             let mut state = self.state();
             let dropped = std::mem::take(&mut state.tasks);
+            state.pending_effects = effects::Queue::default();
             state.cancelling.clear();
             let host_summarized = std::mem::replace(&mut state.host_summarized, false);
             let counted: Vec<(String, u32)> = state.errors.drain().filter(|(_, n)| !host_summarized && *n > WRITTEN).collect();

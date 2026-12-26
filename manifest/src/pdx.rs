@@ -22,49 +22,44 @@ pub struct Token {
 }
 
 pub fn tokenize(text: &str) -> Vec<Token> {
+    tokens(text).collect()
+}
+
+/// Walk large scripts without allocating an index for every token.
+pub fn tokens(text: &str) -> impl Iterator<Item = Token> + '_ {
     let bytes = text.as_bytes();
-    let mut tokens = Vec::new();
     let mut i = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-    while i < bytes.len() {
-        let c = bytes[i];
-        match c {
+    std::iter::from_fn(move || loop {
+        let start = i;
+        let c = *bytes.get(i)?;
+        i += 1;
+        let kind = match c {
             b'#' => {
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
+                continue;
             }
             b'"' => {
-                let start = i;
-                i += 1;
                 while i < bytes.len() && bytes[i] != b'"' {
                     i += 1;
                 }
                 i = (i + 1).min(bytes.len());
-                tokens.push(Token { kind: Kind::Str, start, end: i });
+                Kind::Str
             }
-            b'=' => {
-                tokens.push(Token { kind: Kind::Eq, start: i, end: i + 1 });
-                i += 1;
-            }
-            b'{' => {
-                tokens.push(Token { kind: Kind::Open, start: i, end: i + 1 });
-                i += 1;
-            }
-            b'}' => {
-                tokens.push(Token { kind: Kind::Close, start: i, end: i + 1 });
-                i += 1;
-            }
-            c if c.is_ascii_whitespace() => i += 1,
+            b'=' => Kind::Eq,
+            b'{' => Kind::Open,
+            b'}' => Kind::Close,
+            c if c.is_ascii_whitespace() => continue,
             _ => {
-                let start = i;
                 while i < bytes.len() && !matches!(bytes[i], b'#' | b'"' | b'=' | b'{' | b'}') && !bytes[i].is_ascii_whitespace() {
                     i += 1;
                 }
-                tokens.push(Token { kind: Kind::Ident, start, end: i });
+                Kind::Ident
             }
-        }
-    }
-    tokens
+        };
+        return Some(Token { kind, start, end: i });
+    })
 }
 
 fn text_of<'a>(text: &'a str, t: &Token) -> &'a str {

@@ -6,7 +6,7 @@
 //! lists what it can do). A test fails when it raises an error, an `assert`
 //! included.
 use crate::fake::{ClickOptions, FakeMod, ModSource, Properties};
-use eu4_harmony_lua::{fetch, values};
+use eu4_harmony_lua::{dispatch::effect_input, fetch, values};
 use eu4_harmony_manifest::Manifest;
 use eu4_harmony_remote::Date;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value as LuaValue, Variadic};
@@ -207,6 +207,12 @@ fn at(lua: &Lua, message: String) -> mlua::Error {
     mlua::Error::runtime(format!("{}{message}", here(lua)))
 }
 
+fn effect_scope(lua: &Lua, scope: Option<Table>) -> mlua::Result<eu4_harmony_lua::dispatch::EffectScope> {
+    let Some(scope) = scope else { return Ok(Default::default()) };
+    let input = effect_input(&LuaValue::Table(scope)).map_err(|e| at(lua, e))?;
+    serde_json::from_value(input).map_err(|e| at(lua, format!("invalid effect scope: {e}")))
+}
+
 fn click_options(click: Option<Table>, with_row: bool) -> mlua::Result<ClickOptions> {
     let flag = |key: &str| -> mlua::Result<bool> { Ok(click.as_ref().map(|t| t.get::<Option<bool>>(key)).transpose()?.flatten().unwrap_or(false)) };
     let row = if with_row { click.as_ref().map(|t| t.get::<Option<u32>>("row")).transpose()?.flatten() } else { None };
@@ -284,6 +290,13 @@ impl UserData for TestMod {
             this.0.raise(&kind, fields).map_err(|e| at(lua, e))?;
             this.record_notes(lua);
             Ok(())
+        });
+        methods.add_method("effect", |lua, this, (name, value, scope): (String, LuaValue, Option<Table>)| {
+            let input = effect_input(&value).map_err(|e| at(lua, e))?;
+            this.0.effect(name, input, effect_scope(lua, scope)?).map_err(|e| at(lua, e))
+        });
+        methods.add_method("effect_script", |lua, this, (source, scope): (String, Option<Table>)| {
+            this.0.effect_script(&source, effect_scope(lua, scope)?).map_err(|e| at(lua, e))
         });
         methods.add_method("poll", |lua, this, ()| {
             this.0.poll();
@@ -463,6 +476,28 @@ mod tests {
             r#"
             local function say(...) log(table.concat({ ... }, " ")) end
             return {
+              effects = {
+                pay = {
+                  args = {
+                    amount = "number", who = "country", active = "boolean?", until_date = "date",
+                    places = { "province" }, note = "string", costs = { adm = "integer" },
+                  },
+                  run = function(game, args, scope)
+                    say(args.amount, args.who, tostring(args.active), tostring(args.until_date),
+                        table.concat(args.places, ","), args.note, args.costs.adm, scope.country)
+                  end,
+                },
+                switch = { args = "boolean", run = function(game, enabled) say(type(enabled), tostring(enabled)) end },
+                award = {
+                  args = { reward = { { who = "country", value = "integer" } } },
+                  run = function(game, args)
+                    for _, r in ipairs(args.reward) do say(r.who, r.value) end
+                  end,
+                },
+                my_effect = function(game, value, scope)
+                  say(type(value), value, scope.country or "-", scope.province or "-")
+                end,
+              },
               on_session = function(game, saved) say("session", tostring(saved and saved.n)) end,
               on_day = function(game, date) say("day", date.month .. "." .. date.day) end,
               on_month = function(game, date) say("month", date.month) end,
@@ -492,6 +527,89 @@ mod tests {
               local log = table.concat(mod:log(), "|")
               assert(log == "session 2|day 12.31|day 1.1|month 1|year 1445|war Castilian Conquest CAS GRA|battle 151 attackers|day 2.1|month 2|ordered integer 4294967377|ended load|session nil|day 3.1", log)
             end)
+            test("effects wait for a frame and keep their order and scope", function()
+              local mod = open()
+              assert(not pcall(mod.effect, mod, "my_effect", 10))
+              mod:session()
+              mod:effect("my_effect", 10, { country = "FRA" })
+              mod:effect("my_effect", -0.25, { province = 183 })
+              mod:effect("my_effect", "yes")
+              assert(not pcall(mod.effect, mod, "missing", 1))
+              assert(not pcall(mod.effect, mod, "my_effect", {}))
+              mod:poll()
+              assert(#mod:log() == 1)
+              mod:frame()
+              mod:frame()
+              local log = table.concat(mod:log(), "|")
+              assert(log == "session nil|number 10 FRA -|number -0.25 - 183|string yes - -", log)
+              mod:effect("my_effect", 99)
+              mod:session_ended("load")
+              mod:session()
+              mod:frame()
+              assert(#mod:log() == 6)
+            end)
+            test("typed effects accept script and Lua input", function()
+              local mod = open()
+              mod:session()
+              local scope = {
+                country = "FRA", root = { country = "CAS" }, from = { country = "ENG" },
+                prev = { province = 42 }, targets = { port = { province = 183 } },
+              }
+              mod:effect_script([[
+                # A comment can contain braces } and equals signs =
+                pay = {
+                  amount = -1.25 who = FROM active = no until_date = 1444.11.11
+                  places = { PREV event_target:port } note = "001 # {bonus}" costs = { adm = 3 }
+                }
+                switch = yes
+                award = { reward = { who = ROOT value = 1 } reward = { who = THIS value = 2 } }
+              ]], scope)
+              mod:effect("switch", false)
+              local input = { amount = 5, who = "d01", until_date = "1445.1.1",
+                              places = { 1, 2 }, note = "001", costs = { adm = -2 } }
+              mod:effect("pay", input, scope)
+              input.places[1], scope.country = 99, "VEN"
+              assert(#mod:log() == 1)
+              mod:frame()
+              local log = table.concat(mod:log(), "|")
+              assert(log == "session nil|-1.25 ENG false 1444.11.11 42,183 001 # {bonus} 3 FRA|boolean true|CAS 1|FRA 2|boolean false|5 D01 nil 1445.1.1 1,2 001 -2 FRA", log)
+            end)
+            test("special countries can describe parents but cannot act", function()
+              local mod = open()
+              mod:session()
+              for _, tag in ipairs({ "REB", "NAT", "PIR" }) do
+                local scope = { country = "FRA", from = { country = tag } }
+                mod:effect("switch", true, scope)
+                assert(not pcall(mod.effect, mod, "switch", true, { country = tag }))
+                local ok, why = pcall(mod.effect_script, mod, "award = { reward = { who = FROM value = 1 } }", scope)
+                assert(not ok and tostring(why):find(tag), tostring(why))
+              end
+              mod:frame()
+              assert(#mod:log() == 4)
+            end)
+            test("a bad script queues none of its calls", function()
+              local mod = open()
+              mod:session()
+              for _, bad in ipairs({
+                "switch = maybe", "switch = { yes }", "switch = \"yes", "missing = yes", "switch yes",
+                "pay = { amount = 1 amount = 2 }", "pay = { amount = 1 }", "pay = { unknown = 1 }",
+                "award = { reward = { who = FROM value = 1 } }", "award = { reward = { who = FRA value = 1.5 } }",
+                "award = { reward = { who = ENG value = 2 }", "award = { reward = { who = BADTAG value = 2 } }",
+              }) do
+                local ok, why = pcall(mod.effect_script, mod, "switch = yes\n" .. bad)
+                assert(not ok and tostring(why):find("line 2"), tostring(why))
+              end
+              assert(not pcall(mod.effect, mod, "switch", 1))
+              assert(not pcall(mod.effect, mod, "switch", "yes", { province = 0 }))
+              local shared = string.rep("a", 1024)
+              for i = 1, 20 do shared = { shared, shared } end
+              local ok, why = pcall(mod.effect, mod, "switch", shared)
+              assert(not ok and tostring(why):find("argument budget"), tostring(why))
+              ok, why = pcall(mod.effect_script, mod, "switch = yes", { targets = shared })
+              assert(not ok and tostring(why):find("argument budget"), tostring(why))
+              mod:frame()
+              assert(#mod:log() == 1)
+            end)
             test("a misshapen signal", function()
               local mod = open()
               local ok, why = pcall(mod.raise, mod, "war_declared", { war = "x" })
@@ -505,7 +623,7 @@ mod tests {
         );
         let manifest = Manifest::parse(&format!("id = \"e\"\napi_version = \"{}\"", eu4_harmony_remote::API_VERSION)).unwrap();
         let outcome = run(&dir, manifest, "E".into()).unwrap();
-        assert_eq!((outcome.passed, outcome.failed), (2, 0), "{}", outcome.report);
+        assert_eq!((outcome.passed, outcome.failed), (6, 0), "{}", outcome.report);
         let _ = std::fs::remove_dir_all(dir);
     }
 

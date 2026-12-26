@@ -28,10 +28,24 @@ const DATE: &str = "eu4harmony.date";
 
 /// A Lua value as JSON, or why it cannot be one.
 pub fn to_json(value: &LuaValue) -> Result<Value, String> {
-    json_at(value, 0)
+    to_json_bounded(value, usize::MAX)
 }
 
-fn json_at(value: &LuaValue, depth: usize) -> Result<Value, String> {
+// Count every visit, including shared subtables, before copying. A depth
+// limit alone cannot bound the expansion of a small graph into a JSON tree.
+pub(crate) const JSON_NODE_COST: usize = 64;
+
+pub(crate) fn to_json_bounded(value: &LuaValue, mut remaining: usize) -> Result<Value, String> {
+    json_at(value, 0, &mut remaining)
+}
+
+fn charge(remaining: &mut usize, cost: usize) -> Result<(), String> {
+    *remaining = remaining.checked_sub(cost).ok_or("Lua value exceeds the argument budget")?;
+    Ok(())
+}
+
+fn json_at(value: &LuaValue, depth: usize, remaining: &mut usize) -> Result<Value, String> {
+    charge(remaining, JSON_NODE_COST)?;
     if depth > DEEPEST {
         return Err(format!("tables nested more than {DEEPEST} deep, or a table that holds itself"));
     }
@@ -40,13 +54,16 @@ fn json_at(value: &LuaValue, depth: usize) -> Result<Value, String> {
         LuaValue::Boolean(b) => Value::Bool(*b),
         LuaValue::Integer(i) => Value::Number((*i).into()),
         LuaValue::Number(n) => Number::from_f64(*n).map(Value::Number).ok_or_else(|| format!("{n} is not a number JSON can hold"))?,
-        LuaValue::String(s) => Value::String(s.to_str().map_err(|_| "a string that is not UTF-8".to_string())?.to_string()),
-        LuaValue::Table(t) => table_json(t, depth)?,
+        LuaValue::String(s) => {
+            charge(remaining, s.as_bytes().len())?;
+            Value::String(s.to_str().map_err(|_| "a string that is not UTF-8".to_string())?.to_string())
+        }
+        LuaValue::Table(t) => table_json(t, depth, remaining)?,
         other => return Err(format!("a {} cannot be written", other.type_name())),
     })
 }
 
-fn table_json(table: &Table, depth: usize) -> Result<Value, String> {
+fn table_json(table: &Table, depth: usize, remaining: &mut usize) -> Result<Value, String> {
     let length = table.raw_len();
     let mut count = 0;
     let mut strings = Map::new();
@@ -57,8 +74,9 @@ fn table_json(table: &Table, depth: usize) -> Result<Value, String> {
         count += 1;
         match key {
             LuaValue::String(s) => {
+                charge(remaining, s.as_bytes().len())?;
                 let key = s.to_str().map_err(|_| "a key that is not UTF-8".to_string())?.to_string();
-                strings.insert(key, json_at(&value, depth + 1)?);
+                strings.insert(key, json_at(&value, depth + 1, remaining)?);
             }
             LuaValue::Integer(k) => {
                 integers = true;
@@ -72,7 +90,10 @@ fn table_json(table: &Table, depth: usize) -> Result<Value, String> {
     match (integers, strings.is_empty()) {
         (false, _) => Ok(Value::Object(strings)),
         (true, true) if in_sequence && count == length => {
-            (1..=length).map(|i| json_at(&table.raw_get(i).map_err(|e| e.to_string())?, depth + 1)).collect::<Result<_, _>>().map(Value::Array)
+            if length > *remaining / JSON_NODE_COST {
+                return Err("Lua value exceeds the argument budget".into());
+            }
+            (1..=length).map(|i| json_at(&table.raw_get(i).map_err(|e| e.to_string())?, depth + 1, remaining)).collect::<Result<_, _>>().map(Value::Array)
         }
         (true, true) => Err("a table whose integer keys are not a sequence from 1".to_string()),
         (true, false) => Err("a table with both string and integer keys".to_string()),
