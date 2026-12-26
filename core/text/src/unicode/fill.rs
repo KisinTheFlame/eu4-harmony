@@ -44,8 +44,9 @@
 //! locked a band at a time made Direct3D keep several copies of each, 425 MB
 //! for the map's.
 use super::costs;
+use super::font_device::{self, Captions, Failures, Pixels, Staging};
 use super::framework_fonts;
-use super::glyphs::{self, Glyph};
+use super::glyphs::{self, CaptionGlyph, Glyph, GlyphRequest};
 use super::map_field::{self, Shading};
 use super::map_names;
 use super::outline::{self, Outline};
@@ -60,9 +61,9 @@ use eu4_harmony_core_native::objects::{BitmapFont, TextureEntry, TextureManager}
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{LazyLock, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock, Weak};
 use windows::core::Interface;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::*;
 
 /// Releases a texture and frees its wrapper (wrapper).
@@ -75,7 +76,10 @@ pub struct PageTexture {
     device: IDirect3DDevice9,
     texture: IDirect3DTexture9,
     /// The system-memory texture glyphs are written through, and its size.
-    staging: Option<(u32, u32, IDirect3DTexture9)>,
+    staging: Staging,
+    /// Present only after the game has adopted this page.
+    published: OnceLock<Failures>,
+    captions: Arc<Captions>,
     /// The page has mip levels, which the card makes from its first.
     mips: bool,
 }
@@ -85,29 +89,79 @@ pub struct PageTexture {
 unsafe impl Send for PageTexture {}
 
 impl Texture for PageTexture {
-    /// Writes a glyph's pixels through a staging texture kept for the page
-    /// and made larger when a glyph needs it.
-    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()> {
-        if !matches!(&self.staging, Some((w, h, _)) if *w >= width && *h >= height) {
-            let (w, h) = (width.next_multiple_of(64), height.next_multiple_of(64));
-            self.staging = Some((w, h, staging(&self.device, w, h)?));
+    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>, caption: bool) -> eu4_harmony_core_base::Result<()> {
+        if width == 0 || height == 0 {
+            return Ok(());
         }
-        let (_, _, staging) = self.staging.as_ref().expect("made above");
-        put(&self.device, &self.texture, staging, x, y, width, height, data).map_err(|e| e.to_string())
+        let pixels = Pixels::new(x, y, width, height, data)?;
+        let staging = self.staging.for_glyph(&self.device, &pixels)?;
+        if let (Some(failures), Some(drawing)) = (self.published.get(), font_device::recording(&self.device)) {
+            let upload = failures.reserve(pixels)?;
+            (drawing.upload)(&self.texture, staging, if caption { upload.for_caption(&self.captions)? } else { upload });
+            Ok(())
+        } else if caption {
+            Err("device retired before caption upload".into())
+        } else {
+            pixels.put(&self.device, &self.texture, staging).map_err(|e| e.to_string())
+        }
+    }
+
+    fn retry_uploads(&mut self) -> bool {
+        let Some(failures) = self.published.get().cloned() else { return false };
+        let mut wrote = false;
+        for upload in failures.take() {
+            let Ok(staging) = self.staging.for_glyph(&self.device, upload.pixels()) else {
+                upload.failed();
+                continue;
+            };
+            if let Some(drawing) = font_device::recording(&self.device) {
+                (drawing.upload)(&self.texture, staging, upload);
+                wrote = true;
+            } else {
+                // The page lock serializes immediate access on the original
+                // device, using the staging texture sized for this upload.
+                wrote |= unsafe { upload.execute(&self.device, &self.texture, staging) }.is_ok();
+            }
+        }
+        wrote
     }
 
     /// A new texture, the old one's pixels copied into it on the card.
     fn grown(&self, (width, height): (u32, u32), (to_width, to_height): (u32, u32)) -> eu4_harmony_core_base::Result<Self> {
         let texture = page_texture(&self.device, to_width, to_height, self.mips)?;
+        // Growth commits new UVs, invalidates layouts and releases the old
+        // texture. Wait only here, not for each new character. A failed copy
+        // must leave the old page and all its placements intact for retry.
+        if let Some(failures) = self.published.get() {
+            if let Some(drawing) = font_device::recording(&self.device) {
+                if !(drawing.drain)() {
+                    return Err("device retired during font page growth".into());
+                }
+            }
+            if !failures.is_empty() {
+                return Err("font page still has failed glyph uploads".into());
+            }
+        }
         let drawn = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
         unsafe { self.device.StretchRect(&surface(&self.texture)?, &drawn, &surface(&texture)?, &drawn, D3DTEXF_NONE) }
             .map_err(|e| format!("copying the page: {e}"))?;
-        Ok(Self { device: self.device.clone(), texture, staging: self.staging.clone(), mips: self.mips })
+        Ok(Self {
+            device: self.device.clone(),
+            texture,
+            staging: self.staging.clone(),
+            published: self.published.clone(),
+            captions: self.captions.clone(),
+            mips: self.mips,
+        })
     }
 
     fn make_mips(&self) {
         if self.mips {
-            unsafe { self.texture.GenerateMipSubLevels() };
+            if let Some(drawing) = font_device::recording(&self.device) {
+                (drawing.mips)(&self.texture);
+            } else {
+                unsafe { self.texture.GenerateMipSubLevels() };
+            }
         }
     }
 }
@@ -160,6 +214,11 @@ unsafe impl Sync for FilledState {}
 
 static FILLED_STATE: LazyLock<RwLock<FilledState>> = LazyLock::new(Default::default);
 static CAN_GROW_INLINE: OnceLock<fn() -> bool> = OnceLock::new();
+static REQUEST_MAP_NAMES_REBUILD: OnceLock<fn() -> bool> = OnceLock::new();
+
+pub fn set_request_map_names_rebuild(hook: fn() -> bool) {
+    let _ = REQUEST_MAP_NAMES_REBUILD.set(hook);
+}
 
 /// Wires the predicate checked before button/tooltip layout grows a committed
 /// system font page inline on the OS main thread.
@@ -183,13 +242,22 @@ fn page_entry(m: &Memory, font: BitmapFont) -> eu4_harmony_core_base::Result<(Te
     Ok((manager, entry))
 }
 
+/// Both passes of button composition can request the page through
+/// 0x16c3f10. Inspect it on the GUI thread without loading it.
+pub(super) fn font_page_ready(m: &Memory, font: usize) -> bool {
+    let Some(font) = BitmapFont::from_addr(font) else { return false };
+    let Ok((_, entry)) = page_entry(m, font) else { return false };
+    let Ok(wrapper) = entry.wrapper(m) else { return false };
+    wrapper != 0 && m.ptr(wrapper).is_ok_and(|texture| texture != 0)
+}
+
 /// The device, through the manager's renderer: a Direct3D 9Ex one, which
 /// keeps pages in video memory across a reset, made multithreaded, since
 /// text is drawn, and so glyphs filled in, on more threads than one.
 fn device(m: &Memory, manager: TextureManager) -> eu4_harmony_core_base::Result<IDirect3DDevice9> {
     let renderer = manager.renderer(m)?.ok_or("no renderer")?;
     let raw = renderer.device(m)? as *mut c_void;
-    let device = unsafe { IDirect3DDevice9::from_raw_borrowed(&raw) }.ok_or("no device")?.clone();
+    let device = font_device::real(unsafe { IDirect3DDevice9::from_raw_borrowed(&raw) }.ok_or("no device")?);
     device.cast::<IDirect3DDevice9Ex>().map_err(|_| "not a Direct3D 9Ex device".to_string())?;
     let mut made = D3DDEVICE_CREATION_PARAMETERS::default();
     unsafe { device.GetCreationParameters(&mut made) }.map_err(|e| format!("device creation parameters: {e}"))?;
@@ -197,46 +265,6 @@ fn device(m: &Memory, manager: TextureManager) -> eu4_harmony_core_base::Result<
         return Err("the device is not multithreaded".into());
     }
     Ok(device)
-}
-
-/// A system-memory texture to write a page through.
-fn staging(device: &IDirect3DDevice9, width: u32, height: u32) -> eu4_harmony_core_base::Result<IDirect3DTexture9> {
-    let mut texture = None;
-    unsafe { device.CreateTexture(width, height, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &mut texture, std::ptr::null_mut()) }
-        .map_err(|e| format!("staging texture: {e}"))?;
-    texture.ok_or_else(|| "no staging texture".to_string())
-}
-
-/// Writes `width` × `height` pixels at (x, y) of `page`, given as rows of
-/// A8R8G8B8 pixels, through `staging`, a system-memory texture at least that
-/// large, from which the device copies them into the page.
-#[expect(clippy::too_many_arguments, reason = "the device, the textures, a rectangle and its pixels; a struct would only rename them")]
-fn put(
-    device: &IDirect3DDevice9,
-    page: &IDirect3DTexture9,
-    staging: &IDirect3DTexture9,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-    data: &[u8],
-) -> windows::core::Result<()> {
-    if width == 0 || height == 0 {
-        return Ok(());
-    }
-    let row = width as usize * 4;
-    let rect = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-    let at = POINT { x: x as i32, y: y as i32 };
-    let mut locked = D3DLOCKED_RECT::default();
-    unsafe {
-        staging.LockRect(0, &mut locked, &rect, 0)?;
-        for n in 0..height as usize {
-            let line = (locked.pBits as *mut u8).add(n * locked.Pitch as usize);
-            std::ptr::copy_nonoverlapping(data.as_ptr().add(n * row), line, row);
-        }
-        staging.UnlockRect(0)?;
-        device.UpdateSurface(&staging.GetSurfaceLevel(0)?, &rect, &page.GetSurfaceLevel(0)?, &at)
-    }
 }
 
 /// A page texture's pixels.
@@ -380,7 +408,30 @@ fn draw(look: &Look, scalar: u32, tone: Tone) -> Option<Drawn> {
 /// hold: drawn into its page the first time. Null when the font is not filled
 /// or no system font has the character.
 pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
-    let glyph = PAGES.lock().glyph(font, scalar, draw);
+    glyph_on(PAGES.lock(), font, scalar)
+}
+
+/// Prepare one request on the main thread.
+/// Check queue capacity while also excluding other page writers. Ready
+/// means submitted: probe the actual caption again before composing it,
+/// since replay can still fail and retry the same placement.
+pub fn prepare_glyph(request: GlyphRequest, busy: impl Fn() -> bool) -> CaptionGlyph {
+    let Some(mut pages) = PAGES.try_lock() else { return CaptionGlyph::Busy };
+    request.prepare(|font, scalar, expected| {
+        let Some(page) = pages.texture_of(font) else { return Err(CaptionGlyph::InvalidFont) };
+        if !Arc::ptr_eq(&page.captions, expected) {
+            return Err(CaptionGlyph::InvalidFont);
+        }
+        if busy() || page.published.get().is_none() || font_device::recording(&page.device).is_none() {
+            return Err(CaptionGlyph::Busy);
+        }
+        pages.prepare(font, scalar, draw).map_err(|_| CaptionGlyph::Busy)?.ok_or(CaptionGlyph::Unsupported)
+    })
+}
+
+fn glyph_on(mut pages: pages::Guard<'_, PageTexture, Look>, font: usize, scalar: u32) -> *const Glyph {
+    let glyph = pages.glyph(font, scalar, draw);
+    drop(pages);
     match glyph {
         // The page keeps what it drew for every font that draws from it; the
         // font gets the record the game reads in its glyph table, where the
@@ -715,7 +766,7 @@ fn make_page(
     let texture = page_texture(device, width, height, mips)?;
     log!("fill: {width}x{height} page texture: creating it {}", creating.end());
     let shading = field.map(|spread| Shading { spread, ink, outline });
-    let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
+    let texture = PageTexture { device: device.clone(), texture, staging: Staging::default(), published: OnceLock::new(), captions: Arc::default(), mips };
     let look = Look { face, ink, outline, field, em: scaled.em, base: scaled.baseline, density, tones: Vec::new() };
     Ok((Made { texture, size: (width, height), max, name, map }, look, shading))
 }
@@ -863,6 +914,7 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
         // the texture wrapper swap, activate map SDF shading if applicable,
         // and release the original bitmap texture.
         let old = self.m.ptr(self.wrapper)? as *mut c_void;
+        texture.published.get_or_init(Failures::default);
         let new_tex = texture.texture.clone().into_raw();
         unsafe { *(self.wrapper as *mut *mut c_void) = new_tex };
         if let Err(e) = self.entry.dimensions().write_array(self.m, [width, height]) {
@@ -928,15 +980,15 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
 /// `font` has loaded: gives it a page of system glyphs. Returns whether the
 /// font now draws every character from the system font, so that the glyphs
 /// its file brought no longer apply.
-fn loaded(font: BitmapFont) -> bool {
+fn loaded(font: BitmapFont) -> Option<Weak<Captions>> {
     let font_addr = font.addr();
     let m = eu4_harmony_core_native::hooked_memory();
-    let result = (|| -> eu4_harmony_core_base::Result<bool> {
+    let result = (|| -> eu4_harmony_core_base::Result<Option<Weak<Captions>>> {
         let (manager, entry) = page_entry(&m, font)?;
         let wrapper = entry.wrapper(&m)?;
         if wrapper == 0 || m.ptr(wrapper)? == 0 {
             log_once!("fonts: font {font_addr:#x} has null texture wrapper ({wrapper:#x}); keeping original bitmap page");
-            return Ok(false);
+            return Ok(None);
         }
         // A name that cannot be read goes by the line.
         let name = match font.name().read(&m) {
@@ -950,21 +1002,24 @@ fn loaded(font: BitmapFont) -> bool {
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
         let mut host = FillHost { m: &m, font, manager, entry, wrapper, name: &name, kind, wanted: chosen_face(kind), shown_color: 0 };
+        let captions;
         {
             let mut pages = PAGES.lock();
             match pages.load_font(font_addr, wrapper, &mut host)? {
                 LoadOutcome::KeptOriginal => {
                     log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
-                    return Ok(false);
+                    return Ok(None);
                 }
                 LoadOutcome::FollowedOriginal => {
                     log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
-                    return Ok(false);
+                    return Ok(None);
                 }
                 LoadOutcome::LoadedSystem => {
+                    let page = pages.texture_of(font_addr).expect("the font just adopted its system page");
+                    captions = Arc::downgrade(&page.captions);
                     let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
                     if state.device.is_none() {
-                        state.device = pages.texture_of(font_addr).map(|t| t.device.clone());
+                        state.device = Some(page.device.clone());
                     }
                     state.fonts.insert(font, wrapper);
                 }
@@ -980,11 +1035,11 @@ fn loaded(font: BitmapFont) -> bool {
         if let Some(framework_font) = framework_font {
             framework_fonts::drawn(framework_font);
         }
-        Ok(true)
+        Ok(Some(captions))
     })();
     result.unwrap_or_else(|e| {
         log!("fill: font page left as it is: {e}");
-        false
+        None
     })
 }
 
@@ -1049,24 +1104,22 @@ impl Game<PageTexture> for InGame<'_> {
     }
 }
 
-/// The names on the map are built again from the map's fonts' pages as they
-/// are now, while either the main menu / lobby or a game owns the map; returns
-/// whether they were.
+/// Returns whether the map owner accepted the request or rebuilt the names inline.
 fn rebuild_map_names(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{campaign, gui, GraphicalMap, World};
-    let Some(world) = World::current(m)? else {
+    use eu4_harmony_core_native::objects::{campaign, gui, Application, GraphicalMap, InGameIdler};
+    if REQUEST_MAP_NAMES_REBUILD.get().is_some_and(|request| request()) {
+        return Ok(true);
+    }
+    let Some(app) = Application::current(m)? else {
         return Ok(false);
     };
-    let Some(idler) = world.map_manager(m)? else {
+    let Some(idler) = InGameIdler::from_addr(app.current_idler(m)?) else {
         return Ok(false);
     };
     let vtable = idler.vtable(m)?;
     if vtable != m.at(campaign::classes::MAP_MANAGER) && vtable != m.at(gui::classes::MAIN_MENU) {
         return Ok(false);
     }
-    let Some(app) = idler.application(m)? else {
-        return Ok(false);
-    };
     let Some(map) = app.map(m)? else {
         return Ok(false);
     };
@@ -1088,6 +1141,9 @@ pub fn want_room_everywhere() {
 /// Pages that asked for room grow, at the frame the main thread presents
 /// ([`pages::present_with`]).
 pub fn grow_pages() {
+    if font_device::retries_due() {
+        PAGES.lock().retry_uploads();
+    }
     let m = eu4_harmony_core_native::hooked_memory();
     pages::present_with(&PAGES, &mut InGame { m: &m }, draw);
 }
@@ -1144,8 +1200,8 @@ fn font_load_after(call: &mut Call) {
     };
     // The font's file has been parsed: its glyphs above 0xFF are all in.
     glyphs::seal(font.addr());
-    if loaded(font) {
-        glyphs::clear(font.addr());
+    if let Some(page) = loaded(font) {
+        glyphs::clear(font.addr(), page);
     }
 }
 

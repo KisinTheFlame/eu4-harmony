@@ -891,22 +891,14 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
     }
     let main = if who_wrote {
         match eu4_harmony_core_base::current_thread_role() {
-            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => {
-                if eu4_harmony_core_render::drawing::sim_holds_presentation() {
-                    MAIN_LOCKED
-                } else {
-                    MAIN_UNLOCKED
-                }
-            }
+            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => MAIN_UNLOCKED,
             eu4_harmony_core_base::ThreadRole::Main | eu4_harmony_core_base::ThreadRole::MainParallelWorker => {
                 if eu4_harmony_core_base::sim_thread() != 0 {
                     // Under the inverted two-thread model, the OS main-thread
                     // domain is the presenting side whose reads were captured.
                     DRAWING_THREAD
-                } else if eu4_harmony_core_render::drawing::main_holds() {
-                    MAIN_LOCKED
                 } else {
-                    MAIN_UNLOCKED
+                    MAIN_LOCKED
                 }
             }
             eu4_harmony_core_base::ThreadRole::Background => OTHER_THREAD,

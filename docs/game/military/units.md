@@ -2,9 +2,31 @@
 
 Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with `core/examples/disasm.rs` and capstone scripts (scratchpad `work_units\`). The sections up to the last were not tried in the game; what was tried afterwards is in the last, "What the framework does, and what the game showed". What is marked _inferred_ was concluded from the shape of the code. How commands are written, read and posted is in [commands.md](../scripts/commands.md); the right click and `move_order` in [army-orders.md](army-orders.md); the route query in [routes.md](routes.md).
 
+## Selection and unit windows
+
+The idler holds the selection at `+0x1b80` and the unit view at `+0x5ba0`. Appending a selectable at `0xad0930` links it into the list at selection `+0x28` before calling its method `+0x20`. Armies and fleets reach idler method `+0x1a8` through `0xd41b60`. Clearing at `0xad0af0` calls each selectable's method `+0x28`, which reaches idler method `+0x1b0`. The bulk clear byte at selection `+0x40` drops before the last removal.
+
+After notifying the idler, `0xd41b60` looks up `army_click` for an army or `boat_click` for a fleet. It skips playback while a matching voice is active. With ordered input the GUI plays one sound when a map release adds a unit. The [map color and label builders](../interface/map-labels.md#rebuilding-a-layer) borrow the selection during capture without invoking the selectables' methods.
+
+| Native entry | Effect |
+| --- | --- |
+| `0x831330` (idler `+0x1a8`) | Unless the macrobuilder is open, creates a 0xbc0-byte card in `unitlist` (unit view `+0x30`). With selection `+0x41` clear, resets the siege target, moves `chat_list` and updates combat for a single unit. |
+| `0x8315f0` (idler `+0x1b0`) | During bulk removal goes to `0x1475830`. Otherwise `0x1475920` finds the card by its unit at `+0x58`, removes it and updates the single panel. The idler restores the chat position after the last card. |
+| `0x1475830` | Clears `unitlist` through method `+0xb8` and closes the single panel, selection bar and leader window. The map frame and country view toggle also call it. |
+| `0x1476150` | Walks the cards and hides open leader windows through each card's `+0xbb0`. |
+| `0x1453790` and `0x1453970` | Showing the single panel dereferences the unit at panel `+0x40` before checking the window at `+0x38`. Hiding an open panel calls `0x1476150` and clears `subunitlist` through method `+0xb8`. Both paths hide `attach_unit_window`. |
+
+The map frame at `0x814d81`, selection at `0x831572` and deselection at `0x83162d` call `0x8201c0`. It copies card `+0x58` values and dereferences them at `0x8202c0` to find the first battle (unit `+0xc0`) and siege (`+0xc8`). A combat view at idler `+0x11b0` takes priority. **The siege branch only replaces an existing target.** At `0x8203c8` and `0x8203d1` a zero or unchanged previous target skips to `0x8204e4`. A replacement requires a nonzero target accepted by `0x22a720`, one unit and idler `+0x368` set. Finally `0x1474510` reads card owners and controls the selection bar (view `+0x200`, gated by `+0x48`) and single panel (view `+0x18`, gated by `+0x4a`).
+
+The province constructor `0x9d5a20` installs the province vtable `0x1cd6640` and the selectable vtable `0x1cd65f8` at offsets zero and `+0x10`, then stores the province ID at `+0x20`. This distinguishes a selected province from an army or fleet, whose selectable starts at the unit address. The [selection byte](../interface/map-drawing-reads.md#province-selection-and-border-colors) belongs to the selectable in each case.
+
+With ordered input the GUI owns the selection and both lists. Simulation calls to append or clear the active map selection send identities or a clear to the GUI without linking nodes or changing selection bytes. An empty GUI selection stays empty. Combat and siege follow the displayable targets published for the selected units. Closing combat at `0x814d86` tests the view's byte at `+0xc0`, destroys it, clears the idler's pointer and calls `0x818080`, which also clears the selection.
+
+The GUI requests cards by unit identity in selection order. Its 0x60-byte `GuiListEntry` rows have no native card binding. The single panel keeps its army pointer clear and identifies the player's selected army by ID. The only native callers of `0x1450660` are `0x14563c0` and `0x14741c0`, both skipped in this mode. The GUI therefore refreshes interface fragments on the visible single panel after projecting its rows.
+
 ## The unit panel's actions
 
-- **The unit toolbar is a set of action objects**, one class per button, each with a vtable of ten slots: `+0x00` destructor `0x147a560` (or `0x116c0a0`), `+0x10` **execute** (what a click does), `+0x20` visible, `+0x30` toggled on, `+0x38` **can do** `(action, std::string* reason) → al` (writes the tooltip's reason when the pointer is not null), `+0x40` name key, `+0x48` description. The object's `+0x08` is a context whose method `+0x08` answers the unit and `+0x10` the interface (`[0x233fe78]+0x1e00`); the interface's `+0x1b80` is the selection (its list at `+0x28`), `[+0x330]+0x370` the session the command is posted to.
+- **The unit toolbar is a set of action objects**, one class per button, each with a vtable of ten slots: `+0x00` destructor `0x147a560` (or `0x116c0a0`), `+0x10` **execute** (what a click does), `+0x20` visible, `+0x30` toggled on, `+0x38` **can do** `(action, std::string* reason) → al` (writes the tooltip's reason when the pointer is not null), `+0x40` name key, `+0x48` description. The object's `+0x08` is a context whose method `+0x08` answers the unit and `+0x10` the interface (`[0x233fe78]+0x1e00`); the interface's `+0x1b80` is the selection (its list at `+0x28`), `[+0x330]+0x370` the session the command is posted to. On `CUnitView` (`0x1471780`, vtable `0x1d87540`), embedded actions at `+0x60` (`REORGANIZE_UNITS`, `0x1d89010`) and `+0x70` (`MERGE_UNITS`, `0x1d88fc0`) pass `CUnitView` itself as their context (`+0x08` → `0x1475360`, which reads `+0x58` from each native card entry in `unitlist` at `+0x30`), and `0x1474b50` (called from `0x8137c0` at `0x815538`, `0x142f0b0`, and `0x142f6a0`) decays the disband timer `+0x23c`, updates `unitlist` entries, and refreshes `+0x210` (`mergebutton`) and `+0x208` (`reorganizebutton`).
 - **The base can-do `0x147d840`(action, reason)** refuses a unit whose owner (`+0xd0`, index) is not the player (the getter of [armies.md](armies.md)), with `CANNOT_PERFORM_ACTION_NOT_YOUR_UNIT`. Every action's `+0x38` calls it first.
 - The panel posts with `0x14ca2d0` (or that post inlined: the handler at the session's `+0x58`, its `+0x30`) **without calling the command's check**; the session checks it before executing.
 - The reason text is a `std::string` (MSVC: data or SSO buffer `+0x00`, size `+0x10`, capacity `+0x18`); `0x17055d0` adds a line break when it is not empty, `0x14b34a0` looks a key up. So **the can-do functions below can be called by the framework with a reason string of its own**, or with null.
@@ -25,6 +47,12 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 | `0x1d88d90`, `0x1d88e30` | detach siege, detach blockade | `detach_siege`, `detach_blockade` | | `0x345c60`, `0x346000` |
 
 The patrol and evade buttons are not toolbar actions but handlers of the single unit panel (below). The fleet's naval missions are chosen in the `naval_missions` window and then on the map (below).
+
+## Names in the unit panel
+
+The card commit at `0x1464e70` looks up `unitname`, trims the text and compares it with the name returned by virtual method `+0x40` of the unit at holder `+0x58`. A changed, nonempty name produces command type `0x29e1` with the unit identity from `+0x20`. The card releases focus through edit box method `+0xc0` even when the name did not change.
+
+The single panel refresh at `0x14563c0` manages the regiment and ship rows. On row destruction `0x144c6f0` resolves the identity at holder `+0x60`, compares the trimmed `subunit_name` against the row object's name at `+0x68` and posts type `0x29e2` for a changed, nonempty name. Both paths need the old target until the comparison is complete.
 
 ## A. Merging, splitting, disbanding, consolidating, drilling
 

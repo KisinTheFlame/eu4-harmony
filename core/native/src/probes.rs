@@ -6,10 +6,157 @@
 //! depend on `dev`.
 use super::memory::Memory;
 
-/// Opaque token carried across a frame's `Present` call for performance timing.
-/// Its payload lives inside `dev::performance`, never leaked across this seam.
+#[derive(Clone, Copy)]
+pub enum Boundary {
+    MainSessionPost,
+    MainNativeIngameFrame,
+    SimRendererScene,
+    SimCameraUpdate,
+    SimDialogConstruct,
+    SimWindowGui,
+}
+
 #[cfg(feature = "dev")]
-pub struct Submission(pub bool);
+pub struct ThreadBoundaryProbes {
+    pub arm_main: fn(&Memory, usize),
+    pub disarm_main: fn(),
+    pub poll: fn(),
+    pub check: fn(Boundary),
+    pub unbound: fn(&[u8]),
+}
+
+#[cfg(feature = "dev")]
+static BOUNDARY: std::sync::OnceLock<ThreadBoundaryProbes> = std::sync::OnceLock::new();
+
+#[cfg(feature = "dev")]
+pub fn install_thread_boundary(probes: ThreadBoundaryProbes) {
+    let _ = BOUNDARY.set(probes);
+}
+
+#[cfg(feature = "dev")]
+pub fn thread_boundary_enabled() -> bool {
+    BOUNDARY.get().is_some()
+}
+
+#[cfg(feature = "dev")]
+pub fn thread_boundary_arm_main(m: &Memory, world: usize) {
+    if let Some(h) = BOUNDARY.get() {
+        (h.arm_main)(m, world);
+    }
+}
+
+#[inline]
+pub fn thread_boundary_unbound(_name: impl FnOnce() -> Option<Vec<u8>>) {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        if let Some(name) = _name() {
+            (h.unbound)(&name);
+        }
+    }
+}
+
+#[inline]
+pub fn thread_boundary_disarm_main() {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.disarm_main)();
+    }
+}
+
+#[inline]
+pub fn thread_boundary_poll() {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.poll)();
+    }
+}
+
+#[inline]
+pub fn thread_boundary(_site: Boundary) {
+    #[cfg(feature = "dev")]
+    if let Some(h) = BOUNDARY.get() {
+        (h.check)(_site);
+    }
+}
+
+/// Bound diagnostic volume even on a continuous stream of touchpad input.
+/// Reasons are fixed labels at the rejection sites, never names or text
+/// from controls. A rejected wheel remains in the game's own input queue.
+#[cfg(feature = "dev")]
+pub fn wheel_deferred(reason: &'static str) {
+    use std::{cell::RefCell, collections::BTreeMap};
+    thread_local! {
+        static COUNTS: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    let count = COUNTS.with_borrow_mut(|counts| {
+        let n = counts.entry(reason).or_default();
+        *n += 1;
+        *n
+    });
+    if count.is_power_of_two() {
+        eu4_harmony_core_base::log!("drawing: wheel deferred to native input ({reason}, count={count})");
+    }
+}
+
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn wheel_deferred(_: &'static str) {}
+
+/// A native input pass can process more than one wheel event. A list at
+/// its limit can consume the wheel without changing the displayed rows.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Interaction {
+    pub wheel: u32,
+    pub scrolled: bool,
+    pub dragged: bool,
+    pub pointer: bool,
+    pub caret: bool,
+    /// New visible text. Position and fade updates alone are redraws.
+    pub tooltip: bool,
+    /// Revoke a previous visible result before the next submission.
+    pub tooltip_hidden: bool,
+}
+
+/// A command batch can cover several days, a day several loans, and a
+/// prepared interface several display refreshes. Check all three identities.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct InteractionStart {
+    pub generation: u64,
+    pub day: u64,
+    pub batch: Option<u64>,
+    pub update: Option<u64>,
+    pub gui_tid: u32,
+    pub sim_tid: u32,
+}
+
+#[cfg(feature = "dev")]
+pub struct LocalFrame {
+    pub start: InteractionStart,
+    pub changes: Interaction,
+}
+
+/// The attribution of a finished frame travels with it to the device thread.
+/// Generation zero means the producer was outside a collection window.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub struct SealedSubmission {
+    pub generation: u64,
+    pub update: Option<u64>,
+    pub local: Option<LocalFrame>,
+}
+
+#[cfg(not(feature = "dev"))]
+pub struct SealedSubmission;
+
+/// Only the device call is timed. Queueing and replay precede this token.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub struct Submission {
+    pub sealed: SealedSubmission,
+    pub began: Option<std::time::Instant>,
+}
 
 #[cfg(not(feature = "dev"))]
 pub struct Submission;
@@ -31,7 +178,11 @@ pub struct DrawingProbes {
 pub struct PerformanceProbes {
     pub frame_prepared: fn(),
     pub frame_invalidated: fn(),
-    pub submission_begins: fn() -> Submission,
+    pub begin_interaction: fn() -> InteractionStart,
+    pub end_interaction: fn(InteractionStart, Interaction),
+    pub seal_submission: fn(bool) -> SealedSubmission,
+    pub replay_begins: fn(),
+    pub begin_sealed_submission: fn(SealedSubmission) -> Submission,
     pub submission_ends: fn(Submission, bool, bool),
     pub input_pumped: fn(u32, usize),
     pub device_reset: fn(),
@@ -143,13 +294,50 @@ pub fn drawing_frame_ends(watched: bool) {
 pub fn drawing_frame_ends(_watched: bool) {}
 
 #[cfg(feature = "dev")]
-pub fn submission_begins() -> Submission {
-    PERFORMANCE.get().map_or(Submission(false), |h| (h.submission_begins)())
+pub fn begin_interaction() -> InteractionStart {
+    PERFORMANCE.get().map_or_else(InteractionStart::default, |h| (h.begin_interaction)())
+}
+
+#[cfg(feature = "dev")]
+pub fn end_interaction(start: InteractionStart, changes: Interaction) {
+    if let Some(h) = PERFORMANCE.get() {
+        (h.end_interaction)(start, changes);
+    }
+}
+
+#[cfg(feature = "dev")]
+pub fn seal_submission(prepared_main: bool) -> SealedSubmission {
+    PERFORMANCE.get().map_or_else(SealedSubmission::default, |h| (h.seal_submission)(prepared_main))
 }
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub fn submission_begins() -> Submission {
+pub fn seal_submission(_prepared_main: bool) -> SealedSubmission {
+    SealedSubmission
+}
+
+#[cfg(feature = "dev")]
+pub fn replay_begins() {
+    if let Some(h) = PERFORMANCE.get() {
+        (h.replay_begins)();
+    }
+}
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn replay_begins() {}
+
+#[cfg(feature = "dev")]
+pub fn begin_sealed_submission(sealed: SealedSubmission) -> Submission {
+    PERFORMANCE.get().map_or_else(Submission::default, |h| (h.begin_sealed_submission)(sealed))
+}
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn begin_sealed_submission(_sealed: SealedSubmission) -> Submission {
     Submission
+}
+
+#[inline]
+pub fn submission_begins() -> Submission {
+    begin_sealed_submission(seal_submission(false))
 }
 
 #[cfg(feature = "dev")]

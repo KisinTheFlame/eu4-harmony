@@ -244,7 +244,7 @@ fn shared_visibility_methods_ignore_a_derived_window_outside_the_related_scope()
     orderer.flush(tree.memory(), &mut scene).unwrap();
     // The observed derived class shares root show/hide with ordinary windows.
     // Classification must not read the ordinary node field at root+0xa30.
-    let derived = Object::new(0x38).u64(0, (tree.memory().base + 0x1d57768) as u64).u64(0x30, (tree.memory().base + 0x1d57510) as u64);
+    let derived = Object::new(0x38).u64(0, tree.memory().at(classes::DERIVED_WINDOW) as u64).u64(0x30, tree.memory().at(classes::DERIVED_WINDOW_GUI) as u64);
     let derived_window = GuiWindow::from_addr(derived.at()).unwrap();
     orderer.before_visibility(tree.memory(), derived_window).unwrap();
     orderer.visibility_after(tree.memory(), derived_window).unwrap();
@@ -621,7 +621,7 @@ fn derived_ancestor_visibility_reevaluates_nested_scope_entries() {
 
     // A non-ordinary derived window shares root hide/show without exposing ordinary `root+0xa30`.
     // When it hides an ancestor gate, the conservative nested-scope fallback must detect picker 1 hiding.
-    let derived = Object::new(0x38).u64(0, (tree.memory().base + 0x1d57768) as u64).u64(0x30, (tree.memory().base + 0x1d57510) as u64);
+    let derived = Object::new(0x38).u64(0, tree.memory().at(classes::DERIVED_WINDOW) as u64).u64(0x30, tree.memory().at(classes::DERIVED_WINDOW_GUI) as u64);
     let derived_window = GuiWindow::from_addr(derived.at()).unwrap();
     tree.nodes[0].set(0x178, &[0]);
     orderer.before_visibility(tree.memory(), derived_window).unwrap();

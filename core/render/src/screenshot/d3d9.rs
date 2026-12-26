@@ -1,5 +1,5 @@
 //! Reading the frame back from the game's Direct3D 9 device, in steps that
-//! keep the main thread from waiting for the GPU. At the frame's present the
+//! keep the presenting thread from waiting for the GPU. At the frame's present the
 //! GPU is still drawing it, and reading a render target into memory waits
 //! until the GPU has done everything it was given before: in the game,
 //! locking a surface read back at a present took the main thread 12 to 68
@@ -17,9 +17,9 @@
 //!    copy: the copy is read into a surface in system memory.
 //! 3. [`Reading::lock`], at a later present, once the GPU is past that
 //!    transfer: the surface is locked, and its pixels can be read from any
-//!    thread until the [`Locked`] is dropped, on the main thread.
+//!    thread until the [`Locked`] is dropped by the presenter or at teardown.
 //!
-//! The main thread waits for the GPU only when a step is not done after
+//! The presenting thread waits for the GPU only when a step is not done after
 //! [`PATIENCE`] presents. Everything here runs on the thread that
 //! presents.
 use eu4_harmony_remote::{Code, Error as RemoteError};
@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Direct3D9::*;
 
 pub type RenderResult<T> = std::result::Result<T, RemoteError>;
 
-/// Presents after which the main thread waits for the GPU after all.
+/// Presents after which the presenting thread waits for the GPU after all.
 pub const PATIENCE: u32 = 8;
 
 const D3DERR_WASSTILLDRAWING: HRESULT = HRESULT(0x8876_021c_u32 as i32);
@@ -90,7 +90,7 @@ impl FrameCopy {
     /// Copies the back buffer, as it is about to be presented, on the GPU.
     ///
     /// # Safety
-    /// On the main thread, at a present of `device`.
+    /// On the presenting thread, at a present of `device`.
     pub unsafe fn start(device: &IDirect3DDevice9) -> RenderResult<Self> {
         let back = device.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO).map_err(failed("the back buffer"))?;
         let mut desc = D3DSURFACE_DESC::default();
@@ -115,7 +115,7 @@ impl FrameCopy {
     /// [`PATIENCE`] presents to.
     ///
     /// # Safety
-    /// On the main thread, at a present.
+    /// On the presenting thread, at a present.
     pub unsafe fn ready(&mut self) -> RenderResult<bool> {
         self.frames += 1;
         Ok(passed(&self.done).map_err(failed("waiting for the frame's copy"))? || self.frames >= PATIENCE)
@@ -125,7 +125,7 @@ impl FrameCopy {
     /// the frame before was read into, when the frame is the same shape.
     ///
     /// # Safety
-    /// On the main thread, at a present of `device`.
+    /// On the presenting thread, at a present of `device`.
     pub unsafe fn read(&mut self, device: &IDirect3DDevice9, kept: Option<Memory>) -> RenderResult<Reading> {
         let started = Instant::now();
         let (memory, made) = match kept.filter(|kept| kept.fits(&self.shape)) {
@@ -200,7 +200,7 @@ impl Reading {
     /// without waiting [`PATIENCE`] times, then waiting.
     ///
     /// # Safety
-    /// On the main thread, at a present.
+    /// On the presenting thread, at a present.
     pub unsafe fn lock(mut self) -> RenderResult<Lock> {
         self.tries += 1;
         let started = Instant::now();

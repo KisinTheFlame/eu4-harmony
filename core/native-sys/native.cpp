@@ -44,10 +44,11 @@ template <size_t... I> Word invoke(Word target, const Word* args, std::index_seq
     using Function = Word (*)(Arg<I>...);
     return reinterpret_cast<Function>(target)(args[I]...);
 }
-// Calls `target` with the first `count` (at most 12) of `args`.
+// The diplomatic breakdown takes a country and 46 output containers.
+// Only direct calls can use this signature.
 static Word call_with(Word target, const Word* args, unsigned count) {
 #define CASE(N) case N: return invoke(target, args, std::make_index_sequence<N>{})
-    switch (count) { CASE(0); CASE(1); CASE(2); CASE(3); CASE(4); CASE(5); CASE(6); CASE(7); CASE(8); CASE(9); CASE(10); CASE(11); CASE(12); default: return 0; }
+    switch (count) { CASE(0); CASE(1); CASE(2); CASE(3); CASE(4); CASE(5); CASE(6); CASE(7); CASE(8); CASE(9); CASE(10); CASE(11); CASE(12); CASE(47); default: return 0; }
 #undef CASE
 }
 
@@ -197,9 +198,18 @@ static int note_fault(const EXCEPTION_POINTERS* e, Word* fault) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 extern "C" unsigned eu4h_native_call(Word target, const Word* args, unsigned count, Word* result, Word* fault) {
-    if (!target || !result || !fault || count > 12) return ERROR_INVALID_PARAMETER;
+    if (!target || !result || !fault || (count > 12 && count != 47)) return ERROR_INVALID_PARAMETER;
     __try {
         *result = call_with(target, args, count);
+        return 0;
+    } __except (note_fault(GetExceptionInformation(), fault)) {
+        return GetExceptionCode();
+    }
+}
+extern "C" unsigned eu4h_native_call_ptr_f32(Word target, Word first, float second, Word* fault) {
+    if (!target || !fault) return ERROR_INVALID_PARAMETER;
+    __try {
+        reinterpret_cast<void (*)(Word, float)>(target)(first, second);
         return 0;
     } __except (note_fault(GetExceptionInformation(), fault)) {
         return GetExceptionCode();

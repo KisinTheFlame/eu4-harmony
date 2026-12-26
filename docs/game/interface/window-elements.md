@@ -15,7 +15,7 @@ This continues [interface-bindings.md](interface-bindings.md), which covers find
 - **Scrolling lists: verified.** Use `listboxType` with `scrollbartype`. Each row is a listbox entry of the game's own base class (0x50 bytes), which builds its row window from a `windowType` by name. The list takes rows with `vtbl+0x20`, and clears them with `vtbl+0xb8`, which deletes every row. The list owns its rows, and a row's destruction kills its window. `gridboxtype` works the same way with an entry of 0x18 bytes, but it has no scrollbar of its own.
 - **Tooltips**:
   - **Fixed text: inferred.** The `tooltipText` and `delayedTooltipText` keywords take a localisation key in a button's or icon's definition. Vanilla does this, for example with `"GOTO"`.
-  - **Text that changes: partly verified.** An element's tooltip provider is at `element+0x58` and is set through `vtbl+0x220`. The HRE's elector rows give their elements a provider of their own, whose first method fills a `std::string`. The code that calls a provider was not found.
+  - **Text that changes: verified for elector rows.** An element's tooltip provider is at `element+0x58` and is set through `vtbl+0x220`. The [tooltip selection](panel-entry-text.md) can call its first method with the hit element and storage for both strings.
 
 What would change the plan: nothing in its shape. Three things need care.
 
@@ -85,7 +85,7 @@ Every allocation the game frees must come from the game's own allocator: `operat
   - calls the button's `vtbl+0x130` (`0x15aed40`, which tells its sprite and writes `+0x27c`) with the index;
   - reads the country as `countries[index]`, with `countries = *([0x233d8d0] + 0x118)`, and **without a bound check**;
   - when the sprite's type is a masked shield (`+8` is `0x10f`), sets the shield's colors from the country, its overlord or its colonial region. The two bytes choose which of these the shield shows. Their meaning is inferred, and the framework passes 1 and 0 as the game does.
-- **`vtbl+0x1b0`** (`0xfaab90`: `89 91 38 01 00 00 c3`, shared by icons and buttons) only writes `+0x138`. What reads it was not looked for; the framework calls it as the game does.
+- **`vtbl+0x1b0`** (`0xfaab90`: `89 91 38 01 00 00 c3`, shared by icons and buttons) only writes `+0x138`. The [shield click](message-pop-up-actions.md) reads this index through slot `+0x1c0`.
 - **The tag** is the game's 8 bytes, as `objects::campaign::tag` describes: the three letters, the index (i16) at bit 32, the kind at bit 48 and a valid byte at bit 56. The framework takes it from the country it names, for example through `game::countries`, and never builds one from the letters alone. The index has to be valid.
 
 ## 4. Lists
@@ -131,7 +131,7 @@ Every allocation the game frees must come from the game's own allocator: `operat
   - It sets the class `0x1d62628` (`0x158ef1f`).
   - It builds the row window as above and keeps it at `entry+0x10`; `+8` is the window's position (from the window interface's `vtbl+0x98`).
   - The deleting destructor `0x116a4b0` (`48 89 5c 24 08 57 48 83 ec 20 8b fa 48 8b d9 48 8d 05 62 81 bf 00 48 89`) kills the window and frees 0x18 bytes.
-  - The HRE's electors (`0x1168600`, `hre_elector`) and members (`0x1167550`) are subclasses of 0x40 bytes.
+  - The HRE allocates 0x48 bytes for an elector (`0x115de13`, constructor `0x1168600`, `hre_elector`) and 0x40 for a member (`0x115d0b2`, constructor `0x1167550`).
 - **Adding**: `0xf2bed0(grid, entry, u8 lay out)` (`48 83 ec 38 33 c0 45 0f b6 d0 4c 8b da 48 89 44 24 40 38 81 71 01 00 00`):
   - It returns 0, without taking the row, when the grid is full (`max_slots_*` at `+0x160`/`+0x164`) or when the row is already in it.
   - Otherwise `0xf2c130` appends the row to `+0x190`..`+0x198` and its slot to `+0x178`..`+0x180`, shows the row when the grid shows, and lays out when asked.
@@ -148,15 +148,57 @@ Found with `vtbl+0x1a0`. Its adding (`vtbl+0x20`, `0x1583c30`) and clearing (`vt
 - **A provider (partly verified)**:
   - **Where it lives**: every element keeps a tooltip provider at `element+0x58`. It is set with `vtbl+0x220` (`0xfbf490`: `48 89 51 58 c3`) and read with `vtbl+0x228` (`0x8650f0`: `48 8b 41 58 c3`).
   - **Inheritance**: a window that takes a child gives it its own provider (`0x154b2f0`, `0x154ac90`: `child vtbl+0x220(window interface vtbl+0x228())`).
-  - **The elector row's own**: it hands its buttons and text box its own interface at `row+0x18`, whose class `0x1d62618` has one method, `0x1168da0(provider, element, std::string* out) → u8`. That method compares the element with the row's own elements (`row+0x20`, `+0x28`, `+0x30`), fills `out` for the one it knows, and returns 1.
-  - **The caller** of a provider's method was not found, so this signature is the elector row's alone. That the game calls it when the pointer rests on such an element is inferred from those shields showing tooltips in the game.
-  - **What it would mean for the framework**: a provider of its own, a vtable of one method in its own memory, set on each element whose tooltip a mod sets at run time. Managed tooltips were later checked in the running game; the original provider caller remains unresolved.
+  - **The caller** at `0x1415552` passes the provider, hit element and [tooltip aggregate](panel-entry-text.md), then tests the low byte of the result. The main and delayed strings start at `+0` and `+0x20`.
+
+### An elector row from construction through hover
+
+The [Empire's view](../countries/empires.md) calls `0x1168600` at
+`0x115de31`. The constructor keeps the elector tag at `row+0x38` and
+installs its provider (`row+0x18`, table `0x1d62618`) on `elector_shield`,
+`elector_vote_shield` and `relation` at `0x1168767`, `0x11688bb` and
+`0x116890b`. It calls the row update `0x11689a0` at `0x1168914` **before**
+the view adds the row to the grid at `0x115de40`. Later `0x115b7e0`
+walks the grid's entries and calls slot `+0x70` at `0x115c00b`, the same
+update for an elector (table `0x1d625a0`).
+
+The update resolves the elector through the country manager. It compares
+the index of the vote at country `+0x1880` with the one at `row+0x40`.
+Only a change reaches the tag store at `0x1168a22`, the two flag calls
+at `0x1168a4c` and `0x1168a5c`, the vote shield's [listener changes](message-pop-up-actions.md)
+(remove `+0x278` if present, add `+0x358` if absent) and the text setter.
+For another elector in an elective empire the text is the viewer's
+vote score less the best competing score, starting at −1000. The loop
+calls `0x3576d0` at `0x1168bf0`, then the viewer's call at `0x1168c30`
+precedes subtraction and `0x152ae10` at `0x1168c55`.
+
+Even with an unchanged vote, the viewer's own row checks the vote
+shield. It compares country `+0xd04` plus 24 times the integer at
+`0x233e084` with the current date at world `+0x1dd0`. It reads the
+[button state](window-activation.md) through slot `+0x258` at
+`0x1168d4a` or `0x1168d61`. Before that date it asks to disable the
+button unless already disabled (3). From that date it asks to enable
+it only in state 3.
+
+The provider's first method `0x1168da0` distinguishes the three
+elements by address. Their effects differ even within one row.
+
+- The elector shield can grow the [map highlight bitset](map-drawing-reads.md)
+  at `0x1168e9d` and writes the elector bit directly at `0x1168ed2`.
+- The vote shield passes the cached vote to `0xe1acc0` at `0x1169c42`
+  to highlight that country. For the viewer's own vote it reads the
+  button state again at `0x1169dfa` to choose between
+  `CANT_CAST_ELECTORAL_VOTE` with the date and `HRE_CAST_VOTE_DESC`.
+- The relation text can start a fresh country search at `0x116a131`
+  (world `+0x1d20`, count `+0x1d2c`). The sort at `0x116a20d` calls
+  `0x116a510`, comparing vote scores. The delayed text calls the score
+  function again at `0x116a2c6`. Its counter starts at 10 and stops
+  when negative after appending, allowing up to 11 entries. That
+  limit does not bound the search or sort.
 
 ## Not found or not verified
 
 - The original reading was static; later managed-tooltip and element observations are in [interface evidence](../../research/interface-evidence.md).
-- Where a provider's method is called from, and with what. Whether it fills the tooltip's heading or only its text.
-- What reads `button+0x138` (`vtbl+0x1b0`), and what bytes 8 and 9 of the flag's argument choose.
+- What bytes 8 and 9 of the flag's argument choose.
 - That the icon's `vtbl+0x2b0` takes a `std::string*`; that frames count from 1; that a list's destruction deletes its rows.
 - The smooth list box's own add and clear, and the vanilla `shieldtype` element.
 - Text-box show/hide and final tooltip content were subsequently read in [panel entry text](panel-entry-text.md).

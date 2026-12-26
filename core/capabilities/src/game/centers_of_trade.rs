@@ -13,15 +13,10 @@ use eu4_harmony_remote::{
     ProvinceId,
 };
 
-use eu4_harmony_core_native::objects::{CenterOfTrade, CenterOfTradeData, Province};
-/// The rules of both ways, the upgrade's and the downgrade's: each
-/// `(center, tag, reasons or null) -> bool`, writing every line.
-const MAY_CHANGE: GameFunction<3> = GameFunction::at(0x476ac0);
-const MAY_UPGRADE: GameFunction<3> = GameFunction::at(0x476260);
-const MAY_DOWNGRADE: GameFunction<3> = GameFunction::at(0x4760a0);
-/// The upgrade's cost: `(center, out i32*, tag) -> out`, thousandths of
-/// ducats.
-const UPGRADE_COST: GameFunction<3> = GameFunction::at(0x476d60);
+use eu4_harmony_core_native::objects::{
+    province::centers_of_trade::{MAY_CHANGE, MAY_DOWNGRADE, MAY_UPGRADE, UPGRADE_COST},
+    CenterOfTrade, CenterOfTradeData, Province,
+};
 /// The prestige a downgrade costs, whole points, which the downgrade's
 /// execute takes.
 const DOWNGRADE_PRESTIGE: usize = 0x233e138;

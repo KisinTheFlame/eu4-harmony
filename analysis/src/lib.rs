@@ -509,6 +509,7 @@ pub fn values(instruction: &Instruction) -> Vec<u64> {
         match kind {
             OpKind::Memory if instruction.is_ip_rel_memory_operand() => out.push(instruction.ip_rel_memory_address()),
             OpKind::Memory => out.push(instruction.memory_displacement64()),
+            OpKind::NearBranch64 => out.push(instruction.near_branch64()),
             OpKind::Immediate8
             | OpKind::Immediate8_2nd
             | OpKind::Immediate16

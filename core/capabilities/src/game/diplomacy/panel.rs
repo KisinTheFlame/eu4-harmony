@@ -12,11 +12,8 @@ use crate::game::{countries, fail, with_state, Ctx, GResult, Session, Status, Ta
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    diplomacy::classes,
-    AcceptanceFactor, ActionList, DiplomaticAction, Province, StructVec,
-};
-use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::objects::{AcceptanceFactor, DiplomaticAction, Province, StructVec};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     choices::{Acceptance, Choice, Factor},
@@ -24,23 +21,9 @@ use eu4_harmony_remote::{
     ArmyId, CountryTag, ProvinceId,
 };
 
-/// The panel's list maker: (the player's country, the other country's tag,
-/// the [`ActionList`]), adding each action the panel shows, made for the
-/// player toward the other country.
-const PANEL_ACTIONS: GameFunction<3> = GameFunction::at(0x35c230);
-/// The factors' list of the calling thread, which the panel's entries fill
-/// to show whether the other country would accept: (the key's address, out),
-/// answering the list; and emptying a list of factors, (list).
-const THREAD_BREAKDOWN: GameFunction<2> = GameFunction::at(0xdf320);
-const BREAKDOWN_KEY: usize = 0x1fd1c38;
-const BREAKDOWN_CLEAR: GameFunction<1> = GameFunction::at(0x5ae8a0);
-/// A call to arms, whose acceptance the panel asks with the byte at `+0x54`
-/// set.
-const CALL_TO_ARMS: u32 = 0x294d;
-const CALL_TO_ARMS_ASKING: usize = 0x54;
-/// Demanding unlawful territory, whose acceptance the panel asks province by
-/// province; the framework gives none.
-const UNLAWFUL_TERRITORY: u32 = 0x2e0b;
+use eu4_harmony_core_world::domain::foreign::diplomacy::*;
+#[cfg(test)]
+use eu4_harmony_core_native::objects::ActionList;
 /// Where an action's own fields start, after the fields every action has.
 const FIELDS: usize = 0x40;
 /// A condottieri offer's army, the army's object then its id.
@@ -52,17 +35,10 @@ const LOAN_INTEREST: i64 = 1000;
 /// The longest war subsidies the window lets the player choose, and its
 /// step.
 const SUBSIDIES_LONGEST: u32 = 400;
-/// The favors the trade favors for trust window spends at each press of its
-/// button, and the trust they buy (i32 each, the defines it reads).
-const TRUST_STEP_FAVORS: usize = 0x233db7c;
-const TRUST_STEP_TRUST: usize = 0x233db80;
 /// The most trust a country has in another.
 const FULL_TRUST: i64 = 100;
 /// The most cores a province is read with.
 const MOST_CORES: usize = 1000;
-/// How many actions the framework's list has room for, inline: more than the
-/// panel's list maker can add, so that it never grows.
-const ROOM: usize = 512;
 /// The most factors read.
 const MOST_FACTORS: usize = 1000;
 
@@ -567,61 +543,9 @@ fn read_factors(m: &Memory, list: StructVec<AcceptanceFactor>) -> GResult<Vec<Fa
         .collect()
 }
 
-/// The actions the panel's list maker made in a list of the framework's;
-/// each destroyed, as the panel destroys them, when dropped.
-struct Panel<'a> {
-    m: &'a Memory,
-    list: Box<[u64]>,
-    actions: Vec<DiplomaticAction>,
-}
-
-impl<'a> Panel<'a> {
-    fn list(m: &'a Memory, ctx: &Ctx, country: Tag) -> GResult<Self> {
-        let mut list = vec![0u64; ActionList::INLINE / 8 + ROOM].into_boxed_slice();
-        let at = list.as_ptr() as usize;
-        list[0] = m.at(classes::ACTION_LIST) as u64;
-        list[ActionList::ITEMS / 8] = (at + ActionList::INLINE) as u64;
-        list[ActionList::CAPACITY / 8] = ROOM as u64;
-        let mut panel = Self { m, list, actions: Vec::new() };
-        PANEL_ACTIONS.call(m, [ctx.country.addr(), country.0 as usize, at])?;
-        let (items, count) = panel.items()?;
-        for i in 0..count {
-            if let Some(action) = DiplomaticAction::from_addr(m.ptr(items + i * 8)?) {
-                panel.actions.push(action);
-            }
-        }
-        Ok(panel)
-    }
-
-    /// Where the list's actions are, and how many: inline, as it has room.
-    fn items(&self) -> GResult<(usize, usize)> {
-        let at = self.list.as_ptr() as usize;
-        let (items, count) = (self.list[ActionList::ITEMS / 8] as usize, (self.list[ActionList::COUNT / 8] >> 32) as usize);
-        if items != at + ActionList::INLINE || count > ROOM {
-            return Err("the diplomacy panel's list of actions grew".to_string().into());
-        }
-        Ok((items, count))
-    }
-}
-
-impl Drop for Panel<'_> {
-    fn drop(&mut self) {
-        let Ok((items, count)) = self.items() else { return };
-        for i in 0..count {
-            let destroyed = self.m.ptr(items + i * 8).and_then(|a| match DiplomaticAction::from_addr(a) {
-                None => Ok(()),
-                Some(action) => action.destroy(self.m, 1),
-            });
-            if let Err(e) = destroyed {
-                log!("diplomacy: destroying the panel's action: {e}");
-            }
-        }
-    }
-}
-
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(PANEL_ACTIONS, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56 41 57 48 83 ec 40 48 8b c2 49 8b e8", "diplomacy panel's actions"),
+
         // The panel calls it with the player's country, the other country's
         // tag and its list.
         Point::keep(
@@ -629,13 +553,7 @@ pub fn points() -> Vec<Point> {
             "48 8b 05 79 19 43 01 48 c1 eb 20 48 0f bf cb 48 8b 80 18 01 00 00 4c 8d 45 d0 48 8b d7 48 8b 0c c8 e8 ba 02 45 ff",
             "diplomacy panel's call",
         ),
-        Point::keep(THREAD_BREAKDOWN, "40 53 55 57 41 54 41 56 48 83 ec 30 4c 8b f1 48 8b da", "thread's factors"),
-        Point::keep(0xef2a0ausize, "48 8d 0d 27 f2 0d 01 e8 0a c9 1e ff 48 8b f8 48 8b c8 e8 7f be 6b ff", "panel's factors").uses(&[BREAKDOWN_KEY]),
-        Point::keep(BREAKDOWN_CLEAR, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 71 08 48 8b f9 48 8b 19", "factors emptied"),
-        // The trade favors for trust window's button reading the favors and
-        // the trust of a press.
-        Point::keep(0xeebc39usize, "8b 1d 41 1f 45 01 48 89 6c 24 38 48 8b a9 c0 01 00 00 48 89 7c 24 40 8b 3d 26 1f 45 01", "favors for trust's step")
-            .uses(&[TRUST_STEP_TRUST, TRUST_STEP_FAVORS]),
+
     ]
 }
 

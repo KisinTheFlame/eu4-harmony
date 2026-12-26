@@ -8,33 +8,28 @@ use super::{GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
+    objects::world::scope::{FROM, SIZE as SCOPE_SIZE},
     points::{GameFunction, Point},
 };
 
-/// Makes a scope: `(scope, country tag by value, province, 0)`.
-pub const SCOPE: GameFunction<4> = GameFunction::at(0x94590);
+/// A content trigger's verdict: `(trigger, scope) -> bool`, true when every
+/// condition holds.
+pub use eu4_harmony_core_native::objects::campaign::functions::EVALUATE;
+pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE;
 /// Copies a scope: `(scope, from)`, as the game copies a scope it keeps
 /// before evaluating in it (the imperial incident's pick, `0xc1a77`).
 use eu4_harmony_core_native::objects::campaign::functions::SCOPE_COPY;
 /// Frees what a scope owns, without freeing the scope.
 pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE_DESTROY;
-/// A content trigger's verdict: `(trigger, scope) -> bool`, true when every
-/// condition holds.
-pub const EVALUATE: GameFunction<2> = GameFunction::at(0xb98200);
 /// A content trigger's lines: `(trigger, out, scope, negated, indent, mode)`.
 pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
-/// The scope's size.
-const SCOPE_SIZE: usize = 0xd0;
+/// [`LINES`]'s mode for all direct child conditions with native formatting kept.
+pub const ALL_LINES: usize = 0;
 /// [`LINES`]'s mode for the conditions that do not hold only.
 const FAILING: usize = 2;
-/// A scope's `FROM`, a pointer to another scope, the scope itself when it
-/// has none ([`SCOPE`] starts it so).
-const FROM: usize = 0x18;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
-        Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(LINES, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "condition lines"),
         // The scope maker starts FROM at the scope itself; the bribe
         // command's execute points its country's scope's FROM at the seat's
@@ -53,8 +48,12 @@ pub struct Scope<'m> {
 
 impl<'m> Scope<'m> {
     pub fn new(m: &'m Memory, country: Tag, province: u32) -> GResult<Box<Self>> {
+        Self::seeded(m, country, province, crate::commands::DecisionSeed(0))
+    }
+
+    pub(crate) fn seeded(m: &'m Memory, country: Tag, province: u32, seed: crate::commands::DecisionSeed) -> GResult<Box<Self>> {
         let mut scope = Box::new(Self { m, bytes: [0; SCOPE_SIZE / 8] });
-        SCOPE.call(m, [scope.address(), country.0 as usize, province as usize, 0])?;
+        SCOPE.call(m, [scope.address(), country.0 as usize, province as usize, seed.0 as u32 as usize])?;
         Ok(scope)
     }
 
@@ -98,6 +97,20 @@ impl<'m> Scope<'m> {
 
     pub fn address(&mut self) -> usize {
         self.bytes.as_mut_ptr() as usize
+    }
+
+    /// Whether the content trigger block at `trigger` holds in this scope.
+    pub fn holds(&mut self, trigger: usize) -> GResult<bool> {
+        let at = self.address();
+        Ok(EVALUATE.call(self.m, [trigger, at])? & 0xff != 0)
+    }
+
+    /// Evaluates every direct child of `trigger` in mode `0` ([`ALL_LINES`]),
+    /// preserving native color codes, icons, and indentation (`0x149b2a2`).
+    pub fn formatted_lines(&mut self, trigger: usize) -> GResult<Vec<u8>> {
+        let at = self.address();
+        let (_, text) = game_string::written(self.m, |out| LINES.call(self.m, [trigger, out, at, 0, 0, ALL_LINES]))?;
+        Ok(text)
     }
 
     /// Whether the content trigger at `trigger` holds in this scope, and

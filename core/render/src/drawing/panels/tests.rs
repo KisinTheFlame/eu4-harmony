@@ -1,0 +1,587 @@
+use super::*;
+use crate::drawing::publication::{OrderedInputReport, SimulationCompletion, SimulationWork};
+
+// A panel test may be the first user of Memory::at in the render test
+// process. Supply the full drawing catalogue before any test can initialize
+// the shared address set with an empty list. The startup function only
+// stores the provider pointer, leaving allocation to the first lookup.
+#[cfg(not(miri))]
+extern "C" fn register_test_points_provider() {
+    eu4_harmony_core_native::points::set_fallback_declared(crate::drawing::tests::declared);
+}
+
+#[cfg(not(miri))]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static REGISTER_TEST_POINTS: extern "C" fn() = register_test_points_provider;
+
+fn navigation() -> Navigation {
+    let mut controls = Controls { last: 2, shield: 42, ..Default::default() };
+    let ready = [true; 14];
+    for i in 0..14 {
+        controls.roots.pages[i] = i + 100;
+        controls.roots.tabs[i] = i + 200;
+        controls.close[i] = i + 300;
+    }
+    Navigation { controls, ready, player: Tag(1), binding: BindingLifetime::new(7), generation: actions::generation() }
+}
+
+#[test]
+fn a_single_publication_can_open_switch_close_and_reopen_the_last_page() {
+    let nav = navigation();
+    let mut selection = nav.controls.selection();
+    assert!(nav.resolve(selection, 200).is_none());
+    assert!(nav.resolve(selection, 302).is_none());
+    for (button, expected) in [(42, Some(2)), (200, Some(0)), (207, Some(7)), (200, Some(0)), (204, Some(4)), (304, None), (42, Some(4)), (42, None)] {
+        let intent = nav.resolve(selection, button).unwrap();
+        assert_eq!(intent.before, selection);
+        selection = intent.after;
+        assert_eq!(selection.selected(), expected);
+    }
+    assert_eq!(nav.controls.selection().selected(), None);
+}
+
+#[test]
+fn a_missing_page_or_another_pages_close_button_stays_native() {
+    let mut nav = navigation();
+    let court = Selection { last: 2, open: true };
+    nav.ready[4] = false;
+    for button in [0, 204, 304, 999] {
+        assert!(nav.resolve(court, button).is_none());
+    }
+}
+
+#[test]
+fn a_release_after_rebinding_or_an_intervening_open_cannot_reverse_a_toggle() {
+    let nav = navigation();
+    let mut live = navigation().controls;
+    let intent = nav.resolve(live.selection(), live.shield).unwrap();
+    assert!(nav.accepts_release(&live, live.selection(), live.shield, intent));
+    live.roots.selected = Some(2);
+    assert!(!nav.accepts_release(&live, live.selection(), live.shield, intent));
+    live.roots.selected = None;
+    live.roots.tabs[2] += 1;
+    assert!(!nav.accepts_release(&live, live.selection(), live.shield, intent));
+}
+const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
+
+fn project_publication() -> PublicationRoot {
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let _pass = GuiPassGuard::enter(&Memory { base: 0 }, None);
+    let sequence = with_active_lease(|lease| lease.sequence()).unwrap();
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+    assert_eq!(pass::projected_root(), Some(root));
+    root
+}
+
+#[test]
+fn reentrant_gui_retry_keeps_the_original_serial_ahead_of_later_submissions() {
+    let _guard = test_publication_lock();
+    let bus = world_executor();
+    let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
+    let input =
+        || OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
+    let first = input();
+    let second = input();
+    let third = input();
+    let expected = [first.serial, second.serial, third.serial];
+    let retry = first.clone();
+    let slots = bus.saturate_events();
+    let result = GuiInputs::submit(
+        root,
+        first.serial,
+        || {
+            assert!(bus.has_pending_ordered_or_deferred_session());
+            assert_eq!(GuiInputs::batch(root, vec![second]), Ok(Admission::Deferred));
+            bus.submit(first)
+        },
+        move |_, _, _| {
+            assert!(bus.has_pending_ordered_or_deferred_session());
+            bus.submit(retry.clone()).map(drop)
+        },
+    );
+    assert_eq!(result, Ok(Admission::Deferred));
+    bus.release_events(slots);
+    bus.submit(third).unwrap();
+    assert!(!bus.sim_active());
+    GuiInputs::retry(&Memory { base: 0 }, 0);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    assert!(batch.inputs.iter().map(|item| item.serial).eq(expected));
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+}
+
+#[test]
+fn retired_economy_page_expires_a_deferred_war_taxes_click() {
+    use eu4_harmony_core_native::test_image::Image;
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let snap = WarTaxesSnapshot {
+        actor: ACTOR,
+        raised: false,
+        eligible: true,
+        frame: SpriteFrame::new(1),
+        main_tooltip: Default::default(),
+        delayed_tooltip: Default::default(),
+    };
+    bus.publish_initial(Revision::new(1), |b| {
+        b.set_player(PublishedPlayerState { actor_country: Some(ACTOR), session_sender: ACTOR, war_taxes: Some(snap.clone()), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    let _pass = GuiPassGuard::enter(m, None);
+    let host = HostWindowId::from_addr(1);
+    let control = eu4_harmony_core_native::test_image::Object::new(0x400);
+    let button = DisplayedObjectId::from_addr(control.at());
+    let lifetime = actions::war_binding(host, button, &snap);
+    let order = actions::war_taxes_order(&snap, lifetime);
+    for retired in [true, false] {
+        test_war_taxes_page(host, button, order.clone());
+        let slots = bus.saturate_events();
+        order.clone().submit_receiver(m, button, bus.capture_press(lifetime), 0);
+        assert!(GuiInputs::has_pending());
+        if retired {
+            scene::bindings::retire(host);
+        }
+        bus.release_events(slots);
+        GuiInputs::retry(m, 0);
+        assert!(!GuiInputs::has_pending());
+        assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(!retired));
+    }
+}
+
+#[test]
+fn failed_controls_invalidate_an_already_projected_sequence() {
+    use eu4_harmony_core_native::test_image::{Image, Object};
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8);
+    project_publication();
+    {
+        let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+        assert!(pass::projection_ready(idler.at()));
+    }
+    // A broken top bar link makes the time controls fail on the same lease.
+    idler.set(TOP, &1usize.to_le_bytes());
+    let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+    assert!(!pass::projection_ready(idler.at()));
+}
+
+#[test]
+fn discarding_a_frame_keeps_the_projected_sequence_and_root() {
+    let _lock = test_publication_lock();
+    let root = project_publication();
+    let sequence = pass::projected_sequence().unwrap();
+    reset();
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+    assert_eq!(pass::projected_root(), Some(root));
+}
+
+#[test]
+fn device_invalidation_forces_reprojection_of_the_same_root() {
+    let _lock = test_publication_lock();
+    let root = project_publication();
+    let sequence = pass::projected_sequence().unwrap();
+    invalidate_device();
+    assert_eq!(pass::projected_sequence(), None);
+    assert_eq!(pass::projected_root(), Some(root));
+    drop(GuiPassGuard::enter(&Memory { base: 0 }, None));
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+}
+
+#[test]
+fn world_reset_clears_the_projected_sequence_and_root() {
+    let _lock = test_publication_lock();
+    project_publication();
+    on_world_reset();
+    assert_eq!(pass::projected_sequence(), None);
+    assert_eq!(pass::projected_root(), None);
+}
+
+#[test]
+fn only_the_outer_pass_picks_up_a_new_publication_and_world_reset_retires_old_guards() {
+    let _lock = test_publication_lock();
+    let m = Memory { base: 0 };
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let publish = |n| bus.publish_initial(Revision::new(n), |_| Ok(())).unwrap();
+    let root = publish(1);
+    let first = GuiPassGuard::enter(&m, None);
+    publish(2);
+    reset();
+    {
+        let _nested = GuiPassGuard::enter(&m, None);
+        assert_eq!(with_active_lease(|l| l.root()), Some(root));
+    }
+    assert_eq!(with_active_lease(|l| l.root()), Some(root));
+    drop(first);
+    assert!(with_active_lease(|_| ()).is_none());
+    let old = GuiPassGuard::enter(&m, None);
+    assert_eq!(with_active_lease(|l| l.root().revision), Some(Revision::new(2)));
+    on_world_reset();
+    assert!(with_active_lease(|_| ()).is_none());
+    let _new = GuiPassGuard::enter(&m, None);
+    drop(old);
+    assert_eq!(with_active_lease(|l| l.root().revision), Some(Revision::new(2)));
+}
+
+#[test]
+fn native_navigation_commits_once_before_leaving_economy_without_a_native_world() {
+    use eu4_harmony_core_native::{
+        hooks::HookFrame,
+        objects::GuiButton,
+        test_image::{Image, Object},
+    };
+    const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
+    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+        let name = unsafe { CStr::from_ptr(name) };
+        let offset = match name {
+            n if n == c"player_shield" => 8,
+            n if n == c"tab_economy" => 16,
+            n if n == c"tab_missions" => 24,
+            n if n == c"close_button" => 32,
+            n if n == c"raise_wartaxes" => 40,
+            _ => return 0,
+        };
+        *out = Memory { base: 0 }.ptr(root + offset).unwrap();
+        1
+    }
+    extern "C" fn visit(_: usize, _: usize) {}
+    extern "C" fn show(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[1]).unwrap();
+    }
+    extern "C" fn hide(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    }
+    extern "C" fn show_gui(gui: usize) {
+        show(gui - GuiWindow::GUI);
+    }
+    extern "C" fn hide_gui(gui: usize) {
+        hide(gui - GuiWindow::GUI);
+    }
+    thread_local! {
+        static RAISED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn raise(root: usize) {
+        RAISED.with_borrow_mut(|order| order.push(root));
+    }
+    extern "C" fn value(_: usize) -> f32 {
+        0.75
+    }
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ()).function(scene::VISIT.rva(), visit as *const ());
+    image.u64(classes::BUTTON + eu4_harmony_core_native::objects::gui::GuiElement::FRAME, 0);
+    for slot in [GuiWindow::SHOW_ROOT, GuiWindow::SLIDE_SHOW, GuiWindow::SLIDE_SHOW_ROOT] {
+        image.u64(classes::WINDOW + slot, show as *const () as usize as u64);
+    }
+    for slot in [GuiWindow::HIDE_ROOT, GuiWindow::SLIDE_HIDE_ROOT] {
+        image.u64(classes::WINDOW + slot, hide as *const () as usize as u64);
+    }
+    image
+        .u64(classes::WINDOW + GuiWindow::RAISE_NODE, raise as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::SHOW, show_gui as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::HIDE, hide_gui as *const () as usize as u64);
+    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
+    let root = || {
+        let node = Object::new(0x200);
+        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        node.set(OWNER, &(w.at() + GuiWindow::GUI).to_le_bytes());
+        w.points_to(GuiWindow::NODE, node)
+    };
+    let page = || Object::new(0x700).u64(0, m.at(economy::CLASS) as u64);
+    let slider = Object::new(0xd0).points_to(0xc8, Object::new(0x28).u64(0x20, value as *const () as usize as u64));
+    let war = button();
+    let close = button();
+    let mut pages: Vec<_> = (0..14).map(|_| page().points_to(ROOT, root())).collect();
+    pages[0] = page().points_to(ROOT, root().u64(40, war.at() as u64).u64(32, close.at() as u64)).points_to(sliders::COLONIAL_SLIDER, slider);
+    let shield = button();
+    let missions = button();
+    let economy = button();
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
+        .points_to(COMMON, root().u64(16, economy.at() as u64).u64(24, missions.at() as u64))
+        .points_to(scene::FRONT, root())
+        .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
+        .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
+    let id = idler.at();
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(1), |b| {
+        let snap = WarTaxesSnapshot {
+            actor: ACTOR,
+            eligible: true,
+            raised: false,
+            frame: SpriteFrame::new(1),
+            main_tooltip: GameText::empty(),
+            delayed_tooltip: GameText::empty(),
+        };
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), war_taxes: Some(snap), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    let panels = prepare(m, id, 1).unwrap();
+    assert!(panels.0.as_ref().unwrap().navigation.ready.iter().all(|v| *v));
+    {
+        let _guard = enter(m, id, &panels).unwrap();
+        for (b, selected) in [(&shield, Some(0)), (&war, Some(0)), (&missions, Some(7)), (&economy, Some(0)), (&close, None)] {
+            let action = resolve(id, b.at()).unwrap();
+            let credential = action.credential(m, DisplayedObjectId::from_addr(b.at())).unwrap();
+            assert!(action.still_bound(m, b.at(), &credential).unwrap());
+            let sequence = with_active_lease(|l| l.sequence()).unwrap();
+            action.apply(m, id, credential.press_stamp).unwrap();
+            assert_eq!(displayed_selection(m, id).unwrap().selected(), selected);
+            assert_eq!(selection(m, id).unwrap().selected(), selected);
+            assert!(!has_projection() && !projected());
+            let roots = &panels.0.as_ref().unwrap().navigation.controls.roots;
+            assert_eq!(m.u8(roots.common + GuiWindow::OPEN).unwrap() != 0, selected.is_some());
+            for (i, &page) in roots.pages.iter().enumerate() {
+                assert_eq!(m.u8(page + GuiWindow::OPEN).unwrap() != 0, selected == Some(i));
+            }
+            let raised = RAISED.take();
+            if let Some(index) = selected.filter(|_| b.at() != war.at()) {
+                assert_eq!(raised, [roots.pages[index], roots.topbar, roots.common, m.ptr(id + scene::FRONT).unwrap()]);
+                assert_eq!(m.i32(roots.tabs[index] + GuiButton::FRAME).unwrap(), 2);
+            } else {
+                assert!(raised.is_empty());
+            }
+            let next = capture(m, id, ACTOR).unwrap().0.unwrap();
+            assert_eq!(next.scene.selection(next.navigation.controls.selection()).selected(), selected);
+            if b.at() != war.at() {
+                assert_eq!(pass::projected_sequence(), None);
+                assert_eq!(with_active_lease(|l| l.sequence()), Some(sequence));
+            }
+        }
+        assert_eq!(selection(m, id).unwrap().selected(), None);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 7);
+    }
+    reset();
+    assert!(!has_projection());
+    let recaptured = prepare(m, id, 2).unwrap();
+    let guard = enter(m, id, &recaptured).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 7);
+    let mut frame = HookFrame::new(&[id]);
+    let mut call = Call::new(&mut frame, *m);
+    after_visibility(&mut call);
+    let page_root = m.ptr(pages[0].at() + ROOT).unwrap();
+    m.write(page_root + GuiWindow::OPEN, &[1]).unwrap();
+    after_visibility(&mut call);
+    after_visibility(&mut call);
+    assert!(!has_projection());
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(0));
+    m.write(page_root + GuiWindow::OPEN, &[0]).unwrap();
+    drop(guard);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 8);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("missing navigation inputs") };
+    let reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
+    let inputs: Vec<_> = task.inputs.into_iter().map(|i| i.payload).collect();
+    for i in [2, 5] {
+        assert!(matches!(inputs[i], InputPayload::Command { command: OrderedCommand::ColonialMaintenance { actor: ACTOR, .. }, .. }));
+    }
+    for (i, selected) in [(0, Some(0)), (3, Some(7)), (4, Some(0)), (6, None), (7, Some(0))] {
+        let InputPayload::EconomyPreview(p) = &inputs[i] else { panic!("missing visibility input") };
+        assert_eq!(p.selected_page.map(CountryPageIndex::as_usize), selected);
+        assert_eq!(p.any_country_page_open, selected.is_some());
+        assert_eq!(
+            p.action,
+            if i == 0 || i == 4 { EconomyPricingAction::SeedFromCountrySettings { actor: ACTOR } } else { EconomyPricingAction::VisibilityOnly }
+        );
+    }
+    assert!(matches!(inputs[1], InputPayload::Command { command: OrderedCommand::WarTaxes { actor: ACTOR, .. }, .. }));
+    assert!(bus.metrics().unread_events > 0);
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(bus.metrics().occupied_event_slots, 0);
+
+    // A message can navigate between passes. Recapture must retain that choice.
+    open_country_page(m, id, CountryPageIndex::try_from_usize(7).unwrap()).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(7));
+    reset();
+    let next = prepare(m, id, 3).unwrap();
+    let _guard = enter(m, id, &next).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(7));
+    assert!(close_country_pages(m, id).unwrap());
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
+
+    // Leaving country view into observe mode closes open pages and disables country tabs and the player shield.
+    extern "C" fn enable_button(button: usize, enabled: usize) {
+        let state: i32 = if enabled != 0 { 0 } else { 3 };
+        Memory { base: 0 }.write(button + 0x124, &state.to_le_bytes()).unwrap();
+    }
+    image.u64(classes::BUTTON + GuiElement::ENABLE, enable_button as *const () as usize as u64);
+    drop(_guard);
+    open_country_page(m, id, CountryPageIndex::try_from_usize(2).unwrap()).unwrap();
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(2));
+    extern "C" fn control(window: usize, name: *const std::ffi::c_char) -> usize {
+        let offset = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+            b"observer_bg" => 8,
+            b"observer_select_country" => 16,
+            b"observer_unselect" => 24,
+            _ => return 0,
+        };
+        Memory { base: 0 }.ptr(window + offset).unwrap()
+    }
+    extern "C" fn clear_hidden(control: usize) {
+        Memory { base: 0 }.write(control + 0x120, &[1]).unwrap();
+    }
+    let controls = [button(), button(), button()];
+    let interface = root().u64(8, controls[0].at() as u64).u64(16, controls[1].at() as u64).u64(24, controls[2].at() as u64);
+    let menu = root();
+    image
+        .u64(classes::WINDOW + GuiWindow::FIND_ICON, control as *const () as usize as u64)
+        .u64(classes::WINDOW + GuiWindow::FIND_BUTTON, control as *const () as usize as u64)
+        .u64(classes::BUTTON + scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, clear_hidden as *const () as usize as u64)
+        .u64(classes::BUTTON + scripted::CTRL_SCRIPT_HIDE_SLOT, hide as *const () as usize as u64)
+        .u64(classes::BUTTON + GuiElement::SHOW, show as *const () as usize as u64);
+    idler.set(0x1178, &interface.at().to_ne_bytes());
+    idler.set(InGameIdler::MENU, &menu.at().to_ne_bytes());
+    show(menu.at());
+    let observer = Tag(0x0107_0384_0030_304f);
+    bus.switch_viewer(true, Viewer::Observe { session_sender: observer, country_in_view: None }).unwrap();
+    bus.publish_initial(Revision::new(2), |b| {
+        b.set_player(PublishedPlayerState { session_sender: observer, ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(sync_country_view_lock(m, id, true, &|| true).unwrap());
+    let observed = prepare(m, id, 4).unwrap();
+    assert!(observed.0.is_none());
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(0));
+    for control in &controls {
+        assert_eq!(m.u8(control.at() + 0x120), Ok(1));
+        assert_eq!(m.u8(control.at() + GuiWindow::OPEN), Ok(1));
+    }
+    let _obs_guard = enter(m, id, &observed).unwrap();
+    let common = m.ptr(id + COMMON).unwrap();
+    assert_eq!(m.u8(common + GuiWindow::OPEN).unwrap(), 0);
+    assert_eq!(displayed_selection(m, id).unwrap().selected(), None);
+    assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 1);
+    for b in [&shield, &economy, &missions] {
+        assert_eq!(m.i32(b.at() + 0x124).unwrap(), 3);
+    }
+    assert!(resolve(id, shield.at()).is_none());
+    drop(_obs_guard);
+    show(menu.at());
+    let root = bus.active_context().unwrap().root();
+    adopt_viewer(m, id, PublicationRoot { viewer: Viewer::Observe { session_sender: observer, country_in_view: Some(ACTOR) }, ..root }).unwrap();
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(1));
+    bus.switch_viewer(true, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(3), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    prepare(m, id, 5).unwrap();
+    assert_eq!(m.u8(menu.at() + GuiWindow::OPEN), Ok(0));
+    for control in &controls {
+        assert_eq!(m.u8(control.at() + GuiWindow::OPEN), Ok(0));
+    }
+    assert!(sync_country_view_lock(m, id, false, &|| true).unwrap());
+    assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 0);
+    for b in [&shield, &economy, &missions] {
+        assert_eq!(m.i32(b.at() + 0x124).unwrap(), 0);
+    }
+}
+
+// The selected game paths and native trampolines are process-wide.
+#[cfg(feature = "dev")]
+#[test]
+fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
+    use eu4_harmony_core_native::{hooks::HookFrame, points::Action as Operation, test_image::Image};
+    const CHILD: &str = "EU4_HARMONY_GUI_REFERENCE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{output:?}");
+        return;
+    }
+    extern "C" fn original() -> usize {
+        4321
+    }
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    eu4_harmony_core_native::memory::set_memory(*m);
+
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    assert!(uses_ordered_inputs());
+    // Use the isolated process to exercise the real trampoline in both roles.
+    let open = points().into_iter().find(|p| p.what == "country page array").unwrap();
+    let Operation::Replace { with, original: slot } = open.action else { panic!() };
+    slot.store(original as *const () as usize, Ordering::Release);
+    assert_eq!(m.call(with, &[0]), Ok(4321));
+    eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
+    crate::drawing::PACING.set_on(true);
+    crate::drawing::set_sim_in_job_for_test(true);
+    assert_eq!(m.call(with, &[0]), Ok(0));
+    crate::drawing::set_sim_in_job_for_test(false);
+    crate::drawing::PACING.set_on(false);
+    eu4_harmony_core_base::set_sim_thread(0);
+    crate::drawing::set_disable_sim_offload(true);
+    assert!(!uses_ordered_inputs());
+    assert!(!TimeControl::Toggle.shortcut(m, IdlerId::from_addr(0)));
+    crate::drawing::set_disable_sim_offload(false);
+    speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
+    assert!(speed_up::game_path(&SPEED_UP));
+    assert!(!uses_ordered_inputs());
+    let mut replacements = 0;
+    let mut expected_replacements = 0;
+    let mut observed = 0;
+    let mut expected_observed = 0;
+    let other = actions::points()
+        .into_iter()
+        .filter(|p| {
+            matches!(
+                p.what,
+                "toggle war taxes"
+                    | "click an event option"
+                    | "take a decision"
+                    | "increase game speed"
+                    | "decrease game speed"
+                    | "toggle the player pause"
+                    | "keep the published pause banners"
+            )
+        })
+        .chain(crate::drawing::tooltip::points().into_iter().filter(|p| matches!(p.action, Operation::Replace { .. })));
+    for point in points().into_iter().chain(other) {
+        match point.action {
+            Operation::Replace { with, original: slot } => {
+                expected_replacements += 1;
+                slot.store(original as *const () as usize, Ordering::Release);
+                assert_eq!(m.call(with, &[0; 6]), Ok(4321), "{}", point.what);
+                replacements += 1;
+            }
+            Operation::Observe { before, after, .. } => {
+                for handler in before.into_iter().chain(after) {
+                    expected_observed += 1;
+                    handler(&mut Call::new(&mut HookFrame::new(&[0, 0]), *m));
+                    observed += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Include the country pages, mechanic windows, panels, and their direct callbacks.
+    assert!(replacements >= 168);
+    assert_eq!(replacements, expected_replacements);
+    assert!(observed >= 4);
+    assert_eq!(observed, expected_observed);
+    assert_eq!(scripted_window_replacements(), 0);
+    assert_eq!(war_taxes_projection_replacements(), 0);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    assert_eq!(bus.metrics().tracked_demands, 0);
+}

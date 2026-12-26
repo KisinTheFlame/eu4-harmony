@@ -4,30 +4,17 @@
 //! (docs/research/: provinces.md, armies.md, routes.md, defeat.md, time.md,
 //! questions-and-offers.md).
 
+/// Inflation per bank loan, in thousandths.
+pub const LOAN_INFLATION: usize = 0x233e178;
+
 /// Return from results calculation when one unit leaves combat.
 pub const UNIT_TAKEN_OUT: usize = 0x23b304;
 
-/// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
-/// and `0x6f4f40` (`CEventManager::TriggerEvent`).
-pub mod scope_fields {
-    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const ROOT: usize = 0x10;
-    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const FROM: usize = 0x18;
-    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const PREV: usize = 0x20;
-    /// Province ID (`i32`, `0` when unset).
-    pub const PROVINCE: usize = 0x28;
-    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
-    pub const TAG: usize = 0x2c;
-    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
-    pub const OVERRIDE_TAG: usize = 0x44;
-    /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
-    pub const OVERRIDE_VALID: usize = 0x4b;
-}
+pub use super::world::scope as scope_fields;
 
 /// Globals, by RVA.
 pub mod globals {
+    pub const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
     /// The world, the campaign's state. It is not null in the main menu
     /// either, so it is no sign of a game (docs/game/day/safe-points.md).
     pub const WORLD: usize = 0x233fe78;
@@ -51,6 +38,8 @@ pub mod globals {
     /// The religions ([`crate::objects::ReligionDatabase`]), made on first use
     /// and kept until the process ends.
     pub const RELIGIONS: usize = 0x242bd98;
+    /// The decisions database, made on first use.
+    pub const DECISIONS: usize = 0x242bb18;
     /// Fixed-point zero army-strength constant used for attached units sharing
     /// their leader's province.
     pub const ZERO_STRENGTH_CONST: usize = 0x23582d0;
@@ -61,6 +50,9 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    pub const PROVINCE: usize = 0x1cd6640;
+    pub const PROVINCE_SELECTABLE: usize = 0x1cd65f8;
+    pub const PROVINCE_ARRAY: usize = 0x1c3a638;
     pub const ARMY: usize = 0x1c42540;
     pub const FLEET: usize = 0x1cca7e0;
     pub const MAP_MANAGER: usize = 0x1cb8460;
@@ -93,10 +85,50 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    use crate::points::GameFunction;
+    pub const OPINION: GameFunction<3> = GameFunction::at(0x383860);
+    pub const REFORMS: GameFunction<1> = GameFunction::at(0x40a6d0);
+    pub const NOMAD: GameFunction<1> = GameFunction::at(0x7ac7f0);
+    pub const HAS_MERITOCRACY: GameFunction<1> = GameFunction::at(0x7ac710);
+    pub const HAS_DEVOTION: GameFunction<1> = GameFunction::at(0x7ac6e0);
+    pub const HAS_LEGITIMACY: GameFunction<1> = GameFunction::at(0x7ac5a0);
+    pub const REPUBLIC: GameFunction<1> = GameFunction::at(0x7ac3a0);
+    pub const MAY_MOVE_CAPITAL: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x3781c0);
+    pub const MAY_MOVE_TRADE_PORT: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x378c20);
+
+    pub const REBEL_FACTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0xa929f0);
+    pub const STATIC_MODIFIERS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8ecec0);
+    pub const STRIP_LAYOUT: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c9f0);
+    /// The shared message settings and load context.
+    pub const LOAD_CONTEXT: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x8bf160);
+    /// Step the supplied random generator.
+    pub const STEP_RNG: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x14c71b0);
+    pub const RELIGION_TABLE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x99b60);
+    pub const DATE_YEAR_FN: usize = 0xcfd70;
+    pub const MONTH_YEAR: usize = 0x6e6100;
+    pub const AGE: GameFunction<1> = GameFunction::at(0xa4e2d0);
+    pub const PERSON_FULL_NAME: usize = 0xa4b2c0;
+    pub const RELATION_AT_WAR: usize = 0xa68a00;
+    pub const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
+    pub const UNIT_HIRED_TAG_FN: usize = 0x1a8b70;
+    pub const QUEUE_POPUP: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecae0);
+    /// In-game input dispatcher, called with the idler.
+    pub const IN_GAME_INPUT: usize = 0x830fd0;
+    pub const IN_GAME_INPUT_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57";
+    /// A content trigger's verdict: (trigger, scope) -> bool.
+    pub const EVALUATE: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xb98200);
+    /// Makes an event scope (scope, country tag by value, province, seed).
+    pub const SCOPE: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x94590);
+    /// Country name lookup by tag, including custom and localized names.
+    pub const COUNTRY_NAME: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x2892a0);
+    /// Military access (country, target tag, include subjects, conditional, tooltip).
+    pub const COUNTRY_ACCESS: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x368560);
+    pub const COUNTRY_ACCESS_BYTES: &str = "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55";
     /// Run the named action's events and effects (manager, action, scope).
     pub const PERFORM_ACTION: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x943d00);
     pub const PERFORM_ACTION_BYTES: &str = "48 85 d2 0f 84 70 01 00 00 48 89 5c 24 18 48 89 4c 24 08 55";
-
+    /// Look up a named database entry by `std::string` (`(table, &name) -> ptr`).
+    pub const FIND_NAMED_ENTRY: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x47dcc0);
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
     pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
@@ -118,8 +150,14 @@ pub mod functions {
     pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
     /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
     pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
+    /// Inside `0x1447cf0`: unit movement spline segment lookup loop (`[rdi + UNIT_PLACE_OFFSET]`).
+    pub const UNIT_SPLINE_SEGMENT_SEARCH: usize = 0x144812e;
+    pub const UNIT_PLACE_OFFSET: usize = 0x30;
+    pub const INSTITUTIONS: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x855ad0);
     /// `(province, out, tag, explanation, flag) -> out`: a province's supply limit for a country.
     pub const SUPPLY_LIMIT: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x9fbce0);
+    /// The threat query replacement verifies the entry bytes.
+    pub const HIGHEST_FORT: usize = 0xa273a0;
     /// `(province, country_tag) -> fort_province_or_null`: province enemy fort zone-of-control check.
     pub const PROVINCE_FORT_ZOC: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xa275d0);
     /// `(unit, modifier_id, flag) -> u8`: unit boolean modifier check.
@@ -127,9 +165,20 @@ pub mod functions {
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
+    /// Shared virtual methods that return integer zero or do nothing.
+    pub const ZERO: usize = 0x8f480;
+    pub const NO_OP: usize = 0x955a0;
     /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
     /// (`MAP_MANAGER` vtable slot `+0x20`).
     pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
+    /// `(idler)`: close the views over the map and clear selection.
+    pub const CLOSE_VIEWS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x818080);
+    /// `(idler)`: close the game's big panels, including an open country view.
+    pub const CLOSE_PANELS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c6e0);
+    /// `(idler, page)`: open a country view page by index.
+    pub const OPEN_VIEW: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x820990);
+    /// `(idler)`: close the country view if open, otherwise reopen the last page.
+    pub const TOGGLE_VIEW: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x8205e0);
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
@@ -166,6 +215,16 @@ pub mod functions {
     /// "TriggerEvent"; docs/game/diplomacy/questions-and-offers.md).
     pub const TRIGGER_EVENT: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6f4f40);
     pub const TRIGGER_EVENT_BYTES: &str = "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 30 4d 8b f8 48 8b f2";
+    /// (out, scope, owned key, tag). The game destroys the key.
+    pub(super) const EVENT_TEXT: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x10bc860);
+    /// (event, out, scope) selects the description key.
+    pub const EVENT_DESCRIPTION_KEY: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6edfb0);
+    /// (option, scope) returns a byte indicating visibility.
+    pub const EVENT_OPTION_OPEN: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6f6b30);
+    pub const EVENT_TITLE_SITE: usize = 0x10ba2bf;
+    pub const EVENT_LABEL_SITE: usize = 0x10bb6a8;
+    pub const EVENT_DESCRIPTION_SITE: usize = 0x10bac67;
+    pub const EVENT_OPTION_SITE: usize = 0x10bb5bd;
     /// Frees what a `CEventScope` owns, without freeing the scope itself (`0x947f0`).
     pub const SCOPE_DESTROY: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x947f0);
     /// Deep-copies a `CEventScope` into `dst`: `(dst, src) -> dst` (`0xcf6a0`).
@@ -173,6 +232,10 @@ pub mod functions {
     /// `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`,
     /// `MAP_MANAGER` vtable slot `+0x108`).
     pub const SHOW_EVENT: usize = 0x828c00;
+    /// `()`: writes the ironman exit save when the current session is ironman.
+    pub const EXIT_SAVE: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x5cc160);
+    /// `(map_manager)`: toggles the in-game menu and closes conflicting panels.
+    pub const TOGGLE_MENU: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x824810);
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the
@@ -187,9 +250,10 @@ pub mod tag {
 }
 
 /// Country tag as stored by the game (see [`tag`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Tag(pub u64);
 impl Tag {
+    pub const NONE: Self = Self(super::RouteOptions::NO_TAG);
     pub fn index(self) -> i16 {
         (self.0 >> tag::INDEX) as u16 as i16
     }
@@ -212,6 +276,18 @@ impl Tag {
 pub use super::list;
 use crate::points::Point;
 
+/// Resolve a key with the names in the event scope. The game takes the
+/// argument by value, so only the result needs destruction by the caller.
+pub fn event_text(m: &crate::memory::Memory, scope: usize, key: &[u8]) -> eu4_harmony_core_base::Result<Vec<u8>> {
+    use crate::{game_string, objects::RouteOptions};
+    let mut argument = game_string::empty();
+    let at = argument.as_mut_ptr() as usize;
+    if !key.is_empty() {
+        game_string::append_checked(m, at, key)?;
+    }
+    game_string::written(m, |out| functions::EVENT_TEXT.call(m, [out, scope, at, RouteOptions::NO_TAG as usize])).map(|(_, text)| text)
+}
+
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
     use super::{
@@ -226,6 +302,31 @@ pub fn points() -> Vec<Point> {
         },
     };
     vec![
+
+        Point::keep(OPINION, "48 89 54 24 10 53 56 48 83 ec 28 48 8b da 48 8b f1 4d 85 c0", "opinion"),
+        Point::keep(REFORMS, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db 74 06 48 8b", "country's reforms"),
+        Point::keep(NOMAD, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 80 3d 25 37", "government is a horde"),
+        Point::keep(HAS_MERITOCRACY, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 08 38 b9 01 00 74 09 80 3d", "government has meritocracy"),
+        Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),
+        Point::keep(HAS_LEGITIMACY, "40 53 48 83 ec 20 48 8b d9 e8 42 02 00 00 84 c0", "government has legitimacy"),
+        Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
+        Point::keep(MAY_MOVE_CAPITAL, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 44 88 4c 24 20 55 41 54 41 55", "may move the capital"),
+        Point::keep(MAY_MOVE_TRADE_PORT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 56 41 57 48 8d 6c 24 b9", "may move the trade port"),
+        Point::keep(0x13496fe, "39 82 b8 14 00 00", "Capital province number").uses(&[Country::CAPITAL_ID]),
+        Point::keep(0x134a8bd, "39 82 d0 14 00 00", "Main trade port number").uses(&[Country::TRADE_PORT_ID]),
+        Point::keep(0x1372d22, "80 b9 78 07 00 00 00", "Fort building").uses(&[Building::FORT]),
+        Point::keep(0x1376fe3, "48 83 c2 30", "Trade node name").uses(&[super::TradeNodeDefinition::NAME]),
+        Point::keep(0x13726d1, "48 8b 51 28 48 8b 41 30", "Trade power ranking").uses(&[super::TradeNode::POWER_BEGIN, super::TradeNode::POWER_END]),
+        Point::keep(0x13770b6, "8b 53 78", "Latent trade good frame").uses(&[super::TradeGood::FRAME]),
+        Point::keep(REBEL_FACTIONS, "48 89 5c 24 10 57 48 83 ec 20", "Rebel definitions"),
+        Point::keep(STATIC_MODIFIERS, "40 53 48 83 ec 20 48 8b 05 3b ee b3 01 48 85 c0", "static modifiers database"),
+        Point::keep(QUEUE_POPUP, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue a popup on the idler"),
+        Point::keep(COUNTRY_ACCESS, COUNTRY_ACCESS_BYTES, "country military access check"),
+        Point::keep(
+            COUNTRY_NAME,
+            "40 55 53 56 57 41 56 48 8b ec 48 83 ec 40 4c 8b 1d 1b 46 0b 02",
+            "country name lookup by tag",
+        ),
         // The player's country, as the game's own getter reads it.
         Point::keep(
             0x811b20usize,
@@ -235,7 +336,6 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[WORLD, World::PLAYER_KIND, World::OBSERVE as usize, World::IN_VIEW_VALID, World::IN_VIEW, World::PLAYER]),
         Point::keep(0x9c376usize, "48 8b 0d fb 3a 2a 02 8b 44 24 60 39 81 d0 1d 00 00", "world date").uses(&[WORLD, World::DATE]),
-        Point::keep(0x10a5213usize, "48 8b 05 5e ac 29 01 80 b8 10 1e 00 00 00", "daily update flag").uses(&[WORLD, World::DAILY_UPDATE]),
         Point::keep(0xa3595usize, "48 8b 05 dc c8 29 02 48 8b 88 00 1e 00 00", "world map manager").uses(&[WORLD, World::MAP_MANAGER]),
         // The panel button strip, fetched from the menubar as the interface
         // is made.
@@ -338,7 +438,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x751b2cusize, "4c 8d 40 50 ba 8a 33 00 00", "completed achievements").uses(&[Achievements::COMPLETED]),
         Point::keep(0x9694dusize, "48 8b 89 80 00 00 00 48 c1 e9 20 66 85 c9", "achievement expected player tag").uses(&[Achievements::PLAYER_TAG]),
         // A religion's saver, which says which of the Empire's religions it is.
-        Point::keep(0x99b60usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 27 22 39 02 48 85 c0", "religions").uses(&[RELIGIONS]),
+        Point::keep(RELIGION_TABLE, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 27 22 39 02 48 85 c0", "religions").uses(&[RELIGIONS]),
         Point::keep(0xa7bdb4usize, "48 39 68 60", "Empire religion").uses(&[ReligionDatabase::HRE]),
         Point::keep(0xa7be0ausize, "48 39 68 68", "Empire heretic religion").uses(&[ReligionDatabase::HRE_HERETIC]),
         Point::keep(0xa7be5ausize, "48 39 68 70", "original Empire religion").uses(&[ReligionDatabase::ORIGINAL_HRE]),
@@ -462,6 +562,8 @@ pub fn points() -> Vec<Point> {
             SubjectRelation::TYPE,
         ]),
         Point::keep(NO, "32 c0 c3", "answers no"),
+        Point::keep(ZERO, "33 c0 c3", "returns integer zero"),
+        Point::keep(NO_OP, "c2 00 00", "empty virtual method"),
         // A subject relation made: its class, its subject type.
         Point::keep(0x4e5d4busize, "48 8d 05 06 ba 79 01 48 89 03 4c 89 63 40", "subject relation")
             .uses(&[classes::SUBJECT_RELATION, SubjectRelation::TYPE]),
@@ -590,6 +692,8 @@ pub fn points() -> Vec<Point> {
             "48 c7 45 c7 00 00 00 00 66 c7 45 cf 01 01 c7 45 d3 ff ff ff ff 44 89 65 d7 66 c7 45 db 2d 2d c7 45 dd 2d 00 00 00",
             "route options",
         ),
+        Point::keep(0x346632, "49 83 b9 50 05 00 00 00", "province port").uses(&[Province::PORT]),
+        Point::keep(0x34688b, "48 83 bf 88 03 00 00 00", "province siege").uses(&[Province::ACTIVE_SIEGE]),
         // Fog of war on a province: its map data's bit and its own.
         Point::keep(0xa0b15ausize, "4c 8b 41 28 0f b6 c2 c0 e0 02 0f b6 fa 48 8b d9 41 80 a0 28 02 00 00 fb 41 08 80 28 02 00 00", "province map data")
             .uses(&[Province::GEOMETRY, ProvinceGeometry::TERRAIN]),
@@ -640,18 +744,20 @@ pub fn points() -> Vec<Point> {
         // The map manager.
         Point::keep(0xb7f874usize, "49 8b 8e 18 04 00 00 e8 30 09 c6 ff", "map manager pause").uses(&[InGameIdler::PAUSE]),
         Point::keep(0x7e01cdusize, "48 8b 49 50", "pause owner").uses(&[PauseState::MANAGER]),
-        Point::keep(0x82205cusize, "8b 5e 2c 8d 45 fe 83 f8 41 77 60", "map mode").uses(&[InGameIdler::MODE]),
         Point::keep(0x6ec52eusize, "8b 47 2c 3b c6 74 0d 83 fe 49 74 08 83 f8 49 74 03 89 47 30 89 77 2c", "map mode change")
             .uses(&[InGameIdler::MODE, InGameIdler::PREVIOUS_MODE]),
         // Classes, where their constructors set them.
         Point::keep(0x1a20aeusize, "48 8d 05 8b 04 aa 01 48 89 03", "army class").uses(&[classes::ARMY]),
         Point::keep(0x909600usize, "48 8d 05 d9 11 3c 01 48 89 03", "fleet class").uses(&[classes::FLEET]),
         Point::keep(0x8032deusize, "48 8d 05 7b 51 4b 01 48 89 06", "map manager class").uses(&[classes::MAP_MANAGER]),
+        Point::keep(0x9d5a47usize, "48 8d 05 f2 0b 30 01 48 89 01 48 8d 05 a0 0b 30 01 48 89 41 10 89 51 20", "province and selectable classes")
+            .uses(&[classes::PROVINCE, classes::PROVINCE_SELECTABLE, 0x10, Province::ID]),
         // Returning to the main menu: the question's answer sets the flag,
         // the map manager's frame acts on it.
         Point::keep(0x11bde0busize, "48 8b 83 b8 01 00 00 c6 83 14 01 00 00 01 c6 80 e9 12 00 00 01", "return to main menu answer")
             .uses(&[InGameIdler::RETURN]),
         Point::keep(0x815c9fusize, "41 80 bd e9 12 00 00 00", "return to main menu").uses(&[InGameIdler::RETURN]),
+        Point::keep(0x815d19usize, "41 80 bd e8 12 00 00 00", "quit to desktop").uses(&[InGameIdler::QUIT]),
         // The player's pause key, resuming: refused past the end date
         // unless the player plays on (docs/game/day/time.md).
         Point::keep(0x8105bbusize, "8b 05 67 1d 7b 01 39 87 d0 1d 00 00 7e 0d 80 bf d8 1d 00 00 00 0f 84 25 02 00 00", "resume past the end date")
@@ -745,12 +851,19 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[classes::EVENT_WINDOW, EventWindow::EVENT, EventWindow::SCOPE, EventWindow::PENDING, EventWindow::OPEN]),
         // Choosing an option logs the event's id, and closes the window.
+        Point::keep(EventWindow::CHOOSE, "48 89 5c 24 08 48 89 74 24 10 55 57 41 56 48 8d 6c 24 c0", "event option chosen"),
         Point::keep(0x10bc44cusize, "48 8b 56 48 48 83 c2 20", "event id").uses(&[EventWindow::EVENT, Event::NAME]),
         Point::keep(0x10bc54busize, "c6 86 24 01 00 00 00", "event window closed").uses(&[EventWindow::OPEN]),
         // The event window's title and options.
-        Point::keep(0x10ba2bfusize, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[EventWindow::EVENT, Event::TITLE]),
+        Point::keep(EVENT_TEXT, "48 8b c4 4c 89 48 20 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "event text"),
+        Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[super::RouteOptions::NO_TAG as usize]),
+        Point::keep(EVENT_DESCRIPTION_KEY, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54 41", "event description key"),
+        Point::keep(EVENT_OPTION_OPEN, "48 81 c1 a8 00 00 00 e9 c4 16 4a 00", "event option open").uses(&[EventOption::TRIGGER]),
+        Point::keep(EVENT_DESCRIPTION_SITE, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[EventWindow::EVENT]),
+        Point::keep(EVENT_OPTION_SITE, "49 8b d4 48 8b cf e8 68 b5 63 ff", "event option shown"),
+        Point::keep(EVENT_TITLE_SITE, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[EventWindow::EVENT, Event::TITLE]),
         Point::keep(0x6f2778usize, "48 8b 80 98 07 00 00 48 2b 87 90 07 00 00 48 c1 f8 03", "event options").uses(&[Event::OPTIONS + 8, Event::OPTIONS]),
-        Point::keep(0x10bb6a8usize, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[EventOption::NAME]),
+        Point::keep(EVENT_LABEL_SITE, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[EventOption::NAME]),
         // A popup that goes leaves the open dialogs too.
         Point::keep(0x6ea5deusize, "49 8b 8c 24 70 03 00 00 48 85 c9 74 79 0f 1f 44 00 00 48 39 39 74 0e", "open dialogs").uses(&[InGameIdler::OPEN_DIALOGS]),
         // In-game frame drawing checks whether the in-game menu window is open.
@@ -793,6 +906,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
         Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
         Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[Unit::LOCKED_IN_MOVE_SLOT]),
+        Point::keep(0x488160usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 a7 39 fa 01 48 85 c0", "decisions database").uses(&[DECISIONS]),
+        Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
         Point::method(classes::ARMY, Unit::LOCKED_IN_MOVE_SLOT, 0xd4f2a0, "army movement lock method"),
         Point::keep(0xd4f2a0usize, "0f b6 81 02 02 00 00 c3", "army movement lock getter").uses(&[Unit::MOVEMENT_LOCKED]),
         Point::method(classes::FLEET, Unit::LOCKED_IN_MOVE_SLOT, 0x90f210, "fleet movement lock method"),
@@ -803,6 +918,14 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[Unit::MOVEMENT_LOCKED, Unit::ABOARD, Unit::LOCKED_IN_MOVE_SLOT]),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
+        Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
+        Point::keep(FIND_NAMED_ENTRY, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b", "find named database entry"),
+        Point::keep(
+            UNIT_SPLINE_SEGMENT_SEARCH,
+            "f3 0f 10 47 30 41 8b de 41 0f 2f 40 10 72 15 8b 57 4c 3b da 7d 0e ff c3 48 8d 0c 9b 41 0f 2f 44 88 10 73 ee",
+            "unit movement spline segment lookup loop",
+        )
+        .uses(&[UNIT_PLACE_OFFSET]),
     ]
 }

@@ -19,7 +19,7 @@ On the 1780.7.1 save in observe mode, 20 days in, paused:
   | Blocks of `map.cpp`'s (`0x88bb80`), `+0x30` | Animations (`pdx_anim.cpp`, `0x169e160`) | 580 |
   | Various | The minimap (`0x10b5fb0`, `0x10b59c0`), the graphics back end (`0x16d8990`), the map's layers | about 2,000 |
 
-  The known two are among them: a unit's place (`+0x1a8`) and its model at `+0x70` ([drawing-beside-the-day.md](../interface/frame-lifecycle.md), "The day's crossings read again"), and a province's floating texts (`+0x2d0`–`+0x2e0`, the texts made by `0x6e9860`).
+  Two examples are the unit's place (`+0x1a8`) and the province's floating texts (`+0x2d0`–`+0x2e0`, made by `0x6e9860`). The place points to a movement arrow at `+0x70`. The arrow points back to the place at `+0x60` and reads it during drawing. The province marker holds the unit models separately. See [unit models, selection and movement arrows](../interface/frame-lifecycle.md#unit-models-selection-and-movement-arrows) for the code behind this distinction.
 - **Presentation to world**: 88,962 words in 1,441 pairs of sites (111,122 after 30 days). The largest holders: the graphical unit types (`graphicalunittype.cpp`, `0x114cb30` and `0x114cdb0`: 25,000), the map's layers (`0x12deeb0`: 12,900), the holders of sprite types (`0x14d79f0`: 9,400), the minimap (10,500), the graphical map (`0x10a8930`: 5,200), `eu3graphics.cpp`'s (`0x10b3fe0`: 4,800) and the windows (`windowtype.cpp`, `0x155cb60`: 3,500). Blocks that are neither the world's nor the presentation's held 310,000 words into the world besides.
 - **The game's writable data** (`.data`): of its eight-byte words that point into a block the census counts, 143 point into the world, 552 into the presentation's blocks and 712 into the rest. So few globals lead into the world (the game state, the countries' and provinces' arrays and their like); most lead to the engine and the interface.
 - **What a paused frame writes into the world's blocks**, two stretches of about 10 and 18 seconds paused, no window open, nothing hovered: 0.2 MB in 70 pages of 6 sites in the first; in the second 16,843 words, of which 16,384 the file system's read buffer (not the world's state, but reached from it), 450 words in 9 of the 10,622 blocks of a site of `province.cpp`'s (`0x42d960`), each rewritten whole, 4 words of a unit (`0xd3acd0`, the unit's constructor) and 4 elsewhere. What wrote them was not found: the scan compares contents, not instructions.
@@ -30,7 +30,7 @@ On the 1780.7.1 save in observe mode, 20 days in, paused:
 - **False seams**: an eight-byte value that happens to equal an address inside a presentation block counts as a pointer; 4-alignment and the lower bound cut most numbers out, not all.
 - **The classification by site**: a generic container's block is the presentation's when either of the two calls above the allocation is; one allocated deeper is classified by its first two callers alone. The idler's code's start is approximate.
 - **One save, observe mode, 50 days**: a player's game, open windows, hovering, map modes other than the default, and the month's turn were not looked at; what the interface writes into the world was sampled paused only.
-- **What each seam's field means** was not read in the code but for the map manager's, the map icons' and the units' models.
+- **Field meanings** remain open for most pairs. The census groups words by allocation site. The map manager, map icons and unit movement arrows have separate code evidence for specific fields.
 
 
 ## Other recorded addresses

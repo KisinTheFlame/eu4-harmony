@@ -1,5 +1,11 @@
 # Missionaries, colonists, merchants, trade companies and centers of trade
 
+The availability check `0x6ff430` tests the pool kind at +0x14 (`0x6ff436`).
+For kind 1 it resolves the owner tag at +0x16 through the country manager.
+A positive signed count at owner +0x1764 locks all merchants for trade
+steering. The pool still contributes its full size to the total. Only the
+explanation path formats the country name.
+
 Baseline 1.37.5. All addresses are RVAs. Read from eu4.exe on 2026-11-05 for part A8 of [player-actions.md](../../adding-a-capability.md); what was tried in the running game is in [Player actions A8](../../research/mechanics-evidence.md). What `core/src/game/` keeps of it is in `envoys.rs`, `missionaries.rs`, `colonists.rs`, `trade_companies.rs`, `centers_of_trade.rs` and `merchants.rs`, each address a dependency point there. Commands are posted as text through the command layer ([commands.md](../scripts/commands.md)); keys left out take the command's defaults.
 
 ## The commands
@@ -39,6 +45,29 @@ The command classes were found from their vtables (the command layout of [comman
 - **The missionary at work** is the construction `0xa1a360(province)` answers (null when none): the entry of the province's constructions (`+0x4d8`) whose `+0x70` answers 5. **Its country is at `+0x80`** (`0xaab0c5` `48 8b 88 80 00 00 00`), not at `+0x40` as other constructions keep it ([provinces.md](../provinces/provinces.md)). The progress is `+0x894` of the province, 100,000 when done (`0x13797e3`).
 - **Recalling** has no reasons function: `CAN_RECALL_MISSIONARY` (`0x34c510`) is the tooltip of a missionary that can be recalled, and the confirm dialog (`0x129d390`, CANCEL_MISSIONARY_DIALOG) posts `cancel=yes`.
 - **Automatic missionaries**: `automate_missionary_command={ country="<tag>" value=yes }` raises the count at the country's `+0x14a0` by one, up to the number of missionaries; with `value` left out it lowers it by one, down to 0 (execute `0x2bf770`, `0x2bf79b` `41 8b 91 a0 14 00 00`). The check `0x2bf9a0` is the same two bounds, without reasons; the tooltip (`AUTOMATIC_MISSIONARY_TOOLTIP`) gives none and no cost. The religion view's raise button is `0xfe8050`, its lower buttons `0xfd9150` and `0xfd9280`.
+
+### Religion view
+
+The province row hover at `0xfdf5b0` compares the first element name with
+`time` (the five bytes at `0x1cbca20`, loaded at `0xfdf693`). Its call to
+`0x354fd0` supplies the viewing country, months output, province, main
+text and a false progress flag. A conversion in progress hides this label.
+The progress icons use the sending country, delayed text and a true flag
+instead. The province name itself has no branch in this dispatcher.
+
+The send button and its caption share the sending check. When enabled,
+the delayed maintenance breakdown includes the yearly base from
+`0x34c890` divided by twelve and any lines from `0x34cae0`. The unity
+tooltip computes the current contribution for the province **owner**
+from the province weight, tolerance factor and the owner's total at
+`+0xee8`. It takes the change from `0x3b47e0` for that same owner, while
+the row refresh at `0xfe04b0` asks for the viewing country's change.
+
+The automatic missionary box in `countryreligionview.gui` is named
+`missionary_icon_list`. The view calls `0xfd9480` when the number of
+entries differs from the automatic count. This function creates one
+`automated_missionary_button_entry` per assignment and calls the box's
+format method at `+0x2c0`.
 
 ## Colonists
 

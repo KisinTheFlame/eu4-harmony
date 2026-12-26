@@ -9,6 +9,7 @@ use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{campaign::classes, list, Province, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_world::commands::movement::MAY_DRILL;
 use eu4_harmony_remote::armies::args;
 use eu4_harmony_remote::ArmyList;
 use eu4_harmony_remote::{armies::ArmyAction, choices::Choice, recruiting::UnitKind, ArmyId};
@@ -19,8 +20,6 @@ use eu4_harmony_remote::{armies::ArmyAction, choices::Choice, recruiting::UnitKi
 const MAY_MERGE: GameFunction<4> = GameFunction::at(0x342f60);
 /// `(country, unit, text or null)`: whether the unit may be disbanded.
 const MAY_DISBAND: GameFunction<3> = GameFunction::at(0x3428c0);
-/// `(army, text or null, u8*)`: whether the army may drill.
-const MAY_DRILL: GameFunction<3> = GameFunction::at(0xd40ce0);
 /// `(unit, _)`: whether the unit may be split; no reasons.
 const MAY_SPLIT: GameFunction<2> = GameFunction::at(0xd63fc0);
 /// `(unit, kind, text or null)`: whether the unit may detach its regiments or
@@ -42,8 +41,6 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// A unit's method `(unit, leave empty ones, text or null)`: whether it may
 /// consolidate its regiments.
 const MAY_CONSOLIDATE: usize = 0x148;
-/// A unit's mercenary company pointer offset.
-const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.
 const DRILLING: u32 = 15;
 const EVADING: u32 = 6;
@@ -58,7 +55,6 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::keep(MAY_MERGE, "48 89 5c 24 18 44 88 4c 24 20 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54", "may merge units"),
         Point::keep(MAY_DISBAND, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8b ec 48 83 ec 70 4d 8b e0", "may disband a unit"),
-        Point::keep(MAY_DRILL, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec e0 00 00 00", "may drill"),
         Point::keep(MAY_SPLIT, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 20 48 8b d9 48 85 c9 0f", "may split a unit"),
         Point::keep(MAY_DETACH_KIND, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8b ec 48 81 ec 80 00 00 00 49 8b f8 8b f2", "may detach a kind"),
         Point::keep(MAY_ATTACH, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83 ec 30 48 8b 02 48 8b f9 48 8b ca 4d 8b f1", "may attach a unit"),
@@ -73,7 +69,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x14873ccusize, "48 8b 9f e8 00 00 00 48 8b 9b 50 03 00 00", "attach targets").uses(&[Unit::LOCATION, Province::UNITS]),
         // The consolidate button calls the method, leaving emptied regiments
         // for a mercenary company.
-        Point::keep(0x14825c3usize, "80 7b 10 00 48 8b 10 4c 8b 8a 48 01 00 00 75 1c 48 83 78 48 00", "consolidate button").uses(&[MAY_CONSOLIDATE, COMPANY]),
+        Point::keep(0x14825c3usize, "80 7b 10 00 48 8b 10 4c 8b 8a 48 01 00 00 75 1c 48 83 78 48 00", "consolidate button")
+            .uses(&[MAY_CONSOLIDATE, Unit::COMPANY]),
         Point::method(classes::ARMY, MAY_CONSOLIDATE, 0x1a5610, "army may consolidate"),
         // The drill button's state: the mission's kind.
         Point::keep(0x147f7b1usize, "48 8b 88 f8 01 00 00 48 85 c9 74 13 48 8b 01 ff 50 50 83 f8 0f", "drilling").uses(&[
@@ -228,7 +225,7 @@ fn may_disband(m: &Memory, ctx: &Ctx, unit: Unit) -> GResult<Choice> {
 }
 
 fn may_consolidate(m: &Memory, unit: Unit) -> GResult<Choice> {
-    let leave = m.ptr(unit.addr() + COMPANY)? != 0;
+    let leave = unit.company(m)? != 0;
     answered(m, |t| m.call(unit.vslot(m, MAY_CONSOLIDATE)?, &[unit.addr(), leave as usize, t]))
 }
 
@@ -470,7 +467,7 @@ pub fn disband(Session { m, ctx, commands, .. }: Session, args::Disband { army: 
 pub fn consolidate(Session { m, ctx, commands, .. }: Session, args::Consolidate { army: ArmyId(id) }: args::Consolidate) -> GResult<()> {
     let unit = army::own_land(m, &ctx, id)?;
     action::allowed(&may_consolidate(m, unit)?, "consolidate this army")?;
-    action::post(commands, &consolidate_text(id, m.ptr(unit.addr() + COMPANY)? != 0), "consolidate this army")?;
+    action::post(commands, &consolidate_text(id, unit.company(m)? != 0), "consolidate this army")?;
     Ok(())
 }
 

@@ -1,7 +1,8 @@
-//! Game-world read and command primitives shared by `capabilities` and `dev`:
-//! world/country context, caller/view/result types, command posting, player
-//! state, script conditions, content registries, modifiers, envoys, and power
-//! spendings. Depends only on `base` and `native`.
+//! World queries, script conditions, and simulation-side command admission
+//! and tracking shared by `capabilities`, `render`, and `dev`. [`economy`] publishes
+//! maintenance prices and evaluates war taxes. [`scripted_gui`] evaluates
+//! scripted controls and tooltips. Call [`on_world_reset`] at the world boundary.
+//! Depends on `base`, `native`, and `eu4-harmony-remote`.
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
@@ -10,11 +11,26 @@ pub mod action;
 pub mod commands;
 pub mod conditions;
 pub mod content;
+pub mod domain;
+pub mod economy;
 pub mod envoys;
+pub mod flags;
 pub mod modifiers;
 pub mod player;
 pub mod power;
+pub mod scripted_gui;
+mod scripted_name;
 pub mod status;
+
+/// At a quiescent world boundary, consume queued receipts in FIFO sequence,
+/// then revoke remaining posted commands. Release this thread's command
+/// stacks and disable economy substitution until the next initialization.
+pub fn on_world_reset() -> Vec<commands::CommandReceipt> {
+    commands::clear_event_claims();
+    let receipts = commands::reset_command_tracking_on_world_reset();
+    economy::reset_economy_simulation();
+    receipts
+}
 
 use eu4_harmony_core_native::{
     containers,
@@ -29,6 +45,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
+pub use flags::{ShieldAtlasSlot, ShieldFlagColor, ShieldPatternTextureId, ShieldVisual, ShieldVisualMode};
+pub use scripted_name::{CapacityError, ScriptedControlName, ScriptedNameError, MAX_SCRIPTED_NAME_LEN};
 pub use status::{fail, view, Acting, As, Caller, Fail, GResult, Status, View};
 
 /// A fixed-point number of the game's, kept in thousandths (a treasury, a
@@ -38,11 +56,25 @@ pub fn thousandths(value: i32) -> f64 {
     value as f64 / 1000.0
 }
 
-/// The game, for a capability: on the game's main thread only, once startup
-/// has found it.
+static WORLD_THREAD: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+pub fn set_world_thread_check(check: fn() -> bool) {
+    let _ = WORLD_THREAD.set(check);
+}
+
+pub fn can_access_world_here() -> bool {
+    WORLD_THREAD.get().map_or_else(|| eu4_harmony_core_base::current_thread_role().is_sequential_world(), |check| check())
+}
+
+#[test]
+fn a_background_thread_cannot_open_the_world() {
+    std::thread::spawn(|| assert!(matches!(game(), Err(Fail { status: Status::WrongContext, .. })))).join().unwrap();
+}
+
+/// Only the current sequential owner can open the world.
 pub fn game() -> GResult<&'static Memory> {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
-        return fail(Status::WrongContext, "called off the game's main thread");
+    if !can_access_world_here() {
+        return fail(Status::WrongContext, "called outside world ownership");
     }
     eu4_harmony_core_native::memory().ok_or_else(|| Fail { status: Status::Unavailable, message: "game capabilities unavailable".into() })
 }
@@ -59,6 +91,8 @@ pub fn reasons(text: &[u8]) -> Vec<String> {
 pub fn unbulleted(line: &str) -> &str {
     line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '－' | '•' | '·'))
 }
+
+pub const MAX_COUNTRY_TAG_SLOTS: usize = 32_767;
 
 /// Every country's tag, by tag index; empty slots and invalid tags are skipped.
 pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
@@ -80,7 +114,7 @@ pub fn country_tags<'a>(m: &'a Memory, ctx: &impl InWorld) -> GResult<impl Itera
         return Err("country array moved".to_string().into());
     }
     let count = manager.count(m)?;
-    if !(0..=32767).contains(&count) {
+    if count as usize > MAX_COUNTRY_TAG_SLOTS {
         return Err("country array bound".to_string().into());
     }
     let table = ctx.countries();
@@ -327,7 +361,6 @@ pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
 /// the player's resuming does.
 pub const TOGGLE_PAUSE: GameFunction<1> = GameFunction::at(0x7e0250);
 
-/// Toggles the game's pause state once via the native pause toggle.
 pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
     TOGGLE_PAUSE.call(m, [state])?;
     Ok(())
@@ -427,7 +460,7 @@ pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> 
         return Err("no map".to_string().into());
     };
     let (first, end) = the_map.provinces().bounds(m)?;
-    let count = containers::span(first, end, Province::SIZE, MAX_PROVINCES)?;
+    let count = containers::span(first, end, Province::SIZE, MAX_PROVINCE_SLOTS)?;
     if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());
     }
@@ -488,6 +521,8 @@ pub fn provinces_owned_by_any(m: &Memory, world: NativeWorld, owners: &[Tag]) ->
 }
 
 pub const MAX_PROVINCES: usize = 50_000;
+// Native IDs are one-based. Slot zero is not a publishable province.
+const MAX_PROVINCE_SLOTS: usize = MAX_PROVINCES + 1;
 pub const MAX_UNITS: usize = 100_000;
 
 /// Dependency points owned by the shared game-world primitives.
@@ -499,9 +534,13 @@ pub fn points() -> Vec<Point> {
     points.extend(commands::points());
     points.extend(player::points());
     points.extend(conditions::points());
+    points.extend(economy::points());
+    points.extend(flags::points());
     points.extend(power::points());
     points.extend(modifiers::points());
     points.extend(envoys::points());
+    points.extend(domain::points());
+    points.extend(scripted_gui::points());
     points
 }
 
@@ -513,6 +552,8 @@ mod tests {
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
         all.extend(eu4_harmony_core_native::objects::points());
+        all.extend(eu4_harmony_core_native::game_string::points());
+        all.extend(eu4_harmony_core_native::game_heap::points());
         all
     }
 

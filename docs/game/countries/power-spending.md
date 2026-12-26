@@ -42,6 +42,181 @@ Every command below was found by its type token: the command classes answer it f
 
 ## The economy
 
+The country page factory `0x81ecf0` stores the result of `0xeb2bf0` in
+slot 0 at `0x81ee3b`. This is `countryeconomyview`, vtable `0x1d38d68`,
+with its window at `+0xa0`. The constructor binds the named controls
+through `0xeb3500`. Opening via slot `+0x18` (`0xeb3d00`) does three
+updates before showing the window. Each uses the player's country,
+including the country in view in observe mode.
+
+1. `0xeb7840` seeds the page's costs for colonies, missionaries, armies,
+   fleets and rooting out corruption.
+2. Slot `+0x48` (`0xeb7cb0`) builds the income and expense rows if the
+   respective lists are empty. It calculates amounts and breakdowns
+   using provinces, diplomatic relations and modifiers, including
+   expansion-dependent rows. It writes the income total at `+0x578`
+   and into `incomes_total`, prices the slider settings through
+   `0xeb4aa0`, refreshes the inflation graph and sets the button states.
+   At `0xec068e` it moves the country from `r13` to `rcx` for the call
+   at `0xec0691` to `0x33ce40` (read country `+0xd08`). From `0xec0696`
+   it converts `al` to a Boolean, finds `raise_wartaxes` at `0xec06ab`
+   and sets frame 1 plus that Boolean through slot `+0xa8`. The button
+   method `0x15aeda0` stores this frame at button `+0x270` before
+   forwarding it to the sprite. Hover and press use a separate state.
+   A second call at `0xec06cb` supplies the byte inverted at `0xec06d0`
+   and stored at `[r15+0x5f4]` on the page.
+3. Slot `+0x50` (`0xeb4280`) prices the sliders again, sums the expenses
+   at `+0x5bc` and writes `expenses_total` and `balance`. The balance is
+   the difference between the page totals. Thus the monthly ledger
+   alone cannot reproduce the page with unsubmitted slider settings.
+   It updates the loan rows and custom text and can call `+0x48` again
+   when the loan count, treasury, war taxes, inflation or eligibility for
+   bankruptcy changes. At `0xeb476b` it compares the inverse of the
+   country's war taxes byte (`r15+0xd08`) with `[rsi+0x5f4]` on the page.
+   A mismatch takes `0xeb47a3` to call slot `+0x48`. A match continues
+   at `0xeb477e` with inflation (`country+0xbd4`) and bankruptcy.
+   Both updates have a [frame-inside-a-day guard](../day/simulation-interface.md#when-the-four-amounts-change).
+
+Harmony uses the same [publication](../interface/gui-world-reads.md)
+for the displayed country, button frame and inverse byte. At `0xec068e`
+it updates the live button and page together and resumes at `0xec06dc`
+with the bankruptcy check. At `0xeb476b` it compares the published
+state with the page. Without a matching publication it leaves the
+button alone and continues the balance checks. The reference path
+uses the country reads above.
+
+Slot `+0x20` (`0xeb3d40`) uses the same three updates with a window
+call between the first two and hides the repayment child at the end.
+The [country page switch](../interface/message-pop-up-actions.md)
+calls `+0x38` on each open page at `0x820aa4`, and the country window
+toggle calls it on the selected page at `0x820645` when closing.
+
+The total labels have distinct formatting rules. The row refresh passes
+the income total directly to `0x14bd200` with two decimals and positive
+amounts green. At `0xeb446e`, the balance update first rounds expenses to
+two decimals through `0x17128a0` (ties away from zero), then uses the same
+formatter with positive amounts red. The formatter truncates excess digits
+and colors zero yellow. The difference uses the original totals. At an
+absolute difference of 1,000 ducats or more the update divides by 1,000
+and supplies the suffix `k`. The call at `0xeb4540` to `0x14bca50` includes a
+plus sign even for zero. When borrowing is enabled, the refresh formats
+`take_loan_sum` with `TAKE_LOAN_SUM` and argument `SUM`.
+
+The five sliders get their initial values before subscribing the
+page's listener at `+0xc0`. On later refreshes `0xeb4aa0` sets them
+only if the country index differs from the one cached at `+0x57c`.
+The value setter `0x15554b0` calls `0x1555590` with notifications on.
+It dispatches listener slot `+0x10` via `0x1552b20`, then slot `+8`.
+The economy listener (`0x1d38610`) routes those through `0xec5fe0`
+and `0x836430` to empty function pointers at page `+0xe8` and `+0xd0`.
+The [bindings that post the settings](#when-a-slider-posts) are outside
+the three updates. The loan button `0xec0dd0` also has
+a separate step, constructing the confirmation via `0xec4c50` before
+the player can order the loan.
+
+### When a slider posts
+
+Moving the thumb (`0x15542f0`) can notify the two empty bindings above.
+Three other listener slots lead to the same posting thunk. The two step
+handlers `0x1554b30` and `0x1554d60` can dispatch slots `+0x18` and
+`+0x20` at `0x1554d26` and `0x1554f36`. The economy methods `0xec6040`
+and `0xec6010` use the pointers at page `+0xd8` and `+0xe0`. Releasing
+the thumb (`0x155547a`) or pressing the track (`0x155622d`) dispatches
+`+0x28` instead. Its method `0x8363b0` uses page `+0xf0`. The track
+handler skips its cursor update when the dragging flag is set but still
+notifies these listeners.
+
+At `0xeb2ccd`–`0xeb2cf0` the constructor `0xeb2bf0` sets all three
+pointers on the page in `rsi` to `0xeb3e50`. Page slot `+0x38` points
+to the same thunk. It jumps
+to `0xeb3e60` with the page in `rcx`. Each invocation reads the current
+settings from slot `+0x20` of each slider's `+0xc8` subobject (first
+at `0xeb3e9c`, float returned in `xmm0`) and posts through `0x14ca2d0`
+at `0xeb3f6e` (colonies), `0xeb4057` (corruption), `0xeb4140`
+(missionaries) and `0xeb425f` (armies and fleets). Neither the
+identity of the slider that sent the notification nor a comparison with
+the country's current values limits the posts. The last command needs
+both the army and fleet controls.
+
+The pair uses `0xcfb50(out, value)` to write signed thousandths. The
+other three conversions are inline. All use the [pricing conversion](../day/simulation-interface.md#when-the-four-amounts-change),
+taking the floor before truncation for negative inputs. The command
+writers call `0x246bc0(writer, &amount)` for three decimal places,
+including a leading minus for amounts between −1 and 0.
+
+Harmony replaces `0xeb3e60` with a batch of ordered inputs for the
+acting country. It reserves room for the whole batch in the same order,
+one ticket per command. Before posting, the simulation checks the
+country again and builds each command from its written form. The
+[scrollbar writes](../day/simulation-interface.md#commands-and-effects-that-change-the-interface)
+occur on execution. Pricing is separate.
+
+### War taxes and other economy buttons
+
+The constructor stores `0xec1560` at page `+0x360` at `0xeb2f43`.
+At `0xeb3711` the page subscribes its [click listener](../interface/interface-bindings.md)
+at `+0x350` to `raise_wartaxes`. Listener slot `+0x18` (`0x836430`)
+passes the page in `rcx` through the pointer at listener `+0x10`.
+The native handler ignores that argument.
+
+1. At `0xec156c` it builds the name `war_taxes`. At `0xec158b` it loads
+   the application from `[0x242bf50]` and at `0xec15a7` follows
+   `application+0x348` through a holder to the audio system.
+   `0x16a32d0(system, &name, 1)` returns the sound. `0x5c3070(sound)`
+   scans voices 8–255 for an active match (a null sound accepts any
+   active voice). Only a false result takes `0xec1635`–`0xec1688`,
+   which gets the system and sound again and calls
+   [sound playback](../interface/stream-locks.md) at
+   `0x16a7d00(system, sound, 0, 1.0, 0.0)`.
+   Both paths reach the world load at `0xec16d4`, before saving `rdi`
+   at `0xec16db`. It takes the tag at world `+0x1e60`, or `+0x1e68` when the
+   first has kind 7 and the second is valid. It indexes the country
+   manager's table at `+0x118` (`0xec1714`), tests country `+0xd08`
+   at `0xec1724` and puts the opposite setting and the country's
+   own tag (`+0x20`) in the command.
+2. It asks the object at country `+0x1888` for the session via slot
+   `+0x80` at `0xec17d8`. The [post](../scripts/commands.md) is inline.
+   Neither `0x14ca210` nor `0x14ca2d0` is called. A missing handler or
+   both session bytes `+0x55` and `+0x80d` clear can stop it here
+   (command slots `+0x80` and `+0x58` both answer false). Otherwise it
+   writes sender and stamp and calls slot `+0x30` of the handler at
+   session `+0x58` directly at `0xec1856`. The local handler
+   `0x1580370` receives an already chosen country and setting.
+   [Command execution](#the-countrys-other-spendings) is separate.
+
+Harmony replaces `0xec1560` with an ordered input carrying the displayed
+country, initial state and explicit opposite setting. Without a bound
+press it uses the page argument to check the open window and visible,
+enabled button against the published frame. The OS main thread checks
+the sound condition once on admission. Before posting, the simulation
+requires the same normal acting country and initial state.
+
+The `raise_wartaxes` branch of `0xec1aa0` gets the control name through
+slot `+0xa0` at `0xec343c` (`0xec3440` lies inside that instruction).
+On a match, `0xec3463`–`0xec367c` builds the main text
+`DOMESTIC_WAR_TAXES` and the delayed text used in the publication.
+
+- After `WAR_TAXES_TOOLTIP_START`, `0xec3506` calls `0x8ecec0`, which
+  reads `[0x242bd08]` at `0x8ecec6` and creates the database if absent.
+  `0xec350b` takes the war taxes modifier at `+0x570`. At `0xec3532`
+  slot `+0x50` describes it into a temporary string with zero flags and
+  no country tag. Harmony reads the existing database directly and
+  omits these lines if either pointer is null. `0x1705610` completes
+  a paragraph break after nonempty text.
+- For `MODIFIERS`, `0xec3590` selects modifier `0x12d` and `0xec359a`
+  calls `0x8e9ea0(values, out, index, &scale, 0, 0)` with
+  `values = 0x93d750(country+0x28c0) + 8` and `scale = 1000`. It
+  passes a single modifier description to `0x8e8ca0` and returns
+  `out` with the breakdown of active contributions.
+- `WAR_TAXES_TOOLTIP_COST` takes the [monthly military point cost](#the-countrys-other-spendings)
+  from `0x33ce70` at `0xec35a5` as `COST`, the base cost at
+  `0x233f5ac` as `VAL` (address passed at `0xec3604`) and the
+  breakdown as text. The define is
+  `PS_RAISE_WAR_TAXES` (`0x4a3fc5` in `0x48c940`). The spending
+  calculation `0x9526d0` scales it by 1000 at `0x953ca3`, applies
+  modifier `0x12d`, clamps and converts back to whole points.
+  Harmony supplies the same three localisation values.
+
 - **The economy view** (`0xec1aa0`):
   - **Take a loan** (`take_loan`, `0xec28ad`): `0x33e060(country, text)` false → `NO_MORE_BANKLOANS` and its text, `NO_MORE_BANKLOANS_TOO_MANY` (`LOANNUM`, `MAXNUM`) when the bank loans (those whose lender's tag is not valid, the byte `+0x27` of the loan) reach `0x33eb70(country)` (at least 3), `NO_MORE_BANKLOANS_UNCONDITIONAL` when `+0x2883` is set; then `0x3ed490(country)` true → `NO_NATION_RUINING_LOANS` (`DATE` from country `+0x2738`, `OPTION` the localised `FE_BLOCK_NATION_RUINING`), the host's rule against ruining a nation; else `TAKE_BANK_LOAN` with `AMOUNT`, `max(loan_size (+0x1105, a byte) × estimated_loan (+0xe3c), 1000) / 1000` ducats. **The command reckons the same when it runs** (`take_bank_loan`'s execute `0x5d54e0`, `0x5d558e`): the loan (`0x86aed0`) is of those ducats (`+0x2c`) and the treasury gets them × 1000 (`0x338540`, ledger 9). `estimated_loan` is written by `0x93fe30` (its callers not followed), and changes as soon as the income does: tested, developing Paris's tax raised the loan offered from 128 to 129 at once, and a loan then taken was of 129 and raised the treasury by 129; across a month's end with nothing done it stayed 128.
   - **Reduce inflation** (`combat_inflation`, `0xec3e9d`): the modifier `may_not_reduce_inflation` (`0xf0`, `0x8e7b60(0x93d750(country + 0x28c0) + 8, 0xf0)`) → `CAN_NOT_REDUCE_INFLATION_TT`; inflation at 0 or below → `NO_INFLATION` (`VAL` 0); the cost above the administrative points → `CV_COMBAT_INFLATION_NOPOWER` (`POWER_COST`, `POWER_AVAILABLE`); else `CV_COMBAT_INFLATION_DESC`. The button's own verdict is `0x38d5a0(country)`, which also asks `can_reduce_inflation`.
@@ -104,7 +279,9 @@ Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the
 - **How the buttons build these spendings.** From a 16-byte constant `(kind, skill, data 0, second −1)`, as reducing inflation's: `0x1dc27b0` 22/1 (reduce war exhaustion, diplomatic), `0x1dc27e0` 35/2 (strengthen government, military), `0x1dc2760` 25/0 and `0x1dc2770` 27/0 (the tariffs, administrative). The government view's strengthen button builds its own with the immediates 35/2 (`0xf38260`).
 - **Reducing war exhaustion** (kind 22, the stability and expansion view, `0xf8a4d0`): the spend_power check's case calls `0x38d270(country, text)` (`0x94f6da`), which the button's tooltip calls too: war exhaustion (`+0xd10`) at 0 or below → `NOREDUCE_WAR_NO_WE` (`VAL`); the price (`0x9526d0` of the constant) above the diplomatic points → `NOREDUCE_WAR_NO_POINTS` (`COST`, `VAL`); then `can_reduce_war_exhaustion` (`+0x68` of `common/scripted_functions`, through its getter `0xacd3a0`) through `0xaccac0`, which writes nothing. The framework gives that function's failing lines when the text is empty.
 - **Strengthening the government** (kind 35): the case calls `0x3f78e0(country, text)` (`0x94f424`), the government view's tooltip: by the government's kind of legitimacy at its most (`STR_GOV_ALREADY_MAX_HORDE_UNIT`, `_MERITOCRACY`, `_LEGITIMACY`, `_REP_TRAD`, `_DEVOTION`, reading `+0x1434`, `+0x1094`, `+0x1430` against 100000), then the price (`0x1dc27e0`) against the military points (`STR_GOV_NO_POINTS`, `COST`, `VAL`); allowed, it writes what the spending gives (`STR_LEGITIMACY` and the others, `COUNTRY_ZEAL_GAIN` for a revolutionary republic, `STR_GOV_DO_IT` with the `COST`). The framework keeps the text's lines only when it refuses.
-- **War taxes are a command of their own**, not a spending: `raise_war_taxes` (token `0x382d`, vtable `0x1c39db8`: writer `0xc2040`, check `0xc20f0`, execute `0xc2130`). Its data is a tuple written as `members` (`0x2aa9`): the country's tag at `+0x52` and whether to raise at `+0x50`; the economy view builds it (`0xec1740`–`0xec17cb`, 1 to raise, 0 to lower). The check: raising while the country's byte `+0xd08` is 0, lowering while it is set; the execute calls `0x33cd50` (sets `+0xd08`, `"EnableWartaxes"`) or `0x33cdd0`. Nothing is paid at once: the view's tooltip (`0xec3440`, `WAR_TAXES_TOOLTIP_START`, `WAR_TAXES_TOOLTIP_COST`) gives the monthly cost, `0x33ce70(country)`, the price of a spending of kind 24 (`raise_war_taxes`) in military points with the country's index as `data`. The written form follows the tuple's order (the elements lie in memory last first, [government.md](government.md)): `raise_war_taxes={ members={ dummy="FRA" dummy=yes } }`.
+- **War taxes** use a separate command, `raise_war_taxes` (token `0x382d`, vtable `0x1c39db8`). At `0xc2069` the writer `0xc2040` loads the `members` key (`0x2aa9`) into `edx` for the tuple at `command+0x50`. The [economy page](#war-taxes-and-other-economy-buttons) builds it at `0xec1740`–`0xec17cb` with the country's tag at `+0x52` and the requested setting at `+0x50` (1 to raise, 0 to lower). Harmony uses the same written order, `raise_war_taxes={ members={ dummy="FRA" dummy=yes } }`. The [tuple elements](government.md) lie in memory last first.
+  - The check at slot `+0x40` (`0xc20f0`) indexes the country table with bits 32–47 of the tag. It accepts raising only with country `+0xd08` clear and lowering only with it set. Execution at slot `+0x48` (`0xc2130`) jumps to `0x33cd50` (sets `+0xd08`, `"EnableWartaxes"`) or `0x33cdd0`.
+  - Nothing is paid at once. `0x33ce70(country)` gives the monthly price of spending kind 24 (`raise_war_taxes`) in military points with the country's index as `data`.
 - **Claiming defender of the faith** is the religion view's button, a command of the country alone (`claimdefender`), not a spending: [religion.md](../provinces/religion.md#the-defender-of-the-faith).
 - **Bankruptcy**: `go_bankrupt` (token `0x28b3`, vtable `0x1c8dca8`: writer `0x2a4d40`, the writer every command of the country alone shares, `country` (`0x289d`) only; check `0x5d6790`, the tag valid; execute `0x5d67a0`). The economy view's tooltip is `0x33b600(country, text)`: bankrupt already (`VOLUNTEER_BANKRUPT_IN_BANKRUPT`), no loans (`VOLUNTEER_BANKRUPT_NO_LOANS`), then `can_declare_bankruptcy` (`+0x88`), which writes nothing when it fails; allowed, `VOLUNTEER_BANKRUPT`.
 - **Native policy**: `set_native_policy` (token `0x32ed`, vtable `0x1c640a8`: writer `0x446ee0`, `country` then `policy` (`0x2900`) as a number; check `0x447160`; execute `0x4468f0`). The stability and expansion view's button posts it with the policy's number (`0xf84130`: tag at `+0x50`, the number at `+0x58`). The check: the DLC's flags (`0x233ff30`, `0x233fed6`), the country with colonists (`+0x1344`) or of kind 7, the number below 4 and not the country's own (`+0x286c`), the country's `+0x1480` not empty, stability above −3. The view's own check `0x3ed100(country, text)` writes `NATIVE_POLICY_NO_COLONISTS` and `NATIVE_POLICY_STAB_TOO_LOW`. The numbers are the order of the tokens `native_policy_none` to `native_policy_hostile` (`0x3927`–`0x392a`): 0 none, 1 coexist, 2 trade, 3 hostile (_inferred_ from that order; tried in the game, the run says how far).
@@ -122,6 +299,7 @@ Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the
 
 - Where the province view's state tab enables the move capital and trade port buttons beyond their checks, and whether the uncolonized province's view shows the Siberian frontier and tribal land buttons only where their checks hold.
 - What the fourth argument of `0x38cbb0` and of `0x378c20` does; the buttons pass a value left in a register and 0.
+- What other values of the last two arguments to `0x8e9ea0` mean. The war taxes tooltip passes zero for both.
 - Where the loan window enables its repay button; `pay_all_loans`'s written form; how many bank loans `0x33eb70` allows (France at the start was allowed more than 34).
 - Where a scripted function's `tooltip` is kept, and where `can_change_national_focus` is read.
 - Which cultures the cultures window's two lists hold, and in what order; whether the select button is shown for a culture the window lists as not accepted.

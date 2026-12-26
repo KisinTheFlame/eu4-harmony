@@ -8,6 +8,8 @@ Script scope and evaluation, triggers, parameterized text, command construction 
 - [On actions, name lookup and dispatch](scripts/on-actions.md)
 - [Parameterized scripted triggers and effects, compiled for each use](scripts/parameterized-script.md)
 - [Script](scripts/runtime.md)
+- [Scripted GUI hosts, scopes and button commands](scripts/scripted-gui.md)
+- [How content scripts drive native windows](scripts/content-windows.md)
 - [Flags, variables and firing events](scripts/scripts.md)
 - [Triggers and their tooltips](scripts/triggers.md)
 

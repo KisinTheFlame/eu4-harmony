@@ -17,6 +17,69 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// The world's revolution manager.
+    pub struct RevolutionManager {
+        center: Option<RevolutionCenter> @ 0x20,
+    }
+}
+native_object! {
+    /// The center and the provinces it is currently reaching.
+    pub struct RevolutionCenter {
+        province: Option<Province> @ 0x0,
+        sub targets: PtrCArray<RevolutionTarget> @ 0x08,
+    }
+}
+native_object! {
+    /// Progress in thousandths of a percent.
+    pub struct RevolutionTarget {
+        province: Option<Province> @ 0x10,
+        progress: i32 @ 0x18,
+    }
+}
+
+/// Decision database, definition, and command scope fields shared by the
+/// decision list, bound rows and ordered commands.
+pub mod decision {
+    pub const ORDER: usize = 0x10;
+    pub const MOST: usize = 10_000;
+    pub const KEY: usize = 0x10;
+    pub const POTENTIAL: usize = 0x30;
+    pub const ALLOW: usize = 0xa8;
+    pub const EFFECT: usize = 0x198;
+    pub const BANNER_TYPE: usize = 0x248;
+    pub const BANNER_RGBA: usize = 0x250;
+    pub const BANNER_FLAG: usize = 0x260;
+    pub const COMMAND_SCOPE: usize = 0x70;
+}
+
+/// Shared `CEventScope` layout from construction, copying, writing and event dispatch.
+pub mod scope {
+    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const ROOT: usize = 0x10;
+    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const FROM: usize = 0x18;
+    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const PREV: usize = 0x20;
+    /// Province ID (`i32`, `0` when unset).
+    pub const PROVINCE: usize = 0x28;
+    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
+    pub const COUNTRY: usize = 0x2c;
+    pub const TAG: usize = COUNTRY;
+    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
+    pub const EXTRA: usize = 0x44;
+    pub const OVERRIDE_TAG: usize = EXTRA;
+    /// Nonzero (`u8`) when [`EXTRA`] overrides [`COUNTRY`].
+    pub const OVERRIDE_VALID: usize = 0x4b;
+    pub const FLAGS: usize = 0x34;
+    pub const SEED: usize = 0x38;
+    pub const FIRST_CURSOR: usize = 0x3c;
+    pub const SECOND_CURSOR: usize = 0x40;
+    pub const REBEL_FACTION: usize = 0x4c;
+    pub const VECTORS: [usize; 3] = [0x68, 0x80, 0x98];
+    pub const SIZE: usize = 0xd0;
+}
+
+native_object! {
     /// One option of a game event.
     pub struct EventOption {
         /// Localisation key of the option text (`std::string`).
@@ -47,6 +110,8 @@ native_object! {
     pub struct PendingEvent (size = 0x28) {
         /// Event definition pointer.
         event: Option<Event> @ 0x10,
+        /// Pointer to the pending event's own scope.
+        scope: usize @ 0x18,
         /// Last date to answer (`i32`).
         deadline: i32 @ 0x20,
         /// Save-unique pending event ID (`i32`).
@@ -66,6 +131,11 @@ native_object! {
         /// Nonzero while the window is open.
         open: bool @ 0x124,
     }
+}
+
+impl EventWindow {
+    /// Posts an option with the original window scope and closes the window.
+    pub const CHOOSE: GameFunction<2> = GameFunction::at(0x10bc2d0);
 }
 
 native_object! {
@@ -159,6 +229,8 @@ native_object! {
         application: Option<Application> @ application::idler::APPLICATION,
         /// Open diplomatic dialogs (`list` of `GuiDialog*`).
         sub open_dialogs: PtrList<GuiDialog> @ 0x370,
+        /// Current tooltip owner, or null.
+        tooltips: usize @ 0x3b0,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Menubar message windows (`list` of `MessageWindow*`).
@@ -169,16 +241,31 @@ native_object! {
         panel_buttons: Option<GuiWindow> @ 0x1198,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
+        /// Native input events waiting for the GUI and map camera.
+        addr events @ 0x1208,
+        /// Nonzero when quitting to the desktop on the next frame.
+        quit: bool @ 0x12e8,
         /// Nonzero when returning to the main menu on the next frame.
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: Option<GuiWindow> @ 0x12f0,
         /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
+        /// List overlay checked before the ordinary input pass.
+        overlay: usize @ 0x1678,
+        /// Map selection controller.
+        selection: usize @ 0x1b80,
     }
 }
 
 impl InGameIdler {
+    pub const REFRESH_MASK: usize = 0x388;
+    pub const REFRESH_LIST: usize = 0x390;
+    pub const REFRESH_FLAG: usize = 0x50;
+    pub const CAMERA_LOCKED: usize = 0x1606;
+    pub const MULTIPLAYER: usize = 0x19f1;
+    /// Selection controller flag that blocks the map camera.
+    pub const SELECTION_ACTIVE: usize = 0x18;
     /// Vtable offset of the refresh method.
     pub const REFRESH: usize = 0xc8;
     /// Vtable offset of the method returning the session ([`super::GameSession`]).
@@ -313,6 +400,8 @@ impl CountryTable {
 native_object! {
     /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
+        /// Country names checked when creating a trading city.
+        named_count: i32 @ 0x100,
         /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
         sub array: PtrCArray<Country> @ 0x110,
         /// Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index.
@@ -411,6 +500,8 @@ native_object! {
         mut speed: i32 @ 0x1e08,
         /// Nonzero while `CWorld::DailyUpdate` is running.
         mut daily_update: bool @ 0x1e10,
+        /// Nonzero during a frame inside a day (`0x769efb`, `0x769f24`).
+        mut frame_inside_day: bool @ 0x1e18,
         /// Active wars array (`CWar**` data pointer).
         wars: usize @ 0x1e30,
         /// Number of active wars (`i32`).
@@ -425,10 +516,13 @@ native_object! {
         pending_event_count: i32 @ 0x1eac,
         /// Institution appearance flags (`std::vector<i32>`).
         sub institutions: ValVec<i32> @ 0x22a0,
+        /// Include object identifiers in game tooltips.
+        debug_tooltips: bool @ 0x23a0,
         /// Nonzero while fog of war is active.
         fog: bool @ 0x23a6,
         /// Set to `1` before entering single-player setup to continue a save.
         mut setup: i32 @ 0x23b4,
+        addr client_names @ 0x23b8,
         /// HRE religious status (`hre_religion_status`, `0` at a new start).
         mut hre_religion_status: u32 @ 0x2418,
         /// Current age pointer.
@@ -439,6 +533,8 @@ native_object! {
         religion_states: Option<ReligionStates> @ 0x25a8,
         /// Great projects manager.
         great_projects: Option<GreatProjects> @ 0x25b0,
+        /// Revolution spread and its center.
+        revolution: Option<RevolutionManager> @ 0x7470,
         /// `0` in single player (`i32`).
         mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
@@ -448,6 +544,13 @@ native_object! {
         /// Nonzero when the game allows an observer with no country to run time.
         observer_runs_time: bool @ 0x74dc,
     }
+}
+
+/// Trade nodes are inline, indexed by their definitions. Zero is the empty node.
+pub mod trade_nodes {
+    pub const NODES: usize = 0x21b0;
+    pub const NODE_COUNT: usize = 0x21bc;
+    pub const NODE_SIZE: usize = 0x138;
 }
 
 impl World {

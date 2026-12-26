@@ -4,16 +4,12 @@
 use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, NativeWorld, Status, Tag};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{campaign::globals, Adjacency, Country, CountryManager, Map, Province as NativeProvince, ProvinceGeometry},
+    objects::{Adjacency, Country, Map, Province as NativeProvince, ProvinceGeometry},
     points::{GameFunction, Point},
 };
-pub(super) const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
-/// The game's getters of a province's base tax, production and manpower, as
-/// triggers and the province window read them: (unused, out, province).
-const BASE_TAX: GameFunction<3> = GameFunction::at(0x6de7a0);
-const BASE_PRODUCTION: GameFunction<3> = GameFunction::at(0x6de830);
-const BASE_MANPOWER: GameFunction<3> = GameFunction::at(0x6de8c0);
+use eu4_harmony_core_world::domain::{self, Development};
 
+pub(super) const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Province {
     pub id: u32,
@@ -34,54 +30,18 @@ pub struct Neighbor {
 }
 
 pub fn points() -> Vec<Point> {
-    let getter = |function: GameFunction<3>, bytes: &'static str, what: &'static str, value: &'static [usize]| Point::keep(function, bytes, what).uses(value);
-    vec![
-        Point::keep(STRAIT_BLOCKED, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48", "strait blockade query"),
-        getter(
-            BASE_TAX,
-            "4c 8b ca 49 8b 88 68 04 00 00 48 8b 05 1f f1 c5 01 48 c1 e9 20 48 0f bf c9 48 8b 80 18 01 00 00 48 8b 14 c8 \
-             48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 1c c1 fa 06 8b c2 \
-             c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e4 03 00 00 03 d0 41 89 11 49 8b c1 c3",
-            "base tax getter",
-            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_TAX],
-        ),
-        getter(
-            BASE_PRODUCTION,
-            "4c 8b ca 49 8b 88 68 04 00 00 48 8b 05 8f f0 c5 01 48 c1 e9 20 48 0f bf c9 48 8b 80 18 01 00 00 48 8b 14 c8 \
-             48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 20 c1 fa 06 8b c2 \
-             c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e8 03 00 00 03 d0 41 89 11 49 8b c1 c3",
-            "base production getter",
-            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_PRODUCTION],
-        ),
-        getter(
-            BASE_MANPOWER,
-            "4c 8b ca 49 8b 88 68 04 00 00 48 8b 05 ff ef c5 01 48 c1 e9 20 48 0f bf c9 48 8b 80 18 01 00 00 48 8b 14 c8 \
-             48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 24 c1 fa 06 8b c2 \
-             c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e0 03 00 00 03 d0 41 89 11 49 8b c1 c3",
-            "base manpower getter",
-            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_MANPOWER],
-        ),
-    ]
-}
-
-/// One of the base development getters.
-fn base_development(m: &Memory, getter: GameFunction<3>, province: usize) -> GResult<i32> {
-    let mut out = 0i32;
-    let ptr = &mut out as *mut i32 as usize;
-    if getter.call(m, [0, ptr, province])? != ptr {
-        return Err("development getter returned an unexpected pointer".to_string().into());
-    }
-    Ok(out)
+    vec![Point::keep(STRAIT_BLOCKED, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48", "strait blockade query")]
 }
 
 /// Base tax, production and manpower of a province, in the game's fixed point.
-pub(super) fn development_parts(m: &Memory, province: usize) -> GResult<(i32, i32, i32)> {
-    Ok((base_development(m, BASE_TAX, province)?, base_development(m, BASE_PRODUCTION, province)?, base_development(m, BASE_MANPOWER, province)?))
+pub(super) fn development_parts(m: &Memory, province: usize) -> GResult<Development> {
+    let p = NativeProvince::from_addr(province).ok_or_else(|| "null province".to_string())?;
+    domain::development(m, p)
 }
 
 /// Total development in the game's fixed point, including tribal development.
 pub(super) fn development(m: &Memory, province: usize) -> GResult<i32> {
-    let (tax, production, manpower) = development_parts(m, province)?;
+    let Development { tax, production, manpower } = development_parts(m, province)?;
     tax.checked_add(production).and_then(|sum| sum.checked_add(manpower)).ok_or_else(|| "province development overflow".to_string().into())
 }
 

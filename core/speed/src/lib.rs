@@ -53,6 +53,7 @@ mod trade_node_presence;
 mod trade_range;
 mod triggered_modifiers;
 mod war_declare_batch;
+pub use war_declare_batch::after_participants;
 
 pub use loading::font_parse::{InstallHighGlyphs, VerifyHighGlyphs};
 

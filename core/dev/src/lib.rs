@@ -36,6 +36,8 @@ mod performance;
 #[cfg(feature = "dev")]
 mod performance_hooks;
 #[cfg(feature = "dev")]
+mod thread_boundary;
+#[cfg(feature = "dev")]
 mod trace;
 #[cfg(feature = "dev")]
 mod write_watch;
@@ -72,8 +74,12 @@ pub fn install_probes() {
     probes::install_performance(PerformanceProbes {
         frame_prepared: performance::prepared,
         frame_invalidated: performance::invalidated,
-        submission_begins: performance::probe_submission_begins,
-        submission_ends: performance::probe_submission_ends,
+        begin_interaction: performance::begin_interaction,
+        end_interaction: performance::end_interaction,
+        seal_submission: performance::seal_submission,
+        replay_begins: performance::replay_begins,
+        begin_sealed_submission: performance::begin_sealed_submission,
+        submission_ends: performance::submission_ends,
         input_pumped: performance::input_pumped,
         device_reset: || performance::interruption("device reset"),
     });
@@ -98,7 +104,31 @@ pub fn install_probes() {}
 
 #[cfg(feature = "dev")]
 pub fn load(core_dir: &Path) -> Result<()> {
-    options::load(core_dir)
+    options::load(core_dir)?;
+    let switches = &options::options().test_switches;
+    let stops = &switches.camera_tour;
+    let gui = &switches.gui_tour;
+    if !stops.is_empty() || !gui.is_empty() || switches.queue_hold {
+        use eu4_harmony_core_render::drawing::{self, CameraStop, GuiStop};
+        use eu4_harmony_folders::switch_value;
+        let line = eu4_harmony_core_base::paths::command_line();
+        let user = switch_value(line, "-userdir").map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+        let Some(user) = user.filter(|_| switch_value(line, "-harmony_test_game").is_some()) else {
+            return Err("camera-tour, gui-tour and queue-hold require an isolated test game".into());
+        };
+        if switches.queue_hold {
+            drawing::install_queue_hold(user.join("queue-hold"));
+        }
+        if !gui.is_empty() {
+            let route = gui.iter().map(|p| GuiStop { input: p.input.as_ref().map(options::GuiInput::action), frames: p.frames, ms: p.ms }).collect();
+            drawing::gui_tour(user.join("gui-tour"), route, switches.gui_during_save);
+        }
+        if !stops.is_empty() {
+            let route = stops.iter().map(|p| CameraStop { x: p.x, y: p.y, height: p.height, glide: p.glide, input: p.input }).collect();
+            drawing::camera_tour(user.join("camera-tour"), route);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "dev"))]
@@ -222,6 +252,9 @@ pub fn points() -> Vec<Point> {
 #[cfg(feature = "dev")]
 pub fn installed_points(m: Memory, all: &mut Vec<Point>) {
     let opts = options::options();
+    if opts.thread_boundary.enabled {
+        thread_boundary::start(&m);
+    }
     all.extend(memory_account::points());
     if opts.heap_census.enabled {
         all.extend(census::points());
@@ -301,6 +334,7 @@ pub fn new_session() {}
 /// A safe-point frame boundary (`app::safe_point`).
 #[cfg(feature = "dev")]
 pub fn frame_tick() {
+    thread_boundary::poll();
     performance_hooks::frame();
 }
 
@@ -311,6 +345,7 @@ pub fn frame_tick() {}
 /// The current game session ended (`app::safe_point`).
 #[cfg(feature = "dev")]
 pub fn session_ended() {
+    thread_boundary::session_ended();
     performance_hooks::session_ended();
 }
 

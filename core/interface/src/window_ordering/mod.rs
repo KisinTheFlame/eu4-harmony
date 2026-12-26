@@ -2,6 +2,7 @@
 //! retained. Native calls run outside state borrows and candidate iteration.
 mod course;
 mod input;
+mod interaction;
 mod native;
 mod placement;
 mod registry;
@@ -11,10 +12,13 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{GuiElement, GuiManager, GuiScene, GuiWindow, MouseInput},
-    points::Point,
+    points::{GameFunction, Point},
+    probes::{self, Boundary},
 };
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
+pub(crate) use interaction::{established_hover, established_tooltip_hit, interact};
+pub use interaction::{recheck_input, reserve_input};
 use registry::Registry;
 pub use registry::{Identity, Owned};
 use std::{
@@ -27,6 +31,8 @@ use std::{
 
 static ORDERING_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
 static ACTIVATION_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
+const KEYS: GameFunction<2> = GameFunction::at(0x14ea150);
+const ELEMENT_INPUT: usize = 0x1552800;
 
 fn checked(result: Result<()>) {
     if let Err(error) = result {
@@ -51,7 +57,7 @@ trait SceneOps {
 struct LiveScene;
 impl SceneOps for LiveScene {
     fn owns_presentation(&self) -> bool {
-        eu4_harmony_core_render::drawing::main_owns_presentation()
+        eu4_harmony_core_base::is_main_thread()
     }
 
     fn snapshot(&self, m: &Memory, parent: usize) -> Result<Vec<usize>> {
@@ -263,6 +269,8 @@ pub fn detach_host(root: GuiWindow) {
     live().detach_host(root);
 }
 pub fn clear() {
+    interaction::reset();
+    interaction::forget_input();
     live().clear();
 }
 
@@ -316,6 +324,9 @@ fn passive_before(call: &mut Call) {
     checked(live().passive_before(&call.memory(), call.arg(1), &mut LiveScene));
 }
 fn event_after(call: &mut Call) {
+    if !call.faulted() {
+        checked(interaction::native_end(&call.memory(), call.arg(1)));
+    }
     checked(live().event_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 fn handler_before(call: &mut Call) {
@@ -328,6 +339,7 @@ fn handler_after(call: &mut Call) {
 }
 
 fn gui_visibility_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().before_visibility(&call.memory(), root));
@@ -335,6 +347,7 @@ fn gui_visibility_before(call: &mut Call) {
     }
 }
 fn root_visibility_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
             checked(live().before_visibility(&call.memory(), root));
@@ -356,12 +369,22 @@ fn root_visibility_after(call: &mut Call) {
     }
 }
 fn destroyed(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
+    eu4_harmony_core_render::drawing::retire_map_icon(call.arg(0));
     if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
         retire(root);
     }
 }
-fn map_markers_before(_: &mut Call) {
+pub fn begin_map_markers() {
+    live().map_markers_before();
+}
+pub fn end_map_markers() {
+    live().map_markers_after();
+}
+
+fn map_markers_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        eu4_harmony_core_render::drawing::begin_map_icons(&call.memory(), call.arg(3));
         live().map_markers_before();
     }
 }
@@ -371,6 +394,7 @@ fn map_markers_after(_: &mut Call) {
     }
 }
 fn prepend_to_first_root_before(call: &mut Call) {
+    probes::thread_boundary(Boundary::SimWindowGui);
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().prepend_backdrop(&call.memory(), root));
@@ -378,12 +402,14 @@ fn prepend_to_first_root_before(call: &mut Call) {
     }
 }
 fn batch_after(call: &mut Call) {
+    interaction::batch_end(call.arg(3));
     checked(live().batch_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 
 pub fn points() -> Vec<Point> {
     let mut points = native::points();
     points.extend(placement::points());
+    points.extend(interaction::points());
     points.extend([
         Point::observe(
             0x14ea3d0usize,
@@ -394,7 +420,7 @@ pub fn points() -> Vec<Point> {
             Some(event_after),
         ),
         Point::observe(
-            0x14ea150usize,
+            KEYS,
             "48 89 5c 24 08 48 89 6c 24 10 56 57 41 54 41 56 41 57",
             "native window keyboard order",
             2,
@@ -410,7 +436,7 @@ pub fn points() -> Vec<Point> {
             Some(event_after),
         ),
         Point::observe(
-            0x1552800usize,
+            ELEMENT_INPUT,
             "48 89 74 24 18 48 89 7c 24 20 41 56 48 83 ec 20 83 7a 50 03",
             "native GUI accepted input",
             3,

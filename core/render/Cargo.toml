@@ -12,6 +12,8 @@ name = "eu4_harmony_core_render"
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-text = { path = "../text" }
+eu4-harmony-core-world = { path = "../world" }
 eu4-harmony-remote = { path = "../../remote" }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -25,6 +27,7 @@ windows-sys = { workspace = true, features = [
 ] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D9",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
@@ -33,11 +36,14 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+eu4-harmony-core-world = { path = "../world", features = ["testing"] }
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 
 [features]
-dev = ["eu4-harmony-core-native/dev"]
+dev = ["eu4-harmony-core-native/dev", "eu4-harmony-core-world/dev"]
+# Interface tests enable this to share the publication lock.
+testing = []
 
 [lints]
 workspace = true

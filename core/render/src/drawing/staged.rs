@@ -1,60 +1,73 @@
-//! Staged scene preparation, L1 visual-follower pipeline, and shared wall-clock
-//! `dt` override helpers (ADR simulation-runs-off-the-main-thread).
-//!
-//! Collapses the scattered coordination of `prepare`, `marks`, `icons`,
-//! `tooltip`, `slides`, `crossings`, `deferred`, and GUI draw-list reuse behind
-//! one module with four coarse lifecycle operations:
-//! - [`stage_or_fallback`]: prepares a frame under `WorldGate`, falling back
-//!   cleanly to inline drawing (clearing every staged artifact) on failure;
-//! - [`fallback_inline`]: discards staged artifacts and draws synchronously;
-//! - [`draw_prepared`]: advances L1 visual followers (`icons`, `tooltip`,
-//!   `slides`), manages GUI draw-list reuse and `PREPARED_DRAW_THREAD` via
-//!   RAII, and invokes `0x8183b0`;
-//! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
-//!   anchors in one place on quiesce, idler switch, or shutdown.
-use super::{animations, crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{GuiScene, InGameIdler};
+//! The native draw site builds an unpublished draft. The last world
+//! callback finishes before a single immutable frame becomes drawable.
+//! The first presentation and later L1 turns take the same lease.
+mod publication;
+use super::deferred::Replay;
+use super::meshes::picking::Models;
+use super::prepare::Completed;
+use super::{
+    animations, borders, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
+    AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{memory::Memory, objects::GuiManager, points::Point};
+pub(super) use publication::Frame;
+use publication::{Draft, FrameSource, Publication, SceneLease};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-/// Shared wall-clock delta tracker used by UI window slide animations and 3D
-/// skeletal/particle animations so L1 and full/L2 frames advance at uniform
-/// 1.0x wall time.
+const GUI_UPDATE: usize = 0x14e9fa0;
+pub(super) fn points() -> [Point; 4] {
+    [
+        Point::keep(0x14c5b2e, "48 8b 0d bb 39 e8 00 0f 57 c9 f2 0f 5a cf e8 5f 44 02 00", "Update the GUI for the current frame").uses(&[super::GUI_MANAGER]),
+        Point::keep(GUI_UPDATE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "Advance GUI widgets"),
+        Point::keep(0x14ea001, "48 8b be 78 01 00 00 48 2b be 70 01 00 00", "Active GUI widgets")
+            .uses(&[GuiManager::ACTIVE_WIDGETS, GuiManager::ACTIVE_WIDGETS + 8]),
+        Point::keep(0x14ea07a, "48 8b ae 18 01 00 00 48 8b be 10 01 00 00", "Registered GUI widgets")
+            .uses(&[GuiManager::REGISTERED_WIDGETS, GuiManager::REGISTERED_WIDGETS + 8]),
+    ]
+}
+
+fn update_gui(m: &Memory, idler: usize) -> Result<bool> {
+    let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_INTERVAL)?);
+    if let Err(e) = super::audio::step_on_main(m, dt) {
+        log_once!("drawing: audio update failed: {e}");
+    }
+    let Some(gui) = GuiManager::current(m)? else { return Ok(true) };
+    let bytes = |field| -> Result<usize> { Ok(m.ptr(gui.addr() + field + 8)?.wrapping_sub(m.ptr(gui.addr() + field)?)) };
+    let active = bytes(GuiManager::ACTIVE_WIDGETS)? != 0;
+    let before = bytes(GuiManager::REGISTERED_WIDGETS)?;
+    let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(GUI_UPDATE)) };
+    unsafe { update(gui.addr(), dt) };
+    let after = bytes(GuiManager::REGISTERED_WIDGETS)?;
+    // Updating a widget can free an embedded scene node even when the count stays constant.
+    Ok(active || after != before)
+}
+
+/// Wall-clock steps shared by display and full updates of a window slide or tooltip fade.
 pub(super) struct WallClockDt {
     last_step: Option<Instant>,
-    min_full_dt: f64,
-    max_dt: f64,
+    min_full_dt: f32,
+    max_dt: f32,
 }
 
 impl WallClockDt {
     pub(super) const fn new(min_full_dt: f32, max_dt: f32) -> Self {
-        Self { last_step: None, min_full_dt: min_full_dt as f64, max_dt: max_dt as f64 }
-    }
-
-    pub(super) const fn new_f64(min_full_dt: f64, max_dt: f64) -> Self {
         Self { last_step: None, min_full_dt, max_dt }
     }
 
-    pub(super) fn take_l1_f64(&mut self, now: Instant) -> Option<f64> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().min(self.max_dt));
-        self.last_step = Some(now);
-        dt
-    }
-
-    pub(super) fn take_full_f64(&mut self, now: Instant) -> Option<f64> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_full_dt, self.max_dt));
-        self.last_step = Some(now);
-        dt
-    }
-
     pub(super) fn take_l1(&mut self, now: Instant) -> Option<f32> {
-        self.take_l1_f64(now).map(|dt| dt as f32)
+        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f32().min(self.max_dt));
+        self.last_step = Some(now);
+        dt
     }
 
     pub(super) fn take_full(&mut self, now: Instant) -> Option<f32> {
-        self.take_full_f64(now).map(|dt| dt as f32)
+        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f32().clamp(self.min_full_dt, self.max_dt));
+        self.last_step = Some(now);
+        dt
     }
 
     pub(super) fn reset(&mut self) {
@@ -80,22 +93,8 @@ const DISCONTINUITY_CAMERA_DT: f32 = 0.25;
 /// `0x109f240`'s `delta / dt`.
 pub(super) const DEFAULT_FIRST_CAMERA_DT: f32 = 1.0 / 60.0;
 
-/// Snapshot saved across one tentative camera step so a staged frame whose
-/// GPU presentation is skipped before `next_l1` can roll back its short
-/// sub-interval sample and credit the already-applied `dt` toward the upcoming
-/// presented frame.
-#[derive(Clone, Copy)]
-struct TentativeCameraStep {
-    prev_last_step: Option<Instant>,
-    prev_samples: [f32; CAMERA_DT_WINDOW],
-    prev_len: usize,
-    prev_next: usize,
-    prev_unpresented_dt: f32,
-    applied_dt: f32,
-}
-
 /// Smoothed wall-clock delta tracker for camera updates (`0x109bee0`) across
-/// full, L2, and L1 turns.
+/// full and L1 turns.
 ///
 /// Uses an 8-frame rolling mean so alternating Full (~13 ms) vs L1 (~7 ms)
 /// turns and VSync VBlank quantization (e.g. 6.94 ms vs 13.88 ms on 144 Hz
@@ -103,25 +102,16 @@ struct TentativeCameraStep {
 /// wall-clock pan speed on periodic day-boundary full frames. Gaps above 250 ms
 /// reset the window, and sub-millisecond back-to-back calls return
 /// `MIN_CAMERA_DT` without double-stepping a full frame period.
-///
-/// When a staged full or hover-L2 frame skips GPU presentation before
-/// `next_l1`, [`Self::note_unpresented`] rolls back the tentative sub-interval
-/// sample and records the already-applied `dt` in `unpresented_dt` so the
-/// next step before `Present` only advances the remaining fraction of the
-/// visual frame interval (clamped `>= MIN_CAMERA_DT` so `0x109f240` never
-/// divides by zero).
 pub(super) struct CameraClockDt {
     last_step: Option<Instant>,
     samples: [f32; CAMERA_DT_WINDOW],
     len: usize,
     next: usize,
-    unpresented_dt: f32,
-    last_tentative: Option<TentativeCameraStep>,
 }
 
 impl CameraClockDt {
     pub(super) const fn new() -> Self {
-        Self { last_step: None, samples: [0.0; CAMERA_DT_WINDOW], len: 0, next: 0, unpresented_dt: 0.0, last_tentative: None }
+        Self { last_step: None, samples: [0.0; CAMERA_DT_WINDOW], len: 0, next: 0 }
     }
 
     fn record(&mut self, raw_dt: f32) -> f32 {
@@ -135,70 +125,28 @@ impl CameraClockDt {
         (sum / self.len as f32).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
     }
 
-    pub(super) fn take_step(&mut self, now: Instant, likely_unpresented: bool) -> Option<f32> {
+    pub(super) fn take_step(&mut self, now: Instant) -> Option<f32> {
         let Some(prev) = self.last_step else {
             self.last_step = Some(now);
-            self.unpresented_dt = 0.0;
-            self.last_tentative = None;
             return None;
         };
         let raw_dt = now.saturating_duration_since(prev).as_secs_f32();
+        self.last_step = Some(now);
         if raw_dt > DISCONTINUITY_CAMERA_DT {
-            self.last_step = Some(now);
             self.len = 0;
             self.next = 0;
-            self.unpresented_dt = 0.0;
-            self.last_tentative = None;
             return None;
         }
-        let prev_samples = self.samples;
-        let prev_len = self.len;
-        let prev_next = self.next;
-        let prev_unpresented_dt = self.unpresented_dt;
-        self.last_step = Some(now);
-        self.unpresented_dt = 0.0;
-        let applied = if raw_dt < MIN_CAMERA_DT {
-            MIN_CAMERA_DT
-        } else if likely_unpresented {
-            // Sub-interval turn expected to defer GPU presentation until
-            // `next_l1`: advance by the actual elapsed sub-interval without
-            // polluting the rolling-mean window so both this turn and the
-            // upcoming presented turn preserve exact 1.0x middle-mouse drag
-            // inertia (`0x109f240`: `vel = delta / dt`).
-            (raw_dt - prev_unpresented_dt).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
-        } else {
-            let smoothed_target = self.record(raw_dt);
-            (smoothed_target - prev_unpresented_dt).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
-        };
-        self.last_tentative =
-            Some(TentativeCameraStep { prev_last_step: Some(prev), prev_samples, prev_len, prev_next, prev_unpresented_dt, applied_dt: applied });
-        Some(applied)
-    }
-
-    /// Confirms that the most recent camera step was presented (or drawn
-    /// inline) so a later `note_unpresented()` can never roll back an
-    /// already-shown frame.
-    pub(super) fn confirm_presented(&mut self) {
-        self.last_tentative = None;
-    }
-
-    pub(super) fn note_unpresented(&mut self) {
-        let Some(tentative) = self.last_tentative.take() else {
-            return;
-        };
-        self.last_step = tentative.prev_last_step;
-        self.samples = tentative.prev_samples;
-        self.len = tentative.prev_len;
-        self.next = tentative.prev_next;
-        self.unpresented_dt = (tentative.prev_unpresented_dt + tentative.applied_dt).min(MAX_CAMERA_DT);
+        if raw_dt < MIN_CAMERA_DT {
+            return Some(MIN_CAMERA_DT);
+        }
+        Some(self.record(raw_dt))
     }
 
     pub(super) fn reset(&mut self) {
         self.last_step = None;
         self.len = 0;
         self.next = 0;
-        self.unpresented_dt = 0.0;
-        self.last_tentative = None;
     }
 }
 
@@ -228,76 +176,154 @@ impl Drop for DtOverrideGuard {
 
 /// Combined RAII guard overriding camera, window-slide, and 3D animation/particle
 /// `dt` around `CInGameIdler::Update` (`0x8137c0`).
-///
-/// Resets `CAMERA_CLOCK` on drop if `CAMERA_LENGTH_HOOK` never fired during the
-/// frame (e.g. unfocused window or modal blocking camera input), preventing
-/// phantom `unpresented_dt` credits on skipped turns.
 pub(super) struct FrameDtGuards {
     _camera: DtOverrideGuard,
-    camera_consumed: &'static AtomicBool,
     _slide: DtOverrideGuard,
     _animations: animations::AnimDtGuard,
 }
 
-impl Drop for FrameDtGuards {
+static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
+
+// Preparing the controls retires the previous frame. A hit during this
+// interval must see the same unit models as the first display of the draft.
+struct DraftPicking {
+    idler: usize,
+    source: FrameSource,
+    models: Option<Arc<Models>>,
+}
+
+thread_local! {
+    static PICKING: RefCell<Option<DraftPicking>> = const { RefCell::new(None) };
+}
+
+struct PickingGuard(Option<DraftPicking>);
+
+impl PickingGuard {
+    fn enter(picking: DraftPicking) -> Self {
+        Self(PICKING.replace(Some(picking)))
+    }
+}
+
+impl Drop for PickingGuard {
     fn drop(&mut self) {
-        if !self.camera_consumed.load(Ordering::Relaxed) {
-            reset_camera_dt();
-        }
+        PICKING.replace(self.0.take());
     }
 }
 
-/// Tracks the published prepared in-game idler and GUI draw-list reuse epoch.
-struct PreparedIndex {
-    prepared_idler: AtomicUsize,
-    prepared_seq: AtomicU64,
-    gui_reuse_epoch: AtomicU64,
+pub(super) fn has_matching_frame(idler: usize, root: super::publication::PublicationRoot, device: super::publication::DeviceGeneration) -> bool {
+    FRAMES.matching(idler, root, device).is_some()
+}
+fn reconcile_world(m: &Memory, idler: usize, p: &super::publication::Publication, flags: &flags::Snapshot) -> Result<Arc<snapshot::WorldSnapshot>> {
+    let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_LENGTH)?);
+    let world = super::scene::reconcile_published_scene(m, idler, p, flags, dt)?;
+    super::deferred::free_meshes(m);
+    Ok(Arc::new(world))
 }
 
-impl PreparedIndex {
-    const fn new() -> Self {
-        Self { prepared_idler: AtomicUsize::new(0), prepared_seq: AtomicU64::new(0), gui_reuse_epoch: AtomicU64::new(1) }
+pub(super) fn sync_published_frame(m: &Memory, idler: usize, executor: &super::publication::Executor) {
+    let Ok(lease) = SceneLease::acquire() else { return };
+    let Ok(Some(source)) = lease.source() else { return };
+    let Some(p) = lease.published() else { return };
+    if p.scene.is_none() || p.flags.is_none() || p.layers.is_none() {
+        return;
     }
-
-    fn prepared_idler(&self) -> Option<InGameIdler> {
-        InGameIdler::from_addr(self.prepared_idler.load(Ordering::Acquire))
+    let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
+    if (current().is_none_or(|f| f.data.source != Some(source)) || super::scene::has_pending_floating_text() || super::gui_queue::needs_gui_pass())
+        && prepare_published_frame(m, idler).is_none()
+    {
+        return;
     }
-
-    fn prepared_seq(&self) -> u64 {
-        self.prepared_seq.load(Ordering::Acquire)
+    if current().is_some() {
+        executor.acknowledge_published_scene(source.root);
     }
+}
 
-    fn is_active(&self) -> bool {
-        self.prepared_idler().is_some()
-    }
+pub(super) fn refresh_interface(m: &Memory, idler: usize) -> Option<()> {
+    prepare_published_frame(m, idler)
+}
 
-    fn gui_reuse_epoch(&self) -> u64 {
-        self.gui_reuse_epoch.load(Ordering::Acquire)
-    }
-
-    fn bump_gui_reuse_epoch(&self) {
-        self.gui_reuse_epoch.fetch_add(1, Ordering::Release);
-    }
-
-    fn publish_prepared(&self, idler: InGameIdler) -> u64 {
-        let seq = self.prepared_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        self.prepared_idler.store(idler.addr(), Ordering::Release);
-        seq
-    }
-
-    fn clear_idler(&self) {
-        self.prepared_idler.store(0, Ordering::Release);
-        self.bump_gui_reuse_epoch();
-    }
-
-    fn drawable(&self, current_idler: Option<InGameIdler>, holding_back: Option<usize>, must_draw_here: bool) -> Option<(InGameIdler, u64)> {
-        let idler = self.prepared_idler()?;
-        let seq = self.prepared_seq.load(Ordering::Acquire);
-        if current_idler != Some(idler) || holding_back.is_some() || must_draw_here {
-            return None;
+fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
+    let lease = SceneLease::acquire().ok()?;
+    let source = lease.source().ok()??;
+    let p = lease.published()?;
+    p.layers.as_ref()?;
+    p.scene.as_ref()?;
+    let flags = p.flags.as_ref()?;
+    let old = FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && !super::scene::has_pending_floating_text());
+    let mut draft = if let Some(ref frame) = old { FRAMES.refresh(frame)? } else { FRAMES.begin(idler)? };
+    draft.source = Some(source);
+    let prepare = || -> Result<()> {
+        flags::install_published(idler, flags);
+        if old.is_none() {
+            draft.world = reconcile_world(m, idler, p, flags)?;
         }
-        Some((idler, seq))
+        if !FRAMES.owns(&draft) {
+            return Err("retired during scene placement".into());
+        }
+        {
+            let _picking = PickingGuard::enter(DraftPicking { idler: draft.idler, source, models: draft.world.meshes.models() });
+            prepare_controls(m, &mut draft, p)?;
+        }
+        lease.check(&draft)?;
+        if !FRAMES.owns(&draft) {
+            return Err("retired during GUI preparation".into());
+        }
+        FRAMES.commit(draft).ok_or("retired before frame publication")?;
+        eu4_harmony_core_native::probes::frame_prepared();
+        Ok(())
+    };
+    prepare().map_err(|e| log_once!("drawing: cannot prepare published frame: {e}")).ok()
+}
+
+fn prepare_controls(m: &Memory, draft: &mut Draft, p: &super::publication::Publication) -> Result<()> {
+    let idler = draft.idler;
+    let mut subs = LiveSubs { m };
+    draft.input.panels = subs.prepare_panels(draft)?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during panel preparation".into());
     }
+    draft.icons = icons::reconcile_published(m, idler, p)?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during icon placement".into());
+    }
+    subs.prepare_scene()?;
+    draft.flags = p.flags.clone().ok_or("missing country flags")?;
+    if !FRAMES.owns(draft) {
+        return Err("reset during GUI list preparation".into());
+    }
+    draft.input.hover = subs.update_tooltips(idler).hover;
+    if !FRAMES.owns(draft) {
+        return Err("reset during hover preparation".into());
+    }
+    draft.input.alerts = subs.capture_alerts(draft);
+    draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
+    Ok(())
+}
+
+static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Only an exclusive owner can establish or compare this witness. A
+/// simulation batch may change the live world during an ordinary display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    player: super::Session,
+    state: u64,
+}
+
+impl Origin {
+    fn read(m: &Memory, idler: usize) -> Option<Self> {
+        let player = super::single_player_session(m, idler)?;
+        super::owns_paused_session(m, idler, player).then(|| Self { player, state: eu4_harmony_core_native::speed_up::world_state_seq() })
+    }
+}
+
+/// The world-derived input values for one committed scene. Alerts can
+/// answer a first hit. A native provider's result can only extend its hit.
+#[derive(Default)]
+pub struct SceneInput {
+    pub panels: panels::Panels,
+    pub alerts: AlertTooltips,
+    pub hover: Option<tooltip::Retained>,
 }
 
 /// Tracks whether the current prepared draw may reuse the GUI draw list built
@@ -307,7 +333,7 @@ impl PreparedIndex {
 #[derive(Default)]
 struct GuiReuseState {
     current: Cell<Option<(u64, u64, bool)>>,
-    walked: Cell<Option<(GuiScene, u64, u64, bool)>>,
+    walked: Cell<Option<(usize, u64, u64, bool)>>,
 }
 
 impl GuiReuseState {
@@ -326,21 +352,22 @@ impl GuiReuseState {
         self.current.set(None);
     }
 
-    fn can_reuse(&self, scene: GuiScene, other_camera: bool) -> bool {
+    fn can_reuse(&self, graphics: usize, other_camera: bool) -> bool {
         let Some((seq, epoch, dirty)) = self.current.get() else {
             return false;
         };
-        if !dirty && self.walked.get() == Some((scene, seq, epoch, other_camera)) {
+        if !dirty && self.walked.get() == Some((graphics, seq, epoch, other_camera)) {
             return true;
         }
-        self.walked.set(Some((scene, seq, epoch, other_camera)));
+        self.walked.set(Some((graphics, seq, epoch, other_camera)));
         false
     }
 }
 
-static INDEX: PreparedIndex = PreparedIndex::new();
-
 thread_local! {
+    static PRESENTING: Cell<bool> = const { Cell::new(false) };
+    static COMPLETED: Cell<Completed> = const { Cell::new(Completed::None) };
+    static PREPARED_EPOCH: Cell<u64> = const { Cell::new(0) };
     static GUI_REUSE: GuiReuseState = const { GuiReuseState::new() };
     static CAMERA_CLOCK: RefCell<CameraClockDt> = const { RefCell::new(CameraClockDt::new()) };
 }
@@ -349,22 +376,37 @@ thread_local! {
 /// staging, inline fallback, L1 draw orchestration, and full reset can be
 /// tested deterministically without live game memory.
 trait PresentationSubs {
-    fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()>;
-    fn update_tooltips(&mut self, idler: InGameIdler);
-    fn prepare_frame(&mut self, idler: InGameIdler) -> eu4_harmony_core_base::Result<()>;
-    fn keep_marks(&mut self, idler: InGameIdler);
-    fn mark_crossings_prepared(&mut self);
-    fn mark_icons_prepared(&mut self);
+    fn prepare_scene(&mut self) -> Result<()>;
+    fn update_tooltips(&mut self, idler: usize) -> SceneInput;
+    fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()>;
+    fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
+    fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels>;
+    fn refresh_icons(&mut self, _draft: &mut Draft) -> Result<()> {
+        Ok(())
+    }
+    fn same_panels(&mut self, frame: &Frame) -> bool;
+    fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
+    fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
+    fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips;
+    fn same_alerts(&mut self, frame: &Frame) -> bool;
+    fn same_world(&self, draft: &Draft) -> bool;
+    fn discard_interface(&mut self);
+    fn superseded(&self) -> Option<&'static str>;
+    fn submit(&mut self, frame: &Frame) -> Result<()>;
+    fn flush_unpublished(&mut self);
+    fn take_icons(&mut self, idler: usize) -> icons::Snapshot;
     fn notify_frame_prepared(&mut self);
     fn mark_tooltip_before_draw(&mut self, updated: bool);
     fn clear_tooltip(&mut self);
-    fn clear_marks(&mut self);
+    fn reset_tooltip(&mut self);
+    fn clear_snapshot(&mut self);
+    fn invalidate_device_snapshot(&mut self);
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
-    fn clear_crossings(&mut self);
-    fn draw_inline_native(&mut self, idler: InGameIdler);
-    fn step_l1_followers(&mut self, idler: InGameIdler) -> bool;
-    fn draw_prepared_native(&mut self, idler: InGameIdler, length: f32);
+    fn draw_inline_native(&mut self, idler: usize);
+    fn follow_camera(&mut self, frame: &Frame) -> bool;
+    fn step_l1_followers(&mut self, frame: &Frame) -> bool;
+    fn draw_prepared_native(&mut self, lease: &Frame, length: f32, is_l1: bool) -> Result<()>;
     fn reset_slides(&mut self);
     fn reset_animations(&mut self);
 }
@@ -374,32 +416,117 @@ struct LiveSubs<'a> {
 }
 
 impl PresentationSubs for LiveSubs<'_> {
-    fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()> {
+    fn prepare_scene(&mut self) -> Result<()> {
         super::prepare_scene(self.m)
     }
 
-    fn update_tooltips(&mut self, idler: InGameIdler) {
-        if let Err(e) = tooltip::update(self.m, idler) {
+    fn update_tooltips(&mut self, idler: usize) -> SceneInput {
+        let hover = tooltip::update(self.m, idler).unwrap_or_else(|e| {
             log!("drawing: the tooltips could not be updated: {e}");
+            None
+        });
+        SceneInput { hover, ..Default::default() }
+    }
+
+    fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()> {
+        if panels::uses_ordered_inputs() {
+            *done = Completed::Names;
+            return Ok(());
+        }
+        prepare::frame(self.m, idler, done)
+    }
+
+    fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()> {
+        if !repaint {
+            draft.origin = if draft.source.is_some() { None } else { Origin::read(self.m, draft.idler) };
+        }
+        Arc::get_mut(&mut draft.world).ok_or("borrowed scene draft")?.capture(self.m, draft.idler, repaint)
+    }
+
+    fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels> {
+        panels::prepare(self.m, draft.idler, draft.sequence)
+    }
+
+    fn refresh_icons(&mut self, draft: &mut Draft) -> Result<()> {
+        if draft.source.is_some() {
+            let scene = SceneLease::acquire()?;
+            scene.check(draft)?;
+            draft.icons = icons::reconcile_published(self.m, draft.idler, scene.published().ok_or("missing icon publication")?)?;
+            scene.check(draft)?;
+        }
+        Ok(())
+    }
+
+    fn same_panels(&mut self, frame: &Frame) -> bool {
+        panels::unchanged(self.m, frame.idler(), &frame.data.input.panels)
+    }
+
+    fn capture_flags(&mut self, draft: &mut Draft) -> Result<()> {
+        let scene = SceneLease::acquire()?;
+        if let Some(p) = scene.published() {
+            scene.check(draft)?;
+            draft.flags = p.flags.clone().ok_or("missing country flags")?;
+            flags::install_published(draft.idler, &draft.flags);
+            Ok(())
+        } else {
+            draft.flags.capture(self.m, draft.idler)
         }
     }
 
-    fn prepare_frame(&mut self, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
-        prepare::frame(self.m, idler)
-    }
-
-    fn keep_marks(&mut self, idler: InGameIdler) {
-        if let Err(e) = marks::keep(self.m, idler) {
-            log!("drawing: temporary map highlights could not be kept: {e}");
+    fn same_flags(&mut self, frame: &Frame) -> Result<bool> {
+        let scene = SceneLease::acquire()?;
+        if let Some(p) = scene.published() {
+            scene.check(&frame.data)?;
+            Ok(p.flags.as_ref() == Some(&frame.data.flags))
+        } else {
+            frame.data.flags.unchanged(self.m, frame.idler())
         }
     }
 
-    fn mark_crossings_prepared(&mut self) {
-        crossings::frame_prepared();
+    fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips {
+        let alerts = AlertTooltips::capture(self.m, draft.idler);
+        resources::publish(self.m, draft.sequence, &draft.flags, alerts.titles(draft.sequence), || tooltip::font(self.m, draft.idler));
+        alerts
     }
 
-    fn mark_icons_prepared(&mut self) {
-        icons::prepared();
+    fn same_alerts(&mut self, frame: &Frame) -> bool {
+        frame.data.input.alerts.unchanged(self.m, frame.idler())
+    }
+
+    fn same_world(&self, draft: &Draft) -> bool {
+        let current = if draft.source.is_some() {
+            SceneLease::acquire().and_then(|scene| scene.check(draft)).is_ok()
+        } else {
+            draft.origin.is_some() && draft.origin == Origin::read(self.m, draft.idler)
+        };
+        current && draft.world.meshes.current() && draft.icons.active()
+    }
+
+    /// Discard staged navigation and tooltips while keeping the GUI projection.
+    fn discard_interface(&mut self) {
+        panels::reset();
+        tooltip::reset();
+    }
+
+    fn superseded(&self) -> Option<&'static str> {
+        if panels::uses_ordered_inputs() {
+            return None;
+        }
+        snapshot::superseded_layer()
+    }
+
+    fn submit(&mut self, frame: &Frame) -> Result<()> {
+        frame.data.world.submit(self.m, frame.idler())
+    }
+
+    fn flush_unpublished(&mut self) {
+        if !panels::uses_ordered_inputs() {
+            snapshot::flush_unpublished(self.m);
+        }
+    }
+
+    fn take_icons(&mut self, idler: usize) -> icons::Snapshot {
+        icons::capture(idler)
     }
 
     fn notify_frame_prepared(&mut self) {
@@ -414,8 +541,20 @@ impl PresentationSubs for LiveSubs<'_> {
         tooltip::clear();
     }
 
-    fn clear_marks(&mut self) {
-        marks::clear();
+    fn reset_tooltip(&mut self) {
+        tooltip::reset();
+    }
+
+    /// Discard staged navigation and the frame snapshot while keeping the GUI projection.
+    fn clear_snapshot(&mut self) {
+        panels::reset();
+        snapshot::reset();
+    }
+
+    /// Clear the frame snapshot and force reprojection after device resources are released.
+    fn invalidate_device_snapshot(&mut self) {
+        panels::invalidate_device();
+        snapshot::reset();
     }
 
     fn discard_placing_icons(&mut self) {
@@ -426,22 +565,70 @@ impl PresentationSubs for LiveSubs<'_> {
         icons::clear();
     }
 
-    fn clear_crossings(&mut self) {
-        crossings::clear();
+    fn draw_inline_native(&mut self, idler: usize) {
+        // Preparation may have consumed the refresh flags and the
+        // province rectangles. Finish the transfers without replaying it.
+        let ordered = panels::uses_ordered_inputs();
+        let _pass = ordered.then(|| panels::GuiPassGuard::enter(self.m, Some(idler)));
+        if ordered {
+            // An inline scene still uses the simulation's map. A transient
+            // failure may leave virtual pages, so finish any outstanding
+            // device work before letting the game walk its own draw lists.
+            if let Ok(layers) = snapshot::WorldSnapshot::published_layers(idler) {
+                if let Err(error) = layers.submit(self.m) {
+                    log_once!("drawing: retrying map uploads inline: {error}");
+                    snapshot::flush_inline(self.m);
+                }
+            } else {
+                snapshot::flush_inline(self.m);
+            }
+            if let Err(error) = prepare::ambient(self.m, idler) {
+                log_once!("drawing: ambient sound unavailable: {error}");
+            }
+            COMPLETED.set(Completed::Names);
+        } else {
+            snapshot::flush_inline(self.m);
+        }
+        let arrows = ordered
+            .then(|| {
+                panels::with_active_lease(|lease| {
+                    let p = lease.publication();
+                    let selected = super::interaction::gui_selected_units(p);
+                    super::arrows::reconcile_published(self.m, idler, p, &selected, 0.0)
+                })
+            })
+            .flatten()
+            .and_then(|result| result.map_err(|e| log_once!("drawing: movement arrows unavailable: {e}")).ok());
+        let _arrows = arrows.as_ref().and_then(|v| super::arrows::activate(v, false));
+        let _flags = super::flags::inline(self.m, idler);
+        unsafe { direct1(self.m, DRAWING)(idler) };
     }
 
-    fn draw_inline_native(&mut self, idler: InGameIdler) {
-        unsafe { direct1(self.m, DRAWING)(idler.addr()) };
-    }
-
-    fn step_l1_followers(&mut self, idler: InGameIdler) -> bool {
-        let icons_moved = match icons::follow_camera(self.m, idler) {
+    fn follow_camera(&mut self, frame: &Frame) -> bool {
+        let idler = frame.idler();
+        if let Err(e) = super::minimap::follow_camera(self.m, idler) {
+            log_once!("drawing: minimap viewport could not follow the camera: {e}");
+        }
+        if !FRAMES.valid(frame) {
+            return true;
+        }
+        let moved = match icons::follow_camera(self.m, idler, &frame.data.icons) {
             Ok(moved) => moved,
             Err(e) => {
                 log!("drawing: map icons could not follow camera: {e}");
                 true
             }
         };
+        if moved && FRAMES.valid(frame) {
+            if let Err(e) = tooltip::dismiss_map(self.m, idler) {
+                log_once!("drawing: could not dismiss the previous map tooltip: {e}");
+            }
+        }
+        moved
+    }
+
+    fn step_l1_followers(&mut self, frame: &Frame) -> bool {
+        let idler = frame.idler();
         let tooltip_moved = match tooltip::follow_cursor(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {
@@ -449,6 +636,10 @@ impl PresentationSubs for LiveSubs<'_> {
                 true
             }
         };
+        if !FRAMES.valid(frame) {
+            return true;
+        }
+        let Some(idler) = super::InGameIdler::from_addr(idler) else { return true };
         let slides_moved = match slides::advance_l1(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {
@@ -456,13 +647,53 @@ impl PresentationSubs for LiveSubs<'_> {
                 true
             }
         };
-        if let Err(e) = animations::advance_l1(self.m, idler) {
-            log!("drawing: 3D animations could not advance: {e}");
+        let mut changed = false;
+        if panels::uses_ordered_inputs() && super::drawing_on() {
+            if let Ok(manager) = self.m.ptr(idler.addr() + super::InGameIdler::MESSAGE_ICON_HOLDER) {
+                if manager != 0 && self.m.ptr(idler.addr() + 0x12e0).is_ok_and(|p| p == 0 || self.m.u8(p + 0xbd) == Ok(0)) {
+                    if let Err(e) = super::alerts::STEP.call(self.m, [manager]) {
+                        log_once!("drawing: offer animation failed: {e}");
+                    }
+                }
+            }
+            changed = panels::dialogs::reap_done_popups(self.m, idler).unwrap_or_else(|e| {
+                log_once!("drawing: popup removal failed: {e}");
+                true
+            });
+            changed |= update_gui(self.m, idler.addr()).unwrap_or_else(|e| {
+                log_once!("drawing: GUI update failed: {e}");
+                true
+            });
+            if changed {
+                bump_gui_reuse_epoch();
+            }
         }
-        icons_moved || tooltip_moved || slides_moved
+        changed || tooltip_moved || slides_moved
     }
 
-    fn draw_prepared_native(&mut self, idler: InGameIdler, length: f32) {
+    fn draw_prepared_native(&mut self, lease: &Frame, length: f32, is_l1: bool) -> Result<()> {
+        let idler = lease.idler();
+        let frame = &lease.data.world;
+        let _routes = super::routes::activate(self.m, &frame.routes)?;
+        let scene = SceneLease::acquire()?;
+        scene.check(&lease.data)?;
+        let selected = scene.published().map(super::interaction::gui_selected_units).unwrap_or_default();
+        let units = scene.published().map(|p| p.map_units()).unwrap_or_default();
+        let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_l1, &selected, units)?;
+        let layers = frame.layers(idler)?;
+        let _names = super::names::activate(&layers.names)?;
+        let published;
+        let arrows = if let Some(p) = scene.published() {
+            published = super::arrows::reconcile_published(self.m, idler, p, &selected, length)?;
+            &published
+        } else {
+            &frame.arrows
+        };
+        let _arrows = super::arrows::activate(arrows, is_l1).ok_or("retired arrow meshes")?;
+        let _map = map::activate(&layers);
+        let _straits = straits::activate(&layers.straits);
+        let _trees = vegetation::activate(&layers.vegetation);
+        let _borders = borders::enter(layers.clone(), lease.data.sequence, is_l1, idler);
         DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
         struct DrawGuard;
         impl Drop for DrawGuard {
@@ -473,9 +704,24 @@ impl PresentationSubs for LiveSubs<'_> {
         PREPARED_DRAW_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
         let _guard = DrawGuard;
 
+        let _panels = panels::enter(self.m, idler, &lease.data.input.panels)?;
+        if is_l1 && panels::uses_ordered_inputs() {
+            SceneLease::acquire()?.check(&lease.data)?;
+            let moved = GUI_REUSE.with(|r| r.current.get().is_some_and(|(_, _, dirty)| dirty));
+            refresh_scene(self.m, moved)?;
+        }
+        if !FRAMES.valid(lease) || SceneLease::acquire()?.check(&lease.data).is_err() {
+            return Err("retired while applying panel visibility".into());
+        }
+        if panels::uses_ordered_inputs() {
+            prepare::ambient(self.m, idler)?;
+        }
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
-        unsafe { direct1(self.m, DRAWING)(idler.addr()) };
+        let _gui = super::gui::enter(is_l1, &FRAMES.generation, lease.data.sequence);
+        unsafe { direct1(self.m, DRAWING)(idler) };
+        drop(_gui);
         eu4_harmony_core_native::probes::drawing_frame_ends(watched);
+        Ok(())
     }
 
     fn reset_slides(&mut self) {
@@ -487,47 +733,113 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 }
 
-fn stage_or_fallback_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: InGameIdler, allow_stage: bool) -> bool {
-    if allow_stage {
-        if let Err(e) = subs.prepare_scene() {
-            log!("drawing: GUI scene could not be prepared: {e}");
-            fallback_inline_with(index, subs, idler);
-            return false;
-        }
-        subs.update_tooltips(idler);
-        if let Err(e) = subs.prepare_frame(idler) {
-            log!("drawing: frame could not be prepared: {e}");
-            fallback_inline_with(index, subs, idler);
-            return false;
-        }
-        subs.keep_marks(idler);
-        index.publish_prepared(idler);
-        subs.mark_crossings_prepared();
-        subs.mark_icons_prepared();
-        subs.notify_frame_prepared();
-        subs.mark_tooltip_before_draw(true);
-        return true;
-    }
-    fallback_inline_with(index, subs, idler);
-    false
+/// Recovery runs with exclusive world access. Never repeat work that consumed a
+/// native request before a later part of preparation failed.
+pub(super) fn completed(step: Completed) -> bool {
+    super::is_prepared_draw() || COMPLETED.get() >= step
 }
 
-fn fallback_inline_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: InGameIdler) {
+fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usize, allow_stage: bool) -> bool {
+    let Some(mut draft) = allow_stage.then(|| frames.begin(idler)).flatten() else {
+        fallback_inline_with(frames, subs, idler, Completed::None);
+        return false;
+    };
+    let Ok(scene_lease) = SceneLease::acquire() else {
+        fallback_inline_with(frames, subs, idler, Completed::None);
+        return false;
+    };
+    let scene = scene_lease.source().and_then(|source| {
+        draft.source = source;
+        if let Some(flags) = scene_lease.published().and_then(|p| p.flags.as_ref()) {
+            flags::install_published(idler, flags);
+        }
+        subs.prepare_scene()
+    });
+    if !frames.owns(&draft) {
+        return false;
+    }
+    if let Err(e) = scene {
+        log!("drawing: GUI scene could not be prepared: {e}");
+        fallback_inline_with(frames, subs, idler, Completed::None);
+        return false;
+    }
+    draft.input = subs.update_tooltips(idler);
+    if !frames.owns(&draft) {
+        return false;
+    }
+    let mut done = Completed::Tooltips;
+    let prepared = subs.prepare_frame(idler, &mut done);
+    if !frames.owns(&draft) {
+        return false;
+    }
+    let captured = prepared.and_then(|_| subs.capture_scene(&mut draft, false)).and_then(|_| scene_lease.check(&draft));
+    if !frames.owns(&draft) {
+        return false;
+    }
+    if let Err(e) = captured {
+        log!("drawing: frame could not be prepared: {e}");
+        fallback_inline_with(frames, subs, idler, done);
+        return false;
+    }
+    draft.icons = subs.take_icons(idler);
+    if !frames.stage(draft) {
+        // Reentered a reset or a different native frame during capture.
+        // The previous idler is no longer safe even for an inline draw.
+        return false;
+    }
+    subs.mark_tooltip_before_draw(true);
+    true
+}
+
+fn fallback_inline_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usize, done: Completed) {
     // Let `0x815946` run `0x6eb6e0` AFTER `0x815928` (`0xe1ac80`) clears
     // temporary map highlights, matching vanilla order on paused/inline frames.
-    subs.mark_tooltip_before_draw(false);
+    subs.mark_tooltip_before_draw(done >= Completed::Tooltips);
+    // Keep the elapsed time already spent on a local fade. The next
+    // inline native tooltip update still belongs to this idler.
     subs.clear_tooltip();
-    subs.clear_marks();
-    index.clear_idler();
+    subs.clear_snapshot();
+    frames.clear();
     subs.discard_placing_icons();
-    subs.clear_crossings();
+    struct PrefixGuard(Completed);
+    impl Drop for PrefixGuard {
+        fn drop(&mut self) {
+            COMPLETED.set(self.0);
+        }
+    }
+    let _guard = PrefixGuard(COMPLETED.replace(done));
     subs.draw_inline_native(idler);
 }
 
-fn draw_prepared_with(index: &PreparedIndex, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, idler: InGameIdler, seq: u64, length: f32, is_l1: bool) {
-    let dirty = if is_l1 { subs.step_l1_followers(idler) } else { true };
-    let reuse_epoch = index.gui_reuse_epoch();
-    reuse.begin_frame(seq, reuse_epoch, dirty);
+fn upload_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &Frame) -> Result<()> {
+    if !frames.valid(frame) {
+        return Err("retired before upload".into());
+    }
+    subs.submit(frame)?;
+    if !frames.valid(frame) {
+        return Err("retired during upload".into());
+    }
+    Ok(())
+}
+
+fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, frame: &Frame, length: f32, is_l1: bool) -> Result<()> {
+    let scene = SceneLease::acquire()?;
+    scene.check(&frame.data)?;
+    upload_with(frames, subs, frame)?;
+    // A frame callback can move the camera after marker placement but
+    // before the first draw. Check the same camera as meshes and routes
+    // on every draw. Only display turns need an extra tooltip/slide step.
+    let camera_changed = subs.follow_camera(frame);
+    if !frames.valid(frame) {
+        return Err("retired during camera placement".into());
+    }
+    let dirty = !is_l1 || subs.step_l1_followers(frame) || camera_changed;
+    // Uploads and native setters can invoke callbacks, revoke resources
+    // or tear down the entire scene. Bind the native lists only now.
+    if !frames.valid(frame) || subs.superseded().is_some() {
+        return Err("retired during presentation".into());
+    }
+    reuse.begin_frame(frame.data.sequence, GUI_EPOCH.load(Ordering::Acquire), dirty);
     struct EndReuse<'a>(&'a GuiReuseState);
     impl Drop for EndReuse<'_> {
         fn drop(&mut self) {
@@ -535,15 +847,17 @@ fn draw_prepared_with(index: &PreparedIndex, reuse: &GuiReuseState, subs: &mut i
         }
     }
     let _end_reuse = EndReuse(reuse);
-    subs.draw_prepared_native(idler, length);
+    subs.draw_prepared_native(frame, length, is_l1)
 }
 
-fn reset_all_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
-    index.clear_idler();
+/// Release staged resources and invalidate the GUI projection even when the world survives a device reset.
+fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
+    frames.clear();
+    super::scene::reset();
+    resources::reset();
     subs.clear_all_icons();
-    subs.clear_tooltip();
-    subs.clear_marks();
-    subs.clear_crossings();
+    subs.reset_tooltip();
+    subs.invalidate_device_snapshot();
     if on_main {
         reset_camera();
         subs.reset_slides();
@@ -552,99 +866,447 @@ fn reset_all_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, on_ma
 }
 
 // -----------------------------------------------------------------------------
-// Module interface used by `drawing` and `crossings`
+// Module interface used by `drawing`
 // -----------------------------------------------------------------------------
 
+/// Drop rejected frame resources and force the next GUI pass to reproject.
+pub(super) fn invalidate() {
+    FRAMES.clear();
+    panels::invalidate_device();
+    resources::reset();
+    snapshot::reset();
+}
+
+pub(super) fn resource_frame_current(sequence: u64) -> bool {
+    FRAMES.current_generation(sequence)
+}
+
 pub(super) fn is_active() -> bool {
-    INDEX.is_active()
+    FRAMES.active()
 }
 
-pub(super) fn prepared_idler() -> Option<InGameIdler> {
-    INDEX.prepared_idler()
+#[cfg(feature = "dev")]
+pub(super) fn published_sequence() -> Option<u64> {
+    FRAMES.published_sequence()
 }
 
-pub(super) fn prepared_seq() -> u64 {
-    INDEX.prepared_seq()
+#[cfg(feature = "dev")]
+pub(super) fn current_publication_sequence(idler: usize) -> Option<u64> {
+    FRAMES.current().filter(|frame| frame.idler() == idler).map(|frame| frame.publication_sequence())
+}
+
+pub(super) fn current_sequence(idler: usize) -> Option<u64> {
+    FRAMES.current().filter(|frame| frame.idler() == idler).map(|frame| frame.data.sequence)
 }
 
 pub(super) fn bump_gui_reuse_epoch() {
-    INDEX.bump_gui_reuse_epoch();
+    GUI_EPOCH.fetch_add(1, Ordering::Release);
 }
 
-pub(super) fn drawable(current_idler: Option<InGameIdler>, holding_back: Option<usize>, must_draw_here: bool) -> Option<(InGameIdler, u64)> {
-    INDEX.drawable(current_idler, holding_back, must_draw_here)
+pub(super) fn acquire(current_idler: usize, must_draw_here: bool) -> Option<Frame> {
+    FRAMES.acquire(current_idler, must_draw_here)
 }
 
-pub(super) fn can_reuse_gui_lists(scene: GuiScene, other_camera: bool) -> bool {
-    GUI_REUSE.with(|reuse| reuse.can_reuse(scene, other_camera))
+pub(super) fn picking_models(idler: usize, root: super::publication::PublicationRoot) -> Option<Arc<Models>> {
+    let device = super::WORLD_EXECUTOR.device_generation();
+    if let Some(frame) = FRAMES.matching(idler, root, device) {
+        return frame.data.world.meshes.models();
+    }
+    PICKING.with_borrow(|draft| {
+        let draft = draft.as_ref().filter(|d| d.idler == idler && d.source.accepts(root, device))?;
+        draft.models.clone()
+    })
+}
+
+/// Wheel ownership is also tested outside the main input walk. Use
+/// the visibility of the scene that supplied the native hit lists.
+pub(super) fn with_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_panels_checked(m, idler, SceneLease::check, read)
+}
+
+/// Deferred native handoff runs right after the simulation thread may have
+/// published a newer revision in the same context without crossing into the GUI.
+pub(super) fn with_handoff_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_panels_checked(m, idler, SceneLease::check_handoff, read)
+}
+
+fn with_panels_checked<T>(m: &Memory, idler: usize, check: fn(&SceneLease, &Draft) -> Result<()>, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let frame = FRAMES.current().filter(|f| f.idler() == idler).ok_or("missing GUI frame")?;
+    let scene = SceneLease::acquire()?;
+    check(&scene, &frame.data)?;
+    let _panels = panels::enter(m, idler, &frame.data.input.panels)?;
+    check(&scene, &frame.data)?;
+    if !FRAMES.valid(&frame) {
+        return Err("retired before GUI wheel dispatch".into());
+    }
+    read()
+}
+
+/// The GUI thread owns live controls. Their captions and
+/// tooltips must see the same values as the draw that populated them.
+pub(super) fn interact(m: &Memory, frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
+    if !FRAMES.valid(frame) {
+        return None;
+    }
+    let scene = SceneLease::acquire().ok()?;
+    scene.check(&frame.data).ok()?;
+    let _dispatch = panels::dialogs::input::manager_pass();
+    let _flags = flags::activate_for_input(&frame.data.flags);
+    let _panels = panels::enter(m, frame.idler(), &frame.data.input.panels).ok()?;
+    if panels::uses_ordered_inputs() {
+        scene.check(&frame.data).ok()?;
+        refresh_scene(m, false).ok()?;
+    }
+    scene.check(&frame.data).ok()?;
+    interact_with(&FRAMES, frame, input)
+}
+
+fn refresh_scene(m: &Memory, moved: bool) -> Result<()> {
+    let epoch = GUI_EPOCH.load(Ordering::Acquire);
+    if panels::take_rebuild() || moved || panels::projected() || PREPARED_EPOCH.get() != epoch {
+        PREPARED_EPOCH.set(0);
+        GUI_REUSE.with(|r| r.walked.set(None));
+        super::gui::release_projection(m);
+        super::prepare_scene(m)?;
+        PREPARED_EPOCH.set(epoch);
+    }
+    Ok(())
+}
+
+/// A control setter may pump a nested reset. Recheck the exact borrowed
+/// publication before resolving another native owner, even at a reused idler.
+pub fn input_active(idler: usize, input: &SceneInput) -> bool {
+    input_active_with(&FRAMES, idler, input)
+}
+
+fn input_active_with(frames: &Publication, idler: usize, input: &SceneInput) -> bool {
+    flags::input_active() && frames.current().is_some_and(|f| f.idler() == idler && std::ptr::eq(&f.data.input, input))
+}
+
+fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
+    if !frames.valid(frame) {
+        return None;
+    }
+    let progress = {
+        let _flags = flags::activate_for_input(&frame.data.flags);
+        resources::interact(frame.data.sequence, || input(&frame.data.input))
+    };
+    // A native setter may have pumped a reset. A surviving Arc keeps the
+    // bytes alive but cannot authorize camera dispatch on a replaced scene.
+    frames.valid(frame).then_some(progress)
+}
+
+pub(super) fn can_reuse_gui_lists(graphics: usize, other_camera: bool) -> bool {
+    GUI_REUSE.with(|reuse| {
+        if panels::projected() {
+            // A local slide changes the walk even at a fixed camera.
+            reuse.walked.set(None);
+            return false;
+        }
+        reuse.can_reuse(graphics, other_camera)
+    })
 }
 
 pub(super) fn take_camera_l1_dt(now: Instant) -> f32 {
-    CAMERA_CLOCK.with(|c| {
-        let mut clock = c.borrow_mut();
-        let dt = clock.take_step(now, false).unwrap_or(DEFAULT_FIRST_CAMERA_DT);
-        clock.confirm_presented();
-        dt
-    })
+    CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now)).unwrap_or(DEFAULT_FIRST_CAMERA_DT)
 }
 
 pub(super) fn reset_camera_dt() {
     CAMERA_CLOCK.with(|c| c.borrow_mut().reset());
 }
 
-pub(super) fn note_camera_step_unpresented() {
-    CAMERA_CLOCK.with(|c| c.borrow_mut().note_unpresented());
-}
-
-pub(super) fn confirm_camera_step_presented() {
-    CAMERA_CLOCK.with(|c| c.borrow_mut().confirm_presented());
-}
-
 /// Enters paired wall-clock `dt` overrides for camera updates, UI window
 /// slides, and 3D skeletal/particle animations around `CInGameIdler::Update`
 /// (`0x8137c0`).
-pub(super) fn enter_frame_dt_guards(
-    cam_active: &'static AtomicU32,
-    cam_value: &'static AtomicU32,
-    cam_consumed: &'static AtomicBool,
-    capture_for_l1: bool,
-    likely_unpresented: bool,
-) -> FrameDtGuards {
+pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32, capture_for_l1: bool) -> FrameDtGuards {
     let now = Instant::now();
-    cam_consumed.store(false, Ordering::Relaxed);
-    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now, likely_unpresented));
+    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
     FrameDtGuards {
         _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt),
-        camera_consumed: cam_consumed,
         _slide: slides::enter_dt_guard(now),
         _animations: animations::enter_dt_guard(now, capture_for_l1),
     }
 }
 
-/// Stages a frame under `WorldGate` when `allow_stage` is true, or falls back
-/// cleanly to inline drawing (returning `false`).
-pub(super) fn stage_or_fallback(m: &Memory, idler: InGameIdler, allow_stage: bool) -> bool {
-    let mut subs = LiveSubs { m };
-    let staged = stage_or_fallback_with(&INDEX, &mut subs, idler, allow_stage);
-    if !staged {
-        confirm_camera_step_presented();
+/// Called at the native draw site. Temporary highlights, requests and the
+/// current GUI scene still belong together here. Do not expose the draft.
+pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> bool {
+    if panels::uses_ordered_inputs() {
+        let mut subs = LiveSubs { m };
+        let mut stage = || -> Result<bool> {
+            let lease = SceneLease::acquire().ok();
+            let p = lease.as_ref().and_then(SceneLease::published).filter(|p| p.scene.is_some() && p.flags.is_some());
+            let initial;
+            let values = match p {
+                Some(p) => p,
+                None => {
+                    initial = super::sim_loop::initial_scene(m)?;
+                    &initial
+                }
+            };
+            let flags = values.flags.as_ref().ok_or("missing country flags")?;
+            flags::install_published(idler, flags);
+            let world = reconcile_world(m, idler, values, flags)?;
+            if allow_stage && p.is_some() && values.layers.is_some() {
+                if let Some(mut draft) = FRAMES.begin(idler) {
+                    draft.source = lease.as_ref().ok_or("missing scene")?.source()?;
+                    draft.world = world;
+                    if FRAMES.stage(draft) {
+                        tooltip::mark_updated_before_draw(true);
+                        return Ok(true);
+                    }
+                    tooltip::mark_updated_before_draw(true);
+                    return Ok(false);
+                }
+            }
+            FRAMES.clear();
+            let _icons = icons::reconcile_published(m, idler, values)?;
+            super::prepare_scene(m)?;
+            let _routes = super::routes::activate(m, &world.routes)?;
+            let selected = super::interaction::gui_selected_units(values);
+            let _meshes = super::meshes::activate(m, idler, &world.meshes, false, &selected, values.map_units())?;
+            tooltip::mark_updated_before_draw(false);
+            subs.draw_inline_native(idler);
+            Ok(false)
+        };
+        return stage().unwrap_or_else(|e| {
+            log_once!("drawing: cannot stage published scene: {e}");
+            tooltip::mark_updated_before_draw(true);
+            FRAMES.clear();
+            false
+        });
     }
-    staged
+    let can_stage = allow_stage && snapshot::ready_for_native_pass() && !flags::pending() && !super::meshes::diagnostics(m);
+    stage_or_fallback_with(&FRAMES, &mut LiveSubs { m }, idler, can_stage)
 }
 
-/// Runs an already-prepared draw (`0x8183b0`) on the OS main thread under
-/// `PresentationLock`, advancing L1 followers when `is_l1` is true.
-pub(super) fn draw_prepared(m: &Memory, idler: InGameIdler, seq: u64, length: f32, is_l1: bool) {
-    let mut subs = LiveSubs { m };
-    GUI_REUSE.with(|reuse| {
-        draw_prepared_with(&INDEX, reuse, &mut subs, idler, seq, length, is_l1);
+/// The safe point can repaint the map or change map mode. Refresh the
+/// draft in place if needed, without replaying native preparation or
+/// exposing any intermediate combination of layers to the next reader.
+pub(super) fn seal(m: &Memory, idler: usize) -> Option<Frame> {
+    if panels::uses_ordered_inputs() {
+        let mut draft = FRAMES.take()?;
+        let scene = SceneLease::acquire().ok()?;
+        scene.check(&draft).ok()?;
+        if draft.idler != idler {
+            return None;
+        }
+        prepare_controls(m, &mut draft, scene.published()?).map_err(|e| log_once!("drawing: cannot seal published frame: {e}")).ok()?;
+        scene.check(&draft).ok()?;
+        let frame = FRAMES.commit(draft)?;
+        eu4_harmony_core_native::probes::frame_prepared();
+        return Some(frame);
+    }
+    seal_with(&FRAMES, &mut LiveSubs { m }, idler)
+}
+
+fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usize) -> Option<Frame> {
+    let Some(mut draft) = frames.take() else {
+        if !frames.active() {
+            subs.flush_unpublished();
+        }
+        return None;
+    };
+    let mut finish = || -> Result<()> {
+        if draft.idler != idler {
+            return Err("idler replaced before publication".into());
+        }
+        let scene = SceneLease::acquire()?;
+        scene.check(&draft)?;
+        if subs.superseded().is_some() {
+            draft.input.hover = None;
+            subs.capture_scene(&mut draft, true)?;
+            if !frames.owns(&draft) {
+                return Err("reset while refreshing the map".into());
+            }
+        }
+        capture_interface(frames, subs, &mut draft, None)?;
+        scene.check(&draft)
+    };
+    if let Err(e) = finish() {
+        if frames.retire(draft.sequence, true) {
+            subs.clear_snapshot();
+            subs.flush_unpublished();
+            log!("drawing: frame could not be sealed: {e}");
+        }
+        return None;
+    }
+    let frame = frames.commit(draft)?;
+    subs.notify_frame_prepared();
+    Some(frame)
+}
+
+/// Finish a complete interface under the same ownership as the world.
+fn capture_interface(frames: &Publication, subs: &mut impl PresentationSubs, draft: &mut Draft, previous: Option<&Frame>) -> Result<()> {
+    draft.input.panels = subs.prepare_panels(draft)?;
+    if !frames.owns(draft) {
+        return Err("reset while preparing GUI panels".into());
+    }
+    if previous.is_some() {
+        subs.refresh_icons(draft)?;
+        if !frames.owns(draft) {
+            return Err("reset while rebuilding map windows".into());
+        }
+        // Reconciliation can replace the windows that supplied both the
+        // native draw and hit lists. Build them after the last page setter.
+        subs.prepare_scene()?;
+        if !frames.owns(draft) {
+            return Err("reset while rebuilding GUI lists".into());
+        }
+    }
+    subs.capture_flags(draft)?;
+    if !frames.owns(draft) {
+        return Err("reset while capturing GUI flags".into());
+    }
+    if previous.is_some_and(|frame| frame.data.flags != draft.flags) {
+        return Err("country flags changed".into());
+    }
+    draft.input.alerts = subs.capture_alerts(draft);
+    if !frames.owns(draft) {
+        return Err("reset while capturing alerts".into());
+    }
+    // A visible banner already has an independently validated source
+    // for first hover, even after another button has been visited.
+    draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
+    if let Some(layer) = subs.superseded() {
+        return Err(format!("{layer} changed during final capture"));
+    }
+    if previous.is_some() && !subs.same_world(draft) {
+        return Err("world changed while rebuilding GUI".into());
+    }
+    Ok(())
+}
+
+pub(super) fn replay_finished(m: &Memory, replay: Replay) {
+    replay_finished_with(&FRAMES, &mut LiveSubs { m }, replay);
+}
+
+/// The absence of a completed session receipt permits a command-only
+/// handoff. It does not authorize mixing a new interface with arbitrary
+/// map data. Check ownership and resources on both sides of recapture.
+fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, replay: Replay) {
+    let Some(frame) = frames.current() else {
+        subs.flush_unpublished();
+        return;
+    };
+    let mut sequence = frame.data.sequence;
+    let mut reconcile = || -> Result<u64> {
+        let scene = SceneLease::acquire()?;
+        scene.check(&frame.data)?;
+        if replay == Replay::Invalidated || !subs.same_world(&frame.data) {
+            return Err("world or resources invalidated".into());
+        }
+        if let Some(layer) = subs.superseded() {
+            return Err(layer.into());
+        }
+        if let Some(hover) = &frame.data.input.hover {
+            hover.revoke();
+        }
+        if !subs.same_flags(&frame)? {
+            return Err("country flags changed".into());
+        }
+        if !frames.valid(&frame) {
+            return Err("reset during validation".into());
+        }
+        // A displaced control may already have been destroyed. Never
+        // validate its address or inherit its binding in the replacement.
+        if replay != Replay::InterfaceChanged && subs.same_alerts(&frame) && frames.valid(&frame) && subs.same_panels(&frame) {
+            if frames.valid(&frame) && subs.same_world(&frame.data) && subs.superseded().is_none() {
+                return Ok(sequence);
+            }
+            return Err("world changed during validation".into());
+        }
+        let mut draft = frames.refresh(&frame).ok_or("retired before GUI refresh")?;
+        sequence = draft.sequence;
+        subs.discard_interface();
+        capture_interface(frames, subs, &mut draft, Some(&frame))?;
+        scene.check(&draft)?;
+        frames.commit(draft).ok_or("retired before GUI publication")?;
+        Ok(sequence)
+    };
+    let result = reconcile();
+    #[cfg(feature = "dev")]
+    {
+        let before = frame.data.sequence;
+        let world = frame.data.world_sequence;
+        let (outcome, after, reason) = match &result {
+            Ok(after) if *after == before => ("kept", *after, "unchanged"),
+            Ok(after) => ("refreshed", *after, "interface"),
+            Err(error) => ("retired", 0, error.as_str()),
+        };
+        log!("drawing: GUI handoff outcome={outcome} before={before} after={after} world={world} reason={reason}");
+        HANDOFF.set(result.as_ref().ok().copied());
+    }
+    if result.is_err() && frames.retire(sequence, false) {
+        subs.clear_snapshot();
+        subs.flush_unpublished();
+    }
+}
+
+#[cfg(feature = "dev")]
+thread_local! {
+    static HANDOFF: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn note_displayed(frame: &Frame) {
+    if HANDOFF.get() == Some(frame.sequence()) {
+        if let Some(batch) = super::running_batch() {
+            HANDOFF.set(None);
+            let sequence = frame.sequence();
+            let world = frame.data.world_sequence;
+            log!("drawing: GUI handoff displayed sequence={sequence} world={world} batch={batch}");
+        }
+    }
+}
+
+/// Both consumers hold the exact same map, flag and window values. The
+/// simulation may now advance, but no draw reads another publication.
+pub(super) fn draw_prepared(m: &Memory, frame: &Frame, length: f32, is_l1: bool) -> bool {
+    with_frame(&FRAMES, &mut LiveSubs { m }, frame, is_l1, |subs| GUI_REUSE.with(|reuse| draw_prepared_with(&FRAMES, reuse, subs, frame, length, is_l1)))
+}
+
+pub(super) fn finish_uploads(m: &Memory, frame: &Frame) {
+    snapshot::finish_skipped(|| {
+        finish_uploads_with(&FRAMES, &mut LiveSubs { m }, frame);
     });
+}
+
+fn finish_uploads_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &Frame) {
+    with_frame(frames, subs, frame, false, |subs| upload_with(frames, subs, frame));
+}
+
+fn with_frame<S: PresentationSubs>(frames: &Publication, subs: &mut S, frame: &Frame, is_l1: bool, action: impl FnOnce(&mut S) -> Result<()>) -> bool {
+    if PRESENTING.replace(true) {
+        return false;
+    }
+    struct PresentGuard;
+    impl Drop for PresentGuard {
+        fn drop(&mut self) {
+            PRESENTING.set(false);
+        }
+    }
+    let _guard = PresentGuard;
+    let _flags = flags::activate(&frame.data.flags, is_l1);
+    let result = action(subs);
+    if let Err(e) = result {
+        if frames.retire(frame.data.sequence, !is_l1) {
+            subs.clear_snapshot();
+            log!("drawing: invalidated map frame: {e}");
+        }
+        return false;
+    }
+    frames.valid(frame)
 }
 
 /// Clears every staged presentation artifact and resets camera/slide clocks.
 pub(super) fn reset_all(m: &Memory, on_main: bool) {
+    super::flags::reset();
     let mut subs = LiveSubs { m };
-    reset_all_with(&INDEX, &mut subs, on_main, reset_camera_dt);
+    reset_all_with(&FRAMES, &mut subs, on_main, reset_camera_dt);
+    if on_main {
+        borders::reset();
+    }
 }
 
 #[cfg(test)]
@@ -656,14 +1318,29 @@ mod tests {
     struct MockSubs {
         fail_scene: bool,
         fail_frame: bool,
+        fail_snapshot: bool,
+        stale: bool,
+        world_changed: bool,
+        flag_error: bool,
+        flag_change: bool,
+        panel_change: bool,
+        alert_change: bool,
+        submissions: usize,
+        fail_submit: bool,
+        retire_on_capture: Option<Arc<Publication>>,
+        retire_on_panels: Option<Arc<Publication>>,
+        retire_on_flags: Option<Arc<Publication>>,
+        retire_on_submit: Option<Arc<Publication>>,
+        retire_on_follow: Option<Arc<Publication>>,
+        camera_changed: bool,
         l1_dirty: bool,
-        reentrant_reuse_probe: Option<(GuiScene, bool)>,
+        reentrant_reuse_probe: Option<(usize, bool)>,
         reentrant_reuse_results: Vec<bool>,
         events: Vec<&'static str>,
     }
 
     impl PresentationSubs for MockSubs {
-        fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()> {
+        fn prepare_scene(&mut self) -> Result<()> {
             self.events.push("prepare_scene");
             if self.fail_scene {
                 Err("scene error".into())
@@ -671,25 +1348,91 @@ mod tests {
                 Ok(())
             }
         }
-        fn update_tooltips(&mut self, _: InGameIdler) {
+        fn update_tooltips(&mut self, _: usize) -> SceneInput {
             self.events.push("update_tooltips");
+            SceneInput::default()
         }
-        fn prepare_frame(&mut self, _: InGameIdler) -> eu4_harmony_core_base::Result<()> {
+        fn prepare_frame(&mut self, _: usize, done: &mut Completed) -> Result<()> {
             self.events.push("prepare_frame");
             if self.fail_frame {
+                *done = Completed::Colors;
                 Err("frame error".into())
+            } else {
+                *done = Completed::Names;
+                Ok(())
+            }
+        }
+        fn capture_scene(&mut self, _: &mut Draft, repaint: bool) -> Result<()> {
+            self.events.push(if repaint { "repaint" } else { "capture_scene" });
+            self.stale = false;
+            if let Some(frames) = self.retire_on_capture.take() {
+                frames.clear();
+                frames.commit(frames.begin(0x101).unwrap()).unwrap();
+            }
+            if self.fail_snapshot {
+                Err("snapshot error".into())
             } else {
                 Ok(())
             }
         }
-        fn keep_marks(&mut self, _: InGameIdler) {
-            self.events.push("keep_marks");
+        fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels> {
+            self.events.push("prepare_panels");
+            if let Some(frames) = self.retire_on_panels.take() {
+                frames.clear();
+                frames.commit(frames.begin(draft.idler).unwrap()).unwrap();
+            }
+            Ok(Default::default())
         }
-        fn mark_crossings_prepared(&mut self) {
-            self.events.push("crossings_prepared");
+        fn same_panels(&mut self, _: &Frame) -> bool {
+            !self.panel_change
         }
-        fn mark_icons_prepared(&mut self) {
+        fn capture_flags(&mut self, _: &mut Draft) -> Result<()> {
+            self.events.push("capture_flags");
+            if let Some(frames) = self.retire_on_flags.take() {
+                frames.clear();
+                frames.commit(frames.begin(0x100).unwrap()).unwrap();
+            }
+            if self.flag_error {
+                Err("bad country table".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn same_flags(&mut self, _: &Frame) -> Result<bool> {
+            Ok(!self.flag_change)
+        }
+        fn capture_alerts(&mut self, _: &Draft) -> AlertTooltips {
+            self.events.push("capture_alerts");
+            AlertTooltips::default()
+        }
+        fn same_alerts(&mut self, _: &Frame) -> bool {
+            !self.alert_change
+        }
+        fn same_world(&self, draft: &Draft) -> bool {
+            !self.world_changed && draft.origin.is_none_or(|origin| origin.state == eu4_harmony_core_native::speed_up::world_state_seq())
+        }
+        fn discard_interface(&mut self) {
+            self.events.push("discard_interface");
+        }
+        fn superseded(&self) -> Option<&'static str> {
+            self.stale.then_some("map labels")
+        }
+        fn submit(&mut self, _: &Frame) -> Result<()> {
+            self.submissions += 1;
+            if self.fail_submit {
+                return Err("device unavailable".into());
+            }
+            if let Some(frames) = self.retire_on_submit.take() {
+                frames.clear();
+            }
+            Ok(())
+        }
+        fn flush_unpublished(&mut self) {
+            self.events.push("flush_unpublished");
+        }
+        fn take_icons(&mut self, _: usize) -> icons::Snapshot {
             self.events.push("icons_prepared");
+            icons::Snapshot::default()
         }
         fn notify_frame_prepared(&mut self) {
             self.events.push("notify_prepared");
@@ -700,8 +1443,14 @@ mod tests {
         fn clear_tooltip(&mut self) {
             self.events.push("clear_tooltip");
         }
-        fn clear_marks(&mut self) {
-            self.events.push("clear_marks");
+        fn reset_tooltip(&mut self) {
+            self.events.push("reset_tooltip");
+        }
+        fn clear_snapshot(&mut self) {
+            self.events.push("clear_snapshot");
+        }
+        fn invalidate_device_snapshot(&mut self) {
+            self.events.push("invalidate_device_snapshot");
         }
         fn discard_placing_icons(&mut self) {
             self.events.push("discard_placing_icons");
@@ -709,21 +1458,33 @@ mod tests {
         fn clear_all_icons(&mut self) {
             self.events.push("clear_all_icons");
         }
-        fn clear_crossings(&mut self) {
-            self.events.push("clear_crossings");
+        fn draw_inline_native(&mut self, _: usize) {
+            self.events.push(if completed(Completed::Names) {
+                "draw_after_prefix"
+            } else if completed(Completed::Colors) {
+                assert!(!completed(Completed::Passes));
+                "draw_after_colors"
+            } else {
+                "draw_inline"
+            });
         }
-        fn draw_inline_native(&mut self, _: InGameIdler) {
-            self.events.push("draw_inline");
+        fn follow_camera(&mut self, _: &Frame) -> bool {
+            if let Some(frames) = self.retire_on_follow.take() {
+                frames.clear();
+            }
+            self.events.push("follow_camera");
+            self.camera_changed
         }
-        fn step_l1_followers(&mut self, _: InGameIdler) -> bool {
+        fn step_l1_followers(&mut self, _: &Frame) -> bool {
             self.events.push("step_l1");
             self.l1_dirty
         }
-        fn draw_prepared_native(&mut self, _: InGameIdler, _: f32) {
+        fn draw_prepared_native(&mut self, _: &Frame, _: f32, _: bool) -> Result<()> {
             self.events.push("draw_prepared");
-            if let Some((scene, other_camera)) = self.reentrant_reuse_probe {
-                self.reentrant_reuse_results.push(can_reuse_gui_lists(scene, other_camera));
+            if let Some((graphics, other_camera)) = self.reentrant_reuse_probe {
+                self.reentrant_reuse_results.push(can_reuse_gui_lists(graphics, other_camera));
             }
+            Ok(())
         }
         fn reset_slides(&mut self) {
             self.events.push("reset_slides");
@@ -757,99 +1518,408 @@ mod tests {
     }
 
     #[test]
-    fn staging_success_failure_fallback_and_full_reset_preserve_order_and_clear_marks() {
-        let index = PreparedIndex::new();
+    fn staging_success_failure_fallback_and_full_reset_preserve_order_and_clear_snapshot() {
+        let frames = Publication::default();
         let mut subs = MockSubs::default();
-        let idler = InGameIdler::from_addr(0x100).unwrap();
 
-        // Successful stage publishes prepared idler and arms pre-draw tooltip flag.
-        assert!(stage_or_fallback_with(&index, &mut subs, idler, true));
-        assert_eq!(index.drawable(Some(idler), None, false), Some((idler, 1)));
-        assert_eq!(index.drawable(Some(idler), Some(0x1400_1234), false), None);
-        assert_eq!(index.drawable(Some(idler), None, true), None);
-        assert_eq!(
-            subs.events,
-            [
-                "prepare_scene",
-                "update_tooltips",
-                "prepare_frame",
-                "keep_marks",
-                "crossings_prepared",
-                "icons_prepared",
-                "notify_prepared",
-                "tooltip_before_draw:true"
-            ]
-        );
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        assert!(frames.acquire(0x100, false).is_none());
+        assert_eq!(subs.events, ["prepare_scene", "update_tooltips", "prepare_frame", "capture_scene", "icons_prepared", "tooltip_before_draw:true"]);
+        subs.events.clear();
+        let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
+        assert_eq!(subs.events, ["prepare_panels", "capture_flags", "capture_alerts", "notify_prepared"]);
+        let repeated = frames.acquire(0x100, false).unwrap();
+        assert!(Arc::ptr_eq(&initial.data, &repeated.data));
+        assert!(frames.acquire(0x101, false).is_none());
+        assert!(frames.acquire(0x100, false).is_some());
+        assert!(frames.acquire(0x100, true).is_none());
 
-        // Failure in prepare_frame triggers inline fallback, including `clear_marks`.
+        // Failure in prepare_frame triggers inline fallback, including `clear_snapshot`.
         subs.events.clear();
         subs.fail_frame = true;
-        assert!(!stage_or_fallback_with(&index, &mut subs, idler, true));
-        assert!(!index.is_active());
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        assert!(!frames.active());
         assert_eq!(
             subs.events,
             [
                 "prepare_scene",
                 "update_tooltips",
                 "prepare_frame",
-                "tooltip_before_draw:false",
+                "tooltip_before_draw:true",
                 "clear_tooltip",
-                "clear_marks",
+                "clear_snapshot",
                 "discard_placing_icons",
-                "clear_crossings",
-                "draw_inline"
+                "draw_after_colors"
             ]
         );
+
+        subs.fail_frame = false;
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.fail_snapshot = true;
+        subs.events.clear();
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        assert!(!frames.active());
+        assert!(subs.events.contains(&"clear_snapshot"));
+        assert!(!subs.events.contains(&"notify_prepared"));
+        assert_eq!(subs.events.last(), Some(&"draw_after_prefix"));
+        assert!(subs.events.contains(&"tooltip_before_draw:true"));
+        assert!(!completed(Completed::Colors));
+        subs.events.clear();
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, false));
+        assert_eq!(subs.events, ["tooltip_before_draw:false", "clear_tooltip", "clear_snapshot", "discard_placing_icons", "draw_inline"]);
 
         // Full reset clears every staged artifact and resets both clocks on main.
         subs.events.clear();
         let mut cam_reset = false;
-        reset_all_with(&index, &mut subs, true, || cam_reset = true);
+        reset_all_with(&frames, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_marks", "clear_crossings", "reset_slides", "reset_animations"]);
+        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "invalidate_device_snapshot", "reset_slides", "reset_animations"]);
+    }
+
+    #[test]
+    fn another_handoff_revokes_a_native_hover() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let (hit, usable) = tooltip::Retained::test_presentation();
+        let mut draft = frames.begin(0x100).unwrap();
+        draft.input.hover = Some(hit);
+        let scene = frames.commit(draft).unwrap();
+        let hover = scene.data.input.hover.as_ref().unwrap();
+        replay_finished_with(&frames, &mut subs, Replay::SaveCleanup { idler: scene.idler() });
+        assert!(frames.valid(&scene));
+        assert!(!usable(hover));
+    }
+
+    #[test]
+    fn a_real_input_revision_survives_both_handoffs_but_the_next_world_write_revokes_them() {
+        use crate::drawing::{Application, InGameIdler, World, APP, APP_SESSION, LOCAL_HANDLER_VTABLE, MAP_MANAGER, SESSION_HANDLER, WORLD};
+        use eu4_harmony_core_native::{
+            speed_up,
+            test_image::{Image, Object},
+        };
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+        let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
+        let idler = Object::new(InGameIdler::RETURN + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
+        app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
+        let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, idler.at() as u64);
+        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
+        let frames = Publication::default();
+        let mut draft = frames.begin(idler.at()).unwrap();
+        draft.origin = Some(Origin::read(m, idler.at()).unwrap());
+        let initial = frames.commit(draft).unwrap();
+        let mut subs = MockSubs::default();
+        for replay in [Replay::Other, Replay::InterfaceChanged] {
+            let ui = speed_up::ui_state_seq();
+            speed_up::note_discrete_input();
+            assert_ne!(ui, speed_up::ui_state_seq());
+            assert!(initial.data.origin == Origin::read(m, idler.at()));
+            replay_finished_with(&frames, &mut subs, replay);
+            assert!(Arc::ptr_eq(&initial.data.world, &frames.current().unwrap().data.world));
+        }
+        speed_up::note_world_state_changed();
+        assert!(initial.data.origin != Origin::read(m, idler.at()));
+        replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged);
+        assert!(!frames.active());
+    }
+
+    #[test]
+    fn a_rejection_or_interface_refresh_allows_long_batches_on_the_same_world() {
+        // Each draw acquires a scene lease against the shared executor.
+        let _guard = panels::test_publication_lock();
+        for layer in ["rejected", "input", "alerts", "panels"] {
+            let frames = Publication::default();
+            let mut subs = MockSubs::default();
+            assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+            let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
+            subs.events.clear();
+            subs.alert_change = layer == "alerts";
+            subs.panel_change = layer == "panels";
+            let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
+            replay_finished_with(&frames, &mut subs, replay);
+            let next = frames.acquire(0x100, false).unwrap();
+            assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
+            if layer == "rejected" {
+                assert!(frames.valid(&initial));
+                assert!(subs.events.is_empty());
+            } else {
+                assert!(!frames.valid(&initial));
+                assert_ne!(initial.data.sequence, next.data.sequence);
+                assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
+                assert!(interact_with(&frames, &initial, |_| panic!("old input")).is_none());
+            }
+            subs.camera_changed = true;
+            let reuse = GuiReuseState::new();
+            for _ in 0..128 {
+                let display = frames.acquire(0x100, false).unwrap();
+                assert!(Arc::ptr_eq(&next.data, &display.data));
+                draw_prepared_with(&frames, &reuse, &mut subs, &display, 0.016, true).unwrap();
+            }
+            assert_eq!(subs.submissions, 128);
+            assert_eq!(subs.events.iter().filter(|&&event| event == "follow_camera").count(), 128);
+            assert!(!subs.events.contains(&"capture_scene"));
+        }
+    }
+
+    #[test]
+    fn gui_refresh_cannot_commit_or_revoke_a_replacement_at_the_same_address() {
+        for step in ["panels", "flags"] {
+            let frames = Arc::new(Publication::default());
+            let mut subs = MockSubs::default();
+            let initial = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+            if step == "panels" {
+                subs.retire_on_panels = Some(frames.clone());
+            } else {
+                subs.retire_on_flags = Some(frames.clone());
+            }
+            replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged);
+            assert!(!frames.valid(&initial));
+            let replacement = frames.acquire(0x100, false).unwrap();
+            assert!(!Arc::ptr_eq(&initial.data.world, &replacement.data.world));
+            assert!(!subs.events.contains(&"capture_alerts"));
+            assert!(!subs.events.contains(&"clear_snapshot"));
+            assert!(!subs.events.contains(&"flush_unpublished"));
+        }
+    }
+
+    #[test]
+    fn command_only_turns_keep_the_previous_publication_or_retire_it_before_flushing() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        replay_finished_with(&frames, &mut subs, Replay::Other);
+        assert_eq!(subs.events, ["flush_unpublished"]);
+        for layer in ["flags", "crossing", "world", "map", "lists"] {
+            subs = MockSubs::default();
+            assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+            let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
+            subs.events.clear();
+            replay_finished_with(&frames, &mut subs, Replay::Other);
+            assert!(subs.events.is_empty());
+            assert!(frames.valid(&initial));
+            subs.flag_change = layer == "flags";
+            subs.world_changed = layer == "world";
+            subs.fail_scene = layer == "lists";
+            subs.stale = layer == "map";
+            let replay = if layer == "crossing" { Replay::Invalidated } else { Replay::InterfaceChanged };
+            replay_finished_with(&frames, &mut subs, replay);
+            assert!(subs.events.ends_with(&["clear_snapshot", "flush_unpublished"]));
+            assert!(!subs.events.contains(&"capture_alerts"));
+            assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &initial, 0., true).is_err());
+            assert_eq!(subs.submissions, 0);
+            assert!(!frames.active());
+        }
+    }
+
+    #[test]
+    fn a_draft_cannot_be_retagged_at_seal_and_a_pure_refresh_keeps_the_map() {
+        use crate::drawing::publication::{world_executor, Revision, SessionId, Viewer};
+        use eu4_harmony_core_world::Tag;
+        let _guard = panels::test_publication_lock();
+        let bus = world_executor();
+        let viewer = Viewer::Player(Tag(0x0100_0001_0041_5246));
+        bus.install_world(true, SessionId::FIRST, viewer).unwrap();
+        let publish = |revision| bus.publish_initial(Revision::new(revision), |_| Ok(())).unwrap();
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let root = publish(1);
+        assert!(stage_or_fallback_with(&frames, &mut subs, 6, true));
+        let first = seal_with(&frames, &mut subs, 6).unwrap();
+        let source = first.data.source.unwrap();
+        assert_eq!(publish(1), root);
+        assert_ne!(bus.acquire().unwrap().sequence(), source.publication);
+        draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &first, 0., true).unwrap();
+        assert!(frames.matching(6, root, source.device).is_some());
+        let next = publish(2);
+        assert!(frames.matching(6, next, source.device).is_none());
+        assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &first, 0., true).is_err());
+        assert!(stage_or_fallback_with(&frames, &mut subs, 6, true));
+        bus.switch_viewer(true, Viewer::Player(Tag(0x0100_0002_0042_4148))).unwrap();
+        bus.switch_viewer(true, viewer).unwrap();
+        assert_ne!(publish(2).viewer_serial, next.viewer_serial);
+        assert!(seal_with(&frames, &mut subs, 6).is_none());
+        assert!(!frames.active());
+    }
+
+    #[test]
+    fn callback_repaint_never_replays_native_requests_and_failed_seal_yields_one_inline_draw() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.events.clear();
+        subs.stale = true;
+        let first = seal_with(&frames, &mut subs, 0x100).unwrap();
+        assert!(subs.events.contains(&"repaint"));
+        assert!(!subs.events.contains(&"prepare_frame"));
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert!(frames.valid(&first));
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.flag_error = true;
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert!(!frames.active());
+        assert_eq!(subs.events.last(), Some(&"flush_unpublished"));
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        assert_eq!(subs.events.last(), Some(&"draw_inline"));
+        subs.flag_error = false;
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        assert!(seal_with(&frames, &mut subs, 0x100).is_some());
+    }
+
+    #[test]
+    fn a_reset_while_preparing_panels_stops_capture_even_at_the_same_address() {
+        let frames = Arc::new(Publication::default());
+        let mut subs = MockSubs { retire_on_panels: Some(frames.clone()), ..MockSubs::default() };
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.events.clear();
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert_eq!(subs.events, ["prepare_panels"]);
+        assert_eq!(frames.current().unwrap().idler(), 0x100);
+    }
+
+    #[test]
+    fn a_reset_while_capturing_flags_cannot_read_alerts_or_revoke_a_new_frame_at_the_same_address() {
+        let frames = Arc::new(Publication::default());
+        let mut subs = MockSubs { retire_on_flags: Some(frames.clone()), ..MockSubs::default() };
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.events.clear();
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert_eq!(subs.events, ["prepare_panels", "capture_flags"]);
+        assert_eq!(frames.current().unwrap().idler(), 0x100);
+    }
+
+    #[test]
+    fn local_input_borrows_one_publication_and_cannot_authorize_a_replaced_scene() {
+        let frames = Publication::default();
+        let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
+        let progress = Progress { wheel: 1, ..Progress::default() };
+        assert!(!flags::input_active());
+        let result = interact_with(&frames, &frame, |input| {
+            assert!(flags::input_active());
+            assert!(std::ptr::eq(input, &frame.data.input));
+            assert!(input_active_with(&frames, 3, input));
+            assert!(!input_active_with(&frames, 4, input));
+            progress
+        });
+        assert_eq!(result, Some(progress));
+        assert!(!flags::input_active());
+        assert!(!input_active_with(&frames, 3, &frame.data.input));
+        let replaced = interact_with(&frames, &frame, |input| {
+            frames.clear();
+            frames.commit(frames.begin(3).unwrap()).unwrap();
+            assert!(!input_active_with(&frames, 3, input));
+            progress
+        });
+        assert_eq!(replaced, None);
+        assert!(!flags::input_active());
+        assert!(interact_with(&frames, &frame, |_| panic!("stale input")).is_none());
+        let current = frames.current().unwrap();
+        assert_eq!(interact_with(&frames, &current, |_| progress), Some(progress));
+    }
+
+    #[test]
+    fn a_capture_interrupted_by_a_new_idler_cannot_reclaim_icons_or_draw_the_retired_idler_inline() {
+        let frames = Arc::new(Publication::default());
+        for fail_snapshot in [true, false] {
+            let mut subs = MockSubs { fail_snapshot, retire_on_capture: Some(frames.clone()), ..MockSubs::default() };
+            assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+            assert_eq!(subs.events.last(), Some(&"capture_scene"));
+            assert_eq!(frames.current().unwrap().idler(), 0x101);
+        }
+    }
+
+    #[test]
+    fn a_capped_frame_never_draws_and_a_failed_upload_requires_one_inline_recovery() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
+        finish_uploads_with(&frames, &mut subs, &frame);
+        assert!(frames.valid(&frame));
+        assert_eq!(subs.submissions, 1);
+        assert!(subs.events.is_empty());
+
+        subs.fail_submit = true;
+        let next = frames.commit(frames.begin(3).unwrap()).unwrap();
+        finish_uploads_with(&frames, &mut subs, &next);
+        assert!(!frames.active());
+        assert_eq!(subs.submissions, 2);
+        assert_eq!(subs.events, ["clear_snapshot"]);
+        subs.fail_submit = false;
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 3, true));
+        assert_eq!(subs.events.last(), Some(&"draw_inline"));
+        assert!(stage_or_fallback_with(&frames, &mut subs, 3, true));
+        assert!(seal_with(&frames, &mut subs, 3).is_some());
+    }
+
+    #[test]
+    fn native_resource_revocation_during_upload_or_positioning_prevents_draw() {
+        let frames = Arc::new(Publication::default());
+        let mut subs = MockSubs::default();
+        for (upload, is_l1) in [(true, true), (false, false), (false, true)] {
+            let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
+            if upload {
+                subs.retire_on_submit = Some(frames.clone());
+            } else {
+                subs.retire_on_follow = Some(frames.clone());
+            }
+            assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &frame, 0.1, is_l1).is_err());
+            assert!(!subs.events.contains(&"draw_prepared"));
+        }
+        assert_eq!(subs.events, ["follow_camera", "follow_camera"]);
     }
 
     #[test]
     fn draw_prepared_manages_gui_reuse_and_l1_dirty_invalidation() {
-        let index = PreparedIndex::new();
-        let scene = GuiScene::from_addr(0x10).unwrap();
-        let idler = InGameIdler::from_addr(0x200).unwrap();
-        let mut subs = MockSubs { reentrant_reuse_probe: Some((scene, false)), ..MockSubs::default() };
-        let seq = index.publish_prepared(idler);
+        let _lock = panels::test_publication_lock();
+        let frames = Publication::default();
+        let mut subs = MockSubs { reentrant_reuse_probe: Some((0x10, false)), ..MockSubs::default() };
+        let frame = frames.commit(frames.begin(0x200).unwrap()).unwrap();
 
         // Full frame (`is_l1 = false`) does not step L1 followers, invalidates
         // GUI reuse, and allows `0x8183b0` to re-enter `can_reuse_gui_lists`
         // on the thread-local `GUI_REUSE` without borrowing conflicts.
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.016, false);
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.016, false).unwrap();
         });
-        assert_eq!(subs.events, ["draw_prepared"]);
+        assert_eq!(subs.events, ["follow_camera", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false]);
         // Outside a prepared draw, `can_reuse_gui_lists` reports false.
-        assert!(!can_reuse_gui_lists(scene, false));
+        assert!(!can_reuse_gui_lists(0x10, false));
 
         // Clean L1 frame steps followers; re-entrant `can_reuse_gui_lists`
-        // matches the walked `(scene, seq, epoch, other_camera)` tuple.
+        // matches the walked `(graphics, seq, epoch, other_camera)` tuple.
         subs.events.clear();
         subs.l1_dirty = false;
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
-        assert_eq!(subs.events, ["step_l1", "draw_prepared"]);
+        assert_eq!(subs.events, ["follow_camera", "step_l1", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false, true]);
 
-        // Switching camera invalidates reuse for that draw; dirty L1 resets it.
-        subs.reentrant_reuse_probe = Some((scene, true));
+        // Reprojecting windows invalidates reuse but must not skip the
+        // display turn's visual clocks, even on the same publication.
+        subs.events.clear();
+        subs.camera_changed = true;
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
+        assert_eq!(subs.events, ["follow_camera", "step_l1", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false, true, false]);
+        subs.camera_changed = false;
+
+        // Switching camera invalidates reuse for that draw; dirty L1 resets it.
+        subs.reentrant_reuse_probe = Some((0x10, true));
+        GUI_REUSE.with(|reuse| {
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
+        });
+        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
 
         subs.l1_dirty = true;
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
-        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
+        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false, false]);
     }
 
     #[test]
@@ -857,16 +1927,16 @@ mod tests {
         let mut clock = CameraClockDt::new();
         let mut t = Instant::now();
         // First step seeds timestamp; callers use native dt (full) or DEFAULT_FIRST_CAMERA_DT (L1).
-        assert_eq!(clock.take_step(t, false), None);
+        assert_eq!(clock.take_step(t), None);
         // Zero / sub-millisecond elapsed time returns MIN_CAMERA_DT without recording into samples.
-        assert_eq!(clock.take_step(t, false), Some(MIN_CAMERA_DT));
+        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
 
         // Feed alternating 7 ms (L1) / 13 ms (Full) frames: once filled, the
         // 8-frame rolling mean holds steady at ~10 ms instead of oscillating 2x.
         let mut steady = Vec::new();
         for i in 0..16 {
             t += Duration::from_millis(if i % 2 == 0 { 13 } else { 7 });
-            let dt = clock.take_step(t, false).unwrap();
+            let dt = clock.take_step(t).unwrap();
             if i >= CAMERA_DT_WINDOW {
                 steady.push(dt);
             }
@@ -878,31 +1948,31 @@ mod tests {
         // Back-to-back sub-millisecond step after a full window returns MIN_CAMERA_DT
         // instead of double-stepping a full 10 ms period.
         t += Duration::from_micros(200);
-        assert_eq!(clock.take_step(t, false), Some(MIN_CAMERA_DT));
+        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
 
         // A single 80 ms hitch is spread smoothly over the 8-frame window (~18.8 ms)
         // rather than jerking 80 ms or distorting drag velocity to 11x.
         t += Duration::from_millis(80);
-        let after_hitch = clock.take_step(t, false).unwrap();
+        let after_hitch = clock.take_step(t).unwrap();
         assert!(after_hitch > 0.015 && after_hitch < 0.025, "expected smoothed hitch dt, got {after_hitch}");
 
         // Long discontinuity (> 250 ms, e.g. alt-tab / crossing hold-back) resets
         // history and returns None instead of pushing 0.1 s into the window.
         t += Duration::from_millis(500);
-        assert_eq!(clock.take_step(t, false), None);
+        assert_eq!(clock.take_step(t), None);
         t += Duration::from_millis(7);
-        let resumed = clock.take_step(t, false).unwrap();
+        let resumed = clock.take_step(t).unwrap();
         assert!((resumed - 0.007).abs() < 0.0005, "post-discontinuity sample must start fresh, got {resumed}");
 
         // Periodic 1-in-8 heavy Full frame (20 ms + seven 7 ms L1 frames = 69 ms):
         // rolling mean conserves exact 1.0x wall time without downward bias.
         clock.reset();
-        assert_eq!(clock.take_step(t, false), None);
+        assert_eq!(clock.take_step(t), None);
         let mut cycle_sum = 0.0f32;
         for cycle in 0..2 {
             for frame in 0..CAMERA_DT_WINDOW {
                 t += Duration::from_millis(if frame == 0 { 20 } else { 7 });
-                let dt = clock.take_step(t, false).unwrap();
+                let dt = clock.take_step(t).unwrap();
                 if cycle == 1 {
                     cycle_sum += dt;
                 }
@@ -912,112 +1982,16 @@ mod tests {
     }
 
     #[test]
-    fn camera_clock_unpresented_ledger_prevents_double_stepping_and_window_pollution() {
-        let mut clock = CameraClockDt::new();
-        let mut t = Instant::now();
-        assert_eq!(clock.take_step(t, false), None);
-        // `note_unpresented` on a seeded/empty tentative slot is a safe no-op.
-        clock.note_unpresented();
+    fn retiring_a_stale_l1_draw_allows_the_next_full_frame_to_stage_instead_of_forcing_inline() {
+        let frames = Publication::default();
+        let frame = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+        let mut subs = MockSubs { fail_submit: true, ..Default::default() };
+        assert!(!with_frame(&frames, &mut subs, &frame, true, |s| s.submit(&frame)));
+        assert!(!frames.active());
+        assert!(frames.begin(0x100).is_some(), "L1 retirement must not set retry_inline");
 
-        // Prime a steady 60 Hz (16 ms) presented cadence across all 8 window slots.
-        for _ in 0..CAMERA_DT_WINDOW {
-            t += Duration::from_millis(16);
-            let dt = clock.take_step(t, false).unwrap();
-            clock.confirm_presented();
-            assert!((dt - 0.016).abs() < 0.0005);
-        }
-
-        // Calling `note_unpresented` after `confirm_presented` does not roll back.
-        clock.note_unpresented();
-
-        // An unpresented day-boundary turn wakes 3 ms into the frame with
-        // `likely_unpresented = true`: gets the exact 3 ms sub-interval (1.0x
-        // drag velocity), and then `note_unpresented` credits 3 ms without
-        // polluting the 8-frame window.
-        let skip_dt = clock.take_step(t + Duration::from_millis(3), true).unwrap();
-        assert!((skip_dt - 0.003).abs() < 0.0005, "expected exact 3 ms sub-interval, got {skip_dt}");
-        clock.note_unpresented();
-        // Double `note_unpresented` is idempotent.
-        clock.note_unpresented();
-
-        // Next presented L1 turn arrives on cadence at +16 ms: gets the exact
-        // remaining 13 ms (1.0x drag velocity on both turns, exact 16 ms total).
-        t += Duration::from_millis(16);
-        let rem_dt = clock.take_step(t, false).unwrap();
-        clock.confirm_presented();
-        assert!((rem_dt - 0.013).abs() < 0.0005, "expected exact 13 ms remaining dt, got {rem_dt}");
-        assert!((skip_dt + rem_dt - 0.016).abs() < 0.0005);
-
-        t += Duration::from_millis(16);
-        let next_dt = clock.take_step(t, false).unwrap();
-        clock.confirm_presented();
-        assert!((next_dt - 0.016).abs() < 0.0005, "rolling window must remain unpolluted, got {next_dt}");
-
-        // Two consecutive unpresented turns (+3 ms, +7 ms) before +16 ms present:
-        // steps are 3 ms + 4 ms + 9 ms = exact 16 ms with zero multi-skip overshoot.
-        let s1 = clock.take_step(t + Duration::from_millis(3), true).unwrap();
-        clock.note_unpresented();
-        let s2 = clock.take_step(t + Duration::from_millis(7), true).unwrap();
-        clock.note_unpresented();
-        t += Duration::from_millis(16);
-        let s3 = clock.take_step(t, false).unwrap();
-        clock.confirm_presented();
-        assert!((s1 - 0.003).abs() < 0.0005, "got {s1}");
-        assert!((s2 - 0.004).abs() < 0.0005, "got {s2}");
-        assert!((s3 - 0.009).abs() < 0.0005, "got {s3}");
-        assert!((s1 + s2 + s3 - 0.016).abs() < 0.0005);
-
-        // Sub-millisecond skipped turn credits 1 ms and leaves window clean.
-        let sub = clock.take_step(t + Duration::from_micros(300), true).unwrap();
-        assert_eq!(sub, MIN_CAMERA_DT);
-        clock.note_unpresented();
-        t += Duration::from_millis(16);
-        let after_sub = clock.take_step(t, false).unwrap();
-        clock.confirm_presented();
-        assert!((after_sub - 0.015).abs() < 0.0005, "expected 15 ms after 1 ms sub-ms skip, got {after_sub}");
-
-        // Long discontinuity (> 250 ms) after an unpresented step clears credit.
-        let _ = clock.take_step(t + Duration::from_millis(3), true);
-        clock.note_unpresented();
-        t += Duration::from_millis(400);
-        assert_eq!(clock.take_step(t, false), None);
-        t += Duration::from_millis(10);
-        let post_gap = clock.take_step(t, false).unwrap();
-        assert!((post_gap - 0.010).abs() < 0.0005, "discontinuity must clear unpresented credit, got {post_gap}");
-
-        // Reset clears any pending unpresented credit cleanly.
-        let _ = clock.take_step(t + Duration::from_millis(3), true);
-        clock.note_unpresented();
-        clock.reset();
-        assert_eq!(clock.take_step(t + Duration::from_millis(10), false), None);
-        let fresh = clock.take_step(t + Duration::from_millis(26), false).unwrap();
-        assert!((fresh - 0.016).abs() < 0.0005, "reset must clear unpresented credit, got {fresh}");
-    }
-
-    #[test]
-    fn frame_dt_guards_reset_camera_clock_when_camera_hook_is_not_consumed() {
-        static ACTIVE: AtomicU32 = AtomicU32::new(0);
-        static VALUE: AtomicU32 = AtomicU32::new(0);
-        static CONSUMED: AtomicBool = AtomicBool::new(false);
-
-        reset_camera_dt();
-        // Seed the thread-local camera clock with a real consumed step.
-        {
-            let _guard = enter_frame_dt_guards(&ACTIVE, &VALUE, &CONSUMED, false, false);
-            CONSUMED.store(true, Ordering::Relaxed);
-        }
-        // An unconsumed frame (e.g. `camera_blocked` skipped `0x831192`) must
-        // reset the clock on drop so `note_camera_step_unpresented()` is a no-op
-        // instead of crediting phantom dt.
-        {
-            let _guard = enter_frame_dt_guards(&ACTIVE, &VALUE, &CONSUMED, false, true);
-        }
-        note_camera_step_unpresented();
-        CAMERA_CLOCK.with(|c| {
-            let clock = c.borrow();
-            assert!(clock.last_step.is_none());
-            assert_eq!(clock.unpresented_dt, 0.0);
-            assert!(clock.last_tentative.is_none());
-        });
+        let full_frame = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+        assert!(!with_frame(&frames, &mut subs, &full_frame, false, |s| s.submit(&full_frame)));
+        assert!(frames.begin(0x100).is_none(), "full-frame prepared draw failure still triggers one inline recovery");
     }
 }

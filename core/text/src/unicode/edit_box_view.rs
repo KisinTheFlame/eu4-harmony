@@ -638,6 +638,14 @@ pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> O
     merge_tooltip(&full, &existing)
 }
 
+pub fn observe_blur(before: Option<eu4_harmony_core_native::hooks::Observer>, after: Option<eu4_harmony_core_native::hooks::Observer>) -> Point {
+    Point::observe(EDIT_BOX_BLUR, "48 89 5c 24 10 57 48 83 ec 20 80 b9 70 02 00 00", "edit box blur", 1, before, after)
+}
+
+pub fn observe_destroy(before: eu4_harmony_core_native::hooks::Observer) -> Point {
+    Point::observe(EDIT_BOX_DESTROY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "edit box destroy", 1, Some(before), None)
+}
+
 pub fn points() -> Vec<Point> {
     vec![
         Point::replace(SPLIT_LINES, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41", "editor split lines", split_lines as SplitLines, &ORIGINAL_SPLIT_LINES),
@@ -665,8 +673,8 @@ pub fn points() -> Vec<Point> {
         ),
         Point::replace(EDIT_BOX_CLICK, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "edit box click", edit_box_click as EditBoxClick, &ORIGINAL_CLICK),
         Point::observe(EDIT_BOX_FOCUS, "40 57 48 83 ec 30 80 b9 61 02 00 00 00 48 8b f9", "edit box focus", 1, None, Some(focus_after)),
-        Point::observe(EDIT_BOX_BLUR, "48 89 5c 24 10 57 48 83 ec 20 80 b9 70 02 00 00", "edit box blur", 1, None, Some(blur_after)),
-        Point::observe(EDIT_BOX_DESTROY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "edit box destroy", 1, Some(destroy_before), None),
+        observe_blur(None, Some(blur_after)),
+        observe_destroy(destroy_before),
     ]
 }
 

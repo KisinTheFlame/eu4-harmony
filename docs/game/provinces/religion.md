@@ -65,6 +65,36 @@ Read on 2026-11-11 from the code and the running game's memory (the 1700 save, a
   - **2, replace the aspect in a slot**: `0x7f8ba0(church, aspect)` (the power, the aspect not chosen, the religion's list); the execute also takes stability by the define (`0xaae816`).
 - **`change_blessing`**: `{ aspect="K" country="T" }`. Its check (`0xaaf3d0`), after the multiplayer guard, is `0x37adb0(country, aspect, text)`: the aspect valid, `0x37aea0(country, text)` (the country's religion keeping its holy sites, with `LOST_HOLY_SITES` and how many of the blessings last taken lapse), and the aspect in the religion's blessings.
 
+### Church aspect tooltips and images
+
+The religion page sets the church name with `0x7f7d30` and the power label
+with `0x7f7e10`. Its tooltip lookup at `0xfee1d0` handles
+`church_power_label` and `church_power_value` together. It calls
+`0x7f9ce0` for the gain, includes the sources of modifier `0xcd` when
+positive, asks `0x361e10` for papal influence when applicable and formats
+the church power effects from `0xfd8fc0`. The lookup has no separate
+branch for `church_name`.
+
+The picker at `0xff8730` checks the validity of each aspect and asks
+each trigger in the array at aspect `+0x280` (data at `+0x288`, count
+at `+0x294`) through slot `+0x30` in the country's scope. The row
+constructor at `0xfdcbe0` reads the name at `+0x38` and supplies the
+country tag twice to `0x7f6970` for the effect text. The tooltip at
+`0xfdcff0` pairs the name with the description from `0x7f6780`.
+The pick button has a separate tooltip with the add check and cost.
+The slot tooltip at `0xfdc780` calls `0x7f82f0` for an empty slot.
+An occupied slot formats the modifier at `+0x58` with the country's
+tag and appends the removal check.
+
+Both the picker and the slot update at `0xff9340` use the image builder
+at `0x7f6dc0`. The name lookup at `0x7f6c80` reads the aspect's texture
+or derives it from the modifier. The builder itself reads the idler
+through the session's `+0x1e00`, finds a sprite in the GUI scene
+(falling back to `GFX_idea_unknown`) and constructs a new image with
+`0x1558840`. The icon's slot `+0x2a8` at `0x1586330` retires the old
+node and takes ownership of the new image. Only the name lookup can run
+with the simulation's world reads.
+
 ## The defender of the faith
 
 Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the command vtables, the token table, the strings' references); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
@@ -163,6 +193,31 @@ Read the same day, for `religion.select_teaching`.
 - **The check** (`0xc3cf0`) asks only that the teaching is the religion's and that the country has its cost in points of its kind (country `+0x260`); the execute (`0xc3d80`) adds it to the country's teachings, the game's own array at `+0x9aa8`, and pays.
 - **`deselect_teaching`** (vtable `0x1c395d8`) takes a guru's number (`+0x50`) and the country (`+0x54`), and its execute (`0xc3ac0`) removes that guru's teachings from the country's; it is not offered.
 - **Not read**: the view's buttons, so whether it offers only the current guru's teachings, and any rule on how many a country keeps. The framework offers all of them, as the check allows.
+
+## Country religion page
+
+The lower section starts open. The transition at `0xfe77c0` changes
+the top background only when a picker opens or closes. The province
+refresh at `0xfecb90` hides the list without clearing it when there
+are no rows. It traverses the country's owned province IDs in order,
+then eligible subjects when requested. The initial sort at `0xfe5964`
+is by time. The key at `0xfdb4f0` puts active conversions in decreasing
+progress order before positive durations and puts nonpositive durations
+last. The other numeric comparisons use increasing unity change
+(`0xffbe80`) and decreasing upkeep after maintenance (`0xffc100`).
+
+The page update at `0xfe8190` reads active cardinals from the papacy
+array (data at `+0x48`, count at `+0x54`). A cardinal belongs to the
+owner of its home province at `+0x20`. The hover at `0xfe40c0` fills
+`HOME` and `BENEFIT` in `CARDINAL_NEW` with the province name and
+the signed yearly influence from `0x233e050`.
+
+The same page selects the piety, patriarch authority and karma controls
+by religion. The bipolar scale at `0x1488dd0` maps the signed value to
+a fraction of the distance between two icons. The placement routine
+at `0x1488bc0` uses the live icon positions and moves the marker and
+caption together. The harmony list reads the country's harmonized
+religions before its groups. The first religion represents each group.
 
 ## Not known
 

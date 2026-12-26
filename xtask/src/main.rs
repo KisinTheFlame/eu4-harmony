@@ -147,12 +147,10 @@ usage:
       immediately. Rewrites Ghidra default VA symbols and VA literals to RVAs
       for every module, and annotates eu4.exe addresses named in
       docs/game/addresses.toml.
-  cargo xtask addresses
-      Writes docs/game/addresses.toml again from the research notes and
-      the game's pages: every address of eu4.exe they name, with the notes
-      that name it, each name kept, and its kind (a function begins there,
-      code inside one, data) from the game's eu4.exe when it is found
-      (docs/game/README.md).
+  cargo xtask addresses [--check]
+      Rebuilds docs/game/addresses.toml from the game's pages, keeping each
+      address's name and reading its kind from eu4.exe when available.
+      --check verifies the addresses and page links without writing the index.
   cargo xtask what [--brief] <rva... | search terms>
       The index's entry of one or more addresses, and of the functions they are
       in, and each line of the notes, the game's pages and the code that names
@@ -595,7 +593,9 @@ fn main() {
         // player's build does not declare.
         Some("offline-check") => offline_check(rest),
         Some("miri") => miri(rest),
-        Some("addresses") => Args::parse(rest, &[], &[]).and_then(|_| addresses::update(&repo())),
+        Some("addresses") => {
+            Args::parse(rest, &["check"], &[]).and_then(|a| if a.flag("check") { addresses::check(&repo()) } else { addresses::update(&repo()) })
+        }
         Some("what") => Args::parse(rest, &["brief"], &[]).and_then(|a| {
             if a.positional.is_empty() {
                 Err(format!("what takes an address or search terms\n\n{USAGE}"))

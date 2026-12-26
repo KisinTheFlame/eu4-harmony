@@ -4,6 +4,7 @@ Independent investigation and measurement evidence supporting the [game-system a
 
 - [Performance and concurrency](performance-evidence.md): startup, P99 comparisons, saves, random order, failed parallelism and memory probes.
 - [Interface and drawing](interface-evidence.md): text/input, rendering races, highlights, tooltip and ordering observations, and unreproduced message buttons.
+- [Native rendering and world ownership](native-render-ownership/README.md) traces the live inputs behind map, entity and GUI drawing and tests the current crossings in an isolated game.
 - [Capabilities and mechanics](mechanics-evidence.md): commands, extension data/reload, achievement tracking, native mechanics, mercenaries and center references.
 - [Mercenary-name bytes](mercenary-company-names.md): the observed byte loss and character-boundary repair limits.
 - [Reformation-center crash](reformation-center-crash.md): captured object identity, exception chain and causal uncertainty.

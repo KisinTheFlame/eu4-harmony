@@ -9,47 +9,80 @@
 //! (docs/game/interface/camera.md).
 use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Camera as NativeCamera, InGameIdler, InlineArray, Map};
-use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::objects::{
+    camera::{
+        functions::{LOOK_AT_POSITION, LOOK_AT_PROVINCE, LOOK_FROM, SETTLE},
+        CameraOrder, CameraSnapshot,
+    },
+    Camera as NativeCamera, InGameIdler, InlineArray, Map,
+};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     camera::{args, Camera},
     ProvinceId,
 };
 
-/// The map manager looking at a province (rcx the map manager, rdx the
-/// province), at its map data's position, keeping the camera's height.
-const LOOK_AT_PROVINCE: GameFunction<2> = GameFunction::at(0x80fe20);
-/// The map manager looking at a map position (rcx the map manager, edx x,
-/// r8d y), keeping the camera's height; where the map wraps, it takes the
-/// copy of the position nearest the camera.
-const LOOK_AT_POSITION: GameFunction<3> = GameFunction::at(0x80fd70);
-/// The camera's goal set to look at a point from its height (rcx the camera,
-/// rdx three f32: x, the height, z), kept on the map; nothing while the
-/// camera is locked.
-const LOOK_FROM: GameFunction<2> = GameFunction::at(0x109d140);
-/// The camera put at its goal at once (rcx the camera).
-const SETTLE: GameFunction<1> = GameFunction::at(0x109cd80);
-
 pub fn points() -> Vec<Point> {
-    vec![
-        Point::keep(LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province"),
-        Point::keep(LOOK_AT_POSITION, "48 83 ec 38 4c 8b 91 00 12 00 00 44 8b ca 41 80 ba 78 07 00 00 00", "camera to a position")
-            .uses(&[InGameIdler::CAMERA, NativeCamera::WRAPS]),
-        Point::keep(LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[NativeCamera::LOCKED, NativeCamera::GOAL_POSITION]),
-        Point::keep(SETTLE, "48 89 5c 24 08 57 48 83 ec 20 8b 81 94 06 00 00 48 8b f9 89 81 7c 06 00 00", "camera to its goal")
-            .uses(&[NativeCamera::GOAL_POSITION, NativeCamera::POSITION]),
-    ]
+    Vec::new()
 }
 
 /// Where the camera looks now.
 pub fn camera(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Camera> {
+    if let Some(h) = staged_hooks() {
+        return read_snapshot(m, &snapshot(h)?, false);
+    }
     read(m, find(m, &ctx)?.1)
+}
+
+fn staged_hooks() -> Option<&'static crate::CapabilityHooks> {
+    crate::hooks().filter(|h| (h.in_staged_game_session)())
+}
+
+fn snapshot(h: &crate::CapabilityHooks) -> GResult<CameraSnapshot> {
+    (h.staged_camera)().ok_or_else(|| "camera state unavailable".to_string().into())
+}
+
+fn province_center(m: &Memory, province_addr: usize) -> GResult<(i32, i32)> {
+    if m.i32(province_addr + 0x20)? <= 0 {
+        return Err("unexpected province".to_string().into());
+    }
+    let gfx = m.ptr(province_addr + 0x28)?;
+    if gfx == 0 {
+        return Err("missing province position".to_string().into());
+    }
+    let packed = m.u32(gfx + 0x7c)?;
+    Ok((packed as i16 as i32, (packed >> 16) as i16 as i32))
 }
 
 /// Turns the camera to a province, where the game looks at it from, or to a
 /// map position, keeping the height; at once, or gliding there, when it
 /// answers where the camera is going.
 pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { province, x, y, glide }: args::LookAt) -> GResult<Camera> {
+    if let Some(h) = staged_hooks() {
+        let snap = snapshot(h)?;
+        let (x, y) = match (province, x, y) {
+            (Some(ProvinceId(province)), None, None) => {
+                if province == 0 {
+                    return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
+                }
+                if snap.locked {
+                    return Err(checks::locked());
+                }
+                let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
+                province_center(m, address)?
+            }
+            (None, Some(x), Some(y)) => {
+                checks::position(x, y, map_size(m)?)?;
+                if snap.locked {
+                    return Err(checks::locked());
+                }
+                (x as i32, y as i32)
+            }
+            _ => return super::fail(super::Status::InvalidArgument, "look_at takes a province, or x and y"),
+        };
+        let updated = (h.submit_camera_order)(m, CameraOrder::LookAt { x, y, settle: glide != Some(true) })?;
+        return read_snapshot(m, &updated, glide == Some(true));
+    }
     let camera = match (province, x, y) {
         (Some(ProvinceId(province)), None, None) => {
             if province == 0 {
@@ -76,6 +109,15 @@ pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { 
 
 /// Raises or lowers the camera to a height, looking at the same position.
 pub fn zoom(WorldSession { m, world: ctx, .. }: WorldSession, args::Zoom { height }: args::Zoom) -> GResult<Camera> {
+    if let Some(h) = staged_hooks() {
+        let snap = snapshot(h)?;
+        checks::height(height, limits_from_snapshot(&snap)?)?;
+        if snap.locked {
+            return Err(checks::locked());
+        }
+        let updated = (h.submit_camera_order)(m, CameraOrder::Zoom { height: height as f32 })?;
+        return read_snapshot(m, &updated, false);
+    }
     checks::height(height, limits(m, find(m, &ctx)?.1)?)?;
     let (_, camera) = movable(m, &ctx)?;
     let [x, _, z] = point(m, camera.goal_look_at())?;
@@ -120,9 +162,17 @@ fn read(m: &Memory, camera: NativeCamera) -> GResult<Camera> {
 fn read_at(m: &Memory, camera: NativeCamera, look_at: InlineArray<f32, 3>, position_at: InlineArray<f32, 3>) -> GResult<Camera> {
     let [x, _, z] = point(m, look_at)?;
     let [_, height, _] = point(m, position_at)?;
-    let (width, map_height) = map_size(m)?;
-    let (min_height, max_height) = limits(m, camera)?;
-    let (x, y) = position(x, z, width, map_height, camera.wraps(m)?);
+    describe(m, [x, height, z], map_size(m)?, limits(m, camera)?, camera.wraps(m)?)
+}
+
+fn read_snapshot(m: &Memory, snap: &CameraSnapshot, goal: bool) -> GResult<Camera> {
+    let [x, _, z] = checked_point(if goal { snap.goal_look_at } else { snap.look_at })?;
+    let [_, height, _] = checked_point(if goal { snap.goal_position } else { snap.position })?;
+    describe(m, [x, height, z], map_size(m)?, limits_from_snapshot(snap)?, snap.wraps)
+}
+
+fn describe(m: &Memory, [x, height, z]: [f32; 3], (width, map_height): (u32, u32), (min_height, max_height): (u32, u32), wraps: bool) -> GResult<Camera> {
+    let (x, y) = position(x, z, width, map_height, wraps);
     Ok(Camera { x, y, height: height.round().max(0.0) as u32, province: province_at(m, x, y)?.map(ProvinceId), min_height, max_height })
 }
 
@@ -138,7 +188,10 @@ fn position(x: f32, z: f32, width: u32, height: u32, wraps: bool) -> (u32, u32) 
 
 /// A point of the camera's: x, the height, z.
 fn point(m: &Memory, vec: InlineArray<f32, 3>) -> GResult<[f32; 3]> {
-    let out = vec.read_array(m)?;
+    checked_point(vec.read_array(m)?)
+}
+
+fn checked_point(out: [f32; 3]) -> GResult<[f32; 3]> {
     for value in out {
         if !value.is_finite() || value.abs() > 1e6 {
             return Err(format!("camera point {value}").into());
@@ -149,8 +202,14 @@ fn point(m: &Memory, vec: InlineArray<f32, 3>) -> GResult<[f32; 3]> {
 
 /// The lowest and the highest the camera may be.
 fn limits(m: &Memory, camera: NativeCamera) -> GResult<(u32, u32)> {
-    let lowest = camera.min_height(m)?;
-    let highest = camera.max_height(m)?;
+    checked_limits(camera.min_height(m)?, camera.max_height(m)?)
+}
+
+fn limits_from_snapshot(snap: &CameraSnapshot) -> GResult<(u32, u32)> {
+    checked_limits(snap.min_height, snap.max_height)
+}
+
+fn checked_limits(lowest: i32, highest: i32) -> GResult<(u32, u32)> {
     if lowest < 0 || highest < lowest || highest > 1_000_000 {
         return Err(format!("camera heights {lowest} to {highest}").into());
     }
@@ -230,9 +289,9 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
     use crate::fake_game::buffers::tur;
+    use crate::game::As;
     use crate::game::{buffers::Image, buffers::Object, buffers::Provinces, commands::Commands, player::Player, Caller, Fail, Status, View};
     use eu4_harmony_core_native::objects::{campaign::classes, Province, World as NativeWorld};
 
@@ -317,6 +376,87 @@ mod tests {
     fn failed(result: GResult<Camera>) -> (Status, String) {
         let Err(Fail { status, message }) = result else { panic!("{result:?} was done") };
         (status, message)
+    }
+
+    #[test]
+    fn orders_wrap_glide_and_settle_against_the_height_grid() {
+        use eu4_harmony_core_native::objects::{application::globals::SETTINGS, campaign::globals::MAP};
+        let image = Image::new();
+        let m = image.memory();
+        let settings = Object::new(0x280).u32(0x27c, 10.0f32.to_bits());
+        let grid = 0x1d8;
+        let map = Object::new(grid + 0x60)
+            .i32(super::Map::GRID_WIDTH, 100)
+            .i32(super::Map::GRID_HEIGHT, 50)
+            .u8(0x30, 1)
+            .points_to(grid + 0x40, Object::new(8).u8(4, 200))
+            .i32(grid + 0x48, 2)
+            .i32(grid + 0x4c, 2)
+            .i32(grid + 0x50, 2)
+            .u32(grid + 0x54, 0.02f32.to_bits())
+            .u32(grid + 0x58, 0.04f32.to_bits());
+        image.u64(MAP, map.at() as u64).u64(SETTINGS, settings.at() as u64);
+        let mut snap = CameraSnapshot {
+            position: [2.0, 60.0, 1.0],
+            look_at: [2.0, 0.0, 4.0],
+            goal_position: [2.0, 30.0, 1.0],
+            goal_look_at: [2.0, 0.0, 4.0],
+            min_height: 25,
+            max_height: 80,
+            locked: false,
+            wraps: true,
+        };
+        snap.apply_order(m, CameraOrder::LookAt { x: 97, y: 55, settle: false }).unwrap();
+        assert_eq!(snap.position, [2.0, 60.0, 1.0]);
+        assert_eq!(snap.look_at, [2.0, 0.0, 4.0]);
+        assert_eq!(snap.goal_look_at, [-3.0, 0.0, 50.0]);
+        assert_eq!(snap.goal_position, [-3.0, 40.0, 47.0]);
+        snap.apply_order(m, CameraOrder::Zoom { height: 100.0 }).unwrap();
+        assert_eq!(snap.position, [-3.0, 80.0, 47.0]);
+        assert_eq!(snap.position, snap.goal_position);
+        assert_eq!(snap.look_at, snap.goal_look_at);
+        snap.wraps = false;
+        snap.apply_order(m, CameraOrder::LookAt { x: 111, y: -1, settle: true }).unwrap();
+        assert_eq!(snap.look_at, [100.0, 0.0, 0.0]);
+        assert_eq!(snap.position, [100.0, 80.0, -3.0]);
+        snap.apply_order(m, CameraOrder::Zoom { height: 5.0 }).unwrap();
+        assert_eq!(snap.position[1], 25.0);
+        snap.min_height = 0;
+        snap.apply_order(m, CameraOrder::Zoom { height: 5.0 }).unwrap();
+        assert_eq!(snap.position[1], 19.0);
+        snap.wraps = true;
+        snap.apply_order(m, CameraOrder::LookAt { x: 2, y: 3, settle: true }).unwrap();
+        assert_eq!(snap.look_at, [102.0, 0.0, 3.0]);
+    }
+
+    #[test]
+    fn the_mirror_reports_the_same_view_and_checks_the_goal_separately() {
+        let map = map(false);
+        let m = map.session.m;
+        let mut snap = find(m, &map.session.world).unwrap().1.snapshot(m).unwrap();
+        assert_eq!(read_snapshot(m, &snap, false).unwrap(), camera(map.session).unwrap());
+        snap.goal_look_at = [1.0, 0.0, 0.0];
+        snap.goal_position[1] = 300.0;
+        let goal = read_snapshot(m, &snap, true).unwrap();
+        assert_eq!((goal.province, goal.height), (Some(ProvinceId(1)), 300));
+        snap.goal_position[1] = f32::NAN;
+        assert!(read_snapshot(m, &snap, true).is_err());
+        assert!(read_snapshot(m, &snap, false).is_ok());
+        snap.min_height = snap.max_height + 1;
+        assert!(read_snapshot(m, &snap, false).is_err());
+    }
+
+    #[test]
+    fn a_province_center_uses_signed_map_positions() {
+        let image = Image::new();
+        let m = image.memory();
+        let province = Object::new(0x30);
+        assert_eq!(province_center(m, province.at()).unwrap_err().message, "unexpected province");
+        let province = province.i32(0x20, 1);
+        assert_eq!(province_center(m, province.at()).unwrap_err().message, "missing province position");
+        let gfx = Object::new(0x80).u32(0x7c, 0xfffe_ffff);
+        let province = province.u64(0x28, gfx.at() as u64);
+        assert_eq!(province_center(m, province.at()).unwrap(), (-1, -2));
     }
 
     #[test]

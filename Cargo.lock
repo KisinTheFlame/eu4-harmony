@@ -298,6 +298,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
+ "eu4-harmony-core-text",
  "eu4-harmony-core-world",
  "eu4-harmony-lua",
  "eu4-harmony-remote",
@@ -372,6 +373,8 @@ version = "1.5.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
+ "eu4-harmony-core-text",
+ "eu4-harmony-core-world",
  "eu4-harmony-remote",
  "windows",
  "windows-sys",

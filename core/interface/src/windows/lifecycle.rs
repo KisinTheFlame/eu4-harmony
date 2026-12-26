@@ -5,22 +5,23 @@
 //! operation, subscriptions are retired before their objects die, and an
 //! applied generation or list is committed only after it succeeds.
 use super::gui;
-use super::{self as live, Bound, Built, ElementOps, Key, Live, WantWindow, Wants};
+use super::{self as live, Bound, Built, ElementOps, Key, Live, Shield, Tag, WantPopup, WantWindow, Wants};
 use crate::{
     bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
     native_gui,
     window_ordering::{self, Identity, Owned},
+    ShieldResolution,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_heap,
     layout::NativeObject,
     memory::Memory,
-    objects::{gui::functions, GuiButton, GuiListBox, GuiListEntry, GuiManager, GuiTextBox, GuiWindow},
+    objects::{gui::functions, GuiListBox, GuiListEntry, GuiManager, GuiTextBox, GuiWindow},
 };
 use eu4_harmony_lua::{
     layout::{self, Kind, Placed},
-    Popup, Property,
+    Property,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -61,8 +62,8 @@ pub(super) trait Native: ElementOps {
     fn clear_rows(&mut self, list: GuiListBox) -> Result<()>;
     fn row(&mut self, list: GuiListBox, name: &str) -> Result<GuiWindow>;
     fn popup_text(&mut self, root: GuiWindow, text: &str) -> Result<()>;
-    fn country(&mut self, object: GuiButton, tag: &str) -> Result<()>;
-    fn player(&mut self) -> Option<String>;
+    fn resolve_shield(&mut self, named: Option<&str>) -> Result<ShieldResolution>;
+    fn country(&mut self, object: usize, tag: Tag) -> Result<()>;
 }
 
 struct Game<'a> {
@@ -115,6 +116,9 @@ impl Native for Game<'_> {
     fn close_panels(&mut self) -> Result<()> {
         let idler = live::idler(self.m)?.addr();
         let _opening = Opening::new();
+        if live::panels::uses_ordered_inputs() {
+            return live::panels::close_conflicting_panels(self.m, idler);
+        }
         live::CLOSE_VIEWS.call(self.m, [idler]).and_then(|_| live::CLOSE_PANELS.call(self.m, [idler])).map(|_| ())
     }
     fn position(&mut self, root: GuiWindow, at: (i32, i32)) -> Result<()> {
@@ -179,11 +183,11 @@ impl Native for Game<'_> {
         let text_box = GuiTextBox::from_addr(text_box).ok_or("null popup text box")?;
         native_gui::write_text(self.m, text_box, &eu4_harmony_core_native::game_text::from_str(text))
     }
-    fn country(&mut self, object: GuiButton, tag: &str) -> Result<()> {
-        native_gui::set_country(self.m, object, tag)
+    fn resolve_shield(&mut self, named: Option<&str>) -> Result<ShieldResolution> {
+        crate::resolve_shield_country(self.m, named)
     }
-    fn player(&mut self) -> Option<String> {
-        live::player_letters(self.m)
+    fn country(&mut self, object: usize, tag: Tag) -> Result<()> {
+        native_gui::set_resolved_country(self.m, object, tag)
     }
 }
 
@@ -257,7 +261,7 @@ pub(super) fn reconcile(native: &mut impl Native, live: &mut Live, wants: &Wants
         .filter(|want| want.wanted.open)
         .map(|want| (Identity::Window(want.extension, want.layout.name.clone()), want.wanted.appearance))
         .collect();
-    for (number, _) in &wants.popups {
+    for WantPopup { number, .. } in &wants.popups {
         let Some(&appearance) = wants.appearances.get(number) else {
             live.applied = None;
             return (events, Err(format!("pop-up {number} has no appearance order")));
@@ -288,7 +292,9 @@ pub(super) fn reconcile(native: &mut impl Native, live: &mut Live, wants: &Wants
     };
     let errors: Vec<String> = [result, bound, flushed].into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {
-        if available && live.read == Some(wants.generation) && live.closing.is_empty() && events.lost_popups.is_empty() {
+        // The steady path does not apply properties or bind shields.
+        let pending = live.built.iter().any(|built| built.has_pending_shields() || built.elements.iter().any(|b| b.element.has_deferred_country()));
+        if available && live.read == Some(wants.generation) && live.closing.is_empty() && events.lost_popups.is_empty() && !pending {
             live.applied = Some(wants.applied());
         } else {
             live.applied = None;
@@ -304,7 +310,12 @@ fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, e
     if !native.available()? {
         return Ok(false);
     }
-    retry_closing(native, live)?;
+    if live.world_origin.is_some_and(|origin| !origin.is_current()) {
+        native_world_reset(native, live)?;
+    } else {
+        retry_closing(native, live)?;
+    }
+    live.world_origin = Some(live::PopupOrigin::capture());
     if live.read != Some(wants.generation) {
         remove(native, live, |b| matches!(b.key, Key::Window(..)))?;
         if !wants.definitions.is_empty() {
@@ -313,12 +324,14 @@ fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, e
         live.read = Some(wants.generation);
         live.failed.clear();
     }
-    let open_popups: HashSet<u32> = wants.popups.iter().map(|(n, _)| *n).collect();
+    let open_popups: HashSet<u32> = wants.popups.iter().map(|p| p.number).collect();
+    live.popup_shields.retain(|n, _| open_popups.contains(n));
     remove(native, live, |b| match &b.key {
         Key::Popup(n) => !open_popups.contains(n),
         Key::Window(e, w) => !wants.windows.iter().any(|ww| ww.extension == *e && &ww.layout.name == w && ww.wanted.open),
     })?;
     let screen = native.screen()?;
+    let mut errors = Vec::new();
     for want in &wants.windows {
         let key = Key::Window(want.extension, want.layout.name.clone());
         if want.wanted.open && !live.built.iter().any(|b| b.key == key) && !live.failed.contains(&want.type_name) {
@@ -345,19 +358,30 @@ fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, e
         })();
         // An error never loses the root or the partially applied bindings.
         live.built.push(built);
-        result?;
+        if let Err(e) = result {
+            errors.push(e);
+        }
     }
-    for (number, popup) in &wants.popups {
-        if live.built.iter().any(|b| b.key == Key::Popup(*number)) {
+    for want in &wants.popups {
+        let WantPopup { number, popup, .. } = want;
+        if let Some(at) = live.built.iter().position(|b| b.key == Key::Popup(*number)) {
+            if live.built[at].has_pending_shields() || !want.origin.is_current() {
+                let mut built = live.built.remove(at);
+                bind_shields(native, live, &mut built, want);
+                live.built.insert(at, built);
+            }
             continue;
         }
         let name = format!("eu4h_popup_{number}");
         if !live.popups_read.contains(number) {
-            native.read(live::POPUPS_FILE, gui::file(&[gui::popup(&name, popup)]))?;
+            if let Err(e) = native.read(live::POPUPS_FILE, gui::file(&[gui::popup(&name, popup)])) {
+                errors.push(e);
+                continue;
+            }
             live.popups_read.insert(*number);
         }
         let shown = live.built.iter().filter(|b| matches!(b.key, Key::Popup(_))).count() as i32 % 8;
-        match build_popup(native, live, *number, popup, &name, screen, shown) {
+        match build_popup(native, live, want, &name, screen, shown) {
             Ok(built) => live.built.push(built),
             Err(e) => {
                 live.report(format!("pop-up {number} not built: {e}"));
@@ -365,21 +389,23 @@ fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, e
             }
         }
     }
-    Ok(true)
+    if errors.is_empty() {
+        Ok(true)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
-fn unbind(native: &mut impl Native, live: &mut Live, elements: &mut Vec<Bound>) -> Result<()> {
+fn unbind(native: &mut impl Native, elements: &mut Vec<Bound>) -> Result<()> {
     let mut result = Ok(());
     for mut bound in elements.drain(..) {
-        let unlinked = native.unlink(&mut bound.element);
-        live.retired.extend(bound.element.retire());
-        result = result.and(unlinked);
+        result = result.and(native.unlink(&mut bound.element));
     }
     result
 }
 
 fn tear_down(native: &mut impl Native, live: &mut Live, built: &mut Built) -> Result<()> {
-    if let Err(e) = unbind(native, live, &mut built.elements) {
+    if let Err(e) = unbind(native, &mut built.elements) {
         live.report(format!("window subscriptions at teardown: {e}"));
     }
     // Hiding is best effort: a failed hide must not prevent Kill. Retired
@@ -463,7 +489,16 @@ fn build_window(native: &mut impl Native, live: &mut Live, key: Key, want: &Want
     let layout = &want.layout;
     let root = native.create(&want.type_name)?;
     let at = want.wanted.dragged.unwrap_or_else(|| live::place(layout, screen));
-    let mut built = Built { key, root, placed: at, moveable: layout.moveable, elements: Vec::new(), rows: BTreeMap::new() };
+    let mut built = Built {
+        key,
+        root,
+        placed: at,
+        moveable: layout.moveable,
+        popup_origin: None,
+        shields: [Shield::Empty; 2],
+        elements: Vec::new(),
+        rows: BTreeMap::new(),
+    };
     let result = (|| {
         if layout.panel {
             native.close_panels()?;
@@ -504,11 +539,23 @@ fn apply_window(native: &mut impl Native, live: &mut Live, built: &mut Built, wa
                 None => continue,
             },
         };
-        if matches!(placed.kind, Kind::List { .. }) {
+        if let Kind::List { row, .. } = &placed.kind {
             let empty: &[Vec<(String, Property)>] = &[];
             let rows = want.wanted.rows.get(name).map(Vec::as_slice).unwrap_or(empty);
             if built.rows.get(name).map(Vec::as_slice) != Some(rows) {
                 fill_rows(native, live, built, name, want, rows)?;
+            } else {
+                // Retry flags in place. Each cached row has one binding per
+                // game widget, in layout order, including unnamed flags.
+                let bound = built.elements.iter_mut().filter_map(|b| {
+                    let (list, number) = b.row.as_ref()?;
+                    (list == name).then_some((&mut b.element, *number))
+                });
+                for ((element, number), placed) in bound.zip(row.widgets.iter().cycle()) {
+                    if element.has_deferred_country() {
+                        native.apply(element, &row_cell(want, placed, &rows[number as usize - 1]))?;
+                    }
+                }
             }
         }
         let mut wanted = eu4_harmony_lua::windows::placed_defaults(placed, &*want.words);
@@ -520,6 +567,14 @@ fn apply_window(native: &mut impl Native, live: &mut Live, built: &mut Built, wa
     Ok(())
 }
 
+fn row_cell(want: &WantWindow, placed: &Placed, cells: &[(String, Property)]) -> Shown {
+    let mut wanted = eu4_harmony_lua::windows::placed_defaults(placed, &*want.words);
+    for (_, property) in cells.iter().filter(|(name, _)| Some(name) == placed.name.as_ref()) {
+        wanted.insert(property.name(), property.clone());
+    }
+    Shown::of(&wanted)
+}
+
 fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list: &str, want: &WantWindow, rows: &[Vec<(String, Property)>]) -> Result<()> {
     let Some(Placed { kind: Kind::List { row, .. }, .. }) = want.layout.widget(list) else { return Ok(()) };
     let Some(list_index) = built.elements.iter().position(|b| b.name == list && b.row.is_none()) else { return Ok(()) };
@@ -529,7 +584,7 @@ fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list:
     built.rows.remove(list);
     let (mut old, kept) = std::mem::take(&mut built.elements).into_iter().partition(|b: &Bound| b.row.as_ref().is_some_and(|(l, _)| l == list));
     built.elements = kept;
-    unbind(native, live, &mut old)?;
+    unbind(native, &mut old)?;
     native.clear_rows(list_box)?;
     let row_type = gui::row_type(&want.type_name, list);
     let result = (|| {
@@ -538,11 +593,7 @@ fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list:
             let first = built.elements.len();
             bind(native, built, row_window, &row.widgets, Some((list.to_string(), n as u32 + 1)))?;
             for (i, placed) in row.widgets.iter().enumerate() {
-                let mut wanted = eu4_harmony_lua::windows::placed_defaults(placed, &*want.words);
-                for (_, property) in cells.iter().filter(|(name, _)| Some(name) == placed.name.as_ref()) {
-                    wanted.insert(property.name(), property.clone());
-                }
-                native.apply(&mut built.elements[first + i].element, &Shown::of(&wanted))?;
+                native.apply(&mut built.elements[first + i].element, &row_cell(want, placed, cells))?;
             }
         }
         Ok(())
@@ -550,7 +601,7 @@ fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list:
     if let Err(error) = result {
         let (mut partial, kept) = std::mem::take(&mut built.elements).into_iter().partition(|b: &Bound| b.row.as_ref().is_some_and(|(l, _)| l == list));
         built.elements = kept;
-        if let Err(e) = unbind(native, live, &mut partial) {
+        if let Err(e) = unbind(native, &mut partial) {
             live.report(format!("failed list subscriptions: {e}"));
         }
         if let Err(e) = native.clear_rows(list_box) {
@@ -562,22 +613,69 @@ fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list:
     Ok(())
 }
 
-fn build_popup(native: &mut impl Native, live: &mut Live, number: u32, popup: &Popup, name: &str, (sw, sh): (i32, i32), shown: i32) -> Result<Built> {
+fn bind_shields(native: &mut impl Native, live: &mut Live, built: &mut Built, want: &WantPopup) {
+    let number = want.number;
+    for (side, element) in gui::SHIELDS.into_iter().enumerate() {
+        if !want.origin.is_current() {
+            built.shields.fill(Shield::Empty);
+            break;
+        }
+        if built.shields[side] != Shield::Pending {
+            continue;
+        }
+        let named = want.popup.shields[side].as_deref();
+        let first = built.elements.len();
+        // A new native button needs the original displayed tag, even if
+        // the default country in view has changed since the first binding.
+        let resolution = match live.popup_shields.get(&number).map(|shields| shields[side]) {
+            Some(Shield::Displayed(tag)) => Ok(ShieldResolution::Resolved(tag)),
+            Some(Shield::Empty) => Ok(ShieldResolution::NoActor),
+            Some(Shield::Pending) | None => native.resolve_shield(named),
+        };
+        let result = resolution.and_then(|resolution| {
+            if let ShieldResolution::Resolved(tag) = resolution {
+                let shield = native.find(built.root, None, element)?;
+                native.country(shield, tag)?;
+                bind_one(native, built, element.into(), shield, Look::Plain, true, None)?;
+            }
+            Ok(resolution)
+        });
+        built.shields[side] = match result {
+            Ok(ShieldResolution::Deferred) => Shield::Pending,
+            Ok(ShieldResolution::NoActor) => Shield::Empty,
+            Ok(ShieldResolution::Resolved(tag)) => Shield::Displayed(tag),
+            Err(error) => {
+                // A failed link may have left the game holding the callback.
+                // Retire only this side and never retry a native failure.
+                if let Err(e) = unbind(native, &mut built.elements.split_off(first)) {
+                    live.report(format!("failed pop-up shield subscription cleanup: {e}"));
+                }
+                live.report(format!("pop-up {number}'s shield {}: {error}", named.unwrap_or("player")));
+                Shield::Empty
+            }
+        };
+    }
+    live.popup_shields.insert(number, built.shields);
+}
+
+fn build_popup(native: &mut impl Native, live: &mut Live, want: &WantPopup, name: &str, (sw, sh): (i32, i32), shown: i32) -> Result<Built> {
+    let popup = &want.popup;
     let root = native.create(name)?;
     let at = ((sw - gui::POPUP_WIDTH) / 2 + live::CASCADE * shown, (sh - gui::popup_height(popup)) / 2 + live::CASCADE * shown);
-    let mut built = Built { key: Key::Popup(number), root, placed: at, moveable: true, elements: Vec::new(), rows: BTreeMap::new() };
+    let mut built = Built {
+        key: Key::Popup(want.number),
+        root,
+        placed: at,
+        moveable: true,
+        popup_origin: Some(want.origin),
+        shields: [Shield::Pending; 2],
+        elements: Vec::new(),
+        rows: BTreeMap::new(),
+    };
     let result = (|| {
         native.position(root, at)?;
         native.popup_text(root, &popup.text)?;
-        for (element, tag) in gui::SHIELDS.iter().zip(&popup.shields) {
-            let Some(tag) = tag.clone().or_else(|| native.player()) else { continue };
-            let shield = GuiButton::from_addr(native.find(root, None, element)?).ok_or("null flag button")?;
-            if let Err(e) = native.country(shield, &tag) {
-                live.report(format!("pop-up {number}'s shield {tag}: {e}"));
-                continue;
-            }
-            bind_one(native, &mut built, element.to_string(), shield.addr(), Look::Plain, true, None)?;
-        }
+        bind_shields(native, live, &mut built, want);
         for (name, _) in gui::shown(popup) {
             let object = native.find(root, None, &name)?;
             bind_one(native, &mut built, name, object, Look::Plain, true, None)?;
@@ -600,9 +698,22 @@ pub(super) fn native_killed(native: &mut impl Native, live: &mut Live, root: Gui
         if let Some(at) = built.iter().position(|b| b.root == root) {
             let mut built = built.remove(at);
             live.applied = None;
-            result = result.and(unbind(native, live, &mut built.elements));
+            result = result.and(unbind(native, &mut built.elements));
         }
     }
+    result
+}
+
+pub(super) fn world_reset(m: &Memory, live: &mut Live) -> Result<()> {
+    native_world_reset(&mut Game { m, manager: None }, live)
+}
+
+fn native_world_reset(native: &mut impl Native, live: &mut Live) -> Result<()> {
+    // Native buttons retain unchecked indices into the old country table.
+    let result = remove(native, live, |_| true);
+    live.popup_shields.clear();
+    live.applied = None;
+    live.world_origin = None;
     result
 }
 
@@ -610,13 +721,13 @@ pub(super) fn session_ended(m: &Memory, live: &mut Live) -> Result<()> {
     end_session(&mut Game { m, manager: None }, live)
 }
 pub(super) fn end_session(native: &mut impl Native, live: &mut Live) -> Result<()> {
-    let result = remove(native, live, |_| true);
+    let result = native_world_reset(native, live);
     // A new session may use the same names and pop-up numbers. Old native
     // definitions and failed builds must not stand in for the new ones.
     live.read = None;
-    live.applied = None;
     live.popups_read.clear();
     live.failed.clear();
+    live.reported.clear();
     result
 }
 

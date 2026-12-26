@@ -25,18 +25,47 @@ const EXPENSE_CATEGORIES: usize = 38;
 native_object! {
     /// A religion (`CReligion`, pointed to by [`Country::STATE_RELIGION`] and [`Province::RELIGION`]).
     pub struct Religion {
+        sub key: NativeString @ 0x90,
         /// One-based index among religions (`i32`).
         index: i32 @ 0x70,
+        /// Localized religion name.
+        sub name: NativeString @ 0xb0,
         /// Save/script token ID (`u32`).
         token: u32 @ 0xd0,
+        /// Religion group used by harmonization and tolerance.
+        group: usize @ 0xd8,
+        /// Discovery and enabling dates tested by the tolerance icons.
+        discovery_date: i32 @ 0x108,
+        enabling_date: i32 @ 0x10c,
+        uses_authority: bool @ 0x113,
+        /// Modifiers granted to provinces of this faith.
+        sub province_modifiers: ModifierSet @ 0x120,
+        /// Modifiers granted to countries of this faith.
+        sub country_modifiers: ModifierSet @ 0x290,
+        /// Modifiers for a country following this as its secondary religion.
+        sub secondary_modifiers: ModifierSet @ 0x400,
+        /// Religion sprite frame.
+        icon: i32 @ 0x570,
         /// Papacy object pointer (`0` for religions without one).
         papacy: usize @ 0x578,
+        /// Province numbers of this religion's holy sites.
+        sub holy_sites: ValVec<i32> @ 0x590,
     }
+}
+
+impl Religion {
+    /// Content key within the religion group definition.
+    pub const GROUP_KEY: usize = 0x18;
+    /// Inline script effect shown when converting to the religion.
+    pub const CONVERSION_EFFECT: usize = 0x5a8;
 }
 
 native_object! {
     /// The global religions database (`globals::RELIGIONS`).
     pub struct ReligionDatabase {
+        addr groups @ 0x10,
+        /// Religions in database order.
+        sub all: PtrVec<Religion> @ 0x28,
         /// Current Empire religion (`CReligion*`).
         mut hre: Option<Religion> @ 0x60,
         /// Current Empire heretic religion (`CReligion*`).
@@ -57,6 +86,40 @@ impl ReligionDatabase {
 }
 
 native_object! {
+    /// An active cardinal in the curia.
+    pub struct Cardinal {
+        id: u64 @ 0x10,
+        province: Option<Province> @ 0x20,
+    }
+}
+
+native_object! {
+    /// The curia of a religion with a papacy.
+    pub struct Curia {
+        active: u8 @ 0x20,
+        controller: Tag @ 0x24,
+        sub cardinals: PtrCArray<Cardinal> @ 0x40,
+        desire: i32 @ 0xe4,
+        bull: usize @ 0xf8,
+        treasury: i32 @ 0x100,
+    }
+}
+
+native_object! {
+    /// Modifier definitions shared by the religion and papacy pages.
+    pub struct StaticModifiers {
+        controller_modifier: Option<ModifierSet> @ 0x640,
+    }
+}
+
+impl ModifierSet {
+    /// Byte size of the base modifier set used for temporary copies.
+    pub const BASE_SIZE: usize = 0xc0;
+    /// Vtable method testing whether the set contributes benefits.
+    pub const HAS_BENEFITS: usize = 0x90;
+}
+
+native_object! {
     /// A technology group (`CTechGroup`, pointed to by [`Country::TECH_GROUP`]).
     pub struct TechGroup {
         /// Zero-based technology group index (`i32`).
@@ -71,6 +134,10 @@ native_object! {
 native_object! {
     /// A country's technology object (`CTechnology`, pointed to by [`Country::TECHNOLOGY`]).
     pub struct Technology {
+        /// Global settler increase and administrative efficiency from technology.
+        colonial_growth: i32 @ 0x30,
+        administrative_efficiency: i32 @ 0x6c,
+        flagship: bool @ 0x87,
         /// Technology levels vector (`std::vector<i32>`, indexed by category).
         sub levels: ValVec<i32> @ 0x128,
     }
@@ -115,6 +182,8 @@ native_object! {
         dynasty: Option<Dynasty> @ 0x68,
         /// Birth date (`i32`).
         birth: i32 @ 0x70,
+        /// Sex used by the court and the heir name editor.
+        female: bool @ 0x74,
     }
 }
 
@@ -156,8 +225,13 @@ native_object! {
         fire: i32 @ 0x4c,
         /// Shock skill (`i32`).
         shock: i32 @ 0x50,
+        female: bool @ 0x54,
         /// Unit currently led by this leader (`CUnit*`).
         unit: Option<Unit> @ 0x58,
+        royal_ruler: i32 @ 0x78,
+        royal_heir: i32 @ 0x7c,
+        /// Day the leader entered service.
+        activation: i32 @ 0x80,
     }
 }
 
@@ -204,6 +278,7 @@ native_object! {
 native_object! {
     /// Static definition of an opinion modifier (`OpinionModifier::TYPE`).
     pub struct OpinionModifierType {
+        opinion_change: i32 @ 0x50,
         /// Opinion modifier key (`std::string`, e.g. `aggressive_expansion`).
         sub key: NativeString @ 0x10,
     }
@@ -224,6 +299,20 @@ native_object! {
     pub struct SubjectType {
         /// Subject type key (`std::string`, e.g. `vassal`).
         sub key: NativeString @ 0x10,
+        sub subject_sprite: NativeString @ 0xb8,
+        tariffs: bool @ 0x11d,
+        can_release_and_play: bool @ 0x142,
+        focus_all: bool @ 0x14f,
+        isolationism: bool @ 0x155,
+        show_revolts: bool @ 0x157,
+        military_focus: bool @ 0x15a,
+        allow_conversion: bool @ 0x15b,
+        benefit_threshold: i32 @ 0x168,
+        tax: i32 @ 0x170,
+        first_benefit: usize @ 0x428,
+        end_benefit: usize @ 0x430,
+        first_penalty: usize @ 0x440,
+        end_penalty: usize @ 0x448,
     }
 }
 
@@ -320,8 +409,12 @@ native_object! {
     pub struct ModifierType (size = 0x60) {
         /// Modifier key (`std::string`).
         sub key: NativeString @ 0x00,
+        /// Optional provider of a different effective modifier type.
+        provider: usize @ 0x40,
         /// Modifier index (`i32`).
         index: i32 @ 0x54,
+        /// Applicability, polarity and yes-or-no display.
+        flags: u8 @ 0x5c,
     }
 }
 
@@ -333,6 +426,7 @@ impl ModifierType {
 native_object! {
     /// A historical age (`World::AGE`, `AgeAbility::AGE`).
     pub struct Age {
+        frame: i32 @ 0x30,
         /// Age key (`std::string`, e.g. `age_of_discovery`).
         sub key: NativeString @ 0x10,
     }
@@ -379,11 +473,39 @@ native_object! {
     pub struct UnitType {
         /// Unit kind index (`i32`, `0..Country::UNIT_KINDS`).
         kind: i32 @ 0x10,
+        /// The unit group, or `ALL_GROUPS` for a shared type.
+        group: i32 @ 0x14,
+        morale_offensive: i32 @ 0x1c,
+        morale_defensive: i32 @ 0x20,
+        fire_offensive: i32 @ 0x24,
+        fire_defensive: i32 @ 0x28,
+        shock_offensive: i32 @ 0x2c,
+        shock_defensive: i32 @ 0x30,
+        hull: i32 @ 0x34,
+        cannons: i32 @ 0x38,
+        speed: i32 @ 0x3c,
+        trade_power: i32 @ 0x50,
+        /// Level at which the type becomes available.
+        level: i32 @ 0x4c,
+        /// Manpower in whole men.
+        manpower_cost: i32 @ 0x54,
         /// Full-strength value (`i32` fixed-point).
         max_strength: i32 @ 0x58,
         /// Unit type key (`std::string`, e.g. `western_medieval_infantry`).
         sub name: NativeString @ 0x60,
+        addr trigger @ 0x80,
+        addr conditions @ 0x88,
+        condition_count: i32 @ 0x94,
     }
+}
+
+impl UnitType {
+    pub const KIND_NAME: usize = 0x50;
+    pub const ALL_GROUPS: i32 = 0x165;
+    pub const DISPLAY_NAME: usize = 0x40;
+    pub const DESCRIPTION: usize = 0x58;
+    pub const STATS: usize = 0x60;
+    pub const VALID: usize = 0x68;
 }
 
 native_object! {
@@ -399,20 +521,27 @@ native_object! {
         strength: i32 @ 0x28,
         /// Current morale (`i32` fixed-point).
         morale: i32 @ 0x2c,
+        drill: i32 @ 0x30,
+        special_category: i32 @ 0x64,
         /// Regiment name (`std::string`).
         sub name: NativeString @ 0x68,
+        flagship_design: usize @ 0x88,
     }
 }
 
 native_object! {
     /// An army or fleet (`CUnit`).
     pub struct Unit {
+        /// Nonzero while this selectable is in the active selection (`CSelectable + 0x08`).
+        selected: bool @ 0x08,
         /// Embedded ID holder registered in the game's ID lookup table.
         addr id_holder @ 0x10,
         /// Persistent unit ID (`u64`).
         id: u64 @ 0x20,
         /// Regiments or ships in this unit (`std::vector<CRegiment*>`).
         sub regiments: PtrVec<Regiment> @ 0x30,
+        /// Mercenary company pool, null for regular units.
+        company: usize @ 0x48,
         /// Army this unit is attached to (`CUnit*`).
         attached_to: Option<Unit> @ 0x50,
         /// Units attached to this army (`list` of `CUnit*`).
@@ -432,7 +561,10 @@ native_object! {
         /// Province the unit is currently in (`CProvince*`).
         location: Option<Province> @ 0xe8,
         /// Planned movement path (`list` of province IDs `i32`).
+        destination: usize @ 0xf0,
+        origin: usize @ 0xf8,
         sub path: ValList<i32> @ 0x100,
+        attrition: i32 @ 0x138,
         /// Current task pointer (`globals::IDLE_TASK` or null when idle).
         task: usize @ 0x1f8,
         /// Nonzero once movement into the next province is locked.
@@ -443,6 +575,9 @@ native_object! {
         exiled: bool @ 0x207,
         /// Nonzero when attached to transports for automatic embarkation.
         to_transport: bool @ 0x20d,
+        movement_state: u8 @ 0x206,
+        allow_attach: bool @ 0x20e,
+        naming: bool @ 0x211,
         /// On an army: carrying fleet (`Option<Unit>`); on a fleet: `aboard()` (`PtrList<Unit>`).
         fleet: Option<Unit> @ 0x218,
         /// Nonzero when a fleet is set to automatic transport.
@@ -453,6 +588,9 @@ native_object! {
 }
 
 impl Unit {
+    pub const FLEET_SETTINGS: usize = 0x258;
+    /// Vtable method returning the unit's display name by reference.
+    pub const DISPLAY_NAME: usize = 0x40;
     /// On a fleet, the same offset as [`Self::FLEET`] holds the `list` of armies aboard.
     pub const ABOARD: usize = Self::FLEET;
     /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
@@ -524,6 +662,10 @@ native_object! {
     pub struct RebelFactionType {
         /// Rebel type key (`std::string`).
         sub key: NativeString @ 0x18,
+        image: i32 @ 0x38,
+        addr demands @ 0x250,
+        sub goal: NativeString @ 0x288,
+        sub description: NativeString @ 0x2a8,
     }
 }
 
@@ -534,10 +676,21 @@ native_object! {
         id: u64 @ 0x10,
         /// Rebel type definition pointer.
         r#type: Option<RebelFactionType> @ 0x20,
+        owner: Tag @ 0x30,
+        target: Tag @ 0x38,
         /// Localized faction name (`std::string`).
         sub name: NativeString @ 0x60,
+        sub display: NativeString @ 0x80,
+        addr armies @ 0xe8,
+        show_without_unrest: bool @ 0x113,
+        sub occupied: ValVec<i32> @ 0x118,
         /// Uprising progress (`i32`, fixed-point percent).
         progress: i32 @ 0x148,
+        sub provinces: ValList<i32> @ 0x168,
+        seed: u32 @ 0x180,
+        disbanded: bool @ 0x186,
+        persistent: bool @ 0x187,
+        active_revolt: bool @ 0x18b,
     }
 }
 
@@ -546,6 +699,11 @@ native_object! {
     pub struct ChurchAspect {
         /// Aspect key (`std::string`).
         sub key: NativeString @ 0x10,
+        /// Display name resolved when the definition was loaded.
+        sub name: NativeString @ 0x38,
+        addr modifier @ 0x58,
+        /// Array of triggers evaluated for the church's country.
+        addr potential @ 0x280,
         /// Cost in church power (`i32` thousandths).
         cost: i32 @ 0x358,
     }
@@ -648,6 +806,9 @@ native_object! {
 }
 
 impl CountryRelation {
+    pub const TRUCE_DATE: usize = 0x34;
+    pub const TRUCE_BONUS: usize = 0x24;
+    pub const NETWORK: usize = 0x18;
     /// Returns the relation record at `index` inside a `Country::RELATIONS` buffer.
     #[inline(always)]
     pub const fn at_index(base: usize, index: usize) -> Option<Self> {
@@ -692,6 +853,13 @@ native_object! {
         state: i32 @ 0x00,
         /// Primary embedded modifier set (`CModifierSet`).
         sub own: ModifierSet @ 0x08,
+        addr harmony_effect @ 0x23c8,
+        /// The stability page shows the general set and the set for the current sign.
+        sub stability: ModifierSet @ 0x488,
+        sub positive_stability: ModifierSet @ 0x608,
+        sub negative_stability: ModifierSet @ 0x6c8,
+        sub war_exhaustion: ModifierSet @ 0x1590,
+        sub overextension: ModifierSet @ 0x1a10,
         /// Legitimacy effects modifier set (`CModifierSet`).
         sub legitimacy_effects: ModifierSet @ 0x2f08,
         /// Secondary legitimacy effects modifier set for low republican tradition (`CModifierSet`).
@@ -747,6 +915,8 @@ native_object! {
         owner: Option<Country> @ 0x00,
         /// Embedded modifier cache (`CCountryModifiers`, at `country + 0x28c8`).
         sub modifiers: CountryModifiers @ 0x08,
+        /// Cached land strength in Q15. Negative values require a fresh calculation.
+        army_strength: i64 @ 0x6e00,
     }
 }
 
@@ -775,12 +945,15 @@ native_object! {
         power_dip: i32 @ 0x264,
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
+        sub last_income: InlineArray<i32, INCOME_CATEGORIES> @ 0x770,
+        sub last_expenses: InlineArray<i32, EXPENSE_CATEGORIES> @ 0x7bc,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
         sub income: InlineArray<i32, INCOME_CATEGORIES> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
         sub expenses: InlineArray<i32, EXPENSE_CATEGORIES> @ 0xb00,
         /// Treasury in thousandths of a ducat (`i32`).
         treasury: i32 @ 0xbb0,
+        client_overlord: Tag @ 0xbc8,
         /// Inflation in fixed-point percent (`i32` thousandths).
         inflation: i32 @ 0xbd4,
         /// Stability (`i32` thousandths).
@@ -791,6 +964,7 @@ native_object! {
         prestige: i32 @ 0xcf8,
         /// Whether war taxes are currently raised.
         mut war_taxes: bool @ 0xd08,
+        war_exhaustion: i32 @ 0xd10,
         /// Armies and fleets (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0xd18,
         /// Currently recruited unit types (`[Option<UnitType>; UNIT_KINDS]`).
@@ -799,18 +973,25 @@ native_object! {
         manpower: i32 @ 0xdb8,
         /// Maximum manpower in men (`i32` thousandths of 1,000 men).
         max_manpower: i32 @ 0xdbc,
+        sailors: i32 @ 0xdc0,
         /// Active loans (`list` of `CLoan*`).
         sub loans: PtrList<Loan> @ 0xde8,
+        development: i32 @ 0xe1c,
         /// Used governing capacity (`i32` thousandths).
         used_governing_capacity: i32 @ 0xe2c,
         /// Army tradition (`i32` thousandths).
         army_tradition: i32 @ 0xe40,
         /// Navy tradition (`i32` thousandths).
         navy_tradition: i32 @ 0xe44,
+        overextension: i32 @ 0xe48,
         /// Owned rebel factions (`std::vector<CRebelFaction*>`).
         sub rebel_factions: PtrVec<RebelFaction> @ 0xe68,
         /// Corruption (`i32` thousandths).
         corruption: i32 @ 0xed0,
+        /// Current missionary maintenance in thousandths.
+        missionary_maintenance: i32 @ 0xedc,
+        /// Total weight of provinces contributing to religious unity.
+        unity_weight: i32 @ 0xee8,
         /// State religion (`CReligion*`).
         state_religion: Option<Religion> @ 0xf30,
         /// Secondary / syncretic religion (`CReligion*`).
@@ -827,14 +1008,21 @@ native_object! {
         patriarch_authority: i32 @ 0xf88,
         /// Commissioned Orthodox icon pointer.
         icon: usize @ 0xf90,
+        piety: i32 @ 0xf9c,
         /// Personal deity pointer (`0` for none).
         personal_deity: usize @ 0xfa0,
         /// Fetishist cult pointer.
         cult: usize @ 0xfa8,
+        karma: i32 @ 0xfd0,
+        isolationism: i32 @ 0xfd4,
+        harmony: i32 @ 0x1038,
         /// Religion currently being harmonized (`CReligion*`).
         harmonizing: Option<Religion> @ 0x1040,
         /// Religion group currently being harmonized.
         harmonizing_group: usize @ 0x1048,
+        harmonization_progress: i32 @ 0x1058,
+        sub harmonized_faiths: ValVec<i32> @ 0x1060,
+        sub harmonized_groups: ValVec<i32> @ 0x1078,
         /// Monarchy legitimacy / horde unity (`i32` thousandths).
         legitimacy: i32 @ 0x1090,
         /// Republican tradition (`i32` thousandths).
@@ -857,6 +1045,8 @@ native_object! {
         owned: usize @ 0x1338,
         /// Number of owned provinces (`i32`).
         owned_count: i32 @ 0x1344,
+        /// Current government pointer, zero for a country without one.
+        government: usize @ 0x1420,
         /// Devotion (`i32` thousandths).
         devotion: i32 @ 0x1430,
         /// Meritocracy (`i32` thousandths).
@@ -867,8 +1057,12 @@ native_object! {
         sub religious_reforms: StructVec<ReligiousReformEntry> @ 0x1450,
         /// Active military leaders (`list` of `CLeader*`).
         sub leaders: PtrList<Leader> @ 0x1468,
+        /// Missionaries assigned to convert provinces automatically.
+        automatic_missionaries: i32 @ 0x14a0,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
+        capital_id: i32 @ 0x14b8,
+        trade_port_id: i32 @ 0x14d0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
         sub diplomacy: CountryDiplomacy @ 0x14f8,
         /// Relation records by other country index (`std::vector<CountryRelation>`).
@@ -877,32 +1071,56 @@ native_object! {
         hostile: usize @ 0x1548,
         /// Number of hostile countries (`i32`).
         hostile_count: i32 @ 0x1554,
+        graphical_culture: usize @ 0x1890,
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
         /// Coalition members (`list` of `Tag`).
         sub coalition: ValList<Tag> @ 0x1928,
+        gold_provinces: i32 @ 0x1980,
         /// Support-independence relations (`list` of `Tag`).
         sub support_independence: ValList<Tag> @ 0x19a0,
         /// Allies (`list` of `Tag`).
         sub allies: ValList<Tag> @ 0x19b8,
         /// Subjects (`std::vector<Tag>`).
         sub subjects: ValVec<Tag> @ 0x1a18,
+        companies: usize @ 0x1a78,
+        cities: i32 @ 0x1fc8,
+        home_cores: i32 @ 0x200c,
+        /// Counts used to choose the most represented religion in each tolerance class.
+        religion_counts: usize @ 0x20c0,
+        treasure: i32 @ 0x2118,
+        gold_income: i32 @ 0x211c,
         /// Estates (`std::vector` of `EstateEntry`).
         sub estates: StructVec<EstateEntry> @ 0x21b0,
+        ruling_faction: usize @ 0x21e8,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
+        /// Cached signed opinions indexed by country tag.
+        opinion_cache: usize @ 0x2380,
+        opinion_cache_end: usize @ 0x2388,
         /// Technology state (`CTechnology*`).
         technology: Option<Technology> @ 0x2440,
         /// Technology group (`CTechGroup*`).
         tech_group: Option<TechGroup> @ 0x2448,
+        /// Unit group for preferred regiments.
+        unit_group: i32 @ 0x2450,
+        tariff_rate: i32 @ 0x24d0,
         /// Golden era start date (`i32`).
         golden_era_start: i32 @ 0x2788,
         /// Months the golden era has been extended (`i32`).
         golden_era_months: i32 @ 0x278c,
+        /// Current government rank, starting at one.
+        government_rank: i32 @ 0x2860,
+        military_focus: i32 @ 0x2864,
+        /// Raise maintenance and activate forts when entering a war.
+        automatic_maintenance: u8 @ 0x2871,
+        tribute_type: u8 @ 0x28a6,
         /// Islamic school pointer (`0` for none).
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
         sub modifiers: CountryCachedData @ 0x28c0,
+        /// Cached naval strength in Q15.
+        navy_strength: i64 @ 0x9968,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
@@ -911,9 +1129,15 @@ native_object! {
 }
 
 impl Country {
+    /// Embedded AI strategy, also used to display a ruler's personality.
+    pub const STRATEGY: usize = 0x3d8;
+    pub const SHIELD_GLOW: usize = 0x288f;
+    /// Content key within the graphical culture definition.
+    pub const GRAPHICS_KEY: usize = 0x18;
+    /// Three advisor pointers, one seat per monarch power.
+    pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const HOSTILE_SIZE: usize = 16;
     pub const UNIT_KINDS: usize = UNIT_KINDS;
-    pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const ADVISOR_REAL: usize = 0x50;
     /// Three lists of active policies (administrative, diplomatic and military).
     pub const ACTIVE_POLICIES: usize = 0x140;
@@ -922,6 +1146,7 @@ impl Country {
     pub const POLICY_DEFINITION: usize = 0x10;
     pub const ACTIVE_AGENDA: usize = 0x21c8;
     pub const AGENDA_EXPIRES: usize = 8;
+    pub const STATES: usize = 0x24b0;
     pub const RIVAL_TAG: usize = 0x10;
     pub const RIVAL_NEXT: usize = 0x28;
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;

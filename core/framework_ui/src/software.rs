@@ -213,14 +213,7 @@ impl Canvas {
 /// Rasterizes `commands` (in GUI units, at `scale` pixels per GUI unit) into a
 /// `width × height` premultiplied BGRA bitmap using `font`.
 pub fn rasterize(commands: &[Command], font: &UiFont, width: u32, height: u32, scale: f32) -> Bitmap {
-    let texts: Vec<(Option<&eu4_harmony_core_base::settings::Face>, &str, f32, f32, f32)> = commands
-        .iter()
-        .filter_map(|c| match c {
-            Command::Text { x, y, text, size, face, .. } => Some((face.as_ref(), text.as_str(), *size, *x, *y)),
-            Command::Fill { .. } | Command::RoundFill { .. } | Command::RoundStroke { .. } | Command::Clip(_) => None,
-        })
-        .collect();
-    let laid_out = font.layout_frame(&texts);
+    let laid_out = font.layout_commands(commands);
     let mut canvas = Canvas::new(width, height);
     let full = ClipRect::full(width, height);
     let mut clip = Some(full);

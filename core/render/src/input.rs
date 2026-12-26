@@ -46,11 +46,32 @@ static ORIGINAL_CURSOR_AT: Function<CursorAt> = Function::new();
 /// pressed (docs/game/interface/input.md).
 const WINDOWS_CURSOR: usize = 0x1fd10c5;
 
+/// SDL's `WIN_PumpEvents` (`0x173ab00`) polls `GetKeyState(VK_LSHIFT)` every
+/// frame and synthesizes a release when the thread's Win32 message-queue key
+/// table does not show left Shift down.
+const SDL_LSHIFT_CHECK: usize = 0x173abc1;
+const SDL_LSHIFT_QUERY: usize = 0x173abc6;
+const SDL_LSHIFT_DONE: usize = 0x173abdf;
+
+eu4_harmony_core_native::mid_hook! {
+    SDL_LSHIFT_HOOK(ctx) -> Query = SDL_LSHIFT_QUERY, KeepHeld = SDL_LSHIFT_DONE => {
+        if modifiers_held().shift {
+            Exit::KeepHeld
+        } else {
+            ctx.set_ecx(0xa0);
+            Exit::Query
+        }
+    }
+}
+
 pub fn points() -> Vec<Point> {
     vec![
         Point::replace(CURSOR_AT, "48 89 5c 24 10 55 56 57 48 83 ec 40", "cursor position", cursor_at as CursorAt, &ORIGINAL_CURSOR_AT),
         // movzx eax, byte ptr [Windows' cursor]: the camera's input step.
         Point::keep(0x109e9d8, "0f b6 05 e6 26 f3 00", "whether the cursor is Windows'").uses(&[WINDOWS_CURSOR]),
+        Point::mid_hook(SDL_LSHIFT_CHECK, "b9 a0 00 00 00", "SDL left Shift release poll", &SDL_LSHIFT_HOOK),
+        Point::keep(SDL_LSHIFT_QUERY, "ff 15 a4 c2 42 00", "SDL left Shift GetKeyState call"),
+        Point::keep(SDL_LSHIFT_DONE, "80 bb e5 00 00 00 01", "SDL right Shift release poll"),
     ]
 }
 
@@ -207,7 +228,7 @@ impl GameCursor {
 
 /// The cursor in the window's client area (`ScreenToClient`), or the virtual
 /// cursor remote control holds: matches Win32 `WM_MOUSEMOVE` `lParam`
-/// coordinates for L1/L2 input pacing.
+/// coordinates for L1 input pacing.
 pub fn client_cursor_now() -> Option<ClientCursor> {
     let cursor = if VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) { state().cursor } else { None };
     cursor.or_else(window::client_cursor)
@@ -523,16 +544,16 @@ pub fn cursor(from_remote: bool) -> Result<Cursor, Error> {
 pub struct HeldModifiers {
     pub shift: bool,
     pub ctrl: bool,
+    pub alt: bool,
 }
 
-/// Whether remote control has handed the game shift and ctrl as held: for
-/// what reads the modifiers as a click comes (`ui::modifiers`), since the
+/// Modifiers remote control has handed the game for clicks and hovers. The
 /// keys given reach the window procedure without passing through the
 /// message queue whose keys `GetKeyState` follows. A modifier is pressed a
 /// frame before the click it modifies and let go a frame after it.
 pub fn modifiers_held() -> HeldModifiers {
     let s = state();
-    HeldModifiers { shift: s.held.key("shift"), ctrl: s.held.key("ctrl") }
+    HeldModifiers { shift: s.held.key("shift"), ctrl: s.held.key("ctrl"), alt: s.held.key("alt") }
 }
 
 /// Just before the main thread presents a frame `size` pixels large: hands
@@ -596,6 +617,31 @@ pub fn real(message: u32) -> bool {
     }
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     const WM_MOUSELEAVE: u32 = 0x02a3;
+    const WM_UNICHAR_MSG: u32 = 0x0109;
+    if eu4_harmony_core_base::is_hidden() {
+        return matches!(
+            message,
+            WM_MOUSEMOVE
+                | WM_MOUSELEAVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_RBUTTONDBLCLK
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_MBUTTONDBLCLK
+                | WM_MOUSEWHEEL
+                | 0x020e
+                | WM_KEYDOWN
+                | WM_KEYUP
+                | WM_SYSKEYDOWN
+                | WM_SYSKEYUP
+                | WM_CHAR
+                | WM_UNICHAR_MSG
+        );
+    }
     let mut s = state();
     if s.cursor.is_none() {
         VIRTUAL_CURSOR_ACTIVE.store(false, Ordering::Release);

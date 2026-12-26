@@ -42,7 +42,7 @@ pub use diplomacy::{
 };
 pub use gui::{
     ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
-    GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
+    GuiListEntry, GuiManager, GuiScale, GuiScene, GuiScrollbar, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
     MessageIconHolder, MouseInput, SpriteType, SubwindowEntry, TransparencyMask,
 };
 pub use province::{
@@ -248,8 +248,10 @@ pub mod map_rva {
     pub const RENDERER: usize = 0x10a8c30;
     /// The in-game idler's map mode set (`drawing::deferred` defers it from a moved capital).
     pub const REFRESH: GameFunction<4> = GameFunction::at(0x821ff0);
-    /// Minimap texture redraw (`drawing::deferred` defers it; `war_declare_batch` coalesces paused calls).
+    /// Minimap texture redraw shared by deferred drawing and war participant batches.
     pub const MINIMAP_REDRAW: usize = 0x10b6c50;
+    /// Both diplomatic minimap hooks resume at the action's epilogue.
+    pub const DIPLO_MINIMAP_NEXT: usize = 0x4eb0b5;
 }
 
 pub fn points() -> Vec<Point> {
@@ -266,6 +268,11 @@ pub fn points() -> Vec<Point> {
     all.extend(diplomacy::points());
     all.extend(console::points());
     all.extend([
+        Point::keep(
+            map_rva::DIPLO_MINIMAP_NEXT,
+            "4c 8d 5c 24 60 49 8b 5b 30 49 8b 6b 38 49 8b e3 41 5e 5f 5e c3",
+            "diplomatic action returns after the minimap request",
+        ),
         Point::keep(army_rva::FIND_ID, "44 8b 09 41 81 f9 68 12 00 00 76 5c 4c 8b 05 15", "object lookup by ID"),
         Point::keep(army_rva::MORALE, "48 89 5c 24 18 55 56 57 48 83 ec 20 48 8b 41 38 33 db 48 2b 41 30", "unit morale").uses(&[Unit::REGIMENTS]),
         Point::keep(saves_rva::WRITE_TOKEN, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9", "save writer writes a token"),
@@ -281,4 +288,18 @@ pub fn points() -> Vec<Point> {
         .uses(&[saves_rva::READER_VALUE_TYPE, saves_rva::READER_TOKENIZER, saves_rva::TOKENIZER_NEXT, saves_rva::TOKEN_TYPE]),
     ]);
     all
+}
+
+pub mod war_peace {
+    use super::GameFunction;
+    pub const WAR_HOVER: GameFunction<3> = GameFunction::at(0x14934f0);
+    pub const PEACE_HOVER: GameFunction<3> = GameFunction::at(0x130c540);
+    pub const SURRENDER_CLASS: usize = 0x1c7b210;
+    pub const DEMAND_TAB: usize = 0x660;
+    pub const TARGET: usize = 0x2c;
+    pub const ENEMY: usize = 0x48;
+    pub const OFFER: usize = 0x398;
+    pub const OPPONENTS: usize = 0x3c0;
+    pub const ALLIES: usize = 0x3d8;
+    pub const BATTLES: usize = 0x3f0;
 }

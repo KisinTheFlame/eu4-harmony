@@ -56,6 +56,8 @@ pub type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()
 /// Callbacks wired once by `app` so `session::transition` never depends on
 /// `render`, `repairs`, or `capabilities`.
 pub struct TransitionHooks {
+    pub begin_manual_save: fn(),
+    pub end_manual_save: fn(),
     pub before_transition: fn(),
     pub hold_present: fn(),
     pub release_present: fn() -> u64,
@@ -197,6 +199,14 @@ pub fn returned(number: u64) -> Returned {
 /// At a game frame, after the map manager's: runs any pending in-game load.
 pub fn game_frame(m: &Memory) -> bool {
     COURSE.game_frame(&mut InGame::new(m))
+}
+
+pub fn sim_game_frame(m: &Memory) {
+    COURSE.sim_game_frame(&mut InGame::new(m))
+}
+
+pub fn has_pending_in_game_transition() -> bool {
+    COURSE.has_pending_in_game_transition()
 }
 
 /// A daily update just finished: resets the stillness count before leaving.

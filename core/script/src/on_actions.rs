@@ -6,15 +6,14 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::functions::{PERFORM_ACTION, PERFORM_ACTION_BYTES},
+        campaign::functions::{FIND_NAMED_ENTRY as FIND_ACTION, PERFORM_ACTION, PERFORM_ACTION_BYTES},
         DiplomaticAction,
     },
-    points::{GameFunction, Point},
+    points::Point,
 };
 use eu4_harmony_core_world::{conditions, GResult};
 
 const ON_ACTION_MANAGER: usize = 0x242bd68;
-const FIND_ACTION: GameFunction<2> = GameFunction::at(0x47dcc0);
 const DECLARATION_SLOT: usize = 0x6f0;
 
 // The diplomatic effect and on_war_declared can both call add_to_war.
@@ -88,7 +87,6 @@ pub(super) fn perform(m: &Memory, key: &str, scope: &mut conditions::Scope<'_>) 
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(0x9446e4usize, "48 8b 05 7d 76 ae 01", "on action manager").uses(&[ON_ACTION_MANAGER]),
-        Point::keep(FIND_ACTION, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b", "look up an on action by name"),
         Point::keep(PERFORM_ACTION, PERFORM_ACTION_BYTES, "run an on action"),
         Point::mid_hook(0x502deausize, "48 8b 8d f0 06 00 00", "participants ready before diplomatic script", &PARTICIPANTS_READY).uses(&[DECLARATION_SLOT]),
         Point::keep(0x502df1usize, "e8 da 96 fe ff", "run the scripted diplomatic effect after initialization"),

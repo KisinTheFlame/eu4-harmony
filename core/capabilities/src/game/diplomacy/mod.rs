@@ -19,7 +19,11 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    diplomacy::{classes, functions::ACCEPTS, globals},
+    diplomacy::{
+        classes,
+        functions::{ACCEPTS, DECLARE_WAR_NEW, GATHER, MAY_CALL, SIDES_FREE, TAGS_GROW, WAR_GOAL_LIST, WAR_GOAL_LIST_DESTROY},
+        globals,
+    },
     AcceptanceFactor, DeclareWarAction, DiplomaticAction, DiplomaticCommand, GuiDialog, GuiListBox, GuiWindow, PeaceAction, SendDiplomacyWindow, StructVec,
     ValVec, WarEntry, WarGoal as NativeWarGoal, WarGoalList, WarSide, WarSides,
 };
@@ -41,22 +45,12 @@ pub use acts::Act;
 pub use panel::panel_target_and_act;
 pub use panel::{options, panel_action, scripted, What};
 
-/// The constructor of a declaration of war: (action, from, to, flag, date,
-/// war goal), the war goal copied; the flag 0 as the diplomacy panel's.
-const DECLARE_WAR_NEW: GameFunction<6> = GameFunction::at(0x500480);
-/// The war goals the game offers a country against another: (from, to,
-/// list, filter), into a [`classes::WAR_GOALS`] list; the filter an empty
-/// `std::function`.
-const WAR_GOAL_LIST: GameFunction<4> = GameFunction::at(0xd9eb40);
-/// The list's destructor, its vtable's first method: (list, flags), which
-/// destroys the war goals.
-const WAR_GOAL_LIST_DESTROY: GameFunction<2> = GameFunction::at(0x114b80);
 /// Carrying out a diplomatic action's command, its vtable's
 /// [`DiplomaticCommand::CARRY_OUT`]: (command).
 const CARRY_OUT: usize = 0x4e7c50;
 /// The command's destructor, its vtable's [`DiplomaticCommand::DESTROY`]: (command,
 /// flags), flag 1 freeing it.
-const COMMAND_DESTROY: GameFunction<2> = GameFunction::at(0x4e7470);
+use eu4_harmony_core_world::domain::foreign::diplomacy::COMMAND_DESTROY;
 const FREE: usize = 1;
 /// The keys of the descriptions the checks append after their reasons.
 const ALLIANCE_DESCRIPTION: usize = 0x1c83dc0;
@@ -75,19 +69,6 @@ const FACTORS_FREE: GameFunction<1> = GameFunction::at(0x4183f0);
 /// The most factors the game is believed to give.
 const MOST_FACTORS: usize = 1_000;
 
-/// What the declare war window gathers about a declaration of war: (action,
-/// out [`WarSides`], 1 as the window passes it).
-const GATHER: GameFunction<3> = GameFunction::at(0x503e70);
-/// Frees a `std::vector` of [`WarSide`] items: (vector).
-const SIDES_FREE: GameFunction<1> = GameFunction::at(0x124150);
-/// The declare war window's check whether the player may call the country
-/// of one of its entries ([`WarEntry`]): (entry, action, whether the
-/// country is not among those promised land, reasons), the reasons a
-/// `std::string` or null. Its call box asks it before it calls an ally.
-const MAY_CALL: GameFunction<4> = GameFunction::at(0xee03f0);
-/// A full `std::vector` of tags growing to take one more, as the call box
-/// grows the allies called: (vector, where, the tag's address).
-const TAGS_GROW: GameFunction<3> = GameFunction::at(0xdfde0);
 /// The key of the check's reason when the ally is on the other side too.
 const ALLIED_TO_ENEMY: usize = 0x1d1f5e0;
 
@@ -325,8 +306,8 @@ pub fn remove_rival(session: Session, args::RemoveRival { country }: args::Remov
 /// Whether a country may rival another, and drop it as a rival: (country,
 /// other's tag, reasons), the reasons appended to a `std::string` or null; the
 /// rivals list asks them, and so do the commands' checks.
-const CAN_RIVAL: GameFunction<3> = GameFunction::at(0x3d2760);
-const CAN_DROP_RIVAL: GameFunction<3> = GameFunction::at(0x3d2970);
+use eu4_harmony_core_world::domain::foreign::diplomacy::CAN_RIVAL;
+use eu4_harmony_core_world::domain::foreign::diplomacy::CAN_DROP_RIVAL;
 
 fn rival_command(Session { m, ctx, commands, .. }: Session, kind: &str, check: GameFunction<3>, rival: CountryTag, doing: &str) -> GResult<()> {
     let rival = countries::named(m, &ctx, rival)?;
@@ -1182,12 +1163,7 @@ pub fn points() -> Vec<Point> {
         Point::observe(CARRY_OUT, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83", "diplomatic action carried out", 1, Some(carry_out_before), None),
         method(ACTION_COMMAND, DiplomaticCommand::CARRY_OUT, CARRY_OUT, "diplomatic action command execution"),
         method(ACTION_COMMAND, DiplomaticCommand::DESTROY, COMMAND_DESTROY.rva(), "diplomatic action command destructor"),
-        Point::keep(
-            COMMAND_DESTROY,
-            "48 89 5c 24 08 57 48 83 ec 20 8b fa 48 8b d9 48 8d 05 2a a0 79 01 48 89 01 48 8b 49 50",
-            "diplomatic action command destructor",
-        )
-        .uses(&[ACTION_COMMAND, DiplomaticCommand::ACTION]),
+
         // Making the command, which every kind inherits.
         Point::keep(0x4e9930usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b 01 48 8b fa ff 90 b0 00 00 00", "diplomatic action command maker"),
         method(ALLIANCE, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "alliance command"),
@@ -1217,17 +1193,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x59b86dusize, "48 8d 15 4c f3 6e 01", "peace offer description").uses(&[PEACE_DESCRIPTION]),
         Point::keep(0x50a706usize, "48 8d 15 8b 8d 77 01", "declaration of war description").uses(&[WAR_DESCRIPTION]),
         Point::keep(0x509e9ausize, "48 8d 15 f7 95 77 01", "declaration of war panel description").uses(&[WAR_DESCRIPTION]),
-        // The constructors.
-        Point::keep(DECLARE_WAR_NEW, "48 89 5c 24 10 48 89 4c 24 08 57 48 83 ec 20 48 8b d9", "declaration of war constructor"),
-        // Calls to arms: what the declare war window gathers and its lists'
-        // destructor, the check its call box asks and the reason it gives
-        // when the ally is on the other side too, and a vector of tags
-        // growing.
-        Point::keep(GATHER, "44 88 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "countries gathered"),
-        Point::keep(SIDES_FREE, "40 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9 74 54", "countries gathered freed"),
-        Point::keep(MAY_CALL, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "ally check"),
         Point::keep(0xee0d44usize, "48 8d 15 95 e8 e3 00", "ally check allied to enemy").uses(&[ALLIED_TO_ENEMY]),
-        Point::keep(TAGS_GROW, "48 89 5c 24 18 56 57 41 56 48 83 ec 20 48 8b 41 08 48 8b da 48 8b 11", "tags grown"),
         // Calls to arms: the call's checks, command and destructor.
         method(CALL, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "call to arms command"),
         method(CALL, DiplomaticAction::ALLOWED, 0x5426d0, "call to arms check"),
@@ -1242,14 +1208,10 @@ pub fn points() -> Vec<Point> {
         method(CALL, DiplomaticAction::ACCEPTS, ACCEPTS.rva(), "call to arms acceptance"),
         Point::keep(ACCEPTS, "48 89 5c 24 08 48 89 74 24 18 57 48 83 ec 20 48 85 d2 48 8b da 48 8b f9", "diplomatic action acceptance"),
         Point::keep(FACTORS_FREE, "48 89 5c 24 10 57 48 83 ec 20 48 8b 19 48 8b f9 48 85 db 74 7f 48 89 74", "factors freed"),
-        // The war goals and their list.
-        Point::keep(WAR_GOAL_LIST, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 50", "war goals offered"),
+        // The list owns its war goals.
         method(WAR_GOALS, 0, WAR_GOAL_LIST_DESTROY.rva(), "war goal list destructor"),
-        Point::keep(WAR_GOAL_LIST_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8 bc 14 00 00", "war goal list destructor"),
     ];
     points.extend([
-        Point::keep(CAN_RIVAL, "48 89 5c 24 08 48 89 54 24 10 55 56 57 48 83 ec 70 49 8b e8", "whether a country may rival another"),
-        Point::keep(CAN_DROP_RIVAL, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41", "whether a country may drop a rival"),
         // The commands' checks ask them, with no reasons.
         Point::keep(0x2ab7b1usize, "48 8b 51 58 45 33 c0 49 8b c9 e8 a0 6f 12 00", "rival command check"),
         Point::keep(0x2ad425usize, "45 33 c0 49 8b 51 58 e8 3f 55 12 00", "rival dropped command check"),

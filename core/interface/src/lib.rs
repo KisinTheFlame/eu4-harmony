@@ -8,6 +8,7 @@ pub(crate) mod bound_element;
 mod native_gui;
 pub mod tooltips;
 mod truncated_text;
+pub use truncated_text::text_local_position;
 pub mod ui;
 pub mod window_ordering;
 pub mod windows;
@@ -18,16 +19,26 @@ use eu4_harmony_core_native::{
     layout::NativeObject,
     memory::Memory,
     objects::{
+        campaign::Tag,
         gui::{classes, functions},
         GuiButton, GuiElement, GuiWindow, MainMenu, MainMenuFirstPage,
     },
     points::Point,
 };
+use eu4_harmony_core_render::drawing::{
+    input_active,
+    interaction::{Progress, Remaining},
+    panels::with_interface_session,
+    SceneInput,
+};
+use eu4_harmony_core_world as world;
+use eu4_harmony_remote::CountryTag;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     OnceLock,
 };
 
+const BASE_BUTTON_DESTROY: usize = 0x15ae130;
 const BUTTON_DESTROY: usize = 0x10b5670;
 /// Root window deleting destructor, reached from the GUI manager's sweep.
 const WINDOW_DELETE: usize = 0x1546510;
@@ -37,12 +48,11 @@ const MENU_FRAME: usize = 0x10d2e80;
 /// (all button states keep the panel's original colors).
 pub(crate) const FIXED_BACKGROUND_SPRITE: &str = "GFX_eu4harmony_fixed_window_background";
 
-/// Callback resolving a truncated single-line `CEditBox` tooltip against a lazy
-/// reader for the native tooltip's existing main string (`None` aborts the
-/// merge when reading the native string fails).
+/// Resolves a truncated single-line `CEditBox` tooltip, reading the native
+/// tooltip's main string only when needed. A failed read cancels the merge.
 pub type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>>;
 
-/// Callbacks wired by top-level `app` so `interface` never depends on
+/// Functions supplied by `app` so `interface` never depends on
 /// `lua`, `speed`, `text`, or `framework_ui`.
 pub struct InterfaceHooks {
     pub mod_id: fn(usize) -> Option<String>,
@@ -56,6 +66,30 @@ static HOOKS: OnceLock<InterfaceHooks> = OnceLock::new();
 pub fn set_hooks(hooks: InterfaceHooks) {
     let _ = HOOKS.set(hooks);
 }
+
+/// Run input first so hit testing sees the final layout for this turn.
+pub fn interact(m: &Memory, idler: usize, modal: bool, input: &SceneInput) -> Progress {
+    let mut progress = Progress::default();
+    let available = window_ordering::interact(m, idler, modal, &mut progress);
+    // A native control setter can pump a reset before the next hit test.
+    if !input_active(idler, input) {
+        return progress;
+    }
+    if let Err(error) = tooltips::advance(m, idler, input, available, &mut progress) {
+        if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+            progress.remaining = Remaining::Empty;
+            log_once!("ui: tooltip update failed: {error}");
+        } else {
+            progress.remaining = Remaining::World;
+            log_once!("tooltip display deferred to the native input pass: {error}");
+        }
+    }
+    progress
+}
+
+/// Remember input left on a projected country page and verify its target
+/// against the current controls before native dispatch.
+pub use window_ordering::{recheck_input, reserve_input};
 
 /// Plans all host-window `.gui` splices for startup: mod interface fragments,
 /// adapted button areas, and panel button strip entry buttons.
@@ -74,7 +108,7 @@ pub(crate) fn mod_id(extension: usize) -> Option<String> {
 }
 
 pub(crate) fn in_game(m: &Memory) -> bool {
-    eu4_harmony_core_world::context(m).is_ok()
+    with_interface_session(|p| p.player().actor_country.is_some(), || world::context(m).is_ok()).unwrap_or(false)
 }
 
 pub(crate) fn modifiers_held() -> eu4_harmony_core_render::input::HeldModifiers {
@@ -95,21 +129,58 @@ pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnM
     HOOKS.get().and_then(|h| (h.edit_box_tooltip)(m, target, existing))
 }
 
-pub(crate) fn player_letters(m: &Memory) -> Option<String> {
-    eu4_harmony_core_world::context(m).ok().map(|ctx| String::from_utf8_lossy(&ctx.player.letters()).into_owned())
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShieldResolution {
+    /// The session is not ready for a lookup. Keep the request for the next frame.
+    Deferred,
+    /// The player observes with no country in view and no explicit tag was given.
+    NoActor,
+    Resolved(Tag),
 }
 
-pub(crate) fn resolve_shield_country(m: &Memory, named: Option<&str>) -> Result<Option<u64>> {
-    let Ok(ctx) = eu4_harmony_core_world::context(m) else {
-        return Ok(None);
+/// A shield needs a complete packed tag from the same session as the lookup.
+/// Only an invalid or unknown country permanently rejects the request.
+pub(crate) fn resolve_shield_country(m: &Memory, named: Option<&str>) -> Result<ShieldResolution> {
+    use ShieldResolution::{Deferred, NoActor, Resolved};
+
+    let parse = |letters: &str| match letters.as_bytes() {
+        &[a, b, c] if letters.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) => Ok(CountryTag([a, b, c])),
+        _ => Err(format!("{letters:?} is not a tag")),
     };
-    let letters = match named {
-        Some(s) => s.to_string(),
-        None => String::from_utf8_lossy(&ctx.player.letters()).into_owned(),
-    };
-    let bytes: [u8; 3] = letters.as_bytes().try_into().map_err(|_| format!("{letters:?} is not a tag"))?;
-    let tag = eu4_harmony_core_world::country_named(m, &ctx, eu4_harmony_remote::CountryTag(bytes)).map_err(|e| e.message)?;
-    Ok(Some(tag.0))
+    let parsed = named.map(parse).transpose()?;
+    with_interface_session(
+        |p| {
+            let countries = p.countries().summaries();
+            if countries.is_empty() {
+                return Ok(Deferred);
+            }
+            let missing = |name: CountryTag| eu4_harmony_remote::checks::countries::not_found(&name.to_string()).message;
+            let country = if let Some(name) = parsed {
+                countries.iter().find(|c| c.tag.letters() == name.0 && c.tag.valid()).ok_or_else(|| missing(name))?
+            } else {
+                let Some(actor) = p.player().actor_country.filter(|tag| tag.valid()) else { return Ok(NoActor) };
+                countries.iter().find(|c| c.tag == actor).ok_or_else(|| missing(CountryTag(actor.letters())))?
+            };
+            Ok(Resolved(country.tag))
+        },
+        || {
+            let country = if let Some(name) = parsed {
+                world::world_context_any(m).and_then(|ctx| world::country_named(m, &ctx, name))
+            } else {
+                world::context(m).map(|ctx| ctx.player)
+            };
+            match country {
+                Ok(tag) => Ok(Resolved(tag)),
+                Err(e) if e.status == world::Status::NoCountry => Ok(NoActor),
+                Err(e) if e.status == world::Status::NotFound => Err(e.message),
+                Err(e) => {
+                    log_once!("windows: shield lookup deferred: {}", e.message);
+                    Ok(Deferred)
+                }
+            }
+        },
+    )
+    .unwrap_or(Ok(Deferred))
 }
 
 /// Whether the main menu shows its first page ([`MainMenu::PAGE`];
@@ -137,7 +208,7 @@ pub(crate) fn multiplayer_tooltip(target: usize) -> Option<Vec<u8>> {
 }
 
 /// Finds `multi_player_button` inside page 0's `mainmenu_panel_bottom` and
-/// disables it so the game's per-frame Steam/dialog refresh (`0x10eff90`,
+/// disables it so the game's per-frame Steam and window refresh (`0x10eff90`,
 /// `0x10f0860`) cannot re-enable it.
 fn disable_multiplayer_button(m: &Memory, menu: MainMenu) -> Result<()> {
     if menu.pages(m)? == 0 {
@@ -210,13 +281,22 @@ fn menu_after(call: &mut Call) {
     on_main_menu_frame(call.arg(0), show_corner);
 }
 
+fn base_button_destroy(call: &mut Call) {
+    let button = call.arg(0);
+    native_gui::button_destroyed(button);
+    eu4_harmony_core_render::drawing::tooltip_button_destroyed(button);
+    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        eu4_harmony_core_render::drawing::panels::scripted_control_destroyed(eu4_harmony_core_render::drawing::panels::DisplayedObjectId::from_addr(button));
+    }
+}
+
 fn button_destroy(call: &mut Call) {
-    let Some(button) = GuiButton::from_addr(call.arg(0)) else {
-        return;
-    };
-    let _ = MULTIPLAYER_BUTTON.compare_exchange(button.addr(), 0, Ordering::Relaxed, Ordering::Relaxed);
-    native_gui::drop_taking_right(button);
-    ui::button_gone(call.memory(), button);
+    let button = call.arg(0);
+    let _ = MULTIPLAYER_BUTTON.compare_exchange(button, 0, Ordering::Relaxed, Ordering::Relaxed);
+    if let Some(button) = GuiButton::from_addr(button) {
+        ui::button_gone(call.memory(), button);
+    }
+    base_button_destroy(call);
 }
 
 /// Every teardown path of a root window passes here first (notice-window.md §3).
@@ -226,7 +306,7 @@ fn window_kill(call: &mut Call) {
     }
 }
 
-/// Backstop for a root freed without passing the kill hook.
+/// Backstop for a root freed without passing through `window_kill`.
 fn window_delete(call: &mut Call) {
     if let Some(window) = GuiWindow::from_addr(call.arg(0)) {
         window_teardown(call.memory(), window);
@@ -234,6 +314,9 @@ fn window_delete(call: &mut Call) {
 }
 
 fn window_teardown(m: Memory, window: GuiWindow) {
+    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        eu4_harmony_core_render::drawing::panels::scripted_window_destroyed(eu4_harmony_core_render::drawing::panels::HostWindowId::from_addr(window.addr()));
+    }
     window_ordering::retire(window);
     ui::window_gone(m, window);
     windows::killed(&m, window);
@@ -242,6 +325,7 @@ fn window_teardown(m: Memory, window: GuiWindow) {
 pub fn points() -> Vec<Point> {
     let mut all = native_gui::points();
     all.extend([
+        Point::observe(BASE_BUTTON_DESTROY, "40 53 48 83 ec 20 48 8b d9 48 8d 05 00 c2 7e 00", "base button destructor", 1, Some(base_button_destroy), None),
         Point::observe(BUTTON_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8", "button destructor", 2, Some(button_destroy), None),
         Point::observe(
             native_gui::WINDOW_KILL,
@@ -273,11 +357,213 @@ pub fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        in_game, resolve_shield_country,
+        ShieldResolution::{Deferred, NoActor, Resolved},
+        Tag,
+    };
+    use eu4_harmony_core_native::{
+        objects::{campaign::globals, Country, CountryManager, World},
+        test_image::{Image, Object},
+    };
+    use eu4_harmony_core_render::drawing::panels::{
+        test_publication_lock, world_executor, CountrySummary, GuiPassGuard, PublishedPlayerState, Revision, SessionId, Viewer,
+    };
+
+    pub(crate) const FRA: Tag = Tag(0x0100_0001_0041_5246);
+    pub(crate) const ENG: Tag = Tag(0x0100_0002_0047_4e45);
+    pub(crate) const OBSERVE: Tag = Tag(0x0107_0000_002d_2d2d);
+
+    pub(crate) fn publish(revision: u64, viewer: Viewer, countries: &[Tag]) {
+        publish_actor(revision, viewer, viewer.acting_country(), countries);
+    }
+
+    fn publish_actor(revision: u64, viewer: Viewer, actor_country: Option<Tag>, countries: &[Tag]) {
+        world_executor()
+            .publish_initial(Revision::new(revision), |b| {
+                b.set_player(PublishedPlayerState { session_sender: viewer.sender_tag(), actor_country, ..Default::default() })?;
+                let summaries = countries.iter().map(|&tag| CountrySummary {
+                    interesting_to_viewer: false,
+                    known_to_viewer: true,
+                    capital_position: None,
+                    tag,
+                    overlord: None,
+                    capital: None,
+                    owned_provinces: 0,
+                    prestige_milli: 0,
+                    treasury_milli: 0,
+                    adm_power: 0,
+                    dip_power: 0,
+                    mil_power: 0,
+                    war_taxes_raised: false,
+                });
+                b.fill_countries(summaries, countries.iter().copied())?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn shield_lookups_keep_the_pass_country_table_and_reject_a_revoked_viewer() {
+        let _guard = test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let bus = world_executor();
+        let player = Viewer::Player(FRA);
+        bus.install_world(true, SessionId::FIRST, player).unwrap();
+        publish(1, player, &[FRA, ENG]);
+        let pass = GuiPassGuard::enter(m, None);
+        publish(2, player, &[FRA]);
+        assert!(in_game(m));
+        assert_eq!(resolve_shield_country(m, None), Ok(Resolved(FRA)));
+        assert_eq!(resolve_shield_country(m, Some("ENG")), Ok(Resolved(ENG)));
+        assert_eq!(resolve_shield_country(m, Some("EN")), Err("\"EN\" is not a tag".into()));
+        drop(pass);
+        assert_eq!(resolve_shield_country(m, Some("ENG")), Err("no country ENG".into()));
+
+        let pass = GuiPassGuard::enter(m, None);
+        let observing = |country_in_view| Viewer::Observe { session_sender: OBSERVE, country_in_view };
+        let watching = observing(Some(ENG));
+        bus.switch_viewer(true, watching).unwrap();
+        publish(3, watching, &[FRA, ENG]);
+        assert!(!in_game(m));
+        assert_eq!(resolve_shield_country(m, None), Ok(Deferred));
+        drop(pass);
+        assert!(in_game(m));
+        assert_eq!(resolve_shield_country(m, None), Ok(Resolved(ENG)));
+
+        let no_country = observing(None);
+        bus.switch_viewer(true, no_country).unwrap();
+        publish(4, no_country, &[FRA, ENG]);
+        assert!(!in_game(m));
+        assert_eq!(resolve_shield_country(m, None), Ok(NoActor));
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Resolved(FRA)));
+        assert_eq!(resolve_shield_country(m, Some("CAS")), Err("no country CAS".into()));
+    }
+
+    #[test]
+    fn malformed_tags_fail_before_publication_and_empty_country_tables_defer() {
+        let _guard = test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let viewer = Viewer::Player(FRA);
+        world_executor().install_world(true, SessionId::FIRST, viewer).unwrap();
+        for invalid in ["FR", "F!A", "---", "fra"] {
+            assert_eq!(resolve_shield_country(m, Some(invalid)), Err(format!("{invalid:?} is not a tag")));
+        }
+        assert_eq!(resolve_shield_country(m, Some("D01")), Ok(Deferred));
+        publish(1, viewer, &[]);
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Deferred));
+        assert_eq!(resolve_shield_country(m, None), Ok(Deferred));
+        publish(2, viewer, &[FRA]);
+        assert_eq!(resolve_shield_country(m, None), Ok(Resolved(FRA)));
+    }
+
+    #[test]
+    fn default_shields_require_the_full_actor_tag_and_named_shields_skip_invalid_tags() {
+        let _guard = test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let viewer = Viewer::Player(FRA);
+        world_executor().install_world(true, SessionId::FIRST, viewer).unwrap();
+        let other_index = Tag(0x0100_0003_0041_5246);
+        let invalid = Tag(0x0000_0001_0041_5246);
+        publish(1, viewer, &[invalid, other_index]);
+        assert_eq!(resolve_shield_country(m, None), Err("no country FRA".into()));
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Resolved(other_index)));
+        publish(2, viewer, &[other_index, FRA]);
+        assert_eq!(resolve_shield_country(m, None), Ok(Resolved(FRA)));
+        publish_actor(3, viewer, Some(invalid), &[invalid]);
+        assert_eq!(resolve_shield_country(m, None), Ok(NoActor));
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Err("no country FRA".into()));
+    }
+
+    struct LiveSession {
+        image: Image,
+        _world: Object,
+        _manager: Object,
+    }
+
+    fn live_session(player: Tag, in_view: Option<Tag>) -> LiveSession {
+        let image = Image::new();
+        let world = Object::new(World::IN_VIEW + 8).u64(World::PLAYER, player.0).u64(World::IN_VIEW, in_view.map_or(0, |tag| tag.0));
+        let mut table = Object::new(24);
+        for tag in [Some(FRA), in_view].into_iter().flatten() {
+            table = table.points_to(tag.index() as usize * 8, Object::new(Country::TAG + 8).u64(Country::TAG, tag.0));
+        }
+        let manager = Object::new(CountryManager::COUNT + 4).points_to(CountryManager::LIST, table).i32(CountryManager::COUNT, 3);
+        image.u64(globals::WORLD, world.at() as u64).u64(globals::COUNTRY_MANAGER, manager.at() as u64);
+        LiveSession { image, _world: world, _manager: manager }
+    }
+
+    #[test]
+    fn observe_mode_uses_the_country_in_view_unless_a_shield_names_another_country() {
+        let session = live_session(OBSERVE, Some(ENG));
+        let check = |m: &super::Memory| {
+            assert!(in_game(m));
+            assert_eq!(resolve_shield_country(m, None), Ok(Resolved(ENG)));
+            assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Resolved(FRA)));
+        };
+        check(session.image.memory());
+
+        let image = Image::new();
+        let m = image.memory();
+        let _guard = test_publication_lock();
+        let viewer = Viewer::Observe { session_sender: OBSERVE, country_in_view: Some(ENG) };
+        world_executor().install_world(true, SessionId::FIRST, viewer).unwrap();
+        publish(1, viewer, &[FRA, ENG]);
+        let _pass = GuiPassGuard::enter(m, None);
+        check(m);
+    }
+
+    #[test]
+    fn main_thread_shields_wait_for_the_world_but_reject_malformed_tags() {
+        let image = Image::new();
+        image.u64(globals::WORLD, 0);
+        let m = image.memory();
+        assert_eq!(resolve_shield_country(m, None), Ok(Deferred));
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Deferred));
+        assert_eq!(resolve_shield_country(m, Some("FR")), Err("\"FR\" is not a tag".into()));
+    }
+
+    #[test]
+    fn main_thread_shields_can_name_a_country_with_none_in_view() {
+        let session = live_session(OBSERVE, None);
+        let m = session.image.memory();
+        assert_eq!(resolve_shield_country(m, None), Ok(NoActor));
+        assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Resolved(FRA)));
+        assert_eq!(resolve_shield_country(m, Some("CAS")), Err("no country CAS".into()));
+    }
+
+    #[test]
+    fn only_the_main_thread_path_reads_the_live_session() {
+        let session = live_session(FRA, None);
+        let m = session.image.memory();
+        {
+            let _guard = test_publication_lock();
+            assert!(!in_game(m));
+            assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Deferred));
+            let bus = world_executor();
+            let viewer = Viewer::Player(ENG);
+            bus.install_world(true, SessionId::FIRST, viewer).unwrap();
+            assert_eq!(resolve_shield_country(m, None), Ok(Deferred));
+            publish(1, viewer, &[FRA, ENG]);
+            assert_eq!(resolve_shield_country(m, None), Ok(Resolved(ENG)));
+            bus.reset_world(true);
+            assert_eq!(resolve_shield_country(m, Some("FRA")), Ok(Deferred));
+        }
+        assert!(in_game(m));
+        assert_eq!(resolve_shield_country(m, None), Ok(Resolved(FRA)));
+        assert_eq!(resolve_shield_country(m, Some("ENG")), Err("no country ENG".into()));
+    }
+
     #[cfg(not(miri))]
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
         all.extend(eu4_harmony_core_render::points());
+        all.extend((eu4_harmony_core_render::drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_world::points());
+        all.extend(eu4_harmony_core_native::game_heap::points());
         all.extend(eu4_harmony_core_native::game_string::points());
         all.extend(eu4_harmony_core_native::objects::points());
         all

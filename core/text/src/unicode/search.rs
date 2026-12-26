@@ -76,6 +76,47 @@ fn normalize_query(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The searchable form of a country name. Building it needs only the raw
+/// name. The edit box has already folded the query when the list refreshes.
+pub struct CountrySearchKey(Vec<u8>);
+
+impl CountrySearchKey {
+    pub fn new(name: &[u8]) -> Self {
+        Self(normalize_query(name))
+    }
+
+    pub fn matches(&self, folded_query: &[u8]) -> bool {
+        find_in_bytes(&self.0, 0, folded_query, lang::player() == Language::SimpChinese, true) >= 0
+    }
+}
+
+/// The ledger lowercases both C strings without folding accents. Keep
+/// pinyin scratch for this edit across all names in one enumeration.
+pub struct LedgerSearch {
+    query: Vec<u8>,
+    pinyin: Option<pinyin::Query>,
+}
+
+impl LedgerSearch {
+    pub fn new(mut query: Vec<u8>, simplified_chinese: bool) -> Option<Self> {
+        if let Some(end) = query.iter().position(|&b| b == 0) {
+            query.truncate(end);
+        }
+        if query.is_empty() {
+            return None;
+        }
+        query.make_ascii_lowercase();
+        let pinyin = simplified_chinese.then(|| pinyin::Query::new(&query, true));
+        Some(Self { query, pinyin })
+    }
+
+    /// The caller has already checked the name for embedded NULs.
+    pub fn matches(&mut self, mut name: Vec<u8>) -> bool {
+        name.make_ascii_lowercase();
+        byte_find(&name, 0, &self.query).is_some() || self.pinyin.as_mut().is_some_and(|query| query.match_target(&name).is_some())
+    }
+}
+
 fn byte_find(haystack: &[u8], pos: usize, needle: &[u8]) -> Option<usize> {
     if needle.len() > haystack.len() || pos > haystack.len() - needle.len() {
         return None;
@@ -248,6 +289,20 @@ mod tests {
 
     fn gt(s: &str) -> Vec<u8> {
         game_text::from_str(s)
+    }
+
+    #[test]
+    fn ledger_preserves_accents_and_reuses_pinyin_only_for_simplified_chinese() {
+        assert!(LedgerSearch::new(b"\0end".to_vec(), true).is_none());
+        let mut query = LedgerSearch::new(b"AN\0end".to_vec(), false).unwrap();
+        assert!(query.matches(gt("France")));
+        assert!(!query.matches(gt("Fránce")));
+        let bytes = gt("FA g");
+        assert!(!LedgerSearch::new(bytes.clone(), false).unwrap().matches(gt("法国")));
+        let mut query = LedgerSearch::new(bytes, true).unwrap();
+        for name in ["法国", "英格兰", "法国"] {
+            assert_eq!(query.matches(gt(name)), name == "法国");
+        }
     }
 
     fn score_one(display: &[u8], normalized: &[u8], dynamic: &[u8], query: &[u8], exact: bool) -> (Option<i32>, bool) {

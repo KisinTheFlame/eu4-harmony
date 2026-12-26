@@ -14,12 +14,32 @@ pub mod catalogue;
 pub mod fake_game;
 pub mod game;
 
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::camera::{CameraOrder, CameraSnapshot},
+    points::Point,
+};
 use std::sync::OnceLock;
 
 /// Top-level callbacks wired by `app` so `capabilities` never depends on
 /// `lua`, `framework_ui`, `dev`, or `app` safe-point orchestration.
+pub type ConsoleResult = eu4_harmony_core_world::GResult<(bool, Vec<u8>)>;
+pub type ConsoleExecution = fn(&[u8], Box<dyn FnOnce() -> ConsoleResult + Send>) -> ConsoleResult;
+
 pub struct CapabilityHooks {
+    pub console: ConsoleExecution,
+
+    pub map_refresh: fn(&mut dyn FnMut()),
+    pub in_staged_game_session: fn() -> bool,
+    #[cfg(feature = "dev")]
+    pub interface_settled: fn() -> bool,
+    pub staged_offers: fn() -> Vec<eu4_harmony_core_world::domain::dialogs::offers::StagedShownOffer>,
+    pub retire_staged_offer: fn(eu4_harmony_core_world::domain::dialogs::OfferId),
+    pub staged_camera: fn() -> Option<CameraSnapshot>,
+    pub submit_camera_order: fn(&Memory, CameraOrder) -> Result<CameraSnapshot, String>,
+    pub open_questions: fn() -> Vec<eu4_harmony_core_world::commands::QuestionId>,
+    pub unhosted: fn() -> Vec<eu4_harmony_core_world::commands::QuestionId>,
+    pub retire_question: fn(eu4_harmony_core_world::commands::QuestionId),
     pub on_safe_frame: fn(),
     pub reload_extension: fn(
         eu4_harmony_core_world::Caller,
@@ -58,6 +78,9 @@ mod tests {
         all.extend(eu4_harmony_core_session::points());
         all.extend(eu4_harmony_core_world::points());
         all.extend(eu4_harmony_core_render::points());
+        all.extend(eu4_harmony_core_interface::points());
+        #[cfg(feature = "dev")]
+        all.extend((eu4_harmony_core_render::drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_text::points());
         all.extend(eu4_harmony_core_native::physfs::points());
         all.extend(eu4_harmony_core_native::objects::points());

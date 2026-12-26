@@ -20,6 +20,16 @@ The top-bar alert banners (up to 114 built-in alert types, indices `0x00..0x71`)
   - `0xe01070(mgr, button)` handles left-clicks on `alerticon_banner`; `0xe02120(mgr, button)` handles right-clicks (session dismiss, or Shift+right-click permanent disable).
   - `0xe02260(mgr, idx)` rebuilds an alert's `delayed_text` tooltip (including `ALERT_RIGHTCLICK`) and banner icon overlays (`0xe0cfb0`, `0xe0d180`).
 
+## Banner tooltips
+
+The [tooltip provider](panel-entry-text.md#final-tooltip-content) reaches `0x81f020` → `0xb81870`. Tutorial mode (`0xb818c0`, `world+0x7483`) and the open [ledger](frame-lifecycle.md#ledger-refresh-from-commands) (`0xb81978`) take precedence. For `alert_scope` (`0xb83a21`), `0xb86b81` loads `idler+0x1400` and calls `0xdffe50` at `0xb86b88`.
+
+- `0xdffeb4` checks the hit's scope at `+0x38`. From `0xdffed5` through `0xdfff00` the game walks the 114 windows. At `0xdffeeb` it compares the hit with each window's `alerticon_banner` (slot `+0x68`).
+- At `0xdfffa3` slot `0x4b` alone runs `0xe0ab40` before the copy. A diplomatic offer instead takes a separate path at `0xdfff46` through `0x5b7c60`.
+- `0xdfffb5` selects `base+0x58` for `0xe00090`. It copies the main and delayed strings up to their first NUL (`0xe000ea` for delayed), then four flags at `+0x40` and a position at `+0x44` (`0xe00121`).
+
+[Harmony](../../../core/render/src/drawing/alerts.rs) copies ordinary visible banners with the scene when the map's tooltip switch (`+0x530`) is on. It requires a live, open window (`0x1d926b0`) and a visible button (`0x1d58218`) with the expected scope. It uses `0x154f650` to search the same name and element arrays as `0x1548720` (`0x154873d`, `0x1548761`, `0x1548785`), stopping on a miss before the error path at `0x15487a9`. Each button address identifies a hit only in that scene. Dynamic slot `0x4b`, offers, explicit positions and the two overrides above require the game state.
+
 ## Per-frame update (`0xdf5860`)
 
 `CInGameIdler::Update` (`0x8137c0`) calls `0xdf5860(mgr)` at `0x8153c9` on every in-game frame — both normal (`is_normal == 1`) and frames inside a day (`is_normal == 0`, while `[world + 0x1e10] != 0`) — unless `[idler + 0x12e0]+0xbd != 0`. Its single caller is `0x8153c9`, and no simulation, AI, RNG, save, or checksum path reads `CAlertManager`.
@@ -43,6 +53,16 @@ Because every active alert re-evaluates on every frame regardless of whether gam
 - `0xe02260`: rebuilds all active tooltips every frame, led by `alert_trade_company_investment` (`0xe0cc30`).
 - `alert_uncontested_claims` (`0x1d`): scans province history trees (`0xa07290` → `0x9fa090`).
 - `alert_national_decisions` (`0x0d`): calls `0xe075b0` → `0xe0fe50`, launching a TBB `parallel_for` over the entire decisions database (`0x488160`) and waking all worker threads every frame.
+
+## Dynamic banner destinations
+
+The left-click receiver at `0xe01070` advances each slot's cursor modulo its own target count. The targets belong to the manager that evaluated the conditions.
+
+- Slot `0x14` calls `0xe00420`. It takes the country in view when observing one, otherwise the player's country, and follows the list at country `+0x1348`. Each node stores a province number and the next link at `+0x10`. Only provinces with bit `0x40` at `+0x958` participate. The receiver centers the camera without selecting the province.
+- Slots `0x1e` and `0x38` both open page 10. The follow-up at `0xf8f1b0` builds `manage_overext_window`.
+- Slot `0x57` calls `0xe00900`. The country stores an array of pointers at `+0x23f0` and its count at `+0x23fc`. An entry qualifies when its signed value at `+0x54` is below `+0x50` and the ratio of `+0x58` to `+0x5c` in thousandths is at most the global at `0x233ef7c`. A zero denominator gives -1. The lookup at `0x14cf730` takes the reference at entry `+0x40` and returns the registered object at unit `+0x10`, or null. The click also writes a cache at entry `+0x38` and clears map views at `0x818080`. The simulation can publish unit identities without either side effect.
+- Slot `0x37` at `0xe01888` walks explorer names from manager `+0x6da0` (next at `+0x28`). For the chosen name it searches the slot's province list at `+0x5c68`. The lookup at `0x9dd840` compares the leader's name and returns the matching fleet for selection and camera centering.
+- Slots `0x4f` and `0x5d` at `0xe01aae` and `0xe01e18` index separate arrays of trade node pointers at `+0x6d78` and `+0x6d90`, each with its count twelve bytes after the data pointer. Both pass the node to `0x831790`. The receiver can assign a fleet mission in place of opening the trade panel.
 
 ## Input event queueing (`0x836f10`)
 

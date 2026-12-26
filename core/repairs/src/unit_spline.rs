@@ -31,9 +31,6 @@ const PROVINCE_LIST_END: usize = 0x60;
 
 /// Inside `0x1447cf0`: checks cached route province list length (`[rdi+0x60] - [rdi+0x58]`).
 const PROVINCE_LIST_CHECK: usize = 0x1447f11;
-/// Inside `0x1447cf0`: spline segment lookup loop (`ebx` starts at `0`, breaks if
-/// `progress < spline[0].dist` or `ebx >= [rdi+0x4c]`).
-const SEGMENT_SEARCH: usize = 0x144812e;
 /// Inside `0x1447cf0`: loads `rsi = [rdi+8]`, `r15 = 5 * ebx`, `xmm1 = spline[ebx].dist`.
 const CURRENT_SAMPLE_LOAD: usize = 0x14484d7;
 /// Inside `0x1447cf0`: `lea eax, [rbx-1]; lea rbx, [rax+rax*4]` (7 bytes).
@@ -112,11 +109,6 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(PROVINCE_LIST_CHECK, "48 8b 47 60 48 2b 47 58", "unit movement spline checks cached route province list")
             .uses(&[PROVINCE_LIST_BEGIN, PROVINCE_LIST_END]),
-        Point::keep(
-            SEGMENT_SEARCH,
-            "f3 0f 10 47 30 41 8b de 41 0f 2f 40 10 72 15 8b 57 4c 3b da 7d 0e ff c3 48 8d 0c 9b 41 0f 2f 44 88 10 73 ee",
-            "unit movement spline segment lookup loop",
-        ),
         Point::keep(CURRENT_SAMPLE_LOAD, "48 8b 77 08 8b c3 4c 8d 3c 80 f3 42 0f 10 4c be 10", "unit movement spline loads current sample distance"),
         Point::mid_hook(PREV_SAMPLE_INDEX, "8d 43 ff 48 8d 1c 80", "unit movement spline computes previous sample offset", &PREV_SAMPLE_GUARD),
         Point::keep(PREV_SAMPLE_READ, "f3 0f 10 54 9e 10 f3 0f 5c ca", "unit movement spline reads previous sample distance"),

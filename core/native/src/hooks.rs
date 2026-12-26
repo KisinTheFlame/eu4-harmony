@@ -22,6 +22,7 @@ use std::sync::Mutex;
 extern "C" {
     fn MH_Initialize() -> i32;
     fn MH_CreateHook(target: *mut u8, detour: *mut u8, original: *mut *mut u8) -> i32;
+    fn eu4h_CreateReturnHook(target: *mut u8, detour: *mut u8, original: *mut *mut u8, span: usize) -> i32;
     fn MH_RemoveHook(target: *mut u8) -> i32;
     fn MH_QueueEnableHook(target: *mut u8) -> i32;
     fn MH_ApplyQueued() -> i32;
@@ -293,7 +294,7 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn create_locked(registry: &mut Registry, target: usize, detour: usize) -> Result<usize> {
+fn create_locked(registry: &mut Registry, target: usize, detour: usize, return_span: Option<usize>) -> Result<usize> {
     if registry.targets.contains(&target) {
         return Err(format!("duplicate hook on {target:#x}"));
     }
@@ -304,9 +305,13 @@ fn create_locked(registry: &mut Registry, target: usize, detour: usize) -> Resul
         }
     }
     let mut original = std::ptr::null_mut();
-    let code = unsafe { MH_CreateHook(target as *mut u8, detour as *mut u8, &mut original) };
+    let code = match return_span {
+        Some(span) => unsafe { eu4h_CreateReturnHook(target as *mut u8, detour as *mut u8, &mut original, span) },
+        None => unsafe { MH_CreateHook(target as *mut u8, detour as *mut u8, &mut original) },
+    };
     if code != MH_OK {
-        return Err(format!("MH_CreateHook({target:#x}) failed: {code}"));
+        let api = if return_span.is_some() { "eu4h_CreateReturnHook" } else { "MH_CreateHook" };
+        return Err(format!("{api}({target:#x}) failed: {code}"));
     }
     registry.targets.push(target);
     Ok(original as usize)
@@ -315,7 +320,11 @@ fn create_locked(registry: &mut Registry, target: usize, detour: usize) -> Resul
 /// Installs `detour` on `target` and returns the trampoline to the original code.
 /// Hooks are created disabled; [`enable_all`] turns them on together.
 pub fn create(target: usize, detour: usize) -> Result<usize> {
-    create_locked(&mut registry(), target, detour)
+    create_locked(&mut registry(), target, detour, None)
+}
+
+pub(crate) fn create_after_call(target: usize, detour: usize, span: usize) -> Result<usize> {
+    create_locked(&mut registry(), target, detour, Some(span))
 }
 
 /// Observes a game function taking `argc` integer/pointer arguments, in the
@@ -338,7 +347,7 @@ pub fn observe_many(target: usize, argc: u32, memory: Memory, entries: &[Observe
     if slot.is_null() {
         return Err("cannot make an observer's stub".into());
     }
-    let original = create_locked(&mut registry, target, thunk)?;
+    let original = create_locked(&mut registry, target, thunk, None)?;
     let has_before = entries.iter().any(|e| e.before.is_some());
     let has_after = entries.iter().any(|e| e.after.is_some());
     unsafe { eu4h_observer_setup(slot, original, has_before.then_some(self::before), has_after.then_some(self::after)) };

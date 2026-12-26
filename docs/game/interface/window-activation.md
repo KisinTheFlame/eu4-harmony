@@ -29,6 +29,114 @@ The mouse loop starts at `0x14ea538`. It stops as soon as the **whole 16-bit** h
 
 The function remembers the prior object at `manager+0x140`. On a press, if that object did not receive a dispatch and remains the same, it calls its slot `+0xc0` and clears the field. Releases also call `0x14eb740` and may finish a retained object at global `0x23496b0`. These calls are before the function's return. The detailed work of arbitrary virtual handlers and the drag-related tail target `0x15e68d0` is not claimed here.
 
+### Holding a button between native passes
+
+The desktop left press in `0x1593ba0` checks state and timer, writes 1
+to the state at `+0x124` and then calls listeners. The release
+`0x1593c80` sends a click only from state 1 with a positive release
+argument. It transitions to 2 before sending. A release with no press
+can still run other release listeners. The [local button pass](../../../core/interface/src/window_ordering/interaction/buttons.rs)
+keeps the state and picture changes separate from the listener calls.
+The ordinary pressed and selected-pressed image states in `0x15ae880`
+are 2 and 6. On a handoff to the native dispatcher, the live receiver
+must still have its original binding before the press can produce a
+click.
+
+Startup at `0x205ef4` sets the byte at `0x233ff4e`. The release check
+at `0x14ea4bb` uses it to notify the object at `0x23494f8`, setting
+`+0xb9` to 1 at `0x14ea4ef`. Plain Escape sets the same byte before
+ordinary keyboard dispatch. This notification leaves the dispatcher's
+handled mask unchanged. With no object yet allocated, Harmony leaves
+the event to native initialization.
+
+The [handoff check](../../../core/interface/src/window_ordering/interaction/events/handoff.rs)
+compares the projected mouse candidates or shortcut recipient with the
+native ones after navigation, before dispatch. The same window can serve a
+different [diplomatic opinion row](diplomatic-opinions.md#rows-sort-and-interaction).
+At `0xefc6c4` the constructor installs the final row table `0x1d3a8a8`
+and list entry table `0x1d3a7e8` at `+0x38`. The list entry's window
+at `+8` links the hit to both tags. A reused row needs an unchanged
+pair. Scrolling still addresses the list itself.
+
+In ordered mode the selected country page and its slide clock belong to the GUI.
+A new scene can reuse them while the player and window identities still match.
+Native visibility changes supersede this choice. Closing the map views through
+`0x818080` would clear live unit selection, refresh map colors and remove a
+pause owner. The builder tool reset at `0x11ca980` clears its local selections
+separately. The simulation removes panel pause owners from the vector at
+`[idler+0x418]`. The separate list at `[idler+0x10e8]+0x140` holds the idler
+itself and belongs to the GUI.
+
+Before offering local navigation, Harmony
+[walks the prepared windows](../../../core/render/src/drawing/panels/scene/children.rs)
+and [binds controls](../../../core/render/src/drawing/panels/scene/bindings.rs).
+Native list rows retain their own vtables and layouts.
+The visitor at `0x154e6fa` supplies the GUI element at list root `+8`.
+A list with an unrecognized interactive row leaves navigation to the
+native manager before the page can be projected. Plain labels and
+icons without input filters or listeners need no business key.
+Native dispatch repeats the walk under exclusive ownership. A window
+address is only a lookup key.
+
+- Government culture rows install tables `0x1d419c0` and `0x1d41900`
+  at `0xf2e10b`. The row's `+0x58` points to the definition. The
+  confirmation at `0xf30084` uses its index at `+0x90`. The primary,
+  promotion and demotion buttons have distinct roles.
+- Economy sliders use `0x1d38a90` and `0x1d38de0` at `0xeb26eb`.
+  The page pointer at `+0x58` comes from `0xeb1f93`. The constructor
+  at `0xeb7cb0` keeps sliders at page offsets `+0x680` (colonies),
+  `+0x690` (missions), `+0x6c0` (corruption), `+0x6b0` (land) and
+  `+0x6a0` (navy). The setting and part identify the recipient.
+- The court row at `0xeccc50` retains the power and person read at
+  `0xece990`. Its refresh at `0xecd760` examines all three country
+  seats by advisor type and power, keeping the empty advisor from
+  `0x2458c48` if none matches. The sampler resolves the current
+  [occupant](../countries/advisors.md) before reading the ID at
+  `+0x10`. A stale pointer from a row cannot supply the ID.
+- The diplomacy relation row at `0xef66c0` and its derived rows at
+  `0xedc5d0`, `0xedc690` and `0xedc750` keep an overlapping box at
+  `+0x58`. Its final class
+  is installed at `0x163cd07`. The list at box `+0xf0` has its
+  connections at `+0x10` (`0x9a920`). The shield reuse loop at
+  `0xef6ac0` tests `+0x190`. The normal, value and progress shields
+  come from `0xef46f0`, `0xef5ab0` and `0xef7560`. All use
+  `0xef49e0` to set the country. Their listener at `0xef5740`
+  reads the target tag at `+0x50`.
+- The decision constructor at `0x1062710` supplies one listener
+  lifetime for its select button, checkbox and labels. Only the
+  select button can submit the decision.
+
+Selecting Aachen from the opinion list exposes two more interactive
+rows on the foreign country's page. The diplomatic action constructor
+at `0xef1db0` installs entry table `0x1d3b750`. The category constructor
+at `0xef3360` installs `0x1d3a918`. Both expose `button_diploaction`.
+The opinion click itself passed both identity checks. Once the new
+rows were present, the next publication left that page under native
+navigation. Opening it while the simulation is busy can therefore wait
+for native input. Cover both row types and repeat the foreign-country
+transition when extending diplomatic action support.
+
+On either a native or a projected page, an unsupported event or a
+wheel in a batch can leave both edges of a click for native dispatch.
+The reservation keeps the action published for each known receiver,
+including controls outside lists. Before dispatch, both the binding and
+the absence of a conflicting command are checked. Retiring the published
+scene cannot change this identity. An invalid click or shortcut is
+removed from the list without consuming unrelated input.
+
+At `0x830fd0` the copy of the input list serves secondary input. The
+ordinary manager call at `0x8310a2` receives the original list. The
+mouse dispatcher at `0x14ea3d0` therefore identifies the pressed node
+even when the manager later deletes it. Once dispatched, the press
+keeps its binding until release, separately for each mouse button.
+The button method at `0x15aefc0` receives the button, event and input
+source from both keyboard and mouse dispatch. It returns no value.
+Rechecking the actual recipient here also catches changes made by
+an earlier callback in the same input batch. A mismatched release
+clears state 1 and, for the right button, the latch set at `0x1592e1d`
+and tested at `0x1592e44`. Only the mismatched event is marked handled.
+Unreserved button input proceeds through the ordinary handler.
+
 ## Observe acceptance through the common element dispatcher
 
 The complete `0x1552800(gui, event, input_source)` is the common GUI slot `+0x10`. For ordinary mouse input it calls GUI slot `+0x48` and returns; only source 3 first updates animations. A table-reference search found 52 tables carrying this function. The following concrete supported classes were checked directly:
@@ -72,12 +180,22 @@ The handlers were read to their returns and their acceptance branches were ident
 
 The complete keyboard dispatcher `0x14ea150(manager, event)` was read through its return and allocation-error tail. Unlike ordinary mouse dispatch, **both its priority-object call and its normal candidate calls go directly to GUI slot `+0x48`**. Neither passes through GUI slot `+0x10` or the shared dispatcher `0x1552800`. That shared function can forward a keyboard event if explicitly called with one, but an observer there does not cover the native manager's shortcut path. A return seam at `0x14ea150` is after its temporary candidate walk and before the manager's post-listeners and next event. It forwards two arguments; the dispatcher obtains the third argument for GUI handlers from `[[0x23494e8]+8]`.
 
+### Map input after GUI dispatch
+
+At `0x816ad0`, Escape clears the map selection before closing the macrobuilder. In observe mode, `0x81700a` checks for a country in view and clears it before the [in-game menu](main-menu.md) can open.
+
+The single-object selection path at `0x11706c0` calls `0x828140` before changing the selection. An open macrobuilder receives the selectable through `0x11c76f0`. The unit view at idler offset `+0x5ba0` tests the two area windows at `+0x228` and `+0x230` in `0x1475440`. Its fleet panel at `[[view+0x28]+0x1c8]` owns the naval region picker at `+0x2b0` in map mode `0x26`. The [trade node receiver](alerts.md#dynamic-banner-destinations) tests that panel's mission mode at `+0x288` for values 1 through 3.
+
+The macrobuilder call at `0x828a69` takes the event's selectable from RDI. The picker at `0x10a46c0` returns either the province subobject at `+0x10` (kind 2) or the construction marker at `[graphical map + 0x70] + 0x1400 * province ID + 0x800` (kind 8, returned at `0x10a4b0c`). The marker constructor at `0x13214e0` installs the kind-8 table at that offset. The builder translates the marker's ID back to the province before checking control and the current page.
+
+Pages 3, 4 and 6 enter the shared availability test at `0x11c9050`. Successful choices queue a confirmation for coring (`0x1366070`, territorial wording when the state pointer is null), sending or recalling a missionary (`0x1361750`, including subjects and checking the existing sender), or changing to the selected culture (`0x13674c0`). The constructors retain live province pointers. The handler sets the event's handled byte even when a choice fails the availability test.
+
 ### Earlier opportunities and gates
 
 The order inside the dispatcher is:
 
 1. Call `0x1560b60(event)` and return immediately if it succeeds. Its complete body requires a nonzero key at `event+0` and modifiers at `+8` other than -1, then accepts either modifiers 3 with the key matching the conversion of `0x63`, or `event+4 == 0x35`. It does not write the handled mask. The conversion helper `0x1a4ae3c`, also read completely, returns its input with ASCII uppercase converted to lowercase in the default branch, or uses the locale table through `0x1a4abc4`; a -1 result falls back to `0x63`. The locale helper's complete body was read, but its runtime-library dependencies were not reconstructed. This early exclusion must not be confused with an accepted GUI shortcut.
-2. For Escape (`event+0 == 0x1b`) with modifiers zero, if `manager+0x230 != 0`, `manager+0x248 != 0`, and `manager+0x231 == 0`, clear the two bytes at `+0x230/+0x231`, set the whole handled word to `0xffff`, and return. Otherwise, if global byte `0x233ff4e` is nonzero, obtain the singleton through `0x14ef4a0` and set its `+0xb9` byte. This latter branch continues dispatch and does not itself mark the event handled. The singleton getter and constructor `0x14ee2d0` were read completely; the constructor initializes state and resolves a resource through virtual calls. The product identity of this state and the capture fields is not established here.
+2. For Escape (`event+0 == 0x1b`) with modifiers zero, if `manager+0x230 != 0`, `manager+0x248 != 0`, and `manager+0x231 == 0`, clear the two bytes at `+0x230/+0x231`, set the whole handled word to `0xffff`, and return. Otherwise, if global byte `0x233ff4e` is nonzero, obtain the [button menu](#button-menu-dismissal) through `0x14ef4a0` and set its `+0xb9` byte. This latter branch continues dispatch and does not itself mark the event handled. The constructor `0x14ee2d0` initializes state and resolves a resource through virtual calls. The product identity of the capture fields is not established here.
 3. If `manager+0x230` and `manager+0x248` are nonzero, the source is 1 and the key is nonzero, walk the sentinel list at `manager+0x240` forward, calling each entry's listener slot `+0x18` with the event. This loop does not stop on a listener's handled result. It then sets `event+0x54 = 0xffff` and returns even when the list was empty. These capture conditions have priority over ordinary GUI shortcuts; reordering scene nodes does not change them.
 4. If `manager+0x140` is nonnull and that object's shown byte `+0xc5` is nonzero, give it an opportunity through slot `+0x48`, provided the whole handled word is still zero. Afterward, any nonzero handled word returns immediately. This priority call does **not** use the normal candidate's `+0x8d`, dead-byte, manager `+0x138`, or conditional slot `+0x18` gates. Calling it a retained priority object describes the observed behavior; the pointer alone does not identify every product-level modal or focus owner.
 5. Only then collect and dispatch the ordinary shortcut candidates. An already-handled event never reaches this walk.
@@ -115,6 +233,8 @@ An ordinary window can consume keyboard input without executing a shortcut: the 
 
 The complete edit-box handler `0x1534190` refuses all input when `edit_box+0x261` is nonzero. For source 1 it requires shown state and focus byte `+0x260`, then calls the inner editor's slot `+0xa8` at `edit_box+0xc8`, implemented by `0x15366c0`. A true result causes the outer handler to OR its mask into the event. It then refreshes displayed text through `0x1534bb0`; that complete body was also read and has no direct event-mask write.
 
+The focus check at `0x1534208` has the edit box in RBX and the input node in RDI. The inner result in AL at `0x1534226` gates the mask write at `0x1534231`. The outer method returns void. After the priority call, `0x14ea262` checks the entire handled word to decide whether to continue to shortcuts. The manager resumes at `0x14e9cf5` for post filters, then checks only bit 0 at `0x14e9d3e` to decide whether to remove the node. A local delivery that leaves the word zero must preserve the node for those shortcuts, including the case where the same edit box appears again among their candidates.
+
 The complete inner key handler recognizes navigation/editing keys and copy/paste/cut combinations; unmatched keys are offered to listeners through slot `+0x48`, and their boolean results are accumulated. Plain Return is a recognized branch which can insert a newline and/or notify listeners and returns handled; Escape has no built-in branch here and can be accepted by those fallback listeners. Editing-operation internals remain covered by [text-input.md](text-input.md), not reimplemented by ordering. The focus setter `0x1535250`, read completely, sets `+0x260` and stores `edit_box+0x1d0` in `manager+0x210`; it does not itself assign `manager+0x140`. Its listener effects do not establish that all focused editors have priority independently of scene order.
 
 ### Naming an accepted ordinary window for diagnosis
@@ -151,12 +271,30 @@ An extra mid-batch refresh must therefore specify what happens when no hit remai
 
 The direct-caller search found one caller of the ordinary mouse dispatcher (`0x14e9c94`) and one of the manager update (`0x10b4f09`). The latter is in `0x10b4f00`, a small wrapper that calls the update and then clears `manager+0x518`; it is GUI manager vtable `0x1d58108` slot `+0xd0`. The complete in-game input function `0x830fd0` calls this slot at `0x8310a2` through `idler+0x58`, after earlier modal input opportunities and before map and camera input. Its one direct caller is `0x815028` in map-manager frame `0x8137c0`. The application frame `0x14c25a0` calls the current idler's frame slot `+0x20` at `0x14c2815`. This matches [architecture.md](../program/architecture.md)'s application and idler frame structure.
 
-The source's `drawing.rs` observes the application frame before and after it. `MainSide::frame_begins` acquires the existing presentation lock and retains it through a nested frame that did not acquire it separately. Daily update releases that lock, and returning from the day reacquires it; a nested application frame in a day also takes it. No second ordering-specific lock is justified by this chain. Native event callbacks are indirect and may enter other work, so the caller scan does not prove absence of reentrant input; local candidate-walk depth must still be tracked, and actual lock ownership checked at a mutation point.
+The [frame scheduler](../../../core/render/src/drawing/schedule.rs) holds the presentation lock during a scheduled main-thread interface pass. This excludes simulation calls that touch the same presentation objects. Native event callbacks are indirect and may enter other work, so the caller scan does not prove absence of reentrant input. Local candidate-walk depth still matters at a mutation point.
 
-There is a material mode distinction: `speed::installed` omits all `drawing::points` when the drawing-thread speed-up is left to the game, including the application-frame observer. In that mode `drawing::main_holds()` can correctly be false while the main thread alone owns all GUI work. A universal `main_holds()` requirement would incorrectly disable ordering in the native drawing mode. Conversely, main-thread identity alone is insufficient while the drawing thread runs. The drawing module's existing state must express whether there is no concurrent drawing thread or the current main-thread call holds its presentation lock; this is a condition to verify, not a reason to introduce another mutex.
+[Window ordering](../../../core/interface/src/window_ordering/mod.rs) checks `drawing::main_owns_presentation()`. The caller must be on the OS main thread. It also needs the presentation lock when concurrent simulation is active. A universal lock requirement would incorrectly disable ordering when the game handles drawing itself.
 
-The native mouse loop's return provides the local traversal exclusion. The framework must additionally exclude the drawing thread, guard reentrant input, preserve the existing modal/focus decisions, and establish the prepared-list rebuilding and invalidation contract. A process mutex or an after-observer alone does not prove those conditions.
+The native mouse loop's return provides local traversal exclusion. Reentrant input, modal and focus decisions and prepared-list rebuilding still require separate checks. The [device commands](rendering-architecture.md#device-commands-in-harmony) consumed by the drawing thread contain no window nodes.
 
+
+## Button menu dismissal
+
+The map manager's tooltip for `ButtonMenuButton` gets the menu at
+`0xb81fc1` and reads the matching button's text with `0x14ef280`.
+That lookup walks the entries at menu `+0x88` and continues into the
+child menu at `+0xd0`. The menu is shared through `0x23494f8`.
+
+The dismissal request is a byte at menu `+0xb9`. The standalone helper
+`0x14eb6f0` makes the same request as the mouse release path when
+`0x233ff4e` is set. The frame at `0x14c5810` checks that flag, gets the
+menu at `0x14c5b0d` and calls `0x14eea00` at `0x14c5b18`, before updating
+the GUI manager. A pending request propagates to the child at
+`0x14eea30`. The word store at `0x14eea37` sets the closing byte at
+`+0xb8` and clears the request. The same update recurses into the child.
+It changes the fade fraction at `+0xbc`, positions each button with
+`0x14ee400` and its method `+0x288`, applies the fraction through
+`+0xf0` and hides the buttons through `+0x90` at zero.
 
 ## Other recorded addresses
 

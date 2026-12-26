@@ -6,6 +6,7 @@
 //! `memory-account`, `test-switches`, `call-trace` and `write-watch` act only
 //! when configured or requested (`core/dev.toml.example` shows every option).
 use eu4_harmony_core_base::Result;
+use eu4_harmony_remote::input::{Button, Direction, Keys};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[cfg(feature = "dev")]
@@ -26,6 +27,7 @@ pub struct Options {
     pub write_watch: WriteWatch,
     pub test_games: TestGames,
     pub crossings: Crossings,
+    pub thread_boundary: ThreadBoundary,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -81,6 +83,74 @@ pub struct HeapCensus {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TestGames {}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CameraStop {
+    pub x: u32,
+    pub y: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub glide: bool,
+    #[serde(default)]
+    pub input: bool,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuiStop {
+    pub input: Option<GuiInput>,
+    pub frames: u32,
+    pub ms: u32,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum GuiInput {
+    Click {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    #[serde(rename = "mouse_down")]
+    MouseDown {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    #[serde(rename = "mouse_up")]
+    MouseUp {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Scroll {
+        x: u32,
+        y: u32,
+        direction: Direction,
+        amount: u32,
+    },
+    Key(Keys),
+}
+
+#[cfg(feature = "dev")]
+impl GuiInput {
+    pub fn action(&self) -> eu4_harmony_core_render::input::Action {
+        use eu4_harmony_core_render::input::Action;
+        match *self {
+            Self::Click { x, y, button } => Action::Click { at: (x, y), button: button.unwrap_or(Button::Left), count: 1, modifiers: vec![] },
+            Self::MouseDown { x, y, button } => Action::MouseDown { at: (x, y), button: button.unwrap_or(Button::Left) },
+            Self::MouseUp { x, y, button } => Action::MouseUp { at: (x, y), button: button.unwrap_or(Button::Left) },
+            Self::Move { x, y } => Action::Move { at: (x, y), modifiers: vec![] },
+            Self::Scroll { x, y, direction, amount } => Action::Scroll { at: (x, y), direction, amount, modifiers: vec![] },
+            Self::Key(ref keys) => Action::Keys { keys: keys.0.clone(), repeat: 1 },
+        }
+    }
+}
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -144,6 +214,14 @@ pub struct TestSwitches {
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
     /// (`core/dev/src/fixed_rng.rs`).
     pub fixed_rng_seed: Option<u32>,
+    /// Let files in the test game's user folder pause either queue independently.
+    pub queue_hold: bool,
+    /// Camera positions to visit on one publication in an isolated test game.
+    pub camera_tour: Vec<CameraStop>,
+    /// Unscaled screen input and minimum waits before each isolated L1 screenshot.
+    pub gui_tour: Vec<GuiStop>,
+    /// Hold the GUI route on an autosave, then the camera on the next command batch.
+    pub gui_during_save: bool,
 }
 
 /// The test switch `agents-order`.
@@ -186,7 +264,7 @@ pub struct WriteWatch {
     /// (`write_watch::drawing`): what the game's code reads in the drawing
     /// thread's first `drawing-frames` frames, every other thread held but
     /// `let-run`'s, then who writes it in the next `drawing-days` days, the
-    /// main thread without the presentation lock first.
+    /// simulation thread first.
     pub drawing: bool,
     pub drawing_frames: usize,
     pub drawing_days: usize,
@@ -216,6 +294,12 @@ impl Default for WriteWatch {
     }
 }
 
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ThreadBoundary {
+    pub enabled: bool,
+}
+
 /// Where the day goes into the interface's or the graphics' code.
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -224,13 +308,10 @@ pub struct Crossings {
     pub enabled: bool,
     /// How many game days pass between two reports in the framework log.
     pub report_every: usize,
-    /// Logs deduplicated call stacks whenever the concurrent simulation thread
-    /// reaches a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`)
-    /// without already holding the presentation lock.
+    /// Logs deduplicated call stacks when a renderer scene starts off the main thread.
     pub log_renderer_fallbacks: bool,
     /// Simulates a third-party `Present` overlay (`BeginScene..EndScene`) on
-    /// prepared frames and verifies the presentation lock stays held through
-    /// `Present`.
+    /// prepared frames and verifies that the drawing or main thread calls `Present`.
     pub simulate_present_overlay: bool,
 }
 
@@ -250,6 +331,39 @@ impl Options {
     /// Refuses `dev.toml` tool combinations that are mutually exclusive on
     /// their own, independent of speed-up group resolution.
     fn validate(&self) -> Result<()> {
+        if self.thread_boundary.enabled && self.crossings.enabled {
+            return Err("[thread-boundary] requires concurrent simulation and cannot run with [crossings] enabled = true".into());
+        }
+        if self.thread_boundary.enabled && self.write_watch.active() {
+            return Err("[thread-boundary] and [write-watch] cannot both be enabled".into());
+        }
+        if self.test_switches.queue_hold && self.crossings.enabled {
+            return Err("queue-hold requires concurrent simulation".into());
+        }
+        let stops = &self.test_switches.camera_tour;
+        if stops.len() > 32
+            || stops.iter().enumerate().any(|(i, p)| {
+                i == 0 && (p.glide || p.input) || p.glide && p.input || !p.input && (p.x >= 5632 || p.y >= 2048 || !(50..=3000).contains(&p.height))
+            })
+        {
+            return Err("camera-tour takes at most 32 stops on the standard map, starting with a fixed camera position".into());
+        }
+        if !stops.is_empty() && self.crossings.enabled {
+            return Err("camera-tour requires concurrent simulation".into());
+        }
+        let gui = &self.test_switches.gui_tour;
+        if !gui.is_empty() && self.crossings.enabled {
+            return Err("gui-tour requires concurrent simulation".into());
+        }
+        if self.test_switches.gui_during_save != (!gui.is_empty() && !stops.is_empty()) {
+            return Err("use gui-during-save exactly when combining gui-tour and camera-tour".into());
+        }
+        if gui.len() > 32 || gui.iter().map(|s| u64::from(s.ms)).sum::<u64>() >= 30_000 {
+            return Err("gui-tour takes at most 32 stops and must finish within 30 seconds".into());
+        }
+        if gui.iter().any(|step| matches!(step.input, Some(GuiInput::Scroll { amount, .. }) if !(1..=100).contains(&amount))) {
+            return Err("gui-tour scroll takes 1 to 100 notches".into());
+        }
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
         }
@@ -265,6 +379,12 @@ impl Options {
         if !drawing_left_to_game {
             return Ok(());
         }
+        if self.thread_boundary.enabled {
+            return Err("[thread-boundary] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
+        }
+        if self.test_switches.queue_hold {
+            return Err("queue-hold requires the drawing-thread speed-up".into());
+        }
         if self.crossings.enabled {
             return Err("[crossings] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
@@ -273,6 +393,12 @@ impl Options {
         }
         if self.write_watch.drawing {
             return Err("[write-watch] drawing = true requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
+        }
+        if !self.test_switches.camera_tour.is_empty() {
+            return Err("camera-tour requires the drawing-thread speed-up".into());
+        }
+        if !self.test_switches.gui_tour.is_empty() {
+            return Err("gui-tour requires the drawing-thread speed-up".into());
         }
         Ok(())
     }
@@ -309,8 +435,15 @@ impl Options {
             false => "command log: off".to_string(),
         });
         let switches = &self.test_switches;
+        if !switches.camera_tour.is_empty() {
+            lines.push(format!("camera tour: {} stops on one publication", switches.camera_tour.len()));
+        }
+        if !switches.gui_tour.is_empty() {
+            let phase = if switches.gui_during_save { " during an autosave before the camera tour" } else { "" };
+            lines.push(format!("gui tour: {} stops on one publication{phase}", switches.gui_tour.len()));
+        }
         lines.push(format!(
-            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
+            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}, queue-hold {}",
             on(switches.fail_startup),
             on(switches.test_notice),
             on(switches.crash),
@@ -323,7 +456,8 @@ impl Options {
             switches.post.len(),
             on(switches.grow_pages),
             on(switches.grow_pages_on_menu),
-            switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string())
+            switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string()),
+            on(switches.queue_hold)
         ));
         lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks, self.crossings.simulate_present_overlay) {
             (true, _, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
@@ -332,6 +466,7 @@ impl Options {
             (false, false, true) => "crossings: simulating Present overlay".to_string(),
             (false, false, false) => "crossings: off".to_string(),
         });
+        lines.push(format!("thread boundary: {}", on(self.thread_boundary.enabled)));
         let watch = &self.write_watch;
         lines.push(match watch.function.is_empty() {
             true if watch.drawing => format!(
@@ -416,6 +551,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn queue_hold_requires_concurrent_simulation_and_drawing() {
+        let settings = "[test-switches]\nqueue-hold = true";
+        let opts = Options::parse(settings).unwrap();
+        assert!(opts.test_switches.queue_hold);
+        assert!(opts.validate_drawing_speed_up(false).is_ok());
+        assert_eq!(opts.validate_drawing_speed_up(true).unwrap_err(), "queue-hold requires the drawing-thread speed-up");
+        assert_eq!(Options::parse(&format!("{settings}\n[crossings]\nenabled = true")).unwrap_err(), "queue-hold requires concurrent simulation");
+        #[cfg(feature = "dev")]
+        assert!(opts.described().iter().any(|line| line.starts_with("test switches:") && line.contains("queue-hold on")));
+    }
+
+    #[test]
+    fn camera_tour_requires_a_fixed_origin_and_concurrent_simulation() {
+        let parse = |stops: &str| Options::parse(&format!("[test-switches]\ncamera-tour = [{stops}]"));
+        let start = "{x=2842,y=1494,height=120}";
+        let glide = "{x=2,y=1400,height=100,glide=true}";
+        let opts = parse(&format!("{start},{glide}")).unwrap();
+        assert_eq!(opts.test_switches.camera_tour.len(), 2);
+        assert!(opts.validate_drawing_speed_up(true).is_err());
+        assert!(parse(glide).is_err());
+        assert!(parse(&[start; 33].join(",")).is_err());
+        assert!(parse("{x=5632,y=300,height=100}").is_err());
+    }
+
+    #[test]
+    fn a_save_and_the_following_batch_need_two_explicit_routes() {
+        let parse = |routes| Options::parse(&format!("[test-switches]\ngui-during-save=true\n{routes}"));
+        assert!(parse("gui-tour=[{}]").is_err());
+        assert!(parse("camera-tour=[{x=1,y=1,height=200}]").is_err());
+        assert!(parse("gui-tour=[{}]\ncamera-tour=[{x=1,y=1,height=200}]").is_ok());
+    }
+
+    #[test]
+    fn gui_tour_uses_remote_keys_and_rejects_conflicting_and_unbounded_scripts() {
+        let parse = |steps: &str| Options::parse(&format!("[test-switches]\ngui-tour = [{steps}]"));
+        let opts = parse(r#"{frames=2}, {input={click={x=51,y=53}}}, {input={key="ctrl+s"}}, {input={move={x=7,y=8}},ms=650}, {input={scroll={x=7,y=8,direction="down",amount=2}}}"#).unwrap();
+        assert_eq!(opts.test_switches.gui_tour.len(), 5);
+        assert_eq!(opts.test_switches.gui_tour[2].input, Some(GuiInput::Key(Keys::parse("ctrl+s").unwrap())));
+        assert!(opts.validate_drawing_speed_up(true).is_err());
+        assert!(parse(r#"{input={key="not_a_key"}}"#).is_err());
+        assert!(parse(r#"{input={scroll={x=7,y=8,direction="down",amount=0}}}"#).is_err());
+        assert!(parse("{ms=20000},{ms=10000}").is_err());
+        assert!(parse(&["{}"; 33].join(",")).is_err());
+        assert!(Options::parse("[test-switches]\ngui-tour=[{}]\ncamera-tour=[{x=1,y=1,height=200}]").is_err());
+        assert!(Options::parse("[test-switches]\ngui-tour=[{}]\n[crossings]\nenabled=true").is_err());
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn gui_tour_delivers_the_remote_click_plan_with_no_implicit_gesture_for_a_baseline() {
+        use eu4_harmony_core_render::input::plan::{frames, Held, Step};
+        let opts = Options::parse("[test-switches]\ngui-tour=[{frames=2}, {input={click={x=51,y=53}}, ms=450}]").unwrap();
+        let stops = opts.test_switches.gui_tour;
+        assert!(stops[0].input.is_none());
+        let action = stops[1].input.as_ref().unwrap().action();
+        assert_eq!(
+            frames(&action, &Held::default()),
+            [vec![Step::Move(51, 53)], vec![Step::Button(Button::Left, true)], vec![Step::Button(Button::Left, false)]]
+        );
+        let split = Options::parse("[test-switches]\ngui-tour=[{input={mouse_down={x=51,y=53}}},{input={mouse_up={x=51,y=53}}}]").unwrap();
+        for (stop, down) in split.test_switches.gui_tour.iter().zip([true, false]) {
+            let action = stop.input.as_ref().unwrap().action();
+            assert_eq!(frames(&action, &Held::default()), [vec![Step::Move(51, 53)], vec![Step::Button(Button::Left, down)]]);
+        }
+    }
+
+    #[test]
     fn a_section_left_out_takes_its_defaults() {
         let options = Options::parse("[command-log]\nenabled = true\ntypes = [\"buildunit\"]\n").unwrap();
         assert!(options.command_log.enabled);
@@ -443,6 +645,10 @@ mod tests {
         assert!(options.command_log.enabled);
         assert_eq!(options.command_log.types, ["buildunit"]);
         assert!(options.crossings.enabled);
+        let boundary = Options::parse("[thread-boundary]\nenabled = true").unwrap();
+        assert!(boundary.thread_boundary.enabled);
+        #[cfg(feature = "dev")]
+        assert!(boundary.described().iter().any(|s| s == "thread boundary: on"));
         assert_eq!(options.crossings.report_every, 15);
         assert!(options.test_switches.fail_startup && options.test_switches.test_notice && options.test_switches.grow_pages_on_menu);
         let concurrent = Options::parse("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n").unwrap();
@@ -467,6 +673,18 @@ mod tests {
                 drawing_days: 5,
             }
         );
+    }
+
+    #[test]
+    fn thread_boundary_requires_concurrent_drawing_without_write_watch() {
+        let settings = "[thread-boundary]\nenabled = true\n";
+        let options = Options::parse(settings).unwrap();
+        assert!(options.validate_drawing_speed_up(false).is_ok());
+        assert!(options.validate_drawing_speed_up(true).is_err());
+        for conflict in ["[crossings]\nenabled = true", "[write-watch]\ndrawing = true", "[write-watch]\nfunction = \"0x74ff30\""] {
+            assert!(Options::parse(&format!("{settings}{conflict}")).is_err());
+        }
+        assert!(Options::parse(&format!("{settings}[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true")).is_ok());
     }
 
     #[test]
@@ -509,6 +727,9 @@ mod tests {
 
     #[test]
     fn the_example_is_read() {
-        Options::parse(include_str!("../../dev.toml.example")).unwrap();
+        let options = Options::parse(include_str!("../../dev.toml.example")).unwrap();
+        assert!(!options.thread_boundary.enabled);
+        #[cfg(feature = "dev")]
+        assert!(options.described().iter().any(|s| s == "thread boundary: off"));
     }
 }

@@ -35,6 +35,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
+use eu4_harmony_core_native::objects::camera::functions::{MIN_GROUND_HEIGHT, VIEW_RAY};
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
 use eu4_harmony_core_native::objects::{Camera, GuiScale, Map};
 use eu4_harmony_core_native::points::{Function, Point};
@@ -57,17 +58,11 @@ const CAMERA_GLIDE: usize = 0x109f6d0;
 const FOCUS_AT_CURSOR_RVA: usize = 0x109d540;
 /// Clamps both the current and goal camera positions onto the map (`rcx` camera).
 const CLAMP_ON_MAP_RVA: usize = 0x109d0e0;
-/// Lowest allowed camera height at a position (`rcx` camera, `rdx` `&[f32; 3]`,
-/// `r8` map) -> `f32`.
-const MIN_GROUND_HEIGHT_RVA: usize = 0x109cd00;
 /// Copies the `0x218`-byte camera view struct (`rcx` dst, `rdx` src).
 const COPY_VIEW_RVA: usize = 0x109d330;
 /// Rebuilds the view, projection and inverse matrices of a camera view struct
 /// (`rcx` view).
 const UPDATE_VIEW_RVA: usize = 0x1581930;
-/// Builds a world-space ray from NDC (`rcx` view at `camera + 0x30`, `rdx`
-/// `&[f32; 3]` ndc, `r8` `&mut [f32; 3]` out dir, `r9` `&mut [f32; 3]` out origin).
-const SCREEN_RAY_RVA: usize = 0x1581ff0;
 
 /// Camera fields on `CEU4Settings` (`[SETTINGS]`).
 const SETTINGS_ZOOM_SPEED: usize = 0xd0;
@@ -87,7 +82,7 @@ const CAMERA_VIEW_SIZE: usize = 0x218;
 const VIEW_POSITION: usize = 0x180;
 const VIEW_LOOK_AT: usize = 0x18c;
 const VIEW_UP: usize = 0x198;
-const CAMERA_MOVING: usize = 0x6f4;
+const CAMERA_MOVING: usize = eu4_harmony_core_native::objects::Camera::MOVING;
 const CAMERA_SPEED_MULT: usize = 0x774;
 
 /// SDL 2.0.4's signed 16-bit vertical wheel delta accumulator (`0x173ac20`).
@@ -170,19 +165,15 @@ type WheelZoom = unsafe extern "C" fn(usize, f32, *const [i32; 2]);
 type CameraGlide = unsafe extern "C" fn(usize, f32);
 type FocusAtCursor = unsafe extern "C" fn(usize, *const [f32; 3], *const [f32; 2], f32, u8);
 type ClampOnMap = unsafe extern "C" fn(usize);
-type MinGroundHeight = unsafe extern "C" fn(usize, *const [f32; 3], usize) -> f32;
 type CopyView = unsafe extern "C" fn(usize, usize) -> usize;
 type UpdateView = unsafe extern "C" fn(usize);
-type ScreenRay = unsafe extern "C" fn(usize, *const [f32; 3], *mut [f32; 3], *mut [f32; 3]);
 
 static ORIGINAL_WHEEL_ZOOM: Function<WheelZoom> = Function::new();
 static ORIGINAL_GLIDE: Function<CameraGlide> = Function::new();
 static FOCUS_AT_CURSOR: Function<FocusAtCursor> = Function::new();
 static CLAMP_ON_MAP: Function<ClampOnMap> = Function::new();
-static MIN_GROUND_HEIGHT: Function<MinGroundHeight> = Function::new();
 static COPY_VIEW: Function<CopyView> = Function::new();
 static UPDATE_VIEW: Function<UpdateView> = Function::new();
-static SCREEN_RAY: Function<ScreenRay> = Function::new();
 
 pub fn points() -> Vec<Point> {
     vec![
@@ -192,11 +183,9 @@ pub fn points() -> Vec<Point> {
         Point::replace(CAMERA_GLIDE, "48 8b c4 48 89 70 10 48 89 78 18 4c 89 60 20", "camera glide", glide as CameraGlide, &ORIGINAL_GLIDE),
         Point::keep(FOCUS_AT_CURSOR_RVA, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "camera focus at screen cursor").recorded(FOCUS_AT_CURSOR.slot()),
         Point::keep(CLAMP_ON_MAP_RVA, "48 89 5c 24 08 57 48 83 ec 20 48 8b 1d e7 2d 2a 01", "clamp camera on map").recorded(CLAMP_ON_MAP.slot()),
-        Point::keep(MIN_GROUND_HEIGHT_RVA, "48 83 ec 28 f3 0f 10 42 08 4d 8b c8", "minimum camera height above ground").recorded(MIN_GROUND_HEIGHT.slot()),
         Point::keep(COPY_VIEW_RVA, "0f 10 02 0f 11 01 0f 10 4a 10 0f 11 49 10", "copy camera view").recorded(COPY_VIEW.slot()),
         Point::keep(UPDATE_VIEW_RVA, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c 89 6c 24 20", "rebuild camera view matrices")
             .recorded(UPDATE_VIEW.slot()),
-        Point::keep(SCREEN_RAY_RVA, "48 89 5c 24 08 57 48 83 ec 60 48 8d 99 80 01 00 00", "camera view ray from screen point").recorded(SCREEN_RAY.slot()),
         // Field and global checks inside the camera functions and SDL's WndProc.
         Point::keep(0x109ee1a, "48 8b 05 c7 cf 38 01 f3 0f 59 88 d0 00 00 00", "settings zoom_speed").uses(&[SETTINGS, SETTINGS_ZOOM_SPEED]),
         Point::keep(0x109eead, "f3 0f 10 80 7c 02 00 00", "settings camera_tilt").uses(&[SETTINGS_CAMERA_TILT]),
@@ -420,15 +409,15 @@ fn clamp_goal_frustum(m: &Memory, camera: Camera, map: Map) -> bool {
     write_vec3(m, view_ptr + VIEW_UP, [0.0, 1.0, 0.0]);
     unsafe { UPDATE_VIEW.get()(view_ptr) };
 
-    let edge_z = |ndc: [f32; 3]| -> f32 {
+    let edge_z = |ndc: [f32; 3]| -> Option<f32> {
         let mut dir = [0.0f32; 3];
         let mut origin = [0.0f32; 3];
-        unsafe { SCREEN_RAY.get()(view_ptr, &ndc, &mut dir, &mut origin) };
+        VIEW_RAY.call(m, [view_ptr, ndc.as_ptr() as usize, dir.as_mut_ptr() as usize, origin.as_mut_ptr() as usize]).ok()?;
         let t = if dir[1].abs() >= 1e-4 { (origin[1] / dir[1]).abs() } else { 4000.0 };
-        dir[2] * t + origin[2]
+        Some(dir[2] * t + origin[2])
     };
-    let z_top = edge_z([0.0, 1.0, 0.0]);
-    let z_bot = edge_z([0.0, -1.0, 0.0]);
+    let Some(z_top) = edge_z([0.0, 1.0, 0.0]) else { return false };
+    let Some(z_bot) = edge_z([0.0, -1.0, 0.0]) else { return false };
     let dz = north_south_clamp_dz(z_top, z_bot, goal_pos[1], min_h as f32, max_h as f32, map_h as f32);
     if dz.abs() <= 1e-3 {
         return false;
@@ -488,7 +477,7 @@ fn raycast_cursor(m: &Memory, camera: Camera, cursor: [i32; 2]) -> Option<[f32; 
     let ndc = [(2.0 * cursor[0] as f32) / width as f32 - 1.0, 1.0 - (2.0 * cursor[1] as f32) / height as f32, 0.0];
     let mut dir = [0.0f32; 3];
     let mut origin = [0.0f32; 3];
-    unsafe { SCREEN_RAY.get()(camera.main_view_addr(), &ndc, &mut dir, &mut origin) };
+    VIEW_RAY.call(m, [camera.main_view_addr(), ndc.as_ptr() as usize, dir.as_mut_ptr() as usize, origin.as_mut_ptr() as usize]).ok()?;
     ray_plane_hit(origin, dir, MAP_PLANE_Y)
 }
 

@@ -29,9 +29,7 @@
 //!   `0x15d1950` on `0x14dc390` exit preserves vanilla's exact barrier before
 //!   `0x208620` databases begin.
 //! - **Primary instantiation trigger (`0x153e260`, `CPdxMesh::CPdxMesh`)**:
-//!   its sole caller is `CPdxMeshType::CreateInstance` (`0x158bf50`, which is
-//!   guarded in `render::drawing::crossings::CROSSINGS_AT` so the simulation
-//!   thread always acquires the presentation lock before entering `0x153e260`).
+//!   its sole caller is `CPdxMeshType::CreateInstance` (`0x158bf50`).
 //!   Covers every `CPdxEntity` (`0x14fa340` and `pdx_entity.cpp` callers) and
 //!   every direct mesh creation (`0x688fb0`, `0x10afa70`, `0x1321880`,
 //!   `0x1326fd0`, `0x132b650`, `0x14486ea`).
@@ -47,14 +45,7 @@
 //!   from the pending registry (waiting if another thread is mid-load) before
 //!   `CPdxMeshType::Reload` reloads it directly or `~CPdxMeshType` destroys it.
 //!
-//! Thread safety and lock ordering: `render::drawing::crossings` observes
-//! `0x158bf50` (`CPdxMeshType::CreateInstance`) upfront in `CROSSINGS_AT`,
-//! seeds `*TEXTURE_MANAGER_LOCK`, `*SHADER_CACHE_LOCK`, and `*PHYSFS_LOCK` in
-//! `LOCK_ORDER`, and wraps the 73 non-null D3D9 backend table slots (including
-//! VB/IB creation `[0x1fd11a8]`/`[0x1fd1178]`) for `SIM_THREAD`. As a result,
-//! whenever the simulation thread creates a mesh instance it already holds the
-//! presentation lock before entering `0x153e260` / `ensure_loaded`. Inside
-//! `DeferredRegistry`, `0x1589060` runs outside `entries` (so `entries` and
+//! Inside `DeferredRegistry`, `0x1589060` runs outside `entries` (so `entries` and
 //! `load_lock` are never held simultaneously) and is serialized by `load_lock`
 //! across distinct meshes so PhysFS and D3D9 backend calls inside `0x1589060`
 //! never overlap across threads; a per-entry `Loading` state + `Condvar`
@@ -93,8 +84,7 @@ const MESH_TYPE_LOAD: usize = 0x1589060;
 /// Joins the background mesh-texture scan task (`DAT_0x2368290`).
 const JOIN_TEX_SCAN_TASK: usize = 0x15d1950;
 /// `CPdxMesh::CPdxMesh(CPdxMesh* this, CPdxMeshType* mesh_type)`: sole caller
-/// is `CPdxMeshType::CreateInstance` (`0x158bf50`, which is observed in
-/// `render::drawing::crossings::CROSSINGS_AT`).
+/// is `CPdxMeshType::CreateInstance` (`0x158bf50`).
 const CPDX_MESH_CTOR: usize = 0x153e260;
 /// `CPdxMeshType::Reload(CPdxMeshType*)` (console `reload_mesh` / `reload_all_meshes`).
 const MESH_TYPE_RELOAD: usize = 0x1588b40;
@@ -391,7 +381,7 @@ mid_hook! {
 
 replace_hook! {
     /// Ensures `CPdxMeshType` (`rdx`) is loaded before `CPdxMesh::CPdxMesh` (`0x153e260`).
-    /// Its sole caller `0x158bf50` is guarded in `render::drawing::crossings::CROSSINGS_AT`.
+    /// Its sole caller is `0x158bf50`.
     CREATE_INSTANCE_HOOK(ctx) => {
         ensure_loaded(ctx.rdx);
         Replace::Original

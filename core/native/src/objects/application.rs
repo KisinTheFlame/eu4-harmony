@@ -2,7 +2,7 @@
 //! switches between the main menu and a game by its idler switch
 //! (docs/game/interface/main-menu.md, docs/game/interface/window-construction.md).
 //! Every idler keeps it at [`idler::APPLICATION`].
-use super::GraphicalMap;
+use super::{GameSession, GraphicalMap};
 use crate::{memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
@@ -45,9 +45,21 @@ pub mod idler {
     pub const APPLICATION: usize = 0x330;
 }
 
+/// `CApplication::Init` allocates a contiguous buffer shared by the
+/// minimap, texture loading and save files. Keep its bound checked even
+/// when the optional lazy scratch allocation is disabled.
+pub const SCRATCH_ALLOC: usize = 0x14c02e3;
+pub const SCRATCH_BYTES: usize = 0x8c0_0000;
+/// The minimap loads the shared scratch pointer here, unless it provides its own.
+pub const MINIMAP_ACQUIRE: usize = 0x10b6fa6;
+pub const MINIMAP_AFTER_ACQUIRE: usize = 0x10b6fb4;
+
 native_object! {
     /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
     pub struct Application {
+        /// The current idler can also be the main menu. The frame pacing
+        /// dependency point at 0x14c2600 checks this offset on both paths.
+        current_idler: usize @ 0x40,
         /// Nonzero when an idler switch is pending on the next frame.
         switch_pending: bool @ 0x48,
         /// First extra argument passed to the main menu constructor at startup.
@@ -56,6 +68,8 @@ native_object! {
         main_menu_arg_b: usize @ 0x358,
         /// The graphical map (`GraphicalMap*`).
         map: Option<GraphicalMap> @ 0x360,
+        /// The singleton Clausewitz session (`CSession*`).
+        session: Option<GameSession> @ 0x370,
         /// Startup task that populates [`Self::CONTINUE_INFO`].
         continue_task: usize @ 0x5d0,
         /// Continue-game metadata copied by `0x210a80`.
@@ -76,6 +90,8 @@ impl Application {
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(SCRATCH_ALLOC, "b9 00 00 c0 08 e8 23 30 57 00", "application scratch allocation size").uses(&[SCRATCH_BYTES]),
+        Point::keep(MINIMAP_AFTER_ACQUIRE, "4c 89 7c 24 70 49 81 c4 20 02 00 00", "minimap redraw saves the scratch pointer before preparing its mask"),
         // The idler switch.
         Point::keep(0x14c2542usize, "c6 41 48 01", "idler switch pending").uses(&[Application::SWITCH_PENDING]),
         // Startup making the main menu.

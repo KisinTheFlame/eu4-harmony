@@ -2,23 +2,37 @@
 
 Window lifetime and scene traversal, accepted input, text, fonts, the camera and rendering state.
 
+For mods, see [which names create windows](interface/gui-loading.md#which-names-create-windows),
+[how country mechanics select templates](countries/mechanic-windows.md),
+[how content scripts drive native controls](scripts/content-windows.md)
+and [how `custom_gui` binds scripted controls](scripts/scripted-gui.md).
+
 - [The map camera](interface/camera.md)
 - [Top-bar alerts (`CAlertManager`)](interface/alerts.md)
+- [Canal rendering](interface/canal-rendering.md)
+- [Diplomatic opinions](interface/diplomatic-opinions.md)
 - [Map preparation and drawing boundaries](interface/drawing-boundaries.md)
 - [Windows of the framework's own, the game's big panels and the panel button strip: a static study](interface/extension-windows.md)
 - [Font page textures](interface/font-textures.md)
 - [In-game frames and their state access](interface/frame-lifecycle.md)
+- [World data read by the GUI](interface/gui-world-reads.md)
+- [Government culture lists](interface/government-cultures.md)
 - [The GUI's drawing](interface/gui-drawing.md)
 - [GUI definitions and window factories](interface/gui-loading.md)
 - [Input: where the game reads the mouse and keyboard](interface/input.md)
 - [Interface bindings: the army panel, buttons, clicks, text and tooltips](interface/interface-bindings.md)
 - [The main menu](interface/main-menu.md)
+- [Map labels](interface/map-labels.md)
 - [What the map's drawing reads, and who writes it (read 2026-11-11)](interface/map-drawing-reads.md)
 - [The map names' shader](interface/map-name-shader.md)
+- [Trees and strait crossings](interface/map-vegetation.md)
 - [Native message buttons: display and drawing](interface/message-button-drawing.md)
 - [What the game's message pop-up does with its Go to button and its shields: a static study](interface/message-pop-up-actions.md)
+- [Minimap redraw](interface/minimap.md)
+- [Army and fleet movement arrows](interface/movement-arrows.md)
 - [Panel-entry text and shared tooltip presentation](interface/panel-entry-text.md)
 - [Presentation](interface/rendering-architecture.md)
+- [Scene mesh submission](interface/scene-mesh-submission.md)
 - [Reading the frame back](interface/screenshots.md)
 - [Search and filter boxes](interface/search.md)
 - [Formatting helpers and stream release boundaries](interface/stream-formatting.md)

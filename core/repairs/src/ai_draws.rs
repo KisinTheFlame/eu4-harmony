@@ -28,8 +28,7 @@ use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-/// The generator's step, `(generator) -> u32`, the next tempered number.
-const STEP: usize = 0x14c71b0;
+use eu4_harmony_core_native::objects::campaign::functions::STEP_RNG as STEP;
 /// The AI's phase of the day, on the main thread: it runs the stage.
 const AI_PHASE: usize = 0x75b4b0;
 /// An AI country's task, `(AI)`: the country's tag at `+0x20` of its AI.
@@ -44,8 +43,8 @@ const SEEDED: usize = 0x23581c0;
 type Step = unsafe extern "C" fn(usize) -> u32;
 static ORIGINAL_STEP: Function<Step> = Function::new();
 
-/// Where the pointer to the world is, once the first stage has begun.
-static WORLD_AT: AtomicUsize = AtomicUsize::new(0);
+/// Where the world's generator is, while this world's AI stages run.
+static WORLD_GENERATOR_AT: AtomicUsize = AtomicUsize::new(0);
 /// Streams are given for the stage under way, from this number.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STAGE_SEED: AtomicU32 = AtomicU32::new(0);
@@ -143,13 +142,10 @@ fn drawn_apart() -> Option<u32> {
 
 #[called_by_game]
 unsafe extern "C" fn step(generator: usize) -> u32 {
-    let world_at = WORLD_AT.load(Ordering::Relaxed);
-    if world_at != 0 && !GAME_DRAWS.load(Ordering::Relaxed) {
-        let world = unsafe { *(world_at as *const usize) };
-        if world != 0 && generator == world + WORLD_GENERATOR {
-            if let Some(n) = drawn_apart() {
-                return n;
-            }
+    let world_generator = WORLD_GENERATOR_AT.load(Ordering::Relaxed);
+    if world_generator != 0 && generator == world_generator && !GAME_DRAWS.load(Ordering::Relaxed) {
+        if let Some(n) = drawn_apart() {
+            return n;
         }
     }
     unsafe { ORIGINAL_STEP.get()(generator) }
@@ -176,12 +172,14 @@ fn phase_begins(call: &mut Call) {
         }
     };
     if game_draws || world == 0 {
+        WORLD_GENERATOR_AT.store(0, Ordering::Relaxed);
         ACTIVE.store(false, Ordering::Release);
         return;
     }
-    let seed = unsafe { ORIGINAL_STEP.get()(world + WORLD_GENERATOR) };
+    let world_generator = world + WORLD_GENERATOR;
+    let seed = unsafe { ORIGINAL_STEP.get()(world_generator) };
     STAGE_SEED.store(seed, Ordering::Relaxed);
-    WORLD_AT.store(world_at, Ordering::Relaxed);
+    WORLD_GENERATOR_AT.store(world_generator, Ordering::Relaxed);
     ACTIVE.store(true, Ordering::Release);
 }
 
@@ -232,8 +230,15 @@ fn counted() -> String {
     )
 }
 
+fn world_clearing(_: &eu4_harmony_core_native::memory::Memory) {
+    WORLD_GENERATOR_AT.store(0, Ordering::Relaxed);
+    ACTIVE.store(false, Ordering::Release);
+}
+
 /// What it drew since the last world reset; the counts start again.
 fn since_reset() -> String {
+    WORLD_GENERATOR_AT.store(0, Ordering::Relaxed);
+    ACTIVE.store(false, Ordering::Release);
     let said = counted();
     for count in [&STAGES, &TASKS, &STREAM_DRAWS, &OWN_DRAWS] {
         count.store(0, Ordering::Relaxed);
@@ -249,7 +254,7 @@ fn game_shares_ai_draws() -> bool {
 }
 
 /// The repair as the world reset sees it ([`super::REPAIRS`]).
-pub(super) const REPAIR: super::Repair = super::Repair { points, since_reset: Some(since_reset), ..super::Repair::NONE };
+pub(super) const REPAIR: super::Repair = super::Repair { points, since_reset: Some(since_reset), world_clearing: Some(world_clearing), ..super::Repair::NONE };
 
 pub(super) fn points() -> Vec<Point> {
     vec![

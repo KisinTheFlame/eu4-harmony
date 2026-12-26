@@ -49,6 +49,7 @@ use eu4_harmony_core_session as session;
 use eu4_harmony_core_speed as speed;
 use eu4_harmony_core_text as text;
 use eu4_harmony_core_tweaks as tweaks;
+use eu4_harmony_core_world as world;
 use std::sync::{atomic::Ordering, OnceLock};
 use windows_sys::Win32::System::{
     LibraryLoader::GetModuleHandleW,
@@ -64,6 +65,16 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
+    world::set_world_thread_check(render::drawing::can_access_world_here);
+    remote::set_wake_hook(|| {
+        render::drawing::wake_main_loop();
+        render::drawing::wake_sim_for_safe_point();
+    });
+    remote::set_route_wake(|sim| if sim { render::drawing::wake_sim_for_safe_point() } else { render::drawing::wake_main_loop() });
+    world::player::set_after_in_view_change(render::drawing::on_country_in_view_changed);
+    world::commands::set_before_untracked_post(render::drawing::ready_for_untracked_session_post);
+    world::commands::set_perform_action_interceptor(render::drawing::intercept_perform_action);
+    world::commands::set_defer_untracked_local_post(render::drawing::defer_untracked_local_post);
     capabilities::game::diplomacy::on_diplomacy(eu4_harmony_core_script::diplomacy);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
@@ -94,11 +105,30 @@ fn wire_all() {
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
-            poll_save_data: session::saves::poll_live,
+            map_markers_before: interface::window_ordering::begin_map_markers,
+            map_markers_after: interface::window_ordering::end_map_markers,
+            poll_display_outside: safe_point::poll_display_outside,
+            needs_main_safe_point: safe_point::needs_main_safe_point,
+            needs_sim_safe_point: safe_point::needs_sim_safe_point,
+            sim_safe_point: safe_point::sim_game_frame,
+            reconcile_extensions: |m| {
+                interface::windows::frame();
+                interface::ui::poll_clicks(m);
+                interface::ui::has_clicks() || interface::windows::has_pending_frame_work()
+            },
+            after_participants: speed::after_participants,
+            prepare_autosave: session::saves::prepare_autosave,
             prepare_scene: interface::window_ordering::prepare_scene,
             prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
             hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
             hit_list_any_owner_at: interface::window_ordering::hit_list_any_owner_at,
+            interact: |m, idler, alerts| interface::interact(m, idler, framework_ui::modal(), alerts),
+            reserve_input: interface::reserve_input,
+            close_extension_panels: interface::windows::close_extension_panels,
+            refresh_army_panel: interface::ui::refresh_army_panel,
+            set_selected_army_id: interface::ui::set_selected_army_id,
+            recheck_input: interface::recheck_input,
+            missing_color_is_silent: repairs::missing_color_is_silent,
         },
         input: render::InputHooks { is_modal: framework_ui::modal, on_event: framework_ui::handle_input, on_wheel: tweaks::camera_zoom::before_sdl_wheel },
         early_sync: proxy::sync_once,
@@ -126,6 +156,7 @@ fn wire_all() {
         before_main_menu: || base::guarded("font pages", text::unicode::drain_pending_own_pages),
     });
     text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
+    text::unicode::set_request_map_names_rebuild(render::drawing::request_map_names_rebuild);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
@@ -142,7 +173,20 @@ fn wire_all() {
         edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
+        #[cfg(feature = "dev")]
+        interface_settled: render::drawing::interface_settled,
         on_safe_frame: safe_point::game_frame,
+        console: |word, run| render::drawing::with_console_execution(render::drawing::console_command_needs_main_thread(word), run)?,
+
+        map_refresh: render::drawing::with_sim_map_refresh,
+        in_staged_game_session: render::drawing::in_staged_game_session,
+        staged_offers: render::drawing::staged_offers,
+        retire_staged_offer: render::drawing::retire_staged_offer,
+        staged_camera: render::drawing::staged_camera,
+        submit_camera_order: render::drawing::submit_camera_order,
+        open_questions: render::drawing::open_questions,
+        unhosted: render::drawing::unhosted_questions,
+        retire_question: render::drawing::retire_question,
         reload_extension: |caller, args| {
             let r = lua::reload(caller, args)?;
             Ok(eu4_harmony_remote::extensions::Reloaded { session: r.session, lost: r.lost })
@@ -160,18 +204,31 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
-                speed::on_world_reset();
+                native::probes::thread_boundary_disarm_main();
+                interface::windows::world_reset();
+                if !base::is_sim_thread() {
+                    render::drawing::quiesce_for_transition();
+                    let _ = world::on_world_reset();
+                    speed::on_world_reset();
+                }
                 capabilities::game::session_forgotten();
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
             }
-            Happening::Began(_) => {
+            Happening::Began(session) => {
                 eu4_harmony_core_script::session_began(session::sessions::last_load_read());
+                render::drawing::note_session_began(session);
                 render::input::session_began();
+                render::drawing::wake_sim_for_safe_point();
             }
             Happening::Ended(session, end) => {
+                native::probes::thread_boundary_disarm_main();
                 if matches!(end, session::sessions::End::Return | session::sessions::End::NewGame) {
                     eu4_harmony_core_script::reset();
+                }
+                if !base::is_sim_thread() {
+                    render::drawing::quiesce_for_transition();
+                    let _ = world::on_world_reset();
                 }
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
@@ -183,7 +240,10 @@ fn wire_all() {
             }
             Happening::CampaignChanges => {
                 eu4_harmony_core_script::transition(true);
+                interface::windows::world_reset();
                 render::drawing::quiesce_for_transition();
+                capabilities::game::clear_lookup_caches();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
@@ -191,9 +251,11 @@ fn wire_all() {
             }
             Happening::WorldReset(world_ptr) => {
                 eu4_harmony_core_script::transition(session::sessions::loading());
-                capabilities::game::clear_lookup_caches();
+                interface::windows::world_reset();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
+                capabilities::game::clear_lookup_caches();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -204,6 +266,9 @@ fn wire_all() {
             }
             Happening::ResetWithHistory => {
                 eu4_harmony_core_script::reset();
+                render::drawing::quiesce_for_transition();
+                capabilities::game::clear_lookup_caches();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();
@@ -211,6 +276,8 @@ fn wire_all() {
             }
             Happening::Restarting => {
                 render::drawing::quiesce_for_transition();
+                capabilities::game::clear_lookup_caches();
+                let _ = world::on_world_reset();
                 speed::wait_background_save();
                 remote::restarting();
             }
@@ -229,7 +296,13 @@ fn wire_all() {
         base::log::close();
     });
     session::saves::set_hooks(session::saves::SaveHooks {
-        collect_save_data: lua::collect_save_data,
+        collect_save_data: || {
+            if render::drawing::sim_parked_in_main_handoff() {
+                render::drawing::run_on_sim_during_main_handoff(lua::collect_save_data)
+            } else {
+                lua::collect_save_data()
+            }
+        },
         join_parallel_save: speed::join_parallel_save,
         wait_background_save: speed::wait_background_save,
     });
@@ -241,13 +314,14 @@ fn wire_all() {
         on_end: |call| {
             session::transition::day_ran();
             if !call.faulted() {
-                capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim, render::drawing::has_deferred_events);
+                capabilities::game::time::day_passed(&call.memory(), render::drawing::has_deferred_events);
             }
-            render::drawing::day_ends();
         },
     });
     session::transition::set_hooks(session::transition::TransitionHooks {
         before_transition: render::drawing::quiesce_for_transition,
+        begin_manual_save: render::drawing::begin_manual_save,
+        end_manual_save: render::drawing::end_manual_save,
         hold_present: render::present::hold,
         release_present: render::present::let_go,
         around_in_process_reset: repairs::around_in_process_reset,

@@ -4,7 +4,11 @@
 //! [`eu4_harmony_core_session::transition`].
 use super::{fail, game, Caller, GResult, NativeWorld, Status};
 use eu4_harmony_core_native::points::Point;
-use eu4_harmony_core_session::{saves::file as save_file, sessions::{self, At}, transition};
+use eu4_harmony_core_session::{
+    saves::file as save_file,
+    sessions::{self, At},
+    transition,
+};
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -46,14 +50,20 @@ pub type ExpectedProbe = Box<dyn FnMut() -> GResult<Expected> + Send>;
 
 /// Where the game is.
 pub fn place(_: Caller) -> GResult<Place> {
-    Ok(transition::place(game()?))
+    if !eu4_harmony_core_base::current_thread_role().is_sequential_world() {
+        return fail(Status::WrongContext, "expected a sequential thread");
+    }
+    let Some(m) = eu4_harmony_core_native::memory() else { return fail(Status::Unavailable, "game unavailable") };
+    Ok(transition::place(m))
 }
 
 static SAVE_GAMES: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
 
 /// The save games folder, in the user directory.
 fn save_games() -> GResult<PathBuf> {
-    let dir = SAVE_GAMES.get_or_init(|| Ok(eu4_harmony_folders::UserFolder::new(eu4_harmony_core_base::paths::user_dir(&eu4_harmony_core_base::paths::game_dir()?)?).save_games()));
+    let dir = SAVE_GAMES.get_or_init(|| {
+        Ok(eu4_harmony_folders::UserFolder::new(eu4_harmony_core_base::paths::user_dir(&eu4_harmony_core_base::paths::game_dir()?)?).save_games())
+    });
     dir.clone().map_err(|e| format!("the user directory: {e}").into())
 }
 

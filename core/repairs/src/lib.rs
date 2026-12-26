@@ -53,6 +53,7 @@ mod waiting;
 mod war_overview;
 
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
+pub use font_color_log::missing_color_is_silent;
 pub use session_interface::around_in_process_reset;
 
 use eu4_harmony_core_native::{

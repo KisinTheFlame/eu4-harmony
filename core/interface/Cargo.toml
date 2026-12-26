@@ -10,6 +10,7 @@ description = "Native game .gui interface integration: host-window binding, exte
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-native = { path = "../native" }
 eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-core-text = { path = "../text" }
 eu4-harmony-core-world = { path = "../world" }
 eu4-harmony-lua = { path = "../../lua" }
 eu4-harmony-remote = { path = "../../remote" }
@@ -20,6 +21,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+eu4-harmony-core-render = { path = "../render", features = ["testing"] }
 serde_json = { workspace = true }
 
 [lints]

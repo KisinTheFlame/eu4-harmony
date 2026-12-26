@@ -174,7 +174,7 @@ pub enum Action {
     /// bytes did and continues at one of `resume`. When `site` is `Some`,
     /// installation stores the resolved jump address there directly instead of
     /// registering the stub in the fixed-size `eu4h_jump_stubs` lookup table.
-    Jump { stub: usize, resume: &'static [Resume], site: Option<&'static AtomicUsize> },
+    Jump { stub: usize, resume: &'static [Resume], site: Option<&'static AtomicUsize>, after_call: bool },
     /// Overwrites the point's bytes with these, of the same length.
     Write(&'static str),
     /// Sends a method's calls to `with`, written in its place in the
@@ -232,13 +232,21 @@ impl Point {
     }
 
     pub fn jump(place: impl Into<Place>, bytes: &'static str, what: &'static str, stub: usize, resume: &'static [Resume]) -> Self {
-        Self::new(place, bytes, what, Action::Jump { stub, resume, site: None })
+        Self::new(place, bytes, what, Action::Jump { stub, resume, site: None, after_call: false })
     }
 
     /// Jumps from inside a function to a declarative [`crate::mid_hook::MidHook`],
     /// recording the resolved jump site directly into its [`crate::mid_hook::MidHookMeta`].
     pub fn mid_hook(place: impl Into<Place>, bytes: &'static str, what: &'static str, hook: &'static crate::mid_hook::MidHook) -> Self {
-        Self::new(place, bytes, what, Action::Jump { stub: hook.stub_addr(), resume: hook.resume(), site: Some(&hook.meta().jump_site) })
+        Self::new(place, bytes, what, Action::Jump { stub: hook.stub_addr(), resume: hook.resume(), site: Some(&hook.meta().jump_site), after_call: false })
+    }
+
+    /// At a call's return PC, Windows x64 treats a jump outside the function
+    /// as an epilog. Keep a NOP at that PC for both native stack walks and the
+    /// hook's synthetic machine frame. Check and replay the shortest sequence
+    /// of whole instructions covering the NOP and five-byte jump together.
+    pub fn mid_hook_after_call(rva: usize, bytes: &'static str, what: &'static str, hook: &'static crate::mid_hook::MidHook) -> Self {
+        Self::new(rva, bytes, what, Action::Jump { stub: hook.stub_addr(), resume: hook.resume(), site: Some(&hook.meta().jump_site), after_call: true })
     }
 
     pub fn write(place: impl Into<Place>, bytes: &'static str, what: &'static str, replacement: &'static str) -> Self {
@@ -446,8 +454,9 @@ pub fn malformed(point: &Point) -> Vec<String> {
         }
     }
     if let Action::Jump { .. } | Action::Observe { .. } | Action::Replace { .. } = point.action {
-        if expected.len() < HOOK_LEN {
-            problems.push(format!("{}: fewer than {HOOK_LEN} bytes to hook", describe(point)));
+        let required = HOOK_LEN + usize::from(matches!(point.action, Action::Jump { after_call: true, .. }));
+        if expected.len() < required {
+            problems.push(format!("{}: fewer than {required} bytes to hook", describe(point)));
         }
     }
     if let (Place::In(..), Action::Jump { .. }) = (point.place, &point.action) {
@@ -774,15 +783,16 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
                 });
                 functions.push(InstalledFunction { entry: at, label: format!("in replaced: {}", point.what) });
             }
-            Action::Jump { stub, resume, site } => {
-                made(hooks::create(at, *stub).map(|_| ()))?;
+            Action::Jump { stub, resume, site, after_call } => {
+                let len = point.bytes.split_whitespace().count();
+                let created = if *after_call { hooks::create_after_call(at, *stub, len) } else { hooks::create(at, *stub) };
+                made(created.map(|_| ()))?;
                 if let Some(slot) = site {
                     undo.record_slot(slot, at);
                 }
                 for r in *resume {
                     undo.record_slot(r.address, m.base + r.rva);
                 }
-                let len = point.bytes.split_whitespace().count();
                 let stub_len = if site.is_some() { MID_HOOK_STUB_LEN } else { JUMP_STUB_LEN };
                 let place = format_place_rva(m, at);
                 ranges.push(InstalledRange { start: at, end: at + len, label: format!("jump: {}", point.what), is_jump_stub: false });
@@ -908,6 +918,21 @@ pub fn install(m: Memory, points: &[Point]) -> Result<Installed> {
             Err(e)
         }
     }
+}
+
+/// Exercises installation and rollback on an offline image without publishing
+/// process-wide crash attribution or leaving the game's slots populated.
+#[cfg(feature = "testing")]
+pub fn with_test_hooks<T>(m: Memory, points: &[Point], test: impl FnOnce() -> T) -> T {
+    let addresses = check(m, points, &Lookup { export: &game_export, module: &game_module }).unwrap();
+    let mut undo = Undo::default();
+    let installed = apply(m, points, &addresses, &mut undo);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        installed.unwrap();
+        test()
+    }));
+    undo.run(m);
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Skips a Rust comment (`//`, nested `/* ... */`), string literal (`"..."`,
@@ -1354,6 +1379,75 @@ mod tests {
         let stub = ADD_TWO_HUNDRED.stub_addr();
         assert!(annotate(stub + 4, None).is_some_and(|l| l.contains("jump stub")));
         assert!(annotate(stub + 0x40, Some(stub + 0x30)).is_none());
+    }
+
+    #[test]
+    fn return_hook_trampoline_relocates_the_branch_starting_at_byte_six() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // cmp qword ptr [rcx+8],0; je zero; mov eax,1; ret; zero: xor eax,eax; ret
+        let m = code("48 83 79 08 00 74 06 b8 01 00 00 00 c3 33 c0 c3", PAGE_EXECUTE_READWRITE);
+        let trampoline = Memory { base: hooks::create_after_call(m.base, m.base + 13, 7).unwrap() };
+        hooks::enable(&[m.base]).unwrap();
+        let zero = [0usize, 0];
+        let one = [0usize, 1];
+        assert_eq!(call(m, one.as_ptr() as usize), 0);
+        assert_eq!(call(trampoline, one.as_ptr() as usize), 1);
+        assert_eq!(call(trampoline, zero.as_ptr() as usize), 0);
+        hooks::remove(m.base);
+        assert_eq!(call(m, one.as_ptr() as usize), 1);
+    }
+
+    mid_hook! {
+        AFTER_CALL(ctx) -> Done = 16 => {
+            ctx.rax += 200;
+            Exit::Done
+        }
+    }
+
+    #[test]
+    fn return_hook_keeps_the_caller_and_termination_handler_and_rolls_back() {
+        use eu4_harmony_core_base::stack::Context;
+        use windows_sys::Win32::System::Diagnostics::Debug::{RtlVirtualUnwind, IMAGE_RUNTIME_FUNCTION_ENTRY, UNW_FLAG_UHANDLER};
+
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // sub rsp,28h; call identity; mov eax,3; je next; next: add rsp,28h; ret; identity: mov rax,rcx; ret
+        // The sixth byte belongs to a branch. Relocating just the mov would jump back into the patch.
+        let original = "48 83 ec 28 e8 0c 00 00 00 b8 03 00 00 00 74 00 48 83 c4 28 c3 48 89 c8 c3";
+        let m = code(original, PAGE_EXECUTE_READWRITE);
+        assert_eq!(call(m, 10), 3);
+        let point = |bytes| Point::mid_hook_after_call(9, bytes, "return from identity", &AFTER_CALL);
+        assert!(install(m, &[point("b8 03 00 00 00")]).unwrap_err().contains("fewer than 6"));
+        assert!(install(m, &[point("b8 03 00 00 00 74")]).unwrap_err().contains("eu4h_CreateReturnHook"));
+        let points = [point("b8 03 00 00 00 74 00")];
+        let addresses = [m.base + 9];
+        let mut undo = Undo::default();
+        apply(m, &points, &addresses, &mut undo).unwrap();
+        assert_eq!(call(m, 10), 210);
+        let site = AFTER_CALL.meta().jump_site.load(Ordering::Acquire);
+        assert_eq!(site, m.base + 9);
+        assert_eq!(m.bytes(site, 2).unwrap(), [0x90, 0xe9]);
+
+        // UWOP_ALLOC_SMALL 0x28 with a termination handler at offset 21.
+        m.write_code(m.base + 32, &hex("11 04 01 00 04 42 00 00 15 00 00 00").unwrap()).unwrap();
+        let mut function = IMAGE_RUNTIME_FUNCTION_ENTRY { BeginAddress: 0, EndAddress: 21, ..Default::default() };
+        function.Anonymous.UnwindInfoAddress = 32;
+        let stack = [0u64, 0, 0, 0, 0, 0x1234];
+        let mut context = Context::zeroed();
+        context.0.Rip = site as u64;
+        context.0.Rsp = stack.as_ptr() as u64;
+        let mut data = std::ptr::null_mut();
+        let mut frame = 0;
+        let handler = unsafe {
+            RtlVirtualUnwind(UNW_FLAG_UHANDLER, m.base as u64, context.0.Rip, &function, &mut context.0, &mut data, &mut frame, std::ptr::null_mut())
+        };
+        assert_eq!(handler.unwrap() as usize, m.base + 21);
+        assert_eq!(context.0.Rip, 0x1234);
+        assert_eq!(context.0.Rsp, stack.as_ptr() as u64 + 0x30);
+        undo.run(m);
+        assert_eq!(AFTER_CALL.meta().jump_site.load(Ordering::Acquire), 0);
+        assert_eq!(AFTER_CALL.resume()[0].address.load(Ordering::Acquire), 0);
+        assert_eq!(m.bytes(m.base, 25).unwrap(), hex(original).unwrap());
+        assert_eq!(call(m, 10), 3);
     }
 
     replace_hook! {

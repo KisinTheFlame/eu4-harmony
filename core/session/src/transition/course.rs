@@ -490,6 +490,26 @@ impl Course {
         self.with(|s| s.asked(|a| matches!(a, Action::LoadInGame(_))))
     }
 
+    pub fn has_pending_in_game_transition(&self) -> bool {
+        let in_game = crate::sessions::going_on();
+        self.with(|s| {
+            s.return_held || s.return_asked.is_some() || s.asked(|a| matches!(a, Action::LoadInGame(_)) || (in_game && matches!(a, Action::Start(_))))
+        })
+    }
+
+    pub fn sim_game_frame(&self, game: &mut impl Game) {
+        let still = game.still();
+        self.with(|s| {
+            let day_ran = std::mem::take(&mut s.day_ran);
+            s.still = if still && !day_ran { s.still.saturating_add(1) } else { 0 };
+            if let Some(Attempt { stage, .. }) = &mut s.launch {
+                if let Stage::Taken { loads, .. } = *stage {
+                    *stage = Stage::InGame { loads };
+                }
+            }
+        });
+    }
+
     /// Whether a game is being started from the main menu: remote control
     /// asked for one that has not run yet, a save is being read, or the
     /// game's own state says so (see [`Steps`]), whoever started it. A main
@@ -1128,6 +1148,23 @@ mod tests {
             game.reads = Reads { loads: 3, reading: false, last_read: false };
             let unread = if matches!(action, Action::Load(..)) { Launch::Failed(UNREAD.into()) } else { Launch::Waiting };
             assert_eq!(course.outcome(number, game.reads), unread);
+        }
+    }
+
+    #[test]
+    fn the_first_simulation_frame_takes_over_a_main_menu_launch() {
+        for action in [Action::Start(*b"FRA"), load()] {
+            let course = Course::new();
+            let mut game = Recorded::new(&course);
+            course.ask(action);
+            course.main_menu_frame(&mut game);
+            assert!(!course.has_pending_in_game_transition());
+            let mut playing = Recorded::in_game(&course);
+            course.sim_game_frame(&mut playing);
+            assert!(course.with(|s| matches!(s.launch.as_ref().map(|a| &a.stage), Some(Stage::InGame { .. }))));
+            assert!(playing.did.is_empty());
+            course.ask(Action::LoadInGame("Aragon".into()));
+            assert!(course.has_pending_in_game_transition());
         }
     }
 

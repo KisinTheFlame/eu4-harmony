@@ -100,7 +100,7 @@ unsafe fn is_qualifying_port(prov: usize, expected_core_tag_idx: i16, match_owne
     if ctrl_idx != owner_idx {
         return false;
     }
-    if read_usize(prov + 0x550) == 0 {
+    if read_usize(prov + Province::PORT) == 0 {
         return false;
     }
     let want_core = if match_owner_as_core { owner_idx } else { expected_core_tag_idx };

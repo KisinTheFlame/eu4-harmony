@@ -11,8 +11,10 @@
 //! (docs/dev-tools.md#test-games). Only cargo, for the builds, and the game run as
 //! programs of their own.
 mod achievements;
+mod camera_tour;
 mod campaign;
 mod cli;
+mod command_log;
 mod concurrency;
 mod coverage;
 mod crash_dumps;
@@ -24,18 +26,22 @@ mod features;
 mod font_growth;
 mod framework_ui;
 mod game;
+mod gui_tour;
 mod late;
 mod leak;
 mod logs;
 mod mod_compat;
 mod on_actions;
+mod paused_commands;
 mod perf;
 mod quarantine;
 mod repairs;
 mod sessions;
+mod simulation_order;
 mod snapshot;
 mod sweep;
 mod text;
+mod ui_parity;
 mod visual;
 mod windows;
 
@@ -296,18 +302,24 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sweep::Sweep,
         &sessions::Sessions,
         &campaign::Campaign,
+        &camera_tour::CameraTour,
+        &gui_tour::GuiTour,
+        &ui_parity::UiParity,
         &on_actions::OnActions,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
         &concurrency::Concurrency,
         &drawing_crossings::DrawingCrossings,
+        &simulation_order::SimulationOrder,
+        &paused_commands::PausedCommands,
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extension_actions::ExtensionActions,
         &extension_perf::ExtensionPerf,
         &extensions::Extensions,
         &windows::Windows,
+        &windows::Interaction,
         &repairs::Repairs,
         &quarantine::Quarantine,
         &font_growth::FontGrowth,
@@ -356,6 +368,7 @@ const SETS: &[Set] = &[
             "mod-compat",
             "concurrency",
             "drawing-crossings",
+            "simulation-order",
             "framework-ui",
             "achievements",
             "extension-actions",
@@ -1230,16 +1243,27 @@ mod tests {
         assert_eq!(alone, ["extension-perf", "perf-early", "perf-late"]);
         let release = expanded(&words("release"));
         assert!(release.iter().all(|s| find(s).is_some()), "{release:?}");
-        for required in
-            ["sweep", "sessions", "achievements", "extension-actions", "extensions", "windows", "repairs", "font-growth", "crash-dumps", "long-1800", "checked"]
-        {
+        for required in [
+            "sweep",
+            "sessions",
+            "achievements",
+            "extension-actions",
+            "extensions",
+            "windows",
+            "repairs",
+            "font-growth",
+            "crash-dumps",
+            "long-1800",
+            "checked",
+            "simulation-order",
+        ] {
             assert!(release.iter().any(|s| s == required), "{required} missing from release: {release:?}");
         }
         let smoke = expanded(&words("smoke"));
         assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
-        for diagnostic in ["extension-perf", "perf-early", "perf-late", "growth", "leak"] {
+        for diagnostic in ["camera-tour", "gui-tour", "ui-parity", "extension-perf", "perf-early", "perf-late", "growth", "leak"] {
             assert!(!release.iter().any(|s| s == diagnostic), "release must not include diagnostic {diagnostic}: {release:?}");
             assert!(find(diagnostic).is_some(), "diagnostic {diagnostic} must stay registered");
         }

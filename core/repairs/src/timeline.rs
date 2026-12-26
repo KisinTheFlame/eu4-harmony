@@ -84,7 +84,7 @@ const VTABLE_PROVINCE_OWNER: usize = 0x1d809a8;
 const VTABLE_COUNTRY_ADJECTIVE: usize = 0x1d809c8;
 const VTABLE_COUNTRY_NAME: usize = 0x1d809d8;
 const VTABLE_CAPITAL: usize = 0x1d809e8;
-const VTABLE_COLOR: usize = 0x1c48ca0;
+use eu4_harmony_core_native::objects::gui::VTABLE_COLOR;
 
 // --- Hook and resume sites ---
 

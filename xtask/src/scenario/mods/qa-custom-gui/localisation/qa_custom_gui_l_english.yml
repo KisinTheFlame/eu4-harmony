@@ -1,0 +1,10 @@
+﻿l_english:
+ qa_pub_action_tt:0 "QA Action on [Root.GetName] by [From.GetName] £adm£ @FRA"
+ qa_pub_direct_prov_tt:0 "QA Direct Province [Root.GetName] by [From.GetName] £dip£ @ENG"
+ qa_pub_shield_tt:0 "QA Shield [Root.GetName] @FRA"
+ qa_pub_icon_tt:0 "QA Icon [Root.GetName] £mil£"
+ qa_pub_text:0 "QA [Root.GetName]"
+ qa_pub_text_tt:0 "QA Text [Root.GetName]"
+ qa_custom_gui.1.t:0 "QA Custom GUI Setup"
+ qa_custom_gui.1.d:0 "Initializes global event targets and branching mission preview state."
+ qa_custom_gui.1.a:0 "OK"

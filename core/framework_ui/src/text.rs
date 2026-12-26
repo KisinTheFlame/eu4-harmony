@@ -3,7 +3,7 @@
 //! Unicode line breaking allows. Widgets measure in GUI units; glyphs are
 //! drawn at the size in pixels the game's GUI scale gives them, in the tone
 //! of light text, which is all the framework UI draws (`fonts::tone`).
-use super::widgets::{Measure, Rect};
+use super::widgets::{Command, Measure, Rect};
 use eu4_harmony_core_base::settings::{self, Settings};
 use eu4_harmony_core_fonts::atlas::Page;
 use eu4_harmony_core_fonts::system_font::{Face, SystemFonts, DEFAULT_LINE_METRICS};
@@ -11,6 +11,7 @@ use eu4_harmony_core_fonts::tone::Tone;
 use eu4_harmony_loc::Language;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub const PAGE: u32 = 1024;
 
@@ -39,10 +40,9 @@ struct Cache {
     /// font dropdown rows and live previews).
     glyphs: HashMap<(Option<Face>, char, u32), Option<Placed>>,
     page: Page,
-    /// Coverage, `PAGE * PAGE` bytes.
-    pixels: Vec<u8>,
-    /// Pixels changed since the page was last uploaded.
-    dirty: bool,
+    /// An in-flight frame keeps its own version until its last use. A write
+    /// after publication forks the page once, regardless of the glyph count.
+    pixels: Arc<[u8]>,
     /// A glyph did not fit since this was last taken.
     overflowed: bool,
     /// Cached wrapped paragraphs keyed by `(text, size_bits, width_bits,
@@ -96,8 +96,7 @@ impl UiFont {
             cache: RefCell::new(Cache {
                 glyphs: HashMap::new(),
                 page: Page::new(PAGE, PAGE),
-                pixels: vec![0; (PAGE * PAGE) as usize],
-                dirty: true,
+                pixels: vec![0; (PAGE * PAGE) as usize].into(),
                 overflowed: false,
                 wraps: HashMap::new(),
                 optical_centers: HashMap::new(),
@@ -135,8 +134,7 @@ impl UiFont {
         cache.wraps.clear();
         cache.optical_centers.clear();
         cache.page = Page::new(PAGE, PAGE);
-        cache.pixels.fill(0);
-        cache.dirty = true;
+        cache.pixels = vec![0; (PAGE * PAGE) as usize].into();
         cache.overflowed = false;
         cache.told = false;
     }
@@ -191,12 +189,12 @@ impl UiFont {
             cache.overflowed = true;
             return Some(Placed { x: 0, y: 0, w: 0, h: 0, left: bitmap.left, top: bitmap.top, advance: bitmap.advance });
         };
+        let pixels = Arc::make_mut(&mut cache.pixels);
         for row in 0..bitmap.height {
             let from = (row * bitmap.width) as usize;
             let to = ((spot.1 + row) * PAGE + spot.0) as usize;
-            cache.pixels[to..to + bitmap.width as usize].copy_from_slice(&bitmap.alpha[from..from + bitmap.width as usize]);
+            pixels[to..to + bitmap.width as usize].copy_from_slice(&bitmap.alpha[from..from + bitmap.width as usize]);
         }
-        cache.dirty = true;
         Some(Placed { x: spot.0, y: spot.1, w: bitmap.width, h: bitmap.height, left: bitmap.left, top: bitmap.top, advance: bitmap.advance })
     }
 
@@ -223,6 +221,19 @@ impl UiFont {
         out
     }
 
+    /// One layout per text command, even when clipped. Both renderers must
+    /// finish placing every glyph before taking the frame's page.
+    pub(super) fn layout_commands(&self, commands: &[Command]) -> Vec<Vec<Quad>> {
+        let texts: Vec<_> = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Text { x, y, text, size, face, .. } => Some((face.as_ref(), text.as_str(), *size, *x, *y)),
+                Command::Fill { .. } | Command::RoundFill { .. } | Command::RoundStroke { .. } | Command::Clip(_) => None,
+            })
+            .collect();
+        self.layout_frame(&texts)
+    }
+
     /// The glyphs of each of a frame's texts, `(face, text, size, x, y)` as for
     /// [`Self::layout`], all on the page as it is uploaded after. When a
     /// glyph did not fit, the page starts over and the frame's text is laid
@@ -240,8 +251,7 @@ impl UiFont {
             let mut cache = self.cache.borrow_mut();
             cache.glyphs.clear();
             cache.page = Page::new(PAGE, PAGE);
-            cache.pixels.fill(0);
-            cache.dirty = true;
+            cache.pixels = vec![0; (PAGE * PAGE) as usize].into();
         }
         let quads = lay_out();
         if self.take_overflowed() && !std::mem::replace(&mut self.cache.borrow_mut().told, true) {
@@ -254,15 +264,9 @@ impl UiFont {
         std::mem::take(&mut self.cache.borrow_mut().overflowed)
     }
 
-    /// The whole page has to go up again, to a texture made anew.
-    pub fn mark_dirty(&self) {
-        self.cache.borrow_mut().dirty = true;
-    }
-
-    /// The page's coverage, if it changed since the last call.
-    pub fn take_page(&self) -> Option<Vec<u8>> {
-        let mut cache = self.cache.borrow_mut();
-        std::mem::take(&mut cache.dirty).then(|| cache.pixels.clone())
+    /// Keeps the coverage corresponding to a frame's glyph coordinates.
+    pub(super) fn coverage(&self) -> Arc<[u8]> {
+        self.cache.borrow().pixels.clone()
     }
 
     /// Borrows the current glyph coverage page (`PAGE * PAGE` bytes) without copying.
@@ -373,14 +377,14 @@ mod tests {
             let mid = q.screen.y + 0.5 * q.screen.h;
             (mid - (50.0 + 9.0)).abs() <= 1.5
         }));
-        let page = font.take_page().expect("new glyphs dirty the page");
+        let page = font.coverage();
         let q = quads[0].page;
         let covered = (0..q.h as u32)
             .flat_map(|r| (0..q.w as u32).map(move |c| (r, c)))
             .filter(|&(r, c)| page[((q.y as u32 + r) * PAGE + q.x as u32 + c) as usize] > 0)
             .count();
         assert!(covered > 20);
-        assert!(font.take_page().is_none());
+        assert!(Arc::ptr_eq(&font.coverage(), &page));
 
         // Non-1.0 GUI scales and explicit face overrides keep glyphs centered in their scaled box.
         for scale in [1.25f32, 1.5, 2.0] {
@@ -428,21 +432,25 @@ mod tests {
         let text = |from: u32, n: u32| (from..from + n).filter_map(char::from_u32).collect::<String>();
         let frame = |texts: &[String]| font.layout_frame(&texts.iter().map(|t| (None, t.as_str(), 100.0, 0.0, 0.0)).collect::<Vec<_>>()).concat();
         let first = [text(0x4e00, 60)];
-        frame(&first);
-        font.take_page().expect("the first frame's glyphs");
+        let first_quads = frame(&first);
+        let first_page = font.coverage();
         // The second frame's glyphs do not fit beside the first's.
         let second = [text(0x4e00 + 60, 30), text(0x4e00 + 90, 30)];
         let quads = frame(&second);
         assert_eq!(quads.len(), 60);
-        assert!(each_draws_its_own(&quads, &font.take_page().expect("the second frame's glyphs")));
+        let second_page = font.coverage();
+        assert!(!Arc::ptr_eq(&first_page, &second_page));
+        assert!(each_draws_its_own(&quads, &second_page));
         // A frame with more than the page holds draws what fits, and the
         // next frame like it finds the page as it is.
         let third = [text(0x4e00 + 120, 50), text(0x4e00 + 170, 50), text(0x4e00 + 220, 50)];
         let quads = frame(&third);
         assert!((1..150).contains(&quads.len()), "{}", quads.len());
-        assert!(each_draws_its_own(&quads, &font.take_page().expect("the third frame's glyphs")));
+        let third_page = font.coverage();
+        assert!(each_draws_its_own(&quads, &third_page));
         assert_eq!(frame(&third), quads);
-        assert!(font.take_page().is_none(), "the page started over again");
+        assert!(Arc::ptr_eq(&font.coverage(), &third_page), "the page started over again");
+        assert!(each_draws_its_own(&first_quads, &first_page));
     }
 
     #[test]
@@ -450,16 +458,17 @@ mod tests {
         let Ok(font) = UiFont::new(&Face::regular(settings::LAST_RESORT)) else { return };
         font.set_language(Language::English, None);
         let _ = font.layout(None, "A", 16.0, 0.0, 0.0);
-        assert!(font.take_page().is_some());
-        assert!(font.take_page().is_none());
+        let english = font.coverage();
 
         // Setting the same language is a no-op and keeps the cache clean.
         font.set_language(Language::English, None);
-        assert!(font.take_page().is_none());
+        assert!(Arc::ptr_eq(&font.coverage(), &english));
 
-        // Switching language updates the language and marks the page dirty.
+        // A language change must not clear a page still needed by another frame.
         font.set_language(Language::Japanese, None);
-        assert!(font.take_page().is_some());
-        assert!(font.take_page().is_none());
+        let japanese = font.coverage();
+        assert!(!Arc::ptr_eq(&english, &japanese));
+        assert!(japanese.iter().all(|pixel| *pixel == 0));
+        assert!(english.iter().any(|pixel| *pixel != 0));
     }
 }

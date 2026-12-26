@@ -90,6 +90,8 @@ native_object! {
 }
 
 impl BitmapFont {
+    /// Vtable of the derived bitmap font with EU4's inline flag methods.
+    pub const GAME_CLASS: usize = 0x1d57170;
     /// Vtable RVA of `CBitmapFont`.
     pub const CLASS: usize = 0x1d99120;
     /// Vtable offset of `(font, text, len, formatting) -> width`.
@@ -124,6 +126,13 @@ native_object! {
     /// Embedded text-texture fields on GUI elements that render text into a
     /// dedicated texture (buttons, instant text boxes, tooltips).
     pub struct TextTexture {
+        /// Whether this scene node has been activated.
+        active: bool @ 0x120,
+        /// Text and font saved for activation after hiding a row.
+        sub label: NativeString @ 0x230,
+        sub font_name: NativeString @ 0x250,
+        /// Graphics context used to look up the saved font.
+        graphics: Option<GraphicsContext> @ 0x270,
         /// Backing texture wrapper pointer (its `IDirect3DTexture9` is at `+0`; `0` until drawn).
         texture: usize @ 0x278,
         /// Text width and height in GUI units (`[i32; 2]`).
@@ -132,7 +141,22 @@ native_object! {
         sub corner: InlineArray<f32, 2> @ 0x2c8,
         /// Mesh extent `(dx, dy)` to top-right in GUI units (`[f32; 2]`).
         sub extent: InlineArray<f32, 2> @ 0x2d0,
+        /// The next activation must compose the stored caption.
+        recompose: bool @ 0x2d8,
+        /// Nonzero when the composed text animation needs to restart.
+        dirty: bool @ 0x2db,
+        /// The texture composer interprets inline format codes.
+        formatting: bool @ 0x2dc,
     }
+}
+
+impl TextTexture {
+    pub const ACTIVATE: GameFunction<1> = GameFunction::at(0x1550b30);
+    /// Vtable RVA of the composed text node.
+    pub const CLASS: usize = 0x1d933b0;
+    /// Pixel correction resumes here with the matrix in R8. GUI capture
+    /// starts at this instruction, before the native constant upload.
+    pub const CONSTANTS_READY: usize = 0x1551a7d;
 }
 
 /// A glyph record as `CBitmapFont` stores it (16 bytes).
@@ -227,6 +251,10 @@ pub fn points() -> Vec<Point> {
         // Showing an element's text texture: the texture set for the draw,
         // the size the mesh is built from, and the first vertex and the
         // extent the mesh builder keeps.
+        Point::keep(0x155072cusize, "48 8d 05 7d 2c 84 00 48 89 03", "composed text node").uses(&[TextTexture::CLASS]),
+        Point::method(TextTexture::CLASS, 0x58, 0x1550950, "draw composed GUI text"),
+        Point::keep(0x155096ausize, "80 b9 db 02 00 00 00", "text animation needs a restart").uses(&[TextTexture::DIRTY]),
+        Point::keep(0x15509b6usize, "48 83 bf 78 02 00 00 00", "text needs composition").uses(&[TextTexture::TEXTURE]),
         Point::keep(0x1551ac3usize, "4c 8d 83 78 02 00 00", "text texture shown").uses(&[TextTexture::TEXTURE]),
         Point::keep(0x155209eusize, "8b 89 80 02 00 00", "text texture mesh width").uses(&[TextTexture::SIZE]),
         Point::keep(0x1552050usize, "44 8b 81 84 02 00 00", "text texture mesh height").uses(&[TextTexture::SIZE + 4]),

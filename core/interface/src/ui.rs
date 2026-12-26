@@ -11,7 +11,7 @@
 //! state/click handling in `crate::bound_element`.
 use super::{
     bound_element::{self, BoundElement, ElementOps, Hears, LiveElements, Look, Shown},
-    native_gui::{self, Callback},
+    native_gui,
 };
 use eu4_harmony_core_base::{
     hosts::{self, Host},
@@ -215,9 +215,8 @@ pub struct Click {
 #[derive(Default)]
 struct Ui {
     elements: Elements,
+    selected_army_id: Option<u64>,
     bindings: Vec<Binding>,
-    /// Wrappers of detached bindings; the game may still hold pointers to them.
-    retired: Vec<Callback>,
     clicks: Vec<Click>,
     reported: HashSet<String>,
     /// Set when a binding could not be detached safely; binding stops.
@@ -373,11 +372,11 @@ impl Ui {
         let (gone, kept) = std::mem::take(&mut self.bindings).into_iter().partition(|b| which(b));
         self.bindings = kept;
         let mut result = Ok(());
-        for mut binding in gone {
+        for binding in gone {
             native.detach_ordering(binding.root);
-            let unlinked = binding.bound.iter_mut().try_for_each(|b| native.unlink(&mut b.element));
-            self.retired.extend(binding.bound.into_iter().filter_map(|b| b.element.retire()));
-            result = result.and(unlinked);
+            for mut b in binding.bound {
+                result = result.and(native.unlink(&mut b.element));
+            }
         }
         result
     }
@@ -440,7 +439,6 @@ impl Ui {
                 native.detach_ordering(failed.root);
                 for mut b in failed.bound {
                     let _ = native.unlink(&mut b.element);
-                    self.retired.extend(b.element.retire());
                 }
             }
             return Err(e);
@@ -521,22 +519,26 @@ fn bind_frame(m: &Memory, root: GuiWindow) -> Result<GuiWindow> {
 }
 
 fn panel_after(call: &mut Call) {
-    let m = call.memory();
-    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(&m) {
+    if !call.faulted() {
+        refresh_army_panel(&call.memory(), call.arg(0));
+    }
+}
+
+pub fn refresh_army_panel(m: &Memory, panel_addr: usize) {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(m) {
         return;
     }
-    let panel_addr = call.arg(0);
     with_ui(|ui| {
         if ui.fatal.is_some() {
             return;
         }
-        let mut native = GameHost(&m);
+        let mut native = GameHost(m);
         let result = (|| -> Result<()> {
             let panel = ArmyPanel::from_addr(panel_addr).ok_or("unexpected army panel class")?;
-            if !panel.is_class(&m, classes::ARMY_PANEL)? {
+            if !panel.is_class(m, classes::ARMY_PANEL)? {
                 return Err("unexpected army panel class".into());
             }
-            let root = panel.window(&m)?;
+            let root = panel.window(m)?;
             ui.bind(&mut native, Host::ArmyPanel, panel.addr(), root)?;
             ui.apply(&mut native, Host::ArmyPanel)
         })();
@@ -552,11 +554,13 @@ fn retire(m: Memory, which: impl Fn(&Binding) -> bool) {
 }
 
 fn panel_destroy(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && b.holder == panel);
 }
 
 fn panel_recreate(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0).checked_sub(ArmyPanel::INTERFACE);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && Some(b.holder) == panel);
 }
@@ -587,13 +591,21 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+pub fn has_clicks() -> bool {
+    bound_element::has_clicks(Hears::Panels) || with_ui(|ui| !ui.clicks.is_empty())
+}
+
+pub fn poll_clicks(m: &Memory) {
+    if eu4_harmony_core_base::is_main_thread() {
+        with_ui(|ui| ui.hear_clicks(&mut GameHost(m)));
+    }
+}
+
 pub fn take_clicks() -> Vec<Click> {
-    with_ui(|ui| {
-        if let Some(m) = eu4_harmony_core_native::memory() {
-            ui.hear_clicks(&mut GameHost(m));
-        }
-        std::mem::take(&mut ui.clicks)
-    })
+    if let Some(m) = eu4_harmony_core_native::memory().filter(|_| eu4_harmony_core_base::is_main_thread()) {
+        poll_clicks(m);
+    }
+    with_ui(|ui| std::mem::take(&mut ui.clicks))
 }
 
 pub fn set_element(extension: usize, name: &str, value: eu4_harmony_lua::Element) -> Result<()> {
@@ -615,14 +627,26 @@ pub fn hide_extension(extension: usize) {
     with_ui(|ui| ui.elements.hosted.hide(extension));
 }
 
-/// Outcome of reading the native army pointer shown in the open single-army panel.
+/// The GUI identifies the army it displays without retaining a unit pointer.
+pub fn set_selected_army_id(id: Option<u64>) {
+    with_ui(|ui| ui.selected_army_id = id);
+}
+
+/// The army shown in the open single-army panel.
 pub enum SelectedArmyPanel {
     Open(usize),
+    OpenId(u64),
     NotOpen,
 }
 
-/// The native army object shown in the open single-army panel, if open.
+/// Only the native path needs to inspect the window and its controller.
 pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
+    if let Some(id) = with_ui(|ui| ui.selected_army_id) {
+        return Ok(SelectedArmyPanel::OpenId(id));
+    }
+    if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+        return Ok(SelectedArmyPanel::NotOpen);
+    }
     let Some((panel_addr, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };
@@ -876,7 +900,7 @@ mod tests {
         assert!(ui.bindings.is_empty());
         assert_eq!(host.detached_roots, [root]);
         assert_eq!(host.unlinked, [go_obj, glow_obj, note_obj]);
-        assert_eq!(ui.retired.len(), 1);
+        assert!(native_gui::retired_callbacks().is_empty());
 
         // Next update succeeds cleanly and is idempotent on identical (holder, root).
         ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap();
@@ -911,6 +935,8 @@ mod tests {
         // Failing to unlink on retire latches fatal and triggers notice fallback.
         host.fail_unlink_on = Some(go_obj);
         ui.retire(&mut host, |b| b.root == root);
+        assert_eq!(native_gui::retired_callbacks(), [(go_obj, ctx)]);
+        native_gui::button_destroyed(go_obj);
         assert!(ui.fatal.as_ref().is_some_and(|e| e.contains("unlink failed")));
         assert_eq!(host.notices.len(), 1);
     }

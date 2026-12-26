@@ -11,6 +11,8 @@
 //! Both window collection and asynchronous input-probe state live inside one
 //! [`Collector`] so the entire lifecycle is driven and verified through one
 //! interface all the way to [`Report`].
+use eu4_harmony_core_base::thread_id;
+use eu4_harmony_core_native::probes::{Interaction, InteractionStart, SealedSubmission, Submission};
 use eu4_harmony_core_world::{fail, GResult, Status};
 use eu4_harmony_remote::performance::{Observed, Report};
 use std::{
@@ -22,6 +24,8 @@ use std::{
 };
 
 mod account;
+mod interaction;
+mod overlap;
 
 /// At 144 submissions/s this holds ten minutes plus updates and day events.
 /// A higher frame rate limit or unlimited drawing may exceed it; overflow is explicit in the report.
@@ -156,6 +160,8 @@ struct Window {
     dropped: u64,
     truncated_at: Option<u64>,
     observed: Observed,
+    overlap: overlap::Overlap,
+    local: interaction::Local,
     capacity: usize,
 }
 
@@ -175,6 +181,8 @@ impl Window {
             dropped: 0,
             truncated_at: None,
             observed: Observed::default(),
+            overlap: overlap::Overlap::default(),
+            local: interaction::Local::default(),
             capacity,
         }
     }
@@ -188,11 +196,20 @@ impl Window {
     }
 
     fn push(&mut self, at: u64, kind: Kind) {
+        self.local.observe(kind);
         match &kind {
-            Kind::DayEnds { faulted: false, .. } => self.observed.completed_days += 1,
+            Kind::DayEnds { faulted: false, .. } => {
+                self.observed.completed_days += 1;
+                if eu4_harmony_core_base::is_sim_thread() {
+                    self.overlap.day_finished(at, thread_id());
+                }
+            }
             Kind::Submitted { success: true, .. } => self.observed.successful_submissions += 1,
             Kind::Submitted { success: false, .. } => self.observed.failed_submissions += 1,
-            Kind::Prepared { .. } => self.observed.prepared_updates += 1,
+            Kind::Prepared { .. } => {
+                self.observed.prepared_updates += 1;
+                self.overlap.prepared(at, thread_id());
+            }
             _ => {}
         }
         if self.events.len() < self.capacity {
@@ -204,13 +221,18 @@ impl Window {
     }
 
     fn submission_ends(&mut self, at: u64, submission: Submission, success: bool, main: bool) -> Option<u64> {
-        let (began, update) = match submission.0 {
-            Some(started) if started.generation == self.generation => (Some(self.elapsed(started.at)), started.update),
-            // Present may already have been running when collection began,
-            // with collection off or with a token from an earlier window.
-            // Its return counts here, but neither old association carries over.
-            Some(_) | None => (None, None),
-        };
+        // A frame from an earlier collection (or none) can return in this
+        // window. Count the return but never reuse the old update or timing.
+        let (began, update) =
+            if submission.sealed.generation == self.generation { (submission.began.map(|t| self.elapsed(t)), submission.sealed.update) } else { (None, None) };
+        if success && !main {
+            if let Some(began) = began {
+                self.overlap.presented(began, at, thread_id());
+                if let Some(frame) = submission.sealed.local {
+                    self.local.presented(frame, self.interaction_start(), thread_id());
+                }
+            }
+        }
         self.push(at, Kind::Submitted { began, update, success, main });
         success.then_some(update).flatten()
     }
@@ -236,30 +258,6 @@ enum Kind {
     InputConsumed { id: u64 },
     InputTimedOut { id: u64 },
     Interruption(&'static str),
-}
-
-/// An in-flight submission's attribution, captured right before `Present`.
-/// A later preparation cannot change this association.
-pub struct Submission(Option<Started>);
-struct Started {
-    generation: u64,
-    at: Instant,
-    update: Option<u64>,
-}
-
-thread_local! {
-    static IN_FLIGHT: std::cell::RefCell<Vec<Option<Started>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub fn probe_submission_begins() -> eu4_harmony_core_native::probes::Submission {
-    let sub = submission_begins();
-    IN_FLIGHT.with(|stack| stack.borrow_mut().push(sub.0));
-    eu4_harmony_core_native::probes::Submission(true)
-}
-
-pub fn probe_submission_ends(probe: eu4_harmony_core_native::probes::Submission, success: bool, main_thread: bool) {
-    let started = if probe.0 { IN_FLIGHT.with(|stack| stack.borrow_mut().pop()).flatten() } else { None };
-    submission_ends(Submission(started), success, main_thread);
 }
 
 /// The collection: its window and input-probe state behind one lock, cheap
@@ -348,7 +346,7 @@ impl<C: Clock, P: ProbePoster> Collector<C, P> {
         let Some(context) = state.context.filter(|c| c.session != 0 && (1..=5).contains(&c.speed)) else {
             return fail(Status::NotReady, "performance collection needs the current game's context");
         };
-        state.generation = state.generation.wrapping_add(1);
+        state.generation = state.generation.wrapping_add(1).max(1);
         let generation = state.generation;
         // Reserve the bounded storage before the timestamp: its allocation must
         // not be charged to the measured window.
@@ -375,6 +373,8 @@ impl<C: Clock, P: ProbePoster> Collector<C, P> {
             (window, now)
         };
         let elapsed = window.elapsed(now).min(window.deadline());
+        window.overlap.log(window.generation);
+        window.local.log(window.generation);
         Ok(account::report(window, elapsed))
     }
 
@@ -435,16 +435,29 @@ impl<C: Clock, P: ProbePoster> Collector<C, P> {
         }
     }
 
-    fn submission_begins(&self) -> Submission {
-        if !self.active() {
-            return Submission(None);
+    fn seal_submission(&self, prepared_main: bool) -> SealedSubmission {
+        let mut sealed = SealedSubmission::default();
+        if self.active() {
+            self.with_state_window(self.clock.now(), |w, _, at| {
+                sealed.generation = w.generation;
+                sealed.update = w.prepared;
+                if prepared_main && w.local.pending() {
+                    sealed.local = w.local.seal(w.interaction_start(), thread_id());
+                }
+                w.overlap.sealed(at, thread_id());
+            });
         }
-        let now = self.clock.now();
-        let mut started = None;
-        self.with_state_window(now, |w, _, _| {
-            started = Some(Started { generation: w.generation, at: now, update: w.prepared });
-        });
-        Submission(started)
+        sealed
+    }
+
+    fn replay_begins(&self) {
+        if self.active() {
+            self.with_state_window(self.clock.now(), |w, _, at| w.overlap.replay_begins(at, thread_id()));
+        }
+    }
+
+    fn begin_sealed_submission(&self, sealed: SealedSubmission) -> Submission {
+        Submission { sealed, began: self.active().then(|| self.clock.now()) }
     }
 
     fn submission_ends(&self, submission: Submission, success: bool, main_thread: bool) {
@@ -701,8 +714,31 @@ pub fn invalidated() {
     COLLECTOR.invalidated();
 }
 
-pub fn submission_begins() -> Submission {
-    COLLECTOR.submission_begins()
+pub fn begin_interaction() -> InteractionStart {
+    let mut start = InteractionStart::default();
+    if COLLECTOR.active() && eu4_harmony_core_base::is_main_thread() {
+        COLLECTOR.with_state_window(COLLECTOR.clock.now(), |w, _, _| start = w.interaction_start());
+    }
+    start
+}
+
+pub fn end_interaction(start: InteractionStart, changes: Interaction) {
+    if start.generation == 0 {
+        return;
+    }
+    COLLECTOR.with_state_window(COLLECTOR.clock.now(), |w, _, _| w.local.handled(start, w.interaction_start(), changes));
+}
+
+pub fn seal_submission(prepared_main: bool) -> SealedSubmission {
+    COLLECTOR.seal_submission(prepared_main)
+}
+
+pub fn replay_begins() {
+    COLLECTOR.replay_begins();
+}
+
+pub fn begin_sealed_submission(sealed: SealedSubmission) -> Submission {
+    COLLECTOR.begin_sealed_submission(sealed)
 }
 
 /// Call immediately after the actual submission returns. Waiting for this
@@ -743,11 +779,12 @@ mod tests {
         let context = Context { session: 1, speed: 5, paused: true, target_us: None };
         let mut w = Window::new(2, began, 1, false, context, 20);
         w.push(0, Kind::Prepared { id: 1 });
-        w.submission_ends(1_000, Submission(None), true, false);
-        let old_token = || Submission(Some(Started { generation: 1, at: before, update: Some(1) }));
+        w.submission_ends(1_000, Submission::default(), true, false);
+        let old_token = || Submission { sealed: SealedSubmission { generation: 1, update: Some(1), local: None }, began: Some(before) };
         w.submission_ends(2_000, old_token(), true, false);
         w.submission_ends(3_000, old_token(), false, false);
-        let current = Submission(Some(Started { generation: 2, at: began + Duration::from_micros(3_500), update: Some(1) }));
+        let current =
+            Submission { sealed: SealedSubmission { generation: 2, update: Some(1), local: None }, began: Some(began + Duration::from_micros(3_500)) };
         w.submission_ends(4_000, current, true, false);
         let r = account::report(w, 10_000);
         assert!(r.complete);
@@ -821,7 +858,7 @@ mod tests {
         // A change within the session splits the timeline; the prepared update
         // stays eligible.
         c.context(1, 4, false, None);
-        let old_token = c.submission_begins();
+        let old_token = c.begin_sealed_submission(c.seal_submission(false));
         clock.advance(Duration::from_millis(200));
         // A new session clears the prepared update and splits again.
         c.context(2, 4, false, None);
@@ -850,6 +887,38 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_times_only_present_and_preserves_the_sealed_update() {
+        let clock = FakeClock::new();
+        let c = Collector::new(clock.clone(), MockPoster::new(true));
+        c.context(1, 5, false, None);
+        c.begin(10, false).unwrap();
+        c.prepared();
+        let sealed = c.seal_submission(false);
+        clock.advance(Duration::from_millis(7));
+        c.invalidated();
+        c.prepared();
+        std::thread::scope(|scope| {
+            let c = &c;
+            let clock = &clock;
+            scope.spawn(move || {
+                c.replay_begins();
+                clock.advance(Duration::from_millis(3));
+                let token = c.begin_sealed_submission(sealed);
+                clock.advance(Duration::from_millis(2));
+                c.submission_ends(token, true, false);
+            });
+        });
+        clock.advance(Duration::from_millis(1));
+        let report = c.end().unwrap();
+        let s = &report.segments[0];
+        assert_eq!(s.interface.submitted_updates, 1);
+        assert_eq!(s.interface.pending_updates, 1);
+        assert_eq!(s.interface.first_submission_delay.max_ms, Some(12.0));
+        assert_eq!(s.drawing.call_duration.max_ms, Some(2.0));
+        assert_eq!(s.drawing.main_thread_submissions, 0);
+    }
+
+    #[test]
     fn a_session_change_clears_the_prepared_update_for_new_submissions() {
         let clock = FakeClock::new();
         let c = Collector::new(clock.clone(), MockPoster::new(true));
@@ -857,13 +926,13 @@ mod tests {
         c.begin(10, false).unwrap();
         c.prepared();
         // A submission while the update is prepared carries it.
-        let with_update = c.submission_begins();
+        let with_update = c.begin_sealed_submission(c.seal_submission(false));
         c.submission_ends(with_update, true, false);
         clock.advance(Duration::from_millis(100));
         c.context(2, 5, true, None);
         // After the session change the prepared update is gone: a new
         // submission carries none.
-        let without_update = c.submission_begins();
+        let without_update = c.begin_sealed_submission(c.seal_submission(false));
         c.submission_ends(without_update, true, false);
         clock.advance(Duration::from_millis(100));
         let report = c.end().unwrap();
@@ -910,14 +979,14 @@ mod tests {
         clock.advance(Duration::from_millis(3));
         c.input_consumed();
         c.input_consumed(); // duplicate consume ignored
-        let earlier_sub = c.submission_begins();
+        let earlier_frame = c.seal_submission(false);
         clock.advance(Duration::from_millis(4));
         c.prepared();
         // Earlier submission carrying no update must not complete probe 2.
-        c.submission_ends(earlier_sub, true, true);
+        c.submission_ends(c.begin_sealed_submission(earlier_frame), true, false);
         // Posting a new probe while probe 2 is still in flight is rejected.
         assert_eq!(c.trigger_probe(generation, 1), None);
-        let target_sub = c.submission_begins();
+        let target_sub = c.begin_sealed_submission(c.seal_submission(false));
         clock.advance(Duration::from_millis(5));
         c.submission_ends(target_sub, true, true);
 

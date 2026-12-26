@@ -1,6 +1,6 @@
 # Search and filter boxes
 
-Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. Everything here comes from static decompilation and disassembly of `eu4.exe`; the addresses Harmony hooks also have dependency points in `core/text/src/unicode/search.rs`.
+Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. The game paths below come from static decompilation and disassembly of `eu4.exe`. Search dependency points live in `core/text/src/unicode/search.rs` and the corresponding page adapters under `core/render/src/drawing/panels/`.
 
 ## 1. Shared text helpers
 
@@ -61,7 +61,31 @@ In vanilla `0x1141e00(list, raw_query, exact)`:
 None of the other UIs share `CGotoBoxSearchList`; each calls `0x17061a0` directly on lowercased text:
 
 - **Diplomacy country list** (`countrydiplomacyview.gui` `"sort_search_edit"`): `0xf160d0` stores `fold(tolower(input))` at `view + 0xa78`; `0xefc090` filters discovered countries via `call 0x17061a0` at `0xefc38f` (checks `eax != -1` at `0xefc394`).
-- **Ledger country filter** (`ledger.gui` `"ledger_text_filter"`): `CLedger::IsCountryFiltered` (`0x11985a0`, shared across 7 ledger pages) filters countries via `call 0x17061a0` at `0x11989ba` (checks bit 31 of `eax` at `0x11989bf`).
+- **Ledger country filter** (`ledger.gui` `"ledger_text_filter"`): `CLedger::IsCountryFiltered` (`0x11985a0`, shared by [seven row builders](#4-ledger-country-filter)) filters countries via `call 0x17061a0` at `0x11989ba` (checks bit 31 of `eax` at `0x11989bf`).
 - **Message settings search** (`menubar.gui` `"menu_message_settings"` `"search_edit"`): `0x8254f0` splits the query on spaces and lowercases each token; `0x8259b0` requires every token to match via `call 0x17061a0` at `0x825aa2` (checks `eax != -1` at `0x825aa7`).
 
 **What Harmony does**: jumps out of the three `call 0x17061a0` sites (`0xefc38f`, `0x11989ba`, `0x825aa2`) to a shared helper that runs the exact same byte substring search first and, in Simplified Chinese only, falls back to pinyin substring matching (ignoring query spaces in diplomacy/ledger; preserving split-token matching in message settings).
+
+## 4. Ledger country filter
+
+The constructor (`0x117be40`) has 18 registrations of the seven functions that call `0x11985a0`. The page descriptor constructor (`0x117aed0`) stores the row builder at `+0x18`. The current page refresh (`0x118c190`) rebuilds the list of filter controls if its size changed and manages visibility before page-specific work. Registrations can be conditional. A position in the constructor does not establish the page number in a session.
+
+| Row builder | Registrations | What the game does around the filter |
+|---|---:|---|
+| `0x1198a90` | 11 | Walk active countries, skip three special indices, check capital discovery and append countries. |
+| `0x119ad20` | 2 | Score pages walk the full country table, including some landless countries with scores. |
+| `0x119cbd0` | 1 | Technology walks active countries and checks capital discovery. |
+| `0x11956c0` | 1 | Global province overview checks owners, applies further restrictions, sorts provinces and emits at most 100. |
+| `0x119d050` | 1 | Advisors resolve and update references in the viewer's pool first, then test up to three positions per included country. |
+| `0x119d7a0` | 1 | Leaders filter before checking capital discovery, then test individual leaders. |
+| `0x11af130` | 1 | Centers of trade check province discovery and filter by owner. |
+
+The predicate returns true to omit a candidate. It resolves the player or [country in view](../countries/countries.md) through the country manager and always keeps that object by pointer equality. For every other candidate it reads the entries of the ledger's list box at `0x1198614` (`+0xe0`, virtual method `+0x58`). The expected count is six plus one if the check at `0x1198627` calls `0x6eaa10` on the ledger's idler (`+0x28`) and gets true. A count mismatch at `0x1198640` ignores the boxes. Each row's method at `+0x30` reads the checked byte. Checked boxes form a union in this order:
+
+1. The viewer's allies (`+0x19b8`), rivals (`+0x2248`), war enemies (`+0x1b88` at `0x1198701`) and war allies (`+0x1bc0` at `0x1198755`), compared by tag index. Rival nodes hold the tag at `+0x10` and next at `+0x28`. The other lists have the tag at zero and next at `+0x10`. The filter controls themselves also link at `+0x10` (`0x11986e5`).
+2. Nonnegative and negative [opinion](../diplomacy/diplomacy.md) of the candidate toward the viewer. Read the signed 16-bit cached value (`+0x2380`) at the viewer's tag index or zero beyond the end.
+3. Human players, when the seventh row is present. A nonzero entry by candidate index in the world's vector at `+0x1d48` qualifies. An empty vector admits everyone.
+
+With no boxes checked, every candidate passes the group test. Otherwise at least one checked group must match. At `0x119888f` the game finds `ledger_text_filter` in the window at ledger `+0x38`. It copies the edit text up to its first NUL and lowercases it. A nonempty query searches the lowercased country name from `0x2892a0` with all three flags clear. Neither string undergoes accent folding.
+
+The [ledger reader](../../../core/world/src/domain/builders/ledger.rs) publishes country names and group membership with the rows. During the [interface pass](frame-lifecycle.md#page-values-during-a-native-refresh), the [ledger window](../../../core/render/src/drawing/panels/builders/ledger.rs) applies the selected groups and search text to those values. The viewer always passes. Other countries must match at least one selected group when any are selected, and must match the search when it is active. Simplified Chinese enables pinyin matching.

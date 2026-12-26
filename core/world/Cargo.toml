@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Game-world read and command primitives for EU4 Harmony core: caller/status types, world/country context, commands, player state, conditions, content, modifiers, envoys, and power spendings"
+description = "World queries, simulation command admission and tracking, economy, scripted_gui, and on_world_reset for capabilities, render, and dev using base, native, and eu4-harmony-remote"
 
 [lib]
 name = "eu4_harmony_core_world"

@@ -15,6 +15,8 @@ For ordinary `windowType` instances, the root vtable is `0x1d926b0`; the GUI int
 
 GUI show checks the old local open byte only to decide whether to notify the manager through its `+0xa8` slot. An already-open window still reaches the visibility writes and child visitor. Root show does not have an old-open check. Thus an observer that treats every call as an appearance is wrong: repeated show can repeat propagation without a local closed-to-open transition. Both hide methods likewise execute even when the local byte is already zero.
 
+The game manager's `+0xa8` method `0x10b4b70` constructs the hints object (`0x1156b90`) if the global at `0x2340088` is empty. When the object's byte at `+0x230` is set, it writes 1 at `+0x28`. Thus even showing one row while [scrolling](window-input-refresh.md#scrolling) can reach shared state outside that list.
+
 The root methods also contain audio handling. The older description that they set the byte and background "without the rest" should be read narrowly as the absence of the child visitor, not as an absence of sound side effects.
 
 ## Parent propagation and effective visibility

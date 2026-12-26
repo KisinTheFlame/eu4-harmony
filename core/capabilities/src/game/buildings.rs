@@ -330,8 +330,8 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
             0
         };
         let bpc = benefit_per_cost(benefit, cost);
-        let (tax, prod, mp) = geography::development_parts(m, province.addr())?;
-        let development = tax.saturating_add(prod).saturating_add(mp);
+        let dev = geography::development_parts(m, province.addr())?;
+        let development = dev.tax.saturating_add(dev.production).saturating_add(dev.manpower);
         let id = province.id(m)? as u32;
 
         candidates.push(BuildingCandidate {

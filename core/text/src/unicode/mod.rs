@@ -5,6 +5,7 @@
 mod achievements;
 mod breaks;
 mod buttons;
+mod caption;
 mod costs;
 mod distance;
 mod edit_box;
@@ -12,6 +13,7 @@ pub mod edit_box_view;
 mod fill;
 mod fitted_text;
 mod floating_text;
+pub mod font_device;
 mod font_load;
 mod framework_fonts;
 mod glyphs;
@@ -30,7 +32,13 @@ mod text_height;
 mod text_loops;
 mod text_width;
 
+pub use breaks::with_reused_text;
+pub use caption::{caption_bytes, caption_font};
+pub use edit_box::formatted_scalars;
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
+pub use fill::{prepare_glyph, set_request_map_names_rebuild};
+pub use glyphs::{caption_glyphs, tooltip_glyphs, CaptionGlyph, GlyphRequest};
+pub use search::{CountrySearchKey, LedgerSearch};
 
 /// Framework font files mounted into the game's file system at startup.
 pub fn files() -> Vec<File> {
@@ -102,6 +110,7 @@ pub fn points() -> Vec<Point> {
     points.extend(main_text::points());
     points.extend(fitted_text::points());
     points.extend(buttons::points());
+    points.extend(caption::points());
     points.extend(floating_text::points());
     points.extend(text_height::points());
     points.extend(strings::points());

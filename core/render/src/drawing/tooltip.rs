@@ -1,25 +1,68 @@
 //! Tooltip preparation and L1 cursor-following under the simulation-thread
 //! model. The in-game frame normally updates tooltips after its drawing
 //! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
-//! [`update`] while holding `WorldGate` before staging and skips the post-draw
-//! `0x6eb6e0` call; between full/L2 frames, L1 frames move the prepared tooltip
-//! window with the live cursor ([`follow_cursor`]). For inline/paused frames,
+//! [`update`] during exclusive world access and skips the post-draw
+//! `0x6eb6e0` call. Between full frames, L1 can select published content
+//! ([`display_tooltip`]) and follow the live cursor ([`follow_cursor`]). For inline/paused frames,
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
+mod coordinator;
+mod demands;
+mod published;
+mod readiness;
+mod retained;
+mod routing;
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
-use eu4_harmony_core_native::hooks::Call;
+#[cfg(test)]
+pub(super) use coordinator::displayed_revision;
+#[cfg(feature = "dev")]
+pub fn tooltip_demands_settled() -> bool {
+    coordinator::hover_is_settled() && demands::is_settled() && published::is_settled()
+}
+pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{GuiElement, GuiScene, InGameIdler};
+use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
+
 use eu4_harmony_core_native::points::Point;
+#[cfg(test)]
+pub(super) use published::assert_projected_hover;
+pub(super) use published::dismiss_map;
+pub use published::{dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
+pub use routing::{
+    append_shortcut_before_commit, format_shortcut_template, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line,
+    resolve_hover_route, snapshot_hover, SnapshotHover, ELEMENT_SHORTCUT_SLOT,
+};
+pub(in crate::drawing) use routing::{host_window_hover, war_taxes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const INVALIDATE: usize = 0x1414e50;
 const DELETE_OWNER: usize = 0x1414b60;
 const DELETE_HOLDER: usize = 0x15a1240;
+fn observe_owner(call: &mut eu4_harmony_core_native::hooks::Call) {
+    owner_invalidated(call.arg(0));
+}
+fn observe_holder(_: &mut eu4_harmony_core_native::hooks::Call) {
+    owner_invalidated(0);
+}
+
+/// The two original game strings before the tooltip clock selects one
+/// or both for layout, with their native placement information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooltipContent {
+    pub main: Vec<u8>,
+    pub delayed: Vec<u8>,
+    pub flags: [u8; 4],
+    pub position: GuiPos,
+}
+
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut all = vec![
+        Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner), None),
+        Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner), None),
+        Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder), None),
         // mov rax, [r13 + 0x11c0]; cmp byte ptr [rax + 0x530], 0; je;
         // movss xmm1, [r13 + 0x310]: the tooltips' update's condition and time,
         // after the drawing.
@@ -36,7 +79,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(UPDATE_AFTER_DRAWING, "49 8b cd e8 92 5d ed ff", "the tooltips updated after the drawing", &UPDATE_AFTER_DRAWING_HOOK),
         Point::keep(UPDATE_AFTER_DONE, "41 c6 45 70 01", "after the tooltips updated after the drawing"),
         // mov rcx, [rcx + 0x3b0]; test rcx, rcx: the idler's tooltips.
-        Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9", "the tooltips' update"),
+        Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9 0f 85 00 98 d2 00 c3", "the tooltips' update").uses(&[IDLER_TOOLTIPS]),
         Point::mid_hook(PLACED, "4c 8b 5e 08 48 8b 85 a0 00 00 00", "the tooltip's place worked out", &PLACED_HOOK),
         // mov [rbp + 0xa0], rax; lea r8, [r11 + 0x16c]; lea r9, [rbp + 0xa0];
         // mov edx, [r11 + 0x168]; lea rcx, [rbp + 0xa8]; call ORIENTED;
@@ -66,15 +109,17 @@ pub(super) fn points() -> Vec<Point> {
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
             .uses(&[TOOLTIPS_WINDOW, GUI_SIZE]),
-        Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner_invalidated), None),
-        Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner_invalidated), None),
-        Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder_deleted), None),
         // `0x15a16d0` attaches the tooltip's scene node to the second GUI scene
         // root (`graphics + 0x2b0`), which `0x14dd540` always walks fresh even
         // when `GUI_WALK_GATE_HOOK` reuses the first scene's draw list.
         Point::keep(0x15a16f7, "48 8d 93 b0 02 00 00", "the tooltip node attached to the second GUI scene").uses(&[SECOND_SCENE_ROOT]),
         Point::keep(0x156246a, "48 89 bb 10 01 00 00", "a GUI scene node's parent link").uses(&[NODE_PARENT]),
-    ]
+    ];
+    all.extend(published::points());
+    all.extend(readiness::points());
+    all.extend(routing::points());
+    all.extend(demands::points());
+    all
 }
 
 /// The tooltips' update (`0x6eb6e0`: the idler's tooltips at its `+0x3b0`,
@@ -93,7 +138,7 @@ pub(super) fn points() -> Vec<Point> {
 /// before `update` runs. Its only caller in the game is `0x815949`.
 const UPDATE: usize = 0x6eb6e0;
 /// The idler's tooltips, which the update reads first (`0x6eb6e0`).
-const IDLER_TOOLTIPS: usize = 0x3b0;
+const IDLER_TOOLTIPS: usize = eu4_harmony_core_native::objects::InGameIdler::TOOLTIPS;
 const UPDATE_AFTER_DRAWING: usize = 0x815946;
 const UPDATE_AFTER_DONE: usize = 0x81594e;
 /// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
@@ -109,10 +154,14 @@ pub(super) fn mark_updated_before_draw(skip: bool) {
 mid_hook! {
     UPDATE_AFTER_DRAWING_HOOK(ctx) -> Done = UPDATE_AFTER_DONE => {
         if !SKIP_AFTER_DRAW.swap(false, Ordering::AcqRel) {
-            let update: unsafe extern "C" fn(usize, f32) =
-                unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UPDATE)) };
+            let m = eu4_harmony_core_native::hooked_memory();
+            let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
             ctx.rcx = ctx.r13;
-            unsafe { update(ctx.r13, ctx.xmm_f32(1)) };
+            let native = eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP);
+            let _pass = (!native).then(|| super::panels::GuiPassGuard::enter(&m, Some(ctx.r13)));
+            let _flags = update_flags(ctx.r13);
+            let dt = if native { ctx.xmm_f32(1) } else { published::full_delta(&m, ctx.r13, ctx.xmm_f32(1)) };
+            unsafe { update(ctx.r13, dt) };
         }
         Exit::Done
     }
@@ -129,7 +178,7 @@ const PLACED_GOES_ON: usize = 0x14159dd;
 /// The tooltips' window holder, and in it the window's orientation, the
 /// anchor its place is turned by, the window's place kept, and the GUI object
 /// with the slots that set its place and give its size.
-const TOOLTIPS_WINDOW: usize = 0x8;
+const TOOLTIPS_WINDOW: usize = eu4_harmony_core_native::objects::gui::TooltipOwner::HOLDER;
 const WINDOW_ORIENTATION: usize = 0x168;
 const WINDOW_ANCHOR: usize = 0x16c;
 const WINDOW_PLACE: usize = 0x154;
@@ -140,7 +189,9 @@ const GUI_SIZE: usize = 0x180;
 /// anchor, the place): the place plus what of the anchor the orientation
 /// takes. It writes only its out.
 const ORIENTED: usize = 0x152dce0;
-/// The tooltips' GUI manager and its slot that gives the [`GuiScene`] object.
+/// The tooltips' GUI manager, its slot that gives the graphics object, and in
+/// that the factors from pixels to GUI units (two f32) and the screen's size
+/// in GUI units (two i32).
 const TOOLTIPS_MANAGER: usize = 0x20;
 const MANAGER_GRAPHICS: usize = 0x78;
 /// Second GUI scene root embedded in `graphics` (`0x14dd540`, walked every frame).
@@ -175,27 +226,52 @@ struct Placed {
 /// The last placing, and the place the drawing thread last set from it.
 static PLACING: Mutex<Option<(Placed, GuiPos)>> = Mutex::new(None);
 
+/// Inline recovery still owes a native update at 0x815946. Keep the
+/// elapsed display time until that call consumes the remaining delta.
 pub(super) fn clear() {
     *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// At every in-game frame, as it calls its drawing, by the main thread: the
-/// tooltips updated as the frame would after its drawing ([`UPDATE`]).
-pub(super) fn update(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
-    let idler = idler.addr();
+pub(super) fn reset() {
+    retained::invalidate();
+    published::reset();
+    demands::clear();
+    coordinator::reset();
+    clear();
+}
+
+/// Read only by the world owner. Display turns use the sealed value.
+pub(super) fn enabled(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let map = m.ptr(idler + IDLER_MAP)?;
-    if map == 0 || m.u8(map + MAP_TOOLTIPS_ON)? == 0 {
-        return Ok(());
+    Ok(map != 0 && m.u8(map + MAP_TOOLTIPS_ON)? != 0)
+}
+
+pub(super) fn font(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<usize>> {
+    let Some(holder) = readiness::holder(m, m.ptr(idler + IDLER_TOOLTIPS)?)? else { return Ok(None) };
+    readiness::font(m, holder)
+}
+
+// A normal update precedes capture of the next frame's flags. Use the
+// displayed values until then. Without a first snapshot, layout waits.
+fn update_flags(idler: usize) -> Option<impl Drop> {
+    (super::panels::uses_ordered_inputs() && !super::flags::composition_active()).then(|| super::flags::activate_latest(idler)).flatten()
+}
+
+pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<Retained>> {
+    let _pass = super::panels::GuiPassGuard::enter(m, Some(idler));
+    if !enabled(m, idler)? {
+        leave_hover();
+        return Ok(None);
     }
     let time = f32::from_bits(m.u32(idler + IDLER_TOOLTIPS_TIME)?);
+    let _flags = update_flags(idler);
     let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
-    unsafe { update(idler, time) };
-    Ok(())
+    Ok(retained::capture(|| unsafe { update(idler, published::full_delta(m, idler, time)) }))
 }
 
 mid_hook! {
     PLACED_HOOK(ctx) -> Done = PLACED_GOES_ON => {
-        placed(ctx.rsi, ctx.r12, ctx.frame_addr(0xa0));
+        placed(ctx.rsi, ctx.r12, ctx.frame_addr(0xa0), ctx.rdi as u8 != 0);
         ctx.r11 = unsafe { *((ctx.rsi + 8) as *const usize) };
         ctx.rax = unsafe { *(ctx.frame_addr(0xa0) as *const usize) };
         Exit::Done
@@ -204,7 +280,7 @@ mid_hook! {
 
 /// The game works the tooltip's place out from the cursor at `cursor`, the
 /// place at `place_at`.
-fn placed(tooltips: usize, cursor: usize, place_at: usize) {
+fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
     if !on_main() || !drawing_on() {
         return;
     }
@@ -213,7 +289,9 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     match (pair(cursor), pair(place_at)) {
         (Ok(cursor), Ok(place)) => {
             let place = GuiPos::from_raw(place);
-            *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = Some((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
+            let prior = PLACING.lock().unwrap_or_else(|e| e.into_inner()).replace((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
+            published::placed(changed, prior.is_none_or(|(_, last)| last != place));
+            retained::placed(tooltips);
         }
         _ => log!("drawing: the tooltip's place could not be read"),
     }
@@ -221,35 +299,30 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize) {
 
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
-fn owner_invalidated(owner: usize) {
+pub(super) fn owner_invalidated(owner: usize) {
+    retained::invalidate();
+    published::owner_invalidated(owner);
+    invalidate_hover_element(super::panels::DisplayedObjectId::from_addr(owner));
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     if owner == 0 || placing.as_ref().is_some_and(|(p, _)| p.tooltips == owner) {
         *placing = None;
     }
 }
 
-fn observe_owner_invalidated(call: &mut Call) {
-    owner_invalidated(call.arg(0));
-}
-
-fn observe_holder_deleted(_: &mut Call) {
-    owner_invalidated(0);
-}
-
-/// Before an L1 frame draws, under the presentation lock: moves the tooltip by
+/// Before an L1 frame draws, moves the tooltip by
 /// what the cursor moved since the main thread placed it, kept on the screen as
 /// the game keeps it, and set as the game sets it. Returns whether the first
 /// GUI scene's cached draw list (`0x14dd010`) must be rebuilt — `false` when
 /// the tooltip node lives in the second GUI scene (`graphics + 0x2b0`), which
 /// `0x14dd540` always walks fresh on every frame.
-pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
         return Ok(false);
     };
     // A tooltip placed by another idler's tooltips (the main menu's, before
     // a game was loaded) is not this frame's, and they may be gone.
-    if m.ptr(idler.addr() + IDLER_TOOLTIPS)? != placed.tooltips {
+    if m.ptr(idler + IDLER_TOOLTIPS)? != placed.tooltips {
         *placing = None;
         return Ok(false);
     }
@@ -266,6 +339,12 @@ pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_
     let Some(now) = crate::input::game_cursor(m) else {
         return Ok(false);
     };
+    // No GUI target means the map provider used a particular point. Its
+    // result cannot follow a moving cursor, even on a stationary camera.
+    if now != placed.cursor && m.ptr(placed.tooltips + published::TARGET)? == 0 {
+        drop(placing);
+        return dismiss_map(m, idler);
+    }
     let manager = m.ptr(placed.tooltips + TOOLTIPS_MANAGER)?;
     if manager == 0 {
         return Ok(false);
@@ -276,18 +355,15 @@ pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_
     };
     let to_gui = [graphics.cursor_scale_x(m)?, graphics.cursor_scale_y(m)?];
     let screen = GuiSize(graphics.size().read_array(m)?);
-    let Some(window) = GuiElement::from_addr(m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?) else {
-        *placing = None;
-        return Ok(false);
-    };
-    if window.dead(m)? {
+    let window = m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?;
+    if window == 0 || m.u8(window + GuiElement::DEAD)? != 0 {
         *placing = None;
         return Ok(false);
     }
-    if !window.visible(m)? {
+    if m.u8(window + GuiElement::VISIBLE)? == 0 {
         return Ok(false);
     }
-    let gui = m.ptr(window.addr() + WINDOW_GUI)?;
+    let gui = m.ptr(window + WINDOW_GUI)?;
     if gui == 0 {
         return Ok(false);
     }
@@ -303,8 +379,8 @@ pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_
     let place_xy = place.xy();
     let mut out = 0u64;
     let oriented: unsafe extern "C" fn(*mut u64, u32, usize, *const [i32; 2]) -> *const u64 = unsafe { std::mem::transmute(m.at(ORIENTED)) };
-    let window_place = unsafe { *oriented(&mut out, m.u32(window.addr() + WINDOW_ORIENTATION)?, window.addr() + WINDOW_ANCHOR, &place_xy) };
-    m.write(window.addr() + WINDOW_PLACE, &window_place.to_le_bytes())?;
+    let window_place = unsafe { *oriented(&mut out, m.u32(window + WINDOW_ORIENTATION)?, window + WINDOW_ANCHOR, &place_xy) };
+    m.write(window + WINDOW_PLACE, &window_place.to_le_bytes())?;
     let pair = [window_place as u32 as i32, (window_place >> 32) as u32 as i32];
     let set_place: unsafe extern "C" fn(usize, *const [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SET_PLACE)?) };
     unsafe { set_place(gui, &pair) };

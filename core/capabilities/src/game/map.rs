@@ -236,7 +236,8 @@ fn manager(m: &Memory, ctx: &game::Ctx) -> GResult<InGameIdler> {
 /// Switches the map mode and confirms the hooks saw the full color pass.
 fn refresh(m: &Memory, manager: InGameIdler, mode: i32, require_color: bool) -> GResult<()> {
     with_state(|s| s.ticket = Some(Ticket { mode, ..Default::default() }));
-    let call = REFRESH.call(m, [manager.addr(), mode as usize, 0, 1]);
+    let refresh = || REFRESH.call(m, [manager.addr(), mode as usize, 0, 1]);
+    let call = super::session::with_map_refresh(refresh);
     let ticket = with_state(|s| s.ticket.take()).unwrap_or_default();
     call?;
     if manager.mode(m)? != mode || !ticket.validated || !ticket.rendered || (require_color && !ticket.applied) || ticket.error.is_some() {
@@ -327,6 +328,10 @@ fn clear_extension(m: &Memory, ctx: &game::Ctx, extension: usize) -> GResult<()>
 /// same map is still there. Told by the sessions (`eu4_harmony_core_session::sessions`) at the
 /// new session's first frame.
 pub fn reset_session() {
+    reset_coloring();
+}
+
+fn reset_coloring() {
     let saved = with_state(|s| {
         s.coloring = Coloring::default();
         s.saved.take()
@@ -367,6 +372,10 @@ pub fn reset_session() {
 /// Extensions whose coloring another extension replaced since the last call.
 pub fn take_lost() -> Vec<usize> {
     with_state(|s| s.coloring.take_lost())
+}
+
+pub fn has_lost() -> bool {
+    with_state(|s| !s.coloring.lost.is_empty())
 }
 
 /// Releases a stopped extension's coloring.

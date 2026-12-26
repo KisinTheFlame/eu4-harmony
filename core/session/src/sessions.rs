@@ -420,14 +420,11 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 }
 
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, World};
-    let Some(world) = World::current(m)? else {
-        return Ok(false);
-    };
-    let Some(manager) = world.map_manager(m)? else {
-        return Ok(false);
-    };
-    if !manager.is_class(m, campaign_classes::MAP_MANAGER)? {
+    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, Application, InGameIdler};
+    // The OS main thread can present while the simulation thread owns the world.
+    let Some(app) = Application::current(m)? else { return Ok(false) };
+    let Some(manager) = InGameIdler::from_addr(app.current_idler(m)?) else { return Ok(false) };
+    if m.ptr(manager.addr())? != m.at(campaign_classes::MAP_MANAGER) {
         return Ok(false);
     }
     let Some(menu) = manager.menu(m)? else {
@@ -653,9 +650,7 @@ mod tests {
     #[test]
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
         use eu4_harmony_core_native::objects::{
-            campaign::{classes as campaign_classes, globals},
-            gui::classes as gui_classes,
-            GuiWindow, InGameIdler, SubwindowEntry, World,
+            application::globals, campaign::classes as campaign_classes, gui::classes as gui_classes, Application, GuiWindow, InGameIdler, SubwindowEntry,
         };
         use eu4_harmony_core_native::test_image::{Image, Object};
 
@@ -675,9 +670,12 @@ mod tests {
             .u64(GuiWindow::SUBWINDOWS, subwindows.at() as u64)
             .u64(GuiWindow::SUBWINDOWS_END, (subwindows.at() + SubwindowEntry::SIZE * 2) as u64);
         let manager = Object::new(InGameIdler::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(InGameIdler::MENU, menu.at() as u64);
-        let world_obj = Object::new(World::MAP_MANAGER + 8).u64(World::MAP_MANAGER, manager.at() as u64);
-        image.u64(globals::WORLD, world_obj.at() as u64);
-
+        image.u64(globals::APP, 0);
+        assert_eq!(in_game_menu_visible(m), Ok(false));
+        let app = Object::new(Application::CURRENT_IDLER + 8).u64(Application::CURRENT_IDLER, 0);
+        image.u64(globals::APP, app.at() as u64);
+        assert_eq!(in_game_menu_visible(m), Ok(false));
+        app.set(Application::CURRENT_IDLER, &(manager.at() as u64).to_le_bytes());
         assert_eq!(in_game_menu_visible(m), Ok(true));
 
         panel.set(GuiWindow::OPEN, &[0]);

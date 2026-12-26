@@ -11,8 +11,6 @@ use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::forts::args;
 use eu4_harmony_remote::{choices::Choice, forts::PlayerFort, ProvinceId};
 
-/// A province's byte that says it has a fort.
-const HAS_FORT: usize = 0x2dd8;
 /// `(tag by value, province ID, text or null)`: whether the country may
 /// mothball or reopen the fort, with the box's reasons.
 const MAY_MOTHBALL: GameFunction<3> = GameFunction::at(0x5db5a0);
@@ -24,7 +22,7 @@ pub fn points() -> Vec<Point> {
         // The military view's "mothball all" walks the country's provinces
         // and asks each whether it has a fort.
         Point::keep(0x5dbc48usize, "49 8b bd 38 13 00 00 49 63 85 44 13 00 00", "country provinces").uses(&[Country::OWNED, Country::OWNED_COUNT]),
-        Point::keep(0x5dbc71usize, "80 bb d8 2d 00 00 00", "province has a fort").uses(&[HAS_FORT]),
+        Point::keep(0x5dbc71usize, "80 bb d8 2d 00 00 00", "province has a fort").uses(&[Province::HAS_FORT]),
         Point::keep(MAY_MOTHBALL, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 49 8b d8 41 b0 01", "may mothball a fort"),
     ]
 }
@@ -57,7 +55,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
     for i in 0..count as usize {
         let id = m.u32(ids + i * 4)?;
         let province = province(m, &ctx, id)?;
-        if m.u8(province.addr() + HAS_FORT)? != 0 {
+        if m.u8(province.addr() + Province::HAS_FORT)? != 0 {
             out.push(read(m, &ctx, id, province)?);
         }
     }
@@ -67,7 +65,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
 /// Mothballs the fort (`mothball` true) or reopens it.
 fn set(Session { m, ctx, commands, .. }: Session, id: u32, mothball: bool) -> GResult<()> {
     let province = province(m, &ctx, id)?;
-    if m.u8(province.addr() + HAS_FORT)? == 0 || province.owner(m)? != ctx.player {
+    if m.u8(province.addr() + Province::HAS_FORT)? == 0 || province.owner(m)? != ctx.player {
         return Err(checks::no_fort(id));
     }
     let fort = read(m, &ctx, id, province)?;
@@ -95,9 +93,9 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
     use crate::fake_game::buffers::{byz, tur};
+    use crate::game::As;
     use crate::game::{
         buffers::{self, write_reason, Image, Object, Provinces},
         commands::record,
@@ -136,10 +134,10 @@ mod tests {
         for id in 1..=4 {
             provinces.owner(id, tur());
         }
-        provinces.owner(5, byz()).u8(5, HAS_FORT, 1);
-        provinces.u8(1, HAS_FORT, 1).i32(1, Province::FORT_LEVEL, 2);
-        provinces.u8(3, HAS_FORT, 1).u8(3, Province::MOTHBALL, Province::MOTHBALLED);
-        provinces.u8(4, HAS_FORT, 1);
+        provinces.owner(5, byz()).u8(5, Province::HAS_FORT, 1);
+        provinces.u8(1, Province::HAS_FORT, 1).i32(1, Province::FORT_LEVEL, 2);
+        provinces.u8(3, Province::HAS_FORT, 1).u8(3, Province::MOTHBALL, Province::MOTHBALLED);
+        provinces.u8(4, Province::HAS_FORT, 1);
         let owned = Object::new(16).u32(0, 1).u32(4, 2).u32(8, 3).u32(12, 4);
         let player = Object::country(tur(), Country::OWNED_COUNT + 4).points_to(Country::OWNED, owned).i32(Country::OWNED_COUNT, 4);
         let countries = Object::countries(&[&player]);
