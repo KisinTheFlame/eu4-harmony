@@ -464,12 +464,11 @@ fn unpack_framework_archive(zip: &Path, dest: &Path, expected_version: Option<&s
     }
     if let Some(expected_ver) = expected_version {
         crate::files::verify_framework_layout_binaries(dest)?;
-        for (name, rel) in &crate::files::GAME_FILES[1..] {
-            let p = dest.join(rel);
-            let actual_ver = eu4_harmony_folders::peer_loaders::read_version_string(&p, "ProductVersion");
-            if actual_ver.as_deref() != Some(expected_ver) {
-                return Err(format!("{name} in {} reports ProductVersion {actual_ver:?}, expected {expected_ver:?}", zip.display()));
-            }
+        let (core_name, core_rel) = crate::files::GAME_FILES[1];
+        let core_path = dest.join(core_rel);
+        let actual_ver = eu4_harmony_folders::peer_loaders::read_version_string(&core_path, "ProductVersion");
+        if actual_ver.as_deref() != Some(expected_ver) {
+            return Err(format!("{core_name} in {} reports ProductVersion {actual_ver:?}, expected {expected_ver:?}", zip.display()));
         }
     }
     Ok(())

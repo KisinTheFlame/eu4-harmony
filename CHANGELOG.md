@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.5.2
+
+**New features & improvements**
+
+- **Eliminated antivirus false positives on the crash-dump file**: Removed the separate `eu4_harmony_crash_dumps.dll` file and cleaned up its leftover Windows registration automatically on startup, avoiding Windows Defender and antivirus false positives. Built-in crash logs, troubleshooting bundles, and the optional Windows crash-dump setting under Advanced continue to work as before.
+
+The core updates through Steam Workshop automatically on launch. Manual framework downloads now contain only `version.dll`, `eu4-harmony\eu4_harmony_core.dll`, and bundled fonts.
+
 ## 1.5.1
 
 **New features & improvements**
