@@ -1,0 +1,11 @@
+# In 1444 the named check must return false even with no current incident.
+on_startup = {
+    if = {
+        limit = {
+            tag = FRA
+            NOT = { active_imperial_incident = incident_shadow_kingdom }
+            NOT = { active_imperial_incident = any }
+        }
+        set_country_flag = qa_no_imperial_incident
+    }
+}

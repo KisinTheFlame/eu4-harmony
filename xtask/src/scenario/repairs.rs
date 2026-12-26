@@ -25,6 +25,7 @@ use eu4_harmony_remote::{
     menu::MenuRequest,
     mercenaries::{Company, MercenaryRequest},
     questions::{Question, QuestionRequest},
+    script::{FlagState, Scope, ScriptRequest},
     session::Session,
     time::TimeRequest,
     CountryTag, ProvinceId,
@@ -49,7 +50,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
+        "targeted native repairs: imperial incident evaluation, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -82,7 +83,9 @@ impl Scenario for Repairs {
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_all_questions(game)?;
-        *record = json!({});
+        let flag: FlagState = game.ask_as_game(&ScriptRequest::Flag { scope: Scope::Country(CountryTag(*b"FRA")), name: "qa_no_imperial_incident".into() })?;
+        game.check(flag.set, "on_startup did not rule out both a named imperial incident and any incident in 1444")?;
+        *record = json!({ "no_imperial_incident": flag.set });
 
         // 1. UTF-8 color-code removal during mercenary company hiring.
         game.console("cash 500")?;

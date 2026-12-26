@@ -2118,6 +2118,8 @@
 "0x706af0" = { kind = "code", notes = ["game/countries/empires.md"] }
 "0x706b02" = { kind = "code", notes = ["game/countries/empires.md"] }
 "0x706f88" = { kind = "code", name = "imperial authority", notes = ["game/countries/empires.md"] }
+"0x7071b0" = { kind = "function", name = "write Holy Roman Empire fields", notes = ["game/countries/empires.md"] }
+"0x7074e0" = { kind = "function", name = "read a Holy Roman Empire field", notes = ["game/countries/empires.md"] }
 "0x70d290" = { kind = "function", notes = ["game/countries/empires.md"] }
 "0x70d29e" = { kind = "code", name = "incident's key", notes = ["game/countries/empires.md"] }
 "0x70f9b0" = { kind = "function", notes = ["game/countries/government.md", "game/provinces/religion.md"] }
@@ -4090,6 +4092,8 @@
 "0xb8b6e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xb8ba90" = { kind = "function", notes = ["game/scripts/runtime.md"] }
 "0xb8f1ff" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0xb93eeb" = { kind = "code", name = "create active_imperial_incident trigger", notes = ["game/countries/empires.md"] }
+"0xb953d2" = { kind = "code", name = "trigger factory default return", notes = ["game/countries/empires.md"] }
 "0xb97cd0" = { kind = "function", name = "condition lines", notes = ["game/countries/achievements.md", "game/scripts/triggers.md"] }
 "0xb97f60" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0xb97ff0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -4115,6 +4119,7 @@
 "0xb9c160" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xb9c9a0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xbb4060" = { kind = "function", name = "ironman condition constructor", notes = ["game/countries/achievements.md"] }
+"0xbbb600" = { kind = "function", name = "allocate active_imperial_incident trigger", notes = ["game/countries/empires.md"] }
 "0xbbc0e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xbbd0b0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xbbd220" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -4198,6 +4203,9 @@
 "0xcfcac2" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0xd02fd3" = { kind = "code", name = "army professionalism's fixed point", notes = ["game/countries/countries.md"] }
 "0xd135c0" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xd25600" = { kind = "function", name = "resolve active_imperial_incident argument", notes = ["game/countries/empires.md"] }
+"0xd25840" = { kind = "leaf", name = "evaluate active_imperial_incident", notes = ["game/countries/empires.md"] }
+"0xd25865" = { kind = "leaf", name = "compare current imperial incident definition", notes = ["game/countries/empires.md"] }
 "0xd25b54" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0xd2b000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xd2f410" = { kind = "function", notes = ["game/countries/countries.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/runtime.md"] }
@@ -7656,6 +7664,7 @@
 "0x1d017e0" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x1d03648" = { kind = "data", notes = ["game/provinces/trade.md"] }
 "0x1d04c60" = { kind = "data", notes = ["game/countries/countries.md"] }
+"0x1d05920" = { kind = "data", name = "active_imperial_incident trigger vtable", notes = ["game/countries/empires.md"] }
 "0x1d076f0" = { kind = "data", notes = ["game/scripts/triggers.md"] }
 "0x1d07788" = { kind = "data", notes = ["game/scripts/parameterized-script.md"] }
 "0x1d15f40" = { kind = "data", notes = ["game/provinces/tolerance-in-a-province.md"] }
