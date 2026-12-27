@@ -27,6 +27,7 @@ mod font_color_log;
 mod great_project_triggers;
 mod histories;
 mod history_lists;
+mod imperial_incident;
 mod interface_parts;
 mod list_entries;
 mod masks;
@@ -251,6 +252,7 @@ repair_table! {
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
     great_project_triggers::REPAIR,
+    imperial_incident::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
