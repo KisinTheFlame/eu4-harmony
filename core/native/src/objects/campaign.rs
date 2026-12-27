@@ -9,6 +9,9 @@ pub const LOAN_INFLATION: usize = 0x233e178;
 
 /// Return from results calculation when one unit leaves combat.
 pub const UNIT_TAKEN_OUT: usize = 0x23b304;
+/// Shared epilogue of `CCompleteMissionEffect::Execute` (`0x6b9110`):
+/// `lea r11, [rsp + 0x1a0]`.
+pub const COMPLETE_MISSION_EPILOGUE: usize = 0x6b9476;
 
 pub use super::world::scope as scope_fields;
 

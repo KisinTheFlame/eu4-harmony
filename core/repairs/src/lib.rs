@@ -20,6 +20,7 @@ extern crate eu4_harmony_core_native;
 mod ai_draws;
 mod canal_text;
 mod coalitions;
+mod completed_missions;
 mod cursor;
 mod estates;
 mod event_scope_log;
@@ -27,6 +28,7 @@ mod font_color_log;
 mod great_project_triggers;
 mod histories;
 mod history_lists;
+mod imperial_incident;
 mod interface_parts;
 mod list_entries;
 mod masks;
@@ -252,9 +254,11 @@ repair_table! {
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
     great_project_triggers::REPAIR,
+    imperial_incident::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
+    completed_missions::REPAIR,
     threat_balance::REPAIR,
     ruler_personalities::REPAIR,
     unit_spline::REPAIR,

@@ -1,6 +1,6 @@
 //! Successful changes to country institutions and personnel.
 use super::*;
-use eu4_harmony_core_native::objects::campaign::{globals, scope_fields};
+use eu4_harmony_core_native::objects::campaign::{globals, scope_fields, COMPLETE_MISSION_EPILOGUE};
 use eu4_harmony_core_native::{memory::hooked_memory, objects::EstateEntry};
 
 const LEAGUE: usize = 0x628;
@@ -222,7 +222,7 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[scope_fields::OVERRIDE_TAG, scope_fields::TAG, scope_fields::OVERRIDE_VALID]),
         Point::keep(0x6b946cusize, "48 8d 54 24 60 e8 5a 06 d7 ff", "insert scripted mission").uses(&[SCRIPT_RESULT as usize]),
-        Point::mid_hook(0x6b9476usize, "4c 8d 9c 24 a0 01 00 00", "scripted mission result", &COMPLETED_BY_SCRIPT).uses(&[SCRIPT_FRAME as usize]),
+        Point::mid_hook(COMPLETE_MISSION_EPILOGUE, "4c 8d 9c 24 a0 01 00 00", "scripted mission result", &COMPLETED_BY_SCRIPT).uses(&[SCRIPT_FRAME as usize]),
         Point::keep(0x489ebfusize, "48 8d 95 20 05 00 00 49 8d 4f 70 e8 11 dd 26 00", "resolve the decision's country").uses(&[DECISION_OWNER as usize]),
         Point::keep(0x48a211usize, "ff 50 78", "apply a decision effect"),
         Point::mid_hook(0x48a21busize, "48 8b 91 48 1d 00 00", "decision effect returned", &DECIDED).uses(&[World::HUMANS]),

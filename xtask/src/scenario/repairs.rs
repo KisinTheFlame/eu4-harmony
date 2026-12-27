@@ -1,21 +1,25 @@
 //! `repairs`: targeted regression scenarios for native game repairs added in
 //! 0.2.2+ that ordinary long observe runs may not reliably hit:
-//! 1. UTF-8 character-boundary color removal when hiring a mercenary company
+//! 1. Named `active_imperial_incident` evaluation (`repairs/imperial_incident.rs`):
+//!    verifies no-incident evaluation during `on_startup` does not crash and
+//!    returns false, then activates `incident_shadow_kingdom` (`qa_repairs.6`)
+//!    and verifies matching, non-matching, and `any` branches.
+//! 2. UTF-8 character-boundary color removal when hiring a mercenary company
 //!    whose localized name contains both color markers and multi-byte UTF-8
 //!    continuation byte `0xA7` (`"§Y大佣兵团§!"` -> `"大佣兵团"`), verified in the
 //!    written plain-text save and across an in-game reload.
-//! 2. Reformation-center conversion reference cleanup when a province being
+//! 3. Reformation-center conversion reference cleanup when a province being
 //!    converted by center A becomes center B and center A is then removed,
 //!    verified through continued daily updates, save state and in-game reload.
-//! 3. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
+//! 4. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
 //!    with multiple supporters is released (`qa_repairs.4`), verified through
 //!    daily ticks, save and reload.
-//! 4. War overview sorting and header repairs (`repairs/war_overview.rs`):
+//! 5. War overview sorting and header repairs (`repairs/war_overview.rs`):
 //!    starts a deterministic FRA-vs-BUR war (`qa_repairs.5`) with two 12:1 land
 //!    skirmishes and 5 war exhaustion on Nevers, verifying tied participant
 //!    stability across daily refreshes, `sort_them_war_exhaustion` reordering,
 //!    non-empty battle list sorting and stability, and zero fallback to vanilla.
-//! 5. Timeline history playback (`repairs/timeline.rs`) on a late save
+//! 6. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
 use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
@@ -25,6 +29,7 @@ use eu4_harmony_remote::{
     menu::MenuRequest,
     mercenaries::{Company, MercenaryRequest},
     questions::{Question, QuestionRequest},
+    script::{FlagState, Scope, ScriptRequest},
     session::Session,
     time::TimeRequest,
     CountryTag, ProvinceId,
@@ -49,7 +54,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
+        "targeted native repairs: imperial incident evaluation, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -82,9 +87,22 @@ impl Scenario for Repairs {
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_all_questions(game)?;
-        *record = json!({});
+        // 1. Imperial incident evaluation with no incident and with a live incident.
+        let no_incident: FlagState =
+            game.ask_as_game(&ScriptRequest::Flag { scope: Scope::Country(CountryTag(*b"FRA")), name: "qa_no_imperial_incident".into() })?;
+        game.check(no_incident.set, "on_startup did not rule out both a named imperial incident and any incident in 1444")?;
+        fire_event(game, "event qa_repairs.6")?;
+        let active_incident: FlagState =
+            game.ask_as_game(&ScriptRequest::Flag { scope: Scope::Country(CountryTag(*b"FRA")), name: "qa_active_imperial_incident".into() })?;
+        game.check(active_incident.set, "qa_repairs.6 did not evaluate active_imperial_incident accurately while incident_shadow_kingdom was active")?;
+        *record = json!({
+            "imperial_incident": {
+                "no_incident": no_incident.set,
+                "active_incident": active_incident.set,
+            },
+        });
 
-        // 1. UTF-8 color-code removal during mercenary company hiring.
+        // 2. UTF-8 color-code removal during mercenary company hiring.
         game.console("cash 500")?;
         let companies: Vec<Company> = game.ask(&MercenaryRequest::List {})?;
         let grand = companies.iter().find(|c| c.company == MERC_KEY).ok_or_else(|| Stop::Failed(format!("{MERC_KEY} not listed in mercenary.list")))?;
@@ -107,7 +125,7 @@ impl Scenario for Repairs {
             "preserved_after_reload": has_merc_after,
         });
 
-        // 2. Reformation-center detach when a targeted province becomes a new center.
+        // 3. Reformation-center detach when a targeted province becomes a new center.
         fire_event(game, &format!("event qa_repairs.1 {CENTER_A_PROVINCE}"))?;
         let mut target_province = None;
         for _ in 0..5 {
@@ -142,7 +160,7 @@ impl Scenario for Repairs {
             "reloaded_and_advanced": true,
         });
 
-        // 3. Independence-supporter teardown when a supported vassal (ORL) is released.
+        // 4. Independence-supporter teardown when a supported vassal (ORL) is released.
         let fra_before: Country = game.ask(&CountryRequest::Get { country: CountryTag(*b"FRA") })?;
         let orl_was_subject = fra_before.relations.iter().any(|r| r.kind == RelationKind::Subject && r.country == CountryTag(*b"ORL"));
         game.check(orl_was_subject, "expected ORL to be a subject of FRA before qa_repairs.4")?;
@@ -161,7 +179,7 @@ impl Scenario for Repairs {
             "reloaded_and_advanced": true,
         });
 
-        // 4. War overview sorting and header repairs (`repairs/war_overview.rs`).
+        // 5. War overview sorting and header repairs (`repairs/war_overview.rs`).
         // Start a deterministic FRA-vs-BUR war (avoiding ENG's Surrender of Maine
         // RNG), give BUR's subject NEV 5 war exhaustion, and resolve two 12:1 land
         // skirmishes in Paris and Champagne so `"us"`, `"them"`, and `"battles"`
@@ -318,7 +336,7 @@ impl Scenario for Repairs {
             "fell_back": fell_back,
         });
 
-        // 5. Timeline history playback on a late save (`repairs/timeline.rs`).
+        // 6. Timeline history playback on a late save (`repairs/timeline.rs`).
         let core_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -390,6 +408,11 @@ impl Scenario for Repairs {
         vec![
             "### Targeted native repairs".into(),
             String::new(),
+            format!(
+                "Imperial incident evaluation: no-incident check {}, active-incident check {}.",
+                text(&record["imperial_incident"]["no_incident"]),
+                text(&record["imperial_incident"]["active_incident"])
+            ),
             format!(
                 "UTF-8 mercenary color-code preservation ({}): before reload {}, after reload {}.",
                 text(&record["mercenary_utf8"]["company"]),

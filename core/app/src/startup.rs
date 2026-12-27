@@ -136,7 +136,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
         }
     };
     let logs = eu4_harmony_core_base::open_logs(&user_dir);
-    eu4_harmony_core_native::crash::register_windows_dumps();
+    eu4_harmony_core_native::crash::maintain_windows_dumps();
     super::report_header(Some(&game_dir));
     eu4_harmony_core_base::telemetry::start();
     log!("user dir {}", user_dir.display());

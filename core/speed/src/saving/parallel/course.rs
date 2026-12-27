@@ -165,7 +165,7 @@ impl<G: Game> Course<G> {
             let (outputs, from_runs) = match g.runs(writing) {
                 Ok(outputs) => (Ok(outputs), true),
                 Err(e) => {
-                    g.note(format!("saves: {e}; the main thread writes the {} again", which.name()));
+                    g.note(format!("saves: parallel write of the {} failed ({e}); retrying sequentially on one thread", which.name()));
                     (g.whole(writing).map(|all| vec![all]), false)
                 }
             };
@@ -602,14 +602,15 @@ mod tests {
     }
 
     #[test]
-    fn a_faulted_run_is_written_again_by_the_main_thread() {
+    fn a_faulted_run_is_retried_sequentially_on_one_thread() {
         let mut g = Fake::default();
         g.provinces.runs = Err("run 3 of the provinces was not written".into());
         g.provinces.whole = Ok(vec![9; 7]);
         let mut c = ahead(&mut g);
         c.join(&mut g, WRITER);
         assert!(g.calls.iter().any(|c| c == "whole provinces"));
-        assert!(g.said("the main thread writes the provinces again"));
+        assert!(g.said("parallel write of the provinces failed"));
+        assert!(g.said("retrying sequentially on one thread"));
         assert_eq!(g.spliced, vec![vec![(10, vec![vec![9; 7]]), (50, g.countries.runs.clone().unwrap())]]);
         assert_eq!(g.ended, None);
     }

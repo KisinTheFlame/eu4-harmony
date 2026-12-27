@@ -193,9 +193,16 @@ mod tests {
                     "dangling-pointer rebase requires a mod whose `common/great_projects` triggers use `has_construction = <great_project>` before a subsequent database reallocation; index resolution, multi-reallocation rebasing, destructor removal, and shrink/empty guards are unit-tested, the dependency points are verified by offline-check, and normal startup loading runs in every release scenario",
                 ),
             ),
+            ("imperial_incident", Target::Scenario("repairs")),
             ("cursor", Target::Scenario("concurrency")),
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),
+            (
+                "completed_missions",
+                Target::Exempt(
+                    "null-mission branch requires a mod script invoking `complete_mission` on a mission key absent from the mission database so `0x6b8f70` leaves `this+0x38` null; both null-skip and resolved-mission forwarding branches are unit-tested directly, the dependency points are verified by offline-check, and normal scripted mission completions run in `on-actions`",
+                ),
+            ),
             (
                 "threat_balance",
                 Target::Exempt(
