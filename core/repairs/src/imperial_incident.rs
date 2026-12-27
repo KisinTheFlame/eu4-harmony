@@ -44,6 +44,7 @@ mod tests {
         let definition = 0x1234usize;
         let incident = &raw const definition as usize;
         unsafe {
+            assert!(!matches_definition(0, 0));
             assert!(!matches_definition(0, definition));
             assert!(matches_definition(incident, definition));
             assert!(!matches_definition(incident, 0x5678));

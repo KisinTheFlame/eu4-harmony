@@ -112,7 +112,7 @@ The next token, `active_imperial_incident` (`0x3a28`), reaches `0xb93eeb`. The c
 - Evaluation (slot `+0x30`, `0xd25840`) tests whether world `+0x1b18` is non-null for `any`.
 - For a specific definition, it loads the same pointer and compares its first field with the requested definition. With no incident in progress, `0xd25865` (`cmp [rax], rdx`) reads through a null pointer. This happens during evaluation, before any negation of the result.
 
-Reproduced on 1.37.5.0 as Austria on 1444.11.11. The game's `on_startup` evaluated `limit = { tag = HAB active_imperial_incident = incident_shadow_kingdom }` inside an `if` and crashed with RAX zero in the minidump. In an event trigger with the same starting state, `active_imperial_incident = any` returned false. Both `active_incident = any` and `active_incident = incident_shadow_kingdom` logged “Unknown trigger type” and left the otherwise empty trigger block passing.
+Reproduced on 1.37.5.0 as Austria on 1444.11.11. The game's `on_startup` evaluated `limit = { tag = HAB active_imperial_incident = incident_shadow_kingdom }` inside an `if` and crashed with RAX zero in the minidump. In an event trigger with the same starting state, `active_imperial_incident = any` returned false. Both `active_incident = any` and `active_incident = incident_shadow_kingdom` logged "Unknown trigger type" and left the otherwise empty trigger block passing.
 
 ## What the confirm dialog shows
 

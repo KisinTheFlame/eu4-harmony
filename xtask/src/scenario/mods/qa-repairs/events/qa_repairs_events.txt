@@ -115,3 +115,26 @@ country_event = {
 		}
 	}
 }
+
+# Activates an imperial incident and checks matching, non-matching, and `any`
+# evaluations of `active_imperial_incident` while an incident is in progress.
+country_event = {
+	id = qa_repairs.6
+	title = "qa_repairs.6.t"
+	desc = "qa_repairs.6.d"
+	picture = HRE_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_repairs.6.a"
+		set_imperial_incident = incident_shadow_kingdom
+		if = {
+			limit = {
+				active_imperial_incident = incident_shadow_kingdom
+				NOT = { active_imperial_incident = incident_switzerland }
+				active_imperial_incident = any
+			}
+			set_country_flag = qa_active_imperial_incident
+		}
+	}
+}
