@@ -40,40 +40,62 @@ impl BannerColor {
     }
 }
 
-impl Pass<'_> {
-    pub(super) fn issue_row(&mut self, picker: usize, root: usize, row: &Row) -> Result<()> {
-        let empty = GameText::empty();
-        self.label(root, c"name", &row.name, &empty)?;
-        self.label(root, c"effect", &row.detail, &empty)?;
-        if let Some(button) = self.w.button(root, c"select_button")? {
-            self.w.enabled(button, row.choice.command.is_some())?;
-            self.tips.tip(button.0, &row.choice);
-            self.bind_choice(button.0, &row.choice, Some(picker));
+impl Mechanic<'_, '_> {
+    pub(super) fn parliament(&mut self, p: &Page) -> Result<()> {
+        let tip = |name| field(&p.tips, name);
+        self.label(c"title", &p.breakdown)?;
+        for (name, show, text, help) in [
+            (c"current_issue", p.debating, Some(&p.title), None),
+            (c"current_issue_effect", p.debating, Some(&p.description), None),
+            (c"enacted_modifiers_label", p.enacted, Some(&p.parliament.enacted_title), None),
+            (c"enacted_modifiers_effect", p.enacted, Some(&p.parliament.enacted_effect), None),
+            (c"chance_to_win", p.debating, Some(&p.value), Some(Field::DebateWin)),
+            (c"chance_to_end", p.debating, Some(&p.secondary), Some(Field::DebateEnd)),
+            (c"chance_to_win_label", p.debating, None, Some(Field::DebateWin)),
+            (c"chance_to_end_label", p.debating, None, Some(Field::DebateEnd)),
+        ] {
+            self.field(LabelNode::new(name, text.map(GameText::as_bytes), help.map(tip)).show(Visibility::Scripted(show)))?;
+        }
+        for (name, show) in [(c"present_debate_slot", p.debating), (c"previous_debate_slot", p.enacted)] {
+            self.image(IconNode::new(name, TipSpec::Empty).show(Visibility::Scripted(show)))?;
+        }
+        self.button(ButtonNode::new(c"start_issue", Click::Inactive, tip(Field::StartDebate)).show(Visibility::Scripted(!p.debating)))?;
+        self.label(c"num_seats", &p.growth)?;
+        self.entries(p, Group::Seats, ListSpec::list(b"seats_listbox"), b"seat_entry")?;
+        let parent = self.host_id();
+        let name = b"select_new_issue_window";
+        if let Some(mut child) = self.picker(name, c"start_issue", p.can_start, false)? {
+            child.label(c"title", &p.parliament.picker_title)?;
+            child.local(c"back", Local::Child { parent, name, next: Subpanel::Closed }, TipSpec::Empty)?;
+            child.entries(p, Group::Issues, ListSpec::list(b"list"), b"new_issue_entry")?;
         }
         Ok(())
     }
 
-    pub(super) fn seat_row(&mut self, root: usize, row: &Row) -> Result<()> {
-        self.label(root, c"province", &row.name, &GameText::empty())?;
-        if let Some(icon) = self.w.icon(root, c"seat_banner")? {
-            let color = BannerColor::read(self.w.m)?;
-            self.w.set(icon.0, TINT, &[icon.0, &raw const color as usize])?;
-        }
-        if let Some(icon) = self.w.icon(root, c"is_backing")? {
-            self.tips.tip(icon.0, field(&row.tips, Field::SeatBacking));
-        }
-        if let Some(button) = self.w.button(root, c"bribe_button")? {
-            // Supporting seats keep a disabled button with the second frame.
-            // Only the absence of a debate hides the button altogether.
-            self.w.row_scripted(root, button.0, row.applicable)?;
+    pub(super) fn issue_row(&mut self, picker: HostWindowId, row: &Row) -> Result<()> {
+        self.label(c"name", &row.name)?;
+        self.label(c"effect", &row.detail)?;
+        self.button(ButtonNode::new(c"select_button", click(select(self.actor(), &row.choice, picker, None)), &row.choice))?;
+        Ok(())
+    }
+
+    pub(super) fn seat_row(&mut self, row: &Row) -> Result<()> {
+        self.label(c"province", &row.name)?;
+        self.paint(IconNode::new(c"seat_banner", TipSpec::Empty), |w, icon| {
+            let color = BannerColor::read(w.m)?;
+            w.set(icon.0, TINT, &[icon.0, &raw const color as usize])
+        })?;
+        self.image(IconNode::new(c"is_backing", field(&row.tips, Field::SeatBacking)))?;
+        // Supporting seats keep a disabled second frame. The native caption
+        // call passes a zero font argument to retain the template's font.
+        let mut node = choice(c"bribe_button", self.actor(), &row.choice).show(Visibility::RowScripted(row.applicable));
+        node.frame = row.applicable.then_some(1 + i32::from(row.selected));
+        self.paint_button(node, |w, b| {
             if row.applicable {
-                self.w.enabled(button, row.choice.command.is_some())?;
-                self.w.button_frame(button, if row.selected { 2 } else { 1 })?;
-                game_string::with_string(self.w.m, row.value.as_bytes(), |caption| self.w.set(button.0, CAPTION, &[button.0, caption, 0]))?;
-                self.tips.tip(button.0, &row.choice);
-                self.bind_choice(button.0, &row.choice, None);
+                game_string::with_string(w.m, row.value.as_bytes(), |caption| w.set(b.0, CAPTION, &[b.0, caption, 0]))?;
             }
-        }
+            Ok(())
+        })?;
         Ok(())
     }
 }

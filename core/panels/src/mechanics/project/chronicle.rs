@@ -4,7 +4,6 @@ use eu4_harmony_core_native::{
     objects::gui::GuiTextBox,
     points::{GameFunction, Point},
 };
-use panels::development::icons;
 
 const FIND_FONT: GameFunction<2> = GameFunction::at(0x14db3c0);
 const MULTILINE_NEW: GameFunction<4> = GameFunction::at(0x1535ac0);
@@ -146,124 +145,90 @@ enum HistoryEntry<'a> {
     Line(Vec<u8>),
 }
 
-impl Pass<'_> {
-    pub(super) fn triggered_modifiers(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
-        let w = self.w;
-        let at = w.listbox(root, b"modifiers_list")?;
-        if at == 0 || w.m.ptr(at)? != w.m.at(classes::LIST_BOX) {
-            return Ok(());
-        }
-        let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
-        let list = h.lists.entry(at).or_insert_with(|| ManagedList::new(GuiListBox::from_addr(at).unwrap()));
+impl Mechanic<'_, '_> {
+    pub(super) fn triggered_modifiers(&mut self, p: &Page, textures: &mut BTreeMap<DisplayedObjectId, GameText>) -> Result<()> {
         let rows: Vec<_> = p.rows.iter().filter(|r| r.group == Group::TriggeredModifiers).collect();
-        let keys: Vec<_> = rows.iter().map(|r| r.key).collect();
-        let mut textures = BTreeMap::new();
-        for (live, row) in list.update(w, manager, b"modifier_entry", &keys)?.iter().zip(rows) {
-            let entry = live.root.addr();
+        let mut current = BTreeMap::new();
+        self.list(b"modifiers_list", b"modifier_entry", rows.iter().map(|r| r.key as usize), |scope, i| {
+            let row = rows[i];
             let cond = field(&row.tips, Field::Count);
-            self.label(entry, c"modifier_name", &row.name, &row.choice)?;
-            self.label(entry, c"modifier_effect", &row.detail, &row.choice)?;
-            self.label(entry, c"modifier_status", &row.value, cond)?;
-            if let Some(bar) = w.icon(entry, c"modifier_progress")? {
-                w.frame(FrameTarget::Icon(bar), i32::from(row.progress))?;
-                self.tips.tip(bar.0, cond);
-            }
-            self.icon(entry, c"modifier_info", true, cond)?;
-            if let Some(bg) = w.icon(entry, c"modifier_entry_bg")? {
+            scope.label_tip(c"modifier_name", &row.name, &row.choice)?;
+            scope.label_tip(c"modifier_effect", &row.detail, &row.choice)?;
+            scope.label_tip(c"modifier_status", &row.value, cond)?;
+            scope.image(IconNode::new(c"modifier_progress", cond).frame(Some(i32::from(row.progress))))?;
+            scope.image(shown(c"modifier_info", true, cond))?;
+            scope.paint(IconNode::new(c"modifier_entry_bg", &row.choice), |w, bg| {
                 w.set(bg.0, GuiElement::ENABLE, &[bg.0, usize::from(row.selected)])?;
-                set_shader(w, bg.0, row.selected)?;
-                self.tips.tip(bg.0, &row.choice);
-            }
-            if let Some(strip) = w.icon(entry, c"modifier_strip")? {
+                set_shader(w, bg.0, row.selected)
+            })?;
+            let w = scope.widgets();
+            if let Some(strip) = w.icon(scope.window().addr(), c"modifier_strip")? {
                 let id = DisplayedObjectId::from_addr(strip.0);
-                if h.textures.get(&id) != Some(&row.sprite) {
-                    icons::texture(w, strip.0, row.sprite.as_bytes())?;
-                }
-                set_shader(w, strip.0, row.selected)?;
-                self.tips.tip(strip.0, &row.choice);
-                textures.insert(id, row.sprite.clone());
+                let texture = (textures.get(&id) != Some(&row.sprite)).then_some(row.sprite.as_bytes());
+                scope.image_at(strip, IconNode::new(c"modifier_strip", &row.choice).texture(texture), |w, strip| set_shader(w, strip.0, row.selected))?;
+                current.insert(id, row.sprite.clone());
             }
-        }
-        h.textures = textures;
+            Ok(())
+        })?;
+        *textures = current;
         Ok(())
     }
 
-    pub(super) fn country_history(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
-        let empty = GameText::empty();
-        self.label(root, c"title", &p.title, &empty)?;
-        let w = self.w;
-        let at = w.listbox(root, b"kings")?;
+    pub(super) fn country_history(&mut self, p: &Page) -> Result<()> {
+        self.label(c"title", &p.title)?;
+        let w = self.widgets();
+        let at = w.listbox(self.window().addr(), b"kings")?;
         if at == 0 || w.m.ptr(at)? != w.m.at(classes::LIST_BOX) {
             return Ok(());
         }
         let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
-
+        // Measure a temporary row to obtain the effective text box width and font.
         let probe = panels::lists::create(w, manager.addr(), b"king_entry_text")?;
-        let textbox = w.find(probe.root.addr(), eu4_harmony_core_native::objects::GuiWindow::FIND_TEXT, c"text").unwrap_or(0);
-
+        let textbox = w.find(probe.root.addr(), GuiWindow::FIND_TEXT, c"text").unwrap_or(0);
         let mut items = Vec::new();
-        let mut keys = Vec::new();
-        let mut templates: Vec<&'static [u8]> = Vec::new();
-        for (m_idx, row) in p.rows.iter().filter(|r| r.group == Group::CountryHistory).enumerate() {
-            let base = (m_idx as u64) << 16;
-            keys.push(base);
-            templates.push(b"king_entry");
+        let mut specs = Vec::new();
+        for (index, row) in p.rows.iter().filter(|r| r.group == Group::CountryHistory).enumerate() {
+            let base = index << 16;
+            specs.push(RowSpec::new(base, b"king_entry"));
             items.push(HistoryEntry::Header(row));
-
-            keys.push(base | 1);
-            templates.push(b"king_entry2");
+            specs.push(RowSpec::new(base | 1, b"king_entry2"));
             items.push(HistoryEntry::Spacer);
-
-            keys.push(base | 2);
-            templates.push(b"king_entry_text");
+            specs.push(RowSpec::new(base | 2, b"king_entry_text"));
             items.push(HistoryEntry::Line(Vec::new()));
 
-            let lines = match wrap_chronicle_lines(w, self.idler, textbox, row.detail.as_bytes()) {
+            let lines = match wrap_chronicle_lines(w, self.idler().addr(), textbox, row.detail.as_bytes()) {
                 Ok(lines) => lines,
                 Err(err) => {
                     panels::lists::destroy(w.m, probe.entry.addr());
                     return Err(err);
                 }
             };
-            for (l_idx, line) in lines.into_iter().take(4096).enumerate() {
-                if keys.len() >= 4090 {
+            for (line_index, line) in lines.into_iter().enumerate() {
+                if specs.len() >= 4090 {
                     break;
                 }
-                keys.push(base | (3 + l_idx as u64));
-                templates.push(b"king_entry_text");
+                specs.push(RowSpec::new(base | (3 + line_index), b"king_entry_text"));
                 items.push(HistoryEntry::Line(line));
             }
-            if keys.len() >= 4090 {
+            if specs.len() >= 4090 {
                 break;
             }
         }
         panels::lists::destroy(w.m, probe.entry.addr());
-
-        let list = h.lists.entry(at).or_insert_with(|| ManagedList::new(GuiListBox::from_addr(at).unwrap()));
-        let live = list.update_with_template(w, manager, &keys, |i| templates[i], |_, _| Ok(()))?;
-        for (managed, item) in live.iter().zip(items) {
-            let entry = managed.root.addr();
-            match item {
+        self.rows(ListSpec::list(b"kings"), specs, |scope, i| {
+            match &items[i] {
                 HistoryEntry::Header(row) => {
-                    if let Some(name) = w.row_label(entry, c"name")? {
-                        w.text(name, row.name.as_bytes())?;
-                    }
-                    if let Some(start) = w.row_label(entry, c"Date")? {
-                        w.text(start, row.value.as_bytes())?;
-                    }
-                    if let Some(end) = w.row_label(entry, c"EndDate")? {
-                        w.text(end, row.rank.as_bytes())?;
+                    for (name, text) in [(c"name", &row.name), (c"Date", &row.value), (c"EndDate", &row.rank)] {
+                        scope.field(LabelNode::new(name, Some(text.as_bytes()), TipSpec::Empty).row())?;
                     }
                 }
                 HistoryEntry::Spacer => {}
                 HistoryEntry::Line(bytes) => {
-                    if let Some(text) = w.row_label(entry, c"text")? {
-                        w.text(text, &bytes)?;
-                    }
+                    scope.field(LabelNode::new(c"text", Some(bytes), TipSpec::Empty).row())?;
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 

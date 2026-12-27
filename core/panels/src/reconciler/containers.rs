@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
     containers, game_heap, game_string, hooked_memory,
     objects::{
         gui::{classes, grid, overlapping, positions},
-        list, GuiElement, GuiListBox, GuiListEntry,
+        list, GuiElement, GuiListBox,
     },
     points::GameFunction,
 };
@@ -72,11 +72,21 @@ pub struct ListSpec<'a> {
     visible: Option<bool>,
     offset_y: i32,
     batch: bool,
+    replace_native: bool,
     center: Option<&'a [u8]>,
 }
 impl<'a> ListSpec<'a> {
     pub fn list(name: &'a [u8]) -> Self {
-        Self { name, smooth_layout: lists::SmoothLayout::RestoreScroll, kind: Kind::Standard, visible: None, center: None, offset_y: 0, batch: false }
+        Self {
+            name,
+            smooth_layout: lists::SmoothLayout::RestoreScroll,
+            kind: Kind::Standard,
+            visible: None,
+            center: None,
+            offset_y: 0,
+            batch: false,
+            replace_native: false,
+        }
     }
     /// Use the effective layout's smooth list in preference to a standard list.
     pub fn auto(name: &'a [u8]) -> Self {
@@ -140,6 +150,11 @@ impl<'a> ListSpec<'a> {
     /// Lay out a fixed grid only after inserting its last entry.
     pub fn batched_grid(name: &'a [u8]) -> Self {
         Self { batch: true, ..Self::grid(name) }
+    }
+    /// Clear container-owned derived rows on takeover when no native page retains external entry pointers.
+    pub fn replace_native(mut self) -> Self {
+        self.replace_native = true;
+        self
     }
     pub fn visible(mut self, show: bool) -> Self {
         self.visible = Some(show);
@@ -300,14 +315,16 @@ impl Container {
             return Err("too many panel rows or duplicate keys".into());
         }
         if !attached && matches!(self.native, Native::Smooth(_)) {
-            // Never clear derived rows owned by a native page.
             if m.ptr(at)? != m.at(classes::SMOOTH_LIST_BOX) {
                 return Err("unexpected smooth list".into());
             }
-            for node in containers::chain(m, m.ptr(at + lists::SMOOTH_FIRST)?, list::NEXT, LIMIT)? {
-                let entry = m.ptr(node)?.checked_sub(lists::ENTRY_INTERFACE).ok_or("invalid smooth entry")?;
-                if m.ptr(entry)? != m.at(lists::SMOOTH_ROW) {
-                    return Err("native smooth rows still attached".into());
+            // Never clear derived rows owned by a native page unless the container owns them outright.
+            if !spec.replace_native {
+                for node in containers::chain(m, m.ptr(at + lists::SMOOTH_FIRST)?, list::NEXT, LIMIT)? {
+                    let entry = m.ptr(node)?.checked_sub(lists::ENTRY_INTERFACE).ok_or("invalid smooth entry")?;
+                    if m.ptr(entry)? != m.at(lists::SMOOTH_ROW) {
+                        return Err("native smooth rows still attached".into());
+                    }
                 }
             }
         }
@@ -355,7 +372,14 @@ impl Container {
                 }
             }
             Native::Grid => {
-                grid_roots(m, at)?;
+                if spec.replace_native {
+                    if m.ptr(at)? != m.at(classes::GRID_BOX) {
+                        return Err("unexpected panel grid".into());
+                    }
+                    containers::span(m.ptr(at + grid::ENTRIES)?, m.ptr(at + grid::END)?, 8, LIMIT)?;
+                } else {
+                    grid_roots(m, at)?;
+                }
                 grid::CLEAR.call(m, [at])?;
                 w.check()?;
                 for (i, row) in rows.iter_mut().enumerate() {
@@ -618,11 +642,7 @@ impl<I> Scope<'_, '_, I> {
         let mut c = cell.borrow_mut();
         c.update(self, at, &spec, rows, initialize)?;
         if spec.kind == Kind::NamedOverlap {
-            if self.w.m.u8(at + GuiElement::VISIBLE)? != 0 {
-                self.w.visible(at, true)?;
-            } else {
-                self.w.set(at, overlapping::FORMAT, &[at])?;
-            }
+            groups::format_group(self.w, at)?;
         }
         if let Some(anchor) = spec.center.filter(|_| !c.rows.is_empty()) {
             center_mechanics(self.w, at, anchor)?;
@@ -633,8 +653,13 @@ impl<I> Scope<'_, '_, I> {
                 return Ok(());
             }
         }
-        for (i, row) in c.rows.iter_mut().enumerate() {
-            render(&mut Scope { root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
+        let Container { native, rows, .. } = &mut *c;
+        for (i, row) in rows.iter_mut().enumerate() {
+            let entry = match native {
+                Native::List(list) => Some(list.entry(i)),
+                _ => None,
+            };
+            render(&mut Scope { entry, root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
         }
         Ok(())
     }

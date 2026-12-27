@@ -177,15 +177,6 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
         }
         Ok(node == 0)
     }
-    pub fn update(&mut self, pass: &WidgetPass, template: &[u8], keys: &[K]) -> Result<&[usize]> {
-        self.update_with_template(pass, keys, |_| template)
-    }
-
-    /// A row's key must identify its template as well as its target.
-    pub fn update_with_template<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8]) -> Result<&[usize]> {
-        self.update_layout(pass, keys, template, SmoothLayout::RestoreScroll)
-    }
-
     /// Native layout leaves the scroll position and entry animation to CLEAR and ADD.
     pub(super) fn update_layout<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8], layout: SmoothLayout) -> Result<&[usize]> {
         let m = pass.m;
@@ -250,7 +241,7 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
     }
 }
 
-pub struct ManagedRow<K> {
+pub(super) struct ManagedRow<K> {
     pub key: K,
     pub root: GuiWindow,
     pub lifetime: BindingLifetime,
@@ -259,7 +250,7 @@ pub struct ManagedRow<K> {
 
 /// One live control. Each key keeps its windowType while it lives. Retire it before its
 /// owner destroys the native list, including on world reset.
-pub struct ManagedList<K> {
+pub(super) struct ManagedList<K> {
     list: GuiListBox,
     owned: bool,
     rows: Vec<ManagedRow<K>>,
@@ -284,6 +275,10 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
         Self { list, owned: false, rows: Vec::new() }
     }
 
+    pub(super) fn entry(&self, index: usize) -> GuiListEntry {
+        self.rows[index].entry
+    }
+
     pub(super) fn check(&self, m: &Memory) -> Result<()> {
         if !on_gui_thread() || m.ptr(self.list.addr())? != m.at(classes::LIST_BOX) {
             return Err("expected a standard list box on the GUI thread".into());
@@ -302,10 +297,6 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
             }
         }
         Ok(())
-    }
-
-    pub fn update(&mut self, pass: &WidgetPass, manager: GuiManager, template: &[u8], keys: &[K]) -> Result<&[ManagedRow<K>]> {
-        self.update_with_template(pass, manager, keys, |_| template, |_, _| Ok(()))
     }
 
     /// Choose a template and initialize artwork only for newly built entries.
@@ -368,10 +359,6 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
             }
         }
         Ok(())
-    }
-
-    pub fn reset(&mut self, m: &Memory) -> Result<()> {
-        self.retire(m)
     }
 }
 
@@ -444,14 +431,14 @@ mod tests {
         let list = Object::new(SMOOTH_SCROLLBAR + 8).u64(0, m.at(SMOOTH) as u64).u64(SMOOTH_SCROLLBAR, bar.at() as u64);
         let pass = WidgetPass::new(m, &|| true);
         let mut view = ManagedSmoothList::new(list.at());
-        let first = view.update(&pass, b"row", &[1, 2]).unwrap().to_vec();
+        let first = view.update_layout(&pass, &[1, 2], |_| b"row", SmoothLayout::RestoreScroll).unwrap().to_vec();
         assert_eq!(m.u8(first[0] + SMOOTH_SNAP), Ok(1));
         bar.set(SLIDER + VALUE, &1.5f32.to_ne_bytes());
-        assert_eq!(view.update(&pass, b"row", &[1, 2]).unwrap(), first);
-        assert!(view.update(&pass, b"row", &[1, 1]).is_err());
+        assert_eq!(view.update_layout(&pass, &[1, 2], |_| b"row", SmoothLayout::RestoreScroll).unwrap(), first);
+        assert!(view.update_layout(&pass, &[1, 1], |_| b"row", SmoothLayout::RestoreScroll).is_err());
         assert_eq!(m.ptr(list.at() + 8), Ok(1));
-        assert_ne!(view.update(&pass, b"row", &[2, 1]).unwrap(), first);
-        let mixed = view.update_with_template(&pass, &[3, 1], |key| if key == 3 { b"company" } else { b"row" }).unwrap();
+        assert_ne!(view.update_layout(&pass, &[2, 1], |_| b"row", SmoothLayout::RestoreScroll).unwrap(), first);
+        let mixed = view.update_layout(&pass, &[3, 1], |key| if key == 3 { b"company" } else { b"row" }, SmoothLayout::RestoreScroll).unwrap();
         assert_eq!(m.u8(mixed[0] + TEMPLATE_INITIAL), Ok(b'c'));
         assert_eq!(m.u8(mixed[1] + TEMPLATE_INITIAL), Ok(b'r'));
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1.5f32.to_bits()));
@@ -549,17 +536,17 @@ mod tests {
         let pass = WidgetPass::new(m, &|| true);
         let mut view = ManagedList::new(GuiListBox::from_addr(list.at()).unwrap());
         let ids = |rows: &[ManagedRow<u8>]| rows.iter().map(|row| (row.key, row.root.addr(), row.lifetime)).collect::<Vec<_>>();
-        let first = ids(view.update(&pass, manager, b"row", &[1, 2, 3]).unwrap());
+        let first = ids(view.update_with_template(&pass, manager, &[1, 2, 3], |_| b"row", |_, _| Ok(())).unwrap());
         assert_eq!(m.ptr(list.at() + 8), Ok(1));
-        assert!(view.update(&pass, manager, b"row", &[2, 2]).is_err());
+        assert!(view.update_with_template(&pass, manager, &[2, 2], |_| b"row", |_, _| Ok(())).is_err());
         bar.set(SLIDER + VALUE, &2f32.to_ne_bytes());
-        let second = ids(view.update(&pass, manager, b"row", &[3, 1]).unwrap());
+        let second = ids(view.update_with_template(&pass, manager, &[3, 1], |_| b"row", |_, _| Ok(())).unwrap());
         assert_eq!(second, [first[2], first[0]]);
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1f32.to_bits()));
         let destroyed = || first.iter().map(|row| m.ptr(row.1 + ENTRY_INTERFACE + 16).unwrap()).collect::<Vec<_>>();
         assert_eq!(destroyed(), [0, 1, 0]);
         view.retire(m).unwrap();
-        view.reset(m).unwrap();
+        view.retire(m).unwrap();
         assert_eq!(destroyed(), [1, 1, 1]);
         assert_eq!(m.ptr(list.at() + 16), Ok(1));
     }

@@ -19,7 +19,7 @@ pub use containers::{ListSpec, RowSpec};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{GuiElement, GuiManager, GuiWindow},
+    objects::{GuiElement, GuiListEntry, GuiManager, GuiWindow},
     points::Point,
 };
 pub use nodes::*;
@@ -159,6 +159,7 @@ impl<I: Clone + Eq> HostReconciler<I> {
             incarnation: context.incarnation,
             text_source: None,
             root: host.addr(),
+            entry: None,
             buttons: &mut self.buttons,
             tree: &mut self.tree,
             targets,
@@ -321,6 +322,7 @@ pub struct Scope<'a, 'm, I> {
     incarnation: WorldIncarnation,
     text_source: Option<(usize, usize)>,
     root: usize,
+    entry: Option<GuiListEntry>,
     buttons: &'a mut BindingSet<I>,
     tree: &'a mut containers::Tree,
     targets: &'a mut Targets<I>,
@@ -337,6 +339,11 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
     }
     pub(crate) fn window(&self) -> GuiWindow {
         GuiWindow::from_addr(self.root).unwrap()
+    }
+    /// Standard list controls such as maintenance sliders refer to the
+    /// preceding value entry, separately from its window.
+    pub(crate) fn list_entry(&self) -> Result<GuiListEntry> {
+        self.entry.ok_or_else(|| "expected a standard list entry".into())
     }
     /// Borrow an existing page-owned window without changing its visibility or stacking order.
     pub(crate) fn at_window(&mut self, window: GuiWindow) -> Scope<'_, 'm, I> {
@@ -374,7 +381,7 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
         }
     }
     fn child(&mut self, root: usize) -> Scope<'_, 'm, I> {
-        Scope { root, buttons: self.buttons, tree: self.tree, targets: self.targets, ..*self }
+        Scope { root, entry: None, buttons: self.buttons, tree: self.tree, targets: self.targets, ..*self }
     }
     pub fn subwindow(&mut self, name: &[u8], open: Option<bool>) -> Result<Option<Scope<'_, 'm, I>>> {
         let window = self.w.subwindow(self.root, name)?;

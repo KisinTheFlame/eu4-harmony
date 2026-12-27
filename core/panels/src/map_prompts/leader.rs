@@ -2,6 +2,7 @@
 //! the window or asking for a different name registers a publication demand.
 use super::*;
 use crate::publication::{DemandKey, DemandScope, PureOperation};
+use crate::reconciler::IconNode;
 pub(crate) use eu4_harmony_core_domain::internal::leader_prompt::Request;
 use eu4_harmony_core_domain::internal::{
     self,
@@ -9,8 +10,7 @@ use eu4_harmony_core_domain::internal::{
     Query, Snapshot,
 };
 use eu4_harmony_core_native::points::CheckedCall;
-use std::{collections::BTreeMap, rc::Weak};
-use tooltips::TipSet;
+use std::rc::Weak;
 use widgets::WidgetPass;
 
 const READ: usize = 0x98;
@@ -92,7 +92,7 @@ pub(crate) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     let pass = WidgetPass::new(m, valid);
     let result = if let Some(weak) = pending.reroll {
         let Some(dialog) = weak.upgrade() else { return true };
-        dialog.replace(&pass, form)
+        dialog.replace(&pass, pending.idler, form)
     } else {
         show_dialog(&pass, idler, pending.root, pending.actor, form)
     };
@@ -106,16 +106,13 @@ pub(crate) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
 
 pub(super) struct Dialog {
     pub(super) actor: Tag,
-    window: Cell<HostWindowId>,
     order: RefCell<Order>,
-    random: RefCell<Option<local_actions::PublishedLocalAction>>,
+    canvas: RefCell<HostReconciler<()>>,
 }
 
 impl Drop for Dialog {
     fn drop(&mut self) {
-        if !self.window.get().is_null() {
-            tooltips::retire_host(self.window.get());
-        }
+        self.canvas.get_mut().discard();
     }
 }
 
@@ -138,41 +135,40 @@ fn set_name(w: &WidgetPass, edit: GuiEditBox, name: &GameText) -> Result<()> {
 }
 
 impl Dialog {
-    fn live(&self, m: &Memory) -> bool {
-        let window = self.window.get();
-        !window.is_null() && m.u8(window.addr() + GuiWindow::DEAD) == Ok(0) && m.u8(window.addr() + GuiWindow::OPEN).unwrap_or_default() != 0
+    fn live(m: &Memory, window: usize) -> bool {
+        m.u8(window + GuiWindow::DEAD) == Ok(0) && m.u8(window + GuiWindow::OPEN).unwrap_or_default() != 0
     }
 
-    fn bind(self: &Rc<Self>, w: &WidgetPass, root: PublicationRoot, form: &Form) -> Result<()> {
-        let host = self.window.get();
+    fn display(self: &Rc<Self>, w: &WidgetPass, idler: IdlerId, form: &Form, initial: bool) -> Result<()> {
+        let mut canvas = self.canvas.borrow_mut();
+        let (host, root) = canvas.owner().ok_or("missing leader confirmation")?;
         let window = host.addr();
-        for (field, text) in [(c"Title", &form.title), (c"Description", &form.description)] {
-            if let Some(label) = w.label(window, field)? {
-                w.text(label, text.as_bytes())?;
+        let mut view = canvas.begin_pass(w, idler)?;
+        view.label(c"Title", &form.title)?;
+        view.label(c"Description", &form.description)?;
+        let edit = editor(w, window)?;
+        let naming = form.order.name.is_some();
+        if initial {
+            passive_background(w, window)?;
+            w.visible(edit.addr(), naming)?;
+            view.image(IconNode::new(c"leader_name_editbox_bg", TipSpec::Empty).show(Visibility::Scripted(naming)))?;
+            if naming {
+                FILTER.target().call(w.m, [edit.addr()])?;
             }
         }
-        passive_background(w, window)?;
-        let edit = editor(w, window)?;
-        let random = w.button(window, c"random_leader_name_button")?;
-        let naming = form.order.name.is_some();
-        w.visible(edit.addr(), naming)?;
-        if let Some(icon) = w.icon(window, c"leader_name_editbox_bg")? {
-            w.scripted(icon.0, naming)?;
+        let visibility = if initial { Visibility::Scripted(naming) } else { Visibility::Keep };
+        view.button(ButtonNode::new(c"random_leader_name_button", Click::Bound(()), &form.random_tip).show(visibility))?;
+        if let Some(name) = &form.order.name {
+            set_name(w, edit, name)?;
+            view.element_tip(DisplayedObjectId::from_addr(edit.addr()), &form.name_tip);
+            self.order.replace(form.order.clone());
         }
-        if let Some(button) = random {
-            w.scripted(button.0, naming)?;
-        }
-        let Some(name) = &form.order.name else { return Ok(()) };
-        FILTER.target().call(w.m, [edit.addr()])?;
-        set_name(w, edit, name)?;
-        let mut tips = BTreeMap::new();
-        tips.tip(edit.addr(), &form.name_tip);
-        if let Some(button) = random {
-            tips.tip(button.0, &form.random_tip);
+        w.check()?;
+        canvas.commit_controls(None, |button, ()| {
             let weak = Rc::downgrade(self);
-            let binding = local_actions::register(host, DisplayedObjectId::from_addr(button.0), move |m, idler| {
+            button.local(move |m, current_idler| {
                 let Some(dialog) = weak.upgrade() else { return Ok(actions::ApplyOutcome::Handled) };
-                let current = || dialog.live(m) && ordered_root().is_some_and(|now| now.same_context(&root));
+                let current = || current_idler == idler && ordered_root().is_some_and(|now| now.same_context(&root)) && Self::live(m, window);
                 if !current() {
                     return Ok(actions::ApplyOutcome::Handled);
                 }
@@ -180,32 +176,20 @@ impl Dialog {
                 let request = dialog.order.borrow().request().reroll(old.as_bytes());
                 Pending { root, idler, actor: dialog.actor, request, reroll: Some(weak.clone()) }.start()
             })
-            .ok_or("leader random button unavailable")?;
-            self.random.replace(Some(binding));
-        }
-        if !tooltips::publish_window_host(host, root, tips) {
-            return Err("leader tooltip capacity".into());
-        }
-        Ok(())
+        })
     }
 
-    fn replace(&self, w: &WidgetPass, form: &Form) -> Result<()> {
-        let Some(name) = &form.order.name else { return Ok(()) };
-        if !self.live(w.m) {
+    fn replace(self: &Rc<Self>, w: &WidgetPass, idler: IdlerId, form: &Form) -> Result<()> {
+        let Some((host, _)) = self.canvas.borrow().owner() else { return Ok(()) };
+        if form.order.name.is_none() || !Self::live(w.m, host.addr()) {
             return Ok(());
         }
-        let window = self.window.get().addr();
-        let current = current_name(w, window)?;
+        let current = current_name(w, host.addr())?;
         // Do not overwrite typing that happened after the button press.
         if form.order.request().reroll(current.as_bytes()) != form.order.request() {
             return Ok(());
         }
-        set_name(w, editor(w, window)?, name)?;
-        self.order.replace(form.order.clone());
-        if let Some(label) = w.label(window, c"Description")? {
-            w.text(label, form.description.as_bytes())?;
-        }
-        Ok(())
+        self.display(w, idler, form, false)
     }
 
     pub(super) fn accept(&self, root: PublicationRoot) -> std::result::Result<Admission<Vec<BusTicket>>, SubmitRefusal> {
@@ -216,14 +200,15 @@ impl Dialog {
         let mut order = self.order.borrow().clone();
         if order.name.is_some() {
             let m = eu4_harmony_core_native::hooked_memory();
-            order.name = Some(current_name(&WidgetPass::new(&m, &current), self.window.get().addr()).map_err(|_| SubmitRefusal::Expired)?);
+            let (host, _) = self.canvas.try_borrow().ok().and_then(|c| c.owner()).ok_or(SubmitRefusal::Expired)?;
+            order.name = Some(current_name(&WidgetPass::new(&m, &current), host.addr()).map_err(|_| SubmitRefusal::Expired)?);
         }
         submit(root, [OrderedCommand::Domain { actor: Some(self.actor), command: DomainCommand::Internal(internal::Command::Leader(order)) }])
     }
 }
 
 fn show_dialog(w: &WidgetPass, idler: usize, root: PublicationRoot, actor: Tag, form: &Form) -> Result<()> {
-    let dialog = Rc::new(Dialog { actor, window: Cell::default(), order: RefCell::new(form.order.clone()), random: RefCell::default() });
+    let dialog = Rc::new(Dialog { actor, order: RefCell::new(form.order.clone()), canvas: RefCell::default() });
     let prompt = Prompt::Leader(dialog.clone());
     let callback = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
     let mut agree = [0usize; 8];
@@ -240,8 +225,8 @@ fn show_dialog(w: &WidgetPass, idler: usize, root: PublicationRoot, actor: Tag, 
                 if window == 0 {
                     return Err("missing leader confirmation".into());
                 }
-                dialog.window.set(HostWindowId::from_addr(window));
-                dialog.bind(w, root, form)
+                dialog.canvas.borrow_mut().attach(w.m, HostWindowId::from_addr(window), root);
+                dialog.display(w, IdlerId::from_addr(idler), form, true)
             },
         )
     })

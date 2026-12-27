@@ -1,7 +1,31 @@
 use super::*;
 use std::ffi::CString;
 
+pub(super) fn format_group(w: &WidgetPass, at: usize) -> Result<()> {
+    if w.m.u8(at + GuiElement::VISIBLE)? != 0 {
+        w.visible(at, true)
+    } else {
+        w.set(at, overlapping::FORMAT, &[at])
+    }
+}
+
 impl<I> Scope<'_, '_, I> {
+    /// Technology and idea rows depend on the assigned image dimensions.
+    /// Format them after painting, without showing a clipped box.
+    pub(crate) fn artwork_group<'t>(
+        &mut self,
+        name: &CStr,
+        rows: impl IntoIterator<Item = RowSpec<'t>>,
+        render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
+    ) -> Result<()> {
+        let at = self.w.overlapping_box(self.root, name)?;
+        if at == 0 {
+            return Ok(());
+        }
+        self.populate(at, ListSpec::overlap(name), &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), &|_, _| Ok(()), render)?;
+        format_group(self.w, at)
+    }
+
     /// The war strip constructs its entries with the idler's shield helper.
     pub(crate) fn shield_group_at<'t>(
         &mut self,
@@ -87,4 +111,38 @@ pub(crate) fn chunked<'t, T>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_visible_box_opens_its_new_entries() {
+        use eu4_harmony_core_native::{
+            objects::gui::classes,
+            test_image::{Image, Object},
+        };
+
+        extern "C" fn show(list: usize) -> usize {
+            unsafe { *((list + 8) as *mut u8) = 1 };
+            0
+        }
+        extern "C" fn layout(list: usize) -> usize {
+            unsafe { *((list + 8) as *mut u8) = 2 };
+            0
+        }
+
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .u64(classes::OVERLAPPING_BOX + GuiElement::SHOW, show as *const () as u64)
+            .u64(classes::OVERLAPPING_BOX + overlapping::FORMAT, layout as *const () as u64);
+        let list = Object::new(0x100).u64(0, m.at(classes::OVERLAPPING_BOX) as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        for (visible, expected) in [(0, 2), (1, 1), (0, 2)] {
+            list.set(GuiElement::VISIBLE, &[visible]);
+            format_group(&pass, list.at()).unwrap();
+            assert_eq!(m.u8(list.at() + 8).unwrap(), expected);
+        }
+    }
 }

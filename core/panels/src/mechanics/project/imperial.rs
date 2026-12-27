@@ -5,72 +5,91 @@ use eu4_harmony_core_native::{
     objects::{gui::functions::FIND_SPRITE, GuiButton},
 };
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(in super::super) enum Sort {
-    #[default]
-    BestOpinion,
-    WorstOpinion,
-    Name,
-    ReverseName,
+const ROWS: usize = 0x58;
+const ROW_WINDOW: usize = 0x60;
+pub(in super::super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0x115e5c9, "ff 52 58 48 8b 08 48 8b 19", "Smooth list entries").uses(&[ROWS]),
+        Point::keep(0x115e632, "48 8b 7b 60", "Smooth list row window").uses(&[ROW_WINDOW]),
+    ]
 }
 
-impl Sort {
-    fn compare(self, a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
-        let by_name = || a.name.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.name.as_bytes().iter().map(u8::to_ascii_lowercase));
-        match self {
-            Self::BestOpinion => b.opinion.cmp(&a.opinion),
-            Self::WorstOpinion => a.opinion.cmp(&b.opinion),
-            Self::Name => by_name(),
-            Self::ReverseName => by_name().reverse(),
-        }
+// The empire constructor already added a single scrolling grid wrapper.
+fn wrapper(w: &WidgetPass, root: usize, name: &[u8], visible: bool) -> Result<Option<GuiWindow>> {
+    let list = panels::lists::smooth(w, root, name)?;
+    if list == 0 {
+        return Ok(None);
+    }
+    panels::lists::smooth_visible(w, list, visible)?;
+    let rows = w.call(list, ROWS, &[list])?;
+    if rows == 0 {
+        return Ok(None);
+    }
+    let head = w.m.ptr(rows)?;
+    if head == 0 {
+        return Ok(None);
+    }
+    let row = w.m.ptr(head)?;
+    if row == 0 {
+        return Ok(None);
+    }
+    let window = w.m.ptr(row + ROW_WINDOW)?;
+    Ok(GuiWindow::from_addr(window))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Column {
+    Opinion,
+    Name,
+}
+
+type Sort = TableSort<Column>;
+pub(in super::super) const DEFAULT_SORT: Sort = Sort::new(Column::Opinion, true);
+
+fn clicked(mut sort: Sort, by: Column) -> Sort {
+    sort.toggle(by, |col| col == Column::Opinion);
+    sort
+}
+
+fn compare(col: Column, a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    match col {
+        Column::Opinion => a.opinion.cmp(&b.opinion),
+        Column::Name => a.name.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.name.as_bytes().iter().map(u8::to_ascii_lowercase)),
     }
 }
 
-impl Pass<'_> {
-    pub(super) fn empire(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
+impl Mechanic<'_, '_> {
+    pub(super) fn empire(&mut self, p: &Page, sort: Sort) -> Result<()> {
         let view = &p.empire;
-        let empty = GameText::empty();
-        self.label(root, c"freecity_label", &view.free_cities, &empty)?;
-        self.label(root, c"members_label", &view.princes, field(&p.tips, Field::Members))?;
-        self.label(root, c"permanent_diet_location", &view.diet_location, field(&p.tips, Field::DietLocation))?;
-        let diet = field(&p.tips, Field::ImperialDiet);
-        if let Some(label) = self.w.label(root, c"imperialdiet_label")? {
-            self.tips.tip(label.0, diet);
-        }
+        let tip = |key| field(&p.tips, key);
+        self.label(c"freecity_label", &view.free_cities)?;
+        self.label_tip(c"members_label", &view.princes, tip(Field::Members))?;
+        self.label_tip(c"permanent_diet_location", &view.diet_location, tip(Field::DietLocation))?;
+        let diet = tip(Field::ImperialDiet);
+        self.field(LabelNode::new(c"imperialdiet_label", None, diet))?;
         for name in [c"influence_label", c"imperialauthority_label"] {
-            if let Some(label) = self.w.label(root, name)? {
-                self.tips.tip(label.0, field(&p.tips, Field::Authority));
-            }
+            self.field(LabelNode::new(name, None, tip(Field::Authority)))?;
         }
         for (name, key) in [(c"benefits_icon", Field::Benefits), (c"hre_imperial_authority_icon", Field::Authority)] {
-            if let Some(icon) = self.w.icon(root, name)? {
-                self.tips.tip(icon.0, field(&p.tips, key));
-            }
+            self.image(IconNode::new(name, tip(key)))?;
         }
-        let picker = vote_box(self.w.m, self.w.m.ptr(self.idler + HRE.slot)?)?;
-        let open = live_window(self.w.m, picker)? && self.w.m.u8(picker + GuiWindow::OPEN)? != 0;
-        if let Some(b) = self.w.button(root, c"vote_button")? {
-            let elector = p.rows.iter().any(|row| row.group == Group::Electors && row.country == Some(p.actor));
-            self.w.scripted(b.0, elector)?;
-            let enabled = elector && view.may_vote && live_window(self.w.m, picker)?;
-            if elector {
-                self.w.enabled(b, enabled)?;
-            }
-            self.tips.tip(b.0, field(&p.tips, Field::ElectoralVote));
-            if enabled {
-                self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::VoteBox { root: picker, show: !open }));
-            }
-        }
+        let w = self.widgets();
+        let picker = vote_box(w.m, w.m.ptr(self.idler().addr() + HRE.slot)?)?;
+        let live = live_window(w.m, picker)?;
+        let open = live && w.m.u8(picker + GuiWindow::OPEN)? != 0;
+        let elector = p.rows.iter().any(|row| row.group == Group::Electors && row.country == Some(p.actor));
+        let vote = (elector && view.may_vote && live).then_some(Intent::Local(Local::VoteBox { root: picker, show: !open }));
+        self.button(ButtonNode::new(c"vote_button", click(vote), tip(Field::ElectoralVote)).show(Visibility::Scripted(elector)))?;
         if open {
             if view.may_vote {
-                self.election(picker, h, &view.candidates)?;
+                // The native controller raises this detached window only on open.
+                let window = GuiWindow::from_addr(picker).ok_or("missing electoral picker")?;
+                self.at_window(window).election(sort, &view.candidates)?;
             } else {
-                self.w.window(picker, false)?;
+                w.window(picker, false)?;
             }
         }
-        if let Some(b) = self.w.button(root, c"join_button")? {
-            self.w.visible(b.0, !p.is_member)?;
-        }
+        self.button(ButtonNode::new(c"join_button", Click::Inactive, TipSpec::Empty).show(Visibility::Element(!p.is_member)))?;
         let leagues = view.leagues;
         let peace = view.status == 2 && !leagues;
         for (name, show, frame) in [
@@ -83,42 +102,35 @@ impl Pass<'_> {
             (c"hre_official_religion_icon", !leagues && !peace, if view.status == 1 { 3 } else { 1 }),
             (c"hre_war_peace_icon", leagues || peace, if peace { 2 } else { 1 }),
         ] {
-            if let Some(icon) = self.w.icon(root, name)? {
-                self.w.scripted(icon.0, show)?;
-                if show && frame != 0 {
-                    self.w.frame(FrameTarget::Icon(icon), frame)?;
-                }
-                if name == c"hre_status_icon" && show {
-                    sprite(self.w, icon.0, &view.status_sprite)?;
-                    self.tips.tip(icon.0, field(&p.tips, Field::EmpireStatus));
-                }
+            let status = name == c"hre_status_icon" && show;
+            let mut node =
+                IconNode::new(name, status.then(|| tip(Field::EmpireStatus))).show(Visibility::Scripted(show)).frame((show && frame != 0).then_some(frame));
+            if status {
+                node = node.sprite(view.status_sprite.as_bytes());
             }
+            self.image(node)?;
         }
-        for (name, group) in [(c"join_league_button", Group::League), (c"join_heretic_league_button", Group::Heretics)] {
-            if let Some(button) = self.w.button(root, name)? {
-                self.w.scripted(button.0, leagues)?;
-                if leagues {
-                    let joined = (group == Group::League && p.ruler == Some(p.actor)) || p.rows.iter().any(|r| r.group == group && r.country == Some(p.actor));
-                    self.w.button_frame(button, 1 + i32::from(joined))?;
-                    self.w.enabled(button, true)?;
-                    self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Local(Local::Noop));
-                }
+        for (name, group, action) in
+            [(c"join_league_button", Group::League, Action::OfficialLeague), (c"join_heretic_league_button", Group::Heretics, Action::HereticLeague)]
+        {
+            let option = p.actions.iter().find(|(a, _)| *a == action).map(|(_, c)| c);
+            let intent = option.and_then(|c| choice_intent(p.actor, c)).unwrap_or(Intent::Local(Local::Noop));
+            let mut node = ButtonNode::local(name, intent, option).show(Visibility::Scripted(leagues));
+            if leagues {
+                let joined = (group == Group::League && p.ruler == Some(p.actor)) || p.rows.iter().any(|r| r.group == group && r.country == Some(p.actor));
+                node = node.frame(1 + i32::from(joined));
             }
+            self.button(node)?;
         }
-        let electors_grid = self.w.grid(root, b"hre_electors")?;
-        if electors_grid != 0 {
-            let electors = p.rows.iter().filter(|r| r.group == Group::Electors).collect::<Vec<_>>();
-            let mut items = electors.iter().map(|r| (b"hre_elector".as_slice(), r.key)).collect::<Vec<_>>();
-            for i in 0..view.empty_electors {
-                items.push((b"hre_empty_elector".as_slice(), u64::MAX - u64::from(i)));
+        let electors: Vec<_> = p.rows.iter().filter(|r| r.group == Group::Electors).collect();
+        let occupied = electors.iter().map(|r| RowSpec::new(r.key as usize, b"hre_elector"));
+        let vacant = (0..view.empty_electors).map(|i| RowSpec::new(usize::MAX - usize::from(i), b"hre_empty_elector"));
+        self.rows(ListSpec::grid(b"hre_electors").replace_native(), occupied.chain(vacant), |scope, i| {
+            if let Some(row) = electors.get(i) {
+                scope.empire_row(row)?;
             }
-            let live = h.grids.entry(electors_grid).or_default().update_mixed(self.w, electors_grid, &items)?;
-            for (at, row) in live.into_iter().zip(electors) {
-                if at != 0 {
-                    self.row(root, at, row)?;
-                }
-            }
-        }
+            Ok(())
+        })?;
         for (name, group) in [
             (b"hre_members".as_slice(), Group::Members),
             (b"hre_free_cities", Group::FreeCities),
@@ -126,8 +138,8 @@ impl Pass<'_> {
             (b"hre_heretic_league", Group::Heretics),
         ] {
             let show = leagues || !matches!(group, Group::League | Group::Heretics);
-            if let Some(wrapper) = grid::wrapper(self.w, root, name, show)? {
-                self.grid(h, wrapper, b"gridbox", b"hre_member", p.rows.iter().filter(|r| r.group == group))?;
+            if let Some(wrapper) = wrapper(w, self.window().addr(), name, show)? {
+                self.at_window(wrapper).entries(p, group, ListSpec::grid(b"gridbox").replace_native(), b"hre_member")?;
             }
         }
         let mut branches = BTreeMap::<&[u8], Vec<&Row>>::new();
@@ -137,165 +149,114 @@ impl Pass<'_> {
         }
         let advanced = branches.keys().any(|&b| b != b"nodlc");
         for (name, show) in [(b"emepror_feature_window".as_slice(), advanced), (b"feature_window", !advanced)] {
-            let child = self.w.subwindow(root, name)?;
-            if child == 0 {
-                continue;
-            }
-            self.w.window(child, show)?;
-            if !show {
-                continue;
-            }
+            let Some(mut child) = self.subwindow(name, Some(show))? else { continue };
             if advanced {
-                self.label(child, c"incident_label", &p.description, diet)?;
-                if let Some(label) = self.w.label(child, c"no_incidents_label")? {
-                    self.w.visible(label.0, p.description.is_empty())?
-                }
-                self.overlap(h, child, p, Group::Incidents, c"incident_options", b"incident_option_entry")?;
-                self.list(h, child, p, Group::PastIncidents, b"previous_incidents_container", b"hre_previous_incident")?;
+                child.label_tip(c"incident_label", &p.description, diet)?;
+                child.field(LabelNode::new(c"no_incidents_label", None, TipSpec::Empty).show(Visibility::Element(p.description.is_empty())))?;
+                child.entries(p, Group::Incidents, ListSpec::overlap(c"incident_options"), b"incident_option_entry")?;
+                child.entries(p, Group::PastIncidents, ListSpec::list(b"previous_incidents_container"), b"hre_previous_incident")?;
             }
             let template = if advanced { b"hre_reform_entry_emperor".as_slice() } else { b"hre_reform_entry" };
             for (&branch, rows) in &branches {
                 let grid = [b"reform_container_".as_slice(), branch].concat();
-                self.grid(h, child, &grid, template, rows.iter().copied())?;
+                child.rows(ListSpec::grid(&grid).replace_native(), rows.iter().map(|r| RowSpec::new(r.key as usize, template)), |scope, i| {
+                    scope.reform_entry(rows[i])
+                })?;
             }
         }
         Ok(())
     }
-    fn election(&mut self, picker: usize, host: &mut Host, candidates: &[Candidate]) -> Result<()> {
-        self.local(picker, c"cancel", Local::VoteBox { root: picker, show: false })?;
-        let sort = host.vote_sort;
-        let nation = if sort == Sort::Name { Sort::ReverseName } else { Sort::Name };
-        let relation = if sort == Sort::BestOpinion { Sort::WorstOpinion } else { Sort::BestOpinion };
-        self.local(picker, c"sortby_nation_button", Local::SortVotes(nation))?;
-        self.local(picker, c"sortby_relation_button", Local::SortVotes(relation))?;
-        let w = self.w;
-        let at = w.listbox(picker, b"domestictext_relationlist")?;
-        if at == 0 || w.m.ptr(at)? != w.m.at(classes::LIST_BOX) {
-            return Ok(());
-        }
-        let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
-        let list = host.lists.entry(at).or_insert_with(|| ManagedList::new(GuiListBox::from_addr(at).unwrap()));
-        let mut rows: Vec<_> = candidates.iter().collect();
-        rows.sort_by(|a, b| sort.compare(a, b));
-        let keys = rows.iter().map(|candidate| candidate.country.0).collect::<Vec<_>>();
-        for (live, candidate) in list.update(w, manager, b"hre_vote_entry", &keys)?.iter().zip(rows) {
-            let root = live.root.addr();
-            self.label(root, c"name", &candidate.name, &GameText::empty())?;
-            self.label(root, c"value", &candidate.value, &candidate.value)?;
-            let Some(button) = w.button(root, c"hre_vote_shield")? else { continue };
+
+    fn election(&mut self, sort: Sort, candidates: &[Candidate]) -> Result<()> {
+        let picker = self.host_id();
+        self.local(c"cancel", Local::VoteBox { root: picker.addr(), show: false }, TipSpec::Empty)?;
+        self.local(c"sortby_nation_button", Local::SortVotes(clicked(sort, Column::Name)), TipSpec::Empty)?;
+        self.local(c"sortby_relation_button", Local::SortVotes(clicked(sort, Column::Opinion)), TipSpec::Empty)?;
+        let rows = sort.sorted(candidates, compare, |_, _| std::cmp::Ordering::Equal);
+        self.list(b"domestictext_relationlist", b"hre_vote_entry", rows.iter().map(|candidate| candidate.country.0 as usize), |scope, i| {
+            let candidate = rows[i];
+            scope.label(c"name", &candidate.name)?;
+            scope.label_tip(c"value", &candidate.value, &candidate.value)?;
             let country = candidate.country;
-            if !w.row_country_shield(self.idler, root, button, country, true)? {
-                w.row_scripted(root, button.0, false)?;
-                continue;
-            }
-            w.enabled(button, true)?;
-            w.set(button.0, GuiButton::SET_RIGHT_CLICK, &[button.0, 1])?;
-            self.tips.tip(button.0, &candidate.vote);
-            self.bind_choice(button.0, &candidate.vote, Some(picker));
-            host.electoral_shields.insert(DisplayedObjectId::from_addr(button.0), country);
-        }
-        Ok(())
+            let binding = select(scope.actor(), &candidate.vote, picker, Some(country))
+                .map_or(Click::Decorative { enabled: true }, |intent| Click::Action { enabled: true, intent });
+            let node = ButtonNode::new(c"hre_vote_shield", binding, &candidate.vote).shield(Some(country), true).show(Visibility::RowScripted(true));
+            scope.paint_button(node, |w, b| w.set(b.0, GuiButton::SET_RIGHT_CLICK, &[b.0, 1]))?;
+            Ok(())
+        })
     }
 
-    pub(super) fn reform_entry(&mut self, root: usize, row: &Row) -> Result<()> {
-        if let Some(b) = self.w.button(root, c"reform_button")? {
-            sprite(self.w, b.0, &row.sprite)?;
-            let enact = row.choice.command.is_some();
-            let revoke = row.imperial.revoke.as_deref().and_then(|choice| choice.command.as_ref().zip(choice.prompt.as_ref()));
-            self.w.enabled(b, enact || revoke.is_some())?;
-            self.w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(enact)])?;
-            self.w.set(b.0, GuiButton::SET_RIGHT_CLICK, &[b.0, usize::from(revoke.is_some())])?;
-            self.tips.tip(b.0, &row.choice);
-            self.bind_choice(b.0, &row.choice, None);
-            if let Some((command, prompt)) = revoke {
-                let click = EmpireClick::Revoke { actor: self.actor, command: command.clone(), prompt: prompt.clone() };
-                self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::RightOnly(click));
-            }
-        }
-        // The native reform template looks up a button at 0x1164b21.
-        // A toggle in the effective definition uses its own state field.
+    fn reform_entry(&mut self, row: &Row) -> Result<()> {
+        let enact = row.choice.command.is_some();
+        let revoke = row.imperial.revoke.as_deref().and_then(|choice| choice.command.as_ref().zip(choice.prompt.as_ref()));
+        let intent = match revoke {
+            Some((command, prompt)) => Some(Intent::RightOnly(EmpireClick::Revoke { actor: self.actor(), command: command.clone(), prompt: prompt.clone() })),
+            None => choice_intent(self.actor(), &row.choice),
+        };
+        self.paint_button(ButtonNode::new(c"reform_button", click(intent), &row.choice).sprite(row.sprite.as_bytes()), |w, b| {
+            w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(enact)])?;
+            w.set(b.0, GuiButton::SET_RIGHT_CLICK, &[b.0, usize::from(revoke.is_some())])
+        })?;
+        // Native definitions use a button here. Mods can use a checkbox.
         let vote = row.imperial.toggle.as_deref();
-        let toggle = self.w.checkbox(root, b"reform_checkbox", vote.is_some_and(|v| v.supports))?;
-        let control = if toggle.is_some() { toggle } else { self.w.button(root, c"reform_checkbox")? };
-        if let Some(b) = control {
-            self.w.scripted(b.0, vote.is_some())?;
-            if let Some(vote) = vote {
-                self.w.enabled(b, vote.choice.command.is_some())?;
-                if toggle.is_none() {
-                    self.w.button_frame(b, 1 + i32::from(vote.supports))?;
-                }
-                self.bind_choice(b.0, &vote.choice, None);
-                self.tips.tip(b.0, field(&row.tips, Field::ReformToggle));
-            }
-        }
-        self.icon(root, c"reform_selected_frame", row.selected, &row.choice)?;
+        let intent = vote.and_then(|v| choice_intent(self.actor(), &v.choice));
+        let toggle = ButtonNode::new(c"reform_checkbox", click(intent), field(&row.tips, Field::ReformToggle)).show(Visibility::Scripted(vote.is_some()));
+        self.checkbox(CheckboxNode::from_button(toggle, vote.is_some_and(|v| v.supports)))?;
+        self.image(shown(c"reform_selected_frame", row.selected, &row.choice))?;
         if row.branch.is_empty() || row.branch.as_bytes() == b"nodlc" {
-            self.label(root, c"name", &row.name, &row.choice)?
+            self.label_tip(c"name", &row.name, &row.choice)?;
         }
         Ok(())
     }
 
-    pub(super) fn empire_row(&mut self, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn empire_row(&mut self, row: &Row) -> Result<()> {
         let help = &row.choice;
-
         match row.group {
             Group::PastIncidents => {
-                self.label(root, c"name", &row.name, help)?;
-                if let Some(icon) = self.w.icon(root, c"incident_icon")? {
-                    self.w.row_scripted(root, icon.0, true)?;
-                    self.tips.tip(icon.0, help);
-                }
+                self.label_tip(c"name", &row.name, help)?;
+                self.image(IconNode::new(c"incident_icon", help).show(Visibility::RowScripted(true)))?;
             }
             Group::Incidents => {
-                if let Some(button) = self.w.button(root, c"select_button")? {
-                    let m = self.w.m;
-                    if let Some(scene) = GuiManager::current(m)?.map(|g| g.scene(m)).transpose()?.flatten() {
-                        let found = game_string::with_string(m, row.sprite.as_bytes(), |key| FIND_SPRITE.call(m, [scene.addr(), key]))?;
-                        if found != 0 {
-                            sprite(self.w, button.0, &row.sprite)?;
-                        } else {
-                            let fallback = GameText::from_bytes(format!("GFX_imperial_diet_incident_{}", row.key)).map_err(|_| "invalid incident sprite")?;
-                            sprite(self.w, button.0, &fallback)?;
-                        }
+                let mut node = choice(c"select_button", self.actor(), help);
+                let m = self.memory();
+                let fallback;
+                if let Some(scene) = GuiManager::current(m)?.map(|g| g.scene(m)).transpose()?.flatten() {
+                    let found = game_string::with_string(m, row.sprite.as_bytes(), |key| FIND_SPRITE.call(m, [scene.addr(), key]))?;
+                    if found != 0 {
+                        node = node.sprite(row.sprite.as_bytes());
+                    } else {
+                        fallback = GameText::from_bytes(format!("GFX_imperial_diet_incident_{}", row.key)).map_err(|_| "invalid incident sprite")?;
+                        node = node.sprite(fallback.as_bytes());
                     }
                 }
-                self.choice(root, c"select_button", &row.choice)?;
-                self.choice(root, c"checkbox", &row.choice)?;
-                if let Some(b) = self.w.button(root, c"checkbox")? {
-                    self.w.button_frame(b, 1 + i32::from(row.selected))?
-                }
-                self.label(root, c"support", &row.value, help)?;
+                self.button(node)?;
+                self.checkbox(CheckboxNode::from_button(choice(c"checkbox", self.actor(), help), row.selected))?;
+                self.label_tip(c"support", &row.value, help)?;
             }
             Group::Electors => {
-                self.shield(root, c"elector_shield", row.country, help)?;
-                self.shield(root, c"elector_vote_shield", row.target, &row.detail)?;
-                if let Some(shield) = self.w.button(root, c"elector_shield")? {
-                    let enabled = row.country != Some(self.actor);
-                    self.w.enabled(shield, enabled)?;
-                    if !enabled {
-                        self.wanted.remove(&DisplayedObjectId::from_addr(shield.0));
-                    }
+                for (name, country, tip, enabled) in [
+                    (c"elector_shield", row.country, TipSpec::from(help), row.country != Some(self.actor())),
+                    (c"elector_vote_shield", row.target, TipSpec::from(&row.detail), !row.imperial.vote_on_cooldown),
+                ] {
+                    let node = if enabled {
+                        shield(name, country, tip).with_enablement(true, Intent::Local(Local::Noop))
+                    } else {
+                        ButtonNode::new(name, Click::Decorative { enabled: false }, tip).shield(country, true)
+                    };
+                    self.button(node)?;
                 }
-                if let Some(vote) = self.w.button(root, c"elector_vote_shield")? {
-                    let enabled = !row.imperial.vote_on_cooldown;
-                    self.w.enabled(vote, enabled)?;
-                    if !enabled {
-                        self.wanted.remove(&DisplayedObjectId::from_addr(vote.0));
-                    }
-                }
-                self.label(root, c"relation", &row.value, field(&row.tips, Field::Rating))?;
+                self.label_tip(c"relation", &row.value, field(&row.tips, Field::Rating))?;
             }
             Group::League | Group::Heretics | Group::Members | Group::FreeCities => {
-                self.shield(root, c"member_shield", row.country, &row.name)?;
-                self.icon(root, c"elector_outliner", row.imperial.elector, &row.name)?;
-                self.icon(root, c"free_city_outliner", row.imperial.free_city, &row.name)?;
+                self.button(shield(c"member_shield", row.country, &row.name))?;
+                self.image(shown(c"elector_outliner", row.imperial.elector, &row.name))?;
+                self.image(shown(c"free_city_outliner", row.imperial.free_city, &row.name))?;
             }
             _ => unreachable!(),
         }
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,9 +272,10 @@ mod tests {
         };
         let a = candidate(b"au", -10);
         let b = candidate(b"Bo", 8);
-        assert!(Sort::default().compare(&a, &b).is_gt());
-        assert!(Sort::WorstOpinion.compare(&a, &b).is_lt());
-        assert!(Sort::Name.compare(&a, &b).is_lt());
-        assert!(Sort::ReverseName.compare(&a, &b).is_gt());
+        assert!(DEFAULT_SORT.compare(&a, &b, compare).is_gt());
+        assert!(clicked(DEFAULT_SORT, Column::Opinion).compare(&a, &b, compare).is_lt());
+        let by_name = clicked(DEFAULT_SORT, Column::Name);
+        assert!(by_name.compare(&a, &b, compare).is_lt());
+        assert!(clicked(by_name, Column::Name).compare(&a, &b, compare).is_gt());
     }
 }

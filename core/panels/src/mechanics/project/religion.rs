@@ -72,163 +72,124 @@ fn site_color(w: &WidgetPass, icon: usize, held: bool) -> Result<()> {
     w.set(icon, SET_SITE_COLOR, &[icon, &raw const color as usize])
 }
 
-impl Pass<'_> {
-    pub(super) fn religion(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
+impl Mechanic<'_, '_> {
+    pub(super) fn religion(&mut self, p: &Page) -> Result<()> {
         if p.window == Window::ReligiousReforms {
             for (label, value, amount, kind) in
                 [(c"doom_label", c"doom_value", &p.value, Field::Doom), (c"authority_label", c"authority_value", &p.secondary, Field::Authority)]
             {
-                for name in [label, value] {
-                    if let Some(control) = self.w.label(root, name)? {
-                        self.w.scripted(control.0, !amount.is_empty())?;
-                        if !amount.is_empty() {
-                            if name == value {
-                                self.w.text(control, amount.as_bytes())?;
-                            }
-                            self.tips.tip(control.0, field(&p.tips, kind));
-                        }
-                    }
-                }
+                let show = !amount.is_empty();
+                let tip = show.then(|| field(&p.tips, kind));
+                self.field(LabelNode::new(label, None, tip).show(Visibility::Scripted(show)))?;
+                self.field(LabelNode::new(value, show.then_some(amount.as_bytes()), tip).show(Visibility::Scripted(show)))?;
             }
-            if let Some(button) = self.w.button(root, c"reform_religion")? {
-                self.w.scripted(button.0, p.actions.iter().any(|(action, _)| *action == Action::ReformReligion))?;
-            }
-            return self.overlap(h, root, p, Group::ReligiousReforms, c"reforms", b"religiousreformitem");
+            let show = p.actions.iter().any(|(action, _)| *action == Action::ReformReligion);
+            self.button(ButtonNode::new(c"reform_religion", Click::Inactive, TipSpec::Empty).show(Visibility::Scripted(show)))?;
+            return self.entries(p, Group::ReligiousReforms, ListSpec::overlap(c"reforms"), b"religiousreformitem");
         }
 
-        let empty = GameText::empty();
-        self.label(root, c"header_label", &p.title, &empty)?;
-        self.label(root, c"blessings_label", &p.secondary, &empty)?;
-        self.label(root, c"holy_site_num", &p.value, &empty)?;
-        self.list(h, root, p, Group::HolySites, b"holy_site_listbox", b"holy_site_entry")?;
-        self.overlap(h, root, p, Group::Blessings, c"blessings", b"blessingitem")?;
-        let child = self.w.subwindow(root, SELECTION)?;
-        if child != 0 {
-            if !p.rows.iter().any(|r| r.group == Group::Blessings && !r.branch.is_empty()) {
-                self.w.window(child, false)?;
-            }
-            if self.w.m.u8(child + GuiWindow::OPEN)? != 0 {
-                self.local(child, c"cancel_button", Local::Child { parent: root, name: SELECTION, show: false })?;
-                self.label(child, c"label", &p.description, &empty)?;
-                self.list(h, child, p, Group::AvailableBlessings, b"blessing_listbox", b"blessing_entry")?;
+        self.label(c"header_label", &p.title)?;
+        self.label(c"blessings_label", &p.secondary)?;
+        self.label(c"holy_site_num", &p.value)?;
+        self.entries(p, Group::HolySites, ListSpec::list(b"holy_site_listbox"), b"holy_site_entry")?;
+        self.entries(p, Group::Blessings, ListSpec::overlap(c"blessings"), b"blessingitem")?;
+        let parent = self.host_id();
+        let available = p.rows.iter().any(|r| r.group == Group::Blessings && !r.branch.is_empty());
+        if let Some(mut child) = self.subwindow(SELECTION, (!available).then_some(false))? {
+            if child.memory().u8(child.window().addr() + GuiWindow::OPEN)? != 0 {
+                child.local(c"cancel_button", Local::Child { parent, name: SELECTION, next: Subpanel::Closed }, TipSpec::Empty)?;
+                child.label(c"label", &p.description)?;
+                child.entries(p, Group::AvailableBlessings, ListSpec::list(b"blessing_listbox"), b"blessing_entry")?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn religion_row(&mut self, parent: usize, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn religion_row(&mut self, parent: HostWindowId, row: &Row) -> Result<()> {
         match row.group {
-            Group::HolySites => self.holy_site(root, row)?,
+            Group::HolySites => self.holy_site(row)?,
             Group::Blessings => {
-                self.w.window(root, true)?;
+                let w = self.widgets();
+                w.window(self.window().addr(), true)?;
                 let open = !row.branch.is_empty();
-                if let Some(button) = self.w.button(root, c"blessing_button")? {
-                    self.w.visible(button.0, open)?;
-                    if open {
-                        sprite(self.w, button.0, &row.branch)?;
-                        self.tips.tip(button.0, &row.choice);
-                        self.local(root, c"blessing_button", Local::Child { parent, name: SELECTION, show: true })?;
-                    }
+                let picker = HostWindowId::from_addr(w.subwindow(parent.addr(), SELECTION)?);
+                let local = Local::Child { parent, name: SELECTION, next: Subpanel::Open(picker) };
+                self.button(ButtonNode::local(c"blessing_button", local, &row.choice).show(Visibility::Element(open)).sprite(row.branch.as_bytes()))?;
+                let mut node = IconNode::new(c"blessing_icon", &row.choice).show(Visibility::Element(!row.sprite.is_empty()));
+                if !row.selected {
+                    node = node.sprite(row.sprite.as_bytes());
                 }
-                if let Some(icon) = self.w.icon(root, c"blessing_icon")? {
+                self.paint(node, |w, icon| {
                     if row.selected {
-                        icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
-                    } else {
-                        sprite(self.w, icon.0, &row.sprite)?;
+                        icons::aspect_texture(w, icon.0, row.sprite.as_bytes())?;
                     }
-                    self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(!row.selected || row.progress != 0)])?;
-                    self.w.visible(icon.0, !row.sprite.is_empty())?;
-                    self.tips.tip(icon.0, &row.choice);
-                }
-                if let Some(icon) = self.w.icon(root, c"blessing_icon_slot")? {
-                    self.tips.tip(icon.0, &row.choice);
-                }
+                    w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(!row.selected || row.progress != 0)])
+                })?;
+                self.image(IconNode::new(c"blessing_icon_slot", &row.choice))?;
             }
             Group::AvailableBlessings => {
-                self.label(root, c"title", &row.name, &row.name)?;
-                self.label(root, c"mod_desc", &row.detail, &row.name)?;
-                if let Some(icon) = self.w.icon(root, c"blessing_icon")? {
-                    icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
-                    self.tips.tip(icon.0, &row.name);
-                }
-                if let Some(button) = self.w.button(root, c"select_button")? {
-                    self.tips.tip(button.0, &row.choice);
-                    self.w.enabled(button, row.choice.command.is_some())?;
-                    self.bind_choice(button.0, &row.choice, Some(parent));
-                }
+                self.label_tip(c"title", &row.name, &row.name)?;
+                self.label_tip(c"mod_desc", &row.detail, &row.name)?;
+                self.paint(IconNode::new(c"blessing_icon", &row.name), |w, icon| icons::aspect_texture(w, icon.0, row.sprite.as_bytes()))?;
+                self.button(ButtonNode::new(c"select_button", click(select(self.actor(), &row.choice, parent, None)), &row.choice))?;
             }
             Group::ReligiousReforms => {
-                // Locked reforms keep the button enabled but hidden. Their
-                // visible icon still provides the requirements on hover.
+                // Locked reforms keep the button hidden. The visible icon
+                // still provides the requirements on hover.
                 let available = row.applicable;
-                if let Some(icon) = self.w.icon(root, c"idea_icon")? {
-                    icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
-                    icons::tint(self.w, icon.0, row.selected)?;
-                    self.w.scripted(icon.0, !available)?;
-                    self.tips.tip(icon.0, &row.choice);
-                }
-                if let Some(icon) = self.w.icon(root, c"idea_icon_can_unlock")? {
-                    self.w.scripted(icon.0, available)?;
-                }
-                if let Some(button) = self.w.button(root, c"idea_button")? {
-                    icons::aspect_texture(self.w, button.0, row.sprite.as_bytes())?;
-                    self.w.scripted(button.0, available)?;
-                    if available {
-                        self.choice(root, c"idea_button", &row.choice)?;
-                    }
-                }
+                self.paint(IconNode::new(c"idea_icon", &row.choice).show(Visibility::Scripted(!available)), |w, icon| {
+                    icons::aspect_texture(w, icon.0, row.sprite.as_bytes())?;
+                    icons::tint(w, icon.0, row.selected)
+                })?;
+                self.image(IconNode::new(c"idea_icon_can_unlock", TipSpec::Empty).show(Visibility::Scripted(available)))?;
+                self.paint_button(choice(c"idea_button", self.actor(), &row.choice).show(Visibility::Scripted(available)), |w, button| {
+                    icons::aspect_texture(w, button.0, row.sprite.as_bytes())
+                })?;
             }
             _ => unreachable!(),
         }
         Ok(())
     }
 
-    fn holy_site(&mut self, root: usize, row: &Row) -> Result<()> {
+    fn holy_site(&mut self, row: &Row) -> Result<()> {
         let title = field(&row.tips, Field::SiteDescription);
         let control = field(&row.tips, Field::SiteControl);
         let faith = field(&row.tips, Field::SiteReligion);
-        self.label(root, c"title", &row.name, title)?;
-        self.label(root, c"control", &row.value, control)?;
-        self.label(root, c"religion", &row.detail, faith)?;
-        if let Some(button) = self.w.button_or_shield(root, c"countryshield")? {
-            if let Some(tag) = row.country {
-                if self.w.row_country_shield(self.idler, root, button, tag, true)? {
-                    // This is decoration. The native site row leaves the shield
-                    // detached and assigns no country index or tooltip.
-                    self.w.set(button.0, GuiElement::INDEX, &[button.0, 0])?;
-                }
-            } else {
-                self.w.visible(button.0, false)?;
-            }
+        self.label_tip(c"title", &row.name, title)?;
+        self.label_tip(c"control", &row.value, control)?;
+        self.label_tip(c"religion", &row.detail, faith)?;
+        // The native site row detaches the shield and clears its country index.
+        let mut node = ButtonNode::new(c"countryshield", Click::Inactive, TipSpec::Empty).shield(row.country, true);
+        if row.country.is_some() {
+            node = node.show(Visibility::RowScripted(true));
         }
+        self.paint_button(node, |w, button| {
+            if row.country.is_some() {
+                w.set(button.0, GuiElement::INDEX, &[button.0, 0])?;
+            }
+            Ok(())
+        })?;
         for (name, frame, tip) in [
             (c"cross_icon", row.site.faith_icon, title),
             (c"control_matches_icon", if row.site.controlled { 1 } else { 2 }, control),
             (c"religion_matches_icon", if row.site.converted { 1 } else { 2 }, faith),
         ] {
-            if let Some(icon) = self.w.icon(root, name)? {
+            self.paint(IconNode::new(name, tip).frame(Some(frame)), |w, icon| {
                 if name == c"cross_icon" {
-                    site_color(self.w, icon.0, row.site.controlled && row.site.converted)?;
+                    site_color(w, icon.0, row.site.controlled && row.site.converted)?;
                 }
-                self.w.frame(FrameTarget::Icon(icon), frame)?;
-                self.tips.tip(icon.0, tip);
-            }
+                Ok(())
+            })?;
         }
-        if let Some(icon) = self.w.icon(root, c"site_icon")? {
-            sprite(self.w, icon.0, &row.sprite)?;
-            self.tips.tip(icon.0, title);
-        }
-        if let Some(button) = self.w.button(root, c"goto_button")? {
-            self.w.enabled(button, row.site.discovered)?;
-            if row.site.discovered {
-                self.tips.tip(button.0, title);
-                if let Some(id) = ProvinceId::new(row.key as u32) {
-                    self.local(root, c"goto_button", Local::Center(id))?;
-                }
-            } else {
-                self.tips.tip(button.0, &row.choice);
-            }
-        }
+        self.image(IconNode::new(c"site_icon", title).sprite(row.sprite.as_bytes()))?;
+        let goto = if row.site.discovered {
+            let intent = ProvinceId::new(row.key as u32)
+                .map_or(Click::Decorative { enabled: true }, |id| Click::Action { enabled: true, intent: Intent::Local(Local::Center(id)) });
+            ButtonNode::new(c"goto_button", intent, title)
+        } else {
+            ButtonNode::new(c"goto_button", Click::Decorative { enabled: false }, &row.choice)
+        };
+        self.button(goto)?;
         Ok(())
     }
 }

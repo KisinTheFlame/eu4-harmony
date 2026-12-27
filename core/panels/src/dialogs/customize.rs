@@ -124,6 +124,32 @@ pub(super) fn reset() {
     DEMANDS.reset();
 }
 
+pub(super) fn is_managed_dialog(dialog: GuiDialog) -> bool {
+    PAGES.with_borrow(|pages| pages.values().any(|page| page.form.as_ref().is_some_and(|form| form.dialog == dialog)))
+}
+
+#[cfg(test)]
+pub(super) fn store_test_dialog(dialog: GuiDialog) {
+    let actor = Tag(0x0100_0001_0041_5246);
+    let target = Tag(0x0102_0002_0030_304b);
+    let root = panels::panel_bus().install_world(true, crate::publication::SessionId::FIRST, crate::publication::Viewer::Player(actor)).unwrap().root();
+    Page {
+        request: Request { root, target, is_new: true },
+        form: Some(Form {
+            dialog,
+            window: GuiWindow::from_addr(dialog.addr()).unwrap(),
+            shield_name: GameText::empty(),
+            original: Flag::default(),
+            current: Flag::default(),
+            unique: true,
+            capital: None,
+            catalog: Catalog::default(),
+            canvas: HostReconciler::default(),
+        }),
+    }
+    .store();
+}
+
 pub fn open(target: Tag, is_new: bool) -> Result<()> {
     let Some(root) = panels::ordered_root().filter(|r| active() && r.viewer.acting_country().is_some() && target.normal()) else { return Ok(()) };
     if PAGES.with_borrow(|pages| pages.get(&target).is_some_and(|p| p.request.root.same_context(&root))) {

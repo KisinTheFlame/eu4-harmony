@@ -160,22 +160,23 @@ fn confirm_release(m: &Memory, idler: usize, root: PublicationRoot, release: Rel
                     Ok(())
                 })
                 .ok_or("missing colony flags")??;
-                for (name, value) in [(c"Title", &text.title), (c"Description", &text.body)] {
-                    let label = widgets.label(at, name)?.ok_or("missing colony dialog text")?;
-                    widgets.text(label, value.as_bytes())?;
-                }
+                let mut canvas = HostReconciler::<()>::default();
+                canvas.attach(m, HostWindowId::from_addr(at), root);
+                let mut view = canvas.begin_pass(&widgets, IdlerId::from_addr(idler))?;
+                required_label(&mut view, c"Title", &text.title)?;
+                required_label(&mut view, c"Description", &text.body)?;
                 widgets.set(at, POSITION, &[at, 0])?;
                 if !can_play {
+                    // The native checkbox owns its value until agreement.
+                    // Hiding it must leave its current frame untouched.
                     let toggle = checkbox(m, at)?;
                     if toggle != 0 {
-                        widgets.visible(toggle, false)?;
-                        m.write(toggle + checkbox::HIDDEN, &[1])?;
+                        let node = ButtonNode::new(c"play_as_released_vassal", Click::Inactive, TipSpec::Empty).show(Visibility::Element(false));
+                        view.button_at(widgets::Button(toggle), node, |w, b| w.m.write(b.0 + checkbox::HIDDEN, &[1]))?;
                     }
-                    if let Some(label) = widgets.label(at, c"play_as_released_text")? {
-                        widgets.scripted(label.0, false)?;
-                    }
+                    view.field(LabelNode::new(c"play_as_released_text", None, TipSpec::Empty).show(Visibility::Scripted(false)))?;
                 }
-                Ok(())
+                widgets.check()
             },
         )
     })?;

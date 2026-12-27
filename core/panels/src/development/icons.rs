@@ -1,6 +1,6 @@
 //! Sprite replacement and dynamic modifier textures run on the GUI thread.
 //! The simulation supplies only resolved sprite names and paths.
-use super::{game_string, Point, Result, WidgetPass};
+use super::{game_string, BTreeMap, GameText, IconNode, Point, Result, View, WidgetPass};
 use eu4_harmony_core_native::{
     game_heap,
     objects::{
@@ -77,4 +77,48 @@ fn image(w: &WidgetPass, object: usize, path: &[u8], aspect: bool) -> Result<()>
 }
 pub(crate) fn tint(w: &WidgetPass, object: usize, unlocked: bool) -> Result<()> {
     w.set(object, TINT, &[object, if unlocked { 0 } else { 3 }])
+}
+
+// Replacing a modifier texture allocates a native image. Recolor the current
+// image every pass, but replace it only when its published path changes.
+#[derive(Default)]
+pub(super) struct Artwork {
+    previous: BTreeMap<usize, GameText>,
+    current: BTreeMap<usize, GameText>,
+}
+
+impl Artwork {
+    pub(super) fn begin(&mut self) {
+        self.current.clear();
+    }
+    pub(super) fn finish(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+    }
+
+    pub(super) fn sprite(&mut self, w: &WidgetPass, object: usize, key: &GameText) -> Result<()> {
+        if self.previous.get(&object) != Some(key) {
+            sprite(w, object, key.as_bytes())?;
+        }
+        self.current.insert(object, key.clone());
+        Ok(())
+    }
+
+    pub(super) fn texture(&mut self, view: &mut View, node: IconNode, key: &GameText, unlocked: Option<bool>) -> Result<()> {
+        view.paint(node, |w, icon| {
+            if self.previous.get(&icon.0) != Some(key) {
+                texture(w, icon.0, key.as_bytes())?;
+            }
+            self.current.insert(icon.0, key.clone());
+            if let Some(unlocked) = unlocked {
+                tint(w, icon.0, unlocked)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn image(&mut self, view: &mut View, node: IconNode, key: &GameText) -> Result<()> {
+        view.paint(node, |w, icon| self.sprite(w, icon.0, key))?;
+        Ok(())
+    }
 }

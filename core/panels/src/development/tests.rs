@@ -25,23 +25,33 @@ fn each_pricing_input_and_picker_has_its_own_demand() {
 fn opening_the_picker_changes_only_its_own_query() {
     let mut page = State::default();
     assert_eq!(Page::Ideas.query(&page), Query::Ideas { picker: false });
-    page.local.apply(Toggle::Open);
+    page.menu = Subpanel::Open(Menu::IdeaGroups);
     assert_eq!(Page::Ideas.query(&page), Query::Ideas { picker: true });
     assert_eq!(Page::Technology.query(&page), Query::Technology);
-    page.local.apply(Toggle::Close);
+    page.menu.close();
     assert_eq!(Page::Ideas.query(&page), Query::Ideas { picker: false });
 }
 #[test]
-fn reopen_resets_institution_selection() {
-    let mut state = Local::default();
-    state.apply(Toggle::Select(7));
-    assert!(state.open);
-    state.apply(Toggle::Close);
-    assert!(!state.open);
-    state.apply(Toggle::Open);
-    assert_eq!(state.institution, None);
-    state.apply(Toggle::Select(12));
-    assert_eq!(state.institution, Some(12));
+fn only_the_idea_picker_requests_the_groups() {
+    let mut state = State { menu: Subpanel::Open(Menu::Institutions(Some(7))), ..State::default() };
+    assert_eq!(Page::Technology.query(&state), Query::Technology);
+    assert_eq!(Page::Ideas.query(&state), Query::Ideas { picker: false });
+    state.hide();
+    assert!(state.menu.is_closed());
+}
+
+#[test]
+fn only_nonempty_tooltips_override_the_definition() {
+    use crate::tooltips::TipSet;
+    let mut tips = BTreeMap::new();
+    let empty = GameText::empty();
+    let line = GameText::from_bytes(b"detail").unwrap();
+    tips.pair(1, &empty, &empty);
+    tips.pair(0, &line, &empty);
+    assert!(tips.is_empty());
+    tips.pair(2, &empty, &line);
+    tips.tip(2, &empty);
+    assert_eq!(tips[&DisplayedObjectId::from_addr(2)].delayed, line);
 }
 
 #[test]
@@ -53,8 +63,7 @@ fn only_the_open_selected_institution_can_read_the_published_tooltips() {
     let _lock = test_publication_lock();
     let bus = panel_bus();
     let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
-    let mut page = State { visible: true, root: 19, ..Default::default() };
-    page.local.apply(Toggle::Select(3));
+    let mut page = State { menu: Subpanel::Open(Menu::Institutions(Some(3))), ..State::default() };
     let base = key(Query::Technology);
     let detail = key(Query::Institution { index: 3 });
     DEMANDS.request(Page::Technology, root, base.clone()).unwrap();
@@ -69,10 +78,10 @@ fn only_the_open_selected_institution_can_read_the_published_tooltips() {
     let lease = bus.acquire().unwrap();
     assert!(page.answer(Page::Technology, &lease).unwrap().is_some());
     assert_eq!(page.institution_tips(3, &lease).unwrap(), Some(&tips));
-    page.local.apply(Toggle::Select(5));
+    page.menu = Subpanel::Open(Menu::Institutions(Some(5)));
     assert!(page.institution_tips(5, &lease).unwrap().is_none());
     assert!(page.detail.awaiting_publication(&(), &lease));
-    page.local.apply(Toggle::Close);
+    page.menu.close();
     assert!(page.answer(Page::Technology, &lease).unwrap().is_some());
     assert!(!page.detail.awaiting_publication(&(), &lease));
     page.hide();
@@ -123,8 +132,8 @@ fn a_drag_and_a_picker_keep_the_base_page_on_a_frozen_publication() {
     let _lock = test_publication_lock();
     let bus = panel_bus();
     let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
-    let mut ideas = State { visible: true, root: 17, ..Default::default() };
-    let mut budget = State { visible: true, root: 18, ..Default::default() };
+    let mut ideas = State::default();
+    let mut budget = State::default();
     let pages = [(Page::Ideas, key(Page::Ideas.query(&ideas))), (Page::Economy, key(Page::Economy.query(&budget)))];
     let bindings = pages.each_ref().map(|(kind, q)| DEMANDS.request(*kind, root, q.clone()).unwrap());
     bus.publish_initial(Revision::new(1), |b| {
@@ -135,13 +144,13 @@ fn a_drag_and_a_picker_keep_the_base_page_on_a_frozen_publication() {
     })
     .unwrap();
     let lease = bus.acquire().unwrap();
-    ideas.local.apply(Toggle::Open);
+    ideas.menu = Subpanel::Open(Menu::IdeaGroups);
     assert!(ideas.answer(Page::Ideas, &lease).unwrap().is_none());
     budget.preview = Some(EconomySliders { armies: Permille::new(250), ..Default::default() }.into());
     assert!(budget.answer(Page::Economy, &lease).unwrap().is_some());
     ideas.hide();
     budget.hide();
-    assert_eq!(ideas.local, Local::default());
+    assert!(ideas.menu.is_closed());
     assert!(budget.preview.is_some());
     budget.preview = None; // The commit caught up with the thumb position.
     assert!(ideas.answer(Page::Ideas, &lease).unwrap().is_some());

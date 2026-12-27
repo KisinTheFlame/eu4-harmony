@@ -138,14 +138,14 @@ fn shield_positions(origin: GuiPos, step: GuiPos, width: i32, rows: usize, count
         .collect()
 }
 
-impl Pass<'_> {
-    fn tributaries(&mut self, root: usize, page: &Page) -> Result<()> {
-        let w = self.w;
+impl Mechanic<'_, '_> {
+    fn tributaries(&mut self, page: &Page) -> Result<()> {
+        let w = self.widgets();
         let m = w.m;
         w.check()?;
-        let owner = m.ptr(self.idler + CHINA.slot)?;
-        let manager = m.ptr(self.idler + scripted::IDLER_SHIELD_HELPER)?;
-        let list = w.listbox(root, b"tributary_shield_box")?;
+        let owner = m.ptr(self.idler().addr() + CHINA.slot)?;
+        let manager = m.ptr(self.idler().addr() + scripted::IDLER_SHIELD_HELPER)?;
+        let list = w.listbox(self.window().addr(), b"tributary_shield_box")?;
         if owner == 0 || manager == 0 || list == 0 || m.ptr(list)? != m.at(classes::LIST_BOX) {
             return Ok(());
         }
@@ -169,65 +169,48 @@ impl Pass<'_> {
             let tag = row.country.ok_or("Missing tributary country")?;
             m.write(entry + tributary::TAG, &tag.0.to_le_bytes())?;
             let button = if create { create_shield(w, manager, owner, entry, i + 1)? } else { m.ptr(entry + tributary::BUTTON)? };
-            if w.country_shield(self.idler, Button(button), tag, false)? {
-                w.set(button, GuiElement::PLACE, &[button, packed(pos)])?;
-                self.tips.tip(button, field(&row.tips, Field::Name));
-            } else {
-                w.visible(button, false)?;
-            }
+            let node = ButtonNode::new(c"tributary_shield", Click::Inactive, field(&row.tips, Field::Name)).shield(Some(tag), false);
+            self.button_at(Button(button), node, |w, b| w.set(b.0, GuiElement::PLACE, &[b.0, packed(pos)]))?;
         }
         Ok(())
     }
 
-    pub(super) fn celestial(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
-        let empty = GameText::empty();
+    pub(super) fn celestial(&mut self, p: &Page) -> Result<()> {
         let tip = |name| field(&p.tips, name);
-        self.label(root, c"emperor_label", &p.title, &empty)?;
-        self.icon(root, c"benefits_icon", true, tip(Field::Benefits))?;
-        self.icon(root, c"diplomatic_actions_icon", true, tip(Field::DiplomaticActions))?;
-        self.label(root, c"tributary_label", &p.description, &empty)?;
-        self.tributaries(root, p)?;
-        self.label(root, c"meritocracy_value", &p.secondary, tip(Field::Meritocracy))?;
-        if let Some(label) = self.w.label(root, c"influence_label")? {
-            self.tips.tip(label.0, tip(Field::Influence));
-        }
-        self.list(h, root, p, Group::Reforms, b"decisions_listbox", b"celestial_decision_entry")?;
-        self.list(h, root, p, Group::Decrees, b"decree_listbox", b"celestial_decree_entry")?;
-
-        Ok(())
+        self.label(c"emperor_label", &p.title)?;
+        self.image(shown(c"benefits_icon", true, tip(Field::Benefits)))?;
+        self.image(shown(c"diplomatic_actions_icon", true, tip(Field::DiplomaticActions)))?;
+        self.label(c"tributary_label", &p.description)?;
+        self.tributaries(p)?;
+        self.label_tip(c"meritocracy_value", &p.secondary, tip(Field::Meritocracy))?;
+        self.field(LabelNode::new(c"influence_label", None, tip(Field::Influence)))?;
+        self.entries(p, Group::Reforms, ListSpec::list(b"decisions_listbox"), b"celestial_decision_entry")?;
+        self.entries(p, Group::Decrees, ListSpec::list(b"decree_listbox"), b"celestial_decree_entry")
     }
-    pub(super) fn celestial_row(&mut self, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn celestial_row(&mut self, row: &Row) -> Result<()> {
         let help = &row.choice;
-        let tip = |name| field(&row.tips, name);
         match row.group {
             Group::Decrees => {
                 // The seal blocks left clicks without graying the button.
-                if let Some(b) = self.w.button(root, c"select_button")? {
-                    self.tips.tip(b.0, help);
-                    self.w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(row.choice.command.is_some())])?;
-                    if row.choice.command.is_some() {
-                        self.w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                        self.bind_choice(b.0, &row.choice, None);
+                let binding = choice_intent(self.actor(), help).map_or(Click::Inactive, Click::Bound);
+                self.paint_button(ButtonNode::new(c"select_button", binding, help), |w, b| {
+                    w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(help.command.is_some())])?;
+                    if help.command.is_some() {
+                        w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
                     }
-                }
-                for (name, show) in [(c"decree_button_seal", !row.selected && row.choice.command.is_none()), (c"decree_button_check", row.selected)] {
-                    if let Some(icon) = self.w.icon(root, name)? {
-                        self.w.scripted(icon.0, show)?;
-                    }
+                    Ok(())
+                })?;
+                for (name, show) in [(c"decree_button_seal", !row.selected && help.command.is_none()), (c"decree_button_check", row.selected)] {
+                    self.image(IconNode::new(name, TipSpec::Empty).show(Visibility::Scripted(show)))?;
                 }
             }
             Group::Reforms => {
-                self.label(root, c"title", &row.name, help)?;
-                self.choice(root, c"select_button", &row.choice)?;
-                if let Some(icon) = self.w.icon(root, c"enacted_decision")? {
-                    self.w.scripted(icon.0, row.selected)?;
-                    if row.selected {
-                        self.tips.tip(icon.0, tip(Field::Enacted));
-                    }
-                }
-                if let Some(icon) = self.w.icon(root, c"mutualy_exclusive_reforms")? {
-                    self.w.scripted(icon.0, row.mutually_exclusive)?;
-                }
+                self.label_tip(c"title", &row.name, help)?;
+                self.button(choice(c"select_button", self.actor(), help))?;
+                self.image(
+                    IconNode::new(c"enacted_decision", row.selected.then(|| field(&row.tips, Field::Enacted))).show(Visibility::Scripted(row.selected)),
+                )?;
+                self.image(IconNode::new(c"mutualy_exclusive_reforms", TipSpec::Empty).show(Visibility::Scripted(row.mutually_exclusive)))?;
             }
             _ => unreachable!(),
         }

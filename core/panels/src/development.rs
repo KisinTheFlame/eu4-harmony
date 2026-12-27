@@ -1,23 +1,27 @@
 //! The country page and each of its child controls belong to the GUI thread.
 //! Keep receivers through equal projections so an outstanding press survives.
 mod chart;
+mod economy_page;
 mod guards;
 pub mod icons;
-mod project;
+mod ideas;
 pub(super) mod rows;
+mod technology;
 use super::{
     actions::ApplyOutcome,
-    bindings::{self, BindingSet},
+    bindings,
     economy::{self, Pricing},
     page_demand::PageDemands,
-    pass, sliders, tooltips,
+    pass,
+    reconciler::*,
+    sliders,
     widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, GuiPassGuard, HostWindowId, PublicationLease, ResolvedDemand, Tag, ROOT,
+    DisplayedObjectId, DomainCommand, GameText, GuiPassGuard, HostWindowId, IdlerId, PublicationLease, PublicationRoot, ResolvedDemand, Tag, ROOT,
 };
-use crate::publication::{DemandKey, DemandScope, EconomyControlSlots, EconomyPricingAction, EconomySliders, HoverContent, PureOperation};
+use crate::publication::{DemandKey, DemandScope, EconomyControlSlots, EconomyPricingAction, EconomySliders, PureOperation};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_domain::{
-    development::{Command, InstitutionTips, Preview, Query, Snapshot},
+    development::{Command, InstitutionTips, Offer, Preview, Query, Snapshot},
     ConfirmPrompt,
 };
 use eu4_harmony_core_native::{
@@ -30,6 +34,7 @@ use eu4_harmony_core_native::{
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    ffi::CStr,
 };
 
 const TECHNOLOGY: usize = 0x1d4e830;
@@ -54,37 +59,18 @@ impl Page {
         match self {
             Self::Economy => Query::Economy { preview: state.preview },
             Self::Technology => Query::Technology,
-            Self::Ideas => Query::Ideas { picker: state.local.open },
+            Self::Ideas => Query::Ideas { picker: state.menu.is_open(Menu::IdeaGroups) },
         }
     }
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-struct Local {
-    open: bool,
-    institution: Option<i32>,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Toggle {
-    Open,
-    Close,
-    Select(i32),
+enum Menu {
+    Loans,
+    Institutions(Option<i32>),
+    IdeaGroups,
 }
-impl Local {
-    fn apply(&mut self, change: Toggle) {
-        match change {
-            Toggle::Open => {
-                self.open = true;
-                self.institution = None;
-            }
-            Toggle::Close => self.open = false,
-            Toggle::Select(i) => {
-                self.open = true;
-                self.institution = Some(i)
-            }
-        }
-    }
-}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Question {
     command: Command,
@@ -106,9 +92,53 @@ enum Action {
     Post(Command),
     Ineligible,
     Ask(Box<Questions>),
-    Local(Toggle),
+    Local(Subpanel<Menu>),
     Origin(eu4_harmony_core_domain::ProvinceId),
 }
+type View<'a, 'm> = Scope<'a, 'm, Action>;
+
+fn click(intent: Action, enabled: bool) -> Click<Action> {
+    if enabled {
+        Click::Action { enabled, intent }
+    } else {
+        Click::Decorative { enabled }
+    }
+}
+
+fn offer_click(offer: &Offer, shifted: Option<&Offer>) -> Click<Action> {
+    let question = |o: &Offer| o.confirm.clone().map(|text| Question { command: o.command.clone(), text });
+    let intent = match question(offer) {
+        Some(ordinary) => Action::Ask(Box::new(Questions { ordinary, shifted: shifted.and_then(question) })),
+        None => Action::Post(offer.command.clone()),
+    };
+    click(intent, offer.enabled)
+}
+
+impl PanelAction<Action> for Offer {
+    fn click(&self) -> Click<Action> {
+        offer_click(self, None)
+    }
+    fn tip(&self) -> TipSpec<'_> {
+        (&self.tooltip, &self.delayed).into()
+    }
+}
+
+impl<'m> View<'_, 'm> {
+    fn offer(&mut self, name: &CStr, offer: &Offer) -> Result<()> {
+        self.button(ButtonNode::action(name, Some(offer)).show(Visibility::Keep)).map(drop)
+    }
+
+    fn open_menu(&mut self, name: &CStr, menu: Menu, enabled: bool, tip: &GameText) -> Result<()> {
+        self.button(ButtonNode::new(name, click(Action::Local(Subpanel::Open(menu)), enabled), tip)).map(drop)
+    }
+
+    fn drawer(&mut self, name: &[u8], open: bool) -> Result<Option<View<'_, 'm>>> {
+        let Some(mut child) = self.subwindow(name, Some(open))? else { return Ok(None) };
+        child.local(c"back_button", Action::Local(Subpanel::Closed), TipSpec::Empty)?;
+        Ok(Some(child))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sample {
     controls: EconomyControlSlots,
@@ -129,22 +159,52 @@ impl Sample {
     }
 }
 #[derive(Default)]
-struct State {
-    root: usize,
+struct Display {
+    canvas: HostReconciler<Action>,
     page: usize,
-    context: Option<super::PublicationRoot>,
-    balanced_root: Option<super::PublicationRoot>,
-    actor: Option<Tag>,
-    local: Local,
-    picker_visible: bool,
     visible: bool,
+    state: State,
+}
+
+impl Display {
+    fn attach(&mut self, m: &Memory, kind: Page, page: usize, host: HostWindowId, context: PublicationRoot) -> bool {
+        let previous = self.canvas.owner();
+        if kind == Page::Economy && previous.is_some_and(|(owner, old)| owner == host && old.incarnation != context.incarnation) {
+            economy_page::clear_slots(m, page);
+        }
+        self.page = page;
+        if self.canvas.attach(m, host, context).is_some() {
+            DEMANDS.remove(&kind);
+            self.state = State { picker_visible: self.state.picker_visible, ..Default::default() };
+            return true;
+        }
+        previous.is_none()
+    }
+
+    fn context(&self, host: HostWindowId, actor: Tag) -> Option<PublicationRoot> {
+        let (owner, context) = self.canvas.owner()?;
+        (self.visible && owner == host && context.viewer.seen_as() == actor).then_some(context)
+    }
+
+    fn hide(&mut self, m: &Memory) {
+        if self.visible {
+            self.canvas.hide(m, true);
+            self.state.hide();
+            self.visible = false;
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    balanced_root: Option<PublicationRoot>,
+    menu: Subpanel<Menu>,
+    picker_visible: bool,
     preview: Option<Preview>,
     detail: PageDemands<()>,
     sample: Option<Sample>,
     chart: Option<(usize, Vec<i32>)>,
-    rows: rows::Rows,
-    images: BTreeMap<usize, super::GameText>,
-    receivers: BindingSet<Action>,
+    artwork: icons::Artwork,
 }
 impl State {
     // Keep the ordinary budget registered while pricing a drag. The next
@@ -167,7 +227,7 @@ impl State {
             if kind == Page::Ideas {
                 return Ok(None);
             }
-        } else if kind != Page::Technology || !self.local.open {
+        } else if kind != Page::Technology || self.menu.is_closed() {
             self.detail.reset();
         }
         Ok(DEMANDS.read(&kind, lease))
@@ -187,20 +247,15 @@ impl State {
     }
 
     fn hide(&mut self) {
-        if self.visible {
-            tooltips::retire_host(HostWindowId::from_addr(self.root));
-            self.receivers.clear();
-            self.detail.reset();
-            self.local = Local::default();
-            self.sample = None;
-            self.balanced_root = None;
-            self.visible = false;
-        }
+        self.detail.reset();
+        self.menu.close();
+        self.sample = None;
+        self.balanced_root = None;
     }
 }
 static DEMANDS: PageDemands<Page> = PageDemands::new();
 thread_local! {
-    static PAGES: RefCell<BTreeMap<Page, State>> = const { RefCell::new(BTreeMap::new()) };
+    static PAGES: RefCell<BTreeMap<Page, Display>> = const { RefCell::new(BTreeMap::new()) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
 }
@@ -213,40 +268,28 @@ impl Drop for Guard {
 pub(super) fn reset() {
     GENERATION.set(GENERATION.get().wrapping_add(1));
     DEMANDS.reset();
-    let states = PAGES.take();
-    for state in states.into_values() {
-        tooltips::retire_host(HostWindowId::from_addr(state.root))
+    for (kind, mut display) in PAGES.take() {
+        let m = hooked_memory();
+        let page = display.page;
+        let live = super::on_gui_thread()
+            && display.canvas.owner().is_some_and(|(host, _)| {
+                m.ptr(page) == Ok(m.at(kind.class())) && m.ptr(page + ROOT) == Ok(host.addr()) && m.u8(host.addr() + GuiWindow::DEAD) == Ok(0)
+            });
+        if live && kind == Page::Economy {
+            economy_page::clear_slots(&m, page);
+        }
+        display.canvas.retire(&m, live);
     }
 }
 
 fn close_picker(_: &Memory, _: usize) {
     PAGES.with_borrow_mut(|pages| {
-        if let Some(state) = pages.get_mut(&Page::Ideas) {
-            state.local.apply(Toggle::Close);
+        if let Some(display) = pages.get_mut(&Page::Ideas) {
+            display.state.menu.close();
         }
     });
     pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
-}
-
-fn picker_visibility(w: &WidgetPass, idler: usize, root: usize, open: bool) -> Result<()> {
-    if idler != 0 {
-        let common = w.m.ptr(idler + super::COMMON)?;
-        if common != 0 && w.m.u8(common + GuiWindow::DEAD)? == 0 {
-            w.window(super::tabs(w.m, common)?, !open)?;
-        }
-    }
-    if root != 0 && w.m.u8(root + GuiWindow::DEAD)? == 0 {
-        for name in [c"domesticpanel_bg", c"topGold"] {
-            if let Some(icon) = w.icon(root, name)? {
-                w.scripted(icon.0, !open)?;
-            }
-        }
-        if !open {
-            w.window(w.subwindow(root, b"countryideaview_ideagroupunlock")?, false)?;
-        }
-    }
-    Ok(())
 }
 
 fn bind(kind: Page, host: HostWindowId, button: bindings::Button, actor: Tag, action: Action) -> Result<bindings::Registration> {
@@ -259,9 +302,7 @@ fn bind(kind: Page, host: HostWindowId, button: bindings::Button, actor: Tag, ac
         Action::Post(c @ Command::WarTaxes { .. }) => button.command_with_sound(actor, DomainCommand::Development(c), Some(b"war_taxes")),
         Action::Post(c) => button.command(actor, DomainCommand::Development(c)),
         Action::Ask(choices) => button.local(move |m, idler| {
-            let Some(root) = PAGES.with_borrow(|pages| {
-                pages.get(&kind).filter(|state| state.visible && state.root == host.addr() && state.actor == Some(actor)).and_then(|state| state.context)
-            }) else {
+            let Some(root) = PAGES.with_borrow(|pages| pages.get(&kind).and_then(|display| display.context(host, actor))) else {
                 return Ok(ApplyOutcome::Handled);
             };
             let question = choices.select(crate::host().modifiers_held().shift);
@@ -291,8 +332,8 @@ fn bind(kind: Page, host: HostWindowId, button: bindings::Button, actor: Tag, ac
         }),
         Action::Local(change) => button.local(move |_, _| {
             PAGES.with_borrow_mut(|pages| {
-                if let Some(page) = pages.get_mut(&kind).filter(|s| s.visible && s.root == host.addr() && s.actor == Some(actor)) {
-                    page.local.apply(change);
+                if let Some(page) = pages.get_mut(&kind).filter(|s| s.context(host, actor).is_some()) {
+                    page.state.menu = change;
                 }
             });
             Ok(ApplyOutcome::Rebuild)
@@ -312,15 +353,13 @@ pub fn open_institutions(m: &Memory, idler: usize) -> Result<()> {
     }
     let root = m.ptr(page + ROOT)?;
     let context = super::ordered_root().ok_or("missing technology viewer")?;
-    PAGES.with_borrow_mut(|pages| {
-        let state = pages.entry(kind).or_default();
-        if state.root != root || !state.context.is_some_and(|c| c.same_context(&context)) {
-            state.hide();
-            DEMANDS.remove(&kind);
-            *state = State { root, page, context: Some(context), actor: Some(context.viewer.seen_as()), ..Default::default() };
-        }
-        state.local.apply(Toggle::Open);
-    });
+    if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 {
+        return Ok(());
+    }
+    let mut display = PAGES.with_borrow_mut(|pages| pages.remove(&kind)).unwrap_or_default();
+    display.attach(m, kind, page, HostWindowId::from_addr(root), context);
+    display.state.menu = Subpanel::Open(Menu::Institutions(None));
+    PAGES.with_borrow_mut(|pages| pages.insert(kind, display));
     pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
     Ok(())
@@ -339,63 +378,34 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
     if root == 0 || !current() || m.ptr(root)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW) {
         return Ok(());
     }
-    let mut state = PAGES.with_borrow_mut(|p| p.remove(&kind)).unwrap_or_default();
-    let new_host = state.root != root || !state.context.is_some_and(|c| c.same_context(&lease.root()));
-    if new_host {
-        if state.root != 0 {
-            state.hide();
-            DEMANDS.remove(&kind);
-        }
-        state = State { root, context: Some(lease.root()), actor: Some(actor), ..Default::default() };
-    }
-    state.page = page;
-    state.visible = true;
+    let host = HostWindowId::from_addr(root);
+    let mut display = PAGES.with_borrow_mut(|p| p.remove(&kind)).unwrap_or_default();
+    let new_host = display.attach(m, kind, page, host, lease.root());
+    display.visible = true;
     let result = (|| {
         let widgets = WidgetPass::new(m, &current);
-        state.rows.begin();
-        let mut expenses = Vec::new();
+        let mut view = display.canvas.begin_pass(&widgets, IdlerId::from_addr(super::gui_idler_addr()))?;
+        let state = &mut display.state;
         if kind == Page::Economy {
-            // Pricing seeds the simulation. Only new controls or a new
-            // viewer seed the thumb positions (including on a held day).
-            let seed = new_host;
-            let settings = lease.player().economy_sliders;
-            expenses = project::maintenance(&widgets, &mut state, settings, seed)?;
-            let sample = Sample { controls: sliders::read_control_slots(m, page)?, sliders: sliders::read_slider_values(m, page)? };
-            if let Some(step) = pricing {
-                if step != Pricing::Balance || state.sample != Some(sample) || state.balanced_root != Some(lease.root()) {
-                    economy::price(m, page, step)?;
-                    state.balanced_root = (step == Pricing::Balance).then_some(lease.root());
-                }
-            } else if !sliders::applying_writeback() {
-                let mut balanced = false;
-                for action in sample.projection(actor, state.sample) {
-                    balanced |= matches!(action, EconomyPricingAction::BalanceUpdate { .. });
-                    super::preview(super::Selection { last: Page::Economy as usize, open: true }, action)?;
-                }
-                if balanced {
-                    state.balanced_root = Some(lease.root());
-                }
-            }
-            state.sample = Some(sample);
-            state.preview = (sample.controls.all_present() && sample.sliders != settings).then(|| sample.sliders.into());
+            view.price(state, page, lease, new_host, pricing)?;
         }
         let Some(ResolvedDemand::Development(snapshot)) = state.answer(kind, lease)? else {
-            state.receivers.clear();
-            tooltips::retire_host(HostWindowId::from_addr(root));
+            display.canvas.discard();
             widgets.refresh_scripted_host(root, actor, actor)?;
             if widgets.changed.get() {
                 crate::host().bump_gui_reuse_epoch()
             }
             return Ok(());
         };
-        let mut projection = project::Projection::new(&widgets, &mut state, actor);
+        state.artwork.begin();
         match (kind, snapshot.as_ref()) {
-            (Page::Economy, Snapshot::Economy(b)) => projection.budget(b, &expenses)?,
-            (Page::Technology, Snapshot::Technology(t)) => projection.research(t, lease)?,
-            (Page::Ideas, Snapshot::Ideas(i)) => projection.ideas(i)?,
+            (Page::Economy, Snapshot::Economy(b)) => view.budget(state, page, b)?,
+            (Page::Technology, Snapshot::Technology(t)) => view.research(state, t, lease)?,
+            (Page::Ideas, Snapshot::Ideas(i)) => view.ideas(state, i)?,
             _ => return Err("unexpected country page answer".into()),
         }
-        projection.finish(kind, lease.sequence())?;
+        state.artwork.finish();
+        display.canvas.commit_pass(&widgets, actor, Some(lease.sequence()), |button, action| bind(kind, host, button, actor, action))?;
         widgets.check()?;
         if widgets.changed.get() {
             crate::host().bump_gui_reuse_epoch()
@@ -403,13 +413,12 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
         Ok(())
     })();
     if result.is_err() {
-        state.receivers.clear();
-        tooltips::retire_host(HostWindowId::from_addr(root));
+        display.canvas.discard();
     }
     if current() {
-        PAGES.with_borrow_mut(|p| p.insert(kind, state));
+        PAGES.with_borrow_mut(|p| p.insert(kind, display));
     } else {
-        state.hide();
+        display.canvas.retire(m, false);
         DEMANDS.remove(&kind);
     }
     result
@@ -427,7 +436,7 @@ fn refresh(kind: Page, page: usize, pricing: Option<Pricing>) {
     if pricing == Some(Pricing::Balance)
         && super::with_active_lease(|lease| {
             PAGES.with_borrow(|pages| {
-                let Some(state) = pages.get(&Page::Economy).filter(|s| s.visible && s.page == page) else { return false };
+                let Some(state) = pages.get(&Page::Economy).filter(|s| s.visible && s.page == page).map(|d| &d.state) else { return false };
                 state.balanced_root == Some(lease.root())
                     && state.sample.is_some_and(|prev| {
                         sliders::read_control_slots(&m, page) == Ok(prev.controls) && sliders::read_slider_values(&m, page) == Ok(prev.sliders)
@@ -455,8 +464,8 @@ pub(super) fn maintenance_changed(m: &Memory, idler: usize) -> bool {
         return false;
     }
     let Some((page, root, previous)) = PAGES.with_borrow(|pages| {
-        let state = pages.get(&Page::Economy).filter(|s| s.visible)?;
-        Some((state.page, state.root, state.sample?))
+        let display = pages.get(&Page::Economy).filter(|s| s.visible)?;
+        Some((display.page, display.canvas.owner()?.0.addr(), display.state.sample?))
     }) else {
         return false;
     };
@@ -492,9 +501,9 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         let page = m.ptr(first + 8 * kind as usize).unwrap_or(0);
         let root = if page != 0 && m.ptr(page) == Ok(m.at(kind.class())) { m.ptr(page + ROOT).unwrap_or(0) } else { 0 };
         if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
-            if kind == Page::Ideas && PAGES.with_borrow(|pages| pages.get(&kind).is_some_and(|s| s.picker_visible)) {
+            if kind == Page::Ideas && PAGES.with_borrow(|pages| pages.get(&kind).is_some_and(|s| s.state.picker_visible)) {
                 let w = WidgetPass::new(m, valid);
-                if let Err(error) = picker_visibility(&w, idler, root, false) {
+                if let Err(error) = ideas::hide_picker(&w, idler, root) {
                     if !valid() || lease.is_revoked() {
                         return false;
                     }
@@ -504,16 +513,22 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
                     crate::host().bump_gui_reuse_epoch();
                 }
             }
-            PAGES.with_borrow_mut(|pages| {
-                if let Some(state) = pages.get_mut(&kind) {
-                    state.picker_visible = false;
-                    state.hide();
-                    if state.root != root || m.u8(root + GuiWindow::DEAD) != Ok(0) || !state.context.is_some_and(|c| c.same_context(&lease.root())) {
+            if let Some(mut display) = PAGES.with_borrow_mut(|pages| pages.remove(&kind)) {
+                let host = HostWindowId::from_addr(root);
+                if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !display.canvas.owner().is_some_and(|(owner, _)| owner == host) {
+                    display.canvas.retire(m, false);
+                    DEMANDS.remove(&kind);
+                } else {
+                    // Defer attachment until the page opens. A hidden economy
+                    // page must still seed the new viewer's maintenance values.
+                    if display.canvas.owner().is_some_and(|(_, context)| !context.same_context(&lease.root())) {
                         DEMANDS.remove(&kind);
-                        pages.remove(&kind);
                     }
+                    display.state.picker_visible = false;
+                    display.hide(m);
+                    PAGES.with_borrow_mut(|pages| pages.insert(kind, display));
                 }
-            });
+            }
             continue;
         }
         if let Err(error) = show(m, kind, page, lease, valid, None) {

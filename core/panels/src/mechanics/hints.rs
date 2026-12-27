@@ -2,15 +2,14 @@
 //! call (0x814b45) both tests world triggers and edits GUI-owned windows and
 //! lists, so running the whole call on either thread would race the other.
 use super::{
-    key, live_window, panels, tooltips, DisplayedObjectId, GameText, GuiWindow, HostWindowId, HoverContent, InGameIdler, Memory, PageDemands, Point,
-    PublicationLease, PublicationRoot, Query, ResolvedDemand, Result, Snapshot, WidgetPass,
+    key, live_window, panels, GuiWindow, HostWindowId, InGameIdler, Memory, PageDemands, Point, PublicationLease, Query, ResolvedDemand, Result, Snapshot,
+    WidgetPass,
 };
 use crate::{
-    panels::{
-        actions::ApplyOutcome,
-        local_actions::{self, PublishedLocalAction},
-    },
-    SETTINGS,
+    actions::ApplyOutcome,
+    publication::HoverContent,
+    reconciler::{ButtonNode, Click, HostReconciler, Scope},
+    DisplayedObjectId, GameText, IdlerId, SETTINGS,
 };
 use eu4_harmony_core_domain::mechanics::hints::Selection;
 use eu4_harmony_core_native::objects::gui::hints::{definitions, manager};
@@ -66,18 +65,60 @@ pub(super) fn points() -> Vec<Point> {
 
 static DEMAND: PageDemands<()> = PageDemands::new();
 
-struct HintActions {
-    context: Option<PublicationRoot>,
-    bindings: BTreeMap<(HostWindowId, DisplayedObjectId), PublishedLocalAction>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Select,
+    Maximize,
+    Close,
+    Minimize,
+    Disable,
+    Exclude,
+    Link(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hint {
+    owner: usize,
+    minimized: usize,
+    entry: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Intent {
+    hint: Hint,
+    action: Action,
+}
+
+#[derive(Default)]
+struct Windows {
+    active: BTreeMap<HostWindowId, HostReconciler<Intent>>,
+    previous: BTreeMap<HostWindowId, HostReconciler<Intent>>,
+}
+
+impl Windows {
+    fn discard(&mut self) {
+        for host in self.previous.values_mut().chain(self.active.values_mut()) {
+            host.discard();
+        }
+        self.previous.clear();
+        self.active.clear();
+    }
+
+    fn display(&mut self, w: &WidgetPass, lease: &PublicationLease<'_>, idler: usize, hint: Hint) -> Result<()> {
+        let root = match hint.entry {
+            Some(entry) => w.m.ptr(entry + ROOT)?,
+            None => hint.minimized,
+        };
+        let id = HostWindowId::from_addr(root);
+        let canvas = self.active.entry(id).or_insert_with(|| self.previous.remove(&id).unwrap_or_default());
+        canvas.attach(w.m, id, lease.root());
+        hint.controls(&mut canvas.begin_pass(w, IdlerId::from_addr(idler))?)?;
+        w.check()?;
+        canvas.commit_controls(Some(lease.sequence()), |button, intent| button.local(move |m, idler| intent.apply(m, idler, root)))
+    }
+}
 thread_local! {
-    static TIP_HOSTS: RefCell<Vec<HostWindowId>> = const { RefCell::new(Vec::new()) };
-    static HINT_ACTIONS: RefCell<HintActions> = const { RefCell::new(HintActions { context: None, bindings: BTreeMap::new() }) };
-}
-
-fn retire_tips() {
-    TIP_HOSTS.with_borrow_mut(|hosts| hosts.drain(..).for_each(tooltips::retire_host));
+    static WINDOWS: RefCell<Windows> = RefCell::default();
 }
 
 #[cfg(feature = "dev")]
@@ -101,11 +142,7 @@ pub(super) fn inspection_roots(m: &Memory) -> Result<Vec<usize>> {
 }
 
 pub(super) fn reset() {
-    retire_tips();
-    HINT_ACTIONS.with_borrow_mut(|state| {
-        state.context = None;
-        state.bindings.clear();
-    });
+    WINDOWS.take().discard();
     DEMAND.reset();
 }
 
@@ -117,178 +154,107 @@ fn save_system_settings(m: &Memory) -> Result<()> {
     Ok(())
 }
 
-fn ensure_binding(
-    host: HostWindowId,
-    button: DisplayedObjectId,
-    context: PublicationRoot,
-    action: impl Fn(&Memory, panels::IdlerId) -> Result<ApplyOutcome> + 'static,
-) -> Result<()> {
-    HINT_ACTIONS.with_borrow_mut(|state| {
-        if !state.context.is_some_and(|c| c.same_context(&context)) {
-            state.context = Some(context);
-            state.bindings.clear();
+impl Hint {
+    fn controls(self, scope: &mut Scope<Intent>) -> Result<()> {
+        let m = scope.memory();
+        let localized = |key: &CStr| -> Result<GameText> {
+            GameText::from_vec(game_string::localized(m, key.as_ptr() as usize)?).map_err(|_| "hint tooltip too long".into())
+        };
+        // 0x11566e0 supplies both strings. The button adds its own shortcut.
+        let mut add = |name: &CStr, action, main: &CStr, delayed: Option<&CStr>| -> Result<()> {
+            let Some(button) = scope.widgets().button(scope.window().addr(), name)? else { return Ok(()) };
+            let content = HoverContent::new(localized(main)?, delayed.map(localized).transpose()?.unwrap_or_default());
+            scope.button_at(button, ButtonNode::new(name, Click::Bound(Intent { hint: self, action }), content), |_, _| Ok(()))
+        };
+        add(c"hint_questionmark", Action::Select, c"HINT_MODE_BUTTON", Some(c"HINT_MODE_BUTTON_DESC"))?;
+        let Some(entry) = self.entry else {
+            return add(c"hint_maximize", Action::Maximize, c"HINT_MAXIMIZE", None);
+        };
+        add(c"hint_minimise", Action::Minimize, c"HINT_MINIMIZE", None)?;
+        add(c"button_close", Action::Close, c"HINT_CLOSE", None)?;
+        add(c"disable_hints", Action::Disable, c"HINT_TURNOFF_TIP", None)?;
+        add(c"disable_this", Action::Exclude, c"HINT_DISABLETHIS_TIP", None)?;
+
+        // Linked buttons are already resolved by the hint manager.
+        let keys = containers::span(m.ptr(entry + LINKED_KEYS)?, m.ptr(entry + LINKED_KEYS + 8)?, game_string::OBJECT, 64)?;
+        for (index, at) in containers::pointers(m, entry + LINKED_BUTTONS, 64)?.into_iter().take(keys).enumerate() {
+            if at != 0 {
+                scope.fallback_binding(DisplayedObjectId::from_addr(at), Intent { hint: self, action: Action::Link(index) });
+            }
         }
-        if state.bindings.contains_key(&(host, button)) && panels::actions::published(button).is_some() {
-            return Ok(());
-        }
-        let registered = local_actions::register(host, button, action).ok_or("hint button binding capacity")?;
-        state.bindings.insert((host, button), registered);
         Ok(())
-    })
+    }
 }
 
-fn bind_minimized_buttons(w: &WidgetPass, owner: usize, minimized: usize, context: PublicationRoot) -> Result<()> {
-    let host = HostWindowId::from_addr(minimized);
-    if let Some(btn) = w.button(minimized, c"hint_questionmark")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if manager(m)? == owner && owner != 0 {
+impl Intent {
+    fn apply(self, m: &Memory, idler: IdlerId, root: usize) -> Result<ApplyOutcome> {
+        let Hint { owner, minimized, entry } = self.hint;
+        if owner == 0 || manager(m)? != owner || m.ptr(owner + MINIMIZED)? != minimized || !live_window(m, root)? || m.u8(root + GuiWindow::OPEN)? == 0 {
+            return Ok(ApplyOutcome::Handled);
+        }
+        let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+        match self.action {
+            Action::Select => {
                 SELECT_HINTS.call(m, [owner])?;
             }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    if let Some(btn) = w.button(minimized, c"hint_maximize")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if manager(m)? != owner || owner == 0 || m.u8(owner + DISABLED)? != 0 {
-                return Ok(ApplyOutcome::Handled);
-            }
-            let entries = definitions(m, owner)?;
-            let idx = m.u32(owner + CURRENT_HINT)?;
-            if let Some(&entry) = entries.get(idx as usize).filter(|&&e| e != 0) {
-                let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
-                show(&pass, owner, entry, idx)?;
-                pass.window(minimized, false)?;
-            }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    Ok(())
-}
-
-fn bind_open_hint_buttons(w: &WidgetPass, owner: usize, entry: usize, root: usize, minimized: usize, context: PublicationRoot) -> Result<()> {
-    let host = HostWindowId::from_addr(root);
-    if let Some(btn) = w.button(root, c"hint_questionmark")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if manager(m)? == owner && owner != 0 {
-                SELECT_HINTS.call(m, [owner])?;
-            }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    if let Some(btn) = w.button(root, c"button_close")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if live_window(m, root)? {
-                WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
-            }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    if let Some(btn) = w.button(root, c"hint_minimise")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, idler| {
-            let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
-            if live_window(m, root)? {
-                pass.window(root, false)?;
-            }
-            if manager(m)? == owner && live_window(m, minimized)? && m.u8(owner + DISABLED)? == 0 {
-                let minimap = m.ptr(idler.addr() + InGameIdler::MINIMAP)?;
-                if minimap == 0 || m.i32(minimap + MINIMAP_BLOCKS_HINTS)? == 0 {
-                    pass.window(minimized, true)?;
-                }
-            }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    if let Some(btn) = w.button(root, c"disable_hints")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if manager(m)? == owner && owner != 0 {
+            Action::Close => pass.window(root, false)?,
+            Action::Disable => {
                 SET_HINTS_ENABLED.call(m, [owner, 0])?;
             }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    if let Some(btn) = w.button(root, c"disable_this")? {
-        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
-            if manager(m)? == owner && owner != 0 {
-                if live_window(m, root)? {
-                    WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
-                }
+            Action::Exclude => {
+                let Some(entry) = entry else { return Ok(ApplyOutcome::Handled) };
+                pass.window(root, false)?;
                 m.write(entry + EXCLUDED, &[1])?;
                 save_system_settings(m)?;
             }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    let keys_base = w.m.ptr(entry + LINKED_KEYS)?;
-    let keys_end = w.m.ptr(entry + LINKED_KEYS + 8)?;
-    let key_count = containers::span(keys_base, keys_end, game_string::OBJECT, 64)?;
-    for (idx, button_addr) in containers::pointers(w.m, entry + LINKED_BUTTONS, 64)?.into_iter().enumerate() {
-        if button_addr == 0 || idx >= key_count {
-            continue;
-        }
-        ensure_binding(host, DisplayedObjectId::from_addr(button_addr), context, move |m, _| {
-            if manager(m)? != owner || owner == 0 || m.u8(owner + DISABLED)? != 0 {
-                return Ok(ApplyOutcome::Handled);
-            }
-            let base = m.ptr(entry + LINKED_KEYS)?;
-            let end = m.ptr(entry + LINKED_KEYS + 8)?;
-            if idx >= containers::span(base, end, game_string::OBJECT, 64)? {
-                return Ok(ApplyOutcome::Handled);
-            }
-            let target = LOOKUP_HINT_KEY.call(m, [owner, base + idx * game_string::OBJECT])?;
-            if target == 0 {
-                return Ok(ApplyOutcome::Handled);
-            }
-            let entries = definitions(m, owner)?;
-            let Some(next_idx) = entries.iter().position(|&candidate| candidate == target) else {
-                return Ok(ApplyOutcome::Handled);
-            };
-            let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
-            show(&pass, owner, target, next_idx as u32)?;
-            for &other in entries.iter().filter(|&&e| e != 0 && e != target) {
-                let other_root = m.ptr(other + ROOT)?;
-                if live_window(m, other_root)? && m.u8(other_root + GuiWindow::OPEN)? != 0 {
-                    pass.window(other_root, false)?;
+            Action::Minimize => {
+                pass.window(root, false)?;
+                if live_window(m, minimized)? && m.u8(owner + DISABLED)? == 0 {
+                    let minimap = m.ptr(idler.addr() + InGameIdler::MINIMAP)?;
+                    if minimap == 0 || m.i32(minimap + MINIMAP_BLOCKS_HINTS)? == 0 {
+                        pass.window(minimized, true)?;
+                    }
                 }
             }
-            if live_window(m, minimized)? {
-                pass.window(minimized, false)?;
+            Action::Maximize | Action::Link(_) if m.u8(owner + DISABLED)? != 0 => return Ok(ApplyOutcome::Handled),
+            Action::Maximize => {
+                let entries = definitions(m, owner)?;
+                let idx = m.u32(owner + CURRENT_HINT)?;
+                if let Some(&entry) = entries.get(idx as usize).filter(|&&e| e != 0) {
+                    show(&pass, owner, entry, idx)?;
+                    pass.window(minimized, false)?;
+                }
             }
-            Ok(ApplyOutcome::Rebuild)
-        })?;
-    }
-    Ok(())
-}
+            Action::Link(idx) => {
+                let Some(entry) = entry else { return Ok(ApplyOutcome::Handled) };
+                let base = m.ptr(entry + LINKED_KEYS)?;
+                let end = m.ptr(entry + LINKED_KEYS + 8)?;
+                if idx >= containers::span(base, end, game_string::OBJECT, 64)? {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let target = LOOKUP_HINT_KEY.call(m, [owner, base + idx * game_string::OBJECT])?;
+                if target == 0 {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let entries = definitions(m, owner)?;
+                let Some(next_idx) = entries.iter().position(|&candidate| candidate == target) else {
+                    return Ok(ApplyOutcome::Handled);
+                };
 
-fn publish_tips(w: &WidgetPass, root: usize, minimized: bool, lease: &PublicationLease<'_>) -> Result<()> {
-    let localized = |key: &CStr| -> Result<GameText> {
-        GameText::from_vec(game_string::localized(w.m, key.as_ptr() as usize)?).map_err(|_| "hint tooltip too long".into())
-    };
-    let mut tips = BTreeMap::new();
-    let mut add = |name: &CStr, main: &CStr, delayed: Option<&CStr>| -> Result<()> {
-        if let Some(button) = w.button(root, name)? {
-            let content = HoverContent::new(localized(main)?, delayed.map(localized).transpose()?.unwrap_or_default());
-            tips.insert(DisplayedObjectId::from_addr(button.0), content);
+                show(&pass, owner, target, next_idx as u32)?;
+                for &other in entries.iter().filter(|&&e| e != 0 && e != target) {
+                    let other_root = m.ptr(other + ROOT)?;
+                    if live_window(m, other_root)? && m.u8(other_root + GuiWindow::OPEN)? != 0 {
+                        pass.window(other_root, false)?;
+                    }
+                }
+                if live_window(m, minimized)? {
+                    pass.window(minimized, false)?;
+                }
+            }
         }
-        Ok(())
-    };
-    // 0x11566e0 supplies both strings. The button adds its own shortcut.
-    add(c"hint_questionmark", c"HINT_MODE_BUTTON", Some(c"HINT_MODE_BUTTON_DESC"))?;
-    if minimized {
-        add(c"hint_maximize", c"HINT_MAXIMIZE", None)?;
-    } else {
-        add(c"hint_minimise", c"HINT_MINIMIZE", None)?;
-        add(c"button_close", c"HINT_CLOSE", None)?;
-        add(c"disable_hints", c"HINT_TURNOFF_TIP", None)?;
-        add(c"disable_this", c"HINT_DISABLETHIS_TIP", None)?;
+        Ok(ApplyOutcome::Rebuild)
     }
-    if !tips.is_empty() {
-        let host = HostWindowId::from_addr(root);
-        if !tooltips::publish_host(host, lease.sequence(), tips) {
-            return Err("hint tooltip capacity".into());
-        }
-        TIP_HOSTS.with_borrow_mut(|hosts| hosts.push(host));
-    }
-    Ok(())
 }
 
 fn pending(m: &Memory, owner: usize, entries: &[usize]) -> Result<Box<[u32]>> {
@@ -327,7 +293,21 @@ fn show(w: &WidgetPass, owner: usize, entry: usize, index: u32) -> Result<()> {
 }
 
 pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
-    retire_tips();
+    let mut windows = WINDOWS.take();
+    std::mem::swap(&mut windows.previous, &mut windows.active);
+    let result = update_windows(m, idler, lease, valid, &mut windows);
+    for host in windows.previous.values_mut() {
+        host.discard();
+    }
+    windows.previous.clear();
+    if result.is_err() {
+        windows.discard();
+    }
+    WINDOWS.set(windows);
+    result
+}
+
+fn update_windows(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, windows: &mut Windows) -> Result<()> {
     let owner = manager(m)?;
     if owner == 0 {
         DEMAND.remove(&());
@@ -352,16 +332,15 @@ pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, val
     }
     let current = || valid() && manager(m) == Ok(owner) && m.ptr(owner + MINIMIZED) == Ok(minimized);
     let w = WidgetPass::new(m, &current);
-    project(&w, idler, owner, minimized, lease)?;
+    project(&w, idler, owner, minimized, lease, windows)?;
     w.check()?;
     if m.u8(minimized + GuiWindow::OPEN)? != 0 {
-        bind_minimized_buttons(&w, owner, minimized, lease.root())?;
-        publish_tips(&w, minimized, true, lease)?;
+        windows.display(&w, lease, idler, Hint { owner, minimized, entry: None })?;
     }
     Ok(())
 }
 
-fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: &PublicationLease<'_>) -> Result<()> {
+fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: &PublicationLease<'_>, windows: &mut Windows) -> Result<()> {
     let m = w.m;
     w.check()?;
     let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
@@ -377,8 +356,7 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
             if !has_hud || disabled || m.u8(entry + EXCLUDED)? != 0 || (anchor != 0 && m.u8(anchor + GuiElement::VISIBLE)? == 0) {
                 w.window(root, false)?;
             } else {
-                bind_open_hint_buttons(w, owner, entry, root, minimized, lease.root())?;
-                publish_tips(w, root, false, lease)?;
+                windows.display(w, lease, idler, Hint { owner, minimized, entry: Some(entry) })?;
             }
         }
     }
@@ -407,8 +385,7 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
                 w.window(minimized, false)?;
                 let root = m.ptr(entry + ROOT)?;
                 if live_window(m, root)? && m.u8(root + GuiWindow::OPEN)? != 0 {
-                    bind_open_hint_buttons(w, owner, entry, root, minimized, lease.root())?;
-                    publish_tips(w, root, false, lease)?;
+                    windows.display(w, lease, idler, Hint { owner, minimized, entry: Some(entry) })?;
                 }
             }
             // Remove the first match, even if either display gate failed.
@@ -443,7 +420,7 @@ mod tests {
 
     #[test]
     fn open_and_minimized_hint_buttons_publish_only_their_localized_strings() {
-        use crate::{GuiPassGuard, BUTTON};
+        use crate::{tooltips, GuiPassGuard, BUTTON};
         const CONTROLS: &[&[u8]] = &[b"hint_questionmark", b"hint_minimise", b"button_close", b"disable_hints", b"disable_this", b"hint_maximize"];
         extern "C" fn find(_: usize, name: *const std::ffi::c_char, out: &mut usize) {
             let name = unsafe { CStr::from_ptr(name) }.to_bytes();
@@ -466,6 +443,7 @@ mod tests {
         let _guard = test_publication_lock();
         register_checked(&crate::testing::declared());
         let image = Image::new();
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
         image
             .function(BUTTON.rva(), find as *const ())
             .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
@@ -478,15 +456,23 @@ mod tests {
         let lease = bus.acquire().unwrap();
         let _pass = GuiPassGuard::enter(m, None);
         let tip = |id| tooltips::lookup(DisplayedObjectId::from_addr(id));
+        let entry = Object::new(LINKED_BUTTONS + 0x18).u64(ROOT, root.at() as u64);
+        let mut windows = Windows::default();
         for minimized in [false, true] {
-            publish_tips(&WidgetPass::new(m, &|| true), root.at(), minimized, &lease).unwrap();
+            let hint = Hint { owner: 1, minimized: root.at(), entry: (!minimized).then_some(entry.at()) };
+            windows.display(&WidgetPass::new(m, &|| true), &lease, 1, hint).unwrap();
+            let lifetime = || crate::actions::published(DisplayedObjectId::from_addr(1)).unwrap().lifetime();
+            let first = lifetime();
+            windows.display(&WidgetPass::new(m, &|| true), &lease, 1, hint).unwrap();
+            assert_eq!(lifetime(), first);
             let mode = tip(1).unwrap();
             assert_eq!(mode.main, b"\xa7Ymode\xa7!");
             assert_eq!(mode.delayed, b"detail");
             for (id, main) in [(2, "min"), (3, "close"), (4, "off"), (5, "this"), (6, "max")] {
                 assert_eq!(tip(id).map(|t| t.main), (minimized == (id == 6)).then(|| main.as_bytes().to_vec()));
             }
-            retire_tips();
+            windows.discard();
+            assert!(crate::actions::published(DisplayedObjectId::from_addr(1)).is_none());
             assert!(tip(1).is_none());
         }
     }
@@ -506,6 +492,7 @@ mod tests {
         let _guard = test_publication_lock();
         register_checked(&crate::testing::declared());
         let image = Image::new();
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
         image.function(ERASE_NODE.rva(), erase as *const ());
         let m = image.memory();
         let w = WidgetPass::new(m, &|| true);
@@ -529,7 +516,7 @@ mod tests {
             bus.publish_initial(Revision::new(revision), |b| b.insert_demand(demand, ResolvedDemand::Mechanic(Box::new(Snapshot::Hints(selection))))).unwrap();
             bus.acquire().unwrap()
         };
-        let apply = |lease: &PublicationLease<'_>| project(&w, idler.at(), owner.at(), minimized.at(), lease).unwrap();
+        let apply = |lease: &PublicationLease<'_>| project(&w, idler.at(), owner.at(), minimized.at(), lease, &mut Windows::default()).unwrap();
         let lease = publish(1, Box::new([0]), Selection::Matched { index: 0, show: true });
         apply(&lease);
         assert_eq!(m.u8(root.at() + GuiWindow::OPEN), Ok(1));

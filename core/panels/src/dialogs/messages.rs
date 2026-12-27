@@ -274,6 +274,8 @@ fn is_plain_callback_dialog(m: &Memory, dialog: GuiDialog) -> Result<bool> {
         && !super::is_unmanaged_world_diplomacy_dialog(m, dialog)
         && crate::host().hosted_dialog(dialog.addr()).is_none()
         && !super::outgoing::is_managed_dialog(m, dialog)
+        && !super::customize::is_managed_dialog(dialog)
+        && !panels::map_prompts::is_managed_dialog(m, dialog)
         && vt != m.at(super::loans::BANK)
         && vt != m.at(super::loans::COUNTRY))
 }
@@ -465,5 +467,37 @@ mod tests {
         for decline in [false, true] {
             assert!(!plain(decline, 1, 0));
         }
+    }
+
+    #[test]
+    fn managed_customization_and_map_confirmation_dialogs_are_never_plain_dismissals() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let vt = Object::new(0x80)
+            .u64(0, m.at(PLAIN_DIALOG_DELETE) as u64)
+            .u64(super::DIALOG_UPDATE_SLOT, m.at(super::incoming::DIALOG_UPDATE) as u64)
+            .u64(GuiDialog::ACCEPT, m.at(AGREE_METHOD) as u64)
+            .u64(GuiDialog::DECLINE, m.at(DECLINE_METHOD) as u64);
+        let raw = Object::new(panels::map_prompts::SIZE).u64(0, vt.at() as u64);
+        let dialog = GuiDialog::from_addr(raw.at()).unwrap();
+        assert_eq!(can_dismiss(m, dialog, false), Ok(true));
+        assert_eq!(can_dismiss(m, dialog, true), Ok(true));
+
+        let storage = raw.at() + 0x138;
+        raw.set(0x138 + 0x38, &storage.to_le_bytes());
+        panels::map_prompts::track_agree(storage);
+        assert_eq!(can_dismiss(m, dialog, false), Ok(false));
+        assert_eq!(can_dismiss(m, dialog, true), Ok(false));
+        panels::map_prompts::forget_agree(storage);
+        raw.set(0x138 + 0x38, &0usize.to_le_bytes());
+        assert_eq!(can_dismiss(m, dialog, true), Ok(true));
+
+        super::customize::store_test_dialog(dialog);
+        assert_eq!(can_dismiss(m, dialog, false), Ok(false));
+        assert_eq!(can_dismiss(m, dialog, true), Ok(false));
+        super::customize::reset();
+        assert_eq!(can_dismiss(m, dialog, false), Ok(true));
     }
 }

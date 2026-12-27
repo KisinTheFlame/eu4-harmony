@@ -16,6 +16,7 @@ eu4-harmony-core-native = { path = "../native" }
 eu4-harmony-remote = { path = "../../remote" }
 
 [dev-dependencies]
+eu4-harmony-folders = { path = "../../folders" }
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 

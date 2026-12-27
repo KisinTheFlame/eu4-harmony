@@ -152,6 +152,13 @@ fn row_identity_reuses_or_retires_children_before_any_enclosing_entry() {
             let mut window = 0;
             let mut child = |row: &mut Scope<u8>, _: usize| {
                 window = row.root;
+                if class == classes::LIST_BOX {
+                    let entry = row.list_entry()?;
+                    assert_eq!(read(entry.addr() + GuiListEntry::WINDOW), window);
+                } else {
+                    assert!(row.list_entry().is_err());
+                }
+                assert!(row.at_window(GuiWindow::from_addr(window).unwrap()).list_entry().is_err());
                 row.list(b"nested", b"child", [0], |_, _| Ok(()))
             };
             if class == classes::OVERLAPPING_BOX {

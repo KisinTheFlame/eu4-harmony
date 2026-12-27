@@ -2,17 +2,14 @@ use super::*;
 use eu4_harmony_core_domain::ConfirmPrompt;
 use eu4_harmony_core_native::objects::GuiButton;
 
-impl Pass<'_> {
-    fn prompt_choice(&mut self, button: usize, row: &Row) {
-        self.tips.tip(button, &row.choice);
-        if let Some(command) = &row.choice.command {
-            let prompt = ConfirmPrompt { title: row.value.clone(), body: row.detail.clone() };
-            self.wanted.insert(DisplayedObjectId::from_addr(button), Intent::Prompt(self.actor, command.clone(), prompt));
-        }
-    }
+fn prompt(actor: Tag, row: &Row) -> Option<Intent> {
+    let command = row.choice.command.clone()?;
+    let prompt = ConfirmPrompt { title: row.value.clone(), body: row.detail.clone() };
+    Some(Intent::Prompt(actor, command, prompt))
+}
 
-    pub(super) fn powers(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
-        let empty = GameText::empty();
+impl Mechanic<'_, '_> {
+    pub(super) fn powers(&mut self, p: &Page) -> Result<()> {
         let tip = |name| field(&p.tips, name);
         match p.window {
             Window::GreatPowers => {
@@ -23,123 +20,91 @@ impl Pass<'_> {
                     (c"great_power_development_sort", Field::Development),
                     (c"great_power_tech_cost_sort", Field::Tech),
                 ] {
-                    if let Some(icon) = self.w.icon(root, name)? {
-                        self.tips.tip(icon.0, tip(key));
-                    }
+                    self.image(IconNode::new(name, tip(key)))?;
                 }
-                if let Some(label) = self.w.label(root, c"great_power_name_label")? {
-                    self.tips.tip(label.0, tip(Field::Name));
-                }
-                self.overlap(h, root, p, Group::Hegemons, c"hegemons", b"hegemony_entry")?;
+                self.field(LabelNode::new(c"great_power_name_label", None, tip(Field::Name)))?;
+                self.entries(p, Group::Hegemons, ListSpec::overlap(c"hegemons"), b"hegemony_entry")?;
                 let template = if p.rows.iter().any(|r| r.group == Group::Hegemons) { b"gp_entry".as_slice() } else { b"gp_entry_old" };
-                self.list(h, root, p, Group::Ranking, b"gp_list", template)?;
+                self.entries(p, Group::Ranking, ListSpec::list(b"gp_list"), template)?;
             }
             Window::Natives => {
-                let migration = self.w.subwindow(root, b"migration")?;
-                if migration != 0 {
-                    if let Some(development) = p.rows.iter().find(|r| r.group == Group::TribalDevelopment) {
-                        self.w.window(migration, true)?;
-                        self.powers_row(migration, development)?;
+                if let Some(development) = p.rows.iter().find(|r| r.group == Group::TribalDevelopment) {
+                    if let Some(mut migration) = self.subwindow(b"migration", Some(true))? {
+                        migration.powers_row(development)?;
                     }
                 }
-                let advances = self.w.subwindow(root, b"federation_advancement")?;
-                if advances != 0 {
-                    self.icon(advances, c"unified_federation_icon", p.unified, &empty)?;
-                    self.icon(advances, c"advancement_icon", !p.unified, &empty)?;
+                if let Some(mut advances) = self.subwindow(b"federation_advancement", None)? {
+                    advances.image(shown(c"unified_federation_icon", p.unified, TipSpec::Empty))?;
+                    advances.image(shown(c"advancement_icon", !p.unified, TipSpec::Empty))?;
                     for (name, show) in [(c"unified_federation_text", p.unified), (c"advancements", !p.unified)] {
-                        if let Some(label) = self.w.label(advances, name)? {
-                            self.w.scripted(label.0, show)?;
-                        }
+                        advances.field(LabelNode::new(name, None, TipSpec::Empty).show(Visibility::Scripted(show)))?;
                     }
-                    let grid = self.w.grid(advances, b"gridbox")?;
+                    let w = advances.widgets();
+                    let grid = w.grid(advances.window().addr(), b"gridbox")?;
                     if grid != 0 {
-                        self.w.scripted(grid, !p.unified)?;
-                        self.grid(h, advances, b"gridbox", b"federation_advancement_entry", p.rows.iter().filter(|r| r.group == Group::Advancements))?;
+                        w.scripted(grid, !p.unified)?;
+                        advances.entries(p, Group::Advancements, ListSpec::grid(b"gridbox").replace_native(), b"federation_advancement_entry")?;
                     }
                 }
-                let fed = self.w.subwindow(root, b"federation")?;
-                if fed != 0 {
+                if let Some(mut fed) = self.subwindow(b"federation", None)? {
                     let absent = p.ruler.is_none();
                     for (name, show) in [(c"unified_federation_text", p.unified), (c"no_federation_text", absent && !p.unified), (c"federation", absent)] {
-                        if let Some(label) = self.w.label(fed, name)? {
-                            self.w.scripted(label.0, show)?;
-                        }
+                        fed.field(LabelNode::new(name, None, TipSpec::Empty).show(Visibility::Scripted(show)))?;
                     }
-                    self.overlap(h, fed, p, Group::Federation, c"federation_members_box", b"CoreShieldItem")?;
-                    self.label(fed, c"federation_name", &p.title, &p.breakdown)?;
-                    self.icon(fed, c"cohesion_progress", p.ruler.is_some(), tip(Field::Cohesion))?;
-                    if let Some(bar) = self.w.icon(fed, c"cohesion_progress")? {
-                        self.w.frame(FrameTarget::Icon(bar), if p.ruler.is_some() { i32::from(p.cohesion) } else { 1 })?;
-                    }
-                    self.icon(fed, c"cohesion_progress_frame", p.ruler.is_some(), tip(Field::Cohesion))?;
-                    self.shield(fed, c"federation_leader", p.ruler, tip(Field::Ruler))?;
+                    fed.entries(p, Group::Federation, ListSpec::overlap(c"federation_members_box"), b"CoreShieldItem")?;
+                    fed.label_tip(c"federation_name", &p.title, &p.breakdown)?;
+                    let frame = if absent { 1 } else { i32::from(p.cohesion) };
+                    fed.image(shown(c"cohesion_progress", !absent, tip(Field::Cohesion)).frame(Some(frame)))?;
+                    fed.image(shown(c"cohesion_progress_frame", !absent, tip(Field::Cohesion)))?;
+                    fed.button(shield(c"federation_leader", p.ruler, tip(Field::Ruler)))?;
                 }
             }
             _ => unreachable!(),
         }
-
         Ok(())
     }
-    pub(super) fn powers_row(&mut self, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn powers_row(&mut self, row: &Row) -> Result<()> {
         let help = &row.choice;
         let tip = |name| field(&row.tips, name);
         match row.group {
             Group::TribalDevelopment => {
                 let help = tip(Field::Development);
-                if let Some(label) = self.w.label(root, c"development_label")? {
-                    self.tips.tip(label.0, help);
-                }
-                self.label(root, c"adm_dev", &row.name, help)?;
-                self.label(root, c"dip_dev", &row.value, help)?;
-                self.label(root, c"mil_dev", &row.detail, help)?;
+                self.field(LabelNode::new(c"development_label", None, help))?;
+                self.label_tip(c"adm_dev", &row.name, help)?;
+                self.label_tip(c"dip_dev", &row.value, help)?;
+                self.label_tip(c"mil_dev", &row.detail, help)?;
             }
             Group::Hegemons => {
-                if let Some(button) = self.w.button(root, c"button")? {
-                    sprite(self.w, button.0, &row.sprite)?;
-                    self.w.scripted(button.0, true)?;
-                    self.w.enabled(button, help.command.is_some())?;
-                    self.prompt_choice(button.0, row);
-                }
-                if let Some(shield) = self.w.button(root, c"shield")? {
-                    self.w.country_shield(self.idler, shield, row.country.unwrap_or(Tag::NONE), false)?;
-                    self.w.set(shield.0, GuiButton::SET_LEFT_CLICK, &[shield.0, usize::from(help.command.is_some())])?;
-                    self.prompt_choice(shield.0, row);
-                }
+                let intent = prompt(self.actor(), row);
+                self.button(ButtonNode::new(c"button", click(intent.clone()), help).sprite(row.sprite.as_bytes()).show(Visibility::Scripted(true)))?;
+                let binding = intent.map_or(Click::Inactive, Click::Bound);
+                let node = ButtonNode::new(c"shield", binding, help).shield(Some(row.country.unwrap_or(Tag::NONE)), false).keep_receiver();
+                self.paint_button(node, |w, shield| w.set(shield.0, GuiButton::SET_LEFT_CLICK, &[shield.0, usize::from(help.command.is_some())]))?;
                 let active = row.country.is_some();
                 for name in [c"progress", c"progress_bg", c"progress_frame"] {
-                    if let Some(icon) = self.w.icon(root, name)? {
-                        self.w.scripted(icon.0, active)?;
-                        if name == c"progress" {
-                            self.w.frame(FrameTarget::Icon(icon), if active { i32::from(row.progress) } else { 1 })?;
-                        }
-                        // The frame can be the hit without supplying a tooltip.
-                        if active && name != c"progress_frame" {
-                            self.tips.tip(icon.0, tip(Field::Influence));
-                        }
-                    }
+                    // The frame can receive a hit without supplying a tooltip.
+                    let hover = (active && name != c"progress_frame").then(|| tip(Field::Influence));
+                    let frame = (name == c"progress").then_some(if active { i32::from(row.progress) } else { 1 });
+                    self.image(IconNode::new(name, hover).show(Visibility::Scripted(active)).frame(frame))?;
                 }
             }
             Group::Advancements => {
-                if let Some(icon) = self.w.icon(root, c"icon")? {
-                    sprite(self.w, icon.0, &row.sprite)?;
-                    self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected)])?;
-                    self.tips.tip(icon.0, help);
-                }
-                if let Some(button) = self.w.button(root, c"button")? {
-                    self.w.enabled(button, help.command.is_some())?;
-                    self.prompt_choice(button.0, row);
-                }
+                self.paint(IconNode::new(c"icon", help).sprite(row.sprite.as_bytes()), |w, icon| {
+                    w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected)])
+                })?;
+                self.button(ButtonNode::new(c"button", click(prompt(self.actor(), row)), help))?;
             }
             Group::Ranking => {
-                self.shield(root, c"shield", row.country, help)?;
-                self.label(root, c"name", &row.name, help)?;
-                self.label(root, c"rank", &row.rank, tip(Field::Rank))?;
-                self.label(root, c"rating", &row.value, tip(Field::Rating))?;
-                self.label(root, c"development", &row.detail, tip(Field::Development))?;
-                self.label(root, c"tech", &row.tech, tip(Field::Tech))?;
+                self.button(shield(c"shield", row.country, help))?;
+                self.label_tip(c"name", &row.name, help)?;
+                self.label_tip(c"rank", &row.rank, tip(Field::Rank))?;
+                self.label_tip(c"rating", &row.value, tip(Field::Rating))?;
+                self.label_tip(c"development", &row.detail, tip(Field::Development))?;
+                self.label_tip(c"tech", &row.tech, tip(Field::Tech))?;
             }
-            Group::Federation => self.shield(root, c"CoreShieldButton", row.country, &row.name)?,
-
+            Group::Federation => {
+                self.button(shield(c"CoreShieldButton", row.country, &row.name))?;
+            }
             _ => unreachable!(),
         }
         Ok(())

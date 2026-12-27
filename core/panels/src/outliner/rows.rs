@@ -135,7 +135,7 @@ fn resize(pass: &WidgetPass, owner: usize, list: usize, total: i32) -> Result<()
         pass.call(element, LIST_POSITION, &[element, pos.as_mut_ptr() as usize])?;
         // Relink overlaps the footer only when the list reaches its limit.
         let y = pos[1].wrapping_add(height).wrapping_sub(if total < limit { 0 } else { 6 });
-        MOVE_FOOTER.call(m, [footer, (y as u32 as usize) << 32])?;
+        MOVE_FOOTER.call(m, [footer, crate::reconciler::packed(GuiPos::new(0, y))])?;
         pass.set(footer, REFRESH_FOOTER, &[footer])?;
     }
     Ok(())

@@ -4,41 +4,30 @@ use eu4_harmony_core_native::points::CheckedCall;
 use eu4_harmony_core_native::{game_string, objects::gui::window_gui};
 use std::cmp::Ordering;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum Column {
-    #[default]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Column {
     Loyalty,
     Amount,
     Chance,
     Influence,
     Invested,
 }
+type Sort = TableSort<Column>;
+pub(in super::super) const DEFAULT_SORT: Sort = Sort::new(Column::Loyalty, true);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(in super::super) struct Sort {
-    column: Column,
-    ascending: bool,
+fn clicked(mut sort: Sort, by: Column) -> Sort {
+    sort.toggle(by, |_| true);
+    sort
 }
 
-impl Sort {
-    fn clicked(self, column: Column) -> Self {
-        Self { column, ascending: self.column == column && !self.ascending }
-    }
-
-    fn compare(self, a: CardinalValues, b: CardinalValues, names: impl FnOnce() -> Ordering) -> Ordering {
-        let order = match self.column {
-            Column::Loyalty => names(),
-            Column::Amount => a.count.cmp(&b.count),
-            Column::Chance => a.chance.cmp(&b.chance),
-            Column::Influence => a.influence.cmp(&b.influence),
-            Column::Invested => a.invested.cmp(&b.invested),
-        };
-        if self.ascending {
-            order
-        } else {
-            order.reverse()
-        }
-    }
+fn compare(sort: Sort, a: CardinalValues, b: CardinalValues, names: impl FnOnce() -> Ordering) -> Ordering {
+    sort.compare(&a, &b, |column, a, b| match column {
+        Column::Loyalty => names(),
+        Column::Amount => a.count.cmp(&b.count),
+        Column::Chance => a.chance.cmp(&b.chance),
+        Column::Influence => a.influence.cmp(&b.influence),
+        Column::Invested => a.invested.cmp(&b.invested),
+    })
 }
 
 const SCRIPTED_RECEIVER: usize = 0x110;
@@ -101,13 +90,10 @@ pub(in super::super) fn ensure_root(w: &WidgetPass, owner: usize) -> Result<()> 
     game_string::with_string(m, b"papacy_window", |name| w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, name]))
 }
 
-impl Pass<'_> {
-    pub(super) fn papal(&mut self, root: usize, p: &Page, h: &mut Host) -> Result<()> {
+impl Mechanic<'_, '_> {
+    pub(super) fn papal(&mut self, p: &Page, sort: Sort) -> Result<()> {
         let tip = |name| field(&p.tips, name);
-        let ruler = p.ruler.or_else(|| {
-            let title = tip(Field::Ruler);
-            (!title.is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG))
-        });
+        let ruler = p.ruler.or_else(|| (!tip(Field::Ruler).is_empty()).then_some(Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG)));
         let emperor = p.papacy.emperor;
         let pope = p.papacy.papal_state;
         for (name, shown) in [
@@ -117,9 +103,7 @@ impl Pass<'_> {
             (c"papacy_bottom_emperor_bg", p.council == Council::Active),
             (c"papacy_bottom_emperor_finished_bg", p.council == Council::Finished),
         ] {
-            if let Some(icon) = self.w.icon(root, name)? {
-                self.w.scripted(icon.0, shown)?;
-            }
+            self.image(IconNode::new(name, TipSpec::Empty).show(Visibility::Scripted(shown)))?;
         }
         for (name, shown) in [
             (c"buy_indulgence_button", emperor && !pope),
@@ -127,12 +111,7 @@ impl Pass<'_> {
             (c"ecumenical_council_button", emperor && pope),
             (c"invest_button", !pope),
         ] {
-            if let Some(b) = self.w.button(root, name)? {
-                self.w.scripted(b.0, shown)?;
-                if !shown {
-                    self.w.enabled(b, false)?;
-                }
-            }
+            self.button(ButtonNode::new(name, Click::Inactive, TipSpec::Empty).show(Visibility::Scripted(shown)).hidden(HiddenEnablement::ForceDisabled))?;
         }
         for (name, field, column) in [
             (c"sort_loyalty", Field::Name, Column::Loyalty),
@@ -141,194 +120,131 @@ impl Pass<'_> {
             (c"sort_invested", Field::Invested, Column::Invested),
             (c"sort_chance", Field::Chance, Column::Chance),
         ] {
-            if let Some(button) = self.w.button(root, name)? {
-                self.tips.tip(button.0, tip(field));
-                self.w.enabled(button, true)?;
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::SortCardinals(h.cardinal_sort.clicked(column))));
-            }
+            self.local(name, Local::SortCardinals(clicked(sort, column)), tip(field))?;
         }
-        if let Some(icon) = self.w.icon(root, c"tithe_state")? {
-            self.w.scripted(icon.0, emperor)?;
-            if emperor {
-                self.w.frame(FrameTarget::Icon(icon), p.papacy.tithe_frame)?;
-                self.tips.tip(icon.0, tip(Field::Tithe));
-            }
-        }
-        for name in [c"curia_treasury_value", c"golden_bulls_label", c"picked_bull_label"] {
-            if let Some(label) = self.w.label(root, name)? {
-                self.w.scripted(label.0, emperor)?;
-            }
-        }
-        self.shield(root, c"controller_shield", ruler, tip(Field::Ruler))?;
-        self.shield(root, c"crusade_target_shield", p.papacy.crusade, tip(Field::Crusade))?;
-        self.label(root, c"influence_value", &p.value, tip(Field::PapalInfluence))?;
-        self.label(root, c"chance_value", &p.description, tip(Field::PapalChance))?;
-        self.label(root, c"curia_treasury_value", &p.secondary, tip(Field::Tithe))?;
-        self.label(root, c"reform_desire_value", &p.growth, tip(Field::ReformDesire))?;
-        if let Some(icon) = self.w.icon(root, c"diplomatic_actions_icon")? {
-            self.tips.tip(icon.0, tip(Field::DiplomaticActions));
-        }
-        for (name, key) in [(c"active_label", Field::NextCardinals), (c"golden_bulls_label", Field::GoldenBulls)] {
-            if let Some(label) = self.w.label(root, name)? {
-                self.tips.tip(label.0, tip(key));
-            }
-        }
+        self.image(
+            IconNode::new(c"tithe_state", emperor.then(|| tip(Field::Tithe)))
+                .show(Visibility::Scripted(emperor))
+                .frame(emperor.then_some(p.papacy.tithe_frame)),
+        )?;
+        self.button(shield(c"controller_shield", ruler, tip(Field::Ruler)))?;
+        self.button(shield(c"crusade_target_shield", p.papacy.crusade, tip(Field::Crusade)))?;
+        self.label_tip(c"influence_value", &p.value, tip(Field::PapalInfluence))?;
+        self.label_tip(c"chance_value", &p.description, tip(Field::PapalChance))?;
+        self.field(LabelNode::new(c"curia_treasury_value", Some(p.secondary.as_bytes()), tip(Field::Tithe)).show(Visibility::Scripted(emperor)))?;
+        self.label_tip(c"reform_desire_value", &p.growth, tip(Field::ReformDesire))?;
+        self.image(IconNode::new(c"diplomatic_actions_icon", tip(Field::DiplomaticActions)))?;
+        self.field(LabelNode::new(c"active_label", None, tip(Field::NextCardinals)))?;
+        self.field(LabelNode::new(c"golden_bulls_label", None, tip(Field::GoldenBulls)).show(Visibility::Scripted(emperor)))?;
         for (state, list) in [
             (Council::Absent, b"active_cardinal_list".as_slice()),
             (Council::Active, b"active_cardinal_list_with_council"),
             (Council::Finished, b"active_cardinal_list_with_finished_council"),
         ] {
-            let at = self.w.listbox(root, list)?;
-            if at != 0 && self.w.m.ptr(at)? == self.w.m.at(classes::LIST_BOX) {
-                // A list's first vtable manages rows. Visibility belongs to
-                // its embedded GUI element, not the row manager.
-                self.w.visible(at + GuiListBox::ELEMENT, p.council == state)?;
-                if p.council == state {
-                    self.cardinals(h, at, p)?
-                } else if let Some(mut inactive) = h.lists.remove(&at) {
-                    inactive.retire(self.w.m)?;
-                    self.w.check()?;
-                }
+            self.list_visible(ListSpec::list(list), p.council == state)?;
+            if p.council == state {
+                let mut rows: Vec<_> = p.rows.iter().filter(|row| row.group == Group::Cardinals).collect();
+                rows.sort_by(|a, b| compare(sort, a.cardinals, b.cardinals, || a.name.as_bytes().cmp(b.name.as_bytes())));
+                self.list(list, b"cardinal_window", rows.iter().map(|r| r.key as usize), |scope, i| scope.papal_row(rows[i]))?;
+            } else {
+                self.clear_list(ListSpec::list(list))?;
             }
         }
-        let council = self.w.subwindow(root, b"council_of_trent_window")?;
-        self.w.window(council, p.council == Council::Active)?;
-        if council != 0 && p.council == Council::Active {
-            if let Some(label) = self.w.label(council, c"council_title")? {
-                self.tips.tip(label.0, tip(Field::CouncilTitle));
-            }
+        if let Some(mut council) = self.subwindow(b"council_of_trent_window", Some(p.council == Council::Active))? {
+            council.field(LabelNode::new(c"council_title", None, tip(Field::CouncilTitle)))?;
             for row in &p.rows {
                 if let Group::CouncilPosition(side) = row.group {
-                    self.papal_row(council, row)?;
-                    self.council_support(h, council, p, side)?;
+                    council.papal_row(row)?;
+                    let name: &[u8] = match side {
+                        Side::Harsh => b"harsh_list",
+                        Side::Conciliatory => b"concilatory_list",
+                    };
+                    // A lazily created root has no native grid wrapper.
+                    council.rows(ListSpec::smooth(name).replace_native(), [RowSpec::new(0, b"council_of_trent_side_list")], |wrapper, _| {
+                        wrapper.entries(p, Group::CouncilSupport(side), ListSpec::grid(b"gridbox").replace_native(), b"council_support_window")
+                    })?;
                 }
             }
-            self.list(h, council, p, Group::CouncilConcessions(Side::Harsh), b"harsh_concessions", b"council_concession_left")?;
-            self.list(h, council, p, Group::CouncilConcessions(Side::Conciliatory), b"concilatory_concessions", b"council_concession_right")?;
+            council.entries(p, Group::CouncilConcessions(Side::Harsh), ListSpec::list(b"harsh_concessions"), b"council_concession_left")?;
+            council.entries(p, Group::CouncilConcessions(Side::Conciliatory), ListSpec::list(b"concilatory_concessions"), b"council_concession_right")?;
         }
-        let finished = self.w.subwindow(root, b"council_of_trent_finished_window")?;
-        self.w.window(finished, p.council == Council::Finished)?;
-        if finished != 0 && p.council == Council::Finished {
-            if let Some(label) = self.w.label(finished, c"council_title")? {
-                self.tips.tip(label.0, tip(Field::CouncilTitle));
-            }
-            self.list(h, finished, p, Group::Concessions, b"picked_concessions", b"council_concession_picked")?;
+        if let Some(mut finished) = self.subwindow(b"council_of_trent_finished_window", Some(p.council == Council::Finished))? {
+            finished.field(LabelNode::new(c"council_title", None, tip(Field::CouncilTitle)))?;
+            finished.entries(p, Group::Concessions, ListSpec::list(b"picked_concessions"), b"council_concession_picked")?;
         }
+
         let active = p.rows.iter().find(|r| r.group == Group::Bulls && r.selected);
-        self.label(root, c"picked_bull_label", active.map_or(&p.breakdown, |r| &r.name), tip(Field::GoldenBulls))?;
-        if let Some(icon) = self.w.icon(root, c"picked_golden_bull_icon")? {
-            self.w.scripted(icon.0, emperor && active.is_some())?;
-            if let Some(row) = active {
-                sprite(self.w, icon.0, &row.sprite)?;
-                self.tips.tip(icon.0, tip(Field::GoldenBulls));
+        let label = active.map_or(&p.breakdown, |r| &r.name);
+        self.field(LabelNode::new(c"picked_bull_label", Some(label.as_bytes()), tip(Field::GoldenBulls)).show(Visibility::Scripted(emperor)))?;
+        let mut icon =
+            IconNode::new(c"picked_golden_bull_icon", active.map(|_| tip(Field::GoldenBulls))).show(Visibility::Scripted(emperor && active.is_some()));
+        icon.sprite = active.map(|r| r.sprite.as_bytes());
+        self.image(icon)?;
+        let first = p.rows.iter().find(|r| r.group == Group::Bulls);
+        let available = p.can_pick_bull && first.is_some() && active.is_none();
+        if let Some(mut child) = self.picker(b"golden_bulls_window", c"pick_golden_bull_button", available, true)? {
+            if let Some(row) = first {
+                child.label(c"bull_cost", &row.value)?;
             }
+            child.entries(p, Group::Bulls, ListSpec::list(b"bull_list"), b"golden_bull_entry")?;
         }
-        self.child(h, root, p, Group::Bulls)?;
-        if let Some(b) = self.w.button(root, c"pick_golden_bull_button")? {
-            self.w.scripted(b.0, emperor && active.is_none())?;
-            if active.is_none() {
-                self.tips.tip(b.0, tip(Field::PickBull));
-            } else {
-                self.w.enabled(b, true)?;
-            }
+        let mut trigger =
+            ButtonNode::new(c"pick_golden_bull_button", Click::Inactive, tip(Field::PickBull)).show(Visibility::Scripted(emperor && active.is_none()));
+        if active.is_some() {
+            trigger = trigger.hidden(HiddenEnablement::Sync(true));
         }
-        self.grid(h, root, b"action_gridbox", b"papacy_action", p.rows.iter().filter(|r| r.group == Group::Actions))?;
-
-        Ok(())
-    }
-    fn cardinals(&mut self, h: &mut Host, at: usize, p: &Page) -> Result<()> {
-        let Some(manager) = GuiManager::current(self.w.m)? else { return Ok(()) };
-        let mut rows: Vec<_> = p.rows.iter().filter(|row| row.group == Group::Cardinals).collect();
-        rows.sort_by(|a, b| h.cardinal_sort.compare(a.cardinals, b.cardinals, || a.name.as_bytes().cmp(b.name.as_bytes())));
-        let keys = rows.iter().map(|row| row.key).collect::<Vec<_>>();
-        let list = h.lists.entry(at).or_insert_with(|| ManagedList::new(GuiListBox::from_addr(at).unwrap()));
-        for (live, row) in list.update(self.w, manager, b"cardinal_window", &keys)?.iter().zip(rows) {
-            self.papal_row(live.root.addr(), row)?;
-        }
-        Ok(())
+        self.button(trigger)?;
+        self.entries(p, Group::Actions, ListSpec::grid(b"action_gridbox").replace_native(), b"papacy_action")
     }
 
-    fn council_support(&mut self, h: &mut Host, root: usize, p: &Page, side: Side) -> Result<()> {
-        let name: &[u8] = match side {
-            Side::Harsh => b"harsh_list",
-            Side::Conciliatory => b"concilatory_list",
-        };
-        let at = panels::lists::smooth(self.w, root, name)?;
-        if at == 0 {
-            return Ok(());
-        }
-        // A lazily created papacy root has no native grid wrapper.
-        let list = h.council_lists.entry(at).or_insert_with(|| panels::lists::ManagedSmoothList::new(at));
-        let wrapper = list.update(self.w, b"council_of_trent_side_list", &[0])?[0];
-        self.grid(h, wrapper, b"gridbox", b"council_support_window", p.rows.iter().filter(|row| row.group == Group::CouncilSupport(side)))
-    }
-
-    pub(super) fn bull_row(&mut self, picker: usize, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn bull_row(&mut self, picker: HostWindowId, row: &Row) -> Result<()> {
         let help = &row.choice;
-        self.label(root, c"bull_name", &row.name, help)?;
-        if let Some(button) = self.w.button(root, c"bull_button")? {
-            sprite(self.w, button.0, &row.sprite)?;
-            self.w.enabled(button, help.command.is_some())?;
-            self.tips.tip(button.0, help);
-            self.bind_choice(button.0, help, Some(picker));
-        }
+        self.label_tip(c"bull_name", &row.name, help)?;
+        self.button(ButtonNode::new(c"bull_button", click(select(self.actor(), help, picker, None)), help).sprite(row.sprite.as_bytes()))?;
         Ok(())
     }
-    pub(super) fn papal_row(&mut self, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn papal_row(&mut self, row: &Row) -> Result<()> {
         let help = &row.choice;
         let tip = |name| field(&row.tips, name);
         match row.group {
             Group::Actions => {
-                if let Some(button) = self.w.button(root, c"action_button")? {
-                    self.w.button_frame(button, (row.key as i32).wrapping_add(1))?;
-                }
-                self.choice(root, c"action_button", &row.choice)?;
+                self.button(choice(c"action_button", self.actor(), help).frame((row.key as i32).wrapping_add(1)))?;
             }
             Group::CouncilPosition(side) => {
                 let (button, count, title, icon) = match side {
                     Side::Harsh => (c"harsh_button", c"harsh_cardinals", c"harsh_title", c"harsh_cardinal_icon"),
                     Side::Conciliatory => (c"concilatory_button", c"concilatory_cardinals", c"concilatory_title", c"concilatory_cardinal_icon"),
                 };
-                self.choice(root, button, help)?;
-                self.label(root, count, &row.value, tip(Field::CouncilSide))?;
-                if let Some(label) = self.w.label(root, title)? {
-                    self.tips.tip(label.0, tip(Field::CouncilSide));
-                }
-                if let Some(icon) = self.w.icon(root, icon)? {
-                    self.tips.tip(icon.0, tip(Field::CouncilSide));
-                }
+                self.button(choice(button, self.actor(), help))?;
+                self.label_tip(count, &row.value, tip(Field::CouncilSide))?;
+                self.field(LabelNode::new(title, None, tip(Field::CouncilSide)))?;
+                self.image(IconNode::new(icon, tip(Field::CouncilSide)))?;
             }
-            Group::CouncilSupport(_) => self.row_shield(root, c"shield", row.country, help)?,
+            Group::CouncilSupport(_) => {
+                self.button(shield(c"shield", row.country, help).show(Visibility::RowScripted(row.country.is_some())))?;
+            }
             Group::CouncilConcessions(_) | Group::Concessions => {
-                if let Some(button) = self.w.button(root, c"action_button")? {
-                    sprite(self.w, button.0, &row.sprite)?;
-                    self.w.row_scripted(root, button.0, !row.selected)?;
-                    self.w.enabled(button, help.command.is_some())?;
-                    if !row.selected {
-                        self.bind_choice(button.0, help, None);
-                        self.tips.tip(button.0, help);
-                    }
-                }
-                if let Some(icon) = self.w.icon(root, c"selected_icon")? {
-                    sprite(self.w, icon.0, &row.sprite)?;
-                    self.w.row_scripted(root, icon.0, row.selected)?;
-                    if row.selected {
-                        self.tips.tip(icon.0, help);
-                    }
-                }
-                if let Some(icon) = self.w.icon(root, c"selected")? {
-                    self.w.row_scripted(root, icon.0, row.selected)?;
-                }
-                if let Some(icon) = self.w.icon(root, c"frame")? {
-                    self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected || help.command.is_some())])?;
-                }
+                let enabled = help.command.is_some();
+                self.button(
+                    choice(c"action_button", self.actor(), help)
+                        .sprite(row.sprite.as_bytes())
+                        .show(Visibility::RowScripted(!row.selected))
+                        .hidden(HiddenEnablement::Sync(enabled)),
+                )?;
+                self.image(
+                    IconNode::new(c"selected_icon", row.selected.then_some(help)).sprite(row.sprite.as_bytes()).show(Visibility::RowScripted(row.selected)),
+                )?;
+                self.image(IconNode::new(c"selected", TipSpec::Empty).show(Visibility::RowScripted(row.selected)))?;
+                self.paint(IconNode::new(c"frame", TipSpec::Empty), |w, icon| {
+                    w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.selected || enabled)])
+                })?;
             }
             Group::Cardinals => {
-                self.row_shield(root, c"cardinal_vote_shield", row.country, help)?;
-                self.label(root, c"number_of_cardinals", &row.rank, tip(Field::Count))?;
-                self.label(root, c"influence", &row.value, tip(Field::Influence))?;
-                self.label(root, c"invested", &row.detail, tip(Field::Invested))?;
-                self.label(root, c"chance_of_pope", &row.tech, tip(Field::Chance))?;
+                self.button(shield(c"cardinal_vote_shield", row.country, help).show(Visibility::RowScripted(row.country.is_some())))?;
+                self.label_tip(c"number_of_cardinals", &row.rank, tip(Field::Count))?;
+                self.label_tip(c"influence", &row.value, tip(Field::Influence))?;
+                self.label_tip(c"invested", &row.detail, tip(Field::Invested))?;
+                self.label_tip(c"chance_of_pope", &row.tech, tip(Field::Chance))?;
             }
             _ => unreachable!(),
         }
@@ -349,17 +265,17 @@ mod tests {
     fn each_cardinal_column_starts_descending_and_reverses_on_a_second_click() {
         let a = CardinalValues { count: 2, chance: 51, influence: 9890, invested: 4000 };
         let b = CardinalValues { count: 10, chance: 50, influence: 9891, invested: 3000 };
-        let sort = Sort::default();
-        assert_eq!(sort.compare(a, b, || b"Z".cmp(b"A")), Ordering::Less);
-        assert_eq!(sort.clicked(Column::Loyalty).compare(a, b, || b"Z".cmp(b"A")), Ordering::Greater);
+        let sort = DEFAULT_SORT;
+        assert_eq!(compare(sort, a, b, || b"Z".cmp(b"A")), Ordering::Less);
+        assert_eq!(compare(clicked(sort, Column::Loyalty), a, b, || b"Z".cmp(b"A")), Ordering::Greater);
         for (column, order) in
             [(Column::Amount, Ordering::Greater), (Column::Chance, Ordering::Less), (Column::Influence, Ordering::Greater), (Column::Invested, Ordering::Less)]
         {
-            let first = sort.clicked(column);
-            assert_eq!(first.compare(a, b, || unreachable!()), order);
-            let second = first.clicked(column);
-            assert_eq!(second.compare(a, b, || unreachable!()), order.reverse());
-            assert_eq!(second.clicked(Column::Loyalty), sort);
+            let first = clicked(sort, column);
+            assert_eq!(compare(first, a, b, || unreachable!()), order);
+            let second = clicked(first, column);
+            assert_eq!(compare(second, a, b, || unreachable!()), order.reverse());
+            assert_eq!(clicked(second, Column::Loyalty), sort);
         }
     }
     #[test]
