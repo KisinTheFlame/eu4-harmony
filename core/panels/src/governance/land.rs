@@ -23,101 +23,75 @@ impl Agenda {
     }
 }
 
-impl View<'_> {
-    fn effects(&mut self, root: usize, prefix: &str, values: &[data::EstateEffect], tip: &data::Tip, icons: bool) -> Result<()> {
-        // All visible modifiers in a row share the whole set's tooltip.
+pub(super) const ESTATE_GRID: usize = 0x168;
+pub(super) const SHARE_GRID: usize = 0x188;
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0xf281a0, "49 89 87 68 01 00 00", "estate grid").uses(&[ESTATE_GRID]),
+        Point::keep(0xf27a31, "48 89 86 88 01 00 00", "estate shares grid").uses(&[SHARE_GRID]),
+    ]
+}
+
+impl View<'_, '_> {
+    fn effects(&mut self, prefix: &str, values: &[data::EstateEffect], tip: &data::Tip, icons: bool) -> Result<()> {
         for i in 1..=99 {
             let desc = field(&format!("{prefix}modifier_desc_{i}"))?;
             let icon = field(&format!("{prefix}modifier_icon_{i}"))?;
-            let label = self.widgets.label(root, &desc)?;
-            let icon = self.widgets.icon(root, &icon)?;
-            if label.is_none() && icon.is_none() {
-                break;
-            }
             let value = values.get(i - 1);
-            if let Some(label) = label {
-                self.widgets.visible(label.0, value.is_some())?;
-                if let Some(t) = value {
-                    self.widgets.text(label, t.text.as_bytes())?;
-                    self.tips.tip(label.0, tip);
-                }
-            }
-            if let Some(icon) = icon {
-                if let Some(effect) = value.filter(|_| icons) {
-                    panels::development::icons::texture(&self.widgets, icon.0, effect.texture.as_bytes())?;
-                    self.widgets.scripted(icon.0, true)?;
-                    self.tips.tip(icon.0, tip);
-                } else {
-                    self.widgets.scripted(icon.0, false)?;
-                }
+            let label = self.optional_label(&desc, value.map(|v| &v.text), tip)?;
+            let effect = value.filter(|_| icons);
+            let image = self
+                .image(IconNode::new(&icon, effect.map(|_| tip)).texture(effect.map(|v| v.texture.as_bytes())).show(Visibility::Scripted(effect.is_some())))?;
+            if !label && !image {
+                break;
             }
         }
         Ok(())
     }
-
-    pub(super) fn estates(&mut self, idler: usize, page: usize, root: usize, c: &data::Estates) -> Result<()> {
-        self.pie(page, c)?;
-        self.effects(root, "crown_land_", &c.effects, &c.modifier_tip, c.has_crown_range)?;
-        if let Some(title) = self.widgets.label(root, c"agenda_title")? {
-            self.tips.tip(title.0, &c.agenda_title);
-        }
-        if let Some(agenda) = &c.agenda {
-            self.label(root, c"agenda_effects", &agenda.reward)?;
-            self.icon(root, c"agenda_icon", Some(agenda.icon), &agenda.tip)?;
-        } else {
-            self.label(root, c"agenda_effects", &GameText::empty())?;
-            self.icon(root, c"agenda_icon", None, &GameText::empty())?;
-        }
-        if let Some(b) = self.widgets.button(root, c"agenda_state")? {
-            self.widgets.visible(b.0, c.agenda.is_some())?;
-            if let Some(agenda) = &c.agenda {
-                self.widgets.enabled(b, true)?;
-                self.tips.tip(b.0, &agenda.tip);
-                self.bind(b.0, Intent::Agenda(Agenda::new(agenda)));
-            }
-        }
-        let grid = self.special(root, b"crown_land_interactions", false)?;
-        let buttons = self.windows(grid, false, b"crown_land_interaction_item", c.interactions.len())?;
-        for (row, item) in buttons.into_iter().zip(&c.interactions) {
-            self.interaction(row, c"interaction_button", item)?;
-        }
-        let shares = self.windows(self.widgets.m.ptr(page + rows::SHARE_GRID)?, false, b"estate_dev_share_item", c.estates.len() + 1)?;
-        for (i, row) in shares.into_iter().enumerate() {
+    pub(super) fn estates(&mut self, idler: usize, page: usize, c: &data::Estates, menu: Subpanel<Menu>) -> Result<()> {
+        self.effects("crown_land_", &c.effects, &c.modifier_tip, c.has_crown_range)?;
+        self.field(LabelNode::new(c"agenda_title", None, &c.agenda_title))?;
+        let agenda = c.agenda.as_ref();
+        let tip = agenda.map(|a| &a.tip);
+        self.label(c"agenda_effects", agenda.map_or(&GameText::empty(), |a| &a.reward))?;
+        self.icon(c"agenda_icon", agenda.map(|a| a.icon), tip)?;
+        let click = agenda.map_or(Click::Inactive, |a| Click::Action { enabled: true, intent: Intent::Agenda(Agenda::new(a)) });
+        self.button(ButtonNode::new(c"agenda_state", click, tip).show(Visibility::Element(agenda.is_some())))?;
+        let interactions = (0..c.interactions.len()).map(|i| RowSpec::new(i, b"crown_land_interaction_item"));
+        self.rows(ListSpec::grid(b"crown_land_interactions"), interactions, |row, i| row.interaction(c"interaction_button", &c.interactions[i]))?;
+        self.page_grid(self.memory().ptr(page + SHARE_GRID)?, b"estate_dev_share_item", c.estates.len() + 1, |row, i| {
             if let Some(item) = c.estates.get(i) {
-                self.label_pair(row, c"dev_share_text", &item.land, &item.share_tip)?;
-                self.icon_pair(row, c"estate_icon", Some(item.icon), &item.share_tip)?;
+                row.label_tip(c"dev_share_text", &item.land, &item.share_tip)?;
+                row.icon(c"estate_icon", Some(item.icon), &item.share_tip)?;
             } else {
-                self.label_pair(row, c"dev_share_text", &c.crown, &c.share_tip)?;
-                if let Some(icon) = self.widgets.icon(row, c"estate_icon")? {
-                    self.sprite(icon.0, b"GFX_crownland")?;
-                    self.tips.tip(icon.0, &c.share_tip);
-                }
+                row.label_tip(c"dev_share_text", &c.crown, &c.share_tip)?;
+                row.image(IconNode::new(c"estate_icon", &c.share_tip).sprite(b"GFX_crownland"))?;
             }
-        }
-        let estates = self.windows(self.widgets.m.ptr(page + rows::ESTATE_GRID)?, false, b"estate_item", c.estates.len())?;
-        for (row, item) in estates.into_iter().zip(&c.estates) {
-            self.label_pair(row, c"name", &item.name, &item.name_tip)?;
-            self.icon_pair(row, c"icon", Some(item.icon), &item.name_tip)?;
+            Ok(())
+        })?;
+        self.page_grid(self.memory().ptr(page + ESTATE_GRID)?, b"estate_item", c.estates.len(), |row, i| {
+            let item = &c.estates[i];
+            row.label_tip(c"name", &item.name, &item.name_tip)?;
+            row.icon(c"icon", Some(item.icon), &item.name_tip)?;
             for (name, icon, value, tip) in [
                 (c"loyalty", c"loyalty_icon", &item.loyalty, &item.loyalty_tip),
                 (c"influence", c"influence_icon", &item.influence, &item.influence_tip),
                 (c"privileges_count", c"privileges_count_icon", &item.count, &item.count_tip),
             ] {
-                self.label_pair(row, name, value, tip)?;
-                if let Some(icon) = self.widgets.icon(row, icon)? {
-                    self.tips.tip(icon.0, tip);
-                }
+                row.label_tip(name, value, tip)?;
+                row.image(IconNode::new(icon, tip))?;
             }
-            self.effects(row, "", &item.effects, &item.modifier_tip, true)?;
-            self.granted(row, item, &c.manage)?;
-        }
-        self.picker(idler, c)
+            row.effects("", &item.effects, &item.modifier_tip, true)?;
+            row.granted(item, &c.manage)
+        })?;
+        self.picker(idler, c, menu)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::BindingSet;
     use panels::{actions, panel_bus, test_publication_lock, SessionId, Viewer};
 
     #[test]

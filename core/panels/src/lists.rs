@@ -157,7 +157,7 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
     pub fn new(at: usize) -> Self {
         Self { at, keys: Vec::new(), roots: Vec::new() }
     }
-    fn matches(&self, m: &Memory) -> Result<bool> {
+    pub(super) fn matches(&self, m: &Memory) -> Result<bool> {
         let mut node = m.ptr(self.at + SMOOTH_FIRST)?;
         for &root in &self.roots {
             if node == 0 {
@@ -268,7 +268,7 @@ impl<K: Copy + Eq + Hash> ManagedList<K> {
         Self { list, owned: false, rows: Vec::new() }
     }
 
-    fn check(&self, m: &Memory) -> Result<()> {
+    pub(super) fn check(&self, m: &Memory) -> Result<()> {
         if !on_gui_thread() || m.ptr(self.list.addr())? != m.at(classes::LIST_BOX) {
             return Err("expected a standard list box on the GUI thread".into());
         }

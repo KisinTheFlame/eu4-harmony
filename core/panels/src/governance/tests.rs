@@ -4,6 +4,19 @@ use eu4_harmony_core_native::test_image::{Image, Object};
 use std::collections::BTreeSet;
 
 #[test]
+fn a_confirmed_order_keeps_the_command_and_both_tooltip_strings() {
+    let main = GameText::from_bytes("hire").unwrap();
+    let delayed = GameText::from_bytes("salary").unwrap();
+    let command = data::Command::Advisor { seat: 0, occupant: None, order: data::AdvisorOrder::Hire(3) };
+    let action = data::Action::new(false, data::Tip::new(main.clone(), delayed.clone()), command.clone());
+    assert!(matches!(action.click(), Click::Action{enabled:false,intent:Intent::Order(c)} if c==command));
+    let confirmed = action.confirmed(main.clone(), delayed.clone());
+    assert!(matches!(confirmed.click(), Click::Action { enabled: false, intent: Intent::Prompt(c, p) }
+        if c == command && Some(&p) == confirmed.confirm.as_ref()));
+    assert!(matches!(confirmed.tip(), TipSpec::Pair(a,b) if a==&main && b==&delayed));
+}
+
+#[test]
 fn only_governance_tabs_create_viewer_requests() {
     let pages: Vec<_> = (0..panels::TABS.len()).filter_map(query).collect();
     assert_eq!(pages, [Query::Court, Query::Government, Query::Estates]);
@@ -76,7 +89,7 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
         demote: None,
     };
     let values = [row(3, "B", 2, 0), row(2, "C", 11, 0), row(1, "A", 11, 1)];
-    let ids = |sort: Sort| sort.sorted(&values).into_iter().map(|v| v.id).collect::<Vec<_>>();
+    let ids = |sort: TableSort<Column>| pages::sorted(sort, &values).into_iter().map(|v| v.id).collect::<Vec<_>>();
     let mut state = State::default();
     assert_eq!(ids(state.sort[0]), [1, 2, 3]);
     state.apply(Local::Sort(0, Column::Development));
@@ -95,10 +108,10 @@ fn changing_subject_replaces_an_open_picker_and_repeating_closes_it() {
     let mut state = State::default();
     for menu in [Menu::Pool(0), Menu::Pool(2), Menu::Modifiers, Menu::Reforms, Menu::Privileges(3), Menu::Privileges(9)] {
         state.apply(Local::Toggle(menu));
-        assert_eq!(state.menu, menu);
+        assert_eq!(state.menu.current(), Some(menu));
     }
     state.apply(Local::Toggle(Menu::Privileges(9)));
-    assert_eq!(state.menu, Menu::Closed);
+    assert!(state.menu.is_closed());
 }
 #[test]
 fn native_culture_strip_has_three_frames_and_hides_unrelated_cultures() {
@@ -121,45 +134,65 @@ fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
         }
         0
     }
+    let _guard = panels::test_publication_lock();
+    let context = panel_bus().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
     let image = Image::new();
     let m = image.memory();
-    let mut display = Display::default();
-    let mut view = View {
-        widgets: WidgetPass::new(m, &|| true),
-        manager: GuiManager::from_addr(1).unwrap(),
-        host: HostWindowId::from_addr(1),
-        session: SessionId::FIRST,
-        incarnation: WorldIncarnation::new(1),
-        viewer: Tag(1),
-        state: State::default(),
-        sequence: panels::PublicationSeq::new(1),
-        tips: BTreeMap::new(),
-        wanted: BTreeMap::new(),
-        display: &mut display,
-    };
+    image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
+    let mut canvas = HostReconciler::<Intent>::default();
+    canvas.attach(m, HostWindowId::from_addr(1), context);
+    let w = WidgetPass::new(m, &|| true);
+    let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
     let hint = GameText::from_bytes("Delayed").unwrap();
-    view.tips.tip(0, &hint);
-    view.tips.tip(1, &GameText::empty());
-    assert!(view.tips.is_empty());
-    view.tips.pair(1, &GameText::empty(), &hint);
-    view.tips.tip(1, &GameText::empty());
-    assert_eq!(view.tips[&DisplayedObjectId::from_addr(1)].delayed, hint);
-
+    view.window_tip(&GameText::empty());
+    view.window_tip((&GameText::empty(), &hint));
+    view.window_tip(&GameText::empty());
     let vt = Object::new(0x100).u64(GuiWindow::RAISE_NODE, raise as *const () as u64);
     let window = Object::new(0x400).u8(GuiWindow::OPEN, 1).points_to(0, vt);
-    view.external(window.at(), true).unwrap();
+    assert!(view.external_popup(GuiWindow::from_addr(window.at()), true).unwrap().is_some());
     assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
-    assert_eq!(view.display.external, Some(window.at()));
+    assert_eq!(canvas.pending_tip(DisplayedObjectId::from_addr(1)).unwrap().delayed, hint);
 }
 
 #[test]
 fn government_title_cache_keys_on_incarnation_window_government_kind_and_rank() {
-    let base = GovTitleKey { incarnation: WorldIncarnation::new(1), page: 0x1000, root: 0x2000, gov_kind: 0x3000, rank: 2 };
-    GOV_TITLE_CACHE.set(Some(base));
-    assert_eq!(GOV_TITLE_CACHE.get(), Some(base));
-    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { incarnation: WorldIncarnation::new(2), ..base }));
-    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { rank: 3, ..base }));
-    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { gov_kind: 0x3008, ..base }));
-    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { root: 0x2008, ..base }));
-    GOV_TITLE_CACHE.set(None);
+    use eu4_harmony_core_native::{
+        objects::gui::{classes, functions, globals},
+        points::register_checked,
+    };
+    extern "C" fn find(root: usize, _: usize) -> usize {
+        root + 16
+    }
+    extern "C" fn set(at: usize, _: usize, _: usize) {
+        unsafe {
+            *((at + 8) as *mut u32) += 1;
+        }
+    }
+    let _guard = panels::test_publication_lock();
+    let mut context = panel_bus().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+    register_checked(&crate::testing::declared());
+    let image = Image::new();
+    let m = image.memory();
+    image.u64(globals::MANAGER, 1).function(functions::TEXT_SET.rva(), set as *const ());
+    let window =
+        || Object::new(32).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64)).u64(16, m.at(classes::TEXT_BOX) as u64);
+    let first = window();
+    let second = window();
+    let w = WidgetPass::new(m, &|| true);
+    let mut canvas = HostReconciler::<Intent>::default();
+    let mut draw = |root: &Object, context, page, kind, rank| {
+        canvas.attach(m, HostWindowId::from_addr(root.at()), context);
+        let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        view.text_source(page, kind);
+        view.field(LabelNode::new(c"government_name", Some(b"title"), TipSpec::Empty).cached(rank)).unwrap();
+        m.u32(root.at() + 24).unwrap()
+    };
+    assert_eq!(draw(&first, context, 1, 2, 3), 1);
+    assert_eq!(draw(&first, context, 1, 2, 3), 1);
+    assert_eq!(draw(&first, context, 1, 2, 4), 2);
+    assert_eq!(draw(&first, context, 1, 5, 4), 3);
+    assert_eq!(draw(&first, context, 6, 5, 4), 4);
+    context.incarnation = context.incarnation.next();
+    assert_eq!(draw(&first, context, 6, 5, 4), 5);
+    assert_eq!(draw(&second, context, 6, 5, 4), 1);
 }

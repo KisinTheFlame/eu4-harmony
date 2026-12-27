@@ -1,73 +1,39 @@
-//! Overlapping boxes own the complete base entries, including their windows.
-//! Native government entries retain live modifier pointers, so only use
-//! ordinary list entries and publish the tooltip on the row and its image.
 use super::*;
 use data::GovernmentModifier;
-use eu4_harmony_core_native::objects::{gui::overlapping, GuiElement};
 
 const PER_BOX: usize = 7;
-
 pub(super) fn points() -> Vec<Point> {
-    vec![
-        Point::keep(0xf3714d, "83 fe 07", "Government modifiers per box").uses(&[PER_BOX]),
-        Point::keep(0xf36a9e, "ff 90 78 02 00 00", "Clear a government modifier box").uses(&[overlapping::CLEAR]),
-        Point::keep(0xf37142, "ff 90 60 02 00 00", "Add a government modifier entry").uses(&[overlapping::ADD]),
-    ]
+    vec![Point::keep(0xf3714d, "83 fe 07", "Government modifiers per box").uses(&[PER_BOX])]
 }
 
-fn template(item: &GovernmentModifier) -> &'static [u8] {
+fn template(item: &GovernmentModifier) -> &[u8] {
     match item {
         GovernmentModifier::Modifier { .. } => b"gov_view_modifier_entry",
         GovernmentModifier::Trade { .. } => b"gov_view_trade_goods_modifier_entry",
     }
 }
 
-fn layout(w: &WidgetPass, root: usize, items: &[GovernmentModifier], mut add: impl FnMut(usize, &GovernmentModifier) -> Result<()>) -> Result<()> {
-    let mut groups = items.chunks(PER_BOX);
-    // The effective layout determines the number of boxes. Continue
-    // through empty boxes to remove entries left by the previous viewer.
-    for index in 1..=4096 {
-        let name = pages::field(&format!("modifiers_box_{index}"))?;
-        let at = w.overlapping_box(root, &name)?;
-        if at == 0 {
-            break;
-        }
-        w.set(at, overlapping::CLEAR, &[at])?;
-        let Some(group) = groups.next() else { continue };
-        for item in group {
-            add(at, item)?;
-        }
-        w.set(at, overlapping::FORMAT, &[at])?;
-        // SHOW opens the windows just attached. Layout owns clipped boxes.
-        if w.m.u8(at + GuiElement::VISIBLE)? != 0 {
-            w.visible(at, true)?;
-        }
-    }
-    Ok(())
-}
-
-impl View<'_> {
-    pub(super) fn modifier_boxes(&mut self, root: usize, items: &[GovernmentModifier]) -> Result<()> {
-        layout(&self.widgets, root, items, |at, item| {
-            let row = lists::create(&self.widgets, self.manager.addr(), template(item))?;
-            self.widgets.set(at, overlapping::ADD, &[at, row.entry.addr(), 1])?;
-            let window = row.root.addr();
-            let tip = match item {
-                GovernmentModifier::Modifier { tip, .. } | GovernmentModifier::Trade { tip, .. } => tip,
-            };
-            self.tips.tip(window, tip);
-            if let Some(icon) = self.widgets.icon(window, c"icon")? {
-                match item {
-                    GovernmentModifier::Modifier { texture, .. } => panels::development::icons::texture(&self.widgets, icon.0, texture.as_bytes())?,
-                    GovernmentModifier::Trade { frame, .. } => self.widgets.frame(FrameTarget::Icon(icon), *frame)?,
-                }
-                self.tips.tip(icon.0, tip);
-            }
-            if let Some(bg) = self.widgets.icon(window, c"modifier_bg")? {
-                self.tips.tip(bg.0, tip);
-            }
-            Ok(())
-        })
+impl View<'_, '_> {
+    pub(super) fn modifier_boxes(&mut self, items: &[GovernmentModifier]) -> Result<()> {
+        self.overlapping(
+            "modifiers_box_",
+            PER_BOX,
+            items,
+            |i, item| RowSpec::new(i, template(item)),
+            |row, item| {
+                let tip = match item {
+                    GovernmentModifier::Modifier { tip, .. } | GovernmentModifier::Trade { tip, .. } => tip,
+                };
+                row.window_tip(tip);
+                let icon = IconNode::new(c"icon", tip);
+                row.image(match item {
+                    GovernmentModifier::Modifier { texture, .. } => icon.texture(Some(texture.as_bytes())),
+                    GovernmentModifier::Trade { frame, .. } => icon.frame(Some(*frame)),
+                })?;
+                row.image(IconNode::new(c"modifier_bg", tip))?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -75,7 +41,7 @@ impl View<'_> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
-        objects::gui::classes,
+        objects::gui::{classes, overlapping},
         test_image::{Image, Object},
     };
 
@@ -110,9 +76,10 @@ mod tests {
         let w = WidgetPass::new(m, &|| true);
         for (n, counts) in [(16, [17, 17]), (8, [17, 11]), (7, [17, 0]), (0, [0, 0])] {
             let mut added = Vec::new();
-            layout(&w, root.at(), &items[..n], |at, item| {
-                added.push(template(item));
-                m.write(at + 8, &[m.u8(at + 8)? + 1])
+            crate::reconciler::chunked(&w, root.at(), "modifiers_box_", PER_BOX, &items[..n], |at, group| {
+                w.set(at, overlapping::CLEAR, &[at])?;
+                added.extend(group.iter().map(template));
+                m.write(at + 8, &[group.len() as u8])
             })
             .unwrap();
             assert_eq!([0x108, 0x208].map(|offset| m.u8(root.at() + offset).unwrap()), counts);

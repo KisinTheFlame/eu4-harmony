@@ -32,6 +32,7 @@ pub mod outliner;
 pub mod page_demand;
 pub mod pass;
 mod projection;
+pub mod reconciler;
 mod scene;
 pub mod scripted;
 pub mod sliders;
@@ -384,6 +385,7 @@ pub fn points() -> Vec<Point> {
     ];
     points.extend(map_prompts::points());
     points.extend(lists::points());
+    points.extend(reconciler::points());
     points.extend(outliner::points());
     points.extend(development::points());
     points.extend(governance::points());

@@ -76,14 +76,8 @@ fn before_rebuild(page: usize) {
     }
     let m = hooked_memory();
     let Ok(root) = m.ptr(page + panels::ROOT) else { return };
-    if COURT_OPEN_ROOT.get().is_some_and(|(_, open_root)| open_root == root) {
-        COURT_OPEN_ROOT.set(None);
-    }
-    if GOV_TITLE_CACHE.get().is_some_and(|cached| cached.page == page || cached.root == root) {
-        GOV_TITLE_CACHE.set(None);
-    }
     let removed = DISPLAYS.with_borrow_mut(|pages| {
-        let index = *pages.iter().find(|(_, d)| d.owner.is_some_and(|(host, _)| host.addr() == root))?.0;
+        let index = *pages.iter().find(|(_, d)| d.canvas.owner().is_some_and(|(host, _)| host.addr() == root))?.0;
         pages.remove(&index)
     });
     if let Some(mut d) = removed {

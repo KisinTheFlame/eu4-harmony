@@ -114,49 +114,46 @@ fn mouse_position(m: &Memory, page: usize) -> Option<usize> {
     Some(cursor)
 }
 
-impl View<'_> {
-    pub(super) fn personality_chart(&self, icon: usize, progress: i32) -> Result<()> {
-        let chart = self.widgets.call(icon, PERSONALITY_CHART, &[icon])?;
-        if chart == 0 {
-            return Ok(());
-        }
-        let m = self.widgets.m;
-        m.write(chart + START_ANGLE, &std::f32::consts::FRAC_PI_2.to_ne_bytes())?;
-        let slice = |weight, color: [f32; 4]| NativeSlice::from(data::Slice { weight, id: 0x165, color: color.map(f32::to_bits), flag: 0 });
-        let slices = [slice(100 - progress, [0.65, 0.23, 0.23, 1.0]), slice(progress, [0.23, 0.65, 0.23, 1.0])];
-        let range = slices.as_ptr_range();
-        let pair = [range.start, range.end];
-        POPULATE.call(m, [chart, pair.as_ptr() as usize])?;
-        self.widgets.check()
+pub(super) fn personality_chart(w: &WidgetPass, icon: panels::widgets::Icon, progress: i32) -> Result<()> {
+    let chart = w.call(icon.0, PERSONALITY_CHART, &[icon.0])?;
+    if chart == 0 {
+        return Ok(());
     }
+    let m = w.m;
+    m.write(chart + START_ANGLE, &std::f32::consts::FRAC_PI_2.to_ne_bytes())?;
+    let slice = |weight, color: [f32; 4]| NativeSlice::from(data::Slice { weight, id: 0x165, color: color.map(f32::to_bits), flag: 0 });
+    let slices = [slice(100 - progress, [0.65, 0.23, 0.23, 1.0]), slice(progress, [0.23, 0.65, 0.23, 1.0])];
+    let range = slices.as_ptr_range();
+    let pair = [range.start, range.end];
+    POPULATE.call(m, [chart, pair.as_ptr() as usize])?;
+    w.check()
+}
 
-    pub(super) fn pie(&mut self, page: usize, c: &data::Estates) -> Result<()> {
-        self.widgets.check()?;
-        let m = self.widgets.m;
-        let element = m.ptr(page + ELEMENT)?;
-        let chart = m.ptr(page + CHART)?;
-        if element == 0 || chart == 0 {
-            return Ok(());
-        }
-        self.widgets.set(chart, SIZE, &[chart, 0x20_0000_0020])?;
-        let buf: Vec<NativeSlice> = c.estates.iter().map(|e| e.slice).chain([c.slice]).map(Into::into).collect();
-        let range = buf.as_ptr_range();
-        let pair = [range.start, range.end];
-        POPULATE.call(m, [chart, pair.as_ptr() as usize])?;
-        self.widgets.check()?;
-        let slices = c
-            .estates
-            .iter()
-            .map(|e| HoverContent::new(e.share_tip.main.clone(), e.share_tip.delayed.clone()))
-            .chain([HoverContent::new(c.share_tip.main.clone(), GameText::empty())])
-            .collect();
-        let mut state = Chart { page, chart, element, sequence: self.sequence, slices, selected: None };
-        if let Some(cursor) = mouse_position(m, page) {
-            state.select(m, cursor)
-        }
-        self.display.pie = Some(state);
-        Ok(())
+pub(super) fn project(w: &WidgetPass, page: usize, c: &data::Estates, sequence: panels::PublicationSeq) -> Result<Option<Chart>> {
+    w.check()?;
+    let m = w.m;
+    let element = m.ptr(page + ELEMENT)?;
+    let chart = m.ptr(page + CHART)?;
+    if element == 0 || chart == 0 {
+        return Ok(None);
     }
+    w.set(chart, SIZE, &[chart, 0x20_0000_0020])?;
+    let buf: Vec<NativeSlice> = c.estates.iter().map(|e| e.slice).chain([c.slice]).map(Into::into).collect();
+    let range = buf.as_ptr_range();
+    let pair = [range.start, range.end];
+    POPULATE.call(m, [chart, pair.as_ptr() as usize])?;
+    w.check()?;
+    let slices = c
+        .estates
+        .iter()
+        .map(|e| HoverContent::new(e.share_tip.main.clone(), e.share_tip.delayed.clone()))
+        .chain([HoverContent::new(c.share_tip.main.clone(), GameText::empty())])
+        .collect();
+    let mut state = Chart { page, chart, element, sequence, slices, selected: None };
+    if let Some(cursor) = mouse_position(m, page) {
+        state.select(m, cursor)
+    }
+    Ok(Some(state))
 }
 
 pub(super) fn hover(page: usize, out: usize, hit: usize) -> Option<usize> {
