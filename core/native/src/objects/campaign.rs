@@ -6,6 +6,9 @@
 
 /// Return from results calculation when one unit leaves combat.
 pub const UNIT_TAKEN_OUT: usize = 0x23b304;
+/// Shared epilogue of `CCompleteMissionEffect::Execute` (`0x6b9110`):
+/// `lea r11, [rsp + 0x1a0]`.
+pub const COMPLETE_MISSION_EPILOGUE: usize = 0x6b9476;
 
 /// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
 /// and `0x6f4f40` (`CEventManager::TriggerEvent`).
