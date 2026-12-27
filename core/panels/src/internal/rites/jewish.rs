@@ -33,23 +33,28 @@ pub(in crate::internal) fn points() -> Vec<Point> {
     ]
 }
 
-impl Pass<'_> {
-    pub(super) fn jewish_aspects(&mut self, window: usize, church: &Church) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn jewish_aspects(&mut self, church: &Church) -> Result<()> {
         for (category, name) in BUTTONS.into_iter().enumerate() {
-            let Some(button) = self.widgets.button(window, name)? else { continue };
-            let slot = church.slots.get(category).ok_or("missing church aspect category")?;
+            let Some(slot) = church.slots.get(category) else {
+                if self.widgets().button(self.window().addr(), name)?.is_some() {
+                    return Err("missing church aspect category".into());
+                }
+                continue;
+            };
+            let action = if slot.available { Click::Bound(Local::JewishAspect(category).into()) } else { Click::Inactive };
+            let mut node = ButtonNode::new(name, action, &slot.choice);
             if slot.empty {
-                self.sprite(button.0, slot.texture.as_bytes())?;
-            } else {
-                panels::development::icons::aspect_texture(&self.widgets, button.0, slot.texture.as_bytes())?;
+                node = node.sprite(slot.texture.as_bytes());
             }
-            project_button(&self.widgets, button, category, slot)?;
-            self.tips.tip(button.0, &slot.choice);
-            if slot.available {
-                self.bind(button, Action::Local(Local::JewishAspect(category)));
-            }
+            self.paint_button(node, |w, button| {
+                if !slot.empty {
+                    panels::development::icons::aspect_texture(w, button.0, slot.texture.as_bytes())?;
+                }
+                project_button(w, button, category, slot)
+            })?;
         }
-        self.command(window, c"celebrate", &church.celebrate)
+        self.command(c"celebrate", &church.celebrate)
     }
 }
 

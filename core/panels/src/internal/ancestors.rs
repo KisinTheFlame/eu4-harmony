@@ -2,89 +2,53 @@
 use super::*;
 use eu4_harmony_core_domain::internal::ancestors::{Ancestors, Candidate};
 
-impl RowKey for Candidate {
-    fn key(&self) -> u64 {
-        self.id
-    }
-}
-
-impl Pass<'_> {
-    pub(super) fn ancestors(&mut self, root: usize, data: Option<&Ancestors>) -> Result<()> {
-        let window = self.window(root, b"totemism_ancestor_window", data.is_some())?;
-        let selected = self.state.selection.popup == Some(Local::Rite(Rite::Ancestor));
+impl View<'_, '_> {
+    pub(super) fn ancestors(&mut self, data: Option<&Ancestors>, selection: &mut Selection, faith: &mut Faith) -> Result<()> {
+        let selected = selection.popup.is_open(Local::Rite(Rite::Ancestor));
         let mut picker = None;
-        if let Some(data) = data.filter(|_| window != 0) {
-            let cells = self.rite_cells(window, b"ancestor_entry")?;
-            for (index, &cell) in cells.iter().enumerate() {
-                self.ancestor_cell(cell, index, data)?;
-            }
-            if selected && !data.candidates.is_empty() {
-                picker = cells.get(data.chosen.len()).map(|&anchor| (anchor, data));
-            }
+        if let Some((mut window, data)) = self.subwindow(b"totemism_ancestor_window", Some(data.is_some()))?.zip(data) {
+            window.rite_cells(b"ancestor_entry", |cell, i| {
+                cell.ancestor_cell(i, data)?;
+                if selected && !data.candidates.is_empty() && i == data.chosen.len() {
+                    picker = Some((cell.window(), data));
+                }
+                Ok(())
+            })?;
         }
         let Some((anchor, data)) = picker else {
             if selected {
-                self.state.selection.apply(Local::Back);
+                selection.popup.close();
             }
-            return self.widgets.window(self.state.ancestor_picker, false);
+            return self.widgets().window(faith.ancestor_picker, false);
         };
-        grid::show_picker(&self.widgets, &mut self.state.ancestor_picker, anchor, b"potential_ancestors_list")?;
-        let popup = self.state.ancestor_picker;
-        self.local(popup, c"close_button", Local::Back)?;
-        self.list(popup, b"list", b"potential_ancestor_entry", &data.candidates, Self::ancestor_candidate)
+        grid::show_picker(self.widgets(), &mut faith.ancestor_picker, anchor.addr(), b"potential_ancestors_list")?;
+        let Some(window) = GuiWindow::from_addr(faith.ancestor_picker) else { return Ok(()) };
+        let mut popup = self.at_window(window);
+        popup.local(c"close_button", Local::Back, TipSpec::Empty)?;
+        popup.list(b"list", b"potential_ancestor_entry", data.candidates.iter().map(|c| c.id as usize), |row, i| row.ancestor_candidate(&data.candidates[i]))
     }
-
-    fn ancestor_candidate(&mut self, row: usize, item: &Candidate) -> Result<()> {
-        for (name, text) in [(c"name", &item.name), (c"effect", &item.effect)] {
-            if let Some(label) = self.widgets.label(row, name)? {
-                self.widgets.text(label, text.as_bytes())?;
-                self.tips.tip(label.0, &item.tip);
-            }
-        }
-        if let Some(button) = self.widgets.button(row, c"button")? {
-            self.tips.tip(button.0, &item.tip);
-            let enabled = item.pick.command.is_some();
-            self.widgets.enabled(button, enabled)?;
-            if enabled {
-                self.bind(button, Action::PickAncestor(Box::new(item.pick.clone())));
-            }
-        }
-        Ok(())
+    fn ancestor_candidate(&mut self, item: &Candidate) -> Result<()> {
+        self.label_tip(c"name", &item.name, &item.tip)?;
+        self.label_tip(c"effect", &item.effect, &item.tip)?;
+        let pick = item.pick.command.as_ref().map(|_| Action::PickAncestor(Box::new(item.pick.clone())));
+        self.button(ButtonNode::new(c"button", click(pick), &item.tip)).map(drop)
     }
-
-    fn ancestor_cell(&mut self, cell: usize, index: usize, data: &Ancestors) -> Result<()> {
+    fn ancestor_cell(&mut self, index: usize, data: &Ancestors) -> Result<()> {
         let chosen = data.chosen.get(index);
         let add = index == data.chosen.len();
         let enabled = add && !data.candidates.is_empty();
-        if let Some(icon) = self.widgets.icon(cell, c"ancestor")? {
-            self.widgets.scripted(icon.0, chosen.is_some())?;
-            if let Some(ancestor) = chosen {
-                self.sprite(icon.0, ancestor.sprite.as_bytes())?;
-                self.tips.tip(icon.0, &ancestor.tip);
-            }
+        let mut portrait = IconNode::new(c"ancestor", chosen.map(|a| &a.tip)).show(Scripted(chosen.is_some()));
+        if let Some(ancestor) = chosen {
+            portrait = portrait.sprite(ancestor.sprite.as_bytes());
         }
-        for name in [c"frame_button", c"add_button"] {
-            let Some(button) = self.widgets.button(cell, name)? else { continue };
-            if name == c"add_button" {
-                self.widgets.scripted(button.0, add)?;
-                if !add {
-                    continue;
-                }
-            }
-            self.widgets.enabled(button, enabled)?;
-            if add {
-                self.tips.tip(button.0, &data.add_tip);
-            } else if let Some(ancestor) = chosen {
-                self.tips.tip(button.0, &ancestor.tip);
-            }
-            if enabled {
-                self.bind(button, Action::Local(Local::Rite(Rite::Ancestor)));
-            }
-        }
+        self.image(portrait)?;
+        let tip = if add { Some(&data.add_tip) } else { chosen.map(|a| &a.tip) };
+        let action = || click(enabled.then_some(Local::Rite(Rite::Ancestor).into()));
+        self.button(ButtonNode::new(c"frame_button", action(), tip))?;
+        self.button(ButtonNode::new(c"add_button", action(), tip).show(Scripted(add)))?;
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,49 +170,48 @@ mod tests {
         let mut state = State::new(*m, context, HostWindowId::from_addr(cell.at()));
         let tip = Tip::new(GameText::from_bytes(b"add").unwrap(), GameText::empty());
         let mut data = Ancestors { chosen: Box::default(), add_tip: tip, candidates: Box::default() };
-        let mut pass = Pass { widgets: WidgetPass::new(m, &|| true), idler: 0, viewer, state: &mut state, bindings: BTreeMap::new(), tips: BTreeMap::new() };
-        pass.ancestor_cell(cell.at(), 0, &data).unwrap();
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
+        let w = WidgetPass::new(m, &|| true);
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_cell(0, &data).unwrap();
         assert_eq!(m.u8(add.at() + 9).unwrap(), 1);
         assert_eq!(m.u8(frame.at() + 8).unwrap(), 0);
-        assert!(pass.bindings.is_empty());
-        assert_eq!(pass.tips.len(), 2);
+        assert!(state.canvas.pending_actions().is_empty());
+        assert_eq!(state.canvas.pending_tips().len(), 2);
 
         // A candidate without enough diplomatic power can still be inspected.
         data.candidates = Box::new([Candidate { id: 7, name: GameText::empty(), effect: GameText::empty(), tip: Tip::default(), pick: Choice::default() }]);
-        pass.ancestor_cell(cell.at(), 0, &data).unwrap();
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_cell(0, &data).unwrap();
         for control in [&frame, &add] {
             assert_eq!(m.u8(control.at() + 8).unwrap(), 1);
-            assert!(matches!(pass.bindings.get(&DisplayedObjectId::from_addr(control.at())), Some(Action::Local(Local::Rite(Rite::Ancestor)))));
+            assert!(matches!(
+                state.canvas.pending_actions().get(&DisplayedObjectId::from_addr(control.at())),
+                Some(Action::Local(Local::Rite(Rite::Ancestor)))
+            ));
         }
-        pass.bindings.clear();
-        pass.tips.clear();
         data.chosen = Box::new([Ancestor { sprite: GameText::from_bytes(b"GFX_test").unwrap(), tip: data.add_tip.clone() }]);
-        pass.ancestor_cell(cell.at(), 0, &data).unwrap();
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_cell(0, &data).unwrap();
         assert_eq!(m.u8(add.at() + 9).unwrap(), 0);
         assert_eq!(m.u8(frame.at() + 8).unwrap(), 0);
         assert_eq!(m.u8(portrait.at() + 9).unwrap(), 1);
         assert_eq!(m.u8(portrait.at() + 10).unwrap(), b'G');
-        assert!(pass.bindings.is_empty());
-        assert!(pass.tips.contains_key(&DisplayedObjectId::from_addr(portrait.at())));
-        pass.tips.clear();
-        pass.ancestor_cell(cell.at(), 2, &data).unwrap();
+        assert!(state.canvas.pending_actions().is_empty());
+        assert!(state.canvas.pending_tips().contains_key(&DisplayedObjectId::from_addr(portrait.at())));
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_cell(2, &data).unwrap();
         assert_eq!(m.u8(portrait.at() + 9).unwrap(), 0);
-        assert!(pass.tips.is_empty() && pass.bindings.is_empty());
+        assert!(state.canvas.pending_tips().is_empty() && state.canvas.pending_actions().is_empty());
 
-        pass.ancestor_cell(cell.at(), 1, &data).unwrap();
-        assert_eq!(pass.bindings.len(), 2);
-        pass.bindings.clear();
-        pass.tips.clear();
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_cell(1, &data).unwrap();
+        assert_eq!(state.canvas.pending_actions().len(), 2);
         let candidate = &mut data.candidates[0];
         candidate.tip = Tip::from(GameText::from_bytes(b"cost").unwrap());
-        pass.ancestor_candidate(cell.at(), candidate).unwrap();
-        assert!(pass.bindings.is_empty());
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_candidate(candidate).unwrap();
+        assert!(state.canvas.pending_actions().is_empty());
         assert_eq!(m.u8(add.at() + 8).unwrap(), 0);
         let id = DisplayedObjectId::from_addr(add.at());
-        assert_eq!(pass.tips[&id].main, candidate.tip.main);
+        assert_eq!(state.canvas.pending_tips()[&id].main, candidate.tip.main);
         candidate.pick.command = Some(Command::Written(GameText::from_bytes(b"order").unwrap()));
-        pass.ancestor_candidate(cell.at(), candidate).unwrap();
+        state.canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap().ancestor_candidate(candidate).unwrap();
         assert_eq!(m.u8(add.at() + 8).unwrap(), 1);
-        assert!(matches!(pass.bindings.get(&id), Some(Action::PickAncestor(choice)) if **choice == candidate.pick));
+        assert!(matches!(state.canvas.pending_actions().get(&id), Some(Action::PickAncestor(choice)) if **choice == candidate.pick));
     }
 }

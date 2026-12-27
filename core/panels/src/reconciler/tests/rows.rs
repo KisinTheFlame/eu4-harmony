@@ -167,6 +167,15 @@ fn row_identity_reuses_or_retires_children_before_any_enclosing_entry() {
             window
         };
         let mut window = draw(&mut host, 1, b"first", 0);
+        if class == classes::OVERLAPPING_BOX {
+            let mut scope = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+            scope
+                .group(c"box_1", [RowSpec::new(1, b"first")], |row, _| {
+                    assert_eq!(row.window().addr(), window);
+                    Ok(())
+                })
+                .unwrap();
+        }
         assert_ne!(window, 0);
         CLEARED.take();
         assert_eq!(draw(&mut host, 1, b"first", 0), window);
@@ -238,6 +247,96 @@ fn fixed_rows_keep_windows_and_scroll_on_reorder_and_replace_only_changed_slots(
     assert_ne!(changed[1], initial[0]);
     assert_eq!(CLEARED.take(), [initial[0]]);
     assert_eq!(m.u32(bar.at() + lists::SLIDER + lists::VALUE), Ok(0.75f32.to_bits()));
+    host.retire(m, true);
+    CLEARED.take();
+    ENTRIES.take();
+}
+
+#[test]
+fn standard_list_initializes_artwork_once_and_moves_only_on_transitions() {
+    extern "C" fn placed(element: usize, out: &mut usize) {
+        *out = read(element - GuiListBox::ELEMENT + 0x300);
+    }
+    extern "C" fn place(list: usize, pos: usize) {
+        write(list + 0x300, pos);
+        write(list + 0x308, read(list + 0x308) + 1);
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let methods = methods(&image);
+    let list = Object::new(0x400)
+        .u64(0, m.at(classes::LIST_BOX) as u64)
+        .u64(GuiListBox::ELEMENT, m.at(GuiListBox::ELEMENT_CLASS) as u64)
+        .i32(0x300, -4)
+        .i32(0x304, 51);
+    let root = Object::new(32).u64(0, methods.at() as u64).u64(8, list.at() as u64);
+    let mut host = host(&image, &root);
+    image
+        .u64(globals::MANAGER, methods.at() as u64)
+        .u64(GuiListBox::ELEMENT_CLASS + GuiElement::PLACED, placed as *const () as u64)
+        .u64(classes::LIST_BOX + GuiListBox::SET_POSITION, place as *const () as u64);
+    let w = WidgetPass::new(m, &|| true);
+    let created = std::cell::Cell::new(0);
+    let initializations = std::cell::Cell::new(0);
+    for (keys, offset, moves, expected) in [([1, 2], 0, 0, 2), ([2, 1], -32, 1, 2), ([2, 3], -32, 1, 3), ([2, 3], 0, 2, 3)] {
+        let mut view = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        view.list_tip(b"items", TipSpec::Empty, |_, _| {
+            initializations.set(initializations.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        view.initialized_list(
+            ListSpec::list(b"items").offset_y(offset),
+            keys.map(|key| RowSpec::new(key, b"item")),
+            |_, i, window| {
+                created.set(created.get() + 1);
+                write(window.addr() + 0x280, keys[i]);
+                Ok(())
+            },
+            |row, i| {
+                assert_eq!(read(row.window().addr() + 0x280), keys[i]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(created.get(), expected);
+        assert_eq!(initializations.get(), 1);
+        assert_eq!(m.i32(list.at() + 0x300), Ok(-4));
+        assert_eq!(m.i32(list.at() + 0x304), Ok(51 + offset));
+        assert_eq!(read(list.at() + 0x308), moves);
+    }
+    host.discard();
+    CLEARED.take();
+    host.begin_pass(&w, IdlerId::from_addr(1)).unwrap().retire_list(b"items").unwrap();
+    assert_eq!(CLEARED.take(), [list.at()]);
+    host.retire(m, true);
+    assert!(CLEARED.take().is_empty());
+    ENTRIES.take();
+}
+
+#[test]
+fn a_batched_grid_formats_its_last_cell_and_rebuilds_for_new_dimensions() {
+    extern "C" fn insert(at: usize, entry: usize, layout: usize) -> usize {
+        write(at + 0x280, read(at + 0x280) * 10 + 1 + layout);
+        add_grid(at, entry, layout)
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let methods = methods(&image);
+    let grid = Object::new(0x400).u64(0, m.at(classes::GRID_BOX) as u64);
+    write(grid.at() + grid::ENTRIES, grid.at() + 0x300);
+    write(grid.at() + grid::END, grid.at() + 0x300);
+    let root = Object::new(32).u64(0, methods.at() as u64).u64(8, grid.at() as u64);
+    let mut host = host(&image, &root);
+    image.u64(globals::MANAGER, methods.at() as u64).function(grid::ADD.rva(), insert as *const ());
+    let w = WidgetPass::new(m, &|| true);
+    for (columns, log) in [(1, 112), (1, 112), (3, 112112)] {
+        let mut view = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        view.rows(ListSpec::batched_grid(b"grid"), (0..3).map(|i| RowSpec::new(i, b"cell").slot(columns)), |_, _| Ok(())).unwrap();
+        assert_eq!(read(grid.at() + 0x280), log);
+    }
     host.retire(m, true);
     CLEARED.take();
     ENTRIES.take();

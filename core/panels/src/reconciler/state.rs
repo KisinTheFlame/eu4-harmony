@@ -13,12 +13,17 @@ impl<Col: Copy + Eq> TableSort<Col> {
         self.descending = if self.by == col { !self.descending } else { default_descending(col) };
         self.by = col;
     }
+    pub fn compare<T>(&self, a: &T, b: &T, cmp_col: impl FnOnce(Col, &T, &T) -> Ordering) -> Ordering {
+        let order = cmp_col(self.by, a, b);
+        if self.descending {
+            order.reverse()
+        } else {
+            order
+        }
+    }
     pub fn sorted<'a, T>(&self, items: &'a [T], cmp_col: impl Fn(Col, &T, &T) -> Ordering, tie_break: impl Fn(&T, &T) -> Ordering) -> Vec<&'a T> {
         let mut rows: Vec<_> = items.iter().collect();
-        rows.sort_by(|a, b| {
-            let order = cmp_col(self.by, a, b);
-            if self.descending { order.reverse() } else { order }.then_with(|| tie_break(a, b))
-        });
+        rows.sort_by(|&a, &b| self.compare(a, b, &cmp_col).then_with(|| tie_break(a, b)));
         rows
     }
 }

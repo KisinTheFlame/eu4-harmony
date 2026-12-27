@@ -313,3 +313,96 @@ fn publish_and_revoke_receivers_and_hover_together_then_close_popups() {
     assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
     assert!(host.owner().is_none());
 }
+
+#[test]
+fn clickable_icons_keep_the_tip_and_retire_the_previous_target() {
+    use crate::widgets::IconClicks;
+    use eu4_harmony_core_native::objects::GuiSignal;
+    extern "system" fn clicked(_: usize, _: usize) {}
+    extern "C" fn subscribe(signal: usize, _: usize) {
+        unsafe {
+            *((signal - GuiButton::SIGNAL + 20) as *mut u8) += 1;
+        }
+    }
+    extern "C" fn allow(icon: usize, enabled: usize) {
+        unsafe {
+            *((icon + 16) as *mut u8) = enabled as u8;
+        }
+    }
+    static CLICKS: IconClicks = IconClicks::new(clicked);
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = controls(&image);
+    let icon = Object::new(0x400).u64(0, m.at(classes::ICON) as u64).u64(GuiButton::SIGNAL, m.at(classes::ICON_SIGNAL) as u64);
+    root.set(8, &icon.at().to_ne_bytes());
+    image
+        .u64(classes::ICON_SIGNAL + GuiSignal::SUBSCRIBE, subscribe as *const () as u64)
+        .u64(classes::ICON + GuiButton::SET_LEFT_CLICK, allow as *const () as u64);
+    let mut host = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let id = DisplayedObjectId::from_addr(icon.at());
+    let tip = GameText::from_bytes(b"details").unwrap();
+    for (role, intent, subscribed, enablement) in
+        [(IconRole::Link, Some(4), 1, 0), (IconRole::Link, None, 1, 0), (IconRole::Button, None, 2, 1), (IconRole::Button, Some(6), 3, 2)]
+    {
+        let mut view = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        view.clickable_icon(IconNode::new(c"icon", &tip).frame(Some(7)), &CLICKS, intent, role, |_, icon| {
+            assert_eq!(m.i32(icon.0 + 12), Ok(7));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(host.targets.wanted.get(&id).copied(), intent);
+        assert_eq!(host.targets.tips[&id].main, tip);
+        assert_eq!(m.u8(icon.at() + 16), Ok(u8::from(intent.is_some())));
+        assert_eq!(m.u8(icon.at() + 20), Ok(subscribed));
+        assert_eq!(m.u8(icon.at() + 11), Ok(enablement));
+    }
+}
+
+#[test]
+fn a_covered_receiver_keeps_its_intent_without_forcing_enablement() {
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = controls(&image);
+    let b = Object::new(0x400).u64(0, m.at(classes::BUTTON) as u64);
+    root.set(8, &b.at().to_ne_bytes());
+    let mut host = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let mut view = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+    let mut node = ButtonNode::new(c"button", Click::Bound(8), TipSpec::Empty).show(Visibility::Scripted(false));
+    node.keep_receiver = true;
+    view.button(node).unwrap();
+    assert_eq!(m.u8(b.at() + 9), Ok(1));
+    assert_eq!(m.u8(b.at() + 11), Ok(0));
+    assert_eq!(host.targets.wanted[&DisplayedObjectId::from_addr(b.at())], 8);
+}
+
+#[test]
+fn caption_replacement_passes_the_existing_button_font() {
+    extern "C" fn font(_: usize) -> usize {
+        73
+    }
+    extern "C" fn caption(at: usize, text: *const u8, font: usize) {
+        // The short test string is stored inline.
+        unsafe {
+            *((at + 16) as *mut usize) = font;
+            *((at + 24) as *mut u8) = *text;
+        }
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = controls(&image);
+    let button = Object::new(0x400).u64(0, m.at(classes::BUTTON) as u64);
+    root.set(8, &button.at().to_ne_bytes());
+    image.u64(classes::BUTTON + 0x298, font as *const () as u64).u64(classes::BUTTON + 0x290, caption as *const () as u64);
+    let mut host = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let text = GameText::from_bytes(b"Unit").unwrap();
+    let mut view = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+    view.button(ButtonNode::local(c"unit", 1u8, TipSpec::Empty).caption(&text)).unwrap();
+    assert_eq!(m.u64(button.at() + 16), Ok(73));
+    assert_eq!(m.u8(button.at() + 24), Ok(b'U'));
+}

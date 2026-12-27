@@ -79,9 +79,9 @@ impl Resolve {
 fn close_dialog(_: &Memory, _: usize) {
     VISITED.with_borrow_mut(|pages| {
         if let Some(state) = pages.get_mut(&10) {
-            if matches!(state.selection.popup, Some(Local::Rebel(_))) {
+            if matches!(state.selection.popup.current(), Some(Local::Rebel(_))) {
                 state.selection.apply(Local::Back);
-                state.bindings.clear();
+                state.canvas.clear_bindings();
                 panels::pass::invalidate_projection();
                 crate::host().bump_gui_reuse_epoch();
             }
@@ -123,111 +123,128 @@ fn fit_demand(w: &WidgetPass, row: usize, label: panels::widgets::Label, line: &
     Ok(true)
 }
 
-impl Pass<'_> {
-    pub(super) fn rebel_shield(&mut self, root: usize, d: &Details) -> Result<()> {
-        let Some(shield) = self.widgets.button(root, c"revolter_shield")? else { return Ok(()) };
-        self.tips.tip(shield.0, &d.shield);
+fn diplomacy(tag: Tag) -> Click<Action> {
+    if tag.normal() {
+        Click::Action { enabled: true, intent: Action::Diplomacy(tag) }
+    } else {
+        Click::Decorative { enabled: true }
+    }
+}
+impl View<'_, '_> {
+    fn rebel_shield(&mut self, d: &Details) -> Result<()> {
         if let Some(target) = d.target {
-            self.diplomacy_shield(shield, target)?;
-        } else if self.idler != 0 {
-            let w = &self.widgets;
+            return self.country_button(ButtonNode::new(c"revolter_shield", diplomacy(target), &d.shield), Some(target));
+        }
+        let idler = self.idler().addr();
+        self.paint_button(ButtonNode::new(c"revolter_shield", Click::Inactive, &d.shield), |w, shield| {
+            if idler == 0 {
+                return Ok(());
+            }
             w.set(shield.0, GuiElement::INDEX, &[shield.0, 0])?;
-            let helper = w.m.ptr(self.idler + scripted::IDLER_SHIELD_HELPER)?;
+            let helper = w.m.ptr(idler + scripted::IDLER_SHIELD_HELPER)?;
             // The negative index is translated using the published flag count.
             // With all three flags clear, the helper removes its country receivers.
             if helper != 0 {
-                panels::with_shield_flags(w.m, self.idler, || REBEL_FLAG.call(w.m, [helper, shield.0, d.image as u32 as usize, 0, 0, 0])).transpose()?;
+                panels::with_shield_flags(w.m, idler, || REBEL_FLAG.call(w.m, [helper, shield.0, d.image as u32 as usize, 0, 0, 0])).transpose()?;
                 w.check()?;
             }
-        }
-        Ok(())
-    }
 
-    pub(super) fn rebel_dialog(&mut self, root: usize, rebels: &[Faction]) -> Result<()> {
-        let selected = rebels.iter().find(|r| r.details.owner == self.viewer && self.state.selection.popup == Some(Local::Rebel(r.id)));
-        let dialog = self.window(root, b"cv_governmentrebels_handlerebels", selected.is_some())?;
-        let Some(rebel) = selected.filter(|_| dialog != 0) else {
-            if matches!(self.state.selection.popup, Some(Local::Rebel(_))) {
-                self.state.selection.apply(Local::Back);
+            Ok(())
+        })
+        .map(drop)
+    }
+    pub(super) fn rebels(&mut self, rebels: &[Faction], viewer: Tag, selection: &mut Selection) -> Result<()> {
+        self.list(b"revolters_listbox", b"countrystabilityview_nonactiverevolterlistitem", rebels.iter().map(|r| r.id as usize), |row, i| {
+            let item = &rebels[i];
+            let d = &item.details;
+            for (name, text, tip) in [
+                (c"name", &item.name, &d.name),
+                (c"uprising_progress", &item.progress, &d.uprising),
+                (c"provinces", &d.count, &d.provinces),
+                (c"progress_target_name", &d.goal, &d.demands),
+                (c"army_num", &d.army, &d.size),
+            ] {
+                row.label_tip(name, text, tip)?;
+            }
+            row.text_tip(c"handlethem_txt", &d.handle)?;
+            row.icon_tip(c"icon_provs", &d.provinces)?;
+            row.icon_tip(c"army_type", &d.size)?;
+            row.icon_tip(c"uprising_progress_icon", &d.uprising)?;
+            row.rebel_shield(d)?;
+            let subject = d.owner != viewer;
+            let action = if subject { Click::Inactive } else { Click::Action { enabled: true, intent: Local::Rebel(item.id).into() } };
+            let mut handle = ButtonNode::new(c"handlethem", action, &d.handle).show(Scripted(!subject));
+            handle.keep_receiver = true;
+            row.button(handle)?;
+            row.image(IconNode::new(c"subject_revolter_icon", &d.subject).show(Scripted(subject)))?;
+            let mut shield =
+                ButtonNode::new(c"subject_revolter_shield", if subject { diplomacy(d.owner) } else { Click::Inactive }, &d.subject).show(Scripted(subject));
+            shield.keep_receiver = true;
+            row.country_button(shield, subject.then_some(d.owner))
+        })?;
+        let selected = rebels.iter().find(|r| r.details.owner == viewer && selection.popup.is_open(Local::Rebel(r.id)));
+        let dialog = self.subwindow(b"cv_governmentrebels_handlerebels", Some(selected.is_some()))?;
+        let Some((mut dialog, rebel)) = dialog.zip(selected) else {
+            if matches!(selection.popup.current(), Some(Local::Rebel(_))) {
+                selection.popup.close();
             }
             return Ok(());
         };
         let d = &rebel.details;
-        self.local(dialog, c"back_button", Local::Back)?;
-        self.rebel_shield(dialog, d)?;
-        self.label(dialog, c"rebels_header", &rebel.name)?;
-        self.label(dialog, c"rebels_info", &d.goal)?;
-        self.label(dialog, c"uprising_progress", &rebel.progress)?;
-        self.label_tip(dialog, c"uprising_progress", &d.uprising)?;
-        self.icon_tip(dialog, c"uprising_progress_icon", &d.uprising)?;
-        self.label(dialog, c"rebelsize_desc", &d.army_description)?;
-        self.label(dialog, c"onsiegewon_desc", &d.siege)?;
-        self.label_tip(dialog, c"onsiegewon_desc", &d.siege_tip)?;
-        if let Some(icon) = self.widgets.icon(dialog, c"onsiegewon_icon")? {
-            panels::development::icons::tint(&self.widgets, icon.0, d.siege_frame == 0)?;
-            self.tips.tip(icon.0, &d.siege_tip);
-        }
-        self.icon_tip(dialog, c"enforcedemands_icon", &d.enforce_tip)?;
-        self.rebel_demands(dialog, &d.demand_lines, &d.enforce_tip)?;
-        self.rebel_actions(dialog, &rebel.actions)
-    }
-
-    fn rebel_demands(&mut self, dialog: usize, lines: &[GameText], tip: &Tip) -> Result<()> {
-        let w = &self.widgets;
-        let addr = w.listbox(dialog, b"demands_listbox")?;
-        let Some(list) = GuiListBox::from_addr(addr) else { return Ok(()) };
-        self.tips.tip(addr + GuiListBox::ELEMENT, tip);
-        let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
-        // The initializer resets the scrollbar. Keep the player's scroll
-        // position while the same list is being updated.
-        if !self.state.lists.contains_key(&addr) && w.m.ptr(addr)? == w.m.at(classes::LIST_BOX) {
-            w.check()?;
-            VARIABLE_ROWS.call(w.m, [addr])?;
-            w.check()?;
-        }
-        let view = self.state.lists.entry(addr).or_insert_with(|| ManagedList::new(list));
-        let keys: Vec<_> = (0..lines.len() as u64).collect();
-        let mut resized = false;
-        for (row, line) in view.update(w, manager, b"demand_entry", &keys)?.iter().zip(lines) {
-            if let Some(label) = w.label(row.root.addr(), c"demand_text")? {
-                resized |= fit_demand(w, row.root.addr(), label, line)?;
-            }
-        }
-        if resized {
-            w.check()?;
-            RECALCULATE.call(w.m, [addr])?;
-            w.check()?;
-        }
-        Ok(())
-    }
-
-    fn rebel_actions(&mut self, dialog: usize, actions: &[RebelAction]) -> Result<()> {
-        let w = &self.widgets;
-        let addr = w.listbox(dialog, b"handle_listbox")?;
-        let Some(list) = GuiListBox::from_addr(addr) else { return Ok(()) };
-        let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
-        let view = self.state.lists.entry(addr).or_insert_with(|| ManagedList::new(list));
-        let keys: Vec<_> = actions.iter().map(|a| action_key(a.kind, a.province)).collect();
-        let roots: Vec<_> =
-            view.update_with_template(w, manager, &keys, |i| template(actions[i].kind), |_, _| Ok(()))?.iter().map(|row| row.root.addr()).collect();
-        for (row, item) in roots.into_iter().zip(actions) {
+        dialog.local(c"back_button", Local::Back, TipSpec::Empty)?;
+        dialog.rebel_shield(d)?;
+        dialog.label(c"rebels_header", &rebel.name)?;
+        dialog.label(c"rebels_info", &d.goal)?;
+        dialog.label_tip(c"uprising_progress", &rebel.progress, &d.uprising)?;
+        dialog.icon_tip(c"uprising_progress_icon", &d.uprising)?;
+        dialog.label(c"rebelsize_desc", &d.army_description)?;
+        dialog.label_tip(c"onsiegewon_desc", &d.siege, &d.siege_tip)?;
+        dialog.paint(IconNode::new(c"onsiegewon_icon", &d.siege_tip), |w, icon| panels::development::icons::tint(w, icon.0, d.siege_frame == 0))?;
+        dialog.icon_tip(c"enforcedemands_icon", &d.enforce_tip)?;
+        dialog.rebel_demands(&d.demand_lines, &d.enforce_tip)?;
+        let actions = &rebel.actions;
+        let rows = actions.iter().map(|a| RowSpec::new(action_key(a.kind, a.province) as usize, template(a.kind)));
+        dialog.rows(ListSpec::list(b"handle_listbox"), rows, |row, i| {
+            let item = &actions[i];
             // The four fixed buttons use their localized .gui captions.
             if item.province.is_some() {
-                self.label(row, c"accept_text", &item.label)?;
+                row.label(c"accept_text", &item.label)?;
             }
-            if let Some(button) = self.widgets.button(row, c"accept")? {
-                self.tips.tip(button.0, &item.choice);
-                let action = intent(item);
-                self.widgets.enabled(button, action.is_some())?;
-                if let Some(action) = action {
-                    self.bind(button, action);
-                }
+            row.button(ButtonNode::new(c"accept", click(intent(item)), &item.choice)).map(drop)
+        })
+    }
+    fn rebel_demands(&mut self, lines: &[GameText], tip: &Tip) -> Result<()> {
+        let name = b"demands_listbox";
+        // The initializer resets the scrollbar. Run it only for a new list.
+        let Some(list) = self.list_tip(name, tip.into(), |w, list| {
+            if w.m.ptr(list.addr())? == w.m.at(classes::LIST_BOX) {
+                w.check()?;
+                VARIABLE_ROWS.call(w.m, [list.addr()])?;
+                w.check()?;
             }
+            Ok(())
+        })?
+        else {
+            return Ok(());
+        };
+        let mut resized = false;
+        self.list(name, b"demand_entry", 0..lines.len(), |row, i| {
+            let w = row.widgets();
+            let root = row.window().addr();
+            if let Some(label) = w.label(root, c"demand_text")? {
+                resized |= fit_demand(w, root, label, &lines[i])?;
+            }
+            Ok(())
+        })?;
+        if resized {
+            let w = self.widgets();
+            w.check()?;
+            RECALCULATE.call(w.m, [list.addr()])?;
+            w.check()?;
         }
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

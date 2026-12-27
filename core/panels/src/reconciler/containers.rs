@@ -58,23 +58,35 @@ enum Kind {
     Smooth,
     Grid,
     Overlap,
+    NamedOverlap,
 }
 
 pub struct ListSpec<'a> {
     name: &'a [u8],
     kind: Kind,
     visible: Option<bool>,
+    offset_y: i32,
+    batch: bool,
     center: Option<&'a [u8]>,
 }
 impl<'a> ListSpec<'a> {
     pub fn list(name: &'a [u8]) -> Self {
-        Self { name, kind: Kind::Standard, visible: None, center: None }
+        Self { name, kind: Kind::Standard, visible: None, center: None, offset_y: 0, batch: false }
     }
     pub fn smooth(name: &'a [u8]) -> Self {
         Self { kind: Kind::Smooth, ..Self::list(name) }
     }
     pub fn grid(name: &'a [u8]) -> Self {
         Self { kind: Kind::Grid, ..Self::list(name) }
+    }
+    /// Apply a displacement once per transition, relative to the live layout.
+    pub fn offset_y(mut self, dy: i32) -> Self {
+        self.offset_y = dy;
+        self
+    }
+    /// Lay out a fixed grid only after inserting its last entry.
+    pub fn batched_grid(name: &'a [u8]) -> Self {
+        Self { batch: true, ..Self::grid(name) }
     }
     pub fn visible(mut self, show: bool) -> Self {
         self.visible = Some(show);
@@ -162,6 +174,7 @@ struct Container {
     rows: Vec<Row>,
     next: usize,
     initialized: bool,
+    offset_y: i32,
 }
 impl Container {
     fn new(at: usize, kind: Kind) -> Self {
@@ -169,9 +182,9 @@ impl Container {
             Kind::Standard => Native::List(ManagedList::new(GuiListBox::from_addr(at).unwrap())),
             Kind::Smooth => Native::Smooth(ManagedSmoothList::new(at)),
             Kind::Grid => Native::Grid,
-            Kind::Overlap => Native::Overlap,
+            Kind::Overlap | Kind::NamedOverlap => Native::Overlap,
         };
-        Self { native, rows: Vec::new(), next: 0, initialized: false }
+        Self { native, rows: Vec::new(), next: 0, initialized: false, offset_y: 0 }
     }
     fn retire_rows(&mut self, m: &Memory) {
         for r in self.rows.drain(..) {
@@ -206,9 +219,29 @@ impl Container {
         }
     }
 
-    fn update(&mut self, w: &WidgetPass, manager: GuiManager, at: usize, specs: &[RowSpec]) -> Result<()> {
+    fn update(
+        &mut self,
+        w: &WidgetPass,
+        manager: GuiManager,
+        at: usize,
+        spec: &ListSpec,
+        specs: &[RowSpec],
+        initialize: &dyn Fn(usize, usize) -> Result<()>,
+    ) -> Result<()> {
         w.check()?;
         let m = w.m;
+        if self.offset_y != spec.offset_y {
+            if !matches!(self.native, Native::List(_)) {
+                return Err("unexpected list displacement".into());
+            }
+            let element = at + GuiListBox::ELEMENT;
+            let mut position = [0i32; 2];
+            w.call(element, GuiElement::PLACED, &[element, position.as_mut_ptr() as usize])?;
+            let [x, y] = position;
+            let pos = GuiPos::new(x, y.saturating_add(spec.offset_y.saturating_sub(self.offset_y)));
+            w.set(at, GuiListBox::SET_POSITION, &[at, nodes::packed(pos)])?;
+            self.offset_y = spec.offset_y;
+        }
         let attached = self.initialized && self.valid(w, at)?;
         if attached && self.rows.len() == specs.len() && self.rows.iter().zip(specs).all(|(r, s)| r.matches(s)) {
             return Ok(());
@@ -259,7 +292,7 @@ impl Container {
         match &mut self.native {
             Native::List(list) => {
                 let keys: Vec<_> = rows.iter().map(|r| r.token).collect();
-                let entries = list.update_with_template(w, manager, &keys, |i| specs[i].template, |_, _| Ok(()))?;
+                let entries = list.update_with_template(w, manager, &keys, |i| specs[i].template, initialize)?;
                 for (row, entry) in rows.iter_mut().zip(entries) {
                     row.root = entry.root.addr();
                 }
@@ -276,11 +309,15 @@ impl Container {
                 grid::CLEAR.call(m, [at])?;
                 w.check()?;
                 for (i, row) in rows.iter_mut().enumerate() {
-                    let Some(root) = add_grid(w, at, manager, &row.template)? else {
+                    let layout = !spec.batch || i + 1 == specs.len();
+                    let Some(root) = insert_grid_entry(w, manager, &row.template, |entry| grid::ADD.call(m, [at, entry, usize::from(layout)]))? else {
+                        if spec.batch {
+                            return Err("cannot insert grid entry".into());
+                        }
                         rows.truncate(i);
                         break;
                     };
-                    row.root = root;
+                    row.root = root.addr();
                 }
             }
             Native::Overlap => {
@@ -315,25 +352,31 @@ fn grid_roots(m: &Memory, at: usize) -> Result<Vec<usize>> {
         .collect()
 }
 
-fn add_grid(w: &WidgetPass, at: usize, manager: GuiManager, template: &[u8]) -> Result<Option<usize>> {
+/// An entry belongs to the caller until the native grid accepts it.
+/// Both sequential and explicitly positioned grids use this lifetime.
+fn insert_grid_entry(w: &WidgetPass, manager: GuiManager, template: &[u8], insert: impl FnOnce(usize) -> Result<usize>) -> Result<Option<GuiWindow>> {
     let m = w.m;
     game_string::with_string(m, template, |name| {
-        let row = game_heap::new(m, grid::SIZE)?;
-        if let Err(e) = grid::CREATE.call(m, [row, manager.addr(), name]) {
-            game_heap::delete(m, row, grid::SIZE)?;
-            return Err(e);
+        w.check()?;
+        let entry = game_heap::new(m, grid::SIZE)?;
+        if entry == 0 {
+            return Err("cannot allocate grid entry".into());
         }
-        let root = m.ptr(row + grid::ROOT)?;
-        if root == 0 || w.check().is_err() {
-            m.call(m.vslot(row, 0)?, &[row, 1])?;
-            return Err("grid row has no live window".into());
+        if let Err(error) = grid::CREATE.call(m, [entry, manager.addr(), name]) {
+            game_heap::delete(m, entry, grid::SIZE)?;
+            return Err(error);
         }
-        if grid::ADD.call(m, [at, row, 1])? as u8 == 0 {
-            m.call(m.vslot(row, 0)?, &[row, 1])?;
-            return Ok(None);
+        let attach = || {
+            let root = GuiWindow::from_addr(m.ptr(entry + grid::ROOT)?).ok_or("grid row has no live window")?;
+            w.check()?;
+            Ok(((insert(entry)? as u8) != 0).then_some(root))
+        };
+        let result = attach();
+        if !matches!(result, Ok(Some(_))) {
+            m.call(m.vslot(entry, 0)?, &[entry, 1])?;
         }
         w.check()?;
-        Ok(Some(root))
+        result
     })
 }
 
@@ -382,18 +425,90 @@ impl<I> Scope<'_, '_, I> {
             Kind::Standard => self.w.listbox(self.root, spec.name)?,
             Kind::Smooth => lists::smooth(self.w, self.root, spec.name)?,
             Kind::Grid => self.w.grid(self.root, spec.name)?,
-            Kind::Overlap => unreachable!(),
+            Kind::Overlap | Kind::NamedOverlap => unreachable!(),
         };
         if spec.center.is_some() && spec.kind != Kind::Smooth || spec.visible.is_some() && spec.kind == Kind::Grid {
             return Err("unsupported list layout".into());
         }
-        self.populate(at, spec, &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), render)
+        self.populate(at, spec, &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), &|_, _| Ok(()), render)
+    }
+    /// The page owns and sizes the surrounding row. It supplies the
+    /// insertion operation for its coordinate system and retains the windows.
+    pub(crate) fn grid_entry(&self, template: &[u8], insert: impl FnOnce(usize) -> Result<usize>) -> Result<GuiWindow> {
+        insert_grid_entry(self.w, self.manager, template, insert)?.ok_or_else(|| "cannot insert grid entry".into())
     }
     pub(crate) fn page_grid(&mut self, at: usize, template: &[u8], count: usize, render: impl FnMut(&mut Scope<I>, usize) -> Result<()>) -> Result<()> {
         let rows: Vec<_> = (0..count).map(|i| RowSpec::new(i, template)).collect();
-        self.populate(at, ListSpec::grid(b""), &rows, render)
+        self.populate(at, ListSpec::grid(b""), &rows, &|_, _| Ok(()), render)
     }
-    fn populate(&mut self, at: usize, spec: ListSpec, rows: &[RowSpec], mut render: impl FnMut(&mut Scope<I>, usize) -> Result<()>) -> Result<()> {
+    /// Initialize new artwork before LIST_ADD. Reordering a surviving row
+    /// only runs render, preserving its native images.
+    pub(crate) fn initialized_list<'t>(
+        &mut self,
+        spec: ListSpec,
+        rows: impl IntoIterator<Item = RowSpec<'t>>,
+        initialize: impl Fn(&WidgetPass, usize, GuiWindow) -> Result<()>,
+        render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
+    ) -> Result<()> {
+        if spec.kind != Kind::Standard {
+            return Err("expected a standard list".into());
+        }
+        let w = self.w;
+        let at = w.listbox(self.root, spec.name)?;
+        self.populate(at, spec, &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), &|i, root| initialize(w, i, GuiWindow::from_addr(root).unwrap()), render)
+    }
+    pub(crate) fn list_tip(&mut self, name: &[u8], tip: TipSpec, initialize: impl FnOnce(&WidgetPass, GuiListBox) -> Result<()>) -> Result<Option<GuiListBox>> {
+        let at = self.w.listbox(self.root, name)?;
+        let Some(list) = GuiListBox::from_addr(at) else { return Ok(None) };
+        self.tip(at + GuiListBox::ELEMENT, tip);
+        if !self.tree.containers.contains_key(&at) {
+            initialize(self.w, list)?;
+        }
+        Ok(Some(list))
+    }
+    /// A replaced definition invalidates even equal bindings at reused addresses.
+    pub(crate) fn retire_list(&mut self, name: &[u8]) -> Result<()>
+    where
+        I: Clone + Eq,
+    {
+        let at = self.w.listbox(self.root, name)?;
+        self.buttons.clear();
+        if let Some(c) = self.tree.containers.get(&at) {
+            let mut c = c.borrow_mut();
+            let Container { native, rows, .. } = &mut *c;
+            let Native::List(list) = native else { return Err("expected a standard list".into()) };
+            list.check(self.w.m)?;
+            for row in rows.drain(..) {
+                row.tree.retire(self.w.m);
+            }
+            list.retire(self.w.m)?;
+        }
+        self.tree.containers.remove(&at);
+        Ok(())
+    }
+    pub fn group<'t>(
+        &mut self,
+        name: &CStr,
+        rows: impl IntoIterator<Item = RowSpec<'t>>,
+        render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
+    ) -> Result<()> {
+        let at = self.w.overlapping_box(self.root, name)?;
+        self.populate(
+            at,
+            ListSpec { kind: Kind::NamedOverlap, ..ListSpec::list(name.to_bytes()) },
+            &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(),
+            &|_, _| Ok(()),
+            render,
+        )
+    }
+    fn populate(
+        &mut self,
+        at: usize,
+        spec: ListSpec,
+        rows: &[RowSpec],
+        initialize: &dyn Fn(usize, usize) -> Result<()>,
+        mut render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
+    ) -> Result<()> {
         if at == 0 {
             return Ok(());
         }
@@ -408,7 +523,14 @@ impl<I> Scope<'_, '_, I> {
             cell
         });
         let mut c = cell.borrow_mut();
-        c.update(self.w, self.manager, at, rows)?;
+        c.update(self.w, self.manager, at, &spec, rows, initialize)?;
+        if spec.kind == Kind::NamedOverlap {
+            if self.w.m.u8(at + GuiElement::VISIBLE)? != 0 {
+                self.w.visible(at, true)?;
+            } else {
+                self.w.set(at, overlapping::FORMAT, &[at])?;
+            }
+        }
         if let Some(anchor) = spec.center.filter(|_| !c.rows.is_empty()) {
             center_mechanics(self.w, at, anchor)?;
         }
@@ -419,7 +541,7 @@ impl<I> Scope<'_, '_, I> {
             }
         }
         for (i, row) in c.rows.iter_mut().enumerate() {
-            render(&mut Scope { root: row.root, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
+            render(&mut Scope { root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
         }
         Ok(())
     }
@@ -434,7 +556,7 @@ impl<I> Scope<'_, '_, I> {
         let w = self.w;
         chunked(w, self.root, prefix, per_box, items, |at, group| {
             let rows: Vec<_> = group.iter().enumerate().map(|(i, t)| spec(i, t)).collect();
-            self.populate(at, ListSpec { kind: Kind::Overlap, ..ListSpec::list(b"") }, &rows, |row, i| render(row, &group[i]))
+            self.populate(at, ListSpec { kind: Kind::Overlap, ..ListSpec::list(b"") }, &rows, &|_, _| Ok(()), |row, i| render(row, &group[i]))
         })
     }
 }

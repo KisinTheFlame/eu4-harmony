@@ -114,8 +114,15 @@ impl<'a, T: Into<TipSpec<'a>>> From<Option<T>> for TipSpec<'a> {
 }
 
 pub enum Click<I> {
-    Action { enabled: bool, intent: I },
-    Decorative { enabled: bool },
+    Action {
+        enabled: bool,
+        intent: I,
+    },
+    Decorative {
+        enabled: bool,
+    },
+    /// Bind the sender without overriding native enablement.
+    Bound(I),
     Inactive,
 }
 pub trait PanelAction<I> {
@@ -143,6 +150,9 @@ pub struct ButtonNode<'a, I> {
     pub require_visible: bool,
     /// A sibling draws the face of this active control.
     pub covered: bool,
+    pub caption: Option<&'a GameText>,
+    /// Only the face follows visibility. A sibling can still use the receiver.
+    pub keep_receiver: bool,
 }
 
 impl<'a, I> ButtonNode<'a, I> {
@@ -159,6 +169,8 @@ impl<'a, I> ButtonNode<'a, I> {
             shield: None,
             require_visible: false,
             covered: false,
+            caption: None,
+            keep_receiver: false,
         }
     }
     pub fn local(name: &'a CStr, intent: impl Into<I>, tip: impl Into<TipSpec<'a>>) -> Self {
@@ -187,6 +199,10 @@ impl<'a, I> ButtonNode<'a, I> {
         self.frame = Some(value);
         self
     }
+    pub fn caption(mut self, text: &'a GameText) -> Self {
+        self.caption = Some(text);
+        self
+    }
     pub fn tip(mut self, tip: impl Into<TipSpec<'a>>) -> Self {
         self.tip = tip.into();
         self
@@ -208,6 +224,12 @@ impl<'a, I> CheckboxNode<'a, I> {
         node.lookup = Lookup::Checkable(checked);
         Self(node)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IconRole {
+    Link,
+    Button,
 }
 
 pub struct IconNode<'a> {
@@ -306,6 +328,9 @@ impl<I> Scope<'_, '_, I> {
     /// Returns whether the effective layout contains this control, even
     /// when its country flag is not yet available.
     pub fn button(&mut self, node: ButtonNode<I>) -> Result<bool> {
+        self.paint_button(node, |_, _| Ok(()))
+    }
+    pub(crate) fn paint_button(&mut self, node: ButtonNode<I>, custom: impl FnOnce(&WidgetPass, widgets::Button) -> Result<()>) -> Result<bool> {
         let w = self.w;
         let button = match node.lookup {
             Lookup::Button => w.button(self.root, node.name)?,
@@ -317,6 +342,10 @@ impl<I> Scope<'_, '_, I> {
         let Some(b) = button else { return Ok(false) };
         if let Some(key) = node.sprite {
             sprite(w, b.0, key)?;
+        }
+        if let Some(text) = node.caption {
+            let font = w.call(b.0, 0x298, &[b.0])?;
+            game_string::with_string(w.m, text.as_bytes(), |caption| w.set(b.0, 0x290, &[b.0, caption, font]))?;
         }
         if let Some((tag, detach)) = node.shield.filter(|_| !node.visibility.hidden()) {
             let shown = if matches!(node.visibility, Visibility::RowScripted(true)) {
@@ -331,7 +360,8 @@ impl<I> Scope<'_, '_, I> {
         } else {
             node.visibility.apply(self, b.0)?;
         }
-        if node.visibility.hidden() {
+        custom(w, b)?;
+        if node.visibility.hidden() && !node.keep_receiver {
             match node.hidden {
                 HiddenEnablement::Preserve => (),
                 HiddenEnablement::ForceDisabled => w.enabled(b, false)?,
@@ -348,6 +378,11 @@ impl<I> Scope<'_, '_, I> {
                     w.enabled(b, enabled)?;
                 }
                 Click::Decorative { enabled } => w.enabled(b, enabled)?,
+                Click::Bound(intent) => {
+                    if live {
+                        self.targets.wanted.insert(DisplayedObjectId::from_addr(b.0), intent);
+                    }
+                }
                 Click::Inactive => (),
             }
             if live {
@@ -433,6 +468,41 @@ impl<I> Scope<'_, '_, I> {
         }
         Ok(true)
     }
+    /// Some layouts use an icon as a button. Its native signal is separate
+    /// from the shortcut dispatcher. Button-like icons also track enablement.
+    pub(crate) fn clickable_icon(
+        &mut self,
+        node: IconNode,
+        clicks: &'static widgets::IconClicks,
+        intent: Option<I>,
+        role: IconRole,
+        paint: impl FnOnce(&WidgetPass, widgets::Icon) -> Result<()>,
+    ) -> Result<()> {
+        use eu4_harmony_core_native::objects::GuiButton;
+        let mut sender = None;
+        self.paint(node, |_, icon| {
+            sender = Some(icon);
+            Ok(())
+        })?;
+        if let Some(icon) = sender {
+            paint(self.w, icon)?;
+            let enabled = intent.is_some();
+            if role == IconRole::Button {
+                clicks.subscribe(self.w, icon)?;
+            }
+            self.w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(enabled)])?;
+            if role == IconRole::Button {
+                self.w.enabled(widgets::Button(icon.0), enabled)?;
+            }
+            if let Some(intent) = intent {
+                if role == IconRole::Link {
+                    clicks.subscribe(self.w, icon)?;
+                }
+                self.targets.wanted.insert(DisplayedObjectId::from_addr(icon.0), intent);
+            }
+        }
+        Ok(())
+    }
     pub fn endpoint<'t>(&mut self, name: &CStr, key: &[u8], tip: impl Into<TipSpec<'t>>) -> Result<Option<GuiPos>> {
         let w = self.w;
         let Some(icon) = w.icon(self.root, name)? else { return Ok(None) };
@@ -446,7 +516,7 @@ impl<I> Scope<'_, '_, I> {
         Ok(Some(GuiPos::from_raw(pos)))
     }
 }
-pub(super) fn packed(pos: GuiPos) -> usize {
+pub(crate) fn packed(pos: GuiPos) -> usize {
     let [x, y] = pos.xy();
     x as u32 as usize | ((y as u32 as usize) << 32)
 }
