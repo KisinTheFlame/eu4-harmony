@@ -7,8 +7,8 @@ pub(super) fn points() -> Vec<Point> {
     vec![Point::keep(0x133a5ed, "ff 90 a0 00 00 00", "Show the province history list after populating it").uses(&[SHOW_LIST])]
 }
 
-impl Pass<'_> {
-    pub(super) fn history(&mut self, host: &mut Host, root: usize) -> Result<()> {
+impl Pass<'_, '_> {
+    pub(super) fn history(&mut self, root: usize) -> Result<()> {
         let window = self.child(root, b"history_window")?;
         if window == 0 {
             return Ok(());
@@ -16,7 +16,7 @@ impl Pass<'_> {
         let open = self.page.query.history;
         self.w.window(window, open)?;
         if open {
-            self.windows.push(HostWindowId::from_addr(window));
+            self.outputs.windows.push(HostWindowId::from_addr(window));
             self.local(window, c"back_button", Local::History(false))?;
         }
         let at = self.w.listbox(window, b"history_list")?;
@@ -24,29 +24,28 @@ impl Pass<'_> {
         if self.w.m.ptr(at)? != self.w.m.at(classes::LIST_BOX) {
             return Ok(());
         }
+        let rows = &self.page.history;
+        let mut scope = self.at(window);
         if !open {
-            if let Some(mut rows) = host.lists.remove(&at) {
-                rows.retire(self.w.m)?;
-            }
-            return Ok(());
+            return scope.clear_list(ListSpec::list(b"history_list"));
         }
-        let Some(manager) = GuiManager::current(self.w.m)? else { return Ok(()) };
-        let initial = !host.lists.contains_key(&at);
-        let rows = host.lists.entry(at).or_insert_with(|| ManagedList::new(list));
-        let keys = (0..self.page.history.len() as u64).collect::<Vec<_>>();
-        let entries = rows.update(self.w, manager, b"province_history_entry", &keys)?;
-        for (entry, row) in entries.iter().zip(&self.page.history) {
-            let root = entry.root.addr();
-            self.label(root, c"year", row.year.as_bytes())?;
-            self.label(root, c"date", row.date.as_bytes())?;
-            self.label(root, c"description", row.description.as_bytes())?;
-        }
-        show_history(self.w, list, entries.len(), initial)
+        let mut initial = false;
+        scope.list_tip(b"history_list", TipSpec::Empty, |_, _| {
+            initial = true;
+            Ok(())
+        })?;
+        scope.list(b"history_list", b"province_history_entry", 0..rows.len(), |scope, i| {
+            let row = &rows[i];
+            scope.label(c"year", &row.year)?;
+            scope.label(c"date", &row.date)?;
+            scope.label(c"description", &row.description)
+        })?;
+        show_history(self.w, list, rows.len(), initial)
     }
 }
 
 fn show_history(pass: &WidgetPass, list: GuiListBox, rows: usize, initial: bool) -> Result<()> {
-    // ManagedList has established the range. The slider clamps to its
+    // The list has established the range. The slider clamps to its
     // maximum, then SHOW_LIST lays out the rows at the new position.
     // A fresh selection gets its own host. Later frames keep user scroll.
     if initial {

@@ -1,6 +1,6 @@
 use super::*;
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn economic_tips(&mut self, province: usize, goods: usize) -> Result<()> {
         // The headings are text boxes even where their values sit next to
         // sprites. Looking them up as icons can return a shared stand-in.
@@ -17,9 +17,7 @@ impl Pass<'_> {
             (goods, c"tradegoods_production", GoodsProduction),
         ] {
             if root != 0 {
-                if let Some(label) = self.w.label(root, name)? {
-                    self.button_tip(label.0, field);
-                }
+                self.label_explanation(root, name, field)?;
             }
         }
         for (root, name, field) in [
@@ -42,13 +40,9 @@ impl Pass<'_> {
                 self.button_tip(icon.0, field);
             }
         }
-        if let Some(button) = self.w.button(province, c"tradenode_button")? {
-            self.button_tip(button.0, NodeName);
-        }
+        self.button_explanation(province, c"tradenode_button", NodeName)?;
         if self.page.overview.trade_leader.is_some() {
-            if let Some(button) = self.w.button(province, c"trade_shield")? {
-                self.button_tip(button.0, TradeLeader);
-            }
+            self.button_explanation(province, c"trade_shield", TradeLeader)?;
         }
         Ok(())
     }

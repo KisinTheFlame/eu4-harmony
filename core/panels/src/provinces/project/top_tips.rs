@@ -1,5 +1,5 @@
 use super::*;
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn top_tips(&mut self, root: usize, state: usize) -> Result<()> {
         let data = &self.page.overview;
         let top = self.child(root, b"top_section_window")?;
@@ -16,17 +16,13 @@ impl Pass<'_> {
                     self.icon_tip(top, name, field)?;
                 }
             }
-            if let Some(button) = self.w.button(top, c"history")? {
-                self.button_tip(button.0, History);
-            }
+            self.button_explanation(top, c"history", History)?;
         }
         if state == 0 {
             if self.page.query.detail.has_institutions() {
                 let panel = self.child(root, b"institutions_window")?;
                 if panel != 0 {
-                    if let Some(label) = self.w.label(panel, c"growth_mod")? {
-                        self.button_tip(label.0, GrowthModifier);
-                    }
+                    self.label_explanation(panel, c"growth_mod", GrowthModifier)?;
                 }
             }
             return Ok(());
@@ -41,14 +37,10 @@ impl Pass<'_> {
         }
         if sh.show_edicts {
             self.icon_tip(state, c"edict_icon", Edict)?;
-            if let Some(label) = self.w.label(state, c"current_edict_effect")? {
-                self.button_tip(label.0, Edict);
-            }
+            self.label_explanation(state, c"current_edict_effect", Edict)?;
         }
         for (name, field) in [(c"income_label", StateIncome), (c"governing_capacity_label", StateCost)] {
-            if let Some(label) = self.w.label(state, name)? {
-                self.button_tip(label.0, field);
-            }
+            self.label_explanation(state, name, field)?;
         }
         for (name, field, visible) in [
             (c"view_edicts_button", ToggleEdicts, sh.show_edicts),
@@ -57,9 +49,7 @@ impl Pass<'_> {
             (c"concentrate_development", ConcentrateDevelopment, data.state_tools),
         ] {
             if visible {
-                if let Some(button) = self.w.button(state, name)? {
-                    self.button_tip(button.0, field);
-                }
+                self.button_explanation(state, name, field)?;
             }
         }
         for (index, name) in [
@@ -76,9 +66,7 @@ impl Pass<'_> {
         .into_iter()
         .enumerate()
         {
-            if let Some(button) = self.w.button(state, name)? {
-                self.button_tip(button.0, SortState(index as u8));
-            }
+            self.button_explanation(state, name, SortState(index as u8))?;
         }
         Ok(())
     }

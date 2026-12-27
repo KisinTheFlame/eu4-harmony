@@ -19,15 +19,14 @@ fn visibility(w: &WidgetPass, button: Button, show: bool) -> Result<()> {
     w.visible(button.0, show)
 }
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn settlement_growth(&mut self, root: usize) -> Result<()> {
         let action = self.page.choices.iter().map(|c| c.action).find(|a| matches!(a, Action::SettlementGrowth { .. }));
         let checked = matches!(action, Some(Action::SettlementGrowth { start: Some(_) }));
-        let Some(button) = self.w.checkable(root, c"settlement_growth_checkbox", checked)? else { return Ok(()) };
-        visibility(self.w, button, action.is_some())?;
-        if let Some(action) = action {
-            self.bind_choice(button, action, false)?;
-        }
+        let name = c"settlement_growth_checkbox";
+        let node = if let Some(action) = action { choice_node(self.page, name, action)? } else { ButtonNode::new(name, Click::Inactive, TipSpec::Empty) };
+        let checkbox = CheckboxNode::from_button(node, checked);
+        self.at(root).paint_button(checkbox.0, |w, b| visibility(w, b, action.is_some()))?;
         Ok(())
     }
 }

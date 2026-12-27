@@ -71,7 +71,7 @@ pub(in crate::provinces) struct TradeChart {
     selected: Option<usize>,
 }
 
-impl Host {
+impl Display {
     pub(in crate::provinces) fn clear_trade_chart(&mut self) {
         if let Some(chart) = self.trade_chart.take() {
             tooltips::retire_host(chart.window);
@@ -111,7 +111,7 @@ impl TradeChart {
     }
 }
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     fn populate(&self, root: usize, icon: &CStr, items: &[Sector]) -> Result<Option<ChartTarget>> {
         let Some(target) = self.w.icon(root, icon)? else { return Ok(None) };
         let m = self.w.m;
@@ -141,7 +141,7 @@ impl Pass<'_> {
         let Some(target) = self.populate(root, c"trade_pie", &flows(leaves, 100i32.wrapping_sub(leaves)))? else { return Ok(None) };
         let tips = [TradeLeaves, TradeStays]
             .map(|field| self.page.explanations.iter().find(|(f, _)| *f == field).map(|(_, tip)| HoverContent::new(tip.main.clone(), tip.delayed.clone())));
-        let mut chart = TradeChart { window: HostWindowId::from_addr(root), target, sequence: self.lease.sequence(), tips, selected: None };
+        let mut chart = TradeChart { window: HostWindowId::from_addr(root), target, sequence: self.sequence, tips, selected: None };
         if let Some(cursor) = crate::host().game_cursor(self.w.m) {
             chart.select(self.w.m, cursor);
         }

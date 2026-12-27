@@ -406,3 +406,22 @@ fn caption_replacement_passes_the_existing_button_font() {
     assert_eq!(m.u64(button.at() + 16), Ok(73));
     assert_eq!(m.u8(button.at() + 24), Ok(b'U'));
 }
+
+#[test]
+fn stacked_controls_publish_only_visible_live_tips() {
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = controls(&image);
+    let mut host = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let controls = [(1, 0), (0, 0), (1, 1)].map(|(visible, dead)| Object::new(0x200).u8(GuiElement::VISIBLE, visible).u8(GuiElement::DEAD, dead));
+    let ids = controls.each_ref().map(|c| DisplayedObjectId::from_addr(c.at()));
+    let mut scope = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+    for id in ids {
+        scope.element_tip(id, &GameText::from_bytes("drawer").unwrap());
+    }
+    host.retain_visible_tips(m);
+    assert_eq!(host.pending_tips().len(), 1);
+    assert!(host.pending_tip(ids[0]).is_some());
+}

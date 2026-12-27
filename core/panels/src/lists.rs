@@ -148,6 +148,12 @@ pub(super) fn smooth_visible(pass: &WidgetPass, at: usize, show: bool) -> Result
     pass.set(at, if show { SMOOTH_SHOW } else { SMOOTH_HIDE }, &[at])
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SmoothLayout {
+    RestoreScroll,
+    Native,
+}
+
 pub(super) struct ManagedSmoothList<K> {
     at: usize,
     keys: Vec<K>,
@@ -177,6 +183,11 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
 
     /// A row's key must identify its template as well as its target.
     pub fn update_with_template<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8]) -> Result<&[usize]> {
+        self.update_layout(pass, keys, template, SmoothLayout::RestoreScroll)
+    }
+
+    /// Native layout leaves the scroll position and entry animation to CLEAR and ADD.
+    pub(super) fn update_layout<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8], layout: SmoothLayout) -> Result<&[usize]> {
         let m = pass.m;
         pass.check()?;
         if !on_gui_thread() || m.ptr(self.at)? != m.at(SMOOTH) {
@@ -190,7 +201,10 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
         }
         let manager = GuiManager::current(m)?.ok_or("no GUI manager")?;
         let field = self.at + SMOOTH_SCROLLBAR;
-        let position = scroll_value(m, field)?;
+        let position = match layout {
+            SmoothLayout::RestoreScroll => scroll_value(m, field)?,
+            SmoothLayout::Native => None,
+        };
         self.keys.clear();
         self.roots.clear();
         SMOOTH_CLEAR.call(m, [self.at])?;
@@ -208,7 +222,9 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
                     if root == 0 {
                         return Err("missing smooth row window".into());
                     }
-                    m.write(row + SMOOTH_SNAP, &[1])?;
+                    if layout == SmoothLayout::RestoreScroll {
+                        m.write(row + SMOOTH_SNAP, &[1])?;
+                    }
                     SMOOTH_ADD.call(m, [self.at, row, 1])?;
                     Ok(root)
                 })();
@@ -422,7 +438,7 @@ mod tests {
             .function(SMOOTH_ADD.rva(), add as *const ())
             .function(SMOOTH_CLEAR.rva(), clear as *const ())
             .u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, m.at(SMOOTH_ROW) as u64);
-        let pool = Object::new(6 * SMOOTH_SIZE);
+        let pool = Object::new(7 * SMOOTH_SIZE);
         NEXT.set(pool.at());
         let bar = Object::new(SLIDER + VALUE + 8).points_to(SLIDER, Object::new(64).u64(0x38, set as *const () as u64));
         let list = Object::new(SMOOTH_SCROLLBAR + 8).u64(0, m.at(SMOOTH) as u64).u64(SMOOTH_SCROLLBAR, bar.at() as u64);
@@ -439,9 +455,12 @@ mod tests {
         assert_eq!(m.u8(mixed[0] + TEMPLATE_INITIAL), Ok(b'c'));
         assert_eq!(m.u8(mixed[1] + TEMPLATE_INITIAL), Ok(b'r'));
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1.5f32.to_bits()));
+        let native = view.update_layout(&pass, &[1], |_| b"row", SmoothLayout::Native).unwrap();
+        assert_eq!(m.u8(native[0] + SMOOTH_SNAP), Ok(0));
+        assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(0));
         view.retire(m).unwrap();
         assert_eq!(m.ptr(list.at() + SMOOTH_FIRST), Ok(0));
-        assert_eq!(m.ptr(list.at() + 8), Ok(4));
+        assert_eq!(m.ptr(list.at() + 8), Ok(5));
     }
 
     #[test]

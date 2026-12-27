@@ -1,6 +1,6 @@
 use super::*;
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn province_values(&mut self, buildings: usize) -> Result<()> {
         let root = self.show(buildings, b"province_values_window", true)?;
         if root == 0 {
@@ -18,13 +18,9 @@ impl Pass<'_> {
             self.icon_tip(root, icon, field)?;
         }
         for (name, which) in [(c"expand_infrastructure_button", Action::Expand), (c"reduce_infrastructure_button", Action::Reduce)] {
-            if let Some(button) = self.w.button(root, name)? {
-                let show = self.page.choices.iter().any(|c| c.action == which);
-                self.w.visible(button.0, show)?;
-                if show {
-                    self.choice(root, name, which, false)?;
-                }
-            }
+            let show = self.page.choices.iter().any(|c| c.action == which);
+            let node = choice_node(self.page, name, which)?.show(Visibility::Element(show));
+            self.at(root).button(node)?;
         }
         self.revolution(root)
     }
@@ -39,17 +35,9 @@ impl Pass<'_> {
             (c"revolution_progress", ongoing, Some(RevolutionProgress)),
             (c"revolution_progress_frame", ongoing, None),
         ] {
-            if let Some(icon) = self.w.icon(root, name)? {
-                self.w.visible(icon.0, show)?;
-                if show {
-                    if field == Some(RevolutionProgress) {
-                        self.w.set(icon.0, SET_PROGRESS, &[icon.0, state.progress.unwrap_or_default() as usize])?;
-                    }
-                    if let Some(field) = field {
-                        self.button_tip(icon.0, field);
-                    }
-                }
-            }
+            let tip = field.filter(|_| show).and_then(|f| explanation(self.page, f));
+            let progress = state.progress.filter(|_| field == Some(RevolutionProgress));
+            self.at(root).image(IconNode::new(name, tip).show(Visibility::Element(show)).progress(progress))?;
         }
         for (name, show, field) in [
             (c"center_of_revolution_label", state.center, None),
@@ -58,14 +46,8 @@ impl Pass<'_> {
             (c"spreaded_revolution_label", spread && state.present, None),
             (c"revolution_progress_label", ongoing, Some(RevolutionProgress)),
         ] {
-            if let Some(label) = self.w.label(root, name)? {
-                self.w.visible(label.0, show)?;
-                if show {
-                    if let Some(field) = field {
-                        self.label(root, name, value(self.page, field))?;
-                    }
-                }
-            }
+            let text = field.filter(|_| show).map(|f| value(self.page, f));
+            self.at(root).field(LabelNode::new(name, text, TipSpec::Empty).show(Visibility::Element(show)))?;
         }
         Ok(())
     }

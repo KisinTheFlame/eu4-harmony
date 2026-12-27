@@ -8,8 +8,8 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-impl Pass<'_> {
-    pub(super) fn trade_center(&mut self, host: &mut Host, general: usize) -> Result<()> {
+impl Pass<'_, '_> {
+    pub(super) fn trade_center(&mut self, host: &mut Display, general: usize) -> Result<()> {
         if general == 0 {
             return Ok(());
         }
@@ -29,38 +29,37 @@ impl Pass<'_> {
         let mut active = false;
         if let Some(button) = button {
             let id = DisplayedObjectId::from_addr(button.0);
-            let mut up = false;
+            let mut upgrade = None;
             let mut down = false;
             for choice in &self.page.choices {
                 let (Some(command), Some(prompt)) = (&choice.command, &choice.confirm) else { continue };
                 match choice.action {
                     Action::CenterUpgrade(_) => {
-                        up = true;
-                        self.wanted.insert(id, Intent::Order(command.clone(), Some(prompt.clone())));
+                        upgrade = Some(Intent::Order(command.clone(), Some(prompt.clone())));
                     }
                     Action::CenterDowngrade(_) => {
                         down = true;
-                        self.right_clicks
+                        self.outputs
+                            .right_clicks
                             .insert(id, RightClick::Downgrade { actor: self.page.actor, command: Box::new(command.clone()), prompt: prompt.clone() });
                     }
                     _ => {}
                 }
             }
+            let up = upgrade.is_some();
             active = up || down;
             self.w.set(button.0, GuiButton::SET_LEFT_CLICK, &[button.0, usize::from(up)])?;
             self.w.set(button.0, GuiButton::SET_RIGHT_CLICK, &[button.0, usize::from(down)])?;
-            self.w.enabled(button, active)?;
-            self.w.scripted(button.0, active)?;
-            if active {
-                self.button_tip(button.0, TradeCenter);
-            }
+            let click = upgrade.map_or(Click::Decorative { enabled: active }, |intent| Click::Action { enabled: active, intent });
+            let node = ButtonNode::new(c"center_of_trade_button", click, explanation(self.page, TradeCenter))
+                .show(Visibility::Scripted(active))
+                .hidden(HiddenEnablement::ForceDisabled);
+            self.scope.button_at(button, node, |_, _| Ok(()))?;
         }
         if let Some(icon) = icon {
             let show = sprite.is_some() && !active;
-            self.w.scripted(icon.0, show)?;
-            if show {
-                self.button_tip(icon.0, TradeCenter);
-            }
+            let node = IconNode::new(c"center_of_trade_icon", explanation(self.page, TradeCenter).filter(|_| show)).show(Visibility::Scripted(show));
+            self.scope.image_at(icon, node, |_, _| Ok(()))?;
         }
         Ok(())
     }

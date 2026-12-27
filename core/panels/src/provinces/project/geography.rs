@@ -22,8 +22,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1341ee1, "4c 8b 81 68 01 00 00", "reset province modifier image").uses(&[RESET_TEXTURE]),
     ]
 }
-impl Pass<'_> {
-    pub(super) fn background(&self, root: usize) -> Result<()> {
+impl Pass<'_, '_> {
+    pub(super) fn background(&mut self, root: usize) -> Result<()> {
         let m = self.w.m;
         let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
         let Some(scene) = manager.scene(m)? else { return Ok(()) };
@@ -61,11 +61,7 @@ impl Pass<'_> {
         Ok(())
     }
     pub(super) fn sprite(&self, at: usize, name: &[u8]) -> Result<()> {
-        let old = self.w.call(at, TERRAIN_NAME, &[at])?;
-        if old == 0 || game_string::read(self.w.m, old)? != name {
-            game_string::with_string(self.w.m, name, |s| self.w.set(at, SET_TERRAIN, &[at, s]))?;
-        }
-        Ok(())
+        sprite_if_changed(self.w, at, name)
     }
     pub(super) fn fort_sprite(&self, root: usize, built: bool) -> Result<()> {
         let m = self.w.m;
@@ -90,7 +86,7 @@ impl Pass<'_> {
     pub(super) fn building_sprite(&self, button: usize, key: &[u8]) -> Result<()> {
         let w = self.w;
         let m = w.m;
-        let graphics = m.ptr(self.idler + crate::layout::IDLER_MAP)?;
+        let graphics = m.ptr(self.scope.idler().addr() + crate::layout::IDLER_MAP)?;
         if graphics == 0 {
             return Ok(());
         }
@@ -106,10 +102,10 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    pub(super) fn geography(&mut self, host: &mut Host, root: usize) -> Result<()> {
+    pub(super) fn geography(&mut self, host: &mut Display, root: usize) -> Result<()> {
         let w = self.w;
         let m = w.m;
-        let graphics = m.ptr(self.idler + crate::layout::IDLER_MAP)?;
+        let graphics = m.ptr(self.scope.idler().addr() + crate::layout::IDLER_MAP)?;
         if graphics == 0 {
             return Ok(());
         }
@@ -133,34 +129,33 @@ impl Pass<'_> {
             let strait = self.page.strait;
             let river = self.page.river;
             for (name, show) in [(c"strait_indicator", strait), (c"river_indicator", river && strait), (c"river_indicator_2", river && !strait)] {
-                if let Some(icon) = w.icon(top, name)? {
-                    w.scripted(icon.0, show)?
-                }
+                self.icon(top, name, show, None)?;
             }
         }
         let templates = vec![b"province_modifier_item".as_slice(); self.page.modifiers.len()];
-        let entries = self.overlap(host, root, c"modifiers", &templates)?;
-        for (entry, modifier) in entries.into_iter().zip(&self.page.modifiers) {
-            let Some(icon) = w.icon(entry, c"icon")? else { continue };
+        self.overlap(root, c"modifiers", &templates, |pass, entry, i| {
+            let modifier = &pass.page.modifiers[i];
+            let Some(icon) = w.icon(entry, c"icon")? else { return Ok(()) };
             if m.ptr(icon.0)? != m.at(classes::ICON) {
-                continue;
+                return Ok(());
             }
-            let id = DisplayedObjectId::from_addr(icon.0);
-            self.tips.insert(id, HoverContent::new(modifier.tip.main.clone(), modifier.tip.delayed.clone()));
-            self.apply_modifier_icon(host, icon.0, &modifier.icon)?;
-            w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(modifier.enabled)])?;
-            w.scripted(icon.0, true)?;
-            self.icon(entry, c"prov_modifier_bg", true, None)?;
-        }
-        Ok(())
+            pass.scope.image_at(icon, IconNode::new(c"icon", &modifier.tip).show(Visibility::Scripted(true)), |w, icon| {
+                pass.outputs.apply_modifier_icon(w, host, icon.0, &modifier.icon)?;
+                w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(modifier.enabled)])
+            })?;
+            pass.icon(entry, c"prov_modifier_bg", true, None)
+        })
     }
+}
+impl Outputs {
     pub(super) fn apply_modifier_icon(
         &mut self,
-        host: &Host,
+        w: &WidgetPass,
+        host: &Display,
         icon_addr: usize,
         modifier_icon: &eu4_harmony_core_domain::provinces::ModifierIcon,
     ) -> Result<()> {
-        if self.w.m.ptr(icon_addr)? != self.w.m.at(classes::ICON) {
+        if w.m.ptr(icon_addr)? != w.m.at(classes::ICON) {
             return Ok(());
         }
         let id = DisplayedObjectId::from_addr(icon_addr);
@@ -168,12 +163,12 @@ impl Pass<'_> {
             match modifier_icon {
                 eu4_harmony_core_domain::provinces::ModifierIcon::Texture(path) => {
                     if !path.is_empty() {
-                        self.modifier_texture(icon_addr, path.as_bytes())?;
+                        Self::modifier_texture(w, icon_addr, path.as_bytes())?;
                     }
                 }
                 eu4_harmony_core_domain::provinces::ModifierIcon::Sprite(name) => {
                     if !name.is_empty() {
-                        game_string::with_string(self.w.m, name.as_bytes(), |s| self.w.set(icon_addr, SET_TERRAIN, &[icon_addr, s]))?;
+                        game_string::with_string(w.m, name.as_bytes(), |s| w.set(icon_addr, SET_TERRAIN, &[icon_addr, s]))?;
                     }
                 }
             }
@@ -181,8 +176,7 @@ impl Pass<'_> {
         self.applied_images.insert(id, modifier_icon.clone());
         Ok(())
     }
-    fn modifier_texture(&self, at: usize, path: &[u8]) -> Result<()> {
-        let w = self.w;
+    fn modifier_texture(w: &WidgetPass, at: usize, path: &[u8]) -> Result<()> {
         let m = w.m;
         let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
         let Some(scene) = manager.scene(m)? else { return Ok(()) };
@@ -207,4 +201,11 @@ impl Pass<'_> {
             w.set(at, RESET_TEXTURE, &[at, 0])
         })
     }
+}
+pub(super) fn sprite_if_changed(w: &WidgetPass, at: usize, name: &[u8]) -> Result<()> {
+    let old = w.call(at, TERRAIN_NAME, &[at])?;
+    if old == 0 || game_string::read(w.m, old)? != name {
+        game_string::with_string(w.m, name, |s| w.set(at, SET_TERRAIN, &[at, s]))?;
+    }
+    Ok(())
 }

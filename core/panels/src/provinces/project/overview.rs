@@ -1,39 +1,24 @@
 use super::*;
-use panels::widgets::FrameTarget;
 
-impl Pass<'_> {
-    pub(super) fn caption(&self, at: usize, field: Field) -> Result<()> {
-        game_string::with_string(self.w.m, value(self.page, field), |s| self.w.set(at, ROW_CAPTION, &[at, s, 0]))
-    }
-    pub(super) fn icon(&self, root: usize, name: &CStr, show: bool, frame: Option<i32>) -> Result<()> {
-        if let Some(icon) = self.w.icon(root, name)? {
-            self.w.scripted(icon.0, show)?;
-            if let Some(frame) = frame.filter(|_| show) {
-                self.w.frame(FrameTarget::Icon(icon), frame)?;
-            }
+impl Pass<'_, '_> {
+    pub(super) fn icon(&mut self, root: usize, name: &CStr, show: bool, frame: Option<i32>) -> Result<()> {
+        if root != 0 {
+            self.at(root).image(IconNode::new(name, TipSpec::Empty).show(Visibility::Scripted(show)).frame(frame.filter(|_| show)))?;
         }
         Ok(())
     }
-    pub(super) fn button_visible(&self, root: usize, name: &CStr, show: bool) -> Result<()> {
-        if let Some(b) = self.w.button(root, name)? {
-            self.w.scripted(b.0, show)?;
-        }
+    pub(super) fn button_visible(&mut self, root: usize, name: &CStr, show: bool) -> Result<()> {
+        self.at(root).button(ButtonNode::new(name, Click::Inactive, TipSpec::Empty).show(Visibility::Scripted(show)))?;
         Ok(())
     }
     pub(super) fn offer(&mut self, root: usize, name: &CStr, show: bool, kind: Action) -> Result<()> {
-        self.button_visible(root, name, show)?;
-        if show {
-            self.choice(root, name, kind, false)?;
-        }
+        let node = choice_node(self.page, name, kind)?.show(Visibility::Scripted(show));
+        self.at(root).button(node)?;
         Ok(())
     }
     pub(super) fn offer_disabling(&mut self, root: usize, name: &CStr, show: bool, kind: Action) -> Result<()> {
-        self.offer(root, name, show, kind)?;
-        if !show {
-            if let Some(b) = self.w.button(root, name)? {
-                self.w.enabled(b, false)?;
-            }
-        }
+        let node = choice_node(self.page, name, kind)?.show(Visibility::Scripted(show)).hidden(HiddenEnablement::ForceDisabled);
+        self.at(root).button(node)?;
         Ok(())
     }
     pub(super) fn state_buttons(&mut self, root: usize) -> Result<()> {
@@ -51,7 +36,7 @@ impl Pass<'_> {
     pub(super) fn right_diplomacy(&mut self, button: usize, tag: panels::Tag, enabled: bool) -> Result<()> {
         self.w.set(button, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button, usize::from(enabled)])?;
         if enabled {
-            self.right_clicks.insert(DisplayedObjectId::from_addr(button), RightClick::Diplomacy(tag));
+            self.outputs.right_clicks.insert(DisplayedObjectId::from_addr(button), RightClick::Diplomacy(tag));
         }
         Ok(())
     }
@@ -65,24 +50,22 @@ impl Pass<'_> {
     }
     pub(super) fn project_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag, action: ShieldAction) -> Result<()> {
         let Some(button) = self.w.button(root, name)? else { return Ok(()) };
-        let visible = tag.valid() && self.w.country_shield(self.idler, button, tag, true)?;
+        let visible = tag.valid() && self.w.country_shield(self.scope.idler().addr(), button, tag, true)?;
         if !visible {
             self.w.visible(button.0, false)?;
         }
         let enabled = visible && !matches!(action, ShieldAction::Inactive) && tag.normal();
         self.right_diplomacy(button.0, tag, enabled)?;
         if !matches!(action, ShieldAction::Selection) {
-            self.w.enabled(button, enabled)?;
-            if enabled {
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Diplomacy(tag)));
-            }
+            let click = if enabled { Click::Action { enabled, intent: Intent::Local(Local::Diplomacy(tag)) } } else { Click::Decorative { enabled } };
+            self.scope.button_at(button, ButtonNode::new(name, click, TipSpec::Empty), |_, _| Ok(()))?;
         }
         Ok(())
     }
-    pub(super) fn overview(&mut self, host: &mut Host, root: usize) -> Result<()> {
+    pub(super) fn overview(&mut self, host: &mut Display, root: usize) -> Result<()> {
         let data = &self.page.overview;
         let local = host.local;
-        let free = !local.cultures && local.recruit.is_none();
+        let free = !local.cultures && local.recruit.is_closed();
         for (name, show) in [
             (c"tax_base_icon", false),
             (c"prod_base_icon", false),
@@ -103,9 +86,7 @@ impl Pass<'_> {
             self.icon(root, name, show, None)?;
         }
         for (name, show) in [(c"improve_value", true), (c"devastation_value", free)] {
-            if let Some(label) = self.w.label(root, name)? {
-                self.w.scripted(label.0, show)?;
-            }
+            self.at(root).field(LabelNode::new(name, None, TipSpec::Empty).show(Visibility::Scripted(show)))?;
         }
         self.values(
             root,
@@ -138,7 +119,7 @@ impl Pass<'_> {
         self.icon_tip(queue, c"naval_amount_icon", NavalQueue)?;
         let foreign = self.show(root, b"foreign_province_window", self.page.owner != self.page.actor)?;
         if foreign != 0 {
-            self.foreign(host, foreign)?;
+            self.foreign(foreign)?;
         }
         Ok(())
     }
@@ -152,68 +133,53 @@ impl Pass<'_> {
         self.offer(root, c"claim_province_button", !data.core && !data.abandon, Action::Claim)?;
         self.button_visible(root, c"return_province_button", data.returnable)?;
         if let Some(c) = self.page.choices.iter().find(|c| matches!(c.action, Action::Return(_))) {
-            self.choice(root, c"return_province_button", c.action, false)?;
+            self.choice(root, c"return_province_button", c.action)?;
         }
         self.offer(root, c"trading_city_button", data.trading_city.is_some(), Action::TradingCity)?;
-        if let Some(b) = self.w.button(root, c"client_state_button")? {
-            self.w.scripted(b.0, data.client)?;
-            if data.client {
-                self.w.enabled(b, data.client_allowed)?;
-            }
-        }
+        self.at(root).button(
+            ButtonNode::new(c"client_state_button", Click::Decorative { enabled: data.client_allowed }, TipSpec::Empty).show(Visibility::Scripted(data.client)),
+        )?;
         for (button, icon, member, kind) in [
             (c"hre_button", c"hre_icon", data.empire, Action::Empire(data.empire == Some(true))),
             (c"trade_company_button", c"trade_company_icon", data.company, Action::Company(data.company == Some(true))),
         ] {
             self.icon(root, icon, !own && member.is_some(), member.map(|yes| if yes { 1 } else { 2 }))?;
-            self.offer(root, button, own && member.is_some(), kind)?;
-            if let Some(yes) = member.filter(|_| own) {
-                if let Some(b) = self.w.button(root, button)? {
-                    self.w.button_frame(b, if yes { 4 } else { 3 })?;
-                }
-            }
+            let mut node = choice_node(self.page, button, kind)?.show(Visibility::Scripted(own && member.is_some()));
+            node.frame = member.filter(|_| own).map(|yes| if yes { 4 } else { 3 });
+            self.at(root).button(node)?;
         }
         Ok(())
     }
-    fn military(&mut self, host: &mut Host, root: usize) -> Result<()> {
+    fn military(&mut self, host: &mut Display, root: usize) -> Result<()> {
         let data = &self.page.overview;
         for (name, lock) in [(c"fort_maintenance_checkbox", false), (c"fort_maintenance_lock_checkbox", true)] {
-            self.button_visible(root, name, data.maintenance.is_some())?;
+            // Both fort check marks are frames on ordinary buttons.
             if let Some(mode) = data.maintenance {
-                if let Some(b) = self.w.button(root, name)? {
-                    let checked = if lock { mode == 0 } else { mode != 2 };
-                    self.w.button_frame(b, if checked { 2 } else { 1 })?;
-                    self.choice(root, name, if lock { Action::LockFort(mode) } else { Action::Mothball(mode == 2) }, false)?;
-                }
+                let checked = if lock { mode == 0 } else { mode != 2 };
+                let action = if lock { Action::LockFort(mode) } else { Action::Mothball(mode == 2) };
+                let node = choice_node(self.page, name, action)?.show(Visibility::Scripted(true)).frame(if checked { 2 } else { 1 });
+                self.at(root).button(node)?;
+            } else {
+                self.button_visible(root, name, false)?;
             }
         }
-        if let Some(b) = self.w.button(root, c"open_siege_window")? {
-            self.w.enabled(b, data.siege)?;
-            if data.siege {
-                self.local(root, c"open_siege_window", Local::Siege(self.page.province))?;
-            }
-        }
+        let siege = local_click(data.siege.then_some(Local::Siege(self.page.province)));
+        self.at(root).button(ButtonNode::new(c"open_siege_window", siege, TipSpec::Empty))?;
         let peaceful = self.page.controller == self.page.owner;
         for (name, mode, field, allowed, show) in [
             (c"build_landunit_button", Recruitment::Army, RecruitArmy, data.army, peaceful),
             (c"build_merc_button", Recruitment::Mercenaries, HireMercenaries, data.mercenaries, peaceful || self.page.controller == self.page.actor),
             (c"build_navy_button", Recruitment::Navy, BuildNavy, data.navy, peaceful),
         ] {
-            if let Some(b) = self.w.button(root, name)? {
-                self.w.scripted(b.0, show)?;
-                self.w.enabled(b, allowed)?;
-                if show {
-                    self.button_tip(b.0, field);
-                }
-                if allowed && show {
-                    self.local(root, name, Local::Recruit(mode))?;
-                }
-            }
+            let node = ButtonNode::new(name, local_click(allowed.then_some(Local::Recruit(mode))), explanation(self.page, field))
+                .show(Visibility::Scripted(show))
+                .hidden(HiddenEnablement::Sync(allowed));
+            self.at(root).button(node)?;
         }
         for (name, mode) in [(b"build_army_view".as_slice(), Recruitment::Army), (b"build_navy_view", Recruitment::Navy)] {
             let navy = mode == Recruitment::Navy;
             let allowed = if navy { data.navy } else { data.army };
-            let open = allowed && !host.local.state && host.local.recruit == Some(mode);
+            let open = allowed && !host.local.state && host.local.recruit.is_open(mode);
             let at = self.child(root, name)?;
             let view = if open {
                 self.w.window(at, true)?;
@@ -224,20 +190,18 @@ impl Pass<'_> {
             };
             if view != 0 {
                 self.local(view, c"back_button", Local::Recruit(mode))?;
-                self.recruit_panel(host, view, navy)?;
+                self.recruit_panel(view, navy)?;
             }
         }
         let select = c"select_allied_objective";
-        if let Some(b) = self.w.button(root, select)? {
-            self.w.scripted(b.0, data.objective.is_some())?;
-            if let Some(allowed) = data.objective {
-                self.caption(b.0, Objective)?;
-                self.w.enabled(b, allowed)?;
-                if allowed {
-                    self.local(root, select, Local::Objectives)?;
-                }
+        let click = local_click((data.objective == Some(true)).then_some(Local::Objectives));
+        let title = value(self.page, Objective);
+        self.at(root).paint_button(ButtonNode::new(select, click, TipSpec::Empty).show(Visibility::Scripted(data.objective.is_some())), |w, b| {
+            if data.objective.is_some() {
+                caption(w, b.0, title)?;
             }
-        }
+            Ok(())
+        })?;
         let list = self.show(root, b"allied_objectives_list", host.local.objectives && data.objective == Some(true))?;
         if list != 0 {
             let choices = self
@@ -247,13 +211,21 @@ impl Pass<'_> {
                 .filter_map(|c| if let Action::AlliedObjective(tag) = c.action { Some((tag.0, c.action)) } else { None })
                 .collect::<Vec<_>>();
             let keys = choices.iter().map(|v| v.0).collect::<Vec<_>>();
-            for (row, (_, kind)) in self.list(host, list, b"list", b"allied_objective_country", &keys)?.into_iter().zip(choices) {
-                self.choice(row, c"select_button", kind, true)?;
-            }
+            self.list(list, b"list", b"allied_objective_country", &keys, |pass, _, i| {
+                let action = choices[i].1;
+                let node = choice_node(pass.page, c"select_button", action)?;
+                pass.scope.paint_button(node, |w, b| {
+                    if let Some(c) = pass.page.choices.iter().find(|c| c.action == action && !c.tip.is_empty()) {
+                        caption(w, b.0, c.tip.as_bytes().split(|&b| b == b'\n').next().unwrap_or_default())?;
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
-    fn foreign(&mut self, host: &mut Host, root: usize) -> Result<()> {
+    fn foreign(&mut self, root: usize) -> Result<()> {
         let data = &self.page.overview;
         self.diplomatic_shield(root, c"shield", self.page.owner)?;
         if let Some(button) = self.w.button(root, c"shield")? {
@@ -264,15 +236,13 @@ impl Pass<'_> {
         let templates = vec![b"foreignviewview_diplistitem".as_slice(); self.page.statuses.len()];
         let at = self.w.overlapping_box(root, c"diplostatus_box")?;
         if at != 0 {
-            for (row, item) in self.overlap(host, root, c"diplostatus_box", &templates)?.into_iter().zip(&self.page.statuses) {
-                if let Some(icon) = self.w.icon(row, c"icon")? {
-                    self.sprite(icon.0, item.sprite.as_bytes())?;
-                    self.w.scripted(icon.0, true)?;
-                    if !item.tip.main.is_empty() || !item.tip.delayed.is_empty() {
-                        self.tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(item.tip.main.clone(), item.tip.delayed.clone()));
-                    }
-                }
-            }
+            self.overlap(root, c"diplostatus_box", &templates, |pass, _, i| {
+                let item = &pass.page.statuses[i];
+                pass.scope.paint(IconNode::new(c"icon", &item.tip).show(Visibility::Scripted(true)), |w, icon| {
+                    geography::sprite_if_changed(w, icon.0, item.sprite.as_bytes())
+                })?;
+                Ok(())
+            })?;
             self.w.set(at, overlapping::FORMAT, &[at])?;
             self.w.visible(at, true)?;
         }
@@ -294,13 +264,9 @@ impl Pass<'_> {
             self.icon_tip(root, if progress.integrating { c"integrate_icon" } else { c"annex_icon" }, ForeignSubject)?;
             self.icon_tip(root, c"integrate_annex_progress_frame", ForeignProgress)?;
         }
-        if let Some(strip) = self.w.icon(root, c"integrate_annex_progress")? {
-            self.w.scripted(strip.0, active.is_some())?;
-            if let Some(progress) = active {
-                self.w.set(strip.0, SET_PROGRESS, &[strip.0, progress.percent as usize])?;
-                self.button_tip(strip.0, ForeignProgress);
-            }
-        }
+        let tip = active.and_then(|_| explanation(self.page, ForeignProgress));
+        self.at(root)
+            .image(IconNode::new(c"integrate_annex_progress", tip).show(Visibility::Scripted(active.is_some())).progress(active.map(|p| p.percent)))?;
         self.offer(root, c"cancel_integrate_annex_button", active.is_some(), Action::StopIntegration(active.is_some_and(|v| v.integrating)))?;
         Ok(())
     }

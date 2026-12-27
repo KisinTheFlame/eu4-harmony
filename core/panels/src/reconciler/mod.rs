@@ -8,7 +8,7 @@ mod tests;
 
 use crate::{
     bindings::{self, BindingSet},
-    publication::{HoverContent, SessionId, WorldIncarnation},
+    publication::{HoverContent, ScriptedHostScope, SessionId, WorldIncarnation},
     tooltips::{self, TipSet},
     widgets::WidgetPass,
     DisplayedObjectId, GameText, HostWindowId, IdlerId, PublicationRoot, PublicationSeq, Tag,
@@ -19,7 +19,7 @@ pub use containers::{ListSpec, RowSpec};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{GuiManager, GuiWindow},
+    objects::{GuiElement, GuiManager, GuiWindow},
     points::Point,
 };
 pub use nodes::*;
@@ -56,6 +56,7 @@ pub struct HostReconciler<I> {
     owner: Option<(HostWindowId, PublicationRoot)>,
     buttons: BindingSet<I>,
     tree: containers::Tree,
+    scripted: Option<(ScriptedHostScope, Vec<HostWindowId>)>,
     targets: Targets<I>,
 }
 
@@ -65,6 +66,7 @@ impl<I> Default for HostReconciler<I> {
             owner: None,
             buttons: BindingSet::default(),
             tree: Default::default(),
+            scripted: None,
             targets: Targets {
                 wanted: BTreeMap::new(),
                 hits: BTreeMap::new(),
@@ -182,6 +184,51 @@ impl<I: Clone + Eq> HostReconciler<I> {
         }
         self.commit_controls(sequence, register)
     }
+    pub(crate) fn scripted_windows(&self) -> Option<(ScriptedHostScope, &[HostWindowId])> {
+        self.scripted.as_ref().map(|(scope, windows)| (*scope, windows.as_slice()))
+    }
+
+    /// Several independently opened windows may share one script evaluation scope.
+    /// Keep their display order for hover fallback.
+    pub(crate) fn commit_scoped(
+        &mut self,
+        w: &WidgetPass,
+        lease: &crate::PublicationLease<'_>,
+        scope: ScriptedHostScope,
+        windows: Vec<HostWindowId>,
+        register: impl FnMut(bindings::Button, I) -> Result<bindings::Registration>,
+    ) -> Result<()> {
+        use crate::scripted;
+        w.check()?;
+        let previous = self.scripted.replace((scope, windows));
+        let (_, active) = self.scripted_windows().unwrap();
+        if let Some((_, old)) = &previous {
+            for &id in old {
+                if !active.contains(&id) {
+                    scripted::scripted_window_destroyed(id);
+                }
+            }
+        }
+        for &id in active {
+            w.check()?;
+            if !previous.as_ref().is_some_and(|(prior, old)| *prior == scope && old.contains(&id)) {
+                scripted::prepare_host_scope(w.m, id, scope);
+            }
+            scripted::reproject_host(w.m, id, lease);
+        }
+        w.check()?;
+        self.retain_visible_tips(w.m);
+        self.commit_controls(Some(lease.sequence()), register)
+    }
+
+    fn retain_visible_tips(&mut self, m: &Memory) {
+        // Stacked drawers can share a hit location. Script evaluation may
+        // have hidden an element since its node supplied the tooltip.
+        self.targets
+            .tips
+            .retain(|id, tip| !tip.is_empty() && GuiElement::from_addr(id.addr()).is_some_and(|e| e.visible(m) == Ok(true) && e.dead(m) == Ok(false)));
+    }
+
     /// Bind controls on a native window whose owner supplies its own hover text.
     pub(crate) fn commit_bindings(&mut self, register: impl FnMut(bindings::Button, I) -> Result<bindings::Registration>) -> Result<()> {
         let (host, _) = self.owner.ok_or("missing panel owner")?;
@@ -218,6 +265,11 @@ impl<I: Clone + Eq> HostReconciler<I> {
         self.targets.hits.clear();
     }
     pub fn discard(&mut self) {
+        if let Some((_, windows)) = self.scripted.take() {
+            for id in windows {
+                crate::scripted::scripted_window_destroyed(id);
+            }
+        }
         self.clear_bindings();
         self.targets.tips.clear();
         self.targets.wanted.clear();
@@ -328,6 +380,13 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
         self.targets.external.insert(at);
         self.w.set(at, GuiWindow::RAISE_NODE, &[at])?;
         Ok(Some(self.child(at)))
+    }
+    /// A secondary click needs a press lifetime even without a primary action.
+    pub(crate) fn fallback_binding(&mut self, id: DisplayedObjectId, intent: I) {
+        self.targets.wanted.entry(id).or_insert(intent);
+    }
+    pub(crate) fn clear_tip(&mut self, id: DisplayedObjectId) {
+        self.targets.tips.remove(&id);
     }
     pub fn window_tip<'t>(&mut self, tip: impl Into<TipSpec<'t>>) {
         self.tip(self.root, tip.into());

@@ -5,6 +5,7 @@ use eu4_harmony_core_native::objects::{
     gui::{checkbox, functions, window_gui},
     GuiButton,
 };
+use panels::widgets::FrameTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Selector {
@@ -36,12 +37,12 @@ impl BuildingSort {
     fn sort(self, rows: &mut [&Row], slots: &[BuildingSlot]) {
         let indexed = rows.iter().copied().enumerate().collect::<Vec<_>>();
         let mut indices = (0..indexed.len()).collect::<Vec<_>>();
-        match self.column {
-            Some(BuildingColumn::Name) => {
+        match self.0.by {
+            BuildingColumn::Name => {
                 let keys = indexed.iter().map(|(_, r)| uncolored_name(r.name.as_bytes()).to_ascii_lowercase()).collect::<Vec<_>>();
                 indices.sort_by(
                     |&a, &b| {
-                        if self.reversed {
+                        if self.0.descending {
                             keys[b].cmp(&keys[a]).then_with(|| b.cmp(&a))
                         } else {
                             keys[a].cmp(&keys[b]).then_with(|| a.cmp(&b))
@@ -49,19 +50,19 @@ impl BuildingSort {
                     },
                 );
             }
-            Some(BuildingColumn::Cost) => {
+            BuildingColumn::Cost => {
                 let prices = slots.iter().map(|s| (s.identity, s.base_cost)).collect::<BTreeMap<_, _>>();
                 // Both native cost comparisons are strict. The merge takes
                 // the right half first on ties in either direction.
                 indices.sort_by(|&a, &b| {
                     let left = prices.get(&indexed[a].1.identity).copied().unwrap_or_default();
                     let right = prices.get(&indexed[b].1.identity).copied().unwrap_or_default();
-                    let order = if self.reversed { left.cmp(&right) } else { right.cmp(&left) };
+                    let order = self.0.compare(&left, &right, |_, a, b| a.cmp(b));
                     order.then_with(|| b.cmp(&a))
                 });
             }
             // Neither time mode has a comparator in the game's list builder.
-            Some(BuildingColumn::Time) | None => return,
+            BuildingColumn::Time => return,
         }
         for (dst, idx) in rows.iter_mut().zip(indices) {
             *dst = indexed[idx].1;
@@ -69,8 +70,8 @@ impl BuildingSort {
     }
 }
 
-impl Pass<'_> {
-    pub(super) fn buildings(&mut self, host: &mut Host, buildings: usize) -> Result<()> {
+impl Pass<'_, '_> {
+    pub(super) fn buildings(&mut self, host: &mut Display, buildings: usize) -> Result<()> {
         if buildings == 0 {
             return Ok(());
         }
@@ -91,7 +92,7 @@ impl Pass<'_> {
             }
             self.trade_center(host, general)?;
         } else {
-            host.plots.retire(self.w, host.live.root.addr())?;
+            host.plots.retire(self.w, self.live.root.addr())?;
         }
         if native {
             self.show(buildings, b"province_values_window", false)?;
@@ -101,7 +102,7 @@ impl Pass<'_> {
             self.building_rows(host, natives, true)?;
         }
         self.province_values(if native { natives } else { buildings })?;
-        self.projects(host, buildings, scene.addr())?;
+        self.projects(buildings, scene.addr())?;
         let selected = Selector::for_province(height, host.local.building_list, self.page.buildable);
         let small = self.show(buildings, b"select_building", selected == Selector::Small)?;
         let tall = self.show(buildings, b"select_building_large", selected == Selector::Large)?;
@@ -111,12 +112,11 @@ impl Pass<'_> {
             Selector::Large => tall,
         };
         host.local.building_list = selector != 0;
-        if let Some(close) = self.w.button(buildings, c"building_close_button")? {
-            self.w.scripted(close.0, selector == 0)?;
-        }
+        self.at(buildings)
+            .button(ButtonNode::local(c"building_close_button", Intent::Local(Local::Buildings), TipSpec::Empty).show(Visibility::Scripted(selector == 0)))?;
         if selector == 0 {
             host.building_art.clear();
-            return self.local(buildings, c"building_close_button", Local::Buildings);
+            return Ok(());
         }
         self.local(selector, c"back_button", Local::BuildingList(false))?;
         self.local(selector, c"close_button", Local::BuildingList(false))?;
@@ -126,10 +126,6 @@ impl Pass<'_> {
             self.building_rows(host, selector, false)?;
         }
         Ok(())
-    }
-
-    fn plot_tip(&mut self, at: usize, plot: &Plot) {
-        self.tips.insert(DisplayedObjectId::from_addr(at), HoverContent::new(plot.tip.main.clone(), plot.tip.delayed.clone()));
     }
 
     fn plot(&mut self, root: usize, scene: usize, plot: &Plot) -> Result<()> {
@@ -146,109 +142,85 @@ impl Pass<'_> {
             if matches!(plot.kind, PlotKind::Locked { .. }) {
                 self.sprite(b.0, b"GFX_locked_building_slot")?;
             }
-            w.visible(b.0, true)?;
-            w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 1])?;
-            match plot.kind {
-                PlotKind::Empty if selectable => {
-                    w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                    self.local(root, c"building", Local::BuildingList(true))?;
-                }
+            let input = selectable || matches!(plot.kind, PlotKind::Constructing { .. } | PlotKind::Built { .. });
+            let name = c"building";
+            let node = match plot.kind {
+                PlotKind::Empty if selectable => ButtonNode::local(name, Intent::Local(Local::BuildingList(true)), &plot.tip),
                 PlotKind::Locked { available, .. } if selectable => {
-                    w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                    w.enabled(b, available)?;
-                    if available {
-                        self.local(root, c"building", Local::BuildingList(true))?;
-                    }
+                    ButtonNode::new(name, local_click(available.then_some(Local::BuildingList(true))), &plot.tip)
                 }
-                PlotKind::Constructing { cancel, .. } => {
-                    w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                    if let Some(cmd) = cancel {
-                        self.choice(root, c"building", cmd, false)?;
-                    } else {
-                        w.enabled(b, false)?;
-                    }
+                PlotKind::Constructing { cancel: Some(cmd), .. } | PlotKind::Built { upgrade: Some(cmd), .. } => {
+                    choice_node(self.page, name, cmd)?.tip(&plot.tip)
                 }
-                PlotKind::Built { upgrade, .. } => {
-                    w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                    if let Some(cmd) = upgrade {
-                        self.choice(root, c"building", cmd, false)?;
-                    } else {
-                        w.enabled(b, true)?;
-                        w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 0])?;
-                    }
-                }
-                _ => w.set(b.0, GuiElement::DISABLE_INPUT, &[b.0])?,
+                PlotKind::Constructing { .. } => ButtonNode::new(name, Click::Decorative { enabled: false }, &plot.tip),
+                PlotKind::Built { .. } => ButtonNode::new(name, Click::Decorative { enabled: true }, &plot.tip),
+                _ => ButtonNode::new(name, Click::Inactive, &plot.tip),
+            };
+            self.scope.button_at(b, node.show(Visibility::Element(true)), |w, b| {
+                w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 1])?;
+                w.set(b.0, if input { GuiElement::ENABLE_INPUT } else { GuiElement::DISABLE_INPUT }, &[b.0])
+            })?;
+            if matches!(plot.kind, PlotKind::Built { upgrade: None, .. }) {
+                w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 0])?;
             }
             w.set(b.0, GuiButton::SET_CONSTRUCTING, &[b.0, usize::from(constructing)])?;
-            self.plot_tip(b.0, plot);
         }
-        if let Some(b) = w.button(root, c"building_canbuild")? {
-            let show = match plot.kind {
-                PlotKind::Built { upgrade: Some(cmd), .. } => self.page.choices.iter().any(|c| c.action == cmd && c.command.is_some()),
-                PlotKind::Empty => selectable,
-                PlotKind::Locked { available, .. } => available && selectable,
-                _ => false,
-            };
-            w.scripted(b.0, show)?;
-            if show {
-                if let PlotKind::Built { upgrade: Some(cmd), .. } = plot.kind {
-                    self.choice(root, c"building_canbuild", cmd, false)?;
-                } else {
-                    self.local(root, c"building_canbuild", Local::BuildingList(true))?;
-                }
-                self.plot_tip(b.0, plot);
+        let name = c"building_canbuild";
+        let node = match plot.kind {
+            PlotKind::Built { upgrade: Some(cmd), .. } if self.page.choices.iter().any(|c| c.action == cmd && c.command.is_some()) => {
+                Some(choice_node(self.page, name, cmd)?.tip(&plot.tip))
             }
-        }
-        if let Some(b) = w.button(root, c"building_destroy")? {
-            if let PlotKind::Built { destroy: Some(cmd), .. } = plot.kind {
-                w.scripted(b.0, true)?;
-                self.choice(root, c"building_destroy", cmd, false)?;
-            } else {
-                w.scripted(b.0, false)?;
+            PlotKind::Empty | PlotKind::Locked { available: true, .. } if selectable => {
+                Some(ButtonNode::local(name, Intent::Local(Local::BuildingList(true)), &plot.tip))
             }
+            _ => None,
+        };
+        if let Some(node) = node {
+            self.at(root).button(node.show(Visibility::Scripted(true)))?;
+        } else {
+            self.button_visible(root, name, false)?;
         }
-        if let Some(status) = w.icon(root, c"building_status")? {
+        if let PlotKind::Built { destroy: Some(cmd), .. } = plot.kind {
+            self.offer(root, c"building_destroy", true, cmd)?;
+        } else {
+            self.button_visible(root, c"building_destroy", false)?;
+        }
+        let mut scope = self.at(root);
+        scope.paint(IconNode::new(c"building_status", TipSpec::Empty).show(Visibility::Element(false)), |w, status| {
             if constructing {
                 w.frame(FrameTarget::Icon(status), 3)?;
             }
-            w.visible(status.0, false)?;
-        }
+            Ok(())
+        })?;
         for name in [c"building_progress", c"building_currentlybuilding"] {
-            if let Some(icon) = w.icon(root, name)? {
-                w.visible(icon.0, constructing)?;
-                if let PlotKind::Constructing { percent, .. } = plot.kind {
-                    if name == c"building_progress" {
-                        w.set(icon.0, SET_PROGRESS, &[icon.0, usize::from(percent)])?;
-                    }
-                    self.plot_tip(icon.0, plot);
-                }
-            }
+            let percent = match plot.kind {
+                PlotKind::Constructing { percent, .. } if name == c"building_progress" => Some(i32::from(percent)),
+                _ => None,
+            };
+            scope.image(IconNode::new(name, constructing.then_some(&plot.tip)).show(Visibility::Element(constructing)).progress(percent))?;
         }
-        if let Some(label) = w.label(root, c"required_development")? {
-            w.scripted(label.0, matches!(plot.kind, PlotKind::Locked { .. }))?;
-            if let PlotKind::Locked { required, .. } = plot.kind {
-                w.text(label, required.to_string().as_bytes())?;
-                self.plot_tip(label.0, plot);
-            }
-        }
+        let text = match plot.kind {
+            PlotKind::Locked { required, .. } => Some(required.to_string()),
+            _ => None,
+        };
+        scope.field(
+            LabelNode::new(c"required_development", text.as_deref().map(str::as_bytes), text.as_ref().map(|_| &plot.tip))
+                .show(Visibility::Scripted(text.is_some())),
+        )?;
         Ok(())
     }
 
     fn build_choice(&mut self, at: usize, cmd: Action) -> Result<()> {
         let choice = self.page.choices.iter().find(|c| c.action == cmd);
-        let enabled = choice.is_some_and(|c| c.command.is_some());
-        self.w.set(at, GuiElement::ENABLE, &[at, usize::from(enabled)])?;
-        if let Some(choice) = choice {
-            let id = DisplayedObjectId::from_addr(at);
-            self.tips.insert(id, HoverContent::new(choice.tip.clone(), choice.delayed.clone()));
-            if let Some(command) = &choice.command {
-                self.wanted.insert(id, Intent::Construct(command.clone()));
-            }
-        }
-        Ok(())
+        let click = match choice.and_then(|c| c.command.as_ref()) {
+            Some(command) => Click::Action { enabled: true, intent: Intent::Construct(command.clone()) },
+            None => Click::Decorative { enabled: false },
+        };
+        let node = ButtonNode::new(c"building", click, choice.map(|c| (&c.tip, &c.delayed)));
+        self.scope.button_at(panels::widgets::Button(at), node, |_, _| Ok(()))
     }
 
-    fn building_rows(&mut self, host: &mut Host, selector: usize, native: bool) -> Result<()> {
+    fn building_rows(&mut self, host: &mut Display, selector: usize, native: bool) -> Result<()> {
         let mut rows = self.page.rows.iter().filter(|r| matches!(r.choice, Some(Action::Build(_)))).collect::<Vec<_>>();
         if native {
             host.local.building_sort.sort(&mut rows, &self.page.slots);
@@ -256,29 +228,32 @@ impl Pass<'_> {
         let keys = rows.iter().map(|r| r.identity).collect::<Vec<_>>();
         let list = if native { b"buildings".as_slice() } else { b"list1" };
         let template = if native { b"native_building_entry".as_slice() } else { b"possible_building_entry" };
-        for (at, row) in self.list(host, selector, list, template, &keys)?.into_iter().zip(rows) {
-            self.label(at, if native { c"building_name" } else { c"name" }, row.name.as_bytes())?;
-            self.label(at, if native { c"building_cost" } else { c"cost" }, row.amount.as_bytes())?;
+        self.list(selector, list, template, &keys, |pass, at, i| {
+            let row = rows[i];
+            pass.label(at, if native { c"building_name" } else { c"name" }, row.name.as_bytes())?;
+            pass.label(at, if native { c"building_cost" } else { c"cost" }, row.amount.as_bytes())?;
             if native {
-                self.label(at, c"building_effect", row.effect.as_bytes())?;
+                pass.label(at, c"building_effect", row.effect.as_bytes())?;
                 for name in [c"building_status", c"building_progress", c"building_currentlybuilding"] {
-                    self.icon(at, name, false, None)?;
+                    pass.icon(at, name, false, None)?;
                 }
                 for name in [c"building_destroy", c"building_canbuild"] {
-                    self.button_visible(at, name, false)?;
+                    pass.button_visible(at, name, false)?;
                 }
             }
-            if let (Some(cmd), Some(b)) = (row.choice, self.w.button(at, c"building")?) {
-                if let Some(slot) = self.page.slots.iter().find(|slot| slot.identity == row.identity) {
-                    self.building_sprite(b.0, slot.key.as_bytes())?;
+            if let (Some(cmd), Some(b)) = (row.choice, pass.w.button(at, c"building")?) {
+                if let Some(slot) = pass.page.slots.iter().find(|slot| slot.identity == row.identity) {
+                    pass.building_sprite(b.0, slot.key.as_bytes())?;
                 }
                 if native {
-                    self.choice(at, c"building", cmd, false)?;
+                    pass.choice(at, c"building", cmd)?;
                 } else {
-                    self.build_choice(b.0, cmd)?;
+                    pass.build_choice(b.0, cmd)?;
                 }
             }
-        }
+
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -349,10 +324,18 @@ impl Pass<'_> {
         Ok(sub)
     }
 
-    fn grid(&mut self, host: &mut Host, selector: usize, scene: usize) -> Result<bool> {
+    fn grid(&mut self, host: &mut Display, selector: usize, scene: usize) -> Result<bool> {
         let Some(manager) = GuiManager::current(self.w.m)? else { return Ok(false) };
-        let windows = self.list(host, selector, b"list1", b"new_buildings_entry2", &[u64::MAX])?;
-        let Some(root) = windows.first().copied().and_then(GuiWindow::from_addr) else { return Ok(false) };
+        let mut populated = false;
+        self.list(selector, b"list1", b"new_buildings_entry2", &[u64::MAX], |pass, _, _| {
+            populated = pass.grid_contents(host, scene, manager)?;
+            Ok(())
+        })?;
+        Ok(populated)
+    }
+
+    fn grid_contents(&mut self, host: &mut Display, scene: usize, manager: GuiManager) -> Result<bool> {
+        let root = self.scope.window();
         let m = self.w.m;
         let index = root.toggle_index_addr();
         if m.ptr(index)? != m.at(classes::WINDOW_TRIE) {
@@ -389,12 +372,7 @@ impl Pass<'_> {
             let gb = by_key.get(key).copied();
             let cost = std::ffi::CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
             self.w.visible(at, gb.is_some())?;
-            if let Some(label) = self.w.label(root.addr(), &cost)? {
-                self.w.visible(label.0, gb.is_some())?;
-                if let Some(gb) = gb {
-                    self.w.text(label, gb.cost.as_bytes())?;
-                }
-            }
+            self.scope.field(LabelNode::new(&cost, gb.map(|g| g.cost.as_bytes()), TipSpec::Empty).show(Visibility::Element(gb.is_some())))?;
             let Some(gb) = gb else {
                 let overlay_name = [b"overlay_".as_slice(), key].concat();
                 let ov = self.child(root.addr(), &overlay_name)?;
@@ -410,15 +388,14 @@ impl Pass<'_> {
                 game_string::with_string(m, &name, |s| TOGGLE_SPRITE.target().call(m, [at, s]))?;
             }
             art.insert(id, name);
-            self.w.set(at, GuiElement::ENABLE, &[at, usize::from(gb.enabled)])?;
-            self.w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(gb.left_click)])?;
-            self.tips.tip(at, &gb.tip);
             let intent = gb
                 .action
                 .and_then(|cmd| self.page.choices.iter().find(|c| c.action == cmd))
                 .and_then(|c| c.command.as_ref())
                 .map_or(Intent::Disabled, |command| Intent::Construct(command.clone()));
-            self.wanted.insert(id, intent);
+            let node = ButtonNode::new(c"building", Click::Action { enabled: gb.enabled, intent }, &gb.tip);
+            self.scope.button_at(panels::widgets::Button(at), node, |_, _| Ok(()))?;
+            self.w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(gb.left_click)])?;
             let overlay = self.ensure_grid_overlay(manager, root.addr(), key, at)?;
             let (already_built, cannot_select, obsolete, built_building, cannot_afford) = match gb.overlay {
                 GridOverlay::None => (false, false, false, false, false),

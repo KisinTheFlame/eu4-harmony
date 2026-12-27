@@ -191,6 +191,26 @@ impl<'a, I> ButtonNode<'a, I> {
         self.hidden = h;
         self
     }
+    /// Consume native signals even when the displayed action is unavailable.
+    pub fn or_disabled(mut self, intent: I) -> Self {
+        if matches!(self.click, Click::Decorative { enabled: false }) {
+            self.click = Click::Action { enabled: false, intent };
+        }
+        self
+    }
+    /// Some rows publish availability separately from their command.
+    pub fn with_enablement(mut self, enabled: bool, fallback: I) -> Self {
+        let intent = match self.click {
+            Click::Action { intent, .. } | Click::Bound(intent) => intent,
+            _ => fallback,
+        };
+        self.click = Click::Action { enabled, intent };
+        self
+    }
+    pub fn keep_receiver(mut self) -> Self {
+        self.keep_receiver = true;
+        self
+    }
     pub fn sprite(mut self, value: &'a [u8]) -> Self {
         self.sprite = Some(value);
         self
@@ -220,7 +240,9 @@ impl<'a, I> ButtonNode<'a, I> {
 pub struct CheckboxNode<'a, I>(pub ButtonNode<'a, I>);
 impl<'a, I> CheckboxNode<'a, I> {
     pub fn new(name: &'a CStr, checked: bool, click: Click<I>, tip: impl Into<TipSpec<'a>>) -> Self {
-        let mut node = ButtonNode::new(name, click, tip);
+        Self::from_button(ButtonNode::new(name, click, tip), checked)
+    }
+    pub fn from_button(mut node: ButtonNode<'a, I>, checked: bool) -> Self {
         node.lookup = Lookup::Checkable(checked);
         Self(node)
     }
@@ -356,6 +378,11 @@ impl<I> Scope<'_, '_, I> {
         if let Some(text) = node.caption {
             let font = w.call(b.0, 0x298, &[b.0])?;
             game_string::with_string(w.m, text.as_bytes(), |caption| w.set(b.0, 0x290, &[b.0, caption, font]))?;
+        }
+        // A hidden receiver may still consume native signals. Apply its
+        // disabled state before HIDE, which can dispatch one synchronously.
+        if node.keep_receiver && node.visibility.hidden() && matches!(node.hidden, HiddenEnablement::ForceDisabled) {
+            w.enabled(b, false)?;
         }
         if let Some((tag, detach)) = node.shield.filter(|_| !node.visibility.hidden()) {
             let shown = if matches!(node.visibility, Visibility::RowScripted(true)) {

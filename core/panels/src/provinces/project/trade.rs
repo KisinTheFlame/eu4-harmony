@@ -52,7 +52,7 @@ extern "system" fn clicked(_: usize, sender: usize) {
     let live = HOSTS.with_borrow(|hosts| {
         hosts.get(&View::Trade).is_some_and(|host| {
             host.live.root == action.host()
-                && matches!(host.bindings.intent(id), Some(Intent::Local(Local::Diplomacy(_))))
+                && matches!(host.canvas.intent(id), Some(Intent::Local(Local::Diplomacy(_))))
                 && panels::ordered_root().is_some_and(|r| r.same_context(&host.context))
         })
     });
@@ -64,51 +64,43 @@ extern "system" fn clicked(_: usize, sender: usize) {
     }
 }
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn trade_shield(&mut self, row: usize, name: &CStr, tag: panels::Tag, tip: &Tip) -> Result<()> {
         // Vanilla uses iconType. A layout may supply a shield button instead.
         if let Some(button) = self.w.button(row, name)? {
             self.diplomatic_shield(row, name, tag)?;
-            self.tips.tip(button.0, tip);
+            self.scope.element_tip(DisplayedObjectId::from_addr(button.0), tip);
         } else if let Some(icon) = self.w.icon(row, name)? {
             if self.w.m.ptr(icon.0)? != self.w.m.at(classes::ICON) {
                 return Ok(());
             }
-            let shown = tag.valid() && self.w.icon_shield(self.idler, icon, tag)?;
-            self.w.detach_diplomacy(self.idler, icon.0)?;
+            let shown = tag.valid() && self.w.icon_shield(self.scope.idler().addr(), icon, tag)?;
+            self.w.detach_diplomacy(self.scope.idler().addr(), icon.0)?;
             let active = shown && tag.normal();
             self.w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(active)])?;
             self.right_diplomacy(icon.0, tag, active)?;
             if !shown {
                 self.w.visible(icon.0, false)?;
             } else {
-                self.tips.tip(icon.0, tip);
+                self.scope.image_at(icon, IconNode::new(name, tip), |_, _| Ok(()))?;
                 if active {
                     SHIELDS.subscribe(self.w, icon)?;
-                    self.wanted.insert(DisplayedObjectId::from_addr(icon.0), Intent::Local(Local::Diplomacy(tag)));
+                    self.scope.fallback_binding(DisplayedObjectId::from_addr(icon.0), Intent::Local(Local::Diplomacy(tag)));
                 }
             }
         }
         Ok(())
     }
 
-    fn node_links(&mut self, root: usize, host: &mut Host, name: &CStr, links: &[eu4_harmony_core_domain::provinces::IncomingNode]) -> Result<()> {
+    fn node_links(&mut self, root: usize, name: &CStr, links: &[eu4_harmony_core_domain::provinces::IncomingNode]) -> Result<()> {
         let templates = vec![b"TradeNodeLink".as_slice(); links.len()];
-        for (row, link) in self.overlap(host, root, name, &templates)?.into_iter().zip(links) {
-            self.label(row, c"NextNodeButton_label", link.name.as_bytes())?;
-            if let Some(button) = self.w.button(row, c"NextNodeButton")? {
-                self.w.enabled(button, link.location.is_some())?;
-                let intent = match link.location {
-                    Some(location) => Intent::Local(Local::TradeNode { id: link.node, center: Some(location) }),
-                    None => Intent::Disabled,
-                };
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), intent);
-                self.tips.tip(button.0, &link.tip);
-            }
-            if let Some(label) = self.w.label(row, c"NextNodeButton_label")? {
-                self.tips.tip(label.0, &link.tip);
-            }
-        }
+        self.overlap(root, name, &templates, |pass, _, i| {
+            let link = &links[i];
+            pass.scope.label_tip(c"NextNodeButton_label", &link.name, &link.tip)?;
+            let intent = link.location.map_or(Intent::Disabled, |location| Intent::Local(Local::TradeNode { id: link.node, center: Some(location) }));
+            pass.scope.button(ButtonNode::new(c"NextNodeButton", Click::Action { enabled: link.location.is_some(), intent }, &link.tip))?;
+            Ok(())
+        })?;
         let box_at = self.w.overlapping_box(root, name)?;
         if box_at != 0 {
             self.w.visible(box_at, true)?;
@@ -116,62 +108,43 @@ impl Pass<'_> {
         Ok(())
     }
 
-    pub(super) fn trade_details(&mut self, root: usize, host: &mut Host) -> Result<()> {
-        self.node_links(root, host, c"incoming_nodes_listbox", &self.page.trade_details.incoming)?;
-        self.node_links(root, host, c"outgoing_nodes_listbox", &self.page.trade_details.outgoing)?;
-        let picking = self.w.m.u8(host.live.owner + PICKING_MERCHANT)? != 0;
-        if let Some(label) = self.w.label(root, c"our_from_this")? {
-            if picking {
-                self.w.visible(label.0, false)?;
-            } else {
-                self.w.visible(label.0, true)?;
-                if self.page.trade_income_raw != host.trade_income_cache {
-                    host.trade_income_cache = self.page.trade_income_raw;
-                    if self.w.m.ptr(label.0)? == self.w.m.at(classes::TEXT_BOX) {
-                        self.w.text(label, value(self.page, Income))?;
-                    }
-                }
-                if self.page.explanations.iter().any(|(f, _)| *f == Income) {
-                    self.button_tip(label.0, Income);
-                }
-            }
+    pub(super) fn trade_details(&mut self, root: usize, host: &mut Display) -> Result<()> {
+        self.node_links(root, c"incoming_nodes_listbox", &self.page.trade_details.incoming)?;
+        self.node_links(root, c"outgoing_nodes_listbox", &self.page.trade_details.outgoing)?;
+        let picking = self.w.m.u8(self.live.owner + PICKING_MERCHANT)? != 0;
+        let page = self.page;
+        let changed = !picking && page.trade_income_raw != host.trade_income_cache;
+        let income = LabelNode::new(c"our_from_this", changed.then(|| value(page, Income)), explanation(page, Income).filter(|_| !picking))
+            .show(Visibility::Element(!picking));
+        if self.scope.field(income)? && changed {
+            host.trade_income_cache = page.trade_income_raw;
         }
-        if let Some(label) = self.w.label(root, c"send_merchant_label")? {
-            self.w.visible(label.0, true)?;
-            let status = if picking { &self.page.trade_details.picking_label } else { &self.page.trade_details.merchant_status };
-            if self.w.m.ptr(label.0)? == self.w.m.at(classes::TEXT_BOX) {
-                self.w.text(label, status.as_bytes())?;
-            }
-        }
-        if let Some(cancel) = self.w.button(root, c"cancel")? {
-            let show_cancel = !picking && self.page.trade_details.show_cancel_button;
-            self.w.visible(cancel.0, show_cancel)?;
-            if show_cancel {
-                self.bind_choice(cancel, Action::Recall, false)?;
-            }
-            self.wanted.entry(DisplayedObjectId::from_addr(cancel.0)).or_insert(Intent::Disabled);
-        }
+        let status = if picking { &page.trade_details.picking_label } else { &page.trade_details.merchant_status };
+        self.scope.field(LabelNode::new(c"send_merchant_label", Some(status.as_bytes()), TipSpec::Empty).show(Visibility::Element(true)))?;
+        self.guarded(root, c"cancel", Action::Recall, Visibility::Element(!picking && page.trade_details.show_cancel_button))?;
         if let Some(button) = self.w.button(root, c"piracy_shield")? {
             let tag = self.page.trade_details.pirates.unwrap_or(panels::Tag::NONE);
             self.project_shield(root, c"piracy_shield", tag, ShieldAction::Inactive)?;
-            self.w.enabled(button, true)?;
-            self.w.set(button.0, GuiButton::SET_LEFT_CLICK, &[button.0, 0])?;
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Disabled);
-            self.button_tip(button.0, Privateering);
+            self.scope.button_at(
+                button,
+                ButtonNode::new(c"piracy_shield", Click::Action { enabled: true, intent: Intent::Disabled }, explanation(page, Privateering)),
+                |w, b| w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 0]),
+            )?;
         }
-        if let Some(button) = self.w.button(root, c"light_ships_in_node")? {
-            self.w.set(button.0, GuiButton::SET_LEFT_CLICK, &[button.0, 0])?;
-            self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
-            self.button_tip(button.0, Ships);
-        }
+        self.scope.paint_button(ButtonNode::new(c"light_ships_in_node", Click::Bound(Intent::Disabled), explanation(page, Ships)), |w, b| {
+            w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, 0])
+        })?;
         let name = c"power_modifier_box";
         let at = self.w.overlapping_box(root, name)?;
-        modifier_box(self.w, host.live.owner, at, || {
+        modifier_box(self.w, self.live.owner, at, || {
             let modifiers = &self.page.trade_details.modifiers;
             let templates = vec![b"trade_node_modifer".as_slice(); modifiers.len()];
-            for (row, item) in self.overlap(host, root, name, &templates)?.into_iter().zip(modifiers) {
-                self.trade_shield(row, c"trade_node_trader_shield", item.country, &item.tip)?;
-            }
+            self.overlap(root, name, &templates, |pass, row, i| {
+                let item = &modifiers[i];
+                pass.trade_shield(row, c"trade_node_trader_shield", item.country, &item.tip)?;
+
+                Ok(())
+            })?;
             Ok(())
         })
     }

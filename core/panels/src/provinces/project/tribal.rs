@@ -22,7 +22,7 @@ fn home_link(w: &WidgetPass, button: Button, home: Option<ProvinceId>) -> Result
     Ok(home.map_or(Intent::Disabled, |id| Intent::Local(Local::SelectProvince(id))))
 }
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn tribal(&mut self, root: usize) -> Result<()> {
         let settled = self.page.colony.settled;
         let empty = self.show(root, b"no_colonist_window", !settled)?;
@@ -38,39 +38,28 @@ impl Pass<'_> {
         self.values(active, &[(c"region_text", ColonialRegion)])?;
         if !value(self.page, Devastation).is_empty() {
             self.values(active, &[(c"devastation_value", Devastation)])?;
-        } else if let Some(label) = self.w.label(active, c"devastation_value")? {
-            self.button_tip(label.0, Devastation);
+        } else {
+            self.label_explanation(active, c"devastation_value", Devastation)?;
         }
         self.icon_tip(active, c"devastation_icon", Devastation)?;
         let has_tribal_owner = !value(self.page, TribalOwner).is_empty();
         if has_tribal_owner {
             self.values(active, &[(c"tribal_owner", TribalOwner)])?;
         }
-        if let Some(label) = self.w.label(active, c"tribal_owner")? {
-            self.w.scripted(label.0, has_tribal_owner)?;
-        }
+        self.at(active).field(LabelNode::new(c"tribal_owner", None, TipSpec::Empty).show(Visibility::Scripted(has_tribal_owner)))?;
         // All three use the same position in the unmodified window.
         for (name, action) in
             [(c"migrate_tribe_button", Action::Migrate), (c"settle_tribe_button", Action::Settle), (c"add_tribal_land_button", Action::AddTribalLand)]
         {
-            if let Some(button) = self.w.button(active, name)? {
-                let show = self.page.choices.iter().any(|c| c.action == action);
-                self.w.visible(button.0, show)?;
-                if show {
-                    self.bind_choice(button, action, false)?;
-                }
-                self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
-            }
+            let show = self.page.choices.iter().any(|c| c.action == action);
+            self.guarded(active, name, action, Visibility::Element(show))?;
         }
         Ok(())
     }
 
     pub(super) fn envoy_controls(&mut self, send: usize, present: usize) -> Result<()> {
         if send != 0 {
-            if let Some(button) = self.w.button(send, c"abandon_colony")? {
-                self.bind_choice(button, Action::AbandonColony, false)?;
-                self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
-            }
+            self.guarded(send, c"abandon_colony", Action::AbandonColony, Visibility::Keep)?;
         }
         if present == 0 {
             return Ok(());
@@ -78,15 +67,14 @@ impl Pass<'_> {
         self.values(present, &[(c"colonist_name", ColonistName), (c"num_of_colonist", ColonistStatus)])?;
         self.icon_tip(present, c"colonist_icon", ColonistName)?;
         if let Some(progress) = self.page.colony.progress {
-            if let Some(strip) = self.w.icon(present, c"colonist_progress")? {
-                self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(progress)])?;
-                self.button_tip(strip.0, ColonistProgress);
-            }
+            let node = IconNode::new(c"colonist_progress", explanation(self.page, ColonistProgress)).progress(Some(i32::from(progress)));
+            self.at(present).image(node)?;
         }
         let own = self.page.choices.iter().any(|c| c.action == Action::RecallColonist && c.command.is_some());
         self.button_visible(present, c"cancel_colonist", own)?;
         if let Some(button) = self.w.button(present, c"goto_home_province")? {
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), home_link(self.w, button, self.page.colony.home)?);
+            let intent = home_link(self.w, button, self.page.colony.home)?;
+            self.scope.button_at(button, ButtonNode::new(c"goto_home_province", Click::Bound(intent), TipSpec::Empty), |_, _| Ok(()))?;
         }
         Ok(())
     }

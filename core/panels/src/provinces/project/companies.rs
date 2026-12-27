@@ -23,16 +23,19 @@ fn assignment(w: &WidgetPass, button: Button, action: Option<Action>) -> Result<
     }
 }
 
-impl Pass<'_> {
-    pub(super) fn companies(&mut self, root: usize, host: &mut Host) -> Result<()> {
+impl Pass<'_, '_> {
+    pub(super) fn companies(&mut self, root: usize) -> Result<()> {
         self.values(root, &[(c"tradecompany_region_label", CompanyRegion), (c"goods_produced_value", CompanyProduction)])?;
         self.icon_tip(root, c"trade_goods_size", CompanyProduction)?;
         let companies = &self.page.node_companies;
         let templates = vec![b"tradecompanies_item".as_slice(); companies.len()];
         let flags = c"active_tradecompanies";
-        for (row, company) in self.overlap(host, root, flags, &templates)?.into_iter().zip(companies) {
-            self.trade_shield(row, c"flag", company.owner, &company.tip)?;
-        }
+        self.overlap(root, flags, &templates, |pass, row, i| {
+            let company = &companies[i];
+            pass.trade_shield(row, c"flag", company.owner, &company.tip)?;
+
+            Ok(())
+        })?;
         let box_at = self.w.overlapping_box(root, flags)?;
         if box_at != 0 {
             self.w.visible(box_at, true)?;
@@ -42,10 +45,11 @@ impl Pass<'_> {
         let Some(button) = self.w.button(root, name)? else { return Ok(()) };
         let choice = self.page.choices.iter().find(|c| matches!(c.action, Action::JoinCompany | Action::LeaveCompany));
         assignment(self.w, button, choice.map(|c| c.action))?;
-        if let Some(choice) = choice {
-            self.bind_choice(button, choice.action, false)?;
-        }
-        self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
+        let node = match choice {
+            Some(c) => choice_node(self.page, name, c.action)?.or_disabled(Intent::Disabled),
+            None => ButtonNode::new(name, Click::Bound(Intent::Disabled), TipSpec::Empty),
+        };
+        self.scope.button_at(button, node, |_, _| Ok(()))?;
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn society(&mut self, province: usize, show_figures: bool) -> Result<()> {
         for (name, field) in [
             (c"religion_title", ReligionTitle),
@@ -9,15 +9,12 @@ impl Pass<'_> {
             (c"unrest_title", UnrestTitle),
             (c"local_autonomy_title", AutonomyTitle),
         ] {
-            if let Some(label) = self.w.label(province, name)? {
-                self.button_tip(label.0, field);
-            }
+            self.label_explanation(province, name, field)?;
         }
         if self.page.overview.conversion {
-            if let Some(bar) = self.w.icon(province, c"province_religious_conversion_progress")? {
-                self.w.set(bar.0, SET_PROGRESS, &[bar.0, usize::from(self.page.overview.conversion_percent)])?;
-                self.button_tip(bar.0, ReligiousConversion);
-            }
+            let node = IconNode::new(c"province_religious_conversion_progress", explanation(self.page, ReligiousConversion))
+                .progress(Some(i32::from(self.page.overview.conversion_percent)));
+            self.at(province).image(node)?;
         }
         if show_figures {
             self.icon_tip(province, c"devastation_icon", Devastation)?;
@@ -25,7 +22,7 @@ impl Pass<'_> {
                 self.icon_tip(province, name, Loot)?;
             }
         } else if let Some(label) = self.w.label(province, c"devastation_value")? {
-            self.tips.remove(&DisplayedObjectId::from_addr(label.0));
+            self.scope.clear_tip(DisplayedObjectId::from_addr(label.0));
         }
         Ok(())
     }

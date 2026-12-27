@@ -546,7 +546,8 @@ pub(crate) fn inspection_roots(m: &Memory, idler: usize) -> Result<Vec<HostWindo
         if let Some(c) = controller(m, idler, view)? {
             roots.push(c.root);
             if view == View::Province {
-                let edicts = super::HOSTS.with_borrow(|hosts| hosts.get(&View::Province).and_then(|h| h.edicts_window.as_ref().map(|(win, _)| *win)));
+                let edicts =
+                    super::HOSTS.with_borrow(|hosts| hosts.get(&View::Province).and_then(|h| h.display.edicts_window.as_ref().map(|e| e.window.addr())));
                 if let Some(win) = edicts {
                     if win != 0 && m.u8(win + GuiWindow::DEAD)? == 0 && m.u8(win + GuiWindow::OPEN)? != 0 {
                         roots.push(HostWindowId::from_addr(win));

@@ -1,6 +1,6 @@
 use super::*;
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn military_tips(&mut self, root: usize) -> Result<()> {
         if root == 0 {
             return Ok(());
@@ -10,9 +10,7 @@ impl Pass<'_> {
         for (name, field) in
             [(c"manpower", AvailableManpower), (c"sailor", Sailors), (c"supply", Supply), (c"attrition", Attrition), (c"garrison_label", Garrison)]
         {
-            if let Some(label) = self.w.label(root, name)? {
-                self.button_tip(label.0, field);
-            } else {
+            if !self.label_explanation(root, name, field)? {
                 self.icon_tip(root, name, field)?;
             }
         }

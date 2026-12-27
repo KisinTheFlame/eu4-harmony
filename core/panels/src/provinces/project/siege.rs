@@ -64,22 +64,17 @@ impl SiegeDestination {
 
 // CSiegeView keeps its native listeners even on disabled buttons. Guard
 // shortcuts and late signals while the first page for a new siege is in flight.
-pub(in crate::provinces) fn pending_siege(w: &WidgetPass, host: &mut Host) -> Result<()> {
-    let root = host.live.root.addr();
-    let mut wanted = BTreeMap::new();
+pub(in crate::provinces) fn pending_siege(w: &WidgetPass, idler: usize, host: &mut Host) -> Result<()> {
+    let mut scope = host.canvas.begin_pass(w, IdlerId::from_addr(idler))?;
     let other = [c"open_province_view", c"open_unit_view", c"attacker_shield", c"defender_shield"];
     for name in ORDERS.iter().map(|&(name, _)| name).chain(other) {
-        if let Some(button) = w.button(root, name)? {
-            wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Disabled);
-        }
+        scope.button(ButtonNode::new(name, Click::Bound(Intent::Disabled), TipSpec::Empty))?;
     }
-    if let Some(close) = w.button(root, c"closebutton")? {
-        wanted.insert(DisplayedObjectId::from_addr(close.0), Intent::Local(Local::Close));
-    }
-    host.bind(host.context.viewer.seen_as(), wanted, BTreeMap::new())
+    scope.button(ButtonNode::new(c"closebutton", Click::Bound(Intent::Local(Local::Close)), TipSpec::Empty))?;
+    host.canvas.commit_bindings(actions::register(host.live, host.context, host.context.viewer.seen_as()))
 }
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     pub(super) fn siege_buttons(&mut self, root: usize) -> Result<()> {
         self.local(root, c"closebutton", Local::Close)?;
         let province = self.page.province;
@@ -88,22 +83,16 @@ impl Pass<'_> {
             (c"open_province_view", OpenSiegeProvince, Some(SiegeDestination::Province(province))),
             (c"open_unit_view", OpenSiegeUnits, (!units.is_empty()).then(|| SiegeDestination::Units(province, units.clone()))),
         ] {
-            if let Some(button) = self.w.button(root, name)? {
-                self.w.enabled(button, target.is_some())?;
-                self.button_tip(button.0, field);
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), target.map_or(Intent::Disabled, Intent::LeaveSiege));
-            }
+            let click = Click::Action { enabled: target.is_some(), intent: target.map_or(Intent::Disabled, Intent::LeaveSiege) };
+            self.scope.button(ButtonNode::new(name, click, explanation(self.page, field)))?;
         }
         for (name, action) in ORDERS {
-            if let Some(button) = self.w.button(root, name)? {
-                self.bind_choice(button, action, false)?;
-                self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
-            }
+            self.guarded(root, name, action, Visibility::Keep)?;
         }
         Ok(())
     }
 
-    pub(super) fn siege_art(&self, root: usize) -> Result<()> {
+    pub(super) fn siege_art(&mut self, root: usize) -> Result<()> {
         let own = self.page.owner.index() == self.page.actor.index();
         self.icon(root, c"siege_bg", own, None)?;
         self.icon(root, c"siege_attacker_bg", !own, None)?;
@@ -128,6 +117,92 @@ impl Pass<'_> {
 
 fn active_window(art: SiegeArt, windows: &[usize; ART.len()]) -> usize {
     ART.iter().zip(windows).find_map(|(&(kind, _), &window)| (kind == art && window != 0).then_some(window)).unwrap_or(windows[0])
+}
+
+impl Pass<'_, '_> {
+    fn siege_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag, rebel: Option<i32>, tip: Field) -> Result<()> {
+        if let Some(index) = rebel {
+            if let Some(button) = self.w.button(root, name)? {
+                self.right_diplomacy(button.0, tag, false)?;
+                self.w.enabled(button, true)?;
+                self.w.set(button.0, SET_REBEL_FLAG, &[button.0, index as u32 as usize])?;
+                self.w.set(button.0, GuiElement::INDEX, &[button.0, index as u32 as usize])?;
+                self.w.set(button.0, SHOW_REBEL_FLAG, &[button.0])?;
+                self.w.visible(button.0, true)?;
+                self.scope.button_at(button, ButtonNode::new(name, Click::Bound(Intent::Disabled), TipSpec::Empty), |_, _| Ok(()))?;
+                self.button_tip(button.0, tip);
+            }
+            return Ok(());
+        }
+        self.diplomatic_shield(root, name, tag)?;
+        if let Some(button) = self.w.button(root, name)? {
+            self.scope.fallback_binding(DisplayedObjectId::from_addr(button.0), Intent::Disabled);
+            if self.w.m.u8(button.0 + GuiElement::VISIBLE)? != 0 {
+                self.button_tip(button.0, tip);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn siege(&mut self, root: usize) -> Result<()> {
+        self.siege_art(root)?;
+        self.siege_buttons(root)?;
+        self.siege_timer(root)?;
+        self.values(
+            root,
+            &[
+                (c"label_siegename", Name),
+                (c"fort_def_value", FortDefense),
+                (c"regiments_needed", RegimentsNeeded),
+                (c"attacker_unit1_value", AttackerInfantry),
+                (c"attacker_unit2_value", AttackerCavalry),
+                (c"attacker_unit3_value", AttackerArtillery),
+                (c"attacker_attrition_value", AttackerAttrition),
+                (c"attacker_morale_text", MoraleLabel),
+                (c"defender_morale_text", MoraleLabel),
+            ],
+        )?;
+        self.siege_shield(root, c"attacker_shield", self.page.attacker.unwrap_or_default(), self.page.siege.attacker_rebel_shield, AttackerName)?;
+        self.siege_shield(root, c"defender_shield", self.page.controller, self.page.siege.defender_rebel_shield, DefenderName)?;
+        for (name, percent) in [(c"attacker_morale", self.page.siege.attacker_morale), (c"defender_morale", self.page.siege.defender_morale)] {
+            self.scope.image(IconNode::new(name, TipSpec::Empty).progress(Some(i32::from(percent))))?;
+        }
+        for (name, frame) in [(c"unit_type_1", 1), (c"unit_type_2", 2), (c"unit_type_3", 3), (c"defender_status", self.page.siege.defender_status)] {
+            self.scope.image(IconNode::new(name, TipSpec::Empty).frame(Some(frame)))?;
+        }
+        for (name, field) in [
+            (c"fort_def_icon", FortDefense),
+            (c"fort_icon", Fort),
+            (c"siege_chance_icon", Chance),
+            (c"modifier_leader_icon", Leader),
+            (c"modifier_art_icon", Artillery),
+            (c"modifier_breach_icon", Breach),
+            (c"modifier_noblockade_icon", Blockade),
+            (c"modifier_fort_icon", FortPenalty),
+            (c"modifier_progress_icon", Progress),
+            (c"modifier_roll_icon", Roll),
+            (c"unit_type_1", AttackerInfantry),
+            (c"unit_type_2", AttackerCavalry),
+            (c"unit_type_3", AttackerArtillery),
+        ] {
+            self.icon_tip(root, name, field)?
+        }
+        self.values(
+            root,
+            &[
+                (c"garrison_value", Garrison),
+                (c"wall_size", Fort),
+                (c"siege_chance_value", Chance),
+                (c"modifier_breach_value", Breach),
+                (c"modifier_art_value", Artillery),
+                (c"modifier_noblockade_value", Blockade),
+                (c"modifier_fort_value", FortPenalty),
+                (c"modifier_leader_value", Leader),
+                (c"modifier_progress_value", Progress),
+                (c"modifier_roll_value", Roll),
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -174,29 +249,37 @@ mod tests {
         register_checked(&crate::testing::declared());
         let image = Image::new();
         let m = image.memory();
-        image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ());
+        image
+            .u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1)
+            .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
+            .function(BUTTON.rva(), find as *const ());
         let window = Object::new(256).u64(0, m.at(classes::WINDOW) as u64);
         let actor = Tag(0x0100_0001_0041_5246);
         let context = panel_bus().install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap().root();
         let live = Live { owner: 42, root: HostWindowId::from_addr(window.at()), query: Query::selected(View::Siege, 43).unwrap() };
-        let mut host = Host::new(live, context);
+        let mut host = Host::new(m, live, context);
         let pass = WidgetPass::new(m, &|| true);
-        pending_siege(&pass, &mut host).unwrap();
+        pending_siege(&pass, 1, &mut host).unwrap();
         let id = |index: usize| DisplayedObjectId::from_addr(window.at() + 16 * (index + 1));
         for i in 0..BUTTONS.len() {
             assert!(panels::actions::published(id(i)).is_some());
-            assert_eq!(host.bindings.intent(id(i)), Some(&if i == 0 { Intent::Local(Local::Close) } else { Intent::Disabled }));
+            assert_eq!(host.canvas.intent(id(i)), Some(&if i == 0 { Intent::Local(Local::Close) } else { Intent::Disabled }));
         }
         let unit = |id| MapUnitId { kind: MapUnitKind::Army, id };
         let mut select = |units| {
             let view = SiegeDestination::Units(ProvinceId::new(183).unwrap(), units);
-            host.bind(actor, BTreeMap::from([(id(2), Intent::LeaveSiege(view))]), BTreeMap::new()).unwrap();
+            host.canvas
+                .begin_pass(&pass, IdlerId::from_addr(1))
+                .unwrap()
+                .button(ButtonNode::new(c"open_unit_view", Click::Bound(Intent::LeaveSiege(view)), TipSpec::Empty))
+                .unwrap();
+            host.canvas.commit_bindings(actions::register(live, context, actor)).unwrap();
             panels::actions::published(id(2)).unwrap().lifetime()
         };
         let held = select(Box::new([unit(2), unit(3)]));
         assert_eq!(held, select(Box::new([unit(2), unit(3)])));
         assert_ne!(held, select(Box::new([unit(3)])));
-        host.retire();
+        host.discard();
         assert!(panels::actions::published(id(2)).is_none());
     }
 }

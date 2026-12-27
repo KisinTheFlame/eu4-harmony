@@ -65,6 +65,7 @@ enum Kind {
 pub struct ListSpec<'a> {
     name: &'a [u8],
     kind: Kind,
+    smooth_layout: lists::SmoothLayout,
     visible: Option<bool>,
     offset_y: i32,
     batch: bool,
@@ -72,11 +73,15 @@ pub struct ListSpec<'a> {
 }
 impl<'a> ListSpec<'a> {
     pub fn list(name: &'a [u8]) -> Self {
-        Self { name, kind: Kind::Standard, visible: None, center: None, offset_y: 0, batch: false }
+        Self { name, smooth_layout: lists::SmoothLayout::RestoreScroll, kind: Kind::Standard, visible: None, center: None, offset_y: 0, batch: false }
     }
     /// Use the effective layout's smooth list in preference to a standard list.
     pub fn auto(name: &'a [u8]) -> Self {
         Self { kind: Kind::Auto, ..Self::list(name) }
+    }
+    /// Leave formatting and visibility to the enclosing window.
+    pub(crate) fn overlap(name: &'a CStr) -> Self {
+        Self { kind: Kind::Overlap, ..Self::list(name.to_bytes_with_nul()) }
     }
     fn resolve(&mut self, w: &WidgetPass, root: usize) -> Result<usize> {
         if self.kind == Kind::Auto {
@@ -94,7 +99,18 @@ impl<'a> ListSpec<'a> {
             }
             Kind::Smooth => lists::smooth(w, root, self.name),
             Kind::Grid => w.grid(root, self.name),
-            Kind::Auto | Kind::Overlap | Kind::NamedOverlap => unreachable!(),
+            Kind::Overlap => {
+                let name = CStr::from_bytes_with_nul(self.name).map_err(|_| "invalid overlapping box name")?;
+                let at = w.overlapping_box(root, name)?;
+                if at != 0 {
+                    let entries = at + overlapping::ENTRIES;
+                    if w.call(entries, overlapping::CONTENTS, &[entries])? == 0 {
+                        return Ok(0);
+                    }
+                }
+                Ok(at)
+            }
+            Kind::Auto | Kind::NamedOverlap => unreachable!(),
         }
     }
     fn show(&self, w: &WidgetPass, at: usize, visible: bool) -> Result<()> {
@@ -106,6 +122,9 @@ impl<'a> ListSpec<'a> {
     }
     pub fn smooth(name: &'a [u8]) -> Self {
         Self { kind: Kind::Smooth, ..Self::list(name) }
+    }
+    pub(crate) fn native_smooth(name: &'a [u8]) -> Self {
+        Self { smooth_layout: lists::SmoothLayout::Native, ..Self::smooth(name) }
     }
     pub fn grid(name: &'a [u8]) -> Self {
         Self { kind: Kind::Grid, ..Self::list(name) }
@@ -333,7 +352,7 @@ impl Container {
             }
             Native::Smooth(list) => {
                 let keys: Vec<_> = (0..rows.len()).map(|index| SmoothKey { generation: self.next, index }).collect();
-                let roots = list.update_with_template(w, &keys, |key| specs[key.index].template)?;
+                let roots = list.update_layout(w, &keys, |key| specs[key.index].template, spec.smooth_layout)?;
                 for (row, &root) in rows.iter_mut().zip(roots) {
                     row.root = root;
                 }
@@ -434,6 +453,17 @@ replace_hook! { DETACH(ctx) => {
     }
     Replace::Original
 }}
+
+impl<I> HostReconciler<I> {
+    /// A separately created window may die between passes while the host survives.
+    pub(crate) fn release_list(&mut self, m: &Memory, list: GuiListBox, live: bool) {
+        if let Some(container) = self.tree.containers.remove(&list.addr()) {
+            if live {
+                container.borrow_mut().retire(m, list.addr());
+            }
+        }
+    }
+}
 
 impl<I> Scope<'_, '_, I> {
     /// Native identity stays in the host. Label nodes only carry a value revision.
