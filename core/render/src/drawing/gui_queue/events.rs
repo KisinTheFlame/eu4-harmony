@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::{classes::MAP_MANAGER, globals::WORLD},
         world::scope,
-        EventWindow, GameSession, InGameIdler, PendingEvent, World,
+        EventWindow, GameSession, PendingEvent, World,
     },
     points::{GameFunction, Point},
 };
@@ -40,9 +40,7 @@ const REOPEN_PENDING: GameFunction<1> = GameFunction::at(0x756cd0);
 static PENDING_REOPEN_WORLD: AtomicUsize = AtomicUsize::new(0);
 
 fn can_defer_reopen_to_sim(m: &Memory, world: usize) -> bool {
-    world != 0
-        && m.i32(world + World::MULTIPLAYER) == Ok(0)
-        && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0 && m.u8(i + InGameIdler::MULTIPLAYER) == Ok(0))
+    world != 0 && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0)
 }
 
 // Interface construction (`0x81af10`, both `on_startup` `0x76db10` and save

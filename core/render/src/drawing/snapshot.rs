@@ -126,7 +126,7 @@ impl WorldSnapshot {
         self.layers(idler)?.submit(m)
     }
 
-    /// Only multiplayer and the reference path consume native marker lists.
+    /// Only the reference path consumes native marker lists.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
         #[cfg(feature = "dev")]
         super::display_test::world_access("world capture");

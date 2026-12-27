@@ -145,7 +145,6 @@ pub(super) fn ready_session(m: &Memory, idler: usize) -> Option<Session> {
 }
 
 pub(super) fn enter_session(m: &Memory, idler: usize) {
-    super::IN_MULTIPLAYER_SESSION.store(m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0), Ordering::Release);
     let Some(session) = single_player_session(m, idler) else {
         if WORLD_EXECUTOR.active_context().is_some() {
             economy::set_economy_simulation_authorized(false);
@@ -304,7 +303,6 @@ pub(super) fn transition(on_main: bool, cleanup: QuiesceMode) {
     confirmation::reset();
     clear_tracked_tickets();
     *LAST_DATE.lock().unwrap() = None;
-    super::IN_MULTIPLAYER_SESSION.store(false, Ordering::Release);
     *LAST_NATIVE_TIME.lock().unwrap() = None;
     *ACTIVE_SESSION.lock().unwrap() = None;
     *LAST_STEP_AT.lock().unwrap() = None;
@@ -380,8 +378,8 @@ fn native_window_bytes(m: &Memory, state: usize) -> game::GResult<usize> {
     Ok(m.ptr(state + WINDOWS_END)?.wrapping_sub(m.ptr(state)?))
 }
 
-// Both callers have already checked the player flag and the multiplayer
-// exclusion. The following TEST only asks whether the byte span is nonzero.
+// Both native callers reach this test after the player and window checks.
+// The following TEST only asks whether the byte span is nonzero.
 fn window_bytes(state: usize) -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let native = native_window_bytes(&m, state).unwrap_or_default();
@@ -818,7 +816,6 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
-        Point::keep(0x80ff80, "0f b6 81 f1 19 00 00 c3", "map manager multiplayer flag").uses(&[InGameIdler::MULTIPLAYER]),
         Point::keep(
             0x8107c0,
             "48 8b 83 40 14 00 00 48 85 c0 74 23 8b 48 60 85 c9 78 1c 48 8b 40 30 48 8b 0c c8 48 83 b9 f8 00 00 00 00 75 0a 80 3c 25 f0 02 00 00 00 74 0c",

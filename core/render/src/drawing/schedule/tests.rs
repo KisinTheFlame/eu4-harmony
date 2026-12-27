@@ -15,7 +15,6 @@ struct MockHost<'a> {
     needs_normal: bool,
     ordered_input: bool,
     session_leaving: bool,
-    multiplayer: bool,
     main_save: bool,
     sync_count: usize,
     polls: usize,
@@ -70,7 +69,6 @@ impl<'a> MockHost<'a> {
             needs_normal: true,
             ordered_input: false,
             session_leaving: false,
-            multiplayer: false,
             main_save: false,
             sync_count: 0,
             polls: 0,
@@ -147,7 +145,7 @@ impl FrameHost for MockHost<'_> {
         }
     }
     fn uses_unified_gui_frame(&self, _: usize) -> bool {
-        self.ordered_input && !self.main_draws && !self.main_save && !self.session_leaving && !self.multiplayer && self.session.is_some() && self.world != 0
+        self.ordered_input && !self.main_draws && !self.main_save && !self.session_leaving && self.session.is_some() && self.world != 0
     }
     fn needs_normal_frame(&self, _: usize, reserved: bool) -> bool {
         assert!(!self.uses_unified_gui_frame(self.current_idler));
@@ -682,7 +680,7 @@ fn repeated_economy_frames_keep_sub_day_intervals_and_only_real_batches_leave_re
     let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
     let idler = Object::new(InGameIdler::RETURN.max(InGameIdler::PAUSE) + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::PAUSE, 1);
     app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
-    let native = Object::new(World::CLEARING.max(World::MULTIPLAYER) + 8).u64(World::MAP_MANAGER, idler.at() as u64);
+    let native = Object::new(World::CLEARING + 8).u64(World::MAP_MANAGER, idler.at() as u64);
     image
         .u64(WORLD, native.at() as u64)
         .u64(APP, app.at() as u64)
@@ -991,14 +989,13 @@ fn unified_frames_wait_for_bootstrap_and_recapture_and_keep_displaying_after_sav
 }
 
 #[test]
-fn leaving_debug_main_save_and_multiplayer_use_the_native_frame() {
-    for reason in 0..4 {
+fn leaving_debug_and_main_save_use_the_native_frame() {
+    for reason in 0..3 {
         scenario(|h| {
             h.ordered_input = true;
             h.session_leaving = reason == 0;
             h.main_draws = reason == 1;
             h.main_save = reason == 2;
-            h.multiplayer = reason == 3;
             h.queue_nonempty = false;
             h.step();
             assert_eq!(h.sync_count, 0);

@@ -1,7 +1,7 @@
 //! The top bar owns these windows separately. GUI reload can rebuild the
 //! buttons at the same addresses without changing the world or the date.
 use super::super::{admitted_signal, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, ReceiverState, Target};
-use super::{local_session, multiplayer, panels, ControlState, IdlerId, TimeControl};
+use super::{local_session, panels, ControlState, IdlerId, TimeControl};
 use crate::drawing::{APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -37,12 +37,12 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14374d0, "48 8b 01 48 8d 15 16 41 8b 00", "look up speed indicator button"),
         Point::keep(0x74c12c, "48 89 83 e8 74 00 00", "store initial province array table"),
         Point::keep(0xe5599f, "48 8d 15 3a 63 ed 00", "select pause text toggle message"),
-        Point::keep(
-            0x816dd9,
-            "80 be f1 19 00 00 00 74 26 48 8b 86 30 03 00 00 48 8b 88 70 03 00 00 80 79 54 00 75 12 80 79 55 00 75 0c",
-            "speed shortcut session checks",
-        )
-        .uses(&[InGameIdler::MULTIPLAYER, InGameIdler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
+        Point::keep(0x816de2, "48 8b 86 30 03 00 00 48 8b 88 70 03 00 00 80 79 54 00 75 12 80 79 55 00 75 0c", "speed shortcut session checks").uses(&[
+            InGameIdler::APPLICATION,
+            APP_SESSION,
+            SESSION_ACTIVE_A,
+            SESSION_ACTIVE_B,
+        ]),
         Point::keep(0x810632, "83 7b 2c 25 75 12", "leave timeline playback before resuming").uses(&[InGameIdler::MODE, super::TIMELINE as usize]),
         Point::keep(0x143746b, "80 78 54 00 75 58 80 78 55 00 75 52 48 8b 0d fa 89 f0 00 e8 4d 78 33 ff 84 c0 75 42", "native speed receiver permission"),
         Point::mid_hook(0x14374c9, "48 8b 8e 80 06 00 00", "remember native speed receiver registration", &SPEED_RECEIVERS).uses(&[SPEED]),
@@ -224,9 +224,6 @@ fn banner_time(m: &Memory, idler: usize, p: &panels::Publication) -> Option<Cont
 
 pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
     let idler = idler.addr();
-    if m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0) {
-        return;
-    }
     let Ok(top) = m.ptr(idler + panels::TOP).map(HostWindowId::from_addr) else { return };
     if !top.is_null() && m.ptr(top.addr() + IDLER) == Ok(idler) {
         let generation = GENERATION.get();
@@ -336,7 +333,7 @@ fn ordered_idler(m: &Memory, top: usize) -> Option<usize> {
     if !panels::uses_ordered_inputs() {
         return None;
     }
-    m.ptr(top + IDLER).ok().filter(|&idler| !multiplayer(m, idler))
+    m.ptr(top + IDLER).ok()
 }
 
 replace_hook! {
@@ -430,25 +427,6 @@ mod tests {
             time.pause.player_paused = true;
             assert_eq!(Display::new((&time).into(), true), Display { frame: frame + 5, play: true, normal: true, automatic: false });
         }
-    }
-
-    #[test]
-    fn multiplayer_keeps_the_native_frame_buttons_and_shortcuts_even_with_a_publication() {
-        let _lock = panels::test_publication_lock();
-        let image = Image::new();
-        let m = image.memory();
-        let top = Object::new(IDLER + 8);
-        let idler = super::super::tests::local_idler().u64(panels::TOP, top.at() as u64);
-        top.set(IDLER, &idler.at().to_ne_bytes());
-        super::super::tests::publish(PublishedTime::default());
-        assert_eq!(ordered_idler(m, top.at()), Some(idler.at()));
-        idler.set(InGameIdler::MULTIPLAYER, &[1]);
-        assert_eq!(ordered_idler(m, top.at()), None);
-        for control in [TimeControl::Toggle, TimeControl::Faster, TimeControl::Slower] {
-            assert!(!receive(m, HostWindowId::from_addr(top.at()), control));
-            assert!(!control.shortcut(m, IdlerId::from_addr(idler.at())));
-        }
-        assert_eq!(panels::world_executor().pending_input_count(), 0);
     }
 
     #[test]

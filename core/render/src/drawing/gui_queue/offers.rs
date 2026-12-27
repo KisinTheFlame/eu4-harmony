@@ -195,7 +195,7 @@ replace_hook! {REOPEN_HOOK(ctx)=>{
     if !on_sim() && panels::ordered_mode(){
         let m=hooked_memory();
         let w=ctx.rcx;
-        if w!=0 && m.i32(w+World::MULTIPLAYER)==Ok(0) && m.ptr(w+World::MAP_MANAGER).is_ok_and(|i|i!=0 && m.u8(i+InGameIdler::MULTIPLAYER)==Ok(0)){
+        if w != 0 && m.ptr(w + World::MAP_MANAGER).is_ok_and(|i| i != 0) {
             PENDING.store(w,Ordering::Release);
             return Replace::Return
         }

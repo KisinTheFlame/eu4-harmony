@@ -222,7 +222,7 @@ impl Holds {
     }
 }
 
-// Multiplayer and initial construction can have no single-player context.
+// Initial construction can precede the first publication.
 // A missing publication alone never grants access to the native pause list.
 fn ordered_events() -> bool {
     panels::uses_ordered_inputs()

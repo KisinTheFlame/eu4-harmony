@@ -703,38 +703,12 @@ pub(super) fn note_main_present(now: Instant) {
     });
 }
 
-static IN_MULTIPLAYER_SESSION: AtomicBool = AtomicBool::new(false);
-
-fn live_multiplayer_session_with(m: &Memory) -> bool {
-    let Some(app) = m.ptr(m.at(APP)).ok().filter(|&a| a != 0) else { return false };
-    let Some(idler) = m.ptr(app + Application::CURRENT_IDLER).ok().filter(|&i| i != 0) else { return false };
-    if m.ptr(idler).ok() != Some(m.at(MAP_MANAGER)) {
-        return false;
-    }
-    if m.u8(idler + InGameIdler::MULTIPLAYER).unwrap_or(0) != 0 {
-        return true;
-    }
-    m.ptr(app + APP_SESSION)
-        .ok()
-        .filter(|&s| s != 0)
-        .and_then(|s| m.ptr(s + SESSION_HANDLER).ok().filter(|&h| h != 0))
-        .and_then(|h| m.ptr(h).ok())
-        .is_some_and(|vtable| vtable != m.at(LOCAL_HANDLER_VTABLE))
-}
-
-fn in_multiplayer_session() -> bool {
-    if WORLD_EXECUTOR.active_context().is_some() {
-        return false;
-    }
-    IN_MULTIPLAYER_SESSION.load(Ordering::Acquire) || eu4_harmony_core_native::memory().is_some_and(live_multiplayer_session_with)
-}
-
 /// Resolves the live single-player `CInGameIdler` as soon as the application
 /// installs it at `Application::CURRENT_IDLER` (`0x14c28a2`), including during
 /// `CInGameIdler::RestoreDeviceObjects` (`0x81af10`) before frame 1 bootstraps
 /// `WORLD_EXECUTOR`. Intentionally ignores `APP_MINIMIZED` so alt-tabbed loads
 /// still run ordered single-player interface constructors, strictly excludes
-/// the main menu (`CFrontend`) and multiplayer sessions, and never reads
+/// the main menu (`CFrontend`) and non-local session handlers, and never reads
 /// `globals::WORLD` on the OS main thread.
 fn live_single_player_idler_with(m: &Memory) -> Option<usize> {
     let app = m.ptr(m.at(APP)).ok().filter(|&a| a != 0)?;
@@ -745,7 +719,7 @@ fn live_single_player_idler_with(m: &Memory) -> Option<usize> {
     if m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
         return None;
     }
-    if m.u8(idler + InGameIdler::MULTIPLAYER).ok()? != 0 || m.u8(idler + InGameIdler::RETURN).ok()? != 0 || m.u8(idler + InGameIdler::QUIT).ok()? != 0 {
+    if m.u8(idler + InGameIdler::RETURN).ok()? != 0 || m.u8(idler + InGameIdler::QUIT).ok()? != 0 {
         return None;
     }
     let session = m.ptr(app + APP_SESSION).ok().filter(|&s| s != 0)?;
@@ -1179,9 +1153,6 @@ fn log_unheld_renderer_call(into: usize) {
 /// command handler (`0x1d96178`).
 fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
     let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
-    if m.i32(world + World::MULTIPLAYER).ok()? != 0 {
-        return None;
-    }
     Some(Session { world, session: local_handler_session(m, idler)? })
 }
 
@@ -2231,23 +2202,20 @@ mod tests {
         }
 
         #[test]
-        fn single_player_session_rejects_multiplayer_and_minimized_windows() {
+        fn single_player_session_rejects_minimized_windows() {
             eu4_harmony_core_native::points::register_checked(&declared());
             let img = Image::new();
             let m = img.memory();
 
             let handler = Object::new(0x130).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
             let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
-            let world = Object::new(World::MULTIPLAYER + 8).i32(World::MULTIPLAYER, 0);
+            let world = Object::new(8);
             let app = Object::new(0x400).u64(APP_SESSION, session.at() as u64);
             let idler = Object::new(InGameIdler::RETURN + 8);
             img.u64(WORLD, world.at() as u64);
             img.u64(APP, app.at() as u64);
 
             assert_eq!(live_single_player_session(m, idler.at()), Some(Session { world: world.at(), session: session.at() }));
-            world.set(World::MULTIPLAYER, &1i32.to_le_bytes());
-            assert_eq!(live_single_player_session(m, idler.at()), None, "multiplayer session never offloads");
-            world.set(World::MULTIPLAYER, &0i32.to_le_bytes());
             app.set(APP_MINIMIZED, &[1]);
             assert_eq!(live_single_player_session(m, idler.at()), None, "minimized app does not offload");
         }
@@ -2509,7 +2477,7 @@ mod tests {
     }
 
     #[test]
-    fn live_single_player_idler_covers_pre_bootstrap_construction_and_excludes_menus_and_multiplayer() {
+    fn live_single_player_idler_covers_pre_bootstrap_construction_and_excludes_menus_and_non_local_handlers() {
         use super::*;
         use eu4_harmony_core_native::test_image::{Image, Object};
         let image = Image::new();
@@ -2517,31 +2485,22 @@ mod tests {
         let handler = Object::new(0x10).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
         let remote_handler = Object::new(0x10).u64(0, 0xcafe_babe);
         let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
-        let idler = Object::new(InGameIdler::MULTIPLAYER + 8).u64(0, m.at(MAP_MANAGER) as u64);
+        let idler = Object::new(InGameIdler::RETURN + 1).u64(0, m.at(MAP_MANAGER) as u64);
         let frontend = Object::new(0x40).u64(0, 0xdead_beef);
         let app = Object::new(APP_SESSION + 8).u64(Application::CURRENT_IDLER, idler.at() as u64).u64(APP_SESSION, session.at() as u64).u8(APP_MINIMIZED, 1);
         // Leave WORLD null to prove main-thread gating never dereferences globals::WORLD.
         image.u64(APP, app.at() as u64).u64(WORLD, 0);
 
         // Single-player CInGameIdler during 0x81af10 (even while minimized and before bootstrap).
-        assert!(!live_multiplayer_session_with(m));
         assert_eq!(live_single_player_idler_with(m), Some(idler.at()));
 
-        // Main menu CFrontend must never be treated as an ordered in-game idler or multiplayer.
+        // Main menu CFrontend must never be treated as an ordered in-game idler.
         app.set(Application::CURRENT_IDLER, &(frontend.at() as u64).to_le_bytes());
-        assert!(!live_multiplayer_session_with(m));
         assert_eq!(live_single_player_idler_with(m), None);
         app.set(Application::CURRENT_IDLER, &(idler.at() as u64).to_le_bytes());
         assert_eq!(live_single_player_idler_with(m), Some(idler.at()));
 
-        // Multiplayer flag on InGameIdler or non-local session handler disables ordered mode immediately.
-        idler.set(InGameIdler::MULTIPLAYER, &[1]);
-        assert!(live_multiplayer_session_with(m));
-        assert_eq!(live_single_player_idler_with(m), None);
-        idler.set(InGameIdler::MULTIPLAYER, &[0]);
-
         session.set(SESSION_HANDLER, &(remote_handler.at() as u64).to_le_bytes());
-        assert!(live_multiplayer_session_with(m));
         assert_eq!(live_single_player_idler_with(m), None);
         session.set(SESSION_HANDLER, &(handler.at() as u64).to_le_bytes());
 

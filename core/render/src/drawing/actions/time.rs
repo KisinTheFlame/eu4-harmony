@@ -31,7 +31,7 @@ pub(super) fn points() -> Vec<Point> {
 // The character paths at 0x816dd9 and 0x816e16 skip the host flags
 // entirely in single player. Button registration is a separate test.
 fn local_session(m: &Memory, idler: IdlerId) -> Option<usize> {
-    if idler.addr() == 0 || m.u8(idler.addr() + InGameIdler::MULTIPLAYER) != Ok(0) {
+    if idler.addr() == 0 {
         return None;
     }
     let app = m.ptr(idler.addr() + InGameIdler::APPLICATION).ok().filter(|&app| app != 0)?;
@@ -69,7 +69,7 @@ pub enum TimeShortcutRefusal {
 impl TimeControl {
     /// Timeline playback exits through the next native world frame.
     pub fn routes_input(self, m: &Memory, idler: IdlerId) -> bool {
-        panels::uses_ordered_inputs() && !multiplayer(m, idler.addr()) && !self.timeline(m, idler)
+        panels::uses_ordered_inputs() && !self.timeline(m, idler)
     }
 
     fn timeline(self, m: &Memory, idler: IdlerId) -> bool {
@@ -109,10 +109,6 @@ impl TimeControl {
     pub fn shortcut(self, m: &Memory, idler: IdlerId) -> bool {
         self.try_shortcut(m, idler).unwrap()
     }
-}
-
-pub(in crate::drawing) fn multiplayer(m: &Memory, idler: usize) -> bool {
-    idler != 0 && m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0)
 }
 
 enum TimePrediction {

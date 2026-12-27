@@ -111,10 +111,7 @@ impl FrameHost for LiveHost<'_> {
         if idler == 0 || self.current_idler() != idler || m.ptr(idler) != Ok(m.at(MAP_MANAGER)) {
             return false;
         }
-        let multiplayer = m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0);
-        IN_MULTIPLAYER_SESSION.store(multiplayer, Ordering::Release);
-        !multiplayer
-            && panels::ordered_mode()
+        panels::ordered_mode()
             && local_handler_session(m, idler).is_some()
             && !self.main_draws()
             && !MAIN_SAVE.load(Ordering::Acquire)

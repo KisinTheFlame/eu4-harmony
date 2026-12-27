@@ -87,7 +87,7 @@ fn ordered(m: &Memory, top: usize) -> Option<usize> {
     if !uses_ordered_inputs() {
         return None;
     }
-    m.ptr(top + IDLER).ok().filter(|&id| id != 0 && m.u8(id + InGameIdler::MULTIPLAYER) == Ok(0))
+    m.ptr(top + IDLER).ok().filter(|&id| id != 0)
 }
 
 replace_hook! {
@@ -999,9 +999,6 @@ mod tests {
         assert!(!binding.matches(Binding::new(top.at() + 8, binding.root)));
         invalidate();
         assert!(!binding.matches(Binding::new(top.at(), binding.root)));
-        idler.set(InGameIdler::MULTIPLAYER, &[1]);
-        assert_eq!(ordered(m, top.at()), None);
-        idler.set(InGameIdler::MULTIPLAYER, &[0]);
         let provinces = Object::new(3 * Province::SIZE).i32(Province::SIZE + Province::ID, 1).i32(2 * Province::SIZE + Province::ID, 2);
         let map =
             Object::new(Map::PROVINCES + 24).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 3 * Province::SIZE) as u64);

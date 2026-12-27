@@ -63,7 +63,7 @@ fn isolate_domain(domain: &'static str, root: PublicationRoot, current: &dyn Fn(
 }
 
 pub(super) fn controls(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
-    if !uses_ordered_inputs() || time::multiplayer(m, idler.addr()) {
+    if !uses_ordered_inputs() {
         topbar::invalidate();
         time::invalidate();
         return true;

@@ -58,7 +58,7 @@ pub fn uses_ordered_inputs() -> bool {
 }
 
 pub(in crate::drawing) fn ordered_mode() -> bool {
-    (drawing::drawing_on() || test_main()) && !speed_up::game_path(&SPEED_UP) && !drawing::simulation_offload_disabled() && !drawing::in_multiplayer_session()
+    (drawing::drawing_on() || test_main()) && !speed_up::game_path(&SPEED_UP) && !drawing::simulation_offload_disabled()
 }
 
 fn owns_presentation() -> bool {
@@ -159,7 +159,7 @@ fn uses_publication(drawing_on: bool, simulation_offload_disabled: bool) -> bool
 /// Read the GUI pass's session or pin the latest publication outside a pass.
 /// A missing or revoked publication never permits a live read or a new viewer.
 pub fn with_interface_session<R>(published: impl FnOnce(&Publication) -> R, main: impl FnOnce() -> R) -> Option<R> {
-    if drawing::in_multiplayer_session() || !uses_publication(drawing::drawing_on() || test_main(), drawing::simulation_offload_disabled()) {
+    if !uses_publication(drawing::drawing_on() || test_main(), drawing::simulation_offload_disabled()) {
         return Some(main());
     }
     if DEPTH.get() != 0 {
