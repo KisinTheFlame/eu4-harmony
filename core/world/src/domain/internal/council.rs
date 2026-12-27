@@ -95,8 +95,9 @@ fn national(m: &Memory, ctx: &Ctx, previous: Option<decisions::Binding>) -> GRes
     let binding = decisions::Binding::refresh(previous, identity.finish(), seed);
     let seed = binding.seed();
     let mut rows = Vec::with_capacity(visible.len());
+    let mut highlights = highlights::Highlights::default();
     for (i, d, name, key, enabled) in visible {
-        let mut row = decisions::row(m, d, &key, ctx.player, seed)?;
+        let mut row = decisions::row(m, d, &key, ctx, seed, &mut highlights)?;
         row.id = i as u64;
         row.muted = ignored.contains(&key);
         row.select.command = enabled.then_some(Command::Decision { name, seed });

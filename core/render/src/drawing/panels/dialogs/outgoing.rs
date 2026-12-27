@@ -4,7 +4,7 @@ use super::*;
 use crate::drawing::publication::{HoverContent, OrderedCommand};
 use eu4_harmony_core_native::objects::{GuiListBox, GuiManager, SendDiplomacyWindow};
 use eu4_harmony_core_world::{
-    domain::dialogs::outgoing::{Action, Adjustment, Controls, Detail, Form, Input, Selection, Steps},
+    domain::dialogs::outgoing::{Action, Adjustment, Controls, Detail, Form, Input, Picker, Selection, Steps, Verdict},
     economy::GameText,
 };
 use panels::lists::ManagedList;
@@ -27,13 +27,24 @@ const SEND: usize = 0xedfa40;
 const CALL: usize = 0xeebc10;
 
 pub(super) fn is_managed_dialog(m: &Memory, dialog: GuiDialog) -> bool {
+    if super::is_non_dialog_popup(m, dialog).unwrap_or(true) {
+        return false;
+    }
     matches!(panel::identity(m, dialog), Ok(Some(_)))
         || dialog
             .vslot(m, GuiDialog::ACCEPT)
             .is_ok_and(|a| claims::accepts(m, a) || a == m.at(CALL) || a == m.at(SEND) || choices::special(m, a) || countries::war_choice(m, a))
 }
 
+#[cfg(test)]
+pub(super) fn has_identity(m: &Memory, dialog: GuiDialog) -> Result<bool> {
+    Ok(identity(m, dialog)?.is_some())
+}
+
 fn identity(m: &Memory, dialog: GuiDialog) -> Result<Option<Action>> {
+    if super::is_non_dialog_popup(m, dialog)? {
+        return Ok(None);
+    }
     if let Some(action) = panel::identity(m, dialog)? {
         return Ok(action);
     }
@@ -204,6 +215,7 @@ enum Choice {
     More,
     Less,
     Country(u64),
+    Diplomacy(eu4_harmony_core_world::Tag, DisplayedObjectId),
     Claim(ProvinceId),
     Faction(u64),
     Change(choices::Change),
@@ -222,6 +234,9 @@ struct Page {
     limit: i32,
     today: u32,
     insult: Option<i32>,
+    insult_count: usize,
+    initial_war: bool,
+    wars: panels::mechanics::overlap::Overlap,
     countries: BTreeMap<usize, ManagedList<u64>>,
     claims: Option<(GuiListBox, ManagedList<ProvinceId>)>,
     factions: Option<(GuiListBox, ManagedList<u64>)>,
@@ -232,8 +247,12 @@ type Pages = BTreeMap<HostWindowId, Page>;
 thread_local! {static PAGES:RefCell<Pages>=const{RefCell::new(BTreeMap::new())};}
 static DEMAND: PageDemands<HostWindowId> = PageDemands::new();
 
-pub(super) fn reset() {
+pub(super) fn reset_modal() {
     panel::reset();
+}
+
+pub(super) fn reset() {
+    declare::reset();
     for host in PAGES.take().into_keys() {
         tooltips::retire_host(host);
     }
@@ -269,10 +288,10 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
                 draft.detail = Detail::Form(input);
             }
             draft.confirmed_insult = p.insult;
-            (p.dialog, p.root, p.original.clone(), draft, p.allowed)
+            (p.dialog, p.root, p.original.clone(), draft, p.allowed, p.buttons.contains_key(&choice))
         })
     });
-    let Some((dialog, root, original, draft, allowed)) = page else { return Ok(ApplyOutcome::Handled) };
+    let Some((dialog, root, original, draft, allowed, bound)) = page else { return Ok(ApplyOutcome::Handled) };
     if !super::open_popup_dialogs(m, idler)?.contains(&dialog)
         || dialog.done(m)?
         || dialog.window(m)?.map(|w| w.addr()) != Some(host.addr())
@@ -281,6 +300,13 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
         return Ok(ApplyOutcome::Handled);
     }
     match choice {
+        Choice::Diplomacy(tag, _) => {
+            if !bound {
+                return Ok(ApplyOutcome::Handled);
+            }
+            panels::open_diplomacy(m, idler.addr(), tag)?;
+            return Ok(ApplyOutcome::Rebuild);
+        }
         Choice::Send => {
             if !allowed {
                 return Ok(ApplyOutcome::Handled);
@@ -329,7 +355,10 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
         }),
         Choice::Change(change) => PAGES.with_borrow_mut(|pages| {
             if let Some(page) = pages.get_mut(&host) {
-                let next = change.apply(page.draft.detail, page.today, page.limit, crate::input::modifiers_held().shift);
+                if !bound {
+                    return;
+                }
+                let next = change.apply(page.draft.detail, page.today, page.limit, crate::input::modifiers_held().shift, page.insult_count);
                 if next != page.draft.detail {
                     page.draft.detail = next;
                     page.allowed = false;
@@ -339,9 +368,9 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
         }),
         Choice::Country(tag) => PAGES.with_borrow_mut(|pages| {
             if let Some(page) = pages.get_mut(&host) {
-                if let Detail::Country(picker, _) = page.draft.detail {
+                if let Detail::Country(picker, current) = page.draft.detail {
                     if page.buttons.contains_key(&choice) {
-                        page.draft.detail = Detail::Country(picker, Some(tag));
+                        page.draft.detail = countries::select(picker, current, tag);
                         page.allowed = false;
                         page.buttons.remove(&Choice::Send);
                     }
@@ -393,22 +422,49 @@ fn choose(m: &Memory, idler: panels::IdlerId, host: HostWindowId, choice: Choice
     Ok(ApplyOutcome::Rebuild)
 }
 
+type Bindings = BTreeMap<Choice, (DisplayedObjectId, PublishedLocalAction)>;
+
+fn bind(page: &mut Page, buttons: &mut Bindings, host: HostWindowId, button: panels::widgets::Button, choice: Choice) -> Result<()> {
+    let id = DisplayedObjectId::from_addr(button.0);
+    let action = if let Some((_, binding)) = page.buttons.remove(&choice).filter(|(old, _)| *old == id && panels::actions::published(id).is_some()) {
+        binding
+    } else {
+        local_actions::register(host, id, move |m, idler| choose(m, idler, host, choice)).ok_or("diplomatic choice capacity")?
+    };
+    buttons.insert(choice, (id, action));
+    Ok(())
+}
+
 fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, lease: &PublicationLease<'_>) -> Result<()> {
     forms::read_slider(pass.m, page, host)?;
     let query = Query::Action(page.draft.clone());
     DEMAND.request(host, lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(query))).map_err(|e| format!("diplomacy demand: {e:?}"))?;
     let verdict = match DEMAND.read(&host, lease) {
         Some(ResolvedDemand::Dialogs(data)) => match data.as_ref() {
-            Snapshot::Action(v) => Some(v),
+            Snapshot::Action(v) => Some(v.as_ref()),
             _ => None,
         },
         _ => None,
     };
     page.steps = verdict.and_then(|v| v.steps);
+    if let Some(v) = verdict {
+        if let Some(next) = countries::initial(page.draft.detail, &mut page.initial_war, &v.candidates) {
+            page.draft.detail = next;
+            // The initial verdict has no selection. Register the exact pick
+            // now and wait for its own verdict before enabling agreement.
+            let query = Query::Action(page.draft.clone());
+            DEMAND
+                .request(host, lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(query)))
+                .map_err(|e| format!("intervention demand: {e:?}"))?;
+        }
+    }
     page.insult = verdict.and_then(|v| v.insult_id);
+    page.insult_count = verdict.and_then(|v| v.scornful.as_ref()).map_or(0, |s| s.count);
     page.limit = verdict.map_or(0, |v| v.max_gift);
     page.today = lease.publication().time().date.raw() as u32;
-    choices::draw(page, host, pass, verdict)?;
+    let mut buttons = Bindings::new();
+    let mut tips = BTreeMap::new();
+    choices::draw(idler, page, host, pass, verdict, &mut buttons, &mut tips)?;
     if page.draft.federation() == Some(false) {
         if let (Some(label), Some(v)) = (pass.label(host.addr(), c"name_text")?, verdict) {
             pass.text(label, v.wording.as_bytes())?;
@@ -420,9 +476,19 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
         }
     }
     page.allowed = verdict.is_some_and(|v| v.allowed);
-    for (name, tag) in [(c"LeftShield", page.draft.sender()), (c"RightShield", eu4_harmony_core_world::Tag(page.draft.to))] {
+    for (name, tag, shield_tip) in [
+        (c"LeftShield", page.draft.sender(), verdict.map(|v| &v.sender_name)),
+        (c"RightShield", eu4_harmony_core_world::Tag(page.draft.to), verdict.map(|v| &v.recipient_name)),
+    ] {
         if let Some(button) = pass.button_or_shield(host.addr(), name)? {
             pass.country_shield(idler, button, tag, true)?;
+            let id = DisplayedObjectId::from_addr(button.0);
+            if let Some(tip) = shield_tip.filter(|s| !s.is_empty()) {
+                tips.insert(id, HoverContent::new(tip.clone(), GameText::empty()));
+            }
+            if matches!(page.draft.detail, Detail::Insult(_) | Detail::Country(Picker::Enforce | Picker::Intervene, _)) {
+                bind(page, &mut buttons, host, button, Choice::Diplomacy(tag, id))?;
+            }
         }
     }
     if let Some(v) = verdict {
@@ -434,8 +500,6 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
             }
         }
     }
-    let mut tips = BTreeMap::new();
-    let mut buttons = BTreeMap::new();
     forms::draw(idler, page, host, pass, verdict.and_then(|v| v.parameters.as_deref()), &mut buttons)?;
     for (name, choice) in [
         (c"AgreeButton", Choice::Send),
@@ -469,8 +533,26 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
             }
         }
         if let Choice::Change(change) = choice {
-            let enabled = change.apply(page.draft.detail, page.today, page.limit, false) != page.draft.detail;
+            if matches!(page.draft.detail, Detail::Insult(_)) {
+                pass.scripted(button.0, page.insult.is_some())?;
+                if page.insult.is_none() {
+                    continue;
+                }
+            }
+            let enabled = change.apply(page.draft.detail, page.today, page.limit, false, page.insult_count) != page.draft.detail;
             pass.enabled(button, enabled)?;
+            if let Some(scorn) = verdict.and_then(|v| v.scornful.as_deref()) {
+                match change {
+                    choices::Change::Next if !scorn.random_tip.is_empty() => {
+                        tips.insert(id, HoverContent::new(scorn.random_tip.clone(), GameText::empty()));
+                    }
+                    choices::Change::Previous if !scorn.back_tip.is_empty() => {
+                        let delayed = if enabled { GameText::empty() } else { scorn.back_empty_tip.clone() };
+                        tips.insert(id, HoverContent::new(scorn.back_tip.clone(), delayed));
+                    }
+                    _ => {}
+                }
+            }
             if !enabled {
                 continue;
             }
@@ -490,22 +572,18 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
         }
         if choice == Choice::Send {
             pass.enabled(button, page.allowed)?;
-            if let Some(v) = verdict {
-                tips.insert(id, HoverContent::new(v.refusal.clone(), v.reasons.clone()));
+            if let Some(v) = verdict.filter(|v| !v.refusal.is_empty()) {
+                tips.insert(id, HoverContent::new(v.refusal.clone(), GameText::empty()));
             }
             if !page.allowed {
                 continue;
             }
         }
-        let action = if let Some((_, binding)) = page.buttons.remove(&choice).filter(|(old, _)| *old == id && panels::actions::published(id).is_some()) {
-            binding
-        } else {
-            local_actions::register(host, id, move |m, idler| choose(m, idler, host, choice)).ok_or("diplomatic receiver capacity")?
-        };
-        buttons.insert(choice, (id, action));
+        bind(page, &mut buttons, host, button, choice)?;
     }
-    if let Some(v) = verdict {
-        countries::draw(idler, page, host, pass, v, &mut buttons, &mut tips)?;
+    if matches!(page.draft.detail, Detail::Country(..)) {
+        let pending = Verdict::default();
+        countries::draw(idler, page, host, pass, verdict.unwrap_or(&pending), &mut buttons, &mut tips)?;
     }
     if let Detail::Claim(pick) = page.draft.detail {
         if let (Some(list), Some(manager), Some(v)) =
@@ -589,22 +667,39 @@ fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &WidgetPass, le
         }
     }
     page.buttons = buttons;
-    let acceptance = verdict.and_then(|v| v.score.as_ref().map(|score| (score, &v.reasons)));
+    let acceptance = verdict.and_then(|v| v.score.as_ref().map(|score| (score, &v.reasons, v.bar_frame, v.show_threshold)));
     if let Some(label) = pass.label(host.addr(), c"chance_string")? {
         pass.visible(label.0, acceptance.is_some())?;
-        if let Some((score, reasons)) = acceptance {
+        if let Some((score, reasons, _, _)) = acceptance {
             pass.text(label, score.as_bytes())?;
             tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(reasons.clone(), GameText::empty()));
         }
     }
     for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
         if let Some(icon) = pass.icon(host.addr(), key)? {
-            pass.scripted(icon.0, acceptance.is_some())?;
-            if let Some((_, reasons)) = acceptance {
-                tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(reasons.clone(), GameText::empty()));
+            let show = match acceptance {
+                Some((_, _, _, show_threshold)) => key != c"diplo_chance_threshold" || show_threshold,
+                None => false,
+            };
+            pass.scripted(icon.0, show)?;
+            if let Some((_, reasons, bar_frame, _)) = acceptance {
+                if key == c"diplo_chance_reasons" {
+                    pass.frame(panels::widgets::FrameTarget::Icon(icon), bar_frame)?;
+                }
+                if show {
+                    tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(reasons.clone(), GameText::empty()));
+                }
             }
         }
     }
+    // Outgoing diplomacy popups have no per-button +0x228 provider and route
+    // through 0xb7caf0 (popup vslot +0x40), which trims both tooltip strings via
+    // 0x17043c0 at 0xb8141a before 0x1415390 appends any keyboard shortcut.
+    for tip in tips.values_mut() {
+        tip.main = GameText::from_bytes(crate::drawing::tooltip::trim_tooltip_whitespace(tip.main.as_bytes())).unwrap_or_default();
+        tip.delayed = GameText::from_bytes(crate::drawing::tooltip::trim_tooltip_whitespace(tip.delayed.as_bytes())).unwrap_or_default();
+    }
+    tips.retain(|_, tip| !tip.is_empty());
     if !tooltips::publish_host(host, lease.sequence(), tips) {
         return Err("diplomatic tooltip capacity".into());
     }
@@ -619,10 +714,10 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     panel::retain(m, &dialogs, root)?;
     declare::project(m, idler, lease, valid)?;
     for dialog in dialogs {
+        let Some(original) = identity(m, dialog)? else { continue };
         if dialog.done(m)? {
             continue;
         }
-        let Some(original) = identity(m, dialog)? else { continue };
         let Some(window) = dialog.window(m)? else { continue };
         if window.dead(m)? {
             continue;
@@ -641,6 +736,9 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
             limit: 0,
             today: 0,
             insult: None,
+            insult_count: 0,
+            initial_war: true,
+            wars: Default::default(),
             claims: None,
             countries: BTreeMap::new(),
             factions: None,

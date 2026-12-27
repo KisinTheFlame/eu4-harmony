@@ -47,6 +47,14 @@ availability of actions including abdication and disinheritance. If
 `court_select` is open it also walks advisor candidates, writes resolved
 object pointers back to their list nodes and can rebuild the selector.
 
+For assigning an heir, `0x30c790(country, null)` tests eligibility. With
+an output string it writes the reasons and can return success even if
+assignment is blocked. Pending royal actions also disable the buttons
+that open confirmations. Support for an elective heir has its own
+check `0x3d95c0`. The country's candidate found by `0x3d92e0` can differ
+from the leading heir on display. Click handler `0xed64e0` posts
+`support_own_heir` immediately with the country's tag.
+
 ## Government
 
 The binding at `0xf33860` closes the modifier window and the separate
@@ -58,6 +66,37 @@ controls, modifier entries, government name and description, and the
 [culture lists](government-cultures.md). Both routes can rebuild
 government mechanics through `0x13b54a0`. The chooser and modifier
 window change which lists receive updates.
+
+The modifier boxes receive the Golden Era and coastal non-core penalty
+first. The update follows two linked lists, triggered modifiers at
+country `+0x220` and named modifiers at `+0x1f0`. Each node holds an item
+pointer and the next node at `+0x10`. A nonzero byte at named item
+`+0x4b` hides it. Trading bonuses follow in goods index order starting
+at 1, using the flag vector at country `+0xb0`. Hover `0xf2c700` reads
+the definition, expiry, ruler death flag and disaster from the entry
+at `+0x50`, `+0x58`, `+0x5c` and `+0x60`. Trading hover `0xf2cd00` only
+needs the goods definition at `+0x50` from its entry.
+
+The Revolution manager at world `+0x7470` starts with the target's tag.
+Its byte at `+0x28` indicates active spread. Tooltip dispatch `0xf3a8a0`
+uses `0x13a2130` for both the embrace button and its alternate icon,
+including the effects of `on_embrace_revolution`. The two progress bars
+share `0x13a1ea0`.
+
+### States General
+
+The mechanics refresh appends the States General row through `0x13b5270`
+after the ordinary reform mechanics. Eligibility at `0x3d84e0` requires
+Res Publica or Dharma and the active reform stack's two sides from
+`0x7b3870`. Each side supplies its sprite key at `+0x10` and modifier at
+`+0x30`. Hover `0xf3d6f0` uses the first modifier at zero balance.
+The delayed names come from `0x7ae440` and `0x7ae530`.
+
+The list uses the content height measured at `0x13b3850` and the named
+`specific_governments_list_position` anchor. The gauge at `0xf3dc90`
+uses the placed side icons and the signed value at country `+0x2278`.
+It truncates each final coordinate separately. Rounding the balance to
+the displayed percentage before positioning moves both controls.
 
 ## Ownership
 

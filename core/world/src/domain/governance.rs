@@ -97,7 +97,16 @@ pub mod cultures;
 pub mod estates;
 pub mod focus;
 mod government;
+mod government_tips;
+mod modifier_boxes;
+mod revolution;
+mod states_general;
 pub(in crate::domain) use government::{government_frame, government_title};
+pub use government_tips::GovernmentTips;
+pub use modifier_boxes::GovernmentModifier;
+pub(in crate::domain) use modifier_boxes::FILES;
+pub use revolution::{Revolution, RevolutionOrder, RevolutionSpread};
+pub use states_general::{StatesGeneral, StatesGeneralSide};
 mod land;
 pub mod mechanics;
 pub mod reforms;
@@ -110,7 +119,7 @@ pub(in crate::domain) mod reform_tips;
 mod stats;
 use crate::domain::ConfirmPrompt;
 pub use crate::domain::Tip;
-pub use land::{Estate, EstateEffect, Estates};
+pub use land::{Agenda, Estate, EstateEffect, Estates};
 pub use privileges::{Impact, PickerRow, Privilege};
 
 impl Storage for ConfirmPrompt {
@@ -156,6 +165,7 @@ values! {
     whole: i32,
     status: i32,
     demote_frame: i32,
+    demote_enabled: bool,
 }
 values! {
     Modifier {
@@ -204,12 +214,14 @@ values! {
 pub enum MechanicRow {
     Power { template: GameText, bar: PowerBar },
     Interactions(Box<[Interaction]>),
+    StatesGeneral(Box<StatesGeneral>),
 }
 impl Storage for MechanicRow {
     fn bytes(&self) -> usize {
         match self {
             Self::Power { template, bar } => template.bytes() + bar.bytes(),
             Self::Interactions(items) => items.bytes(),
+            Self::StatesGeneral(row) => row.bytes(),
         }
     }
 }
@@ -219,21 +231,11 @@ values! {
         description: GameText,
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Revolution {
-    pub target: bool,
-    pub show_claim: bool,
-    pub can_claim: bool,
-    pub spread: Option<RevolutionSpread>,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RevolutionSpread {
-    pub can_embrace: bool,
-    pub revolutionary: bool,
-    pub percent: i32,
-}
 values! {
     Government {
+        tips: GovernmentTips,
+        revolution: Revolution,
+        boxes: Box<[GovernmentModifier]>,
         authority: GameText,
         maximum: GameText,
         name: GameText,
@@ -261,7 +263,7 @@ values! {
     progress_percent: i32,
     type_frame: i32,
     authority_enabled: bool,
-    revolution: Revolution,
+    gov_kind: usize,
     rank: i32,
     assimilation: bool,
     zeal: bool,
@@ -271,6 +273,7 @@ pub enum Command {
     Focus { before: i32, after: i32 },
     Advisor { seat: usize, occupant: Option<u32>, order: AdvisorOrder },
     Succession(Succession),
+    Revolution(RevolutionOrder),
     Written(GameText),
     Interaction { mechanic: GameText, interaction: GameText },
 }
@@ -322,6 +325,10 @@ pub fn points() -> Vec<Point> {
     p.extend(advisor_tips::points());
     p.extend(royal::points());
     p.extend(government::points());
+    p.extend(government_tips::points());
+    p.extend(modifier_boxes::points());
+    p.extend(revolution::points());
+    p.extend(states_general::points());
     p.extend(land::points());
     p.extend(privileges::points());
     p.extend(rank::points());
@@ -352,6 +359,7 @@ pub fn build_command<'m>(m: &'m Memory, w: &World, _session: GameSession, actor:
     }
     let written = match command {
         Command::Succession(order) => court::succession_order(m, &ctx, *order).ok()??,
+        Command::Revolution(order) => revolution::order(m, &ctx, *order).ok()??,
         Command::Interaction { mechanic, interaction } => government::interaction_order(m, &ctx, mechanic, interaction).ok()??,
         Command::Written(s) => std::str::from_utf8(s.as_bytes()).ok()?.to_owned(),
         Command::Focus { before, after } => {

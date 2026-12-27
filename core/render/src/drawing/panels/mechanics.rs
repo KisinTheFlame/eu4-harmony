@@ -3,6 +3,7 @@
 //! demand even if the game keeps the same window for the next open.
 mod grid;
 mod hints;
+pub use hints::SELECT_HINTS;
 mod hooks;
 pub(super) mod overlap;
 mod project;
@@ -26,7 +27,9 @@ pub(super) fn points() -> Vec<Point> {
     let mut all = hooks::points();
     all.extend(hints::points());
     all.extend(project::celestial::points());
+    all.extend(project::chronicle::points());
     all.extend(project::papal::points());
+    all.extend(project::parliament::points());
     all.extend(project::religion::points());
     all.extend(grid::points());
     all.push(
@@ -42,8 +45,16 @@ pub(super) const AGE_CLASS: usize = 0x1d24e30;
 const AGE_ROOT: usize = 0x30;
 const AGE_POINTER: usize = 0x48;
 pub(super) const DISMISS: usize = 0x38;
-const HRE_INCIDENTS: usize = 0x498;
-const HRE_INCIDENTS_ROOT: usize = 0x178;
+const HRE_VOTE_BOX: usize = 0x498;
+const HRE_VOTE_BOX_ROOT: usize = 0x178;
+fn vote_box(m: &Memory, owner: usize) -> Result<usize> {
+    let controller = if owner == 0 { 0 } else { m.ptr(owner + HRE_VOTE_BOX)? };
+    if controller == 0 {
+        Ok(0)
+    } else {
+        m.ptr(controller + HRE_VOTE_BOX_ROOT)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
     slot: usize,
@@ -61,14 +72,16 @@ const POWERS: View = View { slot: 0x12a0, root: 0x80, flag: Some(0), window: Win
 // These two neighbors occupy strip slots too. Neither is the ages popup.
 const RELIGION: View = View { slot: 0x1278, root: 0x190, flag: Some(0x1a0), window: Window::ReligiousReforms };
 const BLESSINGS: View = View { slot: 0x1288, root: 0x28, flag: Some(0x30), window: Window::Blessings };
-const VIEWS: [View; 9] = [HRE, NATIVES, CHINA, PAPACY, PARLIAMENT, FACTIONS, POWERS, RELIGION, BLESSINGS];
+const TRIGGERED_MODIFIERS: View = View { slot: 0x10c0, root: 0x28, flag: None, window: Window::TriggeredModifiers };
+const COUNTRY_HISTORY: View = View { slot: 0x12b8, root: 0x0, flag: Some(0x8), window: Window::CountryHistory };
+const VIEWS: [View; 11] = [HRE, NATIVES, CHINA, PAPACY, PARLIAMENT, FACTIONS, POWERS, RELIGION, BLESSINGS, TRIGGERED_MODIFIERS, COUNTRY_HISTORY];
 fn view(kind: StripKind) -> Option<View> {
     match kind {
         StripKind::Panel(w) => VIEWS.into_iter().find(|v| v.window == w),
         StripKind::Factions(_) => Some(FACTIONS),
         StripKind::Blessings => Some(BLESSINGS),
         StripKind::ReligiousReforms => Some(RELIGION),
-        StripKind::Revolution(_) => None,
+        StripKind::Revolution { .. } => None,
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,10 +136,7 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
         pass.window(pass.subwindow(root, name)?, false)?;
     }
     if !show && v == HRE {
-        let incidents = m.ptr(owner + HRE_INCIDENTS)?;
-        if incidents != 0 {
-            pass.window(m.ptr(incidents + HRE_INCIDENTS_ROOT)?, false)?;
-        }
+        pass.window(vote_box(m, owner)?, false)?;
     }
     pass.check()?;
     if let Some(offset) = v.flag {
@@ -254,11 +264,17 @@ fn change(m: &Memory, idler: usize, v: View, mode: Mode) -> Result<()> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Local {
+    VoteBox { root: usize, show: bool },
+    SortVotes(project::imperial::Sort),
+    SortCardinals(project::papal::Sort),
     Center(eu4_harmony_core_world::domain::ProvinceId),
+    Revolution { target: Tag, center: Option<eu4_harmony_core_world::domain::ProvinceId> },
     Toggle(View),
     Close(View),
     Dismiss(usize),
     Child { parent: usize, name: &'static [u8], show: bool },
+    Diplomacy(Tag),
+    Noop,
 }
 impl Local {
     fn apply(&self, m: &Memory, idler: usize) -> Result<ApplyOutcome> {
@@ -266,7 +282,35 @@ impl Local {
             return Ok(ApplyOutcome::Handled);
         }
         match *self {
+            Self::VoteBox { root, show } => {
+                let owner = m.ptr(idler + HRE.slot)?;
+                let parent = if owner == 0 { 0 } else { m.ptr(owner + HRE.root)? };
+                if live_window(m, parent)? && m.u8(parent + GuiWindow::OPEN)? != 0 && vote_box(m, owner)? == root && live_window(m, root)? {
+                    let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+                    if show {
+                        pass.set(root, GuiWindow::RAISE_NODE, &[root])?;
+                    }
+                    pass.window(root, show)?;
+                }
+            }
+            Self::SortVotes(sort) => HOSTS.with_borrow_mut(|hosts| {
+                if let Some(host) = hosts.get_mut(&Query::Window(Window::Empire)) {
+                    host.vote_sort = sort;
+                }
+            }),
+            Self::SortCardinals(sort) => HOSTS.with_borrow_mut(|hosts| {
+                if let Some(host) = hosts.get_mut(&Query::Window(Window::Papacy)) {
+                    host.cardinal_sort = sort;
+                }
+            }),
             Self::Center(id) => crate::drawing::meshes::picking::center(m, idler, id)?,
+            Self::Revolution { target, center } => {
+                panels::open_diplomacy(m, idler, target)?;
+                if let Some(id) = center {
+                    crate::drawing::meshes::picking::center(m, idler, id)?;
+                    eu4_harmony_core_native::objects::map_rva::REFRESH.call(m, [idler, 0x45, 0, 0])?;
+                }
+            }
             Self::Toggle(v) => change(m, idler, v, Mode::Toggle)?,
             Self::Close(v) => change(m, idler, v, Mode::Hide)?,
             Self::Dismiss(owner) => {
@@ -279,6 +323,12 @@ impl Local {
                 let window = pass.subwindow(parent, name)?;
                 pass.window(window, show)?;
             }
+            Self::Diplomacy(tag) => {
+                if tag.normal() {
+                    panels::open_diplomacy(m, idler, tag)?;
+                }
+            }
+            Self::Noop => return Ok(ApplyOutcome::Handled),
         }
         Ok(ApplyOutcome::Rebuild)
     }
@@ -294,11 +344,19 @@ fn popup(m: &Memory, idler: usize) -> Result<Option<usize>> {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Intent {
+    // Keep a registration for press identity even when left-click is disabled.
+    RightOnly(EmpireClick),
     Local(Local),
+    Select { child: usize, actor: Tag, command: Command, prompt: Option<eu4_harmony_core_world::domain::ConfirmPrompt> },
     Prompt(Tag, Command, eu4_harmony_core_world::domain::ConfirmPrompt),
     Order(Tag, Command),
 }
 struct Host {
+    vote_sort: project::imperial::Sort,
+    electoral_shields: BTreeMap<DisplayedObjectId, Tag>,
+    textures: BTreeMap<DisplayedObjectId, GameText>,
+    cardinal_sort: project::papal::Sort,
+    council_lists: BTreeMap<usize, panels::lists::ManagedSmoothList<u64>>,
     root: HostWindowId,
     context: PublicationRoot,
     bindings: BindingSet<Intent>,
@@ -308,16 +366,51 @@ struct Host {
 }
 impl Host {
     fn new(root: HostWindowId, context: PublicationRoot) -> Self {
-        Self { root, context, bindings: BindingSet::default(), lists: BTreeMap::new(), grids: BTreeMap::new(), overlaps: BTreeMap::new() }
+        Self {
+            root,
+            context,
+            vote_sort: Default::default(),
+            electoral_shields: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            cardinal_sort: Default::default(),
+            council_lists: BTreeMap::new(),
+            bindings: BindingSet::default(),
+            lists: BTreeMap::new(),
+            grids: BTreeMap::new(),
+            overlaps: BTreeMap::new(),
+        }
     }
     fn bind(&mut self, desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
         self.bindings.sync(self.root, desired, |button, intent| match intent {
+            Intent::RightOnly(_) => button.local(|_, _| Ok(ApplyOutcome::Handled)),
+            Intent::Select { child, actor, command, prompt } => {
+                let context = self.context;
+                button.local(move |m, idler| {
+                    let valid = || panels::ordered_root().is_some_and(|root| root.same_context(&context));
+                    if !valid() || !live_window(m, child)? || m.u8(child + GuiWindow::OPEN)? == 0 {
+                        return Ok(ApplyOutcome::Handled);
+                    }
+                    let command = DomainCommand::Mechanic(command.clone());
+                    let pass = WidgetPass::new(m, &valid);
+                    pass.window(child, false)?;
+                    if let Some(text) = prompt.clone() {
+                        panels::map_prompts::confirm_domain(m, idler.addr(), context, actor, command, text, None)?;
+                    } else {
+                        let order = panels::OrderedCommand::Domain { actor: Some(actor), command };
+                        panels::map_prompts::submit(context, [order]).map_err(|e| format!("mechanic selection refused: {e:?}"))?;
+                    }
+                    Ok(ApplyOutcome::Rebuild)
+                })
+            }
             Intent::Prompt(actor, command, text) => button.confirm(self.context, actor, DomainCommand::Mechanic(command), text, None),
             Intent::Local(action) => button.local(move |m, idler| action.apply(m, idler.addr())),
             Intent::Order(actor, command) => button.command(actor, DomainCommand::Mechanic(command)),
         })
     }
     fn hide(&mut self) {
+        self.electoral_shields.clear();
+        self.textures.clear();
+        self.vote_sort = Default::default();
         self.bindings.clear();
         tooltips::retire_host(self.root);
     }
@@ -325,6 +418,60 @@ impl Host {
         tooltips::retire_host(self.root);
         // Attached rows are destroyed by the list's owner. Dropping these
         // handles must never dereference a replaced native window.
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EmpireClick {
+    Diplomacy { country: Tag, picker: usize },
+    Revoke { actor: Tag, command: Command, prompt: eu4_harmony_core_world::domain::ConfirmPrompt },
+}
+pub(super) struct RightPress {
+    root: HostWindowId,
+    context: PublicationRoot,
+    target: EmpireClick,
+    lifetime: panels::BindingLifetime,
+}
+pub(super) fn right_press(button: DisplayedObjectId, right: bool) -> Option<RightPress> {
+    if !right {
+        return None;
+    }
+    HOSTS.with_borrow(|hosts| {
+        let host = hosts.get(&Query::Window(Window::Empire))?;
+        let target = match host.bindings.intent(button)? {
+            Intent::RightOnly(click) => click.clone(),
+            Intent::Select { child, .. } => EmpireClick::Diplomacy { country: *host.electoral_shields.get(&button)?, picker: *child },
+            _ => return None,
+        };
+        let lifetime = panels::actions::published(button)?.lifetime();
+        Some(RightPress { root: host.root, context: host.context, target, lifetime })
+    })
+}
+impl RightPress {
+    fn matches(&self, now: &Self) -> bool {
+        self.root == now.root && self.target == now.target && self.lifetime == now.lifetime && self.context.same_context(&now.context)
+    }
+
+    pub(super) fn release(self, m: &Memory, idler: usize, button: DisplayedObjectId) -> Result<()> {
+        let Some(now) = right_press(button, true) else { return Ok(()) };
+        let Some(context) = panels::ordered_root().filter(|root| root.same_context(&self.context)) else { return Ok(()) };
+        if idler == 0 || !self.matches(&now) {
+            return Ok(());
+        }
+        let owner = m.ptr(idler + HRE.slot)?;
+        if owner == 0 || m.ptr(owner + HRE.root)? != self.root.addr() || !live_window(m, self.root.addr())? || m.u8(self.root.addr() + GuiWindow::OPEN)? == 0 {
+            return Ok(());
+        }
+        match self.target {
+            EmpireClick::Diplomacy { country, picker } => {
+                if picker == vote_box(m, owner)? && live_window(m, picker)? && m.u8(picker + GuiWindow::OPEN)? != 0 {
+                    panels::open_diplomacy(m, idler, country)?;
+                }
+            }
+            EmpireClick::Revoke { actor, command, prompt } => {
+                panels::map_prompts::confirm_domain(m, idler, context, actor, DomainCommand::Mechanic(command), prompt, None)?;
+            }
+        }
+        Ok(())
     }
 }
 type Hosts = BTreeMap<Query, Host>;
@@ -357,6 +504,19 @@ struct LivePage {
 fn live_window(m: &Memory, root: usize) -> Result<bool> {
     let Some(dead_at) = root.checked_add(GuiWindow::DEAD) else { return Ok(false) };
     Ok(root != 0 && m.u8(dead_at)? == 0)
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn inspection_roots(m: &Memory, idler: usize) -> Result<Vec<usize>> {
+    let mut result = vec![vote_box(m, m.ptr(idler + HRE.slot)?)?];
+    result.extend(roots(m, idler)?.into_iter().map(|page| page.root));
+    result.extend(hints::inspection_roots(m)?);
+    Ok(result)
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn right_only(id: DisplayedObjectId) -> bool {
+    HOSTS.with_borrow(|hosts| hosts.values().any(|h| matches!(h.bindings.intent(id), Some(Intent::RightOnly(_)))))
 }
 
 fn roots(m: &Memory, idler: usize) -> Result<Vec<LivePage>> {
@@ -408,39 +568,43 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     let live = roots(m, idler)?;
     let mut old = HOSTS.take();
     let mut active = Hosts::new();
-    let result = (|| {
-        for LivePage { query, owner, root, open } in live {
-            let id = HostWindowId::from_addr(root);
-            if let Some(mut host) = old.remove(&query) {
-                if id == host.root && host.context.same_context(&lease.root()) {
-                    active.insert(query.clone(), host);
-                } else {
-                    if id == host.root {
-                        for list in host.lists.values_mut() {
-                            list.retire(m)?;
-                        }
+    let mut first_error = None;
+    for LivePage { query, owner, root, open } in live {
+        if !valid() {
+            break;
+        }
+        let id = HostWindowId::from_addr(root);
+        if let Some(mut host) = old.remove(&query) {
+            if id == host.root && host.context.same_context(&lease.root()) {
+                active.insert(query.clone(), host);
+            } else {
+                if id == host.root {
+                    for list in host.lists.values_mut() {
+                        let _ = list.retire(m);
                     }
-                    DEMANDS.remove(&query);
-                    host.retire()
                 }
+                DEMANDS.remove(&query);
+                host.retire()
             }
-            if !open {
-                if let Some(host) = active.get_mut(&query) {
-                    host.hide()
+        }
+        if !open {
+            if let Some(host) = active.get_mut(&query) {
+                host.hide()
+            }
+            continue;
+        }
+        let host = active.entry(query.clone()).or_insert_with(|| Host::new(id, lease.root()));
+        let still_live = || {
+            valid()
+                && m.u8(root + GuiWindow::DEAD) == Ok(0)
+                && match query {
+                    Query::Strip => m.ptr(idler + STRIP) == Ok(root),
+                    Query::Window(Window::Ages) => m.ptr(owner + AGE_ROOT) == Ok(root),
+                    Query::Window(w) => view(StripKind::Panel(w)).is_some_and(|v| m.ptr(idler + v.slot) == Ok(owner) && m.ptr(owner + v.root) == Ok(root)),
+                    Query::Empty | Query::Hints(_) => false,
                 }
-                continue;
-            }
-            let host = active.entry(query.clone()).or_insert_with(|| Host::new(id, lease.root()));
-            let still_live = || {
-                valid()
-                    && m.u8(root + GuiWindow::DEAD) == Ok(0)
-                    && match query {
-                        Query::Strip => m.ptr(idler + STRIP) == Ok(root),
-                        Query::Window(Window::Ages) => m.ptr(owner + AGE_ROOT) == Ok(root),
-                        Query::Window(w) => view(StripKind::Panel(w)).is_some_and(|v| m.ptr(idler + v.slot) == Ok(owner) && m.ptr(owner + v.root) == Ok(root)),
-                        Query::Empty | Query::Hints(_) => false,
-                    }
-            };
+        };
+        let step = (|| -> Result<()> {
             let pass = WidgetPass::new(m, &still_live);
             pass.check()?;
             DEMANDS.request(query.clone(), lease.root(), key(query.clone())).map_err(|e| format!("mechanic demand: {e:?}"))?;
@@ -449,26 +613,29 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                 _ => None,
             };
             project::run(&pass, idler, owner, host, lease, &query, snapshot)?;
-            pass.check()?;
+            pass.check()
+        })();
+        if let Err(error) = step {
+            host.electoral_shields.clear();
+            host.bindings.clear();
+            tooltips::retire_host(host.root);
+            if !valid() || lease.is_revoked() {
+                first_error = Some(error);
+                break;
+            }
+            first_error.get_or_insert(error);
         }
-        Ok(())
-    })();
-    if result.is_err() && valid() {
-        active.append(&mut old);
     }
     retire(old);
     if valid() {
-        if result.is_err() {
-            for host in active.values_mut() {
-                host.bindings.clear();
-                tooltips::retire_host(host.root);
-            }
-        }
         HOSTS.set(active)
     } else {
         retire(active)
     }
-    result
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
@@ -476,7 +643,9 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         return valid();
     }
     if let Err(e) = update(m, idler, lease, valid) {
-        log_once!("drawing: mechanic projection failed: {e}");
+        if valid() && !lease.is_revoked() {
+            panels::projection::log_domain_failure("mechanics", Some(lease.root()), e);
+        }
         return false;
     }
     valid()
@@ -500,7 +669,7 @@ mod tests {
         assert_eq!(view(StripKind::Panel(Window::GreatPowers)), Some(POWERS));
         assert_eq!(view(StripKind::Blessings), Some(BLESSINGS));
         assert_eq!(view(StripKind::ReligiousReforms), Some(RELIGION));
-        assert_eq!(view(StripKind::Revolution(Tag(1))), None);
+        assert_eq!(view(StripKind::Revolution { target: Tag(1), center: None }), None);
         let mut slots = BTreeSet::new();
         for v in VIEWS {
             assert!(slots.insert(v.slot));
@@ -516,9 +685,9 @@ mod tests {
         let mut queries = vec![Query::Empty, Query::Strip, Query::Window(Window::Ages), Query::Hints(Box::default())];
         queries.extend(VIEWS.iter().map(|v| Query::Window(v.window)));
         let keys: Vec<_> = queries.iter().cloned().map(key).collect();
-        assert_eq!(keys.len(), 13);
-        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 13);
-        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), 13);
+        assert_eq!(keys.len(), 15);
+        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 15);
+        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), 15);
         for q in &queries {
             demands.request(q.clone(), root, key(q.clone())).unwrap();
         }
@@ -583,7 +752,33 @@ mod tests {
     }
 
     #[test]
-    fn closing_empire_view_also_hides_its_past_incidents_window() {
+    fn empire_right_only_press_expires_after_rebinding_or_reopening() {
+        let _guard = test_publication_lock();
+        let context = world_executor().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+        let button = DisplayedObjectId::from_addr(27);
+        let query = Query::Window(Window::Empire);
+        let bind = |country| {
+            HOSTS.with_borrow_mut(|hosts| {
+                let host = hosts.entry(query.clone()).or_insert_with(|| Host::new(HostWindowId::from_addr(26), context));
+                let target = EmpireClick::Diplomacy { country, picker: 28 };
+                host.bind(BTreeMap::from([(button, Intent::RightOnly(target))])).unwrap();
+            });
+            right_press(button, true).unwrap()
+        };
+        let held = bind(Tag(1));
+        assert!(right_press(button, false).is_none());
+        assert!(held.matches(&bind(Tag(1))));
+        assert!(!held.matches(&bind(Tag(2))));
+        let rebound = bind(Tag(1));
+        assert!(!held.matches(&rebound));
+        HOSTS.with_borrow_mut(|hosts| hosts.get_mut(&query).unwrap().hide());
+        assert!(right_press(button, true).is_none());
+        assert!(!rebound.matches(&bind(Tag(1))));
+        HOSTS.with_borrow_mut(|hosts| hosts.remove(&query).unwrap().retire());
+    }
+
+    #[test]
+    fn closing_empire_view_also_hides_its_vote_box() {
         use eu4_harmony_core_native::{objects::gui::window_gui, test_image::Object};
         let _guard = test_publication_lock();
         let bus = world_executor();
@@ -591,12 +786,12 @@ mod tests {
         let m = Memory { base: 0 };
         let vtable = Object::new(window_gui::HIDE + 8).u64(window_gui::HIDE, record_hide as *const () as usize as u64);
         let root = Object::new(0x120).u64(GuiWindow::GUI, vtable.at() as u64).u8(GuiWindow::OPEN, 1);
-        let incidents_root = Object::new(0x120).u64(GuiWindow::GUI, vtable.at() as u64).u8(GuiWindow::OPEN, 1);
-        let incidents = Object::new(HRE_INCIDENTS_ROOT + 8).u64(HRE_INCIDENTS_ROOT, incidents_root.at() as u64);
-        let owner = Object::new(HRE_INCIDENTS + 8).u64(HRE.root, root.at() as u64).u64(HRE_INCIDENTS, incidents.at() as u64).u8(0x30, 1);
+        let picker = Object::new(0x120).u64(GuiWindow::GUI, vtable.at() as u64).u8(GuiWindow::OPEN, 1);
+        let controller = Object::new(HRE_VOTE_BOX_ROOT + 8).u64(HRE_VOTE_BOX_ROOT, picker.at() as u64);
+        let owner = Object::new(HRE_VOTE_BOX + 8).u64(HRE.root, root.at() as u64).u64(HRE_VOTE_BOX, controller.at() as u64).u8(0x30, 1);
         set_view(&m, owner.at(), HRE, false).unwrap();
         assert_eq!(m.u8(root.at() + GuiWindow::OPEN).unwrap(), 0);
-        assert_eq!(m.u8(incidents_root.at() + GuiWindow::OPEN).unwrap(), 0);
+        assert_eq!(m.u8(picker.at() + GuiWindow::OPEN).unwrap(), 0);
         assert_eq!(m.u8(owner.at() + 0x30).unwrap(), 0);
     }
 }

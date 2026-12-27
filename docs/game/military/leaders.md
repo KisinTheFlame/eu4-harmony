@@ -57,6 +57,33 @@ The four skills are four i32 from `+0x44` in the order siege, maneuver, fire, sh
 - **Cost**: **`0x951980`(tag by value, spending kind, int, std::string* text)**, whole monarch points (finished by `0x9524d0`), kinds 3 general, 4 admiral, 5 conquistador, 6 explorer. Each starts from an int define times 1000: `PS_BUY_GENERAL` `[0x233f610]` (`0x95207d` `44 69 3d 88 d5 9e 01 e8 03 00 00`), `PS_BUY_ADMIRAL` `[0x233f60c]` (`0x951f23` `44 69 3d de d6 9e 01 e8 03 00 00`), `PS_BUY_CONQUISTADOR` `[0x233f668]` (`0x951c9d` `44 69 3d c0 d9 9e 01 e8 03 00 00`), `PS_BUY_EXPLORER` `[0x233f664]` (`0x951c90` `44 69 3d c9 d9 9e 01 e8 03 00 00`); all 50 in `defines.lua`. Modifiers: `0x14e` for all four (_inferred_ `leader_cost`), `0x133` for a general (_inferred_ `general_cost`), `0x176` for an admiral (_inferred_ `admiral_cost`); with `text` it writes them (`IMPR_FURTHER_MODIFIED_BY`).
 - The empty-ID static inference was subsequently checked: an all-zero ID successfully removed the assigned leader. Other unexamined assignment paths remain outside that test.
 
+### Confirmation and name entry
+
+The military page and the unit picker share `ConfirmAndNameLeaderDialog`
+in `eu3dialog.gui`. The constructor at `0x144a640` uses the Cradle of
+Civilization switch at `0x233ff24` with the usual DLC overrides. Only
+kinds 0 through 3 can be named. For kind 4, mode 0, 1 or 2 converts
+the ruler, heir or consort. Agreement at `0x144a940` dispatches those
+three cases separately. The consort description includes the prestige
+define at `0x233f840`.
+
+The constructor calls `0x15358a0` to exclude reserved characters from
+the editor. On opening or clicking random, `0x144ad00` seeds a private
+generator at `0x14c6f50` from the current time in seconds or the fixed
+seed. It draws once for sex and twice per name, retrying up to 50
+names when the candidate equals the current editor text. The editor
+setter is at slot `+0x80` and redraw is `0x1534bb0`. The tooltips at
+`0x144abe0` use `ND_RANDOM_NAME` and `LEADER_NAME`.
+
+The description at `0x144b000` uses the appropriate
+`CONFIRM_LEADER_DESC_*` text, then a line break and the effects of
+`0x86bff0` in the acting country's scope. This list always includes
+the general recruitment action and adds a kind-specific action for
+kinds 0 through 3. The military tooltip helper at `0xb814c0` calls
+the same list builder and describes the same effects, adding a line
+break only when they produce text. Naming adds another line break and
+`NAME_LEADER_DESCRIPTION` with the rolled pronoun.
+
 ## B. Assigning, removing and dismissing a leader
 
 ### `assign_leader`

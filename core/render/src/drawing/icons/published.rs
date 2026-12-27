@@ -186,10 +186,31 @@ struct Binding {
     action: Action,
     _receiver: PublishedReceiver,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StrengthText {
+    len: u8,
+    bytes: [u8; 15],
+}
+impl StrengthText {
+    fn from_str(text: &str) -> Option<Self> {
+        let src = text.as_bytes();
+        if src.len() > 15 {
+            return None;
+        }
+        let mut bytes = [0; 15];
+        bytes[..src.len()].copy_from_slice(src);
+        Some(Self { len: src.len() as u8, bytes })
+    }
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Selection {
     count: usize,
     leader: Option<SelectedLeader>,
+    strength: Option<StrengthText>,
 }
 
 struct ActiveIconWindow {
@@ -197,6 +218,7 @@ struct ActiveIconWindow {
     hovered: bool,
     selected: Selection,
     size: Size,
+    anchor: Option<MapPoint>,
     bindings: HashMap<DisplayedObjectId, Binding>,
     fields: Vec<Field>,
 }
@@ -290,7 +312,7 @@ impl ActiveIconWindow {
         let mut size = 0u64;
         let output = m.call(m.vslot(window.0, 0x158)?, &[window.0, &raw mut size as usize])?;
         let size = Size { width: m.i32(output)?, height: m.i32(output + 4)? };
-        Ok(Self { window, hovered: false, selected: Selection::default(), size, bindings: HashMap::new(), fields: Vec::new() })
+        Ok(Self { window, hovered: false, selected: Selection::default(), size, anchor: None, bindings: HashMap::new(), fields: Vec::new() })
     }
     fn bind(&mut self, button: DisplayedObjectId, action: &Action) -> Result<()> {
         if self.bindings.get(&button).is_some_and(|b| b.action == *action) && drawing::actions::published(button).is_some() {
@@ -301,6 +323,7 @@ impl ActiveIconWindow {
         let receiver = match action {
             Action::Order(actor, order) => PublishedReceiver::publish(host, button, Some(*actor), *order.clone()),
             Action::Unit(id) => PublishedReceiver::local(host, button, LocalAction::Unit(*id)),
+            Action::Flagship(id) => PublishedReceiver::local(host, button, LocalAction::Flagship(*id)),
             Action::Province(id) => PublishedReceiver::local(host, button, LocalAction::Province(*id)),
             Action::Node(id) => PublishedReceiver::local(host, button, LocalAction::TradeNode(*id)),
         }
@@ -364,6 +387,10 @@ impl ActiveIconWindow {
             match field {
                 Field::Text(name, text) => {
                     if let Some(label) = pass.label(w, name)? {
+                        let text = match (*name == c"unit_strength", &selected.strength) {
+                            (true, Some(override_text)) => override_text.as_bytes(),
+                            _ => text,
+                        };
                         pass.text(label, text)?;
                     }
                 }
@@ -528,7 +555,8 @@ fn forts_enabled(mode: i32, tab: Option<eu4_harmony_core_world::domain::builders
 
 fn fort_icon(fort: &Fort, selected: Option<&ArmyPosition>, hovered: bool, enabled: bool) -> Option<MapIcon> {
     let previous = selected.and_then(|army| army.return_province) == Some(fort.province);
-    if !(fort.allied || previous || enabled && (fort.visible || selected.is_some() && fort.with_army)) {
+    let show = if enabled { fort.allied || previous || fort.visible || selected.is_some() && fort.with_army } else { fort.allied || previous };
+    if !show {
         return None;
     }
     let frame = if !fort.in_range {
@@ -566,23 +594,104 @@ fn depth(pool: PoolId) -> (f32, f32) {
 fn priority(pool: PoolId, hovered: bool) -> i32 {
     match pool.0 {
         0 | 1 if hovered => 1000,
+        5..=9 | 16 | 17 | 27 => 1000,
         19 => -1000,
         _ => 0,
     }
 }
 
-// The province pass visits fort holders before unit slots. Releasing a
-// holder during this walk makes it available to the next province through
-// the native LIFO pool. Depth sorting happens only after all placements.
+// The province pass visits macrobuilder and fort holders before other
+// province markers and unit slots (0x1321880). Releasing a holder during this
+// walk makes it available to the next province through the native LIFO pool,
+// and equal-depth placements enter 0x10b06e0 in this exact native order.
 fn holder_order(key: IconKey) -> (u32, u8, usize, u8) {
     let pool = key.pool.0;
     let phase = match pool {
         11 => return (0, 0, key.index, pool),
-        0..=3 => 2,
-        19 => 0,
-        _ => 1,
+        4 => 0,
+        20 => 1,
+        5 => 2,
+        6 => 3,
+        7 => 4,
+        8 => 5,
+        16 => 6,
+        17 => 7,
+        27 => 8,
+        9 => 9,
+        24 => 10,
+        25 => 11,
+        19 => 12,
+        21 => 13,
+        12 => 14,
+        13 => 15,
+        26 => 16,
+        29 => 17,
+        23 => 18,
+        14 => 19,
+        15 => 20,
+        10 => 21,
+        22 => 22,
+        28 => 23,
+        30 => 24,
+        31 => 25,
+        0..=3 => 26,
+        _ => 27,
     };
     (key.province.get(), phase, key.index, pool)
+}
+
+fn format_unit_strength(n: i32, army: bool, full: bool) -> String {
+    if !army {
+        return (n / 1000).to_string();
+    }
+    match n {
+        1_000_000.. => format!("{}.{}m", n / 1_000_000, n / 100_000 % 10),
+        ..=99_999 if !full => format!("{}.{}k", n / 1000, n / 100 % 10),
+        _ => format!("{}k", n / 1000),
+    }
+}
+
+fn unit_counts_in_slot(u: &crate::drawing::publication::PublishedMapUnit, slot: u8, army_pool: bool) -> bool {
+    if u.in_combat || u.stack_slot != slot || u.sort_key.regiment_count == 0 {
+        return false;
+    }
+    if u.embarked {
+        return if army_pool { (11..19).contains(&slot) } else { slot == 0 && u.next_path_province.is_none() };
+    }
+    true
+}
+
+fn selected_unit_strength(
+    icon: &MapIcon,
+    selected: &[crate::drawing::publication::MapUnitId],
+    map_units: &[crate::drawing::publication::PublishedMapUnit],
+) -> Option<StrengthText> {
+    use crate::drawing::publication::MapUnitKind;
+    if !matches!(icon.key.pool.0, 0 | 1) || icon.units.is_empty() {
+        return None;
+    }
+    let army = icon.key.pool.0 == 0;
+    let slot = icon.key.index as u8;
+    let mut total = 0i32;
+    let mut matched = 0usize;
+    let mut last_full = true;
+    for &id in &icon.units {
+        if !selected.contains(&id) {
+            continue;
+        }
+        let Some(u) = map_units.iter().find(|u| u.id == id && u.province == icon.key.province && unit_counts_in_slot(u, slot, army)) else {
+            continue;
+        };
+        let add = if u.id.kind == MapUnitKind::Navy { u.sort_key.regiment_count as i32 * 1000 } else { u.sort_key.strength_milli };
+        total = total.wrapping_add(add);
+        last_full = u.sort_key.strength_milli / (u.sort_key.regiment_count as i32) == 1000;
+        matched += 1;
+    }
+    if matched == 0 {
+        return None;
+    }
+    let full = !army || total >= 100_000 || last_full;
+    StrengthText::from_str(&format_unit_strength(total, army, full))
 }
 
 fn contains_hit(m: &Memory, window: Window) -> Result<bool> {
@@ -614,14 +723,14 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
     };
     let mut extra = builder.as_ref().map(|page| super::builder::icons(page, p, icons)).unwrap_or_default();
     let selected = interaction::gui_selected_units(p);
+    let mode = drawing::minimap::effective_mode(m, idler, p.root(), scene.map_mode, &|| current.is_none_or(|l| !l.is_revoked()))?;
+    let forts_enabled_now = forts_enabled(mode, builder.as_ref().map(|b| b.tab));
     if !icons.forts.is_empty() {
         let app = m.ptr(idler + InGameIdler::APPLICATION)?;
         let map = if app == 0 { 0 } else { m.ptr(app + 0x360)? };
         let hovered = if map == 0 { 0 } else { m.u32(map + 0x2c)? };
-        let army = selected.first().and_then(|id| icons.armies.get(id));
-        let mode = drawing::minimap::effective_mode(m, idler, p.root(), scene.map_mode, &|| current.is_none_or(|l| !l.is_revoked()))?;
-        let enabled = forts_enabled(mode, builder.as_ref().map(|b| b.tab));
-        extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), enabled)));
+        let army = (!open).then(|| selected.first().and_then(|id| icons.armies.get(id))).flatten();
+        extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), forts_enabled_now)));
     }
     let generation = GENERATION.load(Ordering::Acquire);
     let incarnation = Some(p.root().incarnation);
@@ -646,6 +755,44 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
     let mut previous = old.windows.keys().copied().collect::<Vec<_>>();
     previous.sort_unstable_by_key(|&key| holder_order(key));
     let mut previous = previous.into_iter().peekable();
+    let preserve_unreleased_fort = |key: IconKey, mut active: ActiveIconWindow, next: &mut Table| -> Result<Option<ActiveIconWindow>> {
+        if key.pool.0 != 19 || !live(m, active.window.0) {
+            return Ok(Some(active));
+        }
+        let undiscovered =
+            p.provinces().get(key.province).is_some_and(|prov| prov.visibility == crate::drawing::publication::ProvinceVisibility::TerraIncognita);
+        let Some(point) = active.anchor else {
+            return Ok(Some(active));
+        };
+        let Some(mut province) = icons.geometry.get(key.province.get() as usize).copied() else {
+            return Ok(Some(active));
+        };
+        province.forced &= old.sequence != next.sequence;
+        let (near, far) = depth(key.pool);
+        let anchor = Anchor { point: point.0, near, far, province: Some(province), route: None };
+        let in_frustum = camera.project(anchor, active.size).is_some();
+        if !undiscovered && in_frustum {
+            return Ok(Some(active));
+        }
+        let placement = Placement {
+            anchor,
+            size: active.size,
+            #[cfg(feature = "dev")]
+            pool: 19,
+            depth_override: adjusted_depth(priority(key.pool, false), near, far),
+            scale: scaling::Scale::Fixed,
+        };
+        if in_frustum && placement.project(&camera).is_some() {
+            state().frames.building.insert(active.window, placement);
+        } else {
+            active.hovered = false;
+            if m.u8(active.window.0 + GuiWindow::OPEN)? != 0 {
+                m.call(m.vslot(active.window.0, GuiWindow::HIDE_ROOT)?, &[active.window.0])?;
+            }
+        }
+        next.windows.insert(key, active);
+        Ok(None)
+    };
     for icon in pending {
         let key = icon.key;
         let pool = key.pool.0 as usize;
@@ -657,7 +804,9 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         }
         while let Some(expired) = previous.next_if(|&old| holder_order(old) < holder_order(key)) {
             if let Some(active) = old.windows.remove(&expired) {
-                retire(m, expired, active)?;
+                if let Some(active) = preserve_unreleased_fort(expired, active, &mut next)? {
+                    retire(m, expired, active)?;
+                }
             }
         }
         let (near, far) = depth(key.pool);
@@ -682,9 +831,11 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             },
         };
         sizes[pool] = Some(active.size);
+        let count = icon.units.iter().filter(|id| selected.contains(id)).count();
         let selection = Selection {
-            count: icon.units.iter().filter(|id| selected.contains(id)).count(),
+            count,
             leader: icon.selected_leader.filter(|l| selected.contains(&l.unit)),
+            strength: if count > 0 { selected_unit_strength(icon, &selected, p.map_units()) } else { None },
         };
         let scale = match pool {
             12 => scaling::Scale::Trade { selected: selected_province == Some(key.province) },
@@ -722,6 +873,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             }
             continue;
         }
+        active.anchor = Some(icon.anchor);
         active.hovered = matches!(pool, 0 | 1) && contains_hit(m, active.window)?;
         state().frames.building.insert(active.window, placement);
         next.windows.insert(key, active);
@@ -731,7 +883,9 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             return Err("scene retired".into());
         }
         if let Some(active) = old.windows.remove(&key) {
-            retire(m, key, active)?;
+            if let Some(active) = preserve_unreleased_fort(key, active, &mut next)? {
+                retire(m, key, active)?;
+            }
         }
     }
     if generation != GENERATION.load(Ordering::Acquire) {
@@ -773,6 +927,7 @@ mod tests {
         for pool in 2..=3 {
             assert_eq!(sort_depth(pool, true), None);
         }
+        assert_eq!(sort_depth(5, false), Some(0.));
         assert_eq!(sort_depth(19, false), Some(0.995));
     }
 
@@ -820,9 +975,9 @@ mod tests {
     #[test]
     fn holder_walk_precedes_depth_sort_and_orders_slots_across_pools() {
         let key = |province, pool, index| IconKey { province: ProvinceId::new(province).unwrap(), pool: PoolId(pool), index };
-        let mut keys = [key(2, 19, 0), key(1, 0, 19), key(1, 1, 1), key(1, 19, 0)];
+        let mut keys = [key(2, 19, 0), key(1, 0, 19), key(1, 10, 0), key(1, 1, 1), key(1, 19, 0), key(1, 5, 0)];
         keys.sort_by_key(|&k| holder_order(k));
-        assert_eq!(keys, [key(1, 19, 0), key(1, 1, 1), key(1, 0, 19), key(2, 19, 0)]);
+        assert_eq!(keys, [key(1, 5, 0), key(1, 19, 0), key(1, 10, 0), key(1, 1, 1), key(1, 0, 19), key(2, 19, 0)]);
     }
 
     #[test]
@@ -842,7 +997,10 @@ mod tests {
         };
         let army = ArmyPosition { return_province: Some(id) };
         assert!(fort_icon(&fort, None, true, true).is_none());
-        let previous = fort_icon(&fort, Some(&army), false, false).unwrap();
+        assert!(fort_icon(&Fort { visible: true, ..fort }, None, false, false).is_none());
+        assert!(fort_icon(&Fort { allied: true, ..fort }, None, false, false).is_some());
+        assert!(fort_icon(&fort, Some(&army), false, false).is_some());
+        let previous = fort_icon(&Fort { with_army: false, ..fort }, Some(&army), false, true).unwrap();
         assert_eq!(previous.fields[0], Field::Sprite(c"fort_icon", Some(5)));
         assert_eq!(previous.fields[1], Field::Sprite(c"prev_no_zoc_icon", Some(0)));
         let hovered = fort_icon(&fort, Some(&army), true, true).unwrap();
@@ -888,6 +1046,7 @@ mod tests {
             hovered: false,
             selected: Selection::default(),
             size: Size { width: 30, height: 15 },
+            anchor: None,
             bindings: HashMap::new(),
             fields: vec![],
         };
@@ -944,6 +1103,7 @@ mod tests {
             hovered: false,
             selected: Selection::default(),
             size: Size { width: 30, height: 15 },
+            anchor: None,
             bindings: HashMap::new(),
             fields: vec![],
         };
@@ -961,5 +1121,55 @@ mod tests {
         assert_eq!(CLEARS.load(Ordering::Relaxed), 2);
         assert_eq!(m.ptr(pool(m, key.pool).unwrap() + 8).unwrap(), list.at() + 8);
         assert_eq!(acquire(m, key).unwrap(), window);
+    }
+
+    #[test]
+    fn selected_units_override_stack_strength_from_their_own_priority_bucket() {
+        use crate::drawing::publication::{MapUnitId, MapUnitKind, PublishedMapUnit, UnitSortKey};
+        use eu4_harmony_core_world::Tag;
+
+        let lisbon = ProvinceId::new(227).unwrap();
+        let fleet_a = MapUnitId { kind: MapUnitKind::Navy, id: 1 };
+        let fleet_b = MapUnitId { kind: MapUnitKind::Navy, id: 2 };
+        let embarked_army = MapUnitId { kind: MapUnitKind::Army, id: 3 };
+        let owner = Tag(0x0100_0010_0052_4f50);
+        let mk_unit = |id, stack_slot, regiment_count, strength_milli, embarked: bool| PublishedMapUnit {
+            id,
+            owner,
+            province: lisbon,
+            next_path_province: None,
+            in_combat: false,
+            displayable_battle: None,
+            displayable_siege: None,
+            stack_slot,
+            world_pos: [0; 3],
+            sort_key: UnitSortKey { regiment_count, strength_milli },
+            selectable: !embarked,
+            embarked,
+            retreating: false,
+            locked: false,
+            transport_capacity: 0,
+            aboard: Box::default(),
+            aboard_complete: true,
+        };
+        let mut navy_icon = MapIcon::new(1, lisbon, MapPoint([0.; 3]));
+        navy_icon.key.index = 19;
+        navy_icon.units = vec![fleet_a, fleet_b];
+        navy_icon.text(c"unit_strength", "24");
+        let port_units = [mk_unit(fleet_a, 19, 16, 16_000, false), mk_unit(fleet_b, 19, 8, 8_000, false), mk_unit(embarked_army, 19, 5, 5_000, true)];
+        assert_eq!(selected_unit_strength(&navy_icon, &[], &port_units), None);
+        assert_eq!(selected_unit_strength(&navy_icon, &[fleet_a, fleet_b], &port_units).unwrap().as_bytes(), b"24");
+        assert_eq!(selected_unit_strength(&navy_icon, &[fleet_b], &port_units).unwrap().as_bytes(), b"8");
+        assert_eq!(selected_unit_strength(&navy_icon, &[fleet_a], &port_units).unwrap().as_bytes(), b"16");
+
+        let army_a = MapUnitId { kind: MapUnitKind::Army, id: 10 };
+        let army_b = MapUnitId { kind: MapUnitKind::Army, id: 11 };
+        let mut army_icon = MapIcon::new(0, lisbon, MapPoint([0.; 3]));
+        army_icon.key.index = 0;
+        army_icon.units = vec![army_a, army_b, embarked_army];
+        let land_units = [mk_unit(army_a, 0, 10, 10_000, false), mk_unit(army_b, 0, 4, 3_500, false), mk_unit(embarked_army, 0, 5, 5_000, true)];
+        assert_eq!(selected_unit_strength(&army_icon, &[army_a], &land_units).unwrap().as_bytes(), b"10k");
+        assert_eq!(selected_unit_strength(&army_icon, &[army_b], &land_units).unwrap().as_bytes(), b"3.5k");
+        assert_eq!(selected_unit_strength(&army_icon, &[army_a, army_b], &land_units).unwrap().as_bytes(), b"13.5k");
     }
 }

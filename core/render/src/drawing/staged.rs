@@ -250,6 +250,7 @@ fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
         .filter(|f| f.data.world.meshes.current() && !super::scene::has_pending_floating_text() && !super::meshes::needs_mesh_release(p.mesh_stamp));
     let mut draft = if let Some(ref frame) = old { FRAMES.refresh(frame)? } else { FRAMES.begin(idler)? };
     draft.source = Some(source);
+    let draft_seq = draft.sequence;
     let prepare = || -> Result<()> {
         flags::install_published(idler, flags);
         if old.is_none() {
@@ -270,7 +271,24 @@ fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
         eu4_harmony_core_native::probes::frame_prepared();
         Ok(())
     };
-    prepare().map_err(|e| log_once!("drawing: cannot prepare published frame: {e}")).ok()
+    match prepare() {
+        Ok(()) => Some(()),
+        Err(e) => {
+            // Concurrent world/device retirement mid-preparation is an expected
+            // handoff cancellation; never consume an error log slot on it.
+            let still_current = FRAMES.current_generation(draft_seq) && lease.source().ok().flatten() == Some(source);
+            if still_current {
+                thread_local! {
+                    static LAST_LOGGED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+                }
+                let key = (source.root.session.get(), source.root.incarnation.get());
+                if LAST_LOGGED.replace(Some(key)) != Some(key) {
+                    log!("drawing: cannot prepare published frame: {e}");
+                }
+            }
+            None
+        }
+    }
 }
 
 fn prepare_controls(m: &Memory, draft: &mut Draft, p: &super::publication::Publication) -> Result<()> {

@@ -387,6 +387,13 @@ impl Drop for CommandStorage<'_> {
 }
 
 impl<'m> NativeCommand<'m> {
+    /// Keep ownership of raw storage until the game's constructor returns it.
+    pub(crate) fn construct(m: &'m Memory, size: usize, init: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<Self> {
+        let storage = CommandStorage::allocate(m, size)?;
+        let command = init(storage.raw)?;
+        storage.constructed(command)
+    }
+
     pub(crate) fn post_untracked(mut self, session: GameSession) -> eu4_harmony_core_base::Result<usize> {
         probes::thread_boundary(Boundary::MainSessionPost);
         let result = SESSION_POST_RAW.call(self.m, [session.addr(), self.raw])?;
@@ -2402,45 +2409,9 @@ mod tests {
             unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr as *mut u64, words))) };
             0
         }
-        extern "C" fn fake_str_append(s: usize, bytes: usize, count: usize) -> usize {
-            let cur = unsafe { game_string::text(s as *const u8) };
-            let extra = unsafe { std::slice::from_raw_parts(bytes as *const u8, count) };
-            let mut combined = Vec::with_capacity(cur.len() + extra.len());
-            combined.extend_from_slice(cur);
-            combined.extend_from_slice(extra);
-            unsafe {
-                let cap = *((s + game_string::CAPACITY) as *const usize);
-                if cap > game_string::INLINE {
-                    let old_ptr = *(s as *const *mut u8);
-                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(old_ptr, cap + 1)));
-                }
-                if combined.len() <= game_string::INLINE {
-                    *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
-                    game_string::set_inline(s as *mut u8, &combined);
-                } else {
-                    let new_cap = combined.len();
-                    let mut buf = vec![0u8; new_cap + 1].into_boxed_slice();
-                    buf[..new_cap].copy_from_slice(&combined);
-                    let raw = Box::into_raw(buf) as *mut u8;
-                    *(s as *mut *mut u8) = raw;
-                    *((s + 0x10) as *mut usize) = new_cap;
-                    *((s + game_string::CAPACITY) as *mut usize) = new_cap;
-                }
-            }
-            s
-        }
         extern "C" fn fake_str_destroy(s: usize) -> usize {
             CONSUMED_STRINGS.fetch_add(1, Ordering::SeqCst);
-            unsafe {
-                let cap = *((s + game_string::CAPACITY) as *const usize);
-                if cap > game_string::INLINE {
-                    let ptr = *(s as *const *mut u8);
-                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, cap + 1)));
-                }
-                *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
-                game_string::truncate(s as *mut u8, 0);
-            }
-            0
+            crate::test_strings::destroy(s)
         }
         extern "C" fn fake_make_click(cmd: usize, from: usize, name_str: usize, target: usize, province: usize) -> usize {
             let text = unsafe { game_string::text(name_str as *const u8) };
@@ -2479,7 +2450,7 @@ mod tests {
         assert_eq!(p_prov.province.to_raw(), 183);
 
         let image = Image::new();
-        game_string::APPEND.slot().store(fake_str_append as *const () as usize, Ordering::SeqCst);
+        crate::test_strings::install(&image);
         image
             .function(game_heap::NEW.rva(), fake_new as *const ())
             .function(game_heap::DELETE.rva(), fake_delete as *const ())

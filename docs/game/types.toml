@@ -161,21 +161,54 @@ fields = [
 [structs.Country]
 fields = [
   { offset = 0x00, name = "vtable", type = "void*" },
+  { offset = 0xb0, name = "trading_bonuses", type = "RawVec" },
+  { offset = 0x1f0, name = "named_modifiers", type = "List" },
+  { offset = 0x220, name = "triggered_modifiers", type = "List" },
   { offset = 0xbb0, name = "treasury", type = "i32" },
+  { offset = 0xd04, name = "last_electoral_vote", type = "Date" },
   { offset = 0xd48, name = "unit_types", type = "void*[7]" },
   { offset = 0x14b0, name = "capital", type = "Province*" },
   { offset = 0x1548, name = "hostility_records", type = "void*" },
   { offset = 0x1554, name = "hostility_count", type = "i32" },
+  { offset = 0x1880, name = "electoral_candidate", type = "Tag" },
   { offset = 0x18f0, name = "overlord", type = "Tag" },
+  { offset = 0x21c8, name = "active_agenda", type = "void*" },
+  { offset = 0x2380, name = "opinion_cache", type = "i16*" },
+]
+
+[structs.HolyRomanEmpire]
+fields = [
+  { offset = 0x502, name = "hereditary", type = "u8" },
+]
+
+[structs.SubjectUpgrade]
+size = 0x428
+fields = [
+  { offset = 0x10, name = "key", type = "StdString" },
+  { offset = 0x30, name = "name", type = "StdString" },
+]
+
+[structs.SubjectUpgradeDatabase]
+fields = [
+  { offset = 0x48, name = "upgrades", type = "SubjectUpgrade*" },
+  { offset = 0x54, name = "count", type = "i32" },
+]
+
+[structs.RevolutionManager]
+fields = [
+  { offset = 0x00, name = "target", type = "Tag" },
+  { offset = 0x28, name = "spread_active", type = "u8" },
 ]
 
 [structs.World]
 fields = [
+  { offset = 0x15d0, name = "hre", type = "HolyRomanEmpire" },
   { offset = 0x1ca8, name = "provinces", type = "Province*", comment = "contiguous array of 0x2e10-byte Province structs" },
   { offset = 0x1dd0, name = "date", type = "Date" },
   { offset = 0x1e10, name = "in_day", type = "u8" },
   { offset = 0x1e60, name = "player_tag", type = "Tag", comment = "kind == 7 switches to in_view_tag" },
   { offset = 0x1e68, name = "in_view_tag", type = "Tag" },
+  { offset = 0x7470, name = "revolution", type = "RevolutionManager*" },
 ]
 
 [globals]
@@ -184,6 +217,9 @@ fields = [
 "0x233d8a4" = { name = "g_rebel_country_index", type = "i32" }
 
 [functions]
+"0xb271d0" = { name = "subject_upgrade_database", sig = "SubjectUpgradeDatabase*()" }
+"0x3d7a60" = { name = "country_has_subject_upgrade", sig = "bool(Country* subject, SubjectUpgrade* upgrade)" }
+"0xb254a0" = { name = "subject_upgrade_allowed", sig = "bool(SubjectUpgrade* upgrade, Tag subject, Tag overlord, StdString* reasons)" }
 "0x1a2280" = { name = "unit_have_access", sig = "bool(Unit* unit, Province* province, u8 flag3, u8 flag4, u8 flag5, Tag tag, void* tooltip, u8 flag8, void* cache)" }
 "0x1a8d20" = { name = "unit_military_tag", sig = "Tag*(Unit* unit, Tag* out)" }
 "0xd54a60" = { name = "unit_is_hostile", sig = "bool(Unit* unit, Unit* other)" }

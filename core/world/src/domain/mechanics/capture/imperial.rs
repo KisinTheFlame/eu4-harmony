@@ -1,6 +1,9 @@
 use super::*;
+use crate::domain::{discovered, opinion, ConfirmPrompt};
+use crate::economy::STATIC_MODIFIER_DESCRIBE_SLOT;
 use eu4_harmony_core_native::objects::{campaign::event_text, Religion, World as NativeWorld};
 use eu4_harmony_core_native::objects::{campaign::functions::PERSON_FULL_NAME, world::scope};
+use eu4_harmony_core_native::objects::{campaign::functions::STATIC_MODIFIERS, RouteOptions};
 use std::mem::offset_of;
 
 const JOIN: GameFunction<3> = GameFunction::at(0x709610);
@@ -23,7 +26,19 @@ const REFORM_TIP: GameFunction<3> = GameFunction::at(0x1165230);
 const CITY_COUNT: usize = 0x68;
 const ELECTOR_COUNT: usize = 0x90;
 const HEREDITARY: usize = 0x502;
+const STATUS_TEXT: usize = 0x508;
 const STATUS_SPRITE: usize = 0x528;
+const PRINCE_COUNT: usize = 0x64;
+const PRINCE_MODIFIERS: usize = 0x210;
+const EMPEROR_BENEFITS: usize = 0x5b0;
+const AUTHORITY_EFFECT: usize = 0x1280;
+const MEMBER_EFFECT: usize = 0x12b0;
+const EMPEROR_BONUS: usize = 0x1290;
+const MEMBER_BONUS: usize = 0x12c0;
+const EMPEROR_PENALTY: usize = 0x12a0;
+const MEMBER_PENALTY: usize = 0x12d0;
+const AUTHORITY_THRESHOLD: usize = 0x233fb40;
+const PREREQUISITE: usize = 0xbe8;
 const PAST_INCIDENTS: usize = 0x550;
 const CANDIDATES: usize = 0x1d18;
 const REFORM_INDEX: usize = 0xbd8;
@@ -31,6 +46,7 @@ const VOTE_DATE: usize = 0xd04;
 const CHANGE_INTERVAL: usize = 0x233e084;
 const MISSION_CANDIDATE: usize = 0x604;
 const SCORE: GameFunction<4> = GameFunction::at(0x3576d0);
+const MAX_ELECTORS: GameFunction<1> = GameFunction::at(0x70b950);
 static INTEGER_TEXT: CheckedCall<2> = CheckedCall::direct(0x116968c, "e8 0f a3 59 00", "Format an electoral score");
 static ELIGIBLE: CheckedCall<3> = CheckedCall::direct(0x1168ffd, "e8 8e c7 59 ff", "Eligibility for the imperial throne");
 static INTERESTED: CheckedCall<1> = CheckedCall::direct(0x1169012, "e8 59 7f 01 ff", "Elector seeks the imperial throne");
@@ -41,9 +57,35 @@ static DROP_REFORMS: CheckedCall<1> = CheckedCall::direct(0x11693fe, "e8 dd 6e f
 static REFORM_SUPPORT: CheckedCall<4> = CheckedCall::direct(0x1169227, "e8 64 bd 24 ff", "Explain a prince's reform score");
 static CHOICE_EFFECTS: CheckedCall<4> = CheckedCall::direct(0x116b568, "e8 a3 2b 58 ff", "Effects of a resolved imperial incident");
 static HIGHLIGHT: CheckedCall<2> = CheckedCall::direct(0x116b886, "e8 75 33 35 00", "Highlight a past incident's title");
+static DIET: CheckedCall<1> = CheckedCall::direct(0x115bbf5, "e8 a6 d2 5a ff", "Province hosting the perpetual diet");
+static VOTE_EXPIRY: CheckedCall<3> = CheckedCall::direct(0x1160b18, "e8 13 4d 58 ff", "Earliest electoral vote change");
+static INCIDENT_EXPIRY: CheckedCall<2> = CheckedCall::direct(0x1161175, "e8 a6 3a 58 ff", "Imperial incident expiry");
+static FIND_REFORM: CheckedCall<2> = CheckedCall::direct(0x11664a2, "e8 49 85 f2 fe", "Lookup prerequisite for a reform vote");
+static REVOKE_EFFECTS: CheckedCall<2> = CheckedCall::direct(0x11661a1, "e8 7a 03 5a ff", "Consequences of revoking a reform");
+static THRESHOLD_TEXT: CheckedCall<4> = CheckedCall::direct(0x115fd30, "e8 9b e0 08 ff", "Authority threshold with a fixed-point localisation value");
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        DIET.point(),
+        VOTE_EXPIRY.point(),
+        INCIDENT_EXPIRY.point(),
+        FIND_REFORM.point(),
+        REVOKE_EFFECTS.point(),
+        THRESHOLD_TEXT.point(),
+        Point::keep(0x116649b, "48 81 c2 e8 0b 00 00", "Prerequisite reform key").uses(&[PREREQUISITE]),
+        Point::keep(0x11613c8, "49 8d 8c 24 08 05 00 00", "Imperial status description key").uses(&[STATUS_TEXT]),
+        Point::keep(0x116076c, "41 8b 7c 24 68 41 8b 5c 24 64", "Free cities and princes for the emperor's benefits").uses(&[CITY_COUNT, PRINCE_COUNT]),
+        Point::keep(0x1160845, "49 8d 8c 24 10 02 00 00", "Emperor modifiers from imperial members").uses(&[PRINCE_MODIFIERS]),
+        Point::keep(0x116086e, "ff 50 50", "Describe imperial modifiers").uses(&[STATIC_MODIFIER_DESCRIBE_SLOT]),
+        Point::keep(0x1160224, "48 8b 98 b0 05 00 00", "Emperor benefits").uses(&[EMPEROR_BENEFITS]),
+        Point::keep(0x1160231, "ff 90 90 00 00 00", "Emperor benefits available").uses(&[curia::HAS_BENEFITS]),
+        Point::keep(0x115fa7a, "48 8b 98 80 12 00 00", "Emperor authority effect").uses(&[AUTHORITY_EFFECT]),
+        Point::keep(0x115fa86, "48 8b b8 b0 12 00 00", "Member authority effect").uses(&[MEMBER_EFFECT]),
+        Point::keep(0x115fa92, "48 8b b0 90 12 00 00", "Emperor authority bonus").uses(&[EMPEROR_BONUS]),
+        Point::keep(0x115fa9e, "4c 8b b0 c0 12 00 00", "Member authority bonus").uses(&[MEMBER_BONUS]),
+        Point::keep(0x115faaa, "4c 8b b8 a0 12 00 00", "Emperor authority penalty").uses(&[EMPEROR_PENALTY]),
+        Point::keep(0x115fab6, "4c 8b a0 d0 12 00 00", "Member authority penalty").uses(&[MEMBER_PENALTY]),
+        Point::keep(0x115fd16, "4c 8d 0d 23 fe 1d 01", "Imperial authority threshold").uses(&[AUTHORITY_THRESHOLD]),
         Point::keep(0x115b96d, "41 8b 5d 5c 41 2b 5d 68 41 2b 9d 90 00 00 00", "Princes excluding free cities and electors").uses(&[CITY_COUNT, ELECTOR_COUNT]),
         Point::keep(0x115bba5, "49 8d 95 28 05 00 00", "Imperial status icon").uses(&[STATUS_SPRITE]),
         Point::keep(0x115c3d5, "49 8b bd 58 05 00 00 49 63 85 64 05 00 00", "Past incidents in display order")
@@ -62,6 +104,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[CHANGE_INTERVAL, VOTE_DATE]),
         Point::keep(0x1165155, "8b 82 d8 0b 00 00", "Reform index for the vote lock").uses(&[REFORM_INDEX]),
         Point::keep(SCORE, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55", "Elector's score and explanation for a candidate"),
+        Point::keep(MAX_ELECTORS, "48 83 ec 28 48 8b 51 10 48 8b 05 71 1f c3 01 48", "Maximum electors in the Holy Roman Empire"),
         OPINION.point(),
         SUPPORTS.point(),
         NEXT_REFORMS.point(),
@@ -112,47 +155,174 @@ fn controls(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GResult<()> {
     let index = m.i32(c.addr() + empire::MEMBER_INDEX)?;
     p.is_member = members != 0 && index >= 0 && m.u8(members + index as usize)? != 0;
     let cities = m.i32(at + CITY_COUNT)?;
-    let princes = m.i32(ctx.world.addr() + empire::world_field::PRINCES)? - cities - m.i32(at + ELECTOR_COUNT)?;
+    let electors = m.i32(at + ELECTOR_COUNT)?;
+    let princes = m.i32(ctx.world.addr() + empire::world_field::PRINCES)? - cities - electors;
+    p.empire.empty_electors = (MAX_ELECTORS.call(m, [at])? as i32 - electors).max(0) as u8;
     p.empire.free_cities = format_text(m, c"HRE_NUM_FREE_CITIES", &[(c"NUM", &integer_text(m, cities)?)])?;
     p.empire.princes = format_text(m, c"HRE_MEMBER_STAT", &[(c"NUM", &integer_text(m, princes)?)])?;
     p.empire.status = ctx.world.hre_religion_status(m)?;
     p.empire.status_sprite = text(game_string::read(m, at + STATUS_SPRITE)?)?;
-    let next = i64::from(m.i32(c.addr() + VOTE_DATE)?) + i64::from(m.i32(m.at(CHANGE_INTERVAL))?) * 24;
-    p.empire.may_vote = i64::from(ctx.world.date(m)?) >= next;
+    empire_tips(m, p, at)?;
     if p.is_member {
         let (allowed, reasons) = game_string::written(m, |out| LEAVE.call(m, [actor, out]))?;
-        p.can_change_membership = allowed as u8 != 0;
-        let tip = if p.can_change_membership {
+        let allowed = allowed as u8 != 0;
+        let tip = if allowed {
             let effects = game_string::written(m, |out| LEAVE_EFFECTS.call(m, [actor, out, 1]))?.1;
             Tip::new(localized(m, "HRE_LEAVE")?, text(effects)?)
         } else {
             text(reasons)?.into()
         };
-        p.tips.push((Field::Leave, tip));
+        let mut leave = p.choice("leave", allowed, tip, empire::written_leave(p.actor))?;
+        if allowed {
+            let body = game_string::written(m, |out| LEAVE_EFFECTS.call(m, [actor, out, 0]))?.1;
+            leave.prompt = Some(ConfirmPrompt { title: localized(m, "LEAVE_HRE_CONFIRM")?, body: text(body)? });
+        }
+        p.actions.push((Action::LeaveEmpire, leave));
     } else {
         let (allowed, reasons) = game_string::written(m, |out| JOIN.call(m, [at, actor, out]))?;
-        p.can_change_membership = allowed as u8 != 0;
-        let title = if p.can_change_membership { localized(m, "JOIN_EMPIRE")? } else { format_text(m, c"CANNOT_JOIN_EMPIRE", &[(c"REASONS", &reasons)])? };
-        p.tips.push((Field::Join, title.into()));
+        let allowed = allowed as u8 != 0;
+        let title = if allowed { localized(m, "JOIN_EMPIRE")? } else { format_text(m, c"CANNOT_JOIN_EMPIRE", &[(c"REASONS", &reasons)])? };
+        let mut join = p.choice("join", allowed, title.clone(), empire::written_join(p.actor))?;
+        if allowed {
+            join.prompt = Some(ConfirmPrompt { title: title.clone(), body: localized(m, "JOIN_EMPIRE_CONFIRM_DESC")? });
+        }
+        p.actions.push((Action::JoinEmpire, join));
+        // Join covers the disabled Leave button at the same anchor.
+        p.actions.push((Action::LeaveEmpire, Choice { tooltip: title, ..Choice::default() }));
     }
     let count = if p.is_member && CAN_ADD_ANY.call(m, [])? as u8 != 0 { province_count(m, at, actor)? } else { 0 };
-    p.can_add = count > 0;
-    let add = if p.can_add {
-        format_text(m, c"ADD_PROVINCES_TO_HRE_TOOLTIP", &[(c"NUM", count.to_string().as_bytes())])?
-    } else {
-        localized(m, "NO_PROVINCES_TO_ADD")?
-    };
-    p.tips.push((Field::AddAll, add.into()));
+    let num = count.to_string();
+    let tip = if count > 0 { format_text(m, c"ADD_PROVINCES_TO_HRE_TOOLTIP", &[(c"NUM", num.as_bytes())])? } else { localized(m, "NO_PROVINCES_TO_ADD")? };
+    let mut add = p.choice(&num, count > 0, tip, empire::written_add(p.actor))?;
+    if count > 0 {
+        add.prompt = Some(ConfirmPrompt {
+            title: localized(m, "ADD_PROVINCES_TO_EMPIRE")?,
+            body: format_text(m, c"ADD_PROVINCES_TO_EMPIRE_DESC", &[(c"NUM", num.as_bytes())])?,
+        });
+    }
+    p.actions.push((Action::AddAll, add));
     let (allowed, reasons) = game_string::written(m, |out| DISMANTLE.call(m, [c.addr(), out]))?;
-    p.can_dismantle = allowed as u8 != 0;
-    let title = if p.can_dismantle { localized(m, "ALLOW_TO_DISSMANTLE")? } else { text(reasons)? };
-    p.tips.push((Field::Dismantle, Tip::new(title, dismantling_effects(m, actor)?)));
+    let allowed = allowed as u8 != 0;
+    let title = if allowed { localized(m, "ALLOW_TO_DISSMANTLE")? } else { text(reasons)? };
+    let tip = Tip::new(title, dismantling_effects(m, actor)?);
+    p.actions.push((Action::Dismantle, p.choice("dismantle", allowed, tip, empire::written_dismantle(p.actor))?));
     if let Some(tag) = p.ruler {
         let name = emperor_name(m, country(m, ctx, tag)?)?;
         let title = format_text(m, c"CURRENT_EMPEROR", &[(c"RULERNAME", &name)])?;
         p.tips.push((Field::Ruler, title.into()));
     }
     Ok(())
+}
+
+fn empire_tips(m: &Memory, p: &mut Page, at: usize) -> GResult<()> {
+    if let Some(province) = Province::from_addr(DIET.target().call(m, [at])?) {
+        if let Some(geometry) = province.geometry(m)? {
+            p.empire.diet_location = text(game_string::read(m, geometry.addr() + ProvinceGeometry::NAME)?)?;
+        }
+    }
+    p.tips.push((Field::DietLocation, localized(m, "PERPETUAL_DIET_LOCATION")?.into()));
+    p.tips.push((Field::Members, Tip::new(localized(m, "HRE_NUM_MEMBERS")?, localized(m, "HRE_NUM_MEMBERS_DELAYED")?)));
+    let status = game_string::key(m, at + STATUS_TEXT)?;
+    if !status.is_empty() {
+        p.tips.push((Field::EmpireStatus, localized(m, &status)?.into()));
+    }
+    let db = STATIC_MODIFIERS.call(m, [])?;
+    let title = localized(m, "HRE_INFLUENCE_DESC")?;
+    let mut changes = localized(m, "HRE_INFLUENCE_GAIN")?.as_bytes().to_vec();
+    changes.extend(localized(m, "HRE_INFLUENCE_LOSS")?.as_bytes());
+    p.tips.push((Field::Authority, Tip::new(title.clone(), text(changes)?)));
+    p.tips.push((Field::Influence, Tip::new(title, authority_effects(m, db)?)));
+    if db != 0 {
+        p.tips.push((Field::Benefits, emperor_benefits(m, at, m.ptr(db + EMPEROR_BENEFITS)?)?));
+    }
+    Ok(())
+}
+
+fn modifier_text(m: &Memory, set: usize, per_point: bool) -> GResult<Vec<u8>> {
+    if set == 0 {
+        return Ok(vec![]);
+    }
+    let describe = m.vslot(set, STATIC_MODIFIER_DESCRIBE_SLOT)?;
+    Ok(game_string::written(m, |out| m.call(describe, &[set, out, 0, usize::from(per_point), 0, RouteOptions::NO_TAG as usize, 0]))?.1)
+}
+
+// The value hover describes the two base static modifiers, then the
+// per-point effects on either side of the authority threshold. Monthly
+// change has its own hover and does not enter this calculation.
+fn authority_effects(m: &Memory, db: usize) -> GResult<GameText> {
+    if db == 0 {
+        return Ok(GameText::empty());
+    }
+    let mut out = Vec::new();
+    let paragraph = |bytes: &mut Vec<u8>| {
+        if !bytes.is_empty() {
+            if !bytes.ends_with(b"\n") {
+                bytes.push(b'\n');
+            }
+            if !bytes.ends_with(b"\n\n") {
+                bytes.push(b'\n');
+            }
+        }
+    };
+    for (offset, key) in [(AUTHORITY_EFFECT, c"IMPERIAL_AUTHORITY_EMPEROR_EFFECT"), (MEMBER_EFFECT, c"IMPERIAL_AUTHORITY_MEMBER_EFFECT")] {
+        let description = modifier_text(m, m.ptr(db + offset)?, false)?;
+        if !description.is_empty() {
+            paragraph(&mut out);
+            out.extend(format_text(m, key, &[(c"MODIFIERDESC", &description)])?.as_bytes());
+        }
+    }
+    for (header, effects) in [
+        (c"IMPERIAL_AUTHORITY_BONUS_DESC", [(EMPEROR_BONUS, c"IMPERIAL_AUTHORITY_BONUS_EMP_DESC"), (MEMBER_BONUS, c"IMPERIAL_AUTHORITY_BONUS_MEM_DESC")]),
+        (
+            c"IMPERIAL_AUTHORITY_PENALTY_DESC",
+            [(EMPEROR_PENALTY, c"IMPERIAL_AUTHORITY_PENALTY_EMP_DESC"), (MEMBER_PENALTY, c"IMPERIAL_AUTHORITY_PENALTY_MEM_DESC")],
+        ),
+    ] {
+        let mut started = false;
+        for (offset, key) in effects {
+            let description = modifier_text(m, m.ptr(db + offset)?, true)?;
+            if description.trim_ascii().is_empty() {
+                continue;
+            }
+            if !started {
+                paragraph(&mut out);
+                out.extend(
+                    game_string::written(m, |s| {
+                        THRESHOLD_TEXT.target().call(m, [s, header.as_ptr() as usize, c"VALUE".as_ptr() as usize, m.at(AUTHORITY_THRESHOLD)])
+                    })?
+                    .1,
+                );
+                started = true;
+            }
+            if matches!(offset, MEMBER_BONUS | MEMBER_PENALTY) && !out.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            out.extend(format_text(m, key, &[(c"MODIFIERDESC", &description)])?.as_bytes());
+        }
+    }
+    text(out)
+}
+
+fn emperor_benefits(m: &Memory, at: usize, set: usize) -> GResult<Tip> {
+    if set == 0 || m.call(m.vslot(set, curia::HAS_BENEFITS)?, &[set])? as u8 == 0 {
+        return Ok(Tip::default());
+    }
+    let mut main = localized(m, "EMPEROR_BENEFIT")?.as_bytes().to_vec();
+    main.extend(modifier_text(m, set, false)?);
+    main.push(b'\n');
+    let mut list = vec![];
+    for key in ["IMPERIALRELATIONSTITLE", "RELIGIOUSUNITYTITLE", "GRANTELECTORATETITLE", "GRANTFREECITYTITLE", "DEMANDUNLAWFULTERRITORYTITLE"] {
+        if !list.is_empty() {
+            list.push(b'\n');
+        }
+        list.extend(localized(m, key)?.as_bytes());
+    }
+    main.extend(format_text(m, c"EMPEROR_DIPACTIONS_DESC", &[(c"LIST", &list)])?.as_bytes());
+    let total = integer_text(m, m.i32(at + PRINCE_COUNT)?)?;
+    let cities = integer_text(m, m.i32(at + CITY_COUNT)?)?;
+    let mut delayed = format_text(m, c"NUM_OF_PRINCES", &[(c"TOTAL", &total), (c"CITIES", &cities)])?.as_bytes().to_vec();
+    delayed.extend(modifier_text(m, at + PRINCE_MODIFIERS, false)?);
+    Ok(Tip::new(text(main)?, text(delayed)?))
 }
 
 #[repr(C)]
@@ -264,9 +434,6 @@ pub(super) fn empire_page(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> 
         growth(m, p, |out, tooltip| AUTHORITY.call(m, [at, out, tooltip, 1]))?;
         incident_options(m, ctx, p)?;
         league_members(m, ctx, p)?;
-        let (may, help) = game_string::written(m, |out| MAY_REVOKE.call(m, [at, out]))?;
-        let previous = passed(m, at)?.last().map(|a| game_string::key(m, a + reform::KEY)).transpose()?.unwrap_or_default();
-        p.actions.push((Action::Revoke, p.choice(&previous, may as u8 != 0 && p.actor == emperor, text(help)?, written_revoke(emperor))?));
         members_and_electors(m, ctx, p, at)?;
         past_incidents(m, p, at)?;
     }
@@ -289,20 +456,32 @@ pub(super) fn empire_page(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> 
         if celestial {
             celestial::reform(m, p, item, help, &mut row)?;
         } else {
-            if enacted.last() == Some(&item) {
-                row.choice.command = p.actions.iter().find(|(a, _)| *a == Action::Revoke).and_then(|(_, revoke)| revoke.command.clone());
+            if p.actor == emperor && enacted.last() == Some(&item) && MAY_REVOKE.call(m, [at, 0])? as u8 != 0 {
+                let mut revoke = p.choice(&key, true, GameText::empty(), written_revoke(emperor))?;
+                let description = format_text(m, c"HRE_REVOKE_CONFIRM_DESC", &[(c"REFORM", row.name.as_bytes())])?;
+                let effects = game_string::written(m, |out| REVOKE_EFFECTS.target().call(m, [at, out]))?.1;
+                revoke.prompt = Some(ConfirmPrompt { title: localized(m, "HRE_REVOKE_CONFIRM_TITLE")?, body: combine(&description, &effects)? });
+                row.imperial.revoke = Some(Box::new(revoke));
             }
             if show_vote {
-                row.imperial.toggle = Some(ReformVote {
-                    supports: SUPPORTS.target().call(m, [voter.addr(), item])? as u8 != 0,
-                    locked: m.i32(item + REFORM_INDEX)? < enacted.len() as i32,
-                });
+                let supports = SUPPORTS.target().call(m, [voter.addr(), item])? as u8 != 0;
+                let index = m.i32(item + REFORM_INDEX)?;
+                let unlocked = index >= enacted.len() as i32;
+                let target = if unlocked && supports { prerequisite_index(m, item)? } else { index };
+                let choice = p.choice(&format!("{key}/{supports}"), unlocked, GameText::empty(), written_vote(p.actor, target))?;
+                row.imperial.toggle = Some(Box::new(ReformVote { supports, choice }));
             }
             reform(m, p, item, &mut row)?;
         }
         p.rows.push(row)
     }
     Ok(())
+}
+
+fn prerequisite_index(m: &Memory, item: usize) -> GResult<i32> {
+    let db = m.ptr(m.at(empire::REFORMS))?;
+    let previous = if db != 0 { FIND_REFORM.target().call(m, [db, item + PREREQUISITE])? } else { 0 };
+    Ok(if previous == 0 { -1 } else { m.i32(previous + REFORM_INDEX)? })
 }
 
 fn in_empire(m: &Memory, country: Country) -> GResult<bool> {
@@ -357,7 +536,16 @@ fn members_and_electors(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GRe
         let vote = Tag(m.u64(voter.addr() + VOTE)?);
         let mut row = Row::new(Group::Electors, elector.0, nation(m, elector)?);
         row.country = Some(elector);
-        row.imperial.vote_on_cooldown = elector == p.actor && !p.empire.may_vote;
+        if elector == p.actor {
+            let next = m.i32(voter.addr() + VOTE_DATE)?.wrapping_add(m.i32(m.at(CHANGE_INTERVAL))?.wrapping_mul(24));
+            row.imperial.vote_on_cooldown = ctx.world.date(m)? < next;
+            p.empire.may_vote = !hereditary && !row.imperial.vote_on_cooldown;
+            let tip = vote_tip(m, elector, vote, row.imperial.vote_on_cooldown.then_some(next))?;
+            p.tips.push((Field::ElectoralVote, tip.into()));
+            if p.empire.may_vote {
+                election_candidates(m, ctx.world, p, voter, vote)?;
+            }
+        }
         if vote.normal() {
             row.target = Some(vote);
             let name = nation(m, vote)?;
@@ -380,6 +568,56 @@ fn members_and_electors(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GRe
             row.choice.delayed = reform_scores(m, voter, &reforms, &row.choice.delayed)?;
         }
         p.rows.push(row);
+    }
+    Ok(())
+}
+
+fn vote_tip(m: &Memory, actor: Tag, target: Tag, next: Option<i32>) -> GResult<GameText> {
+    let mut tip = if actor.index() == target.index() {
+        localized(m, "CURRENTLY_VOTING_FOR_SELF")?.as_bytes().to_vec()
+    } else {
+        let mut main = localized(m, "CURRENTLY_VOTING_FOR")?.as_bytes().to_vec();
+        if target.normal() {
+            main.extend(b"\xa7Y");
+            main.extend(nation(m, target)?.as_bytes());
+            main.extend(b"\xa7W.");
+        }
+        main
+    };
+    if let Some(day) = next {
+        tip.push(b'\n');
+        tip.extend(localized(m, "CANT_CAST_ELECTORAL_VOTE")?.as_bytes());
+        tip.extend(game_string::written(m, |out| VOTE_EXPIRY.target().call(m, [&raw const day as usize, out, 0]))?.1);
+    }
+    text(tip)
+}
+
+// Unlike the score tooltip, the picker walks all active countries. The
+// current target is part of the command identity so a new vote cannot
+// silently replace one made since the picker was displayed.
+fn election_candidates(m: &Memory, world: NativeWorld, p: &mut Page, voter: Country, current: Tag) -> GResult<()> {
+    let countries = world.countries(m)?;
+    let count = containers::bounded(world.countries_count(m)?, crate::MAX_COUNTRY_TAG_SLOTS)?;
+    for i in 0..count {
+        let Some(candidate) = Country::from_addr(m.ptr(countries + i * size_of::<usize>())?) else { continue };
+        let tag = candidate.tag(m)?;
+        if !tag.normal() || tag.index() == current.index() {
+            continue;
+        }
+        let Some(capital) = candidate.capital(m)? else { continue };
+        if !discovered(m, capital, p.actor)? || ELIGIBLE.target().call(m, [world.addr() + empire::HRE, tag.0 as usize, 0])? as u8 == 0 {
+            continue;
+        }
+        let opinion = opinion(m, voter, tag)?;
+        let value = if tag.index() == p.actor.index() {
+            text(b"-")?
+        } else {
+            text(game_string::written(m, |out| OPINION.target().call(m, [out, opinion as usize, 1]))?.1)?
+        };
+        let name = nation(m, tag)?;
+        let tip = text([localized(m, "CAST_VOTE_FOR")?.as_bytes(), b"\xa7Y", name.as_bytes(), b"\xa7W."].concat())?;
+        let vote = p.choice(&format!("{}/{}", current.0, tag.0), true, tip, empire::written_election(p.actor, tag))?;
+        p.empire.candidates.push(empire::Candidate { country: tag, name, opinion, value, vote });
     }
     Ok(())
 }
@@ -537,7 +775,7 @@ fn past_incidents(m: &Memory, p: &mut Page, at: usize) -> GResult<()> {
 
 // The same command toggles membership. Bind its direction too, so a
 // delayed join cannot turn into a departure when a publication changes.
-pub(super) fn league_choice(page: &Page, key: &str, member: bool, allowed: bool, help: GameText) -> GResult<Choice> {
+pub(super) fn league_choice(page: &Page, key: &str, member: bool, allowed: bool, help: impl Into<Tip>) -> GResult<Choice> {
     use crate::commands::{write, Block};
     let written = write("join_religion_league", Block::new().tag("country", page.actor.letters()).word("religion", key));
     page.choice(&format!("{key}/{member}"), allowed, help, written)
@@ -564,9 +802,18 @@ fn league_members(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
     let actor = country(m, ctx, p.actor)?;
     for (group, faith, action) in [(Group::League, official, Action::OfficialLeague), (Group::Heretics, heretic, Action::HereticLeague)] {
         let mut members = vec![];
+        if group == Group::League {
+            if let Some(emperor) = p.ruler.filter(|tag| tag.normal()) {
+                let mut row = Row::new(group, emperor.0, nation(m, emperor)?);
+                row.country = Some(emperor);
+                row.imperial.free_city = FREE_CITY.call(m, [country(m, ctx, emperor)?.addr()])? as u8 != 0;
+                row.selected = true;
+                members.push(row);
+            }
+        }
         for entry in containers::entries(m, faith + LEAGUE_COUNTRIES, 8, 4096)? {
             let tag = Tag(m.u64(entry)?);
-            if !tag.normal() {
+            if !tag.normal() || (group == Group::League && p.ruler.is_some_and(|emperor| emperor.index() == tag.index())) {
                 continue;
             }
             let mut row = Row::new(group, tag.0, nation(m, tag)?);
@@ -578,12 +825,24 @@ fn league_members(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
         let member = members.iter().any(|r| r.country.is_some_and(|tag| tag.index() == p.actor.index()));
         let check = if member { LEAVE_LEAGUE } else { JOIN_LEAGUE };
         let (allowed, reasons) = game_string::written(m, |out| check.call(m, [actor.addr(), out]))?;
+        let allowed = allowed as u8 != 0;
         if let Some(religion) = eu4_harmony_core_native::objects::Religion::from_addr(faith) {
             if let Some(key) = crate::commands::type_name(m, religion.token(m)?) {
                 let faith_name = localized(m, &key)?;
-                let title = if member { c"HRE_LEAGUE_MEMBER_DESC" } else { c"HRE_LEAGUE_DESC" };
-                let help = text(game_string::localized_with(m, title.as_ptr() as usize, &[(c"RELIGION", faith_name.as_bytes())])?)?;
-                p.actions.push((action, league_choice(p, &key, member, allowed as u8 != 0, combine(&help, &reasons)?)?));
+                let main = format_text(m, c"HRE_LEAGUE", &[(c"RELIGION", faith_name.as_bytes())])?;
+                let delayed = match (member, allowed) {
+                    (true, true) => format_text(m, c"HRE_LEAGUE_MEMBER_DESC", &[(c"RELIGION", faith_name.as_bytes())])?,
+                    (true, false) => {
+                        let head = format_text(m, c"HRE_LEAGUE_CANNOT_LEAVE_DESC", &[(c"RELIGION", faith_name.as_bytes())])?;
+                        combine(&head, &reasons)?
+                    }
+                    (false, true) => format_text(m, c"HRE_LEAGUE_DESC", &[(c"RELIGION", faith_name.as_bytes())])?,
+                    (false, false) => {
+                        let head = format_text(m, c"HRE_LEAGUE_CANNOT_JOIN_DESC", &[(c"RELIGION", faith_name.as_bytes())])?;
+                        combine(&head, &reasons)?
+                    }
+                };
+                p.actions.push((action, league_choice(p, &key, member, allowed, Tip::new(main, delayed))?));
             }
         }
         members.sort_by_key(|r| !r.selected);
@@ -598,6 +857,7 @@ fn incident_options(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
     let world = ctx.world.addr();
     let at = m.ptr(world + world_field::INCIDENT)?;
     if at == 0 || m.u8(world + world_field::GONE)? != 0 {
+        p.tips.push((Field::ImperialDiet, localized(m, "IMPERIAL_NO_INCIDENT_TITLE_TOOLTIP")?.into()));
         return Ok(());
     }
     let def = m.ptr(at + incident::DEFINITION)?;
@@ -607,8 +867,11 @@ fn incident_options(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
     let Some(event) = Event::from_addr(INCIDENT_EVENT.call(m, [def + definition::EVENT])?) else { return Ok(()) };
     let id = game_string::key(m, def + definition::EVENT)?;
     let ends = m.i32(at + incident::ENDS)?;
-    p.description = localized(m, &event.title().key(m)?)?;
-    p.secondary = date_text(m, ends)?;
+    let title = localized(m, &game_string::key(m, def + definition::KEY)?)?;
+    p.description = format_text(m, c"INCIDENT_ACTIVE", &[(c"INCIDENT", title.as_bytes())])?;
+    p.secondary = text(game_string::written(m, |out| INCIDENT_EXPIRY.target().call(m, [at + incident::ENDS, out]))?.1)?;
+    let tip = format_text(m, c"IMPERIAL_INCIDENT_TITLE_TOOLTIP", &[(c"INCIDENT", title.as_bytes()), (c"EXPIRY", p.secondary.as_bytes())])?;
+    p.tips.push((Field::ImperialDiet, tip.into()));
     let members = m.ptr(world + world_field::MEMBERS)?;
     let index = m.i32(country(m, ctx, p.actor)?.addr() + MEMBER_INDEX)?;
     let emperor = p.ruler == Some(p.actor);
@@ -635,6 +898,7 @@ fn incident_options(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
         }
         let key = option.name().key(m)?;
         let mut row = Row::new(Group::Incidents, index as u64, localized(m, &key)?);
+        row.sprite = text(format!("GFX_{key}"))?;
         row.selected = picked == Some(index as i32);
         row.value = text(format!("{} / {princes}", votes.get(&(index as i32)).copied().unwrap_or_default()))?;
         row.choice = p.choice(&format!("{id}/{ends}/{key}"), may, combine(&row.name, p.secondary.as_bytes())?, written_pick(p.actor, index as u32))?;
@@ -648,6 +912,124 @@ mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SAX: Tag = Tag(u64::from_le_bytes([b'S', b'A', b'X', 0, 1, 0, 0, 1]));
+    const HAB: Tag = Tag(u64::from_le_bytes([b'H', b'A', b'B', 0, 2, 0, 0, 1]));
+
+    #[test]
+    fn empire_orders_preserve_the_native_case_and_member_layout() {
+        use empire::*;
+        assert_eq!(written_dismantle(SAX), r#"dismantleHRE={ country="SAX" }"#);
+        assert_eq!(written_leave(SAX), r#"leave_hre={ country="SAX" }"#);
+        assert_eq!(written_join(SAX), r#"join_hre={ members={ dummy="SAX" } }"#);
+        assert_eq!(written_add(SAX), r#"add_all_provinces_to_hre={ members={ dummy="SAX" } }"#);
+        assert_eq!(written_election(SAX, HAB), r#"cast_electoral_vote_command={ elector="SAX" target="HAB" }"#);
+        assert_eq!(written_vote(SAX, -1), r#"hre_vote={ country="SAX" index=-1 }"#);
+        assert_eq!(written_vote(SAX, 3), r#"hre_vote={ country="SAX" index=3 }"#);
+    }
+
+    #[test]
+    fn withdrawing_support_uses_the_prerequisite_or_minus_one() {
+        extern "C" fn find(db: usize, key: *const u8) -> usize {
+            if unsafe { *key } == b'a' {
+                db
+            } else {
+                0
+            }
+        }
+        let db = Object::new(REFORM_INDEX + 4).i32(REFORM_INDEX, 4);
+        let item = Object::new(PREREQUISITE + game_string::OBJECT).string(PREREQUISITE, "ancestor");
+        let image = Image::new();
+        image.u64(empire::REFORMS, db.at() as u64).function(FIND_REFORM.target().rva(), find as *const ());
+        assert_eq!(prerequisite_index(image.memory(), item.at()).unwrap(), 4);
+        item.set(PREREQUISITE, &[0]);
+        assert_eq!(prerequisite_index(image.memory(), item.at()).unwrap(), -1);
+    }
+
+    #[test]
+    fn reform_votes_and_revocations_are_rechecked_separately_from_enactment() {
+        let mut page = Page::new(Window::Empire, SAX);
+        let mut row = Row::new(Group::Reforms, 0, GameText::empty());
+        let choice = page.choice("reform/true", true, GameText::empty(), empire::written_vote(SAX, -1)).unwrap();
+        let vote = choice.command.clone().unwrap();
+        row.imperial.toggle = Some(Box::new(empire::ReformVote { supports: true, choice }));
+        page.rows.push(row);
+        assert!(vote.current(&page));
+        page.rows[0].imperial.toggle = None;
+        assert!(!vote.current(&page));
+        let choice = page.choice("last", true, GameText::empty(), empire::written_revoke(SAX)).unwrap();
+        let revoke = choice.command.clone().unwrap();
+        page.rows[0].imperial.revoke = Some(Box::new(choice));
+        assert!(revoke.current(&page));
+        assert!(page.rows[0].choice.command.is_none());
+        let replaced = page.choice("another", true, GameText::empty(), empire::written_revoke(SAX)).unwrap();
+        page.rows[0].imperial.revoke = Some(Box::new(replaced));
+        assert!(!revoke.current(&page));
+    }
+
+    #[test]
+    fn election_excludes_the_current_vote_ineligible_and_undiscovered_countries() {
+        use crate::domain::{BIT_COUNT, DISCOVERY, WORD_CAPACITY, WORD_COUNT};
+        extern "C" fn eligible(_: usize, tag: u64, _: usize) -> usize {
+            usize::from(Tag(tag).index() != 4)
+        }
+        extern "C" fn name(_: usize, _: usize, _: usize, _: usize) -> usize {
+            static NAME: [u64; 4] = [b'A' as u64, 0, 1, 15];
+            NAME.as_ptr() as usize
+        }
+        extern "C" fn value(out: *mut u8, opinion: i32, colored: usize) -> usize {
+            if opinion == -45 && colored == 1 {
+                unsafe { game_string::set_inline(out, b"-45") }
+            }
+            out as usize
+        }
+        extern "C" fn localize(out: *mut u8, key: *const std::ffi::c_char, _: usize, _: usize) -> usize {
+            if unsafe { CStr::from_ptr(key) } == c"CAST_VOTE_FOR" {
+                unsafe { game_string::set_inline(out, b"Vote for ") }
+            }
+            out as usize
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image
+            .function(ELIGIBLE.target().rva(), eligible as *const ())
+            .function(COUNTRY_NAME.rva(), name as *const ())
+            .function(OPINION.target().rva(), value as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let opinions = [0i16, 0, -45, 1, 2, 3];
+        let voter = Object::new(Country::OPINION_CACHE_END + 8)
+            .u64(Country::OPINION_CACHE, opinions.as_ptr() as u64)
+            .u64(Country::OPINION_CACHE_END, opinions.as_ptr_range().end as u64);
+        let current = Tag(u64::from_le_bytes([b'B', b'O', b'H', 0, 3, 0, 0, 1]));
+        let hidden = Tag(u64::from_le_bytes([b'B', b'R', b'A', 0, 5, 0, 0, 1]));
+        let countries = [SAX, HAB, current, Tag(0x0100_0004_0041_5246), hidden].map(|tag| {
+            let capital = Object::new(Province::FOGGED + 1)
+                .u8(Province::FOGGED, if tag == hidden { Province::UNDISCOVERED_BIT } else { 0 })
+                .points_to(Province::DISCOVERED_BY, Object::new(4))
+                .i32(DISCOVERY + WORD_CAPACITY, 1)
+                .i32(DISCOVERY + WORD_COUNT, 1)
+                .i32(DISCOVERY + BIT_COUNT, 6);
+            Object::new(Country::CAPITAL + 8).u64(Country::TAG, tag.0).points_to(Country::CAPITAL, capital)
+        });
+        let ptrs = countries.each_ref().map(|c| c.at());
+        let world = Object::new(NativeWorld::COUNTRIES_COUNT + 4)
+            .u64(NativeWorld::COUNTRIES, ptrs.as_ptr() as u64)
+            .i32(NativeWorld::COUNTRIES_COUNT, ptrs.len() as i32);
+        let mut page = Page::new(Window::Empire, SAX);
+        election_candidates(image.memory(), NativeWorld::from_addr(world.at()).unwrap(), &mut page, Country::from_addr(voter.at()).unwrap(), current).unwrap();
+        let candidates = &page.empire.candidates;
+        assert_eq!(candidates.iter().map(|c| c.country).collect::<Vec<_>>(), [SAX, HAB]);
+        assert_eq!(candidates[0].value.as_bytes(), b"-");
+        assert_eq!(candidates[1].value.as_bytes(), b"-45");
+        assert_eq!(candidates[1].vote.tooltip.as_bytes(), b"Vote for \xa7YA\xa7W.");
+        let command = candidates[1].vote.command.clone().unwrap();
+        assert!(command.current(&page));
+        page.empire.candidates.clear();
+        assert!(!command.current(&page));
+    }
 
     #[test]
     fn grids_exclude_electors_and_foreign_capitals_and_sort_names_stably() {

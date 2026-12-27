@@ -52,9 +52,16 @@ pub fn formatting(owner: usize, selector: usize) -> bool {
     owner != 0 && selector != 0 && INPUT.get() == (owner, selector)
 }
 
-/// Private selectors carry a name and frame and have no scripted GUI tree.
+/// Private selectors have no scripted GUI tree.
 pub fn private_selector(selector: usize) -> bool {
     selector != 0 && INPUT.get().1 == selector
+}
+
+pub(in crate::domain) fn with_private_selector<T>(owner: usize, selector: usize, write: impl FnOnce() -> T) -> T {
+    let prior = INPUT.replace((owner, selector));
+    let result = write();
+    INPUT.set(prior);
+    result
 }
 
 pub(in crate::domain) fn native(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr) -> GResult<Tip> {
@@ -67,12 +74,7 @@ pub(super) fn native_frame(m: &Memory, writer: GameFunction<3>, owner: usize, ke
     let (main, delayed) = game_string::with_string(m, key.to_bytes(), |at| {
         let selector = Selector { methods: methods.as_ptr(), name: at, frame: value };
         let input = std::ptr::from_ref(&selector) as usize;
-        hover::topbar::with_tooltip_aggregate(m, |out| {
-            let prior = INPUT.replace((owner, input));
-            let result = writer.call(m, [owner, out, input]);
-            INPUT.set(prior);
-            result.map(|_| ())
-        })
+        hover::topbar::with_tooltip_aggregate(m, |out| with_private_selector(owner, input, || writer.call(m, [owner, out, input]).map(|_| ())))
     })?;
     Ok(Tip { main: text(main)?, delayed: text(delayed)? })
 }

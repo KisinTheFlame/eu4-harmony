@@ -45,6 +45,41 @@ fn reopen_resets_institution_selection() {
 }
 
 #[test]
+fn only_the_open_selected_institution_can_read_the_published_tooltips() {
+    use crate::drawing::{
+        panels::test_publication_lock,
+        publication::{world_executor, Revision, SessionId, Viewer},
+    };
+    let _lock = test_publication_lock();
+    let bus = world_executor();
+    let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+    let mut page = State { visible: true, root: 19, ..Default::default() };
+    page.local.apply(Toggle::Select(3));
+    let base = key(Query::Technology);
+    let detail = key(Query::Institution { index: 3 });
+    DEMANDS.request(Page::Technology, root, base.clone()).unwrap();
+    page.detail.request((), root, detail.clone()).unwrap();
+    let tips = InstitutionTips { origin: super::super::GameText::from_bytes(b"3").unwrap(), ..Default::default() };
+    bus.publish_initial(Revision::new(1), |b| {
+        b.insert_demand(base, ResolvedDemand::Development(Box::new(Snapshot::Empty)))?;
+        b.insert_demand(detail, ResolvedDemand::Development(Box::new(Snapshot::Institution(Box::new(tips.clone())))))?;
+        Ok(())
+    })
+    .unwrap();
+    let lease = bus.acquire().unwrap();
+    assert!(page.answer(Page::Technology, &lease).unwrap().is_some());
+    assert_eq!(page.institution_tips(3, &lease).unwrap(), Some(&tips));
+    page.local.apply(Toggle::Select(5));
+    assert!(page.institution_tips(5, &lease).unwrap().is_none());
+    assert!(page.detail.awaiting_publication(&(), &lease));
+    page.local.apply(Toggle::Close);
+    assert!(page.answer(Page::Technology, &lease).unwrap().is_some());
+    assert!(!page.detail.awaiting_publication(&(), &lease));
+    page.hide();
+    DEMANDS.remove(&Page::Technology);
+}
+
+#[test]
 fn shift_selects_the_matching_order_and_description_at_release() {
     use eu4_harmony_core_world::economy::GameText;
     let question = |count| Question {

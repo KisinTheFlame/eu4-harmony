@@ -68,11 +68,12 @@ pub struct SpeedPermissions {
     pub can_change: bool,
     pub resume_blocked: bool,
     pub faster_blocked: bool,
+    pub achievements_enabled: bool,
 }
 
 impl Default for SpeedPermissions {
     fn default() -> Self {
-        Self { unpause_allowed: true, can_change: true, resume_blocked: false, faster_blocked: false }
+        Self { unpause_allowed: true, can_change: true, resume_blocked: false, faster_blocked: false, achievements_enabled: false }
     }
 }
 

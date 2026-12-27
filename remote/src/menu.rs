@@ -56,6 +56,14 @@ group! {
         /// single player setup, which the game does not let observe.
         country: Option<CountryTag>,
     } -> Session, "the session of the new game, as session answers it";
+    /// Starts a new game from the main menu's first page at a history date.
+    /// Answers only when both the country and date match.
+    remote_anywhere Bookmark "bookmark" {
+        /// Country to play at the requested date.
+        country: CountryTag,
+        /// Start date in the single player setup's range.
+        date: Date,
+    } -> Session, "the session at the requested history date";
     /// Returns to the main menu, without the game's question or its summary,
     /// as the player would; asked while time runs, the game is paused first
     /// and the session left once it is still, a few frames later, as a new
@@ -80,7 +88,7 @@ impl MenuRequest {
     /// that it runs only where it is known which: loading a save, starting a
     /// game, returning to the main menu.
     pub fn needs_place(&self) -> bool {
-        matches!(self, Self::Load { .. } | Self::Start { .. } | Self::Return {})
+        matches!(self, Self::Load { .. } | Self::Start { .. } | Self::Bookmark { .. } | Self::Return {})
     }
 }
 

@@ -15,6 +15,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x828a4f, "49 8b 8e 00 11 00 00 48 8b 41 30 80 b8 f5 00 00 00 00", "Visible construction window").uses(&[MACRO, 0x30, GuiWindow::OPEN]),
         Point::keep(0x11ca0e2, "48 8b 43 08 8b 53 38", "Active construction tool").uses(&[TAB]),
         Point::keep(0x80a338, "48 89 86 78 16 00 00", "Install ledger").uses(&[InGameIdler::OVERLAY]),
+        Point::keep(0x831720, "c6 81 a8 5b 00 00 01 c3", "Arm observer country-selection click").uses(&[OBSERVER_SELECT_COUNTRY]),
         Point::replace_hook(0x11c4390, "48 89 6c 24 18 57 48 83 ec 20", "Open construction tool", &OPEN),
         Point::replace_hook(0x11c48f0, "40 57 48 83 ec 20 48 8b f9", "Refresh the secondary construction window", &SECONDARY),
         Point::replace_hook(0x11c5180, "48 89 5c 24 08 48 89 74 24 10", "Rebuild construction choices", &REBUILD),
@@ -164,30 +165,33 @@ fn map_text(m: &Memory, owner: usize, left: usize, right: usize) -> Result<bool>
                 return None;
             }
             let ResolvedDemand::Builders(snapshot) = DEMANDS.read(&Kind::Builder, lease)? else { return None };
-            let Snapshot::Provinces(rows) = snapshot.as_ref() else { return None };
+            let rows = snapshot.rows()?;
             let row = rows.get(*host.province_rows.get(&id)?)?;
             if row.province.get() != id {
                 return None;
             }
             let c = row.choices.first()?;
+            let allowed = c.order.is_some();
+            let color: &[u8] = if allowed { b"\xa7G" } else { b"\xa7R" };
             let pair = match host.query.and_then(construction::tab)? {
                 Tab::Cores => (
-                    format!("{}% ", construction::amount(c.gain)).into_bytes(),
-                    format!("{} ", c.cost).into_bytes(),
-                    b"icon_overextension_text".as_slice(),
-                    b"adm".as_slice(),
+                    [format!("{}% ", c.gain / 1000).as_bytes(), b"\xa3icon_overextension_text"].concat(),
+                    [color, c.cost.to_string().as_bytes(), b"\xa3adm"].concat(),
                 ),
-                Tab::Missionaries => (c.label.as_bytes().to_vec(), c.modifier.as_bytes().to_vec(), b"time".as_slice(), b"change_religion_icon_text".as_slice()),
-                Tab::Culture => (c.label.as_bytes().to_vec(), c.cost.to_string().into_bytes(), b"time".as_slice(), b"dip".as_slice()),
+                Tab::Missionaries => {
+                    let left = if c.gain < 1 { b"---\xa3time".to_vec() } else { [format!("{}", c.gain / 1000).as_bytes(), b"\xa3time"].concat() };
+                    (left, [format!("{}% ", c.improvement_value / 1000).as_bytes(), b"\xa3change_religion_icon_text"].concat())
+                }
+                Tab::Culture => ([c.label.as_bytes(), b"\xa3time"].concat(), [color, c.cost.to_string().as_bytes(), b"\xa7!\xa3dip"].concat()),
                 _ => return None,
             };
-            Some((pair, c.order.is_some()))
+            Some((pair, allowed))
         })
     })
     .flatten();
-    let Some(((a, b, l, r), allowed)) = values else { return Ok(false) };
-    for (out, value, icon) in [(left, a, l), (right, b, r)] {
-        game_string::append_checked(m, out, &[value.as_slice(), &[0xa3], icon].concat())?;
+    let Some(((a, b), allowed)) = values else { return Ok(false) };
+    for (out, value) in [(left, a), (right, b)] {
+        game_string::append_checked(m, out, &value)?;
     }
     Ok(allowed)
 }
@@ -265,10 +269,20 @@ fn event_province(m: &Memory, provinces: &PublishedProvinces, selectable: usize)
 // The native selectable and staged terrain click converge on the same
 // published row. A confirmation keeps the chosen order through resorting.
 pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
+    pick_destination(m, idler, lease, id, false)
+}
+
+// A released flagship marker must never start a different recruitment order.
+pub(in crate::drawing::panels) fn pick_flagship(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId) -> Result<bool> {
+    pick_destination(m, idler, lease, id, true)
+}
+
+fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId, flagship_only: bool) -> Result<bool> {
     let target = HOSTS.with_borrow(|hosts| {
         let host = hosts.get(&Kind::Builder)?;
         let query = host.query.filter(|&q| construction::map_tool(q))?;
-        if !host.context.same_context(&lease.root())
+        if (flagship_only && query != Query::Flagship)
+            || !host.context.same_context(&lease.root())
             || m.ptr(idler + MACRO) != Ok(host.owner)
             || m.ptr(host.owner + Kind::Builder.root()) != Ok(host.root.addr())
             || m.u8(host.root.addr() + GuiWindow::OPEN) != Ok(1)
@@ -278,9 +292,14 @@ pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &Public
             return None;
         }
         let ResolvedDemand::Builders(snapshot) = DEMANDS.read(&Kind::Builder, lease)? else { return None };
-        let Snapshot::Provinces(rows) = snapshot.as_ref() else { return None };
+        let rows = snapshot.rows()?;
         let row = rows.get(*host.province_rows.get(&id.get())?).filter(|row| row.province == id)?;
         let choice = row.choices.first()?;
+        // Recruitment has one toggle per unit type and no per-province
+        // button. Use the order in the displayed province row directly.
+        if matches!(query, Query::Flagship | Query::Recruit(3..=6) | Query::SpecialLand { .. }) {
+            return Some((query, None, choice));
+        }
         let button = *host.targets.get(&id.get())?;
         if let Some(order) = choice.order.as_ref() {
             let Intent::Order(actor, displayed) = host.bindings.intent(button)? else { return None };
@@ -288,15 +307,22 @@ pub(in crate::drawing) fn pick_province(m: &Memory, idler: usize, lease: &Public
                 return None;
             }
         }
-        Some((button, choice))
+        Some((query, Some(button), choice))
     });
-    let Some((button, choice)) = target else { return Ok(false) };
+    let Some((query, button, choice)) = target else { return Ok(false) };
     let Some(order) = choice.order.as_ref() else { return Ok(true) };
-    if let Some(prompt) = &choice.confirm {
-        let Some(actor) = lease.root().viewer.acting_country() else { return Ok(true) };
+    let Some(actor) = lease.root().viewer.acting_country() else { return Ok(true) };
+    if query == Query::Flagship {
+        flagship::open(m, idler, lease.root(), id)?;
+    } else if let Some(prompt) = &choice.confirm {
         panels::map_prompts::confirm_domain(m, idler, lease.root(), actor, DomainCommand::Builders(order.clone()), (**prompt).clone(), None)?;
-    } else if let Some(action) = panels::actions::published(button) {
-        action.submit_receiver(m, button, None, idler);
+    } else if let Some(button) = button {
+        if let Some(action) = panels::actions::published(button) {
+            action.submit_receiver(m, button, None, idler);
+        }
+    } else {
+        let command = crate::drawing::publication::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Builders(order.clone()) };
+        panels::map_prompts::submit(lease.root(), [command]).map_err(|e| format!("recruitment admission {e:?}"))?;
     }
     Ok(true)
 }

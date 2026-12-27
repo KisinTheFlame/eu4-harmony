@@ -24,12 +24,12 @@ const HEIR_CHANCE: usize = 0x9b;
 const MEMBER_TIP: usize = 0xa0;
 const DESCRIPTION: usize = 0x88;
 const SLOTS: usize = 0x80;
-const PERSONALITIES_ALLOWED: usize = 0x60;
-const PERSONALITY_EXCLUSION: usize = 0x78;
+pub(super) const PERSONALITIES_ALLOWED: usize = 0x60;
+pub(super) const PERSONALITY_EXCLUSION: usize = 0x78;
 const ACCESSION: usize = 0x2434;
 const EXPERIENCE: usize = 0x233e1dc;
 const INTERVAL: usize = 0x233e1e0;
-const ADULT: usize = 0x233e294;
+pub(super) const ADULT: usize = 0x233e294;
 static MONTH: CheckedCall<1> = CheckedCall::direct(0xed0581, "e8 0a 3b 27 ff", "Month of the court date");
 pub(super) const NAME: usize = 0x40;
 

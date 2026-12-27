@@ -27,9 +27,12 @@ fn trim_choices(m: &Memory, choices: &mut [Choice]) -> GResult<()> {
 
 mod confirmations;
 mod orders;
+pub(in crate::domain) use orders::{checked_unit, merge_order, merge_refusal};
 mod tooltips;
 pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
-pub use orders::{build_command, Action, Choice, Command, Mission};
+pub use orders::missions::regions::{MissionDialog, MissionRegion};
+pub use orders::{build_command, Action, Choice, Command, Mission, MissionNode};
+pub(in crate::domain) use tooltips::FORMAT_REASON_LINE;
 
 use super::{bar::text, ConfirmPrompt, MapUnitId, MapUnitKind, Tip};
 use crate::{commands::movement, economy::GameText, GResult, Tag, World};
@@ -135,6 +138,8 @@ pub struct Subunit {
     pub id: u64,
     pub name: GameText,
     pub model: GameText,
+    /// The reorganization lists compare the unit type's content key.
+    pub type_key: Box<[u8]>,
     pub help: GameText,
     pub delayed: GameText,
     pub kind: usize,
@@ -178,6 +183,7 @@ impl Subunit {
             help: tip.main,
             delayed: tip.delayed,
             model: text(game_string::localized(m, key.as_ptr() as usize)?)?,
+            type_key: if country.is_some() { key.into_bytes().into_boxed_slice() } else { Box::default() },
             kind,
             strength,
             morale: r.morale(m)?,
@@ -196,6 +202,7 @@ impl Subunit {
     fn bytes(&self) -> usize {
         self.name.byte_len()
             + self.model.byte_len()
+            + self.type_key.len()
             + self.amount.byte_len()
             + self.drill_tip.bytes()
             + self.flagship_tip.bytes()
@@ -248,6 +255,8 @@ pub struct Snapshot {
     pub no_leader: GameText,
     pub deselect_all: Tip,
     pub reorganize: Tip,
+    pub reorg_select: Tip,
+    pub reorg_tips: [GameText; 7],
     pub close_unit: Tip,
     pub center_unit: Tip,
     pub select_unit: Tip,
@@ -255,6 +264,9 @@ pub struct Snapshot {
     pub cards: Box<[Card]>,
     pub leaders: Box<[Commander]>,
     pub actions: Box<[Choice]>,
+    pub mission_nodes: Box<[MissionNode]>,
+    pub mission_dialog: Option<Box<MissionDialog>>,
+    pub node_sort_help: GameText,
     pub battle: Option<Box<BattleView>>,
 }
 impl Snapshot {
@@ -266,6 +278,8 @@ impl Snapshot {
             + self.no_leader.byte_len()
             + self.deselect_all.bytes()
             + self.reorganize.bytes()
+            + self.reorg_select.bytes()
+            + self.reorg_tips.iter().map(GameText::byte_len).sum::<usize>()
             + self.close_unit.bytes()
             + self.center_unit.bytes()
             + self.select_unit.bytes()
@@ -274,6 +288,10 @@ impl Snapshot {
             + size_of_val(&*self.leaders)
             + self.leaders.iter().map(Commander::bytes).sum::<usize>()
             + choices_bytes(&self.actions)
+            + self.node_sort_help.byte_len()
+            + size_of_val(&*self.mission_nodes)
+            + self.mission_nodes.iter().map(MissionNode::bytes).sum::<usize>()
+            + self.mission_dialog.as_deref().map_or(0, MissionDialog::bytes)
             + self.battle.as_ref().map_or(0, |b| size_of::<BattleView>() + b.bytes())
     }
 }
@@ -338,7 +356,6 @@ fn read_card(m: &Memory, ctx: &World, country: crate::Country, u: Unit, id: MapU
         rows.push(Subunit::read(m, Some(country), r)?);
     }
     *remaining -= rows.len();
-    sort_subunits(&mut rows);
     let mut now = 0i32;
     let mut maximum = 0i32;
     let mut drill = 0i32;
@@ -358,7 +375,7 @@ fn read_card(m: &Memory, ctx: &World, country: crate::Country, u: Unit, id: MapU
             let drilling = movement::task_kind(m, u)? == Some(15);
             drilling || (m.i32(country.addr() + maintenance)? < 1000 && u.company(m)? == 0 && m.call(m.vslot(u.addr(), 0x90)?, &[u.addr()])? as u8 == 0)
         },
-        leader_tip: tooltips::leader(m, u, id.kind)?,
+        leader_tip: tooltips::leader(m, u)?,
         drill: (visible != 0).then_some(drill / 1000),
         morale: morale_percent(now, maximum),
         id,
@@ -371,6 +388,15 @@ fn read_card(m: &Memory, ctx: &World, country: crate::Country, u: Unit, id: MapU
         rows: rows.into_boxed_slice(),
         choices: orders::actions(m, ctx, country, u, id)?,
     })
+}
+
+fn cycle_target(m: &Memory, candidates: impl Iterator<Item = Unit>) -> GResult<Option<MapUnitId>> {
+    for unit in candidates {
+        if unit.regiments().len(m, movement::MAX_UNITS)? > 0 {
+            return movement::identity(m, unit);
+        }
+    }
+    Ok(None)
 }
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
@@ -409,11 +435,16 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     let mut bytes = 0;
     for &(id, u) in &selected {
         let mut card = read_card(m, ctx, country, u, id, &mut remaining)?;
-        if selected.len() == 1 && country_units.len() > 1 {
+        // The single panel sorts its rows, but reorganization transfers
+        // take the first matching members of the original unit vector.
+        if selected.len() == 1 {
+            sort_subunits(&mut card.rows);
+        }
+        if selected.len() == 1 && !card.rows.is_empty() && country_units.len() > 1 {
             if let Some(index) = country_units.iter().position(|unit| *unit == u) {
-                let count = country_units.len();
-                card.next = movement::identity(m, country_units[(index + 1) % count])?;
-                card.previous = movement::identity(m, country_units[(index + count - 1) % count])?;
+                let others = country_units[index + 1..].iter().chain(&country_units[..index]).copied();
+                card.next = cycle_target(m, others.clone())?;
+                card.previous = cycle_target(m, others.rev())?;
             }
         }
         trim_tip(m, &mut card.leader_tip)?;
@@ -439,12 +470,22 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         actions.push(orders::merge(m, country, &selected)?);
         if tooltips::selection(m, &selected, &mut page)? {
             orders::transfers(m, &selected, &cards, &mut actions)?;
+            if actions.iter().any(|a| matches!(a.action, Action::TransferKind { .. })) {
+                page.reorg_tips = tooltips::reorg_tips(m, country, id.kind)?;
+            }
         }
     }
     if let [(id, u)] = selected.as_slice() {
         orders::attachments(m, *u, *id, &mut actions)?;
         orders::recruit::choices(m, country, *u, *id, &mut actions)?;
-        orders::missions::choices(m, ctx, *u, *id, query.mission, &query.areas, &mut actions)?;
+        if let Some(mode) = query.mission.filter(|mode| mode.selects_node()) {
+            page.node_sort_help = text(tooltips::localized(m, c"TRADE_LEADER_NAME_SORT_TOOLTIP")?)?;
+            page.mission_nodes = orders::nodes::capture(m, ctx, *u, *id, mode)?;
+        } else if let Some(mode) = query.mission.filter(|mode| mode.selects_region()) {
+            page.mission_dialog = orders::missions::regions::capture(m, ctx, country, *u, *id, mode)?;
+        } else {
+            orders::missions::choices(m, *u, *id, query.mission, &query.areas, &mut actions)?;
+        }
         if query.leaders {
             page.headers = native_leaders::headers(m)?;
             orders::leaders(m, ctx, country, *u, *id, &mut leaders, &mut actions)?;
@@ -462,7 +503,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
             }
         }
     }
-    for t in [&mut page.deselect_all, &mut page.reorganize, &mut page.close_unit, &mut page.center_unit, &mut page.select_unit]
+    for t in [&mut page.deselect_all, &mut page.reorganize, &mut page.reorg_select, &mut page.close_unit, &mut page.center_unit, &mut page.select_unit]
         .into_iter()
         .chain(page.headers.iter_mut())
     {
@@ -475,6 +516,20 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         return Err("unit publication exceeds limit".to_string().into());
     }
     Ok(page)
+}
+
+#[cfg(test)]
+#[test]
+fn cycling_skips_empty_units_and_keeps_armies_and_fleets_in_country_order() {
+    use eu4_harmony_core_native::{objects::campaign::classes, test_image::Object};
+    let m = Memory { base: 0 };
+    let empty = Object::new(0x50);
+    let fleet = Object::new(0x50).u64(0, classes::FLEET as u64).u64(Unit::ID, 7).vector(Unit::REGIMENTS, &[1, 2]);
+    let army = Object::new(0x50).u64(0, classes::ARMY as u64).u64(Unit::ID, 8).vector(Unit::REGIMENTS, &[1]);
+    let candidates = [&empty, &fleet, &army, &empty].map(|u| Unit::from_addr(u.at()).unwrap());
+    assert_eq!(cycle_target(&m, candidates.into_iter()).unwrap(), Some(MapUnitId { kind: MapUnitKind::Navy, id: 7 }));
+    assert_eq!(cycle_target(&m, candidates.into_iter().rev()).unwrap(), Some(MapUnitId { kind: MapUnitKind::Army, id: 8 }));
+    assert_eq!(cycle_target(&m, candidates.into_iter().take(1)).unwrap(), None);
 }
 
 #[cfg(test)]

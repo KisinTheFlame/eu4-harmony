@@ -283,7 +283,7 @@ impl MapInput {
         if self.selected.units.is_empty() {
             return;
         }
-        let retained = |u: &PublishedMapUnit| owned(p, u) || (u.embarked && Some(u.owner) == p.player().actor_country);
+        let retained = |u: &PublishedMapUnit| owned(p, u) || ((u.embarked || u.sort_key.regiment_count == 0) && Some(u.owner) == p.player().actor_country);
         let before = self.selected.units.len();
         if p.map_units_complete() {
             let live: HashSet<_> = p.map_units().iter().filter(|u| retained(u)).map(|u| u.id).collect();
@@ -479,6 +479,9 @@ fn movement(
     let mut commands = Vec::new();
     for id in ids {
         let Some(unit) = live.get(id).filter(|u| u.owner == actor && u.id.kind == first.kind) else { return Ok(vec![]) };
+        if unit.sort_key.regiment_count == 0 {
+            continue;
+        }
         // The simulation tries docking first. Only a refused fleet move
         // lets the following cargo orders land the armies.
         commands.push(OrderedCommand::MoveUnits { actor, destination, order: UnitMove::Direct { unit: *id, shift: mods.shift, force_transport: mods.ctrl } });
@@ -583,11 +586,17 @@ fn map_mouse_with(
         let hits = picking::hits(m, idler, start, pos, drag, p)?;
         m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
         cancel_map_press();
-        if mods.ctrl && p.root().viewer.is_observing() && !drag {
+        let armed_observer_pick =
+            p.root().viewer.is_observing() && m.ptr(idler) == Ok(m.at(classes::MAP_MANAGER)) && m.u8(idler + panels::builders::OBSERVER_SELECT_COUNTRY)? != 0;
+        if (mods.ctrl || armed_observer_pick) && p.root().viewer.is_observing() && !drag {
+            if armed_observer_pick {
+                m.write(idler + panels::builders::OBSERVER_SELECT_COUNTRY, &[0])?;
+            }
             let province = picking::province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
             if let Some(country) = province.filter(|v| v.visibility != super::publication::ProvinceVisibility::TerraIncognita).and_then(|v| v.owner) {
                 panels::submit_input(p.root(), panels::InputPayload::SetCountryInView { country })?;
             }
+            panels::close_map_panels(m, idler)?;
             return Ok(true);
         }
         // A newer publication can invalidate the models mid-gesture. Terrain
@@ -656,6 +665,10 @@ fn finish_left_release(
             return Ok(());
         }
     }
+    if summary.state_flags.contains(super::publication::ProvinceStateFlags::NON_SELECTABLE) {
+        MAP_INPUT.with_borrow_mut(|s| s.selected.province = None);
+        return panels::close_conflicting_panels(m, idler);
+    }
     if super::displayed_map_mode(m, idler)? != 0x25 {
         panels::provinces::select_province_on_gui(m, idler, p, id)?;
     }
@@ -701,9 +714,12 @@ impl UnitSelection {
 }
 
 pub(super) fn cycle_units(m: &Memory, idler: usize, source: MapUnitId, target: MapUnitId) -> Result<()> {
-    if replace_map_units(source, &[target]) {
-        if let Some(id) = panels::with_active_lease(|lease| lease.publication().map_units().iter().find(|u| u.id == target).map(|u| u.province)).flatten() {
-            picking::center(m, idler, id)?;
+    let province =
+        panels::with_active_lease(|lease| lease.publication().map_units().iter().find(|u| u.id == target && u.sort_key.regiment_count > 0).map(|u| u.province))
+            .flatten();
+    if let Some(province) = province {
+        if replace_map_units(source, &[target]) {
+            picking::center(m, idler, province)?;
         }
     }
     Ok(())
@@ -765,9 +781,13 @@ pub(super) fn selected_province() -> Option<ProvinceId> {
 }
 
 pub(super) fn select_map_unit(root: PublicationRoot, unit: MapUnitId) {
+    select_map_units(root, &[unit]);
+}
+
+pub(super) fn select_map_units(root: PublicationRoot, units: &[MapUnitId]) {
     MAP_INPUT.with_borrow_mut(|state| {
         state.context(root);
-        state.selected = Selection { province: None, units: vec![unit] };
+        state.selected = Selection { province: None, units: units.to_vec() };
         state.selection_changed();
         state.sync();
     });
@@ -1030,6 +1050,74 @@ mod map_tests {
     }
 
     #[test]
+    fn reorganization_retains_an_empty_army_without_picking_or_moving_it() {
+        use eu4_harmony_core_native::test_image::Image;
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(OWNER)).unwrap();
+        let army = unit(MapUnitKind::Army, 1, 2, 500);
+        let created = PublishedMapUnit { selectable: false, ..unit(MapUnitKind::Army, 2, 0, 0) };
+        let (source, empty) = (army.id, created.id);
+        let publish = |revision| {
+            bus.publish_initial(panels::Revision::new(revision), |builder| {
+                builder
+                    .set_player(panels::PublishedPlayerState {
+                        session_sender: OWNER,
+                        actor_country: Some(OWNER),
+                        map_units: PublishedMapUnits { entries: Box::new([army.clone(), created.clone()]), complete: true },
+                        ..Default::default()
+                    })
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap()
+        };
+        let root = publish(1);
+        {
+            let _pass = panels::GuiPassGuard::enter(m, None);
+            select_map_unit(root, source);
+            cycle_units(m, 0, source, empty).unwrap();
+            assert_eq!(selected_units(), [source]);
+            assert!(replace_map_units(source, &[source, empty]));
+        }
+        let next = publish(2);
+        let _pass = panels::GuiPassGuard::enter(m, None);
+        panels::with_active_lease(|lease| {
+            let p = lease.publication();
+            assert_eq!(p.root(), next);
+            let selected = gui_selected_units(p);
+            assert_eq!(selected, [source, empty]);
+            let destination = ProvinceId::new(9).unwrap();
+            let moves = movement(p.map_units(), &selected, OWNER, destination, MapModifiers::default(), |_, _| Ok(false)).unwrap();
+            assert_eq!(
+                moves,
+                [OrderedCommand::MoveUnits { actor: OWNER, destination, order: UnitMove::Direct { unit: source, shift: false, force_transport: false } }]
+            );
+            // A second hit in the same stack would cycle from the source to the empty army.
+            finish_left_release(m, 0, p, &HashSet::from([source, empty]), None, false, MapModifiers::default()).unwrap();
+            assert_eq!(selected_units(), [source]);
+        })
+        .unwrap();
+        reset_map();
+    }
+
+    #[test]
+    fn siege_selection_replaces_the_province_in_the_displayed_attackers_order() {
+        with_selected_army(|_, _, first| {
+            let second = MapUnitId { kind: MapUnitKind::Army, id: 2 };
+            let root = panels::ordered_root().unwrap();
+            select_map_province(root, ProvinceId::new(183).unwrap());
+            select_map_units(root, &[second, first]);
+            assert_eq!(selected_province(), None);
+            assert_eq!(selected_units(), [second, first]);
+            select_map_units(root, &[first]);
+            assert_eq!(selected_units(), [first]);
+        });
+    }
+
+    #[test]
     fn selection_writebacks_append_once_and_replace_either_kind() {
         with_selected_army(|m, idler, id| {
             panels::with_active_lease(|lease| {
@@ -1247,7 +1335,7 @@ mod map_tests {
             let _pass = panels::GuiPassGuard::enter(m, None);
             assert!(press_with_models(m, idler.at()));
         }
-        let publish = |revision, visibility| {
+        let publish = |revision, visibility, flags| {
             bus.publish_initial(panels::Revision::new(revision), |builder| {
                 builder.fill_provinces([ProvinceSummary {
                     id: ProvinceId::new(183).unwrap(),
@@ -1257,7 +1345,7 @@ mod map_tests {
                     base_production_milli: 0,
                     base_manpower_milli: 0,
                     culture: ContentKey::default(),
-                    state_flags: ProvinceStateFlags::from_bits(0),
+                    state_flags: ProvinceStateFlags::from_bits(flags),
                     visibility,
                     displayable_siege: crate::drawing::publication::SiegeIdentity::from_native(77),
                 }])?;
@@ -1266,7 +1354,7 @@ mod map_tests {
             })
             .unwrap();
         };
-        publish(2, ProvinceVisibility::Visible);
+        publish(2, ProvinceVisibility::Visible, 0);
         let pass = panels::GuiPassGuard::enter(m, None);
         let release = |x| map_mouse(m, idler.at(), GameCursor::from_raw([x, 6]), 1, false, MapModifiers::default()).unwrap();
         assert!(!bus.main_owns());
@@ -1287,14 +1375,23 @@ mod map_tests {
         assert_eq!(selected_province(), ProvinceId::new(183));
         assert_eq!(bus.metrics().pending_ordered_inputs, 1);
         drop(pass);
-        publish(3, ProvinceVisibility::TerraIncognita);
-        let _pass = panels::GuiPassGuard::enter(m, None);
+        publish(3, ProvinceVisibility::TerraIncognita, 0);
+        let pass = panels::GuiPassGuard::enter(m, None);
         window.set(GuiWindow::OPEN, &[1]);
         assert!(press_with_models(m, idler.at()));
         assert!(release(4));
         assert_eq!(selected_province(), None);
         assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
         assert_eq!(bus.metrics().pending_ordered_inputs, 2);
+        drop(pass);
+        idler.set(SHOW_SIEGE, &[0]);
+        publish(4, ProvinceVisibility::Visible, ProvinceStateFlags::NON_SELECTABLE);
+        let _pass = panels::GuiPassGuard::enter(m, None);
+        window.set(GuiWindow::OPEN, &[1]);
+        assert!(press_with_models(m, idler.at()));
+        assert!(release(4));
+        assert_eq!(selected_province(), None);
+        assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
         MAP_INPUT.take();
     }
 

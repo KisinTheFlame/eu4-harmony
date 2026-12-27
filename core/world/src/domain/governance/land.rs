@@ -1,13 +1,17 @@
 use super::{estates as e, *};
 use crate::{
     conditions,
-    domain::{dialogs::hover::topbar, CheckedCall},
-    economy::{localized, Value},
+    domain::{dialogs::hover::topbar, internal::highlights, CheckedCall, ProvinceId},
+    economy::{localized, Value, STATIC_MODIFIER_DESCRIBE_SLOT},
     modifiers,
 };
 use eu4_harmony_core_native::{
     containers,
-    objects::{campaign::functions::SCOPE_COPY, world::scope, ModifierSet, ModifierType, StructVec},
+    objects::{
+        campaign::{classes, functions::SCOPE_COPY},
+        world::scope,
+        ModifierSet, ModifierType, StructVec,
+    },
     points::GameFunction,
 };
 
@@ -38,6 +42,21 @@ values! {
     icon: i32,
     slice: Slice,
 }
+impl Storage for ProvinceId {
+    fn bytes(&self) -> usize {
+        0
+    }
+}
+values! {
+    Agenda {
+        key: GameText,
+        reward: GameText,
+        tip: GameText,
+        targets: Box<[ProvinceId]>,
+    }
+    expires: i32,
+    icon: i32,
+}
 values! {
     Estates {
         crown: GameText,
@@ -46,14 +65,11 @@ values! {
         modifier_tip: Tip,
         manage: GameText,
         picker_title: GameText,
-        agenda: GameText,
+        agenda: Option<Agenda>,
         agenda_title: GameText,
-        agenda_tip: GameText,
-        requirements: GameText,
         interactions: Box<[Interaction]>,
         estates: Box<[Estate]>,
     }
-    agenda_icon: Option<i32>,
     slice: Slice,
     has_crown_range: bool,
 }
@@ -75,6 +91,8 @@ const INFLUENCE: GameFunction<2> = GameFunction::at(0x718190);
 const LOYALTY: GameFunction<2> = GameFunction::at(0x7179b0);
 const MAX_PRIVILEGES: GameFunction<3> = GameFunction::at(0x71e9b0);
 const AGENDA: GameFunction<3> = GameFunction::at(0x727710);
+const AGENDA_HIGHLIGHTS: usize = 0x1a0;
+const AGENDA_REWARD: usize = 0x3e0;
 // R8 is the acting tag, retained from the caller's country lookup.
 const INTERACTION: GameFunction<3> = GameFunction::at(0x7279f0);
 static SHARE: CheckedCall<2> = CheckedCall::direct(0xf24e80, "e8 bb ec 7d 00", "exact estate land share");
@@ -125,6 +143,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(LOYALTY, "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56", "estate loyalty tooltip"),
         Point::keep(MAX_PRIVILEGES, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "estate privilege limit"),
         Point::keep(AGENDA, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 90 00", "active agenda and expiry"),
+        Point::keep(0xf2858c, "48 8b 98 c8 21 00 00", "agenda selected for map focus").uses(&[e::ACTIVE_AGENDA]),
+        Point::keep(0xf285a4, "83 bf b4 01 00 00 00", "agenda highlight condition count").uses(&[AGENDA_HIGHLIGHTS + containers::ARRAY_COUNT]),
+        Point::keep(0xf28609, "4c 8d 87 a0 01 00 00 48 8b ce 48 8d 53 18 e8 c4 27 ef ff", "agenda highlight conditions and retained scope")
+            .uses(const { &[AGENDA_HIGHLIGHTS, e::ACTIVE_SCOPE, highlights::MARK.rva()] }),
+        Point::keep(0xf29030, "48 8b 0b 48 81 c1 e0 03 00 00", "agenda completion modifier set").uses(&[AGENDA_REWARD]),
+        Point::keep(0xf29042, "48 c7 44 24 28 2d 2d 2d 00", "agenda reward without a country").uses(&[Tag::NONE.0 as usize]),
+        Point::keep(0xf2905a, "ff 50 50", "agenda reward description").uses(&[STATIC_MODIFIER_DESCRIBE_SLOT]),
+        Point::keep(0x7251d7, "48 8d 8f e0 03 00 00 e8 3d 98 9f ff 4c 8d 05 f6 d8 51 01 4c 89 01", "agenda reward modifier class")
+            .uses(&[AGENDA_REWARD, classes::MODIFIER_SET]),
+        Point::method(classes::MODIFIER_SET, STATIC_MODIFIER_DESCRIBE_SLOT, 0x8e7da0, "describe the agenda reward"),
         Point::keep(INTERACTION, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "crown land interaction results"),
     ]
 }
@@ -246,8 +274,8 @@ fn interactions(m: &Memory, c: &Ctx) -> GResult<Box<[Interaction]>> {
     Ok(interactions.into_boxed_slice())
 }
 
-// Formatting the agenda resets the scope's cursors. Copy the inline scope
-// and leave the GUI's separate province highlighting on the main thread.
+// Formatting the agenda resets the scope's cursors. Leave the live scope
+// untouched, including when evaluating the province conditions separately.
 fn agenda_tip(m: &Memory, active: usize) -> GResult<GameText> {
     let mut copy = [0u64; (e::ACTIVE_SCOPE + scope::SIZE) / 8];
     for offset in [e::ACTIVE_DEFINITION, e::ACTIVE_EXPIRES, e::ACTIVE_ESTATE] {
@@ -258,6 +286,28 @@ fn agenda_tip(m: &Memory, active: usize) -> GResult<GameText> {
     let result = game_string::written(m, |out| AGENDA.call(m, [at, out, 1]));
     conditions::SCOPE_DESTROY.call(m, [at + e::ACTIVE_SCOPE])?;
     text(result?.1)
+}
+
+fn agenda(m: &Memory, c: &Ctx) -> GResult<Option<Agenda>> {
+    let active = m.ptr(c.country.addr() + e::ACTIVE_AGENDA)?;
+    if active == 0 {
+        return Ok(None);
+    }
+    let def = m.ptr(active + e::ACTIVE_DEFINITION)?;
+    let estate = m.ptr(active + e::ACTIVE_ESTATE)?;
+    if def == 0 || estate == 0 {
+        return Err("missing active agenda definition or estate".to_string().into());
+    }
+    // The native page describes the reward even when there is no map
+    // target. Requirements belong to the hover built by the agenda itself.
+    Ok(Some(Agenda {
+        key: text(game_string::read(m, def + e::AGENDA_KEY)?)?,
+        expires: m.i32(active + e::ACTIVE_EXPIRES)?,
+        icon: m.i32(estate + ICON)?,
+        reward: text(topbar::describe(m, def + AGENDA_REWARD, Tag::NONE)?)?,
+        tip: agenda_tip(m, active)?,
+        targets: highlights::scoped(m, c, active + e::ACTIVE_SCOPE, def + AGENDA_HIGHLIGHTS)?,
+    }))
 }
 
 pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
@@ -313,24 +363,6 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
             privileges,
         });
     }
-    let active = m.ptr(c.country.addr() + e::ACTIVE_AGENDA)?;
-    let mut requirements = GameText::empty();
-    let mut agenda_icon = None;
-    let mut agenda_hover = GameText::empty();
-    let agenda = if active == 0 {
-        GameText::empty()
-    } else {
-        let def = m.ptr(active + e::ACTIVE_DEFINITION)?;
-        let estate = m.ptr(active + e::ACTIVE_ESTATE)?;
-        if def == 0 || estate == 0 {
-            return Err("missing active agenda definition or estate".to_string().into());
-        }
-        agenda_icon = Some(m.i32(estate + ICON)?);
-        agenda_hover = agenda_tip(m, active)?;
-        let mut scope = conditions::Scope::copy(m, active + e::ACTIVE_SCOPE)?;
-        requirements = text(scope.formatted_lines(def + e::AGENDA_REQUIREMENTS)?)?;
-        local(m, &game_string::key(m, def + e::AGENDA_KEY)?)?
-    };
     let set = crown_set(m, remaining)?;
     let main = loc(m, c"CROWN_CONTROLS", &[(c"PERCENT", &exact_percent(m, remaining)?)])?;
     let delayed;
@@ -353,11 +385,8 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
         slice: Slice { weight: remaining / 1000, id: CROWN_ID as i32, color: [1f32.to_bits(); 4], flag: 1 },
         manage: local(m, "MANAGE_ESTATE_PRIVILEGES")?,
         picker_title: local(m, "PRIVILEGE_PICKER_TITLE")?,
-        agenda,
+        agenda: agenda(m, c)?,
         agenda_title: local(m, "AGENDA_EXPLANATION_TOOLTIP")?,
-        agenda_tip: agenda_hover,
-        agenda_icon,
-        requirements,
         interactions: interactions(m, c)?,
         estates: estates.into_boxed_slice(),
     })
@@ -367,6 +396,84 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn agenda_uses_the_native_reward_and_evaluates_targets_on_a_private_scope() {
+        use crate::{Country, CountryTable, NativeWorld, Province};
+        use eu4_harmony_core_native::objects::{campaign::globals, Map};
+        extern "C" fn copy(out: &mut u64, from: &u64) -> usize {
+            *out = *from;
+            0
+        }
+        extern "C" fn describe(_: usize, out: usize, a: usize, b: usize, c: usize, tag: usize, d: usize) -> usize {
+            if [a, b, c, d] == [0; 4] && tag == Tag::NONE.0 as usize {
+                unsafe { game_string::set_inline(out as *mut u8, b"\xa7G+5%\xa7!") };
+            }
+            out
+        }
+        extern "C" fn tip(active: usize, out: usize, accepted: usize) -> usize {
+            let scope = unsafe { &mut *((active + e::ACTIVE_SCOPE) as *mut u64) };
+            if *scope == 7 && accepted == 1 {
+                unsafe { game_string::set_inline(out as *mut u8, b"details") };
+            }
+            *scope = 9;
+            out
+        }
+        extern "C" fn mark(flags: usize, scope: &mut u64, trigger: &u64) -> usize {
+            if *scope == 7 && *trigger == 8 && unsafe { *((flags + containers::ARRAY_COUNT) as *const i32) } == 4 {
+                let bytes = unsafe { *((flags + containers::ARRAY_DATA) as *const *mut u8) };
+                unsafe { std::ptr::copy_nonoverlapping([0u8, 4, 2, 4].as_ptr(), bytes, 4) };
+            }
+            *scope = 10;
+            0
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let first = 0x10000;
+        let map = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, first).u64(Map::PROVINCES + 8, first + (4 * Province::SIZE) as u64);
+        let world = Object::new(NativeWorld::PROVINCES + 8).u64(NativeWorld::PROVINCES, first);
+        image
+            .u64(globals::MAP, map.at() as u64)
+            .function(SCOPE_COPY.rva(), copy as *const ())
+            .function(conditions::SCOPE_DESTROY.rva(), destroy as *const ())
+            .function(AGENDA.rva(), tip as *const ())
+            .function(highlights::MARK.rva(), mark as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let class = Object::new(STATIC_MODIFIER_DESCRIBE_SLOT + 8).u64(STATIC_MODIFIER_DESCRIBE_SLOT, describe as *const () as u64);
+        let def = Object::new(AGENDA_REWARD + 8).string(e::AGENDA_KEY, "task").points_to(AGENDA_REWARD, class).u64(AGENDA_HIGHLIGHTS, 8);
+        let active = Object::new(e::ACTIVE_SCOPE + scope::SIZE)
+            .u64(e::ACTIVE_DEFINITION, def.at() as u64)
+            .i32(e::ACTIVE_EXPIRES, 99)
+            .points_to(e::ACTIVE_ESTATE, Object::new(ICON + 4).i32(ICON, 5))
+            .u64(e::ACTIVE_SCOPE, 7);
+        let country = Object::new(e::ACTIVE_AGENDA + 8);
+        let ctx = Ctx {
+            player: Tag::NONE,
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            country: Country::from_addr(country.at()).unwrap(),
+            countries: CountryTable::from_addr(1).unwrap(),
+            date: 0,
+        };
+        assert!(agenda(m, &ctx).unwrap().is_none());
+        country.set(e::ACTIVE_AGENDA, &active.at().to_ne_bytes());
+        let empty = agenda(m, &ctx).unwrap().unwrap();
+        assert!(empty.targets.is_empty());
+        assert_eq!(empty.key.as_bytes(), b"task");
+        assert_eq!(empty.reward.as_bytes(), b"\xa7G+5%\xa7!");
+        assert_eq!(empty.tip.as_bytes(), b"details");
+        assert_eq!((empty.icon, empty.expires), (5, 99));
+        let count = AGENDA_HIGHLIGHTS + containers::ARRAY_COUNT;
+        def.set(count, &1i32.to_ne_bytes());
+        let page = agenda(m, &ctx).unwrap().unwrap();
+        assert_eq!(*page.targets, [1, 3].map(|id| ProvinceId::new(id).unwrap()));
+        assert_eq!(page.bytes(), empty.bytes() + 2 * size_of::<ProvinceId>());
+        assert_eq!(m.u64(active.at() + e::ACTIVE_SCOPE).unwrap(), 7);
+        def.set(count, &(-1i32).to_ne_bytes());
+        assert!(agenda(m, &ctx).is_err());
+    }
 
     #[test]
     fn loyalty_filters_hidden_and_zero_entries_without_renumbering_icons() {

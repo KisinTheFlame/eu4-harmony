@@ -21,7 +21,22 @@ pub struct PapacyState {
     pub papal_state: bool,
     pub crusade: Option<Tag>,
     pub tithe_frame: i32,
-    pub can_appoint: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Side {
+    Conciliatory = 1,
+    Harsh = 2,
+}
+
+/// Sort on native values before the display rounds the election odds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardinalValues {
+    pub count: i32,
+    pub chance: i32,
+    pub influence: i32,
+    pub invested: i32,
 }
 
 /// The papacy's actions, the game's own array of pointers (its data at
@@ -190,4 +205,31 @@ pub fn invest_text(country: Tag, amount: i32) -> String {
 
 pub fn bull_text(country: Tag, bull: &str) -> String {
     write("pick_golden_bull", Block::new().block("members", Block::new().tag("dummy", country.letters()).quoted("dummy", bull)))
+}
+
+pub(super) fn appoint_text(country: Tag) -> String {
+    let members = Block::new().tag("dummy", country.letters()).tag("dummy", country.letters()).word("dummy", "no");
+    write("appoint_cardinal", Block::new().block("members", members))
+}
+
+pub(super) fn council_text(country: Tag, side: Side, concession: Option<usize>) -> String {
+    let members = Block::new().word("dummy", side as u8);
+    let (command, members) = match concession {
+        Some(index) => ("set_council_concession", members.word("dummy", index)),
+        None => ("set_council_position", members),
+    };
+    write(command, Block::new().block("members", members.tag("dummy", country.letters())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_self_appointment_and_council_commands_preserve_native_member_order() {
+        let pope = Tag(0x0100_0001_0050_4150);
+        assert_eq!(appoint_text(pope), r#"appoint_cardinal={ members={ dummy="PAP" dummy="PAP" dummy=no } }"#);
+        assert_eq!(council_text(pope, Side::Harsh, None), r#"set_council_position={ members={ dummy=2 dummy="PAP" } }"#);
+        assert_eq!(council_text(pope, Side::Conciliatory, Some(0)), r#"set_council_concession={ members={ dummy=1 dummy=0 dummy="PAP" } }"#);
+    }
 }

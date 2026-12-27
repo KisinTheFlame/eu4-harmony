@@ -1,21 +1,21 @@
 use super::*;
 mod celestial;
+mod chronicle;
+mod faction;
 mod imperial;
 mod papal;
+mod parliament;
 mod powers;
 pub(super) mod religion;
 use crate::{
     conditions::{self, Scope},
-    country,
-    domain::date_text,
-    power, Country,
+    country, power, Country,
 };
 use eu4_harmony_core_native::{
     containers, game_string,
     objects::{campaign::functions::COUNTRY_NAME, Province, ProvinceGeometry},
     points::GameFunction,
 };
-use eu4_harmony_remote::choices::PowerKind;
 use std::ffi::{CStr, CString};
 #[cfg(test)]
 use {imperial::league_choice, powers::select_advancement};
@@ -23,7 +23,7 @@ const GP_TECH_COST: GameFunction<3> = GameFunction::at(0x7cb730);
 const CONTINENT_NAME: usize = 0x48;
 const AGE_ABILITY_EFFECTS: GameFunction<3> = GameFunction::at(0x8b400);
 const ABILITY_POTENTIAL: usize = 0x20;
-const POSSESSIVE: GameFunction<1> = GameFunction::at(0x289600);
+pub(in crate::domain) const POSSESSIVE: GameFunction<1> = GameFunction::at(0x289600);
 const COUNT_TIERS: GameFunction<1> = GameFunction::at(0x7b1b50);
 const CAN_START: GameFunction<1> = GameFunction::at(0x960a00);
 const CAN_RESET: GameFunction<2> = GameFunction::at(0x964260);
@@ -43,7 +43,6 @@ const END: GameFunction<2> = GameFunction::at(0x962ee0);
 const FEDERATION_NAME: GameFunction<2> = GameFunction::at(0x731010);
 pub(in crate::domain) const POWERS: usize = 0x1e58;
 const RANK_STRIDE: usize = 12;
-const RATING: usize = 0x2298;
 const INSTITUTIONS: usize = 0xc68;
 const OBJECTIVES: usize = 0xb0;
 const OBJECTIVE_KEY: usize = 0xf0;
@@ -172,7 +171,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(FEDERATION_NAME, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 48", "Federation name"),
         Point::keep(0x115354e, "4c 8b b5 58 1e 00 00 49 8b 7e 10", "Great power table").uses(&[POWERS]),
         Point::keep(0x1153566, "49 3b 7e 18 73 57 48 8b 1f 48 83 c7 0c", "Great power record stride").uses(&[RANK_STRIDE]),
-        Point::keep(0x1152973, "8b 8a 98 22 00 00", "Institution-adjusted score").uses(&[RATING]),
+        Point::keep(0x1152973, "8b 8a 98 22 00 00", "Institution-adjusted score").uses(&[Country::RATING]),
         Point::keep(0x1152b81, "49 8b 90 68 0c 00 00 49 8b 80 70 0c 00 00", "Embraced institutions").uses(&[INSTITUTIONS]),
         Point::keep(0xdeb3fd, "49 8b 8e b0 00 00 00 49 8b 86 b8 00 00 00", "Current age objectives").uses(&[OBJECTIVES]),
         Point::keep(0xde8b5b, "48 8d 96 f0 00 00 00", "Age objective localisation key").uses(&[OBJECTIVE_KEY]),
@@ -183,10 +182,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf4a5c9, "4d 8b 7f 48", "Current federation").uses(&[FEDERATION]),
     ];
     points.extend(celestial::points());
+    points.extend(chronicle::points());
+    points.extend(faction::points());
     points.extend(imperial::points());
     points.extend(powers::points());
     points.extend(religion::points());
     points.extend(papal::points());
+    points.extend(parliament::points());
     points
 }
 
@@ -229,12 +231,10 @@ impl Page {
             enacted: false,
             can_start: false,
             can_reset: false,
+            parliament: Default::default(),
             empire: Default::default(),
             papacy: Default::default(),
             is_member: false,
-            can_change_membership: false,
-            can_add: false,
-            can_dismantle: false,
             can_pick_bull: false,
             tips: vec![],
             age_icons: vec![],
@@ -263,7 +263,7 @@ impl Page {
             None
         };
         let Tip { main: tooltip, delayed } = tooltip.into();
-        Ok(Choice { tooltip, delayed, command })
+        Ok(Choice { tooltip, delayed, command, prompt: None })
     }
     fn ruler(&mut self, m: &Memory, tag: Tag) -> GResult<()> {
         if tag.normal() {
@@ -280,25 +280,22 @@ pub(super) fn read(m: &Memory, ctx: &World, window: Window) -> GResult<Page> {
     match window {
         Window::Ages => age(m, ctx, c, &mut p)?,
         Window::Empire | Window::Celestial => imperial::empire_page(m, ctx, &mut p)?,
-        Window::Parliament => debate(m, c, &mut p)?,
-        Window::Factions => faction_page(m, c, &mut p)?,
+        Window::Parliament => parliament::read(m, ctx, c, &mut p)?,
+        Window::Factions => faction::read(m, c, &mut p)?,
         Window::GreatPowers => powers::ranking(m, ctx, &mut p)?,
         Window::Papacy => papal::papacy(m, ctx, c, &mut p)?,
         Window::Natives => powers::natives(m, c, &mut p)?,
         Window::ReligiousReforms | Window::Blessings => religion::read(m, ctx, c, &mut p)?,
+        Window::TriggeredModifiers => chronicle::triggered_modifiers(m, c, &mut p)?,
+        Window::CountryHistory => chronicle::country_history(m, c, &mut p)?,
     }
     if p.rows.len() > 4096 {
         return Err("mechanic row limit exceeded".to_string().into());
     }
     Ok(p)
 }
-pub(super) fn government_reforms(m: &Memory, ctx: &World) -> GResult<ReformStatus> {
+pub(in crate::domain) fn country_government_reforms(m: &Memory, c: Country) -> GResult<ReformStatus> {
     use crate::domain::governance::reforms;
-    let tag = ctx.player.seen_as();
-    if tag.kind() == 7 || !tag.normal() {
-        return Ok(ReformStatus::default());
-    }
-    let c = country(m, ctx, tag)?;
     let government = c.government(m)?;
     if government == 0 {
         return Ok(ReformStatus::default());
@@ -318,6 +315,14 @@ pub(super) fn government_reforms(m: &Memory, ctx: &World) -> GResult<ReformStatu
         false
     };
     Ok(ReformStatus { enabled: !blocked, progress: Some(progress) })
+}
+
+pub(super) fn government_reforms(m: &Memory, ctx: &World) -> GResult<ReformStatus> {
+    let tag = ctx.player.seen_as();
+    if tag.kind() == 7 || !tag.normal() {
+        return Ok(ReformStatus::default());
+    }
+    country_government_reforms(m, country(m, ctx, tag)?)
 }
 
 fn reform_frame(value: i32, cost: i32, full: bool) -> i32 {
@@ -414,6 +419,22 @@ fn age_rules(m: &Memory, p: &mut Page, age: usize) -> GResult<()> {
     Ok(())
 }
 
+fn golden_era_choice(m: &Memory, c: Country, p: &Page, id: &str) -> GResult<Choice> {
+    let (may, help) = game_string::written(m, |out| ages::MAY_ENACT_GOLDEN_ERA.call(m, [c.addr(), out]))?;
+    let mut choice = p.choice(id, may as u8 != 0, text(help)?, ages::golden_era_command(p.actor))?;
+    if choice.command.is_some() {
+        choice.prompt = Some(crate::domain::ConfirmPrompt { title: localized(m, "GOLDENAGETTITLE")?, body: choice.tooltip.clone() });
+    }
+    Ok(choice)
+}
+
+fn ability_prompt(m: &Memory, name: &GameText, effects: &[u8]) -> GResult<crate::domain::ConfirmPrompt> {
+    use crate::economy::Value::Text;
+    let title = localized(m, "CONFIRAGEABILITY")?;
+    let body = crate::economy::localized(m, c"CONFIRAGEABILITY_TEXT", [(c"ABILITY", Text(name.as_bytes())), (c"EFFECT", Text(effects))])?;
+    Ok(crate::domain::ConfirmPrompt { title, body })
+}
+
 fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
     use ages::*;
     use eu4_harmony_core_native::objects::campaign::functions::MONTH_YEAR;
@@ -454,8 +475,7 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
         game_string::written(m, |out| crate::economy::FORMAT_MODIFIER_BREAKDOWN.call(m, [values, out, MONTHLY_SPLENDOR, &raw const scale as usize, 0, 0]))?.1,
     );
     p.breakdown = text(breakdown)?;
-    let (may, help) = game_string::written(m, |out| MAY_ENACT_GOLDEN_ERA.call(m, [c.addr(), out]))?;
-    p.actions.push((Action::GoldenEra, p.choice(&id, may as u8 != 0, text(help)?, golden_era_command(p.actor))?));
+    p.actions.push((Action::GoldenEra, golden_era_choice(m, c, p, &id)?));
     let mut scope = Scope::new(m, p.actor, 0)?;
     for (index, obj) in containers::pointers(m, age.addr() + OBJECTIVES, MOST)?.into_iter().enumerate() {
         if !scope.holds(obj + POTENTIAL)? {
@@ -489,8 +509,11 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
         row.sprite = text(format!("GFX_{key}"))?;
         row.selected = had.contains(&ab);
         row.value = cost.clone();
+        // The dialog uses the untrimmed effects, before the tooltip adds its
+        // heading and any reasons the country cannot take the ability.
+        let effects = game_string::written(m, |out| AGE_ABILITY_EFFECTS.call(m, [ab.addr(), out, p.actor.0 as usize]))?.1;
         let mut title = age_heading(&row.name);
-        title.extend(game_string::written(m, |out| AGE_ABILITY_EFFECTS.call(m, [ab.addr(), out, p.actor.0 as usize]))?.1);
+        title.extend_from_slice(&effects);
         let (may, help) = if row.selected {
             (false, title)
         } else {
@@ -501,6 +524,9 @@ fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
         };
         row.applicable = row.selected || may || scope.holds(ab.addr() + ABILITY_POTENTIAL)?;
         row.choice = p.choice(&key, may, age_main(&help)?, command(p.actor, index))?;
+        if row.choice.command.is_some() {
+            row.choice.prompt = Some(ability_prompt(m, &row.name, &effects)?);
+        }
         p.rows.push(row);
     }
     Ok(())
@@ -511,102 +537,6 @@ fn growth(m: &Memory, p: &mut Page, call: impl FnOnce(usize, usize) -> Result<us
     let (_, lines) = game_string::written(m, |out| call(std::ptr::from_mut(&mut value) as usize, out))?;
     p.growth = text(game_string::written(m, |out| SIGNED_BALANCE.call(m, [out, &raw const value as usize, 2, 1, 0]))?.1)?;
     p.breakdown = text(lines)?;
-    Ok(())
-}
-
-fn faction_page(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
-    use factions::*;
-    for entry in containers::chain(m, m.ptr(c.addr() + FACTIONS)?, ENTRY_NEXT, MOST)? {
-        let ty = m.ptr(entry + ENTRY_TYPE)?;
-        let key = game_string::key(m, ty + TYPE_KEY)?;
-        let skill = match m.i32(ty + TYPE_POWER)? {
-            0 => PowerKind::Adm,
-            1 => PowerKind::Dip,
-            2 => PowerKind::Mil,
-            _ => continue,
-        };
-        let index = m.i32(ty + TYPE_INDEX)?;
-        let mut row = Row::new(Group::Factions, index as u64, localized(m, &key)?);
-        let value = m.i32(entry + ENTRY_INFLUENCE)?;
-        row.value = text(format!("{:.1}%", crate::thousandths(value)))?;
-        let cost = power::cost(m, p.actor, BOOST_FACTION, skill, index)?;
-        let can = value < MOST_INFLUENCE && cost <= power::points_of(m, c.addr(), skill)?;
-        let help = combine(&row.name, format!("{cost}").as_bytes())?;
-        row.choice = p.choice(&key, can, help, power::written(p.actor.letters(), BOOST_FACTION, skill, index))?;
-        p.rows.push(row);
-    }
-    Ok(())
-}
-
-fn debate(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
-    use parliament::*;
-    let at = m.ptr(c.addr() + PARLIAMENT)?;
-    if at == 0 {
-        return Ok(());
-    }
-    let issue = debating(m, at)?;
-    p.debating = issue.is_some();
-    p.enacted = m.ptr(at + ENACTED)? != 0;
-    p.can_start = !p.debating && CAN_START.call(m, [at])? as u8 != 0;
-    let (can_reset, reason) = game_string::written(m, |out| CAN_RESET.call(m, [at, out]))?;
-    p.can_reset = can_reset as u8 != 0;
-    let reset = if p.can_reset { localized(m, "RESET_DEBATE_DELAYED")? } else { text(reason)? };
-    p.tips.push((Field::ResetDebate, Tip::new(localized(m, "RESET_DEBATE")?, reset)));
-    if p.can_start {
-        let years = m.i32(m.at(DEBATE_YEARS))?.to_string();
-        let prestige = m.i32(m.at(DEBATE_PRESTIGE))?.to_string();
-        let delayed = format_text(m, c"START_DEBATE_TOOLTIP_DELAYED", &[(c"YEARS", years.as_bytes()), (c"PRESTIGE", prestige.as_bytes())])?;
-        p.tips.push((Field::StartDebate, Tip::new(localized(m, "START_DEBATE_TOOLTIP")?, delayed)));
-    }
-    if let Some(key) = &issue {
-        p.title = localized(m, key)?;
-        let issue = m.ptr(m.ptr(at + DEBATE)? + ISSUE_KEY)?;
-        let mut scope = Scope::new(m, Tag(0x2d2d2d), 0)?;
-        p.description = text(game_string::written(m, |out| DEBATE_EFFECTS.call(m, [issue, out, p.actor.0 as usize, scope.address()]))?.1)?;
-        p.value = text(format!("{}%", WIN.call(m, [at])? as u32))?;
-        let mut end = 0i32;
-        END.call(m, [at, std::ptr::from_mut(&mut end) as usize])?;
-        p.secondary = date_text(m, end)?;
-    } else {
-        for (i, entry) in offered(m, at)?.into_iter().enumerate() {
-            let key = game_string::key(m, entry + ISSUE_KEY)?;
-            let mut row = Row::new(Group::Issues, i as u64, localized(m, &key)?);
-            let allow = m.ptr(entry + ISSUE_ALLOW)?;
-            let mut scope = Scope::new(m, p.actor, 0)?;
-            let may = allow == 0 || scope.holds(allow)?;
-            let help = if allow == 0 { row.name.clone() } else { combine(&row.name, &scope.formatted_lines(allow)?)? };
-            row.choice = p.choice(&key, may, help, written_debate(p.actor, &key))?;
-            p.rows.push(row);
-        }
-    }
-    let seats = containers::array(m, at + SEATS, 4096)?;
-    let name = game_string::written(m, |out| strip::PARLIAMENT_NAME.call(m, [at, out]))?.1;
-    p.growth = format_text(m, c"PARL_NUM_SEATS", &[(c"NAME", &name), (c"NUM", seats.len().to_string().as_bytes())])?;
-    let adjective = game_string::read(m, POSSESSIVE.call(m, [&raw const p.actor.0 as usize])?)?;
-    p.breakdown = format_text(m, c"PARL_TITLE_TEXT", &[(c"NAME", &name), (c"ADJ", &adjective)])?;
-    for at in seats {
-        let Some(province) = Province::from_addr(m.ptr(at + SEAT_PROVINCE)?) else { continue };
-        let id = province.id(m)? as u32;
-        let name = match province.geometry(m)? {
-            Some(g) => text(game_string::read(m, g.addr() + ProvinceGeometry::NAME)?)?,
-            None => number(id)?,
-        };
-        let mut row = Row::new(Group::Seats, u64::from(id), name);
-        row.selected = !p.debating || m.u8(at + SEAT_BACKS)? != 0;
-        let bribe = seat_bribe(m, at)?;
-        if let Some(issue) = &issue {
-            if bribe != 0 && !row.selected {
-                let key = game_string::key(m, bribe + BRIBE_KEY)?;
-                let name = localized(m, &key)?;
-                let trigger = m.ptr(bribe + BRIBE_SCRIPT)?;
-                let (_from, mut scope) = Scope::with_province_from(m, p.actor, id)?;
-                let may = trigger == 0 || scope.holds(trigger)?;
-                let help = if trigger == 0 { name } else { combine(&name, &scope.formatted_lines(trigger)?)? };
-                row.choice = p.choice(&format!("{issue}/{key}"), may, help, written_bribe(p.actor, id))?;
-            }
-        }
-        p.rows.push(row);
-    }
     Ok(())
 }
 
@@ -629,6 +559,53 @@ mod tests {
         assert_eq!(age_main(b"\xa7Yx\xa7!\ny\n").unwrap().as_bytes(), b"\xa7Yx\xa7!\ny");
         assert_eq!(age_main(b"").unwrap().as_bytes(), b"");
         assert_eq!(age_main(b"x").unwrap().as_bytes(), b"x");
+    }
+
+    #[test]
+    fn ages_confirm_with_the_native_verdict_and_untrimmed_ability_effects() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn verdict(country: *const u8, out: *mut u8) -> u8 {
+            unsafe {
+                game_string::set_inline(out, b"\xa7Y50\xa7!\n");
+                *country
+            }
+        }
+        extern "C" fn lookup(out: *mut u8, key: *const std::ffi::c_char, args: usize, count: usize) {
+            let slot = |i: usize| args + i * game_string::VALUE;
+            let name = |i| unsafe { CStr::from_ptr(*(slot(i) as *const *const std::ffi::c_char)) };
+            let value = |i| unsafe { game_string::text((slot(i) + game_string::VALUE_TEXT) as *const u8) };
+            let result: &[u8] = match (unsafe { CStr::from_ptr(key) }.to_bytes(), count) {
+                (b"GOLDENAGETTITLE", 0) => b"G",
+                (b"CONFIRAGEABILITY", 0) => b"A",
+                (b"CONFIRAGEABILITY_TEXT", 2) if name(0) == c"ABILITY" && name(1) == c"EFFECT" && value(0) == b"X" => value(1),
+                _ => b"",
+            };
+            unsafe { game_string::set_inline(out, result) };
+        }
+        extern "C" fn unused(_: usize) {}
+        let image = Image::new();
+        image
+            .function(ages::MAY_ENACT_GOLDEN_ERA.rva(), verdict as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), lookup as *const ())
+            .function(game_string::VALUE_NEW.rva(), unused as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(game_string::DESTROY_AT.rva(), unused as *const ());
+        let m = image.memory();
+        let object = Object::new(8);
+        let country = Country::from_addr(object.at()).unwrap();
+        let page = Page::new(Window::Ages, FRA);
+        let locked = golden_era_choice(m, country, &page, "age").unwrap();
+        assert!(locked.command.is_none() && locked.prompt.is_none());
+        object.set(0, &[1]);
+        let open = golden_era_choice(m, country, &page, "age").unwrap();
+        assert!(open.command.is_some());
+        let prompt = open.prompt.unwrap();
+        assert_eq!(prompt.title.as_bytes(), b"G");
+        assert_eq!(prompt.body, open.tooltip);
+        assert_eq!(prompt.body.as_bytes(), b"\xa7Y50\xa7!\n");
+        let ability = ability_prompt(m, &text("X").unwrap(), b"\xa7G+1\xa7!\n").unwrap();
+        assert_eq!(ability.title.as_bytes(), b"A");
+        assert_eq!(ability.body.as_bytes(), b"\xa7G+1\xa7!\n");
     }
 
     #[test]
@@ -668,19 +645,20 @@ mod tests {
         page.age_icons.push((text("icon_age").unwrap(), pair.clone()));
         row.tips.push((Field::ReformToggle, pair.clone()));
         row.choice = page.choice("id", true, pair, command.clone()).unwrap();
+        row.choice.prompt = Some(crate::domain::ConfirmPrompt { title: text("A").unwrap(), body: text("B\n").unwrap() });
         let field_bytes = size_of::<(Field, Tip)>() * (page.tips.capacity() + row.tips.capacity());
         let icon_bytes = size_of::<(GameText, Tip)>() * page.age_icons.capacity();
         page.rows.push(row);
         page.actions.push((Action::GoldenEra, page.choice("", false, text("locked").unwrap(), String::new()).unwrap()));
         let allocated = size_of::<Page>() + size_of::<Row>() * page.rows.capacity() + size_of::<(Action, Choice)>() * page.actions.capacity();
-        let strings = 8 + 2 + 3 + 3 + 2 + command.len() + 6 + 8 + 4 * 9;
+        let strings = 8 + 2 + 3 + 3 + 2 + command.len() + 6 + 8 + 4 * 9 + 3;
         assert_eq!(Snapshot::Window(Box::new(page)).variable_bytes(), allocated + field_bytes + icon_bytes + strings);
     }
 
     #[test]
     fn province_alone_cannot_authorize_a_replacement_bribe() {
         let mut page = Page::new(Window::Parliament, FRA);
-        let order = parliament::written_bribe(FRA, 183);
+        let order = crate::domain::mechanics::parliament::written_bribe(FRA, 183);
         assert_eq!(order, r#"bribe={ country="FRA" province=183 }"#);
         let mut row = Row::new(Group::Seats, 183, GameText::empty());
         row.choice = page.choice("tax/gold", true, GameText::empty(), order.clone()).unwrap();

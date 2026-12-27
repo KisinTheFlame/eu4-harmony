@@ -176,6 +176,25 @@ fn idea_main(name: &GameText, description: &[u8], modifiers: &GameText, taken_gr
     text(main)
 }
 
+fn idea_title(m: &Memory, name: &GameText) -> GResult<GameText> {
+    localized(m, c"CV_UNLOCK_IDEA_DIALOG_TITLE", [(c"NAME", Text(name.as_bytes()))])
+}
+
+// Both the ideas page and the religious reforms window open the same dialog.
+// Its special branch takes the description key from the country's religion.
+pub(in crate::domain) fn religious_idea_prompt(m: &Memory, country: Country, name: &GameText) -> GResult<ConfirmPrompt> {
+    let title = idea_title(m, name)?;
+    let key = if RELIGIOUS_REFORMS.target().call(m, [])? as u8 != 0 {
+        let religion = country.state_religion(m)?.ok_or_else(|| "missing state religion".to_string())?;
+        game_string::key(m, religion.addr() + REFORM_KEY)?
+    } else {
+        String::new()
+    };
+    let key = CString::new(key).map_err(|_| "invalid religious idea key".to_string())?;
+    let body = localized(m, &key, [(c"NAME", Text(name.as_bytes()))])?;
+    Ok(ConfirmPrompt { title, body })
+}
+
 struct Capture<'a> {
     m: &'a Memory,
     ctx: &'a World,
@@ -291,40 +310,30 @@ impl Capture<'_> {
 
     fn buy_prompt(&self, idea: usize, special: bool, name: &GameText, kind: PowerKind, spend: &mut power::Spending, price: i32) -> GResult<ConfirmPrompt> {
         let m = self.m;
-        let title = format_text(m, c"CV_UNLOCK_IDEA_DIALOG_TITLE", &[(c"NAME", name.as_bytes())])?;
-        let body = if special {
-            let key = if RELIGIOUS_REFORMS.target().call(m, [])? as u8 != 0 {
-                let religion = self.country.state_religion(m)?.ok_or_else(|| "missing state religion".to_string())?;
-                game_string::key(m, religion.addr() + REFORM_KEY)?
-            } else {
-                String::new()
-            };
-            let key = CString::new(key).map_err(|_| "invalid religious idea key".to_string())?;
-            format_text(m, &key, &[(c"NAME", name.as_bytes())])?
-        } else {
-            let base = format_text(
-                m,
-                c"CV_UNLOCK_IDEA_DIALOG_DESC",
-                &[(c"NAME", name.as_bytes()), (c"POWER_COST", price.to_string().as_bytes()), (c"TYPE", research::power_name(m, kind)?.as_bytes())],
-            )?;
-            let mut body = game_string::with_string(m, base.as_bytes(), |out| {
-                power::COST.call(m, [std::ptr::from_mut(spend) as usize, self.actor.0 as usize, out, 0])?;
-                game_string::read(m, out)
-            })?;
-            if crate::commands::movement::SETTING.call(m, [m.at(research::INNOVATION_ACTIVE)])? as u8 != 0
-                && m.call(m.vslot(idea, FREE_IDEA)?, &[idea])? as u8 == 0
-            {
-                let history = m.ptr(self.ctx.world.addr() + FIRST_PICKS)?;
-                if history != 0 && IDEA_KNOWN.target().call(m, [history, m.u32(idea + IDEA_NUMBER)? as usize])? as u8 == 0 {
-                    let rate = crate::modifiers::value(m, crate::modifiers::values(m, self.country.addr())?, research::INNOVATION_GAIN as i32)?;
-                    let gain = i64::from(m.i32(m.at(research::FIRST_IDEA))?) * i64::from(rate.wrapping_add(1000)) / 1000;
-                    newline(&mut body);
-                    body.extend_from_slice(localized(m, c"IDEA_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
-                }
+        if special {
+            return religious_idea_prompt(m, self.country, name);
+        }
+        let title = idea_title(m, name)?;
+        let base = format_text(
+            m,
+            c"CV_UNLOCK_IDEA_DIALOG_DESC",
+            &[(c"NAME", name.as_bytes()), (c"POWER_COST", price.to_string().as_bytes()), (c"TYPE", research::power_name(m, kind)?.as_bytes())],
+        )?;
+        let mut body = game_string::with_string(m, base.as_bytes(), |out| {
+            power::COST.call(m, [std::ptr::from_mut(spend) as usize, self.actor.0 as usize, out, 0])?;
+            game_string::read(m, out)
+        })?;
+        if crate::commands::movement::SETTING.call(m, [m.at(research::INNOVATION_ACTIVE)])? as u8 != 0 && m.call(m.vslot(idea, FREE_IDEA)?, &[idea])? as u8 == 0
+        {
+            let history = m.ptr(self.ctx.world.addr() + FIRST_PICKS)?;
+            if history != 0 && IDEA_KNOWN.target().call(m, [history, m.u32(idea + IDEA_NUMBER)? as usize])? as u8 == 0 {
+                let rate = crate::modifiers::value(m, crate::modifiers::values(m, self.country.addr())?, research::INNOVATION_GAIN as i32)?;
+                let gain = i64::from(m.i32(m.at(research::FIRST_IDEA))?) * i64::from(rate.wrapping_add(1000)) / 1000;
+                newline(&mut body);
+                body.extend_from_slice(localized(m, c"IDEA_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
             }
-            text(body)?
-        };
-        Ok(ConfirmPrompt { title, body })
+        }
+        Ok(ConfirmPrompt { title, body: text(body)? })
     }
 
     fn abandon(&self, g: &ideas::Group, name: &GameText, count: usize, kind: PowerKind) -> GResult<(Tip, ConfirmPrompt)> {
@@ -656,6 +665,40 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, picker: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn religious_reform_dialog_uses_the_current_faith_key_and_reform_name() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn lookup(out: *mut u8, key: *const std::ffi::c_char, args: usize, count: usize) {
+            let result: &[u8] = if count == 1 && unsafe { CStr::from_ptr(*(args as *const *const std::ffi::c_char)) } == c"NAME" {
+                match unsafe { CStr::from_ptr(key) }.to_bytes() {
+                    b"CV_UNLOCK_IDEA_DIALOG_TITLE" => b"T",
+                    b"faith_prompt" => unsafe { game_string::text((args + game_string::VALUE_TEXT) as *const u8) },
+                    _ => b"",
+                }
+            } else {
+                b""
+            };
+            unsafe { game_string::set_inline(out, result) };
+        }
+        extern "C" fn unused(_: usize) {}
+        extern "C" fn enabled() -> u8 {
+            1
+        }
+        let image = Image::new();
+        image
+            .function(RELIGIOUS_REFORMS.target().rva(), enabled as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), lookup as *const ())
+            .function(game_string::VALUE_NEW.rva(), unused as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(game_string::DESTROY_AT.rva(), unused as *const ());
+        let faith = Object::new(REFORM_KEY + game_string::OBJECT).string(REFORM_KEY, "faith_prompt");
+        let object = Object::new(Country::STATE_RELIGION + 8).points_to(Country::STATE_RELIGION, faith);
+        let name = text(b"\xa7Yabc\xa7!").unwrap();
+        let prompt = religious_idea_prompt(image.memory(), Country::from_addr(object.at()).unwrap(), &name).unwrap();
+        assert_eq!(prompt.title.as_bytes(), b"T");
+        assert_eq!(prompt.body, name);
+    }
 
     #[test]
     fn national_ideas_count_down_to_the_next_unlock() {

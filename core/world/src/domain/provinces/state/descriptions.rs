@@ -20,8 +20,8 @@ static REFORM_PRICE: CheckedCall<3> = CheckedCall::direct(0x134c71d, "e8 2e 04 0
 const PROSPERITY_GAIN: usize = 0x233f7b8;
 const PROSPERITY_LOSS: usize = 0x233f79c;
 const PROSPERITY_EFFECT: usize = 0x250;
-const EDICT_EFFECT: usize = 0x120;
-const TRADE_COMPANY: usize = 0x8a8;
+pub(in crate::domain::provinces) const EDICT_EFFECT: usize = 0x120;
+pub(in crate::domain::provinces) const TRADE_COMPANY: usize = 0x8a8;
 const YEARS: usize = 0x233e34c;
 const REDUCTION: usize = 0x233dafc;
 
@@ -56,7 +56,7 @@ fn loc(m: &Memory, key: &CStr) -> GResult<Vec<u8>> {
 fn with(m: &Memory, key: &CStr, values: &[(&CStr, &[u8])]) -> GResult<Vec<u8>> {
     Ok(game_string::localized_with(m, key.as_ptr() as usize, values)?)
 }
-fn area_name(page: &Page) -> &[u8] {
+pub(super) fn area_name(page: &Page) -> &[u8] {
     page.values.iter().find(|(f, _)| *f == Area).map_or(&[], |(_, v)| v.as_bytes())
 }
 fn amount(m: &Memory, n: i32) -> GResult<Vec<u8>> {
@@ -99,7 +99,7 @@ pub(in crate::domain::provinces) fn tips(m: &Memory, ctx: &Ctx, p: Province, pag
     page.explain_pair(StateCost, loc(m, c"GOVERNING_CAPACITY")?, lines)?;
     let button = if page.actor != page.owner {
         with(m, c"TOGGLE_EDICTS_NOT_OURS", &[(c"PROV", details::province_name(page))])?
-    } else if page.query.detail == Detail::Edicts {
+    } else if page.query.detail.has_edicts() {
         loc(m, c"TOGGLE_EDICTS_OFF")?
     } else {
         loc(m, c"TOGGLE_EDICTS_ON")?

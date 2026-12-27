@@ -16,10 +16,13 @@ static INVITE_NAME: CheckedCall<3> = CheckedCall::direct(0xef1a02, "e8 09 37 1a 
 static FEDERATION_LABEL: CheckedCall<2> = CheckedCall::direct(0xef1866, "e8 a5 f7 83 ff", "federation name");
 mod forms;
 pub use forms::{Adjustment, Controls, Form, Input, Parameters, Selection};
+pub(crate) use forms::{PORT_ZONE, SIGHT, SIGHT_END};
 mod claims;
 mod countries;
+mod intervention;
 use crate::domain::ProvinceId;
 pub use countries::{Candidate, Picker};
+pub use intervention::{Intervention, Participant};
 const PROVINCE_CLAIM: u32 = 0x2af1;
 const STATE_CLAIM: u32 = 0x36b6;
 const GIFT: u32 = 0x2948;
@@ -29,6 +32,9 @@ const INSULT_DB: usize = 0x242bce8;
 const INSULT_LIST: usize = 0x48;
 const INSULT_COUNT: usize = 0x54;
 const INSULT_ID: usize = 0x10;
+use crate::commands::movement::HUNT_SETTING as SCORNFUL;
+const ENEMIES: usize = 0x2218;
+const ENEMIES_END: usize = 0x2220;
 static ELIGIBLE: CheckedCall<3> = CheckedCall::direct(0x85a3db, "e8 b0 eb ff ff", "insult conditions");
 static WORDS: CheckedCall<4> = CheckedCall::direct(0xee9b0a, "e8 f1 f8 96 ff", "insult wording");
 const REBELS: u32 = 0x2dde;
@@ -40,17 +46,25 @@ const DETAILS: usize = 0x40;
 const SECOND_DETAIL: usize = 0x44;
 pub(in crate::domain) const TITLE: usize = 0x58;
 const DESCRIPTION: usize = 0x70;
+const VALID: usize = 0x80;
 const LAND: usize = 0x53;
 const CALL_WAR: usize = 0x4c;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = claims::points();
     points.extend(countries::points());
+    points.extend(intervention::points());
     points.extend(forms::points());
     points.extend([
         INVITE_NAME.point(),FEDERATION_LABEL.point(),
         Point::keep(0xef17f7,"48 8b 76 48","recipient federation").uses(&[FEDERATION_LINK]),
         ELIGIBLE.point(),WORDS.point(),
+        Point::keep(0xee94b0,"80 3d e1 6a 45 01 00","scornful insult setting").uses(&[SCORNFUL]),
+        Point::keep(0xee9ded,"4c 8b b2 18 22 00 00 48 8b 82 20 22 00 00","enemies of the insult recipient").uses(&[ENEMIES, ENEMIES_END]),
+        Point::method(0x1c7f6b0, VALID, 0x538700, "validate the displayed scornful insult"),
+        Point::keep(0xee9928, "e8 d3 ed 64 ff", "check the scornful insult before enabling agreement").uses(&[0x538700]),
+        Point::keep(0xf177b3, "ff 90 80 00 00 00", "validate intervention for the chosen opponent").uses(&[VALID]),
+        Point::keep(0xeed3f4, "ff 90 80 00 00 00", "validate enforced peace for the chosen opponent").uses(&[VALID]),
         Point::keep(0x8598ea,"48 8b 05 f7 23 bd 01","insult definitions").uses(&[INSULT_DB]),
         Point::keep(0x85a3b9,"4c 8b 71 48 48 63 41 54","insult list").uses(&[INSULT_LIST,INSULT_COUNT]),
         Point::keep(0xee9a16,"8b 40 10 89 47 40","selected insult identity").uses(&[INSULT_ID,DETAILS]),
@@ -113,7 +127,7 @@ pub enum Detail {
     Claim(Option<ProvinceId>),
     Country(Picker, Option<u64>),
     Cardinal(bool),
-    Insult(Option<u32>),
+    Insult(Option<InsultPick>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,6 +225,8 @@ pub struct Faction {
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
+    pub intervention: Option<Box<Intervention>>,
+    pub scornful: Option<Box<Scornful>>,
     pub parameters: Option<Box<Parameters>>,
     pub max_gift: i32,
     pub wording: GameText,
@@ -220,23 +236,40 @@ pub struct Verdict {
     pub factions: Box<[Faction]>,
     pub steps: Option<Steps>,
     pub land_choice: bool,
+    pub sender_name: GameText,
+    pub recipient_name: GameText,
     pub title: GameText,
     pub description: GameText,
     pub allowed: bool,
     pub score: Option<GameText>,
     pub reasons: GameText,
+    pub bar_frame: i32,
+    pub show_threshold: bool,
     pub refusal: GameText,
 }
 
 impl Verdict {
     pub(super) fn variable_bytes(&self) -> usize {
         self.parameters.as_ref().map_or(0, |p| p.bytes())
+            + self.intervention.as_ref().map_or(0, |w| w.bytes())
+            + self.scornful.as_ref().map_or(0, |s| {
+                size_of::<Scornful>()
+                    + len(&s.description)
+                    + len(&s.toggle_tip)
+                    + len(&s.random_tip)
+                    + len(&s.back_tip)
+                    + len(&s.back_empty_tip)
+                    + size_of_val(s.enemies.as_ref())
+                    + s.enemies.iter().map(|e| len(&e.name)).sum::<usize>()
+            })
             + size_of_val(self.candidates.as_ref())
             + self.candidates.iter().map(|c| len(&c.name) + len(&c.reason)).sum::<usize>()
             + size_of_val(self.claims.as_ref())
             + self.claims.iter().map(|c| len(&c.name)).sum::<usize>()
             + size_of_val(self.factions.as_ref())
             + self.factions.iter().map(|f| len(&f.name)).sum::<usize>()
+            + len(&self.sender_name)
+            + len(&self.recipient_name)
             + len(&self.wording)
             + len(&self.title)
             + len(&self.description)
@@ -256,7 +289,75 @@ fn pick(seed: u32, count: usize) -> Option<usize> {
     (value as usize).checked_rem(count)
 }
 
-fn insult(m: &Memory, key: &Action, seed: u32) -> GResult<Option<(i32, GameText)>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InsultPick {
+    first: u32,
+    seed: u32,
+}
+
+impl InsultPick {
+    pub fn new(today: u32) -> Self {
+        Self { first: today, seed: today }
+    }
+
+    // The date stays fixed while the window is open. Skip repeated draws
+    // in either direction, bounding the search even for a mod with one insult.
+    pub fn change(self, forward: bool, count: usize) -> Self {
+        if count < 2 {
+            return self;
+        }
+        let mut seed = self.seed;
+        for _ in 0..4096 {
+            let Some(next) = (if forward { seed.checked_add(1) } else { seed.checked_sub(1) }).filter(|&n| n >= self.first) else { break };
+            seed = next;
+            if pick(seed, count) != pick(self.seed, count) {
+                return Self { seed, ..self };
+            }
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScornfulEnemy {
+    pub tag: Tag,
+    pub name: GameText,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scornful {
+    pub count: usize,
+    pub description: GameText,
+    pub toggle_tip: GameText,
+    pub random_tip: GameText,
+    pub back_tip: GameText,
+    pub back_empty_tip: GameText,
+    pub enemies: Box<[ScornfulEnemy]>,
+}
+
+fn enemy_tags(m: &Memory, recipient: Country, sender: Tag) -> GResult<Vec<Tag>> {
+    let start = m.ptr(recipient.addr() + ENEMIES)?;
+    let count = eu4_harmony_core_native::containers::span(start, m.ptr(recipient.addr() + ENEMIES_END)?, 8, 4096)?;
+    let mut seen = std::collections::BTreeSet::from([sender.index()]);
+    let mut enemies = Vec::new();
+    for i in 0..count {
+        let tag = Tag(m.u64(start + i * 8)?);
+        if tag.normal() && seen.insert(tag.index()) {
+            enemies.push(tag);
+        }
+    }
+    Ok(enemies)
+}
+
+fn enemies(m: &Memory, world: &World, recipient: Country, sender: Tag) -> GResult<Box<[ScornfulEnemy]>> {
+    enemy_tags(m, recipient, sender)?
+        .into_iter()
+        .map(|tag| Ok(ScornfulEnemy { tag, name: country_name(m, world, tag)? }))
+        .collect::<GResult<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+}
+
+fn insult(m: &Memory, key: &Action, seed: u32, scorn: &mut Scornful) -> GResult<Option<(i32, GameText)>> {
     let db = m.ptr(m.at(INSULT_DB))?;
     if db == 0 {
         return Ok(None);
@@ -273,10 +374,11 @@ fn insult(m: &Memory, key: &Action, seed: u32) -> GResult<Option<(i32, GameText)
             list.push(entry)
         }
     }
+    scorn.count = list.len();
     let Some(i) = pick(seed, list.len()) else { return Ok(None) };
     let at = list[i];
     let words = game_string::written(m, |out| WORDS.target().call(m, [at, out, key.from as usize, key.to as usize]))?.1;
-    Ok(Some((m.i32(at + INSULT_ID)?, text(words)?)))
+    Ok(Some((m.i32(at + INSULT_ID)?, text([b"\xa7Y".as_slice(), &words, b"\xa7!"].concat())?)))
 }
 
 fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&GameText>) -> GResult<(Verdict, Option<String>)> {
@@ -289,6 +391,10 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
     let ctx = Ctx { world: ctx.world, date: ctx.date, player: actor, country: crate::country(m, ctx, actor)?, countries: ctx.countries };
     let target = Tag(key.to);
     let recipient = crate::country(m, &ctx, target)?;
+    if !post {
+        result.sender_name = country_name(m, world, actor)?;
+        result.recipient_name = country_name(m, world, target)?;
+    }
     struct LocalSurrender<'a>(&'a Memory, usize);
     impl Drop for LocalSurrender<'_> {
         fn drop(&mut self) {
@@ -367,27 +473,36 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
             }
         }
         Detail::Country(picker, pick) if Picker::for_token(key.token) == Some(picker) => {
-            result.candidates = countries::choices(m, world, recipient, key, picker)?;
-            let Some(country) = pick.filter(|id| result.candidates.iter().any(|row| row.tag.0 == *id && row.enabled)) else {
-                if !post {
-                    result.title = text(game_string::written(m, |out| m.call(a.vslot(m, TITLE)?, &[a.addr(), out]))?.1)?;
+            result.candidates = countries::choices(m, world, recipient, key, picker, a)?;
+            if let Some(country) = pick.filter(|id| result.candidates.iter().any(|row| row.tag.0 == *id && (row.enabled || picker == Picker::Intervene))) {
+                m.write(a.addr() + DETAILS, &country.to_le_bytes())?;
+                if picker == Picker::Intervene && !post {
+                    result.intervention = Some(Box::new(intervention::capture(m, world, target, Tag(country))?));
                 }
-                return Ok((result, None));
-            };
-            m.write(a.addr() + DETAILS, &country.to_le_bytes())?;
+            } else {
+                if post {
+                    return Ok((result, None));
+                }
+                // When no war is selected (+0x288 is "---"), 0xf186b0 finds no active
+                // war record in the recipient's relation table and returns empty tooltip
+                // strings at 0xf19760 before reaching the AgreeButton branch, leaving
+                // 0x14155f4 to append only the keyboard shortcut.
+                valid = false;
+            }
         }
         Detail::Plain if Picker::for_token(key.token).is_none() && !matches!(key.token, PROVINCE_CLAIM | STATE_CLAIM) => {}
         Detail::Claim(pick) if matches!(key.token, PROVINCE_CLAIM | STATE_CLAIM) => {
             result.claims = claims::choices(m, &ctx, recipient, key)?;
-            let Some(province) = pick.filter(|id| result.claims.iter().any(|row| row.province == *id)) else {
-                if !post {
-                    result.title = text(game_string::written(m, |out| m.call(a.vslot(m, TITLE)?, &[a.addr(), out]))?.1)?;
+            if let Some(province) = pick.filter(|id| result.claims.iter().any(|row| row.province == *id)) {
+                let map = crate::province_array(m, ctx.world)?;
+                let Some(p) = map.get(province.get() as usize) else { return Ok((result, None)) };
+                m.write(a.addr() + DETAILS, &p.addr().to_le_bytes())?;
+            } else {
+                if post {
+                    return Ok((result, None));
                 }
-                return Ok((result, None));
-            };
-            let map = crate::province_array(m, ctx.world)?;
-            let Some(p) = map.get(province.get() as usize) else { return Ok((result, None)) };
-            m.write(a.addr() + DETAILS, &p.addr().to_le_bytes())?;
+                valid = false;
+            }
         }
         Detail::Gift(amount) if key.token == GIFT => {
             result.max_gift = ctx.country.treasury(m)?.max(0) / 25000 * 25000;
@@ -396,13 +511,30 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
         }
         Detail::Cardinal(pay) if key.token == CARDINAL => m.write(a.addr() + DETAILS, &[u8::from(pay)])?,
         Detail::Insult(seed) if key.token == INSULT => {
+            if crate::commands::movement::SETTING.call(m, [m.at(SCORNFUL)])? as u8 != 0 {
+                let mut scorn = Box::<Scornful>::default();
+                if !post {
+                    scorn.toggle_tip = text(game_string::localized(m, c"SCORNFUL_INSULT".as_ptr() as usize)?)?;
+                    scorn.random_tip = text(game_string::localized(m, c"RANDOM_SCORNFUL_INSULT".as_ptr() as usize)?)?;
+                    scorn.back_tip = text(game_string::localized(m, c"PREVIOUS_SCORNFUL_INSULT".as_ptr() as usize)?)?;
+                    scorn.back_empty_tip = text(game_string::localized(m, c"PREVIOUS_SCORNFUL_INSULT_NO_INSULTS".as_ptr() as usize)?)?;
+                }
+                result.scornful = Some(scorn);
+            }
             if let Some(seed) = seed {
-                if let Some((id, words)) = insult(m, key, seed)? {
+                let Some(scorn) = result.scornful.as_mut() else { return Ok((result, None)) };
+                if let Some((id, words)) = insult(m, key, seed.seed, scorn)? {
                     if post && key.confirmed_insult != Some(id) {
                         return Ok((result, None));
                     }
                     result.insult_id = Some(id);
                     result.wording = words;
+                    if !post {
+                        let name = country_name(m, world, target)?;
+                        scorn.description =
+                            text(game_string::localized_with(m, c"SCORNFUL_ENEMIES_DESC".as_ptr() as usize, &[(c"COUNTRY", name.as_bytes())])?)?;
+                        scorn.enemies = enemies(m, world, recipient, actor)?;
+                    }
                 } else {
                     valid = false
                 }
@@ -451,34 +583,43 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
             _ => label(DESCRIPTION)?,
         };
     }
-    if !valid {
-        return Ok((result, None));
-    }
-    for method_offset in [DiplomaticAction::OFFERED, DiplomaticAction::ALLOWED] {
-        let check = a.vslot(m, method_offset)?;
-        if m.call(check, &[a.addr(), 0, 0])? as u8 == 0 {
-            result.refusal = text(game_string::written(m, |s| m.call(check, &[a.addr(), s, 0]))?.1)?;
+    if valid {
+        let needs_choice_check = matches!(key.detail, Detail::Country(Picker::Intervene | Picker::Enforce, _) | Detail::Insult(Some(_)));
+        let mut allowed = true;
+        for method_offset in needs_choice_check.then_some(VALID).into_iter().chain([DiplomaticAction::OFFERED, DiplomaticAction::ALLOWED]) {
+            let check = a.vslot(m, method_offset)?;
+            if m.call(check, &[a.addr(), 0, 0])? as u8 == 0 {
+                result.refusal = text(game_string::written(m, |s| m.call(check, &[a.addr(), s, 0]))?.1)?;
+                allowed = false;
+                break;
+            }
+        }
+        result.allowed = allowed;
+        if post {
+            if allowed {
+                a.set_made(m, ctx.date)?;
+                return Ok((result, Some(offers::written(m, a, None)?)));
+            }
             return Ok((result, None));
         }
+    } else if post {
+        return Ok((result, None));
     }
-    result.allowed = true;
-    if post {
-        a.set_made(m, ctx.date)?;
-        return Ok((result, Some(offers::written(m, a, None)?)));
-    }
-    if a.needs_answer(m)? && (result.parameters.is_some() || !acts::NO_ACCEPTANCE.contains(&key.token)) {
+    if !post && a.needs_answer(m)? && (result.parameters.is_some() || Picker::for_token(key.token).is_some() || !acts::NO_ACCEPTANCE.contains(&key.token)) {
         if key.is_call() {
             m.write(a.addr() + CALL_TO_ARMS_ASKING, &[1])?;
         }
-        let (score, reasons) = peace::factors(m, a)?;
-        result.score = Some(forms::number(m, score)?);
-        result.reasons = reasons;
+        let acceptance = peace::factors(m, a)?;
+        result.score = Some(acceptance.label);
+        result.reasons = acceptance.reasons;
+        result.bar_frame = acceptance.bar_frame;
+        result.show_threshold = acceptance.show_threshold;
     }
     Ok((result, None))
 }
 
 pub(super) fn evaluate(m: &Memory, ctx: &World, key: &Action) -> GResult<Snapshot> {
-    resolve(m, ctx, key, false, None).map(|(verdict, _)| Snapshot::Action(verdict))
+    resolve(m, ctx, key, false, None).map(|(verdict, _)| Snapshot::Action(Box::new(verdict)))
 }
 pub(super) fn send<'m>(m: &'m Memory, ctx: &World, key: &Action, name: Option<&GameText>) -> Option<NativeCommand<'m>> {
     NativeCommand::from_written(m, &resolve(m, ctx, key, true, name).ok()?.1?).ok()
@@ -517,11 +658,54 @@ mod tests {
         assert_eq!(pick(1, 100), Some(((18467usize << 15) | 41) % 100));
     }
     #[test]
+    fn scornful_draws_skip_repeats_and_stop_at_the_opening_date() {
+        let first = InsultPick::new(42);
+        assert_eq!(first.change(false, 4), first);
+        assert_eq!(first.change(true, 0), first);
+        assert_eq!(first.change(true, 1), first);
+        for count in 2..=20 {
+            let next = first.change(true, count);
+            assert_ne!(pick(next.seed, count), pick(first.seed, count));
+            let back = next.change(false, count);
+            assert_eq!(pick(back.seed, count), pick(first.seed, count));
+            assert_eq!(back.change(false, count), back);
+            assert_eq!(back.change(true, count), next);
+        }
+    }
+
+    #[test]
+    fn scornful_enemies_preserve_order_and_exclude_the_sender_by_index() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let image = Image::new();
+        let tag = |idx: u64| Tag((1 << 56) | (idx << 32) | 0x414141);
+        let sender = tag(2);
+        let other = tag(3);
+        let last = tag(1);
+        let object = Object::new(ENEMIES + 24).vector(ENEMIES, &[other.0, sender.0 ^ 1, Tag::NONE.0, other.0, last.0]);
+        let tags = enemy_tags(image.memory(), Country::from_addr(object.at()).unwrap(), sender).unwrap();
+        assert_eq!(tags, vec![other, last]);
+        let entries = Box::new([
+            ScornfulEnemy { tag: other, name: GameText::from_bytes("Ottomans").unwrap() },
+            ScornfulEnemy { tag: last, name: GameText::from_bytes("Austria").unwrap() },
+        ]);
+        let scornful = Scornful {
+            count: 5,
+            description: GameText::from_bytes("ABC").unwrap(),
+            toggle_tip: GameText::from_bytes("T").unwrap(),
+            random_tip: GameText::from_bytes("RR").unwrap(),
+            back_tip: GameText::from_bytes("BBB").unwrap(),
+            back_empty_tip: GameText::from_bytes("EEEE").unwrap(),
+            enemies: entries,
+        };
+        let v = Verdict { scornful: Some(Box::new(scornful)), ..Verdict::default() };
+        assert_eq!(v.variable_bytes(), size_of::<Scornful>() + size_of::<ScornfulEnemy>() * 2 + 3 + 1 + 2 + 3 + 4 + 8 + 7);
+    }
+    #[test]
     fn verdict_counts_each_faction_and_its_name() {
         let name = GameText::from_bytes("Nobles").unwrap();
         let row = Faction { id: 5, name: name.clone(), progress: 0, cost: 500 };
         let verdict = Verdict { title: name, factions: Box::new([row]), ..Verdict::default() };
-        assert_eq!(Snapshot::Action(verdict).variable_bytes(), size_of::<Faction>() + 12);
+        assert_eq!(Snapshot::Action(Box::new(verdict)).variable_bytes(), size_of::<Verdict>() + size_of::<Faction>() + 12);
     }
     #[test]
     fn exchange_checks_the_displayed_step_and_the_new_balance() {

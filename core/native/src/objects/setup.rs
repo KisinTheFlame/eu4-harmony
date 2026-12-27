@@ -12,12 +12,16 @@ native_object! {
         addr interface @ 0x28,
         /// Owning main menu (`MainMenu*`).
         main_menu: Option<MainMenu> @ 0x30,
+        /// Selected history start date in hours (`i32`).
+        selected_date: i32 @ 0x2d8,
         /// PhysFS path of the selected save (`std::string`).
         sub save_path: NativeString @ 0x338,
         /// Nonzero when the selected save lives in Steam Cloud.
         mut cloud_save: bool @ 0x358,
         /// Save list selection index (`i32`, `-1` for none).
         mut save_index: i32 @ 0x35c,
+        /// Currently active bookmark entry (`CBookmark*` at `interface + 0x380`).
+        selected_bookmark: usize @ 0x3a8,
         /// Country tag played by the selected save (`Tag`).
         mut save_player: Tag @ 0xc48,
         /// Nonzero once a game start has been triggered (cleared only by the constructor).
@@ -51,6 +55,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10ef7e3usize, "49 89 9c 24 48 0c 00 00 49 8b cc e8 4d 17 04 00", "continue box save player").uses(&[GameSetup::SAVE_PLAYER]),
         // Its start.
         Point::keep(0x11202a5usize, "c6 81 b0 2c 00 00 01", "single player setup started").uses(&[GameSetup::STARTED]),
+        Point::keep(0x1121a21usize, "39 91 d8 02 00 00", "single player setup selected date").uses(&[GameSetup::SELECTED_DATE]),
+        Point::keep(0x1108c54usize, "4d 89 bc 24 a8 03 00 00", "single player setup selected bookmark").uses(&[GameSetup::SELECTED_BOOKMARK]),
         // Entering the setup: whether `-start_tag` left a country, and its text.
         Point::keep(0x110e7b4usize, "83 3d fd 51 ec 00 00", "start tag set").uses(&[GameSetup::START_TAG + game_string::SIZE]),
         Point::keep(0x110e7e6usize, "48 8d 3d bb 51 ec 00 4c 8b c7 48 83 3d c8 51 ec 00 10 4c 0f 43 05 a8 51 ec 00", "start tag text")

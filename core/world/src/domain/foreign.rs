@@ -1,10 +1,11 @@
 //! The three country pages share a viewer but have independent demand lifetimes.
 //! Only owned values cross the publication boundary.
 pub mod acts;
-mod commerce;
+pub(in crate::domain) mod commerce;
 mod countries;
+pub(in crate::domain) use countries::{PERCENTAGE, SHORT_NAME};
 mod dependencies;
-pub(in crate::domain) use dependencies::CONQUEST_OF_PARADISE;
+pub(in crate::domain) use dependencies::{CONQUEST_OF_PARADISE, EL_DORADO};
 pub mod diplomacy;
 pub mod merchants;
 mod relations;
@@ -39,7 +40,7 @@ pub enum Query {
     Diplomacy { target: Target, tab: Tab, rivals: Option<Target> },
     Trade,
     Subjects { selected: Option<Target> },
-    SubjectProvinces { subject: Target, interaction: u32 },
+    SubjectOptions { subject: Target, interaction: u32 },
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
@@ -54,11 +55,12 @@ pub enum Snapshot {
     Trade(Box<commerce::Trade>),
     Subjects(Box<dependencies::Subjects>),
 }
-pub use commerce::{Node, Trade};
+pub use commerce::{Node, Trade, TradeDestination};
 pub(in crate::domain) use countries::tech_tip;
 pub(in crate::domain) use countries::UNLAWFUL;
 pub use countries::{Diplomacy, Opinion, OpinionValue, Outgoing};
-pub use dependencies::{Colony, Government, Interaction, Metric, Ongoing, Subject, Subjects};
+pub use dependencies::{Colony, Company, Government, Interaction, Metric, Ongoing, Subject, Subjects};
+pub use dependencies::{InteractionAction, SubjectOption};
 // The common tab strip asks these questions even while opening a single
 // country page. Keep both answers in the same publication as that page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,10 +94,12 @@ pub struct Command {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Order {
+    PromoteInvestments { province: super::ProvinceId, active: bool },
     Rival { previous: Tag },
     Feedback { index: usize, checked: bool },
     Written(GameText),
     Interaction(GameText),
+    SubjectChoice(Box<dependencies::picker::Selection>),
     Release { colony: bool, play_as: bool },
 }
 impl Command {
@@ -116,8 +120,9 @@ impl Command {
     }
     fn bytes(&self) -> usize {
         match &self.order {
-            Order::Rival { .. } | Order::Release { .. } | Order::Feedback { .. } => 0,
+            Order::Rival { .. } | Order::Release { .. } | Order::Feedback { .. } | Order::PromoteInvestments { .. } => 0,
             Order::Written(s) | Order::Interaction(s) => len(s),
+            Order::SubjectChoice(s) => size_of_val(s.as_ref()) + s.bytes(),
         }
     }
     fn new(actor: Tag, subject: Option<Tag>, written: String) -> GResult<Self> {
@@ -182,7 +187,7 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
         Query::Empty => Ok(Snapshot::Empty),
         Query::Diplomacy { target, tab, rivals } => countries::read(m, &ctx, target.tag(), tab, rivals.map(Target::tag)).map(Box::new).map(Snapshot::Diplomacy),
         Query::Trade => commerce::read(m, &ctx).map(Box::new).map(Snapshot::Trade),
-        Query::SubjectProvinces { subject, interaction } => {
+        Query::SubjectOptions { subject, interaction } => {
             dependencies::read(m, &ctx, Some(subject.tag()), Some(interaction)).map(Box::new).map(Snapshot::Subjects)
         }
         Query::Subjects { selected } => dependencies::read(m, &ctx, selected.map(Target::tag), None).map(Box::new).map(Snapshot::Subjects),
@@ -196,12 +201,18 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, session: GameSession, actor
     let source = country(m, ctx, command.actor).ok()?;
     if let Some(tag) = command.subject {
         let target = country(m, ctx, tag).ok()?;
-        if matches!(command.order, Order::Interaction(_) | Order::Release { colony: true, .. }) && target.overlord(m).ok()? != command.actor {
+        if matches!(command.order, Order::Interaction(_) | Order::SubjectChoice(_) | Order::Release { colony: true, .. })
+            && target.overlord(m).ok()? != command.actor
+        {
             return None;
         }
     }
     let view = Ctx { world: ctx.world, date: ctx.date, countries: ctx.countries, player: command.actor, country: source };
     match &command.order {
+        Order::PromoteInvestments { province, active } => {
+            let written = dependencies::promotion_command(m, &view, *province, *active).ok()??;
+            NativeCommand::from_written(m, &written).ok()
+        }
         Order::Feedback { index, checked } => {
             let written = countries::feedback_command(m, &view, command.subject?, *index, *checked).ok()??;
             NativeCommand::from_written(m, &written).ok()
@@ -221,6 +232,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, session: GameSession, actor
             }
             NativeCommand::from_written(m, &subjects::release_command(m, &view, tag).ok()?).ok()
         }
+        Order::SubjectChoice(selection) => dependencies::picker::build(m, &view, command.subject?, selection).ok()?,
         Order::Interaction(s) | Order::Written(s) => NativeCommand::from_written(m, std::str::from_utf8(s.as_bytes()).ok()?).ok(),
     }
 }
@@ -249,7 +261,7 @@ mod tests {
             Query::Empty,
             Query::Trade,
             Query::Subjects { selected: Some(Target::new(ENG)) },
-            Query::SubjectProvinces { subject: Target::new(ENG), interaction: 21 },
+            Query::SubjectOptions { subject: Target::new(ENG), interaction: 21 },
             Query::Diplomacy { target: Target::new(FRA), tab: Tab::Feedback, rivals: Some(Target::new(Tag::NONE)) },
         ] {
             assert_eq!(q.variable_bytes(), 0);
@@ -263,14 +275,13 @@ mod tests {
         let subject = Subjects {
             selected: Some(ENG),
             interactions: Box::new([Interaction {
-                provinces: None,
+                action: InteractionAction::Direct(choice.command.clone()),
                 token: 21,
                 name: text("action").unwrap(),
                 sprite: GameText::empty(),
                 can: true,
                 ongoing_capable: true,
                 tip: choice.tooltip.clone().into(),
-                command: choice.command.clone(),
             }]),
             tribute: Box::new([choice]),
             ..Default::default()
@@ -282,10 +293,41 @@ mod tests {
     }
 
     #[test]
+    fn dialog_counts_the_choice_preview_and_both_colonial_type_keys() {
+        use dependencies::picker::Selection;
+        let choice = SubjectOption {
+            name: text("row").unwrap(),
+            description: text("preview").unwrap(),
+            tooltip: text("main").unwrap(),
+            delayed_tooltip: text("delay").unwrap(),
+            enabled: true,
+            command: Some(Command {
+                actor: FRA,
+                subject: Some(ENG),
+                order: Order::SubjectChoice(Box::new(Selection::Change { from: text("old").unwrap(), to: text("new").unwrap() })),
+            }),
+        };
+        let data = Subjects {
+            interactions: Box::new([Interaction {
+                action: InteractionAction::Dialog(Box::new([choice])),
+                token: 0x3bb4,
+                name: GameText::empty(),
+                sprite: GameText::empty(),
+                can: true,
+                ongoing_capable: false,
+                tip: Default::default(),
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(data.bytes(), size_of::<Interaction>() + size_of::<SubjectOption>() + size_of::<Selection>() + 3 + 7 + 4 + 5 + 3 + 3);
+    }
+
+    #[test]
     fn trade_counts_empty_labels_and_the_promote_order() {
         let empty = GameText::empty;
         let trade = Trade {
             tips: Default::default(),
+            shields: Default::default(),
             promote_delayed: text("base").unwrap(),
             inland: empty(),
             efficiency: empty(),

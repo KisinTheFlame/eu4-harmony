@@ -35,10 +35,7 @@ impl Pass<'_> {
             self.button_visible(row, existing, !new)?;
             self.button_visible(row, create, new)?;
             if let Action::AddClientState(tag) = choice {
-                self.shield(row, existing, tag)?;
-                if let Some(b) = self.w.button(row, existing)? {
-                    self.w.detach_diplomacy(self.idler, b.0)?;
-                }
+                self.selection_shield(row, existing, tag)?;
             }
             self.choice(row, if new { create } else { existing }, choice, false)?;
         }
@@ -74,7 +71,7 @@ impl Pass<'_> {
             self.w.enabled(button, row.enabled)?;
             self.recruit_tip(button.0, &row.banner);
             if row.enabled {
-                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Flagship));
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Flagship(self.page.province)));
             }
         }
         Ok(())

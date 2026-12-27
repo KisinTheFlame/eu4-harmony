@@ -23,7 +23,7 @@
 //! the game's.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::campaign::globals;
+use eu4_harmony_core_native::objects::campaign::globals::{self, SEEDED};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -36,9 +36,6 @@ const COUNTRY_TASK: usize = 0xb0fa0;
 const AI_TAG: usize = 0x20;
 /// The world's generator, inside the world.
 const WORLD_GENERATOR: usize = 0xb90;
-/// Set by `-seed`: agents draw from their own generators, and the stage runs
-/// on the main thread.
-const SEEDED: usize = 0x23581c0;
 
 type Step = unsafe extern "C" fn(usize) -> u32;
 static ORIGINAL_STEP: Function<Step> = Function::new();

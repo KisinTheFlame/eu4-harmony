@@ -7,13 +7,33 @@ use crate::{
 };
 use eu4_harmony_core_native::{
     layout::NativeObject,
-    objects::{campaign::functions::COUNTRY_NAME, diplomacy::classes, AcceptanceFactor, DiplomaticAction, StructVec},
+    objects::{
+        campaign::functions::{COUNTRY_NAME, PAPACY_CURIA},
+        country::Curia,
+        diplomacy::classes,
+        AcceptanceFactor, DiplomaticAction, Religion, StructVec,
+    },
 };
-use std::{collections::BTreeMap, ffi::CString};
+use std::{
+    collections::BTreeMap,
+    ffi::{CStr, CString},
+};
 
 const GROUP: usize = 0xa0;
+const HRE_EMPEROR: usize = 0x15e0;
+static GREAT_POWERS_ACTIVE: CheckedCall<0> = CheckedCall::direct(0x11cc850, "e8 8b cd f5 fe", "Great power mechanic active");
+static GREAT_POWER_ELIGIBLE: CheckedCall<1> = CheckedCall::direct(0x11cc85d, "e8 ee 27 60 ff", "Country eligible for great power status");
 pub(super) fn points() -> Vec<Point> {
-    vec![Point::keep(0xf0c3f7, "49 8b cc ff 90 a0 00 00 00", "Read the diplomatic action category").uses(&[GROUP])]
+    vec![
+        Point::keep(0xf0c3f7, "49 8b cc ff 90 a0 00 00 00", "Read the diplomatic action category").uses(&[GROUP]),
+        Point::keep(0x11cc7a4, "48 8b 80 e0 15 00 00", "Holy Roman Emperor tag on diplomatic builder").uses(&[HRE_EMPEROR]),
+        Point::keep(0x11cc7e1, "48 8b 86 30 0f 00 00 4c 8b b8 78 05 00 00", "Country state religion papacy").uses(&[Country::STATE_RELIGION, Religion::PAPACY]),
+        Point::keep(0x11cc809, "48 8b 50 24", "Curia controller tag").uses(&[Curia::CONTROLLER]),
+        Point::keep(0x11cc81e, "80 78 20 00", "Curia active flag").uses(&[Curia::ACTIVE]),
+        GREAT_POWERS_ACTIVE.point(),
+        GREAT_POWER_ELIGIBLE.point(),
+        Point::keep(0x11cc866, "0f b6 86 8f 28 00 00", "Country great power flag").uses(&[Country::SHIELD_GLOW]),
+    ]
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActionId {
@@ -47,12 +67,20 @@ pub struct Candidate {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionMenu {
+    pub can_papal: bool,
+    pub can_hre: bool,
+    pub can_great_power: bool,
+    pub header_tips: [GameText; 8],
     pub offers: Box<[Offer]>,
     pub candidates: Box<[Candidate]>,
+    pub rules: Box<[ImproveRule]>,
 }
 impl ActionMenu {
     pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.offers)
+        self.header_tips.iter().map(GameText::byte_len).sum::<usize>()
+            + size_of_val(&*self.offers)
+            + size_of_val(&*self.rules)
+            + self.rules.iter().map(ImproveRule::bytes).sum::<usize>()
             + self.offers.iter().map(|o| o.name.byte_len() + o.group.byte_len() + o.category.byte_len()).sum::<usize>()
             + size_of_val(&*self.candidates)
             + self.candidates.iter().map(|c| c.name.byte_len() + c.help.byte_len() + c.order.as_ref().map_or(0, Command::bytes)).sum::<usize>()
@@ -154,8 +182,48 @@ pub(super) fn known(m: &Memory, c: Country, actor: Tag) -> GResult<bool> {
     let Some(p) = c.capital(m)? else { return Ok(false) };
     Ok(p.id(m)? > 0 && p.owner(m)? == c.tag(m)? && crate::domain::discovered(m, p, actor)?)
 }
+fn header_status(m: &Memory, w: &World, country: Country, actor: Tag) -> GResult<(bool, bool, bool, [GameText; 8])> {
+    let can_hre = Tag(m.u64(w.world.addr() + HRE_EMPEROR)?).index() == actor.index();
+    let can_papal = match country.state_religion(m)? {
+        Some(religion) => {
+            let papacy = religion.papacy(m)?;
+            if papacy == 0 {
+                false
+            } else if let Some(curia) = Curia::from_addr(PAPACY_CURIA.call(m, [papacy])?) {
+                curia.controller(m)?.index() == actor.index() && curia.active(m)? != 0
+            } else {
+                false
+            }
+        }
+        None => false,
+    };
+    let can_great_power = GREAT_POWERS_ACTIVE.target().call(m, [])? as u8 != 0
+        && GREAT_POWER_ELIGIBLE.target().call(m, [actor.0 as usize])? as u8 != 0
+        && m.u8(country.addr() + Country::SHIELD_GLOW)? != 0;
+    let tip = |title: &CStr, reason: Option<&CStr>| -> GResult<GameText> {
+        let mut out = game_string::localized(m, title.as_ptr() as usize)?;
+        if let Some(why) = reason {
+            let reason_bytes = game_string::localized(m, why.as_ptr() as usize)?;
+            out.push(b'\n');
+            out.extend(improve::format_failure(m, &reason_bytes)?);
+        }
+        text(out)
+    };
+    let tips = [
+        tip(c"MACRO_IMPROVE_RELATIONS", None)?,
+        tip(c"DIPLOMACYACTION_CATEGORY_alliance", None)?,
+        tip(c"DIPLOMACYACTION_CATEGORY_influence", None)?,
+        tip(c"DIPLOMACYACTION_CATEGORY_dynasty", None)?,
+        tip(c"DIPLOMACYACTION_CATEGORY_economy", None)?,
+        tip(c"DIPLOMACYACTION_CATEGORY_papacy", (!can_papal).then_some(c"YOU_ARE_NOT_PAPAL_CONTROLLER"))?,
+        tip(c"DIPLOMACYACTION_CATEGORY_emperor", (!can_hre).then_some(c"YOU_NOT_HR_EMPEROR"))?,
+        tip(c"DIPLOMACYACTION_CATEGORY_great_powers", (!can_great_power).then_some(c"YOU_NOT_GREAT_POWER"))?,
+    ];
+    Ok((can_papal, can_hre, can_great_power, tips))
+}
 pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<ActionMenu> {
     let ctx = view(m, w, actor)?;
+    let (can_papal, can_hre, can_great_power, header_tips) = header_status(m, w, ctx.country, actor)?;
     let mut offers = BTreeMap::new();
     let mut candidates = Vec::new();
     let mut bytes = 0;
@@ -196,7 +264,16 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Ac
             candidates.push(Candidate { target, name, open: !immediate(id), help: text(help)?, score, order });
         }
     }
-    Ok(ActionMenu { offers: offers.into_values().collect(), candidates: candidates.into_boxed_slice() })
+    let rules = if q == Query::Tab(Tab::Diplomacy) { improve::capture(m, ctx.country, actor)? } else { Box::default() };
+    Ok(ActionMenu {
+        can_papal,
+        can_hre,
+        can_great_power,
+        header_tips,
+        offers: offers.into_values().collect(),
+        candidates: candidates.into_boxed_slice(),
+        rules,
+    })
 }
 pub(super) fn build<'m>(m: &'m Memory, w: &World, actor: Tag, target: Tag, id: ActionId, name: &GameText) -> GResult<Option<NativeCommand<'m>>> {
     if !immediate(id) || actor == target || !known(m, crate::country(m, w, target)?, actor)? {

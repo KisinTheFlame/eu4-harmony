@@ -3,7 +3,7 @@
 use super::{
     active_idler, args, classes,
     controls::{self, Screen},
-    element_name, encode_game_text, functions, settled, GResult, NativeUiTree, MAX_SUBWINDOWS, MAX_WINDOWS,
+    element_name, encode_game_text, functions, scanner, settled, GResult, NativeUiTree, MAX_SUBWINDOWS, MAX_WINDOWS,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -43,6 +43,7 @@ struct Trie {
     class: usize,
 }
 
+const TOGGLES: Trie = Trie { head: GuiWindow::TOGGLE_NAMES, index: GuiWindow::TOGGLE_INDEX, class: classes::TOGGLE };
 const EDITS: Trie = Trie { head: 0x9a0, index: 0x7d8, class: classes::EDIT_BOX };
 const LISTS: Trie = Trie { head: 0x9d0, index: 0x858, class: classes::LIST_BOX };
 const GRIDS: Trie = Trie { head: 0x9e8, index: 0x898, class: classes::GRID_BOX };
@@ -150,14 +151,12 @@ fn containers_of(m: &Memory, win: GuiWindow) -> Result<Vec<Container>> {
     Ok(out)
 }
 
-fn controls_of(m: &Memory, screen: Option<Screen>, win: GuiWindow) -> Result<Vec<NativeElementSnapshot>> {
+fn control_addresses(m: &Memory, win: GuiWindow) -> Result<Vec<usize>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut add = |addr| -> Result<()> {
         if addr != 0 && seen.insert(addr) {
-            if let Some(control) = controls::snapshot(m, screen, addr)? {
-                out.push(control);
-            }
+            out.push(addr);
         }
         Ok(())
     };
@@ -167,6 +166,7 @@ fn controls_of(m: &Memory, screen: Option<Screen>, win: GuiWindow) -> Result<Vec
         }
     }
     EDITS.visit(m, win, |_, addr| add(addr))?;
+    TOGGLES.visit(m, win, |_, addr| add(addr))?;
     if win.is_class(m, classes::DERIVED_WINDOW)? {
         let head = m.ptr(win.addr() + GuiWindow::DERIVED_BUTTONS)?;
         if head != 0 {
@@ -186,6 +186,10 @@ fn controls_of(m: &Memory, screen: Option<Screen>, win: GuiWindow) -> Result<Vec
         add(bg.addr())?;
     }
     Ok(out)
+}
+
+fn controls_of(m: &Memory, screen: Option<Screen>, win: GuiWindow) -> Result<Vec<NativeElementSnapshot>> {
+    control_addresses(m, win)?.into_iter().filter_map(|addr| controls::snapshot(m, screen, addr).transpose()).collect()
 }
 
 struct Window {
@@ -283,6 +287,7 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
     let scene = manager.map(|mgr| mgr.scene(m)).transpose()?.flatten();
     let scene_root = scene.map(GuiScene::root_addr);
     let scene_ranks = scene_root_ranks(m, scene)?;
+    let mut audit = scanner::Audit::new(m, idler)?;
     let mut idler_roots = BTreeSet::new();
     let mut live = Vec::new();
     let mut seen = BTreeSet::new();
@@ -298,6 +303,9 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
         for obj in pointers(m, mgr.addr() + GuiManager::REGISTERED_WIDGETS, MAX_REGISTERED)? {
             if obj != 0 {
                 let class = m.ptr(obj)?;
+                if class == m.at(classes::SCROLLBAR) {
+                    audit.scrollbar(m, obj)?;
+                }
                 if class == m.at(classes::WINDOW_GUI) || class == m.at(classes::DERIVED_WINDOW_GUI) {
                     if let Some(addr) = obj.checked_sub(GuiWindow::GUI) {
                         register(addr)?;
@@ -317,12 +325,47 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
         }
     }
 
+    audit.include(&idler_roots);
     let mut pending = BTreeMap::new();
     let mut children = BTreeSet::new();
     for &win in &live {
         let data = Window::read(m, win)?;
         children.extend(data.children().map(|w| w.addr()));
         pending.insert(win.addr(), data);
+    }
+    // Audit before applying the remote client's filter. A hidden container
+    // can retain open rows, so only descend through visible owners.
+    let mut stack = audit.roots();
+    let mut scanned = BTreeSet::new();
+    while let Some(addr) = stack.pop() {
+        if !scanned.insert(addr) {
+            continue;
+        }
+        if scanned.len() > MAX_REGISTERED {
+            return Err("too many managed GUI windows".to_string().into());
+        }
+        let Some(win) = live_window(m, addr)? else { continue };
+        if !win.open(m)? || win.slide_state(m)? == GuiWindow::SLIDE_CLOSING {
+            continue;
+        }
+        let data = match pending.entry(addr) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(Window::read(m, win)?),
+        };
+        if scanner::system_menu(&data.name) {
+            continue;
+        }
+        stack.extend(data.subwindows.iter().map(|(_, w)| w.addr()));
+        stack.extend(data.containers.iter().filter(|c| c.snapshot.visible).flat_map(|c| c.rows.iter().map(|row| row.addr())));
+        let addresses = control_addresses(m, win)?;
+        for &at in &addresses {
+            if m.ptr(at)? == m.at(classes::SCROLLBAR) {
+                audit.scrollbar(m, at)?
+            }
+        }
+        for at in addresses {
+            audit.check(m, idler, &data.name, at)?;
+        }
     }
     let mut roots = Vec::new();
     let mut nested = Vec::new();
@@ -354,5 +397,5 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             walk.visit(win, data.name.clone(), "root", 0)?;
         }
     }
-    Ok(NativeUiTree { settled: settled(m, idler), client_size, windows: walk.windows })
+    Ok(NativeUiTree { unbound_controls: audit.violations, settled: settled(m, idler), client_size, windows: walk.windows })
 }

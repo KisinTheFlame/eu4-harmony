@@ -1,27 +1,11 @@
 use super::*;
-use crate::drawing::publication::{InputPayload, OrderedCommand, OrderedInput};
-use eu4_harmony_core_native::{containers, game_heap, objects::gui::grid};
+use eu4_harmony_core_native::{containers, objects::gui::grid};
 use eu4_harmony_core_world::domain::{
     builders::{Area, Choice},
     governance,
 };
-use panels::widgets::FrameTarget;
+use panels::{tooltips::TipSet, widgets::FrameTarget};
 
-pub(super) fn core_all(button: DisplayedObjectId, actor: Tag, orders: &[Command]) -> Result<ApplyOutcome> {
-    let Some(root) = panels::ordered_root().filter(|r| r.viewer.acting_country() == Some(actor)) else { return Ok(ApplyOutcome::Handled) };
-    let Some(binding) = panels::actions::published(button).map(|b| b.lifetime()) else { return Ok(ApplyOutcome::Handled) };
-    let Some(stamp) = panels::world_executor().capture_press(binding) else { return Ok(ApplyOutcome::Handled) };
-    let inputs = orders
-        .iter()
-        .map(|cmd| {
-            let command = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Builders(cmd.clone()) };
-            OrderedInput::new(panels::next_input_serial(), stamp.session, stamp.incarnation, stamp.viewer_serial, InputPayload::Command { binding, command })
-                .with_press(stamp)
-        })
-        .collect();
-    panels::GuiInputs::batch(root, inputs).map_err(|e| format!("area cores {e:?}"))?;
-    Ok(ApplyOutcome::Rebuild)
-}
 const STATES: usize = 0x50;
 const ADMIN: usize = 0xc0;
 const EDICTS: usize = 0xc8;
@@ -44,7 +28,7 @@ fn tabs(p: &mut Pass, h: &mut Host) -> Result<()> {
     if at == 0 {
         return Ok(());
     }
-    let mut entries = containers::pointers(w.m, at + grid::ENTRIES, 16)?;
+    let entries = containers::pointers(w.m, at + grid::ENTRIES, 16)?;
     let tools = w.m.ptr(h.owner + 8)?;
     if tools == 0 {
         return Ok(());
@@ -55,52 +39,40 @@ fn tabs(p: &mut Pass, h: &mut Host) -> Result<()> {
     }
     // Edicts and investments are installed independently. Match the
     // buttons in the live window even when just one expansion is active.
-    let tabs =
-        [(w.m.ptr(states + ADMIN)?, Query::Tab(Tab::States)), (w.m.ptr(states + EDICTS)?, Query::Edicts), (w.m.ptr(states + INVESTMENTS)?, Query::Investments)];
-    let count = tabs.iter().filter(|(at, _)| *at != 0).count();
-    if entries.len() == count {
-        let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
-        game_string::with_string(w.m, b"tab_entry", |name| {
-            w.check()?;
-            let entry = game_heap::new(w.m, grid::SIZE)?;
-            if entry == 0 {
-                return Err("cannot allocate estates tab".into());
-            }
-            if let Err(e) = grid::CREATE.call(w.m, [entry, manager.addr(), name]) {
-                game_heap::delete(w.m, entry, grid::SIZE)?;
-                return Err(e);
-            }
-            let result = w.check().and_then(|()| grid::ADD.call(w.m, [at, entry, 1]));
-            if !matches!(result,Ok(n) if n as u8!=0) {
-                grid::DELETE.call(w.m, [entry, 1])?;
-                result?;
-            } else {
-                entries.push(entry);
-            }
-            Ok(())
-        })?;
-    }
+    let tabs = [
+        (w.m.ptr(states + ADMIN)?, Query::Tab(Tab::States), c"STATES_TAB_TOOLTIP"),
+        (w.m.ptr(states + EDICTS)?, Query::Edicts, c"EDICTS_TAB_TOOLTIP"),
+        (w.m.ptr(states + INVESTMENTS)?, Query::Investments, c"TRADE_COMPANY_TAB_TOOLTIP"),
+    ];
     for entry in entries {
         let root = w.m.ptr(entry + grid::ROOT)?;
         let Some(button) = w.button(root, c"button")? else { continue };
-        let q = tabs.iter().find(|(at, _)| *at == button.0).map_or(Query::Estates, |(_, q)| *q);
+        let Some(&(_, q, tip_key)) = tabs.iter().find(|(at, ..)| *at == button.0) else { continue };
         if let Some(b) = p.local(root, c"button", Local::Select(q))? {
-            if q == Query::Estates {
-                let title = game_string::localized(w.m, c"ESTATES".as_ptr() as usize)?;
-                diplomacy::caption(w, b, &title)?;
-                if let Ok(title) = GameText::from_bytes(&title) {
-                    p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(title, GameText::empty()));
+            let active = match q {
+                Query::Tab(Tab::States) => h.query == Some(Query::Tab(Tab::States)),
+                Query::Edicts => matches!(h.query, Some(Query::Edicts | Query::PickEdict(_))),
+                Query::Investments => matches!(h.query, Some(Query::Investments | Query::Invest(_))),
+                _ => false,
+            };
+            w.button_frame(b, 1 + i32::from(active))?;
+            if w.m.base != 0 && w.m.u8(w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0 {
+                let localized = game_string::localized(w.m, tip_key.as_ptr() as usize)?;
+                if let Ok(main) = GameText::from_vec(localized) {
+                    p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(main, GameText::empty()));
                 }
             }
         }
     }
     Ok(())
 }
-fn bind(p: &mut Pass, b: Button, cmd: Option<Command>, tip: GameText) -> Result<()> {
+fn bind(p: &mut Pass, b: Button, cmd: Option<Command>, tip: &GameText, delayed: &GameText) -> Result<()> {
     let key = DisplayedObjectId::from_addr(b.0);
     p.w.enabled(b, cmd.is_some())?;
-    if !tip.is_empty() {
-        p.tips.insert(key, HoverContent::new(tip, GameText::empty()));
+    if tip.is_empty() {
+        p.tips.tip(b.0, delayed);
+    } else {
+        p.tips.pair(b.0, tip, delayed);
     }
     if let Some(c) = cmd {
         p.wanted.insert(key, Intent::Order(p.actor, c));
@@ -111,7 +83,7 @@ fn choice(p: &mut Pass, root: usize, name: &CStr, c: Option<&Choice>) -> Result<
     if let Some(b) = p.w.button(root, name)? {
         p.w.visible(b.0, c.is_some())?;
         if let Some(c) = c {
-            bind(p, b, c.order.clone(), c.tooltip.clone())?;
+            bind(p, b, c.order.clone(), &c.tooltip, &c.delayed)?;
         }
     }
     Ok(())
@@ -149,16 +121,13 @@ fn estates(p: &mut Pass, h: &mut Host, list: usize, data: Option<&Snapshot>) -> 
         }
         if let Some(b) = p.w.button(root, c"build_button")? {
             p.w.button_frame(b, 1 + i32::from(granted))?;
-            bind(p, b, Command::estate(p.actor, a), a.tooltip.clone())?;
+            bind(p, b, Command::estate(p.actor, a), &a.tooltip, &GameText::empty())?;
         }
     }
     Ok(())
 }
 fn clear(p: &Pass, h: &mut Host, list: usize) -> Result<()> {
-    if let Some(rows) = h.lists.get_mut(&list) {
-        rows.retire(p.w.m)?
-    }
-    Ok(())
+    h.retire_list(p.w.m, list)
 }
 pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, data: Option<&Snapshot>) -> Result<bool> {
     let root = h.root.addr();
@@ -169,7 +138,7 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, dat
     }
     tabs(p, h)?;
     if h.query == Some(Query::Estates) {
-        p.w.visible(list + GuiListBox::ELEMENT, true)?;
+        super::set_list_visible(p.w, list, true)?;
         estates(p, h, list, data)?;
         return Ok(true);
     }
@@ -181,7 +150,7 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, dat
     if window == 0 {
         return Ok(true);
     }
-    let list = p.w.listbox(window, b"listbox")?;
+    let list = super::find_list(p.w, window, b"listbox")?;
     let Some(Snapshot::Areas(rows)) = data else {
         clear(p, h, list)?;
         return Ok(true);
@@ -195,17 +164,26 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, dat
         }
         return Ok(true);
     }
-    for (name, col) in [
-        (c"name_button", 0),
-        (c"status_button", 1),
-        (c"provinces_button", 2),
-        (c"development_button_top", 3),
-        (c"income_button", 4),
-        (c"prosperity_button", 5),
-        (c"edict_button", 6),
-        (c"time_button", 7),
+    let can_localize = p.w.m.base != 0 && p.w.m.u8(p.w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0;
+    for (name, col, what) in [
+        (c"name_button", 0, c"NAME"),
+        (c"status_button", 1, c"STATUS"),
+        (c"provinces_button", 2, c"PROVINCES"),
+        (c"development_button_top", 3, c"DEVELOPMENT_TEXT"),
+        (c"income_button", 4, c"INCOME"),
+        (c"prosperity_button", 5, c"PROSPERITY"),
+        (c"edict_button", 6, c"EDICT"),
+        (c"time_button", 7, c"TIME"),
     ] {
-        p.local(window, name, Local::Sort(col))?;
+        if let Some(b) = p.local(window, name, Local::Sort(col))? {
+            if can_localize {
+                let label = game_string::localized(p.w.m, what.as_ptr() as usize)?;
+                let tip = game_string::localized_with(p.w.m, c"SORT_BY".as_ptr() as usize, &[(c"WHAT", &label)])?;
+                if let Ok(main) = GameText::from_vec(tip) {
+                    p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(main, GameText::empty()));
+                }
+            }
+        }
     }
     let mut rows = rows.iter().collect::<Vec<_>>();
     if let Some(column) = h.sort.column {
@@ -225,20 +203,29 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, dat
         for (name, show) in [(c"is_state_status", state), (c"is_territory_status", !state && !r.company), (c"is_trade_company_status", r.company)] {
             if let Some(icon) = p.w.icon(root, name)? {
                 p.w.visible(icon.0, show)?;
+                if show {
+                    p.tips.tip(icon.0, &r.status_tooltip);
+                }
             }
         }
-        p.label(root, c"provinces", r.count.to_string())?;
-        p.label(root, c"development", (r.development / 1000).to_string())?;
-        p.label(root, c"income", construction::amount(r.income))?;
-        p.label(root, c"prosperity", r.prosperity.map(|n| format!("{}%", construction::amount(n))).unwrap_or_default())?;
+        p.label(root, c"provinces", r.provinces_text.as_bytes())?;
+        p.label(root, c"development", r.development_text.as_bytes())?;
+        p.label(root, c"income", r.income_text.as_bytes())?;
+        if let Some(field) = p.w.row_label(root, c"prosperity")? {
+            p.w.row_scripted(root, field.0, r.prosperity_text.is_some())?;
+            if let Some(text) = &r.prosperity_text {
+                p.w.text(field, text.as_bytes())?;
+            }
+        }
         choice(p, root, c"make_state", r.choices.first().filter(|_| !state))?;
         choice(p, root, c"abandon_state", r.choices.first().filter(|_| state))?;
-        choice(p, root, c"concentrate_development", r.choices.get(1))?;
-        choice(p, root, c"centralize_state", r.choices.get(2))?;
+        choice(p, root, c"concentrate_development", r.choices.get(1).filter(|_| r.leviathan))?;
+        choice(p, root, c"centralize_state", r.choices.get(2).filter(|_| r.leviathan))?;
         if let Some(b) = p.w.button(root, c"core_all")? {
             p.w.enabled(b, !r.cores.is_empty())?;
+            p.tips.tip(b.0, &r.core_all_tooltip);
             if !r.cores.is_empty() {
-                p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Cores(p.actor, r.cores.clone()));
+                p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Batch(p.actor, r.cores.clone()));
             }
         }
     }

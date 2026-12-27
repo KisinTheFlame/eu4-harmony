@@ -17,6 +17,10 @@ const TRADE_STEER_LOCK: usize = 0x1764;
 
 /// A country's envoys: a pointer to the pools, one per kind at its offset.
 pub const POOLS: usize = 0x1480;
+/// A country's diplomat automation assignments, shared by the outliner and builder.
+pub(crate) const AUTOMATION: usize = 0x1498;
+/// The active job of an envoy.
+pub(crate) const JOB: usize = 0x10;
 /// A pool's envoys, a vector of pointers.
 pub const ENVOYS: usize = 0x20;
 /// An envoy is away while this byte is set.
@@ -104,23 +108,36 @@ fn pool_count(m: &Memory, country: Country, kind: Kind, publication: bool) -> GR
     let begin = m.ptr(pool + ENVOYS)?;
     let total = pool_size(begin, m.ptr(pool + ENVOYS + 8)?, publication)? as u32;
     let mut count = EnvoyCount { total, free: 0 };
-    if m.u8(pool + POOL_KIND)? == 1 {
-        let owner = Tag(m.u64(pool + POOL_OWNER)?);
-        let manager = CountryManager::current(m)?.ok_or_else(|| "missing country manager".to_string())?;
-        let index = i32::from(owner.index());
-        if index < 0 || index >= manager.count(m)? {
-            return Err("invalid envoy pool owner".to_string().into());
-        }
-        let list = manager.list(m)?.ok_or_else(|| "missing country table".to_string())?;
-        let owner = list.get(m, index as usize)?.ok_or_else(|| "missing envoy pool owner".to_string())?;
-        if m.i32(owner.addr() + TRADE_STEER_LOCK)? > 0 {
-            return Ok(count);
-        }
+    if pool_steer_locked(m, pool)? {
+        return Ok(count);
     }
     for i in 0..total as usize {
         count.free += u32::from(free(m, m.ptr(begin + i * 8)?)?);
     }
     Ok(count)
+}
+
+pub(crate) fn merchant_steer_locked(m: &Memory, country: Country) -> GResult<bool> {
+    let pool = m.ptr(m.ptr(country.addr() + POOLS)? + Kind::Merchant as usize)?;
+    if pool == 0 {
+        return Ok(false);
+    }
+    pool_steer_locked(m, pool)
+}
+
+fn pool_steer_locked(m: &Memory, pool: usize) -> GResult<bool> {
+    if m.u8(pool + POOL_KIND)? != 1 {
+        return Ok(false);
+    }
+    let owner = Tag(m.u64(pool + POOL_OWNER)?);
+    let manager = CountryManager::current(m)?.ok_or_else(|| "missing country manager".to_string())?;
+    let index = i32::from(owner.index());
+    if index < 0 || index >= manager.count(m)? {
+        return Err("invalid envoy pool owner".to_string().into());
+    }
+    let list = manager.list(m)?.ok_or_else(|| "missing country table".to_string())?;
+    let owner = list.get(m, index as usize)?.ok_or_else(|| "missing envoy pool owner".to_string())?;
+    Ok(m.i32(owner.addr() + TRADE_STEER_LOCK)? > 0)
 }
 
 /// The reasons in game text that lists the rules that hold as well: the

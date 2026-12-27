@@ -14,6 +14,15 @@ pub use super::world::scope as scope_fields;
 
 /// Globals, by RVA.
 pub mod globals {
+    /// Set by -seed. The local name and flag generators read the same pair.
+    pub const SEEDED: usize = 0x23581c0;
+    pub const SEED: usize = 0x23581c4;
+    /// Palette, emblem and pattern definitions shared by custom country flags.
+    pub const FLAG_PATTERN_CATALOG: usize = 0x233d908;
+    pub const BUILDING_DATABASE: usize = 0x242ba88;
+    pub const WEALTH_OF_NATIONS: usize = 0x233ff50;
+    /// Scripted on actions, shared by effect descriptions and dispatch.
+    pub const ON_ACTION_MANAGER: usize = 0x242bd68;
     pub const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
     /// The world, the campaign's state. It is not null in the main menu
     /// either, so it is no sign of a game (docs/game/day/safe-points.md).
@@ -50,6 +59,8 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    /// Clausewitz array of pointers used by army missions and ancestor selection.
+    pub const POINTER_ARRAY: usize = 0x1c38348;
     pub const PROVINCE: usize = 0x1cd6640;
     pub const PROVINCE_SELECTABLE: usize = 0x1cd65f8;
     pub const PROVINCE_ARRAY: usize = 0x1c3a638;

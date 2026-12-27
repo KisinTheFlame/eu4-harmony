@@ -29,7 +29,7 @@ use eu4_harmony_core_native::{
 const RANK_TITLE: GameFunction<1> = GameFunction::at(0x317a60);
 const RULER_TITLE: GameFunction<2> = GameFunction::at(0x315ab0);
 const FULL_NAME: GameFunction<2> = GameFunction::at(functions::PERSON_FULL_NAME);
-const SHORT_NAME: GameFunction<2> = GameFunction::at(0xa4b230);
+pub(in crate::domain) const SHORT_NAME: GameFunction<2> = GameFunction::at(0xa4b230);
 const OMIT_TITLE: GameFunction<2> = GameFunction::at(0xa4c180);
 const IN_UNION: GameFunction<2> = GameFunction::at(0x3d7b10);
 const HIDE_AI: GameFunction<2> = GameFunction::at(0x75cb10);
@@ -37,7 +37,7 @@ const PERSONALITY: GameFunction<2> = GameFunction::at(0x18fe70);
 const ATTITUDE: GameFunction<2> = GameFunction::at(0xa67200);
 const IDEAS: GameFunction<1> = GameFunction::at(0x332750);
 const CORRUPTION: GameFunction<2> = GameFunction::at(0x325070);
-pub(in crate::domain::foreign) const PERCENTAGE: GameFunction<5> = GameFunction::at(0x14bbe90);
+pub(in crate::domain) const PERCENTAGE: GameFunction<5> = GameFunction::at(0x14bbe90);
 const CAN_SEE_FORCES: GameFunction<2> = GameFunction::at(0x378fc0);
 const EXTRA_MANPOWER: GameFunction<2> = GameFunction::at(0x34dd70);
 const SOLDIERS: GameFunction<3> = GameFunction::at(0x14bf2e0);
@@ -58,7 +58,9 @@ const ARMY: usize = 0x80;
 const FLEET: usize = 0x88;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Header {
+    pub capital: Option<crate::domain::ProvinceId>,
     pub glow: bool,
     pub hre: bool,
     pub rank: i32,
@@ -79,8 +81,8 @@ pub struct Header {
     pub election: Option<GameText>,
     pub cultures: GameText,
     pub improve: GameText,
-    pub slots: Option<GameText>,
-    pub reputation: Option<GameText>,
+    pub slots: GameText,
+    pub reputation: GameText,
     pub towards: Option<Direction>,
     pub from: Option<Direction>,
     pub ideas: GameText,
@@ -104,6 +106,7 @@ pub struct Direction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Forces {
     pub land: GameText,
     pub navy: GameText,
@@ -120,6 +123,8 @@ impl Header {
             &self.ruler_mil,
             &self.cultures,
             &self.improve,
+            &self.slots,
+            &self.reputation,
             &self.ideas,
             &self.policies,
             &self.revanchism,
@@ -138,7 +143,7 @@ impl Header {
         .into_iter()
         .map(len)
         .sum::<usize>()
-            + [&self.school, &self.heir, &self.heir_info, &self.election, &self.slots, &self.reputation].into_iter().flatten().map(len).sum::<usize>()
+            + [&self.school, &self.heir, &self.heir_info, &self.election].into_iter().flatten().map(len).sum::<usize>()
             + [&self.towards, &self.from].into_iter().flatten().map(|d| len(&d.opinion)).sum::<usize>()
     }
 }
@@ -422,7 +427,18 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag) -> GResult<He
     let show_ai = HIDE_AI.call(m, [ctx.world.addr(), target.0 as usize])? as u8 == 0;
     let personality = PERSONALITY.call(m, [at + Country::STRATEGY, usize::from(show_ai)])?;
     let prestige = c.prestige(m)?;
+    let slots = if own {
+        GameText::empty()
+    } else {
+        let mut dummy_slots = Values::<324>::new(m);
+        supported_relations(m, ctx.country, &mut dummy_slots)?
+    };
+    let viewer_values = if own { values } else { modifiers::values(m, ctx.country.addr())? };
+    let rep = modifiers::value(m, viewer_values, REPUTATION as i32)?;
+    let reputation = text(game_string::written(m, |out| SIGNED_BALANCE.call(m, [out, &raw const rep as usize, 2, 1, 0]))?.1)?;
+    let capital = c.capital(m)?.map(|p| p.id(m)).transpose()?.and_then(|id| u32::try_from(id).ok()).and_then(crate::domain::ProvinceId::new);
     let mut h = Header {
+        capital,
         glow: GLOW_TAG.target().call(m, [target.0 as usize])? as u8 != 0 && m.u8(at + Country::SHIELD_GLOW)? != 0,
         hre: c.capital(m)?.map(|p| p.hidden(m)).transpose()?.unwrap_or_default() & HRE as u8 != 0,
         rank: c.government_rank(m)?,
@@ -443,8 +459,8 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag) -> GResult<He
         election: succession.election,
         cultures: text((SLOTS_MAX.call(m, [at, 0])? as i32).to_string())?,
         improve: text(game_string::written(m, |out| PERCENTAGE.call(m, [out, &raw const improve as usize, 0, 1, 1]))?.1)?,
-        slots: None,
-        reputation: None,
+        slots,
+        reputation,
         towards: None,
         from: None,
         ideas: text((IDEAS.call(m, [at])? as i32).to_string())?,
@@ -460,10 +476,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag) -> GResult<He
         mil: level(Technology::MIL)?,
         forces: forces(m, ctx, c, target)?,
     };
-    if own {
-        let rep = modifiers::value(m, values, REPUTATION as i32)?;
-        h.reputation = Some(text(game_string::written(m, |out| SIGNED_BALANCE.call(m, [out, &raw const rep as usize, 2, 1, 0]))?.1)?);
-    } else {
+    if !own {
         let humans = ctx.world.humans();
         let human = humans.len(m, 32768)? == 0 || humans.get(m, target.index() as usize, 32768)?.is_some_and(|v| v != 0);
         h.towards = Some(direction(m, c, ctx.player, human)?);

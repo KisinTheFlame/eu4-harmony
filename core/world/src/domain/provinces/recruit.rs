@@ -11,8 +11,8 @@ use std::ffi::CStr;
 
 pub(in crate::domain) const GOLDEN: usize = 0x233ff34;
 const FLAG_DAYS: usize = 0x233e11c;
-const FLAG_MEN: usize = 0x233e114;
-const FLAG_DB: usize = 0x242bc28;
+pub(in crate::domain) const FLAG_MEN: usize = 0x233e114;
+pub(in crate::domain) const FLAG_DB: usize = 0x242bc28;
 const FLAG_MODIFIER: usize = 0x5330;
 const MODIFIER_TEXT: usize = 0x50;
 const LIBERTY_LIMIT: usize = 0x233d9e8;
@@ -27,12 +27,12 @@ const NEXT: usize = 0x10;
 static ARMY: CheckedCall<2> = CheckedCall::direct(0xe228d3, "e8 08 cc bf ff", "Land unit types");
 static NAVY: CheckedCall<2> = CheckedCall::direct(0xe1e523, "e8 48 17 c0 ff", "Ship types");
 static PRICE: CheckedCall<7> = CheckedCall::direct(0xe22b40, "e8 eb 57 52 ff", "Unit cost and breakdown");
-static DAYS: CheckedCall<5> = CheckedCall::direct(0xe22d71, "e8 4a 62 52 ff", "Unit build time and breakdown");
+pub(in crate::domain) static DAYS: CheckedCall<5> = CheckedCall::direct(0xe22d71, "e8 4a 62 52 ff", "Unit build time and breakdown");
 static LIMIT: CheckedCall<3> = CheckedCall::direct(0xe233bc, "e8 9f 72 52 ff", "Force limit text");
 static CAN: CheckedCall<10> = CheckedCall::direct(0xe2357d, "e8 ee 2f 52 ff", "Recruitment requirements");
 static SECURE: CheckedCall<2> = CheckedCall::direct(0xe21512, "e8 29 73 27 ff", "Province control for recruitment");
-static FLAG_ALLOWED: CheckedCall<4> = CheckedCall::direct(0xe1deed, "e8 3e 30 92 ff", "Flagship availability");
-static FLAG_HERE: CheckedCall<5> = CheckedCall::direct(0xe200e5, "e8 f6 13 92 ff", "Flagship requirements in this province");
+pub(in crate::domain) static FLAG_ALLOWED: CheckedCall<4> = CheckedCall::direct(0xe1deed, "e8 3e 30 92 ff", "Flagship availability");
+pub(in crate::domain) static FLAG_HERE: CheckedCall<5> = CheckedCall::direct(0xe200e5, "e8 f6 13 92 ff", "Flagship requirements in this province");
 static FLAG_COST: CheckedCall<2> = CheckedCall::direct(0xe1e1a7, "e8 94 59 8e 00", "Flagship price format");
 static COMPANY: CheckedCall<2> = CheckedCall::direct(0xe21af8, "e8 b3 e1 ad ff", "Mercenary company name");
 static DATE: CheckedCall<3> = CheckedCall::direct(0xe21c88, "e8 a3 3b 8c ff", "Construction completion date");
@@ -266,6 +266,28 @@ fn ship_number(n: i32, digits: usize) -> String {
     let fraction = n_abs % 1000 / if digits == 1 { 100 } else { 10 };
     format!("{}{}.{fraction:0digits$}", if n < 0 { "-" } else { "" }, n_abs / 1000)
 }
+pub(in crate::domain) fn flagship_modifiers(m: &Memory) -> GResult<Vec<u8>> {
+    let db = m.ptr(m.at(FLAG_DB))?;
+    if db == 0 {
+        return Err("Missing flagship definitions".to_string().into());
+    }
+    let modifier = db + FLAG_MODIFIER;
+    Ok(game_string::written(m, |out| m.call(m.vslot(modifier, MODIFIER_TEXT)?, &[modifier, out, 0, 0, 0, RouteOptions::NO_TAG as usize, 0]))?.1)
+}
+
+pub(in crate::domain) fn flagship_tip(m: &Memory, reason: &[u8]) -> GResult<Tip> {
+    let description = flagship_modifiers(m)?;
+    let main = text(game_string::localized_with(m, c"BUILD_FLAGSHIP_DETAILS".as_ptr() as usize, &[(c"MODIFIER", &description)])?)?;
+    let mut delayed = game_string::localized(m, c"BUILD_FLAGSHIP_FLAVOR".as_ptr() as usize)?;
+    if !reason.is_empty() {
+        if !delayed.is_empty() && !delayed.ends_with(b"\n") {
+            delayed.extend(game_string::read(m, m.at(domain::internal::missionaries::PROGRESS_SEPARATOR))?);
+        }
+        delayed.extend(reason);
+    }
+    Ok(Tip::new(main, text(delayed)?))
+}
+
 fn sailors(n: i32) -> GResult<GameText> {
     let mut label = n.to_string().into_bytes();
     label.extend(b"\xa3icon_sailors\xa3");
@@ -310,20 +332,7 @@ impl Site<'_> {
         let p = self.p.addr();
         let eligible = FLAG_ALLOWED.target().call(m, [a, 0, 3, 0])? as u8 != 0;
         let (here, reason) = game_string::written(m, |out| FLAG_HERE.target().call(m, [a, p, 0, 3, out]))?;
-        let db = m.ptr(m.at(FLAG_DB))?;
-        if db == 0 {
-            return Err("Missing flagship definitions".to_string().into());
-        }
-        let modifier = db + FLAG_MODIFIER;
-        let description =
-            game_string::written(m, |out| m.call(m.vslot(modifier, MODIFIER_TEXT)?, &[modifier, out, 0, 0, 0, RouteOptions::NO_TAG as usize, 0]))?.1;
-        let main = text(game_string::localized_with(m, c"BUILD_FLAGSHIP_DETAILS".as_ptr() as usize, &[(c"MODIFIER", &description)])?)?;
-        let mut delayed = game_string::localized(m, c"BUILD_FLAGSHIP_FLAVOR".as_ptr() as usize)?;
-        if here as u8 == 0 {
-            delayed.extend(game_string::read(m, m.at(domain::internal::missionaries::PROGRESS_SEPARATOR))?);
-            delayed.extend(reason);
-        }
-        let banner = Tip::new(main, text(delayed)?);
+        let banner = flagship_tip(m, if here as u8 == 0 { &reason } else { &[] })?;
         let mut price = 0i32;
         PRICE.target().call(m, [a, &raw mut price as usize, 0, 3, p, 1, 0])?;
         let mut cost = game_string::written(m, |out| FLAG_COST.target().call(m, [out, &raw const price as usize]))?.1;

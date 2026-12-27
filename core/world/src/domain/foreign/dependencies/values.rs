@@ -6,6 +6,7 @@ use crate::domain::{
 };
 use eu4_harmony_core_native::objects::gui::functions::EMPTY_TOOLTIP;
 pub(in crate::domain::foreign) const FORMAT_FIXED: GameFunction<4> = GameFunction::at(0x1703850);
+use super::super::countries::OPINION_LINES;
 const FORMAT_OPINION: GameFunction<3> = GameFunction::at(0x14be7e0);
 const FORMAT_LIBERTY: GameFunction<2> = GameFunction::at(0xaf32c0);
 const ARMY_STRENGTH: GameFunction<2> = GameFunction::at(0xd721c0);
@@ -27,10 +28,13 @@ const VIEWER: usize = 0xc0;
 const ENTRY: usize = 0x1d438f0;
 const ENTRY_TAG: usize = 0x68;
 const ENTRY_KIND: usize = 0x98;
+const SORT_BY_CITIES: usize = 0x145;
 const FLEET_SCALE: usize = 0x233dd14;
-const EL_DORADO: usize = 0x233ff64;
+pub(in crate::domain) const EL_DORADO: usize = 0x233ff64;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xf631f7, "80 b8 45 01 00 00 00", "Subject type uses cities for bonus sorting").uses(&[SORT_BY_CITIES]),
+        Point::keep(0xf6321e, "8b 80 c8 1f 00 00", "Subject bonus sort value").uses(&[Country::CITIES]),
         Point::keep(FORMAT_FIXED, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "format a fixed amount"),
         Point::keep(FORMAT_OPINION, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48", "subject opinion"),
         Point::keep(FORMAT_LIBERTY, "48 89 5c 24 08 55 48 8d 6c 24 a9 48 81 ec c0 00", "colored liberty desire"),
@@ -99,6 +103,8 @@ pub(super) fn decimal(raw: i32, integer: bool, currency: bool) -> GResult<GameTe
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Info {
+    pub colony_income_raw: i32,
+    pub vassal_income_raw: i32,
     pub colony: Metric,
     pub vassal: Metric,
     pub total: Metric,
@@ -142,6 +148,9 @@ fn efficiency(m: &Memory, values: usize, index: usize, key: &CStr) -> GResult<(i
     label.push(b'%');
     let mut tip = game_string::localized(m, key.as_ptr() as usize)?;
     tip.extend_from_slice(scaled_sources(m, values, index, false)?.as_bytes());
+    if tip.last() == Some(&b'\n') {
+        tip.pop();
+    }
     Ok((raw, Metric { label: text(label)?, tip: text(tip)?.into() }))
 }
 impl Totals {
@@ -180,7 +189,10 @@ impl Totals {
         };
         let (colony_efficiency_raw, colony_efficiency) = efficiency(m, values, 0x84, c"COLON_EFF_EXPL")?;
         let (vassal_efficiency_raw, vassal_efficiency) = efficiency(m, values, 0xa7, c"VASSAL_EFF_EXPL")?;
+        let why = why.strip_suffix(b"\n").unwrap_or(why);
         Ok(Info {
+            colony_income_raw: self.colonies,
+            vassal_income_raw: self.vassals,
             colony: Metric {
                 label: decimal(self.colonies, false, true)?,
                 tip: if colony { text(colonies)? } else { local(m, c"SUBJECT_NO_COLONIES")? }.into(),
@@ -203,11 +215,14 @@ struct Liberty {
     value: i32,
     breakdown: GameText,
 }
-fn liberty(m: &Memory, c: Country) -> GResult<Liberty> {
+fn liberty_for(m: &Memory, c: Country, indent: usize, invert_colors: usize) -> GResult<Liberty> {
     let mut raw = 0i32;
     let values = modifiers::values(m, c.addr())?;
-    let breakdown = written(m, |out| LIBERTY_DESIRE.call(m, [c.addr(), &raw mut raw as usize, values, out, 0, 0]))?;
+    let breakdown = written(m, |out| LIBERTY_DESIRE.call(m, [c.addr(), &raw mut raw as usize, values, out, indent, invert_colors]))?;
     Ok(Liberty { value: clamp_i32(raw, MIN_LIBERTY_DESIRE.read(m)?, MAX_LIBERTY_DESIRE.read(m)?), breakdown })
+}
+fn liberty(m: &Memory, c: Country) -> GResult<Liberty> {
+    liberty_for(m, c, 0, 0)
 }
 pub(super) fn overlord(m: &Memory, ctx: &Ctx, lord: Tag) -> GResult<OverlordInfo> {
     let lord_name = name(m, country(m, ctx, lord)?)?;
@@ -226,11 +241,22 @@ pub(super) fn overlord(m: &Memory, ctx: &Ctx, lord: Tag) -> GResult<OverlordInfo
     } else {
         None
     };
-    let Liberty { value, breakdown } = liberty(m, ctx.country)?;
-    let label = if value < 100_000 { format!("{:.1}%", value as f64 / 1000.) } else { format!("{}%", value / 1000) };
+    let Liberty { value, breakdown } = liberty_for(m, ctx.country, 2, 1)?;
+    let tenths = (value.unsigned_abs() % 1000) / 100;
+    let whole = value / 1000;
+    let label = if value < 100_000 { format!("{}{}.{tenths}%", if value < 0 && whole == 0 { "-" } else { "" }, whole) } else { format!("{whole}%") };
+    let label = yellow(&text(label)?, b"")?;
+    let adj = game_string::read(m, crate::domain::mechanics::POSSESSIVE.call(m, [ctx.country.addr() + Country::TAG])?)?;
+    let header = localized(m, c"LIBERTY_DESIRE", &[(c"COUNTRY", &adj), (c"VAL", label.as_bytes())])?;
+    let mut delayed = header.as_bytes().to_vec();
+    let trimmed = breakdown.as_bytes().strip_suffix(b"\n").unwrap_or_else(|| breakdown.as_bytes());
+    if !trimmed.is_empty() {
+        delayed.push(b'\n');
+        delayed.extend_from_slice(trimmed);
+    }
     Ok(OverlordInfo {
         title: local(m, c"HEADER_OVERLORD")?,
-        liberty: Metric { label: yellow(&text(label)?, b"")?, tip: Tip::new(yellow(&local(m, c"LIBERTY_DESIRE_PLAIN")?, b"\n")?, breakdown) },
+        liberty: Metric { label, tip: Tip::new(yellow(&local(m, c"LIBERTY_DESIRE_PLAIN")?, b"")?, text(delayed)?) },
         tribute,
         interactions,
         ongoing,
@@ -274,7 +300,7 @@ pub(super) fn entry(m: &Memory, ctx: &Ctx, c: Country, tag: Tag, kind: SubjectTy
     let relation = crate::domain::opinion(m, c, ctx.player)?;
     let opinion = Metric {
         label: written(m, |out| FORMAT_OPINION.call(m, [out, relation as i32 as usize, 1]))?,
-        tip: written(m, |out| functions::OPINION.call(m, [c.addr(), ctx.player.0 as usize, out]))?.into(),
+        tip: written(m, |out| OPINION_LINES.target().call(m, [c.addr(), ctx.player.0 as usize, out, 1]))?.into(),
     };
     let Liberty { value, breakdown } = liberty(m, c)?;
     let label = written(m, |out| FORMAT_LIBERTY.call(m, [out, &raw const value as usize]))?;
@@ -313,8 +339,9 @@ pub(super) fn entry(m: &Memory, ctx: &Ctx, c: Country, tag: Tag, kind: SubjectTy
     };
     Ok(Subject {
         tag,
+        customize: picker::customize(m, kind, ctx.player, tag)?,
         name,
-        kind: kind_text(b"", &[])?,
+        kind: kind_text(b"_title", &[])?,
         sprite: text(kind.subject_sprite().read(m)?)?,
         provinces: text(owned.to_string())?,
         owned: owned as usize,
@@ -339,6 +366,7 @@ pub(super) fn entry(m: &Memory, ctx: &Ctx, c: Country, tag: Tag, kind: SubjectTy
         treasure_fleet: if kind.tariffs(m)? { fleet(m, c)? } else { None },
         bonus,
         bonus_active: c.cities(m)? >= kind.benefit_threshold(m)?,
+        bonus_sort: if m.u8(kind.addr() + SORT_BY_CITIES)? != 0 { c.cities(m)? } else { 0 },
         trade_power,
         ongoing: active(m, ctx.player, tag, c)?,
         release: None,

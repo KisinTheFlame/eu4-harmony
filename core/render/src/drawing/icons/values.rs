@@ -83,6 +83,7 @@ pub struct Fort {
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Action {
     Unit(MapUnitId),
+    Flagship(ProvinceId),
     Province(ProvinceId),
     Node(TradeNodeId),
     Order(Tag, Box<DomainCommand>),

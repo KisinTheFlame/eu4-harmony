@@ -58,7 +58,7 @@ pub(super) enum Target {
 
 #[derive(Clone, Debug)]
 pub struct BoundAction {
-    generation: u64,
+    pub(super) generation: u64,
     pub(super) target: Target,
     // A resolved receiver can be reached again through the same local click.
     // Its serial is not part of the published binding's identity.

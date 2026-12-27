@@ -6,7 +6,7 @@ use crate::{
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
-    objects::{campaign::globals, CountryManager, GameSession},
+    objects::{campaign::globals, CountryManager, GameSession, ProvinceGeometry},
     points::{GameFunction, Point},
 };
 pub use eu4_harmony_remote::countries::LegitimacyKind;
@@ -15,6 +15,7 @@ const SAILORS: usize = Country::SAILORS;
 const MAX_SAILORS: usize = 0xdc4;
 const POWER_PROJECTION: usize = 0x227c;
 const HRE: usize = 0x20;
+const HOURS_PER_YEAR: usize = 0x2238;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Rva(pub(crate) usize);
@@ -301,6 +302,7 @@ pub struct PublishedTopbar {
     pub ages_enabled: bool,
     pub age_icon_frame: SpriteFrame,
     pub in_golden_age: bool,
+    pub government_reforms: mechanics::ReformStatus,
     pub score: i32,
     pub score_all_ranks_green: bool,
     pub score_rank_text: GameText,
@@ -446,6 +448,7 @@ impl ProvinceStateFlags {
     pub const UNDER_SIEGE: u8 = 16;
     pub const OCCUPIED: u8 = 32;
     pub const HAS_WINTER: u8 = 64;
+    pub const NON_SELECTABLE: u8 = 128;
     pub const fn contains(self, flags: u8) -> bool {
         self.0 & flags == flags
     }
@@ -483,6 +486,11 @@ impl ProvinceStateFlags {
         }
         if p.winter_severity(m)? > 0 {
             flags |= Self::HAS_WINTER
+        }
+        if let Some(geom) = p.geometry(m)? {
+            if geom.terrain(m)? & ProvinceGeometry::LAND == 0 || geom.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
+                flags |= Self::NON_SELECTABLE
+            }
         }
         Ok(Self(flags))
     }
@@ -574,8 +582,16 @@ mod tests {
             province.set(Province::WINTER_SEVERITY, &severity.to_le_bytes());
             let flags = ProvinceStateFlags::read(image.memory(), p, None, true, true).unwrap();
             assert_eq!(flags.contains(ProvinceStateFlags::HAS_WINTER), severity > 0);
+            assert!(!flags.contains(ProvinceStateFlags::NON_SELECTABLE));
             assert!(flags.contains(ProvinceStateFlags::CAPITAL | ProvinceStateFlags::OCCUPIED));
         }
+        let geom = Object::new(ProvinceGeometry::CLIMATE + 8);
+        province.set(Province::GEOMETRY, &(geom.at() as u64).to_le_bytes());
+        assert!(ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
+        geom.set(ProvinceGeometry::TERRAIN, &[ProvinceGeometry::LAND]);
+        assert!(!ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
+        geom.set(ProvinceGeometry::CLIMATE, &[ProvinceGeometry::IMPASSABLE]);
+        assert!(ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 mod controls;
 mod formation;
 pub(super) mod missions;
+pub(super) mod nodes;
 pub(super) mod recruit;
 pub(super) mod templates;
 use super::*;
@@ -15,6 +16,7 @@ use eu4_harmony_core_native::{
     points::GameFunction,
 };
 pub use missions::Mission;
+pub use nodes::MissionNode;
 
 static DAMAGED: CheckedCall<2> = CheckedCall::direct(0x14670ff, "e8 1c e3 ed fe", "Detach damaged ships");
 static UPGRADE: CheckedCall<3> = CheckedCall::direct(0x1482abc, "e8 2f f6 48 ff", "Fleet upgrade eligibility and price");
@@ -38,8 +40,12 @@ static SCORCH: CheckedCall<3> = CheckedCall::direct(0x94f65a, "e8 e1 53 9f ff", 
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0xd6201d, "c7 41 44 d1 29 00 00", "Regiment and ship transfer order").uses(&[0x29d1]),
+        Point::keep(0xd61900, "b8 d1 29 00 00 c3", "Single regiment or ship transfer order").uses(&[0x29d1]),
+        Point::keep(0xd624a0, "b8 55 2e 00 00 c3", "Batch regiment and ship transfer order").uses(&[0x2e55]),
         Point::keep(0xd624e0, "ba d5 29 00 00", "Transferred subunit list").uses(&[0x29d5]),
+        Point::keep(0xd620ad, "48 8b 46 10", "Transferred regiment or ship identity").uses(&[Regiment::ID]),
+        Point::keep(0x1459bf2, "48 8b 51 20 41 8d 49 01 39 6a 10", "Transfer members of one unit type")
+            .uses(&[Regiment::TYPE, eu4_harmony_core_native::objects::UnitType::KIND]),
         SPLIT.point(),
         UPGRADE.point(),
         DAMAGED.point(),
@@ -68,6 +74,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(controls::points())
     .chain(recruit::points())
     .chain(missions::points())
+    .chain(nodes::points())
     .collect()
 }
 
@@ -81,6 +88,7 @@ pub enum Action {
     Target(Mission, i32),
     Retreat { unit: u64, destination: u32 },
     Transfer(u64),
+    TransferKind { source: MapUnitId, kind: usize, half: bool },
     Template { index: usize, plan: crate::domain::builders::Composition },
     NewUnit,
     Split,
@@ -133,6 +141,8 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     created: Option<std::sync::Arc<std::sync::OnceLock<MapUnitId>>>,
+    /// Complete category in the source unit's own order, including for a half transfer.
+    transfer: Box<[u64]>,
     areas: Box<[i32]>,
     targets: Box<[MapUnitId]>,
     action: Action,
@@ -150,6 +160,19 @@ pub struct Choice {
     pub confirm: Option<Box<ConfirmPrompt>>,
 }
 impl Command {
+    pub fn transfer_order(&self, half: bool) -> Option<Self> {
+        let Action::TransferKind { source, kind, .. } = self.action else { return None };
+        if transfer_members(&self.transfer, half).is_empty() {
+            return None;
+        }
+        Some(Self { action: Action::TransferKind { source, kind, half }, ..self.clone() })
+    }
+
+    fn validated_transfer<'a>(&self, from: MapUnitId, live: &'a [u64]) -> Option<&'a [u64]> {
+        let Action::TransferKind { source, half, .. } = self.action else { return None };
+        let members = transfer_members(live, half);
+        (source == from && live == &*self.transfer && !members.is_empty()).then_some(members)
+    }
     pub fn with_new_unit(mut self, created: std::sync::Arc<std::sync::OnceLock<MapUnitId>>) -> Self {
         self.created = Some(created);
         self
@@ -160,7 +183,7 @@ impl Choice {
         self.help.byte_len()
             + self.delayed.byte_len()
             + self.confirm.as_ref().map_or(0, |p| size_of::<ConfirmPrompt>() + p.bytes())
-            + self.command.as_ref().map_or(0, |c| size_of_val(&*c.areas) + size_of_val(&*c.targets) + c.written.byte_len())
+            + self.command.as_ref().map_or(0, |c| size_of_val(&*c.areas) + size_of_val(&*c.targets) + size_of_val(&*c.transfer) + c.written.byte_len())
     }
 }
 
@@ -198,7 +221,15 @@ impl Menu<'_> {
             tooltips::description(self.m, action, reason)?
         };
         let command = if enabled {
-            Some(Command { created: None, areas: Box::default(), action, targets: self.targets.into(), previous, written: text(written.into_bytes())? })
+            Some(Command {
+                created: None,
+                transfer: Box::default(),
+                areas: Box::default(),
+                action,
+                targets: self.targets.into(),
+                previous,
+                written: text(written.into_bytes())?,
+            })
         } else {
             None
         };
@@ -300,7 +331,6 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
             game_string::written(m, |t| BOARD.target().call(m, [at, t]))?,
             toggle("connect_to_ship_command", "do_connect_to_ship", id.id, !aboard),
         )?;
-        menu.add(DetachSiege, c"UNIT_DETACH_SIEGE", 0, game_string::written(m, |t| SIEGE.call(m, [country, at, t]))?, write("detach_siege", unit()))?;
     } else {
         let fleet = m.call(m.vslot(at, 0x70)?, &[at])?;
         let mut price = 0i32;
@@ -345,6 +375,7 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
             write("detach_blockade", unit()),
         )?;
     }
+    menu.add(DetachSiege, c"UNIT_DETACH_SIEGE", 0, game_string::written(m, |t| SIEGE.call(m, [country, at, t]))?, write("detach_siege", unit()))?;
     controls::choices(m, owner, u, id, &mut entries)?;
     Ok(entries.into_boxed_slice())
 }
@@ -371,6 +402,7 @@ pub(super) fn attachments(m: &Memory, u: Unit, id: MapUnitId, entries: &mut Vec<
         let action = Action::Attach { target: target.id, country: other.owner(m)? };
         let command = Command {
             created: None,
+            transfer: Box::default(),
             areas: Box::default(),
             targets: Box::new([id]),
             action,
@@ -394,35 +426,47 @@ pub(super) fn attachments(m: &Memory, u: Unit, id: MapUnitId, entries: &mut Vec<
     Ok(())
 }
 
-pub(super) fn merge(m: &Memory, c: Country, selection: &[(MapUnitId, Unit)]) -> GResult<Choice> {
+pub(in crate::domain) fn merge_order(ids: &[MapUnitId]) -> String {
+    write("merge_units", ids.iter().fold(Block::new(), |order, id| order.id("unit", id.id)))
+}
+
+/// Both views check the same list in command order. A refusal may have no text.
+pub(in crate::domain) fn merge_refusal(m: &Memory, c: Country, selection: &[(MapUnitId, Unit)]) -> GResult<Option<Vec<u8>>> {
+    if selection.len() < 2 {
+        return Ok(Some(tooltips::red_dash(m, c"NO_REORGANISE_SINGLE_UNIT")?));
+    }
     let mut nodes = vec![[0usize; list::NODE_SIZE / size_of::<usize>()]; selection.len()];
     let mut header = [0usize; list::SIZE / size_of::<usize>()];
     let ptrs: Vec<_> = nodes.iter().map(|n| n.as_ptr() as usize).collect();
-    let mut order = Block::new();
-    let mut ids = vec![];
-    for (i, &(id, u)) in selection.iter().enumerate() {
+    for (i, &(_, u)) in selection.iter().enumerate() {
         nodes[i][list::ITEM / 8] = u.addr();
         nodes[i][list::PREVIOUS / 8] = if i == 0 { 0 } else { ptrs[i - 1] };
         nodes[i][list::NEXT / 8] = ptrs.get(i + 1).copied().unwrap_or(0);
-        order = order.id("unit", id.id);
-        ids.push(id);
     }
     header[list::HEAD / 8] = ptrs[0];
     header[list::TAIL / 8] = ptrs[ptrs.len() - 1];
-    header[list::COUNT / 8] = ids.len();
-    let answer = if ids.len() < 2 {
-        (0, tooltips::red_dash(m, c"NO_REORGANISE_SINGLE_UNIT")?)
-    } else {
-        let (ok, reason) = game_string::written(m, |t| MERGE.target().call(m, [c.addr(), header.as_ptr() as usize, t, 0]))?;
-        (ok, if ok as u8 == 0 { reason } else { vec![] })
-    };
+    header[list::COUNT / 8] = selection.len();
+    let check = |reason| MERGE.target().call(m, [c.addr(), header.as_ptr() as usize, reason, 0]);
+    if check(0)? as u8 != 0 {
+        return Ok(None);
+    }
+    let (_, reason) = game_string::written(m, check)?;
+    Ok(Some(reason))
+}
+
+pub(super) fn merge(m: &Memory, c: Country, selection: &[(MapUnitId, Unit)]) -> GResult<Choice> {
+    let ids: Vec<_> = selection.iter().map(|&(id, _)| id).collect();
+    let answer = merge_refusal(m, c, selection)?.map_or((1, vec![]), |reason| (0, reason));
     let mut entries = vec![];
-    Menu { m, targets: &ids, entries: &mut entries }.add(Action::Merge, c"MERGE_UNITS", 0, answer, write("merge_units", order))?;
+    Menu { m, targets: &ids, entries: &mut entries }.add(Action::Merge, c"MERGE_UNITS", 0, answer, merge_order(&ids))?;
     Ok(entries.remove(0))
 }
 
 pub(super) fn leaders(m: &Memory, ctx: &World, c: Country, u: Unit, id: MapUnitId, leaders: &mut Vec<Commander>, entries: &mut Vec<Choice>) -> GResult<()> {
     use crate::domain::internal::{self, recruitment::generals};
+    if !tooltips::may_choose(m, u)? {
+        return Ok(());
+    }
     let current = commander(m, u)?.map_or(0, |l| l.id);
     let assign = |leader| write("assign_leader", Block::new().id("leader", leader).id("unit", id.id));
     let mut menu = Menu { m, targets: &[id], entries };
@@ -441,6 +485,7 @@ pub(super) fn leaders(m: &Memory, ctx: &World, c: Country, u: Unit, id: MapUnitI
         let command = if candidate.allowed {
             Some(Command {
                 created: None,
+                transfer: Box::default(),
                 action,
                 targets: Box::new([id]),
                 areas: Box::default(),
@@ -468,7 +513,7 @@ pub(super) fn leaders(m: &Memory, ctx: &World, c: Country, u: Unit, id: MapUnitI
         let action = Action::Recruit(index);
         let command = match option.command {
             Some(internal::Command::Written(written)) if matches_domain => {
-                Some(Command { created: None, areas: Box::default(), targets: Box::new([id]), action, previous: 0, written })
+                Some(Command { created: None, transfer: Box::default(), areas: Box::default(), targets: Box::new([id]), action, previous: 0, written })
             }
             _ => None,
         };
@@ -477,14 +522,38 @@ pub(super) fn leaders(m: &Memory, ctx: &World, c: Country, u: Unit, id: MapUnitI
     Ok(())
 }
 
-fn transfer_text(order: &str, field: &str, destination: u64, row: u64) -> String {
-    format!(
-        "{order}={{ unit={{ id={} type={} }} {field}={{ {{ id={} type={} }} }} }}",
-        (destination >> 32) as i32,
-        destination as i32,
-        (row >> 32) as i32,
-        row as i32
-    )
+fn transfer_members(ids: &[u64], half: bool) -> &[u64] {
+    if half {
+        &ids[..ids.len() / 2]
+    } else {
+        ids
+    }
+}
+
+fn single_transfer_text(order: &str, field: &str, destination: u64, row: u64) -> String {
+    write(order, Block::new().id("unit", destination).id(field, row))
+}
+
+fn transfer_text(order: &str, field: &str, destination: u64, rows: &[u64]) -> String {
+    use std::fmt::Write;
+    let mut line = format!("{order}={{ unit={{ id={} type={} }} {field}={{", (destination >> 32) as i32, destination as i32);
+    for &row in rows {
+        write!(line, " {{ id={} type={} }}", (row >> 32) as i32, row as i32).unwrap();
+    }
+    line.push_str(" } }");
+    line
+}
+
+fn transfer_kind(source: MapUnitId, destination: MapUnitId, rows: &[Subunit], kind: usize) -> Command {
+    Command {
+        created: None,
+        transfer: rows.iter().filter(|row| row.kind == kind).map(|row| row.id).collect(),
+        areas: Box::default(),
+        targets: Box::new([source, destination]),
+        action: Action::TransferKind { source, kind, half: false },
+        previous: 0,
+        written: GameText::empty(),
+    }
 }
 fn eligible_pair(m: &Memory, source: Unit, destination: Unit) -> GResult<bool> {
     Ok(source != destination
@@ -505,30 +574,53 @@ pub(super) fn transfers(m: &Memory, selection: &[(MapUnitId, Unit)], cards: &[Ca
         return Ok(());
     }
     let order = crate::commands::type_name(m, 0x29d1).ok_or_else(|| "missing transfer order".to_string())?;
-    let field = crate::commands::type_name(m, 0x29d5).ok_or_else(|| "missing transfer list".to_string())?;
+    let field = crate::commands::type_name(m, 0x29d5).ok_or_else(|| "missing sub_unit field".to_string())?;
+    let help = text(tooltips::localized(m, c"UNIT_REORG_TRANSFER")?)?;
+    let row_help = text(tooltips::localized(m, c"TRANSFER_SUB")?)?;
+    let row_delayed = text(tooltips::localized(m, c"TRANSFER_SUB_DRO")?)?;
     for (card, destination) in cards.iter().zip([b.0, a.0]) {
+        let kinds = if card.id.kind == MapUnitKind::Army { 0..3 } else { 3..7 };
+        for kind in kinds {
+            let command = transfer_kind(card.id, destination, &card.rows, kind);
+            out.push(Choice {
+                action: command.action,
+                active: false,
+                enabled: true,
+                command: Some(command),
+                help: help.clone(),
+                delayed: GameText::empty(),
+                confirm: None,
+            });
+        }
         for row in &card.rows {
             let action = Action::Transfer(row.id);
             let command = Command {
                 created: None,
+                transfer: Box::default(),
                 areas: Box::default(),
                 targets: Box::new([card.id, destination]),
                 action,
                 previous: 0,
-                written: text(transfer_text(&order, &field, destination.id, row.id).into_bytes())?,
+                written: text(single_transfer_text(&order, &field, destination.id, row.id).into_bytes())?,
             };
             out.push(Choice {
                 action,
                 active: false,
                 enabled: true,
                 command: Some(command),
-                help: row.name.clone(),
-                delayed: GameText::empty(),
+                help: row_help.clone(),
+                delayed: row_delayed.clone(),
                 confirm: None,
             });
         }
     }
     Ok(())
+}
+
+pub(in crate::domain) fn checked_unit(m: &Memory, actor: Tag, id: MapUnitId, allow_empty: bool) -> Option<Unit> {
+    let holder = eu4_harmony_core_native::objects::army_rva::FIND_ID.call(m, [std::ptr::from_ref(&id.id) as usize]).ok()?;
+    let unit = Unit::from_addr(holder.checked_sub(Unit::ID_HOLDER)?)?;
+    (movement::identity(m, unit).ok()?? == id && unit.owner(m).ok()? == actor && (allow_empty || unit.regiments().len(m, MAX_ROWS).ok()? > 0)).then_some(unit)
 }
 
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
@@ -539,14 +631,7 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     let country = crate::country(m, ctx, actor).ok()?;
     let mut units = Vec::with_capacity(command.targets.len());
     for &id in &command.targets {
-        let holder = eu4_harmony_core_native::objects::army_rva::FIND_ID.call(m, [std::ptr::from_ref(&id.id) as usize]).ok()?;
-        let unit = Unit::from_addr(holder.checked_sub(Unit::ID_HOLDER)?)?;
-        if movement::identity(m, unit).ok()?? != id
-            || unit.owner(m).ok()? != actor
-            || (unit.regiments().len(m, MAX_ROWS).ok()? == 0 && !matches!(command.action, Action::Transfer(_)))
-        {
-            return None;
-        }
+        let unit = checked_unit(m, actor, id, matches!(command.action, Action::Transfer(_) | Action::TransferKind { .. }))?;
         units.push((id, unit));
     }
     if command.action == Action::NewUnit {
@@ -580,12 +665,25 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     }
     let same = |choice: &Choice| choice.command.as_ref() == Some(command);
     let current = match units.as_slice() {
-        [(from, source), (to, destination)] if matches!(command.action, Action::Transfer(_)) => {
+        [(from, source), (to, destination)] if matches!(command.action, Action::Transfer(_) | Action::TransferKind { .. }) => {
+            if from.kind != to.kind || !eligible_pair(m, *source, *destination).ok()? || tooltips::reorganize(m, &units).ok()?.is_some() {
+                return None;
+            }
+            let rows = source.regiments().slots(m, MAX_ROWS).ok()?;
+            if let Action::TransferKind { kind, .. } = command.action {
+                let mut live = Vec::new();
+                for row in rows.into_iter().flatten() {
+                    if row.r#type(m).ok()??.kind(m).ok()? as usize == kind {
+                        live.push(m.u64(row.addr() + Regiment::ID).ok()?);
+                    }
+                }
+                let members = command.validated_transfer(*from, &live)?;
+                let order = crate::commands::type_name(m, 0x2e55)?;
+                let field = crate::commands::type_name(m, 0x29d5)?;
+                return NativeCommand::from_written(m, &transfer_text(&order, &field, to.id, members)).ok();
+            }
             let Action::Transfer(row) = command.action else { return None };
-            from.kind == to.kind
-                && eligible_pair(m, *source, *destination).ok()?
-                && tooltips::reorganize(m, &units).ok()?.is_none()
-                && source.regiments().slots(m, MAX_ROWS).ok()?.into_iter().flatten().any(|r| m.u64(r.addr() + Regiment::ID) == Ok(row))
+            rows.into_iter().flatten().any(|r| m.u64(r.addr() + Regiment::ID) == Ok(row))
         }
         [(id, unit)] if matches!(command.action, Action::Assign { .. } | Action::Recruit(_)) => {
             let mut entries = vec![];
@@ -604,9 +702,19 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
         }
         [(id, unit)] if matches!(command.action, Action::Target(..) | Action::Apply(_)) => {
             let (Action::Target(menu, _) | Action::Apply(menu)) = command.action else { return None };
-            let mut entries = Vec::new();
-            missions::choices(m, ctx, *unit, *id, Some(menu), &command.areas, &mut entries).ok()?;
-            entries.iter().any(same)
+            if menu == Mission::Fleet {
+                missions::recheck_stop(m, *unit, *id).as_ref() == Some(command)
+            } else if menu.selects_node() {
+                let Action::Target(_, index) = command.action else { return None };
+                nodes::recheck(m, ctx, *unit, *id, menu, index).as_ref() == Some(command)
+            } else if menu.selects_region() || matches!(menu, Mission::Coast | Mission::Circumnavigate) {
+                let Action::Target(_, index) = command.action else { return None };
+                missions::regions::recheck(m, country, *unit, *id, menu, index).as_ref() == Some(command)
+            } else {
+                let mut entries = Vec::new();
+                missions::choices(m, *unit, *id, Some(menu), &command.areas, &mut entries).ok()?;
+                entries.iter().any(same)
+            }
         }
         [(id, unit)] => actions(m, ctx, country, *unit, *id).ok()?.iter().any(same),
         [_, _, ..] if command.action == Action::Merge => same(&merge(m, country, &units).ok()?),
@@ -622,10 +730,53 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
 mod tests {
     use super::*;
     #[test]
+    fn transfer_posts_one_batch_in_source_order_and_rejects_a_changed_group() {
+        let left = MapUnitId { kind: MapUnitKind::Navy, id: (1 << 32) | 54 };
+        let right = MapUnitId { id: (2 << 32) | 54, ..left };
+        let ship = |id: u64| (id << 32) | 77;
+        let rows = [(6, 8), (3, 1), (6, 5), (6, 3), (6, 4), (6, 7)].map(|(kind, id)| Subunit { id: ship(id), kind, ..Default::default() });
+        let group = transfer_kind(left, right, &rows, 6);
+        let all = group.transfer_order(false).unwrap();
+        let half = group.transfer_order(true).unwrap();
+        let ids = [8, 5, 3, 4, 7].map(ship);
+        assert_eq!(all.validated_transfer(left, &ids), Some(&ids[..]));
+        assert_eq!(&*half.targets, &[left, right]);
+        let first = half.validated_transfer(left, &ids).unwrap();
+        assert_eq!(first, &ids[..2]);
+        assert_eq!(
+            transfer_text("transfer_subunits", "sub_unit", half.targets[1].id, first),
+            "transfer_subunits={ unit={ id=2 type=54 } sub_unit={ { id=8 type=77 } { id=5 type=77 } } }"
+        );
+        assert!(half.validated_transfer(right, &ids).is_none());
+        assert!(half.validated_transfer(left, &ids[..4]).is_none());
+        assert!(half.validated_transfer(left, &[5, 8, 3, 4, 7].map(ship)).is_none());
+        let back = transfer_kind(right, left, &rows, 3);
+        assert_eq!(&*back.targets, &[right, left]);
+        assert!(back.transfer_order(true).is_none());
+        assert!(back.transfer_order(false).is_some());
+        let empty = transfer_kind(right, left, &rows, 4);
+        assert!(empty.transfer_order(true).is_none());
+        assert!(empty.transfer_order(false).is_none());
+    }
+
+    #[test]
+    fn a_single_row_and_a_batch_of_one_use_different_sub_unit_blocks() {
+        let destination = (12u64 << 32) | 54;
+        let row = (17u64 << 32) | 50;
+        assert_eq!(
+            single_transfer_text("transfer_subunit", "sub_unit", destination, row),
+            "transfer_subunit={ unit={ id=12 type=54 } sub_unit={ id=17 type=50 } }"
+        );
+        assert_eq!(
+            transfer_text("transfer_subunits", "sub_unit", destination, &[row]),
+            "transfer_subunits={ unit={ id=12 type=54 } sub_unit={ { id=17 type=50 } } }"
+        );
+    }
+
+    #[test]
     fn orders_preserve_both_id_words_and_toggle_direction() {
         let id = (12u64 << 32) | 54;
         assert_eq!(attach_order(id, (13u64 << 32) | 54), "attach_unit={ unit={ id=12 type=54 } target={ id=13 type=54 } }");
-        assert_eq!(transfer_text("transfer", "rows", id, (17u64 << 32) | 50), "transfer={ unit={ id=12 type=54 } rows={ { id=17 type=50 } } }");
         assert_eq!(split(id, 9), "split_unit={ unit={ id=12 type=54 } value=5 }");
         assert_eq!(consolidate(id, true).matches("yes").count(), 23);
         assert_eq!(consolidate(id, false), "consolidate={ unit={ id=12 type=54 } }");
@@ -657,6 +808,8 @@ fn counts_nested_allocations_once() {
     page.select_unit = Tip::new(name.clone(), name.clone());
     page.deselect_all = Tip::new(name.clone(), name.clone());
     page.reorganize = Tip::new(name.clone(), name.clone());
+    page.reorg_select = name.clone().into();
+    page.reorg_tips[1] = name.clone();
     page.actions = Box::new([Choice {
         confirm: Some(Box::new(ConfirmPrompt { title: name.clone(), body: name.clone() })),
         action: Action::Disband,
@@ -666,6 +819,7 @@ fn counts_nested_allocations_once() {
         delayed: name.clone(),
         command: Some(Command {
             created: None,
+            transfer: Box::new([13, 14, 15]),
             areas: Box::default(),
             action: Action::Disband,
             targets: Box::new([MapUnitId { kind: MapUnitKind::Army, id: 7 }]),
@@ -693,7 +847,8 @@ fn counts_nested_allocations_once() {
             + size_of::<Subunit>()
             + 2 * size_of::<Option<usize>>()
             + size_of::<ConfirmPrompt>()
-            + 19 * 4
+            + 21 * 4
+            + 3 * size_of::<u64>()
     );
 }
 
@@ -738,6 +893,7 @@ pub(super) fn retreats(m: &Memory, ctx: &World, b: eu4_harmony_core_native::obje
                     delayed: GameText::empty(),
                     command: Some(Command {
                         created: None,
+                        transfer: Box::default(),
                         action,
                         previous: number as u64,
                         written: GameText::empty(),

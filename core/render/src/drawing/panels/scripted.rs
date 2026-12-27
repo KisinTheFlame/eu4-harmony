@@ -79,7 +79,7 @@ const SHIELD_BUTTON_MAIN_NODE: usize = 0x290;
 const SHIELD_NODE_TAG_INDEX: usize = 0x248;
 const SHIELD_NODE_CLEAR_QWORD: usize = 0x240;
 const SHIELD_NODE_ATLAS_SLOT: usize = 0x228;
-pub(in crate::drawing) const FLAG_PATTERN_CATALOG: usize = 0x233d908;
+pub(in crate::drawing) use eu4_harmony_core_native::objects::campaign::globals::FLAG_PATTERN_CATALOG;
 pub(in crate::drawing) const RESOLVE_FLAG_PATTERN_TEXTURE: GameFunction<3> = GameFunction::at(0x4531f0);
 pub const CTRL_ALLOW_RIGHT_CLICK_SLOT: usize = 0x170;
 pub const SHIELD_SET_INDEX_SLOT: usize = 0x1b0;
@@ -529,6 +529,23 @@ eu4_harmony_core_native::replace_hook! {
 }
 
 static LIVE_CONTROLS: Mutex<BTreeMap<DisplayedObjectId, BoundScriptedControl>> = Mutex::new(BTreeMap::new());
+
+#[cfg(feature = "dev")]
+pub(super) fn control_hosts() -> Vec<HostWindowId> {
+    LIVE_CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).values().flat_map(|b| [b.owner_window, b.host_window]).collect()
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn displayed_binding(id: DisplayedObjectId, root: super::PublicationRoot) -> bool {
+    let Some(sequence) = super::pass::display_sequence() else { return false };
+    LIVE_CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).get(&id).is_some_and(|b| {
+        b.publication == sequence
+            && b.visible
+            && b.eligible
+            && b.click.is_some()
+            && b.bound_action.as_ref().is_some_and(|a| a.lifetime() == b.lifetime && super::actions::live_order(a, id, root))
+    })
+}
 
 pub fn bound_scripted_control(control: DisplayedObjectId) -> Option<BoundScriptedControl> {
     let mut binding = LIVE_CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).get(&control).cloned()?;

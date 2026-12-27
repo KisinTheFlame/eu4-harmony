@@ -36,6 +36,7 @@ const PARTIAL_REPAYMENT: GameFunction<6> = GameFunction::at(0xec7060);
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xec4d6ausize, "8b 1d e4 a4 47 01", "Bank loan term").uses(&[LOAN_TERM]),
+        Point::keep(0xec1355usize, "8b 89 f8 0d 00 00", "Outstanding loan count for the repayment title").uses(&[Country::LOANS + list::COUNT]),
         INTEREST_DUE.point(),
         Point::keep(INTEREST_TEXT, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "Sources of bank interest"),
         Point::keep(INTEREST_RATE, "40 53 48 83 ec 20 48 8b da 8b 05 a9 fd ff 01 89", "Bank interest rate"),
@@ -105,6 +106,13 @@ pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blo
     }
     let (_, delayed) = game_string::written(m, |out| INTEREST_TEXT.call(m, [c.addr(), out]))?;
     Ok(Offer { confirm, enabled: can & 255 != 0 && !blocked, tooltip: text(main)?, delayed: text(delayed)?, command: Command::TakeLoan })
+}
+
+pub(super) fn repay_title(m: &Memory, c: Country) -> GResult<GameText> {
+    // The native title passes a signed decimal string as VAL. Accept the same
+    // count in definitions using NUM, independently of the next loan's size.
+    let count = c.loans().count(m)?.to_string();
+    localized(m, c"CV_REPAY_LOAN_TITLE", [(c"VAL", Text(count.as_bytes())), (c"NUM", Text(count.as_bytes()))])
 }
 
 pub(super) fn repay(m: &Memory, c: Country, loans: &[Loan]) -> GResult<GameText> {

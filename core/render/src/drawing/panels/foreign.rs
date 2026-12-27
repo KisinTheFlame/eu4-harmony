@@ -2,7 +2,7 @@
 pub(super) mod diplomacy;
 mod hooks;
 mod subjects;
-mod trade;
+pub(super) mod trade;
 use super::{
     self as panels,
     actions::ApplyOutcome,
@@ -25,7 +25,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_world::domain::foreign::{Choice, Command, Query, Snapshot, Tab, Target};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ffi::CStr,
 };
@@ -40,6 +40,8 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(diplomacy::header::points());
     points.extend(diplomacy::actions::points());
     points.extend(diplomacy::points());
+    points.extend(subjects::company_points());
+    points.push(trade::focus_point());
     points.push(Point::keep(0x101db5f, "4c 8b 81 68 01 00 00", "Trade row icon left clicks").uses(&[trade::LEFT_CLICKS]));
     points
 }
@@ -52,7 +54,7 @@ enum Page {
 impl Page {
     const fn class(self) -> usize {
         match self {
-            Self::Diplomacy => 0x1d3ac40,
+            Self::Diplomacy => diplomacy_page::CLASS,
             Self::Trade => 0x1d50918,
             Self::Subjects => 0x1d440b8,
         }
@@ -113,6 +115,8 @@ enum Local {
     RivalSort(Sort),
     Vassals(bool),
     Merchant(Option<i32>),
+    TradeNode(Option<eu4_harmony_core_world::domain::foreign::TradeDestination>),
+    Diplomacy(Tag),
     Subject(Option<Tag>),
     Colonies(bool),
     ToggleOverlord,
@@ -167,6 +171,7 @@ impl State {
                 self.rival_sort = sort;
             }
             Local::Merchant(node) => self.merchant = node,
+            Local::TradeNode(_) | Local::Diplomacy(_) => {}
             Local::Interaction(token) => self.interaction = token,
             Local::ToggleOverlord => {
                 self.overlord_mode = !self.overlord_mode;
@@ -199,7 +204,10 @@ impl State {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Binding {
+    Center(panels::ProvinceId),
+    CenterOpt(Option<panels::ProvinceId>),
     Local(Local),
+    Customize(Tag),
     Order(Command),
     SubmitAndClose(Box<[Command]>, Local),
     Province(crate::drawing::publication::ProvinceId),
@@ -209,6 +217,7 @@ enum Binding {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Row {
+    Company(panels::ProvinceId),
     Country(Tag),
     RivalSlot(usize, Tag),
     Status(usize),
@@ -224,8 +233,10 @@ struct Display {
     host: HostWindowId,
     owner: usize,
     context: Option<panels::PublicationRoot>,
+    incarnation: Option<crate::drawing::publication::WorldIncarnation>,
     viewer: Tag,
     state: State,
+    incomes: [i32; 2],
     efficiencies: [i32; 2],
     lists: BTreeMap<usize, ManagedList<Row>>,
     smooth: BTreeMap<usize, panels::lists::ManagedSmoothList<Row>>,
@@ -234,8 +245,23 @@ struct Display {
 }
 thread_local! {
     static DISPLAYS:RefCell<BTreeMap<Page,Display>>=const{RefCell::new(BTreeMap::new())};
+    static SEEDED_DIPLOMACY_HEADER: Cell<Option<(usize, Tag)>> = const { Cell::new(None) };
 }
 static DEMANDS: PageDemands<Page> = PageDemands::new();
+
+pub(super) fn take_seeded_diplomacy_header(owner: usize, viewer: Tag) -> bool {
+    if SEEDED_DIPLOMACY_HEADER.get() == Some((owner, viewer)) {
+        SEEDED_DIPLOMACY_HEADER.set(None);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn has_checkbox(id: DisplayedObjectId, root: panels::PublicationRoot) -> bool {
+    DISPLAYS.with_borrow(|map| map.values().any(|d| d.context.is_some_and(|c| c.same_context(&root)) && d.buttons.intent(id).is_some()))
+}
 
 fn close_rivals(_: &Memory, _: usize) {
     if let Some(root) = panels::ordered_root() {
@@ -271,9 +297,17 @@ impl Display {
             let _ = list.retire(m);
         }
     }
+
+    fn retire_preserving_opinions(&mut self, m: &Memory, page: Page, root: usize) -> BTreeMap<usize, ManagedList<Row>> {
+        let opinions = (page == Page::Diplomacy).then(|| WidgetPass::new(m, &|| true).listbox(root, b"diploopinion_list").ok().filter(|&at| at != 0)).flatten();
+        let kept = opinions.and_then(|at| self.lists.remove(&at).map(|list| BTreeMap::from([(at, list)]))).unwrap_or_default();
+        self.retire(m);
+        kept
+    }
 }
 pub(super) fn reset() {
     DEMANDS.reset();
+    SEEDED_DIPLOMACY_HEADER.set(None);
     for (_, mut display) in DISPLAYS.take() {
         display.retire(&eu4_harmony_core_native::hooked_memory());
     }
@@ -308,7 +342,15 @@ fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
     if current != next {
         m.write(page + diplomacy_page::TAB, &next.to_le_bytes())?;
     }
-    if m.u64(page + diplomacy_page::TARGET)? != tag.0 {
+    let prior = Tag(m.u64(page + diplomacy_page::TARGET)?);
+    if prior != tag {
+        // Opening a foreign country via 0x821420 first runs 0xf002c0 -> 0xefd450
+        // against the page's stored target before 0xf01870 selects `tag`. When
+        // that stored target is the current viewer, 0xefd450 writes the viewer's
+        // relations limit and diplomatic reputation before hiding both controls.
+        if prior == viewer {
+            SEEDED_DIPLOMACY_HEADER.set(Some((page, viewer)));
+        }
         m.write(page + diplomacy_page::TARGET, &tag.0.to_le_bytes())?;
         DISPLAYS.with_borrow_mut(|map| {
             if let Some(d) = map.get_mut(&Page::Diplomacy) {
@@ -361,7 +403,7 @@ impl Paint<'_> {
     }
     // An outstanding demand can span input frames. Close native popups and
     // hide stale rows until this viewer and selection have a publication.
-    fn pending(&self, root: usize) -> Result<()> {
+    fn pending(&mut self, root: usize) -> Result<()> {
         let hide = |name| self.widgets.window(self.widgets.subwindow(root, name)?, false);
         match self.page {
             Page::Diplomacy => {
@@ -401,6 +443,7 @@ impl Paint<'_> {
                 self.disable(root, &[c"promote_mercantilism"])?;
                 hide(b"send_merchant_window")?;
                 hide(b"trade_node_list_window")?;
+                self.trade_shields(root, None)?;
             }
             Page::Subjects => {
                 for name in [
@@ -466,7 +509,25 @@ impl Paint<'_> {
         let actor = self.display.viewer;
         let context = self.display.context.ok_or("missing foreign context")?;
         self.display.buttons.sync(host, std::mem::take(&mut self.wanted), |button, binding| match binding {
+            Binding::Local(Local::TradeNode(destination)) => button.local(move |m, idler| {
+                if let Some(destination) = destination {
+                    trade::navigate(m, idler.addr(), destination, false)?;
+                    Ok(ApplyOutcome::Rebuild)
+                } else {
+                    Ok(ApplyOutcome::Handled)
+                }
+            }),
+            Binding::Local(Local::Diplomacy(tag)) => button.local(move |m, idler| {
+                panels::open_diplomacy(m, idler.addr(), tag)?;
+                Ok(ApplyOutcome::Rebuild)
+            }),
             Binding::Local(a) => button.local(move |m, _| local(m, page, host, &a)),
+            Binding::Customize(tag) => button.local(move |_, _| {
+                if panels::ordered_root().is_some_and(|root| root.same_context(&context)) {
+                    panels::dialogs::customize::open(tag, false)?;
+                }
+                Ok(ApplyOutcome::Rebuild)
+            }),
             Binding::Order(cmd) => button.command(actor, DomainCommand::Foreign(cmd)),
             Binding::SubmitAndClose(commands, close) => button.local(move |m, _| {
                 if !commands.is_empty() {
@@ -475,6 +536,18 @@ impl Paint<'_> {
                     panels::map_prompts::submit(context, orders).map_err(|e| format!("subject order refused: {e:?}"))?;
                 }
                 local(m, page, host, &close)
+            }),
+            Binding::Center(province) => button.local(move |m, idler| {
+                crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
+                panels::scene_changed();
+                Ok(ApplyOutcome::Handled)
+            }),
+            Binding::CenterOpt(province) => button.local(move |m, idler| {
+                if let Some(province) = province {
+                    crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
+                    panels::scene_changed();
+                }
+                Ok(ApplyOutcome::Handled)
             }),
             Binding::Province(province) => button.local(move |m, idler| {
                 crate::drawing::meshes::picking::center(m, idler.addr(), province)?;
@@ -537,15 +610,32 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
     let host = HostWindowId::from_addr(root);
     let mut d = DISPLAYS.with_borrow_mut(|map| map.remove(&page)).unwrap_or_default();
     if d.host != host || !d.context.is_some_and(|c| c.same_context(&lease.root())) {
-        let efficiencies = if d.host == host {
-            d.retire(m);
-            d.efficiencies
+        let same_incarnation = d.host == host && d.incarnation == Some(lease.root().incarnation);
+        let (incomes, efficiencies, lists) = if d.host == host {
+            let lists = if same_incarnation {
+                d.retire_preserving_opinions(m, page, root)
+            } else {
+                d.retire(m);
+                BTreeMap::new()
+            };
+            (d.incomes, d.efficiencies, lists)
         } else {
             tooltips::retire_host(d.host);
-            [0, 0]
+            ([0, 0], [0, 0], BTreeMap::new())
         };
         DEMANDS.remove(&page);
-        d = Display { host, viewer, owner, efficiencies, state: State::for_page(page), context: Some(lease.root()), ..Default::default() };
+        d = Display {
+            host,
+            viewer,
+            owner,
+            incomes,
+            efficiencies,
+            lists,
+            state: State::for_page(page),
+            context: Some(lease.root()),
+            incarnation: Some(lease.root().incarnation),
+            ..Default::default()
+        };
     }
     d.owner = owner;
     let current = || valid() && m.ptr(owner + panels::ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
@@ -573,7 +663,7 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             }
             Page::Trade => Query::Trade,
             Page::Subjects => match (d.state.subject, d.state.interaction) {
-                (Some(tag), Some(interaction)) => Query::SubjectProvinces { subject: Target::new(tag), interaction },
+                (Some(tag), Some(interaction)) => Query::SubjectOptions { subject: Target::new(tag), interaction },
                 (selected, _) => Query::Subjects { selected: selected.map(Target::new) },
             },
         };
@@ -599,7 +689,7 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
             match (&query, data.as_ref()) {
                 (Query::Diplomacy { tab, .. }, Snapshot::Diplomacy(s)) if s.target == target => paint.diplomacy(root, *tab, s)?,
                 (Query::Trade, Snapshot::Trade(s)) => paint.trade(root, s)?,
-                (Query::Subjects { .. } | Query::SubjectProvinces { .. }, Snapshot::Subjects(s)) => paint.subjects(root, s)?,
+                (Query::Subjects { .. } | Query::SubjectOptions { .. }, Snapshot::Subjects(s)) => paint.subjects(root, s)?,
                 _ => return Err("foreign demand mismatch".into()),
             }
         } else {
@@ -644,6 +734,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     }
     let first = m.ptr(idler + panels::FIRST)?;
     let bytes = m.ptr(idler + panels::END)?.saturating_sub(first);
+    let mut first_error = None;
     for page in [Page::Diplomacy, Page::Trade, Page::Subjects] {
         if !valid() {
             return Ok(());
@@ -652,8 +743,21 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let owner = if first != 0 && bytes >= offset + 8 { m.ptr(first + offset)? } else { 0 };
         let root = if owner != 0 && m.ptr(owner)? == m.at(page.class()) { m.ptr(owner + panels::ROOT)? } else { 0 };
         let live = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0;
-        if live && lease.root().viewer.seen_as().normal() && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
-            project(m, idler, lease, valid, page, owner, root)?;
+        let viewer = lease.root().viewer.seen_as();
+        if live && page == Page::Diplomacy && viewer.normal() && !Tag(m.u64(owner + diplomacy_page::TARGET)?).normal() {
+            // 0xef8bb0 runs during 0x81af10 before the first world publication
+            // installs an ordered root, leaving +0x138 at "---". Seed the
+            // session's opening viewer once so 0x821420 sees the same initial
+            // target that native construction stored.
+            m.write(owner + diplomacy_page::TARGET, &viewer.0.to_le_bytes())?;
+        }
+        if live && viewer.normal() && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
+            if let Err(error) = project(m, idler, lease, valid, page, owner, root) {
+                if !valid() || lease.is_revoked() {
+                    return Err(error);
+                }
+                first_error.get_or_insert(error);
+            }
         } else if let Some(mut old) = DISPLAYS.with_borrow_mut(|map| map.remove(&page)) {
             old.buttons.clear();
             tooltips::retire_host(old.host);
@@ -664,19 +768,44 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             } else {
                 DEMANDS.remove(&page);
                 if same {
-                    old.retire(m)
+                    let (host, incomes, efficiencies, incarnation) = (old.host, old.incomes, old.efficiencies, old.incarnation);
+                    let lists = if incarnation == Some(lease.root().incarnation) {
+                        old.retire_preserving_opinions(m, page, root)
+                    } else {
+                        old.retire(m);
+                        BTreeMap::new()
+                    };
+                    DISPLAYS.with_borrow_mut(|map| {
+                        map.insert(page, Display { host, incomes, efficiencies, lists, incarnation: Some(lease.root().incarnation), ..Default::default() });
+                    });
                 }
             }
         }
     }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
     Ok(())
 }
+
+pub(super) fn ready_to_reveal(index: usize, lease: &PublicationLease<'_>) -> bool {
+    let page = match index {
+        4 => Page::Diplomacy,
+        5 => Page::Trade,
+        12 => Page::Subjects,
+        _ => return false,
+    };
+    DEMANDS.ready_to_reveal(&page, lease)
+}
+
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
         return valid();
     }
     if let Err(error) = update(m, idler, lease, valid) {
-        log!("foreign page projection: {error}");
+        if valid() && !lease.is_revoked() {
+            panels::projection::log_domain_failure("foreign", Some(lease.root()), error);
+        }
         return false;
     }
     valid()
@@ -707,9 +836,9 @@ mod tests {
             diplomacy(a, Tab::Feedback, true),
             Query::Diplomacy { target: Target::new(a), tab: Tab::Feedback, rivals: Some(Target::new(b)) },
             Query::Trade,
-            Query::SubjectProvinces { subject: Target::new(a), interaction: 5 },
-            Query::SubjectProvinces { subject: Target::new(b), interaction: 5 },
-            Query::SubjectProvinces { subject: Target::new(a), interaction: 6 },
+            Query::SubjectOptions { subject: Target::new(a), interaction: 5 },
+            Query::SubjectOptions { subject: Target::new(b), interaction: 5 },
+            Query::SubjectOptions { subject: Target::new(a), interaction: 6 },
             Query::Subjects { selected: None },
             Query::Subjects { selected: Some(Target::new(a)) },
             Query::Subjects { selected: Some(Target::new(b)) },
@@ -797,5 +926,17 @@ mod tests {
         s.change(&Local::Subject(Some(Tag(4))));
         assert_eq!(s.subject, Some(Tag(4)));
         assert!(!s.colonies);
+    }
+
+    #[test]
+    fn closing_subjects_across_viewer_switch_retains_cached_window_metrics_for_same_host() {
+        use crate::drawing::publication::WorldIncarnation;
+        let host = HostWindowId::from_addr(0x5000);
+        let other = HostWindowId::from_addr(0x6000);
+        let retained = Display { host, incarnation: Some(WorldIncarnation::new(1)), incomes: [35_880, 0], efficiencies: [100, 200], ..Default::default() };
+        assert_eq!((retained.host == host).then_some((retained.incomes, retained.efficiencies)), Some(([35_880, 0], [100, 200])));
+        assert_eq!((retained.host == other).then_some((retained.incomes, retained.efficiencies)), None);
+        assert!(retained.host == host && retained.incarnation == Some(WorldIncarnation::new(1)));
+        assert!(!(retained.host == host && retained.incarnation == Some(WorldIncarnation::new(2))));
     }
 }

@@ -77,6 +77,34 @@ fn project_publication() -> PublicationRoot {
 }
 
 #[test]
+fn a_registered_toggle_cannot_apply_a_replacement_rows_choice() {
+    let _guard = test_publication_lock();
+    project_publication();
+    let memory = Memory { base: 0 };
+    let _pass = GuiPassGuard::enter(&memory, None);
+    let host = HostWindowId::from_addr(31);
+    let button = DisplayedObjectId::from_addr(32);
+    let calls = std::rc::Rc::new(Cell::new(0));
+    let register = || {
+        let calls = calls.clone();
+        local_actions::register(host, button, move |_, _| {
+            calls.set(calls.get() + 1);
+            Ok(actions::ApplyOutcome::Rebuild)
+        })
+        .unwrap()
+    };
+    assert!(PanelPress::capture_toggle(button).is_none());
+    let first = register();
+    let held = PanelPress::capture_toggle(button).unwrap();
+    drop(first);
+    let _second = register();
+    held.release(&memory, IdlerId::from_addr(1)).unwrap();
+    assert_eq!(calls.get(), 0);
+    PanelPress::capture_toggle(button).unwrap().release(&memory, IdlerId::from_addr(1)).unwrap();
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
 fn reentrant_gui_retry_keeps_the_original_serial_ahead_of_later_submissions() {
     let _guard = test_publication_lock();
     let bus = world_executor();

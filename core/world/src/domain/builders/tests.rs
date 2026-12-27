@@ -21,6 +21,32 @@ fn demands_contain_only_scalar_identities() {
     assert_eq!(page.variable_bytes(), size_of::<Nation>() + 5 + size_of::<Line>() + size_of::<Cell>() + 6 + 8);
     let menu = Snapshot::Menu(Box::new([Selection { query: Query::Building(2), key: text("marketplace").unwrap(), name: text("Market").unwrap() }]));
     assert_eq!(menu.variable_bytes(), size_of::<Selection>() + 17);
+    let provinces = Snapshot::Provinces(ProvincePage {
+        title: text("Make core").unwrap(),
+        overextension: text("Overextension: 0%").unwrap(),
+        rows: Box::new([Row {
+            territory: false,
+            map_icon: true,
+            province: ProvinceId::new(236).unwrap(),
+            name: text("London").unwrap(),
+            development: crate::domain::Development { tax: 0, production: 0, manpower: 0 },
+            autonomy: 0,
+            autonomy_floor: 0,
+            unrest: 0,
+            unrest_text: text("-5").unwrap(),
+            rebel_name: text("Peasants").unwrap(),
+            autonomy_tooltip: text("tip").unwrap(),
+            culture_tooltip: text("ctip").unwrap(),
+            culture_delayed: text("cdel").unwrap(),
+            culture_status_frame: Some(1),
+            free_slots: 0,
+            icon: 0,
+            progress: None,
+            detail: text("English").unwrap(),
+            choices: Box::new([]),
+        }]),
+    });
+    assert_eq!(provinces.variable_bytes(), 9 + 17 + size_of::<Row>() + 6 + 2 + 8 + 3 + 4 + 4 + 7);
 }
 #[test]
 fn map_confirmations_keep_the_selected_culture_and_distinguish_recall() {
@@ -31,6 +57,7 @@ fn map_confirmations_keep_the_selected_culture_and_distinguish_recall() {
     }
     let key = text("francien").unwrap();
     assert_eq!(cmd(Action::Culture(key.clone())).confirmation(), Some(Confirmation::Culture(&key)));
+    assert_eq!(cmd(Action::CancelCulture).confirmation(), Some(Confirmation::CancelCulture));
     assert_eq!(cmd(Action::Build(3)).confirmation(), None);
 }
 #[test]
@@ -44,11 +71,13 @@ fn written_orders_retain_the_destination_and_refuse_invalid_selections() {
         Action::Autonomy(true),
         Action::Missionary(false),
         Action::Culture(text("francien").unwrap()),
+        Action::CancelCulture,
         Action::Recruit { kind: 0, unit: text("western_medieval_infantry").unwrap() },
     ] {
         let written = cmd(action).written().unwrap();
         assert!(written.contains("183"), "{written}");
     }
+    assert_eq!(cmd(Action::CancelCulture).written().unwrap(), r#"cancel_change_culture={ country="FRA" province=183 }"#);
     let subject = Command { owner: Tag(0x474e45), ..cmd(Action::Missionary(false)) };
     assert_eq!(subject.written().unwrap(), r#"send_missionary={ country="ENG" owned_by="FRA" location=183 }"#);
     assert_eq!(cmd(Action::Develop(3)).written(), None);

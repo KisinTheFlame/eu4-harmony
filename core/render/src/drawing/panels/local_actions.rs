@@ -15,6 +15,7 @@ pub(in crate::drawing) enum LocalAction {
     Registered(LocalActionId),
     Unit(crate::drawing::publication::MapUnitId),
     Province(crate::drawing::publication::ProvinceId),
+    Flagship(crate::drawing::publication::ProvinceId),
     TradeNode(eu4_harmony_core_world::domain::alerts::TradeNodeId),
 }
 
@@ -64,6 +65,9 @@ pub(in crate::drawing) fn invoke(action: LocalAction, m: &Memory, idler: IdlerId
             match action {
                 LocalAction::Unit(unit) => crate::drawing::interaction::select_map_unit(p.root(), unit),
                 LocalAction::Province(id) => super::provinces::select_province_on_gui(m, idler.addr(), p, id)?,
+                LocalAction::Flagship(id) => {
+                    super::builders::pick_flagship(m, idler.addr(), lease, id)?;
+                }
                 LocalAction::TradeNode(id) => super::provinces::open_trade_node_on_gui(m, idler.addr(), p, id)?,
                 LocalAction::Registered(_) => unreachable!(),
             }

@@ -4,8 +4,8 @@ use crate::domain::CheckedCall;
 use Field::*;
 
 static REGION: CheckedCall<1> = CheckedCall::direct(0x137c0ee, "e8 fd d0 da fe", "Trade company region of a province");
-static MEMBER: CheckedCall<2> = CheckedCall::direct(0x137c126, "e8 25 fc 7b ff", "Trade company of the owner in the region");
-static COMPANY: CheckedCall<2> = CheckedCall::direct(0x137c151, "e8 6a df 7b ff", "Trade company name");
+pub(super) static MEMBER: CheckedCall<2> = CheckedCall::direct(0x137c126, "e8 25 fc 7b ff", "Trade company of the owner in the region");
+pub(super) static COMPANY: CheckedCall<2> = CheckedCall::direct(0x137c151, "e8 6a df 7b ff", "Trade company name");
 static DEFINITION: CheckedCall<1> = CheckedCall::direct(0x137c1a2, "e8 c9 df d1 fe", "Trade company region definition");
 static REGION_NAME: CheckedCall<1> = CheckedCall::direct(0x137c1aa, "e8 71 cd 7b ff", "Trade company region name");
 static ENEMY: CheckedCall<2> = CheckedCall::direct(0x137c989, "e8 52 36 69 ff", "Allied objective opponent");

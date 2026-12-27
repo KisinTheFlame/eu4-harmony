@@ -90,11 +90,19 @@ fn selecting_another_tab_forgets_the_pending_destination() {
 fn province_sorting_keeps_the_order_bound_to_its_province() {
     let row = |id, name, tax| Row {
         territory: false,
+        map_icon: true,
         province: ProvinceId::new(id).unwrap(),
         name: text(name),
         development: Development { tax, production: 0, manpower: 0 },
         autonomy: 0,
+        autonomy_floor: 0,
         unrest: 0,
+        unrest_text: GameText::empty(),
+        rebel_name: GameText::empty(),
+        autonomy_tooltip: GameText::empty(),
+        culture_tooltip: GameText::empty(),
+        culture_delayed: GameText::empty(),
+        culture_status_frame: None,
         free_slots: 0,
         icon: 0,
         progress: None,
@@ -220,4 +228,55 @@ fn country_and_score_pages_reuse_visible_slots_but_order_by_different_values() {
         assert!(ledger::reuse_slots(query, b"default_listbox_entry"));
         assert!(!ledger::reuse_slots(query, b"filter_list_item"));
     }
+}
+
+#[test]
+fn exploit_and_autonomy_map_rows_match_native_truncation_and_filters() {
+    assert_eq!(exploit_tax(15_040), "15.0");
+    assert_eq!(exploit_tax(17_299), "17.2");
+    assert_eq!(exploit_tax(14_880), "14.8");
+    assert_eq!(exploit_tax(4_000), "4.0");
+    assert_eq!(exploit_tax(100_000), "100");
+    assert_eq!(exploit_sailors(0), "0");
+    assert_eq!(exploit_sailors(76_140), "76");
+    assert_eq!(exploit_sailors(207_900), "207");
+    assert_eq!(exploit_sailors(300_000), "300");
+    assert_eq!(exploit_manpower(99), "99");
+    assert_eq!(exploit_manpower(250), "250");
+    assert_eq!(exploit_manpower(825), "825");
+    assert_eq!(exploit_manpower(1_250), "1,250");
+    assert_eq!(exploit_manpower(125_000), "125k");
+
+    let sample = |territory, autonomy, unrest| Row {
+        territory,
+        map_icon: true,
+        province: ProvinceId::new(236).unwrap(),
+        name: text("London"),
+        development: Development { tax: 1000, production: 1000, manpower: 1000 },
+        autonomy,
+        autonomy_floor: 0,
+        unrest,
+        unrest_text: text("-9"),
+        rebel_name: GameText::empty(),
+        autonomy_tooltip: GameText::empty(),
+        culture_tooltip: GameText::empty(),
+        culture_delayed: GameText::empty(),
+        culture_status_frame: None,
+        free_slots: 0,
+        icon: 0,
+        progress: None,
+        detail: GameText::empty(),
+        choices: Box::new([]),
+    };
+    let page = |tab, groups| MapRows { root: HostWindowId::from_addr(1), actor: Tag(1), query: Query::Tab(tab), tab, groups, rows: &[] };
+    assert!(!page(Tab::Autonomy, 0).includes(&sample(false, 0, -9000)));
+    assert!(page(Tab::Autonomy, 0).includes(&sample(false, 6700, -9000)));
+    assert!(page(Tab::Autonomy, 0).includes(&sample(false, 0, 1200)));
+    assert!(page(Tab::Development, 0).includes(&sample(true, 0, 0)));
+    assert!(page(Tab::Exploit, 0).includes(&sample(true, 0, 0)));
+    for tab in [Tab::Cores, Tab::Missionaries, Tab::Autonomy, Tab::Culture, Tab::Development, Tab::Exploit] {
+        let sort = construction::initial_sort(Some(Query::Tab(tab)));
+        assert_eq!((sort.column, sort.descending), (Some(0), true));
+    }
+    assert_eq!(construction::initial_sort(Some(Query::Tab(Tab::States))).column, None);
 }

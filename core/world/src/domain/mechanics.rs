@@ -4,7 +4,7 @@ pub mod ages;
 mod capture;
 pub use capture::religion::Site;
 pub mod hints;
-pub(in crate::domain) use capture::{current_age_tooltip, AGE_ABSOLUTISM, POWERS, SIGNED_BALANCE};
+pub(in crate::domain) use capture::{country_government_reforms, current_age_tooltip, AGE_ABSOLUTISM, POSSESSIVE, POWERS, SIGNED_BALANCE};
 pub mod celestial_empire;
 pub mod curia;
 pub mod empire;
@@ -18,6 +18,11 @@ pub use strip::{FactionLayout, Slot, StripKind};
 use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
 
+// The GUI hooks these same providers. Only a simulation-owned private
+// selector can enter the native formatter in ordered play.
+pub const COURT_HELP: eu4_harmony_core_native::points::GameFunction<3> = eu4_harmony_core_native::points::GameFunction::at(0xe27c90);
+pub const NATIVE_HELP: eu4_harmony_core_native::points::GameFunction<3> = eu4_harmony_core_native::points::GameFunction::at(0xf4bba0);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Window {
     Ages,
@@ -30,6 +35,8 @@ pub enum Window {
     Natives,
     Blessings,
     ReligiousReforms,
+    TriggeredModifiers,
+    CountryHistory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,6 +88,9 @@ pub enum Group {
     Electors,
     Cardinals,
     Concessions,
+    CouncilPosition(curia::Side),
+    CouncilSupport(curia::Side),
+    CouncilConcessions(curia::Side),
     Tributaries,
     Incidents,
     Federation,
@@ -92,6 +102,8 @@ pub enum Group {
     HolySites,
     ReligiousReforms,
     AvailableBlessings,
+    TriggeredModifiers,
+    CountryHistory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,13 +114,27 @@ pub enum Field {
     Ruler,
     Benefits,
     DiplomaticActions,
+    Meritocracy,
+    Cohesion,
+    FactionIcon,
+    FactionChange,
     Enacted,
-    Join,
-    Leave,
-    AddAll,
-    Dismantle,
     ReformToggle,
+    ElectoralVote,
+    Members,
+    ImperialDiet,
+    EmpireStatus,
+    DietLocation,
     PickBull,
+    GoldenBulls,
+    Tithe,
+    PapalInfluence,
+    PapalChance,
+    ReformDesire,
+    Crusade,
+    NextCardinals,
+    CouncilTitle,
+    CouncilSide,
     Count,
     Influence,
     Invested,
@@ -124,7 +150,9 @@ pub enum Field {
     SiteReligion,
     SiteDescription,
     StartDebate,
-    ResetDebate,
+    DebateWin,
+    DebateEnd,
+    SeatBacking,
 }
 
 fn tips_bytes(tips: &Vec<(Field, Tip)>) -> usize {
@@ -133,6 +161,7 @@ fn tips_bytes(tips: &Vec<(Field, Tip)>) -> usize {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub cardinals: curia::CardinalValues,
     pub applicable: bool,
     pub site: Site,
     pub imperial: empire::Entry,
@@ -156,6 +185,7 @@ pub struct Row {
 impl Row {
     fn new(group: Group, key: u64, name: GameText) -> Self {
         Self {
+            cardinals: Default::default(),
             applicable: true,
             imperial: Default::default(),
             site: Site::default(),
@@ -185,6 +215,7 @@ impl Row {
             + self.rank.byte_len()
             + self.branch.byte_len()
             + self.sprite.byte_len()
+            + self.imperial.bytes()
             + self.choice.bytes()
             + tips_bytes(&self.tips)
     }
@@ -195,19 +226,28 @@ pub struct Choice {
     pub tooltip: GameText,
     pub delayed: GameText,
     pub command: Option<Command>,
+    pub prompt: Option<super::ConfirmPrompt>,
 }
 impl Choice {
     fn bytes(&self) -> usize {
-        self.tooltip.byte_len() + self.delayed.byte_len() + self.command.as_ref().map_or(0, Command::bytes)
+        self.tooltip.byte_len()
+            + self.delayed.byte_len()
+            + self.command.as_ref().map_or(0, Command::bytes)
+            + self.prompt.as_ref().map_or(0, super::ConfirmPrompt::bytes)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    ResetDebate,
     GoldenEra,
-    Revoke,
+    JoinEmpire,
+    LeaveEmpire,
+    AddAll,
+    Dismantle,
     OfficialLeague,
     HereticLeague,
     Invest,
+    AppointCardinal,
     Council,
     Indulgence,
     ReformReligion,
@@ -232,12 +272,10 @@ pub struct Page {
     pub enacted: bool,
     pub can_start: bool,
     pub can_reset: bool,
+    pub parliament: parliament::View,
     pub empire: empire::View,
     pub papacy: curia::PapacyState,
     pub is_member: bool,
-    pub can_change_membership: bool,
-    pub can_add: bool,
-    pub can_dismantle: bool,
     pub can_pick_bull: bool,
     pub tips: Vec<(Field, Tip)>,
     pub age_icons: Vec<(GameText, Tip)>,
@@ -266,6 +304,7 @@ impl Snapshot {
             Self::Strip { slots, .. } => size_of_val(slots.as_ref()) + slots.iter().map(Slot::bytes).sum::<usize>(),
             Self::Window(p) => {
                 size_of::<Page>()
+                    + p.parliament.bytes()
                     + p.empire.bytes()
                     + tips_bytes(&p.tips)
                     + p.age_icons.capacity() * size_of::<(GameText, Tip)>()
@@ -302,7 +341,13 @@ impl Command {
     fn current(&self, page: &Page) -> bool {
         self.window == page.window
             && self.actor == page.actor
-            && page.actions.iter().map(|(_, c)| c).chain(page.rows.iter().map(|r| &r.choice)).any(|c| c.command.as_ref() == Some(self))
+            && page
+                .actions
+                .iter()
+                .map(|(_, c)| c)
+                .chain(page.empire.candidates.iter().map(|candidate| &candidate.vote))
+                .chain(page.rows.iter().flat_map(|row| std::iter::once(&row.choice).chain(row.imperial.choices())))
+                .any(|c| c.command.as_ref() == Some(self))
     }
 }
 

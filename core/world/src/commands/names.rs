@@ -1,9 +1,13 @@
-//! Native constructors used by the message window when it closes.
+//! Native constructors for naming windows and country flag previews.
 use super::{tracking::CommandStorage, NativeCommand, Object, DESTROY};
-use crate::{domain::CheckedCall, Country, GResult, Province, Tag};
+use crate::{
+    domain::{dialogs::customize::Flag, CheckedCall},
+    Country, GResult, Province, Tag,
+};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
+    objects::gui::VTABLE_COLOR,
     points::{GameFunction, Point},
 };
 
@@ -27,6 +31,7 @@ const COUNTRY_COLORS: usize = 0x2510;
 const FLAG_TABLE: usize = 0x1c48b60;
 const FLAG_COLORS: usize = 0x20;
 const COLOR_COUNT: usize = 3;
+static UNIQUE: CheckedCall<3> = CheckedCall::direct(0xe2c5ad, "e8 9e 6f 62 ff", "check the proposed flag before naming a country");
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -39,6 +44,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(SUBJECT, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20", "construct a subject name command"),
         Point::keep(0x2afe33, "48 8d 0d 7e 4d 9a 01 48 89 0f", "subject name command class").uses(&[SUBJECT_TABLE]),
         Point::method(SUBJECT_TABLE, DESTROY, 0x2afd70, "destroy a subject name command"),
+        Point::method(SUBJECT_TABLE, 0x48, 0x2aff50, "Execute a country name or flag change"),
         Point::keep(0x8d154b, "b9 00 01 00 00", "subject name command allocation").uses(&[SUBJECT_SIZE]),
         Point::keep(0x8d1579, "48 81 c7 10 25 00 00", "preserve subject colors").uses(&[COUNTRY_COLORS]),
         Point::keep(
@@ -61,6 +67,14 @@ pub(super) fn points() -> Vec<Point> {
             "copy the default flag and its colors",
         )
         .uses(&[0x08, FLAG_TABLE, 0x10, 0x14, 0x18, FLAG_COLORS]),
+        Point::keep(
+            0x2afef3,
+            "48 8b 4c 24 58 8b 41 08 89 87 d8 00 00 00 48 8d 05 98 8d 99 01 48 89 87 d0 00 00 00 \
+             0f 10 41 10 0f 11 87 e0 00 00 00 0f b6 41 20 88 87 f0 00 00 00 0f b6 44 24 60 88 87 f8 00 00 00",
+            "copy the original country color and the preview bit",
+        )
+        .uses(&[8, VTABLE_COLOR, 0x10, 0x20, 0xf8]),
+        UNIQUE.point(),
         Point::keep(0x8d179b, "b9 78 00 00 00", "colonial region command allocation").uses(&[REGION_SIZE]),
         Point::keep(
             0x8d17b0,
@@ -109,23 +123,49 @@ pub(crate) fn colony<'m>(m: &'m Memory, province: Province, name: &[u8]) -> GRes
 }
 
 pub(crate) fn subject<'m>(m: &'m Memory, country: Country, tag: Tag, name: &[u8]) -> GResult<NativeCommand<'m>> {
-    // The constructor copies the flag's three zero color indices. They only
-    // need to live through this call, like the two identical name arguments.
-    let indices = [0u32; COLOR_COUNT];
-    let first = indices.as_ptr() as usize;
-    let end = first + size_of_val(&indices);
-    let mut flag = Object::<0x38>::new();
-    flag.set(0, &m.at(FLAG_TABLE).to_le_bytes());
-    flag.set(8, &0x165u32.to_le_bytes());
-    flag.set(0x10, &(-1i64).to_le_bytes());
-    flag.set(FLAG_COLORS, &first.to_le_bytes());
-    flag.set(FLAG_COLORS + 8, &end.to_le_bytes());
-    flag.set(FLAG_COLORS + 16, &end.to_le_bytes());
     let storage = CommandStorage::allocate(m, SUBJECT_SIZE)?;
     // Adopt the command before the temporary string can be destroyed.
     game_string::with_string(m, name, |s| {
-        let raw = SUBJECT.call(m, [storage.raw, tag.0 as usize, s, s, flag.at(), country.addr() + COUNTRY_COLORS, 0])?;
+        let raw = SUBJECT.call(m, [storage.raw, tag.0 as usize, s, s, native_flag(m, &Flag::default()).at(), country.addr() + COUNTRY_COLORS, 0])?;
         Ok(storage.constructed(raw))
+    })?
+}
+
+// The constructor and the uniqueness check both copy this borrowed vector.
+// Keep the three source indices in the caller's Flag through either call.
+fn native_flag(m: &Memory, design: &Flag) -> Object<0x38> {
+    let first = design.colors.as_ptr() as usize;
+    let end = first + size_of_val(&design.colors);
+    let mut flag = Object::<0x38>::new();
+    flag.set(0, &m.at(FLAG_TABLE).to_le_bytes());
+    flag.set(8, &design.kind.to_le_bytes());
+    flag.set(0x10, &design.map.to_le_bytes());
+    flag.set(0x14, &design.pattern.to_le_bytes());
+    flag.set(0x18, &design.emblem.to_le_bytes());
+    flag.set(FLAG_COLORS, &first.to_le_bytes());
+    flag.set(FLAG_COLORS + 8, &end.to_le_bytes());
+    flag.set(FLAG_COLORS + 16, &end.to_le_bytes());
+    flag
+}
+
+pub(crate) fn unique(m: &Memory, catalog: usize, tag: Tag, flag: &Flag) -> GResult<bool> {
+    Ok(UNIQUE.target().call(m, [catalog, tag.0 as usize, native_flag(m, flag).at()])? as u8 != 0)
+}
+
+pub(crate) fn customize<'m>(m: &'m Memory, tag: Tag, noun: &[u8], adjective: &[u8], flag: &Flag, preview: bool) -> GResult<NativeCommand<'m>> {
+    let mut color = Object::<0x28>::new();
+    color.set(0, &m.at(VTABLE_COLOR).to_le_bytes());
+    color.set(8, &flag.original.kind.to_le_bytes());
+    for (i, channel) in flag.original.rgba.iter().enumerate() {
+        color.set(0x10 + i * 4, &channel.to_le_bytes());
+    }
+    color.set(0x20, &[flag.original.white]);
+    let storage = CommandStorage::allocate(m, SUBJECT_SIZE)?;
+    game_string::with_string(m, noun, |name| {
+        game_string::with_string(m, adjective, |adj| {
+            let raw = SUBJECT.call(m, [storage.raw, tag.0 as usize, name, adj, native_flag(m, flag).at(), color.at(), usize::from(preview)])?;
+            Ok(storage.constructed(raw))
+        })
     })?
 }
 
@@ -230,6 +270,92 @@ mod tests {
             let _ = m.write(at + HEIR_NAME + game_string::CAPACITY, &game_string::INLINE.to_le_bytes());
         }
         at
+    }
+
+    #[test]
+    fn preview_can_restore_a_conflicting_flag_but_final_names_require_a_unique_design() {
+        use crate::domain::dialogs::customize::{build, Change};
+        use eu4_harmony_core_native::objects::campaign::functions;
+        const TARGET: Tag = Tag(0x0102_0001_0031_304b);
+        extern "C" fn noun(tag: usize, _: usize, _: usize, _: usize) -> usize {
+            tag + 8
+        }
+        extern "C" fn adjective(tag: usize) -> usize {
+            tag + 8 + game_string::OBJECT
+        }
+        extern "C" fn available(catalog: usize, tag: u64, flag: usize) -> usize {
+            let m = Memory { base: 0 };
+            usize::from(tag == TARGET.0 && m.i32(flag + 0x14) == Ok(9) && m.u8(catalog) == Ok(1))
+        }
+        extern "C" fn construct(at: usize, tag: u64, noun: usize, adj: usize, flag: usize, color: usize, preview: usize) -> usize {
+            let m = Memory { base: 0 };
+            let name = if preview == 1 { b"Old".as_slice() } else { b"New" };
+            let adjective = if preview == 1 { b"Older".as_slice() } else { b"Newer" };
+            if tag == TARGET.0
+                && game_string::read(&m, noun).ok().as_deref() == Some(name)
+                && game_string::read(&m, adj).ok().as_deref() == Some(adjective)
+                && m.i32(flag + 0x10) == Ok(5)
+                && m.i32(flag + 0x14) == Ok(9)
+                && m.i32(flag + 0x18) == Ok(3)
+                && m.ptr(flag + FLAG_COLORS).is_ok_and(|p| m.i32(p + 8) == Ok(7))
+                && m.u32(color + 0x14) == Ok(0x3f000000)
+                && m.u8(color + 0x20) == Ok(0)
+            {
+                let _ = m.write(at + 8, &(preview + 1).to_le_bytes());
+            }
+            at
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let catalog = Object::new(8);
+        image
+            .u64(globals::FLAG_PATTERN_CATALOG, catalog.at() as u64)
+            .function(functions::COUNTRY_NAME.rva(), noun as *const ())
+            .function(0x289600, adjective as *const ())
+            .function(UNIQUE.target().rva(), available as *const ())
+            .function(game_heap::NEW.rva(), allocate as *const ())
+            .function(SUBJECT.rva(), construct as *const ());
+        let table = Object::new(8).u64(0, release as *const () as u64);
+        let space = Object::new(SUBJECT_SIZE).u64(0, table.at() as u64);
+        let subject = Object::new(Country::OVERLORD + 8)
+            .u64(Country::TAG, TARGET.0)
+            .u64(Country::OVERLORD, OWNER.0)
+            .string(Country::TAG + 8, "Old")
+            .string(Country::TAG + 8 + game_string::OBJECT, "Older");
+        let countries = Object::new(24).u64(8, subject.at() as u64);
+        let world = Object::new(8);
+        let ctx = World {
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            date: 0,
+            player: Player::Plays(OWNER),
+            countries: CountryTable::from_addr(countries.at()).unwrap(),
+        };
+        let mut flag = Flag { map: 5, pattern: 9, emblem: 3, colors: [1, 2, 7], ..Flag::default() };
+        flag.original.rgba[1] = 0x3f000000;
+        flag.original.white = 0;
+        let mut change = Change {
+            target: TARGET,
+            is_new: true,
+            flag,
+            name: GameText::from_bytes("  New").unwrap(),
+            adjective: GameText::from_bytes("Newer\t").unwrap(),
+            preview_only: true,
+        };
+        SPACE.set(space.at());
+        RELEASES.set(0);
+        let preview = build(m, &ctx, OWNER, &change).unwrap();
+        assert_eq!(m.ptr(preview.raw + 8), Ok(2));
+        drop(preview);
+        change.preview_only = false;
+        assert!(build(m, &ctx, OWNER, &change).is_none());
+        catalog.set(0, &[1]);
+        let committed = build(m, &ctx, OWNER, &change).unwrap();
+        assert_eq!(m.ptr(committed.raw + 8), Ok(1));
+        drop(committed);
+        change.adjective = GameText::from_bytes(" \n").unwrap();
+        assert!(build(m, &ctx, OWNER, &change).is_none());
+        assert_eq!(RELEASES.get(), 2);
+        SPACE.set(0);
     }
 
     #[test]

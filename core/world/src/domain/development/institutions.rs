@@ -1,16 +1,17 @@
 use super::{effect_tip, format_text, loc, text, Command, Institution, Offer};
 use crate::{
+    conditions::Scope,
     domain::{
         dialogs::hover::topbar::{describe, with_tooltip_aggregate},
-        ProvinceId, Tip,
+        CheckedCall, ProvinceId, Tip,
     },
-    economy::GameText,
-    Country, GResult, Tag,
+    economy::{localized, GameText, Value::Text},
+    Country, GResult, Province, ProvinceArray, Tag,
 };
 use eu4_harmony_core_native::{
-    game_string,
+    containers, game_string,
     memory::Memory,
-    objects::{Institution as NativeInstitution, ProvinceGeometry, RouteOptions},
+    objects::{world::scope, Institution as NativeInstitution, ProvinceGeometry, RouteOptions},
     points::{GameFunction, Point},
 };
 use std::mem::offset_of;
@@ -29,10 +30,26 @@ pub const SHARE: GameFunction<4> = GameFunction::at(0x3f5510);
 pub const MOST: usize = 1_000;
 pub(in crate::domain) const BONUS: usize = 0x1d8;
 const EMBRACED_EFFECT: usize = 0x3c0;
-const SOURCES: GameFunction<3> = GameFunction::at(0x8e8ca0);
+pub(in crate::domain) const SOURCES: GameFunction<3> = GameFunction::at(0x8e8ca0);
+const SPREAD_ENTRY: usize = 0x854740;
+const SPREAD: GameFunction<7> = GameFunction::at(SPREAD_ENTRY);
+static ORIGIN_LINES: CheckedCall<6> = CheckedCall::direct(0x1016e52, "e8 09 14 b8 ff", "Institution origin conditions in province scope");
+const ORIGIN_TRIGGER: usize = 0xc0;
+const COUNT_CONDITIONS: usize = 0x60;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(SPREAD, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08", "Institution spread and its factors"),
+        Point::keep(0x1017000, "e8 3b d7 83 ff", "Capital spread tooltip").uses(&[SPREAD_ENTRY]),
+        Point::keep(0x1016f6b, "4d 8b 95 b0 14 00 00", "Capital for institution spread").uses(&[Country::CAPITAL]),
+        Point::keep(0x1016fad, "41 8b 42 20", "Capital province scope").uses(&[Province::ID]),
+        Point::keep(0x1016ceb, "41 8b b5 b8 14 00 00", "Default institution candidate").uses(&[Country::CAPITAL_ID]),
+        Point::keep(0x1016cf5, "4d 8b bd 38 13 00 00 49 63 85 44 13 00 00", "Owned provinces in candidate order").uses(&[Country::OWNED, Country::OWNED_COUNT]),
+        Point::keep(0x1016e35, "49 8d 8e c0 00 00 00", "Institution origin trigger").uses(&[ORIGIN_TRIGGER]),
+        Point::keep(0x1016d58, "49 63 be d4 00 00 00", "Institution origin condition count").uses(&[ORIGIN_TRIGGER + containers::ARRAY_COUNT]),
+        Point::keep(0x1016d70, "49 8b 86 c8 00 00 00", "Institution origin conditions").uses(&[ORIGIN_TRIGGER + containers::ARRAY_DATA]),
+        Point::keep(0x1016d90, "ff 50 60", "Count passed and total institution conditions").uses(&[COUNT_CONDITIONS]),
+        ORIGIN_LINES.point(),
         Point::keep(CAN_EMBRACE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "embrace institution check"),
         Point::keep(COST, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "institution embrace cost"),
         Point::keep(SHARE, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08", "institution share of development"),
@@ -56,6 +73,84 @@ pub(super) fn points() -> Vec<Point> {
         // The country's save writer writes the embraced institutions.
         Point::keep(0x2dc992usize, "4d 8d 87 68 0c 00 00 ba 47 34 00 00", "embraced institutions").uses(&[Country::EMBRACED]),
     ]
+}
+
+pub(super) fn spread_tip(m: &Memory, c: Country, it: NativeInstitution) -> GResult<GameText> {
+    let Some(capital) = c.capital(m)? else { return Ok(GameText::empty()) };
+    let Some(id) = ProvinceId::new(capital.id(m)? as u32) else { return Ok(GameText::empty()) };
+    let mut scope = Scope::new(m, Tag(RouteOptions::NO_TAG), id.get())?;
+    let mut amount = 0i32;
+    let (_, lines) = game_string::written(m, |out| SPREAD.call(m, [it.addr(), &raw mut amount as usize, scope.address(), out, capital.addr(), 0, 0]))?;
+    text(lines)
+}
+
+// The native hover reuses one private scope throughout the walk. Only the
+// province and country are rebound, preserving the scope's script cursors.
+fn bind_province(m: &Memory, scope: &mut Scope<'_>, id: ProvinceId) -> GResult<()> {
+    let at = scope.address();
+    m.write(at + scope::PROVINCE, &id.get().to_le_bytes())?;
+    m.write(at + scope::COUNTRY, &RouteOptions::NO_TAG.to_le_bytes())?;
+    Ok(())
+}
+
+fn score(passed: i32, total: i32) -> i32 {
+    // Both counts become fixed point before the game divides them.
+    let denominator = total.wrapping_mul(1000);
+    if denominator == 0 {
+        return -1;
+    }
+    (i64::from(passed.wrapping_mul(1000)) * 1000 / i64::from(denominator)) as i32
+}
+
+fn candidate(m: &Memory, c: Country, trigger: usize, scope: &mut Scope<'_>, map: ProvinceArray) -> GResult<Option<ProvinceId>> {
+    let valid = |raw| ProvinceId::new(raw).filter(|id| map.get(id.get() as usize).is_some());
+    let mut best = valid(c.capital_id(m)? as u32);
+    let mut highest = 0;
+    let mut conditions = Vec::new();
+    for child in containers::array(m, trigger, containers::MOST)? {
+        conditions.push((child, m.vslot(child, COUNT_CONDITIONS)?));
+    }
+    if conditions.is_empty() {
+        return Ok(best);
+    }
+    let owned = c.owned(m)?;
+    for n in 0..containers::bounded(c.owned_count(m)?, map.count)? {
+        let id = valid(m.u32(owned + 4 * n)?).ok_or_else(|| "invalid institution candidate".to_string())?;
+        bind_province(m, scope, id)?;
+        let mut passed = 0i32;
+        let mut total = 0i32;
+        for &(child, count) in &conditions {
+            m.call(count, &[child, scope.address(), &raw mut passed as usize, &raw mut total as usize])?;
+        }
+        let value = score(passed, total);
+        // The capital survives all-zero scores. Ties keep the first winner.
+        if value > highest {
+            best = Some(id);
+            highest = value;
+        }
+    }
+    Ok(best)
+}
+
+pub(super) fn origin_tip(m: &Memory, c: Country, it: NativeInstitution, map: ProvinceArray) -> GResult<GameText> {
+    let date = loc(m, "DATE_EARLIERST_FOR_INSTI")?;
+    let trigger = it.addr() + ORIGIN_TRIGGER;
+    let mut scope = Scope::new(m, Tag(RouteOptions::NO_TAG), 0)?;
+    let Some(id) = candidate(m, c, trigger, &mut scope, map)? else { return Ok(date) };
+    bind_province(m, &mut scope, id)?;
+    let (_, lines) = game_string::written(m, |out| ORIGIN_LINES.target().call(m, [trigger, out, scope.address(), 0, 0, 0]))?;
+    if lines.is_empty() {
+        return Ok(date);
+    }
+    let province = map.get(id.get() as usize).ok_or_else(|| "invalid institution candidate".to_string())?;
+    let name = origin_name(m, province)?;
+    let province = localized(m, c"INSTITUTION_CAN_APPEAR", [(c"PROVINCE", Text(&name))])?;
+    text([date.as_bytes(), b"\n", province.as_bytes(), &lines].concat())
+}
+
+fn origin_name(m: &Memory, province: Province) -> GResult<Vec<u8>> {
+    let geometry = province.geometry(m)?.ok_or_else(|| "missing institution origin geometry".to_string())?;
+    Ok(game_string::read(m, geometry.addr() + ProvinceGeometry::NAME)?)
 }
 
 // The institutions and trade pages pass the same description, with the
@@ -132,8 +227,7 @@ pub(super) fn capture(
     let mut origin_tip = GameText::empty();
     let origin_name = if let Some(id) = origin {
         let province = map.get(id.get() as usize).ok_or_else(|| "invalid institution origin".to_string())?;
-        let geometry = province.geometry(m)?.ok_or_else(|| "missing institution origin geometry".to_string())?;
-        let province_name = game_string::read(m, geometry.addr() + ProvinceGeometry::NAME)?;
+        let province_name = origin_name(m, province)?;
         let viewer = c.tag(m)?;
         origin_discovered = !viewer.normal() || crate::domain::discovered(m, province, viewer)?;
         if !origin_discovered {
@@ -187,7 +281,94 @@ pub(super) fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::test_image::Image;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    fn tooltip_image() -> Image {
+        extern "C" fn initialize(at: usize, tag: usize, id: u32, _: usize) -> usize {
+            unsafe {
+                ((at + scope::COUNTRY) as *mut usize).write_unaligned(tag);
+                ((at + scope::PROVINCE) as *mut u32).write(id);
+            }
+            at
+        }
+        extern "C" fn destroy(_: usize) -> usize {
+            0
+        }
+        let image = crate::domain::development::tests::localisation_image();
+        image.function(crate::conditions::SCOPE.rva(), initialize as *const ()).function(crate::conditions::SCOPE_DESTROY.rva(), destroy as *const ());
+        image
+    }
+
+    fn province_scope(at: usize) -> u32 {
+        unsafe {
+            if ((at + scope::COUNTRY) as *const u64).read_unaligned() != RouteOptions::NO_TAG {
+                return 0;
+            }
+            ((at + scope::PROVINCE) as *const u32).read()
+        }
+    }
+
+    #[test]
+    fn spread_uses_the_capital_in_both_arguments_and_keeps_native_text() {
+        extern "C" fn spread(it: usize, amount: &mut i32, scope: usize, out: usize, capital: usize, a: usize, b: usize) -> usize {
+            let id = unsafe { *((capital + Province::ID) as *const u32) };
+            if it == 5 && id == 17 && province_scope(scope) == id && a == 0 && b == 0 {
+                *amount = 102;
+                unsafe { game_string::set_inline(out as *mut u8, b"\xa7G+1.02\xa7!\n") };
+            }
+            amount as *mut i32 as usize
+        }
+        let image = tooltip_image();
+        image.function(SPREAD.rva(), spread as *const ());
+        let object = Object::new(Country::CAPITAL + 8);
+        let c = Country::from_addr(object.at()).unwrap();
+        let it = NativeInstitution::from_addr(5).unwrap();
+        assert!(spread_tip(image.memory(), c, it).unwrap().is_empty());
+        let _country = object.points_to(Country::CAPITAL, Object::new(Province::ID + 4).i32(Province::ID, 17));
+        assert_eq!(spread_tip(image.memory(), c, it).unwrap().as_bytes(), b"\xa7G+1.02\xa7!\n");
+    }
+
+    #[test]
+    fn origin_scores_in_owned_order_and_formats_the_winner_in_the_same_scope() {
+        extern "C" fn count(_: usize, scope: usize, passed: &mut i32, total: &mut i32) -> usize {
+            let id = province_scope(scope);
+            *total += if id == 1 { 10 } else { 3 };
+            *passed += if id == 1 { 5 } else { 2 };
+            0
+        }
+        extern "C" fn lines(_: usize, out: usize, scope: usize, negated: usize, indent: usize, mode: usize) -> usize {
+            if province_scope(scope) == 3 && negated == 0 && indent == 0 && mode == 0 {
+                unsafe { game_string::set_inline(out as *mut u8, b"\n\xa3yes \n") };
+            }
+            out
+        }
+        let image = tooltip_image();
+        let m = image.memory();
+        image.function(ORIGIN_LINES.target().rva(), lines as *const ());
+        let child = Object::new(8).points_to(0, Object::new(COUNT_CONDITIONS + 8).u64(COUNT_CONDITIONS, count as *const () as u64));
+        let trigger = Object::new(ORIGIN_TRIGGER + containers::ARRAY_COUNT + 4)
+            .points_to(ORIGIN_TRIGGER + containers::ARRAY_DATA, Object::new(8).points_to(0, child))
+            .i32(ORIGIN_TRIGGER + containers::ARRAY_COUNT, 1);
+        let it = NativeInstitution::from_addr(trigger.at()).unwrap();
+        let object = Object::new(Country::CAPITAL_ID + 4)
+            .i32(Country::CAPITAL_ID, 1)
+            .points_to(Country::OWNED, Object::new(12).i32(0, 1).i32(4, 3).i32(8, 2))
+            .i32(Country::OWNED_COUNT, 3);
+        let c = Country::from_addr(object.at()).unwrap();
+        let provinces = Object::new(4 * Province::SIZE).points_to(
+            3 * Province::SIZE + Province::GEOMETRY,
+            Object::new(ProvinceGeometry::NAME + game_string::OBJECT).string(ProvinceGeometry::NAME, "Kent"),
+        );
+        let map = ProvinceArray { first: provinces.at(), count: 4 };
+        assert_eq!(origin_tip(m, c, it, map).unwrap().as_bytes(), b"date\nKent\n\xa3yes \n");
+        trigger.set(ORIGIN_TRIGGER + containers::ARRAY_COUNT, &0i32.to_le_bytes());
+        let mut scope = Scope::new(m, Tag(RouteOptions::NO_TAG), 0).unwrap();
+        assert_eq!(candidate(m, c, it.addr() + ORIGIN_TRIGGER, &mut scope, map).unwrap(), ProvinceId::new(1));
+        assert_eq!(origin_tip(m, c, it, map).unwrap().as_bytes(), b"date");
+        assert_eq!(score(0, 0), -1);
+        assert_eq!(score(2, 3), 666);
+        assert_eq!(score(10_000, 12_000), 833);
+    }
 
     #[test]
     fn share_keeps_the_native_fraction_summary_and_province_costs_together() {

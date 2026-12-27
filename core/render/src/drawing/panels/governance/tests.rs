@@ -66,6 +66,7 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
         whole,
         status,
         demote_frame: 1,
+        demote_enabled: false,
         dev: GameText::empty(),
         name_tip: data::Tip::default(),
         dev_tip: data::Tip::default(),
@@ -77,16 +78,16 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
     let values = [row(3, "B", 2, 0), row(2, "C", 11, 0), row(1, "A", 11, 1)];
     let ids = |sort: Sort| sort.sorted(&values).into_iter().map(|v| v.id).collect::<Vec<_>>();
     let mut state = State::default();
-    assert_eq!(ids(state.sort[0]), [2, 1, 3]);
+    assert_eq!(ids(state.sort[0]), [1, 2, 3]);
     state.apply(Local::Sort(0, Column::Development));
-    assert_eq!(ids(state.sort[0]), [3, 2, 1]);
+    assert_eq!(ids(state.sort[0]), [3, 1, 2]);
     state.apply(Local::Sort(1, Column::Name));
     assert_eq!(ids(state.sort[1]), [1, 3, 2]);
     state.apply(Local::Sort(1, Column::Name));
     assert_eq!(ids(state.sort[1]), [2, 3, 1]);
     state.apply(Local::Sort(2, Column::Status));
     assert_eq!(ids(state.sort[2]), [1, 3, 2]);
-    assert_eq!(ids(state.sort[3]), [2, 1, 3]);
+    assert_eq!(ids(state.sort[3]), [1, 2, 3]);
 }
 
 #[test]
@@ -127,6 +128,8 @@ fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
         widgets: WidgetPass::new(m, &|| true),
         manager: GuiManager::from_addr(1).unwrap(),
         host: HostWindowId::from_addr(1),
+        session: SessionId::FIRST,
+        incarnation: WorldIncarnation::new(1),
         viewer: Tag(1),
         state: State::default(),
         sequence: panels::PublicationSeq::new(1),
@@ -147,4 +150,16 @@ fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
     view.external(window.at(), true).unwrap();
     assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
     assert_eq!(view.display.external, Some(window.at()));
+}
+
+#[test]
+fn government_title_cache_keys_on_incarnation_window_government_kind_and_rank() {
+    let base = GovTitleKey { incarnation: WorldIncarnation::new(1), page: 0x1000, root: 0x2000, gov_kind: 0x3000, rank: 2 };
+    GOV_TITLE_CACHE.set(Some(base));
+    assert_eq!(GOV_TITLE_CACHE.get(), Some(base));
+    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { incarnation: WorldIncarnation::new(2), ..base }));
+    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { rank: 3, ..base }));
+    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { gov_kind: 0x3008, ..base }));
+    assert_ne!(GOV_TITLE_CACHE.get(), Some(GovTitleKey { root: 0x2008, ..base }));
+    GOV_TITLE_CACHE.set(None);
 }

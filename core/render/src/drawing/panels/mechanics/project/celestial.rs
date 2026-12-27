@@ -187,7 +187,10 @@ impl Pass<'_> {
         self.icon(root, c"diplomatic_actions_icon", true, tip(Field::DiplomaticActions))?;
         self.label(root, c"tributary_label", &p.description, &empty)?;
         self.tributaries(root, p)?;
-        self.label(root, c"meritocracy_value", &p.secondary, &empty)?;
+        self.label(root, c"meritocracy_value", &p.secondary, tip(Field::Meritocracy))?;
+        if let Some(label) = self.w.label(root, c"influence_label")? {
+            self.tips.tip(label.0, tip(Field::Influence));
+        }
         self.list(h, root, p, Group::Reforms, b"decisions_listbox", b"celestial_decision_entry")?;
         self.list(h, root, p, Group::Decrees, b"decree_listbox", b"celestial_decree_entry")?;
 
@@ -202,9 +205,9 @@ impl Pass<'_> {
                 if let Some(b) = self.w.button(root, c"select_button")? {
                     self.tips.tip(b.0, help);
                     self.w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(row.choice.command.is_some())])?;
-                    if let Some(command) = &row.choice.command {
+                    if row.choice.command.is_some() {
                         self.w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
-                        self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Order(self.actor, command.clone()));
+                        self.bind_choice(b.0, &row.choice, None);
                     }
                 }
                 for (name, show) in [(c"decree_button_seal", !row.selected && row.choice.command.is_none()), (c"decree_button_check", row.selected)] {

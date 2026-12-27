@@ -112,7 +112,7 @@ pub(super) fn policies(m: &Memory, ctx: &Ctx, current: i32) -> GResult<[Choice; 
 
 // The first argument is the current age. The formatter reads its token table
 // and returns the change in thousandths alongside the appended lines.
-fn with_absolutism(m: &Memory, ctx: &Ctx, token: usize, main: &[u8]) -> GResult<GameText> {
+pub(super) fn with_absolutism(m: &Memory, ctx: &Ctx, token: usize, main: &[u8]) -> GResult<GameText> {
     let Some(age) = ctx.world.age(m)? else { return text(main.to_vec()) };
     let mut change = 0i32;
     let scale = 1000i32;

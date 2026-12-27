@@ -116,7 +116,7 @@ impl Pass<'_> {
         Ok(())
     }
 
-    pub(super) fn religion_row(&mut self, root: usize, row: &Row) -> Result<()> {
+    pub(super) fn religion_row(&mut self, parent: usize, root: usize, row: &Row) -> Result<()> {
         match row.group {
             Group::HolySites => self.holy_site(root, row)?,
             Group::Blessings => {
@@ -127,13 +127,7 @@ impl Pass<'_> {
                     if open {
                         sprite(self.w, button.0, &row.branch)?;
                         self.tips.tip(button.0, &row.choice);
-                        let owner = self.w.m.ptr(self.idler + BLESSINGS.slot)?;
-                        if owner != 0 {
-                            let parent = self.w.m.ptr(owner + BLESSINGS.root)?;
-                            if parent != 0 {
-                                self.local(root, c"blessing_button", Local::Child { parent, name: SELECTION, show: true })?;
-                            }
-                        }
+                        self.local(root, c"blessing_button", Local::Child { parent, name: SELECTION, show: true })?;
                     }
                 }
                 if let Some(icon) = self.w.icon(root, c"blessing_icon")? {
@@ -151,18 +145,22 @@ impl Pass<'_> {
                 }
             }
             Group::AvailableBlessings => {
-                self.label(root, c"title", &row.name, &row.choice)?;
-                self.label(root, c"mod_desc", &row.detail, &row.choice)?;
+                self.label(root, c"title", &row.name, &row.name)?;
+                self.label(root, c"mod_desc", &row.detail, &row.name)?;
                 if let Some(icon) = self.w.icon(root, c"blessing_icon")? {
                     icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
-                    self.tips.tip(icon.0, &row.choice);
+                    self.tips.tip(icon.0, &row.name);
                 }
-                self.choice(root, c"select_button", &row.choice)?;
+                if let Some(button) = self.w.button(root, c"select_button")? {
+                    self.tips.tip(button.0, &row.choice);
+                    self.w.enabled(button, row.choice.command.is_some())?;
+                    self.bind_choice(button.0, &row.choice, Some(parent));
+                }
             }
             Group::ReligiousReforms => {
                 // Locked reforms keep the button enabled but hidden. Their
                 // visible icon still provides the requirements on hover.
-                let available = row.choice.command.is_some();
+                let available = row.applicable;
                 if let Some(icon) = self.w.icon(root, c"idea_icon")? {
                     icons::aspect_texture(self.w, icon.0, row.sprite.as_bytes())?;
                     icons::tint(self.w, icon.0, row.selected)?;

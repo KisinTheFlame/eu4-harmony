@@ -30,10 +30,16 @@ const DESTROY: GameFunction<2> = GameFunction::at(0xa7180);
 const CLASS: usize = 0x1c3a650;
 const SIZE: usize = 0xa0;
 pub(in crate::domain) const CONQUEST_OF_PARADISE: usize = 0x233ff60;
+mod companies;
+pub(super) use companies::promotion_command;
+pub use companies::Company;
 mod details;
+pub(super) mod picker;
+pub use picker::SubjectOption;
 pub(super) mod values;
 pub use details::Government;
 use std::ffi::{CStr, CString};
+pub(in crate::domain) use values::EL_DORADO;
 const FOCUS_ALLOWED: GameFunction<1> = GameFunction::at(0x975360);
 const FOCUS_TITLE: GameFunction<2> = GameFunction::at(0xf4e510);
 const FOCUS_DESC: GameFunction<3> = GameFunction::at(0xf4e620);
@@ -77,13 +83,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xa71ab, "f6 c3 01 74 0d ba a0 00 00 00", "subject command size and deleting flag").uses(&[SIZE]),
     ];
     points.extend(values::points());
+    points.extend(companies::points());
     points.extend(details::points());
+    points.extend(picker::points());
     points
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subjects {
     pub buttons: Box<[super::ButtonTip]>,
+    pub actor_name: GameText,
     pub title: GameText,
     pub has_overlord: bool,
     pub has_subjects_or_companies: bool,
@@ -93,6 +102,7 @@ pub struct Subjects {
     pub may_release_colony: bool,
     pub focus: Box<[Focus]>,
     pub entries: Box<[Subject]>,
+    pub companies: Box<[Company]>,
     pub selected: Option<Tag>,
     pub details: Option<details::Details>,
     pub interactions: Box<[Interaction]>,
@@ -126,6 +136,7 @@ impl Metric {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Subject {
     pub tag: Tag,
+    pub customize: Option<GameText>,
     pub name: GameText,
     pub kind: GameText,
     pub sprite: GameText,
@@ -150,6 +161,7 @@ pub struct Subject {
     pub treasure_fleet: Option<i32>,
     pub bonus: Option<Tip>,
     pub bonus_active: bool,
+    pub bonus_sort: i32,
     pub trade_power: i32,
     pub ongoing: Box<[Ongoing]>,
     pub release: Option<Colony>,
@@ -206,19 +218,26 @@ pub struct ProvinceChoice {
     pub choice: Choice,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InteractionAction {
+    Direct(Option<Command>),
+    Customize,
+    Provinces(Box<[ProvinceChoice]>),
+    Dialog(Box<[SubjectOption]>),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interaction {
-    pub provinces: Option<Box<[ProvinceChoice]>>,
+    pub action: InteractionAction,
     pub token: u32,
     pub name: GameText,
     pub ongoing_capable: bool,
     pub sprite: GameText,
     pub tip: Tip,
     pub can: bool,
-    pub command: Option<Command>,
 }
 impl Subjects {
     pub(super) fn bytes(&self) -> usize {
         rows(&self.buttons, |t| len(&t.main))
+            + len(&self.actor_name)
             + len(&self.title)
             + self.info.bytes()
             + self
@@ -227,11 +246,13 @@ impl Subjects {
                 .map_or(0, |o| len(&o.title) + o.liberty.bytes() + o.tribute.as_ref().map_or(0, len) + len(&o.interactions) + rows(&o.ongoing, Ongoing::bytes))
             + self.details.as_ref().map_or(0, details::Details::bytes)
             + rows(&self.focus, |f| len(&f.button) + f.choice.bytes() + rows(&f.all, Command::bytes))
+            + rows(&self.companies, Company::bytes)
             + rows(&self.entries, |s| {
                 len(&s.name)
                     + len(&s.kind)
                     + len(&s.sprite)
                     + len(&s.provinces)
+                    + s.customize.as_ref().map_or(0, len)
                     + s.tip.bytes()
                     + s.opinion.bytes()
                     + s.army.bytes()
@@ -248,8 +269,12 @@ impl Subjects {
                 len(&i.name)
                     + len(&i.sprite)
                     + i.tip.bytes()
-                    + i.command.as_ref().map_or(0, Command::bytes)
-                    + i.provinces.as_ref().map_or(0, |p| rows(p, |e| len(&e.name) + e.choice.bytes()))
+                    + match &i.action {
+                        InteractionAction::Direct(command) => command.as_ref().map_or(0, Command::bytes),
+                        InteractionAction::Customize => 0,
+                        InteractionAction::Provinces(p) => rows(p, |e| len(&e.name) + e.choice.bytes()),
+                        InteractionAction::Dialog(p) => rows(p, SubjectOption::bytes),
+                    }
             })
             + rows(&self.tribute, Choice::bytes)
     }
@@ -351,12 +376,19 @@ fn options(m: &Memory, ctx: &Ctx, tag: Tag, c: Country, picker: Option<u32>) -> 
             let name = written(m, |out| COMMAND_TITLE.call(m, [at, out]))?;
             let tip = Tip::new(yellow(&name, b"")?, description(m, object, at)?);
             let can = CHECK.call(m, [at, 0])? as u8 != 0;
-            let indexed = matches!(i.key, "grant_province" | "grant_core_claim" | "fortify_march" | "return_land" | "seize_territory");
-            let provinces = if indexed { Some(if can && picker == Some(i.token) { provinces(m, ctx, tag, i, at)? } else { Box::default() }) } else { None };
-            let needs_selection = indexed || matches!(i.key, "start_colonial_war" | "customize_subject" | "change_colonial_type" | "upgrade_subject_type");
-            let command = if can && !needs_selection { Some(Command::subject(ctx.player, tag, command(ctx, tag, i, active, None, None))?) } else { None };
+            let open = can && picker == Some(i.token);
+            let action = match i.key {
+                "grant_province" | "grant_core_claim" | "fortify_march" | "return_land" | "seize_territory" => {
+                    InteractionAction::Provinces(if open { provinces(m, ctx, tag, i, at)? } else { Box::default() })
+                }
+                "customize_subject" => InteractionAction::Customize,
+                "start_colonial_war" | "change_colonial_type" | "upgrade_subject_type" => {
+                    InteractionAction::Dialog(if open { picker::read(m, ctx, tag, i, at)? } else { Box::default() })
+                }
+                _ => InteractionAction::Direct(if can { Some(Command::subject(ctx.player, tag, command(ctx, tag, i, active, None, None))?) } else { None }),
+            };
             let ongoing_capable = m.call(m.vslot(object, ONGOING)?, &[object])? as i32 != 0;
-            Ok(Interaction { token: i.token, name, ongoing_capable, can, provinces, command, tip, sprite: sprite(i.key)? })
+            Ok(Interaction { token: i.token, name, ongoing_capable, can, action, tip, sprite: sprite(i.key)? })
         })?);
     }
     sort_interactions(&mut interactions);
@@ -365,6 +397,14 @@ fn options(m: &Memory, ctx: &Ctx, tag: Tag, c: Country, picker: Option<u32>) -> 
 
 fn sort_interactions(rows: &mut [Interaction]) {
     rows.sort_by(|a, b| b.ongoing_capable.cmp(&a.ongoing_capable).then_with(|| a.name.cmp(&b.name)));
+}
+
+fn tribute_tooltip(main: &[u8], body: &[u8]) -> Vec<u8> {
+    if body.is_empty() {
+        main.to_vec()
+    } else {
+        [main, b"\n", body].concat()
+    }
 }
 
 fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>> {
@@ -381,7 +421,7 @@ fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>>
             let main = localized(m, c"DEMAND_TRIBUTE_TYPE", &[(c"TYPE", title.as_bytes())])?;
             let body = written(m, |out| TRIBUTE_DESC.call(m, [at, out]))?;
             let blocked = TRIBUTE_BLOCKED.call(m, [at, 0])?;
-            let tip = [main.as_bytes(), b"\n", body.as_bytes()].concat();
+            let tip = tribute_tooltip(main.as_bytes(), body.as_bytes());
             choices.push(Choice {
                 tooltip: text(tip)?,
                 command: if current != code && blocked as u8 == 0 && (code == 0 || amount > 0) {
@@ -422,6 +462,7 @@ fn focuses(m: &Memory, ctx: &Ctx, s: &Subjects) -> GResult<Box<[Focus]>> {
 pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option<u32>) -> GResult<Subjects> {
     let lord = ctx.country.overlord(m)?;
     let mut s = Subjects {
+        actor_name: name(m, ctx.country)?,
         buttons: super::button_tips(
             m,
             &[
@@ -472,7 +513,8 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, requested: Option<Tag>, picker: Option
         }
         entries.push(entry);
     }
-    s.has_subjects_or_companies = !entries.is_empty() || m.ptr(ctx.country.addr() + super::COMPANIES)? != m.ptr(ctx.country.addr() + super::COMPANIES + 8)?;
+    s.companies = companies::read(m, ctx)?;
+    s.has_subjects_or_companies = !entries.is_empty() || !s.companies.is_empty();
     s.may_release_colony = may && entries.iter().any(|e| e.release.is_some());
     s.entries = entries.into();
     s.focus = focuses(m, ctx, &s)?;
@@ -512,8 +554,7 @@ mod tests {
                 name: text(name).unwrap(),
                 token: index as u32,
                 ongoing_capable: index < 3,
-                provinces: None,
-                command: None,
+                action: InteractionAction::Direct(None),
                 can: matches!(index, 0..=2 | 4 | 6 | 8 | 9 | 12),
                 sprite: GameText::default(),
                 tip: Tip::default(),
@@ -521,5 +562,11 @@ mod tests {
             .collect::<Vec<_>>();
         sort_interactions(&mut actions);
         assert!(actions.iter().zip(names).all(|(row, name)| row.name.as_bytes() == name.as_bytes()));
+    }
+
+    #[test]
+    fn tribute_tooltip_omits_trailing_newline_when_body_is_empty() {
+        assert_eq!(tribute_tooltip(b"Demand \xa7Ynothing\xa7! as Tribute.", b""), b"Demand \xa7Ynothing\xa7! as Tribute.");
+        assert_eq!(tribute_tooltip(b"Demand \xa7YCash\xa7! as Tribute.", b"Yearly amount."), b"Demand \xa7YCash\xa7! as Tribute.\nYearly amount.");
     }
 }

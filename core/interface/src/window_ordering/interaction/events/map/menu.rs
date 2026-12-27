@@ -34,7 +34,9 @@ macro_rules! receiver {
     ($name:ident, $run:expr) => {
         replace_hook! {
             $name(ctx) => {
-                if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
+                // In-game load finishes by toggling the menu on the main thread
+                // while it holds exclusive world ownership before first publication.
+                if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || drawing::can_access_world_here() {
                     return Replace::Original;
                 }
                 let m = eu4_harmony_core_native::hooked_memory();

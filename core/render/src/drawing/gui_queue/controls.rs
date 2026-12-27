@@ -27,7 +27,7 @@ use std::{
 
 const MAX_WINDOWS: usize = 4096;
 const MAX_ANSWERS: usize = 256;
-pub(super) const GUI_WINDOW: usize = 0x38;
+pub(super) const GUI_WINDOW: usize = EventWindow::GUI_WINDOW;
 const PICTURE: GameFunction<3> = GameFunction::at(0x10bbb60);
 
 struct Controls {

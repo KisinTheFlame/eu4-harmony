@@ -11,10 +11,10 @@ static CULTURE_MONTHS: CheckedCall<3> = CheckedCall::direct(0x13677fe, "e8 2d 3d
 static BUILDING_NAME: CheckedCall<3> = CheckedCall::direct(0x1387a2a, "e8 61 88 e5 fe", "building name for the selected province");
 static DESTROY_EFFECT: CheckedCall<4> = CheckedCall::direct(0x1387a13, "e8 58 aa e5 fe", "effects of destroying a building");
 static CANCEL_EFFECT: CheckedCall<4> = CheckedCall::direct(0x138744a, "e8 f1 be e5 fe", "effects of canceling a building");
-const REFUND_THRESHOLD: usize = 0x233da5c;
+pub(super) const REFUND_THRESHOLD: usize = 0x233da5c;
 const CANCEL_BEGIN: usize = 0x718;
 const CANCEL_END: usize = 0x720;
-const PROJECT_NAME: usize = 0x30;
+pub(super) const PROJECT_NAME: usize = 0x30;
 const UPGRADE_COST: usize = 0x70;
 const UPGRADE_DAYS: usize = 0x68;
 const UPGRADE_BENEFITS: usize = 0x88;
@@ -88,7 +88,7 @@ pub(super) fn destroy(m: &Memory, p: Province, page: &Page, building: Building) 
     Ok(ConfirmPrompt { title: localized(m, c"CONFIRM_BUILDING_DESTROY_TITLE", [])?, body })
 }
 
-fn refund(progress: i32, threshold: i32) -> i32 {
+pub(super) fn refund(progress: i32, threshold: i32) -> i32 {
     if progress > threshold {
         500
     } else {
@@ -210,7 +210,7 @@ pub(super) fn ask(page: &mut Page, kind: Action, title: Vec<u8>, body: Vec<u8>, 
     let prompt = ConfirmPrompt { title: text(&title)?, body: text(body)? };
     page.offer(kind, Tip::new(text(title)?, GameText::empty()), Some(command), Some(prompt))
 }
-pub(super) fn settle(m: &Memory, page: &mut Page, costs: [i32; 3], gains: [i32; 3]) -> GResult<()> {
+pub(super) fn settle(m: &Memory, page: &mut Page, costs: [i32; 3], gains: [i32; 3], tip: Option<Tip>) -> GResult<()> {
     let title = game_string::localized(m, c"CONFIRM_SETTLE".as_ptr() as usize)?;
     let mut prices = Vec::new();
     for (key, cost) in [c"ADM", c"DIP", c"MIL"].into_iter().zip(costs) {
@@ -232,7 +232,9 @@ pub(super) fn settle(m: &Memory, page: &mut Page, costs: [i32; 3], gains: [i32; 
     )?;
     let name = crate::commands::type_name(m, 0x3b0c).ok_or_else(|| "missing settlement command".to_string())?;
     let members = Block::new().word("dummy", page.province.get()).tag("dummy", page.actor.letters()).word("dummy", "no");
-    ask(page, Action::Settle, title, body, write(&name, Block::new().block("members", members)))
+    let prompt = ConfirmPrompt { title: text(title)?, body: text(body)? };
+    let tip = tip.unwrap_or_else(|| Tip::new(prompt.title.clone(), GameText::empty()));
+    page.offer(Action::Settle, tip, Some(write(&name, Block::new().block("members", members))), Some(prompt))
 }
 pub(super) fn abandon(m: &Memory, page: &mut Page) -> GResult<()> {
     let title = game_string::localized(m, c"ABANDON_CORE_TITLE".as_ptr() as usize)?;

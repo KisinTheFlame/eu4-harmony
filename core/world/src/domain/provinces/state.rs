@@ -1,7 +1,8 @@
 use super::*;
 mod descriptions;
+mod special;
 use crate::domain::CheckedCall;
-pub(super) use descriptions::{adjective, income_header, income_line, tips};
+pub(super) use descriptions::{adjective, income_header, income_line, tips, EDICT_EFFECT, TRADE_COMPANY};
 use eu4_harmony_core_native::{containers, game_heap};
 static STATE_TYPES: CheckedCall<0> = CheckedCall::direct(0x135174d, "e8 be 5d 78 ff", "state view definitions");
 static SELECT: CheckedCall<3> = CheckedCall::direct(0x1351760, "e8 6b 66 78 ff", "visible state views");
@@ -15,6 +16,7 @@ const NUMBER: usize = 0x10;
 const GROUP: usize = 0x40;
 pub(super) fn points() -> Vec<Point> {
     let mut all = descriptions::points();
+    all.extend(special::points());
     all.extend([
         STATE_TYPES.point(),
         SELECT.point(),
@@ -24,7 +26,9 @@ pub(super) fn points() -> Vec<Point> {
         NAME.point(),
         Point::keep(0x13517f3, "81 f9 11 39 00 00", "metropolitan view type"),
         Point::keep(0x1351805, "81 e9 a6 2f 00 00 74 79 81 e9 53 09 00 00", "investment and holy order view types"),
+        Point::keep(0x1351815, "83 f9 17", "banner view after holy orders"),
         Point::keep(0x13518fc, "81 e9 12 39 00 00", "pasha view type"),
+        Point::keep(0x1351904, "81 e9 2f 03 00 00 74 37 83 f9 76", "Cawa and Janissary views after pashas"),
         Point::keep(0xb4294d, "48 89 b7 88 00 00 00", "investment array").uses(&[FIRST]),
         Point::keep(0xb40b32, "49 63 86 94 00 00 00", "investment count").uses(&[COUNT]),
         Point::keep(0x11a417, "41 8b 5e 10", "investment command number").uses(&[NUMBER]),
@@ -40,6 +44,18 @@ struct StateTypes {
     capacity: u32,
     count: i32,
 }
+fn view_type(token: u32) -> Option<StateView> {
+    Some(match token {
+        0x3910 => StateView::Banners,
+        0x3911 => StateView::Metropolitan,
+        0x3912 => StateView::Pasha,
+        0x2fa6 => StateView::Investments,
+        0x38f9 => StateView::HolyOrders,
+        0x3c41 => StateView::Cawa,
+        0x3cb7 => StateView::Janissaries,
+        _ => return None,
+    })
+}
 pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     let db = STATE_TYPES.target().call(m, [])?;
     if db == 0 {
@@ -52,13 +68,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         let count = containers::bounded(types.count, 128)?;
         let mut views = Vec::new();
         for i in 0..count {
-            let view = match m.u32(types.data + i * 4)? {
-                0x3911 => StateView::Metropolitan,
-                0x3912 => StateView::Pasha,
-                0x2fa6 => StateView::Investments,
-                0x38f9 => StateView::HolyOrders,
-                _ => continue,
-            };
+            let Some(view) = view_type(m.u32(types.data + i * 4)?) else { continue };
             if !views.contains(&view) {
                 views.push(view)
             }
@@ -68,10 +78,17 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     if types.data != 0 {
         game_heap::delete(m, types.data, types.capacity as usize * 4)?;
     }
-    page.state_views = views?;
-    if page.state_views.contains(&StateView::Investments) {
-        investments(m, ctx, p, page)?;
+    let views = views?;
+    for view in &views {
+        match view {
+            StateView::Investments => investments(m, ctx, p, page)?,
+            StateView::Banners => special::raise(m, ctx, p, page, special::Regiments::Banners)?,
+            StateView::Cawa => special::raise(m, ctx, p, page, special::Regiments::Cawa)?,
+            StateView::Janissaries => special::janissaries(m, p, page)?,
+            StateView::Metropolitan | StateView::Pasha | StateView::HolyOrders => {}
+        }
     }
+    page.state_views = views;
     Ok(())
 }
 fn invest(actor: Tag, index: i32, province: ProvinceId) -> String {
@@ -119,6 +136,11 @@ fn investments(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_selected_special_unit_views_are_present_in_native_order() {
+        let selected = [0x3cb7, 0x3912, 0x3910, 0x3c41, 0x3c42].into_iter().filter_map(view_type).collect::<Vec<_>>();
+        assert_eq!(selected, [StateView::Janissaries, StateView::Pasha, StateView::Banners, StateView::Cawa]);
+    }
     #[test]
     fn investments_write_country_index_then_province() {
         let actor = Tag(u32::from_le_bytes(*b"POR\0") as u64);

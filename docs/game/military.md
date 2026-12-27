@@ -13,6 +13,7 @@ Unit state, orders, paths, recruitment, leaders and the complete known battle-lo
 - [Recruiting](military/recruiting.md)
 - [Routes: finding one, moving, stopping](military/routes.md)
 - [Sieges and forts: barrage, assault, mothballing](military/sieges.md)
+- [Siege controls and regional illustrations](military/siege-view.md)
 - [Units and fleets: merging, splitting, disbanding, missions, transport](military/units.md)
 
 Related systems: [Provinces and the map](provinces.md), [Countries](countries.md), [Diplomacy](diplomacy.md), [The AI](ai.md).

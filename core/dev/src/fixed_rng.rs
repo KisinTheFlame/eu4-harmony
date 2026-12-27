@@ -1,5 +1,5 @@
 //! A developer build's test switch `fixed-rng-seed`: fixes the opening random
-//! seed chosen for each new game (`0xad0880`) without setting EU4's `-seed`
+//! seed and private generators without setting EU4's `-seed`
 //! flag (`[0x23581c0]`), so the AI stage stays multi-threaded and Harmony's
 //! per-country AI streams stay active (docs/game/day/random.md).
 use super::options;
@@ -12,6 +12,16 @@ const PICK_SEED: usize = 0xad0880;
 const GLOBAL_SEED: usize = 0x23494b4;
 /// Global RNG draw counter reset by `0xad0880`.
 const GLOBAL_COUNT: usize = 0x23494b0;
+const EVENT_OPTION_SEED_SITE: usize = 0x6f035e;
+const EVENT_OPTION_SEED_DONE: usize = 0x6f0365;
+const WORLD_SEED_SITE: usize = 0x74d64f;
+const WORLD_SEED_DONE: usize = 0x74d659;
+/// `0x144ad57`: leader-naming dialog private RNG wall-clock seed handoff (`mov rdx, rax; lea rcx, [rbp-0x60]`).
+const LEADER_DIALOG_SEED_SITE: usize = 0x144ad57;
+const LEADER_DIALOG_SEED_DONE: usize = 0x144ad5e;
+/// `0x2cfce1`: local ship-name generator private RNG wall-clock seed handoff (`mov rdx, rax; lea rcx, [rbp+0x50]`).
+const SHIP_NAME_SEED_SITE: usize = 0x2cfce1;
+const SHIP_NAME_SEED_DONE: usize = 0x2cfce8;
 
 fn after_pick_seed(call: &mut Call) {
     let Some(seed) = options::options().test_switches.fixed_rng_seed else { return };
@@ -21,6 +31,55 @@ fn after_pick_seed(call: &mut Call) {
         *(m.at(GLOBAL_COUNT) as *mut u32) = 0;
     }
     log!("test switch fixed-rng-seed: applied seed {seed} (count=0, multi-threaded AI kept)");
+}
+
+// The event's native seed already includes the country and province offset.
+fn event_seed(fixed: Option<u32>, native: u32, offset: u32) -> u32 {
+    fixed.map_or(native, |seed| seed.wrapping_add(offset))
+}
+
+#[test]
+fn only_the_fixed_event_seed_needs_the_scope_offset() {
+    assert_eq!(event_seed(None, 37, 5), 37);
+    assert_eq!(event_seed(Some(0), 37, 5), 5);
+    assert_eq!(event_seed(Some(u32::MAX), 37, 5), 4);
+}
+
+mid_hook! {
+    EVENT_OPTION_SEED(ctx) -> Seed = EVENT_OPTION_SEED_DONE => {
+        ctx.set_edx(event_seed(options::options().test_switches.fixed_rng_seed, ctx.eax(), ctx.ebx()));
+        ctx.rcx = ctx.stack_addr(0x20);
+        Exit::Seed
+    }
+}
+
+mid_hook! {
+    WORLD_SEED(ctx) -> Seed = WORLD_SEED_DONE => {
+        ctx.rdx = options::options().test_switches.fixed_rng_seed.map_or(ctx.rax, |seed| seed as usize);
+        ctx.rcx = ctx.rdi.wrapping_add(0xb90);
+        Exit::Seed
+    }
+}
+
+mid_hook! {
+    LEADER_DIALOG_SEED(ctx) -> Seed = LEADER_DIALOG_SEED_DONE => {
+        ctx.rdx = options::options().test_switches.fixed_rng_seed.map_or(ctx.rax, |seed| seed as usize);
+        ctx.rcx = ctx.rbp.wrapping_sub(0x60);
+        Exit::Seed
+    }
+}
+
+mid_hook! {
+    SHIP_NAME_SEED(ctx) -> Seed = SHIP_NAME_SEED_DONE => {
+        ctx.rdx = options::options().test_switches.fixed_rng_seed.map_or(ctx.rax, |seed| seed as usize);
+        ctx.rcx = ctx.rbp.wrapping_add(0x50);
+        Exit::Seed
+    }
+}
+
+/// Applies the configured fixed seed to pure-domain private RNG consumers.
+pub fn apply() {
+    eu4_harmony_core_world::domain::internal::leader_prompt::set_fixed_seed(options::options().test_switches.fixed_rng_seed);
 }
 
 /// Whether `fixed-rng-seed` is configured in `dev.toml`.
@@ -34,5 +93,9 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::observe(PICK_SEED, "48 83 ec 28 80 3d 35 79 88 01 00 74 1b 8b 05 31", "new-game RNG seed pick", 0, None, Some(after_pick_seed)),
         Point::keep(0xad0893, "89 05 1b 8c 87 01 c7 05 0d 8c 87 01 00 00 00 00", "new-game RNG seed and count stores").uses(&[GLOBAL_SEED, GLOBAL_COUNT]),
+        Point::mid_hook(EVENT_OPTION_SEED_SITE, "8b d0 48 8d 4c 24 20", "AI event option seed", &EVENT_OPTION_SEED),
+        Point::mid_hook(WORLD_SEED_SITE, "48 8b d0 48 8d 8f 90 0b 00 00", "world generator seed", &WORLD_SEED),
+        Point::mid_hook(LEADER_DIALOG_SEED_SITE, "48 8b d0 48 8d 4d a0", "leader naming dialog wall-clock seed", &LEADER_DIALOG_SEED),
+        Point::mid_hook(SHIP_NAME_SEED_SITE, "48 8b d0 48 8d 4d 50", "local ship name wall-clock seed", &SHIP_NAME_SEED),
     ]
 }

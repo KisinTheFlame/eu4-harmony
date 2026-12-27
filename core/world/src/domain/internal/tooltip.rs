@@ -1,7 +1,7 @@
 use super::{text, GResult, GameText, Memory, Point};
 use eu4_harmony_core_native::{game_string, points::GameFunction};
 
-const TRIM: GameFunction<2> = GameFunction::at(0x17043c0);
+pub(in crate::domain) const TRIM: GameFunction<2> = GameFunction::at(0x17043c0);
 const EFFECT_TEXT: usize = 0x1fd30e8;
 pub(super) const EFFECT_LINES: usize = 0x58;
 
@@ -17,6 +17,9 @@ pub(in crate::domain) fn trim(m: &Memory, bytes: &[u8]) -> GResult<GameText> {
     let (_, trimmed) = game_string::with_string(m, bytes, |raw| game_string::written(m, |out| TRIM.call(m, [raw, out])))?;
     text(trimmed)
 }
+
+#[cfg(test)]
+pub(in crate::domain) use tests::install_test_trim;
 
 /// Both the decision and mission formatters clear the shared string and
 /// supply a separate empty string as the fifth argument. The caller trims
@@ -39,4 +42,20 @@ pub(super) fn describe(m: &Memory, effect: usize, scope: usize) -> GResult<GameT
     let mut prefix = game_string::empty();
     let (_, lines) = game_string::written(m, |out| m.call(format, &[effect, out, scope, 0, prefix.as_mut_ptr() as usize, 0, 0]))?;
     text(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::Image;
+
+    pub(in crate::domain) fn install_test_trim(image: &Image) {
+        extern "C" fn trim_lines(raw: usize, out: usize) -> usize {
+            let bytes = unsafe { game_string::text(raw as *const u8) };
+            let trimmed = crate::domain::dialogs::hover::trim_tooltip_bytes(bytes);
+            crate::test_strings::append(out, trimmed.as_ptr(), trimmed.len())
+        }
+        crate::test_strings::install(image);
+        image.function(TRIM.rva(), trim_lines as *const ());
+    }
 }

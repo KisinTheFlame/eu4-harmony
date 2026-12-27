@@ -222,6 +222,30 @@ impl Drop for Receiver {
     }
 }
 
+#[cfg(feature = "dev")]
+pub(super) fn receiver_hosts() -> Vec<HostWindowId> {
+    RECEIVERS.lock().unwrap().values().filter_map(|order| order.target.binding().map(|b| b.host)).collect()
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn live_receiver(owner: DisplayedObjectId, root: panels::PublicationRoot) -> bool {
+    let Some(order) = published(owner) else { return false };
+    live_order(&order, owner, root)
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn live_order(order: &BoundAction, owner: DisplayedObjectId, root: panels::PublicationRoot) -> bool {
+    let Some(binding) = order.target.binding() else { return false };
+    let stamp = binding.stamp;
+    binding.owner == owner
+        && stamp.session == root.session
+        && stamp.incarnation == root.incarnation
+        && stamp.viewer_serial == root.viewer_serial
+        && binding.sender == root.viewer.sender_tag()
+        && order.generation == generation()
+        && world_executor().validate_press(stamp, order.lifetime())
+}
+
 pub(super) fn published(owner: DisplayedObjectId) -> Option<BoundAction> {
     RECEIVERS.lock().unwrap().get(&owner).cloned()
 }

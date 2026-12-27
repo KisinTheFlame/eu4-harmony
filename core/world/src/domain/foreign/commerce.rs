@@ -18,6 +18,8 @@ use eu4_harmony_core_native::{
 use eu4_harmony_remote::{choices::PowerKind, merchants::Mission};
 use std::ffi::CStr;
 
+mod shields;
+
 static INLAND: CheckedCall<2> = CheckedCall::direct(0x10222f1, "e8 9a b8 3c ff", "inland merchant power");
 const TRADE_POWER: usize = 0x23;
 const STEERING: usize = 0x95;
@@ -52,7 +54,7 @@ static RETURN_DAYS: CheckedCall<2> = CheckedCall::direct(0x102592c, "e8 cf 60 23
 static TRAVEL_DAYS: CheckedCall<3> = CheckedCall::direct(0x1025995, "e8 c6 6b 23 ff", "Merchant travel days to capital");
 const COLLECT_TEXT: GameFunction<3> = GameFunction::at(0x38ab10);
 const UPSTREAM: GameFunction<5> = GameFunction::at(0xb5fd20);
-const MISSION_TEXT: GameFunction<3> = GameFunction::at(0xb5c9b0);
+pub(in crate::domain) const MISSION_TEXT: GameFunction<3> = GameFunction::at(0xb5c9b0);
 const POWER_TEXT: GameFunction<3> = GameFunction::at(0xb57890);
 const POWER_SOURCES: GameFunction<4> = GameFunction::at(0xb5b5a0);
 const INCOMING: GameFunction<2> = GameFunction::at(0xb56fc0);
@@ -70,7 +72,8 @@ const TECH_EFFICIENCY: usize = 0x20;
 const LAST_MONTH: [usize; 10] = [crate::Country::LAST_INCOME, 0x784, 0x788, 0x774, 0x77c, 0x780, 0x798, 0x79c, 0x7a4, 0x78c];
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = shields::points();
+    points.extend([
         ARRIVAL.point(),
         ENVOY_TEXT.point(),
         Point::keep(0x101ced0, "4d 8d 4b 20", "Merchant name").uses(&[ENVOY_NAME]),
@@ -135,7 +138,8 @@ pub(super) fn points() -> Vec<Point> {
         RANGE.point(),
         PROMOTE.point(),
         Point::keep(0x10225c8, "49 63 9d 78 07 00 00", "Trade income last month").uses(&[BASE_INCOME]),
-    ]
+    ]);
+    points
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,11 +157,13 @@ pub struct Trade {
     pub promote: Choice,
     pub promote_delayed: GameText,
     pub tips: TradeTips,
+    pub shields: shields::Shields,
     pub nodes: Box<[Node]>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub location: i32,
+    pub destination: Option<TradeDestination>,
     pub name: GameText,
     pub leader: Option<Tag>,
     pub leader_tip: GameText,
@@ -201,6 +207,7 @@ impl Trade {
             + self.promote.bytes()
             + len(&self.promote_delayed)
             + self.tips.bytes()
+            + self.shields.bytes()
             + rows(&self.nodes, |n| {
                 len(&n.name)
                     + len(&n.leader_tip)
@@ -278,7 +285,13 @@ fn percent(m: &Memory, value: i32, digits: usize) -> GResult<Vec<u8>> {
 fn amount(m: &Memory, key: &CStr, value: i32, digits: usize) -> GResult<Vec<u8>> {
     Ok(game_string::localized_with(m, key.as_ptr() as usize, &[(c"VAL", &decimal(m, value, digits)?)])?)
 }
-fn country_name(m: &Memory, tag: Tag) -> GResult<Vec<u8>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TradeDestination {
+    pub province: crate::domain::ProvinceId,
+    pub node: crate::domain::alerts::TradeNodeId,
+}
+
+pub(in crate::domain) fn country_name(m: &Memory, tag: Tag) -> GResult<Vec<u8>> {
     let name = COUNTRY_NAME.call(m, [&raw const tag.0 as usize, 0, 0, 0])?;
     Ok(game_string::read(m, name)?)
 }
@@ -290,14 +303,14 @@ fn label(m: &Memory, value: i32, currency: bool) -> GResult<GameText> {
     text(bytes)
 }
 
-struct Income {
+pub(in crate::domain) struct Income {
     value: i32,
-    frame: Option<i32>,
-    indicator: Tip,
+    pub(in crate::domain) frame: Option<i32>,
+    pub(in crate::domain) indicator: Tip,
     field: Tip,
 }
 
-fn node_income(m: &Memory, ctx: &Ctx, node: usize, country: &[u8]) -> GResult<Income> {
+pub(in crate::domain) fn node_income(m: &Memory, ctx: &Ctx, node: usize, country: &[u8]) -> GResult<Income> {
     let actor = ctx.player.0 as usize;
     let mut value = 0i32;
     let out = &raw mut value as usize;
@@ -330,7 +343,7 @@ fn node_income(m: &Memory, ctx: &Ctx, node: usize, country: &[u8]) -> GResult<In
     Ok(Income { value, frame: Some(3), indicator: upstream(&decimal(m, value, 1)?)?, field: upstream(b"0.0")? })
 }
 
-fn current_power(m: &Memory, node: usize, actor: Tag, power: i32) -> GResult<Tip> {
+pub(in crate::domain) fn current_power(m: &Memory, node: usize, actor: Tag, power: i32) -> GResult<Tip> {
     let mut scratch = 0i32;
     let (_, delayed) = game_string::written(m, |out| {
         POWER_TEXT.call(m, [node, out, actor.0 as usize])?;
@@ -340,11 +353,11 @@ fn current_power(m: &Memory, node: usize, actor: Tag, power: i32) -> GResult<Tip
     tip(amount(m, c"OUR_CURRENT_POWER", power, 1)?, delayed)
 }
 
-struct Leader {
-    tag: Option<Tag>,
-    tip: GameText,
+pub(in crate::domain) struct Leader {
+    pub(in crate::domain) tag: Option<Tag>,
+    pub(in crate::domain) tip: GameText,
 }
-fn leader(m: &Memory, node: usize, name: &GameText) -> GResult<Leader> {
+pub(in crate::domain) fn leader(m: &Memory, node: usize, name: &GameText) -> GResult<Leader> {
     let mut owner = 0u64;
     let mut power = 0i32;
     LEADER.target().call(m, [node, &raw mut owner as usize, &raw mut power as usize])?;
@@ -634,7 +647,9 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
     let mut nodes = Vec::new();
     let mut outside = Vec::new();
     let country_text = country_name(m, actor)?;
-    for n in merchant::nodes(m, ctx)? {
+    let all_nodes = merchant::nodes(m, ctx)?;
+    let shields = shields::read(m, ctx, &all_nodes, &country_text)?;
+    for n in all_nodes {
         let location = m.i32(n.definition + merchant::LOCATION)?;
         let Some(province) = provinces.get(location as usize) else { continue };
         let entry = merchant::entry(m, ctx, &n)?;
@@ -685,7 +700,17 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
         let (main, later) = topbar::with_tooltip_aggregate(m, |out| MISSION_TEXT.call(m, [n.address, actor.0 as usize, out]).map(|_| ()))?;
         let arrived = m.u8(entry + t::HAS_MERCHANT)? != 0;
         let button = send_button(m, ctx, province.addr(), arrived)?;
+        // Positive power keeps a distant node in the list. Both navigation
+        // gestures still require discovery and range (0x101e2b0, 0x101e400).
+        let destination = if known && in_range {
+            crate::domain::alerts::TradeNodeId::identify(m, ctx.world, n.address)?
+                .zip(crate::domain::ProvinceId::new(location as u32))
+                .map(|(node, province)| TradeDestination { node, province })
+        } else {
+            None
+        };
         nodes.push(Node {
+            destination,
             leader: leader.tag,
             leader_tip: leader.tip,
             mission_tip: tip(main, later)?,
@@ -729,6 +754,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
     income_label.push(0xa4);
     let mercantilism = ctx.country.mercantilism(m)?;
     Ok(Trade {
+        shields,
         tips: TradeTips { income: income_details(m, &nodes, income)?, pie: income_pie(m, country, income)?, ..header(m, ctx, set, inland, outside)? },
         nodes: nodes.into(),
         efficiency: text(percent(m, efficiency, 1)?)?,

@@ -7,17 +7,35 @@ static TOGGLE_SPRITE: CheckedCall<2> = CheckedCall::direct(0x124e6f1, "e8 da ef 
 const PROJECT_LIST: usize = 0x1a0;
 const PROJECT_FIRST: usize = 0xe0;
 const PROJECT_ROOT: usize = 0x60;
+const HIDE_ROW_WINDOW: usize = 0x1f0;
+const ALLOW_ROW_WINDOW: usize = 0x1f8;
+pub(super) const OVERLAY_POS_SLOT: usize = 0x260;
+pub(super) const POS_READ_SLOT: usize = 0x20;
 static NEW: CheckedCall<3> = CheckedCall::direct(0x1398cd0, "e8 0b 9e 1e 00", "great project row window");
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         TOGGLE_SPRITE.point(),
         NEW.point(),
+        Point::keep(0x13bcc53, "48 8b 4e 38 48 83 c1 08 48 8b 01 49 8b d5 ff 90 18 01 00 00", "Assign province tooltip group to edicts listbox")
+            .uses(&[GuiListBox::ELEMENT, eu4_harmony_core_native::objects::gui::window_gui::SET_TOOLTIP_GROUP]),
+        Point::keep(
+            0x124e976,
+            "48 8b 07 48 8b 98 60 02 00 00 48 8b 06 48 8b ce ff 90 60 02 00 00 48 8b 08 4c 8b 41 20",
+            "Copy building toggle position to overlay subwindow",
+        )
+        .uses(&[OVERLAY_POS_SLOT, POS_READ_SLOT]),
         Point::keep(0x138e105, "48 8b b9 a0 01 00 00", "find great project list").uses(&[PROJECT_LIST]),
         Point::keep(0x139b59a, "48 8b 78 20", "attach great project row").uses(&[GuiListBox::ADD]),
         Point::keep(0x139b575, "ff 90 b8 00 00 00", "clear great project rows").uses(&[GuiListBox::CLEAR]),
         Point::keep(0x139b5e5, "48 8b 81 e0 00 00 00", "first great project node").uses(&[PROJECT_FIRST]),
         Point::keep(0x13993ef, "48 8b 4e 60", "great project row root").uses(&[PROJECT_ROOT]),
+        Point::keep(0x1399b2f, "4c 8b 80 a8 00 00 00", "Great project completion percent").uses(&[SET_PROGRESS]),
+        Point::keep(0x1399c58, "ff 90 f0 01 00 00", "Keep a project subwindow hidden during scrolling").uses(&[HIDE_ROW_WINDOW]),
+        Point::keep(0x1399b06, "ff 90 f8 01 00 00", "Allow a project subwindow to appear").uses(&[ALLOW_ROW_WINDOW]),
+        Point::keep(0x1399e3e, "48 83 c1 30", "Great project tier window element").uses(&[GuiWindow::GUI]),
+        Point::keep(0x1399e2c, "ff 90 80 00 00 00", "Great project tier state").uses(&[GuiElement::ENABLE]),
+        Point::keep(0x139a0ee, "4c 8b 90 80 00 00 00", "Great project picture state").uses(&[GuiElement::ENABLE]),
         Point::keep(0x138a160, "b2 01 ff 90 68 01 00 00", "reset plot left-click state").uses(&[eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK]),
     ]
 }
@@ -56,17 +74,25 @@ impl Pass<'_> {
         Ok(rows.iter().map(|r| r.row.root.addr()).collect())
     }
     pub(super) fn cores(&mut self, host: &mut Host, root: usize) -> Result<()> {
-        let mut templates = vec![b"CoreShieldItem".as_slice(); self.page.cores.len()];
-        templates.resize(templates.len() + self.page.claims.len(), b"ClaimShieldItem");
+        use eu4_harmony_core_world::domain::provinces::ShieldKind;
+        let templates = self
+            .page
+            .shields
+            .iter()
+            .map(|s| match s.kind {
+                ShieldKind::Core => b"CoreShieldItem".as_slice(),
+                ShieldKind::TerritorialCore => b"TerritorialCoreShieldItem",
+                ShieldKind::Claim => b"ClaimShieldItem",
+                ShieldKind::PermanentClaim => b"PermanentClaimShieldItem",
+            })
+            .collect::<Vec<_>>();
         let mut highlights = BTreeMap::new();
-        let shields = self.page.cores.iter().chain(&self.page.claims).zip(&self.page.core_tips);
-        for (at, (&tag, tip)) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(shields) {
-            self.shield(at, c"CoreShieldButton", tag)?;
+        for (at, shield) in self.overlap(host, root, c"cores_box", &templates)?.into_iter().zip(&self.page.shields) {
+            let tag = shield.tag;
+            let tip = &shield.tip;
+            let action = if shield.active { ShieldAction::Diplomacy } else { ShieldAction::Inactive };
+            self.project_shield(at, c"CoreShieldButton", tag, action)?;
             if let Some(b) = self.w.button(at, c"CoreShieldButton")? {
-                let enabled = !self.page.inactive_cores.contains(&tag);
-                self.w.detach_diplomacy(self.idler, b.0)?;
-                self.right_diplomacy(b.0, tag, enabled)?;
-                self.w.enabled(b, enabled)?;
                 let hit = DisplayedObjectId::from_addr(b.0);
                 self.tips.insert(hit, HoverContent::new(tip.main.clone(), tip.delayed.clone()));
                 highlights.insert(hit, crate::drawing::tooltip::ShieldHighlight { tag, show_cores: true });
@@ -84,20 +110,32 @@ impl Pass<'_> {
         Ok(())
     }
     pub(super) fn natives(&mut self, host: &mut Host, root: usize) -> Result<()> {
-        for (field, box_name, template, icon) in [
-            (Aggression, c"aggressiveness_box", b"aggressiveness_window".as_slice(), c"aggressiveness_icon"),
-            (Ferocity, c"ferocity_box", b"ferocity_window", c"ferocity_icon"),
+        for (field, label_name, box_name, template, icon) in [
+            (Aggression, c"aggressiveness_label", c"aggressiveness_box", b"aggressiveness_window".as_slice(), c"aggressiveness_icon"),
+            (Ferocity, c"ferocity_label", c"ferocity_box", b"ferocity_window", c"ferocity_icon"),
         ] {
+            if root != 0 {
+                if let Some(label) = self.w.label(root, label_name)? {
+                    self.button_tip(label.0, field);
+                }
+            }
             let count = std::str::from_utf8(value(self.page, field)).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_default().min(10);
             for at in self.overlap(host, root, box_name, &vec![template; count])? {
-                self.icon_tip(at, icon, field)?
+                self.icon(at, icon, true, None)?;
+                self.icon_tip(at, icon, field)?;
+            }
+            if root != 0 {
+                let box_at = self.w.overlapping_box(root, box_name)?;
+                if box_at != 0 {
+                    self.w.visible(box_at, true)?;
+                }
             }
         }
         Ok(())
     }
     pub(super) fn details(&mut self, host: &mut Host, state: usize, buildings: usize, institutions: usize) -> Result<()> {
-        let keys = self.page.rows.iter().map(|r| r.identity).collect::<Vec<_>>();
-        if self.page.query.detail != Detail::Buildings {
+        let detail = self.page.query.detail;
+        if !detail.has_buildings() {
             host.plots.retire(self.w, host.live.root.addr())?;
             host.building_art.clear();
             host.local.building_list = false;
@@ -105,74 +143,256 @@ impl Pass<'_> {
             self.show(root, b"select_building", false)?;
             self.show(root, b"select_building_large", false)?;
         }
-        match self.page.query.detail {
-            Detail::Main => {}
-            Detail::State => {
-                self.state_controls(host, state)?;
-                if state != 0 {
-                    if let Some(button) = self.w.button(state, c"core_all")? {
-                        let id = DisplayedObjectId::from_addr(button.0);
-                        let commands =
-                            self.page.choices.iter().filter(|c| matches!(c.action, Action::StateCore(_))).filter_map(|c| c.command.clone()).collect::<Vec<_>>();
-                        let enabled = !commands.is_empty() && commands.len() <= panels::MAX_ORDERED_INPUTS;
-                        self.w.enabled(button, enabled)?;
-                        if enabled {
-                            self.wanted.insert(id, Intent::StateCores(commands));
-                        }
-                    }
-                }
-                let mut members = self.page.rows.iter().filter(|row| !matches!(row.choice, Some(Action::HolyOrder(_)))).collect::<Vec<_>>();
-                members.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()).then_with(|| a.identity.cmp(&b.identity)));
-                let keys = members.iter().map(|r| r.identity).collect::<Vec<_>>();
-                self.values(state, &[(c"governing_capacity_value", StateCost)])?;
-                for (at, row) in self.list(host, state, b"provinces_listbox", b"state_province_entry", &keys)?.into_iter().zip(members) {
-                    let id = u32::try_from(row.identity).ok().and_then(ProvinceId::new);
-                    let owner = id.and_then(|id| self.lease.publication().provinces().get(id)).and_then(|p| p.owner).unwrap_or_default();
-                    self.label(at, c"name", row.name.as_bytes())?;
-                    self.label(at, c"development", row.amount.as_bytes())?;
-                    self.shield(at, c"owner", owner)?;
-                    if let Some(id) = id {
-                        self.local(at, c"name_overlay", Local::SelectProvince(id))?;
-                    }
-                }
-            }
-            Detail::Institutions => {
-                for (at, row) in self.list(host, institutions, b"institutions", b"province_institution_entry", &keys)?.into_iter().zip(&self.page.rows) {
-                    self.label(at, c"name", row.name.as_bytes())?;
-                    self.label(at, c"progress_label", row.amount.as_bytes())?;
-                    let i = row.identity as u32;
-                    let field = Spread(i);
-                    self.label(at, c"growth_per_month", value(self.page, field))?;
-                    for (name, field) in [(c"name", InstitutionName(i)), (c"growth_per_month", field), (c"progress_label", InstitutionProgress(i))] {
-                        if let Some(label) = self.w.label(at, name)? {
-                            self.button_tip(label.0, field);
-                        }
-                    }
-                    if let Some(strip) = self.w.icon(at, c"progress")? {
-                        self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(row.progress)])?;
-                        self.button_tip(strip.0, InstitutionProgress(i));
-                    }
-                    self.icon_tip(at, c"power_progress_frame", InstitutionProgress(i))?;
-                    self.icon_tip(at, c"icon", InstitutionName(i))?;
-                    if let Some(icon) = self.w.icon(at, c"icon")? {
-                        self.w.frame(FrameTarget::Icon(icon), row.identity as i32 + 1)?
-                    }
-                    if let Some(icon) = self.w.icon(at, c"highlight")? {
-                        self.w.visible(icon.0, row.progress == 100)?
-                    }
+        if !detail.has_edicts() {
+            host.retire_edicts_window(self.w.m)?;
+        }
+        if detail.has_state() {
+            self.state_panel(host, state)?;
+        }
+        if detail.has_edicts() {
+            self.edicts_window(host)?;
+        }
+        if detail.has_buildings() {
+            self.buildings(host, buildings)?;
+        }
+        if detail.has_institutions() {
+            self.institutions_panel(host, institutions)?;
+        }
+        Ok(())
+    }
+    fn state_panel(&mut self, host: &mut Host, state: usize) -> Result<()> {
+        self.state_controls(host, state)?;
+        for (name, col) in [
+            (c"sort_state_core", 0),
+            (c"sort_state_province_name", 1),
+            (c"sort_state_shield", 2),
+            (c"sort_state_development", 3),
+            (c"sort_state_religion", 4),
+            (c"sort_state_province_culture", 5),
+            (c"sort_state_unrest", 6),
+            (c"sort_state_fort", 7),
+            (c"sort_state_devastation", 8),
+        ] {
+            self.local(state, name, Local::SortState(col))?;
+        }
+        if state != 0 {
+            if let Some(button) = self.w.button(state, c"core_all")? {
+                let id = DisplayedObjectId::from_addr(button.0);
+                let commands =
+                    self.page.choices.iter().filter(|c| matches!(c.action, Action::StateCore(_))).filter_map(|c| c.command.clone()).collect::<Vec<_>>();
+                let enabled = !commands.is_empty() && commands.len() <= panels::MAX_ORDERED_INPUTS;
+                self.w.enabled(button, enabled)?;
+                if enabled {
+                    self.wanted.insert(id, Intent::StateCores(commands));
+                } else {
+                    self.wanted.insert(id, Intent::Disabled);
                 }
             }
-            Detail::Edicts => {
-                self.values(state, &[(c"governing_capacity_value", StateCost)])?;
-                let keys = keys.into_iter().map(|i| i | (1 << 63)).collect::<Vec<_>>();
-                for (at, row) in self.list(host, state, b"provinces_listbox", b"state_edict_entry", &keys)?.into_iter().zip(&self.page.rows) {
-                    self.label(at, c"edicts_eff", row.name.as_bytes())?;
-                    if let Some(action) = row.choice {
-                        self.choice(at, c"select_edicts_button", action, false)?
-                    }
+        }
+        let mut members = self.page.state_provinces.iter().collect::<Vec<_>>();
+        let state_sort = host.local.state_sort;
+        members.sort_by(|a, b| {
+            let cmp = match state_sort.column {
+                0 => a.has_actor_core.cmp(&b.has_actor_core),
+                2 => a.owner_name.as_bytes().cmp(b.owner_name.as_bytes()).then_with(|| a.owner.0.cmp(&b.owner.0)),
+                3 => a.development_raw.cmp(&b.development_raw),
+                4 => a.religion_name.as_bytes().cmp(b.religion_name.as_bytes()).then_with(|| a.religion_frame.cmp(&b.religion_frame)),
+                5 => a.culture.as_bytes().cmp(b.culture.as_bytes()),
+                6 => a.unrest_raw.cmp(&b.unrest_raw),
+                7 => a.fort_level_raw.cmp(&b.fort_level_raw),
+                8 => a.devastation_raw.cmp(&b.devastation_raw),
+                _ => a.name.as_bytes().cmp(b.name.as_bytes()),
+            }
+            .then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
+            .then_with(|| a.id.get().cmp(&b.id.get()));
+            if state_sort.reversed() {
+                cmp.reverse()
+            } else {
+                cmp
+            }
+        });
+        let keys = members.iter().map(|r| u64::from(r.id.get())).collect::<Vec<_>>();
+        for (at, row) in self.list(host, state, b"provinces_listbox", b"state_province_entry", &keys)?.into_iter().zip(members) {
+            self.label(at, c"name", row.name.as_bytes())?;
+            self.local(at, c"name_overlay", Local::SelectProvince(row.id))?;
+            self.diplomatic_shield(at, c"owner", row.owner)?;
+            if !row.owner_tip.is_empty() {
+                if let Some(b) = self.w.button(at, c"owner")? {
+                    self.tips.tip(b.0, &row.owner_tip);
                 }
             }
-            Detail::Buildings => self.buildings(host, buildings)?,
+            self.icon(at, c"core_status", row.has_actor_core, None)?;
+            if row.has_actor_core && !row.core_tip.is_empty() {
+                if let Some(icon) = self.w.icon(at, c"core_status")? {
+                    self.tips.tip(icon.0, &row.core_tip);
+                }
+            }
+            self.icon(at, c"trade_company_icon", row.in_trade_company, None)?;
+            if row.in_trade_company && !row.trade_company_tip.is_empty() {
+                if let Some(icon) = self.w.icon(at, c"trade_company_icon")? {
+                    self.tips.tip(icon.0, &row.trade_company_tip);
+                }
+            }
+            self.label(at, c"development", row.development.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"development")? {
+                self.tips.tip(label.0, &row.development_tip);
+            }
+            self.icon(at, c"religion", row.religion_frame > 0, Some(row.religion_frame))?;
+            if row.religion_frame > 0 && !row.religion_tip.is_empty() {
+                if let Some(icon) = self.w.icon(at, c"religion")? {
+                    self.tips.tip(icon.0, &row.religion_tip);
+                }
+            }
+            self.label(at, c"culture", row.culture.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"culture")? {
+                self.tips.tip(label.0, &row.culture_tip);
+            }
+            self.label(at, c"sp_unrest", row.unrest.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"sp_unrest")? {
+                self.tips.tip(label.0, &row.unrest_tip);
+            }
+            self.label(at, c"fort_level", row.fort_level.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"fort_level")? {
+                self.tips.tip(label.0, &row.fort_tip);
+            }
+            self.label(at, c"sp_devastation", row.devastation.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"sp_devastation")? {
+                self.tips.tip(label.0, &row.devastation_tip);
+            }
+        }
+        Ok(())
+    }
+    fn edicts_window(&mut self, host: &mut Host) -> Result<()> {
+        use eu4_harmony_core_native::objects::gui::window_gui;
+        let m = self.w.m;
+        let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
+        let reuse =
+            host.edicts_window.as_ref().is_some_and(|(win, _)| *win != 0 && m.ptr(*win) == Ok(m.at(classes::WINDOW)) && m.u8(*win + GuiWindow::DEAD) == Ok(0));
+        if !reuse {
+            host.retire_edicts_window(m)?;
+            let win = game_string::with_string(m, b"edicts_window", |name| {
+                self.w.check()?;
+                m.call(m.vslot(manager.addr(), GuiManager::CREATE_WINDOW)?, &[manager.addr(), name])
+            })?;
+            if win == 0 || m.ptr(win)? != m.at(classes::WINDOW) {
+                if win != 0 {
+                    if let Ok(kill) = m.vslot(win, GuiWindow::KILL) {
+                        let _ = m.call(kill, &[win]);
+                    }
+                }
+                return Err("missing edicts window template".into());
+            }
+            let list_at = self.w.listbox(win, b"edicts_listbox")?;
+            if list_at == 0 || m.ptr(list_at)? != m.at(classes::LIST_BOX) {
+                let _ = m.call(m.vslot(win, GuiWindow::KILL)?, &[win]);
+                return Err("missing edicts listbox".into());
+            }
+            let list_elem = list_at + GuiListBox::ELEMENT;
+            let gui = win + GuiWindow::GUI;
+            game_string::with_string(m, b"province_view", |s| {
+                self.w.set(list_elem, window_gui::SET_TOOLTIP_GROUP, &[list_elem, s])?;
+                self.w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, s])
+            })?;
+            host.edicts_window = Some((win, ManagedList::new(GuiListBox::from_addr(list_at).unwrap())));
+        }
+        let Some((win, _)) = host.edicts_window.as_ref() else { return Ok(()) };
+        let win = *win;
+        if let Some(prov_root) = GuiWindow::from_addr(host.live.root.addr()) {
+            let [x, y] = prov_root.position().read_array(m)?;
+            let packed = x as u32 as usize | ((y as u32 as usize) << 32);
+            self.w.set(win, GuiWindow::SET_POSITION, &[win, packed])?;
+        }
+        if m.u8(win + GuiWindow::OPEN)? == 0 {
+            let gui = win + GuiWindow::GUI;
+            self.w.set(gui, window_gui::SHOW, &[gui])?;
+        }
+        self.windows.push(HostWindowId::from_addr(win));
+        self.local(win, c"close_edicts_button", Local::Edicts)?;
+        self.values(win, &[(c"edicts_list_title", EdictsTitle)])?;
+        let keys = self.page.edicts.iter().map(|r| r.identity).collect::<Vec<_>>();
+        let rows: Vec<usize> = {
+            let (_, list) = host.edicts_window.as_mut().unwrap();
+            list.update_with_template(
+                self.w,
+                manager,
+                &keys,
+                |_| b"state_edict_entry",
+                |_, row_root| {
+                    let gui = row_root + GuiWindow::GUI;
+                    game_string::with_string(m, b"province_view", |s| self.w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, s]))
+                },
+            )?
+            .iter()
+            .map(|r| r.root.addr())
+            .collect()
+        };
+        for (at, row) in rows.into_iter().zip(&self.page.edicts) {
+            self.label(at, c"edicts_eff", row.effect.as_bytes())?;
+            if let Some(eff) = self.w.label(at, c"edicts_eff")? {
+                self.tips.tip(eff.0, &row.tip);
+            }
+            if let Some(icon) = self.w.icon(at, c"edict_icon")? {
+                self.apply_modifier_icon(host, icon.0, &row.icon)?;
+                self.w.scripted(icon.0, true)?;
+                self.tips.tip(icon.0, &row.tip);
+            }
+            self.choice(at, c"select_edicts_button", row.action, false)?;
+            if let Some(b) = self.w.button(at, c"select_edicts_button")? {
+                game_string::with_string(m, row.caption.as_bytes(), |s| self.w.set(b.0, ROW_CAPTION, &[b.0, s, 0]))?;
+                self.wanted.entry(DisplayedObjectId::from_addr(b.0)).or_insert(Intent::Disabled);
+            }
+        }
+        Ok(())
+    }
+    fn institutions_panel(&mut self, host: &mut Host, institutions: usize) -> Result<()> {
+        if institutions == 0 {
+            return Ok(());
+        }
+        self.values(institutions, &[(c"growth_mod", GrowthModifier)])?;
+        if let Some(all_present) = self.w.label(institutions, c"all_present")? {
+            self.w.visible(all_present.0, self.page.institutions.is_empty())?;
+        }
+        let keys = self.page.institutions.iter().map(|r| u64::from(r.index)).collect::<Vec<_>>();
+        for (at, row) in self.list(host, institutions, b"institutions", b"province_institution_entry", &keys)?.into_iter().zip(&self.page.institutions) {
+            self.label(at, c"name", row.name.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"name")? {
+                self.tips.tip(label.0, &row.name_tip);
+            }
+            self.label(at, c"progress_label", row.status.as_bytes())?;
+            if let Some(label) = self.w.label(at, c"progress_label")? {
+                self.tips.tip(label.0, &row.progress_tip);
+            }
+            if let Some(label) = self.w.label(at, c"growth_per_month")? {
+                if let Some(growth) = &row.monthly_growth {
+                    self.w.visible(label.0, true)?;
+                    if self.w.m.ptr(label.0)? == self.w.m.at(classes::TEXT_BOX) {
+                        self.w.text(label, growth.as_bytes())?;
+                    }
+                    self.tips.tip(label.0, &row.growth_tip);
+                } else {
+                    self.w.visible(label.0, false)?;
+                }
+            }
+            if let Some(strip) = self.w.icon(at, c"progress")? {
+                self.w.visible(strip.0, row.appeared)?;
+                if row.appeared {
+                    let bar_sprite = if row.embraced { b"GFX_province_institution_progress_embraced".as_slice() } else { b"GFX_province_institution_progress" };
+                    self.sprite(strip.0, bar_sprite)?;
+                    self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(row.progress)])?;
+                    self.tips.tip(strip.0, &row.progress_tip);
+                }
+            }
+            if let Some(frame) = self.w.icon(at, c"power_progress_frame")? {
+                self.tips.tip(frame.0, &row.progress_tip);
+            }
+            if let Some(icon) = self.w.icon(at, c"icon")? {
+                self.sprite(icon.0, row.sprite.as_bytes())?;
+                self.w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(row.appeared)])?;
+                self.tips.tip(icon.0, &row.name_tip);
+            }
+            if let Some(highlight) = self.w.icon(at, c"highlight")? {
+                self.w.visible(highlight.0, false)?;
+            }
         }
         Ok(())
     }
@@ -186,6 +406,9 @@ impl Pass<'_> {
             .state_views
             .iter()
             .map(|v| match v {
+                StateView::Banners => b"banners_state_view".as_slice(),
+                StateView::Cawa => b"cawa_state_view",
+                StateView::Janissaries => b"janissaries_state_view",
                 StateView::Pasha => b"pasha_state_view".as_slice(),
                 StateView::HolyOrders => b"holy_orders_view",
                 StateView::Metropolitan => b"patriarch_state_view",
@@ -206,6 +429,17 @@ impl Pass<'_> {
                 continue;
             }
             match view {
+                StateView::Banners => {
+                    self.choice(window, c"raise_banners_button", Action::RaiseBanners, false)?;
+                    self.values(window, &[(c"banner_number", BannerCount)])?;
+                    self.icon_tip(window, c"manchu_banner", BannerCount)?;
+                }
+                StateView::Cawa => {
+                    self.choice(window, c"raise_cawa_button", Action::RaiseCawa, false)?;
+                    self.values(window, &[(c"cawa_number", CawaCount)])?;
+                    self.icon_tip(window, c"cawa_icon", CawaCount)?;
+                }
+                StateView::Janissaries => self.choice(window, c"create_janissaries_button", Action::CreateJanissaries, false)?,
                 StateView::HolyOrders => {
                     let orders = self.page.rows.iter().filter(|row| matches!(row.choice, Some(Action::HolyOrder(_))));
                     let keys = orders.clone().map(|r| r.identity).collect::<Vec<_>>();
@@ -290,8 +524,21 @@ impl Pass<'_> {
         }
         Ok(true)
     }
-    fn projects(&mut self, host: &mut Host, buildings: usize) -> Result<()> {
-        let rows = self.page.rows.iter().filter(|r| matches!(r.choice, Some(Action::Upgrade(..)))).collect::<Vec<_>>();
+    fn project_subwindow(&self, row: usize, name: &[u8], show: bool) -> Result<usize> {
+        let window = self.child(row, name)?;
+        if window != 0 {
+            // The list shows every child when the row enters its viewport.
+            // Preserve the same visibility flag as the native progress window.
+            let element = window + GuiWindow::GUI;
+            self.w.set(element, if show { ALLOW_ROW_WINDOW } else { HIDE_ROW_WINDOW }, &[element])?;
+            if show && self.w.m.u8(row + GuiWindow::OPEN)? != 0 {
+                self.w.window(window, true)?;
+            }
+        }
+        Ok(window)
+    }
+    fn projects(&mut self, host: &mut Host, buildings: usize, scene: usize) -> Result<()> {
+        let rows = &self.page.projects;
         let root = self.show(buildings, b"great_projects_window", !rows.is_empty())?;
         if root == 0 {
             return Ok(());
@@ -300,16 +547,59 @@ impl Pass<'_> {
         self.smooth(root, b"great_projects_list", &mut host.projects, &templates)?;
         for (&entry, row) in host.projects.iter().zip(rows) {
             let window = self.w.m.ptr(entry + PROJECT_ROOT)?;
+            if window == 0 {
+                continue;
+            }
             self.label(window, c"name_label", row.name.as_bytes())?;
-            if let Some(action @ Action::Upgrade(index, tier)) = row.choice {
-                for (name, operation) in [(c"build_upgrade_button", action), (c"move_button", Action::Move(index, tier))] {
-                    if let Some(button) = self.w.button(window, name)? {
-                        let visible = self.page.choices.iter().any(|c| c.action == operation);
-                        self.w.visible(button.0, visible)?;
-                        if visible {
-                            self.choice(window, name, operation, false)?;
-                        }
+            if let Some(pic) = self.w.icon(window, c"great_project_pic")? {
+                let found = self.has_sprite(scene, row.sprite.as_bytes())?;
+                self.w.row_scripted(window, pic.0, found)?;
+                if found {
+                    self.sprite(pic.0, row.sprite.as_bytes())?;
+                    self.w.set(pic.0, GuiElement::ENABLE, &[pic.0, usize::from(row.present)])?;
+                    self.tips.tip(pic.0, &row.picture);
+                }
+            }
+            for (level, name) in [b"tier_0_icon", b"tier_1_icon", b"tier_2_icon", b"tier_3_icon"].into_iter().enumerate() {
+                let tier = self.project_subwindow(window, name, row.tier.is_some())?;
+                if tier != 0 {
+                    let element = tier + GuiWindow::GUI;
+                    let reached = row.tier.is_some_and(|current| usize::from(current) >= level);
+                    self.w.set(element, GuiElement::ENABLE, &[element, usize::from(reached)])?;
+                    self.tips.tip(element, &row.tiers[level]);
+                    if let Some(bg) = self.w.icon(tier, c"bg")? {
+                        self.tips.tip(bg.0, &row.tiers[level]);
                     }
+                }
+            }
+            for (name, operation) in [
+                (c"build_upgrade_button", row.build),
+                (c"move_button", row.relocate),
+                (c"use_money_to_boost_button", row.money),
+                (c"use_manpower_to_boost_button", row.manpower),
+            ] {
+                if let Some(button) = self.w.button(window, name)? {
+                    self.w.row_scripted(window, button.0, operation.is_some())?;
+                    if let Some(action) = operation {
+                        self.choice(window, name, action, false)?;
+                    } else {
+                        self.w.enabled(button, false)?;
+                    }
+                }
+            }
+            let bar = self.project_subwindow(window, b"progress_bar_window", row.progress.is_some())?;
+            if bar != 0 {
+                if let Some(strip) = self.w.icon(bar, c"great_project_progress")? {
+                    let percent = row.progress.as_ref().map_or(0, |p| usize::from(p.percent));
+                    self.w.set(strip.0, SET_PROGRESS, &[strip.0, percent])?;
+                    if let Some(progress) = &row.progress {
+                        self.tips.tip(strip.0, &progress.tip);
+                    }
+                }
+                if let Some(progress) = &row.progress {
+                    self.choice(bar, c"great_project_cancel", progress.action, false)?;
+                } else if let Some(cancel) = self.w.button(bar, c"great_project_cancel")? {
+                    self.w.enabled(cancel, false)?;
                 }
             }
         }

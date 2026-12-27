@@ -1,6 +1,7 @@
 //! Actions that own additional controls in their confirmation windows.
 use super::*;
-use eu4_harmony_core_world::domain::dialogs::outgoing::Verdict;
+use eu4_harmony_core_native::objects::gui::checkbox;
+use eu4_harmony_core_world::domain::dialogs::outgoing::InsultPick;
 
 const INVITE: usize = 0xef1950;
 const NAME_TEXT: usize = 0x1d3d5c8;
@@ -13,7 +14,6 @@ mid_hook! {LABEL(ctx)->Native=READ_LABEL,Hide=HIDE_EDIT=>{
 const GIFT: usize = 0xeeb2d0;
 const CARDINAL: usize = 0xeea7d0;
 const INSULT: usize = 0xee9660;
-use eu4_harmony_core_native::objects::{gui::checkbox, GuiWindow};
 
 pub(super) fn special(m: &Memory, accept: usize) -> bool {
     accept == m.at(INVITE) || accept == m.at(GIFT) || accept == m.at(CARDINAL) || accept == m.at(INSULT)
@@ -38,7 +38,7 @@ impl Change {
         )
     }
 
-    pub(super) fn apply(self, detail: Detail, today: u32, limit: i32, shift: bool) -> Detail {
+    pub(super) fn apply(self, detail: Detail, today: u32, limit: i32, shift: bool, count: usize) -> Detail {
         use Change::*;
         match (self, detail) {
             (Increase | Decrease, Detail::Gift(amount)) => {
@@ -47,16 +47,23 @@ impl Change {
                 Detail::Gift(next.clamp(0, limit) / 25000 * 25000)
             }
             (Treasury, Detail::Cardinal(pay)) => Detail::Cardinal(!pay),
-            (Scornful, Detail::Insult(seed)) => Detail::Insult(seed.is_none().then_some(today)),
-            (Next, Detail::Insult(Some(seed))) => Detail::Insult(Some(seed.saturating_add(1))),
-            (Previous, Detail::Insult(Some(seed))) if seed > today => Detail::Insult(Some(seed - 1)),
+            (Scornful, Detail::Insult(seed)) => Detail::Insult(seed.is_none().then_some(InsultPick::new(today))),
+            (Next | Previous, Detail::Insult(Some(seed))) => Detail::Insult(Some(seed.change(self == Next, count))),
             _ => detail,
         }
     }
 }
 
-pub(super) fn draw(page: &Page, host: HostWindowId, pass: &WidgetPass, v: Option<&Verdict>) -> Result<()> {
-    let (name, checked) = match page.draft.detail {
+pub(super) fn draw(
+    idler: usize,
+    page: &mut Page,
+    host: HostWindowId,
+    pass: &WidgetPass,
+    v: Option<&Verdict>,
+    buttons: &mut Bindings,
+    tips: &mut BTreeMap<DisplayedObjectId, HoverContent>,
+) -> Result<()> {
+    let (name, checked, change) = match page.draft.detail {
         Detail::Plain | Detail::Form(_) | Detail::Country(_, _) | Detail::Claim(_) => return Ok(()),
         Detail::Gift(amount) => {
             if let Some(label) = pass.label(host.addr(), c"money_string")? {
@@ -64,23 +71,65 @@ pub(super) fn draw(page: &Page, host: HostWindowId, pass: &WidgetPass, v: Option
             }
             return Ok(());
         }
-        Detail::Cardinal(pay) => (b"treasury".as_slice(), pay),
+        Detail::Cardinal(pay) => (b"treasury".as_slice(), pay, Change::Treasury),
         Detail::Insult(seed) => {
-            if let Some(label) = pass.label(host.addr(), c"scornful_text")? {
-                pass.visible(label.0, seed.is_some())?;
-                pass.text(label, v.map_or(&[][..], |v| v.wording.as_bytes()))?;
+            let scorn = v.and_then(|v| v.scornful.as_deref());
+            let available = scorn.is_some();
+            let selected = page.insult.is_some();
+            for key in [c"scornful_button_text", c"scornful_effect_text"] {
+                if let Some(label) = pass.label(host.addr(), key)? {
+                    pass.scripted(label.0, available)?;
+                    if key == c"scornful_button_text" && available {
+                        if let Some(s) = scorn.filter(|s| !s.toggle_tip.is_empty()) {
+                            tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(s.toggle_tip.clone(), GameText::empty()));
+                        }
+                    }
+                }
             }
-            (b"scornful".as_slice(), seed.is_some())
+            for (key, text) in [(c"scornful_text", v.map(|v| &v.wording)), (c"scornful_enemies_text", scorn.map(|s| &s.description))] {
+                if let Some(label) = pass.label(host.addr(), key)? {
+                    pass.scripted(label.0, selected)?;
+                    if selected {
+                        if let Some(text) = text {
+                            pass.text(label, text.as_bytes())?;
+                        }
+                    }
+                }
+            }
+            if let Some(button) = pass.checkbox(host.addr(), b"scornful", seed.is_some())? {
+                pass.m.write(button.0 + checkbox::HIDDEN, &[u8::from(!available)])?;
+                pass.visible(button.0, available)?;
+                if available {
+                    if let Some(s) = scorn.filter(|s| !s.toggle_tip.is_empty()) {
+                        tips.insert(DisplayedObjectId::from_addr(button.0), HoverContent::new(s.toggle_tip.clone(), GameText::empty()));
+                    }
+                    bind(page, buttons, host, button, Choice::Change(Change::Scornful))?;
+                }
+            }
+            let enemies = if selected { scorn.map_or(&[][..], |s| s.enemies.as_ref()) } else { &[][..] };
+            if let (Some(list), Some(manager)) = (GuiListBox::from_addr(pass.listbox(host.addr(), b"scornful_enemies")?), GuiManager::current(pass.m)?) {
+                let mut rows = page.countries.remove(&list.addr()).unwrap_or_else(|| ManagedList::new(list));
+                let keys = enemies.iter().map(|e| e.tag.0).collect::<Vec<_>>();
+                let entries = rows.update(pass, manager, b"EnemyShieldWindow", &keys)?;
+                countries::list_visibility(pass, list, true)?;
+                for (row, enemy) in entries.iter().zip(enemies) {
+                    let window = row.root.addr();
+                    if let Some(button) = pass.button(window, c"EnemyShield")? {
+                        let id = DisplayedObjectId::from_addr(button.0);
+                        pass.row_country_shield(idler, window, button, enemy.tag, true)?;
+                        if !enemy.name.is_empty() {
+                            tips.insert(id, HoverContent::new(enemy.name.clone(), GameText::empty()));
+                        }
+                        bind(page, buttons, host, button, Choice::Diplomacy(enemy.tag, id))?;
+                    }
+                }
+                page.countries.insert(list.addr(), rows);
+            }
+            return Ok(());
         }
     };
-    let m = pass.m;
-    let at = eu4_harmony_core_native::game_string::with_string(m, name, |s| m.call(m.vslot(host.addr(), GuiWindow::FIND_CHECKBOX)?, &[host.addr(), s]))?;
-    if at != 0 {
-        pass.check()?;
-        let frame = if checked { 1i32 } else { 2i32 };
-        if m.i32(at + checkbox::FRAME)? != frame {
-            pass.set(at, eu4_harmony_core_native::objects::GuiElement::FRAME, &[at, frame as usize])?;
-        }
+    if let Some(button) = pass.checkbox(host.addr(), name, checked)? {
+        bind(page, buttons, host, button, Choice::Change(change))?;
     }
     Ok(())
 }
@@ -141,6 +190,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0xeea890, "48 8b 81 c0 01 00 00 4c 8b 40 10 48 8b 05 2e 30 45 01", "appointment validity", &VALID_CARDINAL),
         Point::replace_hook(0xeea8e0, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "display the appointment", &REFRESH_CARDINAL),
         Point::replace_hook(INSULT, "48 8b 81 48 03 00 00 48 8b 91 c0 01 00 00", "confirm the displayed insult", &SEND_INSULT),
+        Point::keep(0xee9529, "c6 83 30 02 00 00 01", "hide the scornful insult toggle").uses(&[checkbox::HIDDEN]),
         Point::replace_hook(0xee9690, "40 53 48 83 ec 40 48 8b d9 48 8b 49 08 48 8b 01", "choose a scornful insult", &SCORN),
         Point::replace_hook(0xee97c0, "40 53 48 83 ec 20 80 b9 40 03 00 00 00 48 8b d9", "next insult", &NEXT),
         Point::replace_hook(0xee9840, "40 53 48 83 ec 20 80 b9 40 03 00 00 00 48 8b d9", "previous insult", &PREVIOUS),
@@ -155,7 +205,7 @@ mod tests {
     #[test]
     fn each_confirmation_edits_only_its_own_choice() {
         use Change::*;
-        let apply = |change: Change, detail, shift| change.apply(detail, 42, 75000, shift);
+        let apply = |change: Change, detail, shift| change.apply(detail, 42, 75000, shift, 100);
         assert_eq!(apply(Increase, Detail::Gift(0), true), Detail::Gift(75000));
         assert_eq!(apply(Decrease, Detail::Gift(75000), false), Detail::Gift(50000));
         assert_eq!(apply(Treasury, Detail::Cardinal(false), false), Detail::Cardinal(true));

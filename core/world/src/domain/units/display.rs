@@ -455,6 +455,10 @@ fn siege_strength(m: &Memory, rows: &[Subunit]) -> GResult<i32> {
     Ok((strength / 1000) as i32)
 }
 
+fn blockade_label(blockade: i32) -> GResult<GameText> {
+    colored(b'R', blockade.to_string().as_bytes())
+}
+
 pub(super) fn capture(m: &Memory, c: Country, u: Unit, id: MapUnitId, rows: &[Subunit]) -> GResult<Display> {
     let army = id.kind == MapUnitKind::Army;
     let at = u.addr();
@@ -570,7 +574,7 @@ pub(super) fn capture(m: &Memory, c: Country, u: Unit, id: MapUnitId, rows: &[Su
             d.mission_tip = native_tip(m, |out| m.call(m.vslot(task, 0xa0)?, &[task, fleet, out]))?;
         }
     }
-    d.may_choose = tooltips::may_choose(m, u, id.kind)?;
+    d.may_choose = tooltips::may_choose(m, u)?;
     if army {
         let mut amount = 0i32;
         let (_, detail) = game_string::written(m, |out| LOOT.target().call(m, [at, &raw mut amount as usize, out]))?;
@@ -592,8 +596,9 @@ pub(super) fn capture(m: &Memory, c: Country, u: Unit, id: MapUnitId, rows: &[Su
             d.drill_tip = drill_tip(m, amount, None, Some(u), c)?;
         }
     } else {
-        let (blockade, detail) = game_string::written(m, |out| BLOCKADE.target().call(m, [at, 0, out]))?;
-        d.blockade = colored(b'G', format!("{}%", blockade as i32).as_bytes())?;
+        let fleet = m.call(m.vslot(at, 0x78)?, &[at])?;
+        let (blockade, detail) = game_string::written(m, |out| BLOCKADE.target().call(m, [fleet, 0, out]))?;
+        d.blockade = blockade_label(blockade as i32)?;
         d.blockade_tip = Tip::new(localized(m, c"PORT_BLOCKADE_CAPACITY", [(c"VAL", Integer(blockade as i32))])?, text(detail)?);
         let mut amount = 0i32;
         let (_, detail) = game_string::written(m, |out| SAILORS.target().call(m, [at, &raw mut amount as usize, out]))?;
@@ -604,7 +609,6 @@ pub(super) fn capture(m: &Memory, c: Country, u: Unit, id: MapUnitId, rows: &[Su
             Ok(())
         })?;
         let embarked = ABOARD.target().call(m, [at + Unit::ABOARD, 0x2d2d2d])? as i32;
-        let fleet = m.call(m.vslot(at, 0x78)?, &[at])?;
         let capacity = CAPACITY.target().call(m, [fleet])? as i32;
         let room = capacity - embarked;
         d.load = localized(m, c"LOAD_CAPACITY_LABEL", [(c"NUM", Integer(capacity))])?;
@@ -616,4 +620,11 @@ pub(super) fn capture(m: &Memory, c: Country, u: Unit, id: MapUnitId, rows: &[Su
         d.cargo = cargo.into_boxed_slice();
     }
     d.finish(m)
+}
+
+#[cfg(test)]
+#[test]
+fn blockade_capacity_uses_red_integer_without_percent() {
+    assert_eq!(blockade_label(58).unwrap().as_bytes(), b"\xa7R58\xa7!");
+    assert_eq!(blockade_label(0).unwrap().as_bytes(), b"\xa7R0\xa7!");
 }

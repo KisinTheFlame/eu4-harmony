@@ -15,22 +15,29 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Default)]
 pub(super) struct Grid {
-    template: Vec<u8>,
+    templates: Vec<Vec<u8>>,
     keys: Vec<u64>,
     entries: Vec<usize>,
 }
 impl Grid {
     pub(super) fn update(&mut self, w: &WidgetPass, grid: usize, template: &[u8], keys: Vec<u64>) -> Result<Vec<usize>> {
+        let items = keys.into_iter().map(|key| (template, key)).collect::<Vec<_>>();
+        self.update_mixed(w, grid, &items)
+    }
+    pub(super) fn update_mixed(&mut self, w: &WidgetPass, grid: usize, items: &[(&[u8], u64)]) -> Result<Vec<usize>> {
         let m = w.m;
         w.check()?;
         let Some(manager) = GuiManager::current(m)? else { return Ok(vec![]) };
         let actual = containers::pointers(m, grid + grid::ENTRIES, 4096)?;
-        if self.template != template || self.keys != keys || actual != self.entries || actual.iter().any(|&at| m.ptr(at) != Ok(m.at(classes::GRID_ENTRY))) {
+        let same_items = self.keys.len() == items.len()
+            && self.templates.len() == items.len()
+            && items.iter().enumerate().all(|(i, (template, key))| self.keys[i] == *key && self.templates[i].as_slice() == *template);
+        if !same_items || actual != self.entries || actual.iter().any(|&at| m.ptr(at) != Ok(m.at(classes::GRID_ENTRY))) {
             *self = Self::default();
             grid::CLEAR.call(m, [grid])?;
             w.check()?;
-            game_string::with_string(m, template, |name| {
-                for _ in &keys {
+            for &(template, key) in items {
+                let stopped = game_string::with_string(m, template, |name| {
                     w.check()?;
                     let at = game_heap::new(m, grid::SIZE)?;
                     if at == 0 {
@@ -41,18 +48,21 @@ impl Grid {
                         return Err(e);
                     }
                     let add = w.check().and_then(|()| grid::ADD.call(m, [grid, at, 1]));
-                    if !matches!(add,Ok(n) if n as u8!=0) {
+                    if !matches!(add, Ok(n) if n as u8 != 0) {
                         grid::DELETE.call(m, [at, 1])?;
                         add?;
-                        break;
+                        return Ok(true);
                     }
                     self.entries.push(at);
+                    self.templates.push(template.to_vec());
+                    self.keys.push(key);
+                    Ok(false)
+                })?;
+                if stopped {
+                    break;
                 }
-                Ok(())
-            })?;
+            }
             w.check()?;
-            self.template = template.to_vec();
-            self.keys = keys;
         }
         self.entries.iter().map(|at| m.ptr(at + grid::ROOT)).collect()
     }

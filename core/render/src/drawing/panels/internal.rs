@@ -1,5 +1,8 @@
 //! Project the selected page from a single pinned publication.
+mod ancestors;
 mod controls;
+mod rebels;
+mod shinto;
 pub(super) use controls::move_label;
 mod grid;
 mod hooks;
@@ -19,10 +22,11 @@ use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOper
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{gui::classes, GuiListBox, GuiManager, GuiWindow},
+    objects::{gui::classes, GuiButton, GuiListBox, GuiManager, GuiWindow},
     points::Point,
 };
 use eu4_harmony_core_world::domain::internal::{Choice, Command, Conversion, Entry, MissionSignature, MissionTarget, Query, Rite, Snapshot, Tip};
+use eu4_harmony_core_world::domain::{ConfirmPrompt, ProvinceId};
 use eu4_harmony_core_world::economy::GameText;
 use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
 
@@ -42,7 +46,10 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = hooks::points();
     points.extend(grid::points());
     points.extend(controls::points());
+    points.extend(rebels::points());
+    points.extend(rites::jewish_points());
     points.push(rites::conversion_position());
+    points.push(Point::method(classes::ICON, GuiButton::SET_LEFT_CLICK, 0x1593850, "Enable clicks on religion and decision icons"));
     points.push(rites::definition_lookup());
     points.push(rites::slot_signal());
     points
@@ -58,6 +65,8 @@ enum Local {
     Units(usize),
     Outdated,
     Rite(Rite),
+    JewishAspect(usize),
+    SortCores(controls::CoreColumn),
     Country(Tag),
     Policies,
     Doctrine,
@@ -75,6 +84,7 @@ enum Local {
 }
 #[derive(Clone, Copy)]
 struct Selection {
+    core_sort: controls::CoreSort,
     popup: Option<Local>,
     sort: Option<Local>,
     leader_sort: usize,
@@ -88,6 +98,7 @@ impl Default for Selection {
     fn default() -> Self {
         Self {
             popup: None,
+            core_sort: Default::default(),
             sort: Some(Local::SortTime),
             leader_sort: 0,
             reversed: false,
@@ -101,6 +112,7 @@ impl Default for Selection {
 impl Selection {
     fn apply(&mut self, change: Local) {
         match change {
+            Local::SortCores(column) => self.core_sort.select(column),
             Local::Country(t) => self.target = Some(t),
             Local::Back => self.popup = None,
             Local::Outdated => self.outdated = !self.outdated,
@@ -119,6 +131,15 @@ impl Selection {
 #[derive(PartialEq, Eq, Clone)]
 enum Action {
     Local(Local),
+    Papacy,
+    Center(ProvinceId),
+    LeaderLocation(Option<ProvinceId>),
+    HolySite(ProvinceId),
+    Cycle(std::rc::Rc<[ProvinceId]>),
+    PickAncestor(Box<Choice>),
+    Recruit(panels::map_prompts::leader::Request),
+    Confirm(Command, ConfirmPrompt),
+    ResolveRebel(rebels::Resolve),
     Diplomacy(Tag),
     Post(Command),
     Aspect(Box<eu4_harmony_core_world::domain::internal::aspects::Confirmation>),
@@ -164,6 +185,7 @@ struct State {
     hid_country_tabs: bool,
     bottom_open: bool,
     teaching_picker: usize,
+    ancestor_picker: usize,
     missions_page: Option<usize>,
     missions: Option<DisplayedMissions>,
     decisions: Option<eu4_harmony_core_world::domain::internal::decisions::Binding>,
@@ -176,6 +198,7 @@ struct State {
     lists: BTreeMap<usize, ManagedList<u64>>,
     policy_rows: BTreeMap<usize, ManagedList<u64>>,
     faith_rows: BTreeMap<usize, rites::ConversionRow>,
+    missionary_hits: BTreeMap<DisplayedObjectId, DisplayedObjectId>,
     church_template: Option<rites::Template>,
     groups: BTreeMap<usize, Group>,
     grid: grid::Grid,
@@ -187,6 +210,7 @@ impl State {
             hid_country_tabs: false,
             bottom_open: true,
             teaching_picker: 0,
+            ancestor_picker: 0,
             missions_page: None,
             missions: None,
             decisions: None,
@@ -199,6 +223,7 @@ impl State {
             lists: Default::default(),
             policy_rows: Default::default(),
             faith_rows: Default::default(),
+            missionary_hits: Default::default(),
             church_template: None,
             groups: Default::default(),
             grid: Default::default(),
@@ -227,6 +252,7 @@ impl State {
             return;
         }
         self.visible = false;
+        self.missionary_hits.clear();
         if self.decisions.take().is_some() {
             DEMANDS.remove(&self.host);
         }
@@ -245,8 +271,10 @@ impl State {
             if let Some(page) = self.military_page.take() {
                 controls::close_pickers(m, page, self.host);
             }
-            if self.teaching_picker != 0 {
-                let _ = WidgetPass::new(m, &panels::on_gui_thread).window(self.teaching_picker, false);
+            for picker in [self.teaching_picker, self.ancestor_picker] {
+                if picker != 0 {
+                    let _ = WidgetPass::new(m, &panels::on_gui_thread).window(picker, false);
+                }
             }
         }
     }
@@ -262,6 +290,7 @@ impl State {
                 let _ = list.retire(m);
             }
             grid::release_picker(m, self.teaching_picker);
+            grid::release_picker(m, self.ancestor_picker);
         }
     }
 }
@@ -374,6 +403,20 @@ fn demand(query: Query) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Internal(query))
 }
 
+/// A row has no separate button in the shipped template. Resolve all its
+/// passive hit surfaces to one binding, leaving the send button independent.
+pub(super) fn missionary_hit(owner: DisplayedObjectId) -> Option<DisplayedObjectId> {
+    VISITED.with_borrow(|pages| {
+        let state = pages.get(&6).filter(|s| s.visible)?;
+        let row = *state.missionary_hits.get(&owner)?;
+        matches!(state.bindings.intent(row), Some(Action::Center(_))).then_some(row)
+    })
+}
+
+pub(super) fn ready_to_reveal(root: usize, lease: &PublicationLease<'_>) -> bool {
+    DEMANDS.ready_to_reveal(&HostWindowId::from_addr(root), lease)
+}
+
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
         return valid();
@@ -427,7 +470,9 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
             return false;
         }
         if let Err(error) = result {
-            log_once!("drawing: country page projection failed: {error}");
+            if valid() && !lease.is_revoked() {
+                panels::projection::log_domain_failure("internal", Some(lease.root()), error);
+            }
             state.hide(true);
             success = false;
         }
@@ -473,6 +518,7 @@ impl tooltips::HoverSource for Choice {
 
 impl Pass<'_> {
     fn project(&mut self, index: usize, at: usize, lease: &PublicationLease<'_>) -> Result<()> {
+        self.state.missionary_hits.clear();
         let viewer = self.viewer;
         let host = self.state.host;
         let root = host.addr();
@@ -530,7 +576,7 @@ impl Pass<'_> {
                     }
                     self.decisions(root, s)?;
                 }
-                (Query::Stability | Query::StabilityWithSubjects, Snapshot::Stability(s)) => self.stability(root, s)?,
+                (Query::Stability | Query::StabilityWithSubjects, Snapshot::Stability(s)) => self.stability(root, at, s)?,
                 (Query::Military, Snapshot::Military(s)) => self.military(root, at, s)?,
                 _ => return Err("unexpected country page result".into()),
             }
@@ -557,11 +603,73 @@ impl Pass<'_> {
     fn bind(&mut self, b: Button, action: Action) {
         self.bindings.insert(DisplayedObjectId::from_addr(b.0), action);
     }
+    fn missionary_destination(&mut self, row: usize, province: ProvinceId) -> Result<()> {
+        let owner = DisplayedObjectId::from_addr(row + GuiWindow::GUI);
+        self.bindings.insert(owner, Action::Center(province));
+        let hits = &mut self.state.missionary_hits;
+        hits.insert(owner, owner);
+        for name in [c"name", c"religion", c"unity", c"time"] {
+            if let Some(label) = self.widgets.label(row, name)? {
+                hits.insert(DisplayedObjectId::from_addr(label.0), owner);
+            }
+        }
+        for name in [c"province_religion", c"missionary_progress", c"missionary_progress_frame"] {
+            if let Some(icon) = self.widgets.icon(row, name)? {
+                hits.insert(DisplayedObjectId::from_addr(icon.0), owner);
+            }
+        }
+        Ok(())
+    }
     fn sync(&mut self) -> Result<()> {
         let host = self.state.host;
         let root = self.state.context;
         let actor = self.viewer;
         self.state.bindings.sync(host, std::mem::take(&mut self.bindings), |button, action| match action {
+            Action::Papacy => button.local(|m, idler| {
+                panels::mechanics::toggle(m, idler.addr(), eu4_harmony_core_world::domain::mechanics::Window::Papacy)?;
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Action::Center(id) => button.local(move |m, idler| {
+                crate::drawing::meshes::picking::center(m, idler.addr(), id)?;
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Action::LeaderLocation(id) => button.local(move |m, idler| {
+                if let Some(id) = id {
+                    panels::close_country_pages(m, idler.addr())?;
+                    crate::drawing::meshes::picking::center(m, idler.addr(), id)?;
+                    return Ok(ApplyOutcome::Rebuild);
+                }
+                Ok(ApplyOutcome::Handled)
+            }),
+            Action::HolySite(id) => button.local(move |m, idler| {
+                panels::close_country_pages(m, idler.addr())?;
+                crate::drawing::meshes::picking::center(m, idler.addr(), id)?;
+                panels::with_active_lease(|lease| panels::provinces::select_province_on_gui(m, idler.addr(), lease.publication(), id))
+                    .ok_or("missing province publication")??;
+                Ok(ApplyOutcome::Rebuild)
+            }),
+            Action::Cycle(targets) => ProvinceCycle::bind(button, targets),
+            Action::ResolveRebel(resolve) => resolve.register(button, root, actor),
+            Action::Recruit(request) => button.local(move |_, idler| panels::map_prompts::leader::open(idler, root, actor, request)),
+            Action::Confirm(command, prompt) => button.confirm(root, actor, DomainCommand::Internal(command), prompt, None),
+            Action::PickAncestor(pick) => {
+                let Choice { title, detail: body, command } = *pick;
+                let command = DomainCommand::Internal(command.ok_or("missing ancestor command")?);
+                let prompt = ConfirmPrompt { title, body };
+                button.local(move |m, idler| {
+                    panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, command.clone(), prompt.clone(), None)?;
+                    let picker = VISITED.with_borrow_mut(|pages| {
+                        let state = pages.get_mut(&6).filter(|s| s.host == host && s.context.same_context(&root))?;
+                        state.selection.apply(Local::Back);
+                        state.bindings.clear();
+                        Some(state.ancestor_picker)
+                    });
+                    if let Some(window) = picker.filter(|w| *w != 0) {
+                        WidgetPass::new(m, &panels::on_gui_thread).window(window, false)?;
+                    }
+                    Ok(ApplyOutcome::Rebuild)
+                })
+            }
             Action::Local(change) => button.local(move |_, _| {
                 VISITED.with_borrow_mut(|current| {
                     if let Some(s) = current.values_mut().find(|s| s.visible && s.host == host) {
@@ -582,7 +690,7 @@ impl Pass<'_> {
                 Ok(ApplyOutcome::Rebuild)
             }),
             Action::Aspect(confirmation) => {
-                let close = if confirmation.change.remove { None } else { Some(rites::close_picker as fn(&Memory, usize)) };
+                let close = if confirmation.change.remove() { None } else { Some(rites::close_picker as fn(&Memory, usize)) };
                 let command = Command::Aspect(Box::new(confirmation.change));
                 button.confirm(root, actor, DomainCommand::Internal(command), confirmation.prompt, close)
             }
@@ -657,9 +765,89 @@ impl Pass<'_> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ProvinceCycle(std::cell::Cell<usize>);
+
+impl ProvinceCycle {
+    // The binding survives an equal projection. A different target
+    // list replaces it, retiring both the old press and its cursor.
+    pub(super) fn bind(button: panels::bindings::Button, targets: std::rc::Rc<[ProvinceId]>) -> Result<panels::bindings::Registration> {
+        let cycle = Self::default();
+        button.local(move |m, idler| {
+            if cycle.advance(&targets, |id| crate::drawing::meshes::picking::center(m, idler.addr(), id))? {
+                Ok(ApplyOutcome::Rebuild)
+            } else {
+                Ok(ApplyOutcome::Handled)
+            }
+        })
+    }
+
+    fn advance(&self, targets: &[ProvinceId], center: impl FnOnce(ProvinceId) -> Result<()>) -> Result<bool> {
+        if let Some(&id) = targets.get(self.0.get()) {
+            center(id)?;
+            self.0.set((self.0.get() + 1) % targets.len());
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_binding_cycles_its_own_targets_and_retries_failed_focus() {
+        let ids = [12, 34].map(|v| ProvinceId::new(v).unwrap());
+        let cycle = ProvinceCycle::default();
+        assert!(!cycle.advance(&[], |_| unreachable!()).unwrap());
+        assert!(cycle.advance(&ids, |_| Err("no camera".into())).is_err());
+        let mut focused = Vec::new();
+        for _ in 0..3 {
+            assert!(cycle
+                .advance(&ids, |id| {
+                    focused.push(id.get());
+                    Ok(())
+                })
+                .unwrap());
+        }
+        assert!(ProvinceCycle::default()
+            .advance(&ids, |id| {
+                focused.push(id.get());
+                Ok(())
+            })
+            .unwrap());
+        assert_eq!(focused, [12, 34, 12, 12]);
+    }
+
+    #[test]
+    fn a_held_missionary_row_cannot_follow_a_reordered_list() {
+        use panels::{test_publication_lock, world_executor, PanelPress, PanelTarget, SessionId, Viewer};
+        let _guard = test_publication_lock();
+        let bus = world_executor();
+        let context = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
+        let host = HostWindowId::from_addr(1);
+        let row = DisplayedObjectId::from_addr(2);
+        let name = DisplayedObjectId::from_addr(3);
+        let send = DisplayedObjectId::from_addr(4);
+        let mut state = State::new(Memory { base: 0 }, context, host);
+        state.visible = true;
+        state.missionary_hits = BTreeMap::from([(name, row), (row, row)]);
+        let bind = |state: &mut State, id| {
+            let wanted = BTreeMap::from([(row, Action::Center(ProvinceId::new(id).unwrap()))]);
+            state.bindings.sync(host, wanted, |button, _| button.local(|_, _| Ok(ApplyOutcome::Handled))).unwrap();
+        };
+        bind(&mut state, 1);
+        VISITED.with_borrow_mut(|pages| pages.insert(6, state));
+        assert_eq!(missionary_hit(send), None);
+        let held = PanelPress::capture(missionary_hit(name).unwrap(), false).unwrap();
+        let PanelTarget::Missionary(stamp) = held.target else { panic!() };
+        for province in [1, 183] {
+            VISITED.with_borrow_mut(|pages| bind(pages.get_mut(&6).unwrap(), province));
+            assert_eq!(bus.validate_press(stamp, panels::actions::published(row).unwrap().lifetime()), province == 1);
+        }
+        VISITED.with_borrow_mut(|pages| pages.remove(&6));
+        assert_eq!(missionary_hit(name), None);
+    }
     #[test]
     fn core_all_refuses_the_whole_batch_with_one_slot_left() {
         use crate::drawing::publication::*;
@@ -736,8 +924,14 @@ mod tests {
         let _guard = panels::test_publication_lock();
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         image.function(scripted::UPDATE_SCRIPTED_WINDOW.rva(), refresh as *const ());
-        let root =
-            Object::new(0x400).points_to(0, Object::new(0x200).u64(GuiWindow::FIND_OVERLAPPING_BOX, empty as *const () as usize as u64)).u8(GuiWindow::OPEN, 1);
+        let root = Object::new(0x400)
+            .points_to(
+                0,
+                Object::new(0x200)
+                    .u64(GuiWindow::FIND_TEXT, empty as *const () as usize as u64)
+                    .u64(GuiWindow::FIND_OVERLAPPING_BOX, empty as *const () as usize as u64),
+            )
+            .u8(GuiWindow::OPEN, 1);
         let page = Object::new(0x300).u64(0, m.at(PAGES[1].class) as u64).u64(panels::ROOT, root.at() as u64);
         let mut slots = [0; 14];
         slots[7] = page.at() as u64;
@@ -751,6 +945,7 @@ mod tests {
             b.insert_demand(
                 query.clone(),
                 ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree {
+                    title: GameText::empty(),
                     signature: Default::default(),
                     target: ACTOR,
                     countries: Box::default(),
@@ -783,6 +978,7 @@ mod tests {
                     b.insert_demand(
                         selected.clone(),
                         ResolvedDemand::Internal(Box::new(Snapshot::Missions(Tree {
+                            title: GameText::empty(),
                             target: subject,
                             signature: MissionSignature(signature),
                             countries: Box::default(),

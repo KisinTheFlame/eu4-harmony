@@ -170,6 +170,11 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
         Ok(node == 0)
     }
     pub fn update(&mut self, pass: &WidgetPass, template: &[u8], keys: &[K]) -> Result<&[usize]> {
+        self.update_with_template(pass, keys, |_| template)
+    }
+
+    /// A row's key must identify its template as well as its target.
+    pub fn update_with_template<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8]) -> Result<&[usize]> {
         let m = pass.m;
         pass.check()?;
         if !on_gui_thread() || m.ptr(self.at)? != m.at(SMOOTH) {
@@ -188,8 +193,8 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
         self.roots.clear();
         SMOOTH_CLEAR.call(m, [self.at])?;
         pass.check()?;
-        for _ in keys {
-            game_string::with_string(m, template, |name| {
+        for &key in keys {
+            game_string::with_string(m, template(key), |name| {
                 let row = game_heap::new(m, SMOOTH_SIZE)?;
                 if let Err(e) = SMOOTH_NEW.call(m, [row, manager.addr(), name]) {
                     game_heap::delete(m, row, SMOOTH_SIZE)?;
@@ -368,13 +373,17 @@ mod tests {
 
     #[test]
     fn smooth_rows_keep_windows_until_the_keys_change_and_recover_scroll() {
+        // Keep the test marker in the unused bytes before the window pointer.
+        const TEMPLATE_INITIAL: usize = SMOOTH_WINDOW - 1;
         extern "C" fn allocate(size: usize) -> usize {
             NEXT.replace(NEXT.get() + size)
         }
-        extern "C" fn build(entry: usize, methods: usize, _: usize) {
+        extern "C" fn build(entry: usize, methods: usize, template: usize) {
             unsafe {
                 (entry as *mut usize).write(methods);
                 ((entry + SMOOTH_WINDOW) as *mut usize).write(entry);
+                // The test's two short template names are inline.
+                ((entry + TEMPLATE_INITIAL) as *mut u8).write((template as *const u8).read());
             }
         }
         extern "C" fn add(list: usize, entry: usize, _: usize) {
@@ -424,10 +433,13 @@ mod tests {
         assert!(view.update(&pass, b"row", &[1, 1]).is_err());
         assert_eq!(m.ptr(list.at() + 8), Ok(1));
         assert_ne!(view.update(&pass, b"row", &[2, 1]).unwrap(), first);
+        let mixed = view.update_with_template(&pass, &[3, 1], |key| if key == 3 { b"company" } else { b"row" }).unwrap();
+        assert_eq!(m.u8(mixed[0] + TEMPLATE_INITIAL), Ok(b'c'));
+        assert_eq!(m.u8(mixed[1] + TEMPLATE_INITIAL), Ok(b'r'));
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1.5f32.to_bits()));
         view.retire(m).unwrap();
         assert_eq!(m.ptr(list.at() + SMOOTH_FIRST), Ok(0));
-        assert_eq!(m.ptr(list.at() + 8), Ok(3));
+        assert_eq!(m.ptr(list.at() + 8), Ok(4));
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub struct Candidate {
     pub reason: GameText,
 }
 
-pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: &Action, picker: Picker) -> GResult<Box<[Candidate]>> {
+pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: &Action, picker: Picker, action: DiplomaticAction) -> GResult<Box<[Candidate]>> {
     let mut rows = Vec::new();
     match picker {
         Picker::Ally => {
@@ -66,10 +66,24 @@ pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: &Actio
             rows.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()).then(a.tag.0.cmp(&b.tag.0)));
         }
         Picker::Enforce | Picker::Intervene => {
-            for (tag, reason) in war::opponents(m, world, Tag(key.to))? {
+            for (tag, _) in war::opponents(m, world, Tag(key.to))? {
                 if tag.normal() && tag != key.sender() && !rows.iter().any(|c| c.tag == tag) {
-                    rows.push(Candidate { tag, name: country_name(m, world, tag)?, enabled: true, reason });
+                    let (enabled, reason) = if picker == Picker::Intervene {
+                        // This is the panel's private action copy. The selected tag
+                        // replaces the trial value before the action is evaluated.
+                        m.write(action.addr() + DETAILS, &tag.0.to_le_bytes())?;
+                        let (ok, why) = game_string::written(m, |out| m.call(action.vslot(m, VALID)?, &[action.addr(), out, 0]))?;
+                        let ok = ok as u8 != 0;
+                        (ok, if ok { GameText::empty() } else { text(why)? })
+                    } else {
+                        (true, GameText::empty())
+                    };
+                    rows.push(Candidate { tag, name: country_name(m, world, tag)?, enabled, reason });
                 }
+            }
+            if picker == Picker::Intervene {
+                m.write(action.addr() + DETAILS, &Tag::NONE.0.to_le_bytes())?;
+                rows.sort_by_key(|c| (!c.enabled, c.tag.index()));
             }
         }
     }
@@ -86,7 +100,7 @@ mod tests {
         let country = Candidate { tag: Tag(3), name: name.clone(), enabled: false, reason };
         let claim = Claim { province: ProvinceId::new(1).unwrap(), name, development: 8 };
         let verdict = Verdict { claims: Box::new([claim]), candidates: Box::new([country]), ..Verdict::default() };
-        assert_eq!(Snapshot::Action(verdict).variable_bytes(), size_of::<Candidate>() + size_of::<Claim>() + 5);
+        assert_eq!(Snapshot::Action(Box::new(verdict)).variable_bytes(), size_of::<Verdict>() + size_of::<Candidate>() + size_of::<Claim>() + 5);
         assert_ne!(Picker::for_token(0x3bcb), Picker::for_token(0x3bcd));
     }
 }

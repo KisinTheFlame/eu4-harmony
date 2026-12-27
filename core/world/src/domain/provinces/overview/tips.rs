@@ -63,6 +63,10 @@ fn next_line(main: &mut Vec<u8>) {
 fn value(page: &Page, field: Field) -> &[u8] {
     page.values.iter().find(|(f, _)| *f == field).map_or(&[], |(_, v)| v.as_bytes())
 }
+pub(super) fn colony(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    terrain(m, ctx, p, page)
+}
+
 pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, owner: Country, page: &mut Page) -> GResult<()> {
     for (field, key, name) in [(Area, c"PROVVIEW_IS_IN_AREA", c"AREA"), (Region, c"PROVVIEW_IS_IN_REGION", c"REGION")] {
         let location = value(page, field);

@@ -27,6 +27,15 @@ impl Pass<'_> {
         }
         Ok(())
     }
+    pub(super) fn offer_disabling(&mut self, root: usize, name: &CStr, show: bool, kind: Action) -> Result<()> {
+        self.offer(root, name, show, kind)?;
+        if !show {
+            if let Some(b) = self.w.button(root, name)? {
+                self.w.enabled(b, false)?;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn state_buttons(&mut self, root: usize) -> Result<()> {
         if root == 0 {
             return Ok(());
@@ -34,8 +43,8 @@ impl Pass<'_> {
         let data = &self.page.overview;
         self.icon(root, c"is_state", data.state, None)?;
         self.icon(root, c"is_territory", !data.state, None)?;
-        self.offer(root, c"make_state", !data.state, Action::State)?;
-        self.offer(root, c"abandon_state", data.state, Action::Territory)?;
+        self.offer_disabling(root, c"make_state", !data.state, Action::State)?;
+        self.offer_disabling(root, c"abandon_state", data.state, Action::Territory)?;
         self.offer(root, c"concentrate_development", data.state_tools, Action::Concentrate)?;
         self.offer(root, c"centralize_state", data.state_tools, Action::Centralize)
     }
@@ -46,13 +55,27 @@ impl Pass<'_> {
         }
         Ok(())
     }
+    // Client selection and occupation transfer have their own left-click
+    // commands. Right click still goes to the country displayed on the row.
+    pub(super) fn selection_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag) -> Result<()> {
+        self.project_shield(root, name, tag, ShieldAction::Selection)
+    }
     pub(super) fn diplomatic_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag) -> Result<()> {
-        self.shield(root, name, tag)?;
-        if let Some(b) = self.w.button(root, name)? {
-            self.right_diplomacy(b.0, tag, tag.normal())?;
+        self.project_shield(root, name, tag, ShieldAction::Diplomacy)
+    }
+    pub(super) fn project_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag, action: ShieldAction) -> Result<()> {
+        let Some(button) = self.w.button(root, name)? else { return Ok(()) };
+        let visible = tag.valid() && self.w.country_shield(self.idler, button, tag, true)?;
+        if !visible {
+            self.w.visible(button.0, false)?;
         }
-        if tag.normal() {
-            self.local(root, name, Local::Diplomacy(tag))?;
+        let enabled = visible && !matches!(action, ShieldAction::Inactive) && tag.normal();
+        self.right_diplomacy(button.0, tag, enabled)?;
+        if !matches!(action, ShieldAction::Selection) {
+            self.w.enabled(button, enabled)?;
+            if enabled {
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Diplomacy(tag)));
+            }
         }
         Ok(())
     }
@@ -98,9 +121,7 @@ impl Pass<'_> {
         )?;
         self.icon(root, c"religion_icon", true, Some(data.religion))?;
         self.icon(root, c"latent_resource_icon", data.latent.is_some(), data.latent)?;
-        if data.fort {
-            self.fort_sprite(root)?;
-        }
+        self.fort_sprite(root, data.fort)?;
         self.icon(root, c"building_fort", data.fort, None)?;
         if let Some(tag) = data.trade_leader {
             self.diplomatic_shield(root, c"trade_shield", tag)?;
@@ -124,12 +145,7 @@ impl Pass<'_> {
     fn mechanics(&mut self, root: usize) -> Result<()> {
         let data = &self.page.overview;
         let own = self.page.actor == self.page.owner;
-        self.offer(root, c"raze_button", data.raze, Action::Raze)?;
-        if !data.raze {
-            if let Some(b) = self.w.button(root, c"raze_button")? {
-                self.w.enabled(b, false)?;
-            }
-        }
+        self.offer_disabling(root, c"raze_button", data.raze, Action::Raze)?;
         self.offer(root, c"tradepost_button", data.trade_post.is_some(), Action::TradePost)?;
         self.offer(root, c"add_core_button", data.core, Action::Core)?;
         self.offer(root, c"abandon_core_button", data.abandon, Action::Abandon)?;
@@ -141,7 +157,9 @@ impl Pass<'_> {
         self.offer(root, c"trading_city_button", data.trading_city.is_some(), Action::TradingCity)?;
         if let Some(b) = self.w.button(root, c"client_state_button")? {
             self.w.scripted(b.0, data.client)?;
-            self.w.enabled(b, data.client_allowed)?;
+            if data.client {
+                self.w.enabled(b, data.client_allowed)?;
+            }
         }
         for (button, icon, member, kind) in [
             (c"hre_button", c"hre_icon", data.empire, Action::Empire(data.empire == Some(true))),
@@ -195,7 +213,15 @@ impl Pass<'_> {
         for (name, mode) in [(b"build_army_view".as_slice(), Recruitment::Army), (b"build_navy_view", Recruitment::Navy)] {
             let navy = mode == Recruitment::Navy;
             let allowed = if navy { data.navy } else { data.army };
-            let view = self.show(root, name, allowed && !host.local.state && host.local.recruit == Some(mode))?;
+            let open = allowed && !host.local.state && host.local.recruit == Some(mode);
+            let at = self.child(root, name)?;
+            let view = if open {
+                self.w.window(at, true)?;
+                at
+            } else {
+                self.w.hide_root(at)?;
+                0
+            };
             if view != 0 {
                 self.local(view, c"back_button", Local::Recruit(mode))?;
                 self.recruit_panel(host, view, navy)?;

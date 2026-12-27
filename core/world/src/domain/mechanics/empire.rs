@@ -13,16 +13,33 @@ pub struct View {
     pub princes: GameText,
     pub free_cities: GameText,
     pub status_sprite: GameText,
+    pub diet_location: GameText,
     pub official: i32,
     pub heretic: i32,
     pub status: u32,
+    pub empty_electors: u8,
     pub leagues: bool,
     pub may_vote: bool,
+    pub candidates: Vec<Candidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub country: Tag,
+    pub name: GameText,
+    pub opinion: i16,
+    pub value: GameText,
+    pub vote: super::Choice,
 }
 
 impl View {
     pub(super) fn bytes(&self) -> usize {
-        self.princes.byte_len() + self.free_cities.byte_len() + self.status_sprite.byte_len()
+        self.princes.byte_len()
+            + self.free_cities.byte_len()
+            + self.status_sprite.byte_len()
+            + self.diet_location.byte_len()
+            + self.candidates.capacity() * size_of::<Candidate>()
+            + self.candidates.iter().map(|c| c.name.byte_len() + c.value.byte_len() + c.vote.bytes()).sum::<usize>()
     }
 }
 
@@ -31,13 +48,25 @@ pub struct Entry {
     pub elector: bool,
     pub free_city: bool,
     pub vote_on_cooldown: bool,
-    pub toggle: Option<ReformVote>,
+    pub toggle: Option<Box<ReformVote>>,
+    pub revoke: Option<Box<super::Choice>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReformVote {
     pub supports: bool,
-    pub locked: bool,
+    pub choice: super::Choice,
+}
+
+impl Entry {
+    pub(super) fn bytes(&self) -> usize {
+        self.toggle.as_ref().map_or(0, |vote| size_of::<ReformVote>() + vote.choice.bytes())
+            + self.revoke.as_ref().map_or(0, |choice| size_of::<super::Choice>() + choice.bytes())
+    }
+
+    pub(super) fn choices(&self) -> impl Iterator<Item = &super::Choice> {
+        self.toggle.iter().map(|vote| &vote.choice).chain(self.revoke.as_deref())
+    }
 }
 
 /// The Holy Roman Empire and the Celestial Empire, in the world itself.
@@ -222,6 +251,30 @@ pub fn written_pass(reform: &str) -> String {
 /// The revoke command: the emperor's tag.
 pub fn written_revoke(emperor: Tag) -> String {
     write("revoke_imperial_reform", Block::new().block("members", Block::new().tag("dummy", emperor.letters())))
+}
+
+pub(super) fn written_election(elector: Tag, target: Tag) -> String {
+    write("cast_electoral_vote_command", Block::new().tag("elector", elector.letters()).tag("target", target.letters()))
+}
+
+pub(super) fn written_vote(actor: Tag, index: i32) -> String {
+    write("hre_vote", Block::new().tag("country", actor.letters()).word("index", index))
+}
+
+pub(super) fn written_leave(actor: Tag) -> String {
+    write("leave_hre", Block::new().tag("country", actor.letters()))
+}
+
+pub(super) fn written_join(actor: Tag) -> String {
+    write("join_hre", Block::new().block("members", Block::new().tag("dummy", actor.letters())))
+}
+
+pub(super) fn written_add(actor: Tag) -> String {
+    write("add_all_provinces_to_hre", Block::new().block("members", Block::new().tag("dummy", actor.letters())))
+}
+
+pub(super) fn written_dismantle(actor: Tag) -> String {
+    write("dismantleHRE", Block::new().tag("country", actor.letters()))
 }
 
 /// The pick command: the member's tag and the option's number, in that

@@ -4,13 +4,12 @@ use super::super::SHOW_CONTEXT as HINTS;
 use super::*;
 use eu4_harmony_core_native::{objects::gui::window_gui, points::GameFunction};
 use eu4_harmony_core_render::{
-    drawing::{interaction, CONSOLE_WINDOW},
+    drawing::{interaction, panels::SELECT_HINTS, CONSOLE_WINDOW},
     input::GameCursor,
 };
 
 const DISMISS_BEFORE_INPUT: GameFunction<2> = GameFunction::at(0x6e9370);
 const DELIVER_TOUCH: GameFunction<2> = GameFunction::at(0x15a28c0);
-const SELECT_HINTS: GameFunction<1> = GameFunction::at(0x1157490);
 const PAUSE_TIMELINE: GameFunction<0> = GameFunction::at(0x1430df0);
 const CONSOLE_PREV: GameFunction<1> = GameFunction::at(0x166d450);
 const CONSOLE_NEXT: GameFunction<1> = GameFunction::at(0x166d4d0);
@@ -30,7 +29,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a88cc, "89 56 2c", "hovered province"),
         Point::keep(0x8310ce, "48 8b 15 b3 ef b0 01", "hint selection window").uses(&[HINTS]),
         Point::keep(0x8310fe, "80 ba 30 02 00 00 00 74 28 49", "hint selection active"),
-        Point::keep(SELECT_HINTS, "48 89 5c 24 18 48 89 6c 24 20 56 57", "select hints"),
         Point::keep(
             0x816c89,
             "ff 90 88 00 00 00 48 8b 47 70 66 c7 80 88 00 00 00 01 00 48 8b 4f 68 48 8b 01 ff 50 60 4c 8b 05 cb 91 b2 01 c6 47 7c 01 66 89 6b",

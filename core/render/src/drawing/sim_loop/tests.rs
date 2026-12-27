@@ -51,11 +51,14 @@ fn the_session_policy_and_the_two_delay_limits_are_independent() {
     let read = || speed_permissions(image.memory(), world, Some(Session { world: object.at(), session: session.at() })).unwrap();
     image.i32(RESUME_LIMIT, 7).i32(FASTER_LIMIT, 12);
     assert!(read().can_change);
-    assert_eq!(read(), SpeedPermissions { unpause_allowed: false, can_change: true, resume_blocked: true, faster_blocked: false });
+    assert_eq!(read(), SpeedPermissions { unpause_allowed: false, can_change: true, resume_blocked: true, faster_blocked: false, achievements_enabled: false });
     session.set(USE_POLICY, &[1]);
     image.i32(RESUME_LIMIT, 12).i32(FASTER_LIMIT, 7);
     assert!(!read().can_change);
-    assert_eq!(read(), SpeedPermissions { unpause_allowed: false, can_change: false, resume_blocked: false, faster_blocked: true });
+    assert_eq!(
+        read(),
+        SpeedPermissions { unpause_allowed: false, can_change: false, resume_blocked: false, faster_blocked: true, achievements_enabled: false }
+    );
 }
 
 fn with_time_world(test: impl FnOnce(&Image, &Object, WorldContext)) {

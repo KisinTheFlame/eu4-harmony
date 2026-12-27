@@ -39,6 +39,27 @@ impl Pass<'_> {
         }
         Ok(())
     }
+    pub(super) fn state_background(&self, state: usize) -> Result<()> {
+        if state == 0 {
+            return Ok(());
+        }
+        let m = self.w.m;
+        let Some(bg) = self.w.icon(state, c"states_view_bg")? else { return Ok(()) };
+        let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
+        let Some(scene) = manager.scene(m)? else { return Ok(()) };
+        let large = (scene.viewport(m)? >> 32) as i32 > 813;
+        let own = self.page.owner == self.page.actor;
+        let name: &[u8] = match (own, large) {
+            (true, true) => b"GFX_provinceview_bg_large_state",
+            (false, true) => b"GFX_provinceview_bg_foreign_large_state",
+            (true, false) => b"GFX_provinceview_bg_state",
+            (false, false) => b"GFX_provinceview_bg_foreign_state",
+        };
+        if game_string::with_string(m, name, |s| LOOKUP.target().call(m, [scene.addr(), s]))? != 0 {
+            self.sprite(bg.0, name)?;
+        }
+        Ok(())
+    }
     pub(super) fn sprite(&self, at: usize, name: &[u8]) -> Result<()> {
         let old = self.w.call(at, TERRAIN_NAME, &[at])?;
         if old == 0 || game_string::read(self.w.m, old)? != name {
@@ -46,17 +67,18 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    pub(super) fn fort_sprite(&self, root: usize) -> Result<()> {
+    pub(super) fn fort_sprite(&self, root: usize, built: bool) -> Result<()> {
         let m = self.w.m;
-        let Some(fort) = self.w.icon(root, c"building_fort")? else { return Ok(()) };
+        let (control, prefix) = if built { (c"building_fort", b"GFX_fort".as_slice()) } else { (c"no_building_fort", b"GFX_fort0".as_slice()) };
+        let Some(fort) = self.w.icon(root, control)? else { return Ok(()) };
         let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
         let Some(scene) = manager.scene(m)? else { return Ok(()) };
         let names = [FortReligion, FortGroup, FortCulture]
             .into_iter()
             .map(|f| value(self.page, f))
             .filter(|s| !s.is_empty())
-            .map(|s| [b"GFX_fort_".as_slice(), s].concat())
-            .chain([b"GFX_fort".to_vec(), b"GFX_building_default".to_vec()]);
+            .map(|s| [prefix, b"_", s].concat())
+            .chain([prefix.to_vec(), b"GFX_building_default".to_vec()]);
         for name in names {
             if game_string::with_string(m, &name, |s| LOOKUP.target().call(m, [scene.addr(), s]))? != 0 {
                 self.sprite(fort.0, &name)?;
@@ -118,22 +140,45 @@ impl Pass<'_> {
         }
         let templates = vec![b"province_modifier_item".as_slice(); self.page.modifiers.len()];
         let entries = self.overlap(host, root, c"modifiers", &templates)?;
-        let mut applied = BTreeMap::new();
         for (entry, modifier) in entries.into_iter().zip(&self.page.modifiers) {
             let Some(icon) = w.icon(entry, c"icon")? else { continue };
             if m.ptr(icon.0)? != m.at(classes::ICON) {
                 continue;
             }
             let id = DisplayedObjectId::from_addr(icon.0);
-            self.tips.insert(id, HoverContent::new(modifier.tip.clone(), GameText::empty()));
-            if host.images.get(&id) != Some(&modifier.image) && !modifier.image.is_empty() {
-                self.modifier_texture(icon.0, modifier.image.as_bytes())?
-            }
+            self.tips.insert(id, HoverContent::new(modifier.tip.main.clone(), modifier.tip.delayed.clone()));
+            self.apply_modifier_icon(host, icon.0, &modifier.icon)?;
+            w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(modifier.enabled)])?;
             w.scripted(icon.0, true)?;
             self.icon(entry, c"prov_modifier_bg", true, None)?;
-            applied.insert(id, modifier.image.clone());
         }
-        host.images = applied;
+        Ok(())
+    }
+    pub(super) fn apply_modifier_icon(
+        &mut self,
+        host: &Host,
+        icon_addr: usize,
+        modifier_icon: &eu4_harmony_core_world::domain::provinces::ModifierIcon,
+    ) -> Result<()> {
+        if self.w.m.ptr(icon_addr)? != self.w.m.at(classes::ICON) {
+            return Ok(());
+        }
+        let id = DisplayedObjectId::from_addr(icon_addr);
+        if host.images.get(&id) != Some(modifier_icon) {
+            match modifier_icon {
+                eu4_harmony_core_world::domain::provinces::ModifierIcon::Texture(path) => {
+                    if !path.is_empty() {
+                        self.modifier_texture(icon_addr, path.as_bytes())?;
+                    }
+                }
+                eu4_harmony_core_world::domain::provinces::ModifierIcon::Sprite(name) => {
+                    if !name.is_empty() {
+                        game_string::with_string(self.w.m, name.as_bytes(), |s| self.w.set(icon_addr, SET_TERRAIN, &[icon_addr, s]))?;
+                    }
+                }
+            }
+        }
+        self.applied_images.insert(id, modifier_icon.clone());
         Ok(())
     }
     fn modifier_texture(&self, at: usize, path: &[u8]) -> Result<()> {

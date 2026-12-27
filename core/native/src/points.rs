@@ -322,12 +322,40 @@ impl Checked {
     }
 }
 
+/// Include all declared sites, even when the active settings leave one native.
+#[cfg(feature = "dev")]
+static STUBBED_NATIVE_RVAS: OnceLock<std::collections::BTreeSet<usize>> = OnceLock::new();
+
+#[cfg(feature = "dev")]
+fn stubbed_rvas(points: &[Point]) -> std::collections::BTreeSet<usize> {
+    points
+        .iter()
+        .filter_map(|point| match (&point.place, &point.action) {
+            (Place::Rva(rva), Action::Replace { .. } | Action::Write(_)) => Some(*rva),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(feature = "dev")]
+pub fn native_callback_stubbed(rva: usize) -> bool {
+    STUBBED_NATIVE_RVAS.get().is_none_or(|sites| sites.contains(&rva))
+}
+
 static CHECKED: OnceLock<Checked> = OnceLock::new();
+// Native unit tests can reach Memory::at before another test registers
+// points. Supply the object declarations from the first lookup, since the
+// checked set is immutable for the lifetime of the test binary.
+#[cfg(test)]
+static FALLBACK_DECLARED: AtomicPtr<()> = AtomicPtr::new(crate::objects::points as *mut ());
+#[cfg(not(test))]
 static FALLBACK_DECLARED: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Records the declared dependency points once at startup so [`checks`]
 /// recognizes every verified RVA without a back-channel provider.
 pub fn register_checked(points: &[Point]) {
+    #[cfg(feature = "dev")]
+    let _ = STUBBED_NATIVE_RVAS.set(stubbed_rvas(points));
     let _ = CHECKED.set(Checked::of(points));
 }
 
@@ -1458,6 +1486,17 @@ mod tests {
             }
             Replace::Original
         }
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn callback_audit_collects_replaced_and_written_sites_only() {
+        let sites = stubbed_rvas(&[
+            Point::replace_hook(32usize, "90", "receiver", &ADDER_REPLACE_HOOK),
+            Point::write(44usize, "90", "receiver", "c3"),
+            Point::keep(55usize, "90", "native"),
+        ]);
+        assert_eq!(sites.into_iter().collect::<Vec<_>>(), [32, 44]);
     }
 
     #[test]

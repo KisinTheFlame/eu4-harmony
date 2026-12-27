@@ -3,14 +3,24 @@ use crate::drawing::panels::tooltips::TipSet;
 mod charts;
 pub(super) use charts::TradeChart;
 mod center;
+mod companies;
 mod economics;
 mod geography;
+mod growth;
+mod history;
 mod military;
+mod minorities;
+pub(super) use minorities::{hide_minorities, submit_colonist};
 mod overview;
 mod rows;
+mod siege;
+pub(super) use siege::{pending_siege, SiegeDestination};
 mod society;
 mod subviews;
 mod top_tips;
+mod trade;
+pub(super) use trade::PICKING_MERCHANT;
+mod tribal;
 mod values;
 use super::Local;
 use eu4_harmony_core_native::{
@@ -24,6 +34,12 @@ use eu4_harmony_core_world::{domain::CheckedCall, economy::GameText};
 use std::ffi::CStr;
 use Field::*;
 
+enum ShieldAction {
+    Diplomacy,
+    Selection,
+    Inactive,
+}
+
 pub(in crate::drawing::panels) const SET_REBEL_FLAG: usize = 0x130;
 pub(in crate::drawing::panels) const SHOW_REBEL_FLAG: usize = 0x300;
 const SET_PROGRESS: usize = 0xa8;
@@ -34,8 +50,13 @@ pub(in crate::drawing::panels) static CARET: CheckedCall<1> = CheckedCall::direc
 pub(super) fn points() -> Vec<Point> {
     let mut all = rows::points();
     all.extend(charts::points());
+    all.extend(trade::points());
     all.extend(center::points());
+    all.extend(companies::points());
+    all.extend(tribal::points());
     all.extend(geography::points());
+    all.extend(growth::points());
+    all.extend(history::points());
     all.extend([
         Point::keep(0x1370733, "4c 8b b9 a8 00 00 00", "set construction percent").uses(&[SET_PROGRESS]),
         Point::keep(0x1376a43, "ff 90 30 01 00 00", "rebel flag index").uses(&[SET_REBEL_FLAG]),
@@ -56,9 +77,20 @@ struct Pass<'a> {
     wanted: BTreeMap<DisplayedObjectId, Intent>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     windows: Vec<HostWindowId>,
+    applied_images: BTreeMap<DisplayedObjectId, eu4_harmony_core_world::domain::provinces::ModifierIcon>,
 }
 pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, host: &mut Host, page: &Page) -> Result<()> {
-    let mut pass = Pass { w, idler, lease, page, right_clicks: BTreeMap::new(), wanted: BTreeMap::new(), tips: BTreeMap::new(), windows: vec![] };
+    let mut pass = Pass {
+        w,
+        idler,
+        lease,
+        page,
+        right_clicks: BTreeMap::new(),
+        wanted: BTreeMap::new(),
+        tips: BTreeMap::new(),
+        windows: vec![],
+        applied_images: BTreeMap::new(),
+    };
     let root = host.live.root.addr();
     if matches!(page.query.view, View::Province | View::Colony) {
         pass.geography(host, root)?
@@ -88,9 +120,11 @@ pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, ho
     }
     host.scope = Some(scope);
     host.scripted = pass.windows;
+    if matches!(page.query.view, View::Province | View::Colony) {
+        host.images = pass.applied_images;
+    }
     w.check()?;
-    host.bind(page.actor, pass.wanted)?;
-    host.right_clicks = pass.right_clicks;
+    host.bind(page.actor, pass.wanted, pass.right_clicks)?;
     pass.tips.retain(|hit, tip| {
         !tip.is_empty() && GuiElement::from_addr(hit.addr()).is_some_and(|element| element.visible(w.m) == Ok(true) && element.dead(w.m) == Ok(false))
     });
@@ -102,6 +136,46 @@ pub(super) fn run(w: &WidgetPass, idler: usize, lease: &PublicationLease<'_>, ho
 fn value(page: &Page, field: Field) -> &[u8] {
     page.values.iter().find(|(f, _)| *f == field).map_or(&[], |(_, t)| t.as_bytes())
 }
+
+fn hide_seat_button(w: &WidgetPass, button: panels::widgets::Button, parliament: bool) -> Result<()> {
+    // Without an active parliament, 0x13497f0 leaves the previous enabled state alone.
+    if parliament {
+        w.enabled(button, false)?;
+    }
+    w.scripted(button.0, false)
+}
+
+// The colony controller's original listeners remain attached while a
+// selection or picker change is waiting for its first publication.
+pub(super) fn pending_colony(w: &WidgetPass, host: &mut Host) -> Result<()> {
+    let root = host.live.root.addr();
+    let mut wanted = BTreeMap::new();
+    let mut block = |window, names: &[&CStr]| -> Result<()> {
+        if window != 0 && w.m.ptr(window)? == w.m.at(classes::WINDOW) {
+            for name in names {
+                if let Some(button) = w.button(window, name)? {
+                    wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Disabled);
+                }
+            }
+        }
+        Ok(())
+    };
+    block(w.child_window(root, b"send_envoy_window")?, &[c"send_colonist", c"abandon_colony", c"siberian_frontier"])?;
+    block(w.child_window(root, b"present_envoy_window")?, &[c"cancel_colonist", c"goto_home_province"])?;
+    for window in [b"no_colonist_window".as_slice(), b"controller_window"] {
+        block(w.child_window(root, window)?, &[c"migrate_tribe_button", c"settle_tribe_button", c"add_tribal_land_button"])?;
+    }
+    let groups = w.child_window(root, b"select_minority_culture_window")?;
+    if groups != 0 && w.m.ptr(groups)? == w.m.at(classes::WINDOW) {
+        block(groups, &[c"send_colonist_button", c"cancel_button"])?;
+        block(w.child_window(groups, b"select_minority_province_window")?, &[c"cancel_button"])?;
+    }
+    if let Some(button) = w.button(root, c"close_button")? {
+        wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Close));
+    }
+    host.bind(host.context.viewer.seen_as(), wanted, BTreeMap::new())
+}
+
 impl Pass<'_> {
     fn child(&self, root: usize, name: &[u8]) -> Result<usize> {
         if root == 0 {
@@ -145,16 +219,6 @@ impl Pass<'_> {
         }
         Ok(())
     }
-    fn shield(&self, root: usize, name: &CStr, tag: panels::Tag) -> Result<()> {
-        if root != 0 {
-            if let Some(b) = self.w.button(root, name)? {
-                if !tag.valid() || !self.w.country_shield(self.idler, b, tag, false)? {
-                    self.w.visible(b.0, false)?
-                }
-            }
-        }
-        Ok(())
-    }
     fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<()> {
         if root != 0 {
             if let Some(b) = self.w.button(root, name)? {
@@ -169,6 +233,9 @@ impl Pass<'_> {
             return Ok(());
         }
         let Some(b) = self.w.button(root, name)? else { return Ok(()) };
+        self.bind_choice(b, action, caption)
+    }
+    fn bind_choice(&mut self, b: panels::widgets::Button, action: Action, caption: bool) -> Result<()> {
         let id = DisplayedObjectId::from_addr(b.0);
         let choice = self.page.choices.iter().find(|c| c.action == action);
         self.w.enabled(b, choice.is_some_and(|c| c.command.is_some()))?;
@@ -182,9 +249,21 @@ impl Pass<'_> {
             }
             if let Some(command) = &c.command {
                 let intent = match (&c.confirm, command.action) {
+                    (Some(prompt), Action::BoostProject { index, start, payment, shift: false }) => {
+                        let shift = Action::BoostProject { index, start, payment, shift: true };
+                        let Some((other, text)) = self.page.choices.iter().find(|c| c.action == shift).and_then(|c| c.command.as_ref().zip(c.confirm.as_ref()))
+                        else {
+                            return Err("missing shifted great project boost".into());
+                        };
+                        Intent::Boost(Box::new([
+                            BoostPrompt { command: command.clone(), prompt: prompt.clone() },
+                            BoostPrompt { command: other.clone(), prompt: text.clone() },
+                        ]))
+                    }
                     (Some(prompt), Action::CreateClientState | Action::TradingCity) => {
                         Intent::Setup(command.clone(), prompt.clone(), Box::new(self.page.client_setup.clone()))
                     }
+                    (None, Action::Enact(_)) => Intent::Enact(command.clone()),
                     _ => Intent::Order(command.clone(), c.confirm.clone()),
                 };
                 self.wanted.insert(id, intent);
@@ -243,16 +322,11 @@ impl Pass<'_> {
         Ok(())
     }
     fn development(&mut self, root: usize) -> Result<()> {
-        self.values(
-            root,
-            &[
-                (c"tax_base_value", Tax),
-                (c"prod_base_value", Production),
-                (c"mp_base_value", Manpower),
-                (c"development_value", Development),
-                (c"devastation_value", Devastation),
-            ],
-        )
+        self.values(root, &[(c"tax_base_value", Tax), (c"prod_base_value", Production), (c"mp_base_value", Manpower), (c"development_value", Development)])?;
+        if self.page.query.view != View::Colony || !value(self.page, Devastation).is_empty() {
+            self.values(root, &[(c"devastation_value", Devastation)])?;
+        }
+        Ok(())
     }
     fn header(&mut self, top: usize, state: bool) -> Result<()> {
         if top == 0 {
@@ -273,15 +347,17 @@ impl Pass<'_> {
             let action = Action::Seat(remove);
             if let Some(b) = self.w.button(top, button)? {
                 let show = self.page.choices.iter().any(|c| c.action == action);
-                self.w.scripted(b.0, show)?;
                 if show {
-                    self.choice(top, button, action, false)?;
+                    self.bind_choice(b, action, false)?;
+                    self.w.scripted(b.0, true)?;
                 } else {
-                    self.w.enabled(b, false)?;
+                    hide_seat_button(self.w, b, data.parliament)?;
+                    self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Disabled);
                 }
             }
         }
         self.local(top, c"close_button", Local::Close)?;
+        self.local(top, c"history", Local::History(!self.page.query.history))?;
         for (name, active, action) in [(c"states_tab_button", true, Local::ToggleState), (c"province_tab_button", false, Local::State(false))] {
             self.local(top, name, action)?;
             if let Some(b) = self.w.button(top, name)? {
@@ -290,8 +366,13 @@ impl Pass<'_> {
             }
         }
         self.values(top, &[(c"area_name", Area), (c"region_name", Region)])?;
-        self.offer(top, c"move_capital", data.move_capital, Action::MoveCapital)?;
-        self.offer(top, c"move_trade_port", data.move_port, Action::MovePort)?;
+        for name in [c"area_name", c"region_name"] {
+            if let Some(label) = self.w.label(top, name)? {
+                self.w.visible(label.0, !state)?;
+            }
+        }
+        self.offer_disabling(top, c"move_capital", data.move_capital, Action::MoveCapital)?;
+        self.offer_disabling(top, c"move_trade_port", data.move_port, Action::MovePort)?;
         use eu4_harmony_core_world::domain::dialogs::rename::Place;
         use panels::dialogs::rename::{self, Target};
         for (key, field, place) in [(c"provincename", Name, Place::Province), (c"capitalname", CapitalName, Place::Capital)] {
@@ -302,6 +383,10 @@ impl Pass<'_> {
                 continue;
             }
             self.w.check()?;
+            if state && edit.focused(self.w.m)? {
+                self.w.set(at, GuiEditBox::BLUR, &[at])?;
+            }
+            self.w.visible(at, !state)?;
             self.w.m.write(at + GuiEditBox::READ_ONLY, &[u8::from(!data.editable)])?;
             if rename::bind(self.w, edit, Target::Place(self.page.province, place), name)? {
                 let editor = edit.editor().addr();
@@ -328,26 +413,75 @@ impl Pass<'_> {
                 self.windows.push(HostWindowId::from_addr(window))
             }
         }
-        self.local(state, c"view_edicts_button", Local::Edicts)?;
         self.details(host, state, buildings, institutions)?;
         self.local(root, c"institution_icon", Local::Institutions)?;
         if let Some(b) = self.w.button(root, c"institution_icon")? {
             self.button_tip(b.0, Institutions);
         }
         self.local(institutions, c"institution_close_button", Local::Institutions)?;
-        self.label(state, c"state_name", value(self.page, Area))?;
-        self.values(state, &[(c"current_edict", Edict), (c"income_value", StateIncome)])?;
         if state != 0 {
+            let sh = &self.page.state_header;
+            self.state_background(state)?;
+            self.values(
+                state,
+                &[
+                    (c"state_name", StateName),
+                    (c"income_label", StateIncomeLabel),
+                    (c"income_value", StateIncome),
+                    (c"governing_capacity_label", GoverningCapacityLabel),
+                    (c"governing_capacity_value", StateCost),
+                    (c"current_edict", Edict),
+                    (c"current_edict_effect", CurrentEdictEffect),
+                ],
+            )?;
+            self.icon(state, c"edict_overlay", sh.show_edict_overlay, None)?;
+            self.icon(state, c"prosperity", sh.show_edict_overlay, Some(sh.prosperity_frame))?;
+            self.icon(state, c"prosperity_progress", sh.show_edict_overlay, None)?;
+            self.icon(state, c"prosperity_progress_frame", sh.show_edict_overlay, None)?;
             if let Some(strip) = self.w.icon(state, c"prosperity_progress")? {
                 self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(self.page.prosperity_percent)])?;
+            }
+            for name in [c"current_edict", c"current_edict_effect"] {
+                if let Some(label) = self.w.label(state, name)? {
+                    self.w.scripted(label.0, sh.show_edicts)?;
+                }
+            }
+            if let Some(icon) = self.w.icon(state, c"edict_icon")? {
+                if let Some(ed_icon) = sh.edict_icon.as_ref().filter(|_| sh.show_edicts) {
+                    self.apply_modifier_icon(host, icon.0, ed_icon)?;
+                    self.w.scripted(icon.0, true)?;
+                } else {
+                    self.w.scripted(icon.0, false)?;
+                }
+            }
+            if let Some(b) = self.w.button(state, c"view_edicts_button")? {
+                self.w.scripted(b.0, sh.show_edicts)?;
+                if sh.show_edicts && sh.can_view_edicts {
+                    self.local(state, c"view_edicts_button", Local::Edicts)?;
+                } else {
+                    self.w.enabled(b, false)?;
+                    if sh.show_edicts {
+                        self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Disabled);
+                    }
+                }
+            }
+            if let Some(depots) = &sh.supply_depots {
+                self.icon(state, c"supply_depots", true, Some(depots.frame))?;
+                if let Some(icon) = self.w.icon(state, c"supply_depots")? {
+                    self.tips.tip(icon.0, &depots.tip);
+                }
+            } else {
+                self.icon(state, c"supply_depots", false, None)?;
             }
         }
         self.state_buttons(state)?;
         self.top_tips(root, state)?;
+        self.history(host, root)?;
         if province == 0 {
             return Ok(());
         }
         self.development(province)?;
+        self.settlement_growth(province)?;
         self.overview(host, province)?;
         self.cores(host, province)?;
         self.military_tips(province)?;
@@ -390,6 +524,17 @@ impl Pass<'_> {
             self.icon(at, c"culture_acceptance_icon", row.acceptance.is_some(), row.acceptance)?;
             self.choice(at, c"change_culture", Action::Convert(row.token), false)?;
         }
+        // 0x1371220 caches `men` at +0x1668 and only rewrites `garrison_value`
+        // when `men` changes or a new province selection sets +0x16b8.
+        if host.garrison_cache != Some(self.page.garrison_raw) {
+            host.garrison_cache = Some(self.page.garrison_raw);
+            self.label(province, c"garrison_value", value(self.page, Garrison))?;
+        }
+        if province != 0 && self.page.explanations.iter().any(|(f, _)| *f == Garrison) {
+            if let Some(label) = self.w.label(province, c"garrison_value")? {
+                self.button_tip(label.0, Garrison);
+            }
+        }
         self.values(
             province,
             &[
@@ -397,7 +542,6 @@ impl Pass<'_> {
                 (c"unrest_value", Unrest),
                 (c"religion", Religion),
                 (c"culture", Culture),
-                (c"garrison_value", Garrison),
                 (c"fort_number", Fort),
                 (c"manpower_value", AvailableManpower),
                 (c"sailor_value", Sailors),
@@ -408,15 +552,18 @@ impl Pass<'_> {
                 (c"goodsproduced_value", Produced),
             ],
         )?;
-        self.local(province, c"buildings_button", Local::Buildings)?;
+        let show_buildings_button = !local.state && (!local.buildings || !local.buildings_button_synced);
+        if show_buildings_button {
+            self.local(province, c"buildings_button", Local::OpenBuildings)?;
+        }
         if let Some(b) = self.w.button(province, c"buildings_button")? {
-            self.w.scripted(b.0, !local.state)?;
+            self.w.scripted(b.0, show_buildings_button)?;
         }
         if let Some(b) = self.w.button(province, c"tradenode_button")? {
             self.caption(b.0, NodeName)?;
         }
         if let Some(id) = self.page.trade_node.filter(|_| self.page.overview.node_known) {
-            self.local(province, c"tradenode_button", Local::TradeNode(id))?;
+            self.local(province, c"tradenode_button", Local::TradeNode { id, center: None })?;
         } else if let Some(b) = self.w.button(province, c"tradenode_button")? {
             self.w.enabled(b, false)?;
         }
@@ -449,7 +596,7 @@ impl Pass<'_> {
             self.local(transfer, c"back_button", Local::Transfer)?;
             let keys = allies.iter().map(|(tag, _)| tag.0).collect::<Vec<_>>();
             for (row, (tag, c)) in self.list(host, transfer, b"eligitable_allies", b"allies_selection_entry", &keys)?.into_iter().zip(allies) {
-                self.shield(row, c"country_selection_button", tag)?;
+                self.selection_shield(row, c"country_selection_button", tag)?;
                 self.label(row, c"name", c.tip.as_bytes())?;
                 self.choice(row, c"country_selection_button", c.action, false)?;
             }
@@ -506,9 +653,12 @@ impl Pass<'_> {
     }
     fn colony(&mut self, root: usize, host: &mut Host) -> Result<()> {
         self.development(root)?;
+        for (name, field) in [(c"tax_base_icon", Tax), (c"prod_base_icon", Production), (c"mp_base_icon", Manpower), (c"development_icon", Development)] {
+            self.icon_tip(root, name, field)?;
+        }
         self.local(root, c"close_button", Local::Close)?;
         self.values(root, &[(c"province_name", Name)])?;
-        let settled = self.page.owner.valid();
+        let settled = self.page.colony.settled;
         let colony = self.show(root, b"colonist_window", settled)?;
         self.values(colony, &[(c"culture_type", Culture), (c"growth_value", Growth), (c"growth_chance_value", Chance)])?;
         if colony != 0 {
@@ -517,10 +667,11 @@ impl Pass<'_> {
             }
             self.icon_tip(colony, c"city_progress", Population)?;
         }
-        self.values(self.show(root, b"no_colonist_window", !settled)?, &[(c"region_text", Region), (c"devastation_value", Devastation)])?;
-        self.shield(self.child(root, b"controller_window")?, c"controller_shield", self.page.controller)?;
+        self.tribal(root)?;
         let economy = self.child(root, b"economy_window")?;
         if economy != 0 {
+            self.icon(economy, c"religion_icon", self.page.overview.religion > 0, Some(self.page.overview.religion))?;
+            self.icon_tip(economy, c"religion_icon", Religion)?;
             if let Some(icon) = self.w.icon(economy, c"resource_icon")? {
                 self.w.frame(panels::widgets::FrameTarget::Icon(icon), self.page.good_frame)?;
                 self.button_tip(icon.0, GoodDescription);
@@ -528,42 +679,91 @@ impl Pass<'_> {
         }
         let natives = self.child(root, b"natives_window")?;
         self.values(natives, &[(c"natives_value", Natives), (c"aggressiveness_value", Aggression), (c"ferocity_value", Ferocity)])?;
-        self.icon_tip(natives, c"natives_icon", Natives)?;
+        if natives != 0 {
+            if let Some(icon) = self.w.icon(natives, c"natives_icon")? {
+                if self.page.colony.natives_icon > 0 {
+                    self.w.frame(panels::widgets::FrameTarget::Icon(icon), self.page.colony.natives_icon)?;
+                }
+            }
+            if let Some(label) = self.w.label(natives, c"natives_label")? {
+                self.button_tip(label.0, Natives);
+            }
+        }
+        self.icon_tip(natives, c"natives_icon", NativesIcon)?;
         self.natives(host, natives)?;
-        let working = self.page.choices.iter().any(|c| c.action == Action::RecallColonist && c.command.is_some());
+        let working = self.page.colony.progress.is_some();
         let send = self.show(root, b"send_envoy_window", !working)?;
         let recall = self.show(root, b"present_envoy_window", working)?;
+        self.envoy_controls(send, recall)?;
         self.values(send, &[(c"time_value", Arrival), (c"chance_value", SettlementChance)])?;
         self.icon_tip(send, c"time_icon", Arrival)?;
         self.icon_tip(send, c"chance_icon", SettlementChance)?;
-        self.orders(send, &[(c"send_colonist", Action::Colonist), (c"siberian_frontier", Action::Frontier)])?;
-        self.orders(recall, &[(c"cancel_colonist", Action::RecallColonist)])
-    }
-    fn siege(&mut self, root: usize) -> Result<()> {
-        let attacker = self.page.controller == self.page.actor;
-        for (name, show) in [(c"siege_bg", attacker), (c"siege_attacker_bg", !attacker)] {
-            if let Some(icon) = self.w.icon(root, name)? {
-                self.w.scripted(icon.0, show)?;
+        self.minorities(root, send, host)?;
+        if send != 0 {
+            if let Some(button) = self.w.button(send, c"siberian_frontier")? {
+                let show = self.page.choices.iter().any(|c| c.action == Action::Frontier);
+                self.w.scripted(button.0, show)?;
+                if show {
+                    self.bind_choice(button, Action::Frontier, false)?;
+                }
+                self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
             }
         }
-        for (name, show) in [
-            (b"siege_default".as_slice(), true),
-            (b"siege_native", false),
-            (b"siege_asian", false),
-            (b"siege_muslim", false),
-            (b"siege_indian", false),
-            (b"siege_polynesian", false),
-            (b"siege_african", false),
-        ] {
-            self.show(root, name, show)?;
+        self.orders(recall, &[(c"cancel_colonist", Action::RecallColonist)])
+    }
+    fn siege_shield(&mut self, root: usize, name: &CStr, tag: panels::Tag, rebel: Option<i32>, tip: Field) -> Result<()> {
+        if let Some(index) = rebel {
+            if let Some(button) = self.w.button(root, name)? {
+                self.right_diplomacy(button.0, tag, false)?;
+                self.w.enabled(button, true)?;
+                self.w.set(button.0, SET_REBEL_FLAG, &[button.0, index as u32 as usize])?;
+                self.w.set(button.0, GuiElement::INDEX, &[button.0, index as u32 as usize])?;
+                self.w.set(button.0, SHOW_REBEL_FLAG, &[button.0])?;
+                self.w.visible(button.0, true)?;
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Disabled);
+                self.button_tip(button.0, tip);
+            }
+            return Ok(());
         }
-        self.local(root, c"closebutton", Local::Close)?;
+        self.diplomatic_shield(root, name, tag)?;
+        if let Some(button) = self.w.button(root, name)? {
+            self.wanted.entry(DisplayedObjectId::from_addr(button.0)).or_insert(Intent::Disabled);
+            if self.w.m.u8(button.0 + GuiElement::VISIBLE)? != 0 {
+                self.button_tip(button.0, tip);
+            }
+        }
+        Ok(())
+    }
+    fn siege(&mut self, root: usize) -> Result<()> {
+        self.siege_art(root)?;
+        self.siege_buttons(root)?;
         self.siege_timer(root)?;
-        self.values(root, &[(c"label_siegename", Name), (c"fort_def_value", FortDefense)])?;
-        if let Some(tag) = self.page.attacker {
-            self.shield(root, c"attacker_shield", tag)?
+        self.values(
+            root,
+            &[
+                (c"label_siegename", Name),
+                (c"fort_def_value", FortDefense),
+                (c"regiments_needed", RegimentsNeeded),
+                (c"attacker_unit1_value", AttackerInfantry),
+                (c"attacker_unit2_value", AttackerCavalry),
+                (c"attacker_unit3_value", AttackerArtillery),
+                (c"attacker_attrition_value", AttackerAttrition),
+                (c"attacker_morale_text", MoraleLabel),
+                (c"defender_morale_text", MoraleLabel),
+            ],
+        )?;
+        self.siege_shield(root, c"attacker_shield", self.page.attacker.unwrap_or_default(), self.page.siege.attacker_rebel_shield, AttackerName)?;
+        self.siege_shield(root, c"defender_shield", self.page.controller, self.page.siege.defender_rebel_shield, DefenderName)?;
+        for (name, percent) in [(c"attacker_morale", self.page.siege.attacker_morale), (c"defender_morale", self.page.siege.defender_morale)] {
+            if let Some(strip) = self.w.icon(root, name)? {
+                self.w.set(strip.0, SET_PROGRESS, &[strip.0, usize::from(percent)])?;
+            }
         }
-        self.shield(root, c"defender_shield", self.page.controller)?;
+        for (name, frame) in [(c"unit_type_1", 1), (c"unit_type_2", 2), (c"unit_type_3", 3), (c"defender_status", self.page.siege.defender_status)] {
+            if let Some(icon) = self.w.icon(root, name)? {
+                self.w.frame(panels::widgets::FrameTarget::Icon(icon), frame)?;
+            }
+        }
         for (name, field) in [
             (c"fort_def_icon", FortDefense),
             (c"fort_icon", Fort),
@@ -575,15 +775,11 @@ impl Pass<'_> {
             (c"modifier_fort_icon", FortPenalty),
             (c"modifier_progress_icon", Progress),
             (c"modifier_roll_icon", Roll),
+            (c"unit_type_1", AttackerInfantry),
+            (c"unit_type_2", AttackerCavalry),
+            (c"unit_type_3", AttackerArtillery),
         ] {
             self.icon_tip(root, name, field)?
-        }
-        for (name, field) in [(c"attacker_shield", AttackerLeader), (c"defender_shield", DefenderLeader)] {
-            if let Some(button) = self.w.button(root, name)? {
-                if let Some((_, tip)) = self.page.values.iter().find(|(f, _)| *f == field) {
-                    self.tips.insert(DisplayedObjectId::from_addr(button.0), HoverContent::new(tip.clone(), GameText::empty()));
-                }
-            }
         }
         self.values(
             root,
@@ -600,15 +796,7 @@ impl Pass<'_> {
                 (c"modifier_roll_value", Roll),
             ],
         )?;
-        self.orders(
-            root,
-            &[
-                (c"assault_button", Action::Assault),
-                (c"artillery_barrage_button", Action::Barrage),
-                (c"naval_barrage_button", Action::NavalBarrage),
-                (c"sorties_button", Action::Sortie),
-            ],
-        )
+        Ok(())
     }
     fn list(&self, host: &mut Host, root: usize, name: &[u8], template: &[u8], keys: &[u64]) -> Result<Vec<usize>> {
         self.managed(&mut host.lists, root, name, template, keys)
@@ -626,6 +814,9 @@ impl Pass<'_> {
         Ok(list.update(self.w, manager, template, keys)?.iter().map(|row| row.root.addr()).collect())
     }
     fn trade(&mut self, root: usize, host: &mut Host) -> Result<()> {
+        if self.page.trade_company_node {
+            self.companies(root, host)?;
+        }
         self.local(root, c"closebutton", Local::Close)?;
         self.local(root, c"close_button", Local::Close)?;
         self.values(
@@ -636,7 +827,6 @@ impl Pass<'_> {
                 (c"local_value", Field::Local),
                 (c"outgoing_value", Outgoing),
                 (c"total_value", Total),
-                (c"our_from_this", Income),
                 (c"piracy_value", Privateering),
                 (c"light_ships_in_node_value", Ships),
             ],
@@ -658,7 +848,10 @@ impl Pass<'_> {
         let rows = host.local.sorted(&self.page.countries);
         let keys = rows.iter().map(|r| r.tag.0).collect::<Vec<_>>();
         for (at, r) in self.list(host, root, b"power_list", b"trade_power_item", &keys)?.into_iter().zip(rows) {
-            self.shield(at, c"shield", r.tag)?;
+            self.diplomatic_shield(at, c"shield", r.tag)?;
+            if let Some(b) = self.w.button(at, c"shield")? {
+                self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(r.name.clone(), GameText::empty()));
+            }
             self.label(at, c"country", r.name.as_bytes())?;
             let mission = if !r.merchant {
                 1
@@ -673,37 +866,127 @@ impl Pass<'_> {
                 }
             }
             for (name, n) in [(c"income_modifier", r.income_modifier), (c"competition_modifier", r.power_modifier)] {
-                self.label(at, name, format!("{:+.1}%", f64::from(n) / 10.).as_bytes())?;
+                self.label(at, name, format!("{}%", trade_decimal(n.saturating_mul(100), 1)).as_bytes())?;
             }
-            for (name, n) in [(c"income", r.income), (c"ship_power", r.ships), (c"province_power", r.province), (c"current_power", r.power)] {
-                self.label(at, name, format!("{:.2}", n as f64 / 1000.0).as_bytes())?;
+            let income_digits = if r.indicator == 1 {
+                if r.income >= 100_000 {
+                    0
+                } else if r.income >= 10_000 {
+                    1
+                } else {
+                    2
+                }
+            } else if r.indicator == 2 {
+                2
+            } else {
+                1
+            };
+            self.label(at, c"income", trade_decimal(r.income, income_digits).as_bytes())?;
+            for (name, n) in [(c"ship_power", r.ships), (c"province_power", r.province), (c"current_power", r.power)] {
+                self.label(at, name, trade_decimal(n, 1).as_bytes())?;
             }
         }
-        self.choice(root, c"cancel", Action::Recall, false)?;
-        for (at, action) in self.list(host, root, b"envoy_list", b"envoy_item", &[0, 1])?.into_iter().zip([Action::Collect, Action::Transfer]) {
-            self.choice(at, c"item", action, true)?;
+        self.w.m.write(host.live.owner + PICKING_MERCHANT, &[u8::from(host.local.picking_merchant.is_some())])?;
+        if let Some(collect) = host.local.picking_merchant {
+            let merchants = if collect { &self.page.trade_details.collect_merchants } else { &self.page.trade_details.transfer_merchants };
+            let envoy_keys = merchants
+                .iter()
+                .enumerate()
+                .map(|(idx, mc)| {
+                    let envoy = match mc.action {
+                        Action::ReassignMerchant { envoy, .. } => envoy as u32,
+                        _ => idx as u32,
+                    };
+                    (u64::from(envoy) << 1) | 1
+                })
+                .collect::<Vec<_>>();
+            for (at, mc) in self.list(host, root, b"envoy_list", b"envoy_item", &envoy_keys)?.into_iter().zip(merchants) {
+                let action = mc.action;
+                if let Some(b) = self.w.button(at, c"item")? {
+                    let id = DisplayedObjectId::from_addr(b.0);
+                    game_string::with_string(self.w.m, mc.caption.as_bytes(), |s| self.w.set(b.0, ROW_CAPTION, &[b.0, s, 0]))?;
+                    let choice = self.page.choices.iter().find(|c| c.action == action);
+                    self.w.enabled(b, mc.enabled && choice.is_some_and(|c| c.command.is_some()))?;
+                    if let Some(c) = choice {
+                        if !c.tip.is_empty() || !c.delayed.is_empty() {
+                            self.tips.insert(id, HoverContent::new(c.tip.clone(), c.delayed.clone()));
+                        }
+                        if mc.enabled {
+                            if let Some(cmd) = &c.command {
+                                self.wanted.insert(id, Intent::ReassignMerchant(cmd.clone()));
+                            }
+                        }
+                    }
+                    self.wanted.entry(id).or_insert(Intent::Disabled);
+                }
+            }
+        } else {
+            let envoy_keys = (0..self.page.trade_details.envoy_actions.len() as u64).map(|i| i << 1).collect::<Vec<_>>();
+            for (at, opt) in self.list(host, root, b"envoy_list", b"envoy_item", &envoy_keys)?.into_iter().zip(&self.page.trade_details.envoy_actions) {
+                self.choice(at, c"item", opt.action, false)?;
+                if let Some(b) = self.w.button(at, c"item")? {
+                    let id = DisplayedObjectId::from_addr(b.0);
+                    self.w.enabled(b, opt.enabled)?;
+                    game_string::with_string(self.w.m, opt.caption.as_bytes(), |s| self.w.set(b.0, ROW_CAPTION, &[b.0, s, 0]))?;
+                    if opt.enabled && !self.wanted.contains_key(&id) && matches!(opt.action, Action::Collect | Action::Transfer) {
+                        self.wanted.insert(id, Intent::Local(Local::PickMerchant(opt.action == Action::Collect)));
+                    }
+                    self.wanted.entry(id).or_insert(Intent::Disabled);
+                }
+            }
         }
-        let policies = self
-            .page
-            .choices
-            .iter()
-            .filter_map(|c| match c.action {
-                Action::Policy(index) => Some(index as u64),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for (at, index) in self.list(host, root, b"policy_list", b"policy_list_item", &policies)?.into_iter().zip(policies) {
-            self.choice(at, c"button", Action::Policy(index as i32), true)?;
+        let policy_keys = self.page.trade_details.policies.iter().map(|p| p.index as u64).collect::<Vec<_>>();
+        for (at, policy) in self.list(host, root, b"policy_list", b"policy_list_item", &policy_keys)?.into_iter().zip(&self.page.trade_details.policies) {
+            self.choice(at, c"button", Action::Policy(policy.index), false)?;
+            if let Some(b) = self.w.button(at, c"button")? {
+                if !policy.sprite.is_empty() {
+                    self.sprite(b.0, policy.sprite.as_bytes())?;
+                }
+                self.w.enabled(b, policy.enabled)?;
+                self.w.button_frame(b, if policy.active { 1 } else { 2 })?;
+                self.wanted.entry(DisplayedObjectId::from_addr(b.0)).or_insert(Intent::Disabled);
+            }
         }
-        self.links(root, host)
+        self.trade_details(root, host)
     }
-    fn links(&mut self, root: usize, host: &mut Host) -> Result<()> {
-        let links = self.page.choices.iter().filter(|c| matches!(c.action, Action::Steer(_))).collect::<Vec<_>>();
-        let templates = vec![b"TradeNodeLink".as_slice(); links.len()];
-        for (at, c) in self.overlap(host, root, c"outgoing_nodes_listbox", &templates)?.into_iter().zip(links) {
-            self.label(at, c"NextNodeButton_label", c.tip.as_bytes().split(|&b| b == b'\n').next().unwrap_or_default())?;
-            self.choice(at, c"NextNodeButton", c.action, false)?;
+}
+
+fn trade_decimal(value: i32, precision: usize) -> String {
+    let absolute = value.unsigned_abs();
+    let sign = if value < 0 { "-" } else { "" };
+    let whole = absolute / 1000;
+    if precision == 0 {
+        return format!("{sign}{whole}");
+    }
+    let fraction = absolute % 1000 / 10u32.pow(3 - precision as u32);
+    format!("{sign}{whole}.{fraction:0precision$}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_a_seat_button_disables_it_only_with_an_active_parliament() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn enable(button: usize, enabled: u8) -> usize {
+            Memory { base: 0 }.write(button + 8, &[enabled]).unwrap();
+            0
         }
-        Ok(())
+        extern "C" fn hide(button: usize) -> usize {
+            let m = Memory { base: 0 };
+            m.write(button + 9, &[m.u8(button + 8).unwrap()]).unwrap();
+            0
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image.u64(classes::BUTTON + GuiElement::ENABLE, enable as *const () as u64);
+        image.u64(classes::BUTTON + scripted::CTRL_SCRIPT_HIDE_SLOT, hide as *const () as u64);
+        let w = WidgetPass::new(m, &|| true);
+        for (parliament, initial, expected) in [(false, 1, 1), (false, 0, 0), (true, 1, 0)] {
+            let button = Object::new(16).u64(0, m.at(classes::BUTTON) as u64).u8(8, initial).u8(9, 2);
+            hide_seat_button(&w, panels::widgets::Button(button.at()), parliament).unwrap();
+            assert_eq!(m.u8(button.at() + 9), Ok(expected));
+        }
     }
 }

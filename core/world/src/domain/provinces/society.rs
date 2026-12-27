@@ -94,6 +94,35 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+pub(super) fn colony(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
+    devastation(m, p, page)?;
+    let Some(faith) = p.religion(m)? else { return Ok(()) };
+    if m.call(m.vslot(faith.addr(), Province::VALID)?, &[faith.addr()])? as u8 == 0 {
+        return Ok(());
+    }
+    page.overview.religion = faith.icon(m)?;
+    let main = faith.name().read(m)?;
+    let describe_set = |set: usize| -> GResult<Vec<u8>> {
+        let method = m.vslot(set, crate::economy::STATIC_MODIFIER_DESCRIBE_SLOT)?;
+        Ok(game_string::written(m, |out| m.call(method, &[set, out, 0, 0, 0, RouteOptions::NO_TAG as usize, 0]))?.1)
+    };
+    let country_mod = describe_set(faith.country_modifiers().addr())?;
+    let prov_mod = describe_set(faith.province_modifiers().addr())?;
+    let mut delayed = Vec::new();
+    if !country_mod.is_empty() {
+        delayed.extend(country_mod);
+        delayed.push(b'\n');
+    }
+    if !prov_mod.is_empty() {
+        delayed.extend(prov_mod);
+        delayed.push(b'\n');
+    }
+    let desc = game_string::written(m, |out| FAITH_DESCRIPTION.target().call(m, [faith.addr(), out]))?.1;
+    delayed.push(b'\n');
+    delayed.extend(desc);
+    page.explain_pair(Field::Religion, main, delayed)
+}
+
 pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
     for (field, key) in [
         (Field::ReligionTitle, c"RELIGION_DESC"),

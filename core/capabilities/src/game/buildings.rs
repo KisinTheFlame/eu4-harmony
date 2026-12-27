@@ -23,14 +23,14 @@ use std::collections::{BTreeSet, HashSet};
 
 /// The building database, made by its getter: its buildings by index, a
 /// vector of pointers at `+0x10`, index 0 the placeholder for none.
-const DATABASE: usize = 0x242ba88;
+use eu4_harmony_core_native::objects::campaign::globals::BUILDING_DATABASE as DATABASE;
 const BY_INDEX: usize = 0x10;
 /// `CBuilding` fields read for `catalog` and `candidates`: the lower-tier
 /// building it replaces (`+0x20`), its base cost in thousandths (`+0x740`),
 /// how many trade goods it applies to (`+0x75c`), and whether it is excluded
 /// from generic `"manufactory"` resolution (`+0x77b`).
 const OBSOLETES: usize = 0x20;
-const BASE_COST: usize = 0x740;
+const BASE_COST: usize = Building::BASE_COST;
 /// Whether a country may build a building in a province: (country,
 /// building, province, reasons, 0, 0, 0), as the build command asks it but
 /// with the reasons; and its price, (country, out, building, province), the

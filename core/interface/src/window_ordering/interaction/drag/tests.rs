@@ -1,6 +1,9 @@
 use super::*;
 use eu4_harmony_core_native::{
-    objects::GuiTextRenderer,
+    objects::{
+        gui::drag::{ADJUSTMENT, CONTEXT, DISPATCH, LISTENER_METHOD, TARGET},
+        GuiButton, GuiSignal, GuiTextRenderer,
+    },
     test_image::{Image, Object},
 };
 

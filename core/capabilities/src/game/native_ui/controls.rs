@@ -5,7 +5,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
-        gui::{functions, sprite_nodes},
+        gui::{checkbox, functions, sprite_nodes},
         GuiButton, GuiEditBox, GuiElement, GuiManager, GuiTextBox, GuiTextRenderer, InlineArray, TextTexture,
     },
 };
@@ -64,10 +64,9 @@ impl Screen {
     }
 
     pub(super) fn client_size(self) -> Option<GuiPoint> {
-        self.size.positive().then(|| GuiPoint {
-            x: (self.size.w as f32 / self.cursor.x).round() as i32,
-            y: (self.size.h as f32 / self.cursor.y).round() as i32,
-        })
+        self.size
+            .positive()
+            .then(|| GuiPoint { x: (self.size.w as f32 / self.cursor.x).round() as i32, y: (self.size.h as f32 / self.cursor.y).round() as i32 })
     }
 
     fn rect(self, x: f32, y: f32, size: Size, clip: Option<[i16; 4]>) -> Option<ScreenRect> {
@@ -309,13 +308,41 @@ fn caption(m: &Memory, button: GuiButton) -> Result<Option<String>> {
     Ok(None)
 }
 
+fn button_family(m: &Memory, class: usize) -> Result<bool> {
+    Ok(class == m.at(classes::BUTTON) || class == m.at(classes::BACKGROUND) || (class != 0 && m.ptr(class + 0x198)? == m.at(functions::BUTTON_SHORTCUT)))
+}
+
+fn button_disabled(m: &Memory, button: GuiButton, background: bool) -> Result<bool> {
+    let transparent = if background { m.u8(button.addr() + GuiButton::BACKGROUND_TRANSPARENT)? != 0 } else { button.transparent(m)? };
+    Ok(button.state(m)? == GuiButton::STATE_DISABLED || transparent)
+}
+
+// The audit also sees controls outside the requested snapshot. It never
+// needs to read their captions, sprite nodes or screen geometry.
+pub(super) fn enabled_clickable(m: &Memory, addr: usize) -> Result<Option<&'static str>> {
+    let class = m.ptr(addr)?;
+    let toggle = class == m.at(classes::TOGGLE);
+    if !toggle && !button_family(m, class)? {
+        return Ok(None);
+    }
+    let elem = GuiElement::from_addr(addr).ok_or("missing GUI element")?;
+    if elem.dead(m)? || !elem.visible(m)? {
+        return Ok(None);
+    }
+    if toggle {
+        return Ok((m.u8(addr + checkbox::HIDDEN)? == 0 && m.u8(addr + checkbox::ENABLED)? != 0).then_some("checkbox"));
+    }
+    let button = GuiButton::from_addr(addr).ok_or("missing button")?;
+    Ok((!button_disabled(m, button, class == m.at(classes::BACKGROUND))?).then_some("button"))
+}
+
 pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Result<Option<NativeElementSnapshot>> {
     let class = m.ptr(addr)?;
-    let is_standard_button =
-        class == m.at(classes::BUTTON) || (class != 0 && m.ptr(class + 0x198).unwrap_or(0) == m.at(functions::BUTTON_SHORTCUT));
-    let kind = if class == m.at(classes::TEXT_BOX) {
+    let kind = if class == m.at(classes::TOGGLE) {
+        "checkbox"
+    } else if class == m.at(classes::TEXT_BOX) {
         "text_box"
-    } else if is_standard_button || class == m.at(classes::BACKGROUND) {
+    } else if button_family(m, class)? {
         "button"
     } else if class == m.at(classes::ICON) || class == m.at(classes::BASE_ICON) {
         "icon"
@@ -328,7 +355,7 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
     if elem.dead(m)? {
         return Ok(None);
     }
-    let visible = elem.visible(m)? && (kind != "icon" || !elem.icon_hidden(m)?);
+    let visible = elem.visible(m)? && (kind != "checkbox" || m.u8(addr + checkbox::HIDDEN)? == 0) && (kind != "icon" || !elem.icon_hidden(m)?);
     let screen = screen.filter(|_| visible);
     let mut control = NativeElementSnapshot {
         name: element_name(m, elem)?.unwrap_or_default(),
@@ -344,6 +371,13 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
         screen_rect: None,
     };
     match kind {
+        "checkbox" => {
+            control.disabled = Some(m.u8(addr + checkbox::ENABLED)? == 0);
+            control.frame = Some(m.i32(addr + checkbox::FRAME)?);
+            if screen.is_some() {
+                control.screen_rect = read_sprite_node(m, m.ptr(addr + checkbox::SPRITE)?, screen)?.rect;
+            }
+        }
         "text_box" => {
             let tb = GuiTextBox::from_addr(addr).ok_or("missing text box")?;
             control.text = Some(encode_game_text(&tb.text().read(m)?));
@@ -362,8 +396,7 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
             // A window background button (`0x15afb70`) allocates `0x1f8` bytes:
             // its explicit frame is at `+0x1e4` (`0x1572280`), transparency at
             // `+0x1e8`, and sprite node at `+0x168`, with no `+0x270..+0x290` tail.
-            let transparent = if background { m.u8(addr + GuiButton::BACKGROUND_TRANSPARENT)? != 0 } else { button.transparent(m)? };
-            control.disabled = Some(button.state(m)? == GuiButton::STATE_DISABLED || transparent);
+            control.disabled = Some(button_disabled(m, button, background)?);
             control.frame = Some(if background { m.i32(addr + GuiButton::BACKGROUND_FRAME)? } else { button.frame(m)? });
             control.index = Some(button.index(m)?);
             control.text = if background { None } else { caption(m, button)? };

@@ -660,9 +660,10 @@ fn bootstrap(m: &Memory, idler: usize, session_id: SessionId) -> SimulationCompl
     }
     *ACTIVE_SESSION.lock().unwrap() = Some(session);
     let paused = game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
-    if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
-        && (!paused || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)))
-    {
+    let complete_startup = super::owns_paused_session(m, idler, session) && super::needs_startup_session_step(m, session.session);
+    let drain_pending = GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s))
+        && (!paused || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)));
+    if complete_startup || drain_pending {
         run_session_update(m, session);
         completion.ran_session = true;
         completion.posted_updates = collect_posted_ticket_updates(session_speed(m, session));
@@ -831,6 +832,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1432d7c, "33 d2 8b 0d 78 ce f0 00 e8 d7 12 40 ff", "speed increase peer delay check").uses(&[FASTER_LIMIT]),
         Point::keep(0x6ebbad, "0f b6 80 7c 04 00 00", "session uses the world speed policy").uses(&[USE_POLICY]),
         Point::keep(SPEED_POLICY, "40 53 48 83 ec 40 8b 81 d0 22 00 00", "check the world speed policy"),
+        Point::keep(ACHIEVEMENTS_CHECK, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "check whether achievements are enabled"),
         Point::keep(0x7e01e1, "48 a9 f8 ff ff ff b8 01", "test window span in pause query"),
         Point::keep(0x7e0273, "48 a9 f8 ff ff ff 75 40", "test window span in pause toggle"),
         Point::keep(0x7e02c2, "48 89 43 08 c6 43 19 00", "clear window vector on native resume"),

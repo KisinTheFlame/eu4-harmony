@@ -13,7 +13,7 @@ pub(super) fn allow_attach(m: &Memory, u: Unit) -> GResult<bool> {
 use crate::domain::development::DLC_CONDOTTIERI;
 static WAITING: CheckedCall<1> = CheckedCall::direct(0x1454914, "e8 17 ad 4b ff", "Fleet waiting for repairs before exploration");
 static OBSOLETE: CheckedCall<3> = CheckedCall::direct(0x14542ab, "e8 f0 15 ef fe", "Check for obsolete ships");
-static AVAILABLE: CheckedCall<3> = CheckedCall::direct(0x1451fa1, "e8 4a 7f 4c ff", "Fleet mission eligibility");
+pub(super) static AVAILABLE: CheckedCall<3> = CheckedCall::direct(0x1451fa1, "e8 4a 7f 4c ff", "Fleet mission eligibility");
 static MISSION_HELP: CheckedCall<3> = CheckedCall::direct(0x14543d4, "e8 67 5e 4c ff", "Fleet mission help");
 static REPAIR: CheckedCall<2> = CheckedCall::direct(0x14522c4, "e8 e7 08 4c ff", "Repair threshold");
 static AGGRESSION: CheckedCall<2> = CheckedCall::direct(0x14522ff, "e8 3c 09 4c ff", "Fleet aggressiveness");
@@ -67,7 +67,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x145331b, "c7 43 44 e9 33 00 00", "Evade command token").uses(&[0x33e9]),
         Point::keep(0x14536db, "48 8d 0d 6e 87 8c 00", "Settings command").uses(&[0x1d1be50]),
         Point::keep(0x145370a, "c7 46 44 18 34 00 00", "Settings command token").uses(&[0x3418]),
-        Point::keep(0x9b120, "48 8b 41 10 c3", "Unit provider context").uses(&[0x10]),
         Point::keep(0x147d85c, "ff 50 10 48 85", "Check for a selection context").uses(&[0x10]),
         Point::keep(0x147d893, "ff 50 10 48 8b 05 db 25 ec 00 80 b8 66 1e 00 00", "Load the application after the context check").uses(&[0x10]),
         Point::keep(0x147d97d, "ff 50 40", "Unit action title").uses(&[0x40]),
@@ -143,7 +142,15 @@ fn order(m: &Memory, u: Unit, id: MapUnitId, action: Action, active: bool) -> GR
         options,
     };
     let written = crate::commands::text(m, std::ptr::from_mut(&mut order) as usize).map_err(|e| e.message)?;
-    Ok(Some(Command { created: None, areas: Box::default(), targets: Box::new([id]), action, previous: active as u64, written: text(written.into_bytes())? }))
+    Ok(Some(Command {
+        created: None,
+        transfer: Box::default(),
+        areas: Box::default(),
+        targets: Box::new([id]),
+        action,
+        previous: active as u64,
+        written: text(written.into_bytes())?,
+    }))
 }
 pub(super) fn choices(m: &Memory, owner: Country, u: Unit, id: MapUnitId, entries: &mut Vec<Choice>) -> GResult<()> {
     let provider = [m.at(tooltips::UNIT_PROVIDER), u.addr(), 1];
@@ -222,7 +229,7 @@ pub(super) fn choices(m: &Memory, owner: Country, u: Unit, id: MapUnitId, entrie
     Ok(())
 }
 
-fn mission_help(m: &Memory, mode: usize, at: usize) -> GResult<Tip> {
+pub(super) fn mission_help(m: &Memory, mode: usize, at: usize) -> GResult<Tip> {
     super::super::display::native_tip(m, |first| MISSION_HELP.target().call(m, [mode, at, first]))
 }
 
@@ -259,6 +266,7 @@ fn fleet(m: &Memory, owner: Country, u: Unit, id: MapUnitId, entries: &mut Vec<C
             let written = if active { write("stop_unit_mission", unit.word("reason", 54)) } else { write("patrol", unit) };
             Some(Command {
                 created: None,
+                transfer: Box::default(),
                 action,
                 areas: Box::default(),
                 targets: Box::new([id]),

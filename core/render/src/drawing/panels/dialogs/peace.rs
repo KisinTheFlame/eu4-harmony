@@ -21,8 +21,8 @@ use std::ffi::CStr;
 const WIDTH: GameFunction<2> = GameFunction::at(0x152b1d0);
 const DIRTY: usize = 0x9a0;
 
-const VIEW: usize = 0x12a8;
-const ROOT: usize = 0x38;
+pub(in crate::drawing::panels) const VIEW: usize = 0x12a8;
+pub(in crate::drawing::panels) const ROOT: usize = 0x38;
 const OPEN: usize = 0x40;
 const CATEGORIES: [&CStr; 7] = [c"secede_provinces", c"give_up_cores", c"return_cores", c"cancel_vassals", c"annul_treaties", c"release_nations", c"treaties"];
 
@@ -171,6 +171,7 @@ pub(super) fn points() -> Vec<Point> {
 enum Edit {
     Suggest,
     Target(Tag),
+    Diplomacy(Tag),
     Tab(bool),
     Category(i32),
     Clear,
@@ -210,7 +211,7 @@ impl Selection {
             Edit::Toggle(term) => draft.toggle(term.clone()),
             Edit::Gold { increase, amounts } => amounts.apply(draft, *increase, right, shift),
             Edit::Sort(column) => self.sort.change(*column),
-            Edit::Send(_) | Edit::Cancel => {}
+            Edit::Diplomacy(_) | Edit::Send(_) | Edit::Cancel => {}
         }
     }
 }
@@ -344,6 +345,12 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
         }
         match command {
             Edit::Cancel => return Ok(true),
+            Edit::Diplomacy(tag) => {
+                if tag.normal() {
+                    panels::open_diplomacy(m, idler, *tag)?;
+                }
+                return Ok(false);
+            }
             Edit::Send(sent) => {
                 if draft != sent {
                     return Ok(false);
@@ -443,6 +450,9 @@ fn draw(page: &mut Page, pass: &WidgetPass, lease: &PublicationLease<'_>, result
         if let (Some(b), Some(tag)) = (pass.button(root, key)?, tag) {
             pass.country_shield(idler, b, tag, true)?;
             pass.set(b.0, GuiElement::INDEX, &[b.0, tag.index() as i32 as usize])?;
+            if tag.normal() {
+                desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Diplomacy(tag));
+            }
             hover(&mut tips, b.0, key);
         }
     }
@@ -625,6 +635,9 @@ fn draw(page: &mut Page, pass: &WidgetPass, lease: &PublicationLease<'_>, result
                         if let Some(tag) = tag {
                             pass.country_shield(idler, b, tag, true)?;
                             pass.set(b.0, GuiElement::INDEX, &[b.0, tag.index() as i32 as usize])?;
+                            if tag.normal() {
+                                desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Diplomacy(tag));
+                            }
                             tip(&mut tips, b.0, tooltip);
                         }
                         pass.row_scripted(window, b.0, tag.is_some())?;

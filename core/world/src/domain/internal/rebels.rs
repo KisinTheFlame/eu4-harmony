@@ -1,8 +1,14 @@
 //! The list entry stores the uprising tooltip separately. Its hover method
 //! also changes map highlights, so only call the text producers here.
 use super::*;
+mod actions;
+mod dialog;
+mod orders;
 use crate::{commands::movement::ArmyArray, conditions::Scope, domain::CheckedCall};
+pub(super) use actions::action_bytes;
+pub use actions::{Action, Kind};
 use eu4_harmony_core_native::objects::{campaign::functions::COUNTRY_NAME, world::scope, RebelFaction, RebelFactionType, RouteOptions, World as NativeWorld};
+pub use orders::Order;
 
 static NAME: CheckedCall<2> = CheckedCall::direct(0xf80af8, "e8 43 ed b1 ff", "Rebel faction description");
 static IDENTIFIER: CheckedCall<2> = CheckedCall::direct(0xf80b53, "e8 b8 df 54 00", "Rebel identifier in debug tooltips");
@@ -93,10 +99,21 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf804a7, "49 81 c0 88 02 00 00", "Rebel goal name").uses(&[RebelFactionType::GOAL]),
         Point::keep(0xf80f8a, "49 81 c0 a8 02 00 00", "Rebel demands description").uses(&[RebelFactionType::DESCRIPTION]),
     ]
+    .into_iter()
+    .chain(dialog::points())
+    .chain(actions::points())
+    .chain(orders::points())
+    .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Details {
+    pub demand_lines: Box<[GameText]>,
+    pub enforce_tip: Tip,
+    pub siege: GameText,
+    pub siege_frame: i32,
+    pub siege_tip: Tip,
+    pub army_description: GameText,
     pub owner: Tag,
     pub name: Tip,
     pub shield: Tip,
@@ -116,6 +133,12 @@ pub struct Details {
 impl Details {
     pub(super) fn bytes(&self) -> usize {
         self.goal.byte_len()
+            + std::mem::size_of_val(&*self.demand_lines)
+            + self.demand_lines.iter().map(GameText::byte_len).sum::<usize>()
+            + self.enforce_tip.bytes()
+            + self.siege.byte_len()
+            + self.siege_tip.bytes()
+            + self.army_description.byte_len()
             + self.army.byte_len()
             + self.count.byte_len()
             + [&self.name, &self.shield, &self.demands, &self.uprising, &self.size, &self.provinces, &self.handle, &self.subject]
@@ -155,15 +178,14 @@ fn provinces(m: &Memory, ctx: &Ctx, ids: &[i32]) -> GResult<Tip> {
     Ok(text(lines)?.into())
 }
 
-pub(super) fn row(m: &Memory, ctx: &Ctx, f: RebelFaction, actions: Box<[Entry]>) -> GResult<Faction> {
+pub(super) fn row(m: &Memory, ctx: &Ctx, f: RebelFaction, provoke: bool, cores: &[expansion::Core]) -> GResult<Faction> {
     let kind = f.r#type(m)?.ok_or_else(|| "missing rebel type".to_owned())?;
     let id = f.id(m)?;
-    let mut scope = Scope::seeded(m, ctx.player, 0, DecisionSeed(f.seed(m)? as i32))?;
-    m.write(scope.address() + scope::REBEL_FACTION, &id.to_ne_bytes())?;
-    let effects = tooltip::describe(m, kind.demands_addr(), scope.address())?;
+    let mut scope = actions::faction_scope(m, ctx.player, f)?;
+    let effects = tooltip::effect_lines(m, kind.demands_addr(), scope.address())?;
     let resolve = |key| game_string::written(m, |out| DEMANDS.target().call(m, [f.addr(), out, key])).map(|(_, bytes)| bytes);
     let demands = Tip::new(text(resolve(kind.description().addr())?)?, trim(m, effects.as_bytes())?);
-    let goal = text(game_string::with_string(m, &resolve(kind.goal().addr())?, |key| tree::expanded(m, scope.address(), key))?)?;
+    let goal = dialog::goal(m, f, resolve(kind.goal().addr())?)?;
     let name = text(game_string::written(m, |out| NAME.target().call(m, [f.addr(), out]))?.1)?;
     let debug = if ctx.world.debug_tooltips(m)? {
         let (_, value) = game_string::written(m, |out| IDENTIFIER.target().call(m, [f.addr() + RebelFaction::ID, out]))?;
@@ -179,6 +201,8 @@ pub(super) fn row(m: &Memory, ctx: &Ctx, f: RebelFaction, actions: Box<[Entry]>)
         game_string::written(m, |out| TYPE_NAME.target().call(m, [kind.addr(), out]))?.1
     };
     let ids = f.provinces().read(m, 4096)?;
+    let targets = dialog::targets(m, ctx, f, &ids)?;
+    let siege = dialog::siege(m, kind, f, targets.first().copied())?;
     let mut change = 0i32;
     CHANGE.target().call(m, [f.addr(), &raw mut change as usize])?;
     let color = if change > 0 { b'W' } else { b'g' };
@@ -194,7 +218,14 @@ pub(super) fn row(m: &Memory, ctx: &Ctx, f: RebelFaction, actions: Box<[Entry]>)
     })?;
     let soldiers = (total as i32).wrapping_mul(1000);
     let army = text(game_string::written(m, |out| SOLDIERS.target().call(m, [out, &raw const soldiers as usize, &raw const soldiers as usize]))?.1)?;
+    let actions = if f.owner(m)? == ctx.player { actions::capture(m, ctx, f, &targets, &demands.delayed, provoke, cores)? } else { Box::default() };
     let details = Details {
+        demand_lines: dialog::split(&demands.delayed)?,
+        enforce_tip: dialog::effect_tip(m, "CV_GOVREBELS_ENFORCEDEMANDS", &demands.delayed)?,
+        siege_tip: dialog::effect_tip(m, "CV_GOVREBELS_ONSIEGEWON", &siege)?,
+        siege_frame: if siege.is_empty() { 3 } else { 0 },
+        siege: if siege.is_empty() { localized(m, "REB_NO_EFFECT")? } else { siege },
+        army_description: dialog::army_description(m, f, &army)?,
         owner: f.owner(m)?,
         name: Tip::new(name, debug),
         target: target.valid().then_some(target),

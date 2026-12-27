@@ -65,8 +65,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x38d625usize, "39 9e d4 0b 00 00", "inflation").uses(&[Country::INFLATION]),
         Point::keep(MAY_PROMOTE_MERCANTILISM, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "may promote mercantilism"),
         Point::keep(MAY_GO_BANKRUPT, "48 89 5c 24 08 57 48 83 ec 40 48 8b da 48 8b f9", "may go bankrupt"),
-        // The go_bankrupt command's writer writes the country alone.
-        Point::keep(0x2a4d95usize, "ba 9d 28 00 00", "go_bankrupt command's country"),
     ]
 }
 
@@ -140,6 +138,7 @@ pub(super) fn reduce_inflation(m: &Memory, c: Country, actor: Tag) -> GResult<Of
             })?;
             main.extend_from_slice(&reason.1);
         }
+        trim_trailing_newlines(&mut main);
         text(main)?
     };
     // The spending writes only the modifiers. The page adds the unmodified define first.
@@ -149,4 +148,22 @@ pub(super) fn reduce_inflation(m: &Memory, c: Country, actor: Tag) -> GResult<Of
         delayed.pop();
     }
     Ok(Offer { confirm: None, enabled, tooltip, delayed: text(delayed)?, command: Command::ReduceInflation })
+}
+
+fn trim_trailing_newlines(bytes: &mut Vec<u8>) {
+    while bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_inflation_tooltip_strips_trailing_newlines() {
+        let mut main = b"\xa7YReduce Inflation\xa7!\nYou do not have enough inflation at the moment.\n".to_vec();
+        trim_trailing_newlines(&mut main);
+        assert_eq!(main, b"\xa7YReduce Inflation\xa7!\nYou do not have enough inflation at the moment.");
+    }
 }

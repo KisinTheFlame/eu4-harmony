@@ -113,8 +113,23 @@ intercept!(REBUILD_TREE, refresh);
 intercept!(COUNTRIES, refresh);
 intercept!(CONNECTORS, refresh);
 
+// Unlike a newly created list row, the holy site icon still has the
+// religion page's own listener. It would look up the province in g_world
+// before our published icon listener gets the signal.
+replace_hook! {
+    HOLY_SITE_CLICK(_ctx) => {
+        if panels::ordered_mode() { Replace::Return } else { Replace::Original }
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(
+            0xff6350,
+            "48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 56",
+            "Navigate to holy sites from the displayed religion page",
+            &HOLY_SITE_CLICK,
+        ),
         Point::replace_hook(0xfee080, "40 53 48 83 ec 20 48 8b d9", "Close religion without rebuilding missionary candidates", &CLOSE_RELIGION),
         Point::replace_hook(0xfee130, "40 53 48 83 ec 20 48 8b d9", "Dismiss religion without rebuilding missionary candidates", &DISMISS_RELIGION),
         Point::replace_hook(0xfc54c0, "40 53 48 83 ec 20 48 8b d9", "Close the published mission tree", &CLOSE_MISSIONS),

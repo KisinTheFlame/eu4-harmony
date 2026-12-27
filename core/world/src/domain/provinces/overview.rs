@@ -5,12 +5,11 @@ use crate::{
     domain::{self, CheckedCall},
     Country,
 };
+use eu4_harmony_core_native::objects::campaign::globals::WEALTH_OF_NATIONS as WEALTH;
 use eu4_harmony_core_native::objects::{campaign::functions::STATIC_MODIFIERS, Country as NativeCountry, Religion, War};
-const WEALTH: usize = 0x233ff50;
 const TRADE_POST: usize = 0xa0;
 pub(super) const VALID_NODE: usize = 0x40;
 const EMPIRE: u8 = 0x20;
-const TRIBAL_OWNER: usize = 0x488;
 const TRIBE: usize = 0x10;
 const SETTLED: usize = 0x18;
 static STATE_TOOLS: CheckedCall<0> = CheckedCall::direct(0x134a1ca, "e8 e1 af 62 ff", "State tools DLC");
@@ -67,7 +66,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x138805b, "49 83 c1 18", "Religion group key").uses(&[Religion::GROUP_KEY]),
         Point::keep(0x1388132, "4c 8d 48 18", "Graphical culture key").uses(&[NativeCountry::GRAPHICS_KEY]),
         Point::keep(0x1372cf9, "48 8b b1 90 18 00 00", "Owner graphical culture").uses(&[NativeCountry::GRAPHICAL_CULTURE]),
-        Point::keep(0x1373ec3, "48 8b 80 88 04 00 00", "Tribal land holder").uses(&[TRIBAL_OWNER]),
+        Point::keep(0x1373ec3, "48 8b 80 88 04 00 00", "Tribal land holder").uses(&[Province::TRIBAL_OWNER]),
         Point::keep(0x1373eca, "49 8b 56 10", "Tribe tag").uses(&[TRIBE]),
         Point::keep(0x1373ed6, "41 83 7e 18 01", "Settlement status").uses(&[SETTLED]),
     ]);
@@ -76,6 +75,10 @@ pub(super) fn points() -> Vec<Point> {
 
 pub(super) fn dlc(m: &Memory, setting: usize) -> GResult<bool> {
     Ok(movement::SETTING.call(m, [m.at(setting)])? as u8 != 0)
+}
+
+pub(super) fn colony_tips(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    tips::colony(m, ctx, p, page)
 }
 
 pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
@@ -90,11 +93,6 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     page.overview.editable = own || (page.owner.kind() == 1 && owner.overlord(m)? == page.actor);
     page.overview.state = p.state(m)?.is_some();
     page.overview.state_tools = STATE_TOOLS.target().call(m, [])? as u8 != 0;
-    for &tag in page.cores.iter().chain(&page.claims) {
-        if tag.kind() != 7 && crate::country(m, ctx, tag)?.owned_count(m)? == 0 {
-            page.inactive_cores.push(tag)
-        }
-    }
     page.overview.siege = p.active_siege(m)? != 0;
     fort(m, p, owner, page)?;
     trade(m, ctx, p, page)?;
@@ -112,21 +110,21 @@ fn fort(m: &Memory, p: Province, owner: Country, page: &mut Page) -> GResult<()>
         let mode = p.mothball(m)?;
         page.overview.maintenance = Some(mode);
     }
+    if let Some(religion) = p.religion(m)? {
+        page.put(Field::FortReligion, religion.key().read(m)?)?;
+        let group = religion.group(m)?;
+        if group != 0 {
+            page.put(Field::FortGroup, game_string::read(m, group + Religion::GROUP_KEY)?)?;
+        }
+    }
+    let gfx = owner.graphical_culture(m)?;
+    if gfx != 0 {
+        page.put(Field::FortCulture, game_string::read(m, gfx + NativeCountry::GRAPHICS_KEY)?)?;
+    }
     for slot in p.buildings().read(m, 4096)? {
         let Some(b) = slot.building(m)? else { continue };
         if b.index(m)? != 0 && b.fort(m)? {
             page.overview.fort = true;
-            if let Some(religion) = p.religion(m)? {
-                page.put(Field::FortReligion, religion.key().read(m)?)?;
-                let group = religion.group(m)?;
-                if group != 0 {
-                    page.put(Field::FortGroup, game_string::read(m, group + Religion::GROUP_KEY)?)?;
-                }
-            }
-            let gfx = owner.graphical_culture(m)?;
-            if gfx != 0 {
-                page.put(Field::FortCulture, game_string::read(m, gfx + NativeCountry::GRAPHICS_KEY)?)?;
-            }
             break;
         }
     }
@@ -292,10 +290,10 @@ fn mechanics(m: &Memory, ctx: &Ctx, p: Province, owner: Country, page: &mut Page
         let mut gains = [0i32; 3];
         let [tax, prod, men] = gains.each_mut().map(|v| v as *mut i32 as usize);
         TRIBAL_DEV.target().call(m, [native, tax, prod, men])?;
-        let allowed = funded && Tag(m.u64(a + TRIBAL_OWNER)?) == tag && m.i32(native + SETTLED)? == 1 && gains.into_iter().sum::<i32>() > 0;
+        let allowed = funded && Tag(m.u64(a + Province::TRIBAL_OWNER)?) == tag && m.i32(native + SETTLED)? == 1 && gains.into_iter().sum::<i32>() > 0;
         page.overview.settle = Some(allowed);
         if allowed {
-            prompts::settle(m, page, costs, gains)?;
+            prompts::settle(m, page, costs, gains, None)?;
         }
     }
     Ok(())

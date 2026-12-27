@@ -7,8 +7,9 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
+        gui::drag::{only_move, Receiver, HOST, MOVE, MOVEABLE, WINDOW_BACKGROUND},
         gui::{classes, functions, globals},
-        list, GuiButton, GuiElement, GuiSignal, GuiWindow, MouseInput,
+        GuiElement, GuiWindow, MouseInput,
     },
     points::{GameFunction, Point},
 };
@@ -26,20 +27,10 @@ const LEFT_DOWN: usize = 0x162e340;
 const PREVIOUS: usize = 0x1d8;
 const HAS_PREVIOUS: usize = 0x1e0;
 const SKIP_UPDATE: usize = 0x1e8;
-const WINDOW_BACKGROUND: usize = 0x198;
-const HOST: usize = 0x1a0;
-const MOVEABLE: usize = 0x5b0;
 const WINDOW_SCENE: usize = 0x170;
 const GET_SIZE: usize = 0x154a490;
-const MOVE: GameFunction<4> = GameFunction::at(0x1547170);
 const MOVE_THUMB: GameFunction<4> = GameFunction::at(0x15553c0);
 const THUMB_POSITION: usize = 0x178;
-
-const LISTENER_METHOD: usize = 0x20;
-const DISPATCH: usize = 0x8361d0;
-const CONTEXT: usize = 8;
-const TARGET: usize = 0x40;
-const ADJUSTMENT: usize = 0x48;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -54,13 +45,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1571878usize, "80 b9 e8 01 00 00 00", "background update exclusion").uses(&[SKIP_UPDATE]),
         Point::keep(0x157192eusize, "80 bf e0 01 00 00 00", "background drag initialized").uses(&[HAS_PREVIOUS]),
         Point::keep(0x1571b22usize, "48 89 87 d8 01 00 00", "last background cursor").uses(&[PREVIOUS]),
-        Point::keep(0x1545f53usize, "c6 80 98 01 00 00 01 4c 89 b0 a0 01 00 00", "background window binding").uses(&[WINDOW_BACKGROUND, HOST]),
-        Point::keep(0x15719d9usize, "48 8b 8f e8 00 00 00", "single drag listener").uses(&[GuiButton::SIGNAL + GuiSignal::AFTER_LISTENERS]),
-        Point::keep(0x15719fcusize, "48 8b 9f d0 00 00 00", "background drag listeners").uses(&[GuiButton::SIGNAL + GuiSignal::LISTENERS]),
-        Point::keep(0x1571a29usize, "ff 50 20", "background movement callback").uses(&[LISTENER_METHOD]),
-        Point::keep(DISPATCH, "4c 8b 51 40 48 8b c1 4d 85 d2 74 0b 48 63 49 48 48 03 48 08 49 ff e2", "window movement delegate")
-            .uses(&[TARGET, ADJUSTMENT, CONTEXT]),
-        Point::keep(MOVE, "40 57 48 83 ec 20 80 b9 b0 05 00 00 00 48 8b f9", "drag and clamp a movable window").uses(&[MOVEABLE]),
         Point::keep(MOVE_THUMB, "49 8b d0 c6 81 04 01 00 00 01 e9 01 fe ff ff", "drag a scrollbar thumb"),
         Point::keep(0x1571cf4, "48 89 91 78 01 00 00", "thumb position in the scrollbar").uses(&[THUMB_POSITION]),
         Point::keep(0x15471f5usize, "4c 8b 80 58 01 00 00 48 8b 87 70 01 00 00", "window size and scene for drag").uses(&[GuiWindow::GET_SIZE, WINDOW_SCENE]),
@@ -127,44 +111,6 @@ pub(super) fn left_down(m: &Memory) -> Result<Option<bool>> {
         return Ok(None);
     }
     Ok(Some(m.u8(mouse + LEFT_STATE)? != 0))
-}
-
-struct Receiver {
-    listener: usize,
-    object: usize,
-}
-
-/// 0x1571870 dispatches either the single listener or every element in the
-/// chain. All delegates except the one native move must be empty for this signal.
-fn only_move(m: &Memory, background: usize, expected: GameFunction<4>) -> Result<Option<Receiver>> {
-    let signal = background + GuiButton::SIGNAL;
-    let single = m.ptr(signal + GuiSignal::AFTER_LISTENERS)?;
-    let mut node = if single == 0 { m.ptr(signal + GuiSignal::LISTENERS)? } else { 0 };
-    let mut receiver = None;
-    for _ in 0..32 {
-        let listener = if single != 0 {
-            single
-        } else if node != 0 {
-            m.ptr(node + list::ITEM)?
-        } else {
-            return Ok(receiver);
-        };
-        if listener == 0 || m.vslot(listener, LISTENER_METHOD)? != m.at(DISPATCH) {
-            return Ok(None);
-        }
-        let target = m.ptr(listener + TARGET)?;
-        if target != 0 {
-            if receiver.is_some() || target != m.at(expected) || m.i32(listener + ADJUSTMENT)? != 0 {
-                return Ok(None);
-            }
-            receiver = Some(Receiver { listener, object: m.ptr(listener + CONTEXT)? });
-        }
-        if single != 0 {
-            return Ok(receiver);
-        }
-        node = m.ptr(node + list::NEXT)?;
-    }
-    Ok(None)
 }
 
 pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {

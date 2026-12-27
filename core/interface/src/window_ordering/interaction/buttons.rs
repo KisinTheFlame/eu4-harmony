@@ -34,10 +34,16 @@ use panels::{Admission, GuiInputs, SubmitRefusal};
 use std::cell::RefCell;
 
 const MASK: usize = 0xa8;
-pub(super) const LEFT: usize = 0x160;
+pub(super) const LEFT: usize = GuiButton::LEFT_CLICK;
 const KEYBOARD: usize = 0x8d;
 pub(super) const ENABLE_SHORTCUTS: usize = 0x18;
 const OTHER_KEY: usize = 0x114;
+const TOGGLE_INPUT: usize = 0x152cf00;
+const TOGGLE_HIT: usize = 0x8f;
+const TOGGLE_OTHER_KEY: usize = 0x1bc;
+const MESSAGE_FILTER_TOGGLE: usize = 0x8241a0;
+const TOGGLE_CHANGED: usize = 0x210;
+const TOGGLE_ACTIVE: usize = 0x211;
 const CAPTURE: usize = 0x230;
 const CAPTURE_TARGET: usize = 0x248;
 const SECONDARY_INPUT: usize = 0x233ff4e;
@@ -49,6 +55,9 @@ const BUTTON_PROHIBIT_SHOW: usize = panels::scripted::BUTTON_PROHIBIT_SHOW;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(TOGGLE_INPUT, "48 89 5c 24 08 57 48 83 ec 20 80 b9 12 02 00 00 00", "toggle input", &TOGGLE_DISPATCH)
+            .uses(&[eu4_harmony_core_native::objects::gui::checkbox::ENABLED]),
+        Point::keep(0x152cf1d, "80 b9 11 02 00 00 00", "Toggle accepts pointer and shortcut input").uses(&[TOGGLE_ACTIVE]),
         Point::replace_hook(BUTTON_INPUT, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b d9 49 8b f8 48 8b 89", "button input", &DISPATCH),
         Point::keep(0x14ea4bb, "44 38 25 8c 5a e5 00 74 44 48 8b 05 2d f0 e5 00", "secondary input state on mouse release")
             .uses(&[SECONDARY_INPUT, SECONDARY_STATE]),
@@ -64,6 +73,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[GuiButton::KEY, GuiButton::KEY + GuiButton::MODIFIER]),
         Point::keep(0x1592f5f, "44 8b 87 14 01 00 00 45 85 c0 74 51 8b 97 1c 01 00 00", "second shortcut").uses(&[OTHER_KEY, OTHER_KEY + GuiButton::MODIFIER]),
         Point::keep(0x1592fb1, "0f b7 87 a8 00 00 00", "button event mask").uses(&[MASK]),
+        Point::keep(MESSAGE_FILTER_TOGGLE, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "toggle message icon filter"),
     ]
 }
 
@@ -286,6 +296,197 @@ fn apply_local(m: &Memory, event: usize, press: &Press) -> Result<()> {
     press.action.apply(m, panels::gui_idler_addr(), press.credential.press_stamp)?;
     panels::scene_changed();
     Ok(())
+}
+
+eu4_harmony_core_native::replace_hook! {
+    TOGGLE_DISPATCH(ctx) => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if !panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        let _pass = GuiPassGuard::enter(&m, None);
+        match toggle_handler(&m, ctx.rcx, ctx.rdx) {
+            Ok(ToggleDispatch::Pass) => Replace::Original,
+            Ok(ToggleDispatch::Handled) => Replace::Return,
+            Err(error) => {
+                log!("ui: toggle dispatch verification failed: {error}");
+                Replace::Return
+            }
+        }
+    }
+}
+
+enum ToggleDispatch {
+    Pass,
+    Handled,
+}
+
+fn or_toggle_mask(m: &Memory, owner: usize, event: usize) -> Result<()> {
+    let mask = m.u16(owner + MASK)?;
+    let handled = m.u16(event + native::HANDLED)?;
+    m.write(event + native::HANDLED, &(handled | mask).to_le_bytes())
+}
+
+fn toggle_matches_shortcut(m: &Memory, owner: usize, event: usize) -> Result<bool> {
+    let Some(key) = Shortcut::enabled(m, m.ptr(m.at(globals::MANAGER))?, event)? else {
+        return Ok(false);
+    };
+    for offset in [eu4_harmony_core_native::objects::gui::checkbox::KEY, TOGGLE_OTHER_KEY] {
+        if m.u32(owner + offset)? == key.key && m.i32(owner + offset + GuiButton::MODIFIER)? == key.modifier {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn unwrap_toggle_vslot(m: &Memory, cb: usize, vslot_addr: usize) -> Result<usize> {
+    let Some(rva) = vslot_addr.checked_sub(m.base).and_then(|r| u32::try_from(r).ok()) else {
+        return Ok(vslot_addr);
+    };
+    match rva {
+        0 | 0x955a0 | 0xe9660 => Ok(0),
+        0x474180 | 0x8361f0 | 0x836430 => m.ptr(cb + 0x10),
+        0x836410 => m.ptr(cb + 0x18),
+        0x474160 | 0x8363f0 => m.ptr(cb + 0x20),
+        0x8363d0 => m.ptr(cb + 0x28),
+        0x474140 | 0x8363b0 => m.ptr(cb + 0x30),
+        0x836390 | 0x8365b0 => m.ptr(cb + 0x38),
+        0x474120 | 0x8361d0 | 0x836570 => m.ptr(cb + 0x40),
+        0x836530 => m.ptr(cb + 0x48),
+        0x474100 | 0x8361b0 | 0x836590 => m.ptr(cb + 0x50),
+        0x836510 => m.ptr(cb + 0x58),
+        0x4740e0 | 0x836190 => m.ptr(cb + 0x60),
+        0x836140 | 0x836550 => m.ptr(cb + 0x70),
+        0x836100 | 0x836230 => m.ptr(cb + 0x80),
+        0x836160 | 0x836210 => m.ptr(cb + 0x90),
+        0x8360e0 => m.ptr(cb + 0xa0),
+        0x836120 => m.ptr(cb + 0xd0),
+        _ => Ok(vslot_addr),
+    }
+}
+
+fn toggle_allows_native_passthrough(m: &Memory, owner: usize, idler: usize) -> Result<bool> {
+    use eu4_harmony_core_native::{
+        layout::NativeObject,
+        objects::{gui::classes, InGameIdler},
+    };
+    if idler != 0 {
+        let menu = m.ptr(idler + InGameIdler::MENU)?;
+        if menu != 0 && m.u8(menu + eu4_harmony_core_native::objects::GuiWindow::OPEN)? != 0 {
+            return Ok(true);
+        }
+    }
+    let Some(button) = GuiButton::from_addr(owner) else { return Ok(false) };
+    let list = button.signal().listeners();
+    let callbacks = list.read(m, 64)?;
+    if callbacks.is_empty() || usize::try_from(list.count(m)?).ok() != Some(callbacks.len()) {
+        return Ok(false);
+    }
+    let mut saw_target = false;
+    for callback in callbacks {
+        let cb = callback.addr();
+        if callback.is_class(m, classes::CALLBACK)? {
+            for offset in [0x70, 0x40, 0x10, 0x28, 0x18] {
+                let target = m.ptr(cb + offset)?;
+                if target != 0 {
+                    if target != m.at(MESSAGE_FILTER_TOGGLE) {
+                        return Ok(false);
+                    }
+                    saw_target = true;
+                }
+            }
+        } else {
+            for slot in [0x08, 0x10, 0x18, 0x20, 0x30] {
+                let target = unwrap_toggle_vslot(m, cb, callback.vslot(m, slot)?)?;
+                if target != 0 {
+                    if target != m.at(MESSAGE_FILTER_TOGGLE) {
+                        return Ok(false);
+                    }
+                    saw_target = true;
+                }
+            }
+        }
+    }
+    Ok(saw_target)
+}
+
+fn activate_toggle(m: &Memory, owner: usize, event: usize) -> Result<ToggleDispatch> {
+    let id = DisplayedObjectId::from_addr(owner);
+    let idler = panels::gui_idler_addr();
+    if let Some(held) = panels::PanelPress::capture_toggle(id) {
+        held.release(m, panels::IdlerId::from_addr(idler))?;
+        m.write(owner + TOGGLE_CHANGED, &[1])?;
+        or_toggle_mask(m, owner, event)?;
+        panels::scene_changed();
+        return Ok(ToggleDispatch::Handled);
+    }
+    if let Some(action) = Action::resolve(idler, owner) {
+        let press = Press::capture(m, owner, action)?;
+        if let Some((manager, layout)) = native::scene(m)? {
+            let scene = Scene { manager: manager.addr(), scene: layout.addr(), gui_cursor: eu4_harmony_core_render::input::GuiPos::new(0, 0) };
+            let _ = apply(m, idler, &scene, &press)?;
+        } else if press.action.receiver_order().is_none() || press.action.is_local_gui() {
+            press.action.apply(m, idler, press.credential.press_stamp)?;
+        }
+        m.write(owner + TOGGLE_CHANGED, &[1])?;
+        or_toggle_mask(m, owner, event)?;
+        panels::scene_changed();
+        return Ok(ToggleDispatch::Handled);
+    }
+    if toggle_allows_native_passthrough(m, owner, idler)? {
+        return Ok(ToggleDispatch::Pass);
+    }
+    eu4_harmony_core_native::probes::thread_boundary_unbound(|| {
+        if !panels::uses_ordered_inputs() {
+            return None;
+        }
+        crate::native_gui::element_name(m, GuiButton::from_addr(owner)?).ok()
+    });
+    m.write(owner + TOGGLE_CHANGED, &[1])?;
+    or_toggle_mask(m, owner, event)?;
+    Ok(ToggleDispatch::Handled)
+}
+
+fn toggle_handler(m: &Memory, owner: usize, event: usize) -> Result<ToggleDispatch> {
+    if m.u8(owner + eu4_harmony_core_native::objects::gui::checkbox::ENABLED)? == 0 || m.u8(owner + TOGGLE_ACTIVE)? == 0 {
+        return Ok(ToggleDispatch::Handled);
+    }
+    let device = m.u32(event + MouseInput::DEVICE)?;
+    if device != MouseInput::MOUSE {
+        if device == 3 {
+            or_toggle_mask(m, owner, event)?;
+            return Ok(ToggleDispatch::Handled);
+        }
+        if device != 1 || !toggle_matches_shortcut(m, owner, event)? {
+            return Ok(ToggleDispatch::Handled);
+        }
+        return activate_toggle(m, owner, event);
+    }
+    if m.u8(owner + TOGGLE_HIT)? == 0 {
+        return Ok(ToggleDispatch::Handled);
+    }
+    let kind = m.u32(event + MouseInput::KIND)?;
+    let button = m.u32(event + MouseInput::BUTTON)?;
+    if kind == MouseInput::PRESSED {
+        if button == 1 {
+            return activate_toggle(m, owner, event);
+        }
+        if button == MouseInput::RIGHT {
+            let id = DisplayedObjectId::from_addr(owner);
+            let idler = panels::gui_idler_addr();
+            if panels::PanelPress::capture_toggle(id).is_none() && Action::resolve(idler, owner).is_none() && toggle_allows_native_passthrough(m, owner, idler)?
+            {
+                return Ok(ToggleDispatch::Pass);
+            }
+            m.write(owner + TOGGLE_CHANGED, &[1])?;
+            or_toggle_mask(m, owner, event)?;
+            return Ok(ToggleDispatch::Handled);
+        }
+    }
+    if button != 4 {
+        or_toggle_mask(m, owner, event)?;
+    }
+    Ok(ToggleDispatch::Handled)
 }
 
 enum Dispatch {
@@ -567,14 +768,22 @@ pub(super) enum Input {
 /// address on release. A moved or rebound row still consumes that edge.
 pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate], press: bool, right: bool) -> Result<bool> {
     let mut target = None;
+    let mut toggle = false;
     for candidate in owners {
         if !candidate.hit || !candidate.takes_pointer {
             continue;
         }
         let owner = candidate.owner;
-        if !right && m.ptr(owner)? == m.at(classes::TOGGLE) && panels::building_choice(DisplayedObjectId::from_addr(owner)) {
-            if m.u8(owner + eu4_harmony_core_native::objects::gui::checkbox::ENABLED)? != 0 {
+        if !right {
+            if let Some(row) = panels::PanelPress::missionary_row(DisplayedObjectId::from_addr(owner)) {
+                target = Some(row.addr());
+                break;
+            }
+        }
+        if !right && m.ptr(owner)? == m.at(classes::TOGGLE) {
+            if m.u8(owner + eu4_harmony_core_native::objects::gui::checkbox::ENABLED)? != 0 && m.u8(owner + TOGGLE_ACTIVE)? != 0 {
                 target = Some(owner);
+                toggle = true;
             }
             break;
         }
@@ -589,7 +798,13 @@ pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate]
         }
     }
     if press {
-        let held = target.and_then(|button| panels::PanelPress::capture(DisplayedObjectId::from_addr(button), right));
+        let held = target.map(DisplayedObjectId::from_addr).and_then(|button| {
+            if toggle {
+                panels::PanelPress::capture_toggle(button)
+            } else {
+                panels::PanelPress::capture(button, right)
+            }
+        });
         let captured = held.is_some();
         PANEL_PRESS.set(held);
         return Ok(captured);

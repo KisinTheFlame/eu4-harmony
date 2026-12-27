@@ -12,6 +12,8 @@ use eu4_harmony_core_native::{
     points::GameFunction,
 };
 
+mod jewish;
+
 const NAME: GameFunction<2> = GameFunction::at(0x7f7d30);
 const POWER_LABEL: GameFunction<2> = GameFunction::at(0x7f7e10);
 const POWER_GAIN: GameFunction<3> = GameFunction::at(0x7f9ce0);
@@ -35,7 +37,7 @@ const VALID: usize = 0x40;
 const EVALUATE: usize = 0x30;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::keep(0xff8b02, "49 81 c0 90 00 00 00", "Church aspect row suffix").uses(&[Faith::KEY]),
         Point::keep(0xfdb7e2, "41 83 bd bc 00 00 00 00", "Church aspect has no modifier").uses(&[MODIFIER_COUNT]),
         Point::keep(0xfdc018, "8b 15 46 26 36 01", "Stability penalty for removing a church aspect").uses(&[STABILITY_PENALTY]),
@@ -65,7 +67,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfdc883, "48 83 c2 38", "Church aspect name").uses(&[ChurchAspect::NAME]),
         Point::keep(0xfdc8b9, "48 83 c1 58", "Church aspect modifier").uses(&[ChurchAspect::MODIFIER]),
         Point::keep(0xfdc8d9, "ff 50 50", "Format an active church aspect").uses(&[economy::STATIC_MODIFIER_DESCRIBE_SLOT]),
-    ]
+    ];
+    points.extend(jewish::points());
+    points
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +83,7 @@ pub struct Church {
     pub view_sprite: GameText,
     pub slots: Box<[Slot]>,
     pub candidates: Box<[Aspect]>,
+    pub celebrate: Choice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +98,7 @@ pub struct Slot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Aspect {
     pub id: u64,
+    pub category: Option<usize>,
     pub texture: GameText,
     pub description: Tip,
     pub effect: GameText,
@@ -109,6 +115,7 @@ impl Church {
             + self.power_tip.bytes()
             + self.view_tip.bytes()
             + self.view_sprite.byte_len()
+            + self.celebrate.bytes()
             + std::mem::size_of_val(&*self.slots)
             + self.slots.iter().map(|s| s.texture.byte_len() + s.choice.bytes() + s.remove.as_ref().map_or(0, Confirmation::bytes)).sum::<usize>()
             + std::mem::size_of_val(&*self.candidates)
@@ -153,7 +160,7 @@ fn power_tip(m: &Memory, country: usize, church: usize) -> GResult<Tip> {
         delayed.push(b'\n');
         delayed.extend(effects.as_bytes());
     }
-    Ok(Tip::new(text(main)?, text(delayed)?))
+    Ok(Tip::new(trim(m, &main)?, trim(m, &delayed)?))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,12 +179,35 @@ impl Confirmation {
 pub struct Change {
     religion: GameText,
     key: String,
-    pub remove: bool,
+    operation: Operation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Operation {
+    Add,
+    Remove,
+    Category { category: usize, replace: Option<Replacement> },
+    Celebrate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Replacement {
+    index: usize,
+    previous: String,
 }
 
 impl Change {
+    pub fn remove(&self) -> bool {
+        self.operation == Operation::Remove
+    }
+
     pub(super) fn bytes(&self) -> usize {
-        self.religion.byte_len() + self.key.len()
+        self.religion.byte_len()
+            + self.key.len()
+            + match &self.operation {
+                Operation::Category { replace: Some(slot), .. } => slot.previous.len(),
+                _ => 0,
+            }
     }
 
     // The confirmation outlives the row. Resolve the key again and repeat
@@ -187,18 +217,18 @@ impl Change {
         if faith.key().read(m)? != self.religion.as_bytes() {
             return Ok(None);
         }
-        let Some(church) = d::church(m, country)? else { return Ok(None) };
-        if m.call(m.vslot(church, VALID)?, &[church])? as u8 == 0 {
-            return Ok(None);
+        let Some(ChurchSource { church, categorized }) = church_for(m, country, faith)? else { return Ok(None) };
+        if categorized {
+            return jewish::checked_order(m, self, church, actor, faith);
         }
         let active = d::slots(m, church)?;
-        if self.remove {
+        if self.remove() {
             for aspect in active {
                 if aspect.key().key(m)? == self.key && d::MAY_CHANGE_ASPECTS.call(m, [church, 0])? as u8 != 0 {
                     return Ok(Some(d::aspect_text(actor, &self.key, d::REMOVE)));
                 }
             }
-        } else {
+        } else if self.operation == Operation::Add {
             for aspect in d::religion_aspects(m, country, d::RELIGION_ASPECTS)? {
                 if aspect.key().key(m)? == self.key
                     && !active.contains(&aspect)
@@ -224,16 +254,16 @@ impl Terms {
         economy::localized(m, key, [(c"ASPECTS_LONG", Value::Text(self.long.as_bytes())), (c"ASPECTS_SHORT", Value::Text(self.short.as_bytes()))])
     }
 
-    fn confirmation(&self, m: &Memory, aspect: ChurchAspect, player: Tag, remove: bool) -> GResult<Confirmation> {
+    fn confirmation(&self, m: &Memory, aspect: ChurchAspect, player: Tag, operation: Operation) -> GResult<Confirmation> {
         use Value::Text;
-        let change = Change { religion: self.religion.clone(), key: aspect.key().key(m)?, remove };
+        let change = Change { religion: self.religion.clone(), key: aspect.key().key(m)?, operation };
         let name = aspect.name().read(m)?;
         let long = (c"ASPECTS_LONG", Text(self.long.as_bytes()));
         let short = (c"ASPECTS_SHORT", Text(self.short.as_bytes()));
         let name = (c"NAME", Text(&name));
         let title;
         let mut body;
-        if remove {
+        if change.remove() {
             title = self.title(m, c"CONFIRM_REMOVE_ASPECT_TITLE")?;
             body = economy::localized(m, c"CONFIRM_REMOVE_ASPECT_DESC_A", [long, short, name])?.into_bytes();
             let penalty = m.i32(m.at(STABILITY_PENALTY))?;
@@ -263,7 +293,7 @@ fn slot(m: &Memory, church: usize, player: Tag, aspect: ChurchAspect, empty: boo
         if available {
             why.extend(localized(m, "CHANGE_ASPECT_CAN_ADD")?.as_bytes());
         }
-        Choice::new(localized(m, "NO_ASPECT_SELECTED")?, text(why)?, None)?
+        Choice::new(localized(m, "NO_ASPECT_SELECTED")?, trim(m, &why)?, None)?
     } else {
         let mut lines = describe(m, aspect.modifier_addr(), player)?;
         lines.extend(b"\n\n");
@@ -276,7 +306,7 @@ fn slot(m: &Memory, church: usize, player: Tag, aspect: ChurchAspect, empty: boo
         }
         Choice::new(text(aspect.name().read(m)?)?, trim(m, &lines)?, None)?
     };
-    let remove = (!empty && available).then(|| terms.confirmation(m, aspect, player, true)).transpose()?;
+    let remove = (!empty && available).then(|| terms.confirmation(m, aspect, player, Operation::Remove)).transpose()?;
     Ok(Slot { empty, available, texture: texture(m, aspect)?, choice, remove })
 }
 
@@ -293,7 +323,15 @@ fn offered(m: &Memory, aspect: ChurchAspect, scope: &mut Scope<'_>) -> GResult<b
     Ok(true)
 }
 
-fn candidates(m: &Memory, church: usize, player: Tag, faith: Faith, active: &[usize], terms: &Terms) -> GResult<Box<[Aspect]>> {
+fn candidates(
+    m: &Memory,
+    church: usize,
+    player: Tag,
+    faith: Faith,
+    active: &[usize],
+    terms: &Terms,
+    categories: Option<&jewish::Categories>,
+) -> GResult<Box<[Aspect]>> {
     let mut scope = Scope::new(m, player, 0)?;
     // Changing religion can replace the row template while retaining the same
     // positions in the list. Do not reuse the old religion's rows then.
@@ -302,18 +340,39 @@ fn candidates(m: &Memory, church: usize, player: Tag, faith: Faith, active: &[us
     let mut items = Vec::new();
     for (index, at) in definitions.into_iter().enumerate() {
         let Some(aspect) = ChurchAspect::from_addr(at) else { continue };
+        let category = if categories.is_some() {
+            let Some(category) = jewish::category(m, aspect)? else { continue };
+            if active.contains(&at) {
+                continue;
+            }
+            Some(category)
+        } else {
+            None
+        };
         if !offered(m, aspect, &mut scope)? {
             continue;
         }
         let tag = player.0 as usize;
         let name = text(aspect.name().read(m)?)?;
         let effect = text(game_string::written(m, |out| ASPECT_EFFECT.call(m, [at, out, tag, tag]))?.1)?;
-        let (can, why) = game_string::written(m, |out| d::MAY_ADD_ASPECT.call(m, [church, at, out]))?;
-        let main = if can as u8 != 0 { economy::localized(m, c"CHANGE_ASPECT_ADD", [(c"NAME", Value::Text(name.as_bytes()))])? } else { trim(m, &why)? };
+        let operation = match categories.zip(category) {
+            Some((slots, index)) => slots.operation(m, index)?,
+            None => Operation::Add,
+        };
+        // Even for replacement the disabled row explains the add check (0xfdcff0).
+        let replacing = matches!(operation, Operation::Category { replace: Some(_), .. });
+        let (can, why) = if replacing && jewish::may_replace(m, church, aspect)? {
+            (true, Vec::new())
+        } else {
+            let (can, why) = game_string::written(m, |out| d::MAY_ADD_ASPECT.call(m, [church, at, out]))?;
+            (can as u8 != 0 && !replacing, why)
+        };
+        let main = if can { economy::localized(m, c"CHANGE_ASPECT_ADD", [(c"NAME", Value::Text(name.as_bytes()))])? } else { trim(m, &why)? };
         let cost = economy::localized(m, c"CHANGE_ASPECT_COST", [(c"COST", Value::Fixed(aspect.cost(m)?))])?;
-        let add = (can as u8 != 0 && !active.contains(&at)).then(|| terms.confirmation(m, aspect, player, false)).transpose()?;
+        let add = (can && !active.contains(&at)).then(|| terms.confirmation(m, aspect, player, operation)).transpose()?;
         items.push(Aspect {
             id: identity | index as u64,
+            category,
             texture: texture(m, aspect)?,
             description: Tip::new(name, written(m, DESCRIPTION, at)?),
             effect,
@@ -324,33 +383,63 @@ fn candidates(m: &Memory, church: usize, player: Tag, faith: Faith, active: &[us
     Ok(items.into())
 }
 
+struct ChurchSource {
+    church: usize,
+    categorized: bool,
+}
+
+fn church_for(m: &Memory, country: crate::Country, faith: Faith) -> GResult<Option<ChurchSource>> {
+    let categorized = jewish::uses_categories(m, faith)?;
+    let church = if categorized {
+        if !jewish::enabled(m, faith)? {
+            return Ok(None);
+        }
+        country.church(m)?
+    } else {
+        let Some(church) = d::church(m, country)? else { return Ok(None) };
+        church
+    };
+    Ok((church != 0 && m.call(m.vslot(church, VALID)?, &[church])? as u8 != 0).then_some(ChurchSource { church, categorized }))
+}
+
 pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Option<Box<Church>>> {
-    let Some(church) = d::church(m, ctx.country)? else { return Ok(None) };
-    if m.call(m.vslot(church, VALID)?, &[church])? as u8 == 0 {
-        return Ok(None);
-    }
+    let Some(ChurchSource { church, categorized }) = church_for(m, ctx.country, faith)? else { return Ok(None) };
     let terms = Terms { religion: text(faith.key().read(m)?)?, long: written(m, LONG, faith.addr())?, short: written(m, SHORT, faith.addr())? };
-    let kind = if terms.religion.as_bytes() == b"anglican" { Rite::Anglican } else { Rite::Aspect };
     let active = containers::pointers(m, church + d::CHURCH_SLOTS, containers::MOST)?;
-    let none = m.ptr(m.at(d::NO_ASPECT))?;
-    let slots = active
-        .iter()
-        .map(|&at| {
-            let aspect = ChurchAspect::from_addr(at).ok_or_else(|| "missing church aspect".to_owned())?;
-            slot(m, church, ctx.player, aspect, at == none, &terms)
-        })
-        .collect::<GResult<_>>()?;
-    let view = terms.title(m, c"SHOW_ASPECTS")?;
+    let categories = categorized.then(|| jewish::Categories::read(m, &active)).transpose()?;
+    let kind;
+    let slots;
+    let mut view_tip = Tip::default();
+    let mut view_sprite = GameText::default();
+    let mut celebrate = Choice::default();
+    if let Some(categories) = &categories {
+        kind = Rite::Jewish;
+        slots = categories.slots(m, church, ctx.player, &terms)?;
+        celebrate = jewish::festival(m, church, ctx.player, faith, &terms)?;
+    } else {
+        kind = if terms.religion.as_bytes() == b"anglican" { Rite::Anglican } else { Rite::Aspect };
+        let none = m.ptr(m.at(d::NO_ASPECT))?;
+        slots = active
+            .iter()
+            .map(|&at| {
+                let aspect = ChurchAspect::from_addr(at).ok_or_else(|| "missing church aspect".to_owned())?;
+                slot(m, church, ctx.player, aspect, at == none, &terms)
+            })
+            .collect::<GResult<_>>()?;
+        view_tip = Tip::from(terms.title(m, c"SHOW_ASPECTS")?);
+        view_sprite = written(m, VIEW_SPRITE, faith.addr())?;
+    }
     Ok(Some(Box::new(Church {
         kind,
         name: written(m, NAME, church)?,
         power: written(m, POWER_LABEL, church)?,
         power_tip: power_tip(m, ctx.country.addr(), church)?,
-        view_tip: Tip::from(view),
-        view_sprite: written(m, VIEW_SPRITE, faith.addr())?,
+        view_tip,
+        view_sprite,
         slots,
-        candidates: candidates(m, church, ctx.player, faith, &active, &terms)?,
+        candidates: candidates(m, church, ctx.player, faith, &active, &terms, categories.as_ref())?,
         religion: terms.religion,
+        celebrate,
     })))
 }
 
@@ -420,10 +509,10 @@ mod tests {
         {
             item.set(MODIFIER_COUNT, &count.to_le_bytes());
             image.i32(STABILITY_PENALTY, penalty);
-            let confirmation = terms.confirmation(image.memory(), aspect, Tag(7), remove).unwrap();
+            let confirmation = terms.confirmation(image.memory(), aspect, Tag(7), if remove { Operation::Remove } else { Operation::Add }).unwrap();
             assert_eq!(confirmation.prompt.title.as_bytes(), title);
             assert_eq!(confirmation.prompt.body.as_bytes(), body);
-            assert_eq!(confirmation.change.remove, remove);
+            assert_eq!(confirmation.change.remove(), remove);
         }
     }
 
@@ -445,7 +534,7 @@ mod tests {
         let owner = Object::new(0x1000).u64(Country::STATE_RELIGION, faith.at() as u64).u64(Country::CHURCH, church.at() as u64);
         let country = Country::from_addr(owner.at()).unwrap();
         let actor = Tag(0x0100_0001_0041_5246);
-        let change = Change { religion: GameText::from_bytes(b"custom").unwrap(), key: "a".into(), remove: true };
+        let change = Change { religion: GameText::from_bytes(b"custom").unwrap(), key: "a".into(), operation: Operation::Remove };
         let check = || change.checked_order(image.memory(), country, actor).unwrap();
         assert_eq!(check(), Some(d::aspect_text(actor, "a", d::REMOVE)));
         image.function(d::MAY_CHANGE_ASPECTS.rva(), no as *const ());
@@ -472,8 +561,9 @@ mod tests {
             view_tip: pair(),
             view_sprite: token(),
             slots: Box::new([Slot { empty: false, available: true, texture: token(), remove: None, choice: choice() }]),
-            candidates: Box::new([Aspect { id: 1, texture: token(), description: pair(), effect: token(), add: None, pick: choice() }]),
+            candidates: Box::new([Aspect { id: 1, category: None, texture: token(), description: pair(), effect: token(), add: None, pick: choice() }]),
+            celebrate: choice(),
         };
-        assert_eq!(church.bytes(), size_of::<Church>() + size_of::<Slot>() + size_of::<Aspect>() + 16 + 9 + 15);
+        assert_eq!(church.bytes(), size_of::<Church>() + size_of::<Slot>() + size_of::<Aspect>() + 16 + 9 + 15 + 7);
     }
 }

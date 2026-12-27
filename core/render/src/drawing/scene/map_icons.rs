@@ -119,7 +119,14 @@ pub(super) fn unit(src: &Source, p: usize, u: usize, slot: &PublishedUnitSlot, g
     let id = ProvinceId::new(m.u32(p + 0x20)?).ok_or("invalid unit province")?;
     let unit = Unit::from_addr(u).ok_or("missing unit")?;
     if matches!(slot.slot, 9 | 10) {
-        return unit.battle(m)?.map(|b| combat(src, b, id, army)).transpose();
+        return unit
+            .battle(m)?
+            .map(|b| {
+                let mut icon = combat(src, b, id, army)?;
+                icon.key.index = slot.slot as usize;
+                Ok(icon)
+            })
+            .transpose();
     }
     let mut icon = MapIcon::new(if army { 0 } else { 1 }, id, MapPoint(slot.pos));
     icon.key.index = slot.slot as usize;
@@ -204,23 +211,24 @@ fn construction(src: &Source, p: Province, id: ProvinceId, value: &PublishedProv
             return Ok(());
         }
     }
+    let bars = domain::provinces::map_progress_bars(m, p, owner != src.viewer).map_err(|e| format!("{e:?}"))?;
+    for bar in bars {
+        use domain::provinces::MapProgressKind;
+        let Some(city) = value.city_entities.iter().filter(|c| c.list == city::CityEntityList::Construction).nth(bar.slot) else { continue };
+        let mut icon = MapIcon::new(4, id, MapPoint(city.pos));
+        icon.key.index = bar.slot;
+        for (name, kind) in [
+            (c"army_progress_bar", MapProgressKind::Army),
+            (c"naval_progress_bar", MapProgressKind::Navy),
+            (c"construction_progress_bar", MapProgressKind::Construction),
+        ] {
+            icon.bar(name, (kind == bar.kind).then_some(i32::from(bar.percent)));
+        }
+        out.push(icon);
+    }
     let items = domain::provinces::map_constructions(m, p, src.viewer).map_err(|e| format!("{e:?}"))?;
     for (i, item) in items.iter().enumerate() {
         use Tab::*;
-        if item.index < 4 {
-            if let Some(city) = value.city_entities.iter().filter(|c| c.list == city::CityEntityList::Construction).nth(item.index) {
-                let mut icon = MapIcon::new(4, id, MapPoint(city.pos));
-                icon.key.index = item.index;
-                for (name, show) in [
-                    (c"army_progress_bar", item.tab == Land),
-                    (c"naval_progress_bar", item.tab == Navy),
-                    (c"construction_progress_bar", !matches!(item.tab, Land | Navy)),
-                ] {
-                    icon.bar(name, show.then_some(i32::from(item.percent)));
-                }
-                out.push(icon);
-            }
-        }
         if items[..i].iter().any(|v| v.tab == item.tab) {
             continue;
         }
@@ -451,11 +459,12 @@ pub(super) fn capture(src: &Source, scene: &mut PublishedScene) -> Result<()> {
         let id = ProvinceId::new(i as u32).unwrap();
         let p = src.provinces + i * Province::SIZE;
         let shape = m.ptr(p + 0x28)?;
-        let [x, z] = icons.geometry[i].center.map(f32::from);
+        let [x, z] =
+            if shape != 0 { [m.u16(shape + 0x7c)? as i16, m.u16(shape + 0x7e)? as i16].map(f32::from) } else { icons.geometry[i].center.map(f32::from) };
         let y = if x == 0. && z == 0. {
             19.
         } else {
-            let cell = meshes::picking::HEIGHT.call(m, [src.data + meshes::picking::HEIGHTS, x as i16 as usize, z as i16 as usize])?;
+            let cell = meshes::picking::HEIGHT.call(m, [src.data + meshes::picking::HEIGHTS, (x + 0.5) as i16 as usize, 0])?;
             (f32::from(m.u8(cell)?) * 0.2).max(19.)
         };
         let center = MapPoint([x, y + 2., z]);

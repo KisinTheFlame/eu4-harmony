@@ -47,6 +47,7 @@ pub(super) enum Action {
     /// The save's PhysFS path, and its player's country.
     Load(String, Tag),
     Start([u8; 3]),
+    Bookmark([u8; 3], eu4_harmony_remote::Date),
     /// From a session: the save's name, without `.eu4`.
     LoadInGame(String),
 }
@@ -55,6 +56,7 @@ impl Action {
     fn describe(&self) -> String {
         match self {
             Action::Load(path, _) => format!("loading {path}"),
+            Action::Bookmark(letters, date) => format!("a new game on {date} as {}", String::from_utf8_lossy(letters)),
             Action::Start(letters) => format!("a new game as {}", String::from_utf8_lossy(letters)),
             Action::LoadInGame(name) => format!("loading {name} in the session's place"),
         }
@@ -213,6 +215,10 @@ pub(super) trait Game {
     /// Carries a load or start out in the main menu, as the game's own clicks
     /// do, or says why it did not go through.
     fn carry_out(&mut self, action: &Action) -> Result<(), String>;
+    /// Wait for the setup commands to apply history before selecting a country.
+    fn start_bookmark(&mut self, _letters: [u8; 3], _date: eu4_harmony_remote::Date) -> Result<bool, String> {
+        Err("history date selection unavailable".into())
+    }
     /// The main menu as the player could use it, after a load or start that
     /// did not go through.
     fn back_to_first_page(&mut self);
@@ -751,6 +757,18 @@ fn run(game: &mut impl Game, action: &Action) -> Stage {
 /// frame: the main menu still shows, so the game has not switched to the
 /// game yet.
 fn follow(game: &mut impl Game, action: &Action, seen: Steps, since: Instant, loads: usize) -> Stage {
+    if let Action::Bookmark(letters, date) = action {
+        if !seen.starting() {
+            match game.start_bookmark(*letters, *date) {
+                Ok(false) if game.now().saturating_duration_since(since) < QUIET => return Stage::Taken { seen, since, loads },
+                Ok(true) => {}
+                result => {
+                    game.back_to_first_page();
+                    return Stage::Failed(result.err().unwrap_or_else(|| format!("history did not reach {date}")));
+                }
+            }
+        }
+    }
     let why = match game.steps() {
         // Not the main menu the framework knows: nothing is touched.
         Err(why) => why,
@@ -1005,6 +1023,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bookmark_waits_for_history_before_starting_and_times_out_on_a_different_date() {
+        let course = Course::new();
+        let action = Action::Bookmark(*b"FRA", eu4_harmony_remote::Date::from_ymd(1789, 7, 14).unwrap());
+        let mut game = Recorded::new(&course);
+        let setup = Steps { started: false, ..STARTED };
+        game.after = setup;
+        let since = game.now();
+        assert!(matches!(run(&mut game,&action),Stage::Taken{seen,..} if !seen.starting()));
+        assert!(matches!(follow(&mut game,&action,setup,since,0),Stage::Taken{seen,..} if !seen.starting()));
+        game.after = STARTED;
+        assert!(matches!(follow(&mut game,&action,setup,since,0),Stage::Taken{seen,..} if seen.starting()));
+        game.after = setup;
+        game.clock = QUIET;
+        assert!(matches!(follow(&mut game, &action, setup, since, 0), Stage::Failed(_)));
+        assert_eq!(game.did.last(), Some(&Did::BackToFirstPage));
+    }
+
     impl Game for Recorded<'_> {
         fn steps(&mut self) -> Result<Steps, String> {
             self.steps.ok_or_else(|| "unexpected main menu object".into())
@@ -1025,6 +1061,10 @@ mod tests {
                     Ok(())
                 }
             }
+        }
+        fn start_bookmark(&mut self, _letters: [u8; 3], _date: eu4_harmony_remote::Date) -> Result<bool, String> {
+            self.steps = Some(self.after);
+            Ok(self.after.started)
         }
         fn back_to_first_page(&mut self) {
             self.did.push(Did::BackToFirstPage);

@@ -56,6 +56,7 @@ pub(super) fn points() -> Vec<Point> {
     for &class in &SHORTCUT_CLASSES[1..] {
         points.push(Point::method(class, ELEMENT_SHORTCUT_SLOT, 0x15aeea0, "button subclass shortcut getter"));
     }
+    points.push(Point::method(classes::TOGGLE, ELEMENT_SHORTCUT_SLOT, 0x152d940, "toggle shortcut getter"));
     points
 }
 
@@ -126,19 +127,26 @@ pub fn mounts_button_shortcut_method(m: &Memory, hit: DisplayedObjectId) -> Resu
 }
 
 /// Reads the raw shortcut key text of `hit` on the GUI thread without touching
-/// `CWorld` (`0x15aeea0`: dynamic key + modifiers at `button + 0x104` via
-/// `0x1560190`, falling back to `[button + 0xb0] + 0x220`).
+/// `CWorld` (`0x15aeea0` for buttons at `+0x104` and `0x152d940` for toggles
+/// at `+0x1ac` via `0x1560190`, falling back to `[element + 0xb0] + 0x220`).
 pub fn read_element_shortcut_key(m: &Memory, hit: DisplayedObjectId) -> Result<Vec<u8>> {
     if hit.is_null() {
         return Ok(Vec::new());
     }
     let addr = hit.addr();
-    if mounts_button_shortcut_method(m, hit)? {
-        let dynamic_key = m.i32(addr + GuiButton::KEY)?;
-        let dynamic_mod = m.i32(addr + GuiButton::KEY + GuiButton::MODIFIER)?;
+    let key_offset = if mounts_button_shortcut_method(m, hit)? {
+        Some(GuiButton::KEY)
+    } else if m.ptr(addr)? == m.at(classes::TOGGLE) {
+        Some(eu4_harmony_core_native::objects::gui::checkbox::KEY)
+    } else {
+        None
+    };
+    if let Some(key_offset) = key_offset {
+        let dynamic_key = m.i32(addr + key_offset)?;
+        let dynamic_mod = m.i32(addr + key_offset + GuiButton::MODIFIER)?;
         if dynamic_key != 0 && dynamic_mod != -1 {
             if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
-                let (_, formatted) = game_string::written(m, |out| FORMAT_KEY_MODIFIERS.call(m, [out, addr + GuiButton::KEY]))?;
+                let (_, formatted) = game_string::written(m, |out| FORMAT_KEY_MODIFIERS.call(m, [out, addr + key_offset]))?;
                 if !formatted.is_empty() && formatted.len() <= SHORTCUT_TEXT_LIMIT {
                     return Ok(formatted);
                 }
@@ -338,7 +346,11 @@ fn player_hover(m: &Memory, out: usize, hit: DisplayedObjectId) -> Result<bool> 
 
 fn write_answer(m: &Memory, out: usize, answer: Option<HoverRouteOutcome>, window: bool) -> Result<bool> {
     let content = match answer {
-        Some(HoverRouteOutcome::Resolved(content)) => content,
+        Some(HoverRouteOutcome::Resolved(content)) => {
+            let main = GameText::from_bytes(published::trim_tooltip_whitespace(content.main.as_bytes())).unwrap_or_default();
+            let delayed = GameText::from_bytes(published::trim_tooltip_whitespace(content.delayed.as_bytes())).unwrap_or_default();
+            HoverContent::with_flags(main, delayed, content.flags)
+        }
         Some(HoverRouteOutcome::TerminatedClaimedEmpty) if window => HoverContent::empty(),
         _ => return Ok(false),
     };
@@ -405,7 +417,11 @@ fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>
     let content = match answer {
         // Retain the script verdict and the definition demand across display turns.
         Some(HoverRouteOutcome::Unhandled) => return super::demands::control(m, hit),
-        Some(HoverRouteOutcome::Resolved(content)) => content,
+        Some(HoverRouteOutcome::Resolved(content)) => {
+            let main = GameText::from_bytes(published::trim_tooltip_whitespace(content.main.as_bytes())).unwrap_or_default();
+            let delayed = GameText::from_bytes(published::trim_tooltip_whitespace(content.delayed.as_bytes())).unwrap_or_default();
+            HoverContent::with_flags(main, delayed, content.flags)
+        }
         Some(HoverRouteOutcome::TerminatedClaimedEmpty) => HoverContent::empty(),
         None => {
             super::demands::clear();

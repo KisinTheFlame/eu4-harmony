@@ -9,6 +9,7 @@ const TRIBAL_ADMIN: usize = 0x1c;
 const TRIBAL_DIPLOMACY: usize = 0x20;
 const TRIBAL_MILITARY: usize = 0x24;
 const TRIBAL_VALUE: GameFunction<4> = GameFunction::at(0x244d80);
+const NATIVE_VIEWER: usize = 0xa8;
 const GREAT_POWER_LIMIT: usize = 0x233f8d4;
 const HEGEMON_DB: usize = 0x242bca0;
 const HEGEMON_DEFINITIONS: usize = 0x10;
@@ -29,6 +30,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf4b54d, "4c 8d 4f 20", "Tribal diplomatic development").uses(&[TRIBAL_DIPLOMACY]),
         Point::keep(0xf4b592, "4c 8d 4f 24", "Tribal military development").uses(&[TRIBAL_MILITARY]),
         Point::keep(TRIBAL_VALUE, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20", "Localize a fixed-point VAL"),
+        Point::method(0x1d42278, 0x38, NATIVE_HELP.rva(), "Tribal and federation tooltip writer"),
+        Point::keep(0xf4bc47, "48 8b 89 a0 00 00 00 e8 2d f3 54 00", "Skip the scripted tree for a private tribal selector"),
+        Point::keep(0xf4c076, "ff 90 a0 00 00 00", "Read tribal tooltip selector name").uses(&[GuiElement::NAME]),
+        Point::keep(0xf4c0d8, "48 8b 8b a8 00 00 00", "Viewer of the native window").uses(&[NATIVE_VIEWER]),
         Point::keep(0x115259e, "8b 05 30 d3 1e 01", "Great power limit in the rank tooltip").uses(&[GREAT_POWER_LIMIT]),
         Point::keep(0x7e2d4a, "48 8b 05 4f 8f c4 01", "Hegemon database").uses(&[HEGEMON_DB]),
         Point::keep(0x11530dc, "48 8b 70 10 4c 8b 60 18", "Hegemon definitions in display order").uses(&[HEGEMON_DEFINITIONS]),
@@ -51,8 +56,14 @@ pub(super) fn natives(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
     p.unified = m.u8(c.addr() + UNIFIED)? != 0;
     let state = m.ptr(c.addr() + NATIVE_STATE)?;
     if state != 0 {
+        // All four development hits reach the same branch. These three
+        // selectors read just the viewer tag after the scripted lookup.
+        let mut owner = [0usize; NATIVE_VIEWER / 8 + 1];
+        owner[NATIVE_VIEWER / 8] = p.actor.0 as usize;
+        let help = |name: &CStr| crate::domain::dialogs::formatting::native(m, NATIVE_HELP, owner.as_ptr() as usize, name);
         let value = |key: &CStr, offset| text(game_string::written(m, |out| TRIBAL_VALUE.call(m, [out, key.as_ptr() as usize, 0, state + offset]))?.1);
         let mut development = Row::new(Group::TribalDevelopment, 0, value(c"TRIBE_ADM_DEV", TRIBAL_ADMIN)?);
+        development.tips.push((Field::Development, help(c"adm_dev")?));
         development.value = value(c"TRIBE_DIP_DEV", TRIBAL_DIPLOMACY)?;
         development.detail = value(c"TRIBE_MIL_DEV", TRIBAL_MILITARY)?;
         p.rows.push(development);
@@ -63,6 +74,8 @@ pub(super) fn natives(m: &Memory, c: Country, p: &mut Page) -> GResult<()> {
                 return Ok(());
             }
             p.title = text(game_string::written(m, |out| FEDERATION_NAME.call(m, [fed, out]))?.1)?;
+            p.tips.push((Field::Ruler, help(c"federation_leader")?));
+            p.tips.push((Field::Cohesion, help(c"cohesion_progress")?));
             p.unified = false;
             let cohesion = m.i32(fed + COHESION)?;
             p.value = fixed(cohesion)?;
@@ -222,7 +235,7 @@ pub(super) fn ranking(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> {
         row.country = Some(tag);
         row.rank = if i < ranked { text(ordinal(m, i + 1)?)? } else { text("-")? };
         row.tips.push((Field::Rank, rank_help.clone().into()));
-        row.value = number(m.i32(c.addr() + RATING)? / 1000)?;
+        row.value = number(c.rating(m)? / 1000)?;
         let mut dev = 0i32;
         let development = game_string::written(m, |out| DEVELOPMENT.call(m, [&raw mut dev as usize, tag.0 as usize, out, 1]))?.1;
         row.tips.push((Field::Development, text(development)?.into()));
@@ -279,6 +292,20 @@ mod tests {
             unsafe { game_string::set_inline(out as *mut u8, b"effect\n\n") };
             out
         }
+        extern "C" fn native_help(owner: usize, out: usize, selector: usize) -> usize {
+            let m = Memory { base: 0 };
+            let name = m.vslot(selector, GuiElement::NAME).and_then(|method| m.call(method, &[selector])).and_then(|s| game_string::read(&m, s));
+            if crate::domain::dialogs::formatting::formatting(owner, selector)
+                && m.u64(owner + NATIVE_VIEWER) == Ok(0x0100_0001_0057_4150)
+                && name.as_deref() == Ok(b"adm_dev".as_slice())
+            {
+                unsafe {
+                    game_string::set_inline(out as *mut u8, b"migratory");
+                    game_string::set_inline((out + game_string::OBJECT) as *mut u8, b"change");
+                }
+            }
+            out
+        }
         extern "C" fn tribal(out: usize, key: *const std::ffi::c_char, _: usize, value: &i32) -> usize {
             // Each key and its corresponding field are passed together.
             let label = match (unsafe { CStr::from_ptr(key) }.to_bytes(), *value) {
@@ -300,6 +327,7 @@ mod tests {
             .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
             .function(game_string::DESTROY_AT.rva(), destroy as *const ())
             .function(TRIBAL_VALUE.rva(), tribal as *const ())
+            .function(NATIVE_HELP.rva(), native_help as *const ())
             .function(ADVANCEMENT_EFFECTS.rva(), effects as *const ());
         let state = Object::new(FEDERATION + 8).i32(TRIBAL_ADMIN, 1000).i32(TRIBAL_DIPLOMACY, 2000).i32(TRIBAL_MILITARY, 3000);
         let nation = Object::new(UNIFIED + 1).points_to(NATIVE_STATE, state);
@@ -307,6 +335,8 @@ mod tests {
         natives(image.memory(), Country::from_addr(nation.at()).unwrap(), &mut page).unwrap();
         let [development, row] = page.rows.as_slice() else { panic!("missing development or advancement") };
         assert_eq!(development.name.as_bytes(), b"1.00 \xa3adm\xa3");
+        assert_eq!(development.tips, [(Field::Development, Tip::new(text("migratory").unwrap(), text("change").unwrap()))]);
+        assert!(page.tips.is_empty());
         assert_eq!(development.value.as_bytes(), b"2.00 \xa3dip\xa3");
         assert_eq!(development.detail.as_bytes(), b"3.00 \xa3mil\xa3");
         assert_eq!(row.sprite.as_bytes(), b"GFX_example");

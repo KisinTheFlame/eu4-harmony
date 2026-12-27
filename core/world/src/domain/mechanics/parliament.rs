@@ -1,3 +1,4 @@
+use super::GameText;
 use crate::{
     commands::{write, Block},
     GResult, Tag,
@@ -6,6 +7,19 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub picker_title: GameText,
+    pub enacted_title: GameText,
+    pub enacted_effect: GameText,
+}
+
+impl View {
+    pub(super) fn bytes(&self) -> usize {
+        self.picker_title.byte_len() + self.enacted_title.byte_len() + self.enacted_effect.byte_len()
+    }
+}
 
 /// The country's parliament, null without one: the issues on offer, a game
 /// array of i32 indices into the issues' database; the debate going on,
@@ -25,6 +39,9 @@ pub const ISSUE_ALLOW: usize = 0x48;
 /// the seats backing its issue.
 pub const SEATS: usize = 0x38;
 pub const DEBATE_BACKING: usize = 0x1c;
+pub const DEBATE_ISSUE: usize = 0x10;
+pub const DEBATE_START: usize = 0x18;
+const RESET_CLASS: usize = 0x1c566d0;
 /// A province's seat, null without one; a seat's province, the bribe it
 /// asks for its backing (null for none), and whether it backs the issue.
 pub const PROVINCE_SEAT: usize = 0x518;
@@ -46,6 +63,11 @@ pub(super) fn points() -> Vec<Point> {
         // issue enacted and its key.
         Point::keep(0x960984usize, "83 7e 34 00 7e 11 4c 8d 46 20", "parliament issues on offer").uses(&[OFFER]),
         Point::keep(0x96099busize, "48 8b 5e 50", "parliament debate").uses(&[DEBATE]),
+        Point::keep(0x12c1d2e, "48 8b 48 10", "Issue of the active debate").uses(&[DEBATE_ISSUE]),
+        Point::keep(0x962ef1, "41 8b 40 18 89 02", "Start date of the active debate").uses(&[DEBATE_START]),
+        Point::keep(0x12c4b8d, "c7 40 44 01 3e 00 00", "Reset debate command token"),
+        Point::keep(0x12c4b9c, "48 8d 05 2d 1b 99 00 48 89 03 48 89 4b 50", "Reset debate class and actor").uses(&[RESET_CLASS]),
+        Point::method(RESET_CLASS, 0x10, 0x2a4d40, "Write the country resetting its debate"),
         Point::keep(0x9609bdusize, "48 8b 5e 58", "parliament issue enacted").uses(&[ENACTED]),
         Point::keep(0x9609d3usize, "48 83 7b 28 10 48 8d 53 10", "parliament issue key").uses(&[ISSUE_KEY]),
         // The issues' getter, and a walk of them.
@@ -98,7 +120,7 @@ pub fn debating(m: &Memory, parliament: usize) -> GResult<Option<String>> {
     if debate == 0 {
         return Ok(None);
     }
-    let issue = m.ptr(debate + ISSUE_KEY)?;
+    let issue = m.ptr(debate + DEBATE_ISSUE)?;
     Ok(if issues(m)?.contains(&issue) { Some(game_string::key(m, issue + ISSUE_KEY)?) } else { None })
 }
 
@@ -121,4 +143,8 @@ pub fn written_debate(country: Tag, issue: &str) -> String {
 
 pub fn written_bribe(country: Tag, province: u32) -> String {
     write("bribe", Block::new().tag("country", country.letters()).word("province", province))
+}
+
+pub(super) fn written_reset(country: Tag) -> String {
+    write("reset_debate_command", Block::new().tag("country", country.letters()))
 }

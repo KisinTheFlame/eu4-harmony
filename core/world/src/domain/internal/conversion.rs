@@ -24,7 +24,7 @@ fn provinces(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Box<[Conversion]>
     let map = crate::province_array(m, ctx.world)?;
     let mut rows = vec![];
     let mut owners = vec![ctx.player];
-    if subjects && forts::drilling(m)? {
+    if subjects {
         for tag in ctx.country.subjects().read(m, 4096)? {
             if subject_kind(m, crate::country(m, ctx, tag)?)?.map(|kind| kind.allow_conversion(m)).transpose()?.unwrap_or(false) {
                 owners.push(tag)
@@ -72,7 +72,10 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Religion
     };
     let values = [tolerance(0)?, tolerance(1)?, tolerance(2)?];
     let header = faith_stats::capture(m, ctx, r, modifiers, values)?;
+    let subjects = subjects && header.subject_conversion;
     Ok(Religion {
+        controller_capital: faith::capital(m, ctx, header.controller)?,
+        shinto: shinto::capture(m, ctx, r)?,
         gauge: scales::capture(m, ctx.country, r)?,
         church: aspects::capture(m, ctx, r)?,
         options: rites::capture(m, ctx, r)?,

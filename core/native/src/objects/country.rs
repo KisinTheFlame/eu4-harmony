@@ -565,6 +565,8 @@ native_object! {
         origin: usize @ 0xf8,
         sub path: ValList<i32> @ 0x100,
         attrition: i32 @ 0x138,
+        /// Active rebel faction pointer on rebel armies (`CRebelFaction*`).
+        rebel_faction: Option<RebelFaction> @ 0x188,
         /// Current task pointer (`globals::IDLE_TASK` or null when idle).
         task: usize @ 0x1f8,
         /// Nonzero once movement into the next province is locked.
@@ -1095,6 +1097,8 @@ native_object! {
         ruling_faction: usize @ 0x21e8,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
+        /// Institution-adjusted great power rating in thousandths.
+        rating: i32 @ 0x2298,
         /// Cached signed opinions indexed by country tag.
         opinion_cache: usize @ 0x2380,
         opinion_cache_end: usize @ 0x2388,

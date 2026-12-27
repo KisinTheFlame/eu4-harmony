@@ -29,8 +29,6 @@ const WHY_NOT: GameFunction<4> = GameFunction::at(0x34e890);
 const CONSTRUCTION: GameFunction<1> = GameFunction::at(0xa1ba30);
 /// The province's construction of a kind, or null: `(province, kind)`.
 const CONSTRUCTION_OF: GameFunction<2> = GameFunction::at(0xa1ba90);
-/// The kind of a colonist promoting settlement growth.
-const GROWTH: usize = 0x38a2;
 use eu4_harmony_core_world::economy::COLONIAL_UPKEEP as UPKEEP;
 /// The country's factor of the colonial upkeep, thousandths.
 const UPKEEP_FACTOR: usize = 0xe14;
@@ -58,7 +56,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CONSTRUCTION, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 d8 04 00 00 48 85 db 74 23 66 66 0f 1f 84 00 00 00 00 00 48 8b 3b 48 8b 5b 10 48 8b cf 48 8b 07 ff 50 70 3c 0a", "colonist construction"),
         Point::keep(CONSTRUCTION_OF, "48 8b 89 d8 04 00 00 48 85 c9 74 15", "construction of a kind"),
         // The province view's settlement growth button asks for this kind.
-        Point::keep(0x137a031usize, "ba a2 38 00 00", "settlement growth construction").uses(&[GROWTH]),
+        Point::keep(0x137a031usize, "ba a2 38 00 00", "settlement growth construction").uses(&[Construction::SETTLEMENT_GROWTH]),
         // The cancel colonist command's check: the location, then the
         // construction's country.
         Point::keep(0x446850usize, "48 63 41 58 85 c0 0f 88 83 00 00 00 80 79 5c 00 75 74 4c 8b 41 50", "cancel colonist check"),
@@ -123,7 +121,7 @@ fn read(m: &Memory, ctx: &Ctx, p: NativeProvince, id: u32) -> GResult<ColonistOp
         Choice::cannot(envoys::lines(&text), cost.clone())
     };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
-    let growth = Construction::from_addr(CONSTRUCTION_OF.call(m, [p.addr(), GROWTH])?);
+    let growth = Construction::from_addr(CONSTRUCTION_OF.call(m, [p.addr(), Construction::SETTLEMENT_GROWTH])?);
     let growing = growth.map(|c| c.country(m)).transpose()? == Some(ctx.player);
     let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country.addr(), p.addr(), out]))?;
     let start_growth = if may as u8 != 0 { Choice::can(cost.clone()) } else { Choice::cannot(envoys::lines(&text), cost.clone()) };
@@ -316,7 +314,7 @@ mod tests {
 
     extern "C" fn construction_of(province: usize, kind: usize) -> usize {
         let (at, construction) = game().growing;
-        if province == at && kind == GROWTH {
+        if province == at && kind == Construction::SETTLEMENT_GROWTH {
             construction
         } else {
             0

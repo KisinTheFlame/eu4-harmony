@@ -16,9 +16,10 @@ pub(in crate::domain) use actions::UNLAWFUL;
 use eu4_harmony_core_native::{
     containers, game_string,
     memory::Memory,
-    objects::campaign::functions,
+    objects::{campaign::functions, gui::diplomacy_page},
     points::{GameFunction, Point},
 };
+pub(in crate::domain) use header::{PERCENTAGE, SHORT_NAME};
 use std::{collections::HashSet, ffi::CString};
 
 const TECH_TYPE: GameFunction<2> = GameFunction::at(0xa491f0);
@@ -39,7 +40,7 @@ const REPUTATION: usize = 0x85;
 const SLOTS: usize = 0x9f;
 const OPINION_CHECK_PLAYER: usize = 0x7480;
 const OPINION_PLAYER_ACTIVE: usize = 0x7484;
-static OPINION_LINES: CheckedCall<4> = CheckedCall::direct(0x38389f, "e8 0c 01 00 00", "Count and describe opinion before any correction");
+pub(super) static OPINION_LINES: CheckedCall<4> = CheckedCall::direct(0x38389f, "e8 0c 01 00 00", "Count and describe opinion before any correction");
 static NEIGHBOR: CheckedCall<2> = CheckedCall::direct(0xefc5d4, "e8 07 cd 22 ff", "opinion neighbor filter");
 const CATEGORY: usize = 0xa0;
 const PLAYERS: usize = 0xa50;
@@ -65,6 +66,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xefb557, "48 8b 9b 78 13 00 00", "viewer interests filtered by ownership").uses(&[INTEREST_LIST]),
         Point::keep(TECH_TYPE, "40 53 48 83 ec 20 48 8b d9 85 d2 74 63 83 ea 01", "Localized technology category"),
         OPINION_LINES.point(),
+        Point::method(diplomacy_page::CLASS, 0x60, diplomacy_page::HOVER, "Diplomacy tooltip"),
         Point::keep(0x383881, "80 b8 80 74 00 00 00 74 0d 80 b8 84 74 00 00 00 0f 84 da 00 00 00", "When opinion uses just the stored score")
             .uses(&[OPINION_CHECK_PLAYER, OPINION_PLAYER_ACTIVE]),
         NEIGHBOR.point(),
@@ -184,7 +186,7 @@ pub(super) fn name(m: &Memory, c: Country) -> GResult<GameText> {
     let at = functions::COUNTRY_NAME.call(m, [c.addr() + Country::TAG, 0, 0, 0])?;
     text(game_string::read(m, at)?)
 }
-fn describe_opinions(m: &Memory, ctx: &Ctx) -> GResult<bool> {
+pub(super) fn describe_opinions(m: &Memory, ctx: &Ctx) -> GResult<bool> {
     Ok(m.u8(ctx.world.addr() + OPINION_CHECK_PLAYER)? == 0 || m.u8(ctx.world.addr() + OPINION_PLAYER_ACTIVE)? != 0)
 }
 

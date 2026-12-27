@@ -14,7 +14,7 @@ const INSTITUTION_SPRITE: usize = 0x2b0;
 const IMAGE: GameFunction<5> = GameFunction::at(0x1558840);
 const IMAGE_DIMENSIONS: usize = 0x488;
 const IMAGE_BYTES: usize = 0x220;
-const SET_IMAGE: usize = 0x2a8;
+const SET_ICON_IMAGE: usize = 0x2a8;
 const RESET: usize = 0x168;
 const TINT: usize = 0x260;
 
@@ -25,8 +25,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(IMAGE, "48 89 5c 24 10 48 89 6c 24 18 48 89 4c 24 08", "Create a modifier image"),
         Point::keep(0xf9e977usize, "b9 20 02 00 00", "Modifier image allocation").uses(&[IMAGE_BYTES]),
         Point::keep(0xf9e9d6usize, "4c 8b 83 88 04 00 00 66 44 89 84 24 a0 00 00 00 49 c1 e8 20", "Idea viewport dimensions").uses(&[IMAGE_DIMENSIONS]),
-        Point::keep(0xf9ea3ausize, "4c 8b 81 a8 02 00 00 48 8b d3 48 8b c8 41 ff d0", "Assign a modifier image").uses(&[SET_IMAGE]),
-        Point::method(classes::ICON, SET_IMAGE, 0x1586330, "Replace an icon's image and retire its previous node"),
+        Point::keep(0xf9ea3ausize, "4c 8b 81 a8 02 00 00 48 8b d3 48 8b c8 41 ff d0", "Assign a modifier image").uses(&[SET_ICON_IMAGE]),
+        Point::method(classes::ICON, SET_ICON_IMAGE, 0x1586330, "Replace an icon's image and retire its previous node"),
         Point::keep(0xf9ea61usize, "4c 8b 81 68 01 00 00 33 d2", "Reset the modifier image").uses(&[RESET]),
         Point::keep(0xf9eaebusize, "41 ff 90 60 02 00 00", "Tint a locked idea").uses(&[TINT]),
     ]
@@ -68,7 +68,7 @@ fn image(w: &WidgetPass, object: usize, path: &[u8], aspect: bool) -> Result<()>
                 return Err(error);
             }
         };
-        w.set(object, SET_IMAGE, &[object, image])?;
+        w.set(object, SET_ICON_IMAGE, &[object, image])?;
         if !aspect {
             w.set(object, RESET, &[object, 0])?;
         }

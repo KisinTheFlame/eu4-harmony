@@ -92,7 +92,10 @@ Both scopes originate after the event's immediate effects. On the
 `0x6f4f40` and `0xe5bb30` paths, `0x756f00` saves a copy through the
 pointer at pending record `+0x18` and `0x10b9a50` embeds a copy of the
 same source at window `+0x50`. On reopening a save, `0x756cd0` starts
-from the pending scope. The copy constructor `0xcf6a0` installs the
+from the pending scope. Its only caller is the map manager interface
+build at `0x81d8b7`. A new game runs `on_startup` at `0x81d89c` instead.
+Changing the country in view does not reopen pending events.
+The copy constructor `0xcf6a0` installs the
 `0x1c38158` vtable at `0xcf6c6`. A window whose scope has a different
 vtable or an unreadable seed keeps native handling.
 

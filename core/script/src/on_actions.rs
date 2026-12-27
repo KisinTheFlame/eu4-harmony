@@ -7,13 +7,13 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{FIND_NAMED_ENTRY as FIND_ACTION, PERFORM_ACTION, PERFORM_ACTION_BYTES},
+        campaign::globals::ON_ACTION_MANAGER,
         DiplomaticAction,
     },
     points::Point,
 };
 use eu4_harmony_core_world::{conditions, GResult};
 
-const ON_ACTION_MANAGER: usize = 0x242bd68;
 const DECLARATION_SLOT: usize = 0x6f0;
 
 // The diplomatic effect and on_war_declared can both call add_to_war.

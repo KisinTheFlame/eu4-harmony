@@ -54,7 +54,7 @@ fn test_main() -> bool {
 }
 
 pub fn uses_ordered_inputs() -> bool {
-    ordered_mode() && drawing::WORLD_EXECUTOR.active_context().is_some()
+    ordered_mode() && (drawing::WORLD_EXECUTOR.active_context().is_some() || drawing::live_single_player_idler().is_some())
 }
 
 pub(in crate::drawing) fn ordered_mode() -> bool {
@@ -83,7 +83,14 @@ fn events_held_for_test() -> bool {
 }
 
 pub(super) fn idler() -> usize {
-    LAST_KNOWN_IDLER.get()
+    let cached = LAST_KNOWN_IDLER.get();
+    if cached != 0 {
+        cached
+    } else if on_gui_thread() {
+        drawing::live_single_player_idler().unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 pub(in crate::drawing) fn display_sequence() -> Option<PublicationSeq> {

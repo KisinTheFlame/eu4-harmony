@@ -167,17 +167,21 @@ fn hire(m: &Memory, ctx: &Ctx, kind: usize, title: &CStr, description: &str) -> 
     main.extend_from_slice(localized(m, description)?.as_bytes());
     main.push(b'\n');
     main.extend(game_string::written(m, |out| forces::MAINTENANCE.call(m, [c.addr(), out, kind]))?.1);
-    // The first parameter points to the dispatcher's captured pointer to
-    // the country tag. The callee owns its scope and effect vector.
-    let tag = from_ref(&ctx.player.0);
-    let main = game_string::with_string(m, &main, |out| {
-        RECRUIT_EFFECTS.call(m, [from_ref(&tag) as usize, kind, out])?;
-        game_string::read(m, out)
-    })?;
+    let main = effects(m, ctx, kind, &main)?;
     let tradition = if naval { c.navy_tradition(m)? } else { c.army_tradition(m)? };
     let factor = m.i32(m.at(if kind < 2 { REGULAR_SCALE } else { EXPLORATION_SCALE }))?;
     let skill = (i64::from(tradition) * i64::from(factor) / 1000) as i32;
     Choice::new(trim(m, &main)?, trim(m, &pips(m, ctx, kind, skill)?)?, may.then(|| leaders::create_text(ctx.player.letters(), leaders::KINDS[kind])))
+}
+
+// The first parameter points to the dispatcher's captured pointer to
+// the country tag. The callee owns its scope and effect vector.
+pub(in crate::domain::internal) fn effects(m: &Memory, ctx: &Ctx, kind: usize, prefix: &[u8]) -> GResult<Vec<u8>> {
+    let tag = from_ref(&ctx.player.0);
+    Ok(game_string::with_string(m, prefix, |out| {
+        RECRUIT_EFFECTS.call(m, [from_ref(&tag) as usize, kind, out])?;
+        game_string::read(m, out)
+    })?)
 }
 
 pub(in crate::domain) fn recruit(m: &Memory, ctx: &Ctx) -> GResult<[Choice; 4]> {

@@ -43,7 +43,7 @@ const AGE_ICON: usize = 0x6b8;
 const INITIALIZED: usize = 0x640;
 const STABILITY: usize = 0x618;
 const FREE: [usize; 4] = [0x61c, 0x620, 0x624, 0x62c];
-const SPRITE: usize = 0x2b0;
+use super::widgets::SPRITE;
 const GOLDEN: usize = 0x2458ff8;
 const NOTIFICATION_SIZE: usize = 0x20;
 const NOTIFICATION: GameFunction<2> = GameFunction::at(0x116ba00);
@@ -196,7 +196,7 @@ fn legitimacy(kind: LegitimacyKind, milli: i32) -> Vec<u8> {
         _ => b'W',
     };
     let mut bytes = colored(color, milli / 1000, false);
-    if kind == LegitimacyKind::Meritocracy {
+    if matches!(kind, LegitimacyKind::Meritocracy | LegitimacyKind::HordeUnity) {
         bytes.extend_from_slice(b"\xa7!");
     }
     bytes
@@ -379,13 +379,23 @@ impl Pass<'_> {
     fn bind_buttons(&self) -> Result<BTreeMap<DisplayedObjectId, PublishedLocalAction>> {
         use eu4_harmony_core_world::domain::mechanics::Window;
         type Open = fn(&Memory, usize) -> Result<()>;
-        let buttons: [(&CStr, Open); 4] = [
+        let buttons: [(&CStr, Open); 5] = [
             (c"current_age_button", super::mechanics::open_ages_on_gui),
             (c"age_icon", super::mechanics::open_ages_on_gui),
             (c"great_power_button", |m, idler| super::mechanics::toggle(m, idler, Window::GreatPowers)),
             (c"open_build_interface_button", |m, idler| {
                 if !super::close_builder_on_gui(m, idler, false)? {
-                    super::builders::open_tab_on_gui(m, idler, 0)?;
+                    super::builders::reopen_on_gui(m, idler)?;
+                }
+                Ok(())
+            }),
+            (c"government_reforms_button", |m, idler| {
+                if super::governance::reforms_open(m, idler) {
+                    super::close_country_pages(m, idler)?;
+                } else if let Some(page) = super::CountryPageIndex::try_from_usize(3) {
+                    super::close_conflicting_panels(m, idler)?;
+                    super::open_country_page(m, idler, page)?;
+                    super::governance::open_reforms(m, idler)?;
                 }
                 Ok(())
             }),
@@ -402,6 +412,19 @@ impl Pass<'_> {
                 Ok(ApplyOutcome::Rebuild)
             })
             .ok_or("top bar action capacity")?;
+            actions.insert(button, action);
+        }
+        let top = self.top;
+        for (name, _) in ENVOYS {
+            let button = DisplayedObjectId::from_addr(self.widgets.find(self.main, GuiWindow::FIND_BUTTON, name)?);
+            if button.is_null() || actions.contains_key(&button) {
+                continue;
+            }
+            let action = local_actions::register(host, button, move |m, idler| {
+                cycle(m, idler.addr(), top, button.addr())?;
+                Ok(ApplyOutcome::Handled)
+            })
+            .ok_or("top bar envoy action capacity")?;
             actions.insert(button, action);
         }
         Ok(actions)
@@ -555,6 +578,7 @@ impl Pass<'_> {
         self.delta(STABILITY, b.stability, GuiWindow::FIND_ICON, c"icon_stability")?;
         self.text(v, main, c"text_prestige", &signed(b.prestige_milli / 1000, false))?;
         self.age_and_subject(v, b)?;
+        government_reforms(&self.widgets, self.idler, b.government_reforms)?;
         for (kind, icon, text) in LEGITIMACY {
             let show = b.legitimacy_kind == Some(kind);
             if v.legitimacy != Some(b.legitimacy_kind) {
@@ -624,6 +648,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         return Ok(());
     }
     let (Some(bar), true) = (&player.topbar, seen_as.valid()) else {
+        let _ = government_reforms(&WidgetPass::new(m, &|| !lease.is_revoked()), idler, eu4_harmony_core_world::domain::mechanics::ReformStatus::default());
         let _ = super::sync_country_view_lock(m, idler, country_locked, &|| !lease.is_revoked());
         DISPLAY.take();
         CURSORS.take();
@@ -711,6 +736,7 @@ mod tests {
         assert_eq!(ordinary(66000), b"\xa7Y66");
         assert_eq!(ordinary(66001), b"\xa7W66");
         assert_eq!(legitimacy(LegitimacyKind::Meritocracy, 99710), b"\xa7W99\xa7!");
+        assert_eq!(legitimacy(LegitimacyKind::HordeUnity, 99710), b"\xa7W99\xa7!");
         assert_eq!(power(0, 999), b"\xa7g0\xa7W");
         assert_eq!(power(998, 999), b"\xa7W998\xa7W");
         assert_eq!(power(999, 999), b"\xa7G999\xa7W");
@@ -847,7 +873,7 @@ mod tests {
             .u64(methods + GuiElement::FRAME, frame as *const () as u64)
             .u64(methods + GuiElement::SHOW, show as *const () as u64)
             .u64(methods + GuiElement::HIDE, hide as *const () as u64);
-        let main = Object::new(32).u64(0, m.at(methods) as u64);
+        let main = Object::new(TOP + 8).u64(0, m.at(methods) as u64);
         let speed = Object::new(32).u64(0, m.at(methods) as u64);
         let top = Object::new(0x700).i32(STABILITY, -1);
         let pass = Pass { m, idler: main.at(), top: top.at(), main: main.at(), widgets: WidgetPass::new(m, &|| true) };

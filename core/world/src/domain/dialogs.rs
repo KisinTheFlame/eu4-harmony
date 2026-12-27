@@ -7,6 +7,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 
+pub mod customize;
 pub mod declare;
 pub mod finder;
 pub mod formatting;
@@ -27,6 +28,7 @@ pub use offers::{Check, Decision, Offer, OfferId, Rule};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
+    Customize(customize::Query),
     Loans(Box<[LoanKey]>),
     GoTo(goto::Request),
     Action(outgoing::Action),
@@ -44,6 +46,7 @@ pub enum Query {
 impl Query {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::Customize(_) => 0,
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) => 0,
@@ -61,9 +64,10 @@ impl Query {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Snapshot {
+    Customize(Box<customize::Snapshot>),
     Loans(Box<[LoanState]>),
     GoTo(goto::Navigation),
-    Action(outgoing::Verdict),
+    Action(Box<outgoing::Verdict>),
     Declare(Box<declare::Evaluation>),
     DeclarationExpired,
     Wars(Box<[war::Shield]>),
@@ -79,10 +83,11 @@ pub enum Snapshot {
 impl Snapshot {
     pub fn variable_bytes(&self) -> usize {
         match self {
+            Self::Customize(data) => size_of::<customize::Snapshot>() + data.variable_bytes(),
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
             Self::GoTo(_) | Self::DeclarationExpired => 0,
-            Self::Action(value) => value.variable_bytes(),
+            Self::Action(value) => size_of::<outgoing::Verdict>() + value.variable_bytes(),
             Self::Declare(value) => size_of::<declare::Evaluation>() + value.variable_bytes(),
             Self::Wars(rows) => {
                 size_of_val(rows.as_ref()) + rows.iter().map(|row| len(&row.progress) + row.tip.bytes() + row.enthusiasm.bytes()).sum::<usize>()
@@ -113,6 +118,7 @@ fn country_name(m: &Memory, ctx: &World, tag: Tag) -> GResult<GameText> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Customize(Box<customize::Change>),
     Loan { loan_id: u64, action: LoanAction },
     StopImproving { target: Tag },
     RenameUnit(rename::UnitChange),
@@ -139,6 +145,7 @@ pub fn points() -> Vec<Point> {
     points.extend(declare::points());
     points.extend(rename::points());
     points.extend(names::points());
+    points.extend(customize::points());
     points.extend(peace::points());
     points.extend(war::points());
     points
@@ -146,6 +153,7 @@ pub fn points() -> Vec<Point> {
 
 pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     match query {
+        Query::Customize(key) => customize::read(m, ctx, *key).map(|data| Snapshot::Customize(Box::new(data))),
         Query::Loans(keys) => loans::read(m, ctx, keys).map(Snapshot::Loans),
         Query::GoTo(request) => goto::read(m, ctx, *request).map(Snapshot::GoTo),
         Query::Action(key) => outgoing::evaluate(m, ctx, key),
@@ -164,6 +172,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
+        Command::Customize(change) => customize::build(m, ctx, actor, change),
         // This choice can settle without posting. Only the ordered executor handles it.
         Command::SuccessionWar { .. } => None,
         Command::Loan { loan_id, action } => loans::build(m, ctx, actor, *loan_id, *action),

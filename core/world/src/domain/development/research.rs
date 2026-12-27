@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::functions::{COUNTRY_NAME, NEXT_MONTH_YEAR, STATIC_MODIFIERS},
         gui::functions::ADD_MONTHS,
-        Building, Institution as NativeInstitution, PtrVec,
+        Building, Institution as NativeInstitution, PtrVec, ValVec,
     },
     points::GameFunction,
 };
@@ -407,16 +407,41 @@ fn table(
     Ok(row)
 }
 
-pub(super) fn can_embrace(m: &Memory, c: Country, index: i32) -> GResult<bool> {
+fn institution(m: &Memory, index: i32) -> GResult<Option<NativeInstitution>> {
     let db = PtrVec::<NativeInstitution>::from_addr(m.at(INSTITUTIONS) + NativeInstitution::DATABASE_LIST)
         .ok_or_else(|| "missing institution database".to_string())?;
     for it in db.slots(m, institutions::MOST)?.into_iter().flatten() {
         if it.index(m)? == index {
-            return Ok(game_string::written(m, |out| institutions::CAN_EMBRACE.call(m, [c.addr(), it.addr(), out, 1]))?.0 & 255 != 0);
+            return Ok(Some(it));
         }
     }
-    Ok(false)
+    Ok(None)
 }
+
+pub(super) fn can_embrace(m: &Memory, c: Country, index: i32) -> GResult<bool> {
+    let Some(it) = institution(m, index)? else { return Ok(false) };
+    Ok(game_string::written(m, |out| institutions::CAN_EMBRACE.call(m, [c.addr(), it.addr(), out, 1]))?.0 & 255 != 0)
+}
+
+fn origins(ctx: &World) -> GResult<ValVec<u32>> {
+    ValVec::from_addr(ctx.world.addr() + ORIGINS).ok_or_else(|| "missing institution origins".to_string().into())
+}
+
+pub(super) fn institution_tips(m: &Memory, ctx: &World, c: Country, index: i32) -> GResult<InstitutionTips> {
+    let Some(it) = institution(m, index)? else { return Ok(InstitutionTips::default()) };
+    let index = usize::try_from(index).map_err(|_| "negative institution index".to_string())?;
+    let Some(day) = ctx.world.institutions().get(m, index, institutions::MOST)? else { return Ok(InstitutionTips::default()) };
+    let mut tips = InstitutionTips::default();
+    if day != 0 {
+        tips.spread = institutions::spread_tip(m, c, it)?;
+        if origins(ctx)?.get(m, index, institutions::MOST)?.and_then(crate::domain::ProvinceId::new).is_some() {
+            return Ok(tips);
+        }
+    }
+    tips.origin = institutions::origin_tip(m, c, it, crate::province_array(m, ctx.world)?)?;
+    Ok(tips)
+}
+
 pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResult<Research> {
     let innovation = if m.u8(m.at(INNOVATION_ACTIVE))? != 0 && m.u8(m.at(DISABLED))? == 0 {
         Some(text(economy::decimal(m, m.i32(c.addr() + INNOVATION)?, 1)?)?)
@@ -427,14 +452,12 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag) -> GResul
         .ok_or_else(|| "missing institution database".to_string())?;
     let appeared = ctx.world.institutions().read(m, institutions::MOST)?;
     let mut institutions = Vec::new();
-    let origins = ctx.world.addr() + ORIGINS;
-    let first = m.ptr(origins)?;
-    let count = eu4_harmony_core_native::containers::span(first, m.ptr(origins + 8)?, 4, institutions::MOST)?;
+    let origins = origins(ctx)?.read(m, institutions::MOST)?;
     let map = crate::province_array(m, ctx.world)?;
     for it in db.slots(m, institutions::MOST)?.into_iter().flatten() {
         let at = it.index(m)? as usize;
         let exists = appeared.get(at).copied().unwrap_or_default() != 0;
-        let origin = if exists && at < count { crate::domain::ProvinceId::new(m.u32(first + at * 4)?) } else { None };
+        let origin = if exists { origins.get(at).copied().and_then(crate::domain::ProvinceId::new) } else { None };
         institutions.push(institutions::capture(m, c, it, exists, origin, map)?);
     }
     let buildings = unlocks::definitions(m)?;

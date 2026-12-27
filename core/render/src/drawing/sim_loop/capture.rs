@@ -260,6 +260,7 @@ pub(super) const DELAY: GameFunction<2> = GameFunction::at(0x834060);
 pub(super) const RESUME_LIMIT: usize = 0x233fc38;
 pub(super) const FASTER_LIMIT: usize = 0x233fbfc;
 pub(super) const SPEED_POLICY: GameFunction<1> = GameFunction::at(0x76ecd0);
+pub(super) const ACHIEVEMENTS_CHECK: GameFunction<1> = GameFunction::at(0x1435160);
 pub(super) const USE_POLICY: usize = 0x47c;
 
 pub(super) const TUTORIAL: usize = 0x1440;
@@ -300,14 +301,16 @@ pub(super) fn can_change_speed(m: &Memory, world: World, session: Session) -> eu
 pub(super) fn speed_permissions(m: &Memory, world: World, session: Option<Session>) -> eu4_harmony_core_base::Result<SpeedPermissions> {
     let delayed = |limit: usize| -> eu4_harmony_core_base::Result<bool> { Ok(DELAY.call(m, [m.u32(m.at(limit))? as usize, 0])? as u8 != 0) };
     let unpause_allowed = can_unpause(m, world).unwrap_or(false);
+    let achievements_enabled = m.u8(m.at(ACHIEVEMENTS_CHECK.rva())).is_ok_and(|b| b != 0) && ACHIEVEMENTS_CHECK.call(m, [0]).is_ok_and(|v| v as u8 != 0);
     let Some(session) = session else {
-        return Ok(SpeedPermissions { unpause_allowed, ..Default::default() });
+        return Ok(SpeedPermissions { unpause_allowed, achievements_enabled, ..Default::default() });
     };
     Ok(SpeedPermissions {
         unpause_allowed,
         can_change: can_change_speed(m, world, session)?,
         resume_blocked: delayed(RESUME_LIMIT)?,
         faster_blocked: delayed(FASTER_LIMIT)?,
+        achievements_enabled,
     })
 }
 

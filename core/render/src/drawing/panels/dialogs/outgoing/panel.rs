@@ -94,6 +94,7 @@ pub(in crate::drawing) fn open(m: &Memory, idler: panels::IdlerId, root: Publica
                 let dialog = GuiDialog::from_addr(at).ok_or("missing diplomacy confirmation")?;
                 let window = dialog.window(m)?.ok_or("missing diplomacy confirmation window")?;
                 let w = window.addr();
+                panels::map_prompts::passive_background(&pass, w)?;
                 pass.set(w, GuiWindow::SET_POSITION, &[w, position])?;
                 // Only a verdict for this exact action can activate confirmation.
                 if let Some(button) = pass.button(w, c"AgreeButton")? {

@@ -195,6 +195,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     if PARLIAMENT_DLC.target().call(m, [])? as u8 == 0 || parliament == 0 || ACTIVE.target().call(m, [parliament])? as u8 == 0 {
         return Ok(());
     }
+    page.overview.parliament = true;
     let seat = m.ptr(p.addr() + PROVINCE_SEAT)? != 0;
     page.overview.seat = seat;
     if page.owner != page.actor || !p.is_city(m)? {

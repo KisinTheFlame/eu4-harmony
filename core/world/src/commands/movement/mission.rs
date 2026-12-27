@@ -2,10 +2,10 @@
 //! The confirmation window and keyboard belong to the interface.
 use super::*;
 use crate::commands::{CHECK, DESTROY};
+use eu4_harmony_core_native::objects::campaign::classes::POINTER_ARRAY as ARMY_ARRAY;
 
 const TASK_KIND: usize = 0x50;
 pub(crate) const HUNT_SETTING: usize = 0x233ff98;
-const ARMY_ARRAY: usize = 0x1c38348;
 const DRILL_VTABLE: usize = 0x1d1c780;
 const HUNT_VTABLE: usize = 0x1d1ccc0;
 const SIEGE_VTABLE: usize = 0x1d1bda8;
@@ -46,8 +46,22 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(SIEGE_VTABLE, CHECK, CHECK_SIEGE.rva(), "carpet siege check method"),
         Point::keep(CHECK_DRILL, "40 53 48 83 ec 20 4c 8b d9 48 83 c1 58 e8 6e 82 76 00", "check drilling"),
         Point::keep(CHECK_HUNT, "48 83 ec 28 4c 8b d9 48 83 c1 58 e8 50 8b 76 00", "check rebel hunt"),
-        Point::keep(CHECK_SIEGE, "40 53 48 83 ec 20 4c 8b d9 48 83 c1 58 e8 5e 28 76 00", "check carpet siege"),
+        Point::keep(CHECK_SIEGE, "40 53 48 83 ec 20 4c 8b d9 48 83 c1 58 e8 5e 28 76 00", "check mission cancellation").uses(&[COMMAND_ID]),
+        Point::keep(0x142fa06, "48 89 43 58", "Fleet identity for mission cancellation").uses(&[COMMAND_ID]),
+        Point::keep(0x142fa1a, "c6 43 60 36", "Cancel the current fleet mission on user demand").uses(&[0x60, 54]),
+        Point::keep(0x142fa23, "e8 98 d4 93 ff", "Check cancellation before choosing a naval mission"),
     ]
+}
+
+// The check resolves the ID at +0x58 into scratch space at +0x50. It
+// neither dispatches on the command nor retains it after the call.
+pub(crate) fn can_stop_fleet(m: &Memory, id: MapUnitId) -> GResult<bool> {
+    if id.kind != MapUnitKind::Navy {
+        return Ok(false);
+    }
+    let mut probe = [0u64; 0x70 / 8];
+    probe[COMMAND_ID / 8] = id.id;
+    Ok(CHECK_SIEGE.call(m, [probe.as_mut_ptr() as usize])? as u8 != 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use super::{effect_lines, text, trim, Choice, GResult, GameText, Tip};
+use super::{effect_lines, highlights, text, trim, Choice, GResult, GameText, Tip};
 use crate::{commands::DecisionSeed, conditions::Scope};
 use eu4_harmony_core_native::{
     game_string,
@@ -29,6 +29,7 @@ impl Binding {
 }
 
 pub const MAJOR: usize = 0x20c;
+const HIGHLIGHT: usize = 0x120;
 const TITLE: GameFunction<3> = GameFunction::at(0x487b30);
 const DESCRIPTION: GameFunction<3> = GameFunction::at(0x487bf0);
 const MAJOR_RED: usize = 0x1fc2350;
@@ -41,6 +42,9 @@ const COLOR_TYPE: usize = 0x165;
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x1063985, "49 81 c0 20 01 00 00 48 8d 54 24 20 48 8b ce e8 47 74 db ff", "Decision province highlight trigger").uses(&[HIGHLIGHT]),
+        Point::keep(0x10633f5, "83 be 34 01 00 00 00", "Decision highlight condition count")
+            .uses(&[HIGHLIGHT + eu4_harmony_core_native::containers::ARRAY_COUNT]),
         Point::keep(TITLE, "48 89 5c 24 08 57 48 81 ec 80 00 00 00 49 8b d8", "Expand a decision title"),
         Point::keep(DESCRIPTION, "48 89 5c 24 10 57 48 81 ec 80 00 00 00 49 8b d8", "Expand a decision description"),
         Point::keep(0x1063241, "48 8d 8b 98 01 00 00", "Decision effects").uses(&[EFFECT]),
@@ -100,6 +104,7 @@ pub struct Row {
     pub title: GameText,
     pub description: Tip,
     pub info: Tip,
+    pub targets: Box<[crate::domain::ProvinceId]>,
     pub sprite: GameText,
     pub banner: Banner,
     pub notice: Choice,
@@ -108,11 +113,18 @@ pub struct Row {
 
 impl Row {
     pub(super) fn bytes(&self) -> usize {
-        self.title.byte_len() + self.description.bytes() + self.info.bytes() + self.sprite.byte_len() + self.notice.bytes() + self.select.bytes()
+        self.title.byte_len()
+            + self.description.bytes()
+            + self.info.bytes()
+            + std::mem::size_of_val(&*self.targets)
+            + self.sprite.byte_len()
+            + self.notice.bytes()
+            + self.select.bytes()
     }
 }
 
-pub(super) fn row(m: &Memory, at: usize, key: &str, player: super::Tag, seed: DecisionSeed) -> GResult<Row> {
+pub(super) fn row(m: &Memory, at: usize, key: &str, ctx: &crate::Ctx, seed: DecisionSeed, highlights: &mut highlights::Highlights) -> GResult<Row> {
+    let player = ctx.player;
     let mut scope = Scope::seeded(m, player, 0, seed)?;
     let major = m.u8(at + MAJOR)? != 0;
     let title = text(game_string::written(m, |out| TITLE.call(m, [at, out, scope.address()]))?.1)?;
@@ -121,10 +133,11 @@ pub(super) fn row(m: &Memory, at: usize, key: &str, player: super::Tag, seed: De
     let mut scope = Scope::seeded(m, player, 0, seed)?;
     let raw = game_string::written(m, |out| DESCRIPTION.call(m, [at, out, scope.address()]))?.1;
     let description = Tip::from(text(event_text(m, scope.address(), &raw)?)?);
-    // The remaining part of the native info branch changes map highlights.
-    // Only the condition lines belong to the simulation.
+    // The info click builds a fresh player scope, independently of the
+    // seeded decision scope used for the condition text and command.
+    let targets = highlights.capture(m, ctx, player, at + HIGHLIGHT)?;
     let mut scope = Scope::seeded(m, player, 0, seed)?;
-    let info = Tip::from(trim(m, &scope.formatted_lines(at + eu4_harmony_core_native::objects::world::decision::ALLOW)?)?);
+    let info = highlights::conditions(m, trim(m, &scope.formatted_lines(at + eu4_harmony_core_native::objects::world::decision::ALLOW)?)?, &targets)?;
     let mut scope = Scope::seeded(m, player, 0, seed)?;
     let effects = effect_lines(m, at + EFFECT, scope.address())?;
     Ok(Row {
@@ -132,6 +145,7 @@ pub(super) fn row(m: &Memory, at: usize, key: &str, player: super::Tag, seed: De
         title,
         description,
         info,
+        targets,
         sprite: text(format!("GFX_{key}").into_bytes())?,
         banner: banner(m, at, major)?,
         select: Choice { title: trim(m, effects.as_bytes())?, ..Default::default() },

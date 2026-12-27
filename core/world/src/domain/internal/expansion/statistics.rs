@@ -80,6 +80,8 @@ pub(super) fn points() -> Vec<Point> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Statistics {
     pub collapse: Tip,
+    pub collapse_frame: i32,
+    pub rebel_title: GameText,
     pub stability_icon: Tip,
     pub stability: Tip,
     pub exhaustion: Tip,
@@ -104,6 +106,7 @@ pub struct Statistics {
 impl Statistics {
     pub(in crate::domain::internal) fn bytes(&self) -> usize {
         size_of::<Self>()
+            + self.rebel_title.byte_len()
             + self.states_label.byte_len()
             + self.territories_label.byte_len()
             + self.monthly_label.byte_len()
@@ -337,6 +340,8 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, tech: Technology, maximum: i32, lin
     let (_, collapse) = game_string::written(m, |out| COLLAPSE.target().call(m, [manager, &raw mut progress as usize, ctx.country.addr(), out]))?;
     Ok(Statistics {
         collapse: Tip::new(text(collapse)?, localized(m, "CV_BREAK_COUNTRY_DESC")?),
+        collapse_frame: progress / 10,
+        rebel_title: localized(m, "REBELS_AND_POSSIBLE_REBELS")?,
         stability_icon: Tip::new(localized(m, "CV_STABILITY_DESC")?, description),
         stability: stability.into(),
         exhaustion: exhaustion(m, ctx, mods)?,

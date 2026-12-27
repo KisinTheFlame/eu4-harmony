@@ -44,7 +44,7 @@ impl Layout {
         let column = index % self.columns;
         let row = index / self.columns;
         let name = match kind {
-            PlotKind::Empty => format!("empty{index}_{column}").into_bytes(),
+            PlotKind::Empty => format!("empty{column}_{index}").into_bytes(),
             PlotKind::Locked { .. } => format!("locked{column}").into_bytes(),
             _ => key.to_vec(),
         };
@@ -210,6 +210,6 @@ mod tests {
         assert_eq!(next.position.xy(), [41, 111]);
         assert!(next.open);
         let changed = Layout { columns: 3, ..layout };
-        assert_eq!(changed.place(4, &PlotKind::Empty, b"").name, b"empty4_1");
+        assert_eq!(changed.place(4, &PlotKind::Empty, b"").name, b"empty1_4");
     }
 }

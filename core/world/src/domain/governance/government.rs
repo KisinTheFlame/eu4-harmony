@@ -1,12 +1,7 @@
 use super::{cultures as cu, mechanics as mech, reforms as r, *};
 use crate::{
-    domain::{
-        development,
-        internal::expansion::PROVOKE_DLC,
-        mechanics::{AGE_ABSOLUTISM, REVOLUTION},
-        CheckedCall, REFORMS,
-    },
-    modifiers, thousandths,
+    domain::{development, mechanics::AGE_ABSOLUTISM, CheckedCall, REFORMS},
+    modifiers,
 };
 use eu4_harmony_core_native::{
     containers,
@@ -23,25 +18,19 @@ pub(super) static REFORM_SPRITE: CheckedCall<2> = CheckedCall::direct(0x105a9e7,
 static LEVEL: CheckedCall<1> = CheckedCall::direct(0x1057c93, "e8 b8 9e 75 ff", "current reform tier");
 static AVAILABLE: CheckedCall<1> = CheckedCall::direct(0x1057cfb, "e8 50 36 3b ff", "available reform upgrades");
 static ZEAL: CheckedCall<1> = CheckedCall::direct(0xf35fd6, "e8 85 88 87 ff", "government uses revolutionary zeal");
-static MAX_ZEAL: CheckedCall<3> = CheckedCall::direct(0xf363de, "e8 fd f4 4c ff", "maximum revolutionary zeal");
+pub(super) static MAX_ZEAL: CheckedCall<3> = CheckedCall::direct(0xf363de, "e8 fd f4 4c ff", "maximum revolutionary zeal");
 pub(super) const CORES: usize = 0x1378;
 pub(super) const COLONIAL: usize = 0x8a0;
 pub(super) const VALID: usize = 0x40;
 pub(super) const MEMBERS: usize = 0x10;
 pub(super) const NAME: usize = 0x58;
-const REVOLUTIONARY_ZEAL: usize = 0x60;
-const MAX_ABSOLUTISM: usize = 0x113;
+pub(super) const REVOLUTIONARY_ZEAL: usize = 0x60;
+pub(super) const MAX_ABSOLUTISM: usize = 0x113;
 const TYPE_REFORMS: usize = 0x78;
 const RANK_SIZE: usize = 0x150;
-const SPREAD_ACTIVE: usize = 0x28;
-const REVOLUTIONARY_DEVELOPMENT: usize = 0xe30;
 static GOVERNMENT_NAME: CheckedCall<1> = CheckedCall::direct(0xf379d0, "e8 8b 00 3e ff", "Government name at the current rank");
 static TYPE_FRAME: CheckedCall<1> = CheckedCall::direct(0xf37a6f, "e8 fc 55 87 ff", "Government type icon");
 static RANKS: CheckedCall<0> = CheckedCall::direct(0xf3739a, "e8 21 8e 86 ff", "Government rank definitions");
-static REVOLUTIONARY: CheckedCall<1> = CheckedCall::direct(0xf36493, "e8 38 27 49 ff", "Revolutionary government");
-static EMBRACE: CheckedCall<3> = CheckedCall::direct(0xf364fb, "e8 40 47 b5 ff", "Can embrace the Revolution");
-static SHOW_CLAIM: CheckedCall<2> = CheckedCall::direct(0xf36718, "e8 23 4f b5 ff", "Show claim to the Revolution");
-static CAN_CLAIM: CheckedCall<3> = CheckedCall::direct(0xf36729, "e8 a2 4f b5 ff", "Can claim the Revolution");
 // The icon uses the government's base type. Its tooltip tests the active
 // reform stack in order, including the game's spelling of the republic key.
 static TYPE_TIPS: [(CheckedCall<1>, &str); 6] = [
@@ -57,18 +46,17 @@ pub(super) fn points() -> Vec<Point> {
         GOVERNMENT_NAME.point(),
         TYPE_FRAME.point(),
         RANKS.point(),
-        REVOLUTIONARY.point(),
-        EMBRACE.point(),
-        SHOW_CLAIM.point(),
-        CAN_CLAIM.point(),
+        Point::keep(
+            0xf37325,
+            "49 3b 86 08 05 00 00 75 14 41 8b 8e 10 05 00 00 41 39 8f 60 28 00 00",
+            "Government title refreshes on government type or rank change",
+        )
+        .uses(&[0x508, 0x510, r::RANK]),
         Point::keep(0xf360b1, "80 b9 e8 00 00 00 00", "Age permits absolutism").uses(&[AGE_ABSOLUTISM]),
         Point::keep(0xf37a6b, "48 83 c1 78", "Government type reforms").uses(&[TYPE_REFORMS]),
         Point::keep(0xf373aa, "3b 48 14", "Highest government rank").uses(&[containers::ARRAY_COUNT]),
         Point::keep(0xf373af, "4c 69 e9 50 01 00 00 4c 03 68 08", "Government rank record").uses(&[RANK_SIZE, containers::ARRAY_DATA]),
         Point::keep(0xf376b6, "49 8b 95 f8 00 00 00", "Rank modifier descriptions").uses(&[development::DESCRIPTIONS]),
-        Point::keep(0xf364cd, "48 8d 0d 70 9a 40 01", "Emperor DLC for revolution spread").uses(&[PROVOKE_DLC]),
-        Point::keep(0xf364e8, "80 78 28 00", "Active revolution spread").uses(&[SPREAD_ACTIVE]),
-        Point::keep(0xf365c3, "49 63 8d 30 0e 00 00", "Development with revolution spread").uses(&[REVOLUTIONARY_DEVELOPMENT]),
         ZEAL.point(),
         LEVEL.point(),
         REFORM_SPRITE.point(),
@@ -102,10 +90,14 @@ fn type_tip(m: &Memory, stack: usize) -> GResult<GameText> {
     Ok(GameText::empty())
 }
 
-fn rank_modifiers(m: &Memory, rank: i32) -> GResult<Box<[RankModifier]>> {
+pub(super) fn rank_record(m: &Memory, rank: i32) -> GResult<usize> {
     let ranks = RANKS.target().call(m, [])?;
     let index = if (1..=m.i32(ranks + containers::ARRAY_COUNT)?).contains(&rank) { rank as usize } else { 0 };
-    let record = m.ptr(ranks + containers::ARRAY_DATA)? + index * RANK_SIZE;
+    Ok(m.ptr(ranks + containers::ARRAY_DATA)? + index * RANK_SIZE)
+}
+
+fn rank_modifiers(m: &Memory, rank: i32) -> GResult<Box<[RankModifier]>> {
+    let record = rank_record(m, rank)?;
     let descriptions = containers::entries(m, record + development::DESCRIPTIONS, game_string::OBJECT, 256)?;
     let count = development::texture_count(m, record)?.min(3);
     let mut rows = Vec::new();
@@ -115,32 +107,6 @@ fn rank_modifiers(m: &Memory, rank: i32) -> GResult<Box<[RankModifier]>> {
         rows.push(RankModifier { texture, description });
     }
     Ok(rows.into_boxed_slice())
-}
-
-fn revolution(m: &Memory, c: &Ctx) -> GResult<Revolution> {
-    let manager = m.ptr(c.world.addr() + REVOLUTION)?;
-    if manager == 0 {
-        return Ok(Revolution::default());
-    }
-    let country = c.country.addr();
-    let target = Tag(m.u64(manager)?);
-    let spread = if crate::commands::movement::SETTING.call(m, [m.at(PROVOKE_DLC)])? as u8 != 0 && m.u8(manager + SPREAD_ACTIVE)? != 0 {
-        let total = i64::from(m.i32(country + development::DEVELOPMENT)?);
-        let affected = i64::from(m.i32(country + REVOLUTIONARY_DEVELOPMENT)?);
-        Some(RevolutionSpread {
-            can_embrace: EMBRACE.target().call(m, [manager, country, 0])? as u8 != 0,
-            revolutionary: REVOLUTIONARY.target().call(m, [country])? as u8 != 0,
-            percent: (affected * 100).checked_div(total).unwrap_or_default() as i32,
-        })
-    } else {
-        None
-    };
-    Ok(Revolution {
-        target: target.index() != 0 && target.index() == c.player.index(),
-        show_claim: SHOW_CLAIM.target().call(m, [manager, country])? as u8 != 0,
-        can_claim: CAN_CLAIM.target().call(m, [manager, country, 0])? as u8 != 0,
-        spread,
-    })
 }
 
 // The native bar first truncates the three fixed-point values separately.
@@ -200,12 +166,12 @@ fn layout(rows: &mut Vec<MechanicRow>, powers: Vec<Power>, definitions: Vec<Defi
     rows.extend(after);
 }
 
-fn tooltip(m: &Memory, writer: impl FnOnce(usize) -> Result<usize, String>) -> GResult<Tip> {
+pub(super) fn tooltip(m: &Memory, writer: impl FnOnce(usize) -> Result<usize, String>) -> GResult<Tip> {
     let (main, delayed) = crate::domain::dialogs::hover::topbar::with_tooltip_aggregate(m, |out| writer(out).map(|_| ()))?;
     Ok(Tip::new(text(main)?, text(delayed)?))
 }
 
-fn effect_text(mut cost: Vec<u8>, effect: &[u8]) -> Vec<u8> {
+pub(super) fn effect_text(mut cost: Vec<u8>, effect: &[u8]) -> Vec<u8> {
     if !cost.is_empty() && !cost.ends_with(b"\n") {
         cost.push(b'\n');
     }
@@ -273,6 +239,9 @@ fn mechanics(m: &Memory, c: &Ctx) -> GResult<Box<[MechanicRow]>> {
         }
         layout(&mut result, powers, definitions);
     }
+    if let Some(row) = states_general::capture(m, c.country)? {
+        result.push(MechanicRow::StatesGeneral(Box::new(row)));
+    }
     Ok(result.into_boxed_slice())
 }
 
@@ -290,8 +259,9 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Government> {
     if gov == 0 {
         return Err("country has no government".to_string().into());
     }
+    let gov_kind = m.ptr(gov + r::TYPE)?;
     let name = text(government_title(m, c.country)?)?;
-    let type_frame = government_frame(m, m.ptr(gov + r::TYPE)?)? as u8;
+    let type_frame = government_frame(m, gov_kind)? as u8;
     let rank = m.i32(at + r::RANK)?;
     let upgrade = rank::upgrade(m, c, rank)?;
     let strengthen = rank::strengthen(m, c)?;
@@ -353,7 +323,10 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Government> {
         type_frame: i32::from(type_frame),
         type_tip: type_tip(m, gov + r::STACK)?,
         rank_modifiers: rank_modifiers(m, rank)?,
-        revolution: revolution(m, c)?,
+        revolution: revolution::capture(m, c)?,
+        tips: government_tips::capture(m, c)?,
+        boxes: modifier_boxes::capture(m, c)?,
+        gov_kind,
         rank,
         upgrade,
         strengthen,
@@ -364,7 +337,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Government> {
         zeal,
         authority_enabled,
         authority: if authority_enabled { text((authority / 1000).to_string())? } else { text("?")? },
-        maximum: if authority_enabled { text(thousandths(maximum).to_string())? } else { text("?")? },
+        maximum: if authority_enabled { text((maximum / 1000).to_string())? } else { text("?")? },
         accepted: lists.first.into_boxed_slice(),
         other: lists.second.into_boxed_slice(),
         tiers,

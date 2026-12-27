@@ -1,9 +1,10 @@
 use super::*;
+use crate::drawing::panels::provinces::{BuildingColumn, BuildingSort};
 use eu4_harmony_core_native::objects::{
     gui::{checkbox, functions, window_gui},
     GuiButton,
 };
-use eu4_harmony_core_world::domain::provinces::{Plot, PlotKind};
+use eu4_harmony_core_world::domain::provinces::{BuildingSlot, GridOverlay, Plot, PlotKind, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Selector {
@@ -22,6 +23,48 @@ impl Selector {
             Self::Large
         } else {
             Self::Small
+        }
+    }
+}
+
+fn uncolored_name(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(b"\xa7Y").unwrap_or(bytes);
+    bytes.strip_suffix(b"\xa7!").unwrap_or(bytes)
+}
+
+impl BuildingSort {
+    fn sort(self, rows: &mut [&Row], slots: &[BuildingSlot]) {
+        let indexed = rows.iter().copied().enumerate().collect::<Vec<_>>();
+        let mut indices = (0..indexed.len()).collect::<Vec<_>>();
+        match self.column {
+            Some(BuildingColumn::Name) => {
+                let keys = indexed.iter().map(|(_, r)| uncolored_name(r.name.as_bytes()).to_ascii_lowercase()).collect::<Vec<_>>();
+                indices.sort_by(
+                    |&a, &b| {
+                        if self.reversed {
+                            keys[b].cmp(&keys[a]).then_with(|| b.cmp(&a))
+                        } else {
+                            keys[a].cmp(&keys[b]).then_with(|| a.cmp(&b))
+                        }
+                    },
+                );
+            }
+            Some(BuildingColumn::Cost) => {
+                let prices = slots.iter().map(|s| (s.identity, s.base_cost)).collect::<BTreeMap<_, _>>();
+                // Both native cost comparisons are strict. The merge takes
+                // the right half first on ties in either direction.
+                indices.sort_by(|&a, &b| {
+                    let left = prices.get(&indexed[a].1.identity).copied().unwrap_or_default();
+                    let right = prices.get(&indexed[b].1.identity).copied().unwrap_or_default();
+                    let order = if self.reversed { left.cmp(&right) } else { right.cmp(&left) };
+                    order.then_with(|| b.cmp(&a))
+                });
+            }
+            // Neither time mode has a comparator in the game's list builder.
+            Some(BuildingColumn::Time) | None => return,
+        }
+        for (dst, idx) in rows.iter_mut().zip(indices) {
+            *dst = indexed[idx].1;
         }
     }
 }
@@ -52,10 +95,13 @@ impl Pass<'_> {
         }
         if native {
             self.show(buildings, b"province_values_window", false)?;
+            for (name, column) in [(c"sort_name", BuildingColumn::Name), (c"sort_cost", BuildingColumn::Cost), (c"sort_time", BuildingColumn::Time)] {
+                self.local(natives, name, Local::SortBuildings(column))?;
+            }
             self.building_rows(host, natives, true)?;
         }
         self.province_values(if native { natives } else { buildings })?;
-        self.projects(host, buildings)?;
+        self.projects(host, buildings, scene.addr())?;
         let selected = Selector::for_province(height, host.local.building_list, self.page.buildable);
         let small = self.show(buildings, b"select_building", selected == Selector::Small)?;
         let tall = self.show(buildings, b"select_building_large", selected == Selector::Large)?;
@@ -203,15 +249,18 @@ impl Pass<'_> {
     }
 
     fn building_rows(&mut self, host: &mut Host, selector: usize, native: bool) -> Result<()> {
-        let rows = self.page.rows.iter().filter(|r| matches!(r.choice, Some(Action::Build(_))));
-        let keys = rows.clone().map(|r| r.identity).collect::<Vec<_>>();
+        let mut rows = self.page.rows.iter().filter(|r| matches!(r.choice, Some(Action::Build(_)))).collect::<Vec<_>>();
+        if native {
+            host.local.building_sort.sort(&mut rows, &self.page.slots);
+        }
+        let keys = rows.iter().map(|r| r.identity).collect::<Vec<_>>();
         let list = if native { b"buildings".as_slice() } else { b"list1" };
         let template = if native { b"native_building_entry".as_slice() } else { b"possible_building_entry" };
         for (at, row) in self.list(host, selector, list, template, &keys)?.into_iter().zip(rows) {
             self.label(at, if native { c"building_name" } else { c"name" }, row.name.as_bytes())?;
             self.label(at, if native { c"building_cost" } else { c"cost" }, row.amount.as_bytes())?;
             if native {
-                self.label(at, c"building_effect", b"")?;
+                self.label(at, c"building_effect", row.effect.as_bytes())?;
                 for name in [c"building_status", c"building_progress", c"building_currentlybuilding"] {
                     self.icon(at, name, false, None)?;
                 }
@@ -233,7 +282,7 @@ impl Pass<'_> {
         Ok(())
     }
 
-    fn has_sprite(&self, scene: usize, name: &[u8]) -> Result<bool> {
+    pub(super) fn has_sprite(&self, scene: usize, name: &[u8]) -> Result<bool> {
         let m = self.w.m;
         Ok(game_string::with_string(m, name, |s| functions::FIND_SPRITE.call(m, [scene, s]))? != 0)
     }
@@ -251,7 +300,57 @@ impl Pass<'_> {
         Ok(if self.has_sprite(scene, &base)? { base } else { b"GFX_building_default".to_vec() })
     }
 
+    fn ensure_grid_overlay(&self, manager: GuiManager, root: usize, key: &[u8], toggle_at: usize) -> Result<usize> {
+        let m = self.w.m;
+        let overlay_name = [b"overlay_".as_slice(), key].concat();
+        let existing = self.child(root, &overlay_name)?;
+        if existing != 0 {
+            if m.u8(existing + GuiWindow::OPEN)? == 0 {
+                self.w.window(existing, true)?;
+            }
+            return Ok(existing);
+        }
+        let sub = game_string::with_string(m, &overlay_name, |sub_key| {
+            game_string::with_string(m, b"building_icon_overlay", |tmpl| {
+                self.w.check()?;
+                let sub = m.call(m.vslot(manager.addr(), GuiManager::CREATE_WINDOW)?, &[manager.addr(), tmpl])?;
+                if sub == 0 {
+                    return Err("missing building overlay template".into());
+                }
+                let attach = self.w.check().and_then(|()| {
+                    if m.ptr(sub)? != m.at(classes::WINDOW) {
+                        return Err("unexpected building overlay template".into());
+                    }
+                    m.call(m.vslot(root, GuiWindow::ADD_SUBWINDOW)?, &[root, sub_key, sub])
+                });
+                if let Err(error) = attach {
+                    m.call(m.vslot(sub, GuiWindow::KILL)?, &[sub])?;
+                    return Err(error);
+                }
+                self.w.check()?;
+                Ok(sub)
+            })
+        })?;
+        let pos_obj = self.w.call(toggle_at, OVERLAY_POS_SLOT, &[toggle_at])?;
+        if pos_obj != 0 {
+            let mut scratch = 0u64;
+            let out_ptr = self.w.call(pos_obj, POS_READ_SLOT, &[pos_obj, &raw mut scratch as usize])?;
+            let packed = if out_ptr != 0 { m.u64(out_ptr)? as usize } else { scratch as usize };
+            self.w.set(sub, OVERLAY_POS_SLOT, &[sub, packed])?;
+        }
+        let gui = sub + GuiWindow::GUI;
+        game_string::with_string(m, b"province_view", |s| self.w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, s]))?;
+        self.w.window(sub, true)?;
+        for name in [c"obsolete", c"built_building"] {
+            if let Some(icon) = self.w.icon(sub, name)? {
+                self.w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, 0])?;
+            }
+        }
+        Ok(sub)
+    }
+
     fn grid(&mut self, host: &mut Host, selector: usize, scene: usize) -> Result<bool> {
+        let Some(manager) = GuiManager::current(self.w.m)? else { return Ok(false) };
         let windows = self.list(host, selector, b"list1", b"new_buildings_entry2", &[u64::MAX])?;
         let Some(root) = windows.first().copied().and_then(GuiWindow::from_addr) else { return Ok(false) };
         let m = self.w.m;
@@ -271,40 +370,74 @@ impl Pass<'_> {
             }
             toggles.insert(key.to_vec(), at);
         }
+        if self.page.grid_buildings.is_empty() {
+            return Ok(false);
+        }
         // The manufactory control represents the building for this trade good.
         // A mod can add types without extending the grid. In that case the
         // variable-length list keeps every published choice reachable.
-        let mut choices = BTreeMap::new();
-        for row in self.page.rows.iter().filter(|r| matches!(r.choice, Some(Action::Build(_)))) {
-            let Some(slot) = self.page.slots.iter().find(|s| s.identity == row.identity) else { return Ok(false) };
-            let key = if slot.manufactory && toggles.contains_key(b"manufactory".as_slice()) { b"manufactory".as_slice() } else { slot.key.as_bytes() };
-            if !toggles.contains_key(key) || choices.insert(key, (row, slot)).is_some() {
+        let mut by_key = BTreeMap::new();
+        for gb in &self.page.grid_buildings {
+            let key = gb.toggle_key.as_bytes();
+            if !toggles.contains_key(key) || by_key.insert(key, gb).is_some() {
                 return Ok(false);
             }
         }
         let mut art = BTreeMap::new();
         for (key, at) in toggles {
             let key = key.as_slice();
-            let row = choices.get(key).copied();
+            let gb = by_key.get(key).copied();
             let cost = std::ffi::CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
-            self.w.visible(at, row.is_some())?;
+            self.w.visible(at, gb.is_some())?;
             if let Some(label) = self.w.label(root.addr(), &cost)? {
-                self.w.visible(label.0, row.is_some())?;
-                if let Some((row, _)) = row {
-                    self.w.text(label, row.amount.as_bytes())?;
+                self.w.visible(label.0, gb.is_some())?;
+                if let Some(gb) = gb {
+                    self.w.text(label, gb.cost.as_bytes())?;
                 }
             }
-            let Some((cmd, slot)) = row.and_then(|(r, slot)| r.choice.map(|cmd| (cmd, slot))) else {
+            let Some(gb) = gb else {
+                let overlay_name = [b"overlay_".as_slice(), key].concat();
+                let ov = self.child(root.addr(), &overlay_name)?;
+                if ov != 0 {
+                    self.w.window(ov, false)?;
+                }
                 self.w.set(at, GuiElement::ENABLE, &[at, 0])?;
                 continue;
             };
             let id = DisplayedObjectId::from_addr(at);
-            let name = self.grid_sprite(scene, slot.key.as_bytes())?;
+            let name = if gb.gold_manufactory { b"GFX_manufactory".to_vec() } else { self.grid_sprite(scene, gb.sprite_key.as_bytes())? };
             if host.building_art.get(&id) != Some(&name) {
                 game_string::with_string(m, &name, |s| TOGGLE_SPRITE.target().call(m, [at, s]))?;
             }
             art.insert(id, name);
-            self.build_choice(at, cmd)?;
+            self.w.set(at, GuiElement::ENABLE, &[at, usize::from(gb.enabled)])?;
+            self.w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(gb.left_click)])?;
+            self.tips.tip(at, &gb.tip);
+            let intent = gb
+                .action
+                .and_then(|cmd| self.page.choices.iter().find(|c| c.action == cmd))
+                .and_then(|c| c.command.as_ref())
+                .map_or(Intent::Disabled, |command| Intent::Construct(command.clone()));
+            self.wanted.insert(id, intent);
+            let overlay = self.ensure_grid_overlay(manager, root.addr(), key, at)?;
+            let (already_built, cannot_select, obsolete, built_building, cannot_afford) = match gb.overlay {
+                GridOverlay::None => (false, false, false, false, false),
+                GridOverlay::AlreadyBuilt => (true, false, false, false, false),
+                GridOverlay::CannotSelect => (false, true, false, false, false),
+                GridOverlay::CannotAfford => (false, false, false, false, true),
+                GridOverlay::Obsolete { cannot_afford } => (false, false, true, false, cannot_afford),
+                GridOverlay::Built => (false, false, false, true, false),
+                GridOverlay::GoldManufactory { can_select, can_afford } => (false, !can_select, false, false, !can_afford),
+            };
+            for (icon_name, show) in [
+                (c"already_built", already_built),
+                (c"cannot_select", cannot_select),
+                (c"obsolete", obsolete),
+                (c"built_building", built_building),
+                (c"cannot_afford", cannot_afford),
+            ] {
+                self.icon(overlay, icon_name, show, None)?;
+            }
         }
         host.building_art = art;
         Ok(!host.building_art.is_empty())
@@ -313,7 +446,59 @@ impl Pass<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::Selector;
+    use super::*;
+    use eu4_harmony_core_world::economy::GameText;
+
+    #[test]
+    fn native_sort_uses_names_and_base_prices_and_never_reorders_time_modes() {
+        let row = |identity, name: &[u8]| Row {
+            identity,
+            name: GameText::from_bytes(name).unwrap(),
+            amount: GameText::empty(),
+            effect: GameText::empty(),
+            progress: 0,
+            choice: None,
+        };
+        let source = [row(1, b"\xa7Yb\xa7!"), row(2, b"\xa7YC\xa7!"), row(3, b"\xa7Ya\xa7!")];
+        let mut slots = [10, 30, 20]
+            .into_iter()
+            .enumerate()
+            .map(|(i, base_cost)| BuildingSlot { identity: i as u64 + 1, base_cost, key: GameText::empty(), manufactory: false })
+            .collect::<Vec<_>>();
+        let mut sort = BuildingSort::default();
+        let mut initial = source.each_ref();
+        sort.sort(&mut initial, &slots);
+        assert_eq!(initial.map(|r| r.identity), [3, 1, 2]);
+        for (column, expected) in [
+            (BuildingColumn::Name, [2, 1, 3]),
+            (BuildingColumn::Name, [3, 1, 2]),
+            (BuildingColumn::Cost, [2, 3, 1]),
+            (BuildingColumn::Cost, [1, 3, 2]),
+            (BuildingColumn::Time, [1, 2, 3]),
+            (BuildingColumn::Time, [1, 2, 3]),
+        ] {
+            sort.select(column);
+            let mut rows = source.each_ref();
+            sort.sort(&mut rows, &slots);
+            assert_eq!(rows.map(|r| r.identity), expected);
+        }
+        let ties = [row(1, b"\xa7Ya\xa7!"), row(2, b"\xa7YA\xa7!"), row(3, b"\xa7Yb\xa7!")];
+        let mut tie_sort = BuildingSort::default();
+        let mut forward_ties = ties.each_ref();
+        tie_sort.sort(&mut forward_ties, &slots);
+        assert_eq!(forward_ties.map(|r| r.identity), [1, 2, 3]);
+        tie_sort.select(BuildingColumn::Name);
+        let mut reverse_ties = ties.each_ref();
+        tie_sort.sort(&mut reverse_ties, &slots);
+        assert_eq!(reverse_ties.map(|r| r.identity), [3, 2, 1]);
+        slots[0].base_cost = 30;
+        for expected in [[2, 1, 3], [3, 2, 1]] {
+            sort.select(BuildingColumn::Cost);
+            let mut rows = source.each_ref();
+            sort.sort(&mut rows, &slots);
+            assert_eq!(rows.map(|r| r.identity), expected);
+        }
+    }
 
     #[test]
     fn building_choices_require_both_a_request_and_permission_at_either_height() {

@@ -316,13 +316,19 @@ impl<'a, 'm> Projection<'a, 'm> {
             }
         }
         self.taxes(&b.war_taxes)?;
-        self.offer_with_shift(root, c"debase_currency", &b.debase, Some(&b.debase_all))?;
+        if let Some(button) = self.w.button(root, c"debase_currency")? {
+            self.w.scripted(button.0, b.debase.is_some())?;
+            if let Some(debase) = &b.debase {
+                self.offer_with_shift(root, c"debase_currency", &debase.ordinary, debase.shifted.as_ref())?;
+            }
+        }
         self.offer(root, c"take_loan", &b.take)?;
         self.offer(root, c"repay_all_loans", &b.repay_all)?;
         self.offer(root, c"combat_inflation", &b.reduce)?;
         self.offer(root, c"go_bankrupt", &b.bankrupt)?;
         self.toggle(root, c"repay_loan", Toggle::Open, !b.loans.is_empty(), &b.repay)?;
         if let Some(child) = self.child(b"countryeconomyview_repayloan")? {
+            self.value(child, c"title", &b.repay_title)?;
             let keys = b.loans.iter().map(|l| u64::from(l.id.kind) << 32 | u64::from(l.id.id)).collect::<Vec<_>>();
             let rows = self.state.rows.standard(self.w, child, b"loans_listbox", b"countryeconomyview_loanrepayitem", &keys)?;
             for (row, l) in rows.into_iter().zip(&b.loans) {
@@ -335,7 +341,7 @@ impl<'a, 'm> Projection<'a, 'm> {
         Ok(())
     }
 
-    pub fn research(&mut self, t: &Research) -> Result<()> {
+    pub fn research(&mut self, t: &Research, lease: &PublicationLease<'_>) -> Result<()> {
         let root = self.state.root;
         self.label(root, c"tech_group", &t.group, &t.penalty)?;
         self.label(root, c"institution_penalty", &t.penalty, &t.penalty)?;
@@ -483,9 +489,18 @@ impl<'a, 'm> Projection<'a, 'm> {
                     }
                 }
                 rows::format_box(self.w, child, c"institutions")?;
-                self.value(child, c"origin", &i.origin_name)?;
+                let tips = self.state.institution_tips(i.index, lease)?;
+                if let Some(label) = self.w.label(child, c"origin")? {
+                    self.w.text(label, i.origin_name.as_bytes())?;
+                    if let Some(tips) = tips.filter(|_| i.origin.is_none()) {
+                        self.tips.tip(label.0, &tips.origin);
+                    }
+                }
                 if let Some(icon) = self.w.icon(child, c"spread_info_icon")? {
                     self.w.scripted(icon.0, i.appeared)?;
+                    if let Some(tips) = tips.filter(|_| i.appeared) {
+                        self.tips.tip(icon.0, &tips.spread);
+                    }
                 }
                 if let Some(button) = self.w.button(child, c"goto_origin")? {
                     self.w.scripted(button.0, i.origin.is_some())?;
@@ -514,7 +529,11 @@ impl<'a, 'm> Projection<'a, 'm> {
                 if !i.embraced {
                     self.offer(child, c"embrace_button", &i.embrace)?;
                 }
+            } else {
+                self.state.detail.reset();
             }
+        } else {
+            self.state.detail.reset();
         }
         Ok(())
     }
@@ -527,6 +546,8 @@ impl<'a, 'm> Projection<'a, 'm> {
             if let Some(button) = self.w.button(row, c"unique_ideas_category")? {
                 self.w.country_shield(super::super::gui_idler_addr(), button, self.actor, true)?;
                 self.w.set(button.0, GuiElement::INDEX, &[button.0, self.actor.index() as usize])?;
+                self.w.enabled(button, true)?;
+                self.actions.insert(DisplayedObjectId::from_addr(button.0), Action::NationalIdeas(self.actor));
             }
             let complete = g.unlocked >= g.ideas.len();
             if complete {
@@ -561,6 +582,11 @@ impl<'a, 'm> Projection<'a, 'm> {
             self.value(row, c"unlocked_count", &g.count)?;
             self.icon(row, c"ideas_cost", None, &g.cost)?;
             self.icon(row, c"ideas_bonus_icon", Some(1 + i32::from(g.unlocked >= g.ideas.len())), &g.bonus_tip)?;
+            if mode == Mode::Taken {
+                if let Some(button) = self.w.button(row, c"abandon_idea_button")? {
+                    self.w.scripted(button.0, g.action.is_some())?;
+                }
+            }
             if let Some(o) = &g.action {
                 if mode == Mode::Choice {
                     self.offer(row, c"ideagroup_background", o)?

@@ -4,7 +4,7 @@ use super::{Country, GResult, GameText, Memory, NativeCommand, Point, Tag, World
 use crate::{commands::names, domain::ProvinceId};
 use eu4_harmony_core_native::{game_string, objects::Person, points::GameFunction};
 
-const INTERREGNUM: GameFunction<1> = GameFunction::at(0xa4f1e0);
+pub(in crate::domain) const INTERREGNUM: GameFunction<1> = GameFunction::at(0xa4f1e0);
 
 pub(super) fn points() -> Vec<Point> {
     vec![

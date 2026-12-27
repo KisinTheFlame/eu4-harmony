@@ -419,7 +419,7 @@ fn capture_models(m: &Memory, map: usize, markers: &markers::Markers, units: &[P
     let mut boxes = HashMap::new();
     for member in units {
         let slot = usize::from(member.stack_slot);
-        if member.province.get() >= count || slot >= UNIT_COUNT {
+        if member.sort_key.regiment_count == 0 || member.province.get() >= count || slot >= UNIT_COUNT {
             continue;
         }
         let address = base + member.province.get() as usize * MARKER_SIZE + UNITS + slot * 8;

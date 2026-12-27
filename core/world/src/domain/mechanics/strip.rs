@@ -30,12 +30,17 @@ const SEATS: usize = 0x4c;
 const RELIGION_NAME: usize = 0x90;
 const MERCHANT: GameFunction<1> = GameFunction::at(0x7acfa0);
 const REVOLUTIONARY: GameFunction<1> = GameFunction::at(0x7ac230);
+const ZEAL: GameFunction<1> = GameFunction::at(0x7ae860);
+const REVOLUTION_CENTER: usize = 0x20;
+const REVOLUTIONARY_ZEAL: usize = 0x60;
 pub(super) fn points() -> Vec<Point> {
     vec![
         SLOT_NUMBER.point(),
         Point::keep(PARLIAMENT_NAME, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "Parliament name"),
         Point::keep(MERCHANT, "40 53 48 83 ec 60 48 8b 99 10 01 00 00 48 85 db", "Merchant republic factions"),
         Point::keep(REVOLUTIONARY, "40 53 48 83 ec 60 48 8b d9 e8 a2 01 00 00 84 c0", "Revolutionary republic factions"),
+        Point::keep(ZEAL, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d d0", "Government uses revolutionary zeal"),
+        Point::keep(0x80c9b1, "48 8b 88 70 74 00 00 48 8b 51 20", "Revolution center province slot").uses(&[REVOLUTION, REVOLUTION_CENTER]),
         Point::keep(NATIVE, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db", "Native government on the panel button strip"),
         Point::keep(REFORM_DLC, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 80", "Religious reform expansion"),
         Point::keep(HAS_PARLIAMENT, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 e8 0e 34", "Active parliament"),
@@ -62,7 +67,7 @@ pub(super) fn points() -> Vec<Point> {
 pub enum StripKind {
     Panel(Window),
     Factions(FactionLayout),
-    Revolution(Tag),
+    Revolution { target: Tag, center: Option<crate::domain::ProvinceId> },
     ReligiousReforms,
     Blessings,
 }
@@ -122,13 +127,13 @@ fn tooltip(m: &Memory, ctx: &World, c: Country, kind: StripKind) -> GResult<(Gam
         }
         StripKind::Blessings | Panel(Window::Blessings) => localized(m, "M_BLESSINGS_AND_HOLY_SITES")?,
         Panel(Window::Celestial) => localized(m, "CELESTIAL_EMPIRE")?,
-        StripKind::Revolution(target) => {
+        StripKind::Revolution { target, .. } => {
             let mut main = yellow("revolution_target")?;
             main.push(b'\n');
             main.extend(game_string::localized_with(m, c"REVOLUTION_IS_TAKING_PLACE".as_ptr() as usize, &[(c"WHERE", nation(m, target)?.as_bytes())])?);
             GameText::from_vec(main)?
         }
-        Panel(Window::Ages | Window::GreatPowers) => GameText::empty(),
+        Panel(Window::Ages | Window::GreatPowers | Window::TriggeredModifiers | Window::CountryHistory) => GameText::empty(),
     };
     Ok((main, delayed))
 }
@@ -221,7 +226,22 @@ pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     if revolution != 0 {
         let target = Tag(m.u64(revolution)?);
         if target.normal() && discovered(m, country, target)? {
-            add(StripKind::Revolution(target), 4, None, false)?
+            let center_slot = m.ptr(revolution + REVOLUTION_CENTER)?;
+            let center = if center_slot != 0 {
+                eu4_harmony_core_native::objects::Province::from_addr(m.ptr(center_slot)?)
+                    .and_then(|p| p.id(m).ok())
+                    .and_then(|id| crate::domain::ProvinceId::new(id as u32))
+            } else {
+                None
+            };
+            let target_country = crate::country(m, ctx, target)?;
+            let target_reforms = crate::domain::REFORMS.target().call(m, [target_country.addr()])?;
+            let value = if target_reforms != 0 && ZEAL.call(m, [target_reforms])? as u8 != 0 {
+                Some(m.i32(target_country.addr() + REVOLUTIONARY_ZEAL)? / 1000)
+            } else {
+                None
+            };
+            add(StripKind::Revolution { target, center }, 4, value, false)?
         }
     }
     let native = NATIVE.call(m, [c])? as u8 != 0;

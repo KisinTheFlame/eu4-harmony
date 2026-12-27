@@ -2,7 +2,9 @@ use super::*;
 use crate::domain::CheckedCall;
 use crate::{domain::governance::cultures, modifiers, Country};
 use eu4_harmony_core_native::objects::Culture as NativeCulture;
-use eu4_harmony_core_native::objects::{campaign::functions::SUPPLY_LIMIT, EdictDefinition, Leader as ArmyLeader, ProvinceGeometry};
+use eu4_harmony_core_native::objects::{
+    campaign::functions::SUPPLY_LIMIT, list, BattleCountry, BattleSide, EdictDefinition, Leader as ArmyLeader, ProvinceGeometry,
+};
 use Field::*;
 
 pub(super) const WAR_SCALE: usize = 0x233fa50;
@@ -27,12 +29,16 @@ static GUNS: CheckedCall<2> = CheckedCall::direct(0x13aeebb, "e8 10 3d e9 fe", "
 static COAST: CheckedCall<1> = CheckedCall::direct(0x13aef16, "e8 25 45 e9 fe", "blockade modifier");
 static WALLS: CheckedCall<2> = CheckedCall::direct(0x13aef73, "e8 28 48 e9 fe", "fort penalty");
 static GENERAL: CheckedCall<1> = CheckedCall::direct(0x13aec7c, "e8 ff 11 e7 fe", "siege leader");
+static SIEGE_NAME: CheckedCall<2> = CheckedCall::direct(0x13acbc8, "e8 33 dd e8 fe", "siege name");
+static REGIMENTS_NEEDED: CheckedCall<1> = CheckedCall::direct(0x13b0831, "e8 ba e5 66 ff", "regiments needed to advance siege");
+static SIDE_CATEGORY_MEN: CheckedCall<3> = CheckedCall::direct(0x13b053b, "e8 20 29 9c ff", "besieging soldiers by category");
+const ENOUGH_MEN: usize = 0x75;
+const UNIT_ATTRITION: usize = 0x138;
 const FORT_MEN: usize = 0x400;
-const SIEGE_GAIN: usize = 0x404;
-const LOCAL_POWER: usize = 0x890;
-const POPULATION: usize = 0x590;
+pub(super) const SIEGE_GAIN: usize = 0x404;
+pub(super) const POPULATION: usize = 0x590;
 const HOSTILITY: usize = 0x598;
-const FEROCITY: usize = 0x594;
+pub(super) const FEROCITY: usize = 0x594;
 const PARTICIPATION: usize = 0x100;
 const PARTICIPATION_END: usize = 0x108;
 pub(super) const AREA: usize = 0x40;
@@ -43,14 +49,14 @@ const COMBAT: usize = 0x10;
 const DEFENDING: usize = 0x28;
 const ATTACKING: usize = 0x20;
 const FIRST_COUNTRY: usize = 0x10;
-const BREACH: usize = 0x60;
+pub(super) const BREACH: usize = 0x60;
 const DIE: usize = 0x6c;
 pub(super) static IMPROVE: CheckedCall<6> = CheckedCall::direct(0x1375251, "e8 ca 47 07 ff", "Development price");
 pub(super) static MONTHLY_TAX: CheckedCall<6> = CheckedCall::direct(0x1375301, "e8 fa b0 69 ff", "Monthly tax");
 pub(super) static MONTHLY_OUTPUT: CheckedCall<4> = CheckedCall::direct(0x1375386, "e8 25 c7 69 ff", "Monthly production");
-static PERCENT: CheckedCall<4> = CheckedCall::direct(0x1375492, "e8 09 8d 14 00", "Devastation percentage");
+pub(super) static PERCENT: CheckedCall<4> = CheckedCall::direct(0x1375492, "e8 09 8d 14 00", "Devastation percentage");
 static TOLERATED: CheckedCall<3> = CheckedCall::direct(0x13766f5, "e8 06 7c ff fe", "Accepted religion");
-static CONVERTING: CheckedCall<1> = CheckedCall::direct(0x136f2b7, "e8 64 b0 6a ff", "Missionary present");
+pub(super) static CONVERTING: CheckedCall<1> = CheckedCall::direct(0x136f2b7, "e8 64 b0 6a ff", "Missionary present");
 static MAY_CONVERT: CheckedCall<2> = CheckedCall::direct(0x136f2aa, "e8 21 56 fe fe", "Religion warning");
 static FORMAT_MEN: CheckedCall<3> = CheckedCall::direct(0x13712c2, "e8 49 79 77 ff", "Format manpower");
 pub(super) static WAR_COST: CheckedCall<6> = CheckedCall::direct(0x137193b, "e8 00 6c 6a ff", "Province war score");
@@ -99,6 +105,11 @@ pub(super) fn points() -> Vec<Point> {
         WALLS.point(),
         Point::keep(0x22a58e, "48 8b 5f 28", "defending siege side").uses(&[DEFENDING]),
         GENERAL.point(),
+        SIEGE_NAME.point(),
+        REGIMENTS_NEEDED.point(),
+        SIDE_CATEGORY_MEN.point(),
+        Point::keep(0x13ae317, "0f b6 50 75", "siege has enough men").uses(&[ENOUGH_MEN]),
+        Point::keep(0x13b0115, "8b 8a 38 01 00 00", "besieging unit attrition").uses(&[UNIT_ATTRITION]),
         Point::keep(0x1374103, "44 8b 87 28 04 00 00 8b 97 f0 2d 00 00 8b 87 f4 2d 00 00", "autonomy bounds").uses(&[
             Province::LOCAL_AUTONOMY,
             Province::AUTONOMY_FLOOR,
@@ -107,7 +118,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x137572e, "8b 81 e4 2d 00 00", "unrest before national effects").uses(&[Province::BASE_UNREST]),
         Point::keep(0x13715db, "8b 81 00 04 00 00", "fort garrison").uses(&[FORT_MEN]),
         Point::keep(0x13adcd6, "f7 a9 04 04 00 00", "siege progress").uses(&[SIEGE_GAIN]),
-        Point::keep(0x1371e6c, "41 8b 82 90 08 00 00", "province trade power").uses(&[LOCAL_POWER]),
+        Point::keep(0x1371e6c, "41 8b 82 90 08 00 00", "province trade power").uses(&[Province::LOCAL_TRADE_POWER]),
         Point::keep(0xe33738, "48 8b 8e 60 05 00 00 8b 91 90 05 00 00", "native population").uses(&[POPULATION]),
         Point::keep(0xe337bd, "8b 99 98 05 00 00", "native aggressiveness").uses(&[HOSTILITY]),
         Point::keep(0xe33899, "8b 99 94 05 00 00", "native ferocity").uses(&[FEROCITY]),
@@ -217,6 +228,7 @@ fn military(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> 
     GARRISON.target().call(m, [a, out(&mut maximum), 0])?;
     page.put(Fort, if level > 0 { level.to_string() } else { String::new() })?;
     let men = if level > 0 { m.i32(a + FORT_MEN)? } else { 0 };
+    page.garrison_raw = men;
     page.put(Garrison, if maximum == 0 { "-".into() } else { decimal(men, 0) })
 }
 
@@ -267,15 +279,14 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
         page.put(Goods, localized(m, g.token(m)?)?)?
     }
     let dev = p.devastation(m)?;
-    if page.query.view == View::Colony {
-        page.put(Devastation, format!("{:.1}%", crate::thousandths(dev)))?;
-    } else {
+    if page.query.view != View::Colony || ctx.country.native(m)? != 0 {
         page.put(Devastation, game_string::written(m, |s| PERCENT.target().call(m, [s, &raw const dev as usize, 2, 0]))?.1)?;
     }
     let a = p.addr();
     let mut value = 0;
     if page.query.view == View::Colony {
-        for (field, offset) in [(Natives, POPULATION), (Aggression, HOSTILITY), (Ferocity, FEROCITY)] {
+        page.put(Natives, (m.i32(a + POPULATION)? / 10).to_string())?;
+        for (field, offset) in [(Aggression, HOSTILITY), (Ferocity, FEROCITY)] {
             page.put(field, m.i32(a + offset)?.to_string())?
         }
         let size = p.colony_size(m)?;
@@ -310,6 +321,8 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
             let key = game_string::read(m, def.addr() + EdictDefinition::KEY)?;
             let key = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
             page.put(Edict, game_string::localized(m, key.as_ptr() as usize)?)?;
+        } else {
+            page.put(Edict, game_string::localized(m, c"NO_CURRRENT_EDICT".as_ptr() as usize)?)?;
         }
     }
     military(m, ctx, p, page)?;
@@ -328,38 +341,48 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
     FORMAT_INTEGER.target().call(m, [sailors_buf.as_mut_ptr() as usize, &raw const value as usize, 0, 0])?;
     let sailors_len = sailors_buf.iter().position(|&b| b == 0).unwrap_or(sailors_buf.len());
     page.put(Sailors, &sailors_buf[..sailors_len])?;
-    page.put(TradePower, decimal(m.i32(a + LOCAL_POWER)?, 1))?;
+    page.put(TradePower, decimal(p.local_trade_power(m)?, 1))?;
     args.fill(0);
     let (_, why) = game_string::written(m, |tip| {
         TRADE.target().call(m, [a, out(&mut value), out(&mut args[0]), out(&mut args[1]), tip, out(&mut args[2]), out(&mut args[3])])
     })?;
     page.explain(TradeValue, why)?;
-    page.put(TradeValue, format!("{:.2}", crate::thousandths(value)))?;
+    page.put(TradeValue, decimal(value, 2))?;
     args.fill(0);
     let (_, why) = game_string::written(m, |tip| OUTPUT.target().call(m, [a, out(&mut value), tip, out(&mut args[0]), out(&mut args[1])]))?;
     page.explain(Produced, why)?;
-    page.put(Produced, format!("{:.2}", crate::thousandths(value)))
+    page.put(Produced, decimal(value, 2))
 }
 pub(super) fn fort(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     let level = if p.is_mothballed(m)? { p.fort_level_mothballed(m)? } else { p.fort_level(m)? };
     page.put(Fort, level.to_string())?;
-    page.put(Garrison, (m.i32(p.addr() + FORT_MEN)? / 1000).to_string())?;
+    let mut maximum = 0;
+    GARRISON.target().call(m, [p.addr(), out(&mut maximum), 0])?;
+    if maximum == 0 {
+        page.put(Garrison, "-")?;
+    } else {
+        let mut men = if p.fort_level(m)? > 0 { m.i32(p.addr() + FORT_MEN)? / 1000 } else { 0 };
+        let (_, formatted) = game_string::written(m, |s| FORMAT_MEN.target().call(m, [s, out(&mut men), 1000]))?;
+        page.put(Garrison, formatted)?;
+    }
+    let needed = REGIMENTS_NEEDED.target().call(m, [p.addr()])? as i32;
+    page.put(RegimentsNeeded, needed.to_string())?;
     page.put(Progress, (m.i32(p.addr() + SIEGE_GAIN)? / 1000).to_string())
 }
-pub(super) fn siege(m: &Memory, p: Province, s: usize, page: &mut Page) -> GResult<bool> {
+pub(super) fn siege(m: &Memory, s: usize, page: &mut Page) -> GResult<bool> {
     let side = m.ptr(s + ATTACKING)?;
     if side == 0 {
         return Ok(false);
     }
     let first = m.ptr(side + PARTICIPATION)?;
-    if first == 0 || m.ptr(side + PARTICIPATION_END)?.saturating_sub(first) < 32 {
+    let end = m.ptr(side + PARTICIPATION_END)?;
+    if first == 0 || end.saturating_sub(first) < BattleCountry::SIZE {
         return Ok(false);
     }
     page.attacker = Some(Tag(m.u64(first + FIRST_COUNTRY)?));
     page.combat = m.u64(s + COMBAT)?;
-    if let Some(g) = p.geometry(m)? {
-        page.put(Name, game_string::read(m, g.addr() + ProvinceGeometry::NAME)?)?;
-    }
+    let (_, title) = game_string::written(m, |out| SIEGE_NAME.target().call(m, [s, out]))?;
+    page.put(Name, title)?;
     let day = m.i32(s + PHASE_DAY)?;
     let (length, why) = game_string::written(m, |tip| LENGTH.target().call(m, [s, tip]))?;
     let days = length as i32;
@@ -377,11 +400,53 @@ pub(super) fn siege(m: &Memory, p: Province, s: usize, page: &mut Page) -> GResu
         details.extend(attack);
     }
     page.explain(FortDefense, details)?;
-    page.put(FortDefense, format!("{:+.1}%", f64::from(defense.saturating_sub(ability)) / 10.))?;
+    let diff = defense.saturating_sub(ability);
+    let mut fort_def = if diff >= 0 { b"\xa7G+".to_vec() } else { b"\xa7R".to_vec() };
+    fort_def.extend(economics::decimal(m, diff.saturating_mul(100), 1)?);
+    fort_def.extend_from_slice(b"%\xa7!");
+    page.put(FortDefense, fort_def)?;
     let mut chance = 0;
     let phase = PHASE.target().call(m, [s, 0])?;
     CHANCE.target().call(m, [s, out(&mut chance), phase])?;
-    page.put(Chance, format!("{}%", chance / 1000))?;
+    let count = eu4_harmony_core_native::containers::span(first, end, BattleCountry::SIZE, 4096)?;
+    let mut participating = false;
+    for i in 0..count {
+        if Tag(m.u64(first + i * BattleCountry::SIZE + FIRST_COUNTRY)?).index() == page.actor.index() {
+            participating = true;
+            break;
+        }
+    }
+    let chance_color = if m.u8(s + ENOUGH_MEN)? == 0 {
+        b'Y'
+    } else if participating {
+        b'G'
+    } else {
+        b'R'
+    };
+    page.put(Chance, colored(chance_color, format!("{}%", chance / 1000).as_bytes()))?;
+    page.put(MoraleLabel, game_string::localized(m, c"MORALE".as_ptr() as usize)?)?;
+    if m.i32(side + BattleSide::COUNT)? > 0 {
+        let head = m.ptr(side + BattleSide::UNITS + list::HEAD)?;
+        if head != 0 {
+            let unit = m.ptr(head + list::ITEM)?;
+            if unit != 0 {
+                let attrition = m.i32(unit + UNIT_ATTRITION)?;
+                page.put(AttackerAttrition, format!("{}%", decimal(attrition, 1)))?;
+            }
+        }
+    }
+    for (category, field, key) in [
+        (0usize, AttackerInfantry, c"SIEGE_ATTACKER_INFANTRY_DESC"),
+        (1, AttackerCavalry, c"SIEGE_ATTACKER_CAVALRY_DESC"),
+        (2, AttackerArtillery, c"SIEGE_ATTACKER_ARTILLERY_DESC"),
+    ] {
+        let mut men = 0i32;
+        SIDE_CATEGORY_MEN.target().call(m, [side + BattleSide::UNITS, out(&mut men), category])?;
+        let (_, formatted) = game_string::written(m, |str_out| FORMAT_MEN.target().call(m, [str_out, out(&mut men), 1000]))?;
+        let tip = game_string::localized_with(m, key.as_ptr() as usize, &[(c"NUM", formatted.as_slice())])?;
+        page.put(field, formatted)?;
+        page.explain(field, tip)?;
+    }
     let general = eu4_harmony_core_native::objects::Leader::from_addr(GENERAL.target().call(m, [side])?);
     for (field, side) in [(AttackerLeader, side), (DefenderLeader, m.ptr(s + DEFENDING)?)] {
         if side == 0 {

@@ -2,11 +2,12 @@ use super::*;
 use eu4_harmony_core_native::objects::{Building, Construction, UnitType};
 mod plots;
 pub(super) use plots::buildings;
-pub use plots::{Plot, PlotKind};
+pub(in crate::domain) use plots::sprites as building_sprites;
+pub use plots::{GridBuilding, GridOverlay, Plot, PlotKind};
 
 const QUEUE_KIND: usize = 0x70;
-const COMPLETION: usize = 0xb8;
-const PROGRESS_TIP: usize = 0x18;
+pub(super) const COMPLETION: usize = 0xb8;
+pub(super) const PROGRESS_TIP: usize = 0x18;
 pub(super) fn points() -> Vec<Point> {
     let mut result = plots::points();
     result.extend([
@@ -14,6 +15,8 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[Construction::DESCRIPTION, PROGRESS_TIP]),
         Point::keep(0x137fdea, "4c 8b 42 40", "Unit name in the construction queue").uses(&[UnitType::DISPLAY_NAME]),
         Point::keep(0x1370189, "ff 50 70", "Queued unit kind").uses(&[QUEUE_KIND]),
+        Point::keep(0xa21e15, "3c 08 0f 85 88 00 00 00", "Great project bucket in province construction summary"),
+        Point::keep(0x132fd29, "48 8b 02 48 8b ca ff 50 70 0f b6 c0 83 f8 0c", "Construction map progress bar dispatch by queue kind").uses(&[QUEUE_KIND]),
         Point::keep(0x137073e, "4c 8b 81 b8 00 00 00", "construction progress").uses(&[COMPLETION]),
         Point::keep(0x270d84, "ba a6 28 00 00", "recruitment unit type key"),
         Point::keep(0x270daf, "ba ed 29 00 00", "recruitment index key"),
@@ -23,14 +26,14 @@ pub(super) fn points() -> Vec<Point> {
     result
 }
 
-fn progress_tip(m: &Memory, c: Construction, p: Province) -> GResult<Tip> {
+pub(super) fn progress_tip(m: &Memory, c: Construction, p: Province) -> GResult<Tip> {
     let description = c.addr() + Construction::DESCRIPTION;
     tooltip(m, |out| m.call(m.vslot(description, PROGRESS_TIP)?, &[description, out, p.addr()]))
 }
-pub(in crate::domain) fn progress(m: &Memory, c: Construction) -> GResult<u8> {
+fn progress(m: &Memory, c: Construction) -> GResult<u8> {
     Ok(percent(completion(m, c)?))
 }
-pub(super) fn completion(m: &Memory, c: Construction) -> GResult<i32> {
+pub(in crate::domain) fn completion(m: &Memory, c: Construction) -> GResult<i32> {
     let mut result = 0i32;
     let returned = m.call(m.vslot(c.addr(), COMPLETION)?, &[c.addr(), &raw mut result as usize])?;
     if returned == 0 {
@@ -38,9 +41,74 @@ pub(super) fn completion(m: &Memory, c: Construction) -> GResult<i32> {
     }
     Ok(m.i32(returned)?)
 }
-fn percent(progress: i32) -> u8 {
+pub(super) fn percent(progress: i32) -> u8 {
     ((progress.clamp(0, 1000) + 5) / 10) as u8
 }
+
+fn queue_kind(m: &Memory, c: Construction) -> GResult<u8> {
+    Ok(m.call(m.vslot(c.addr(), QUEUE_KIND)?, &[c.addr()])? as u8)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapProgressKind {
+    Army,
+    Navy,
+    Construction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapProgressBar {
+    pub slot: usize,
+    pub kind: MapProgressKind,
+    pub percent: u8,
+}
+
+/// City entities follow the first entry in each queue bucket. Even when a
+/// bar is hidden, its entity still occupies one of the four visible slots.
+pub fn map_progress_bars(m: &Memory, p: Province, subject_only: bool) -> GResult<Vec<MapProgressBar>> {
+    let mut seen = [false; 8];
+    let mut slots = 0;
+    let mut had_recruitment = false;
+    let mut bars = Vec::new();
+    for c in p.constructions().read(m, 4096)? {
+        if slots == 4 {
+            break;
+        }
+        let kind = queue_kind(m, c)?;
+        let bucket = match kind {
+            2..=8 => usize::from(kind - 2),
+            9 | 10 => 7,
+            _ => continue,
+        };
+        if seen[bucket] {
+            continue;
+        }
+        seen[bucket] = true;
+        if subject_only && !matches!(kind, 2 | 3) {
+            continue;
+        }
+        let slot = slots;
+        slots += 1;
+        let kind = match kind {
+            2 | 3 if had_recruitment => continue,
+            2 | 3 => {
+                had_recruitment = true;
+                if kind == 2 {
+                    MapProgressKind::Army
+                } else {
+                    MapProgressKind::Navy
+                }
+            }
+            4..=8 => MapProgressKind::Construction,
+            _ => continue,
+        };
+        // SetValue widens the single-precision fraction before scaling and truncating.
+        let fraction = completion(m, c)?.clamp(0, 1000) as f32 / 1000.0;
+        bars.push(MapProgressBar { slot, kind, percent: (f64::from(fraction) * 100.0) as u8 });
+    }
+    Ok(bars)
+}
+
 use crate::domain::builders::Tab;
 pub struct MapConstruction {
     pub index: usize,
@@ -115,7 +183,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     let (mut land, mut navy) = (0, 0);
     let mut queues = [Vec::new(), Vec::new()];
     for c in &builds {
-        let kind = m.call(m.vslot(c.addr(), QUEUE_KIND)?, &[c.addr()])? as u8;
+        let kind = queue_kind(m, *c)?;
         if !matches!(kind, 2 | 3) {
             continue;
         }
@@ -216,4 +284,47 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         page.construction = Some(ProgressBar { action, percent, icon, tip: progress_tip(m, c, p)?, cancel_tip });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::{
+        objects::list,
+        test_image::{Image, Object},
+    };
+
+    #[test]
+    fn map_bars_follow_summary_slots_and_filter_subjects_before_the_limit() {
+        extern "C" fn kind(c: usize) -> usize {
+            unsafe { *((c + Construction::KIND) as *const u8) as usize }
+        }
+        extern "C" fn completed(c: usize, _: usize) -> usize {
+            c + Construction::PROGRESS
+        }
+        let methods = Object::new(COMPLETION + 8).u64(QUEUE_KIND, kind as *const () as u64).u64(COMPLETION, completed as *const () as u64);
+        let image = Image::new();
+        let m = image.memory();
+        let capture = |entries: &[(u8, i32)], subject_only| {
+            let queue = entries
+                .iter()
+                .map(|&(kind, progress)| {
+                    let item =
+                        Object::new(Construction::PROGRESS + 4).u64(0, methods.at() as u64).u8(Construction::KIND, kind).i32(Construction::PROGRESS, progress);
+                    (item, false)
+                })
+                .collect();
+            let province = Object::new(Province::CONSTRUCTIONS + list::SIZE).list(Province::CONSTRUCTIONS, queue);
+            map_progress_bars(m, Province::from_addr(province.at()).unwrap(), subject_only).unwrap()
+        };
+        let bar = |slot, kind, percent| MapProgressBar { slot, kind, percent };
+        use MapProgressKind::{Army, Construction as Build, Navy};
+        // 0.29f32 widens to just under 0.29, so the native bar shows 28.
+        let queue = [(1, 0), (8, 290), (8, 900), (10, 0), (9, 0), (4, 1001), (7, -1), (3, 509), (2, 999)];
+        assert_eq!(capture(&queue, false), [bar(0, Build, 28), bar(2, Build, 100), bar(3, Build, 0)]);
+        assert_eq!(capture(&queue, true), [bar(0, Navy, 50)]);
+        let units = [(11, 0), (2, 125), (2, 900), (3, 750), (9, 0), (10, 0), (8, 625), (5, 500)];
+        assert_eq!(capture(&units, false), [bar(0, Army, 12), bar(3, Build, 62)]);
+        assert_eq!(capture(&units, true), [bar(0, Army, 12)]);
+    }
 }

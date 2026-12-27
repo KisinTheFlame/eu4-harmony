@@ -132,6 +132,11 @@ thread_local! {
     static HOSTS: RefCell<BTreeMap<HostWindowId, Host>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+#[cfg(feature = "dev")]
+pub(super) fn host_windows() -> Vec<HostWindowId> {
+    HOSTS.with_borrow(|hosts| hosts.keys().copied().collect())
+}
+
 pub fn publish_host(host: HostWindowId, sequence: PublicationSeq, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
     publish(host, Lifetime::Frame(sequence), elements)
 }

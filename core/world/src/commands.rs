@@ -54,6 +54,8 @@ const TYPE: usize = 0x50;
 const ID: usize = 0x4c;
 /// `(writer, token)`: writes a token as a key.
 const WRITE_KEY: GameFunction<2> = GameFunction::at(0x1709280);
+/// Shared by the country-only writer for bankruptcy, festivals and heir support.
+pub(crate) const COUNTRY_KEY: u32 = 0x289d;
 /// The token table: whether it is set up, its last index, and its names, one
 /// `std::string` each.
 pub use eu4_harmony_core_native::objects::commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
@@ -134,6 +136,7 @@ const READER_DELETE: usize = 0x17096b0;
 
 pub fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::keep(0x2a4d95, "ba 9d 28 00 00", "Country field of a single-country command").uses(&[COUNTRY_KEY as usize]),
         Point::observe(
             EXECUTE,
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 48 8b f1 48 8b 49 08 48 8b 01 ff 50 50",

@@ -132,6 +132,7 @@ pub(super) fn province(m: &Memory, c: Country, local: Country, p: Province, acti
             PROGRESS
                 .target()
                 .call(m, [c.addr(), std::ptr::from_mut(&mut daily) as usize, p.addr(), c.addr() + crate::domain::internal::missionaries::UPKEEP_FACTOR])?;
+            choice.improvement_value = daily * 30;
             choice.modifier = text(format!("{:.1}%", f64::from(daily) * 0.03))?;
             let delta = format!("{:+.1}%", f64::from(unity(m, local, p)?) / 10.);
             let increase = game_string::localized_with(m, c"UNITY_INCREASE".as_ptr() as usize, &[(c"VAL", delta.as_bytes())])?;

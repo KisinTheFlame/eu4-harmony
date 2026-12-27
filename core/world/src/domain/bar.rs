@@ -216,6 +216,7 @@ pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<Publ
     let mut bar = super::read_topbar(m, c, super::legitimacy_kind(m, c)?)?;
     // The game's DLC check can depend on the thread that loaded the save.
     bar.ages_enabled = crate::commands::movement::SETTING.call(m, [m.at(super::mechanics::ages::MANDATE_OF_HEAVEN)])? as u8 != 0;
+    bar.government_reforms = super::mechanics::country_government_reforms(m, c)?;
     let tag = c.tag(m)?;
     bar.player_nation_text = nation(m, ctx, tag)?;
     bar.player_shield_glow =

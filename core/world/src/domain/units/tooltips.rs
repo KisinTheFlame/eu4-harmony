@@ -1,11 +1,9 @@
 //! Unit descriptions are complete before the card leaves the simulation thread.
 use super::*;
-use crate::{
-    domain::{builders, internal::leaders},
-    Country,
-};
+use crate::{domain::builders, Country};
 use eu4_harmony_core_native::{objects::UnitType, points::GameFunction};
 use std::ffi::CStr;
+const CAVALRY_RATIO: i32 = 299;
 
 const REGIMENT_ORIGIN_TIP: GameFunction<2> = GameFunction::at(0xae5630);
 const REGIMENT_STATS_TIP: GameFunction<2> = GameFunction::at(0xae7cf0);
@@ -14,9 +12,9 @@ const REGIMENT_MAINTENANCE: GameFunction<4> = GameFunction::at(0x3c5d20);
 const DISBAND_UNIT_DELAYED: GameFunction<2> = GameFunction::at(0x147fd60);
 pub(super) const UNIT_PROVIDER: usize = 0x1d86d60;
 const LEADER_SUMMARY_TIP: GameFunction<2> = GameFunction::at(0x865190);
-const NO_LEADER: usize = 0x233fec0;
+const CHOOSE_LEADER_ELIGIBILITY: GameFunction<2> = GameFunction::at(0x1481dc0);
 pub(super) const UNIT_CAN_REORGANIZE: GameFunction<3> = GameFunction::at(0xd45de0);
-const FORMAT_REASON_LINE: GameFunction<3> = GameFunction::at(0x14bbc00);
+pub(in crate::domain) const FORMAT_REASON_LINE: GameFunction<3> = GameFunction::at(0x14bbc00);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -26,12 +24,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(REGIMENT_MAINTENANCE, "4c 8b dc 49 89 5b 08 57 48 81 ec 00 01 00 00 49", "Regiment maintenance including company modifiers"),
         Point::keep(DISBAND_UNIT_DELAYED, "48 89 5c 24 20 48 89 54 24 10 55 56 57 41 54 41", "Disband unit delayed tooltip"),
         Point::keep(LEADER_SUMMARY_TIP, "48 89 5c 24 08 48 89 74 24 18 48 89 54 24 10 55", "Assigned leader summary"),
+        Point::keep(CHOOSE_LEADER_ELIGIBILITY, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20 55", "Unit leader selection eligibility and reasons"),
         Point::keep(UNIT_CAN_REORGANIZE, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Unit reorganization eligibility"),
+        Point::keep(0x145d438, "81 38 2b 01 00 00", "Cavalry ratio in the reorganization window").uses(&[CAVALRY_RATIO as usize]),
+        Point::keep(0x146e586, "48 8d 4d 60", "Reorganization compares the unit type key").uses(&[UnitType::NAME]),
         Point::keep(FORMAT_REASON_LINE, "48 89 5c 24 08 55 48 8b ec 48 81 ec 80 00 00 00", "Format a unit order requirement"),
         Point::keep(0x14640b8, "48 8d 05 a1 2c 92 00", "Selected unit provider").uses(&[UNIT_PROVIDER]),
         Point::keep(0x147fda7, "48 8b 49 08 48 8b 01 ff 50 08", "Disband reads the selected unit provider").uses(&[8]),
         Point::keep(0x9a170, "48 8b 41 08 c3", "Read the unit from its provider").uses(&[8]),
-        Point::keep(0x1481f80, "48 8b 05 39 df eb 00", "Unassigned leader for eligibility checks").uses(&[NO_LEADER]),
+        Point::keep(0x9b120, "48 8b 41 10 c3", "Read the unit provider context").uses(&[0x10]),
         Point::keep(0x1482407, "ff 52 50", "Is an assigned leader").uses(&[0x50]),
         Point::keep(0x148870b, "ff 92 60 01 00 00", "Units already being built").uses(&[0x160]),
         Point::keep(0x1488864, "ff 90 90 00 00 00", "Unit is rented out").uses(&[0x90]),
@@ -48,6 +49,26 @@ pub(super) fn points() -> Vec<Point> {
 
 pub(super) fn localized(m: &Memory, key: &CStr) -> GResult<Vec<u8>> {
     Ok(game_string::localized(m, key.as_ptr() as usize)?)
+}
+
+pub(super) fn reorg_tips(m: &Memory, country: Country, kind: MapUnitKind) -> GResult<[GameText; 7]> {
+    use crate::{economy::Value, modifiers};
+    let mut tips = <[GameText; 7]>::default();
+    for (index, key) in [c"INFANTRY", c"CAVALRY", c"ARTILLERY", c"HEAVY_SHIP", c"LIGHT_SHIP", c"GALLEY", c"TRANSPORT"].into_iter().enumerate() {
+        if (index < 3) != (kind == MapUnitKind::Army) {
+            continue;
+        }
+        let mut lines = localized(m, key)?;
+        if index == 1 {
+            // Country values include base_values. Vanilla supplies 0.5 there.
+            let limit = modifiers::value(m, modifiers::values(m, country.addr())?, CAVALRY_RATIO)?;
+            let percent = limit.wrapping_mul(100) / 1000;
+            lines.push(b'\n');
+            lines.extend(crate::economy::localized(m, c"CAV_TO_INF_RATIO", [(c"MAX", Value::Integer(percent))])?.as_bytes());
+        }
+        tips[index] = trim(m, &lines)?;
+    }
+    Ok(tips)
 }
 
 fn append_line(target: &mut Vec<u8>, line: &[u8]) {
@@ -95,36 +116,27 @@ pub(super) fn disband(m: &Memory, unit: Unit, reason: Vec<u8>) -> GResult<Vec<u8
     Ok(delayed)
 }
 
-pub(super) fn may_choose(m: &Memory, u: Unit, kind: MapUnitKind) -> GResult<bool> {
-    let none = m.ptr(m.at(NO_LEADER))?;
-    Ok(!u.retreating().get(m, 0)?
-        && u.battle(m)?.is_none()
-        && none != 0
-        && leaders::MAY_TAKE.call(m, [none, u.addr(), 0])? as u8 != 0
-        && (kind != MapUnitKind::Army || u.fleet(m)?.is_none()))
+fn choose_leader_eligibility(m: &Memory, u: Unit, out: usize) -> GResult<bool> {
+    // The base check only tests the context for presence. It reads the unit through the other getter.
+    let provider = [m.at(UNIT_PROVIDER), u.addr(), u.addr()];
+    let source = [0usize, provider.as_ptr() as usize];
+    Ok(CHOOSE_LEADER_ELIGIBILITY.call(m, [source.as_ptr() as usize, out])? as u8 != 0)
 }
 
-pub(super) fn leader(m: &Memory, unit: Unit, kind: MapUnitKind) -> GResult<Tip> {
-    let mut delayed = match unit.leader(m)? {
-        Some(l) if m.call(m.vslot(l.addr(), Leader::REAL)?, &[l.addr()])? as u8 != 0 => {
-            game_string::written(m, |out| LEADER_SUMMARY_TIP.call(m, [l.addr(), out]))?.1
+pub(super) fn may_choose(m: &Memory, u: Unit) -> GResult<bool> {
+    choose_leader_eligibility(m, u, 0)
+}
+
+pub(super) fn leader(m: &Memory, unit: Unit) -> GResult<Tip> {
+    let (_, delayed) = game_string::written(m, |out| {
+        match unit.leader(m)? {
+            Some(l) if m.call(m.vslot(l.addr(), Leader::REAL)?, &[l.addr()])? as u8 != 0 => {
+                LEADER_SUMMARY_TIP.call(m, [l.addr(), out])?;
+            }
+            _ => game_string::localize_into(m, out, c"SELECT_LEADER".as_ptr() as usize, 0, 0)?,
         }
-        _ => localized(m, c"SELECT_LEADER")?,
-    };
-    if unit.retreating().get(m, 0)? {
-        append_line(&mut delayed, &red_dash(m, c"UNIT_VIEW_CHOOSE_LEADER_RETREAT")?);
-    }
-    if unit.battle(m)?.is_some() {
-        append_line(&mut delayed, &red_dash(m, c"UNIT_VIEW_CHOOSE_LEADER_COMBAT")?);
-    }
-    let unassigned = m.ptr(m.at(NO_LEADER))?;
-    if unassigned != 0 {
-        let (_, reasons) = game_string::written(m, |out| leaders::MAY_TAKE.call(m, [unassigned, unit.addr(), out]))?;
-        append_line(&mut delayed, &reasons);
-    }
-    if kind == MapUnitKind::Army && unit.fleet(m)?.is_some() {
-        append_line(&mut delayed, &red_dash(m, c"UNIT_VIEW_CHOOSE_LEADER_LOADED")?);
-    }
+        choose_leader_eligibility(m, unit, out)
+    })?;
     Ok(Tip::new(text(localized(m, c"LEADER")?)?, text(delayed)?))
 }
 
@@ -185,6 +197,7 @@ pub(super) fn selection(m: &Memory, selected: &[(MapUnitId, Unit)], page: &mut S
     page.deselect_all = pair(c"DESELECT_ALL", c"DESELECT_ALL_DESC")?;
     page.close_unit = pair(c"CLOSE_UNIT_VIEW", c"CLOSE_TROOP_WINDOW")?;
     page.center_unit = text(localized(m, c"CLICK_TO_CENTER")?)?.into();
+    page.reorg_select = text(localized(m, c"CLICK_TO_SELECT_UNIT")?)?.into();
     let mut select = localized(m, c"RIGHT_CLICK_TO_CENTER")?;
     append_line(&mut select, &localized(m, c"HOLD_SHIFT_TO_DESELECT_UNIT")?);
     page.select_unit = Tip::new(text(localized(m, c"SELECT_THIS_UNIT")?)?, text(select)?);

@@ -1,9 +1,7 @@
 //! Local choices refer to the row identity and the displayed offer.
 use super::*;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::{gui::checkbox, GuiElement};
 use eu4_harmony_core_world::domain::dialogs::outgoing::Parameters;
-use panels::widgets::Button;
 
 const FIND: usize = 0x128;
 const VALUE: usize = 0xc8;
@@ -74,18 +72,6 @@ pub(super) fn read_slider(m: &Memory, page: &mut Page, host: HostWindowId) -> Re
         }
         page.form.slider = Some(value);
     }
-    Ok(())
-}
-
-type Bindings = BTreeMap<Choice, (DisplayedObjectId, PublishedLocalAction)>;
-fn bind(page: &mut Page, buttons: &mut Bindings, host: HostWindowId, button: Button, choice: Choice) -> Result<()> {
-    let id = DisplayedObjectId::from_addr(button.0);
-    let action = if let Some((_, binding)) = page.buttons.remove(&choice).filter(|(old, _)| *old == id && panels::actions::published(id).is_some()) {
-        binding
-    } else {
-        local_actions::register(host, id, move |m, idler| choose(m, idler, host, choice)).ok_or("diplomatic choice capacity")?
-    };
-    buttons.insert(choice, (id, action));
     Ok(())
 }
 
@@ -182,24 +168,15 @@ pub(super) fn draw(idler: usize, page: &mut Page, host: HostWindowId, pass: &Wid
                 }
             }
         }
-        let m = pass.m;
-        let at = game_string::with_string(m, key.to_bytes(), |name| m.call(m.vslot(root, GuiWindow::FIND_CHECKBOX)?, &[root, name]))?;
-        let button = if at != 0 {
-            Button(at)
+        let selected = input.selected == Some(row.selection);
+        let button = if let Some(b) = pass.checkbox(root, key.to_bytes(), selected)? {
+            b
         } else if let Some(b) = pass.button(root, key)? {
+            pass.button_frame(b, 1 + i32::from(selected))?;
             b
         } else {
             continue;
         };
-        let selected = input.selected == Some(row.selection);
-        if at != 0 {
-            let frame = if selected { 1 } else { 2 };
-            if m.i32(at + checkbox::FRAME)? != frame {
-                pass.set(at, GuiElement::FRAME, &[at, frame as usize])?;
-            }
-        } else {
-            pass.button_frame(button, 1 + i32::from(selected))?;
-        }
         pass.enabled(button, row.enabled)?;
         if row.enabled {
             bind(page, buttons, host, button, Choice::Select(row.selection))?;

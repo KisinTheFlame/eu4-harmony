@@ -159,7 +159,9 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
             continue;
         }
         let regiments = containers::pointers(m, u.addr() + Unit::REGIMENTS, movement::MAX_UNITS)?;
-        if regiments.is_empty() {
+        // Reorganization needs the new unit's identity before the first transfer.
+        let owner = u.owner(m)?;
+        if regiments.is_empty() && Some(owner) != root.viewer.acting_country() {
             continue;
         }
         let embarked = id.kind == MapUnitKind::Army && u.fleet(m)?.is_some();
@@ -170,7 +172,7 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
         } else {
             None
         };
-        let selectable = !embarked || path_count != 0;
+        let selectable = !regiments.is_empty() && (!embarked || path_count != 0);
         let mut strength_milli = 0i32;
         for r in &regiments {
             strength_milli = strength_milli.wrapping_add(m.i32(*r + Regiment::STRENGTH)?);
@@ -197,7 +199,6 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
             transport_capacity = transport.room;
             aboard_complete &= transport.complete;
         }
-        let owner = u.owner(m)?;
         let battle = u.battle(m)?.map_or(0, |v| v.addr());
         let siege = u.siege(m)?.map_or(0, |v| v.addr());
         let position = places.advance(u, id, province, owner == root.viewer.seen_as())?;
@@ -356,6 +357,29 @@ mod tests {
         assert_eq!(published[0].aboard.len(), LIMIT - 1);
         assert_eq!(&*published[1].aboard, &[MapUnitId { kind: MapUnitKind::Army, id: 20001 }]);
         assert_eq!(published[1].transport_capacity, 2);
+    }
+
+    #[test]
+    fn only_the_acting_country_sees_its_empty_units_for_reorganization() {
+        extern "C" fn no_room(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image.function(movement::SHIP_ROOM.rva(), no_room as *const ());
+        let actor = Tag(0x0100_0001_0041_5246);
+        let foreign = Tag(0x0100_0002_0047_4e45);
+        for class in [classes::ARMY, classes::FLEET] {
+            let own = unit(&image, class, 1).u64(Unit::OWNER, actor.0);
+            let other = unit(&image, class, 2).u64(Unit::OWNER, foreign.0);
+            let published = capture_for(&image, vec![own, other], Player::Plays(actor));
+            assert!(published.complete);
+            assert_eq!(published.entries.len(), 1);
+            let empty = &published.entries[0];
+            assert_eq!(empty.id.id, 1);
+            assert_eq!(empty.sort_key.regiment_count, 0);
+            assert!(!empty.selectable);
+            assert!(capture_units(&image, vec![unit(&image, class, 1).u64(Unit::OWNER, actor.0)]).entries.is_empty());
+        }
     }
 
     #[test]

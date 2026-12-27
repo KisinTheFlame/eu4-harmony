@@ -1,7 +1,7 @@
 //! Faith controls whose captions, row descriptions and actions differ.
 use super::*;
-use crate::domain::{dialogs::hover::topbar::describe, CheckedCall};
-use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, RouteOptions};
+use crate::domain::{dialogs::hover::topbar::describe, internal::tooltip::trim, CheckedCall};
+use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, list, RouteOptions};
 use std::ffi::CStr;
 
 const HAS_SECONDARY: GameFunction<1> = GameFunction::at(0xa7b620);
@@ -40,6 +40,26 @@ static FERVOR_NUMBER: CheckedCall<4> = CheckedCall::direct(0xff14cf, "e8 6c 27 7
 static FERVOR_BALANCE: CheckedCall<5> = CheckedCall::direct(0xff14fd, "e8 4e b5 4c 00", "Signed fervor change");
 static FERVOR_SET: CheckedCall<1> = CheckedCall::direct(0xff1684, "e8 57 79 fe ff", "Fervor value effects");
 const HELD_SITES: GameFunction<1> = GameFunction::at(0xa7ece0);
+static SCHOOL_EFFECT: CheckedCall<4> = CheckedCall::direct(0xfdad56, "e8 e5 12 dd ff", "Religious school modifier or invite effect");
+static INVITE_CONDITIONS: CheckedCall<3> = CheckedCall::direct(0xfdb360, "e8 eb 04 dd ff", "Scholar invitation conditions");
+static FIND_SCHOOL_RELATION: CheckedCall<3> = CheckedCall::direct(0xfdadf4, "e8 67 4f dd ff", "Find relation between two religious schools");
+static SCHOOL_RELATION_KEY: CheckedCall<1> = CheckedCall::direct(0xfdae07, "e8 34 25 dd ff", "Localisation key for a school relation");
+const GROUP_INDEX: usize = 0x58;
+const GROUP_RELATIONS: usize = 0x18;
+const RELATIONS_DATA: usize = 0x20;
+const RELATION_KIND: usize = 0x28;
+static DAY_OF_MONTH: CheckedCall<1> = CheckedCall::direct(0xe3c92f, "e8 ec b7 68 00", "Zero-based day of the month");
+static DAY_OF_YEAR: CheckedCall<1> = CheckedCall::direct(0xe3c943, "e8 c8 34 29 ff", "Day of the year");
+static MONTH_AND_YEAR: CheckedCall<2> = CheckedCall::direct(0xe3f130, "e8 cb 6f 8a ff", "Format a date as month and year");
+static COLORED_PERCENT: CheckedCall<4> = CheckedCall::direct(0xe3d4d3, "e8 48 f1 67 00", "Format a colored percentage");
+const MONTH_DAYS: usize = 0x1c3a5c8;
+const HARMONIZATION_SPEED: i32 = 0x12a;
+const YEARLY_HARMONIZATION: usize = 0x233e298;
+const HARMONIZATION_YEAR_HOURS: i32 = 0x2238;
+const MIN_HARMONIZE_DEVELOPMENT: usize = 0x233dcb0;
+const RELIGION_DEVELOPMENT: usize = 0x20d8;
+const CANDIDATE_GROUP: usize = 0x8;
+const CANDIDATE_UNITY: usize = 0x10;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -87,6 +107,31 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(HELD_SITES, "40 53 48 83 ec 20 48 8b d9 e8 e2 11 00 00 84 c0", "Holy sites of the faith under its control"),
         Point::keep(0xfe9e54, "4c 8b a7 98 05 00 00 4c 2b a7 90 05 00 00 49 c1 fc 02", "Holy sites limit the number of blessing slots")
             .uses(&[Faith::HOLY_SITES]),
+        SCHOOL_EFFECT.point(),
+        INVITE_CONDITIONS.point(),
+        FIND_SCHOOL_RELATION.point(),
+        SCHOOL_RELATION_KEY.point(),
+        Point::keep(0xfdade4, "48 63 48 58", "Religion group one-based index").uses(&[GROUP_INDEX]),
+        Point::keep(0xfdade8, "49 8b 41 18 48 8b 7c c8 f8", "School relation tables by religion group").uses(&[GROUP_RELATIONS]),
+        Point::keep(0xfdadfc, "48 8b 47 20 48 8b 0c c8 8b 49 28", "School relation entry and attitude").uses(&[RELATIONS_DATA, RELATION_KIND]),
+        DAY_OF_MONTH.point(),
+        DAY_OF_YEAR.point(),
+        MONTH_AND_YEAR.point(),
+        COLORED_PERCENT.point(),
+        Point::keep(0xe3c94d, "48 8d 0d 74 dc df 00", "Days per month table").uses(&[MONTH_DAYS]),
+        Point::keep(0xe3c9e0, "81 38 2a 01 00 00", "Harmonization speed modifier").uses(&[HARMONIZATION_SPEED as usize]),
+        Point::keep(0xe3ca2a, "48 63 15 67 18 50 01", "Base yearly harmonization progress").uses(&[YEARLY_HARMONIZATION]),
+        Point::keep(0xe3cacf, "69 c2 38 22 00 00", "Hours per year for harmonization completion").uses(&[HARMONIZATION_YEAR_HOURS as usize]),
+        Point::keep(
+            0xe3da55,
+            "69 05 51 02 50 01 e8 03 00 00 49 8b 89 d8 20 00 00",
+            "Minimum development and country development by religion for harmonization",
+        )
+        .uses(&[MIN_HARMONIZE_DEVELOPMENT, RELIGION_DEVELOPMENT]),
+        Point::keep(0xe3da90, "48 8b 10 48 8b 40 10", "Religions in a group for harmonization development").uses(&[list::ITEM, list::NEXT]),
+        Point::keep(0xe40823, "4d 8b 26 4d 8b 6e 08 41 8b 46 10", "Harmonization candidate religion, group and unity gain")
+            .uses(&[CANDIDATE_GROUP, CANDIDATE_UNITY]),
+        Point::keep(0xe40bba, "4c 8d 86 40 10 00 00", "Active harmonization entry on the country").uses(&[crate::Country::HARMONIZING]),
     ]
 }
 
@@ -102,8 +147,8 @@ fn heading(name: &GameText, body: &[u8]) -> GResult<GameText> {
 struct Rows {
     items: Vec<Entry>,
     tips: Vec<Tip>,
+    icon_tips: Vec<Tip>,
     modifiers: Vec<Box<[Entry]>>,
-    current_id: Option<u64>,
 }
 impl Rows {
     fn push(&mut self, frame: i32, choice: Choice, values: impl Into<Box<[GameText]>>, tip: Tip) {
@@ -114,9 +159,9 @@ impl Rows {
         Options {
             conversion_modifiers: self.modifiers.into_boxed_slice(),
             row_tips: self.tips.into_boxed_slice(),
+            icon_tips: self.icon_tips.into_boxed_slice(),
             button,
             current,
-            current_id: self.current_id,
             ..Options::new(kind, self.items)
         }
     }
@@ -174,7 +219,7 @@ fn conversion(m: &Memory, ctx: &Ctx, other: Faith, secondary: bool, rows: &mut R
     };
     let delayed = if secondary {
         let loss = -i64::from(m.i32(m.at(SECONDARY_PRESTIGE))?) / 1000;
-        text([localized(m, "LOSE")?.as_bytes(), b": \xa7R", loss.to_string().as_bytes(), b"\xa7! ", localized(m, "prestige")?.as_bytes(), b"\n"].concat())?
+        text([localized(m, "LOSE")?.as_bytes(), b": \xa7R", loss.to_string().as_bytes(), b"\xa7! ", localized(m, "prestige")?.as_bytes()].concat())?
     } else {
         let mut scope = conditions::Scope::new(m, ctx.player, 0)?;
         let lines = tooltip::describe(m, at + Faith::CONVERSION_EFFECT, scope.address())?;
@@ -185,7 +230,11 @@ fn conversion(m: &Memory, ctx: &Ctx, other: Faith, secondary: bool, rows: &mut R
     let mut mods = describe(m, at + set, Tag(RouteOptions::NO_TAG))?;
     mods.push(b'\n');
     mods.extend(describe(m, at + Faith::PROVINCE_MODIFIERS, Tag(RouteOptions::NO_TAG))?);
-    let tip = Tip::from(heading(&name, &mods)?);
+    let mut icon_main = heading(&name, &mods)?.into_bytes();
+    while icon_main.last() == Some(&b'\n') {
+        icon_main.pop();
+    }
+    let tip = Tip::from(text(icon_main)?);
     let display = if valid { other } else { ctx.country.state_religion(m)?.ok_or_else(|| "missing state religion".to_owned())? };
     rows.modifiers.push(conversion_modifiers(m, ctx.player, display, secondary && valid)?);
     let center = if secondary { GameText::empty() } else { text(game_string::written(m, |out| CENTER.target().call(m, [at, ctx.player.0 as usize, out]))?.1)? };
@@ -212,33 +261,44 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Vec<Option
     } else {
         GameText::empty()
     };
-    options.push(rows.finish(Rite::Convert, Tip::new(localized(m, "CONVERT")?, delayed), Tip::default()));
+    let convert_title = localized(m, "CONVERT")?;
+    let mut convert = rows.finish(Rite::Convert, Tip::new(convert_title.clone(), delayed), Tip::default());
+    convert.title = convert_title;
+    options.push(convert);
     if HAS_SECONDARY.call(m, [faith.addr()])? as u8 != 0 {
         let mut rows = Rows::default();
         for other in d::secondary_candidates(m, ctx.country)? {
             conversion(m, ctx, other, true, &mut rows)?;
         }
-        let main = text([b"\xa7Y".as_slice(), localized(m, "CONVERT_SECONDARY")?.as_bytes(), b"\xa7!"].concat())?;
+        let secondary_title = localized(m, "CONVERT_SECONDARY")?;
+        let main = text([b"\xa7Y".as_slice(), secondary_title.as_bytes(), b"\xa7!"].concat())?;
         let mut delayed = named(m, c"SECONDARY_RELIGION_DESC", c"NAME", &name)?.as_bytes().to_vec();
         let enabled = POTENTIAL_SECONDARY.call(m, [ctx.country.addr()])? as u8 != 0;
         if !enabled {
             delayed.extend(localized(m, "NO_POTENTIAL_SECONDARY_RELIGION")?.as_bytes());
         }
         let mut secondary = rows.finish(Rite::Secondary, Tip::new(main, text(delayed)?), Tip::default());
+        secondary.title = secondary_title;
         secondary.enabled = enabled;
         options.push(secondary);
     }
     if d::has(m, d::HAS_DEITIES, ctx.country)? {
-        options.push(personal(m, ctx, true)?);
+        options.push(personal(m, ctx, faith, true)?);
     }
     if d::has(m, d::HAS_CULTS, ctx.country)? {
-        options.push(personal(m, ctx, false)?);
+        options.push(personal(m, ctx, faith, false)?);
     }
     if let Some(fervor) = d::fervor(m, ctx.country)? {
         options.push(powers(m, ctx, fervor)?);
     }
     if d::has(m, d::HAS_ICONS, ctx.country)? {
         options.push(icons(m, ctx)?);
+    }
+    if let Some(scholar) = scholars(m, ctx)? {
+        options.push(scholar);
+    }
+    if let Some(harmony) = harmonization(m, ctx, faith)? {
+        options.push(harmony);
     }
     let count = faith.holy_sites().len(m, containers::MOST)?.min(d::religion_aspects(m, ctx.country, d::RELIGION_BLESSINGS)?.len());
     if count > 0 {
@@ -247,17 +307,20 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Vec<Option
     Ok(options)
 }
 
-fn personal(m: &Memory, ctx: &Ctx, deity: bool) -> GResult<Options> {
+fn personal(m: &Memory, ctx: &Ctx, faith: Faith, deity: bool) -> GResult<Options> {
     let country = ctx.country;
-    let (kind, own, choices, check, button, empty, explanation) = if deity {
-        (Rite::Deity, country.personal_deity(m)?, d::deities(m)?, d::MAY_CHANGE_DEITY, "RV_PICK_DEITY", "RV_NO_DEITY_TITLE", "RV_NO_DEITY_DESC")
+    let (kind, own, choices, check, pick_key, empty_name, empty, explanation) = if deity {
+        (Rite::Deity, country.personal_deity(m)?, d::deities(m)?, d::MAY_CHANGE_DEITY, "RV_PICK_DEITY", "RV_NO_DEITY", "RV_NO_DEITY_TITLE", "RV_NO_DEITY_DESC")
     } else {
-        (Rite::Cult, country.cult(m)?, d::cults(m)?, d::MAY_CHANGE_CULT, "RV_PICK_CULT", "RV_NO_CULT_TITLE", "RV_NO_CULT_DESC")
+        (Rite::Cult, country.cult(m)?, d::cults(m)?, d::MAY_CHANGE_CULT, "RV_PICK_CULT", "RV_NO_CULT", "RV_NO_CULT_TITLE", "RV_NO_CULT_DESC")
     };
     let (may, why) = game_string::written(m, |out| check.call(m, [country.addr(), out]))?;
-    let button = Tip::new(localized(m, button)?, text(why)?);
+    let button = Tip::new(localized(m, pick_key)?, text(why)?);
     let reminder = localized(m, explanation)?;
     let mut current = Tip::new(localized(m, empty)?, reminder.clone());
+    let mut current_name = localized(m, empty_name)?;
+    let mut current_effect = GameText::empty();
+    let mut current_frame = None;
     let mut rows = Rows::default();
     for at in choices {
         if deity && own != at && !conditions::holds(m, at + d::DEITY_POTENTIAL, ctx.player, 0)? {
@@ -265,6 +328,13 @@ fn personal(m: &Memory, ctx: &Ctx, deity: bool) -> GResult<Options> {
         }
         let name = text(game_string::read(m, NAME.call(m, [at])?)?)?;
         let description = text(game_string::read(m, DESCRIPTION.call(m, [at])?)?)?;
+        let frame = m.i32(at + if deity { DEITY_FRAME } else { CULT_FRAME })?;
+        let effect = text(describe(m, at + if deity { DEITY_MODIFIERS } else { CULT_MODIFIERS }, Tag(RouteOptions::NO_TAG))?)?;
+        if own == at {
+            current_name = name.clone();
+            current_effect = effect.clone();
+            current_frame = Some(frame);
+        }
         let (tip, choice) = if deity {
             let mut scope = conditions::Scope::new(m, ctx.player, 0)?;
             let (allowed, reasons) = game_string::written(m, |out| DEITY_CONDITIONS.call(m, [at, scope.address(), out]))?;
@@ -275,25 +345,31 @@ fn personal(m: &Memory, ctx: &Ctx, deity: bool) -> GResult<Options> {
             }
             let key = game_string::key(m, at + d::DEITY_KEY)?;
             let order = (may as u8 != 0 && own != at && allowed as u8 != 0).then(|| d::deity_text(ctx.player, &key));
-            let choice = Choice::new(named(m, c"RV_PICK_DEITY_THIS", c"NAME", &name)?, delayed.clone(), order)?;
+            let choice = Choice::new(button.main.clone(), button.delayed.clone(), order)?;
             (Tip::new(main, delayed), choice)
         } else {
             if own == at {
                 current = Tip::new(name.clone(), text([description.as_bytes(), b"\n-----------------\n", reminder.as_bytes()].concat())?);
             }
+            if !conditions::holds(m, at + d::CULT_ALLOW, ctx.player, 0)? {
+                continue;
+            }
             let key = game_string::key(m, at + d::CULT_KEY)?;
-            let allowed = may as u8 != 0 && own != at && conditions::holds(m, at + d::CULT_ALLOW, ctx.player, 0)?;
-            let choice = Choice::new(named(m, c"RV_PICK_CULT_THIS", c"CULTNAME", &name)?, GameText::empty(), allowed.then(|| d::cult_text(ctx.player, &key)))?;
+            let allowed = may as u8 != 0 && own != at;
+            let choice = Choice::new(button.main.clone(), button.delayed.clone(), allowed.then(|| d::cult_text(ctx.player, &key)))?;
             (Tip::new(name.clone(), description.clone()), choice)
         };
-        if own == at {
-            rows.current_id = Some(rows.items.len() as u64);
-        }
-        let frame = m.i32(at + if deity { DEITY_FRAME } else { CULT_FRAME })?;
-        let effect = text(describe(m, at + if deity { DEITY_MODIFIERS } else { CULT_MODIFIERS }, Tag(RouteOptions::NO_TAG))?)?;
         rows.push(frame, choice, [name, effect], tip);
     }
+    if !deity {
+        let religion = faith.name().read(m)?;
+        let help = crate::economy::localized(m, c"CULT_HELP_DESC", [(c"RELIGION", crate::economy::Value::Text(&religion))])?;
+        rows.items.push(Entry { id: u64::MAX, frame: -1, choice: Choice::default(), values: Box::new([help]) });
+    }
     let mut options = rows.finish(kind, button, current);
+    options.current_name = current_name;
+    options.current_effect = current_effect;
+    options.current_frame = current_frame;
     options.enabled = may as u8 != 0;
     Ok(options)
 }
@@ -321,7 +397,7 @@ fn powers(m: &Memory, ctx: &Ctx, fervor: usize) -> GResult<Options> {
             delayed.extend(why);
         }
         let key = game_string::key(m, effect + d::FERVOR_KEY)?;
-        let choice = Choice::new(main, text(delayed)?, (on || may as u8 != 0).then(|| d::fervor_text(ctx.player, &key)))?;
+        let choice = Choice::new(main, trim(m, &delayed)?, (on || may as u8 != 0).then(|| d::fervor_text(ctx.player, &key)))?;
         items.push(Entry { id: items.len() as u64, frame: 1 + i32::from(on), choice, values: Box::new([localized(m, &format!("{key}_short"))?]) });
     }
     let mut powers = Options::new(Rite::Fervor, items);
@@ -354,14 +430,19 @@ fn fervor_values(m: &Memory, ctx: &Ctx, fervor: usize) -> GResult<FervorValues> 
     let gain = economy::localized(m, c"FERVOR_INCREASE_DESC", [(c"WHO", Text(&who)), (c"VAL", Text(change.as_bytes())), (c"MAX", Text(limit.as_bytes()))])?;
     let current = economy::localized(m, c"CURRENT_FERVOR", [(c"WHO", Text(&who)), (c"VAL", Fixed(raw)), (c"MAX", Text(limit.as_bytes()))])?;
     let effect = describe(m, FERVOR_SET.target().call(m, [country])?, Tag(RouteOptions::NO_TAG))?;
-    let delayed =
-        if effect.is_empty() { GameText::empty() } else { text([b"\n".as_slice(), localized(m, "FERVOR_VALUE_EFFECT")?.as_bytes(), b"\n", &effect].concat())? };
-    Ok(FervorValues { change, value, change_tip: Tip::new(gain, text(sources)?), value_tip: Tip::new(current, delayed) })
+    let delayed = if effect.is_empty() { GameText::empty() } else { trim(m, &[localized(m, "FERVOR_VALUE_EFFECT")?.as_bytes(), b"\n", &effect].concat())? };
+    Ok(FervorValues {
+        change,
+        value,
+        change_tip: Tip::new(trim(m, gain.as_bytes())?, trim(m, &sources)?),
+        value_tip: Tip::new(trim(m, current.as_bytes())?, delayed),
+    })
 }
 
 fn icons(m: &Memory, ctx: &Ctx) -> GResult<Options> {
     let own = ctx.country.icon(m)?;
     let mut current = Tip::from(localized(m, "NO_ICON_COMMISSIONED")?);
+    let mut current_frame = None;
     let mut rows = Rows::default();
     for (place, at) in d::religion_list(m, ctx.country, d::RELIGION_ICONS)?.into_iter().enumerate() {
         let (may, why) = game_string::written(m, |out| d::MAY_COMMISSION_ICON.call(m, [ctx.country.addr(), at, out]))?;
@@ -371,8 +452,9 @@ fn icons(m: &Memory, ctx: &Ctx) -> GResult<Options> {
         let tip = Tip::from(heading(&name, &lines)?);
         let (_, mut effects) = game_string::written(m, |out| ICON_EFFECT.target().call(m, [at, out, 0, 0, 0, RouteOptions::NO_TAG as usize, 0]))?;
         let label = text(effects.clone())?;
+        let frame = m.i32(at + ICON_INDEX)?.saturating_add(1);
         if own == at {
-            rows.current_id = Some(rows.items.len() as u64);
+            current_frame = Some(frame);
             let mut date = 0i32;
             let address = std::ptr::from_mut(&mut date) as usize;
             ICON_DATE.call(m, [ctx.country.addr(), address])?;
@@ -382,9 +464,265 @@ fn icons(m: &Memory, ctx: &Ctx) -> GResult<Options> {
             effects.extend(named(m, c"LASTS_ICON_UNTIL", c"WHEN", &text(until)?)?.as_bytes());
             current = Tip::new(heading(&name, &effects)?, text(lines)?);
         }
-        rows.push(m.i32(at + ICON_INDEX)?.saturating_add(1), choice, [heading(&name, &[])?, label], tip);
+        rows.push(frame, choice, [heading(&name, &[])?, label], tip);
     }
-    Ok(rows.finish(Rite::Icon, Tip::from(localized(m, "SELECT_ICON_TO_BECOMMISSIONED")?), current))
+    let mut options = rows.finish(Rite::Icon, Tip::from(localized(m, "SELECT_ICON_TO_BECOMMISSIONED")?), current);
+    options.current_frame = current_frame;
+    Ok(options)
+}
+
+fn scholars(m: &Memory, ctx: &Ctx) -> GResult<Option<Options>> {
+    use crate::economy::{localized as fill, Value::Text};
+
+    let schools = d::schools(m, ctx.country)?;
+    if schools.is_empty() || !forts::drilling(m)? {
+        return Ok(None);
+    }
+    let own = ctx.country.school(m)?;
+    let has_own = own != 0 && m.call(m.vslot(own, faith_stats::SCHOOL_PRESENT)?, &[own])? as u8 != 0;
+    let current_name = if own != 0 {
+        let key = game_string::key(m, m.call(m.vslot(own, faith_stats::SCHOOL_NAME)?, &[own])?)?;
+        if key.is_empty() {
+            GameText::empty()
+        } else {
+            localized(m, &key)?
+        }
+    } else {
+        GameText::empty()
+    };
+    let current = faith_stats::school(m, ctx.country)?;
+    let button = Tip::new(localized(m, "INVITE_SCHOLAR_INSTANT_TOOLTIP")?, localized(m, "INVITE_SCHOLAR_DELAYED_TOOLTIP")?);
+    let states = ctx.world.religion_states(m)?.map_or(0, |s| s.addr());
+    let mut rows = Rows::default();
+    for at in schools {
+        if d::MAY_INVITE.call(m, [at, ctx.player.0 as usize, 1])? as u8 == 0 {
+            continue;
+        }
+        let name_key = game_string::key(m, m.call(m.vslot(at, faith_stats::SCHOOL_NAME)?, &[at])?)?;
+        let name = localized(m, &name_key)?;
+        let effect = text(game_string::written(m, |out| SCHOOL_EFFECT.target().call(m, [at, out, ctx.player.0 as usize, 0]))?.1)?;
+        let sprite = text(game_string::read(m, at + faith_stats::MODIFIER_SPRITE)?)?;
+        let relation = if has_own {
+            let group = m.ptr(at + d::SCHOOL_GROUP)?;
+            let index = if group != 0 { m.i32(group + GROUP_INDEX)? } else { 0 };
+            let table = if states != 0 && index > 0 {
+                let tables = m.ptr(states + GROUP_RELATIONS)?;
+                if tables != 0 {
+                    m.ptr(tables + (index as usize - 1) * 8)?
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let found = if table != 0 { FIND_SCHOOL_RELATION.target().call(m, [table, at, own])? as i32 } else { -1 };
+            if found >= 0 {
+                let entry = m.ptr(m.ptr(table + RELATIONS_DATA)? + found as usize * 8)?;
+                let kind = m.u32(entry + RELATION_KIND)? as usize;
+                let key = game_string::key(m, SCHOOL_RELATION_KEY.target().call(m, [kind])?)?;
+                localized(m, &key)?
+            } else {
+                GameText::empty()
+            }
+        } else {
+            GameText::empty()
+        };
+        let school_key = game_string::key(m, at + d::SCHOOL_KEY)?;
+        let desc = localized(m, &format!("{school_key}_desc"))?;
+        let icon_main = fill(m, c"RELIGIOUS_SCHOOL_ITEM_ICON_INSTANT", [(c"NAME", Text(name.as_bytes())), (c"DESC", Text(desc.as_bytes()))])?;
+        let rel_lines = game_string::written(m, |out| faith_stats::SCHOOL_RELATION.target().call(m, [at, out, own]))?.1;
+        let icon_delayed = fill(m, c"RELIGIOUS_SCHOOL_ITEM_ICON_DELAYED", [(c"RELATION", Text(&rel_lines))])?;
+        rows.icon_tips.push(Tip::new(icon_main, icon_delayed));
+        let row_tip = Tip::from(text(game_string::written(m, |out| SCHOOL_EFFECT.target().call(m, [at, out, ctx.player.0 as usize, 1]))?.1)?);
+        let allowed = d::MAY_INVITE.call(m, [at, ctx.player.0 as usize, 0])? as u8 != 0;
+        let pick_main = text(game_string::written(m, |out| INVITE_CONDITIONS.target().call(m, [at, out, ctx.player.0 as usize]))?.1)?;
+        let order = allowed.then(|| d::scholar_text(m, ctx.player, at)).transpose()?;
+        rows.push(-1, Choice::new(pick_main, GameText::empty(), order)?, [name, effect, relation, sprite], row_tip);
+    }
+    let mut options = rows.finish(Rite::Scholar, button, current);
+    options.current_name = current_name;
+    Ok(Some(options))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HarmonyCandidate {
+    religion: Option<Faith>,
+    group: usize,
+    unity: i32,
+    raw_name: Vec<u8>,
+    is_current: bool,
+}
+
+fn sort_harmony_candidates(candidates: &mut [HarmonyCandidate]) {
+    candidates.sort_by(|a, b| b.unity.cmp(&a.unity).then_with(|| a.raw_name.as_slice().cmp(b.raw_name.as_slice())));
+}
+
+fn harmonization_years_left(base_yearly: i32, speed_modifier: i32, progress: i32) -> i32 {
+    let rate = ((i64::from(base_yearly) * i64::from(speed_modifier.wrapping_add(1000))) / 1000) as i32;
+    if rate == 0 {
+        return 0;
+    }
+    let remaining = 1000i32.wrapping_sub(progress);
+    let milli_years = ((i64::from(remaining) * 1000) / i64::from(rate)) as i32;
+    let years = milli_years / 1000;
+    if milli_years != years * 1000 && milli_years > 0 {
+        years + 1
+    } else {
+        years
+    }
+}
+
+fn harmonization_completion_date(m: &Memory, ctx: &Ctx) -> GResult<Vec<u8>> {
+    let mut date = ctx.date;
+    let day = DAY_OF_MONTH.target().call(m, [&raw const date as usize])? as i32;
+    date = date.wrapping_sub(day.wrapping_mul(24));
+    let mut doy = (DAY_OF_YEAR.target().call(m, [&raw const date as usize])? as i32).wrapping_sub(31);
+    let mut months = 0i32;
+    let table = m.at(MONTH_DAYS);
+    while doy >= 0 && months < 12 {
+        months += 1;
+        doy -= m.i32(table + months as usize * 4)?;
+    }
+    ADD_MONTHS.call(m, [&raw mut date as usize, (-months) as usize])?;
+    let values = crate::modifiers::values(m, ctx.country.addr())?;
+    let speed = crate::modifiers::value(m, values, HARMONIZATION_SPEED)?;
+    let base_yearly = m.i32(m.at(YEARLY_HARMONIZATION))?;
+    let progress = ctx.country.harmonization_progress(m)?;
+    let years = harmonization_years_left(base_yearly, speed, progress);
+    date = date.wrapping_add(years.wrapping_mul(HARMONIZATION_YEAR_HOURS));
+    Ok(game_string::written(m, |out| MONTH_AND_YEAR.target().call(m, [&raw const date as usize, out]))?.1)
+}
+
+fn harmonization(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Option<Options>> {
+    use crate::economy::{localized as fill, Value::Text};
+
+    if !d::has(m, d::HAS_HARMONY, ctx.country)? {
+        return Ok(None);
+    }
+    let country = ctx.country;
+    let active_religion = country.harmonizing(m)?;
+    let active_group = country.harmonizing_group(m)?;
+    let button_main = localized(m, "HARMONIZE_WITH_RELIGION")?;
+    let button_delayed = if active_group != 0 || active_religion.is_some() {
+        let done = harmonization_completion_date(m, ctx)?;
+        let raw_progress = country.harmonization_progress(m)?;
+        let progress = game_string::written(m, |out| COLORED_PERCENT.target().call(m, [out, &raw const raw_progress as usize, 0, 1]))?.1;
+        if active_group != 0 {
+            let group_name = game_string::read(m, active_group + scales::GROUP_NAME)?;
+            fill(m, c"HARMONIZE_GROUP_DESC_CURRENT", [(c"GROUP", Text(&group_name)), (c"PROGRESS", Text(&progress)), (c"DONE", Text(&done))])?
+        } else if let Some(target) = active_religion {
+            let target_name = target.name().read(m)?;
+            fill(m, c"HARMONIZE_DESC_CURRENT", [(c"RELIGION", Text(&target_name)), (c"PROGRESS", Text(&progress)), (c"DONE", Text(&done))])?
+        } else {
+            GameText::empty()
+        }
+    } else {
+        let faith_name = faith.name().read(m)?;
+        fill(m, c"HARMONIZE_DESC", [(c"NAME", Text(&faith_name))])?
+    };
+
+    let mut list = vec![0u64; 3 + d::MOST_CANDIDATES * d::CANDIDATE / 8];
+    let base = list.as_mut_ptr() as usize;
+    list[0] = m.at(d::CANDIDATE_LIST) as u64;
+    list[1] = (base + 0x18) as u64;
+    list[2] = d::MOST_CANDIDATES as u64;
+    d::HARMONY_CANDIDATES.call(m, [country.addr(), base, 0, 1])?;
+    if list[1] != (base + 0x18) as u64 {
+        return Err("the game grew the harmonization candidates' list".to_owned().into());
+    }
+    let count = ((list[2] >> 32) as usize).min(d::MOST_CANDIDATES);
+    let mut candidates = Vec::with_capacity(count + 1);
+    for i in 0..count {
+        let religion = Faith::from_addr(list[3 + i * 3] as usize);
+        let group = list[3 + i * 3 + 1] as usize;
+        let unity = list[3 + i * 3 + 2] as i32;
+        let raw_name = if let Some(r) = religion {
+            r.name().read(m)?
+        } else if group != 0 {
+            game_string::read(m, group + scales::GROUP_NAME)?
+        } else {
+            Vec::new()
+        };
+        candidates.push(HarmonyCandidate { religion, group, unity, raw_name, is_current: false });
+    }
+    sort_harmony_candidates(&mut candidates);
+    if active_religion.is_some() || active_group != 0 {
+        let unity = m.i32(country.addr() + crate::Country::HARMONIZING + CANDIDATE_UNITY)?;
+        candidates.insert(0, HarmonyCandidate { religion: active_religion, group: active_group, unity, raw_name: Vec::new(), is_current: true });
+    }
+
+    let dev_table = m.ptr(country.addr() + RELIGION_DEVELOPMENT)?;
+    let min_dev = m.i32(m.at(MIN_HARMONIZE_DEVELOPMENT))?;
+    let threshold = min_dev.saturating_mul(1000);
+    let min_str = min_dev.to_string();
+    let when_harmonized = localized(m, "WHEN_HARMONIZED")?;
+    let cancel_caption = localized(m, "CANCEL")?;
+    let cancel_tip = localized(m, "CANCEL_HARMONIZATION")?;
+    let mut items = Vec::with_capacity(candidates.len());
+    let mut tips = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let (display_name, frame, order_faith, dev, not_enough_key, modifier) = if let Some(r) = cand.religion {
+            let idx = r.index(m)?;
+            let dev = if dev_table != 0 && (0..=containers::MOST as i32).contains(&idx) { m.i32(dev_table + idx as usize * 4)? } else { 0 };
+            (text(r.name().read(m)?)?, r.icon(m)?, r, dev, c"HARMONIZE_NOT_ENOUGH_DEVELOPMENT", m.ptr(r.addr() + scales::HARMONIZED_MODIFIER)?)
+        } else if cand.group != 0 {
+            let first = scales::first_faith(m, cand.group)?;
+            let group_name = game_string::read(m, cand.group + scales::GROUP_NAME)?;
+            let mut dev = 0i32;
+            if dev_table != 0 {
+                for item in containers::items(m, cand.group, containers::MOST)? {
+                    if let Some(r) = Faith::from_addr(item) {
+                        let idx = r.index(m)?;
+                        if (0..=containers::MOST as i32).contains(&idx) {
+                            dev = dev.wrapping_add(m.i32(dev_table + idx as usize * 4)?);
+                        }
+                    }
+                }
+            }
+            (
+                fill(m, c"RELIGIOUS_GROUP", [(c"NAME", Text(&group_name))])?,
+                first.icon(m)?,
+                first,
+                dev,
+                c"HARMONIZE_GROUP_NOT_ENOUGH_DEVELOPMENT",
+                m.ptr(cand.group + scales::HARMONIZED_GROUP_MODIFIER)?,
+            )
+        } else {
+            continue;
+        };
+        let allowed = dev >= threshold;
+        let mut main_bytes = [b"\xa7Y".as_slice(), display_name.as_bytes(), b"\xa7!"].concat();
+        if !allowed {
+            let cur_str = (dev / 1000).to_string();
+            main_bytes.extend(fill(m, not_enough_key, [(c"MIN", Text(min_str.as_bytes())), (c"CURVAL", Text(cur_str.as_bytes()))])?.into_bytes());
+        }
+        let delayed = if modifier == 0 {
+            GameText::empty()
+        } else {
+            let unity_val = game_string::written(m, |out| COLORED_PERCENT.target().call(m, [out, &raw const cand.unity as usize, 1, 1]))?.1;
+            let unity_line = fill(m, c"UNITY_INCREASE", [(c"VAL", Text(&unity_val))])?;
+            let effects = describe(m, modifier, Tag(RouteOptions::NO_TAG))?;
+            let mut out = when_harmonized.as_bytes().to_vec();
+            out.push(b'\n');
+            out.extend(unity_line.into_bytes());
+            out.push(b'\n');
+            out.extend(effects);
+            text(out)?
+        };
+        let row_tip = Tip::new(text(main_bytes)?, delayed);
+        let faith_index = if cand.is_current { -1 } else { order_faith.index(m)? };
+        let order = allowed.then(|| d::harmonize_text(ctx.player, faith_index));
+        let choice = if cand.is_current {
+            Choice::new(cancel_tip.clone(), GameText::empty(), order)?
+        } else {
+            Choice::new(row_tip.main.clone(), row_tip.delayed.clone(), order)?
+        };
+        let caption = if cand.is_current { cancel_caption.clone() } else { GameText::empty() };
+        let id = (u64::from(cand.is_current) << 32) | items.len() as u64;
+        items.push(Entry { id, frame, choice, values: Box::new([display_name, caption]) });
+        tips.push(row_tip);
+    }
+    Ok(Some(Options { row_tips: tips.into_boxed_slice(), button: Tip::new(button_main, button_delayed), ..Options::new(Rite::Harmonize, items) }))
 }
 
 fn blessings(m: &Memory, ctx: &Ctx, faith: Faith, count: usize) -> GResult<Options> {
@@ -397,7 +735,7 @@ fn blessings(m: &Memory, ctx: &Ctx, faith: Faith, count: usize) -> GResult<Optio
             let title = text(game_string::localized(m, key)?)?;
             let (_, effect) =
                 game_string::written(m, |out| aspects::ASPECT_EFFECT.call(m, [aspect.addr(), out, ctx.player.0 as usize, RouteOptions::NO_TAG as usize]))?;
-            (title, text(effect)?, aspects::texture(m, aspect)?)
+            (title, trim(m, &effect)?, aspects::texture(m, aspect)?)
         } else {
             (localized(m, "BLESSINGS_EXPLAIN")?, GameText::empty(), GameText::empty())
         };
@@ -434,7 +772,9 @@ fn holy_sites(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Box<[HolySite]>> {
             lines.extend(game_string::localized_with(m, key.as_ptr() as usize, &[(c"NAME", name.as_bytes()), (c"RELIGION", &religion)])?);
             lines.extend(b"\xa7!");
         }
-        sites.push(HolySite { name, tip: Tip::new(text(lines)?, explanation.clone()), held: controlled && converted });
+        let destination =
+            if !ctx.player.normal() || crate::domain::discovered(m, province, ctx.player)? { crate::domain::ProvinceId::new(id as u32) } else { None };
+        sites.push(HolySite { destination, name, tip: Tip::new(text(lines)?, explanation.clone()), held: controlled && converted });
     }
     Ok(sites.into_boxed_slice())
 }
@@ -453,9 +793,31 @@ mod tests {
     #[test]
     fn options_count_row_and_control_text() {
         let mut rows = Rows::default();
+        rows.icon_tips.push(Tip::new(number(77).unwrap(), number(8).unwrap()));
         rows.push(1, Choice::default(), [number(2).unwrap()], Tip::new(number(33).unwrap(), number(444).unwrap()));
-        let options = rows.finish(Rite::Deity, Tip::from(number(5).unwrap()), Tip::from(number(6).unwrap()));
-        assert_eq!(options.bytes(), size_of::<Entry>() + size_of::<GameText>() + size_of::<Tip>() + 8);
+        let mut options = rows.finish(Rite::Deity, Tip::from(number(5).unwrap()), Tip::from(number(6).unwrap()));
+        options.title = number(99).unwrap();
+        options.current_name = number(10).unwrap();
+        options.current_effect = number(1).unwrap();
+        assert_eq!(options.bytes(), size_of::<Entry>() + size_of::<GameText>() + 2 * size_of::<Tip>() + 16);
+    }
+
+    #[test]
+    fn harmonization_rounds_fractional_positive_years_up_and_sorts_by_unity_then_name() {
+        assert_eq!(harmonization_years_left(0, 0, 200), 0);
+        assert_eq!(harmonization_years_left(30, 0, 100), 30);
+        assert_eq!(harmonization_years_left(30, 0, 0), 34);
+        assert_eq!(harmonization_years_left(30, 250, 0), 28);
+
+        let mut list = vec![
+            HarmonyCandidate { religion: None, group: 1, unity: 25, raw_name: b"Vajrayana".to_vec(), is_current: false },
+            HarmonyCandidate { religion: None, group: 2, unity: 43, raw_name: b"Pagan".to_vec(), is_current: false },
+            HarmonyCandidate { religion: None, group: 3, unity: 25, raw_name: b"Animist".to_vec(), is_current: false },
+            HarmonyCandidate { religion: None, group: 4, unity: 23, raw_name: b"Theravada".to_vec(), is_current: false },
+        ];
+        sort_harmony_candidates(&mut list);
+        let groups: Vec<_> = list.iter().map(|c| c.group).collect();
+        assert_eq!(groups, [2, 3, 1, 4]);
     }
 
     #[test]

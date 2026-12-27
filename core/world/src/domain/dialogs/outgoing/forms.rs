@@ -19,9 +19,9 @@ const HIRED: usize = 0x98;
 const LEADER: usize = 0x50;
 
 const OWNER_VALID: usize = 0x46f;
-const PORT_ZONE: usize = 0x1a0;
-const SIGHT: usize = 0x2320;
-const SIGHT_END: usize = 0x2328;
+pub(crate) const PORT_ZONE: usize = 0x1a0;
+pub(crate) const SIGHT: usize = 0x2320;
+pub(crate) const SIGHT_END: usize = 0x2328;
 const EXTRA: usize = 0x48;
 const PRICE: usize = 0x233f330;
 const MAX_SHARE: usize = 0x233fb48;

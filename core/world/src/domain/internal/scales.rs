@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{
         development::{institutions::scaled_sources, modifier_lines, modifier_name},
+        dialogs::hover::topbar::describe,
         CheckedCall,
     },
     economy::{localized as fill, Value::Text},
@@ -34,7 +35,9 @@ const LOWER: usize = 0x233dbd8;
 const EXCESS: usize = 0x233db88;
 const DEFICIT: usize = 0x233dbd0;
 const YEARLY_KARMA: usize = 0x181;
-const GROUP_NAME: usize = 0x38;
+pub(super) const GROUP_NAME: usize = 0x38;
+pub(super) const HARMONIZED_MODIFIER: usize = 0x580;
+pub(super) const HARMONIZED_GROUP_MODIFIER: usize = 0x70;
 static DLC: CheckedCall<1> = CheckedCall::direct(0xff3d20, "e8 4b bf 0d ff", "Religion tooltip DLC switches");
 static MONTHLY_PIETY: CheckedCall<3> = CheckedCall::direct(0xff3c31, "e8 ea 11 3f ff", "Monthly piety change");
 static POSITIVE: CheckedCall<1> = CheckedCall::direct(0xff3b91, "e8 fa 54 fe ff", "Current legalism effects");
@@ -75,6 +78,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe3fbc7, "48 8b 85 80 10 00 00 48 2b 85 78 10 00 00", "Harmonized groups").uses(&[Country::HARMONIZED_GROUPS]),
         Point::keep(0xe3fc84, "48 8b 40 10", "Religion groups").uses(&[ReligionDatabase::GROUPS]),
         Point::keep(0xe3ebd4, "49 83 c1 38", "Religion group display name").uses(&[GROUP_NAME]),
+        Point::keep(0xe3d547, "48 8b 88 80 05 00 00", "Harmonized religion modifier").uses(&[HARMONIZED_MODIFIER]),
+        Point::keep(0xe3d963, "48 8b 48 70", "Harmonized religion group modifier").uses(&[HARMONIZED_GROUP_MODIFIER]),
         Point::keep(0xe3f9bc, "49 8b 00 48 8b 10", "First religion represents a foreign group"),
         Point::keep(0xe3f67a, "48 8d 88 c8 23 00 00", "Current harmony effects").uses(&[CountryModifiers::HARMONY_EFFECT]),
         Point::keep(0xff3d19, "48 8d 0d 10 c2 34 01", "Estate piety description").uses(&[ESTATES]),
@@ -259,6 +264,7 @@ fn karma(m: &Memory, c: Country, db: usize) -> GResult<Gauge> {
         }
     }
     let value = c.karma(m)? / 100;
+    trim_trailing_newlines(&mut main);
     let mut gauge = Gauge::new(Kind::Karma, (value + 1000) / 2, whole(value * 100)?, Tip::new(text(main)?, text(delayed)?));
     gauge.low = gauge.current.clone();
     gauge.high = gauge.current.clone();
@@ -277,7 +283,7 @@ fn karma(m: &Memory, c: Country, db: usize) -> GResult<Gauge> {
     Ok(gauge)
 }
 
-fn first_faith(m: &Memory, group: usize) -> GResult<Faith> {
+pub(super) fn first_faith(m: &Memory, group: usize) -> GResult<Faith> {
     let first = m.ptr(group)?;
     Faith::from_addr(m.ptr(first)?).ok_or_else(|| "empty harmonized religion group".to_owned().into())
 }
@@ -292,17 +298,18 @@ fn harmonized(m: &Memory, c: Country) -> GResult<Box<[Entry]>> {
         let table = containers::pointers(m, db + offset, containers::MOST)?;
         for index in ids {
             let at = *table.get(index as usize).ok_or_else(|| "invalid harmonized faith".to_owned())?;
-            let (faith, name, key) = if is_group {
-                (first_faith(m, at)?, game_string::read(m, at + GROUP_NAME)?, c"HARMONIZED_RELIGION_GROUP_DESC")
+            let (faith, name, key, modifier) = if is_group {
+                (first_faith(m, at)?, game_string::read(m, at + GROUP_NAME)?, c"HARMONIZED_RELIGION_GROUP_DESC", m.ptr(at + HARMONIZED_GROUP_MODIFIER)?)
             } else {
                 let faith = Faith::from_addr(at).ok_or_else(|| "missing harmonized faith".to_owned())?;
-                (faith, faith.name().read(m)?, c"HARMONIZED_RELIGION_DESC")
+                (faith, faith.name().read(m)?, c"HARMONIZED_RELIGION_DESC", m.ptr(at + HARMONIZED_MODIFIER)?)
             };
             let title = fill(m, key, [(c"NAME", Text(&name))])?;
+            let detail = if modifier == 0 { GameText::empty() } else { text(describe(m, modifier, faith_stats::NO_COUNTRY)?)? };
             rows.push(Entry {
                 id: (u64::from(is_group) << 32) | index as u64,
                 frame: faith.icon(m)?,
-                choice: Choice { title, ..Default::default() },
+                choice: Choice { title, detail, command: None },
                 values: Box::default(),
             });
         }
@@ -347,6 +354,12 @@ pub(super) fn capture(m: &Memory, c: Country, faith: Faith) -> GResult<Option<Bo
     Ok(Some(Box::new(gauge)))
 }
 
+fn trim_trailing_newlines(bytes: &mut Vec<u8>) {
+    while bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -354,5 +367,12 @@ mod tests {
         for (value, caption) in [(-23_999, "-23"), (-999, "-0"), (0, "0"), (23_999, "23")] {
             assert_eq!(super::whole(value).unwrap().as_bytes(), caption.as_bytes());
         }
+    }
+
+    #[test]
+    fn karma_main_tooltip_strips_trailing_newlines_only() {
+        let mut text = b"Karma increases from:\n- \xa7YHonoring alliances\xa7!\n".to_vec();
+        super::trim_trailing_newlines(&mut text);
+        assert_eq!(text, b"Karma increases from:\n- \xa7YHonoring alliances\xa7!");
     }
 }

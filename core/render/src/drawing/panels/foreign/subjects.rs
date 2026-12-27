@@ -1,15 +1,24 @@
 //! Project only owned labels, hover text and orders. Smooth list windows
 //! retain their addresses as long as the displayed targets stay in order.
+mod companies;
 use super::{
-    panels::{lists, widgets::FrameTarget},
-    Binding, GameText, Local, Paint, Row, Sort, State,
+    panels::{
+        self, lists,
+        widgets::{FrameTarget, IconClicks},
+    },
+    Binding, DisplayedObjectId, GameText, Local, Page, Paint, Row, Sort, State, DISPLAYS,
 };
+use crate::drawing::actions;
+use crate::drawing::panels::map_prompts;
 use crate::drawing::panels::tooltips::TipSet;
-use eu4_harmony_core_base::Result;
+pub(super) use companies::company_points;
+use companies::Entry;
+use eu4_harmony_core_base::{called_by_game, log_once, Result};
 use eu4_harmony_core_native::{
     game_string,
     objects::{gui::overlapping, GuiElement},
 };
+use eu4_harmony_core_world::domain::foreign::InteractionAction;
 use eu4_harmony_core_world::domain::{
     foreign::{Government, Metric, Ongoing, Subject, Subjects},
     Tip,
@@ -33,6 +42,37 @@ const SORTS: [(&CStr, Sort); 10] = [
     (c"sort_action_button", Sort::Action),
 ];
 
+static CLICKS: IconClicks = IconClicks::new(clicked);
+
+#[called_by_game]
+extern "system" fn clicked(_: usize, sender: usize) {
+    if !panels::on_gui_thread() || !panels::uses_ordered_inputs() {
+        return;
+    }
+    let id = DisplayedObjectId::from_addr(sender);
+    let Some(order) = actions::published(id) else { return };
+    let action = actions::Action::from(order);
+    let live = DISPLAYS.with_borrow(|pages| {
+        pages.get(&Page::Subjects).is_some_and(|page| {
+            page.host == action.host()
+                && matches!(page.buttons.intent(id), Some(Binding::Center(_) | Binding::CenterOpt(_) | Binding::Customize(_)))
+                && page.context.zip(panels::ordered_root()).is_some_and(|(a, b)| a.same_context(&b))
+        })
+    });
+    if !live || !action.is_local_gui() {
+        return;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    let stamp = panels::world_executor().capture_press(action.lifetime());
+    if let Err(error) = action.apply(&m, panels::gui_idler_addr(), stamp) {
+        log_once!("drawing: subject page icon click failed: {error}");
+    }
+}
+
+fn interaction_keys(s: &Subject) -> Vec<u64> {
+    s.ongoing.iter().map(|i| u64::from(i.token)).collect()
+}
+
 impl State {
     fn reconcile(&mut self, s: &Subjects) {
         self.overlord_mode = s.has_overlord && (self.overlord_mode || !s.has_subjects_or_companies);
@@ -44,30 +84,13 @@ impl State {
             }
             self.all_focus &= s.can_set_mil_focus && !s.entries.is_empty();
             self.colonies &= s.may_release_colony;
-            if !s.interactions.iter().any(|i| Some(i.token) == self.interaction && i.can && i.provinces.is_some()) {
+            if !s
+                .interactions
+                .iter()
+                .any(|i| Some(i.token) == self.interaction && i.can && matches!(i.action, InteractionAction::Provinces(_) | InteractionAction::Dialog(_)))
+            {
                 self.interaction = None
             }
-        }
-    }
-    fn compare(&self, a: &Subject, b: &Subject) -> std::cmp::Ordering {
-        let order = match self.sort {
-            Sort::Kind => a.kind.cmp(&b.kind),
-            Sort::Income => a.income.cmp(&b.income),
-            Sort::Tariff => a.efficiency_sort.cmp(&b.efficiency_sort),
-            Sort::Bonus => a.bonus.as_ref().map(|_| a.bonus_active).cmp(&b.bonus.as_ref().map(|_| b.bonus_active)),
-            Sort::TradePower => a.trade_power.cmp(&b.trade_power),
-            Sort::Relation => a.relation.cmp(&b.relation),
-            Sort::Liberty => a.liberty.cmp(&b.liberty),
-            Sort::Army => a.troops.cmp(&b.troops),
-            Sort::Action => a.ongoing.len().cmp(&b.ongoing.len()),
-            _ => a.name.as_bytes().cmp(b.name.as_bytes()),
-        }
-        .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.tag.0.cmp(&b.tag.0));
-        if self.reverse {
-            order.reverse()
-        } else {
-            order
         }
     }
 }
@@ -78,8 +101,13 @@ impl Paint<'_> {
             return Ok(Vec::new());
         }
         let list = self.display.smooth.entry(at).or_insert_with(|| lists::ManagedSmoothList::new(at));
-        let keys = if show { keys.collect::<Vec<_>>() } else { Vec::new() };
-        let windows = list.update(&self.widgets, template, &keys)?.to_vec();
+        let keys = if show || name == b"subjects_listbox" { keys.collect::<Vec<_>>() } else { Vec::new() };
+        let windows = list
+            .update_with_template(&self.widgets, &keys, |row| match row {
+                Row::Company(_) => b"subject_trade_company_item",
+                _ => template,
+            })?
+            .to_vec();
         lists::smooth_visible(&self.widgets, at, show)?;
         Ok(windows)
     }
@@ -109,23 +137,26 @@ impl Paint<'_> {
         }
         Ok(())
     }
-    fn subject_sprite(&self, at: usize, sprite: &GameText) -> Result<()> {
+    fn subject_sprite(&self, at: usize, sprite: impl AsRef<[u8]>) -> Result<()> {
+        let sprite = sprite.as_ref();
         if !sprite.is_empty() {
-            game_string::with_string(self.widgets.m, sprite.as_bytes(), |key| self.widgets.set(at, SUBJECT_SPRITE_SLOT, &[at, key]))?;
+            game_string::with_string(self.widgets.m, sprite, |key| self.widgets.set(at, SUBJECT_SPRITE_SLOT, &[at, key]))?;
         }
         self.widgets.scripted(at, true)
     }
     fn subject_icons(&mut self, w: usize, name: &CStr, s: &Subject, tip: &Tip, indexed: bool) -> Result<()> {
         if let Some(flag) = self.widgets.icon(w, c"flag")? {
             self.widgets.icon_shield(self.idler, flag, s.tag)?;
-            self.tips.tip(flag.0, tip);
+            if indexed {
+                self.tips.tip(flag.0, tip);
+            }
         }
         if let Some(icon) = self.widgets.icon(w, name)? {
             self.subject_sprite(icon.0, &s.sprite)?;
             if indexed {
                 self.widgets.set(icon.0, GuiElement::INDEX, &[icon.0, s.tag.index() as i32 as usize])?;
+                self.tips.tip(icon.0, tip);
             }
-            self.tips.tip(icon.0, tip);
         }
         Ok(())
     }
@@ -139,6 +170,14 @@ impl Paint<'_> {
         Ok(())
     }
     fn subject_row(&mut self, w: usize, s: &Subject, at: usize) -> Result<()> {
+        for key in [c"customize", c"customize_button"] {
+            let Some(button) = self.widgets.button(w, key)? else { continue };
+            self.widgets.scripted(button.0, s.customize.is_some())?;
+            if let Some(tip) = &s.customize {
+                self.tips.tip(button.0, tip);
+                self.bind(button, Binding::Customize(s.tag))?;
+            }
+        }
         self.subject_icons(w, c"subject_type_icon", s, &s.tip, true)?;
         let label = self.label(w, c"name", s.name.as_bytes())?;
         self.tips.tip(label, &s.tip);
@@ -163,15 +202,16 @@ impl Paint<'_> {
             }
         }
         if at != 0 {
-            let keys = s.ongoing.iter().map(|i| u64::from(i.token)).collect();
+            let keys = interaction_keys(s);
             let entries = self.display.icons.entry(at).or_default().update(&self.widgets, at, b"interaction_icon_item", keys)?;
-            for (win, i) in entries.into_iter().zip(&s.ongoing) {
+            self.widgets.visible(at, true)?;
+            for (&win, i) in entries.iter().zip(&s.ongoing) {
                 self.ongoing_icon(win, i)?;
             }
             self.widgets.set(at, overlapping::FORMAT, &[at])?;
         }
         if let Some(b) = self.widgets.button(w, c"interactions_dropdown_button")? {
-            self.tips.tip(b.0, &s.tip);
+            self.tips.pair(b.0, &s.tip.main, &GameText::empty());
             let selected = (self.display.state.subject != Some(s.tag)).then_some(s.tag);
             self.bind(b, Binding::Local(Local::Subject(selected)))?;
         }
@@ -182,46 +222,53 @@ impl Paint<'_> {
         self.widgets.window(info, true)?;
         let info = if info == 0 { root } else { info };
         let mode = self.display.state.overlord_mode;
+        let incomes = [s.info.colony_income_raw, s.info.vassal_income_raw];
+        let write_incomes = self.display.incomes != incomes;
+        if write_incomes {
+            self.display.incomes = incomes;
+        }
         for (name, metric) in [(c"colony_income_value", &s.info.colony), (c"vassal_income_value", &s.info.vassal), (c"total_subjects_income", &s.info.total)] {
-            self.metric(info, name, (!mode).then_some(metric))?;
+            if let Some(field) = self.widgets.label(info, name)? {
+                self.widgets.scripted(field.0, true)?;
+                if write_incomes {
+                    self.widgets.text(field, metric.label.as_bytes())?;
+                }
+                self.tips.tip(field.0, &metric.tip);
+            }
         }
         for (slot, name, raw, metric) in [
             (0, c"colony_income_efficiency_value", s.info.colony_efficiency_raw, &s.info.colony_efficiency),
             (1, c"vassal_income_efficiency_value", s.info.vassal_efficiency_raw, &s.info.vassal_efficiency),
         ] {
             if let Some(field) = self.widgets.label(info, name)? {
-                self.widgets.scripted(field.0, !mode)?;
-                if !mode {
-                    if self.display.efficiencies[slot] != raw {
-                        self.display.efficiencies[slot] = raw;
-                        self.widgets.text(field, metric.label.as_bytes())?;
-                    }
-                    self.tips.tip(field.0, &metric.tip);
+                self.widgets.scripted(field.0, true)?;
+                if self.display.efficiencies[slot] != raw {
+                    self.display.efficiencies[slot] = raw;
+                    self.widgets.text(field, metric.label.as_bytes())?;
                 }
+                self.tips.tip(field.0, &metric.tip);
             }
         }
         for name in [c"colony_income_label", c"vassal_income_label", c"total_subjects_income_label"] {
             if let Some(field) = self.widgets.label(info, name)? {
-                self.widgets.scripted(field.0, !mode)?;
+                self.widgets.scripted(field.0, true)?;
             }
         }
         for name in [c"tariff_income", c"vassal_income"] {
-            self.subject_icon(info, name, !mode, None, None)?;
+            self.subject_icon(info, name, true, None, None)?;
         }
         if let Some(b) = self.widgets.button(info, c"release_colony")? {
-            self.widgets.scripted(b.0, !mode)?;
-            if !mode {
-                self.tips.tip(b.0, &s.info.release);
-                if s.may_release_colony {
-                    self.bind(b, Binding::Local(Local::Colonies(true)))?;
-                } else {
-                    self.widgets.enabled(b, false)?;
-                }
+            self.widgets.scripted(b.0, true)?;
+            self.tips.tip(b.0, &s.info.release);
+            if s.may_release_colony {
+                self.bind(b, Binding::Local(Local::Colonies(true)))?;
+            } else {
+                self.widgets.enabled(b, false)?;
             }
         }
         if let Some(b) = self.widgets.button(info, c"subject_military_focus")? {
-            self.widgets.scripted(b.0, !mode && s.can_set_mil_focus)?;
-            if !mode && s.can_set_mil_focus {
+            self.widgets.scripted(b.0, s.can_set_mil_focus)?;
+            if s.can_set_mil_focus {
                 self.tips.tip(b.0, &s.info.focus);
                 if s.entries.is_empty() {
                     self.widgets.enabled(b, false)?;
@@ -231,8 +278,9 @@ impl Paint<'_> {
             }
         }
         if let Some(b) = self.widgets.button(info, c"toggle_overlord")? {
-            self.widgets.scripted(b.0, s.has_overlord)?;
-            if s.has_overlord {
+            let show_toggle = s.has_overlord && (!mode || s.has_subjects_or_companies);
+            self.widgets.scripted(b.0, show_toggle)?;
+            if show_toggle {
                 self.tips.tip(b.0, if mode { &s.info.show_subjects } else { &s.info.show_overlord });
                 self.bind(b, Binding::Local(Local::ToggleOverlord))?;
             }
@@ -334,12 +382,16 @@ impl Paint<'_> {
                 self.tips.tip(b.0, &action.tip);
                 if !action.can {
                     self.widgets.enabled(b, false)?;
-                } else if picker != 0 && action.provinces.is_some() {
-                    self.bind(b, Binding::Local(Local::Interaction(Some(action.token))))?;
-                } else if let Some(cmd) = &action.command {
-                    self.bind(b, Binding::Order(cmd.clone()))?;
                 } else {
-                    self.widgets.enabled(b, false)?;
+                    match &action.action {
+                        InteractionAction::Customize => self.bind(b, Binding::Customize(subject.tag))?,
+                        InteractionAction::Direct(Some(cmd)) => self.bind(b, Binding::Order(cmd.clone()))?,
+                        InteractionAction::Direct(None) => self.widgets.enabled(b, false)?,
+                        InteractionAction::Provinces(_) if picker == 0 => self.widgets.enabled(b, false)?,
+                        InteractionAction::Provinces(_) | InteractionAction::Dialog(_) => {
+                            self.bind(b, Binding::Local(Local::Interaction(Some(action.token))))?
+                        }
+                    }
                 }
             }
         }
@@ -378,13 +430,16 @@ impl Paint<'_> {
         let panel = self.widgets.subwindow(root, b"selected_subject_window")?;
         let picker = self.widgets.subwindow(root, b"subject_interaction_window")?;
         let subject = s.entries.iter().find(|e| Some(e.tag) == self.display.state.subject);
-        let selected = s.interactions.iter().find(|i| Some(i.token) == self.display.state.interaction && i.can && i.provinces.is_some() && picker != 0);
+        let action = s.interactions.iter().find(|i| Some(i.token) == self.display.state.interaction && i.can);
+        let selected = action.and_then(|i| match &i.action {
+            InteractionAction::Provinces(rows) if picker != 0 => Some((i, rows)),
+            _ => None,
+        });
         self.widgets.window(picker, selected.is_some())?;
         self.widgets.window(panel, subject.is_some() && selected.is_none())?;
-        if let (Some(action), Some(subject)) = (selected, subject) {
+        if let (Some((action, candidates)), Some(subject)) = (selected, subject) {
             self.label(picker, c"description", action.name.as_bytes())?;
             self.button(picker, c"back_button", Local::Interaction(None))?;
-            let candidates = action.provinces.as_deref().unwrap_or_default();
             let rows = self.smooth_rows(
                 picker,
                 b"subject_interaction_list",
@@ -406,6 +461,13 @@ impl Paint<'_> {
             }
         } else if let Some(subject) = subject.filter(|_| panel != 0) {
             self.selected(panel, picker, s, subject)?;
+            if let Some(action) = action.filter(|i| matches!(i.action, InteractionAction::Dialog(_))) {
+                // The popup owns the published choices after construction.
+                // Consume this request once, even if the page remains open.
+                self.display.state.change(&Local::Interaction(None));
+                let root = self.display.context.ok_or("missing subject dialog context")?;
+                map_prompts::subject::show(self.widgets.m, self.idler, root, &s.actor_name, subject.tag, &subject.name, action)?;
+            }
         }
         Ok(())
     }
@@ -417,8 +479,6 @@ impl Paint<'_> {
         let overlord = s.overlord.as_ref().filter(|_| mode);
         let title = overlord.map_or(&s.title, |o| &o.title);
         self.label(root, c"window_title", title.as_bytes())?;
-        self.subject_icon(root, c"subjectspanel_bg_top", mode, None, None)?;
-        self.subject_icon(root, c"subjectspanel_bg_bottom", !mode, None, None)?;
         self.subject_icon(root, c"subject_overlay_bg", mode, None, None)?;
         self.subject_icon(root, c"liberty_desire_icon", mode, None, overlord.map(|o| &o.liberty.tip))?;
         self.metric(root, c"liberty_desire_value", overlord.map(|o| &o.liberty))?;
@@ -455,16 +515,20 @@ impl Paint<'_> {
             self.tips.tip(at, &i.tip);
             self.ongoing_icon(w, i)?;
         }
-        let mut rows = s.entries.iter().filter(|_| !mode).collect::<Vec<_>>();
-        rows.sort_by(|a, b| self.display.state.compare(a, b));
-        let windows = self.smooth_rows(root, b"subjects_listbox", b"subject_item", !mode, rows.iter().map(|s| Row::Country(s.tag)))?;
+        let rows = self.display.state.sorted_rows(s);
+        let windows = self.smooth_rows(root, b"subjects_listbox", b"subject_item", !mode, rows.iter().map(|row| row.key()))?;
         let mut icons = std::mem::take(&mut self.display.icons);
-        for (w, subject) in windows.into_iter().zip(rows) {
-            let at = self.widgets.overlapping_box(w, c"interaction_icons")?;
-            if let Some(old) = icons.remove(&at) {
-                self.display.icons.insert(at, old);
+        for (w, row) in windows.into_iter().zip(rows) {
+            match row {
+                Entry::Company(company) => self.company_row(w, company)?,
+                Entry::Subject(subject) => {
+                    let at = self.widgets.overlapping_box(w, c"interaction_icons")?;
+                    if let Some(old) = icons.remove(&at) {
+                        self.display.icons.insert(at, old);
+                    }
+                    self.subject_row(w, subject, at)?;
+                }
             }
-            self.subject_row(w, subject, at)?;
         }
         self.subject_info(root, s)?;
         self.popups(root, s)
@@ -473,8 +537,20 @@ impl Paint<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Page;
     use super::*;
+
+    #[test]
+    fn interaction_icons_only_list_ongoing_subject_interactions() {
+        let mut subject = Subject::default();
+        subject.ongoing = [7, u32::MAX].map(|token| Ongoing { token, name: GameText::default(), sprite: GameText::default(), tip: Tip::default() }).into();
+        let tokens = [7, u64::from(u32::MAX)];
+        assert_eq!(interaction_keys(&subject), tokens);
+        subject.customize = Some(GameText::default());
+        assert_eq!(interaction_keys(&subject), tokens);
+        assert_eq!(subject.ongoing.len(), 2);
+        subject.ongoing = Box::default();
+        assert!(interaction_keys(&subject).is_empty());
+    }
 
     #[test]
     fn french_subjects_start_in_descending_name_order() {
@@ -486,10 +562,10 @@ mod tests {
             subject
         });
         rows.reverse();
-        rows.sort_by(|a, b| state.compare(a, b));
+        rows.sort_by(|a, b| state.compare(Entry::Subject(a), Entry::Subject(b)));
         assert!(rows.iter().zip(expected).all(|(row, name)| row.name.as_bytes() == name.as_bytes()));
         state.change(&Local::Sort(Sort::Name));
-        rows.sort_by(|a, b| state.compare(a, b));
+        rows.sort_by(|a, b| state.compare(Entry::Subject(a), Entry::Subject(b)));
         assert_eq!(rows[0].name.as_bytes(), b"Armagnac");
     }
 

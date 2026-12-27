@@ -1,14 +1,16 @@
 use super::super::{
-    panels::{internal::move_label, widgets::FrameTarget},
+    panels::{
+        internal::move_label,
+        widgets::{FrameTarget, ORIGINAL_POSITION},
+    },
     subjects::SUBJECT_SPRITE_SLOT,
     Paint,
 };
 use crate::input::GuiPos;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{game_string, objects::gui::GuiTextBox, points::Point};
+use eu4_harmony_core_native::{game_string, points::Point};
 use eu4_harmony_core_world::domain::foreign::Diplomacy;
 
-const ORIGINAL_POSITION: usize = 0x228;
 pub(in crate::drawing::panels::foreign) fn points() -> Vec<Point> {
     vec![Point::keep(0xefd9eb, "8b 91 2c 02 00 00 8b 81 28 02 00 00", "Country name and title positions before the religion adjustment")
         .uses(&[ORIGINAL_POSITION + 4, ORIGINAL_POSITION])]
@@ -23,12 +25,13 @@ impl Paint<'_> {
     pub(super) fn header(&mut self, root: usize, s: &Diplomacy) -> Result<()> {
         let h = &s.header;
         let own = self.display.viewer == s.target;
+        if let Some(button) = self.widgets.button(root, c"countryshield")? {
+            self.widgets.country_shield(self.idler, button, s.target, true)?;
+            self.widgets.set(button.0, eu4_harmony_core_native::objects::GuiElement::INDEX, &[button.0, 0])?;
+            self.bind(button, super::super::Binding::CenterOpt(h.capital))?;
+        }
         let w = &self.widgets;
         let m = w.m;
-        if let Some(button) = w.button(root, c"countryshield")? {
-            w.country_shield(self.idler, button, s.target, true)?;
-            w.set(button.0, eu4_harmony_core_native::objects::GuiElement::INDEX, &[button.0, 0])?;
-        }
         for (name, show) in [
             (c"countryshield_glow", h.glow),
             (c"member_of_HRE", h.hre),
@@ -81,10 +84,7 @@ impl Paint<'_> {
         for (name, value) in [(c"label_nation", &s.name), (c"label_fog", &h.title)] {
             if let Some(label) = w.label(root, name)? {
                 w.text(label, value.as_bytes())?;
-                let renderer = m.ptr(label.0 + GuiTextBox::RENDERER)?;
-                if renderer != 0 {
-                    let pos = renderer + ORIGINAL_POSITION;
-                    let original = GuiPos::new(m.i32(pos)?, m.i32(pos + 4)?);
+                if let Some(original) = w.original_position(label)? {
                     move_label(w, label, title_position(original, h.secondary.is_some() || h.school.is_some()))?;
                 }
             }
@@ -113,11 +113,14 @@ impl Paint<'_> {
             self.label(root, name, value.as_bytes())?;
         }
         // Hidden controls keep their text, except for improve relations
-        // which the page always refreshes, even on a foreign country.
+        // which the page always refreshes, even on a foreign country. When
+        // opening a foreign target from a viewer-targeted page, 0xf002c0 runs
+        // one viewer refresh before 0xf01870 switches to the foreign country.
+        let write_own_stats = own || super::super::take_seeded_diplomacy_header(self.display.owner, self.display.viewer);
         for (name, value, show) in [
             (c"improve_relation_value", Some(&h.improve), own),
-            (c"num_relations_value", h.slots.as_ref(), own),
-            (c"reputation_value", h.reputation.as_ref(), own),
+            (c"num_relations_value", write_own_stats.then_some(&h.slots), own),
+            (c"reputation_value", write_own_stats.then_some(&h.reputation), own),
             (c"relation_value", h.towards.as_ref().map(|d| &d.opinion), !own),
             (c"relation_value_2", h.from.as_ref().map(|d| &d.opinion), !own),
             (c"monarch_heir_name", h.heir.as_ref(), h.heir.is_some()),

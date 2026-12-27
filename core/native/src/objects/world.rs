@@ -122,6 +122,8 @@ native_object! {
 native_object! {
     /// An open event popup window (`CEventWindow`).
     pub struct EventWindow {
+        /// The popup controller owns this GUI root.
+        gui_window: Option<GuiWindow> @ 0x38,
         /// Event definition pointer.
         event: Option<Event> @ 0x48,
         /// Embedded event scope (`CEventScope`, `0xd0` bytes).

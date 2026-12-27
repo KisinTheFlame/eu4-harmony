@@ -297,6 +297,7 @@ mod tests {
             let at = i * PendingEvent::SIZE;
             records.set(at + PendingEvent::EVENT, &(event.at() as u64).to_le_bytes());
             records.set(at + PendingEvent::ID, &id.to_le_bytes());
+            records.set(at + PendingEvent::SCOPE, &(event.at() as u64).to_le_bytes());
             records.set(at + PendingEvent::DEADLINE, &100i32.to_le_bytes());
         }
         let world = Object::new(World::PENDING_EVENT_COUNT + 4)
@@ -314,6 +315,24 @@ mod tests {
 
     fn answering(france: &France, question: u32, option: u32) -> GResult<()> {
         answer(france.session, args::Answer { question, option })
+    }
+
+    #[test]
+    fn the_displayed_question_ids_select_pending_scopes_in_native_order_after_a_tag_change() {
+        let game = france();
+        let m = game.image.memory();
+        let ctx = &game.session.ctx;
+        let native = open(m, ctx).unwrap();
+        let mut staged = pending(m, ctx).unwrap();
+        resolve_pending(m, &mut staged, &[QuestionId::new(5), QuestionId::new(4), QuestionId::new(3)]).unwrap();
+        let ids = |questions: &[Window]| questions.iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!(ids(&staged), ids(&native));
+        assert_eq!(ids(&staged), [3, 5]);
+        let mut next = pending(m, ctx).unwrap();
+        resolve_pending(m, &mut next, &[QuestionId::new(5)]).unwrap();
+        assert_eq!(ids(&next), [5]);
+        assert!(next[0].window.is_none());
+        assert_eq!(next[0].scope, next[0].record.scope(m).unwrap());
     }
 
     #[test]

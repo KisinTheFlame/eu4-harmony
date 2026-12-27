@@ -97,6 +97,13 @@ with the simulation's world reads.
 
 ## The defender of the faith
 
+The shield click at `0xff4d00` tests eligibility before looking up the
+current holder's capital. When a claim is possible, even against an
+incumbent, `0xfdea20` builds a default confirmation with `CONFIRMDOF`,
+`CONFIRMDOFDESC`, two line breaks and the price and duration from
+`0xffa6c0`. The curia controller's shield has its own capital lookup
+at `0xff4f30`.
+
 Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the command vtables, the token table, the strings' references); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
 
 - **The command** `claimdefender` (token `0x2925`, vtable `0x1ce0e78`: writer `0x2a4d40`, the writer every command of the country alone shares, `country` (`0x289d`) only; check `0xaacbf0`; execute `0xaac190`): `claimdefender={ country="T" }`.
@@ -196,6 +203,38 @@ Read the same day, for `religion.select_teaching`.
 
 ## Country religion page
 
+The missionary row constructor at `0xfdee00` installs two handlers.
+`0xfe0ed0` centers on the province. `0xfe0ef0` dispatches the missionary
+button. The holy site icon receiver at `0xff6350` checks discovery before
+closing the country page, centering the camera and selecting the province.
+Its receiver stays attached to the page even when another religion is
+shown.
+
+The header at `0xff9f10` shows up to two nonzero, visible modifiers
+from the valid secondary religion's set at `+0x400`, falling back to
+the state religion's set at `+0x290`. Both the visibility test and
+the row constructor at `0xfe34c0` use the empty country tag.
+
+The separate list at `0xfe7ad0` walks the sets added to the
+[country modifier set](../countries/modifiers.md#a-set-of-modifiers)
+in order. Each set whose method at `+0x68` returns true gets a
+`religion_sub_modifier_item`. For a named modifier that method
+(`0x11e9d0`) reads the religion flag at `+0xc0`. The row at
+`0xfe39a0` prefers the sprite name at `+0x110` to the first
+modifier texture. Its tooltip at `0xfe3e80` copies the display name
+from method `+0x40` and the description from `+0x50`. It appends
+`EXPIRES_ON` only if the first matching named modifier on the
+country has an end date after 1.1.1.
+
+After updating the list, `0xfe7df0` places the state religion icon
+from its layout position at `+0x18c`. It adds 62 to X only when
+there is no secondary religion, the school window is closed and
+the list of added religious modifiers is empty. The icon placement method
+(`0x1585c80`) stores the result separately at `+0x198`.
+At `0xfe5b0a` the view checks the DLC switch at `0x233ff24`
+through `0x975900`, hiding both `show_subjects` and
+`show_subjects_title` when the switch is off.
+
 The lower section starts open. The transition at `0xfe77c0` changes
 the top background only when a picker opens or closes. The province
 refresh at `0xfecb90` hides the list without clearing it when there
@@ -218,6 +257,88 @@ a fraction of the distance between two icons. The placement routine
 at `0x1488bc0` uses the live icon positions and moves the marker and
 caption together. The harmony list reads the country's harmonized
 religions before its groups. The first religion represents each group.
+
+## Isolationism and incidents
+
+The religion check at `0xa7ee60` requires Mandate of Heaven and
+`uses_isolationism` at religion `+0x119`. The update at `0x13aa530`
+indexes the database at `[0x242bcc8]` with the country's signed level
+at `+0xfd4`. Records start at the pointer at `+0x48`, have stride
+`0x1b0`, and carry the script value at `+0x34`. The title and
+description come from `0x7ff880` and `0x7ff970`. The label describes
+the first level and the designated last level at database `+0x5c`.
+The current level tooltip enumerates all records up to the count
+at `+0x54`.
+
+Possible, active and past incidents are independent pointer vectors at
+country `+0xfd8`, `+0xff0` and `+0x1008`. The entry constructor at
+`0x13a9520` uses the frame at incident `+0x34`. Both `0x13a9670`
+and `0x13a9a60` use the incident title and description. Only possible
+incidents also describe the conditions at `+0xb8` in the country's scope.
+
+## Categorized church aspects and festivals
+
+The religion view selects the Jewish window for church type 4 at
+religion `+0x116` with the Origins check in `0xa7e6b0`. The category
+in the definition at `+0x35c` determines which of three buttons
+`0xff9020` updates. The replacement order keeps the original index
+in the church's aspect vector. The picker at `0xfdd320` checks
+`0x7f8e70` for addition and `0x7f8ba0` for replacement.
+
+The festival at religion `+0x790` supplies the church power cost
+at `+0x198`. The tooltip uses `0xa80650` for effects and `0xa806a0`
+for conditions. The click at `0xff6570` checks the extra condition
+list at `+0xb0` before posting the country-only command. Its command
+ID is `0x3c37` and the writer at `0x2a4d40` uses field token `0x289d`.
+
+## Totemist ancestors
+
+The religion page binds `totemism_ancestor_window` at `0xfe7541` and
+updates it in `0xfe8190`, hiding an unbound window at `0xfe958f`.
+The gate `0xa80020` tests the religion's
+`ancestors` flag at `+0x7d0` and the game's Leviathan availability
+rule. The grid update `0x1062330` lays out the country's chosen ancestors
+(data at `+0x9ac8`, count at `+0x9ad4`) in order, then one add button
+if space remains, then blanks up to the grid's columns times rows
+(`+0x160`, `+0x164`). Insertion (`0xf2bed0`) fills columns first
+when grid `+0x171` is zero and rows first otherwise.
+Each occupied entry (`0x1060ea0`) uses `GFX_` plus the personality's
+icon at `+0x158`. Its tooltip (`0x10610c0`) reads the ancestor's stored
+name at `+0x20` and copies the personality at `+0x40` into a modifier
+set (`0x1ee0f0`), or creates an empty set if absent. It calls slot
+`+0x50` on this temporary set and destroys it.
+
+The add slot (`0x1061220`) binds both the frame and the add button.
+The update (`0x10615a0`) enables both buttons when the
+candidate list is nonempty. The list builder `0x413210` walks former
+rulers (country `+0x1308`, count `+0x1314`) in order. It excludes
+regencies, rulers with a nonzero field at `+0x78`, rulers already
+chosen and rulers whose first personality matches a chosen one.
+Rights of Man also excludes rulers without a personality. The duplicate
+check `0x412cf0` resolves the ID at ancestor `+0x18` and **writes** the
+cached pointer at `+0x10`. The simulation owns this operation.
+
+The picker (`0x10618a0`) opens at the slot's screen position from
+window slot `+0x168`. Its close button runs `0x1061740`. Each
+row (`0x1060ba0`) shows the ruler's short name and describes the first
+personality via slot `+0x58` at scale 1000. The hover (`0x1060a20`)
+uses `0x412dc0` for refusals, including diplomatic points below the
+cost from `0x413140`. The enabled tooltip supplies `WHO` to
+`CLICK_TO_PICK_ANCESTOR`. The confirmation (`0x1061d10`) supplies
+`MONARCH`, `EFFECT` and `COST` to `CONFIRM_PICK_ANCESTOR_DESC` and
+closes the picker immediately.
+
+Acceptance (`0x10625e0`) posts `select_ancestor` (token `0x3b99`,
+vtable `0x1c39728`). The writer `0xc3180` and reader `0xc3130` use
+`members` (token `0x2aa9`). The tuple writer `0xc79e0` and reader
+`0xc7820` take the actor's tag before the monarch ID, each under
+`dummy`, as for [promoting an advisor](../countries/advisors.md).
+The command check `0xc3680` resolves the ID again. Execution
+(`0x2c3e70`) appends the ancestor and spends diplomatic points.
+The constructor `0x2c4fd0` stores the full name and looks up an
+`ancestor_` personality when the ruler's first personality needs
+conversion. The grid supplies the slot limit. The command check
+does not inspect grid dimensions.
 
 ## Not known
 

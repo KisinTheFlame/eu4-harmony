@@ -12,20 +12,19 @@ use crate::{
     envoys::{self, Kind},
     modifiers,
 };
-use eu4_harmony_core_native::objects::campaign::functions::SUBJECT_TYPE;
+use eu4_harmony_core_native::objects::{campaign::functions::SUBJECT_TYPE, Construction};
 
 const COLONIES: usize = 0x2004;
 const ASSIGNMENT: usize = 0x10;
 const TASK_KIND: usize = 0x8;
-const SETTLEMENT_GROWTH: usize = 0x38a2;
 const COLONIST_SETTING: usize = 0xeb4ec1;
 const SETTLERS: usize = 0x30;
 const SETTLER_INCREASE: usize = 0x7a;
 const COLONIAL_SUBJECT: usize = 0x145;
 const SUBJECT_FACTOR: usize = 0x233f560;
 const GROWTH_PENALTY: usize = 0x233f528;
-pub(super) const GROWTH_YEARS: usize = 0x233e160;
-const GROWTH_DATE: usize = 0xe00;
+pub(in crate::domain) const GROWTH_YEARS: usize = 0x233e160;
+pub(in crate::domain) const GROWTH_DATE: usize = 0xe00;
 const GROWTH_BONUS: usize = 0x233f524;
 const DESTINATION: usize = 0x38;
 const PROVINCE_DATA: usize = 0x28;
@@ -65,7 +64,7 @@ pub(super) fn points() -> Vec<Point> {
         NAVAL_PRICE.point(),
         Point::keep(0xeb4e6eusize, "45 8b bc 24 04 20 00 00", "Colony count").uses(&[COLONIES]),
         Point::keep(0xeb4e98usize, "48 8b 48 10", "Colonist assignment").uses(&[ASSIGNMENT]),
-        Point::keep(0xeb4ea1usize, "81 79 08 a2 38 00 00", "Colonist promoting settlement growth").uses(&[TASK_KIND, SETTLEMENT_GROWTH]),
+        Point::keep(0xeb4ea1usize, "81 79 08 a2 38 00 00", "Colonist promoting settlement growth").uses(&[TASK_KIND, Construction::SETTLEMENT_GROWTH]),
         Point::keep(COLONIST_SETTING, "48 8d 0d d0 b0 48 01", "Settlement growth DLC setting"),
         Point::keep(0xeb4ff5usize, "8b 58 30", "Settlers from technology").uses(&[SETTLERS]),
         Point::keep(0xeb5030usize, "83 38 7a", "Global settler increase").uses(&[SETTLER_INCREASE]),
@@ -136,7 +135,7 @@ fn colonies(m: &Memory, ctx: &World, c: Country, price: i32, setting: i32) -> GR
     let mut promoting = 0;
     for &colonist in &colonists {
         let assignment = m.ptr(colonist + ASSIGNMENT)?;
-        if assignment != 0 && m.u32(assignment + TASK_KIND)? == SETTLEMENT_GROWTH as u32 {
+        if assignment != 0 && m.u32(assignment + TASK_KIND)? == Construction::SETTLEMENT_GROWTH as u32 {
             promoting += 1;
         }
     }

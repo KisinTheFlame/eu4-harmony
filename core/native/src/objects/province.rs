@@ -4,7 +4,7 @@ use crate::{
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
-        country::{NamedModifier, Religion, Unit},
+        country::{NamedModifier, RebelFaction, Religion, Unit},
     },
 };
 use eu4_harmony_core_base::Result;
@@ -55,8 +55,11 @@ native_object! {
         sub name: NativeString @ 0x28,
         /// Key used to name the building's province subwindow.
         sub default_name: NativeString @ 0x48,
+        native: bool @ 0x68,
         /// Effects of the building, including local building slots.
         sub modifiers: ModifierSet @ 0x70,
+        /// Base price in thousandths of a ducat.
+        base_cost: i32 @ 0x740,
         /// Number of eligible trade goods.
         manufactory_goods_count: i32 @ 0x75c,
         /// Exclusion from generic manufactory resolution.
@@ -241,6 +244,8 @@ native_object! {
 }
 
 impl Construction {
+    /// A colonist promoting settlement growth.
+    pub const SETTLEMENT_GROWTH: usize = 0x38a2;
     /// Upkeep factor on missionary projects.
     pub const MISSIONARY_UPKEEP_FACTOR: usize = 0x88;
     /// Base that provides the construction's two-part progress tooltip.
@@ -371,6 +376,8 @@ native_object! {
         sub institutions: ValVec<i32> @ 0xd0,
         /// Trade node pointer.
         trade_node: Option<TradeNode> @ 0xe8,
+        /// Active rebel faction pointer (`CRebelFaction*`).
+        rebel_faction: Option<RebelFaction> @ 0x138,
         /// Owner's country state in this area (`None` when not in a state).
         state: Option<ProvinceState> @ 0x2e0,
         /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
@@ -422,6 +429,7 @@ native_object! {
         /// Discovery bitset (`u32*`, indexed by country tag index).
         discovered_by: usize @ 0x5e0,
         religious_conversion_progress: i32 @ 0x830,
+        local_trade_power: i32 @ 0x890,
         /// Missionary progress (`i32` thousandths, `100_000` when done).
         missionary_progress: i32 @ 0x894,
         /// Colonial region (`CColonialRegion*`, `0` outside colonial regions).
@@ -454,6 +462,7 @@ native_object! {
 }
 
 impl Province {
+    pub const TRIBAL_OWNER: usize = 0x488;
     pub const HIDDEN_BIT: u8 = 2;
     pub const FOGGED_BIT: u8 = 0x20;
     pub const UNDISCOVERED_BIT: u8 = 0x10;

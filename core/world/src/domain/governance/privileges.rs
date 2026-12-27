@@ -3,7 +3,7 @@
 use super::{estates as e, *};
 use crate::{
     conditions,
-    domain::CheckedCall,
+    domain::{CheckedCall, HOURS_PER_YEAR},
     economy::{localized, Value},
 };
 use eu4_harmony_core_native::{
@@ -45,7 +45,6 @@ const SPRITE: usize = 0x38;
 const EFFECTS_BEGIN: usize = 0x68;
 const EFFECTS_END: usize = 0x70;
 const COOLDOWN: usize = 0x7d8;
-const HOURS_PER_YEAR: usize = 0x2238;
 const LOYALTY: usize = 0x850;
 const INFLUENCE: usize = 0x854;
 const LAND: usize = 0x858;

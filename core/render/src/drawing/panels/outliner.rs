@@ -81,16 +81,19 @@ struct History {
 }
 
 impl History {
-    fn next(root: PublicationRoot, enabled: Vec<OutlinerCategory>, relink: bool) -> Self {
+    fn next(root: PublicationRoot, enabled: Vec<OutlinerCategory>, estate_ids: &[Identity], relink: bool) -> Self {
         HISTORY.with_borrow(|history| {
             let old = history.as_ref().filter(|h| h.root.incarnation == root.incarnation);
             let (headers, estates) = match old {
                 _ if relink => (enabled, Vec::new()),
                 Some(h) => {
-                    let estates = if enabled.contains(&OutlinerCategory::Estates) { h.estates.clone() } else { Vec::new() };
-                    (display_order(&enabled, h.headers.clone(), h.root.viewer != root.viewer), estates)
+                    let switched = h.root.viewer != root.viewer;
+                    let keep_estates = enabled.contains(&OutlinerCategory::Estates)
+                        && (!switched || (!h.estates.is_empty() && estate_ids.iter().any(|id| h.estates.contains(id))));
+                    let estates = if keep_estates { h.estates.clone() } else { Vec::new() };
+                    (display_order(&enabled, h.headers.clone(), switched, keep_estates), estates)
                 }
-                None => (display_order(&enabled, Vec::new(), false), Vec::new()),
+                None => (display_order(&enabled, Vec::new(), false, false), Vec::new()),
             };
             Self { root, headers, estates }
         })
@@ -271,7 +274,8 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
                 enabled.push(category);
             }
         }
-        let mut next = History::next(p.root(), enabled, RELINK_PENDING.take());
+        let estate_ids: Vec<Identity> = out.get(OutlinerCategory::Estates).rows.iter().map(|r| Identity::Item(r.key)).collect();
+        let mut next = History::next(p.root(), enabled, &estate_ids, RELINK_PENDING.take());
         let previous = std::mem::take(&mut next.estates);
         for &category in &next.headers {
             let bucket = out.get(category);
@@ -289,7 +293,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
     } else if p.root().viewer.acting_country().is_none() {
         // An observer without a country has no published outliner. A missing
         // capture for a player, however, must not discard the last order.
-        history = Some(History::next(p.root(), Vec::new(), false));
+        history = Some(History::next(p.root(), Vec::new(), &[], false));
     }
     rows::apply(m, owner, list, manager, p.root(), wanted)?;
     if history.is_some() {
@@ -314,7 +318,7 @@ fn retain_estates(previous: &[Identity], wanted: &mut [Desired<'_>]) {
 // It then processes the country buckets in the same pass. Later passes
 // append each newly populated bucket after the existing headers. A full
 // relink, by contrast, walks the configuration slots in order.
-fn display_order(enabled: &[OutlinerCategory], mut previous: Vec<OutlinerCategory>, switched: bool) -> Vec<OutlinerCategory> {
+fn display_order(enabled: &[OutlinerCategory], mut previous: Vec<OutlinerCategory>, switched: bool, keep_estates: bool) -> Vec<OutlinerCategory> {
     use OutlinerCategory::*;
     const PROVINCE_PASS: &[OutlinerCategory] = &[
         Provinces,
@@ -334,7 +338,7 @@ fn display_order(enabled: &[OutlinerCategory], mut previous: Vec<OutlinerCategor
         GreatProjects,
     ];
     let first_change = PROVINCE_PASS.iter().find(|c| previous.contains(c) != enabled.contains(c)).copied();
-    previous.retain(|c| enabled.contains(c) && (!switched || *c == Estates));
+    previous.retain(|c| enabled.contains(c) && (!switched || (*c == Estates && keep_estates)));
     for c in first_change.into_iter().chain(enabled.iter().copied().filter(|c| !PROVINCE_PASS.contains(c))).chain(PROVINCE_PASS.iter().copied()) {
         if enabled.contains(&c) && !previous.contains(&c) {
             previous.push(c);
@@ -610,10 +614,14 @@ mod tests {
         let list = Object::new(8);
         let player = |index: u64| Viewer::Player(Tag(0x0100_0000_0000_0000 | (index << 32)));
         let root = world_executor().install_world(true, SessionId::FIRST, player(1)).unwrap().root();
-        let project = |viewer, enabled: &[OutlinerCategory]| {
+        let estate = |id| Identity::Item(OutlinerRowKey { category: Estates, target: Target::Estate(id) });
+        let project = |viewer, enabled: &[OutlinerCategory], estates: &[Identity]| {
             let root = PublicationRoot { viewer, ..root };
-            let next = History::next(root, enabled.to_vec(), false);
+            let mut next = History::next(root, enabled.to_vec(), estates, false);
             let order = next.headers.clone();
+            if enabled.contains(&Estates) {
+                next.estates = estates.to_vec();
+            }
             HISTORY.set(Some(next));
             OWNED.store(list.at(), Ordering::Release);
             DISPLAY.set(Display { root: Some(root), list: list.at(), entries: Vec::new() });
@@ -623,31 +631,33 @@ mod tests {
             assert!(retire(image.memory(), list.at()).unwrap());
             assert!(DISPLAY.with_borrow(|display| display.root.is_none()));
         };
+        let shared = [estate(1)];
         let england = [DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates];
-        assert_eq!(project(player(1), &england), england);
+        assert_eq!(project(player(1), &england, &shared), england);
         detach();
         let aztec = [DiplomacyConstructions, MerchantConstructions, Armies, Estates];
-        assert_eq!(project(player(2), &aztec), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
+        assert_eq!(project(player(2), &aztec, &shared), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
         detach();
         let same_world_tag_switch = PublicationRoot { session: root.session.next(), viewer: player(1), ..root };
         assert_eq!(
-            History::next(same_world_tag_switch, england.to_vec(), false).headers,
+            History::next(same_world_tag_switch, england.to_vec(), &shared, false).headers,
             [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies]
         );
+        assert_eq!(History::next(same_world_tag_switch, england.to_vec(), &[estate(9)], false).headers, england);
         let new_world = PublicationRoot { session: root.session.next(), incarnation: root.incarnation.next(), ..root };
-        assert_eq!(History::next(new_world, england.to_vec(), false).headers, england);
+        assert_eq!(History::next(new_world, england.to_vec(), &shared, false).headers, england);
         reset();
         assert!(HISTORY.with_borrow(Option::is_none));
         let observer = Viewer::Observe { session_sender: Tag::NONE, country_in_view: None };
-        assert!(project(observer, &[]).is_empty());
+        assert!(project(observer, &[], &[]).is_empty());
         let castile = [Sieges, ColonistsEnroute, BuildingConstructions, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, Estates];
         assert_eq!(
-            project(player(3), &castile),
+            project(player(3), &castile, &shared),
             [Sieges, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates, Colonies, ColonistsEnroute, BuildingConstructions]
         );
         detach();
         assert_eq!(
-            project(player(4), &castile[1..]),
+            project(player(4), &castile[1..], &shared),
             [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, ColonistsEnroute, BuildingConstructions]
         );
         detach();
@@ -658,9 +668,10 @@ mod tests {
     fn initial_refresh_and_country_switches_preserve_native_header_order() {
         use OutlinerCategory::*;
         let england = [DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates];
-        assert_eq!(display_order(&england, vec![], false), england);
+        assert_eq!(display_order(&england, vec![], false, false), england);
         let aztec = [DiplomacyConstructions, MerchantConstructions, Armies, Estates];
-        assert_eq!(display_order(&aztec, england.to_vec(), true), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
+        assert_eq!(display_order(&aztec, england.to_vec(), true, true), [Estates, DiplomacyConstructions, MerchantConstructions, Armies]);
+        assert_eq!(display_order(&aztec, england.to_vec(), true, false), [DiplomacyConstructions, MerchantConstructions, Armies, Estates]);
         let late = [
             Sieges,
             EnemySieges,
@@ -677,7 +688,7 @@ mod tests {
             CentralizeState,
         ];
         assert_eq!(
-            display_order(&late, vec![], false),
+            display_order(&late, vec![], false, false),
             [
                 Sieges,
                 DiplomacyConstructions,
@@ -708,7 +719,7 @@ mod tests {
             Estates,
             GreatProjects,
         ];
-        let initial = display_order(&spain, vec![], false);
+        let initial = display_order(&spain, vec![], false, false);
         assert_eq!(
             initial,
             [
@@ -727,9 +738,9 @@ mod tests {
             ]
         );
         let sweden = [ColonistsEnroute, BuildingConstructions, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, Estates];
-        let next = display_order(&sweden, initial, true);
+        let next = display_order(&sweden, initial, true, true);
         assert_eq!(next, [Estates, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, ColonistsEnroute, BuildingConstructions]);
-        assert!(display_order(&[], next, true).is_empty());
+        assert!(display_order(&[], next, true, false).is_empty());
     }
 
     use super::*;
@@ -795,28 +806,32 @@ mod tests {
             revision: Revision::new(1),
         };
         let estate = |id| Identity::Item(OutlinerRowKey { category: Estates, target: Target::Estate(id) });
-        let mut first = History::next(root(2, 5, 1), vec![Estates, Armies, Navies], false);
+        let mut first = History::next(root(2, 5, 1), vec![Estates, Armies, Navies], &[estate(2), estate(1), estate(0)], false);
         assert_eq!(first.headers, vec![Estates, Armies, Navies]);
         first.estates = vec![estate(2), estate(1), estate(0)];
         HISTORY.set(Some(first));
 
-        let switched = History::next(root(3, 5, 2), vec![Armies, DiplomacyConstructions, Estates], false);
+        let switched = History::next(root(3, 5, 2), vec![Armies, DiplomacyConstructions, Estates], &[estate(1)], false);
         assert_eq!(switched.headers, vec![Estates, Armies, DiplomacyConstructions]);
         assert_eq!(switched.estates, vec![estate(2), estate(1), estate(0)]);
         HISTORY.set(Some(switched));
 
-        let observed =
-            History::next(PublicationRoot { viewer: Viewer::Observe { session_sender: Tag::NONE, country_in_view: None }, ..root(4, 5, 0) }, Vec::new(), false);
+        let observed = History::next(
+            PublicationRoot { viewer: Viewer::Observe { session_sender: Tag::NONE, country_in_view: None }, ..root(4, 5, 0) },
+            Vec::new(),
+            &[],
+            false,
+        );
         assert!(observed.headers.is_empty());
         assert!(observed.estates.is_empty());
         HISTORY.set(Some(observed));
 
-        let after_observe = History::next(root(5, 5, 3), vec![Armies, Estates], false);
+        let after_observe = History::next(root(5, 5, 3), vec![Armies, Estates], &[estate(1)], false);
         assert_eq!(after_observe.headers, vec![Armies, Estates]);
         assert!(after_observe.estates.is_empty());
         HISTORY.set(Some(after_observe));
 
-        let fresh = History::next(root(6, 6, 3), vec![Armies, Estates], false);
+        let fresh = History::next(root(6, 6, 3), vec![Armies, Estates], &[estate(1)], false);
         assert_eq!(fresh.headers, vec![Armies, Estates]);
         reset();
     }

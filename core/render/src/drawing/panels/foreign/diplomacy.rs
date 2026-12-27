@@ -187,9 +187,12 @@ impl Paint<'_> {
         let mut query = Vec::new();
         if let Some(edit) = search(m, root)? {
             self.widgets.visible(edit.addr(), table)?;
-            if edit.editor().text().len(m)? != 0 {
+            if table && edit.editor().text().len(m)? != 0 {
                 query = game_string::read(m, self.display.owner + QUERY)?;
             }
+        }
+        if !table {
+            return Ok(());
         }
         let rows = opinions(input, &self.display.state, &query);
         let template: &[u8] = if panels::development::rows::template(&self.widgets, b"diploopinionentry")? != 0 {
@@ -284,7 +287,7 @@ impl Paint<'_> {
         let rows = self.rows(root, b"provincelist", b"province_overview_entry", s.interests.iter().map(|p| Row::Province(p.id)))?;
         for (row, p) in rows.into_iter().zip(&s.interests) {
             self.label(row, c"info_text", p.name.as_bytes())?;
-            if let Some(b) = self.widgets.button(row, c"prov_button")? {
+            if let Some(b) = self.widgets.button_or_checkbox(row, c"prov_button")? {
                 let id = panels::ProvinceId::new(p.id).ok_or("invalid interest province")?;
                 self.bind(b, Binding::Province(id))?;
             }

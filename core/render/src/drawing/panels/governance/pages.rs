@@ -2,7 +2,7 @@ use super::*;
 use eu4_harmony_core_native::{game_string, objects::GuiElement};
 use std::ffi::CString;
 const SET_GOVERNANCE_SPRITE: usize = 0x2b0;
-const PROGRESS: usize = 0xa8;
+pub(super) const PROGRESS: usize = 0xa8;
 const KEEP_TOP_BACKGROUND: usize = 0x6a0;
 const REFORMS_PER_ROW: usize = 0xe0;
 pub(super) fn points() -> Vec<Point> {
@@ -14,6 +14,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf36133, "ff 90 68 02 00 00", "Enable absolutism icon").uses(&[GuiElement::ENABLE_INPUT]),
         Point::keep(0xf397a8, "80 bb a0 06 00 00 00", "Keep the top government background").uses(&[KEEP_TOP_BACKGROUND]),
         Point::keep(0x1058ccc, "f7 b9 e0 00 00 00", "horizontal reform count from the position definition").uses(&[REFORMS_PER_ROW]),
+        Point::keep(0xed2193, "49 8b 45 00 49 8b cd ff 90 00 03 00 00", "Extend regency clears script hide without immediate show")
+            .uses(&[panels::scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT]),
+        Point::keep(0xed228f, "ff 90 00 03 00 00 33 d2", "Abdicate clears script hide without immediate show")
+            .uses(&[panels::scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT]),
     ]
 }
 
@@ -140,6 +144,7 @@ impl View<'_> {
         if let Some(label) = self.widgets.label(window, c"accepted_culture_slots")? {
             self.widgets.text(label, c.slots.as_bytes())?;
             self.widgets.visible(label.0, visible)?;
+            self.tips.tip(label.0, &c.tips.capacity_tip);
         }
         let lists = [
             ("accepted_cultures_listbox", "gov_view_cultureviewitem", "accepted_sort_union_btn"),
@@ -176,13 +181,22 @@ impl View<'_> {
             for (row, v) in rows.into_iter().zip(sorted) {
                 self.label_pair(row, c"name", &v.name, &v.name_tip)?;
                 self.label_pair(row, c"dev", &v.dev, &v.dev_tip)?;
-                self.icon_pair(row, c"acceptance_level_icon", culture_frame(v.status), &v.status_tip)?;
+                if let Some(icon) = self.widgets.icon(row, c"acceptance_level_icon")? {
+                    let frame = culture_frame(v.status);
+                    self.widgets.row_scripted(row, icon.0, frame.is_some())?;
+                    if let Some(frame) = frame {
+                        self.widgets.frame(FrameTarget::Icon(icon), frame)?;
+                        self.tips.tip(icon.0, &v.status_tip);
+                    }
+                }
                 if !c.assimilation {
                     for (name, order) in [(c"select_button", &v.primary), (c"promote_button", &v.promote), (c"demote_button", &v.demote)] {
-                        self.button(row, name, order.as_ref())?;
                         if let Some(button) = self.widgets.button(row, name)? {
-                            if order.is_none() {
-                                self.widgets.enabled(button, false)?;
+                            self.widgets.row_scripted(row, button.0, order.is_some())?;
+                            if let Some(action) = order {
+                                self.bind_button(button, action)?;
+                            } else {
+                                self.widgets.enabled(button, name == c"demote_button" && v.demote_enabled)?;
                             }
                             if name == c"demote_button" {
                                 self.widgets.button_frame(button, v.demote_frame)?;
@@ -195,81 +209,78 @@ impl View<'_> {
         Ok(())
     }
 
-    fn rank_modifiers(&self, root: usize, modifiers: &[data::RankModifier]) -> Result<()> {
-        for index in 1..=3 {
+    fn rank_modifiers(&mut self, root: usize, modifiers: &[data::RankModifier], tips: &[data::Tip; 3]) -> Result<()> {
+        for (i, tip) in tips.iter().enumerate() {
+            let index = i + 1;
             let item = modifiers.get(index - 1);
             if let Some(icon) = self.widgets.icon(root, &field(&format!("icon_government_desc_{index}"))?)? {
                 if let Some(item) = item {
                     panels::development::icons::texture(&self.widgets, icon.0, item.texture.as_bytes())?;
+                    self.tips.tip(icon.0, tip);
                 }
                 self.widgets.scripted(icon.0, item.is_some())?;
             }
             if let Some(label) = self.widgets.label(root, &field(&format!("government_desc_{index}"))?)? {
                 self.widgets.text(label, item.map_or(&[][..], |item| item.description.as_bytes()))?;
+                self.tips.tip(label.0, tip);
             }
         }
         Ok(())
     }
 
-    fn revolution(&self, root: usize, state: data::Revolution) -> Result<()> {
-        let w = &self.widgets;
-        if let Some(button) = w.button(root, c"claim_revolution_button")? {
-            w.visible(button.0, state.show_claim)?;
-            w.enabled(button, state.can_claim)?;
-        }
-        if let Some(button) = w.button(root, c"revolution_spread_button")? {
-            w.scripted(button.0, state.spread.is_some_and(|s| s.can_embrace))?;
-        }
-        for (name, show) in [
-            (c"claim_revolution_icon", false),
-            (c"revolution_target_icon", state.target),
-            (c"revolution_spread_icon", state.spread.is_some_and(|s| !s.can_embrace)),
-            (c"revolution_spread_frame", state.spread.is_some()),
-        ] {
-            if let Some(icon) = w.icon(root, name)? {
-                w.scripted(icon.0, show)?;
+    pub(super) fn government(&mut self, idler: usize, page: usize, root: usize, c: &data::Government) -> Result<()> {
+        if let Some(field) = self.widgets.label(root, c"government_name")? {
+            let title_key = GovTitleKey { incarnation: self.incarnation, page, root, gov_kind: c.gov_kind, rank: c.rank };
+            if GOV_TITLE_CACHE.get() != Some(title_key) {
+                self.widgets.text(field, c.name.as_bytes())?;
+                GOV_TITLE_CACHE.set(Some(title_key));
             }
+            self.tips.tip(field.0, &c.tips.name);
         }
-        for (name, good) in [(c"revolution_spread_good_bar", true), (c"revolution_spread_bad_bar", false)] {
-            if let Some(icon) = w.icon(root, name)? {
-                let bar = state.spread.filter(|s| s.revolutionary == good);
-                w.scripted(icon.0, bar.is_some())?;
-                if let Some(bar) = bar {
-                    w.set(icon.0, PROGRESS, &[icon.0, bar.percent as usize])?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn government(&mut self, page: usize, root: usize, c: &data::Government) -> Result<()> {
-        self.label(root, c"government_name", &c.name)?;
         self.icon(root, c"government_type_icon", Some(c.type_frame), &c.type_tip)?;
-        self.rank_modifiers(root, &c.rank_modifiers)?;
-        self.revolution(root, c.revolution)?;
-        self.label(root, c"monarch_cultures", &c.primary)?;
+        self.rank_modifiers(root, &c.rank_modifiers, &c.tips.rank)?;
+        self.revolution(idler, root, &c.revolution)?;
+        self.label_pair(root, c"monarch_cultures", &c.primary, &c.tips.cultures)?;
+        for key in [c"primary_culture", c"monarch_cultures_icon"] {
+            if let Some(icon) = self.widgets.icon(root, key)? {
+                self.tips.tip(icon.0, &c.tips.cultures_icon);
+            }
+        }
         self.button(root, c"government_upgrade", Some(&c.upgrade))?;
         if let Some(button) = self.widgets.button(root, c"government_upgrade")? {
             self.widgets.button_frame(button, c.rank)?
         }
         self.button(root, c"strengthen_government", Some(&c.strengthen))?;
-        for (mode, key) in [(false, "absolutism"), (true, "revolutionary_zeal")] {
-            for (prefix, value) in [("", &c.authority), ("max_", &c.maximum)] {
-                let label = field(&format!("{prefix}{key}_value"))?;
-                if let Some(l) = self.widgets.label(root, &label)? {
+        for (mode, key, alias, value, tip) in [
+            (false, "absolutism", c"government_absolutism", &c.authority, &c.tips.absolutism),
+            (false, "max_absolutism", c"government_max_absolutism", &c.maximum, &c.tips.max_absolutism),
+            (true, "revolutionary_zeal", c"revolutionary_zeal", &c.authority, &c.tips.zeal),
+            (true, "max_revolutionary_zeal", c"max_revolutionary_zeal", &c.maximum, &c.tips.max_zeal),
+        ] {
+            for name in [field(&format!("{key}_value"))?.as_c_str(), alias] {
+                if let Some(l) = self.widgets.label(root, name)? {
                     self.widgets.scripted(l.0, mode == c.zeal)?;
                     if mode == c.zeal {
                         self.widgets.text(l, value.as_bytes())?;
-                    }
-                }
-                if let Some(icon) = self.widgets.icon(root, &field(&format!("{prefix}{key}_icon"))?)? {
-                    self.widgets.scripted(icon.0, mode == c.zeal)?;
-                    if !mode && !c.zeal {
-                        self.widgets.set(icon.0, if c.authority_enabled { GuiElement::ENABLE_INPUT } else { GuiElement::DISABLE_INPUT }, &[icon.0])?;
+                        self.tips.tip(l.0, tip);
                     }
                 }
             }
+            if let Some(icon) = self.widgets.icon(root, &field(&format!("{key}_icon"))?)? {
+                self.widgets.scripted(icon.0, mode == c.zeal)?;
+                self.tips.tip(icon.0, tip);
+                if !mode && !c.zeal {
+                    self.widgets.set(icon.0, if c.authority_enabled { GuiElement::ENABLE_INPUT } else { GuiElement::DISABLE_INPUT }, &[icon.0])?;
+                }
+            }
+            if key.starts_with("max_") {
+                if let Some(l) = self.widgets.label(root, &field(&format!("{key}_label"))?)? {
+                    self.widgets.scripted(l.0, mode == c.zeal)?;
+                    self.tips.tip(l.0, tip);
+                }
+            }
         }
+        self.modifier_boxes(root, &c.boxes)?;
         self.local_pair(root, c"government_change", Local::Toggle(Menu::Reforms), &c.change)?;
         self.local(root, c"modifier_view_button", Local::Toggle(Menu::Modifiers), &GameText::empty())?;
         self.cultures(page, root, c)?;
@@ -307,6 +318,9 @@ impl View<'_> {
                 self.reform_levels(window, &c.tiers)?;
             }
         }
+        if let Some(bg) = self.widgets.icon(root, c"government_mechanics_bg")? {
+            self.widgets.scripted(bg.0, !c.mechanics.is_empty())?;
+        }
         let list = self.special(root, b"specific_governments_list", true)?;
         let templates = c
             .mechanics
@@ -314,15 +328,20 @@ impl View<'_> {
             .map(|row| match row {
                 data::MechanicRow::Power { template, .. } => template.clone(),
                 data::MechanicRow::Interactions(_) => GameText::from_bytes(b"government_mechanic_interactions").expect("static template"),
+                data::MechanicRow::StatesGeneral(_) => GameText::from_bytes(b"government_view_states_general_mechanic").expect("static template"),
             })
             .collect();
         let mechanics = self.named_rows(list, b"government_shared_power", templates)?;
         if list != 0 {
-            self.widgets.visible(list + GuiListBox::ELEMENT, !c.mechanics.is_empty())?;
+            if !mechanics.is_empty() {
+                self.center_mechanics(list)?;
+            }
+            self.widgets.visible(list + GuiListBox::ELEMENT, !mechanics.is_empty())?;
         }
         for (row, m) in mechanics.into_iter().zip(&c.mechanics) {
             match m {
                 data::MechanicRow::Power { bar, .. } => self.power_bar(row, Some(bar))?,
+                data::MechanicRow::StatesGeneral(values) => self.states_general(row, values)?,
                 data::MechanicRow::Interactions(items) => {
                     let list = self.special(row, b"government_interaction_list", true)?;
                     let templates = items.iter().map(|item| item.template.clone()).collect();

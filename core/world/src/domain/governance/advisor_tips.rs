@@ -88,7 +88,10 @@ pub(super) fn seat(m: &Memory, c: &Ctx, index: usize) -> GResult<Seat> {
     };
     let monthly = text([&[0xa7, color][..], net.to_string().as_bytes(), b"\xa7!"].concat())?;
     let points = crate::power::points_of(m, at, a::POWERS[index])?;
-    let (_, main) = game_string::written(m, |out| GAIN.target().call(m, [at, out, index]))?;
+    let (_, mut main) = game_string::written(m, |out| GAIN.target().call(m, [at, out, index]))?;
+    while main.last().is_some_and(u8::is_ascii_whitespace) {
+        main.pop();
+    }
     let cap = bar::POWER_CAP.target().call(m, [at, index])? as i32;
     let max = loc(m, c"MAX_POWER_STORE", &[(c"MAX", cap.to_string().as_bytes())])?;
     let progress = Tip::new(text(main)?, max);

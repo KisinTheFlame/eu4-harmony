@@ -21,6 +21,8 @@ pub mod power;
 pub mod scripted_gui;
 mod scripted_name;
 pub mod status;
+#[cfg(test)]
+mod test_strings;
 
 /// At a quiescent world boundary, consume queued receipts in FIFO sequence,
 /// then revoke remaining posted commands. Release this thread's command

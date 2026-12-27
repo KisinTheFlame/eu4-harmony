@@ -20,6 +20,20 @@ fn error(code: &str) -> impl Fn(&Value) -> bool + '_ {
 fn remember(_: &str) {}
 
 #[test]
+fn bookmark_checks_the_actual_history_date_and_country() {
+    for (tag, year, ok) in [(*b"TUR", 1444, true), (*b"FRA", 1444, false), (*b"TUR", 1789, false)] {
+        let engine = Engine::new(remember);
+        let mut game = Fake::default();
+        let date = if year == 1444 { eu4_harmony_remote::Date::from_ymd(year, 11, 11) } else { eu4_harmony_remote::Date::from_ymd(year, 7, 14) }.unwrap();
+        let request = engine.submit(Request::Menu(MenuRequest::Bookmark { country: CountryTag(tag), date }));
+        engine.run(&mut game, &Place::Outside(Some(Error::new(Code::NotInGame, "main menu"))), PLENTY);
+        assert!(answer(&request).is_null());
+        engine.run(&mut game, &Place::Game, PLENTY);
+        assert_eq!(answer(&request)["ok"], ok);
+    }
+}
+
+#[test]
 fn a_load_or_start_answers_with_the_session_once_the_game_is_ready() {
     let engine = Engine::new(remember);
     let mut game = Fake::default();

@@ -91,6 +91,15 @@ pub(super) fn points() -> Vec<Point> {
 #[derive(Debug, PartialEq, Eq)]
 struct Banner(usize);
 
+#[cfg(feature = "dev")]
+pub(super) fn inspection_roots(m: &Memory, idler: usize) -> Result<Vec<usize>> {
+    let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
+    if manager == 0 {
+        return Ok(Vec::new());
+    }
+    (0..COUNT).filter(|&i| i != DYNAMIC).map(|i| m.ptr(manager + i * STRIDE + WINDOW)).collect()
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AlertTooltips {
     enabled: bool,

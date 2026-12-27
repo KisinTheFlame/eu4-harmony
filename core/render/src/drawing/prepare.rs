@@ -169,7 +169,7 @@ const COLORS: GameFunction<3> = GameFunction::at(eu4_harmony_core_native::object
 /// argument and returns it.
 const CLOCK: GameFunction<1> = GameFunction::at(0x5bf840);
 /// The in-game idler's fields the first steps read.
-const IDLER_COLORS_DUE: usize = 0x34;
+pub(super) const IDLER_COLORS_DUE: usize = 0x34;
 const IDLER_COLORS_ASKED: usize = 0x44;
 pub(super) const IDLER_COLORS_AT: usize = 0x38;
 pub(super) const IDLER_MAP_MODE_ARG: usize = 0x40;

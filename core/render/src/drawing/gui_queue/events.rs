@@ -50,7 +50,11 @@ fn can_defer_reopen_to_sim(m: &Memory, world: usize) -> bool {
 // Hold pending questions until `bootstrap` installs the context so every
 // player question enters `OPEN` and builds through `gui_queue`.
 pub(in crate::drawing) fn defer_until_bootstrap(m: &Memory, world: usize) -> bool {
-    if !crate::drawing::on_sim() && panels::ordered_mode() && WORLD_EXECUTOR.active_context().is_none() && can_defer_reopen_to_sim(m, world) {
+    if !crate::drawing::on_sim()
+        && panels::ordered_mode()
+        && WORLD_EXECUTOR.active_context().is_none_or(|ctx| ctx.session != crate::drawing::sim_loop::expected_session_id())
+        && can_defer_reopen_to_sim(m, world)
+    {
         PENDING_REOPEN_WORLD.store(world, Ordering::Release);
         return true;
     }

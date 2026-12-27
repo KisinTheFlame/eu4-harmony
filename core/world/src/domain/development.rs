@@ -1,12 +1,12 @@
 //! Country page reads. Native handles never enter the publication.
 mod budget;
 pub use budget::Hovers;
-pub(in crate::domain) use budget::{DEVELOPMENT, DLC_CONDOTTIERI, DLC_RANK, MAX_WAR_EXHAUSTION, TRADE_GOOD_IS_GOLD};
+pub(in crate::domain) use budget::{DEVELOPMENT, DLC_CONDOTTIERI, DLC_RANK, MAX_WAR_EXHAUSTION, TRADE_GOOD_IS_GOLD, UNION_RANK};
 mod ledger;
 mod maintenance;
 use super::ConfirmPrompt;
 pub use super::Tip;
-pub(in crate::domain) use maintenance::DRILLING;
+pub(in crate::domain) use maintenance::{DRILLING, GROWTH_DATE, GROWTH_YEARS};
 mod effects;
 pub(in crate::domain) use effects::number;
 mod unlocks;
@@ -15,7 +15,7 @@ pub(in crate::domain) use unlocks::unit_text;
 pub use unlocks::BuildingUnlock;
 pub mod economy;
 mod groups;
-pub(in crate::domain) use groups::{modifier_lines, modifier_name, texture, texture_count, DESCRIPTIONS};
+pub(in crate::domain) use groups::{modifier_lines, modifier_name, religious_idea_prompt, texture, texture_count, DESCRIPTIONS};
 pub(in crate::domain) use research::{has_effects, INNOVATION_ACTIVE};
 pub mod ideas;
 pub mod institutions;
@@ -38,6 +38,7 @@ pub enum Query {
     Empty,
     Economy { preview: Option<Preview> },
     Technology,
+    Institution { index: i32 },
     Ideas { picker: bool },
 }
 
@@ -66,6 +67,7 @@ pub enum Snapshot {
     Empty,
     Economy(Box<Budget>),
     Technology(Box<Research>),
+    Institution(Box<InstitutionTips>),
     Ideas(Box<Ideas>),
 }
 
@@ -114,13 +116,19 @@ pub struct Budget {
     pub autonomy: GameText,
     pub mercantilism: GameText,
     pub take: Offer,
-    pub debase: Offer,
-    pub debase_all: Offer,
+    pub debase: Option<Debasement>,
     pub reduce: Offer,
     pub bankrupt: Offer,
     pub repay: GameText,
+    pub repay_title: GameText,
     pub repay_all: Offer,
     pub loans: Vec<Loan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debasement {
+    pub ordinary: Offer,
+    pub shifted: Option<Offer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +209,12 @@ pub struct Institution {
     pub progress: i32,
     pub cost: GameText,
     pub embrace: Offer,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstitutionTips {
+    pub spread: GameText,
+    pub origin: GameText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,18 +328,19 @@ impl Snapshot {
                         &b.war_exhaustion,
                         &b.mercantilism,
                         &b.repay,
+                        &b.repay_title,
                     ])
                     + b.inflation_history.capacity() * size_of::<i32>()
                     + b.hovers.bytes()
                     + b.war_taxes.tip.bytes()
                     + offer(&b.take)
-                    + offer(&b.debase)
-                    + offer(&b.debase_all)
+                    + b.debase.as_ref().map_or(0, |d| offer(&d.ordinary) + d.shifted.as_ref().map_or(0, offer))
                     + offer(&b.reduce)
                     + offer(&b.bankrupt)
                     + offer(&b.repay_all)
                     + sum(&b.loans, |l| bytes(&[&l.lender, &l.amount, &l.expiry]) + offer(&l.pay))
             }
+            Self::Institution(t) => size_of::<InstitutionTips>() + bytes(&[&t.spread, &t.origin]),
             Self::Technology(t) => {
                 size_of::<Research>()
                     + t.innovation_tip.bytes()
@@ -429,6 +444,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         Query::Empty => Ok(Snapshot::Empty),
         Query::Economy { preview } => Ok(Snapshot::Economy(Box::new(budget::capture(m, ctx, country, actor, preview)?))),
         Query::Technology => Ok(Snapshot::Technology(Box::new(research::capture(m, ctx, country, actor)?))),
+        Query::Institution { index } => Ok(Snapshot::Institution(Box::new(research::institution_tips(m, ctx, country, index)?))),
         Query::Ideas { picker } => Ok(Snapshot::Ideas(Box::new(groups::capture(m, ctx, country, actor, picker)?))),
     }
 }

@@ -3,6 +3,7 @@
 use super::*;
 use crate::domain::{development, internal::denominations as d};
 use eu4_harmony_core_native::objects::{ChurchAspect, Religion, RouteOptions};
+use eu4_harmony_remote::choices::PowerKind;
 
 static HELD: CheckedCall<1> = CheckedCall::direct(0xe1766e, "e8 6d 76 c6 ff", "Number of controlled and converted holy sites");
 static EFFECT: CheckedCall<4> = CheckedCall::direct(0xe17bb1, "e8 ba ed 9d ff", "Blessing effects for the viewer");
@@ -179,7 +180,7 @@ fn blessings(m: &Memory, ctx: &World, c: Country, faith: Religion, p: &mut Page)
         let key = item.key().key(m)?;
         let (allowed, why) = game_string::written(m, |out| d::MAY_BLESS.call(m, [c.addr(), item.addr(), out]))?;
         let help = if allowed as u8 != 0 { format_text(m, c"PICK_BLESSING_DESC", &[(c"NAME", row.name.as_bytes())])? } else { text(why)? };
-        row.choice = p.choice(&key, allowed as u8 != 0, help, d::blessing_text(p.actor, &key))?;
+        row.choice = p.choice(&key, allowed as u8 != 0, Tip::new(help, localized(m, "BLESSINGS_EXPLAIN")?), d::blessing_text(p.actor, &key))?;
         p.rows.push(row);
     }
     Ok(())
@@ -225,6 +226,11 @@ fn resource_tip(m: &Memory, c: Country, field: Field, value: i32) -> GResult<Tip
         delayed = text([delayed.as_bytes(), b"\n\n", localized(m, effects)?.as_bytes(), lines.as_bytes()].concat())?;
     }
     Ok(Tip::new(text(main)?, delayed))
+}
+
+fn can_afford_reform(m: &Memory, country: Country, actor: Tag, skill: PowerKind, index: i32) -> GResult<bool> {
+    let price = power::cost(m, actor, d::BUY_RELIGIOUS_REFORM, skill, index)?;
+    Ok(price <= power::points_of(m, country.addr(), skill)?)
 }
 
 fn reforms(m: &Memory, c: Country, faith: Religion, p: &mut Page) -> GResult<()> {
@@ -274,7 +280,14 @@ fn reforms(m: &Memory, c: Country, faith: Religion, p: &mut Page) -> GResult<()>
             let effects = development::modifier_lines(m, item, false)?;
             let main = text([b"\xa7Y".as_slice(), row.name.as_bytes(), b"\xa7W\n", &description, b"\n", effects.as_bytes()].concat())?;
             let help = Tip::new(main, if row.selected { GameText::empty() } else { requirements.clone() });
-            row.choice = p.choice(&key, !row.selected && can_buy, help, d::reform_text(p.actor, index, power))?;
+            // The group controls visibility. The click also checks the price
+            // before opening the dialog, including costs set by mods.
+            row.applicable = !row.selected && can_buy;
+            let affordable = row.applicable && can_afford_reform(m, c, p.actor, power, index)?;
+            row.choice = p.choice(&key, affordable, help, d::reform_text(p.actor, index, power))?;
+            if row.choice.command.is_some() {
+                row.choice.prompt = Some(development::religious_idea_prompt(m, c, &row.name)?);
+            }
             p.rows.push(row);
         }
     }
@@ -290,6 +303,43 @@ mod tests {
         assert_eq!(select_prompt(b""), "CAN_VIEW_BLESSING");
         assert_eq!(select_prompt(b"GFX_coptic_blessing_select_glow"), "CAN_VIEW_BLESSING");
         assert_eq!(select_prompt(b"GFX_copts_blessing_select_glow"), "CAN_PICK_BLESSING");
+    }
+
+    #[test]
+    fn a_reused_blessing_row_cannot_redirect_the_pending_order() {
+        let actor = Tag(0x0100_0001_0048_5445);
+        let mut page = Page::new(Window::Blessings, actor);
+        let option = |key: &str| {
+            let mut row = Row::new(Group::AvailableBlessings, 0, GameText::empty());
+            row.choice = page.choice(key, true, GameText::empty(), d::blessing_text(actor, key)).unwrap();
+            row
+        };
+        let original = option("first");
+        let replacement = option("second");
+        let held = original.choice.command.clone().unwrap();
+        assert!(original.choice.prompt.is_none());
+        assert_eq!(held.written.as_bytes(), br#"change_blessing={ aspect="first" country="ETH" }"#);
+        page.rows.push(original);
+        assert!(held.current(&page));
+        page.rows[0] = replacement;
+        assert!(!held.current(&page));
+    }
+
+    #[test]
+    fn reform_confirmation_requires_the_groups_kind_of_power() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn price(_: usize, _: usize, _: usize, _: usize) -> i32 {
+            40
+        }
+        let image = Image::new();
+        image.u64(power::NO_ID, 0).function(power::COST.rva(), price as *const ());
+        let actor = Tag(0x0100_0001_0054_5a41);
+        let object = Object::new(Country::POWER_MIL + 4).i32(Country::POWER, 100).i32(Country::POWER_DIP, 39);
+        let country = Country::from_addr(object.at()).unwrap();
+        let m = image.memory();
+        assert!(!can_afford_reform(m, country, actor, PowerKind::Dip, 7).unwrap());
+        object.set(Country::POWER_DIP, &40i32.to_le_bytes());
+        assert!(can_afford_reform(m, country, actor, PowerKind::Dip, 7).unwrap());
     }
 
     #[test]

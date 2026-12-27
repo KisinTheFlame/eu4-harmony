@@ -88,6 +88,7 @@ pub(super) fn points() -> Vec<Point> {
         ALLY_OPINION.point(),
         DEBT.point(),
         BETTER_REASON.point(),
+        Point::keep(0xedf427, "ff 90 b8 00 00 00", "diplomatic confirmation acceptance verdict").uses(&[DiplomaticAction::ACCEPTS]),
         PEACE_SCORE.point(),
         Point::keep(0x13148bc, "48 8b 80 50 0f 00 00 8b 70 50", "ally opinion of separate peace").uses(&[0xf50, 0x50]),
         WILLING.point(),
@@ -461,20 +462,50 @@ fn cash(m: &Memory, treaty: PeaceTreaty, score: i32) -> GResult<i32> {
     Ok(value)
 }
 
-pub(super) fn factors(m: &Memory, action: DiplomaticAction) -> GResult<(i32, GameText)> {
+pub(super) struct Acceptance {
+    pub label: GameText,
+    pub reasons: GameText,
+    pub bar_frame: i32,
+    pub show_threshold: bool,
+}
+
+pub(super) fn factors(m: &Memory, action: DiplomaticAction) -> GResult<Acceptance> {
     let mut scratch = [0u64; 4];
     let list = StructVec::<AcceptanceFactor>::from_addr(THREAD_BREAKDOWN.call(m, [m.at(BREAKDOWN_KEY), scratch.as_mut_ptr() as usize])?)
         .ok_or_else(|| "missing AI factors".to_owned())?;
     BREAKDOWN_CLEAR.call(m, [list.addr()])?;
     let result = (|| {
-        let score = m.call(action.vslot(m, DiplomaticAction::ACCEPTANCE)?, &[action.addr(), list.addr(), 1])? as i32;
-        let mut reason = format!("{score:+}").into_bytes();
-        for factor in list.read(m, 1024)? {
-            reason.push(b'\n');
-            reason.extend(factor.text().read(m)?);
-            reason.extend(format!(" {:+}", factor.value(m)?).as_bytes());
-        }
-        Ok((score, text(reason)?))
+        let accepts = m.call(action.vslot(m, DiplomaticAction::ACCEPTS)?, &[action.addr(), list.addr()])? as u8 != 0;
+        let label = text(game_string::unformatted(m, if accepts { "YES" } else { "NO" })?)?;
+        let reasons = text(game_string::written(m, |out| BETTER_REASON.target().call(m, [out, action.to(m)?.0 as usize, list.addr(), 0]))?.1)?;
+        let entries = list.read(m, 1024)?;
+        let (bar_frame, show_threshold) = if entries.is_empty() {
+            let raw = m.call(action.vslot(m, DiplomaticAction::ACCEPTS + 8)?, &[action.addr()])? as i32;
+            (raw.clamp(0, 100), false)
+        } else {
+            let mut pos_sum = 0i32;
+            let mut total_abs = 0i32;
+            for factor in entries {
+                let v = factor.value(m)?;
+                total_abs = total_abs.saturating_add(v.saturating_abs());
+                if v > 0 {
+                    pos_sum = pos_sum.saturating_add(v);
+                }
+            }
+            let frame = if total_abs > 0 {
+                let f = (pos_sum.saturating_mul(100)) as f32 / total_abs as f32;
+                let mut x = f * 1000.0 + 0.5;
+                if f < 0.0 {
+                    x = x.floor();
+                }
+                let scaled = x as i32;
+                (if scaled < 0 { scaled - 500 } else { scaled + 500 }) / 1000 + 1
+            } else {
+                1
+            };
+            (frame, true)
+        };
+        Ok(Acceptance { label, reasons, bar_frame, show_threshold })
     })();
     BREAKDOWN_CLEAR.call(m, [list.addr()])?;
     result

@@ -26,9 +26,13 @@ static TERRITORY: CheckedCall<3> = CheckedCall::direct(0x134c6ad, "e8 1e 75 0a f
 
 const IN_TRANSIT: usize = 0xc0;
 const SETTLER_CHANCE: usize = 0xc8;
+pub(super) const RECALL_TIP: usize = 0xe0;
+const SIBERIAN_FRONTIER: usize = 0xec;
 static COLONIST: CheckedCall<1> = CheckedCall::direct(0xe321c6, "e8 65 98 be ff", "colonist in province");
 static SEND: CheckedCall<2> = CheckedCall::direct(0xe35616, "e8 d5 91 51 ff", "send a colonist");
 static REASONS: CheckedCall<4> = CheckedCall::direct(0xe35630, "e8 5b 92 51 ff", "colonial range and requirements");
+static THIRD_ROME: CheckedCall<0> = CheckedCall::direct(0xe331ac, "e8 af 23 b4 ff", "Third Rome enabled for Siberian frontier");
+static MAY_FRONTIER: CheckedCall<4> = CheckedCall::direct(0xe331f9, "e8 72 17 5d ff", "Siberian frontier eligibility and tooltip");
 static BARRAGE: CheckedCall<3> = CheckedCall::direct(0x13b17f1, "e8 fa 1a 05 ff", "artillery barrage");
 static NAVAL: CheckedCall<3> = CheckedCall::direct(0x13b1865, "e8 56 20 05 ff", "naval barrage");
 static ASSAULT: CheckedCall<3> = CheckedCall::direct(0x13b177d, "e8 ee f8 fc fe", "fort assault");
@@ -52,9 +56,13 @@ pub(super) fn points() -> Vec<Point> {
         TERRITORY.point(),
         Point::keep(0xe321dd, "ff 92 c0 00 00 00", "colonist travel status").uses(&[IN_TRANSIT]),
         Point::keep(0xe32237, "4c 8b 89 c8 00 00 00", "colony settler chance").uses(&[SETTLER_CHANCE]),
+        Point::keep(0xe35832, "4c 8b 81 e0 00 00 00", "Colonist recall tooltip").uses(&[RECALL_TIP]),
         COLONIST.point(),
         SEND.point(),
         REASONS.point(),
+        THIRD_ROME.point(),
+        MAY_FRONTIER.point(),
+        Point::keep(0xe331c5, "ba ec 00 00 00", "Siberian frontier country modifier").uses(&[SIBERIAN_FRONTIER]),
         BARRAGE.point(),
         NAVAL.point(),
         ASSAULT.point(),
@@ -291,29 +299,53 @@ pub(super) fn colony(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GRe
     let c = ctx.country.addr();
     let at = p.addr();
     let colonist = COLONIST.target().call(m, [at])?;
-    if colonist != 0 && m.call(m.vslot(colonist, IN_TRANSIT)?, &[colonist])? as u8 == 0 {
+    let arrived = colonist != 0 && m.call(m.vslot(colonist, IN_TRANSIT)?, &[colonist])? as u8 == 0;
+    if arrived {
         let mut chance = 0i32;
         m.call(m.vslot(colonist, SETTLER_CHANCE)?, &[colonist, &raw mut chance as usize, 0])?;
         hover::colony_chance(m, page, Field::Chance, chance, vec![])?;
     }
     let working = Construction::from_addr(colonist).map(|construction| construction.country(m)).transpose()? == Some(ctx.player);
+    super::tribal::capture(m, ctx, p, page, Construction::from_addr(colonist), arrived)?;
     if !working {
         hover::journey(m, c, p, page)?;
     }
     let may = SEND.target().call(m, [c, at])? as u8 != 0;
-    let (_, why) = game_string::written(m, |out| REASONS.target().call(m, [c, out, at, 0]))?;
-    let order = |name| write(name, Block::new().tag("country", ctx.player.letters()).word("location", page.province.get()));
-    let send = (!working && may).then(|| order("send_colonist"));
-    let recall = working.then(|| order("cancel_colonist"));
-    page.choice(Colonist, why, send)?;
-    page.choice(RecallColonist, game_string::localized(m, c"RECALL".as_ptr() as usize)?, recall)?;
-    page.power(m, p, Frontier, 38, 1, (1, vec![]))
+    let send_tip = if may {
+        game_string::localized(m, c"SENDCOLONIST".as_ptr() as usize)?
+    } else {
+        game_string::written(m, |out| REASONS.target().call(m, [c, out, at, 0]))?.1
+    };
+    minorities::send(m, ctx, p, page, !working && may, send_tip)?;
+    let recall = working.then(|| write("cancel_colonist", Block::new().tag("country", ctx.player.letters()).word("location", page.province.get())));
+    let recall_tip = if colonist != 0 {
+        game_string::written(m, |out| m.call(m.vslot(colonist, RECALL_TIP)?, &[colonist, out]))?.1
+    } else {
+        game_string::localized(m, c"RECALL".as_ptr() as usize)?
+    };
+    page.choice(RecallColonist, trim_tooltip_bytes(&recall_tip), recall)?;
+    if THIRD_ROME.target().call(m, [])? as u8 != 0 && crate::modifiers::has(m, c, SIBERIAN_FRONTIER)? {
+        let allowed = game_string::written(m, |out| MAY_FRONTIER.target().call(m, [c, at, 0, out]))?;
+        page.power(m, p, Frontier, 38, 1, allowed)?;
+    }
+    Ok(())
 }
 pub(super) fn siege(m: &Memory, ctx: &Ctx, p: Province, siege: usize, page: &mut Page) -> GResult<()> {
     for (action, check, kind) in [(Assault, &ASSAULT, 9), (Barrage, &BARRAGE, 37), (NavalBarrage, &NAVAL, 40), (Sortie, &SORTIE, 30)] {
         let target = if action == Sortie { p.addr() } else { siege };
-        let allowed = game_string::written(m, |out| check.target().call(m, [ctx.country.addr(), target, out]))?;
-        page.power(m, p, action, kind, 2, allowed)?;
+        let (may, mut tip) = game_string::written(m, |out| check.target().call(m, [ctx.country.addr(), target, out]))?;
+        if action == Sortie {
+            let mut full = game_string::localized(m, c"SORTIES_TITLE".as_ptr() as usize)?;
+            full.push(b'\n');
+            if tip.len() < 2 {
+                let cost = Spending::about_province(m, kind, p.addr(), 2)?.cost(m, page.actor)?;
+                full.extend(localized(m, c"SORTIES_DESC", [(c"COST", Value::Integer(cost))])?.as_bytes());
+            } else {
+                full.extend(tip);
+            }
+            tip = trim_tooltip_bytes(&full).to_vec();
+        }
+        page.power(m, p, action, kind, 2, (may, tip))?;
     }
     Ok(())
 }

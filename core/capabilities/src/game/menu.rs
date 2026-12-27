@@ -233,6 +233,15 @@ pub fn start(_: Caller, country: Option<[u8; 3]>) -> GResult<()> {
     Ok(())
 }
 
+/// The country's land must be checked against the selected history, not 1444.
+pub fn bookmark(_: Caller, country: [u8; 3], date: eu4_harmony_remote::Date) -> GResult<()> {
+    let m = game()?;
+    transition::first_page(m)?;
+    transition::find_country(m, country)?;
+    transition::ask_bookmark(country, date);
+    Ok(())
+}
+
 /// The last load or start asked for, to ask [`launch`] about.
 pub fn last(_: Caller) -> u64 {
     transition::last()

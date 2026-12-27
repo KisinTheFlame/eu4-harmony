@@ -70,6 +70,9 @@ fn target(index: i32, has_player: bool, country: Option<&panels::CountrySummary>
         c.capital_position.map(Target::Capital)
     }
 }
+pub(in crate::drawing) fn follow(m: &Memory, button: usize) -> Result<()> {
+    click(m, button)
+}
 fn click(m: &Memory, button: usize) -> Result<()> {
     let idler = panels::gui_idler_addr();
     if button == 0 || idler == 0 {

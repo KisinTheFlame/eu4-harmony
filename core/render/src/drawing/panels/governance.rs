@@ -3,8 +3,11 @@
 mod court;
 mod hooks;
 mod land;
+mod modifier_boxes;
 mod pages;
 mod pie;
+mod revolution;
+mod states_general;
 pub(super) use pie::pick_slice;
 mod privileges;
 mod rows;
@@ -21,7 +24,7 @@ use super::{
     DisplayedObjectId, DomainCommand, GameText, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
 use crate::drawing::panels::tooltips::TipSet;
-use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
+use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation, SessionId, WorldIncarnation};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -32,7 +35,11 @@ use eu4_harmony_core_world::domain::{
     governance::{self as data, Query, Snapshot},
     ConfirmPrompt,
 };
-use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ffi::CStr,
+};
 const REFORM: usize = 0x500;
 const REFORM_ROOT: usize = 0x10;
 const PICKER: usize = 0x1290;
@@ -42,6 +49,8 @@ pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
     p.extend(rows::points());
     p.extend(pages::points());
+    p.extend(states_general::points());
+    p.extend(modifier_boxes::points());
     p.extend(pie::points());
     p
 }
@@ -54,7 +63,6 @@ enum Menu {
     Modifiers,
     Reforms,
     Privileges(usize),
-    Agenda,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Column {
@@ -82,11 +90,7 @@ impl Sort {
                 Column::Status => a.status.cmp(&b.status),
                 Column::Development => a.whole.cmp(&b.whole),
             };
-            if self.descending {
-                order.reverse()
-            } else {
-                order
-            }
+            if self.descending { order.reverse() } else { order }.then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
         });
         rows
     }
@@ -115,6 +119,8 @@ impl State {
 }
 #[derive(PartialEq, Eq, Clone)]
 enum Intent {
+    Agenda(land::Agenda),
+    Diplomacy(Tag),
     Local(Local),
     Order(data::Command),
     Prompt(data::Command, ConfirmPrompt),
@@ -166,9 +172,20 @@ impl Display {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GovTitleKey {
+    incarnation: WorldIncarnation,
+    page: usize,
+    root: usize,
+    gov_kind: usize,
+    rank: i32,
+}
+
 static DEMANDS: PageDemands = PageDemands::new();
 thread_local! {
-    static DISPLAYS: RefCell<BTreeMap<usize,Display>>=const{RefCell::new(BTreeMap::new())};
+    static DISPLAYS: RefCell<BTreeMap<usize, Display>> = const { RefCell::new(BTreeMap::new()) };
+    static COURT_OPEN_ROOT: Cell<Option<(SessionId, usize)>> = const { Cell::new(None) };
+    static GOV_TITLE_CACHE: Cell<Option<GovTitleKey>> = const { Cell::new(None) };
 }
 fn close_pool(_: &Memory, _: usize) {
     DISPLAYS.with_borrow_mut(|pages| {
@@ -182,6 +199,8 @@ fn close_pool(_: &Memory, _: usize) {
 pub(super) fn reset() {
     DEMANDS.reset();
     if panels::on_gui_thread() {
+        COURT_OPEN_ROOT.set(None);
+        GOV_TITLE_CACHE.set(None);
         for mut display in DISPLAYS.take().into_values() {
             let m = eu4_harmony_core_native::hooked_memory();
             let live = display.owner.is_some_and(|(host, _)| m.u8(host.addr() + GuiWindow::DEAD) == Ok(0));
@@ -194,6 +213,8 @@ struct View<'a> {
     widgets: WidgetPass<'a>,
     manager: GuiManager,
     host: HostWindowId,
+    session: SessionId,
+    incarnation: WorldIncarnation,
     viewer: Tag,
     state: State,
     sequence: panels::PublicationSeq,
@@ -237,6 +258,11 @@ impl View<'_> {
         let actor = self.viewer;
         let (_, root) = self.display.owner.ok_or("missing governance viewer")?;
         self.display.buttons.sync(host, std::mem::take(&mut self.wanted), |button, intent| match intent {
+            Intent::Agenda(agenda) => agenda.bind(button),
+            Intent::Diplomacy(tag) => button.local(move |m, idler| {
+                panels::open_diplomacy(m, idler.addr(), tag)?;
+                Ok(ApplyOutcome::Rebuild)
+            }),
             Intent::Local(local) => button.local(move |_, _| {
                 DISPLAYS.with_borrow_mut(|pages| {
                     if let Some(d) = pages.values_mut().find(|d| d.owner.is_some_and(|(h, _)| h == host)) {
@@ -275,16 +301,19 @@ impl View<'_> {
                 self.widgets.visible(button.0, action.is_some())?;
             }
             if let Some(action) = action {
-                let intent = match &action.confirm {
-                    Some(text) => Intent::Prompt(action.command.clone(), text.clone()),
-                    None => Intent::Order(action.command.clone()),
-                };
-                self.bind(button.0, intent);
-                self.tips.pair(button.0, &action.tooltip, &action.delayed);
-                self.widgets.enabled(button, action.enabled)?;
+                self.bind_button(button, action)?;
             }
         }
         Ok(())
+    }
+    fn bind_button(&mut self, button: panels::widgets::Button, action: &data::Action) -> Result<()> {
+        let intent = match &action.confirm {
+            Some(text) => Intent::Prompt(action.command.clone(), text.clone()),
+            None => Intent::Order(action.command.clone()),
+        };
+        self.bind(button.0, intent);
+        self.tips.pair(button.0, &action.tooltip, &action.delayed);
+        self.widgets.enabled(button, action.enabled)
     }
     fn nested(&mut self, root: usize, name: &[u8], template: &[u8], keys: &[usize]) -> Result<Vec<usize>> {
         let at = self.widgets.listbox(root, name)?;
@@ -351,6 +380,11 @@ fn lookup(m: &Memory, idler: usize, index: usize) -> Option<Selection> {
     Some(Selection { query, page, root })
 }
 
+pub(in crate::drawing) fn reforms_open(m: &Memory, idler: usize) -> bool {
+    let Some(selection) = lookup(m, idler, 3).filter(|&s| selected(m, idler) == Some(s)) else { return false };
+    DISPLAYS.with_borrow(|pages| pages.get(&3).is_some_and(|d| d.owner.is_some_and(|(h, _)| h.addr() == selection.root) && d.state.menu == Menu::Reforms))
+}
+
 pub(in crate::drawing) fn open_reforms(m: &Memory, idler: usize) -> Result<()> {
     let Some(selection) = lookup(m, idler, 3) else {
         return Ok(());
@@ -400,6 +434,8 @@ fn project(
     let mut view = View {
         widgets: WidgetPass::new(m, &live),
         host,
+        session: context.session,
+        incarnation: context.incarnation,
         viewer,
         manager: GuiManager::current(m)?.ok_or("missing GUI manager")?,
         tips: BTreeMap::new(),
@@ -410,22 +446,34 @@ fn project(
     };
     match snapshot.as_ref() {
         Snapshot::Court(values) => view.court(root, values)?,
-        Snapshot::Government(values) => view.government(page, root, values)?,
+        Snapshot::Government(values) => view.government(idler, page, root, values)?,
         Snapshot::Estates(values) => view.estates(idler, page, root, values)?,
         Snapshot::Empty => return Err("missing page data".into()),
     }
     view.widgets.refresh_scripted_host(root, viewer, viewer)?;
+    if let Some(window) = view.display.external {
+        if m.u8(window + GuiWindow::DEAD)? == 0 && m.u8(window + GuiWindow::OPEN)? != 0 {
+            view.widgets.refresh_scripted_host(window, viewer, viewer)?;
+        }
+    }
     view.sync()?;
     if !tooltips::publish_host(host, lease.sequence(), view.tips) {
         return Err("governance tooltip capacity exceeded".into());
     }
     Ok(())
 }
+pub(super) fn ready_to_reveal(root: usize, lease: &PublicationLease<'_>) -> bool {
+    DEMANDS.ready_to_reveal(&HostWindowId::from_addr(root), lease)
+}
+
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     if !valid() || !panels::uses_ordered_inputs() {
         return valid();
     }
     let active = selected(m, idler);
+    if active.filter(|s| s.query == Query::Court).is_none() {
+        COURT_OPEN_ROOT.set(None);
+    }
     let mut success = true;
     for index in [2, 3, 13] {
         if !valid() {
@@ -445,7 +493,9 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         let mut display = if let Some((selection, viewer)) = current.filter(|s| Some(*s) == active).zip(lease.root().viewer.acting_country()) {
             let mut d = previous.unwrap_or_default();
             if let Err(error) = project(m, idler, lease, valid, &mut d, selection, viewer) {
-                log_once!("drawing: governance projection failed: {error}");
+                if valid() && !lease.is_revoked() {
+                    panels::projection::log_domain_failure("governance", Some(lease.root()), error);
+                }
                 d.clear_pie();
                 d.buttons.clear();
                 tooltips::retire_host(HostWindowId::from_addr(selection.root));

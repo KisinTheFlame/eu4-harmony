@@ -115,6 +115,7 @@ pub struct Personality {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: u64,
+    pub location: Option<crate::domain::ProvinceId>,
     pub name: GameText,
     pub assignment: GameText,
     pub overview: Tip,
@@ -227,8 +228,10 @@ pub(super) fn row(m: &Memory, country: [u8; 3], leader: NativeLeader, royals: &R
     let delayed = text([hired.as_bytes(), assignment.description.as_bytes()].concat())?;
     let kind = Tip::from(text(game_string::written(m, |out| KIND.call(m, [at, out]))?.1)?);
     let personality = personality(m, leader)?;
+    let location = unit.and_then(|u| u.location(m).ok().flatten()).and_then(|p| p.id(m).ok()).and_then(|id| crate::domain::ProvinceId::new(id as u32));
     Ok(Row {
         id,
+        location,
         name,
         assignment: assignment.label,
         overview: Tip { main, delayed },

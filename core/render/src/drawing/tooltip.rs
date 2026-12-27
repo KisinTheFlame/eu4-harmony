@@ -28,6 +28,7 @@ use eu4_harmony_core_native::points::Point;
 #[cfg(test)]
 pub(super) use published::assert_projected_hover;
 pub(super) use published::dismiss_map;
+pub(in crate::drawing) use published::trim_tooltip_whitespace;
 pub use published::{dismiss_tooltip_now, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 pub(in crate::drawing) use routing::host_window_hover;

@@ -54,8 +54,15 @@ pub(super) fn choice(m: &Memory, u: Unit, id: MapUnitId) -> GResult<Choice> {
         }
     })?;
     let enabled = allowed as u8 != 0;
-    let command =
-        enabled.then(|| Command { created: None, action, areas: Box::default(), targets: Box::new([id]), previous: count as u64, written: GameText::empty() });
+    let command = enabled.then(|| Command {
+        created: None,
+        transfer: Box::default(),
+        action,
+        areas: Box::default(),
+        targets: Box::new([id]),
+        previous: count as u64,
+        written: GameText::empty(),
+    });
     Ok(Choice { action, enabled, active: false, command, help: text(tooltips::localized(m, c"NEW_UNIT")?)?, delayed: text(reason)?, confirm: None })
 }
 

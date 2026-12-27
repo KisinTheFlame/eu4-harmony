@@ -59,6 +59,7 @@ struct Models {
 #[derive(Default)]
 struct Cache {
     lifetime: Option<Lifetime>,
+    resets_incarnation: Option<WorldIncarnation>,
     marker_resets: Arc<super::icons::values::MarkerResets>,
     cities: Vec<Option<city::CachedCity>>,
     routes: travel::RouteSource,
@@ -66,7 +67,12 @@ struct Cache {
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 pub(super) fn reset() {
-    *CACHE.lock().unwrap() = Cache::default();
+    {
+        let mut cache = CACHE.lock().unwrap();
+        let resets_incarnation = cache.resets_incarnation;
+        let marker_resets = std::mem::take(&mut cache.marker_resets);
+        *cache = Cache { resets_incarnation, marker_resets, ..Default::default() };
+    }
     gui::reset();
 }
 

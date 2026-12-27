@@ -5,7 +5,10 @@ use crate::{
 };
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::campaign::{functions, tag},
+    objects::{
+        campaign::{functions, tag},
+        SubjectType,
+    },
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::subjects::TributeType;
@@ -405,11 +408,19 @@ pub fn object(m: &Memory, i: &Interaction) -> GResult<usize> {
 /// Whether the view offers the interaction: the player's country may use it
 /// and the subject's type allows it.
 pub fn offered(m: &Memory, ctx: &Ctx, subject: Country, object: usize) -> GResult<bool> {
-    if m.call(m.vslot(object, FOR_OVERLORD)?, &[object, ctx.player.0 as usize])? as u8 == 0 {
+    offered_to(m, ctx.player, subject, object)
+}
+
+pub(in crate::domain) fn offered_to(m: &Memory, actor: Tag, subject: Country, object: usize) -> GResult<bool> {
+    offered_for_type(m, actor, object, || Ok(SubjectType::from_addr(functions::SUBJECT_TYPE.call(m, [subject.addr()])?)))
+}
+
+pub(super) fn offered_for_type(m: &Memory, actor: Tag, object: usize, kind: impl FnOnce() -> GResult<Option<SubjectType>>) -> GResult<bool> {
+    if m.call(m.vslot(object, FOR_OVERLORD)?, &[object, actor.0 as usize])? as u8 == 0 {
         return Ok(false);
     }
-    let kind = functions::SUBJECT_TYPE.call(m, [subject.addr()])?;
-    Ok(kind != 0 && TYPE_ALLOWS.call(m, [kind, object])? as u8 != 0)
+    let Some(kind) = kind()? else { return Ok(false) };
+    Ok(TYPE_ALLOWS.call(m, [kind.addr(), object])? as u8 != 0)
 }
 
 /// Whether the interaction goes on with the subject, as the check reads it.

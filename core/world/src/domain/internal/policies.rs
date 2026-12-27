@@ -29,7 +29,7 @@ pub const ACTIVE_POLICY: usize = 0x10;
 /// `(country + ACTIVE, policy, reasons) -> bool`: whether the country may
 /// enable the policy, writing why not into the `std::string` reasons.
 pub const CHECK: GameFunction<3> = GameFunction::at(0x958e10);
-pub(super) const MODIFIER_LINES: GameFunction<4> = GameFunction::at(0x8ebc60);
+pub(in crate::domain) const MODIFIER_LINES: GameFunction<4> = GameFunction::at(0x8ebc60);
 const CAN_REPEAL: GameFunction<3> = GameFunction::at(0x9594d0);
 static FREE_LINE: CheckedCall<3> = CheckedCall::direct(0xfc8a36, "e8 c5 31 4f 00", "Format a free policy slot");
 const DISPLAY_NAME: usize = 0x18;

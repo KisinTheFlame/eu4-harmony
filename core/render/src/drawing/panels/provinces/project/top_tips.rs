@@ -21,7 +21,7 @@ impl Pass<'_> {
             }
         }
         if state == 0 {
-            if self.page.query.detail == Detail::Institutions {
+            if self.page.query.detail.has_institutions() {
                 let panel = self.child(root, b"institutions_window")?;
                 if panel != 0 {
                     if let Some(label) = self.w.label(panel, c"growth_mod")? {
@@ -31,21 +31,27 @@ impl Pass<'_> {
             }
             return Ok(());
         }
+        let sh = &self.page.state_header;
         let kind = if data.state { c"is_state" } else { c"is_territory" };
         self.icon_tip(state, kind, StateKind)?;
-        self.icon_tip(state, c"prosperity", Prosperity)?;
-        if data.state {
-            self.icon_tip(state, c"edict_icon", Edict)?;
+        if sh.show_edict_overlay {
+            self.icon_tip(state, c"prosperity", Prosperity)?;
             self.icon_tip(state, c"prosperity_progress", ProsperityProgress)?;
             self.icon_tip(state, c"prosperity_progress_frame", ProsperityProgress)?;
         }
-        for (name, field) in [(c"income_label", StateIncome), (c"governing_capacity_label", StateCost), (c"current_edict_effect", Edict)] {
+        if sh.show_edicts {
+            self.icon_tip(state, c"edict_icon", Edict)?;
+            if let Some(label) = self.w.label(state, c"current_edict_effect")? {
+                self.button_tip(label.0, Edict);
+            }
+        }
+        for (name, field) in [(c"income_label", StateIncome), (c"governing_capacity_label", StateCost)] {
             if let Some(label) = self.w.label(state, name)? {
                 self.button_tip(label.0, field);
             }
         }
         for (name, field, visible) in [
-            (c"view_edicts_button", ToggleEdicts, true),
+            (c"view_edicts_button", ToggleEdicts, sh.show_edicts),
             (c"core_all", CoreCost, true),
             (c"centralize_state", CentralizeState, data.state_tools),
             (c"concentrate_development", ConcentrateDevelopment, data.state_tools),

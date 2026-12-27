@@ -24,7 +24,9 @@ pub const MAY_STEER: GameFunction<3> = GameFunction::at(0xb5b290);
 /// An envoy's ID, i32, and its mission; a mission's trade node, and its
 /// phase, i32, [`RETURNING`] once the merchant is recalled.
 pub const ENVOY_ID: usize = 0x44;
+pub const ENVOY_NAME: usize = 0x20;
 pub const MISSION: usize = 0x10;
+pub const MISSION_TARGET: usize = 0x38;
 pub const MISSION_NODE: usize = 0x80;
 pub const PHASE: usize = 0x98;
 pub const RETURNING: i32 = 2;
@@ -35,9 +37,13 @@ pub const MISSION_KIND: usize = 0x9c;
 pub const POLICIES: GameFunction<0> = GameFunction::at(0xd38b60);
 pub const POLICY_LIST: usize = 0x48;
 pub const POLICY_COUNT: usize = 0x54;
-/// A policy's key (`std::string`) and its index, i32.
+/// A policy's key (`std::string`), sprite (`std::string`), index (i32), and
+/// visibility trigger.
 pub const POLICY_KEY: usize = 0x10;
+pub const POLICY_SPRITE: usize = 0x30;
 pub const POLICY_INDEX: usize = 0x50;
+pub const POLICY_POTENTIAL: usize = 0x348;
+pub const POLICY_POTENTIAL_LEN: usize = 0x35c;
 /// A country's entry: its trading policy there, or null.
 pub const POLICY: usize = 0xb0;
 /// Whether the country may choose the policy in the node, and why not:
@@ -62,7 +68,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_SEND, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "may send a merchant"),
         Point::keep(MAY_STEER, "48 89 5c 24 08 55 48 8b ec 48 81 ec 80 00 00 00", "may steer"),
         Point::keep(0x274834usize, "44 39 52 44", "merchant's ID").uses(&[ENVOY_ID]),
+        Point::keep(0x13d0ac1usize, "4c 8d 4b 20", "merchant's name").uses(&[ENVOY_NAME]),
         Point::keep(0x2748d4usize, "49 8b 51 10", "merchant's mission").uses(&[MISSION]),
+        Point::keep(0x13d0996usize, "48 8b 51 38", "merchant mission target province").uses(&[MISSION_TARGET]),
         Point::keep(0x274257usize, "88 81 9c 00 00 00", "merchant's mission kind").uses(&[MISSION_KIND]),
         // A recall sends the mission home: its node, and the phase it sets.
         Point::keep(0x25ba8eusize, "48 8b 81 80 00 00 00", "mission's trade node").uses(&[MISSION_NODE]),
@@ -72,6 +80,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xd397dfusize, "48 8b 71 48 48 63 41 54", "trading policies' list").uses(&[POLICY_LIST, POLICY_COUNT]),
         // The policy's tooltip names it by its key's localisation.
         Point::keep(0xd37c7fusize, "48 8d 59 10", "trading policy key").uses(&[POLICY_KEY]),
+        Point::keep(0x13cb968usize, "49 8d 54 24 30 ff 90 b0 02 00 00", "trading policy sprite").uses(&[POLICY_SPRITE]),
+        Point::keep(0x13d59d9usize, "48 8b 99 50 03 00 00 48 63 81 5c 03 00 00", "trading policy potential")
+            .uses(&[POLICY_POTENTIAL + 8, POLICY_POTENTIAL_LEN]),
         // The policy button's click: the command's policy and node.
         Point::keep(0x13cba84usize, "44 8b a1 d8 00 00 00", "trade node definition index").uses(&[trade::INDEX]),
         Point::keep(0x13cba8fusize, "4c 63 70 50", "trading policy index").uses(&[POLICY_INDEX]),
@@ -133,9 +144,20 @@ pub struct MerchantAssignment {
 }
 
 pub fn sent(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<MerchantAssignment>> {
+    let location = (node.definition != 0).then(|| m.i32(node.definition + LOCATION)).transpose()?;
     for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {
         let mission = m.ptr(envoy + MISSION)?;
-        if mission != 0 && m.ptr(mission + MISSION_NODE)? == node.address && m.i32(mission + PHASE)? != RETURNING {
+        if mission == 0 || m.i32(mission + PHASE)? == RETURNING {
+            continue;
+        }
+        let matches_node = m.ptr(mission + MISSION_NODE)? == node.address;
+        let matches_target = if !matches_node && m.u8(envoy + envoys::AWAY)? != 0 {
+            let target = m.ptr(mission + MISSION_TARGET)?;
+            target != 0 && Some(m.i32(target + eu4_harmony_core_native::objects::Province::ID)?) == location
+        } else {
+            false
+        };
+        if matches_node || matches_target {
             return Ok(Some(MerchantAssignment { envoy, mission }));
         }
     }

@@ -50,6 +50,7 @@ enum Edit {
     Call(Tag),
     Promise(Tag),
     Enemy(Tag),
+    Diplomacy(Tag, DisplayedObjectId),
 }
 fn toggle(tags: &mut Vec<Tag>, tag: Tag) {
     if let Some(i) = tags.iter().position(|t| *t == tag) {
@@ -69,7 +70,7 @@ fn change(d: &mut DeclareWarDraft, edit: &Edit) {
             d.called.clear();
             d.promised.clear();
         }
-        Edit::Send | Edit::Cancel => {}
+        Edit::Diplomacy(..) | Edit::Send | Edit::Cancel => {}
     }
 }
 
@@ -168,6 +169,12 @@ fn choose(m: &Memory, idler: panels::IdlerId, edit: &Edit) -> Result<ApplyOutcom
     let Some((dialog, root, draft, prompt)) = selected else { return Ok(ApplyOutcome::Handled) };
     match edit {
         Edit::Cancel => dialog.set_done(m, true)?,
+        Edit::Diplomacy(tag, _) => {
+            if tag.normal() {
+                panels::open_diplomacy(m, idler, *tag)?;
+            }
+            return Ok(ApplyOutcome::Rebuild);
+        }
         Edit::Send => {
             let actor = draft.sender;
             let command = DomainCommand::Dialogs(Command::Declare(Box::new((draft, prompt.clone()))));
@@ -217,6 +224,7 @@ impl Bindings<'_> {
     fn participant(&mut self, pass: &WidgetPass, idler: usize, row: usize, v: &Evaluation, p: &Participant, ally: bool) -> Result<()> {
         if let Some(flag) = pass.button(row, c"country_flag")? {
             pass.row_country_shield(idler, row, flag, p.tag, true)?;
+            self.bind(pass, flag, Edit::Diplomacy(p.tag, DisplayedObjectId::from_addr(flag.0)), p.tag.normal())?;
         }
         if let Some(t) = pass.row_label(row, c"name")? {
             pass.text(t, p.name.as_bytes())?;
@@ -310,8 +318,10 @@ impl Bindings<'_> {
                 pass.text(t, value.as_bytes())?;
             }
         }
-        for (key, name) in [(c"LeftShield", &v.left), (c"RightShield", &v.right)] {
+        for (key, tag, name) in [(c"LeftShield", v.draft.sender, &v.left), (c"RightShield", v.draft.target, &v.right)] {
             if let Some(b) = pass.button_or_shield(w, key)? {
+                pass.country_shield(idler, b, tag, true)?;
+                self.bind(pass, b, Edit::Diplomacy(tag, DisplayedObjectId::from_addr(b.0)), tag.normal())?;
                 self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(name.clone(), GameText::empty()));
             }
         }

@@ -45,7 +45,7 @@ fn image() -> Image {
         .function(functions::TRIE_FIND.rva(), find as *const ())
         .u64(classes::WINDOW_GUI + GuiElement::NAME, m.at(functions::WINDOW_NAME) as u64)
         .u64(classes::DERIVED_WINDOW_GUI + GuiElement::NAME, m.at(functions::WINDOW_NAME) as u64);
-    for class in [classes::TEXT_BOX, classes::BUTTON, classes::BACKGROUND, classes::ICON, classes::BASE_ICON, classes::EDIT_BOX] {
+    for class in [classes::TEXT_BOX, classes::BUTTON, classes::BACKGROUND, classes::ICON, classes::BASE_ICON, classes::EDIT_BOX, classes::TOGGLE] {
         image.u64(class + GuiElement::NAME, m.at(functions::ELEMENT_NAME) as u64);
     }
     image
@@ -57,6 +57,42 @@ fn window_object(m: &Memory, title: &str) -> Object {
         .u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64)
         .string(GuiWindow::GUI + 0x20, title)
         .u8(GuiWindow::OPEN, 1)
+}
+
+#[test]
+fn checkbox_trie_tracks_frame_visibility_and_eligibility() {
+    use eu4_harmony_core_native::objects::gui::checkbox;
+    let image = image();
+    let m = image.memory();
+    let toggle = Object::new(0x238)
+        .u64(0, m.at(classes::TOGGLE) as u64)
+        .string(0x20, "choice")
+        .u8(GuiElement::VISIBLE, 1)
+        .u8(checkbox::ENABLED, 1)
+        .i32(checkbox::FRAME, 2);
+    let key = Object::new(0x30).string(0, "choice").u64(0x20, toggle.at() as u64);
+    let win = window_object(m, "panel").u64(GuiWindow::TOGGLE_INDEX, m.at(classes::WINDOW_TRIE) as u64).points_to(GuiWindow::TOGGLE_NAMES, key);
+    let idler = Object::new(0x500).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64).list(InGameIdler::WINDOWS, vec![(win, false)]);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, 0);
+    let read = || inspect_tree(m, tree_args()).unwrap().windows.remove(0).controls;
+    assert_eq!(controls::enabled_clickable(m, toggle.at()).unwrap(), Some("checkbox"));
+    let control = read().remove(0);
+    assert_eq!(
+        (control.kind.as_str(), control.name.as_str(), control.frame, control.disabled, control.visible),
+        ("checkbox", "choice", Some(2), Some(false), true)
+    );
+    toggle.set(checkbox::HIDDEN, &[1]);
+    assert_eq!(controls::enabled_clickable(m, toggle.at()).unwrap(), None);
+    toggle.set(checkbox::ENABLED, &[0]);
+    assert!(!read()[0].visible);
+    assert_eq!(read()[0].disabled, Some(true));
+    toggle.set(checkbox::HIDDEN, &[0]);
+    assert_eq!(controls::enabled_clickable(m, toggle.at()).unwrap(), None);
+    toggle.set(GuiElement::VISIBLE, &[0]);
+    assert!(!read()[0].visible);
+    toggle.set(GuiElement::DEAD, &[1]);
+    assert!(read().is_empty());
 }
 
 fn scene() -> Object {
@@ -100,6 +136,17 @@ fn icon_frames_survive_clipping_and_missing_cached_dimensions() {
     let flag = read();
     assert_eq!((flag.name.as_str(), flag.index, flag.frame, flag.position.x), ("flag", Some(7), Some(2), 14));
     assert_eq!(flag.screen_rect, Some(ScreenRect { x: 4, y: 36, w: 20, h: 24 }));
+    use eu4_harmony_core_native::objects::gui::checkbox;
+    let toggle = Object::new(0x238)
+        .u64(0, m.at(classes::TOGGLE) as u64)
+        .string(0x20, "core_button")
+        .u8(GuiElement::VISIBLE, 1)
+        .u8(checkbox::ENABLED, 1)
+        .i32(checkbox::FRAME, 1)
+        .u64(checkbox::SPRITE, node.at() as u64);
+    let tab = controls::snapshot(m, screen, toggle.at()).unwrap().unwrap();
+    assert_eq!(tab.frame, Some(1));
+    assert_eq!(tab.screen_rect, flag.screen_rect);
     resource.set(0x31c, &0i32.to_le_bytes());
     assert_eq!(read().screen_rect, Some(ScreenRect { x: 4, y: 42, w: 12, h: 18 }));
     node.set(GuiTextRenderer::CLIP_ENABLED, &[1]);
@@ -132,10 +179,9 @@ fn open_roots_require_scene_attachment_or_idler_ownership() {
     let detached = window_object(m, "retired").points_to(GuiWindow::NODE, Object::new(0x120));
     let template = window_object(m, "template");
     let panel = window_object(m, "panel");
-    let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene).vector(
-        GuiManager::REGISTERED_WIDGETS,
-        &[&live, &detached, &template, &panel].map(|w| (w.at() + GuiWindow::GUI) as u64),
-    );
+    let mgr = Object::new(0x220)
+        .points_to(GuiManager::SCENE, scene)
+        .vector(GuiManager::REGISTERED_WIDGETS, &[&live, &detached, &template, &panel].map(|w| (w.at() + GuiWindow::GUI) as u64));
     let owner = Object::new(0x400).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64).list(InGameIdler::WINDOWS, vec![(panel, false)]);
     let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, owner);
     image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
@@ -338,7 +384,8 @@ fn derived_dialog_windows_expose_their_extra_button_map() {
         .u8(GuiWindow::OPEN, 1)
         .u64(GuiWindow::DERIVED_BUTTONS, head.at() as u64);
     let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene()).vector(GuiManager::REGISTERED_WIDGETS, &[(dialog.at() + GuiWindow::GUI) as u64]);
-    let idler = Object::new(0x400).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
+    let idler = Object::new(0x400)
+        .u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
         .list(InGameIdler::OPEN_DIALOGS, vec![(Object::new(0x120).u64(eu4_harmony_core_native::objects::GuiDialog::WINDOW, dialog.at() as u64), false)]);
     let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
     image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);

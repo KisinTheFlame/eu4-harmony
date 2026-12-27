@@ -13,6 +13,7 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Construction, Country, GreatProject, GreatProjectDef, GreatProjects, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_world::domain::provinces::Boost;
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::monuments::{args, Buildable, MonumentConstruction, MonumentKind, MonumentOption, WorldMonument};
 use eu4_harmony_remote::{Date, ProvinceId};
@@ -63,12 +64,12 @@ const CAN_BOOST_MONEY: GameFunction<2> = GameFunction::at(0x25fbf0);
 /// What a boost costs: defines, the manpower in men (i32, as the country
 /// keeps it at [`Country::MANPOWER`]) and the money in thousandths of a
 /// ducat (i32).
-const BOOST_MANPOWER: usize = 0x233da2c;
-const BOOST_MONEY: usize = 0x233da30;
+const BOOST_MANPOWER: usize = Boost::MANPOWER_COST;
+const BOOST_MONEY: usize = Boost::MONEY_COST;
 /// Whole days (stored as i32 thousandths of days, truncated with `/ 1000` by
 /// `0x26b8e0`) removed by one manpower or money boost.
-const BOOST_MANPOWER_DAYS: usize = 0x233e354;
-const BOOST_MONEY_DAYS: usize = 0x233e358;
+const BOOST_MANPOWER_DAYS: usize = Boost::MANPOWER_DAYS;
+const BOOST_MONEY_DAYS: usize = Boost::MONEY_DAYS;
 /// The tier past which a project is not upgraded.
 const LAST_TIER: u8 = 3;
 const MOST: usize = 10_000;

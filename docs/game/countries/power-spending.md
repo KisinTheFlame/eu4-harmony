@@ -38,6 +38,26 @@ Every command below was found by its type token: the command classes answer it f
 
 ## Stability
 
+The stability page keeps the original marker and label positions from
+`0xf85acd`. The update at `0xf88b93` scales only the horizontal
+displacement by the signed step. The collapse check at `0xa86130`
+returns thousandths. The page converts these to a whole percent frame.
+
+The overextension list starts in province name order. Clicking a column
+at `0xf8e7c0` retains the direction when changing columns. The core
+comparator at `0xf83b50` distinguishes eligibility, ongoing construction
+and unrounded completion. The province button uses `0xf828e0`.
+
+The rebel dialog at `0xf9b290` reads the faction type to choose its rows.
+Accepting demands checks the negotiation flag and the two condition
+blocks at type `+0x128` and `+0x1a0`. The command constructor at
+`0xaa9150` copies a seeded scope containing the faction ID. Type flags
+`+0x307` through `+0x30a` control the stability row and the three groups
+of province rows for cores, missionaries and culture. Harsh treatment
+uses the faction's power spending. Provoking a revolt requires Emperor.
+The demands list uses variable heights (`0x8365d0`) to accommodate the
+wrapped lines of the effect description.
+
 - **The stability and expansion view** (`0xf8a4d0`, the `stability_boost` button at `0xf8aa46`): stability (`+0xbd8`) at 3000 → `STABILITY_BOOST_MAXED`; `0x382970(country, text)` false → its text (`0x382970` hands the text to `0xaccac0`, which reads two arguments and writes none, so the tooltip is empty then; the framework gives `can_increase_stability`'s failing lines); the cost above the administrative points → `STABILITY_BOOST_NOPOWER` (`POWER_COST`, `POWER_AVAILABLE`, `0xf90130`); else `STABILITY_BOOST_SPEND`.
 
 ## The economy

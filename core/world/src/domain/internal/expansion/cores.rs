@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    domain::{dialogs::hover::topbar::with_tooltip_aggregate, governance::cultures::culture, provinces::construction_progress},
+    domain::{dialogs::hover::topbar::with_tooltip_aggregate, governance::cultures::culture, provinces::construction_completion, ProvinceId},
     economy::{
         localized as format_text,
         Value::{Fixed, Integer, Text},
@@ -27,6 +27,8 @@ pub(super) fn points() -> Vec<Point> {
         PRIORITY.point(),
         WHOLE.point(),
         IS_CORE.point(),
+        Point::keep(0xf8e41f, "4c 8b b2 38 13 00 00 48 63 82 44 13 00 00", "Owned province order in overextension management")
+            .uses(&[crate::Country::OWNED, crate::Country::OWNED_COUNT]),
         Point::keep(0xf82f1d, "c7 44 24 48 00 00 01 00", "Coring eligibility flags").uses(&[CHECK_FLAGS]),
         Point::keep(0xf8e4c8, "48 83 bf e0 02 00 00 00 74 5c f6 87 58 09 00 00 10", "State and province flag for core candidates").uses(&[
             Province::STATE,
@@ -40,7 +42,8 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Core {
-    pub id: u64,
+    pub id: ProvinceId,
+    pub owned_index: usize,
     pub name: Tip,
     pub culture: Tip,
     pub development: GameText,
@@ -51,10 +54,13 @@ pub struct Core {
     pub cost_tip: Tip,
     pub build: Choice,
     pub cancel: Choice,
-    pub progress: Option<i32>,
+    /// The construction comparator uses thousandths, even when two bars show the same percentage.
+    pub completion: Option<i32>,
     pub progress_tip: Tip,
     pub included: bool,
-    pub(super) points: i32,
+    pub points: i32,
+    pub development_value: i32,
+    pub impact_share: i32,
 }
 impl Core {
     pub(in crate::domain::internal) fn bytes(&self) -> usize {
@@ -72,7 +78,7 @@ impl Core {
     }
 }
 
-fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32) -> GResult<Core> {
+fn describe(m: &Memory, ctx: &Ctx, p: Province, owned_index: usize, existing: bool, budget: &mut i32) -> GResult<Core> {
     let id = p.id(m)?;
     let name = province_name(m, p)?;
     let country = ctx.country.addr();
@@ -105,7 +111,7 @@ fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32
         detail.extend(further);
     }
     let build = Choice::new(main, text(detail)?, enabled.then(|| power::written(ctx.player.letters(), 17, PowerKind::Adm, id)))?;
-    let mut progress = None;
+    let mut completion = None;
     let mut progress_tip = Tip::default();
     let mut cancel = Choice::default();
     for current in p.constructions().read(m, 4096)? {
@@ -113,7 +119,7 @@ fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32
             let object = current.addr() + PROGRESS;
             let (main, delayed) = with_tooltip_aggregate(m, |out| m.call(m.vslot(object, DESCRIBE)?, &[object, out]).map(|_| ()))?;
             progress_tip = Tip::new(text(main)?, text(delayed)?);
-            progress = Some(i32::from(construction_progress(m, current)?));
+            completion = Some(construction_completion(m, current)?);
             let order =
                 (current.country(m)? == ctx.player).then(|| write("cancel_build_core", Block::new().tag("country", ctx.player.letters()).word("province", id)));
             cancel = Choice::new(localized(m, "CANCEL")?, GameText::empty(), order)?;
@@ -128,12 +134,15 @@ fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32
         Some(c) => text(game_string::read(m, c.addr() + culture::NAME)?)?,
         None => GameText::empty(),
     };
+    // The row starts at -1.000 and only non-cores replace it with their
+    // share of total overextension. The displayed percentage is absolute.
+    let mut share = -1000;
     let (impact, impact_tip) = if existing {
         (number("-")?, format_text(m, c"COLONIAL_CORE", [(c"PROV", Text(name.as_bytes()))])?)
     } else {
         let total = i64::from(ctx.country.overextension(m)?) * 100;
         let mut effect = 0i64;
-        let mut share = 0i32;
+        share = 0;
         if total > 0 && statistics::AFFECTS.target().call(m, [p.addr(), ctx.player.0 as usize])? as u8 != 0 {
             let mut factor = 0i32;
             statistics::IMPACT.target().call(m, [country, (&raw mut factor) as usize])?;
@@ -144,18 +153,21 @@ fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32
         (label, format_text(m, c"OVEREXT_PROV_PART", [(c"VAL", Fixed(share))])?)
     };
     Ok(Core {
-        id: id as u64,
+        id: ProvinceId::new(id as u32).ok_or_else(|| "invalid core province".to_owned())?,
+        owned_index,
         name: name.into(),
         culture: culture.into(),
         development: text(value)?,
+        development_value: dev,
         development_tip: development_tip.into(),
         impact,
+        impact_share: share,
         impact_tip: impact_tip.into(),
         cost: amount,
         cost_tip: cost_tip.into(),
         build,
         cancel,
-        progress,
+        completion,
         progress_tip,
         included,
         points,
@@ -165,7 +177,11 @@ fn describe(m: &Memory, ctx: &Ctx, p: Province, existing: bool, budget: &mut i32
 pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Core]>> {
     let mut candidates = Vec::new();
     let mut budget = power::points_of(m, ctx.country.addr(), PowerKind::Adm)?;
-    for p in crate::provinces_owned_by(m, ctx.world, ctx.player)? {
+    let map = crate::province_array(m, ctx.world)?;
+    let owned = ctx.country.owned(m)?;
+    for index in 0..eu4_harmony_core_native::containers::bounded(ctx.country.owned_count(m)?, map.count)? {
+        let id = m.i32(owned + size_of::<i32>() * index)?;
+        let p = map.get(id as usize).ok_or_else(|| "invalid owned province".to_owned())?;
         if !p.is_city(m)? {
             continue;
         }
@@ -175,8 +191,9 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Core]>> {
         }
         let mut priority = 0i32;
         PRIORITY.target().call(m, [p.addr(), (&raw mut priority) as usize, ctx.player.0 as usize])?;
-        candidates.push((Reverse(priority), p, existing));
+        candidates.push((Reverse(priority), p, index, existing));
     }
+    // Keep batch spending in native priority order regardless of the selected column.
     candidates.sort_by_key(|row| row.0);
-    candidates.into_iter().map(|(_, p, existing)| describe(m, ctx, p, existing, &mut budget)).collect()
+    candidates.into_iter().map(|(_, p, index, existing)| describe(m, ctx, p, index, existing, &mut budget)).collect()
 }

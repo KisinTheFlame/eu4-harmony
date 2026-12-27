@@ -77,8 +77,15 @@ pub(in crate::domain::units) fn choices(m: &Memory, c: Country, u: Unit, id: Map
         }
         let action = Action::Template { index, plan };
         let (enabled, delayed) = difference(m, u, plan, |delta, removed| check(m, u, delta, removed))?;
-        let command =
-            enabled.then(|| Command { created: None, action, areas: Box::default(), targets: Box::new([id]), previous: 0, written: item.name.clone() });
+        let command = enabled.then(|| Command {
+            created: None,
+            transfer: Box::default(),
+            action,
+            areas: Box::default(),
+            targets: Box::new([id]),
+            previous: 0,
+            written: item.name.clone(),
+        });
         out.push(Choice { action, help: item.name, delayed, active: false, enabled, command, confirm: None });
     }
     Ok(())
@@ -161,11 +168,9 @@ impl Command {
             let count = u.regiments().len(m, MAX_ROWS)?;
             if !removed.is_empty() && removed.len() != count {
                 let new = formation::create(m, u, id.kind)?;
-                let order = crate::commands::type_name(m, 0x29d1).ok_or_else(|| "missing transfer order".to_owned())?;
+                let order = crate::commands::type_name(m, 0x2e55).ok_or_else(|| "missing transfer order".to_owned())?;
                 let field = crate::commands::type_name(m, 0x29d5).ok_or_else(|| "missing transfer list".to_owned())?;
-                let list = removed.iter().map(|v| format!("{{ id={} type={} }}", (v >> 32) as i32, *v as i32)).collect::<Vec<_>>().join(" ");
-                let dest = new.id.id;
-                let transfer = format!("{order}={{ unit={{ id={} type={} }} {field}={{ {list} }} }}", (dest >> 32) as i32, dest as i32);
+                let transfer = transfer_text(&order, &field, new.id.id, removed);
                 orders.push(new.command);
                 orders.push(NativeCommand::from_written(m, &transfer).map_err(|e| format!("invalid transfer {e:?}"))?);
             }

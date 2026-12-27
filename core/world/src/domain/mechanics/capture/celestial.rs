@@ -1,5 +1,12 @@
 use super::ages::NO_GOLDEN_ERA as NO_REIGN_DATE;
 use super::*;
+use crate::{
+    domain::{
+        dialogs::{formatting::with_private_selector, hover::topbar::describe},
+        ConfirmPrompt,
+    },
+    economy::{self, Value},
+};
 use eu4_harmony_core_native::objects::{
     army_rva::FIND_ID,
     campaign::functions::{DATE_YEAR_FN, PERSON_FULL_NAME},
@@ -10,6 +17,12 @@ const REFORM_EFFECTS: GameFunction<3> = GameFunction::at(0x800480);
 const DECREE_HEADER: GameFunction<2> = GameFunction::at(0x478930);
 const DECREE_EFFECTS: GameFunction<2> = GameFunction::at(0x478a20);
 const TRIBUTARY_TIP: GameFunction<3> = GameFunction::at(0xe299b0);
+const INFLUENCE: usize = 0x3b8;
+const MERITOCRACY: usize = 0x3d8;
+const DIPLOMATIC_ACTIONS: usize = 0x410;
+const DECREE_MODIFIERS: usize = 0x40;
+const COMMAND_REFORM: usize = 0x50;
+static REFORM_COST: CheckedCall<2> = CheckedCall::direct(0x1164597, "e8 84 e2 68 ff", "Cost and effects in the reform confirmation");
 const EXCLUSIVE_KEY: usize = 0xc08;
 static OTHER_REFORM: CheckedCall<2> = CheckedCall::direct(0xe2902e, "e8 bd 59 26 ff", "Find the opposing celestial reform");
 static TOP_OVERLORD: CheckedCall<2> = CheckedCall::direct(0xe2714c, "e8 0f 0a 5b ff", "Resolve the ultimate overlord of a tributary");
@@ -25,6 +38,17 @@ pub(super) fn points() -> Vec<Point> {
         OTHER_REFORM.point(),
         TOP_OVERLORD.point(),
         DECIMAL.point(),
+        REFORM_COST.point(),
+        Point::keep(0x7f2853, "48 8b 49 50", "Reform read by the confirmation writer").uses(&[COMMAND_REFORM]),
+        Point::keep(0xe2a0b5, "48 8d 4b 40", "Decree confirmation modifier set").uses(&[DECREE_MODIFIERS]),
+        Point::keep(0xe2a0da, "ff 50 50", "Decree modifier description").uses(&[economy::STATIC_MODIFIER_DESCRIBE_SLOT]),
+        Point::method(0x1d28d30, 0, COURT_HELP.rva(), "Celestial tooltip writer"),
+        Point::keep(0xe27d1a, "48 8b 89 98 03 00 00 e8 5a 32 67 00", "Skip the scripted tree for a private court selector"),
+        Point::keep(0xe27d2e, "48 3b be b8 03 00 00", "Mandate tooltip selector").uses(&[INFLUENCE]),
+        Point::keep(0xe28569, "48 3b be d8 03 00 00", "Meritocracy tooltip selector").uses(&[MERITOCRACY]),
+        Point::keep(0xe285a6, "e8 c5 04 d6 ff", "Meritocracy tooltip with the emperor's tag"),
+        Point::keep(0xe285cc, "e8 5f 07 d6 ff", "Meritocracy delayed effects"),
+        Point::keep(0xe28648, "48 3b be 10 04 00 00", "Celestial diplomatic actions selector").uses(&[DIPLOMATIC_ACTIONS]),
         Point::keep(TRIBUTARY_TIP, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "Tributary type, tribute and liberty desire"),
         Point::keep(0xe29024, "48 8d 97 08 0c 00 00", "Mutually exclusive reform key").uses(&[EXCLUSIVE_KEY]),
         Point::keep(CELESTIAL_RULER_NAME, "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57", "Celestial emperor's name"),
@@ -97,19 +121,26 @@ fn with_line(mut title: Vec<u8>, detail: &[u8]) -> GResult<GameText> {
     text(title)
 }
 
+// The provider compares the hit by address only. The private selector skips
+// the scripted tree, leaving the original modifier and diplomacy writers.
+fn court_help(m: &Memory, field: usize) -> GResult<Tip> {
+    let mut owner = [0usize; DIPLOMATIC_ACTIONS / 8 + 1];
+    let selector = std::ptr::from_ref(&owner[field / 8]) as usize;
+    owner[field / 8] = selector;
+    let at = owner.as_ptr() as usize;
+    aggregate(m, |out| with_private_selector(at, selector, || COURT_HELP.call(m, [at, selector, out])))
+}
+
 pub(super) fn controls(m: &Memory, p: &mut Page, at: usize) -> GResult<()> {
     let title = localized(m, "CELESTIAL_EMPEROR_BENEFIT")?;
     let detail = localized(m, "CELESTIAL_EMPEROR_BENEFIT_DESC")?;
     p.tips.push((Field::Benefits, with_line(title.into_bytes(), detail.as_bytes())?.into()));
 
-    let key = if game_string::unformatted(m, "establish_tributary_state_title")?.is_empty() { "TRIBUTARYTITLE" } else { "establish_tributary_state_title" };
-    let mut list = localized(m, key)?.into_bytes();
-    // Vanilla colors the list through $LIST|Y$. Some translations use a plain $LIST$.
-    if game_string::unformatted(m, "CELESTIAL_EMPEROR_DIPLOMATIC_ACTIONS_DESC")?.windows(6).any(|s| s == b"$LIST$") {
-        list = [b"\xa7Y".as_slice(), &list, b"\xa7!"].concat();
+    p.tips.push((Field::DiplomaticActions, court_help(m, DIPLOMATIC_ACTIONS)?));
+    if p.ruler.is_some() {
+        p.tips.push((Field::Influence, court_help(m, INFLUENCE)?));
+        p.tips.push((Field::Meritocracy, court_help(m, MERITOCRACY)?));
     }
-    let actions = format_text(m, c"CELESTIAL_EMPEROR_DIPLOMATIC_ACTIONS_DESC", &[(c"LIST", &list)])?;
-    p.tips.push((Field::DiplomaticActions, actions.into()));
 
     let name = if p.ruler.is_some() { game_string::written(m, |out| CELESTIAL_RULER_NAME.call(m, [out, at]))?.1 } else { Vec::new() };
     p.title = format_text(m, c"CELESTIAL_EMPEROR", &[(c"EMPERORNAME", &name)])?;
@@ -184,11 +215,23 @@ fn mutually_exclusive(m: &Memory, emperor: Tag, item: usize) -> GResult<bool> {
     Ok(other != 0 && conditions::holds(m, other + empire::reform::POTENTIAL, emperor, 0)?)
 }
 
+fn reform_prompt(m: &Memory, item: usize, title: &GameText) -> GResult<ConfirmPrompt> {
+    // This writer reads only the reform pointer from the pending command.
+    let mut command = [0usize; COMMAND_REFORM / 8 + 1];
+    command[COMMAND_REFORM / 8] = item;
+    let mut body = economy::localized(m, c"ARE_YOU_SURE_PASS_REFORM", [(c"REFORMTITLE", Value::Text(title.as_bytes()))])?.into_bytes();
+    body.extend(game_string::written(m, |out| REFORM_COST.target().call(m, [command.as_ptr() as usize, out]))?.1);
+    Ok(ConfirmPrompt { title: title.clone(), body: text(body)? })
+}
+
 pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
     let emperor = p.ruler.unwrap_or(p.actor);
     row.mutually_exclusive = mutually_exclusive(m, emperor, item)?;
     let mut scope = Scope::new(m, emperor, 0)?;
     let effects = text(game_string::written(m, |out| REFORM_EFFECTS.call(m, [item, out, scope.address()]))?.1)?;
+    if row.choice.command.is_some() {
+        row.choice.prompt = Some(reform_prompt(m, item, &row.name)?);
+    }
     if reasons.is_empty() {
         row.choice.tooltip = effects;
     } else {
@@ -202,14 +245,28 @@ pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &
 }
 
 fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
+    use celestial_empire::decree::{COST, DURATION};
     let mut header = game_string::written(m, |out| DECREE_HEADER.call(m, [item, out]))?.1;
+    let mut delayed = localized(m, "ENACT_DECREE_ONLY_ONE")?.into_bytes();
+    if row.choice.command.is_some() {
+        let mut body = economy::localized(m, c"ARE_YOU_SURE_PASS_DECREE", [(c"TITLE", Value::Text(&header))])?.into_bytes();
+        body.extend_from_slice(&delayed);
+        let years = (i64::from(m.i32(item + DURATION)?.wrapping_mul(1000)) / 365) as i32;
+        let effects = describe(m, item + DECREE_MODIFIERS, Tag::NONE)?;
+        let cost = economy::localized(
+            m,
+            c"ENACT_DECREE_COST_DESC",
+            [(c"MERITOCRACYCOST", Value::Fixed(m.i32(item + COST)?)), (c"YEARS", Value::Fixed(years)), (c"EFFECTS", Value::Text(&effects))],
+        )?;
+        body.extend_from_slice(cost.as_bytes());
+        row.choice.prompt = Some(ConfirmPrompt { title: text(&header)?, body: text(body)? });
+    }
     if !header.is_empty() {
         header.push(b'\n');
     }
     header.extend(reasons);
     row.choice.tooltip = text(header)?;
     let effects = game_string::written(m, |out| DECREE_EFFECTS.call(m, [item, out]))?.1;
-    let mut delayed = localized(m, "ENACT_DECREE_ONLY_ONE")?.into_bytes();
     delayed.extend(effects);
     row.choice.delayed = text(delayed)?;
     Ok(())
@@ -219,6 +276,99 @@ fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<(
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn private_court_hits_select_only_the_requested_native_branch() {
+        extern "C" fn destroy(_: usize) {}
+        extern "C" fn provider(at: usize, hit: usize, out: usize) -> usize {
+            let m = Memory { base: 0 };
+            if !crate::domain::dialogs::formatting::formatting(at, hit) {
+                return 0;
+            }
+            let label: &[u8] = if m.ptr(at + INFLUENCE) == Ok(hit) {
+                b"mandate"
+            } else if m.ptr(at + MERITOCRACY) == Ok(hit) {
+                b"meritocracy"
+            } else if m.ptr(at + DIPLOMATIC_ACTIONS) == Ok(hit) {
+                b"actions"
+            } else {
+                return 0;
+            };
+            unsafe {
+                game_string::set_inline(out as *mut u8, label);
+                game_string::set_inline((out + game_string::OBJECT) as *mut u8, b"details");
+            }
+            1
+        }
+        let image = Image::new();
+        image.function(COURT_HELP.rva(), provider as *const ()).function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        for (hit, name) in [(INFLUENCE, "mandate"), (MERITOCRACY, "meritocracy"), (DIPLOMATIC_ACTIONS, "actions")] {
+            assert_eq!(court_help(image.memory(), hit).unwrap(), Tip::new(text(name).unwrap(), text("details").unwrap()));
+        }
+    }
+
+    #[test]
+    fn celestial_confirmations_keep_the_dialog_costs_separate_from_hover_effects() {
+        use celestial_empire::decree::{COST, DURATION};
+        extern "C" fn unused(_: usize) {}
+        extern "C" fn initialize(slot: &mut [usize; game_string::VALUE / 8]) {
+            slot[(game_string::VALUE_TEXT + game_string::CAPACITY) / 8] = game_string::INLINE;
+        }
+        extern "C" fn localize(out: *mut u8, key: *const std::ffi::c_char, values: usize, count: usize) {
+            let m = Memory { base: 0 };
+            let fixed = |i| m.i32(values + i * game_string::VALUE + 0x50);
+            let content = |i| game_string::read(&m, values + i * game_string::VALUE + game_string::VALUE_TEXT).unwrap_or_default();
+            let label: &[u8] = match (unsafe { CStr::from_ptr(key) }.to_bytes(), count) {
+                (b"ARE_YOU_SURE_PASS_DECREE", 1) if content(0usize) == b"decree" => b"pass decree?",
+                (b"ARE_YOU_SURE_PASS_REFORM", 1) if content(0usize) == b"reform" => b"pass reform?",
+                (b"ENACT_DECREE_ONLY_ONE", 0) => b" only one",
+                (b"ENACT_DECREE_COST_DESC", 3) if fixed(0usize) == Ok(12_500) && fixed(1usize) == Ok(2_000) && content(2usize) == b"bonus" => b" 12.5 for 2",
+                _ => b"",
+            };
+            unsafe { game_string::set_inline(out, label) }
+        }
+        extern "C" fn title(_: usize, out: *mut u8) {
+            unsafe { game_string::set_inline(out, b"decree") }
+        }
+        extern "C" fn effect(_: usize, out: *mut u8) {
+            unsafe { game_string::set_inline(out, b" bonus text") }
+        }
+        extern "C" fn modifiers(_: usize, out: *mut u8, _: usize, _: usize, _: usize, actor: usize, _: usize) {
+            if actor == Tag::NONE.0 as usize {
+                unsafe { game_string::set_inline(out, b"bonus") }
+            }
+        }
+        extern "C" fn reform_cost(command: usize, out: *mut u8) {
+            if (Memory { base: 0 }).ptr(command + COMMAND_REFORM) == Ok(42) {
+                unsafe { game_string::set_inline(out, b" mandate") }
+            }
+        }
+        let image = Image::new();
+        image
+            .function(game_string::DESTROY_AT.rva(), unused as *const ())
+            .function(game_string::VALUE_NEW.rva(), initialize as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(DECREE_HEADER.rva(), title as *const ())
+            .function(DECREE_EFFECTS.rva(), effect as *const ())
+            .function(REFORM_COST.target().rva(), reform_cost as *const ());
+        let m = image.memory();
+        let vtable = Object::new(economy::STATIC_MODIFIER_DESCRIBE_SLOT + 8).u64(economy::STATIC_MODIFIER_DESCRIBE_SLOT, modifiers as *const () as u64);
+        let item = Object::new(DECREE_MODIFIERS + 8).i32(COST, 12_500).i32(DURATION, 730).points_to(DECREE_MODIFIERS, vtable);
+        let p = Page::new(Window::Celestial, Tag(0x0100_0001_0047_4e4d));
+        for allowed in [false, true] {
+            let mut row = Row::new(Group::Decrees, 0, GameText::empty());
+            row.choice = p.choice("test", allowed, GameText::empty(), celestial_empire::written_enact("test")).unwrap();
+            decree(m, item.at(), vec![], &mut row).unwrap();
+            assert_eq!(row.choice.delayed.as_bytes(), b" only one bonus text");
+            assert_eq!(
+                row.choice.prompt,
+                allowed.then(|| ConfirmPrompt { title: text("decree").unwrap(), body: text("pass decree? only one 12.5 for 2").unwrap() })
+            );
+        }
+        let prompt = reform_prompt(m, 42, &text("reform").unwrap()).unwrap();
+        assert_eq!(prompt.body.as_bytes(), b"pass reform? mandate");
+    }
 
     #[test]
     fn exclusive_marker_requires_an_opposing_reform_that_the_court_can_see() {

@@ -1,10 +1,13 @@
 use super::*;
-use eu4_harmony_core_native::objects::gui::{overlapping, GuiElement};
+use crate::input::GuiPos;
+use eu4_harmony_core_native::objects::gui::{overlapping, positions, GuiElement};
 use eu4_harmony_core_native::{
     game_string,
     objects::gui::{functions::FIND_SPRITE, GuiTextBox, VTABLE_COLOR},
 };
-use eu4_harmony_core_world::domain::internal::{Decisions, Gauge, GaugeKind, Military, Religion, Stability};
+use eu4_harmony_core_world::domain::internal::{expansion::Core, Decisions, Gauge, GaugeKind, Military, Religion, Stability};
+use eu4_harmony_core_world::domain::CheckedCall;
+use std::cmp::Ordering;
 
 const BANNER_TINT: usize = 0xf0;
 const SITE_KIND: usize = 0x232a1c0;
@@ -15,6 +18,17 @@ const LOST_GREEN: usize = 0x233e91c;
 const LOST_BLUE: usize = 0x233e918;
 const WHITE_THRESHOLD: usize = 0x1dc15f8;
 const POLICY_COLUMNS: usize = 5;
+const FAITH_ICON_ANCHOR: usize = 0x18c;
+const FAITH_ICON_SHIFT: i32 = 62;
+
+fn faith_icon_position(anchor: GuiPos, secondary: bool, school: bool, sub_modifiers: bool) -> GuiPos {
+    let [x, y] = anchor.xy();
+    if secondary || school || sub_modifiers {
+        anchor
+    } else {
+        GuiPos::new(x.wrapping_add(FAITH_ICON_SHIFT), y)
+    }
+}
 
 #[repr(C)]
 struct BannerColor {
@@ -51,6 +65,13 @@ impl RowKey for &eu4_harmony_core_world::domain::internal::UnitRow {
     }
 }
 
+impl RowKey for eu4_harmony_core_world::domain::internal::SubModifier {
+    fn key(&self) -> u64 {
+        // A row without artwork must retain the template's own image.
+        self.slot * 2 + u64::from(self.sprite.is_empty() && self.texture.is_empty())
+    }
+}
+
 const PLACE_GAUGE: eu4_harmony_core_native::points::GameFunction<7> = eu4_harmony_core_native::points::GameFunction::at(0x1488bc0);
 const PIETY_OFFSET: i32 = 26;
 const AUTHORITY_OFFSET: i32 = 6;
@@ -80,8 +101,21 @@ pub(in crate::drawing::panels) fn move_label(w: &WidgetPass, label: panels::widg
 
 const UNIT_PICKER: usize = 0x660;
 const DOCTRINES: usize = 0x668;
+const STABILITY_MARKER: usize = 0x520;
+const STABILITY_LABEL: usize = 0x528;
+static MOVE_MARKER: CheckedCall<2> = CheckedCall::direct(0xf88b93, "e8 78 d1 5f 00", "Move the stability threshold icon");
 pub(super) fn points() -> Vec<Point> {
     vec![
+        MOVE_MARKER.point(),
+        Point::keep(
+            0xf85acd,
+            "49 89 85 28 05 00 00 8b 45 6f 41 89 85 20 05 00 00 8b 45 73 41 89 85 24 05 00 00",
+            "Original stability label and marker positions",
+        )
+        .uses(&[STABILITY_LABEL, STABILITY_MARKER, STABILITY_MARKER + 4]),
+        Point::keep(0xfe7ff3, "48 8b 86 8c 01 00 00 48 89 84 24 80 00 00 00 83 c0 3e", "Center the current religion icon from its original position")
+            .uses(&[FAITH_ICON_ANCHOR, FAITH_ICON_SHIFT as usize]),
+        Point::keep(0xfe8037, "48 ff a0 88 02 00 00", "Place the current religion icon").uses(&[GuiElement::PLACE]),
         Point::keep(PLACE_GAUGE, "48 89 5c 24 08 55 56 57 41 56 41 57 48 8b ec", "Place a faith marker and its label between live icon anchors"),
         Point::keep(0xfea414, "c7 45 a0 00 00 00 00 c7 45 a4 06 00 00 00", "Patriarch authority marker offset").uses(&[AUTHORITY_OFFSET as usize]),
         Point::keep(0xfea690, "c7 85 9c 04 00 00 1a 00 00 00", "Piety marker offset").uses(&[PIETY_OFFSET as usize]),
@@ -96,6 +130,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfbc484, "e8 37 81 59 00", "Move the military title scrollbar"),
         Point::keep(0xfb2f2b, "48 8b b9 90 02 00 00", "Set the land unit button caption"),
         Point::keep(0x1062cfa, "4c 8b 89 f0 00 00 00", "Apply the decision banner color").uses(&[BANNER_TINT]),
+        Point::keep(0x1062ba8, "ff 90 c8 00 00 00 48 85 c0 74 2a 48 8d 88 c8 00 00 00 48 8b 41 08", "Find the decision info icon and its click signal")
+            .uses(&[GuiWindow::FIND_ICON, eu4_harmony_core_native::objects::GuiButton::SIGNAL, eu4_harmony_core_native::objects::GuiSignal::LISTENERS]),
+        Point::keep(0x1062bda, "ff 50 08", "Subscribe to clicks on the decision info icon").uses(&[eu4_harmony_core_native::objects::GuiSignal::SUBSCRIBE]),
         Point::keep(0x1062de8, "48 8d 15 b1 5e be 00", "Decision banner color class").uses(&[VTABLE_COLOR]),
         Point::keep(0xfea250, "0f 45 05 69 ff 33 01", "Holy site color type").uses(&[SITE_KIND]),
         Point::keep(0xfea26c, "48 8d 0d 55 ff 33 01", "Held holy site channels").uses(&[SITE_RGBA]),
@@ -131,8 +168,46 @@ pub(super) fn close_pickers(m: &Memory, page: usize, host: HostWindowId) {
         }
     }
 }
+fn defender_action(defender: &eu4_harmony_core_world::domain::internal::faith::Defender) -> Option<Action> {
+    if let Some(claim) = &defender.confirmation {
+        Some(Action::Confirm(claim.order.clone(), claim.prompt.clone()))
+    } else {
+        defender.capital.map(Action::Center)
+    }
+}
+
 fn stability_frame(step: i32) -> i32 {
     (step.max(0) * 100 + 1) / 3
+}
+
+fn stability_position(anchor: GuiPos, movement: GuiPos, step: i32) -> GuiPos {
+    let [x, y] = anchor.xy();
+    let [dx, dy] = movement.xy();
+    GuiPos::new(x.saturating_add(dx.saturating_mul(step)), y.saturating_add(dy))
+}
+
+fn position_stability(w: &WidgetPass, root: usize, page: usize, step: i32) -> Result<()> {
+    let m = w.m;
+    let db = GuiManager::current(m)?.ok_or("missing GUI manager")?.definitions_addr();
+    let definition = game_string::with_string(m, b"stability_progress_threshold_move", |s| w.call(db, positions::FIND, &[db, s]))?;
+    if definition == 0 {
+        return Ok(());
+    }
+    let position = |address| -> Result<GuiPos> {
+        let xy = m.u64(address)?;
+        Ok(GuiPos::new(xy as i32, (xy >> 32) as i32))
+    };
+    let movement = position(definition + positions::VALUE)?;
+    // The page constructor saves both positions after resolving the active layout.
+    if let Some(icon) = w.icon(root, c"stability_progress_threshold")? {
+        let [x, y] = stability_position(position(page + STABILITY_MARKER)?, movement, step).xy();
+        MOVE_MARKER.target().call(m, [icon.0, x as u32 as usize | ((y as u32 as usize) << 32)])?;
+        w.check()?;
+    }
+    if let Some(label) = w.label(root, c"stability_value")? {
+        move_label(w, label, stability_position(position(page + STABILITY_LABEL)?, movement, step))?;
+    }
+    Ok(())
 }
 
 fn conversion_time(progress: Option<i32>, months: i32) -> (u8, i32) {
@@ -149,9 +224,87 @@ fn policy_slots(active: impl Iterator<Item = u64>, maximum: usize) -> Vec<u64> {
     ids
 }
 
-impl RowKey for eu4_harmony_core_world::domain::internal::expansion::Core {
+impl RowKey for &Core {
     fn key(&self) -> u64 {
-        self.id
+        u64::from(self.id.get())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CoreColumn {
+    #[default]
+    Province,
+    Development,
+    Culture,
+    Impact,
+    Cost,
+    Status,
+}
+
+impl CoreColumn {
+    fn compare(self, a: &Core, b: &Core) -> Ordering {
+        match self {
+            Self::Province => a.name.main.cmp(&b.name.main),
+            Self::Development => b.development_value.cmp(&a.development_value),
+            Self::Culture => a.culture.main.cmp(&b.culture.main),
+            Self::Impact => b.impact_share.cmp(&a.impact_share),
+            Self::Cost => a.points.cmp(&b.points),
+            Self::Status => {
+                // Eligible before blocked, running before idle within each group.
+                let rank = |row: &Core| (row.build.command.is_none(), row.completion.is_none());
+                rank(a).cmp(&rank(b)).then_with(|| match (a.completion, b.completion) {
+                    (Some(left), Some(right)) => right.cmp(&left),
+                    _ => a.name.main.cmp(&b.name.main),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct CoreOrder {
+    column: CoreColumn,
+    reversed: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CoreSort {
+    current: CoreOrder,
+    ties: [Option<CoreOrder>; 5],
+    reverse_owned: bool,
+}
+
+impl CoreSort {
+    fn reset_ties(&mut self) {
+        self.ties = [None; 5];
+        self.reverse_owned = self.current.column == CoreColumn::Status && self.current.reversed;
+    }
+
+    pub(super) fn select(&mut self, column: CoreColumn) {
+        let reversed = self.current.reversed ^ (self.current.column == column);
+        // Native merge takes the right row on equal keys, reversing their prior
+        // order. Reversed status alone negates the whole predicate, including ties.
+        let flip = column != CoreColumn::Status || !reversed;
+        let previous = std::iter::once(self.current).chain(self.ties.into_iter().flatten());
+        let mut keep = previous.filter(|key| key.column != column);
+        self.ties = std::array::from_fn(|_| keep.next().map(|key| CoreOrder { reversed: key.reversed ^ flip, ..key }));
+        self.reverse_owned ^= flip;
+        self.current = CoreOrder { column, reversed };
+    }
+
+    fn compare(&self, a: &Core, b: &Core) -> Ordering {
+        for key in std::iter::once(self.current).chain(self.ties.into_iter().flatten()) {
+            let order = key.column.compare(a, b);
+            if !order.is_eq() {
+                return if key.reversed { order.reverse() } else { order };
+            }
+        }
+        let initial = b.owned_index.cmp(&a.owned_index);
+        if self.reverse_owned {
+            initial.reverse()
+        } else {
+            initial
+        }
     }
 }
 
@@ -177,29 +330,33 @@ impl Pass<'_> {
         if group == 0 {
             return Ok(Vec::new());
         }
-        let view = self.state.groups.entry(group).or_default();
-        if view.ids != ids || view.roots.is_empty() {
+        if !self.state.groups.get(&group).is_some_and(|view| view.ids == ids) {
             let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
+            self.state.groups.remove(&group);
             w.set(group, overlapping::CLEAR, &[group])?;
-            view.roots.clear();
+            let mut roots = Vec::with_capacity(ids.len());
             for &id in &ids {
                 let row = lists::create(w, manager.addr(), template(id))?;
                 w.set(group, overlapping::ADD, &[group, row.entry.addr(), 1])?;
-                view.roots.push(row.root.addr());
+                roots.push(row.root.addr());
             }
-            view.ids = ids;
+            self.state.groups.insert(group, Group { ids, roots });
         }
         if w.m.u8(group + GuiElement::VISIBLE)? != 0 {
             w.visible(group, true)?;
         } else {
             w.set(group, overlapping::FORMAT, &[group])?;
         }
-        Ok(view.roots.clone())
+        Ok(self.state.groups[&group].roots.clone())
     }
-    fn diplomacy_shield(&mut self, button: Button, tag: Tag) -> Result<bool> {
+    fn country_shield(&mut self, button: Button, tag: Tag) -> Result<bool> {
         let current = self.widgets.country_shield(self.idler, button, tag, true)?;
         let index = if tag.normal() { i32::from(tag.index()) } else { 0 };
         self.widgets.set(button.0, GuiElement::INDEX, &[button.0, index as usize])?;
+        Ok(current)
+    }
+    pub(super) fn diplomacy_shield(&mut self, button: Button, tag: Tag) -> Result<bool> {
+        let current = self.country_shield(button, tag)?;
         self.widgets.enabled(button, true)?;
         if tag.normal() {
             self.bind(button, Action::Diplomacy(tag));
@@ -256,7 +413,14 @@ impl Pass<'_> {
         for (row, item) in roots.into_iter().zip(&d.decisions) {
             self.label(row, c"title", &item.title)?;
             self.label_tip(row, c"title", &item.description)?;
-            self.icon_tip(row, c"info_icon", &item.info)?;
+            if let Some(icon) = self.widgets.icon(row, c"info_icon")? {
+                self.tips.tip(icon.0, &item.info);
+                self.widgets.set(icon.0, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(!item.targets.is_empty())])?;
+                if !item.targets.is_empty() {
+                    rites::listen_to_slot(&self.widgets, icon.0)?;
+                    self.bind(Button(icon.0), Action::Cycle(item.targets.as_ref().into()));
+                }
+            }
             self.command(row, c"decision_checkbox", &item.notice)?;
             if let Some(button) = self.widgets.button(row, c"decision_checkbox")? {
                 self.widgets.button_frame(button, 1 + i32::from(!item.muted))?;
@@ -501,9 +665,7 @@ impl Pass<'_> {
                 (c"val_tolerance_heathen", &r.tolerance[2]),
             ],
         )?;
-        self.frame(root, c"current_religion_icon", r.icon)?;
         let h = &r.header;
-        self.icon_tip(root, c"current_religion_icon", &h.current)?;
         self.label_tip(root, c"current_religion_name", &h.current)?;
         self.icon_tip(root, c"religious_unity_icon_with_frame", &h.unity_icon)?;
         self.label_tip(root, c"religiousunity_value", &h.unity_value)?;
@@ -536,23 +698,45 @@ impl Pass<'_> {
             self.label_tip(root, c"secondary_religion_name", &other.tip)?;
             self.icon_tip(root, c"secondary_religion_icon", &other.tip)?;
         }
-        for (list, items) in [(b"religion_modifiers_listbox".as_slice(), &h.modifiers), (b"religion_sub_modifiers_listbox", &h.sub_modifiers)] {
-            self.list(root, list, b"religion_modifier_item", items, |pass, row, item| {
-                if let Some(label) = pass.widgets.label(row, c"modifier_bonus")? {
-                    pass.widgets.text(label, item.values[0].as_bytes())?;
-                    pass.tips.tip(label.0, &item.choice);
+        self.list(root, b"religion_modifiers_listbox", b"religion_modifier_item", &h.modifiers, |pass, row, item| {
+            if let Some(label) = pass.widgets.label(row, c"modifier_bonus")? {
+                pass.widgets.text(label, item.values[0].as_bytes())?;
+                pass.tips.tip(label.0, &item.choice);
+            }
+            if let Some(icon) = pass.widgets.icon(row, c"modifier_icon")? {
+                let texture = item.values[1].as_bytes();
+                if !texture.is_empty() {
+                    panels::development::icons::texture(&pass.widgets, icon.0, texture)?;
                 }
-                if let Some(icon) = pass.widgets.icon(row, c"modifier_icon")? {
-                    let texture = item.values[1].as_bytes();
-                    if !texture.is_empty() {
-                        panels::development::icons::texture(&pass.widgets, icon.0, texture)?;
-                    }
-                    pass.tips.tip(icon.0, &item.choice);
+            }
+            Ok(())
+        })?;
+        self.list(root, b"religion_sub_modifiers_listbox", b"religion_sub_modifier_item", &h.sub_modifiers, |pass, row, item| {
+            if let Some(icon) = pass.widgets.icon(row, c"modifier_icon")? {
+                if !item.sprite.is_empty() {
+                    pass.sprite(icon.0, item.sprite.as_bytes())?;
+                } else if !item.texture.is_empty() {
+                    panels::development::icons::texture(&pass.widgets, icon.0, item.texture.as_bytes())?;
                 }
-                Ok(())
-            })?;
+                pass.tips.tip(icon.0, &item.tip);
+            }
+            pass.label_tip(row, c"modifier_bonus", &item.tip)
+        })?;
+        let pickers = self.faith_controls(root, r)?;
+        self.label(root, c"conversion", &h.conversion[usize::from(pickers.harmonize_open)])?;
+        if let Some(icon) = self.widgets.icon(root, c"current_religion_icon")? {
+            let w = &self.widgets;
+            w.frame(FrameTarget::Icon(icon), r.icon)?;
+            let school = w.subwindow(root, b"religious_school_window")?;
+            let open = school != 0 && w.m.u8(school + GuiWindow::OPEN)? != 0;
+            // PLACE writes the live position at a different offset. Always
+            // start from the effective GUI anchor, including on a redraw.
+            let raw = w.m.u64(icon.0 + FAITH_ICON_ANCHOR)?;
+            let anchor = GuiPos::new(raw as i32, (raw >> 32) as i32);
+            let [x, y] = faith_icon_position(anchor, h.secondary.is_some(), open, !h.sub_modifiers.is_empty()).xy();
+            w.set(icon.0, GuiElement::PLACE, &[icon.0, x as u32 as usize | ((y as u32 as usize) << 32)])?;
+            self.tips.tip(icon.0, &h.current);
         }
-        let picker_open = self.faith_controls(root, r)?;
         let defender = &r.defender;
         for name in
             [c"defender_of_the_faith_button", c"defender_of_the_faith_shield", c"defender_of_the_faith_emperor_button", c"defender_of_the_faith_emperor_shield"]
@@ -573,17 +757,19 @@ impl Pass<'_> {
         } else {
             (c"defender_of_the_faith_button", c"defender_of_the_faith_shield")
         };
-        if let Some(tag) = defender.holder {
-            if let Some(b) = self.widgets.button(root, shield)? {
-                self.widgets.scripted(b.0, true)?;
-                self.diplomacy_shield(b, tag)?;
-                self.tips.tip(b.0, &defender.claim);
-            }
-        } else if let Some(b) = self.widgets.button(root, button)? {
+        if let Some(b) = self.widgets.button(root, if defender.holder.is_some() { shield } else { button })? {
             self.widgets.scripted(b.0, true)?;
-            self.command(root, button, &defender.claim)?;
+            if let Some(tag) = defender.holder {
+                self.country_shield(b, tag)?;
+            }
+            self.tips.tip(b.0, &defender.claim);
+            let intent = defender_action(defender);
+            self.widgets.enabled(b, intent.is_some())?;
+            if let Some(intent) = intent {
+                self.bind(b, intent);
+            }
         }
-        let catholic = self.window(root, b"catholic_specific_window", r.influence.is_some())?;
+        let catholic = self.window(root, b"catholic_specific_window", r.influence.is_some() && !pickers.exclusive_open)?;
         if let Some(value) = r.influence.as_ref().filter(|_| catholic != 0) {
             self.label(catholic, c"papal_influence_value", value)?;
             self.icon_tip(catholic, c"papal_influence_icon", &h.influence)?;
@@ -592,6 +778,9 @@ impl Pass<'_> {
             self.icon_tip(catholic, c"reform_desire_icon", &h.desire)?;
             self.label_tip(catholic, c"reform_desire_value", &h.desire)?;
             if let Some(button) = self.widgets.button(catholic, c"papacy_icon")? {
+                self.widgets.button_frame(button, 1)?;
+                self.widgets.enabled(button, true)?;
+                self.bind(button, Action::Papacy);
                 self.tips.tip(button.0, &h.open_papacy);
             }
             let rows = self.group(catholic, c"active_cardinals", h.cardinals.iter().map(|c| c.id).collect(), |_| b"countryreligionview_cardinalitem")?;
@@ -609,15 +798,21 @@ impl Pass<'_> {
             self.icon_tip(catholic, c"reform_resistance_icon", &h.resistance)?;
             if let Some(button) = self.widgets.button(catholic, c"papacy_controller")? {
                 if let Some(tag) = h.controller {
-                    self.diplomacy_shield(button, tag)?;
+                    self.widgets.scripted(button.0, true)?;
+                    self.country_shield(button, tag)?;
+                    self.widgets.enabled(button, r.controller_capital.is_some())?;
+                    if let Some(id) = r.controller_capital {
+                        self.bind(button, Action::Center(id));
+                    }
                     self.tips.tip(button.0, &h.controller_tip);
                 } else {
                     self.widgets.scripted(button.0, false)?;
                 }
             }
         }
-        let muslim = self.window(root, b"muslim_specific_window", r.piety.is_some())?;
-        let buddhist = self.window(root, b"buddhist_specific_window", r.gauge.as_ref().is_some_and(|g| g.kind == GaugeKind::Karma))?;
+        let muslim = self.window(root, b"muslim_specific_window", r.piety.is_some() && !pickers.exclusive_open)?;
+        let buddhist =
+            self.window(root, b"buddhist_specific_window", r.gauge.as_ref().is_some_and(|g| g.kind == GaugeKind::Karma) && !pickers.exclusive_open)?;
         if let Some(g) = &r.gauge {
             let window = match g.kind {
                 GaugeKind::Piety => muslim,
@@ -625,16 +820,20 @@ impl Pass<'_> {
                 GaugeKind::Authority => self.widgets.subwindow(root, b"orthodox_specific_window")?,
                 GaugeKind::Harmony => self.widgets.subwindow(root, b"confucianism_specific_window")?,
             };
-            self.gauge(window, g)?;
+            if window != 0 && self.widgets.m.u8(window + GuiWindow::OPEN)? != 0 {
+                self.gauge(window, g)?;
+            }
         }
-        if let Some([high, low]) = &r.piety {
-            self.command(muslim, c"high_piety_action", high)?;
-            self.command(muslim, c"low_piety_action", low)?;
+        if muslim != 0 {
+            if let Some([high, low]) = &r.piety {
+                self.command(muslim, c"high_piety_action", high)?;
+                self.command(muslim, c"low_piety_action", low)?;
+            }
         }
-        let show = !picker_open;
+        let show = !pickers.any_open;
         if self.state.bottom_open != show {
             if let Some(top) = self.widgets.icon(root, c"religionpanel_bg_top")? {
-                self.widgets.scripted(top.0, picker_open)?;
+                self.widgets.scripted(top.0, pickers.any_open)?;
             }
             self.state.bottom_open = show;
         }
@@ -643,14 +842,21 @@ impl Pass<'_> {
                 self.widgets.visible(icon.0, show)?;
             }
         }
-        for name in [c"automatic_missionary_title", c"show_subjects_title"] {
-            if let Some(label) = self.widgets.label(root, name)? {
-                self.widgets.visible(label.0, show)?;
-            }
+        if let Some(label) = self.widgets.label(root, c"automatic_missionary_title")? {
+            self.widgets.visible(label.0, show)?;
         }
-        for name in [c"assign_automatic_missionary", c"show_subjects"] {
-            if let Some(button) = self.widgets.button(root, name)? {
-                self.widgets.visible(button.0, show)?;
+        if let Some(button) = self.widgets.button(root, c"assign_automatic_missionary")? {
+            self.widgets.visible(button.0, show)?;
+        }
+        let show_subjects = show && h.subject_conversion;
+        if let Some(label) = self.widgets.label(root, c"show_subjects_title")? {
+            self.widgets.scripted(label.0, show_subjects)?;
+        }
+        if let Some(button) = self.widgets.checkable(root, c"show_subjects", self.state.selection.subjects)? {
+            self.widgets.scripted(button.0, show_subjects)?;
+            if show_subjects {
+                self.widgets.enabled(button, true)?;
+                self.bind(button, Action::Local(Local::Subjects));
             }
         }
         for name in [c"missionary_icon_list", c"automated_missionaries"] {
@@ -698,10 +904,6 @@ impl Pass<'_> {
             }
         }
         self.local(root, c"sort_mission", Local::SortMission)?;
-        self.local(root, c"show_subjects", Local::Subjects)?;
-        if let Some(b) = self.widgets.button(root, c"show_subjects")? {
-            self.widgets.button_frame(b, 1 + i32::from(self.state.selection.subjects))?;
-        }
         if empty {
             return Ok(());
         }
@@ -718,6 +920,9 @@ impl Pass<'_> {
             rows.reverse()
         }
         self.list(root, b"province_listbox", b"countryreligionview_provincelistitem", &rows, |pass, row, conversion| {
+            if let Some(id) = u32::try_from(conversion.id).ok().and_then(ProvinceId::new) {
+                pass.missionary_destination(row, id)?;
+            }
             for name in [c"missionary_progress", c"missionary_progress_frame"] {
                 if let Some(icon) = pass.widgets.icon(row, name)? {
                     pass.widgets.scripted(icon.0, conversion.progress.is_some())?;
@@ -751,7 +956,7 @@ impl Pass<'_> {
             pass.command(row, c"send_missionary", &conversion.send)
         })
     }
-    pub(super) fn stability(&mut self, root: usize, s: &Stability) -> Result<()> {
+    pub(super) fn stability(&mut self, root: usize, page: usize, s: &Stability) -> Result<()> {
         self.labels(
             root,
             &[
@@ -788,6 +993,7 @@ impl Pass<'_> {
         }
         self.icon_tip(root, c"warex_icon", &stats.exhaustion)?;
         self.icon_tip(root, c"break_country_progress", &stats.collapse)?;
+        self.frame(root, c"break_country_progress", stats.collapse_frame)?;
         self.icon_tip(root, c"govcap_progress", &stats.capacity)?;
         self.icon_tip(root, c"overex_progress", &stats.overextension)?;
         self.icon_tip(root, c"national_unrest_icon", &stats.unrest)?;
@@ -818,6 +1024,7 @@ impl Pass<'_> {
         }
         self.frame(root, c"stability_positive_progress", stability_frame(s.step))?;
         self.frame(root, c"stability_negative_progress", 100 - stability_frame(-s.step))?;
+        position_stability(&self.widgets, root, page, s.step)?;
         self.command(root, c"stability_boost", &s.boost)?;
         self.command(root, c"reduce_warex", &s.reduce)?;
         for (name, choice) in [c"native_policy_coexist", c"native_policy_trade", c"native_policy_hostile"].into_iter().zip(&s.native) {
@@ -830,16 +1037,36 @@ impl Pass<'_> {
                 self.bind(button, Action::Local(Local::Overextension));
             }
         }
+        if s.provinces.is_empty() && self.state.selection.popup == Some(Local::Overextension) {
+            self.state.selection.popup = None;
+        }
         let popup = self.window(root, b"manage_overext_window", self.state.selection.popup == Some(Local::Overextension))?;
+        self.label(root, c"sub_title", if popup == 0 { &stats.rebel_title } else { &s.manage.main })?;
         if popup != 0 {
             self.local(popup, c"back", Local::Back)?;
+            for (name, column) in [
+                (c"sort_overext_province", CoreColumn::Province),
+                (c"sort_overext_tax", CoreColumn::Development),
+                (c"sort_overext_culture", CoreColumn::Culture),
+                (c"sort_overext_overext", CoreColumn::Impact),
+                (c"sort_overext_cost", CoreColumn::Cost),
+                (c"sort_cores", CoreColumn::Status),
+            ] {
+                self.local(popup, name, Local::SortCores(column))?;
+            }
             let orders = s
                 .provinces
                 .iter()
                 .filter(|p| p.included)
                 .map(|p| p.build.command.clone().ok_or("missing included core order"))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            self.list(popup, b"list", b"countrystabilityview_overext_item", &s.provinces, |pass, row, item| {
+            let mut rows: Vec<_> = s.provinces.iter().collect();
+            rows.sort_unstable_by(|a, b| self.state.selection.core_sort.compare(a, b));
+            self.list(popup, b"list", b"countrystabilityview_overext_item", &rows, |pass, row, item| {
+                if let Some(button) = pass.widgets.button(row, c"goto")? {
+                    pass.widgets.enabled(button, true)?;
+                    pass.bind(button, Action::Center(item.id));
+                }
                 for (name, text, tip) in [
                     (c"name", &item.name.main, &item.name),
                     (c"culture", &item.culture.main, &item.culture),
@@ -850,15 +1077,15 @@ impl Pass<'_> {
                     pass.label(row, name, text)?;
                     pass.label_tip(row, name, tip)?;
                 }
-                let running = item.progress.is_some();
+                let running = item.completion.is_some();
                 for name in [c"province_coreprogress_frame", c"province_coreprogress_bar"] {
                     if let Some(icon) = pass.widgets.icon(row, name)? {
                         pass.widgets.scripted(icon.0, running)?;
                         pass.tips.tip(icon.0, &item.progress_tip);
                     }
                 }
-                if let Some(progress) = item.progress {
-                    pass.frame(row, c"province_coreprogress_bar", progress)?;
+                if let Some(completion) = item.completion {
+                    pass.frame(row, c"province_coreprogress_bar", completion / 10)?;
                 }
                 if let Some(label) = pass.widgets.label(row, c"build_text")? {
                     pass.widgets.scripted(label.0, !running)?;
@@ -881,11 +1108,21 @@ impl Pass<'_> {
                     self.bind(button, Action::CoreAll(orders.into()));
                 }
             }
+        } else {
+            // Reopening rebuilds the native list in owned order before the first sort.
+            self.state.selection.core_sort.reset_ties();
         }
-        self.local(root, c"show_subject_revolts", Local::SubjectRevolts)?;
+        if let Some(label) = self.widgets.label(root, c"show_subject_revolts_label")? {
+            self.widgets.scripted(label.0, popup == 0)?;
+        }
         if let Some(b) = self.widgets.button(root, c"show_subject_revolts")? {
-            self.widgets.button_frame(b, 1 + i32::from(self.state.selection.subject_revolts))?;
-            self.tips.tip(b.0, &s.show_subjects);
+            self.widgets.scripted(b.0, popup == 0)?;
+            if popup == 0 {
+                self.widgets.enabled(b, true)?;
+                self.bind(b, Action::Local(Local::SubjectRevolts));
+                self.widgets.button_frame(b, 1 + i32::from(self.state.selection.subject_revolts))?;
+                self.tips.tip(b.0, &s.show_subjects);
+            }
         }
         self.list(root, b"revolters_listbox", b"countrystabilityview_nonactiverevolterlistitem", &s.rebels, |pass, row, item| {
             let d = &item.details;
@@ -912,16 +1149,7 @@ impl Pass<'_> {
             pass.icon_tip(row, c"icon_provs", &d.provinces)?;
             pass.icon_tip(row, c"army_type", &d.size)?;
             pass.icon_tip(row, c"uprising_progress_icon", &d.uprising)?;
-            if let Some(shield) = pass.widgets.button(row, c"revolter_shield")? {
-                if let Some(target) = d.target {
-                    pass.diplomacy_shield(shield, target)?;
-                } else {
-                    pass.widgets.set(shield.0, GuiElement::INDEX, &[shield.0, 0])?;
-                    pass.widgets.set(shield.0, panels::provinces::SET_REBEL_FLAG, &[shield.0, d.image as u32 as usize])?;
-                    pass.widgets.set(shield.0, panels::provinces::SHOW_REBEL_FLAG, &[shield.0])?;
-                }
-                pass.tips.tip(shield.0, &d.shield);
-            }
+            pass.rebel_shield(row, d)?;
             let subject = d.owner != pass.viewer;
             if let Some(button) = pass.widgets.button(row, c"handlethem")? {
                 pass.widgets.scripted(button.0, !subject)?;
@@ -943,19 +1171,7 @@ impl Pass<'_> {
             }
             Ok(())
         })?;
-        let selected = s.rebels.iter().find(|r| self.state.selection.popup == Some(Local::Rebel(r.id)));
-        let dialog = self.window(root, b"cv_governmentrebels_handlerebels", selected.is_some())?;
-        if let Some(rebel) = selected.filter(|_| dialog != 0) {
-            self.local(dialog, c"back_button", Local::Back)?;
-            self.label(dialog, c"rebels_header", &rebel.name)?;
-            self.list(dialog, b"handle_listbox", b"cv_governmentrebels_handlerebels_harshtreatments", &rebel.actions, |pass, row, item| {
-                if let Some(b) = pass.widgets.button(row, c"accept")? {
-                    pass.caption(b, &item.choice.title)?;
-                }
-                pass.command(row, c"accept", &item.choice)
-            })?;
-        }
-        Ok(())
+        self.rebel_dialog(root, &s.rebels)
     }
     fn military_layout(&mut self, root: usize, page: usize, drilling: bool) -> Result<usize> {
         let w = &self.widgets;
@@ -1116,7 +1332,7 @@ impl Pass<'_> {
         let show_leaders = !matches!(self.state.selection.popup, Some(Local::Units(_)));
         let [ruler, heir, consort] = &s.royal;
         let show_consort = consort.command.is_some() && ruler.command.is_none();
-        for (name, choice, available) in [
+        for (index, (name, choice, available)) in [
             (c"button_recruit_general", &s.recruit[0], true),
             (c"button_recruit_admiral", &s.recruit[1], true),
             (c"button_recruit_conquistador", &s.recruit[2], true),
@@ -1124,13 +1340,16 @@ impl Pass<'_> {
             (c"button_makerulergeneral", ruler, !show_consort),
             (c"button_makeheirgeneral", heir, true),
             (c"button_makeconsortgeneral", consort, show_consort),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if let Some(button) = self.widgets.button(root, name)? {
                 self.widgets.scripted(button.0, show_leaders && available)?;
                 self.widgets.enabled(button, choice.command.is_some())?;
                 self.tips.tip(button.0, choice);
-                if let Some(command) = choice.command.as_ref().filter(|_| show_leaders && available) {
-                    self.bind(button, Action::Post(command.clone()));
+                if show_leaders && available && choice.command.is_some() {
+                    self.bind(button, Action::Recruit(panels::map_prompts::leader::Request::new(index, None).ok_or("unknown leader button")?));
                 }
             }
         }
@@ -1217,9 +1436,11 @@ impl Pass<'_> {
                 pass.label_tip(row, name, &item.overview)?;
             }
             if let Some(banner) = pass.widgets.button(row, c"leader_banner2")? {
+                pass.bind(banner, Action::LeaderLocation(item.location));
                 pass.tips.tip(banner.0, &item.overview);
             }
             if let Some(kind) = pass.widgets.button(row, c"leader_types")? {
+                pass.bind(kind, Action::LeaderLocation(item.location));
                 pass.widgets.button_frame(kind, item.frame)?;
                 pass.tips.tip(kind.0, &item.kind);
             }
@@ -1277,7 +1498,122 @@ impl Pass<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{conversion_time, policy_slots, stability_frame};
+    use super::{conversion_time, policy_slots, stability_frame, stability_position, Command, Core, CoreColumn, CoreSort, GameText, RowKey};
+
+    #[test]
+    fn a_claim_takes_precedence_over_the_incumbents_capital() {
+        use super::{defender_action, Action, ConfirmPrompt, ProvinceId, Tag};
+        use eu4_harmony_core_world::domain::internal::faith::{Claim, Defender};
+        let id = ProvinceId::new(183).unwrap();
+        let holder = Some(Tag(1));
+        let order = Command::ClaimDefender { religion: 3, holder };
+        let prompt = ConfirmPrompt { title: GameText::empty(), body: GameText::empty() };
+        let mut defender = Defender {
+            holder,
+            capital: Some(id),
+            tier: None,
+            claim: Default::default(),
+            confirmation: Some(Box::new(Claim { order: order.clone(), prompt: prompt.clone() })),
+        };
+        assert!(defender_action(&defender) == Some(Action::Confirm(order.clone(), prompt)));
+        assert_ne!(order, Command::ClaimDefender { religion: 3, holder: Some(Tag(2)) });
+        defender.confirmation = None;
+        assert!(defender_action(&defender) == Some(Action::Center(id)));
+        defender.capital = None;
+        assert!(defender_action(&defender).is_none());
+    }
+
+    #[test]
+    fn religion_icon_uses_the_gui_anchor_unless_it_has_the_header_to_itself() {
+        use super::{faith_icon_position, GuiPos};
+        let anchor = GuiPos::new(-11, 91);
+        for flags in 0..8 {
+            let position = faith_icon_position(anchor, flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+            assert_eq!(position, if flags == 0 { GuiPos::new(51, 91) } else { anchor });
+        }
+    }
+
+    #[test]
+    fn stability_positions_start_at_the_original_anchor_and_shift_only_x_per_step() {
+        use super::GuiPos;
+        let marker = GuiPos::new(7, 11);
+        let label = GuiPos::new(-3, 20);
+        let movement = GuiPos::new(17, -2);
+        assert_eq!(stability_position(marker, movement, -3), GuiPos::new(-44, 9));
+        assert_eq!(stability_position(label, movement, 2), GuiPos::new(31, 18));
+        assert_eq!(stability_position(marker, movement, 0), GuiPos::new(7, 9));
+    }
+
+    fn core(id: u32, name: &[u8]) -> Core {
+        Core {
+            id: eu4_harmony_core_world::domain::ProvinceId::new(id).unwrap(),
+            owned_index: id as usize,
+            name: GameText::from_bytes(name).unwrap().into(),
+            culture: Default::default(),
+            development: Default::default(),
+            development_tip: Default::default(),
+            impact: Default::default(),
+            impact_tip: Default::default(),
+            cost: Default::default(),
+            cost_tip: Default::default(),
+            build: Default::default(),
+            cancel: Default::default(),
+            completion: None,
+            progress_tip: Default::default(),
+            included: false,
+            points: 0,
+            development_value: 0,
+            impact_share: 0,
+        }
+    }
+
+    #[test]
+    fn core_sort_keeps_direction_across_columns_and_reverses_ties_only_on_click() {
+        let mut a = core(1, b"A");
+        let mut b = core(2, b"B");
+        a.culture = b.name.clone();
+        b.culture = a.name.clone();
+        a.development_value = 9999;
+        b.development_value = 10000;
+        a.impact_share = -1000;
+        b.impact_share = 0;
+        let mut sort = CoreSort::default();
+        assert!(sort.compare(&a, &b).is_lt());
+        sort.select(CoreColumn::Cost);
+        assert!(sort.compare(&a, &b).is_gt());
+        assert!(sort.compare(&b, &a).is_lt());
+        sort.select(CoreColumn::Development);
+        assert!(sort.compare(&a, &b).is_gt());
+        sort.select(CoreColumn::Development);
+        assert!(sort.compare(&a, &b).is_lt());
+        sort.select(CoreColumn::Impact);
+        assert!(sort.compare(&a, &b).is_lt());
+        sort.select(CoreColumn::Culture);
+        assert!(sort.compare(&a, &b).is_lt());
+        a.points = 10;
+        b.points = 9;
+        sort.select(CoreColumn::Cost);
+        assert!(sort.compare(&a, &b).is_lt());
+    }
+
+    #[test]
+    fn core_status_compares_eligibility_and_unrounded_progress() {
+        let mut eligible = core(1, b"D");
+        eligible.build.command = Some(Command::Written(GameText::empty()));
+        let mut earlier = core(2, b"B");
+        earlier.completion = Some(501);
+        let mut later = core(3, b"C");
+        later.completion = Some(504);
+        let blocked = core(4, b"A");
+        let mut rows = [&earlier, &blocked, &later, &eligible];
+        let mut sort = CoreSort::default();
+        sort.select(CoreColumn::Status);
+        rows.sort_unstable_by(|a, b| sort.compare(a, b));
+        assert_eq!(rows.map(|row| row.key()), [1, 3, 2, 4]);
+        sort.select(CoreColumn::Status);
+        rows.sort_unstable_by(|a, b| sort.compare(a, b));
+        assert_eq!(rows.map(|row| row.key()), [4, 2, 3, 1]);
+    }
 
     #[test]
     fn stability_bars_round_thirds_and_meet_at_zero() {

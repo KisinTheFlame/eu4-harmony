@@ -25,8 +25,10 @@ use std::{
 pub(in crate::drawing) mod age;
 mod combat;
 mod controls;
+mod customize;
 mod native;
 mod pinned;
+mod refresh;
 pub(super) use native::{try_queue_event, WORLD_EVENT_WINDOW_OPEN};
 pub(super) mod edits;
 pub(super) mod effects;
@@ -36,7 +38,7 @@ pub(super) mod messages;
 pub(super) mod offers;
 mod repayment;
 pub(super) mod settings;
-mod shields;
+pub(super) mod shields;
 pub(super) mod stored;
 
 const MAX_GUI_QUEUE_ITEMS: usize = 256;
@@ -98,6 +100,8 @@ enum Item {
     Message { title: Vec<u8>, description: Vec<u8>, flag: u8, action: Option<stored::StoredActionHandle> },
     Age(age::Window),
     Loan(repayment::Window),
+    CustomizeCountry(customize::Request),
+    RefreshCountry,
 }
 impl Queue<Item> {
     fn pressured(&self) -> bool {
@@ -204,6 +208,8 @@ pub(super) fn drain(m: &Memory, idler: usize) {
             Item::Message { title, description, flag, action } => message(m, idler, &title, &description, flag, action),
             Item::Age(age) => age.show(m, idler),
             Item::Loan(loan) => loan.show(m, idler),
+            Item::CustomizeCountry(request) => request.show(),
+            Item::RefreshCountry => refresh::refresh(m, idler),
         };
         match result {
             Ok(()) => changed = true,
@@ -240,7 +246,8 @@ replace_hook! {
 }
 const TEXT: GameFunction<3> = GameFunction::at(0x152ad90);
 const TEMPLATE: usize = 0x1fd6768;
-const TABLE: usize = 0x1d2aba8;
+pub(in crate::drawing) const TABLE: usize = 0x1d2aba8;
+pub(in crate::drawing) const NOTICE_TABLE: usize = 0x1d65a28;
 const FLAG: usize = 0x1b8;
 const TEXT_BOX: usize = 0x98;
 const CLONE: GameFunction<2> = GameFunction::at(native::MESSAGE_ACTION_CLONE);
@@ -404,7 +411,7 @@ pub(super) fn guarded_ranges() -> impl Iterator<Item = (u32, u32)> {
     use eu4_harmony_core_native::points::{Action, Place};
     native::guarded_ranges().iter().copied().chain(gui_points().into_iter().filter_map(|point| {
         let (Place::Rva(start), Action::Jump { .. }) = (point.place, point.action) else { return None };
-        let end = start + point.bytes.split_ascii_whitespace().count();
+        let end = if start == customize::CREATE_START { customize::CREATE_RESUME } else { start + point.bytes.split_ascii_whitespace().count() };
         Some((start as u32, end as u32))
     }))
 }
@@ -429,8 +436,8 @@ fn gui_points() -> Vec<Point> {
         Point::keep(0x1dc19a4, "33 33 b3 49", "Monthly cache limit"),
         Point::keep(NOTICE, "48 89 5c 24 10 48 89 74 24 18", "Construct a modal notice"),
         Point::keep(0x5cb1ca, "b9 c0 01 00 00", "Notice storage").uses(&[0x1c0]),
-        Point::keep(0x11bdef8, "48 8d 05 29 7b ba 00 48 89 06", "Notice table").uses(&[0x1d65a28]),
-        Point::method(0x1d65a28, 0, 0x838b50, "Release a notice"),
+        Point::keep(0x11bdef8, "48 8d 05 29 7b ba 00 48 89 06", "Notice table").uses(&[NOTICE_TABLE]),
+        Point::method(NOTICE_TABLE, 0, 0x838b50, "Release a notice"),
         Point::mid_hook(0x11bdfb3, "48 8b 05 be 1e 18 01", "Order a notice pause", &NOTICE_PAUSE).uses(&[WORLD]),
         Point::keep(0x11bdfba, "80 b8 84 74 00 00 00 0f 84 b0 00 00 00", "Native notice pause guard"),
         Point::keep(0x11be077, "48 8b c6 4c 8d 9c 24 e0 00 00 00", "Return the completed notice"),
@@ -446,6 +453,8 @@ fn gui_points() -> Vec<Point> {
     ];
     points.extend(events::points());
     points.extend(controls::points());
+    points.extend(customize::points());
+    points.extend(refresh::points());
     points.extend(evaluate::points());
     points.extend(messages::points());
     points.extend(stored::points());

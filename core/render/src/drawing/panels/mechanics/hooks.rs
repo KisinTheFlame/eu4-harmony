@@ -6,7 +6,10 @@ use eu4_harmony_core_native::{
     objects::{campaign::globals::WORLD, gui::functions::CLOSE_PAPACY},
     replace_hook,
 };
-use eu4_harmony_core_world::domain::{development::DLC_DISABLED, mechanics::ages::MANDATE_OF_HEAVEN};
+use eu4_harmony_core_world::domain::{
+    development::DLC_DISABLED,
+    mechanics::{ages::MANDATE_OF_HEAVEN, COURT_HELP, NATIVE_HELP},
+};
 
 mid_hook! {
     STRIP_LAYOUT(ctx) -> Native = 0x80ca13, Done = 0x80d578 => {
@@ -237,8 +240,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x115efe0, "48 89 5c 24 10 48 89 4c 24 08 55 56 57 41 54", "Empire hover from displayed frame", &EMPIRE_TIP),
         Point::replace_hook(0x12bfa40, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "Parliament hover from displayed frame", &DEBATE_TIP),
         Point::replace_hook(0x12d0ae0, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "Papacy hover from displayed frame", &CURIA_TIP),
-        Point::replace_hook(0xf4bba0, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "Federation hover from displayed frame", &NATIVE_TIP),
-        Point::replace_hook(0xe27c90, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "Celestial empire hover from displayed frame", &CHINA_TIP),
+        Point::replace_hook(NATIVE_HELP, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "Federation hover from displayed frame", &NATIVE_TIP),
+        Point::replace_hook(COURT_HELP, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "Celestial empire hover from displayed frame", &CHINA_TIP),
         BIND_CALL.point(),
         Point::keep(0xdeb7b6, "48 8d 96 10 02 00 00 48 8b 4e 30", "Ages scripted button receiver").uses(&[AGE_RECEIVER]),
         Point::keep(0xdeaf9a, "48 89 4b 48", "Ages popup current age").uses(&[AGE_POINTER]),
@@ -252,7 +255,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x814d3a, "49 8b 8d a0 12 00 00 80 39 00", "Great powers view").uses(&[POWERS.slot]),
         Point::keep(0x814d4b, "49 8b 8d c0 12 00 00 80 79 38 00", "Parliament view").uses(&[PARLIAMENT.slot]),
         Point::keep(0x115ef92, "48 8b 4b 28", "Empire root").uses(&[HRE.root]),
-        Point::keep(0x115efa3, "48 8b 83 98 04 00 00 48 8b 88 78 01 00 00", "Empire past incidents window").uses(&[HRE_INCIDENTS, HRE_INCIDENTS_ROOT]),
+        Point::keep(0x115efa3, "48 8b 83 98 04 00 00 48 8b 88 78 01 00 00", "Empire electoral vote box").uses(&[HRE_VOTE_BOX, HRE_VOTE_BOX_ROOT]),
+        Point::keep(0x1161c2a, "ff 50 60", "Raise the electoral vote box").uses(&[GuiWindow::RAISE_NODE]),
+        Point::keep(0x1163372, "ff 90 70 01 00 00", "Right-click an electoral candidate").uses(&[eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK]),
+        Point::keep(0x1164041, "48 8b 98 a8 01 00 00", "Electoral candidate list").uses(&[GuiWindow::FIND_LIST_BOX]),
+        Point::keep(0x1164b21, "ff 50 68", "Native reform support button lookup").uses(&[GuiWindow::FIND_BUTTON]),
         Point::keep(0xf4a482, "48 8b 8b a0 00 00 00", "Native root").uses(&[NATIVES.root]),
         Point::keep(0x11532c2, "48 8b 8b 80 00 00 00", "Great powers root").uses(&[POWERS.root]),
         Point::keep(0x12bfa12, "48 8b 4b 30", "Parliament root").uses(&[PARLIAMENT.root]),
@@ -383,7 +390,23 @@ provider!(FACTION_TIP, FACTIONS.root);
 provider!(EMPIRE_TIP, HRE.root);
 provider!(DEBATE_TIP, PARLIAMENT.root);
 provider!(CURIA_TIP, PAPACY.root);
-provider!(NATIVE_TIP, NATIVES.root);
+replace_hook! {
+    NATIVE_TIP(ctx) => {
+        if eu4_harmony_core_world::domain::dialogs::formatting::formatting(ctx.rcx, ctx.r8) || !panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        ctx.rax = tooltips::owner_hover(ctx.rcx, NATIVES.root, ctx.rdx, ctx.r8, None);
+        Replace::Return
+    }
+}
 // The celestial provider receives a live aggregate after the hit and
 // returns a boolean. The shared hover router handles its published text.
-suppress!(CHINA_TIP);
+replace_hook! {
+    CHINA_TIP(ctx) => {
+        if eu4_harmony_core_world::domain::dialogs::formatting::formatting(ctx.rcx, ctx.rdx) || !panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        ctx.rax = 0;
+        Replace::Return
+    }
+}

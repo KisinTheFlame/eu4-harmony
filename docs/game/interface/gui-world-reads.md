@@ -226,6 +226,17 @@ The group focus handler at `0xf4f9e0` checks the subject type's
 These reads do not describe the lifetime of a button across a
 change of subjects.
 
+[Trade company rows](../countries/subjects.md#trade-companies-on-the-subjects-page)
+in the same list publish the first province in the region for camera and
+investment actions.
+
+The subject choice window at `0x13bf0d0` builds different rows for
+colonial wars (`0x13bfa70`), colonial types (`0x13bfd90`) and upgrades
+(`0x13bffa0`). The writer at `0xaf3bc0` sends the target and casus
+belli index for a war, a definition key for a type change and an
+additional rescind flag for an upgrade. Country customization opens
+an [editor](../day/simulation-interface.md) instead.
+
 ### Country page state and row order
 
 Adding an entry to an overlapping box at `0x163d9e0` positions it.
@@ -353,6 +364,42 @@ at `0xf14f10` walks `country+0x698` and `country+0x2218..+0x2220` and calls
 `0x3d1c30` with both permissive flags set. Hovering over an opinion column can [post a cache correction](../diplomacy/diplomacy.md)
 through `0xef4560` and `0x383860`.
 
+### Outgoing choices and trade navigation
+
+The treasury and scornful choices (`0xeea7f0`, `0xee9690`) use the
+window's checkbox lookup at virtual offset `+0x120`. They test for
+state 1. The toggle handler at `0x152cf00` checks bytes `+0x211` and
+`+0x212`. A mouse press or matching shortcut can reach `0x152d010`,
+which changes state and broadcasts the change. At `0x152cbe0` the
+zero-based state at `+0x100` maps to a one-based sprite frame. Setting
+the frame through `0x152d670` only updates the graphic. Its first load reads
+the sprite node at `+0x110`. That node supplies the displayed hit rectangle
+independently of the selection at `+0x100`.
+
+The insult refresh at `0xee99d0` checks Dharma. The scornful variant
+at `0xee9cd0` shows the recipient's rivals except the sender. Enforce
+Peace (`0xeed1b0`) displays the opponent selected in the war list.
+Intervention (`0xf16b80`) uses an overlapping box for the candidate
+wars. An invalid entry can still show its details. Eligibility at
+`+0x80` controls agreement separately. Detail refresh `0xf176c0` uses
+the war leaders for score and goal progress.
+
+The country trade view can list a node with existing power even when
+the player cannot navigate to it. Both `0x101e2b0` and `0x101e400`
+check discovery and [trade range](../provinces/trade-range-and-naval-supply.md)
+before centering. The left click follows the application at idler
+`+0x330` to its graphical map at `+0x360` and writes the province ID at
+map `+0x28` (`0x101e3d4`). The right click opens the node view.
+
+Trade refresh `0x10230f0` walks active countries in world order.
+The embargo bit belongs to the imposing country's directed relation.
+The two embargo hovers (`0x101a6e0`, `0x101aed0`) calculate losses
+through `0x382b40`. Transfer hover `0x101bcb0` uses `0x5af710` to
+obtain the viewer's receipts from the other country's node rows. It
+orders them by decreasing amount then node name, keeping up to 14.
+All three native hover paths can change map highlights through
+`0xe1acc0`. Only the underlying queries run during publication.
+
 ## Province and unit windows
 
 The [province view](../provinces/province-view.md) update `0x13468d0`
@@ -397,6 +444,57 @@ The fleet control `detach_obsolete_ships` resolves the unit owner
 The [morale tooltip](../military/units.md) separately asks for the maximum
 and current morale at `0x146c7aa` and `0x146c7b9`. The weighted call
 to `0xd4c060` reads both subunit morale (`+0x2c`) and strength.
+
+### State recruitment and great projects
+
+The state controls at `0x1350400`, `0x1350db0` and `0x134e9d0` check
+banners, Cawa and Janissaries against the selected province. Banners
+and Cawa use the state's first suitable province for the order. Banner
+confirmation at `0x133aba0` issues the cavalry share rounded up first,
+then the remaining infantry. Either order can have zero regiments and
+is then omitted.
+
+The project list at `0x139b1d0` includes construction, existing projects
+and unbuilt sites. The refresh at `0x1399a20` tests virtual offset
+`+0x58`. The canal branch uses `0x7d49d0` with the definition, country
+and province. It has no tier, movement or acceleration controls. Build
+at `0x1396f30` and cancel at `0x1398460` are separate actions. The
+boost handler at `0x1397940` distinguishes money (1) from manpower
+(0). The Shift branch at `0x1397a97` requests five boosts.
+
+### Fleet destinations and recruitment
+
+The mission picker at `0x1418b70` builds a separate list for privateers.
+The route checks at `0x1419f3a` and `0x1419f41` depend on fleet access
+to the node's provinces. The search switches at 55 destinations. The
+tooltip writer at `0x141a740` separately estimates income on hover.
+Presence in the country's trade list alone cannot establish fleet eligibility.
+
+The land builder at `0x121fb80` walks categories 0 through 22. It tests
+unlocks at `0x3ffbd0` and unit type at `0x3fc260`. Province selection
+at `0x122bf20` checks ordinary recruitment and the category restriction
+at `0x401960`. The special order at `0x11c1d80` keeps the category,
+unit kind, province and count separate.
+
+The province and naval builder handlers (`0xe21670`, `0x11c7ae0`)
+both reach `0x80de50`. The flagship designer at idler `+0x1430` owns
+the window at `+0x570`. The hull selectors bound at `0x10fa400` are
+ordinary buttons. The three slots display selected modifications.
+The list at `0x10fba80` uses checkboxes and `0x10fc560` adds or removes
+the selected definition. Refresh at `0x10f9280` supplies a generated
+name. Build at `0x10fa120` reads the editor's current text before
+passing the flagship data to `0x741570`.
+
+### Diplomat automation
+
+The builder at `0x1178fb0` reads the rule array at database `+0x28`.
+The availability query at `0x1177740` requires an idle diplomat and
+calls the rule at virtual offset `+0x10` with two single-target buffers.
+Success or a nonempty fallback buffer enables the button. Assignment at
+`0x1178370` requests an available envoy with index -1. Right click at
+`0x1178e90` cancels automation for a specific envoy. Left click at
+`0x1178d20` can also recall that envoy when its state is 2 and the
+mission at virtual offset `+0x70` returns 1.
 
 ## Ledger rows before and after filtering
 

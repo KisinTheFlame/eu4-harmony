@@ -74,9 +74,9 @@ const SIXTH_ARGUMENT: usize = 0x28;
 const UPDATE: usize = 0x10b7e65;
 const BIND: usize = 0x10b7ea0;
 const CLEAR_SHORTCUTS: GameFunction<1> = GameFunction::at(0x12498f0);
-const SELECT_SHORTCUT: GameFunction<2> = GameFunction::at(0x1249820);
-const SHORTCUTS: usize = 0x290;
-const TUTORIAL_SHORTCUTS: usize = 0x2a8;
+pub(in crate::drawing) const SELECT_SHORTCUT: GameFunction<2> = GameFunction::at(0x1249820);
+pub(in crate::drawing) const SHORTCUTS: usize = 0x290;
+pub(in crate::drawing) const TUTORIAL_SHORTCUTS: usize = 0x2a8;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
@@ -92,6 +92,9 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[0x138, GuiWindow::OPEN, 0x150]),
         Point::keep(0x11c4db3, "48 8b 4e 20 48 8b 14 c2 83 ba d8 00 00 00 01 74 10 83 79 2c 3b 74 19", "Construction tool map selection").uses(&[0xd8]),
+        Point::keep(0x11d8f13, "41 8d 50 23 e8 d4 90 64 ff", "State administration temporary map mode").uses(&[0x23]),
+        Point::keep(0x11d9c33, "41 8d 50 24 e8 b4 83 64 ff", "State edicts temporary map mode").uses(&[0x24]),
+        Point::keep(0x11da563, "41 8d 50 48 e8 84 7a 64 ff", "Trade company investments temporary map mode").uses(&[0x48]),
         Point::keep(
             0x10b6b6a,
             "48 8b 8b 58 02 00 00 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10 48 8d 8b 68 02 00 00 e8 d4 ea fd fe 48 8d 8b 20 02 00 00",
@@ -134,33 +137,12 @@ pub(super) fn points() -> Vec<Point> {
 // callbacks. The GUI now owns their navigation, including the feedback tab
 // underneath its rival picker. Never run a simulation map refresh here.
 fn temporary_mode(m: &Memory, idler: usize, base: u32, valid: &dyn Fn() -> bool) -> Result<Option<u32>> {
-    use eu4_harmony_core_world::domain::builders::Tab;
-
     let peace = m.ptr(idler + 0x12a8)?;
     if peace != 0 && m.u8(peace + 0x40)? != 0 {
         return Ok(Some(0x27));
     }
-    if let builders::MapBuilder::Open(_) = builders::map_rows(m, idler, None)? {
-        let builder = m.ptr(idler + 0x1100)?;
-        let index = m.u32(builder + 0x38)? as usize;
-        let Some(tab) = Tab::ALL.get(index) else { return Ok(None) };
-        let tools = m.ptr(builder + 8)?;
-        if *tab == Tab::States || tools == 0 {
-            return Ok(None);
-        }
-        let tool = m.ptr(tools + index * 8)?;
-        if tool == 0 {
-            return Ok(None);
-        }
-        if *tab == Tab::Diplomacy {
-            let dialog = m.ptr(tool + 0x138)?;
-            if dialog == 0 || m.u8(dialog + GuiWindow::OPEN)? == 0 || m.i32(tool + 0x150)? == 0x165 {
-                return Ok(Some(1));
-            }
-        } else if m.i32(tool + 0xd8)? == 1 {
-            return Ok(Some(0x49));
-        }
-        return Ok((base != 0x3b).then_some(0x30));
+    if let Some(mode) = builders::temporary_map_mode(m, idler, base)? {
+        return Ok(mode);
     }
     if let Some(page) = panels::mechanics::open_country_page(m, idler, 4)? {
         if m.i32(page + diplomacy_page::TAB)? == 2 {
@@ -777,7 +759,7 @@ pub(in crate::drawing) mod tests {
         let root = Object::new(0x400).u8(GuiWindow::OPEN, 1);
         let tool = Object::new(0x100);
         let builder = Object::new(0x40).points_to(0x30, root).points_to(8, Object::new(8).u64(0, tool.at() as u64));
-        let idler = Object::new(0x12b0).u64(0x12a8, peace.at() as u64).points_to(0x1100, builder);
+        let idler = Object::new(0x12b0).u64(0x12a8, peace.at() as u64).u64(0x1100, builder.at() as u64);
         let mode = |base| temporary_mode(&m, idler.at(), base, &|| true).unwrap();
         let context = crate::drawing::scene::test_root();
         let effective = |base| effective_mode(&m, idler.at(), context, base, &|| true).unwrap();
@@ -790,6 +772,9 @@ pub(in crate::drawing) mod tests {
         assert_eq!(effective(0x3b), 0x3b);
         tool.set(0xd8, &1i32.to_le_bytes());
         assert_eq!(mode(1), Some(0x49));
+        builder.set(0x38, &(eu4_harmony_core_world::domain::builders::Tab::States as u32).to_le_bytes());
+        assert_eq!(mode(1), Some(0x23));
+        builder.set(0x38, &0u32.to_le_bytes());
         let mut base = PanelMode::default();
         base.mode = 1;
         TEMPORARY.set(Some(TemporaryShortcut { root: context, panel: 0, base, mode: 0x49, overridden: false }));

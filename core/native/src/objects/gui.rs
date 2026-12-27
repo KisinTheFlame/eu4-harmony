@@ -11,6 +11,8 @@ use crate::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
+pub mod drag;
+
 /// Globals, by RVA.
 pub mod globals {
     /// CInput, whose mouse is at [`super::MouseInput::MOUSE_OBJECT`].
@@ -26,6 +28,7 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    pub const CALLBACK_DIALOG: usize = 0x1d573d0;
     pub const GOVERNMENT_VIEW: usize = 0x1d41a48;
     pub const DOMESTIC_VIEW: usize = 0x1d47778;
     pub const REFORM_SELECT: usize = 0x1d52598;
@@ -265,6 +268,8 @@ native_object! {
         state: i32 @ 0x124,
         /// The bound index, such as the country shown by a shield.
         index: i32 @ 0x138,
+        /// Nonzero when the button reports left clicks.
+        left_click: bool @ 0x160,
         /// Nonzero when the button reports right clicks.
         right_click: bool @ 0x161,
         /// Nonzero when the button reports double clicks.
@@ -373,6 +378,7 @@ pub mod events {
 
 /// The country and tab selected in the diplomacy page.
 pub mod diplomacy_page {
+    pub const CLASS: usize = 0x1d3ac40;
     pub const HOVER: usize = 0xf0eef0;
     pub const VIEWER: usize = 0x148;
     pub const ROOT: usize = 0xa0;
@@ -470,7 +476,9 @@ impl GuiWindow {
 
 /// Dialog checkboxes store their check mark in frame one.
 pub mod checkbox {
+    pub const SPRITE: usize = 0x110;
     pub const FRAME: usize = 0x100;
+    pub const KEY: usize = 0x1ac;
     pub const HIDDEN: usize = 0x230;
     pub const ENABLED: usize = 0x212;
     pub const NAME_NEXT: usize = 0x28;
@@ -982,7 +990,8 @@ pub const VTABLE_COLOR: usize = 0x1c48ca0;
 
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
-    vec![
+    let mut all = drag::points();
+    all.extend([
         Point::keep(0x1544789, "48 8d 0d 70 94 84 00", "window element trie class").uses(&[classes::WINDOW_TRIE]),
         Point::method(classes::WINDOW_TRIE, 0x08, TRIE_FIND.rva(), "find a window element in a trie by string"),
         Point::keep(TRIE_FIND, "48 83 7a 18 10 48 8b 01 72 03 48 8b 12 48 ff 60 10", "window trie string lookup"),
@@ -1222,6 +1231,7 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::WINDOW, GuiWindow::FIND_EDIT_BOX, FIND_EDIT_BOX.rva(), "window edit box method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_ICON, FIND_ICON.rva(), "window icon method"),
         Point::method(classes::BUTTON, GuiElement::NAME, ELEMENT_NAME.rva(), "button name method"),
+        Point::method(classes::TOGGLE, GuiElement::NAME, ELEMENT_NAME.rva(), "checkbox name method"),
         Point::method(classes::TEXT_BOX, GuiElement::NAME, ELEMENT_NAME.rva(), "text box name method"),
         Point::method(classes::EDIT_BOX, GuiElement::NAME, ELEMENT_NAME.rva(), "edit box name method"),
         Point::method(classes::WINDOW_GUI, GuiElement::NAME, WINDOW_NAME.rva(), "window name method"),
@@ -1245,6 +1255,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10807a6usize, "48 8b 89 00 1e 00 00 e8 5e c5 66 ff 48 c7 43 20 00 00 00 00 c6 83 40 01 00 00 01", "message icon clicked")
             .uses(&[MessageIcon::DIALOG, MessageIcon::DONE]),
         // A dialog's update: its window, and whether it stays.
+        Point::keep(0x10a040a, "48 8d 0d bf 6f cb 00 48 89 0b 33 ed 48 89 6b 08", "Callback dialog class and owned window")
+            .uses(&[classes::CALLBACK_DIALOG, GuiDialog::WINDOW]),
         Point::keep(0x10a090busize, "48 8b 4b 08", "dialog window").uses(&[GuiDialog::WINDOW]),
         Point::keep(0x10a0941usize, "80 bb 14 01 00 00 00 75 15 48 8b 03 48 8b cb ff 50 60", "dialog done").uses(&[GuiDialog::DONE, GuiDialog::VALID]),
         // What the decline and agree buttons call.
@@ -1316,6 +1328,8 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::BUTTON, GuiButton::SET_CONSTRUCTING, 0xfaab60, "mark a building under construction"),
         Point::keep(0x152cb2d, "48 8d 05 94 34 86 00 48 89 01", "toggle class").uses(&[classes::TOGGLE]),
         Point::method(classes::TOGGLE, GuiElement::ENABLE, 0x10b3b60, "enable a toggle"),
+        Point::keep(0x152d670, "48 8b 89 10 01 00 00 0f bf d2", "Read the toggle sprite before setting its frame").uses(&[checkbox::SPRITE]),
+        Point::method(classes::TOGGLE, GuiElement::FRAME, 0x152d670, "Set the sprite frame of a toggle"),
         Point::keep(0x152cf0a, "80 b9 12 02 00 00 00", "toggle accepts input").uses(&[checkbox::ENABLED]),
         Point::keep(0x154e8f3, "48 8d 8d 18 08 00 00", "window toggle index").uses(&[GuiWindow::TOGGLE_INDEX]),
         Point::keep(0x154e912, "48 8b 5b 28", "next toggle name").uses(&[checkbox::NAME_NEXT]),
@@ -1419,5 +1433,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x15937a6usize, "83 b9 24 01 00 00 03", "button disabled state").uses(&[GuiButton::STATE, GuiButton::STATE_DISABLED as usize]),
         Point::keep(0x15aeff1usize, "80 bb 89 02 00 00 00", "button ignores input flag").uses(&[GuiButton::TRANSPARENT]),
         Point::keep(CLOSE_PAPACY, "40 53 48 83 ec 20 48 8b 05 eb f3 06 01 48 8b d9 48 89 5c 24 30", "close the papacy"),
-    ]
+    ]);
+    all
 }

@@ -1,14 +1,16 @@
 use super::tooltips::HoverSource;
 use crate::drawing::panels::tooltips::TipSet;
 pub(super) mod celestial;
-mod imperial;
+pub(super) mod chronicle;
+pub(super) mod imperial;
 pub(super) mod papal;
+pub(super) mod parliament;
 mod powers;
 pub(super) mod religion;
 use super::panels::widgets::FrameTarget;
 use super::*;
 pub(super) const SET_BUTTON_SHORTCUT: usize = 0x318;
-pub(super) const SET_MECHANIC_SPRITE: usize = 0x2b0;
+pub(super) use panels::widgets::SPRITE as SET_MECHANIC_SPRITE;
 fn sprite(w: &WidgetPass, element: usize, name: &GameText) -> Result<()> {
     if element == 0 || name.is_empty() {
         return Ok(());
@@ -30,6 +32,7 @@ pub(super) fn run(
     data: Option<&Snapshot>,
 ) -> Result<()> {
     let root = host.root.addr();
+    host.electoral_shields.clear();
     let mut pass = Pass { w, idler, wanted: BTreeMap::new(), tips: BTreeMap::new(), actor: lease.root().viewer.seen_as() };
     match query {
         Query::Strip => pass.strip(
@@ -103,8 +106,8 @@ fn strip_kind(kind: StripKind) -> i32 {
         StripKind::Panel(Window::Parliament) => 6,
         StripKind::Panel(Window::Blessings) | StripKind::Blessings => 7,
         StripKind::Panel(Window::Celestial) => 8,
-        StripKind::Revolution(_) => 9,
-        StripKind::Panel(Window::Ages | Window::GreatPowers) => 0,
+        StripKind::Revolution { .. } => 9,
+        StripKind::Panel(Window::Ages | Window::GreatPowers | Window::TriggeredModifiers | Window::CountryHistory) => 0,
     }
 }
 
@@ -154,17 +157,27 @@ impl Pass<'_> {
         if let Some(b) = self.w.button(root, name)? {
             self.tips.tip(b.0, tip);
             self.w.enabled(b, c.command.is_some())?;
-            if let Some(command) = &c.command {
-                self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Order(self.actor, command.clone()));
-            }
+            self.bind_choice(b.0, c, None);
         }
         Ok(())
+    }
+    fn bind_choice(&mut self, button: usize, c: &Choice, hide: Option<usize>) {
+        let Some(command) = &c.command else { return };
+        let intent = match hide.filter(|&child| child != 0) {
+            Some(child) => Intent::Select { child, actor: self.actor, command: command.clone(), prompt: c.prompt.clone() },
+            None => match &c.prompt {
+                Some(prompt) => Intent::Prompt(self.actor, command.clone(), prompt.clone()),
+                None => Intent::Order(self.actor, command.clone()),
+            },
+        };
+        self.wanted.insert(DisplayedObjectId::from_addr(button), intent);
     }
     fn shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl HoverSource) -> Result<()> {
         if let Some(b) = self.w.button(root, name)? {
             if let Some(tag) = country {
-                if self.w.country_shield(self.idler, b, tag, false)? {
+                if self.w.country_shield(self.idler, b, tag, true)? {
                     self.tips.tip(b.0, tooltip);
+                    self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(if tag.normal() { Local::Diplomacy(tag) } else { Local::Noop }));
                     return Ok(());
                 }
             }
@@ -176,8 +189,9 @@ impl Pass<'_> {
     fn row_shield(&mut self, root: usize, name: &CStr, country: Option<Tag>, tooltip: &impl HoverSource) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
             if let Some(tag) = country {
-                if self.w.row_country_shield(self.idler, root, button, tag, false)? {
+                if self.w.row_country_shield(self.idler, root, button, tag, true)? {
                     self.tips.tip(button.0, tooltip);
+                    self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(if tag.normal() { Local::Diplomacy(tag) } else { Local::Noop }));
                     return Ok(());
                 }
             }
@@ -222,11 +236,11 @@ impl Pass<'_> {
                 })?;
             }
             self.w.button_frame(button, s.frame)?;
-            if let StripKind::Revolution(tag) = s.kind {
-                revolution = Some(tag);
-            }
             self.tips.tip(button.0, s);
-            if let Some(v) = view(s.kind) {
+            if let StripKind::Revolution { target, center } = s.kind {
+                revolution = Some((target, center, s));
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Revolution { target, center }));
+            } else if let Some(v) = view(s.kind) {
                 self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Toggle(v)));
             }
             if s.kind == StripKind::Panel(Window::Empire) {
@@ -241,7 +255,15 @@ impl Pass<'_> {
             self.w.visible(icon.0, lit)?
         }
         self.icon(root, c"revolution_flag", revolution.is_some(), &GameText::empty())?;
-        self.shield(root, c"revolution_flag", revolution, &GameText::empty())?;
+        if let Some((target, center, slot)) = revolution {
+            self.shield(root, c"revolution_flag", Some(target), slot)?;
+            if let Some(flag_btn) = self.w.button(root, c"revolution_flag")? {
+                self.w.enabled(flag_btn, true)?;
+                self.wanted.insert(DisplayedObjectId::from_addr(flag_btn.0), Intent::Local(Local::Revolution { target, center }));
+            }
+        } else {
+            self.shield(root, c"revolution_flag", None, &GameText::empty())?;
+        }
         eu4_harmony_core_native::objects::campaign::functions::STRIP_LAYOUT.call(self.w.m, [self.idler])?;
         Ok(())
     }
@@ -256,11 +278,16 @@ impl Pass<'_> {
             self.choice(
                 root,
                 match action {
+                    Action::ResetDebate => c"reset_button",
                     Action::GoldenEra => c"golden_age",
                     Action::OfficialLeague => c"join_league_button",
                     Action::HereticLeague => c"join_heretic_league_button",
-                    Action::Revoke => c"revoke_reform",
+                    Action::JoinEmpire => c"join_button",
+                    Action::LeaveEmpire => c"leave_button",
+                    Action::AddAll => c"add_all_button",
+                    Action::Dismantle => c"dismantel_button",
                     Action::Invest => c"invest_button",
+                    Action::AppointCardinal => c"appoint_cardinal_button",
                     Action::Council => c"ecumenical_council_button",
                     Action::ReformReligion => c"reform_religion",
                     Action::Indulgence => c"buy_indulgence_button",
@@ -314,7 +341,7 @@ impl Pass<'_> {
             }
             Window::Empire | Window::Celestial => {
                 self.shield(root, c"emperor_shield", ruler, tip(Field::Ruler))?;
-                self.label(root, c"influence_value", &p.value, &p.breakdown)?;
+                self.label(root, c"influence_value", &p.value, tip(Field::Influence))?;
                 self.label(root, c"influence_growth", &p.growth, &p.breakdown)?;
                 if p.window == Window::Celestial {
                     self.celestial(root, p, h)?;
@@ -326,6 +353,8 @@ impl Pass<'_> {
             Window::GreatPowers | Window::Natives => self.powers(root, p, h)?,
             Window::Papacy => self.papal(root, p, h)?,
             Window::Blessings | Window::ReligiousReforms => self.religion(root, p, h)?,
+            Window::TriggeredModifiers => self.triggered_modifiers(root, p, h)?,
+            Window::CountryHistory => self.country_history(root, p, h)?,
             Window::Parliament => {
                 self.label(root, c"title", &p.breakdown, &empty)?;
                 for name in [c"chance_to_end", c"chance_to_end_label", c"chance_to_win", c"chance_to_win_label", c"current_issue", c"current_issue_effect"] {
@@ -347,14 +376,17 @@ impl Pass<'_> {
                     self.w.scripted(b.0, !p.debating)?;
                     self.tips.tip(b.0, tip(Field::StartDebate));
                 }
-                if let Some(b) = self.w.button(root, c"reset_button")? {
-                    self.w.enabled(b, p.can_reset)?;
-                    self.tips.tip(b.0, tip(Field::ResetDebate));
-                }
-                self.label(root, c"current_issue", &p.title, &p.description)?;
+                self.label(root, c"current_issue", &p.title, &empty)?;
                 self.label(root, c"current_issue_effect", &p.description, &empty)?;
-                self.label(root, c"chance_to_win", &p.value, &empty)?;
-                self.label(root, c"chance_to_end", &p.secondary, &empty)?;
+                self.label(root, c"enacted_modifiers_label", &p.parliament.enacted_title, &empty)?;
+                self.label(root, c"enacted_modifiers_effect", &p.parliament.enacted_effect, &empty)?;
+                self.label(root, c"chance_to_win", &p.value, tip(Field::DebateWin))?;
+                self.label(root, c"chance_to_end", &p.secondary, tip(Field::DebateEnd))?;
+                for (name, help) in [(c"chance_to_win_label", Field::DebateWin), (c"chance_to_end_label", Field::DebateEnd)] {
+                    if let Some(label) = self.w.label(root, name)? {
+                        self.tips.tip(label.0, tip(help));
+                    }
+                }
                 self.label(root, c"num_seats", &p.growth, &empty)?;
                 self.list(h, root, p, Group::Seats, b"seats_listbox", b"seat_entry")?;
                 self.child(h, root, p, Group::Issues)?;
@@ -388,9 +420,10 @@ impl Pass<'_> {
             return Ok(());
         }
         if issues {
+            self.label(child, c"title", &p.parliament.picker_title, &GameText::empty())?;
             self.local(child, c"back", Local::Child { parent, name, show: false })?;
         } else if let Some(row) = p.rows.iter().find(|r| r.group == group) {
-            self.label(child, c"bull_cost", &row.value, &row.choice)?;
+            self.label(child, c"bull_cost", &row.value, &GameText::empty())?;
         }
         if issues {
             self.list(h, child, p, group, b"list", b"new_issue_entry")
@@ -411,9 +444,9 @@ impl Pass<'_> {
                 continue;
             }
             if row.group == Group::Reforms {
-                self.empire_row(at, row)?;
+                self.reform_entry(at, row)?;
             } else {
-                self.row(at, row)?
+                self.row(root, at, row)?
             }
         }
         Ok(())
@@ -427,7 +460,7 @@ impl Pass<'_> {
         let keys = rows().map(|r| r.key).collect();
         let live = h.overlaps.entry(at).or_default().update(self.w, at, template, keys)?;
         for (at, row) in live.into_iter().zip(rows()) {
-            self.row(at, row)?
+            self.row(root, at, row)?
         }
         Ok(())
     }
@@ -442,11 +475,11 @@ impl Pass<'_> {
         let rows = || p.rows.iter().filter(|r| r.group == group);
         let keys = rows().map(|r| r.key).collect::<Vec<_>>();
         for (live, row) in list.update(w, manager, template, &keys)?.iter().zip(rows()) {
-            self.row(live.root.addr(), row)?;
+            self.row(root, live.root.addr(), row)?;
         }
         Ok(())
     }
-    fn row(&mut self, root: usize, row: &Row) -> Result<()> {
+    fn row(&mut self, parent: usize, root: usize, row: &Row) -> Result<()> {
         let empty = GameText::empty();
         let help = &row.choice;
         if matches!(row.group, Group::Objectives | Group::Abilities) {
@@ -497,36 +530,42 @@ impl Pass<'_> {
                     self.tips.tip(icon.0, help);
                 }
             }
-            Group::Issues => {
-                self.label(root, c"name", &row.name, help)?;
-                self.choice(root, c"select_button", &row.choice)?
-            }
-            Group::Seats => {
-                self.label(root, c"province", &row.name, help)?;
-                if let Some(icon) = self.w.icon(root, c"seat_banner")? {
-                    self.w.row_scripted(root, icon.0, row.selected)?;
-                }
-                if let Some(b) = self.w.button(root, c"bribe_button")? {
-                    self.w.row_scripted(root, b.0, !row.selected)?;
-                    if row.selected {
-                        self.w.enabled(b, true)?;
-                    } else {
-                        self.choice(root, c"bribe_button", help)?;
+            Group::Issues => self.issue_row(parent, root, row)?,
+            Group::Seats => self.seat_row(root, row)?,
+            Group::Factions => {
+                let tip = |key| field(&row.tips, key);
+                self.label(root, c"faction_label", &row.name, &empty)?;
+                self.label(root, c"faction_info", &row.detail, &empty)?;
+                self.label(root, c"faction_value", &row.value, tip(Field::Influence))?;
+                for (name, prefix) in [(c"faction_icon", b"GFX_faction_".as_slice()), (c"faction_bg", b"GFX_faction_bg_")] {
+                    if let Some(icon) = self.w.icon(root, name)? {
+                        let key = GameText::from_bytes([prefix, row.sprite.as_bytes()].concat()).map_err(|_| "faction sprite name too long")?;
+                        sprite(self.w, icon.0, &key)?;
+                        if name == c"faction_icon" {
+                            self.tips.tip(icon.0, tip(Field::FactionIcon));
+                        }
                     }
                 }
-            }
-            Group::Factions => {
-                self.label(root, c"faction_value", &row.value, help)?;
-                self.label(root, c"faction_info", &row.name, help)?;
+                if let Some(circle) = self.w.icon(root, c"faction_circle")? {
+                    self.w.frame(FrameTarget::Icon(circle), if row.selected { 2 } else { 1 })?;
+                }
+                if let Some(arrow) = self.w.icon(root, c"faction_arrow")? {
+                    self.w.frame(FrameTarget::Icon(arrow), i32::from(row.progress))?;
+                    self.tips.tip(arrow.0, tip(Field::FactionChange));
+                }
                 self.choice(root, c"faction_boost", &row.choice)?;
             }
             Group::Ranking | Group::Hegemons | Group::Federation | Group::Advancements | Group::TribalDevelopment => self.powers_row(root, row)?,
-            Group::Bulls | Group::Cardinals | Group::Actions | Group::Concessions => self.papal_row(root, row)?,
+            Group::Bulls => self.bull_row(parent, root, row)?,
+            Group::Cardinals | Group::Actions | Group::Concessions | Group::CouncilPosition(_) | Group::CouncilSupport(_) | Group::CouncilConcessions(_) => {
+                self.papal_row(root, row)?
+            }
             Group::Reforms | Group::Tributaries | Group::Decrees => self.celestial_row(root, row)?,
             Group::Incidents | Group::PastIncidents | Group::Members | Group::Electors | Group::FreeCities | Group::League | Group::Heretics => {
                 self.empire_row(root, row)?
             }
-            Group::Blessings | Group::AvailableBlessings | Group::HolySites | Group::ReligiousReforms => self.religion_row(root, row)?,
+            Group::Blessings | Group::AvailableBlessings | Group::HolySites | Group::ReligiousReforms => self.religion_row(parent, root, row)?,
+            Group::TriggeredModifiers | Group::CountryHistory => {}
         }
         Ok(())
     }
@@ -550,7 +589,7 @@ mod tests {
         assert_eq!(strip_kind(StripKind::Panel(Window::Natives)), 4);
         assert_eq!(strip_kind(StripKind::ReligiousReforms), 5);
         assert_eq!(strip_kind(StripKind::Panel(Window::Parliament)), 6);
-        assert_eq!(strip_kind(StripKind::Revolution(Tag(0))), 9);
+        assert_eq!(strip_kind(StripKind::Revolution { target: Tag(0), center: None }), 9);
     }
 
     #[test]

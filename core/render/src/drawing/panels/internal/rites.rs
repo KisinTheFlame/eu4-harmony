@@ -2,7 +2,7 @@ use super::*;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
     game_string,
-    objects::{GuiButton, GuiCallback, GuiElement, GuiSignal},
+    objects::{GuiButton, GuiElement, GuiSignal},
 };
 use eu4_harmony_core_world::domain::internal::aspects::{Aspect as AspectRow, Church, Confirmation};
 use eu4_harmony_core_world::domain::internal::{GaugeKind, Religion};
@@ -71,21 +71,34 @@ fn picker(kind: Rite) -> Option<Picker> {
     })
 }
 
+pub(super) struct FaithPickers {
+    pub(super) any_open: bool,
+    pub(super) exclusive_open: bool,
+    pub(super) harmonize_open: bool,
+}
+
 impl Pass<'_> {
-    pub(super) fn faith_controls(&mut self, root: usize, r: &Religion) -> Result<bool> {
+    pub(super) fn faith_controls(&mut self, root: usize, r: &Religion) -> Result<FaithPickers> {
         use Rite::*;
-        for inactive in [b"shinto_specific_window".as_slice(), b"jewish_specific_window", b"totemism_ancestor_window"] {
-            self.window(root, inactive, false)?;
-        }
         let options = |kind| r.options.iter().find(|o| o.kind == kind);
         let items = |kind| options(kind).map_or(&[][..], |o| o.items.as_ref());
         let active = |kind| !items(kind).is_empty();
-        self.gurus(root, items(Guru), items(Teaching))?;
+        self.gurus(root, options(Guru), options(Teaching))?;
         let selected = match self.state.selection.popup {
-            Some(Local::Rite(kind)) if active(kind) => Some(kind),
+            Some(Local::Rite(kind)) => options(kind).and_then(|group| {
+                let openable = match kind {
+                    Convert | Secondary => group.enabled && !group.items.is_empty(),
+                    Deity | Cult => group.enabled && group.current_frame.is_none(),
+                    _ => group.enabled,
+                };
+                openable.then_some(kind)
+            }),
             _ => None,
         };
-        let mut picker_open = self.church_controls(root, r.church.as_deref())?;
+        let exclusive_selected = matches!(selected, Some(Deity | Cult | Icon | Scholar));
+        let church_picker_open = self.church_controls(root, r.church.as_deref(), exclusive_selected)?;
+        let exclusive_open = church_picker_open || exclusive_selected;
+        let mut any_open = exclusive_open;
         let mut harmony = 0;
         for (kind, name, control) in [
             (Deity, b"personal_deity".as_slice(), c"pick_deity"),
@@ -95,9 +108,11 @@ impl Pass<'_> {
             (Harmonize, b"confucianism_specific_window", c"harmonizing_with_button"),
         ] {
             let enabled = match kind {
-                Icon => r.gauge.as_ref().is_some_and(|g| g.kind == GaugeKind::Authority),
+                Icon => r.gauge.as_ref().is_some_and(|g| g.kind == GaugeKind::Authority) && !exclusive_open,
                 Harmonize => r.gauge.as_ref().is_some_and(|g| g.kind == GaugeKind::Harmony),
-                _ => active(kind),
+                Scholar => options(Scholar).is_some(),
+                Deity | Cult => options(kind).is_some() && !exclusive_open,
+                _ => false,
             };
             let window = self.window(root, name, enabled)?;
             if window == 0 {
@@ -108,7 +123,7 @@ impl Pass<'_> {
             }
             let Some(group) = options(kind) else { continue };
             if let Some(button) = self.widgets.button(window, control)? {
-                let visible = !matches!(kind, Deity | Cult) || group.current_id.is_none();
+                let visible = !matches!(kind, Deity | Cult) || group.current_frame.is_none();
                 if matches!(kind, Deity | Cult) {
                     self.widgets.scripted(button.0, visible)?;
                 }
@@ -118,9 +133,14 @@ impl Pass<'_> {
                 }
                 self.tips.tip(button.0, &group.button);
             }
+            if kind == Harmonize {
+                for name in [c"harmonizing_with_icon", c"harmonization_progress", c"harmonization_progress_frame"] {
+                    self.icon_tip(window, name, &group.button)?;
+                }
+                continue;
+            }
             if kind == Scholar {
-                let current = group.items.iter().find(|e| e.frame == 2);
-                self.label(window, c"religious_school_name", current.map_or(&GameText::empty(), |e| &e.choice.title))?;
+                self.label(window, c"religious_school_name", &group.current_name)?;
                 self.label_tip(window, c"religious_school_name", &group.current)?;
                 self.icon_tip(window, c"religious_school_banner", &group.current)?;
                 continue;
@@ -131,8 +151,8 @@ impl Pass<'_> {
                 Icon => (c"current_icon", c"no_current_icon", None),
                 _ => continue,
             };
-            let current = group.current_id.and_then(|id| group.items.get(id as usize));
-            for (name, show, frame) in [(image, current.is_some(), current.map_or(1, |e| e.frame)), (empty, current.is_none(), r.icon)] {
+            let has_current = group.current_frame.is_some();
+            for (name, show, frame) in [(image, has_current, group.current_frame.unwrap_or(1)), (empty, !has_current, r.icon)] {
                 if let Some(icon) = self.widgets.icon(window, name)? {
                     self.widgets.scripted(icon.0, show)?;
                     if show {
@@ -144,8 +164,8 @@ impl Pass<'_> {
                 }
             }
             if let Some(labels) = labels {
-                for (i, label) in labels.into_iter().enumerate() {
-                    self.label(window, label, current.map_or(&GameText::empty(), |item| &item.values[i]))?;
+                for (label, value) in labels.into_iter().zip([&group.current_name, &group.current_effect]) {
+                    self.label(window, label, value)?;
                     self.label_tip(window, label, &group.current)?;
                 }
             }
@@ -164,6 +184,7 @@ impl Pass<'_> {
                 }
             }
         }
+        let mut harmonize_open = false;
         for kind in [Convert, Deity, Cult, Icon, Scholar, Harmonize] {
             let parent = if kind == Harmonize { harmony } else { root };
             if parent == 0 {
@@ -175,13 +196,20 @@ impl Pass<'_> {
             if popup == 0 {
                 continue;
             }
-            picker_open = true;
+            any_open = true;
             let Some(kind) = selected else { continue };
+            if kind == Harmonize {
+                harmonize_open = true;
+            }
             let Some(p) = picker(kind) else { continue };
             let back = if matches!(kind, Convert | Secondary | Harmonize) { c"back_button" } else { c"cancel" };
             self.local(popup, back, Local::Back)?;
             let Some(group) = options(kind) else { continue };
             if matches!(kind, Convert | Secondary) {
+                self.label(popup, c"title", &group.title)?;
+                if let Some(message) = self.widgets.label(popup, c"religion_messagetext")? {
+                    self.widgets.scripted(message.0, group.items.is_empty())?;
+                }
                 // Each child list belongs to the corresponding conversion row.
                 // Retire children before the outer list discards their owners.
                 for mut row in self.state.faith_rows.split_off(&group.items.len()).into_values() {
@@ -189,11 +217,57 @@ impl Pass<'_> {
                 }
             }
             self.list(popup, p.list, p.template, items(kind), |pass, row, item| {
-                if let Some(tip) = group.row_tips.get(item.id as usize) {
+                let row_index = item.id as u32 as usize;
+                if kind == Scholar {
+                    pass.label(row, p.title, &item.values[0])?;
+                    pass.label(row, c"school_effect", &item.values[1])?;
+                    pass.label(row, c"school_relation", &item.values[2])?;
+                    if let Some(tip) = group.row_tips.get(row_index) {
+                        pass.label_tip(row, p.title, tip)?;
+                        pass.label_tip(row, c"school_effect", tip)?;
+                    }
+                    if let Some(icon) = pass.widgets.icon(row, c"school_icon")? {
+                        if !item.values[3].is_empty() {
+                            pass.sprite(icon.0, item.values[3].as_bytes())?;
+                        }
+                        if let Some(tip) = group.icon_tips.get(row_index) {
+                            pass.tips.tip(icon.0, tip);
+                        }
+                    }
+                    return pass.command(row, p.choose, &item.choice);
+                }
+                if kind == Cult {
+                    let is_helper = group.row_tips.get(row_index).is_none();
+                    if let Some(helper) = pass.widgets.label(row, c"cult_description_helper")? {
+                        pass.widgets.row_scripted(row, helper.0, is_helper)?;
+                        if is_helper {
+                            pass.widgets.text(helper, item.values[0].as_bytes())?;
+                        }
+                    }
+                    for name in [c"cult_item_name", c"cult_item_effect"] {
+                        if let Some(label) = pass.widgets.label(row, name)? {
+                            pass.widgets.row_scripted(row, label.0, !is_helper)?;
+                        }
+                    }
+                    if let Some(icon) = pass.widgets.icon(row, c"cult_item_icon")? {
+                        pass.widgets.row_scripted(row, icon.0, !is_helper)?;
+                    }
+                    if let Some(button) = pass.widgets.button(row, p.choose)? {
+                        pass.widgets.row_scripted(row, button.0, !is_helper)?;
+                        if is_helper {
+                            pass.widgets.enabled(button, true)?;
+                        }
+                    }
+                    if is_helper {
+                        return Ok(());
+                    }
+                }
+                if let Some(tip) = group.row_tips.get(row_index) {
                     let (image, effect) = match kind {
                         Deity => (c"deity_item_icon", Some(c"deity_item_effect")),
                         Cult => (c"cult_item_icon", Some(c"cult_item_effect")),
                         Icon => (c"item_icon", Some(c"icon_effect")),
+                        Harmonize => (c"icon", None),
                         _ => (c"religion_icon", None),
                     };
                     pass.label(row, p.title, &item.values[0])?;
@@ -206,15 +280,22 @@ impl Pass<'_> {
                         pass.label(row, effect, &item.values[1])?;
                         pass.label_tip(row, effect, tip)?;
                     }
-                    if let Some(modifiers) = group.conversion_modifiers.get(item.id as usize) {
+                    if kind == Harmonize && !item.values[1].is_empty() {
+                        if let Some(button) = pass.widgets.button(row, p.choose)? {
+                            pass.caption(button, &item.values[1])?;
+                        }
+                    }
+                    if let Some(modifiers) = group.conversion_modifiers.get(row_index) {
                         if let Some(icon) = pass.widgets.icon(row, c"reformation_center_icon")? {
                             pass.widgets.scripted(icon.0, kind == Convert)?;
                         }
                         if let Some(label) = pass.widgets.label(row, c"reformation_center_desc")? {
                             pass.widgets.scripted(label.0, kind == Convert)?;
-                            pass.widgets.text(label, item.values[1].as_bytes())?;
+                            if kind == Convert {
+                                pass.widgets.text(label, item.values[1].as_bytes())?;
+                            }
                         }
-                        pass.conversion_modifiers(row, item.id as usize, modifiers, kind == Secondary)?;
+                        pass.conversion_modifiers(row, row_index, modifiers, kind == Secondary)?;
                     }
                 } else {
                     pass.label(row, p.title, &item.choice.title)?;
@@ -222,7 +303,7 @@ impl Pass<'_> {
                 pass.command(row, p.choose, &item.choice)
             })?;
         }
-        let fervor = self.window(root, b"fervor_specific_window", options(Fervor).is_some())?;
+        let fervor = self.window(root, b"fervor_specific_window", options(Fervor).is_some() && !exclusive_open)?;
         if fervor != 0 {
             if let Some(values) = options(Fervor).and_then(|o| o.fervor.as_deref()) {
                 self.label(fervor, c"fervor_current_change", &values.change)?;
@@ -242,7 +323,7 @@ impl Pass<'_> {
                 }
             }
         }
-        let coptic = self.window(root, b"coptic_specific_window", active(Blessing))?;
+        let coptic = self.window(root, b"coptic_specific_window", active(Blessing) && !exclusive_open)?;
         if coptic != 0 {
             if let Some(group) = options(Blessing) {
                 let mut previous = 0;
@@ -264,6 +345,11 @@ impl Pass<'_> {
                         self.widgets.text(label, site.name.as_bytes())?;
                         self.tips.tip(label.0, &site.tip);
                         self.tips.tip(icon.0, &site.tip);
+                        self.widgets.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, usize::from(site.destination.is_some())])?;
+                        if let Some(id) = site.destination {
+                            listen_to_slot(&self.widgets, icon.0)?;
+                            self.bind(Button(icon.0), Action::HolySite(id));
+                        }
                     }
                 }
             }
@@ -280,7 +366,9 @@ impl Pass<'_> {
                 }
             }
         }
-        Ok(picker_open)
+        self.shinto(root, r.shinto.as_deref(), any_open)?;
+        self.ancestors(root, options(Ancestor).and_then(|o| o.ancestors.as_deref()).filter(|_| !any_open))?;
+        Ok(FaithPickers { any_open, exclusive_open, harmonize_open })
     }
 
     fn conversion_modifiers(&mut self, row: usize, index: usize, items: &[Entry], secondary: bool) -> Result<()> {
@@ -327,16 +415,13 @@ impl Pass<'_> {
                 self.widgets.text(label, item.values[0].as_bytes())?;
                 self.tips.tip(label.0, &item.choice);
             }
-            if let Some(icon) = self.widgets.icon(root, c"modifier_icon")? {
-                self.tips.tip(icon.0, &item.choice);
-            }
         }
         Ok(())
     }
 }
 
-// The shipped unlocked row uses iconType. The GUI's shortcut dispatcher
-// only sees buttons, so listen to the icon's own signal as at 0xfdc6db.
+// The GUI's shortcut dispatcher only sees buttons. The shipped unlocked
+// aspect and decision info rows use iconType and the icon's own signal.
 // One immutable receiver can outlive every row. The sender, never a saved
 // native pointer, identifies the current publication at the time of the click.
 #[called_by_game]
@@ -346,10 +431,14 @@ extern "system" fn slot_clicked(_: usize, sender: usize) {
     }
     let id = DisplayedObjectId::from_addr(sender);
     let live = VISITED.with_borrow(|pages| {
-        pages.get(&6).is_some_and(|state| {
+        pages.iter().any(|(&page, state)| {
             state.visible
                 && panels::ordered_root().is_some_and(|root| state.context.same_context(&root))
-                && matches!(state.bindings.intent(id), Some(Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican))))
+                && matches!(
+                    (page, state.bindings.intent(id)),
+                    (6, Some(Action::HolySite(_) | Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican) | Local::JewishAspect(_))))
+                        | (8, Some(Action::Cycle(_)))
+                )
         })
     });
     if !live {
@@ -363,29 +452,14 @@ extern "system" fn slot_clicked(_: usize, sender: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
     let stamp = panels::world_executor().capture_press(action.lifetime());
     if let Err(error) = action.apply(&m, panels::gui_idler_addr(), stamp) {
-        log_once!("drawing: church aspect click failed: {error}");
+        log_once!("drawing: country page icon click failed: {error}");
     }
 }
 
-fn listen_to_slot(w: &WidgetPass, icon: usize) -> Result<()> {
-    static RECEIVER: std::sync::OnceLock<[usize; GuiCallback::SIZE / 8]> = std::sync::OnceLock::new();
-    let signal = icon + GuiButton::SIGNAL;
-    let vtable = w.m.ptr(signal)?;
-    if vtable != w.m.at(classes::ICON_SIGNAL) && vtable != w.m.at(classes::SIGNAL) {
-        return Err("missing church aspect click signal".into());
-    }
-    let receiver = RECEIVER
-        .get_or_init(|| {
-            let mut words = [0; GuiCallback::SIZE / 8];
-            words[0] = w.m.at(classes::CALLBACK);
-            words[GuiCallback::CLICKED / 8] = slot_clicked as *const () as usize;
-            words
-        })
-        .as_ptr() as usize;
-    if !eu4_harmony_core_native::containers::items(w.m, signal + GuiSignal::LISTENERS, 64)?.contains(&receiver) {
-        w.set(signal, GuiSignal::SUBSCRIBE, &[signal, receiver])?;
-    }
-    Ok(())
+pub(super) fn listen_to_slot(w: &WidgetPass, icon: usize) -> Result<()> {
+    use panels::widgets::{Icon, IconClicks};
+    static CLICKS: IconClicks = IconClicks::new(slot_clicked);
+    CLICKS.subscribe(w, Icon(icon))
 }
 
 pub(super) fn slot_signal() -> Point {
@@ -417,10 +491,39 @@ fn template(religion: &GameText, mut lookup: impl FnMut(&[u8]) -> Result<usize>)
     Ok(Template { religion: religion.clone(), name, definition })
 }
 
+mod jewish;
+pub(super) use jewish::points as jewish_points;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AspectFilter {
+    All,
+    Category(usize),
+}
+
+impl AspectFilter {
+    fn selected(kind: Rite, popup: Option<Local>) -> Option<Self> {
+        match (kind, popup) {
+            (Rite::Jewish, Some(Local::JewishAspect(category))) if category < jewish::BUTTONS.len() => Some(Self::Category(category)),
+            (Rite::Aspect | Rite::Anglican, Some(Local::Rite(selected))) if kind == selected => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    fn rows(self, candidates: &[AspectRow]) -> Vec<&AspectRow> {
+        candidates
+            .iter()
+            .filter(|row| match self {
+                Self::All => true,
+                Self::Category(category) => row.category == Some(category),
+            })
+            .collect()
+    }
+}
+
 pub(super) fn close_picker(_: &Memory, _: usize) {
     VISITED.with_borrow_mut(|pages| {
         if let Some(state) = pages.get_mut(&6) {
-            if matches!(state.selection.popup, Some(Local::Rite(Rite::Aspect | Rite::Anglican))) {
+            if matches!(state.selection.popup, Some(Local::Rite(Rite::Aspect | Rite::Anglican) | Local::JewishAspect(_))) {
                 state.selection.apply(Local::Back);
                 state.bindings.clear();
                 panels::pass::invalidate_projection();
@@ -430,7 +533,7 @@ pub(super) fn close_picker(_: &Memory, _: usize) {
     });
 }
 
-impl RowKey for AspectRow {
+impl RowKey for &AspectRow {
     fn key(&self) -> u64 {
         self.id
     }
@@ -448,27 +551,35 @@ impl Pass<'_> {
         Ok(())
     }
 
-    fn church_controls(&mut self, root: usize, church: Option<&Church>) -> Result<bool> {
-        let selection = self.state.selection.popup;
-        let open = church.is_some_and(|c| selection == Some(Local::Rite(c.kind)));
-        let screen = self.window(root, b"aspect_selection_screen", open)?;
-        let show = screen == 0;
-        let protestant = self.window(root, b"protestant_specific_window", show && church.is_some_and(|c| c.kind != Rite::Anglican))?;
-        let anglican = self.window(root, b"anglican_specific_window", show && church.is_some_and(|c| c.kind == Rite::Anglican))?;
+    fn church_controls(&mut self, root: usize, church: Option<&Church>, other_picker: bool) -> Result<bool> {
+        let filter = church.and_then(|c| AspectFilter::selected(c.kind, self.state.selection.popup));
+        let screen = self.window(root, b"aspect_selection_screen", filter.is_some())?;
+        let shown = church.filter(|_| screen == 0 && !other_picker).map(|c| c.kind);
+        let mut window = 0;
+        for (kind, name) in
+            [(Rite::Aspect, b"protestant_specific_window".as_slice()), (Rite::Anglican, b"anglican_specific_window"), (Rite::Jewish, b"jewish_specific_window")]
+        {
+            let at = self.window(root, name, shown == Some(kind))?;
+            if at != 0 {
+                window = at;
+            }
+        }
         let Some(church) = church else { return Ok(false) };
-        if screen != 0 {
-            self.aspect_picker(screen, church)?;
+        if let Some(filter) = filter.filter(|_| screen != 0) {
+            self.aspect_picker(screen, church, filter)?;
             return Ok(true);
         }
-        let window = if church.kind == Rite::Anglican { anglican } else { protestant };
         if window == 0 {
             return Ok(false);
         }
         self.label(window, c"church_name", &church.name)?;
         self.label(window, c"church_power_label", &church.power)?;
-        for name in [c"church_power_label", c"church_power_value"] {
-            self.label_tip(window, name, &church.power_tip)?;
+        self.label_tip(window, c"church_power_label", &church.power_tip)?;
+        if church.kind == Rite::Jewish {
+            self.jewish_aspects(window, church)?;
+            return Ok(false);
         }
+        self.label_tip(window, c"church_power_value", &church.power_tip)?;
         if let Some(button) = self.widgets.button(window, c"view_aspects")? {
             if church.kind != Rite::Anglican {
                 self.sprite(button.0, church.view_sprite.as_bytes())?;
@@ -512,7 +623,7 @@ impl Pass<'_> {
         Ok(false)
     }
 
-    fn aspect_picker(&mut self, screen: usize, church: &Church) -> Result<()> {
+    fn aspect_picker(&mut self, screen: usize, church: &Church, filter: AspectFilter) -> Result<()> {
         let manager = GuiManager::current(self.widgets.m)?.ok_or("missing GUI manager")?;
         let db = manager.definitions_addr();
         let template =
@@ -535,7 +646,7 @@ impl Pass<'_> {
         }
         self.local(screen, c"cancel", Local::Back)?;
         let Some(template) = row else { return Ok(()) };
-        self.list(screen, list, &template, &church.candidates, |pass, row, aspect| {
+        self.list(screen, list, &template, &filter.rows(&church.candidates), |pass, row, aspect| {
             for name in [c"aspect_name", c"title"] {
                 if let Some(label) = pass.widgets.row_label(row, name)? {
                     pass.widgets.text(label, aspect.description.main.as_bytes())?;

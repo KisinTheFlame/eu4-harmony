@@ -9,9 +9,8 @@ static POLICY: CheckedCall<2> = CheckedCall::direct(0x12b09a0, "e8 db ba 8a ff",
 static ACTION: CheckedCall<2> = CheckedCall::direct(0x12bcbae, "e8 5d 06 0a ff", "Create the diplomat's action for its title");
 static ACTIVITY: CheckedCall<3> = CheckedCall::direct(0x12b0fc0, "e8 ab e6 44 ff", "Envoy activity tooltip");
 const DIPLOMAT_TIP: GameFunction<3> = GameFunction::at(0x12bbeb0);
-const AUTOMATION: usize = 0x1498;
 use super::merchants::ENVOY_ID as ID;
-const JOB: usize = 0x10;
+use crate::envoys::{AUTOMATION, JOB};
 const NAME: usize = 0x20;
 const MISSION: usize = 0xa8;
 

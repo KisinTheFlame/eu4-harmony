@@ -43,26 +43,6 @@ pub(super) fn edit(p: &mut Pass, h: &Host, at: usize, fleet: bool) -> Result<()>
     }
     Ok(())
 }
-pub(super) fn project(p: &mut Pass, h: &mut Host, list: usize, fleet: bool, items: &[Template]) -> Result<()> {
-    let template: &[u8] = if fleet { b"window_for_navy_template" } else { b"window_for_army_template" };
-    let fields: &[&CStr] = if fleet { &[c"heavy", c"light", c"galley", c"transport"] } else { &[c"inf", c"cav", c"art"] };
-    let draft = h.plans[usize::from(fleet)];
-    let rows = h.rows(p.w, list, template, 0..=items.len())?;
-    for (i, at) in rows.into_iter().enumerate() {
-        let (name, plan) = match items.get(i) {
-            Some(item) => (item.name.as_bytes(), item.plan),
-            None => (b"+".as_slice(), draft),
-        };
-        p.label(at, c"unit_name", name)?;
-        for (field, n) in fields.iter().zip(plan.counts) {
-            p.label(at, field, n.to_string())?
-        }
-        if let Some(button) = p.local(at, c"build_button", Local::Select(Query::Train(plan)))? {
-            p.w.enabled(button, plan.valid())?
-        }
-    }
-    Ok(())
-}
 #[test]
 fn template_drafts_are_independent_and_require_a_unit() {
     let navy = Composition::new(true);

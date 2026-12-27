@@ -76,7 +76,8 @@ impl Entry {
                     Armies | Navies | MerchantConstructions | ColonistsEnroute => Some(c"action"),
                     ArmyRecruitments | NavyRecruitments => Some(c"unit_type"),
                     Provinces | Colonies => Some(c"siege"),
-                    _ => None,
+                    Sieges | EnemySieges | Combats | NavalCombat | DisabledAlerts => None,
+                    _ => Some(c"action"),
                 };
                 if let Some(name) = icon {
                     if let Some(icon) = pass.icon(self.root, name)? {

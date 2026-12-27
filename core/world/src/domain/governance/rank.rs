@@ -197,6 +197,9 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         1 => Tip::new(loc(m, c"CULTURE_VIEW_IS_BROTHER_CULTURE", &same_group)?, related_penalties(m)?),
         _ => Tip::default(),
     };
+    // The refresh tests affordability even when the union, rather than a
+    // promotion, grants acceptance. Only promoted rows have a command.
+    let demote_enabled = accepted && primary != Some(item) && power::cost(m, c.player, cu::DEMOTE, PowerKind::Dip, id)? <= c.country.power_dip(m)?;
     let button = |kind| -> GResult<Action> {
         let title = local(
             m,
@@ -216,14 +219,10 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
             }
         })?;
         let delayed = if matches!(kind, CultureActionKind::Demote) { accepted_tip.clone() } else { GameText::empty() };
-        let tooltip = Tip::new(text(main)?, delayed);
+        let tooltip = Tip::new(crate::domain::internal::tooltip::trim(m, &main)?, delayed);
         // The row compares diplomatic points to the spending cost for
         // demotion. Its tooltip still comes from the culture check.
-        let enabled = if matches!(kind, CultureActionKind::Demote) {
-            accepted && primary != Some(item) && power::cost(m, c.player, cu::DEMOTE, PowerKind::Dip, id)? <= c.country.power_dip(m)?
-        } else {
-            can as u8 != 0
-        };
+        let enabled = if matches!(kind, CultureActionKind::Demote) { demote_enabled } else { can as u8 != 0 };
         action(enabled, tooltip, cu::written(c.player, kind, id))
     };
     // Native select and demote controls are present only for explicit
@@ -237,6 +236,7 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         whole,
         dev: text(format!("{percent}%"))?,
         demote_frame: if related || primary == Some(item) { 2 } else { 1 },
+        demote_enabled,
         status,
         primary: promoted.then(|| button(CultureActionKind::SetPrimary)).transpose()?,
         promote: (membership == Membership::Other).then(|| button(CultureActionKind::Promote)).transpose()?,
@@ -287,6 +287,7 @@ pub(super) fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
                 whole,
                 dev: text(whole.to_string())?,
                 demote_frame: 1,
+                demote_enabled: false,
                 status: 0,
                 primary: None,
                 promote: None,

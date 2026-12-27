@@ -126,17 +126,21 @@ fn submit(root: PublicationRoot, input: GuiActionInput) {
         }
     }
 }
+pub(in crate::drawing) fn accept_country_message(m: &Memory, at: usize) -> Result<()> {
+    let handle = COUNTRY.lock().unwrap().remove(&HostWindowId::from_addr(at));
+    if let Some(h) = handle {
+        submit(h.root, GuiActionInput::CountryMessage { id: h.id });
+    }
+    m.write(at + 0x114, &[1])?;
+    Ok(())
+}
 replace_hook! {
     AGREE(ctx) => {
         let m = hooked_memory();
         if !settings::ordered() || m.ptr(ctx.rcx) != Ok(m.at(TABLE)) {
             return Replace::Original;
         }
-        let handle = COUNTRY.lock().unwrap().remove(&HostWindowId::from_addr(ctx.rcx));
-        if let Some(h) = handle {
-            submit(h.root, GuiActionInput::CountryMessage { id: h.id });
-        }
-        let _ = m.write(ctx.rcx + 0x114, &[1]);
+        let _ = accept_country_message(&m, ctx.rcx);
         Replace::Return
     }
 }

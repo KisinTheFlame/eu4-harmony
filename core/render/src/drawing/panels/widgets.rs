@@ -1,20 +1,23 @@
 //! Native handles are valid only inside their owner's projection. Check
 //! both sides of a native call because the call may replace that owner.
 pub(in crate::drawing::panels) const LABEL_POS: usize = 0x260;
+pub(super) const ORIGINAL_POSITION: usize = 0x228;
 pub(in crate::drawing::panels) const ICON_SIZE: usize = 0x2d0;
 pub(super) const IMAGE_SIZE: usize = 0x220;
+pub(super) const SPRITE: usize = 0x2b0;
 use super::{
     find_button_direct, scripted,
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
     Tag,
 };
+use crate::input::GuiPos;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        gui::{classes, functions, window_gui},
-        GuiButton, GuiElement, GuiWindow,
+        gui::{checkbox, classes, functions, window_gui, GuiTextBox},
+        GuiButton, GuiCallback, GuiElement, GuiSignal, GuiWindow,
     },
 };
 use std::{cell::Cell, ffi::CStr};
@@ -25,6 +28,42 @@ pub struct Button(pub usize);
 pub struct Label(pub usize);
 #[derive(Clone, Copy)]
 pub struct Icon(pub usize);
+
+/// An icon's native signal can outlive its row's current binding. Share an
+/// immutable receiver and resolve the sender against the current publication.
+pub(super) struct IconClicks {
+    clicked: extern "system" fn(usize, usize),
+    receiver: std::sync::OnceLock<[usize; GuiCallback::SIZE / 8]>,
+}
+impl IconClicks {
+    pub const fn new(clicked: extern "system" fn(usize, usize)) -> Self {
+        Self { clicked, receiver: std::sync::OnceLock::new() }
+    }
+
+    pub fn receiver(&'static self, m: &Memory) -> usize {
+        self.receiver
+            .get_or_init(|| {
+                let mut words = [0; GuiCallback::SIZE / 8];
+                words[0] = m.at(classes::CALLBACK);
+                words[GuiCallback::CLICKED / 8] = self.clicked as *const () as usize;
+                words
+            })
+            .as_ptr() as usize
+    }
+
+    pub fn subscribe(&'static self, w: &WidgetPass, icon: Icon) -> Result<()> {
+        let signal = icon.0 + GuiButton::SIGNAL;
+        let vtable = w.m.ptr(signal)?;
+        if vtable != w.m.at(classes::ICON_SIGNAL) && vtable != w.m.at(classes::SIGNAL) {
+            return Err("missing country page icon click signal".into());
+        }
+        let receiver = self.receiver(w.m);
+        if !eu4_harmony_core_native::containers::items(w.m, signal + GuiSignal::LISTENERS, 64)?.contains(&receiver) {
+            w.set(signal, GuiSignal::SUBSCRIBE, &[signal, receiver])?;
+        }
+        Ok(())
+    }
+}
 
 pub enum FrameTarget {
     Button(Button),
@@ -39,6 +78,16 @@ pub struct WidgetPass<'a> {
 }
 
 impl<'a> WidgetPass<'a> {
+    /// Read the effective layout's coordinates, independent of previous moves.
+    pub(super) fn original_position(&self, label: Label) -> Result<Option<GuiPos>> {
+        let renderer = self.m.ptr(label.0 + GuiTextBox::RENDERER)?;
+        if renderer == 0 {
+            return Ok(None);
+        }
+        let at = renderer + ORIGINAL_POSITION;
+        Ok(Some(GuiPos::new(self.m.i32(at)?, self.m.i32(at + 4)?)))
+    }
+
     pub fn new(m: &'a Memory, valid: &'a dyn Fn() -> bool) -> Self {
         Self { m, valid, changed: Cell::new(false), missing_text: Cell::new(false) }
     }
@@ -87,6 +136,61 @@ impl<'a> WidgetPass<'a> {
         Ok((at != 0).then_some(Button(at)))
     }
 
+    pub(super) fn button_or_checkbox(&self, window: usize, name: &CStr) -> Result<Option<Button>> {
+        self.check()?;
+        if window == 0 {
+            return Ok(None);
+        }
+        let index = window + GuiWindow::TOGGLE_INDEX;
+        if self.m.ptr(index)? == self.m.at(classes::WINDOW_TRIE) {
+            let at = game_string::with_string(self.m, name.to_bytes(), |key| functions::TRIE_FIND.call(self.m, [index, key]))?;
+            self.check()?;
+            if at != 0 && self.m.ptr(at)? == self.m.at(classes::TOGGLE) {
+                return Ok(Some(Button(at)));
+            }
+        }
+        self.button(window, name)
+    }
+
+    pub(super) fn checkbox(&self, window: usize, name: &[u8], checked: bool) -> Result<Option<Button>> {
+        let at = game_string::with_string(self.m, name, |key| self.call(window, GuiWindow::FIND_CHECKBOX, &[window, key]))?;
+        self.set_checkbox(at, checked)
+    }
+
+    // Mods may define the same command as a two-frame button. Look up an
+    // optional checkbox directly so an absent name never creates a fallback.
+    pub(super) fn checkable(&self, window: usize, name: &CStr, checked: bool) -> Result<Option<Button>> {
+        self.check()?;
+        if window == 0 {
+            return Ok(None);
+        }
+        let index = window + GuiWindow::TOGGLE_INDEX;
+        if self.m.ptr(index)? == self.m.at(classes::WINDOW_TRIE) {
+            let at = game_string::with_string(self.m, name.to_bytes(), |key| functions::TRIE_FIND.call(self.m, [index, key]))?;
+            self.check()?;
+            if at != 0 {
+                return self.set_checkbox(at, checked);
+            }
+        }
+        let button = self.button(window, name)?;
+        if let Some(b) = button {
+            self.button_frame(b, 1 + i32::from(checked))?;
+        }
+        Ok(button)
+    }
+
+    fn set_checkbox(&self, at: usize, checked: bool) -> Result<Option<Button>> {
+        if at == 0 || self.m.ptr(at)? != self.m.at(classes::TOGGLE) {
+            return Ok(None);
+        }
+        // The model uses 0/1 and the sprite uses one-based frames. The
+        // native click setter also broadcasts to every attached receiver.
+        self.m.write(at + checkbox::FRAME, &u32::from(checked).to_le_bytes())?;
+        let button = Button(at);
+        self.frame(FrameTarget::Button(button), 1 + i32::from(checked))?;
+        Ok(Some(button))
+    }
+
     pub fn button_or_shield(&self, window: usize, name: &CStr) -> Result<Option<Button>> {
         if let Some(button) = self.button(window, name)? {
             return Ok(Some(button));
@@ -108,8 +212,7 @@ impl<'a> WidgetPass<'a> {
                         let ptr = functions::ELEMENT_NAME.call(self.m, [elem])?;
                         self.check()?;
                         if ptr != 0 && game_string::read(self.m, ptr)? == name.to_bytes() {
-                            let ok = crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?
-                                || self.m.ptr(elem)? == self.m.at(classes::SHIELD_TYPE);
+                            let ok = crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?;
                             if ok {
                                 return Ok(Some(Button(elem)));
                             }
@@ -121,9 +224,7 @@ impl<'a> WidgetPass<'a> {
         }
         let gui = window + GuiWindow::GUI;
         let elem = game_string::with_string(self.m, name.to_bytes(), |at| self.call(gui, window_gui::FIND_ELEMENT, &[gui, at]))?;
-        let ok = elem != 0
-            && (crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?
-                || self.m.ptr(elem)? == self.m.at(classes::SHIELD_TYPE));
+        let ok = elem != 0 && crate::drawing::tooltip::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(elem))?;
         Ok(ok.then_some(Button(elem)))
     }
 
@@ -293,10 +394,36 @@ impl<'a> WidgetPass<'a> {
     /// Layout owns actual visibility outside the list viewport. Leave the
     /// clear flag for the next time the window scrolls into view.
     pub fn row_scripted(&self, window: usize, object: usize, show: bool) -> Result<()> {
+        self.check()?;
         if object == 0 {
             return Ok(());
         }
-        let (method, reveal) = row_visibility(show, self.m.u8(window + GuiWindow::OPEN)? != 0);
+        let open = self.m.u8(window + GuiWindow::OPEN)? != 0;
+        let vt = self.m.ptr(object)?;
+        if vt == self.m.at(classes::TEXT_BOX) {
+            if !show {
+                self.visible(object, false)?;
+            }
+            self.m.write(object + scripted::TEXTBOX_SCRIPT_HIDDEN, &[u8::from(!show)])?;
+            self.changed.set(true);
+            if show && open {
+                self.visible(object, true)?;
+            }
+            return Ok(());
+        }
+        if vt != self.m.at(classes::ICON)
+            && vt != self.m.at(classes::BASE_ICON)
+            && !super::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(object))?
+        {
+            if !show {
+                return self.visible(object, false);
+            }
+            if show && open {
+                return self.visible(object, true);
+            }
+            return Ok(());
+        }
+        let (method, reveal) = row_visibility(show, open);
         self.set(object, method, &[object])?;
         if reveal {
             self.visible(object, true)?;
@@ -431,6 +558,28 @@ mod tests {
     };
 
     #[test]
+    fn a_checkbox_tab_updates_its_selection_and_sprite_without_broadcasting_a_click() {
+        extern "C" fn lookup(index: usize, _key: usize) -> usize {
+            Memory { base: 0 }.ptr(index + 8).unwrap()
+        }
+        extern "C" fn sprite(toggle: usize, frame: i32) {
+            Memory { base: 0 }.write(toggle + 8, &frame.to_le_bytes()).unwrap();
+        }
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image.function(functions::TRIE_FIND.rva(), lookup as *const ()).u64(classes::TOGGLE + GuiElement::FRAME, sprite as *const () as u64);
+        let toggle = Object::new(0x238).u64(0, m.at(classes::TOGGLE) as u64);
+        let root = Object::new(0xa60).u64(GuiWindow::TOGGLE_INDEX, m.at(classes::WINDOW_TRIE) as u64).u64(GuiWindow::TOGGLE_INDEX + 8, toggle.at() as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        for checked in [true, false] {
+            assert_eq!(pass.checkable(root.at(), c"core_button", checked).unwrap().unwrap().0, toggle.at());
+            assert_eq!(m.i32(toggle.at() + checkbox::FRAME).unwrap(), i32::from(checked));
+            assert_eq!(m.i32(toggle.at() + 8).unwrap(), 1 + i32::from(checked));
+        }
+    }
+
+    #[test]
     fn scripted_text_boxes_use_the_flag_and_both_lookups_reject_stand_ins() {
         extern "C" fn find(root: usize, _: usize) -> usize {
             unsafe { *((root + 8) as *const usize) }
@@ -449,7 +598,7 @@ mod tests {
             .function(functions::FIND_TEXT.rva(), find as *const ())
             .u64(classes::TEXT_BOX + GuiElement::SHOW, visibility as *const () as u64)
             .u64(classes::TEXT_BOX + GuiElement::HIDE, visibility as *const () as u64);
-        let window = Object::new(16).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
+        let window = Object::new(GuiWindow::OPEN + 8).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
         let field = Object::new(0x200);
         window.set(8, &field.at().to_ne_bytes());
         let pass = WidgetPass::new(m, &|| true);
@@ -463,8 +612,17 @@ mod tests {
         assert!(pass.changed.replace(false));
         pass.scripted(row.0, true).unwrap();
         assert_eq!(m.u8(field.at() + scripted::TEXTBOX_SCRIPT_HIDDEN), Ok(0));
-        assert!(pass.changed.get());
+        assert!(pass.changed.replace(false));
         assert_eq!(m.u8(field.at() + 8), Ok(2));
+        pass.row_scripted(window.at(), row.0, false).unwrap();
+        assert_eq!(m.u8(field.at() + scripted::TEXTBOX_SCRIPT_HIDDEN), Ok(1));
+        assert_eq!(m.u8(field.at() + 8), Ok(3));
+        pass.row_scripted(window.at(), row.0, true).unwrap();
+        assert_eq!(m.u8(field.at() + scripted::TEXTBOX_SCRIPT_HIDDEN), Ok(0));
+        assert_eq!(m.u8(field.at() + 8), Ok(3));
+        window.set(GuiWindow::OPEN, &[1]);
+        pass.row_scripted(window.at(), row.0, true).unwrap();
+        assert_eq!(m.u8(field.at() + 8), Ok(4));
     }
 
     #[test]

@@ -2,8 +2,15 @@
 //! call (0x814b45) both tests world triggers and edits GUI-owned windows and
 //! lists, so running the whole call on either thread would race the other.
 use super::{
-    key, live_window, tooltips, DisplayedObjectId, GameText, GuiWindow, HostWindowId, HoverContent, InGameIdler, Memory, PageDemands, Point, PublicationLease,
-    Query, ResolvedDemand, Result, Snapshot, WidgetPass,
+    key, live_window, panels, tooltips, DisplayedObjectId, GameText, GuiWindow, HostWindowId, HoverContent, InGameIdler, Memory, PageDemands, Point,
+    PublicationLease, PublicationRoot, Query, ResolvedDemand, Result, Snapshot, WidgetPass,
+};
+use crate::drawing::{
+    panels::{
+        actions::ApplyOutcome,
+        local_actions::{self, PublishedLocalAction},
+    },
+    SETTINGS,
 };
 use eu4_harmony_core_native::{
     containers, game_string,
@@ -23,12 +30,19 @@ const POSITION_AT_ANCHOR: usize = 0x80;
 const EXCLUDED: usize = 0x81;
 const ANCHOR_POSITION: usize = 0xd8;
 const MINIMAP_BLOCKS_HINTS: usize = 0x78c;
+const LINKED_KEYS: usize = 0x338;
+const LINKED_BUTTONS: usize = 0x350;
+const HINTS_ENABLED_SETTING: usize = 0x254;
 // Same pointer-list erase operation as the inlined removal at 0x1155d83.
 const ERASE_NODE: GameFunction<2> = GameFunction::at(0xdf1a0);
+pub const SELECT_HINTS: GameFunction<1> = GameFunction::at(0x1157490);
+const SET_HINTS_ENABLED: GameFunction<2> = GameFunction::at(0x1156430);
+const LOOKUP_HINT_KEY: GameFunction<2> = GameFunction::at(0x11576d0);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1155ba1, "45 38 46 29", "Hints disabled").uses(&[DISABLED]),
+        Point::keep(0x115644e, "88 90 54 02 00 00", "System setting for hints enabled").uses(&[HINTS_ENABLED_SETTING]),
         Point::keep(0x115590f, "49 8b 9e 88 00 00 00", "Pending automatic hints").uses(&[PENDING]),
         Point::keep(0x1155bb3, "49 8b 8e b8 00 00 00", "Minimized hint window").uses(&[MINIMIZED]),
         Point::keep(0x1155cf2, "41 89 9e c0 00 00 00", "Current hint index").uses(&[CURRENT_HINT]),
@@ -43,22 +57,205 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1155d83, "41 80 be 9c 00 00 00 00 74 06 c6 41 18 01", "Defer pending hint removal during iteration")
             .uses(&[PENDING + list::CHANGING, list::REMOVED]),
         Point::keep(ERASE_NODE, "40 53 48 83 ec 20 48 8b c2 48 8b d9 48 85 d2", "Erase a consumed hint list node"),
+        Point::keep(SELECT_HINTS, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 57 48 83", "Toggle interactive hint selection mode"),
+        Point::keep(SET_HINTS_ENABLED, "48 89 5c 24 08 57 48 83 ec 20 0f b6 c2 48 8b d9", "Synchronize hint manager enabled state and exclusions"),
+        Point::keep(LOOKUP_HINT_KEY, "48 89 5c 24 08 57 48 83 ec 30 48 83 7a 18 10 48", "Look up linked hint definition by key"),
     ]
 }
 
 static DEMAND: PageDemands<()> = PageDemands::new();
 
+struct HintActions {
+    context: Option<PublicationRoot>,
+    bindings: BTreeMap<(HostWindowId, DisplayedObjectId), PublishedLocalAction>,
+}
+
 thread_local! {
     static TIP_HOSTS: RefCell<Vec<HostWindowId>> = const { RefCell::new(Vec::new()) };
+    static HINT_ACTIONS: RefCell<HintActions> = const { RefCell::new(HintActions { context: None, bindings: BTreeMap::new() }) };
 }
 
 fn retire_tips() {
     TIP_HOSTS.with_borrow_mut(|hosts| hosts.drain(..).for_each(tooltips::retire_host));
 }
 
+#[cfg(feature = "dev")]
+pub(super) fn inspection_roots(m: &Memory) -> Result<Vec<usize>> {
+    let mut roots = Vec::new();
+    let owner = manager(m)?;
+    if owner == 0 {
+        return Ok(roots);
+    }
+    let minimized = m.ptr(owner + MINIMIZED)?;
+    if live_window(m, minimized)? {
+        roots.push(minimized);
+    }
+    for entry in definitions(m, owner)?.into_iter().filter(|&e| e != 0) {
+        let root = m.ptr(entry + ROOT)?;
+        if live_window(m, root)? {
+            roots.push(root);
+        }
+    }
+    Ok(roots)
+}
+
 pub(super) fn reset() {
     retire_tips();
+    HINT_ACTIONS.with_borrow_mut(|state| {
+        state.context = None;
+        state.bindings.clear();
+    });
     DEMAND.reset();
+}
+
+fn save_system_settings(m: &Memory) -> Result<()> {
+    let settings = m.ptr(m.at(SETTINGS))?;
+    if settings != 0 {
+        crate::vsync::SAVE_SETTINGS.call(m, [settings])?;
+    }
+    Ok(())
+}
+
+fn ensure_binding(
+    host: HostWindowId,
+    button: DisplayedObjectId,
+    context: PublicationRoot,
+    action: impl Fn(&Memory, panels::IdlerId) -> Result<ApplyOutcome> + 'static,
+) -> Result<()> {
+    HINT_ACTIONS.with_borrow_mut(|state| {
+        if !state.context.is_some_and(|c| c.same_context(&context)) {
+            state.context = Some(context);
+            state.bindings.clear();
+        }
+        if state.bindings.contains_key(&(host, button)) && panels::actions::published(button).is_some() {
+            return Ok(());
+        }
+        let registered = local_actions::register(host, button, action).ok_or("hint button binding capacity")?;
+        state.bindings.insert((host, button), registered);
+        Ok(())
+    })
+}
+
+fn bind_minimized_buttons(w: &WidgetPass, owner: usize, minimized: usize, context: PublicationRoot) -> Result<()> {
+    let host = HostWindowId::from_addr(minimized);
+    if let Some(btn) = w.button(minimized, c"hint_questionmark")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if manager(m)? == owner && owner != 0 {
+                SELECT_HINTS.call(m, [owner])?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    if let Some(btn) = w.button(minimized, c"hint_maximize")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if manager(m)? != owner || owner == 0 || m.u8(owner + DISABLED)? != 0 {
+                return Ok(ApplyOutcome::Handled);
+            }
+            let entries = definitions(m, owner)?;
+            let idx = m.u32(owner + CURRENT_HINT)?;
+            if let Some(&entry) = entries.get(idx as usize).filter(|&&e| e != 0) {
+                let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+                show(&pass, owner, entry, idx)?;
+                pass.window(minimized, false)?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    Ok(())
+}
+
+fn bind_open_hint_buttons(w: &WidgetPass, owner: usize, entry: usize, root: usize, minimized: usize, context: PublicationRoot) -> Result<()> {
+    let host = HostWindowId::from_addr(root);
+    if let Some(btn) = w.button(root, c"hint_questionmark")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if manager(m)? == owner && owner != 0 {
+                SELECT_HINTS.call(m, [owner])?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    if let Some(btn) = w.button(root, c"button_close")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if live_window(m, root)? {
+                WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    if let Some(btn) = w.button(root, c"hint_minimise")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, idler| {
+            let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+            if live_window(m, root)? {
+                pass.window(root, false)?;
+            }
+            if manager(m)? == owner && live_window(m, minimized)? && m.u8(owner + DISABLED)? == 0 {
+                let minimap = m.ptr(idler.addr() + InGameIdler::MINIMAP)?;
+                if minimap == 0 || m.i32(minimap + MINIMAP_BLOCKS_HINTS)? == 0 {
+                    pass.window(minimized, true)?;
+                }
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    if let Some(btn) = w.button(root, c"disable_hints")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if manager(m)? == owner && owner != 0 {
+                SET_HINTS_ENABLED.call(m, [owner, 0])?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    if let Some(btn) = w.button(root, c"disable_this")? {
+        ensure_binding(host, DisplayedObjectId::from_addr(btn.0), context, move |m, _| {
+            if manager(m)? == owner && owner != 0 {
+                if live_window(m, root)? {
+                    WidgetPass::new(m, &panels::uses_ordered_inputs).window(root, false)?;
+                }
+                m.write(entry + EXCLUDED, &[1])?;
+                save_system_settings(m)?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    let keys_base = w.m.ptr(entry + LINKED_KEYS)?;
+    let keys_end = w.m.ptr(entry + LINKED_KEYS + 8)?;
+    let key_count = containers::span(keys_base, keys_end, game_string::OBJECT, 64)?;
+    for (idx, button_addr) in containers::pointers(w.m, entry + LINKED_BUTTONS, 64)?.into_iter().enumerate() {
+        if button_addr == 0 || idx >= key_count {
+            continue;
+        }
+        ensure_binding(host, DisplayedObjectId::from_addr(button_addr), context, move |m, _| {
+            if manager(m)? != owner || owner == 0 || m.u8(owner + DISABLED)? != 0 {
+                return Ok(ApplyOutcome::Handled);
+            }
+            let base = m.ptr(entry + LINKED_KEYS)?;
+            let end = m.ptr(entry + LINKED_KEYS + 8)?;
+            if idx >= containers::span(base, end, game_string::OBJECT, 64)? {
+                return Ok(ApplyOutcome::Handled);
+            }
+            let target = LOOKUP_HINT_KEY.call(m, [owner, base + idx * game_string::OBJECT])?;
+            if target == 0 {
+                return Ok(ApplyOutcome::Handled);
+            }
+            let entries = definitions(m, owner)?;
+            let Some(next_idx) = entries.iter().position(|&candidate| candidate == target) else {
+                return Ok(ApplyOutcome::Handled);
+            };
+            let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
+            show(&pass, owner, target, next_idx as u32)?;
+            for &other in entries.iter().filter(|&&e| e != 0 && e != target) {
+                let other_root = m.ptr(other + ROOT)?;
+                if live_window(m, other_root)? && m.u8(other_root + GuiWindow::OPEN)? != 0 {
+                    pass.window(other_root, false)?;
+                }
+            }
+            if live_window(m, minimized)? {
+                pass.window(minimized, false)?;
+            }
+            Ok(ApplyOutcome::Rebuild)
+        })?;
+    }
+    Ok(())
 }
 
 fn publish_tips(w: &WidgetPass, root: usize, minimized: bool, lease: &PublicationLease<'_>) -> Result<()> {
@@ -130,16 +327,22 @@ fn show(w: &WidgetPass, owner: usize, entry: usize, index: u32) -> Result<()> {
 
 pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
     retire_tips();
-    // The singleton outlives individual HUDs. A navigation-only pass can
-    // have an idler but no HUD to which a pending hint could belong.
-    if m.ptr(idler + InGameIdler::MINIMAP)? == 0 && m.ptr(idler + super::STRIP)? == 0 {
-        DEMAND.remove(&());
-        return Ok(());
-    }
     let owner = manager(m)?;
     if owner == 0 {
         DEMAND.remove(&());
         return Ok(());
+    }
+    if !lease.root().viewer.seen_as().valid() {
+        m.write(owner + DISABLED, &[1])?;
+        DEMAND.remove(&());
+        return Ok(());
+    }
+    let settings = m.ptr(m.at(SETTINGS))?;
+    if settings != 0 {
+        let want_disabled = m.u8(settings + HINTS_ENABLED_SETTING)? == 0;
+        if (m.u8(owner + DISABLED)? != 0) != want_disabled {
+            SET_HINTS_ENABLED.call(m, [owner, usize::from(!want_disabled)])?;
+        }
     }
     let minimized = m.ptr(owner + MINIMIZED)?;
     if !live_window(m, minimized)? {
@@ -151,6 +354,7 @@ pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, val
     project(&w, idler, owner, minimized, lease)?;
     w.check()?;
     if m.u8(minimized + GuiWindow::OPEN)? != 0 {
+        bind_minimized_buttons(&w, owner, minimized, lease.root())?;
         publish_tips(&w, minimized, true, lease)?;
     }
     Ok(())
@@ -159,6 +363,8 @@ pub(super) fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, val
 fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: &PublicationLease<'_>) -> Result<()> {
     let m = w.m;
     w.check()?;
+    let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
+    let has_hud = minimap != 0 || m.ptr(idler + super::STRIP)? != 0;
     let entries = definitions(m, owner)?;
     let disabled = m.u8(owner + DISABLED)? != 0;
     let mut open = false;
@@ -167,9 +373,10 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
         if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
             open = true;
             let anchor = m.ptr(entry + ANCHOR)?;
-            if disabled || m.u8(entry + EXCLUDED)? != 0 || (anchor != 0 && m.u8(anchor + GuiElement::VISIBLE)? == 0) {
+            if !has_hud || disabled || m.u8(entry + EXCLUDED)? != 0 || (anchor != 0 && m.u8(anchor + GuiElement::VISIBLE)? == 0) {
                 w.window(root, false)?;
             } else {
+                bind_open_hint_buttons(w, owner, entry, root, minimized, lease.root())?;
                 publish_tips(w, root, false, lease)?;
             }
         }
@@ -178,7 +385,7 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
         DEMAND.remove(&());
         return w.window(minimized, false);
     }
-    if disabled {
+    if disabled || !has_hud {
         w.window(minimized, false)?;
     }
 
@@ -193,12 +400,13 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
         Selection::Suppressed => return w.window(minimized, false),
         Selection::Matched { index, show: can_display } => {
             let Some(&entry) = entries.get(index as usize) else { return Ok(()) };
-            let display = can_display && !disabled;
+            let display = can_display && !disabled && has_hud;
             if display {
                 show(w, owner, entry, index)?;
                 w.window(minimized, false)?;
                 let root = m.ptr(entry + ROOT)?;
                 if live_window(m, root)? && m.u8(root + GuiWindow::OPEN)? != 0 {
+                    bind_open_hint_buttons(w, owner, entry, root, minimized, lease.root())?;
                     publish_tips(w, root, false, lease)?;
                 }
             }
@@ -215,8 +423,7 @@ fn project(w: &WidgetPass, idler: usize, owner: usize, minimized: usize, lease: 
         }
         Selection::Idle => {}
     }
-    let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
-    w.window(minimized, !disabled && (minimap == 0 || m.i32(minimap + MINIMAP_BLOCKS_HINTS)? == 0))
+    w.window(minimized, has_hud && !disabled && (minimap == 0 || m.i32(minimap + MINIMAP_BLOCKS_HINTS)? == 0))
 }
 
 #[cfg(test)]
@@ -308,11 +515,11 @@ mod tests {
         let window = || Object::new(0x120).u64(0, table.at() as u64).u64(GuiWindow::GUI, table.at() as u64);
         let root = window();
         let minimized = window().u8(GuiWindow::OPEN, 1);
-        let entry = Object::new(0x90).u64(ROOT, root.at() as u64);
-        let ignored = Object::new(0x90).u8(EXCLUDED, 1);
+        let entry = Object::new(LINKED_BUTTONS + 0x18).u64(ROOT, root.at() as u64);
+        let ignored = Object::new(LINKED_BUTTONS + 0x18).u8(EXCLUDED, 1);
         let owner = Object::new(0x100).vector(0x30, &[entry.at() as u64, ignored.at() as u64]).list(PENDING, vec![(ignored, false), (entry, false)]);
         let minimap = Object::new(MINIMAP_BLOCKS_HINTS + 4);
-        let idler = Object::new(InGameIdler::MINIMAP + 8).u64(InGameIdler::MINIMAP, minimap.at() as u64);
+        let idler = Object::new((InGameIdler::MINIMAP.max(super::super::STRIP)) + 8).u64(InGameIdler::MINIMAP, minimap.at() as u64).u64(super::super::STRIP, 1);
         let bus = world_executor();
         let context = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
         let publish = |revision, indices: Box<[u32]>, selection| {

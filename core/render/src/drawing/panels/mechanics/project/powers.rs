@@ -67,12 +67,12 @@ impl Pass<'_> {
                     }
                     self.overlap(h, fed, p, Group::Federation, c"federation_members_box", b"CoreShieldItem")?;
                     self.label(fed, c"federation_name", &p.title, &p.breakdown)?;
-                    self.icon(fed, c"cohesion_progress", p.ruler.is_some(), &p.value)?;
+                    self.icon(fed, c"cohesion_progress", p.ruler.is_some(), tip(Field::Cohesion))?;
                     if let Some(bar) = self.w.icon(fed, c"cohesion_progress")? {
                         self.w.frame(FrameTarget::Icon(bar), if p.ruler.is_some() { i32::from(p.cohesion) } else { 1 })?;
                     }
-                    self.icon(fed, c"cohesion_progress_frame", p.ruler.is_some(), &p.value)?;
-                    self.shield(fed, c"federation_leader", p.ruler, &p.title)?;
+                    self.icon(fed, c"cohesion_progress_frame", p.ruler.is_some(), tip(Field::Cohesion))?;
+                    self.shield(fed, c"federation_leader", p.ruler, tip(Field::Ruler))?;
                 }
             }
             _ => unreachable!(),
@@ -81,14 +81,17 @@ impl Pass<'_> {
         Ok(())
     }
     pub(super) fn powers_row(&mut self, root: usize, row: &Row) -> Result<()> {
-        let empty = GameText::empty();
         let help = &row.choice;
         let tip = |name| field(&row.tips, name);
         match row.group {
             Group::TribalDevelopment => {
-                self.label(root, c"adm_dev", &row.name, &empty)?;
-                self.label(root, c"dip_dev", &row.value, &empty)?;
-                self.label(root, c"mil_dev", &row.detail, &empty)?;
+                let help = tip(Field::Development);
+                if let Some(label) = self.w.label(root, c"development_label")? {
+                    self.tips.tip(label.0, help);
+                }
+                self.label(root, c"adm_dev", &row.name, help)?;
+                self.label(root, c"dip_dev", &row.value, help)?;
+                self.label(root, c"mil_dev", &row.detail, help)?;
             }
             Group::Hegemons => {
                 if let Some(button) = self.w.button(root, c"button")? {

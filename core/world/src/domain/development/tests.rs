@@ -1,4 +1,5 @@
 use super::*;
+use eu4_harmony_core_native::test_image::{Image, Object};
 const FRA: Tag = Tag(0x0100_0001_0041_5246);
 
 #[test]
@@ -42,10 +43,56 @@ fn group_commands_need_a_resolved_key() {
 
 #[test]
 fn inline_queries_have_no_heap_cost() {
-    for q in [Query::Empty, Query::Economy { preview: Some(EconomySliders::default().into()) }, Query::Technology, Query::Ideas { picker: true }] {
+    for q in [
+        Query::Empty,
+        Query::Economy { preview: Some(EconomySliders::default().into()) },
+        Query::Technology,
+        Query::Institution { index: 2 },
+        Query::Ideas { picker: true },
+    ] {
         assert_eq!(q.variable_bytes(), 0);
     }
     assert_eq!(Snapshot::Empty.variable_bytes(), 0);
+    let tips = InstitutionTips { spread: text("aa").unwrap(), origin: text("bbb").unwrap() };
+    assert_eq!(Snapshot::Institution(Box::new(tips)).variable_bytes(), size_of::<InstitutionTips>() + 5);
+}
+
+pub(super) fn localisation_image() -> Image {
+    extern "C" fn lookup(out: usize, key: *const std::ffi::c_char, args: usize, count: usize) -> usize {
+        let arg = |i: usize| args + i * game_string::VALUE;
+        let name = |i| unsafe { CStr::from_ptr(*(arg(i) as *const *const std::ffi::c_char)) };
+        let value = |i| unsafe { game_string::text((arg(i) + game_string::VALUE_TEXT) as *const u8) };
+        let result: &[u8] = match (unsafe { CStr::from_ptr(key) }.to_bytes(), count) {
+            (b"CV_REPAY_LOAN_TITLE", 2) if name(0) == c"VAL" && name(1) == c"NUM" && value(0) == value(1) => value(0),
+            (b"INSTITUTION_CAN_APPEAR", 1) if name(0) == c"PROVINCE" => value(0),
+            (b"DATE_EARLIERST_FOR_INSTI", 0) => b"date",
+            _ => b"",
+        };
+        unsafe { game_string::set_inline(out as *mut u8, result) };
+        out
+    }
+    extern "C" fn unused(_: usize) -> usize {
+        0
+    }
+    let image = Image::new();
+    image
+        .function(game_string::LOCALIZE_AT.rva(), lookup as *const ())
+        .function(game_string::VALUE_NEW.rva(), unused as *const ())
+        .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+        .function(game_string::DESTROY_AT.rva(), unused as *const ());
+    image
+}
+
+#[test]
+fn repayment_title_uses_the_current_loan_list_count() {
+    use eu4_harmony_core_native::objects::list;
+    let image = localisation_image();
+    let object = Object::new(Country::LOANS + list::SIZE);
+    let country = Country::from_addr(object.at()).unwrap();
+    for count in [27i32, 1, 0] {
+        object.set(Country::LOANS + list::COUNT, &count.to_le_bytes());
+        assert_eq!(loans::repay_title(image.memory(), country).unwrap().as_bytes(), count.to_string().as_bytes());
+    }
 }
 
 #[test]
@@ -178,16 +225,16 @@ fn budget_charges_heap_rows_loan_offers_and_labels() {
         war_exhaustion: one(),
         mercantilism: one(),
         take: offer(),
-        debase: offer(),
-        debase_all: offer(),
+        debase: Some(Debasement { ordinary: offer(), shifted: Some(offer()) }),
         reduce: offer(),
         bankrupt: offer(),
         repay: one(),
+        repay_title: one(),
         repay_all: offer(),
         loans: vec![loan],
     };
     assert_eq!(
         Snapshot::Economy(Box::new(budget)).variable_bytes(),
-        size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 21 + 11 + 12 + 5 + 10 + 2
+        size_of::<Budget>() + 3 * size_of::<Amount>() + size_of::<Loan>() + 21 + 12 + 12 + 5 + 10 + 2
     );
 }

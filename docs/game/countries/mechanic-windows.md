@@ -78,6 +78,41 @@ The row and confirmation therefore depend on live objects even though
 the resulting command carries identifiers. The template alone cannot
 provide the eligibility check, scope or effect.
 
+## Electors, reforms and succession
+
+The election picker at `0x11637f0` belongs to the object at the Empire
+view's `+0x498`. Its window is at that object's `+0x178`. The Empire
+itself starts at `world+0x15d0`. Hereditary succession (byte `+0x502`,
+tested at `0x1168af0`) prevents a change even when the cooldown has
+expired. The tooltip at `0x115efe0` identifies the elector's current
+choice at `country+0x1880`. The next change date is the last vote at
+`country+0xd04` plus the interval at `0x233e084` multiplied by 24.
+
+The picker excludes that choice, checks eligibility at `0x705790` and
+requires a discovered capital. The relation column reads signed 16-bit
+opinions through the elector's `+0x2380` array. The shield changes the
+elector's candidate. The separate reform vote at `0x1166420` uses a
+reform index. Withdrawing support can select its prerequisite or clear
+the vote with -1. The row at `0x1164790` binds both enactment and
+revocation to the same reform button. Only the last passed reform can
+offer the right-click confirmation.
+
+## The Council of Trent and Parliament
+
+The Council's two concession lists read the Papacy's definition pointer
+at `+0x48` and count at `+0x54` (`0x12ce81d`, `0x12ce2cf`). The shipped
+definitions give four slots. Side 1 is conciliatory and side 2 is harsh.
+The position check at `0x40f450` takes the country and side. A concession
+also needs the definition index. The tooltip writer at `0x12c8af0`
+still describes concessions when the Council has finished.
+
+Parliament's issue check at `0x12c47cb` follows the issue's script at
+`+0xe0` to its condition at `+0x2f8`. The picker describes the result
+with `0x967420`. At `0x12c1d25` the chance to end stays at zero through
+the minimum debate period, then uses the probability from `0x968800`.
+The reset handler at `0x12c0850` offers confirmation before `0x12c4b00`.
+The description and delayed help use `on_parliament_debate_reset`.
+
 ## Other choices the native views make
 
 - **Faction panel.** `0x10c2b70` starts with the player's tag (or the
@@ -89,6 +124,10 @@ provide the eligibility check, scope or effect.
   controls. `0x10c3670` walks the country's factions at `+0x2198` and
   creates `faction_entry` rows. `0x10c3a70` binds `faction_boost` to
   [the usual monarch point spending](power-spending.md) at `0x10c42e0`.
+  At `0x10c3ed2` the alternative key at definition `+0x3b0` needs both
+  a nonzero length at `+0x3c0` and a passing trigger at `+0x338`. It
+  replaces the name and description keys only. The tooltip at
+  `0x10c4780` distinguishes the row's arrow, icon, value and boost button.
 - **Technology rows.** `0x10149d0` iterates the tables from `0x9b240()`
   (`+0x18..+0x20`) and appends each table's name (`+0x10`) to
   `countrytechnologyview_table_`. Only a successful lookup adds a row

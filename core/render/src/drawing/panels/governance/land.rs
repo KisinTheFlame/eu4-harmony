@@ -1,4 +1,25 @@
 use super::{pages::field, *};
+use eu4_harmony_core_world::domain::ProvinceId;
+use panels::{bindings, internal::ProvinceCycle};
+use std::rc::Rc;
+
+// Keep the cursor across changes to the agenda text. Replacing the agenda
+// or its targets retires the binding and any press that began on it.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Agenda {
+    key: GameText,
+    expires: i32,
+    targets: Rc<[ProvinceId]>,
+}
+impl Agenda {
+    fn new(agenda: &data::Agenda) -> Self {
+        Self { key: agenda.key.clone(), expires: agenda.expires, targets: Rc::from(&*agenda.targets) }
+    }
+
+    pub(super) fn bind(self, button: bindings::Button) -> Result<bindings::Registration> {
+        ProvinceCycle::bind(button, self.targets)
+    }
+}
 
 impl View<'_> {
     fn effects(&mut self, root: usize, prefix: &str, values: &[data::EstateEffect], tip: &data::Tip, icons: bool) -> Result<()> {
@@ -38,13 +59,19 @@ impl View<'_> {
         if let Some(title) = self.widgets.label(root, c"agenda_title")? {
             self.tips.tip(title.0, &c.agenda_title);
         }
-        let expanded = self.state.menu == Menu::Agenda && c.agenda_icon.is_some();
-        self.label(root, c"agenda_effects", if expanded { &c.requirements } else { &c.agenda })?;
-        self.icon(root, c"agenda_icon", c.agenda_icon, &c.agenda_tip)?;
+        if let Some(agenda) = &c.agenda {
+            self.label(root, c"agenda_effects", &agenda.reward)?;
+            self.icon(root, c"agenda_icon", Some(agenda.icon), &agenda.tip)?;
+        } else {
+            self.label(root, c"agenda_effects", &GameText::empty())?;
+            self.icon(root, c"agenda_icon", None, &GameText::empty())?;
+        }
         if let Some(b) = self.widgets.button(root, c"agenda_state")? {
-            self.widgets.visible(b.0, c.agenda_icon.is_some())?;
-            if c.agenda_icon.is_some() {
-                self.local(root, c"agenda_state", Local::Toggle(Menu::Agenda), &c.agenda_tip)?;
+            self.widgets.visible(b.0, c.agenda.is_some())?;
+            if let Some(agenda) = &c.agenda {
+                self.widgets.enabled(b, true)?;
+                self.tips.tip(b.0, &agenda.tip);
+                self.bind(b.0, Intent::Agenda(Agenda::new(agenda)));
             }
         }
         let grid = self.special(root, b"crown_land_interactions", false)?;
@@ -83,5 +110,73 @@ impl View<'_> {
             self.granted(row, item, &c.manage)?;
         }
         self.picker(idler, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panels::{actions, test_publication_lock, world_executor, SessionId, Viewer};
+
+    #[test]
+    fn agenda_focus_survives_text_refresh_but_retires_when_targets_or_agenda_change() {
+        use crate::drawing::map::{SHAPES, SHAPE_SIZE};
+        use eu4_harmony_core_native::{
+            objects::{camera::functions::LOOK_AT_POSITION, campaign::globals},
+            test_image::{Image, Object},
+        };
+        extern "C" fn focus(idler: &mut i32, x: i32, _: i32) -> usize {
+            *idler = x;
+            0
+        }
+        let _guard = test_publication_lock();
+        world_executor().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        // Only static map geometry and the camera are present on this thread.
+        let image = Image::new();
+        let shapes = Object::new(4 * SHAPE_SIZE);
+        shapes.set(SHAPE_SIZE, &[1; SHAPE_SIZE]);
+        shapes.set(3 * SHAPE_SIZE, &[3; SHAPE_SIZE]);
+        let map = Object::new(SHAPES + 16).u64(SHAPES, shapes.at() as u64).u64(SHAPES + 8, (shapes.at() + 4 * SHAPE_SIZE) as u64);
+        let m = image.u64(globals::MAP, map.at() as u64).function(LOOK_AT_POSITION.rva(), focus as *const ()).memory();
+        let click = |action: &actions::Action| {
+            let mut x = 0i32;
+            action.apply(m, &raw mut x as usize, world_executor().capture_press(action.lifetime())).unwrap();
+            x
+        };
+        let host = HostWindowId::from_addr(1);
+        let button = DisplayedObjectId::from_addr(2);
+        let mut bindings = BindingSet::<Agenda>::default();
+        let mut bind = |agenda: &data::Agenda| {
+            bindings.sync(host, BTreeMap::from([(button, Agenda::new(agenda))]), |b, a| a.bind(b)).unwrap();
+            actions::Action::from(actions::published(button).unwrap())
+        };
+        let mut agenda = data::Agenda {
+            key: GameText::from_bytes(b"one").unwrap(),
+            expires: 99,
+            targets: Box::new([1, 3].map(|id| ProvinceId::new(id).unwrap())),
+            reward: GameText::empty(),
+            tip: GameText::empty(),
+            icon: 1,
+        };
+        let first = bind(&agenda);
+        assert_eq!(click(&first), 0x0101);
+        agenda.tip = GameText::from_bytes(b"updated").unwrap();
+        assert_eq!(click(&bind(&agenda)), 0x0303);
+        assert_eq!(click(&first), 0x0101);
+        agenda.targets.swap(0, 1);
+        let reordered = bind(&agenda);
+        assert_eq!(click(&first), 0);
+        assert_eq!(click(&reordered), 0x0303);
+        agenda.key = GameText::from_bytes(b"two").unwrap();
+        let replaced = bind(&agenda);
+        assert_eq!(click(&reordered), 0);
+        assert_eq!(click(&replaced), 0x0303);
+        agenda.expires += 1;
+        assert_eq!(click(&bind(&agenda)), 0x0303);
+        assert_eq!(click(&replaced), 0);
+        agenda.targets = Box::default();
+        assert_eq!(click(&bind(&agenda)), 0);
+        bindings.clear();
+        assert!(actions::published(button).is_none());
     }
 }

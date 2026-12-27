@@ -312,8 +312,15 @@ fn write_aggregate_string(m: &Memory, string_addr: usize, bytes: &[u8]) -> Resul
     game_string::append_checked(m, string_addr, bytes)
 }
 
+pub(in crate::drawing) fn trim_tooltip_whitespace(bytes: &[u8]) -> &[u8] {
+    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let start = bytes.iter().position(|&b| !is_ws(b)).unwrap_or(bytes.len());
+    let end = bytes[start..].iter().rposition(|&b| !is_ws(b)).map_or(start, |i| start + i + 1);
+    &bytes[start..end]
+}
+
 pub(super) fn replace_aggregate(m: &Memory, aggregate: usize, content: &crate::drawing::publication::HoverContent) -> Result<()> {
-    for (offset, bytes) in [(0, content.main.as_bytes()), (game_string::OBJECT, content.delayed.as_bytes())] {
+    for (offset, bytes) in [(0, trim_tooltip_whitespace(content.main.as_bytes())), (game_string::OBJECT, trim_tooltip_whitespace(content.delayed.as_bytes()))] {
         let string = aggregate + offset;
         let data = game_string::text_address(m, string)?;
         m.write(data, &[0])?;
@@ -333,9 +340,11 @@ fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipReque
         let shortcut = super::routing::read_element_shortcut_line(m, crate::drawing::panels::types::DisplayedObjectId::from_addr(hit))?;
         super::routing::append_shortcut_before_commit(&mut main, shortcut.as_deref());
     }
-    let delayed = request.content.delayed;
-    for (offset, bytes) in [(0, main), (game_string::OBJECT, delayed)] {
-        write_aggregate_string(m, aggregate + offset, &bytes)?;
+    let delayed = request.content.delayed.as_slice();
+    // The dispatcher trims its own output before the shortcut is appended.
+    // Other providers keep their whitespace through this handoff.
+    for (offset, bytes) in [(0, main.as_slice()), (game_string::OBJECT, delayed)] {
+        write_aggregate_string(m, aggregate + offset, bytes)?;
     }
     m.write(aggregate + FLAGS, &request.content.flags)?;
     m.write(aggregate + POSITION, request.content.position.xy().map(i32::to_le_bytes).as_flattened())?;
@@ -1016,6 +1025,18 @@ mod tests {
         assert_eq!(m.bytes(aggregate.at() + FLAGS, 4).unwrap(), request().content.flags);
         assert_eq!(m.i32(aggregate.at() + POSITION), Ok(320));
         assert_eq!(m.i32(aggregate.at() + POSITION + 4), Ok(-45));
+    }
+
+    #[test]
+    fn supply_preserves_provider_whitespace_in_both_strings() {
+        let m = Memory { base: 0 };
+        let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+        let mut tip = request();
+        tip.content.main = b"\r\nTax \nRate ".to_vec();
+        tip.content.delayed = b"\t Cost\xa0\t\r\n".to_vec();
+        assert_eq!(supply(&m, aggregate.at(), 7, Some(tip)).unwrap(), Some(false));
+        assert_eq!(game_string::read(&m, aggregate.at()).unwrap(), b"\r\nTax \nRate ");
+        assert_eq!(game_string::read(&m, aggregate.at() + game_string::OBJECT).unwrap(), b"\t Cost\xa0\t\r\n");
     }
 
     #[test]

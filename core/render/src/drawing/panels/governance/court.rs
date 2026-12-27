@@ -59,29 +59,79 @@ impl View<'_> {
     }
     pub(super) fn court(&mut self, root: usize, c: &data::Court) -> Result<()> {
         let empty = GameText::empty();
-        // These two heir buttons occupy the same position. Keep the
-        // confirmation bound to the displayed ruler and heir.
-        for (i, key) in [c"abdicate_ruler_button", c"disinherit_button", c"assign_heir_button"].into_iter().enumerate() {
-            let action = &c.succession[i];
-            let visible = i == 0 || (i == 1) == c.family[1].is_some();
-            self.button(root, key, visible.then_some(action))?;
+        let open_key = (self.session, root);
+        let opening = super::COURT_OPEN_ROOT.get() != Some(open_key);
+        // The heir buttons share a position. Update the script flag too so
+        // showing the parent cannot reveal a button from the previous court.
+        // In 0xed17a0 + 0xed1ad0, slide_show reveals child controls only when
+        // BUTTON_PROHIBIT_SHOW (+0x100) is already 0, and 0xed1ad0 clears +0x100
+        // on abdicate_ruler_button and extend_regency_button without calling +0x88.
+        for (key, action) in [
+            (c"abdicate_ruler_button", &c.succession[0]),
+            (c"disinherit_button", &c.succession[1]),
+            (c"assign_heir_button", &c.succession[2]),
+            (c"extend_regency_button", &c.extend),
+            (c"support_heir_button", &c.support),
+        ] {
+            if let Some(button) = self.widgets.button(root, key)? {
+                let deferred = key == c"abdicate_ruler_button" || key == c"extend_regency_button";
+                if key == c"support_heir_button" && c.support_dlc && action.is_none() {
+                    self.widgets.visible(button.0, false)?;
+                } else if deferred {
+                    if opening {
+                        self.widgets.visible(button.0, true)?;
+                    }
+                    if action.is_some() {
+                        self.widgets.call(button.0, panels::scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[button.0])?;
+                    } else {
+                        self.widgets.scripted(button.0, false)?;
+                    }
+                } else {
+                    self.widgets.scripted(button.0, action.is_some())?;
+                }
+                if let Some(action) = action {
+                    if self.widgets.m.u8(button.0 + eu4_harmony_core_native::objects::GuiElement::VISIBLE)? != 0 {
+                        self.bind_button(button, action)?;
+                    } else {
+                        self.widgets.enabled(button, action.enabled)?;
+                    }
+                }
+            }
         }
-        self.button(root, c"extend_regency_button", c.extend.as_ref())?;
-        self.button(root, c"support_heir_button", None)?;
+        super::COURT_OPEN_ROOT.set(Some(open_key));
+        for (key, show) in [(c"heir_banner_green", c.heir_banner), (c"queen_banner_green", c.consort_banner)] {
+            if let Some(icon) = self.widgets.icon(root, key)? {
+                self.widgets.visible(icon.0, show)?;
+            }
+        }
         self.court_label(root, c"election_info", (!c.election.is_empty()).then_some(&c.election), &data::Tip::default())?;
         for (i, member) in c.family.iter().enumerate() {
-            let p = member.as_ref();
+            let allowed = match i {
+                0 => true,
+                1 => c.heir_banner,
+                _ => c.consort_banner,
+            };
+            let p = member.as_ref().filter(|_| allowed);
             let prefix = ["monarch", "monarch_heir", "monarch_queen"][i];
             let tip = &c.family_tips[i];
             let none = data::Tip::default();
             self.icon_pair(root, [c"monarch_gender", c"heir_gender", c"queen_gender"][i], p.map(|p| 2 - i32::from(p.female)), tip)?;
             if i != 0 {
-                self.icon_pair(root, &field(&format!("{prefix}_crown_icon"))?, p.map(|_| 1), tip)?;
+                let crown = if i == 1 { c.heir_crown } else { c.consort_crown };
+                self.icon_pair(root, &field(&format!("{prefix}_crown_icon"))?, (allowed && crown).then_some(1), tip)?;
             }
-            self.label_pair(root, [c"monarch_title", c"monarch_heir_name", c"monarch_queen_name"][i], p.map_or(&c.absent[i], |p| &p.name), tip)?;
+            let name_key = [c"monarch_title", c"monarch_heir_name", c"monarch_queen_name"][i];
+            if allowed {
+                if let Some(label) = self.widgets.label(root, name_key)? {
+                    self.widgets.visible(label.0, true)?;
+                }
+                self.label_pair(root, name_key, p.map_or(&c.absent[i], |p| &p.name), tip)?;
+            } else if let Some(label) = self.widgets.label(root, name_key)? {
+                self.widgets.visible(label.0, false)?;
+            }
             self.court_label(root, [c"monarch_ruler_age", c"monarch_heir_age", c"monarch_queen_age"][i], p.map(|p| &p.age), tip)?;
             if i == 1 {
-                self.court_label(root, c"monarch_heir_claim", p.map(|p| &p.claim), tip)?
+                self.court_label(root, c"monarch_heir_claim", p.filter(|_| c.show_claim).map(|p| &p.claim), tip)?
             }
             for (skill, key) in ["adm", "dip", "mil"].iter().enumerate() {
                 let value = p.map(|p| &p.skills[skill]);
@@ -92,6 +142,10 @@ impl View<'_> {
             let traits = p.map_or(&[][..], |p| &*p.traits);
             let list = format!("monarch_{}_personality_list", ["ruler", "heir", "queen"][i]);
             let rows = self.list(root, list.as_bytes(), b"countrycourtview_personalityitem", &indices(traits.len()))?;
+            let listbox = self.widgets.listbox(root, list.as_bytes())?;
+            if listbox != 0 {
+                self.widgets.visible(listbox + eu4_harmony_core_native::objects::GuiListBox::ELEMENT, allowed)?;
+            }
             for (row, t) in rows.into_iter().zip(traits) {
                 if let Some(icon) = self.widgets.icon(row, c"personality_icon")? {
                     if t.progress.is_none() {

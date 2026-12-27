@@ -74,10 +74,10 @@ pub struct ScreenRect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
 pub struct NativeElementSnapshot {
     pub name: String,
-    /// button, text_box, icon or edit_box.
+    /// button, checkbox, text_box, icon or edit_box.
     pub kind: String,
     pub visible: bool,
-    /// Buttons only.
+    /// Buttons and checkboxes.
     pub disabled: Option<bool>,
     /// Edit boxes only.
     pub focused: Option<bool>,
@@ -118,8 +118,29 @@ pub struct NativeWindowEntry {
     pub containers: Vec<NativeContainerSnapshot>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, crate::shape::Shaped)]
+pub struct UnboundControlViolation {
+    pub window_name: String,
+    pub control_name: String,
+    pub kind: String,
+    pub left: bool,
+    pub right: bool,
+    pub callback_rva: Option<u32>,
+    pub reason: UnboundControlReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, crate::shape::Shaped)]
+#[serde(rename_all = "snake_case")]
+pub enum UnboundControlReason {
+    EmptySignalNotDecorative,
+    NativeCallbackStubbed,
+    UnmigratedNativeCallback,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
 pub struct NativeUiTree {
+    /// All open managed windows, independent of the requested tree filter.
+    pub unbound_controls: Vec<UnboundControlViolation>,
     /// Whether the displayed GUI has caught up with inputs, hover results and publications.
     pub settled: bool,
     /// Client viewport dimensions in pixels, when available from the active GUI scene.
@@ -148,6 +169,7 @@ mod tests {
         assert!(matches!(NativeUiTree::shape(), Shape::Object { .. }));
         assert!(matches!(NativeTooltipSnapshot::shape(), Shape::Object { .. }));
         let tree = NativeUiTree {
+            unbound_controls: vec![],
             settled: true,
             client_size: Some(GuiPoint { x: 1920, y: 1080 }),
             windows: vec![NativeWindowEntry {

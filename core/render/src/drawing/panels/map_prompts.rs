@@ -1,9 +1,11 @@
 //! Confirmations retain owned orders until the last native copy is destroyed.
 pub(in crate::drawing) mod colony;
+pub(super) mod leader;
+pub(super) mod subject;
 use super::*;
 use crate::drawing::gui_queue;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{GuiDialog, GuiEditBox, GuiWindow};
+use eu4_harmony_core_native::objects::{GuiButton, GuiDialog, GuiEditBox, GuiWindow};
 use eu4_harmony_core_world::domain::provinces::{Action as ProvinceAction, ClientSetup};
 use eu4_harmony_core_world::domain::{provinces::Command as ProvinceCommand, ConfirmPrompt};
 use std::rc::Rc;
@@ -41,6 +43,8 @@ pub(super) fn forget_agree(storage: usize) {
 }
 
 pub(super) fn reset() {
+    leader::reset();
+    subject::reset();
     CONFIRMATIONS.with_borrow_mut(|dialogs| dialogs.clear());
 }
 
@@ -70,8 +74,21 @@ pub(super) fn owns_button(hit: usize) -> bool {
     eu4_harmony_core_native::memory::memory().is_some_and(|m| owns_live_button(m, hit))
 }
 
+// Nonmovable windows keep their decorative background outside the button list.
+pub(super) fn passive_background(pass: &widgets::WidgetPass, window: usize) -> Result<()> {
+    let background = pass.m.ptr(window + GuiWindow::BACKGROUND)?;
+    if background != 0 && pass.m.ptr(background)? == pass.m.at(classes::BACKGROUND) {
+        for slot in [GuiButton::SET_LEFT_CLICK, GuiButton::SET_RIGHT_CLICK] {
+            pass.set(background, slot, &[background, 0])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::method(classes::BACKGROUND, GuiButton::SET_LEFT_CLICK, 0x1593850, "Disable left clicks on a nonmovable dialog background"),
+        Point::method(classes::BACKGROUND, GuiButton::SET_RIGHT_CLICK, 0x1593860, "Disable right clicks on a nonmovable dialog background"),
         Point::keep(DIALOG,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48 89 4c","construct confirmation with title and description"),
         Point::keep(0xe42833,"b9 c0 01 00 00","confirmation allocation").uses(&[SIZE]),
         Point::keep(0xe42845,"48 8b 84 24 80 00 00 00 48 89 44 24 30 48 89 5c 24 28 40 88 74 24 20 4c 8b cd 4d 8b c6 48 8b 97 00 1e 00 00 e8 d2 fe ff ff 48 8b d8 48 8b d0 48 8b 8f 00 1e 00 00 e8 60 a2 8a ff","dialog construction and popup ownership"),
@@ -81,6 +98,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a0661,"48 8d bb 38 01 00 00 48 8b 4f 38 48 85 c9 74 14 48 8b 01 48 3b cf 0f 95 c2 ff 50 20","destroy inline callback").uses(&[0x20]),
     ];
     points.extend(colony::points());
+    points.extend(subject::points());
+    points.extend(leader::points());
     points
 }
 
@@ -102,20 +121,24 @@ pub(in crate::drawing) fn submit(
 }
 
 enum Prompt {
+    Leader(Rc<leader::Dialog>),
     Mission(MissionCancelPrompt),
     Transport(AutoTransportPrompt),
     Domain { actor: Tag, command: Box<DomainCommand>, declaration: Option<Rc<()>>, after_accept: Option<fn(&Memory, usize)> },
     Colony(colony::Release),
+    Subject(Rc<subject::Form>),
     Setup { actor: Tag, command: Box<ProvinceCommand>, object: usize, form: Rc<ClientForm> },
 }
 
 impl Prompt {
     fn valid_for(&self, root: PublicationRoot) -> bool {
         let actor = match self {
+            Self::Leader(dialog) => dialog.actor,
             Self::Mission(p) => p.actor,
             Self::Transport(p) => p.actor,
             Self::Domain { actor, .. } | Self::Setup { actor, .. } => *actor,
             Self::Colony(release) => release.actor(),
+            Self::Subject(form) => form.actor,
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
     }
@@ -123,8 +146,12 @@ impl Prompt {
         use eu4_harmony_core_world::domain::governance::{Command, RoyalAction};
         match self {
             Self::Mission(_) | Self::Transport(_) => true,
+            Self::Leader(_) => false,
+            Self::Subject(_) => false,
             Self::Colony(_) | Self::Setup { .. } => false,
             Self::Domain { command, .. } => match command.as_ref() {
+                DomainCommand::Internal(eu4_harmony_core_world::domain::internal::Command::PickAncestor(_)) => true,
+                DomainCommand::Internal(eu4_harmony_core_world::domain::internal::Command::Rebel(order)) => order.uses_country_message_dialog(),
                 DomainCommand::Builders(_) | DomainCommand::Governance(Command::Written(_)) => true,
                 DomainCommand::Governance(Command::Succession(s)) => s.action() == RoyalAction::Introduce,
                 _ => false,
@@ -152,6 +179,8 @@ impl Prompt {
                 Ok(admission)
             }
             Self::Colony(release) => release.accept(root),
+            Self::Leader(dialog) => dialog.accept(root),
+            Self::Subject(form) => form.accept(root),
             Self::Setup { actor, command, object, form } => {
                 if !ordered_root().is_some_and(|now| now.same_context(&root)) {
                     return Err(SubmitRefusal::Expired);

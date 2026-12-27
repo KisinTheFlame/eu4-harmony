@@ -41,6 +41,10 @@ const YEAR: i32 = 365 * 24;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x136f52d, "49 8b 9e b0 04 00 00 49 8b b6 a8 04 00 00", "Territorial cores in the province shield box")
+            .uses(&[Province::TERRITORIAL_CORES + 8, Province::TERRITORIAL_CORES]),
+        Point::keep(0x136f7b9, "81 78 10 f8 77 9c 02 40 0f 9e c7", "Permanent claim shield date threshold")
+            .uses(&[HistoryEntry::DATE, NamedModifier::NEVER as usize]),
         Point::keep(CLAIM_ENTRY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "Find claim in province history"),
         Point::keep(IS_PERMANENT_CLAIM, "48 83 ec 28 48 8b 81 c0 04 00 00 4c 8b c2 48 85", "Permanent claim"),
         Point::keep(CLAIM_DURATION_YEARS, "48 89 5c 24 18 57 48 83 ec 20 69 1d 70 48 f4 01", "Claim duration in years"),
@@ -67,18 +71,58 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn tips(m: &Memory, ctx: &Ctx, p: Province, page: &Page) -> GResult<Vec<Tip>> {
-    let mut tips = Vec::with_capacity(page.cores.len() + page.claims.len());
-    for &tag in &page.cores {
-        tips.push(core(m, ctx, p, page, tag)?);
-    }
-    for &tag in &page.claims {
-        tips.push(claim(m, ctx, p, page.owner, tag)?);
-    }
-    Ok(tips)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShieldKind {
+    Core,
+    TerritorialCore,
+    Claim,
+    PermanentClaim,
 }
 
-fn core(m: &Memory, ctx: &Ctx, p: Province, page: &Page, tag: Tag) -> GResult<Tip> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreShield {
+    pub tag: Tag,
+    pub kind: ShieldKind,
+    pub active: bool,
+    pub tip: Tip,
+}
+
+fn includes(tags: &[Tag], tag: Tag) -> bool {
+    tags.iter().any(|t| t.index() == tag.index())
+}
+
+fn claim_kind(date: Option<i32>) -> ShieldKind {
+    if date.is_some_and(|d| d <= NamedModifier::NEVER) {
+        ShieldKind::PermanentClaim
+    } else {
+        ShieldKind::Claim
+    }
+}
+
+pub(super) fn shields(m: &Memory, ctx: &Ctx, p: Province, page: &Page) -> GResult<Vec<CoreShield>> {
+    let territorial = p.territorial_cores().read(m, 32768)?;
+    let mut shields = Vec::with_capacity(page.cores.len() + page.claims.len());
+    let mut add = |tag: Tag, kind, tip| -> GResult<()> {
+        let active = tag.kind() == 7 || crate::country(m, ctx, tag)?.owned_count(m)? != 0;
+        shields.push(CoreShield { tag, kind, active, tip });
+        Ok(())
+    };
+    for &tag in &page.cores {
+        let limited = includes(&territorial, tag);
+        let kind = if limited { ShieldKind::TerritorialCore } else { ShieldKind::Core };
+        add(tag, kind, core(m, ctx, p, page, tag, limited)?)?;
+    }
+    // Keep the original claims for command checks. Only the display omits duplicates.
+    for &tag in page.claims.iter().filter(|&&tag| !includes(&page.cores, tag)) {
+        let entry = CLAIM_ENTRY.call(m, [p.addr(), p.history_addr(), tag.0 as usize])?;
+        let date = HistoryEntry::from_addr(entry).map(|entry| entry.date(m)).transpose()?;
+        let kind = claim_kind(date);
+        add(tag, kind, claim(m, ctx, page.owner, tag, date)?)?;
+    }
+    Ok(shields)
+}
+
+fn core(m: &Memory, ctx: &Ctx, p: Province, page: &Page, tag: Tag, territorial: bool) -> GResult<Tip> {
     let name = country_name(m, tag)?;
     let colored = [b"\xa7Y".as_slice(), &name, b"\xa7W"].concat();
     let mut main = game_string::localized_with(m, c"COREINFO".as_ptr() as usize, &[(c"COUNTRY", &colored)])?;
@@ -87,7 +131,7 @@ fn core(m: &Memory, ctx: &Ctx, p: Province, page: &Page, tag: Tag) -> GResult<Ti
     if page.owner.index() == tag.index() {
         main.push(b'\n');
         main.extend(game_string::localized(m, c"CORE_HAS_CONTROL".as_ptr() as usize)?);
-        if p.territorial_cores().read(m, 32768)?.iter().any(|t| t.index() == tag.index()) {
+        if territorial {
             let province = province_name(page);
             main.extend(b"\n\n");
             main.extend(game_string::localized_with(m, c"COLONIAL_CORE".as_ptr() as usize, &[(c"PROV", province), (c"PROVINCE", province)])?);
@@ -183,8 +227,8 @@ fn next_month_start(m: &Memory, mut date: i32) -> GResult<i32> {
     Ok(date)
 }
 
-fn claim(m: &Memory, ctx: &Ctx, p: Province, owner: Tag, tag: Tag) -> GResult<Tip> {
-    let permanent = IS_PERMANENT_CLAIM.call(m, [p.addr(), tag.0 as usize])? as u8 != 0;
+fn claim(m: &Memory, ctx: &Ctx, owner: Tag, tag: Tag, date: Option<i32>) -> GResult<Tip> {
+    let permanent = claim_kind(date) == ShieldKind::PermanentClaim;
     let name = country_name(m, tag)?;
     let values = [(c"COUNTRY", name.as_slice())];
     let key = if permanent { c"CLAIMINFO_PERMANENT" } else { c"CLAIMINFO" };
@@ -194,9 +238,8 @@ fn claim(m: &Memory, ctx: &Ctx, p: Province, owner: Tag, tag: Tag) -> GResult<Ti
         delayed.extend(game_string::localized(m, c"CLAIMINFO_DELAYED_PERMANENT".as_ptr() as usize)?);
     } else if let Ok(country) = crate::country(m, ctx, tag) {
         let years = CLAIM_DURATION_YEARS.call(m, [country.addr()])? as i32;
-        let entry = CLAIM_ENTRY.call(m, [p.addr(), p.history_addr(), tag.0 as usize])?;
-        let expires = match HistoryEntry::from_addr(entry) {
-            Some(entry) => next_month_start(m, entry.date(m)?.saturating_add(years.saturating_mul(YEAR)))?,
+        let expires = match date {
+            Some(date) => next_month_start(m, date.saturating_add(years.saturating_mul(YEAR)))?,
             None => NamedModifier::NEVER,
         };
         let record = if owner.normal() { country.relations().get(m, owner.index() as usize, 32768)? } else { None };
@@ -235,6 +278,18 @@ mod tests {
         objects::CountryRelation,
         test_image::{Image, Object},
     };
+
+    #[test]
+    fn shields_compare_country_indices_and_distinguish_missing_history_from_permanent_claims() {
+        let cores = [Tag(0x0100_0001_0041_5246)];
+        assert!(includes(&cores, Tag(0x0102_0001_0047_4e45)));
+        assert!(!includes(&cores, Tag(0x0100_0002_0041_5246)));
+        assert_eq!(claim_kind(None), ShieldKind::Claim);
+        assert_eq!(claim_kind(Some(NamedModifier::NEVER + 1)), ShieldKind::Claim);
+        for date in [NamedModifier::NEVER - 1, NamedModifier::NEVER] {
+            assert_eq!(claim_kind(Some(date)), ShieldKind::PermanentClaim);
+        }
+    }
 
     #[test]
     fn retention_uses_the_latest_date_for_the_country_holding_the_core() {

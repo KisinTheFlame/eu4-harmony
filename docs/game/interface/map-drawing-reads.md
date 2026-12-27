@@ -69,6 +69,12 @@ The original concurrent path emptied a vector the day could append to, risking b
 - **[Trade routes](#trade-routes)** (`0x13f9520`) use separate lists for each view. The route pass checks only the horizontal wrapping switch, so it can draw both wrap views even when the main scene skips one.
 - A debug drawing when `0x2458f8c` is set (`0x15a6bd0`).
 
+### Construction progress on the map
+
+`0xa21a30` walks the province's construction list at `+0x4d8` in order. It keeps the first entry for each queue kind (virtual slot `+0x70`) from 2 through 8 and the first of 9 and 10 together. All other kinds drop out. For an overlord viewing a subject, `0x1328010` keeps only land and naval recruitment (2 and 3) before pairing the first four entries with the corresponding construction entities.
+
+`0x132fce0` draws pool 4 (`construction_progress_mapicon`) once for the first recruitment and separately for buildings, cores, culture, missionaries and great project upgrades (4 through 8). A second recruitment kind and the shared 9/10 entry consume their slots without drawing bars. The game divides completion in thousandths by 1,000 in single precision, widens the result to double precision, multiplies by 100 and truncates.
+
 ### Trade routes
 
 The three vectors at `0x2358730` hold trade routes grouped by style. The factory at `0x10b2a00` (token `0x2c7d` + `0x127`, entry `0x1d580d0`) constructs a 0x130-byte **style** through `0x13ff1a0`. It registers one 0x20-byte bucket per view and stores its index at style `+0x128`. The graphical map builds routes at `0x10afa70`, looking up `traderoute` through `0x14db870`. The style's slot `+0x50` (`0x13ffbe0`) creates a 0xf8-byte **route**. Initialization (`0x13f6220`) builds its mesh through `0x13f9ce0` and its moving objects through `0x13f6bf0`. The route destructor (`0x13f6020`) releases its mesh and entities. Map reset and route rebuilds call `0x10af9e0` to clear the routes.

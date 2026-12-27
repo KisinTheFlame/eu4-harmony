@@ -45,11 +45,8 @@ fn nested_list_storage_includes_text_and_the_written_command_once() {
     let snapshot = Snapshot::Estates(Box::new(Estates {
         effects: Box::new([]),
         crown: text("50%").unwrap(),
-        agenda: GameText::empty(),
-        requirements: GameText::empty(),
-        agenda_icon: None,
+        agenda: None,
         agenda_title: GameText::empty(),
-        agenda_tip: GameText::empty(),
         picker_title: GameText::empty(),
         manage: GameText::empty(),
         share_tip: Tip::default(),
@@ -69,6 +66,7 @@ fn court_storage_counts_optional_people_and_native_text_bytes() {
     let person = Person {
         name: text("Ana").unwrap(),
         age: text("30").unwrap(),
+        age_years: 30,
         skills: std::array::from_fn(|_| text("4").unwrap()),
         claim: GameText::empty(),
         traits: Box::new([court::Personality { tip: text("just").unwrap().into(), texture: text("image").unwrap(), progress: None }]),
@@ -77,7 +75,14 @@ fn court_storage_counts_optional_people_and_native_text_bytes() {
     };
     let snapshot = Snapshot::Court(Box::new(Court {
         family: [Some(person), None, None],
-        succession: std::array::from_fn(|_| action.clone()),
+        succession: std::array::from_fn(|_| Some(action.clone())),
+        support: None,
+        support_dlc: false,
+        heir_crown: false,
+        consort_crown: false,
+        heir_banner: false,
+        consort_banner: false,
+        show_claim: false,
         extend: Some(action.clone().confirmed(text("Title").unwrap(), text("Body").unwrap())),
         no_advisor: GameText::empty(),
         absent: Default::default(),

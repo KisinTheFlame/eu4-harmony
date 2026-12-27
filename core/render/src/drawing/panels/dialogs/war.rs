@@ -18,9 +18,9 @@ use panels::{
 };
 use std::{cmp::Ordering, ffi::CStr};
 
-const WAR_VIEW: usize = 0x10b8;
-const WINDOW: usize = 0x30;
-const HISTORY_WINDOW: usize = 0x40;
+pub(in crate::drawing::panels) const WAR_VIEW: usize = 0x10b8;
+pub(in crate::drawing::panels) const WINDOW: usize = 0x30;
+pub(in crate::drawing::panels) const HISTORY_WINDOW: usize = 0x40;
 const LOSSES: usize = 0x38;
 const SEND_WINDOW: GameFunction<3> = GameFunction::at(0xf0acd0);
 

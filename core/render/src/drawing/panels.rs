@@ -7,8 +7,13 @@ pub mod economy;
 pub(super) mod foreign;
 pub(super) mod governance;
 mod inputs;
+#[cfg(feature = "dev")]
+mod inspection;
+#[cfg(feature = "dev")]
+pub use inspection::{has_primary_binding, has_right_click_binding, inspection_roots};
 pub(super) mod internal;
 pub(super) mod mechanics;
+pub use mechanics::SELECT_HINTS;
 pub(super) mod provinces;
 mod units;
 pub use inputs::{Admission, GuiInputs};
@@ -118,8 +123,14 @@ pub use types::*;
 // Local presses never arm the native receivers. Each route consumes its
 // own stamp once, even when release lands in a different GUI pass.
 enum PanelTarget {
+    Toggle(PressStamp),
+    Builder(builders::RightPress),
     Building(PressStamp),
+    Missionary(PressStamp),
     Province(provinces::RightPress),
+    Unit(units::RightPress),
+    Mechanic(mechanics::RightPress),
+    Trade(foreign::trade::RightPress),
     Rival(foreign::diplomacy::rivals::RightPress),
     Peace(dialogs::peace::RightPress),
     WarStrip(dialogs::war::strip::RightPress),
@@ -136,11 +147,31 @@ pub struct PanelPress {
 }
 
 impl PanelPress {
+    // CGuiToggle normally emits on mouse down. A published toggle must not
+    // notify native receivers or follow a changed row between pointer edges.
+    pub fn capture_toggle(button: DisplayedObjectId) -> Option<Self> {
+        if button.is_null() || !on_gui_thread() || !uses_ordered_inputs() {
+            return None;
+        }
+        if building_choice(button) {
+            return Self::capture(button, false);
+        }
+        let binding = actions::published(button)?.lifetime();
+        Some(Self { button, right: false, target: PanelTarget::Toggle(world_executor().capture_press(binding)?) })
+    }
+
+    pub fn missionary_row(owner: DisplayedObjectId) -> Option<DisplayedObjectId> {
+        internal::missionary_hit(owner)
+    }
+
     pub fn capture(button: DisplayedObjectId, right: bool) -> Option<Self> {
         if button.is_null() || !on_gui_thread() || !uses_ordered_inputs() {
             return None;
         }
-        let target = if !right && building_choice(button) {
+        let target = if !right && Self::missionary_row(button) == Some(button) {
+            let binding = actions::published(button)?.lifetime();
+            PanelTarget::Missionary(world_executor().capture_press(binding)?)
+        } else if !right && building_choice(button) {
             let binding = actions::published(button)?.lifetime();
             PanelTarget::Building(world_executor().capture_press(binding)?)
         } else if let Some(held) = dialogs::peace::right_press(button, right) {
@@ -149,6 +180,14 @@ impl PanelPress {
             PanelTarget::WarStrip(held)
         } else if let Some(held) = provinces::right_press(button, right) {
             PanelTarget::Province(held)
+        } else if let Some(held) = units::right_press(button, right) {
+            PanelTarget::Unit(held)
+        } else if let Some(held) = mechanics::right_press(button, right) {
+            PanelTarget::Mechanic(held)
+        } else if let Some(held) = foreign::trade::right_press(button, right) {
+            PanelTarget::Trade(held)
+        } else if let Some(held) = builders::right_press(button, right) {
+            PanelTarget::Builder(held)
         } else if let Some(held) = foreign::diplomacy::rivals::right_press(button, right) {
             PanelTarget::Rival(held)
         } else if let Some(row) = outliner::capture(button.addr(), right) {
@@ -168,6 +207,19 @@ impl PanelPress {
             return Ok(());
         }
         match self.target {
+            PanelTarget::Toggle(stamp) => {
+                if let Some(current) = actions::published(self.button) {
+                    Action::from(current).apply(m, idler.addr(), Some(stamp))?;
+                }
+            }
+            PanelTarget::Builder(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Missionary(stamp) => {
+                if Self::missionary_row(self.button) == Some(self.button) {
+                    if let Some(current) = actions::published(self.button) {
+                        Action::from(current).apply(m, idler.addr(), Some(stamp))?;
+                    }
+                }
+            }
             PanelTarget::Building(stamp) => {
                 if building_choice(self.button) {
                     if let Some(current) = actions::published(self.button) {
@@ -178,6 +230,9 @@ impl PanelPress {
             PanelTarget::WarStrip(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Peace(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Province(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Unit(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Mechanic(held) => held.release(m, idler.addr(), self.button)?,
+            PanelTarget::Trade(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Rival(held) => held.release(m, idler.addr(), self.button)?,
             PanelTarget::Row(held) => outliner::release_held(m, self.button.addr(), self.right, held),
             PanelTarget::Banner(stamp) => super::alerts::gui_release(m, idler.addr(), self.button.addr(), self.right, stamp)?,
@@ -485,6 +540,7 @@ fn clear_layout() {
 
 /// Discard staged navigation and force reprojection without retiring the current GUI pass.
 pub(super) fn invalidate_device() {
+    INITIALIZED_PAGES.replace([0; TABS.len()]);
     reset();
     pass::invalidate_projection();
 }
@@ -499,6 +555,7 @@ pub(in crate::drawing) fn on_world_reset() {
     outliner::reset();
     #[cfg(feature = "dev")]
     log!("publication: gui_replacements scripted={}", scripted::scripted_window_replacements());
+    projection::reset();
     pass::reset();
     reset_navigation();
     super::tooltip::reset();
@@ -656,10 +713,51 @@ fn adopt_viewer(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
     Ok(())
 }
 
+fn country_page_ready_to_reveal(index: usize, target: usize, lease: &PublicationLease<'_>) -> bool {
+    match index {
+        0 | 1 | 9 => development::ready_to_reveal(index, lease),
+        2 | 3 | 13 => governance::ready_to_reveal(target, lease),
+        4 | 5 | 12 => foreign::ready_to_reveal(index, lease),
+        6 | 7 | 8 | 10 | 11 => internal::ready_to_reveal(target, lease),
+        _ => false,
+    }
+}
+
+fn ensure_open_country_page_elements(m: &Memory, idler: usize) {
+    if !uses_ordered_inputs() || !on_gui_thread() || idler == 0 {
+        return;
+    }
+    let Ok(now) = displayed_selection(m, idler) else { return };
+    let Some(index) = now.selected() else { return };
+    let Ok(first) = pages(m, idler) else { return };
+    let Ok(page) = m.ptr(first + 8 * index) else { return };
+    if page == 0 {
+        return;
+    }
+    let Ok(target) = m.ptr(page + ROOT) else { return };
+    if target == 0 || m.u8(target + GuiWindow::DEAD) != Ok(0) || INITIALIZED_PAGES.with_borrow(|init| init[index] == target) {
+        return;
+    }
+    let Some(lease) = world_executor().acquire().filter(|l| !l.is_revoked()) else { return };
+    if !country_page_ready_to_reveal(index, target, &lease) {
+        return;
+    }
+    let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
+    if scene::show_open_page_elements(&pass, target).is_ok() {
+        INITIALIZED_PAGES.with_borrow_mut(|init| init[index] = target);
+        pass::invalidate_projection();
+        staged::bump_gui_reuse_epoch();
+    }
+}
+
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
+    ensure_open_country_page_elements(m, idler);
     let _pass = GuiPassGuard::frame(m, idler);
-    if !pass::projection_ready(idler) || !projection::lists(m, idler) {
+    if !pass::projection_ready(idler) {
         return Err("incomplete GUI projection".into());
+    }
+    if !projection::lists(m, idler) {
+        projection::note_isolated_failure("lists", with_active_lease(|l| l.root()));
     }
     if speed_up::game_path(&SPEED_UP) {
         return Ok(Panels::default());
@@ -844,7 +942,7 @@ pub use builders::{close_builder_on_gui, ledger_button_on_gui, open_builder_on_g
 pub use provinces::{close_map_panels, close_province_panels};
 
 pub fn owns_passthrough_button(hit: DisplayedObjectId) -> bool {
-    outliner::owns_button(hit.addr()) || super::alerts::owns_button(hit.addr()) || map_prompts::owns_button(hit.addr())
+    outliner::owns_button(hit.addr()) || super::alerts::owns_button(hit.addr()) || map_prompts::owns_button(hit.addr()) || units::owns_drag(hit)
 }
 
 pub fn in_exclusive_normal_pass() -> bool {
@@ -1072,8 +1170,12 @@ fn show_country_page(pass: &widgets::WidgetPass<'_>, p: &Prepared, index: usize,
         pass.slide_show_root(target)?;
     }
     // The game's initial slide hide also hid the controls. Restore them once
-    // per page so subsequent tab switches preserve projected visibility.
-    if INITIALIZED_PAGES.with_borrow(|init| init[index] != target) {
+    // per page once its initial on-demand snapshot is ready so opening a fresh
+    // tab never flashes unpopulated `.gui` placeholders before projection runs.
+    let ready_now = with_active_lease(|lease| country_page_ready_to_reveal(index, target, lease))
+        .or_else(|| world_executor().acquire().filter(|l| !l.is_revoked()).map(|lease| country_page_ready_to_reveal(index, target, &lease)))
+        .unwrap_or(false);
+    if ready_now && INITIALIZED_PAGES.with_borrow(|init| init[index] != target) {
         scene::show_open_page_elements(pass, target)?;
         INITIALIZED_PAGES.with_borrow_mut(|init| init[index] = target);
     }

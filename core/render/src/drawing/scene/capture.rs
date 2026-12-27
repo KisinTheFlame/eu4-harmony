@@ -93,7 +93,8 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
     let root = publication.root();
     let mut cache = CACHE.lock().unwrap();
     if cache.lifetime != Some(root.into()) {
-        *cache = Cache { lifetime: Some(root.into()), ..Default::default() };
+        let marker_resets = if cache.resets_incarnation == Some(root.incarnation) { std::mem::take(&mut cache.marker_resets) } else { Default::default() };
+        *cache = Cache { lifetime: Some(root.into()), resets_incarnation: Some(root.incarnation), marker_resets, ..Default::default() };
     }
     cache.cities.resize_with(count, || None);
     let western =

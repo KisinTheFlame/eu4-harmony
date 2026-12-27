@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     domain::{
         dialogs::hover::topbar::{describe, with_tooltip_aggregate},
+        governance::RIGHTS,
         CheckedCall,
     },
     economy::{
@@ -33,7 +34,7 @@ static CULTURE_GROUP: CheckedCall<1> = CheckedCall::direct(0xec3305, "e8 06 95 4
 const GROUP_VALID: usize = 0x40;
 const GROUP_NAME: usize = 0x58;
 pub(in crate::domain) const DLC_RANK: usize = 0x233ff40;
-const UNION_RANK: usize = 0x233e284;
+pub(in crate::domain) const UNION_RANK: usize = 0x233e284;
 const UNION_DEVELOPMENT: usize = 0x233e288;
 const CAN_DEBASE: GameFunction<1> = GameFunction::at(0x33e360);
 const MAX_DEBASE: GameFunction<1> = GameFunction::at(0x3f6e60);
@@ -85,6 +86,7 @@ pub(super) fn points() -> Vec<Point> {
         COLLECTS_IN_NODE.point(),
         NODE_COUNTRY_MONEY.point(),
         DLC_ACTIVE.point(),
+        Point::keep(0xebff1eusize, "48 8d 0d fb ff 47 01", "Rights of Man gates currency debasement").uses(&[RIGHTS]),
         COUNTRY_MODIFIERS.point(),
         MODIFIER_VALUE.point(),
         PROVINCE_TAX_INCOME.point(),
@@ -121,7 +123,11 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 pub(super) fn may_debase(m: &Memory, ctx: &World, c: Country, n: i32) -> GResult<bool> {
-    Ok(n > 0 && CAN_DEBASE.call(m, [c.addr()])? & 255 != 0 && !economy::ruin_blocked(m, ctx, c)? && n <= MAX_DEBASE.call(m, [c.addr()])? as i32)
+    Ok(n > 0
+        && dlc_active(m, RIGHTS)?
+        && CAN_DEBASE.call(m, [c.addr()])? & 255 != 0
+        && !economy::ruin_blocked(m, ctx, c)?
+        && n <= MAX_DEBASE.call(m, [c.addr()])? as i32)
 }
 fn bankruptcy_prompt(m: &Memory) -> GResult<ConfirmPrompt> {
     use crate::commands::movement::{HUNT_SETTING, SETTING};
@@ -154,7 +160,11 @@ fn debase_prompt(m: &Memory, ctx: &World, c: Country, count: i32) -> GResult<Con
     Ok(ConfirmPrompt { title: loc(m, "CV_DEBASE_CURRENCY_CONFIRM_TITLE")?, body })
 }
 
-fn debase(m: &Memory, c: Country, ctx: &World, limit: i32, maximum: i32, blocked: bool) -> GResult<Offer> {
+fn debase(m: &Memory, c: Country, ctx: &World, limit: i32, blocked: bool) -> GResult<Option<Debasement>> {
+    if !dlc_active(m, RIGHTS)? {
+        return Ok(None);
+    }
+    let maximum = MAX_DEBASE.call(m, [c.addr()])? as i32;
     let months = m.i32(m.at(DEBASE_MONTHS))?;
     let capacity = m.i32(m.at(MAX_MONTHS))?;
     let remaining = capacity.wrapping_sub(m.i32(c.addr() + MONTHS_SPENT)?);
@@ -194,7 +204,13 @@ fn debase(m: &Memory, c: Country, ctx: &World, limit: i32, maximum: i32, blocked
     delayed.extend_from_slice(localized(m, c"DEBASE_CURRENCY_EXPLAIN", [(c"MONTHS", Integer(months)), (c"MAX_USES", Text(&max_uses))])?.as_bytes());
     let enabled = can && !blocked && maximum > 0;
     let confirm = enabled.then(|| debase_prompt(m, ctx, c, 1)).transpose()?;
-    Ok(Offer { confirm, enabled, tooltip: text(main)?, delayed: text(delayed)?, command: Command::Debase(1) })
+    let ordinary = Offer { confirm, enabled, tooltip: text(main)?, delayed: text(delayed)?, command: Command::Debase(1) };
+    let shifted = if enabled && maximum > 1 {
+        Some(Offer { command: Command::Debase(maximum), confirm: Some(debase_prompt(m, ctx, c, maximum)?), ..ordinary.clone() })
+    } else {
+        None
+    };
+    Ok(Some(Debasement { ordinary, shifted }))
 }
 #[derive(Clone, Copy)]
 pub(super) enum Total {
@@ -557,13 +573,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
     let limit = m.i32(m.at(MAX_CORRUPTION))?;
     let blocked = economy::ruin_blocked(m, ctx, c)?;
     let take = loans::take(m, c, size, limit, blocked)?;
-    let maximum = MAX_DEBASE.call(m, [c.addr()])? as i32;
-    let debase = debase(m, c, ctx, limit, maximum, blocked)?;
-    let mut debase_all = debase.clone();
-    if debase.enabled && maximum > 1 {
-        debase_all.command = Command::Debase(maximum);
-        debase_all.confirm = Some(debase_prompt(m, ctx, c, maximum)?);
-    }
+    let debase = debase(m, c, ctx, limit, blocked)?;
     let title = loc(m, "DOMESTIC_GO_BANKRUPT")?;
     let (can, why) = game_string::written(m, |out| {
         if !title.is_empty() {
@@ -619,8 +629,8 @@ pub(super) fn capture(m: &Memory, ctx: &World, c: Country, actor: Tag, preview: 
             tip: Tip::new(taxes.tooltip.main, taxes.tooltip.delayed),
         },
         debase,
-        debase_all,
         repay,
+        repay_title: loans::repay_title(m, c)?,
         hovers,
         autonomy,
         income: rows(&income, true)?,
@@ -657,6 +667,22 @@ fn trend(monthly: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_rights_of_man_skips_debasement_offers_and_rejects_stale_commands() {
+        extern "C" fn active(flag: &u8) -> usize {
+            0x100 | usize::from(*flag)
+        }
+        let (image, _holder, world, _) = crate::economy::setup_pricing_world();
+        image.function(DLC_ACTIVE.target().rva(), active as *const ()).i32(RIGHTS, 0);
+        let m = image.memory();
+        let c = world.countries.get(m, 1).unwrap().unwrap();
+        assert_eq!(debase(m, c, &world, 0, false).unwrap(), None);
+        assert!(!may_debase(m, &world, c, 1).unwrap());
+        assert!(!may_debase(m, &world, c, 5).unwrap());
+        image.i32(RIGHTS, 1);
+        assert!(dlc_active(m, RIGHTS).unwrap());
+    }
 
     #[test]
     fn totals_keep_native_colors_signs_and_decimal_rules() {

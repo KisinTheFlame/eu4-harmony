@@ -17,6 +17,7 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_world::domain::dialogs::SuccessionWarKey;
 use eu4_harmony_core_world::domain::dialogs::{Command, OfferId, Query, Snapshot};
 use std::{cell::RefCell, collections::BTreeMap};
+pub(in crate::drawing) mod customize;
 mod finder;
 mod incoming;
 pub(in crate::drawing) mod input;
@@ -29,8 +30,8 @@ pub(super) mod war;
 
 const DIALOG_UPDATE_SLOT: usize = 0x18;
 const MESSAGE_POPUP_UPDATE: usize = 0x8ca5d0;
-const STARTUP_POPUP_VTABLE: usize = 0x1d802f0;
-const STARTUP_CLOSED: usize = 0x18;
+pub(super) const STARTUP_POPUP_VTABLE: usize = 0x1d802f0;
+pub(super) const STARTUP_CLOSED: usize = 0x18;
 const STARTUP_DIRTY_SETTINGS: usize = 0x19;
 const NEW_AGE_CLOSED: usize = 0x18;
 const ALERT_POPUP_VTABLE: usize = 0x1d6b8c0;
@@ -93,6 +94,12 @@ static SUCCESSION_WARS: PageDemands<()> = PageDemands::new();
 static OFFERS: PageDemands<()> = PageDemands::new();
 
 pub(super) fn reset() {
+    customize::reset();
+    outgoing::reset_modal();
+    reset_native_dialogs();
+}
+
+fn reset_native_dialogs() {
     loans::reset();
     finder::reset();
     input::reset();
@@ -141,6 +148,15 @@ fn is_unmanaged_world_diplomacy_dialog(m: &Memory, d: GuiDialog) -> bool {
         && DiplomacyDialog::from_addr(d.addr()).is_some_and(|dip| {
             dip.mark_context(m) == Ok(d.addr()) && dip.mark_function(m) == Ok(m.at(functions::DIPLOMACY_POPUP)) && dip.action(m).ok().flatten().is_some()
         })
+}
+
+pub(super) fn is_non_dialog_popup(m: &Memory, d: GuiDialog) -> Result<bool> {
+    let vt = m.ptr(d.addr())?;
+    Ok(vt == m.at(EVENT_WINDOW)
+        || vt == m.at(STARTUP_POPUP_VTABLE)
+        || vt == m.at(panels::mechanics::AGE_CLASS)
+        || vt == m.at(crate::drawing::gui_queue::age::POPUP_VTABLE)
+        || vt == m.at(ALERT_POPUP_VTABLE))
 }
 
 fn popup_is_done(m: &Memory, d: GuiDialog) -> bool {
@@ -196,7 +212,7 @@ fn succession(lease: &PublicationLease<'_>, key: SuccessionWarKey) -> Option<boo
 // Only the base agree method sends an answer. Other subclasses hold
 // different data at the action offset or start a fresh action instead.
 fn offer(m: &Memory, dialog: GuiDialog) -> Result<Option<OfferId>> {
-    if dialog.vslot(m, GuiDialog::ACCEPT)? != m.at(functions::ACTION_DIALOG_ACCEPT) || dialog.done(m)? {
+    if is_non_dialog_popup(m, dialog)? || dialog.vslot(m, GuiDialog::ACCEPT)? != m.at(functions::ACTION_DIALOG_ACCEPT) || dialog.done(m)? {
         return Ok(None);
     }
     if let Some(key) = hosted::hosted_offer(dialog.addr()) {
@@ -330,8 +346,22 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     if m.ptr(idler.addr()).unwrap_or_default() == 0 {
         return valid();
     }
-    if let Err(e) = input::drain(m, idler, valid)
-        .and_then(|()| messages::project(m, idler, lease, valid))
+    if let Err(e) = input::drain(m, idler, valid) {
+        input::reset();
+        if valid() && !lease.is_revoked() {
+            panels::projection::log_domain_failure("dialog input", Some(lease.root()), e);
+        }
+        return false;
+    }
+    // Customization owns the unsaved editors and the flag to restore on cancel.
+    // A failed refresh of another popup cannot reconstruct either from the world.
+    if let Err(e) = customize::project(m, idler, lease, valid) {
+        if valid() && !lease.is_revoked() {
+            panels::projection::log_domain_failure("country customization", Some(lease.root()), e);
+        }
+        return false;
+    }
+    if let Err(e) = messages::project(m, idler, lease, valid)
         .and_then(|()| loans::project(m, idler, lease, valid))
         .and_then(|()| project_offers(m, idler, lease, valid))
         .and_then(|()| outgoing::project(m, idler, lease, valid))
@@ -339,8 +369,10 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         .and_then(|()| war::project(m, idler, lease, valid))
         .and_then(|()| finder::project(m, idler, lease, valid))
     {
-        reset();
-        log_once!("drawing: dialog projection failed: {e}");
+        reset_native_dialogs();
+        if valid() && !lease.is_revoked() {
+            panels::projection::log_domain_failure("dialogs", Some(lease.root()), e);
+        }
         return false;
     }
     valid()
@@ -432,5 +464,22 @@ mod tests {
             .u64(DiplomacyDialog::ACTION, 0x9000);
         unmanaged_dip.set(DiplomacyDialog::MARK_CONTEXT, &unmanaged_dip.at().to_le_bytes());
         assert!(!popup_is_done(m, GuiDialog::from_addr(unmanaged_dip.at()).unwrap()));
+    }
+
+    #[test]
+    fn compact_popups_shorter_than_gui_dialog_done_never_read_dialog_fields() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let image = Image::new();
+        let m = image.memory();
+        for vtable in [EVENT_WINDOW, STARTUP_POPUP_VTABLE, panels::mechanics::AGE_CLASS, crate::drawing::gui_queue::age::POPUP_VTABLE, ALERT_POPUP_VTABLE] {
+            let compact = Object::new(0x20).u64(0, m.at(vtable) as u64);
+            let popup = GuiDialog::from_addr(compact.at()).unwrap();
+            assert_eq!(is_non_dialog_popup(m, popup), Ok(true));
+            assert_eq!(offer(m, popup), Ok(None));
+            assert!(!outgoing::is_managed_dialog(m, popup));
+            assert_eq!(outgoing::has_identity(m, popup), Ok(false));
+            assert_eq!(messages::can_dismiss(m, popup, false), Ok(false));
+            assert_eq!(messages::can_dismiss(m, popup, true), Ok(false));
+        }
     }
 }

@@ -10,10 +10,13 @@ const UNIT_STACK_TOOLTIP: GameFunction<2> = GameFunction::at(0xd47780);
 const REBEL_NAME: GameFunction<2> = GameFunction::at(0xa91150);
 const FORT_ZONE_TOOLTIP: GameFunction<2> = GameFunction::at(0x9deb40);
 const ARRIVAL_DATE: GameFunction<4> = GameFunction::at(0xd51470);
-pub(super) const FORMAT_DATE: GameFunction<3> = GameFunction::at(0x6e5830);
+pub(in crate::domain) const FORMAT_DATE: GameFunction<3> = GameFunction::at(0x6e5830);
 const PROVINCE_UNIT_WEIGHT: GameFunction<3> = GameFunction::at(0xd4dfe0);
 const UNIT_SELF_WEIGHT: GameFunction<2> = GameFunction::at(0xd46d50);
 const LEADER_REDUCES_WEIGHT: GameFunction<1> = GameFunction::at(0xd40780);
+const ADJACENT_DISCOVERED: GameFunction<2> = GameFunction::at(0x3f51b0);
+static CAN_EXPLORE: domain::CheckedCall<2> = domain::CheckedCall::direct(0x9df455, "e8 76 ab 37 00", "Selected fleet may explore Terra Incognita");
+static EXPLORE_TARGETS: domain::CheckedCall<4> = domain::CheckedCall::direct(0x10c1bed, "e8 6e 60 86 ff", "Exploration targets for Terra Incognita hover");
 const SELECTABLE: usize = 0x10;
 const REBEL_CONTROLLER: usize = 0x128;
 const REBEL_DISPLAY: usize = eu4_harmony_core_native::objects::RebelFaction::DISPLAY;
@@ -21,6 +24,12 @@ const CONTACTS: usize = 0x38;
 const CONTACT_COUNT: usize = 0x14;
 const PORT_SEA_ZONE: usize = 0x28;
 const COUNTRY_CORES: usize = 0x1378;
+const TERRA_PLAYER_ACTIVE: usize = 0x7484;
+const GEOMETRY_AREA: usize = 0x40;
+const AREA_REGION: usize = 0x18;
+const REGION_NAME: usize = 0x30;
+const REGION_INDEX: usize = 0x7c;
+const COASTAL_SEA: u8 = 0x80;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = topbar::points();
@@ -48,6 +57,23 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x9e09e6, "49 8b 84 24 28 01 00 00", "Rebel controller from province selectable").uses(&[REBEL_CONTROLLER]),
         Point::keep(0x9e0a14, "48 83 e8 80", "Rebel controller display name").uses(const { &[REBEL_DISPLAY.wrapping_neg()] }),
         Point::keep(0x9e1ac6, "4c 8b 48 30 49 83 c1 18", "Province terrain display name").uses(&[ProvinceGeometry::TERRAIN_TYPE, Terrain::DISPLAY_NAME]),
+        Point::keep(0x9dfe54, "80 3d 09 01 96 01 00", "El Dorado Terra Incognita hint switch").uses(&[domain::foreign::EL_DORADO]),
+        Point::keep(0x9dff2f, "80 b9 84 74 00 00 00", "Active player guard for Terra Incognita hints").uses(&[TERRA_PLAYER_ACTIVE]),
+        Point::keep(0x9dff40, "0f b6 90 28 02 00 00 0f b6 c2 c0 e8 03 f6 d0 24 01 74 1d f6 c2 10", "Sea province check for Terra Incognita exploration hints")
+            .uses(&[ProvinceGeometry::TERRAIN, ProvinceGeometry::LAKE as usize]),
+        Point::keep(0x9dff81, "f6 80 29 02 00 00 08", "Wasteland override for Terra Incognita hint")
+            .uses(&[ProvinceGeometry::CLIMATE, ProvinceGeometry::IMPASSABLE as usize]),
+        Point::keep(ADJACENT_DISCOVERED, "40 57 48 8b 52 28 33 c0 48 8b ba 68 01 00 00", "Terra Incognita borders a discovered province"),
+        CAN_EXPLORE.point(),
+        EXPLORE_TARGETS.point(),
+        Point::keep(0x9df431, "48 8b 8f d8 00 00 00 8b 51 40", "Selected fleet leader kind for exploration hints")
+            .uses(&[Unit::LEADER, eu4_harmony_core_native::objects::Leader::KIND]),
+        Point::keep(0x9df4c8, "80 b9 28 02 00 00 00", "Open-sea check for Quest for the New World hint").uses(&[ProvinceGeometry::TERRAIN]),
+        Point::keep(0x9df4e5, "ba e3 00 00 00", "Quest for the New World modifier check in Terra Incognita hover")
+            .uses(&[domain::internal::leaders::MAY_EXPLORE]),
+        Point::keep(0x9df659, "48 8b 40 28 48 8b 48 40 48 85 c9 74 06 48 8b 41 18 eb 03 49 8b c5 8b 48 7c", "Province sea region index for exploration range")
+            .uses(&[Province::GEOMETRY, GEOMETRY_AREA, AREA_REGION, REGION_INDEX]),
+        Point::keep(0x9df9f3, "4d 8d 4d 30", "Sea region display name for exploration hint").uses(&[REGION_NAME]),
     ]);
     points
 }
@@ -98,7 +124,8 @@ impl Hover {
     }
 }
 
-fn trim_tooltip_bytes(bytes: &[u8]) -> &[u8] {
+/// The four bytes removed from each string at the end of 0xb7caf0.
+pub(in crate::domain) fn trim_tooltip_bytes(bytes: &[u8]) -> &[u8] {
     const TRIM: &[u8] = b"\n\t\r ";
     let start = bytes.iter().position(|b| !TRIM.contains(b)).unwrap_or(bytes.len());
     let end = bytes[start..].iter().rposition(|b| !TRIM.contains(b)).map_or(start, |i| start + i + 1);
@@ -277,6 +304,149 @@ fn append_selected_unit_map_hover(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerraSeaHint {
+    None,
+    QuestForTheNewWorld,
+    NeedExplorer,
+    ExploreRegion(usize),
+    OutOfRange,
+    Blocked,
+}
+
+fn terra_sea_hint(
+    coastal: bool,
+    may_explore: bool,
+    adjacent: bool,
+    has_explorer: bool,
+    ready_explorer: bool,
+    in_range_region: Option<usize>,
+    has_reason: bool,
+) -> TerraSeaHint {
+    if !coastal && !may_explore && adjacent {
+        TerraSeaHint::QuestForTheNewWorld
+    } else if !has_explorer && adjacent {
+        TerraSeaHint::NeedExplorer
+    } else if ready_explorer {
+        match in_range_region {
+            Some(region) => TerraSeaHint::ExploreRegion(region),
+            None => TerraSeaHint::OutOfRange,
+        }
+    } else if has_reason {
+        TerraSeaHint::Blocked
+    } else {
+        TerraSeaHint::None
+    }
+}
+
+fn explore_targets_contain(m: &Memory, country: Country, region_index: i32) -> GResult<bool> {
+    let mut first = [0usize; 3];
+    let mut second = [0usize; 3];
+    let result = (|| -> GResult<bool> {
+        EXPLORE_TARGETS.target().call(m, [country.addr(), 0, first.as_mut_ptr() as usize, second.as_mut_ptr() as usize])?;
+        for list in [&first, &second] {
+            for ptr in eu4_harmony_core_native::containers::entries(m, list.as_ptr() as usize, 4, 4096)? {
+                if m.i32(ptr)? == region_index {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    })();
+    let one = eu4_harmony_core_native::game_heap::free_vector(m, first);
+    let two = eu4_harmony_core_native::game_heap::free_vector(m, second);
+    one?;
+    two?;
+    result
+}
+
+fn selected_explorer_fleet(m: &Memory, selected: Option<MapUnitId>) -> GResult<(bool, bool, Vec<u8>)> {
+    let Some(unit_id) = selected.filter(|u| u.kind == MapUnitKind::Navy) else {
+        return Ok((false, false, Vec::new()));
+    };
+    let holder = eu4_harmony_core_native::objects::army_rva::FIND_ID.call(m, [std::ptr::from_ref(&unit_id.id) as usize])?;
+    let Some(unit) = holder.checked_sub(Unit::ID_HOLDER).and_then(Unit::from_addr) else {
+        return Ok((false, false, Vec::new()));
+    };
+    if crate::commands::movement::identity(m, unit)? != Some(unit_id) {
+        return Ok((false, false, Vec::new()));
+    }
+    let Some(leader) = unit.leader(m)? else {
+        return Ok((false, false, Vec::new()));
+    };
+    if !matches!(leader.kind(m)?, 2 | 3) {
+        return Ok((false, false, Vec::new()));
+    }
+    let (can, reason) = game_string::written(m, |out| CAN_EXPLORE.target().call(m, [unit.addr(), out]))?;
+    Ok((true, can as u8 != 0, reason))
+}
+
+fn append_terra_sea_hint(m: &Memory, ctx: &World, p: Province, g: ProvinceGeometry, selected: Option<MapUnitId>, delayed: &mut Vec<u8>) -> GResult<()> {
+    let Some(actor) = ctx.player.acting().filter(|t| t.normal()) else {
+        return Ok(());
+    };
+    let country = crate::country(m, ctx, actor)?;
+    let (has_explorer, ready_explorer, reason) = selected_explorer_fleet(m, selected)?;
+    let adjacent = ADJACENT_DISCOVERED.call(m, [country.addr(), p.addr()])? as u8 != 0;
+    let coastal = g.terrain(m)? & COASTAL_SEA != 0;
+    let may_explore = if !coastal && adjacent { crate::modifiers::has(m, country.addr(), domain::internal::leaders::MAY_EXPLORE)? } else { true };
+    let in_range_region = if ready_explorer {
+        let area = m.ptr(g.addr() + GEOMETRY_AREA)?;
+        let region = if area != 0 { m.ptr(area + AREA_REGION)? } else { 0 };
+        if region != 0 && explore_targets_contain(m, country, m.i32(region + REGION_INDEX)?)? {
+            Some(region)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    match terra_sea_hint(coastal, may_explore, adjacent, has_explorer, ready_explorer, in_range_region, !reason.is_empty()) {
+        TerraSeaHint::None => {}
+        TerraSeaHint::QuestForTheNewWorld => {
+            let idea = game_string::unformatted(m, "quest_for_the_new_world")?;
+            delayed.push(b'\n');
+            delayed.extend_from_slice(&game_string::localized_with(m, c"HINT_TERRAINCOGNITA_QFTNW_WARN".as_ptr() as usize, &[(c"IDEANAME", &idea)])?);
+        }
+        TerraSeaHint::NeedExplorer => {
+            delayed.push(b'\n');
+            delayed.extend_from_slice(&game_string::unformatted(m, "HINT_TERRAINCOGNITA_NEED_EXPLORER")?);
+        }
+        TerraSeaHint::ExploreRegion(region) => {
+            let region_name = game_string::read(m, region + REGION_NAME)?;
+            delayed.extend_from_slice(b"\n\n");
+            delayed.extend_from_slice(&game_string::localized_with(m, c"HINT_TERRAINCOGNITA_EXPLORE_REGION".as_ptr() as usize, &[(c"REGION", &region_name)])?);
+        }
+        TerraSeaHint::OutOfRange => {
+            delayed.push(b'\n');
+            delayed.extend_from_slice(&game_string::unformatted(m, "HINT_TERRAINCOGNITA_OUT_OF_RANGE")?);
+        }
+        TerraSeaHint::Blocked => {
+            delayed.push(b'\n');
+            delayed.extend_from_slice(trim_tooltip_bytes(&reason));
+        }
+    }
+    Ok(())
+}
+
+fn terra_incognita_delayed(m: &Memory, ctx: &World, p: Province, selected: Option<MapUnitId>) -> GResult<Vec<u8>> {
+    let ed = crate::commands::movement::SETTING.call(m, [m.at(domain::foreign::EL_DORADO)])? as u8 != 0;
+    let mut delayed = game_string::unformatted(m, if ed { "HINT_TERRAINCOGNITA_ED_TEXT" } else { "HINT_TERRAINCOGNITA_TEXT" })?;
+    if m.u8(ctx.world.addr() + TERRA_PLAYER_ACTIVE)? == 0 {
+        return Ok(delayed);
+    }
+    let Some(g) = p.geometry(m)? else {
+        return Ok(delayed);
+    };
+    if g.terrain(m)? & (ProvinceGeometry::LAND | ProvinceGeometry::LAKE) == 0 {
+        append_terra_sea_hint(m, ctx, p, g, selected, &mut delayed)?;
+    }
+    if g.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
+        delayed = game_string::unformatted(m, "CANNOT_EXPLORE_WASTELAND")?;
+    }
+    Ok(delayed)
+}
+
 fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, selected: Option<MapUnitId>) -> GResult<Snapshot> {
     let (id, stack) = match target {
         MapTarget::Province(id) => (id, None),
@@ -287,7 +457,7 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, selected: Option<M
     };
     let visibility = domain::visibility(m, p, ctx.player.acting())?;
     if visibility == ProvinceVisibility::TerraIncognita {
-        return answer(game_string::unformatted(m, "TERRA_INCOGNITA")?, vec![]);
+        return answer(game_string::unformatted(m, "TERRA_INCOGNITA")?, terra_incognita_delayed(m, ctx, p, selected)?);
     }
     if let (ProvinceVisibility::Visible, Some((unit, fleet))) = (visibility, stack) {
         let kind = if fleet { domain::MapUnitKind::Navy } else { domain::MapUnitKind::Army };
@@ -411,7 +581,6 @@ fn named_key(name: &str) -> Option<&'static str> {
         "button_home" => "M_HOME_BUTTON",
         "button_gotofocus" => "M_FOCUS_BUTTON",
         "button_goto" => "M_GOTO_BUTTON",
-        "GotoButton" => "GOTO",
         "msg_combat" => "SIDEMENU_msg_combat",
         "msg_diplo" => "SIDEMENU_msg_diplo",
         "msg_trade" => "SIDEMENU_msg_trade",
@@ -595,11 +764,10 @@ mod tests {
 
     #[test]
     fn only_explicit_control_names_override_definitions() {
-        for name in ["next", "cancel", "close", "close_button", "back_button", "icon_score_rank"] {
+        for name in ["next", "cancel", "close", "close_button", "back_button", "icon_score_rank", "GotoButton"] {
             assert_eq!(named_key(name), None);
         }
         assert_eq!(named_key("closebutton"), Some("CLOSE"));
-        assert_eq!(named_key("GotoButton"), Some("GOTO"));
         assert_eq!(named_key("button_goto"), Some("M_GOTO_BUTTON"));
         assert_eq!(substitute_country(b"\xa7Y$COUNTRY$\xa7! $COUNTRY$ $OTHER$", b"F\x99"), b"\xa7YF\x99\xa7! F\x99 $OTHER$");
     }
@@ -653,5 +821,17 @@ mod tests {
         let ctx = observing(&world, &countries);
         let tip = map(m, &ctx, MapTarget::Province(ProvinceId::new(1).unwrap()), 1, None).unwrap();
         assert_eq!(tip, answer(b"Tangiers (Morocco) - (@MOR)\n".to_vec(), b"D".to_vec()).unwrap());
+    }
+
+    #[test]
+    fn terra_incognita_sea_hints_follow_native_exploration_precedence() {
+        assert_eq!(terra_sea_hint(false, false, true, true, true, Some(7), true), TerraSeaHint::QuestForTheNewWorld);
+        assert_eq!(terra_sea_hint(true, false, true, false, false, None, false), TerraSeaHint::NeedExplorer);
+        assert_eq!(terra_sea_hint(false, true, true, false, false, None, false), TerraSeaHint::NeedExplorer);
+        assert_eq!(terra_sea_hint(false, false, false, false, false, None, false), TerraSeaHint::None);
+        assert_eq!(terra_sea_hint(false, true, true, true, true, Some(42), true), TerraSeaHint::ExploreRegion(42));
+        assert_eq!(terra_sea_hint(false, true, false, true, true, None, true), TerraSeaHint::OutOfRange);
+        assert_eq!(terra_sea_hint(false, true, true, true, false, None, true), TerraSeaHint::Blocked);
+        assert_eq!(terra_sea_hint(false, true, true, true, false, None, false), TerraSeaHint::None);
     }
 }

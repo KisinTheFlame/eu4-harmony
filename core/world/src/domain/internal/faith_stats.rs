@@ -2,7 +2,12 @@
 //! value. All lists and temporary modifier sets stay on the simulation thread.
 use super::*;
 use crate::{
-    domain::{development::institutions::scaled_sources, dialogs::hover::topbar::describe, mechanics::curia, CheckedCall},
+    domain::{
+        development::{institutions::scaled_sources, modifier_name, texture},
+        dialogs::hover::topbar::describe,
+        mechanics::curia,
+        CheckedCall,
+    },
     economy::{
         localized as fill,
         Value::{Fixed, Text},
@@ -13,7 +18,7 @@ use eu4_harmony_core_native::{
     containers,
     objects::{
         campaign::functions::{COUNTRY_NAME, RELIGION_TABLE, STATIC_MODIFIERS},
-        ModifierSet, Religion as Faith, RouteOptions,
+        ModifierSet, NamedModifier, Religion as Faith, RouteOptions,
     },
 };
 
@@ -43,9 +48,12 @@ pub(super) static DESTROY: CheckedCall<1> = CheckedCall::direct(0xfef13d, "e8 6e
 use eu4_harmony_core_native::objects::country::{Cardinal as NativeCardinal, Curia};
 const CARDINAL_BENEFIT: usize = 0x233e050;
 pub(super) const NO_COUNTRY: Tag = Tag(RouteOptions::NO_TAG);
-static SCHOOL_RELATION: CheckedCall<3> = CheckedCall::direct(0xff3ede, "e8 ed 8a db ff", "Religious school relations");
-const SCHOOL_PRESENT: usize = 0x88;
-const SCHOOL_NAME: usize = 0x40;
+pub(super) static SCHOOL_RELATION: CheckedCall<3> = CheckedCall::direct(0xff3ede, "e8 ed 8a db ff", "Religious school relations");
+static EXPIRATION: CheckedCall<3> = CheckedCall::direct(0xfe4022, "e8 09 18 70 ff", "Religion modifier expiration date");
+const RELIGIOUS: usize = 0x68;
+pub(super) const MODIFIER_SPRITE: usize = 0x110;
+pub(super) const SCHOOL_PRESENT: usize = 0x88;
+pub(super) const SCHOOL_NAME: usize = 0x40;
 const TOLERANCE: usize = 0x360;
 const INTOLERANCE: usize = 0x370;
 const VALID: usize = 0x40;
@@ -60,6 +68,10 @@ const HEATHEN_CAP: usize = 0x1b9;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        EXPIRATION.point(),
+        Point::keep(0xfe7cfe, "ff 50 68", "Show this added modifier on the religion page").uses(&[RELIGIOUS]),
+        Point::keep(0x11e9d0, "0f b6 81 c0 00 00 00 c3", "Read the religious flag on a named modifier"),
+        Point::keep(0xfe3b30, "48 81 c2 10 01 00 00", "Religion modifier sprite override").uses(&[MODIFIER_SPRITE]),
         SCHOOL_RELATION.point(),
         Point::keep(0xff3dfc, "ff 92 88 00 00 00", "Country has a religious school").uses(&[SCHOOL_PRESENT]),
         Point::keep(0xff3e4a, "ff 50 40", "Religious school name key").uses(&[SCHOOL_NAME]),
@@ -123,10 +135,21 @@ pub struct Cardinal {
     pub id: u64,
     pub tip: Tip,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubModifier {
+    pub slot: u64,
+    pub sprite: GameText,
+    pub texture: GameText,
+    pub tip: Tip,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Header {
+    pub conversion: [GameText; 2],
     pub modifiers: Box<[Entry]>,
-    pub sub_modifiers: Box<[Entry]>,
+    pub sub_modifiers: Box<[SubModifier]>,
+    pub subject_conversion: bool,
     pub cardinals: Box<[Cardinal]>,
     pub sort: [Tip; 4],
     pub current: Tip,
@@ -153,9 +176,11 @@ pub struct Header {
 impl Header {
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>()
+            + self.conversion.iter().map(GameText::byte_len).sum::<usize>()
             + self.sort.iter().map(Tip::bytes).sum::<usize>()
             + entries(&self.modifiers)
-            + entries(&self.sub_modifiers)
+            + size_of_val(&*self.sub_modifiers)
+            + self.sub_modifiers.iter().map(|s| s.sprite.byte_len() + s.texture.byte_len() + s.tip.bytes()).sum::<usize>()
             + size_of_val(&*self.cardinals)
             + self.cardinals.iter().map(|c| c.tip.bytes()).sum::<usize>()
             + self.current.bytes()
@@ -220,16 +245,15 @@ impl Header {
     fn papacy(&mut self, m: &Memory, ctx: &Ctx, values: usize, db: usize) -> GResult<()> {
         let Some(curia::PapacyContext { curia: at, .. }) = curia::papacy(m, ctx.country)? else { return Ok(()) };
         self.resistance_label = strength_label(m, values, RESISTANCE)?;
-        self.resistance = Tip::new(
-            text(sources(m, values, RESISTANCE as usize, "MODIFIER_RELIGIOUS_CONVERSION_RESISTANCE")?)?,
-            localized(m, "MODIFIER_RELIGIOUS_CONVERSION_RESISTANCE_DRO")?,
-        );
+        let mut resistance = sources(m, values, RESISTANCE as usize, "MODIFIER_RELIGIOUS_CONVERSION_RESISTANCE")?;
+        trim_trailing_newlines(&mut resistance);
+        self.resistance = Tip::new(text(resistance)?, localized(m, "MODIFIER_RELIGIOUS_CONVERSION_RESISTANCE_DRO")?);
         if at == 0 || m.u8(at + curia::CURIA_ACTIVE)? == 0 {
             return Ok(());
         }
         let country = ctx.country.addr();
         let mut amount = 0i32;
-        let (mut delayed, main) = game_string::written(m, |main| {
+        let (mut delayed, mut main) = game_string::written(m, |main| {
             game_string::written(m, |delayed| aspects::PAPAL_INFLUENCE.call(m, [country, &raw mut amount as usize, main, delayed])).map(|(_, lines)| lines)
         })?;
         let effects = describe(m, PAPAL_EFFECT.target().call(m, [country])?, NO_COUNTRY)?;
@@ -239,6 +263,8 @@ impl Header {
             delayed.push(b'\n');
             delayed.extend(effects);
         }
+        trim_trailing_newlines(&mut main);
+        trim_trailing_newlines(&mut delayed);
         self.influence = Tip::new(text(main)?, text(delayed)?);
         let desire = m.i32(at + curia::DESIRE)?.wrapping_mul(100);
         let color = if desire < 25000 {
@@ -540,15 +566,55 @@ pub(super) fn school(m: &Memory, country: Country) -> GResult<Tip> {
     let key = game_string::key(m, at + denominations::SCHOOL_KEY)?;
     let desc = localized(m, &format!("{key}_desc"))?;
     let relation = game_string::written(m, |out| SCHOOL_RELATION.target().call(m, [at, out, at]))?.1;
-    Ok(Tip::new(
-        fill(m, c"RELIGION_VIEW_BANNER_INSTANT", [(c"NAME", Text(name.as_bytes())), (c"DESC", Text(desc.as_bytes()))])?,
-        fill(m, c"RELIGION_VIEW_BANNER_DELAYED", [(c"RELATION", Text(&relation))])?,
-    ))
+    let mut delayed = fill(m, c"RELIGION_VIEW_BANNER_DELAYED", [(c"RELATION", Text(&relation))])?.into_bytes();
+    trim_trailing_newlines(&mut delayed);
+    Ok(Tip::new(fill(m, c"RELIGION_VIEW_BANNER_INSTANT", [(c"NAME", Text(name.as_bytes())), (c"DESC", Text(desc.as_bytes()))])?, text(delayed)?))
+}
+
+fn trim_trailing_newlines(bytes: &mut Vec<u8>) {
+    while bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+}
+
+// The lower list shows entire sets added to the country's own set, in
+// addition order. Only the upper list switches to the secondary faith.
+fn sub_modifiers(m: &Memory, country: Country, modifiers: usize) -> GResult<Box<[SubModifier]>> {
+    let own = ModifierSet::from_addr(modifiers).ok_or_else(|| "missing country modifiers".to_owned())?;
+    let mut rows = Vec::new();
+    let mut named = Vec::new();
+    for set in own.added().read(m, containers::MOST)? {
+        let at = set.addr();
+        if m.call(m.vslot(at, RELIGIOUS)?, &[at])? as u8 == 0 {
+            continue;
+        }
+        let sprite = text(game_string::read(m, at + MODIFIER_SPRITE)?)?;
+        let texture = if sprite.is_empty() { texture(m, at, 0)? } else { GameText::empty() };
+        let mut effects = describe(m, at, NO_COUNTRY)?;
+        if rows.is_empty() {
+            named = country.named_modifiers().read(m, containers::MOST)?;
+        }
+        for entry in &named {
+            if entry.set(m)? != Some(set) {
+                continue;
+            }
+            let expires = entry.expires(m)?;
+            if expires > NamedModifier::NEVER {
+                let date = game_string::written(m, |out| EXPIRATION.target().call(m, [&raw const expires as usize, out, 0]))?.1;
+                effects.push(b'\n');
+                effects.extend(fill(m, c"EXPIRES_ON", [(c"DATE", Text(&date))])?.into_bytes());
+            }
+            break;
+        }
+        rows.push(SubModifier { slot: rows.len() as u64, sprite, texture, tip: Tip::new(modifier_name(m, at)?, text(effects)?) });
+    }
+    Ok(rows.into_boxed_slice())
 }
 
 pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith, modifiers: usize, values: [i32; 3]) -> GResult<Box<Header>> {
     let db = STATIC_MODIFIERS.call(m, [])?;
     let mut h = Box::<Header>::default();
+    h.conversion = [localized(m, "CONVERT")?, localized(m, "HARMONIZE")?];
     for (tip, key) in h.sort.iter_mut().zip(["SORT_NAME", "SORT_RELIGION", "SORT_TIME", "SORT_UNITY"]) {
         *tip = localized(m, key)?.into();
     }
@@ -557,10 +623,9 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith, modifiers: usize, val
         Some(other) if valid(m, other)? => Some(other),
         _ => None,
     };
-    h.modifiers = rites::details::conversion_modifiers(m, ctx.player, faith, false)?;
-    if let Some(other) = secondary {
-        h.sub_modifiers = rites::details::conversion_modifiers(m, ctx.player, other, true)?;
-    }
+    h.modifiers = rites::details::conversion_modifiers(m, NO_COUNTRY, secondary.unwrap_or(faith), secondary.is_some())?;
+    h.sub_modifiers = sub_modifiers(m, ctx.country, modifiers)?;
+    h.subject_conversion = forts::drilling(m)?;
     h.religion(m, faith, &name, secondary)?;
     h.papacy(m, ctx, modifiers, db)?;
     h.unity(m, ctx, &name, modifiers)?;
@@ -578,6 +643,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn religion_page_keeps_added_set_order_and_the_first_matching_expiration() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        extern "C" fn unused(_: usize) -> usize {
+            0
+        }
+        extern "C" fn religious(_: usize) -> usize {
+            1
+        }
+        extern "C" fn title(at: usize) -> usize {
+            at + 0x18
+        }
+        extern "C" fn describe(_: usize, out: usize, _: usize, _: usize, _: usize, tag: usize, _: usize) -> usize {
+            if tag == NO_COUNTRY.0 as usize {
+                unsafe { game_string::set_inline(out as *mut u8, b"effects") };
+            }
+            out
+        }
+        extern "C" fn date(raw: &i32, out: usize, _: usize) -> usize {
+            if *raw == NamedModifier::NEVER + 2 {
+                unsafe { game_string::set_inline(out as *mut u8, b"day") };
+            }
+            out
+        }
+        extern "C" fn localize(out: usize, key: *const std::ffi::c_char, args: usize, count: usize) -> usize {
+            if count == 1 && unsafe { std::ffi::CStr::from_ptr(key) } == c"EXPIRES_ON" {
+                let value = unsafe { game_string::text((args + game_string::VALUE_TEXT) as *const u8) };
+                if value == b"day" {
+                    unsafe { game_string::set_inline(out as *mut u8, b"until day") };
+                }
+            }
+            out
+        }
+        let image = Image::new();
+        image
+            .function(game_string::DESTROY_AT.rva(), unused as *const ())
+            .function(game_string::VALUE_NEW.rva(), unused as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(EXPIRATION.target().rva(), date as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ());
+        let make = |name, sprite, predicate: *const ()| {
+            let table = Object::new(RELIGIOUS + 8)
+                .u64(RELIGIOUS, predicate as u64)
+                .u64(0x40, title as *const () as u64)
+                .u64(crate::economy::STATIC_MODIFIER_DESCRIBE_SLOT, describe as *const () as u64);
+            Object::new(MODIFIER_SPRITE + game_string::OBJECT).points_to(0, table).string(0x18, name).string(MODIFIER_SPRITE, sprite)
+        };
+        let a = make("first", "GFX_first", religious as *const ());
+        let b = make("second", "", religious as *const ());
+        let other = make("hidden", "unused", unused as *const ());
+        let own = Object::new(0x50).vector(ModifierSet::ADDED, &[a.at() as u64, other.at() as u64, b.at() as u64]);
+        let named = |set: &Object, day| {
+            let item = Object::new(0x50).u64(NamedModifier::SET, set.at() as u64).i32(NamedModifier::EXPIRES, day);
+            (item, false)
+        };
+        let country = Object::new(Country::NAMED_MODIFIERS + 24)
+            .list(Country::NAMED_MODIFIERS, vec![named(&b, NamedModifier::NEVER), named(&a, NamedModifier::NEVER + 2), named(&b, NamedModifier::NEVER + 2)]);
+        let rows = sub_modifiers(image.memory(), Country::from_addr(country.at()).unwrap(), own.at()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].tip.main.as_bytes(), b"first");
+        assert_eq!(rows[0].tip.delayed.as_bytes(), b"effects\nuntil day");
+        assert_eq!(rows[0].sprite.as_bytes(), b"GFX_first");
+        assert_eq!(rows[1].tip.main.as_bytes(), b"second");
+        assert_eq!(rows[1].tip.delayed.as_bytes(), b"effects");
+        assert!(rows[1].sprite.is_empty() && rows[1].texture.is_empty());
+    }
+
+    #[test]
     fn tolerance_lists_close_yellow_even_without_a_religion() {
         for heading in [b"TOLERANCE_HERETIC", b"TOLERANCE_HEATHEN"] {
             for names in [b"".as_slice(), b"\nA\nB"] {
@@ -590,6 +722,12 @@ mod tests {
     #[test]
     fn tolerance_uses_game_text_colors_and_the_native_rounding_boundary() {
         assert_eq!(heading(b"Latin\xe9"), b"\xa7YLatin\xe9\xa7!\n");
+        let mut resistance = heading(b"Resistance to Reformation");
+        trim_trailing_newlines(&mut resistance);
+        assert_eq!(resistance, b"\xa7YResistance to Reformation\xa7!");
+        let mut delayed = b"Each year you gain \xa7G+1.49\xa7! Papal Influence.\n\n".to_vec();
+        trim_trailing_newlines(&mut delayed);
+        assert_eq!(delayed, b"Each year you gain \xa7G+1.49\xa7! Papal Influence.");
         assert_eq!(own_label(1950).unwrap().as_bytes(), b"\xa7G2.0");
         assert_eq!(own_label(-1049).unwrap().as_bytes(), b"\xa7Y-1.0");
         assert_eq!(label(-1049).unwrap().as_bytes(), b"\xa7R-1.0");
@@ -600,6 +738,8 @@ mod tests {
     fn header_accounts_for_both_strings_and_optional_faith() {
         let pair = Tip::new(number(12).unwrap(), number(345).unwrap());
         let h = Header {
+            conversion: [number(1).unwrap(), number(23).unwrap()],
+            sub_modifiers: Box::new([SubModifier { slot: 0, sprite: number(123).unwrap(), texture: GameText::empty(), tip: pair.clone() }]),
             secondary: Some(Secondary { name: number(12).unwrap(), frame: 1, tip: pair.clone() }),
             icons: std::array::from_fn(|_| pair.clone()),
             values: std::array::from_fn(|_| pair.clone()),
@@ -607,6 +747,6 @@ mod tests {
             controller_tip: pair,
             ..Header::default()
         };
-        assert_eq!(h.bytes(), size_of::<Header>() + 9 * 5 + 2);
+        assert_eq!(h.bytes(), size_of::<Header>() + size_of::<SubModifier>() + 10 * 5 + 2 + 3 + 3);
     }
 }

@@ -269,6 +269,7 @@ pub fn installed_points(m: Memory, all: &mut Vec<Point>) {
         all.extend(agents_order::points());
     }
     if fixed_rng::chosen() {
+        fixed_rng::apply();
         all.extend(fixed_rng::points());
     }
     let watch = write_watch::chosen(&m);

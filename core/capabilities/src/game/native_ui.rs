@@ -1,6 +1,7 @@
 //! Display-thread inspection for developer builds. Bind via Caller so these
 //! reads never open a world session or evaluate a tooltip provider.
 mod controls;
+mod scanner;
 mod tree;
 
 use super::{fail, Caller, GResult, Status};

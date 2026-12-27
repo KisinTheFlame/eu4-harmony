@@ -24,7 +24,7 @@ use eu4_harmony_core_native::{
     replace_hook,
 };
 use eu4_harmony_core_world::domain::{
-    development::{Command, Preview, Query, Snapshot},
+    development::{Command, InstitutionTips, Preview, Query, Snapshot},
     ConfirmPrompt,
 };
 use std::{
@@ -102,6 +102,7 @@ impl Questions {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
+    NationalIdeas(Tag),
     Post(Command),
     Ineligible,
     Ask(Box<Questions>),
@@ -166,16 +167,30 @@ impl State {
             if kind == Page::Ideas {
                 return Ok(None);
             }
-        } else {
+        } else if kind != Page::Technology || !self.local.open {
             self.detail.reset();
         }
         Ok(DEMANDS.read(&kind, lease))
+    }
+
+    // The origin tooltip evaluates every owned province. Subscribe only for
+    // the displayed institution and never reuse the previous selection's text.
+    fn institution_tips<'a>(&self, index: i32, lease: &'a PublicationLease<'_>) -> Result<Option<&'a InstitutionTips>> {
+        self.detail.request((), lease.root(), key(Query::Institution { index })).map_err(|e| format!("institution demand failed: {e:?}"))?;
+        match self.detail.read(&(), lease) {
+            Some(ResolvedDemand::Development(snapshot)) => match snapshot.as_ref() {
+                Snapshot::Institution(tips) => Ok(Some(tips)),
+                _ => Err("unexpected institution answer".into()),
+            },
+            _ => Ok(None),
+        }
     }
 
     fn hide(&mut self) {
         if self.visible {
             tooltips::retire_host(HostWindowId::from_addr(self.root));
             self.receivers.clear();
+            self.detail.reset();
             self.local = Local::default();
             self.sample = None;
             self.balanced_root = None;
@@ -236,6 +251,10 @@ fn picker_visibility(w: &WidgetPass, idler: usize, root: usize, open: bool) -> R
 
 fn bind(kind: Page, host: HostWindowId, button: bindings::Button, actor: Tag, action: Action) -> Result<bindings::Registration> {
     match action {
+        Action::NationalIdeas(tag) => button.local(move |m, idler| {
+            super::open_diplomacy(m, idler.addr(), tag)?;
+            Ok(ApplyOutcome::Rebuild)
+        }),
         Action::Ineligible => button.local(|_, _| Ok(ApplyOutcome::Handled)),
         Action::Post(c @ Command::WarTaxes { .. }) => button.command_with_sound(actor, DomainCommand::Development(c), Some(b"war_taxes")),
         Action::Post(c) => button.command(actor, DomainCommand::Development(c)),
@@ -372,7 +391,7 @@ fn show(m: &Memory, kind: Page, page: usize, lease: &PublicationLease<'_>, valid
         let mut projection = project::Projection::new(&widgets, &mut state, actor);
         match (kind, snapshot.as_ref()) {
             (Page::Economy, Snapshot::Economy(b)) => projection.budget(b, &expenses)?,
-            (Page::Technology, Snapshot::Technology(t)) => projection.research(t)?,
+            (Page::Technology, Snapshot::Technology(t)) => projection.research(t, lease)?,
             (Page::Ideas, Snapshot::Ideas(i)) => projection.ideas(i)?,
             _ => return Err("unexpected country page answer".into()),
         }
@@ -447,6 +466,16 @@ pub(super) fn maintenance_changed(m: &Memory, idler: usize) -> bool {
     sliders::read_control_slots(m, page) != Ok(previous.controls) || sliders::read_slider_values(m, page) != Ok(previous.sliders)
 }
 
+pub(super) fn ready_to_reveal(index: usize, lease: &PublicationLease<'_>) -> bool {
+    let page = match index {
+        0 => Page::Economy,
+        1 => Page::Technology,
+        9 => Page::Ideas,
+        _ => return false,
+    };
+    DEMANDS.ready_to_reveal(&page, lease)
+}
+
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
     if !super::uses_ordered_inputs() || !super::on_gui_thread() || BUSY.get() {
         return valid();
@@ -455,6 +484,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         reset();
         return valid();
     };
+    let mut success = true;
     for kind in [Page::Economy, Page::Technology, Page::Ideas] {
         if !valid() {
             return false;
@@ -464,10 +494,15 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
             if kind == Page::Ideas && PAGES.with_borrow(|pages| pages.get(&kind).is_some_and(|s| s.picker_visible)) {
                 let w = WidgetPass::new(m, valid);
-                if picker_visibility(&w, idler, root, false).is_err() {
-                    return false;
+                if let Err(error) = picker_visibility(&w, idler, root, false) {
+                    if !valid() || lease.is_revoked() {
+                        return false;
+                    }
+                    super::projection::log_domain_failure("development", Some(lease.root()), error);
+                    success = false;
+                } else {
+                    staged::bump_gui_reuse_epoch();
                 }
-                staged::bump_gui_reuse_epoch();
             }
             PAGES.with_borrow_mut(|pages| {
                 if let Some(state) = pages.get_mut(&kind) {
@@ -482,11 +517,14 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
             continue;
         }
         if let Err(error) = show(m, kind, page, lease, valid, None) {
-            eu4_harmony_core_base::log_once!("drawing: country projection failed: {error}");
-            return false;
+            if !valid() || lease.is_revoked() {
+                return false;
+            }
+            super::projection::log_domain_failure("development", Some(lease.root()), error);
+            success = false;
         }
     }
-    valid()
+    success && valid()
 }
 
 macro_rules! page_hook {

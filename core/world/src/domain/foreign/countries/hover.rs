@@ -4,7 +4,8 @@ use super::{
     formatting::{native, Tip, Values},
     header, Country, Ctx, GResult, Memory, Tab, Tag,
 };
-use eu4_harmony_core_native::{objects::gui::diplomacy_page, points::GameFunction};
+use crate::domain::internal::tooltip::trim;
+use eu4_harmony_core_native::{game_string, objects::gui::diplomacy_page, points::GameFunction};
 use std::ffi::CStr;
 
 type Tips = Box<[(&'static CStr, Tip)]>;
@@ -101,10 +102,10 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag, h: &mut heade
         cached.put(diplomacy_page::ROOT, &(root.as_mut_ptr() as usize).to_le_bytes())?;
         cached.put(diplomacy_page::TARGET, &target.0.to_le_bytes())?;
         cached.put(diplomacy_page::VIEWER, &ctx.player.0.to_le_bytes())?;
-        h.slots = Some(header::supported_relations(m, c, &mut cached)?);
+        h.slots = header::supported_relations(m, c, &mut cached)?;
         add(cached.addr(), &[c"num_relations_icon", c"num_relations_value"])?;
     } else {
-        add(owner.addr(), &[c"button_view_player_country", c"relation_value", c"relation_value_2", c"attitude_icons_strip", c"attitude_icons_strip02"])?;
+        add(owner.addr(), &[c"button_view_player_country", c"attitude_icons_strip", c"attitude_icons_strip02"])?;
         if tab == Tab::Feedback {
             add(
                 owner.addr(),
@@ -127,6 +128,69 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag, h: &mut heade
                 ],
             )?;
         }
+        // The page writer can post an opinion cache correction (0x2ec3).
+        // Only the inner formatter is safe during snapshot capture.
+        if super::describe_opinions(m, ctx)? && ctx.player.valid() {
+            for (name, source, other) in [(c"relation_value", c, ctx.player), (c"relation_value_2", ctx.country, target)] {
+                let (_, bytes) = game_string::written(m, |out| super::OPINION_LINES.target().call(m, [source.addr(), other.0 as usize, out, 0]))?;
+                let main = trim(m, &bytes)?;
+                if !main.is_empty() {
+                    tips.push((name, Tip::from(main)));
+                }
+            }
+        }
     }
     Ok(tips.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CountryTable, NativeWorld};
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn both_opinion_directions_bypass_the_page_writer() {
+        const FRA: Tag = Tag(0x0100_0001_0041_5246);
+        const ENG: Tag = Tag(0x0100_0002_0047_4e45);
+        extern "C" fn page(_: usize, out: usize, _: usize) -> usize {
+            // A nonempty result makes every name passed to HOVER observable.
+            unsafe { game_string::set_inline(out as *mut u8, b"page") };
+            out
+        }
+        extern "C" fn describe(source: usize, other: usize, out: usize, counting: usize) -> usize {
+            let lines: &[u8] = match (source, Tag(other as u64), counting) {
+                (2, FRA, 0) => b"\nENG to FRA ",
+                (1, ENG, 0) => b" FRA to ENG\n",
+                _ => b"",
+            };
+            unsafe { game_string::set_inline(out as *mut u8, lines) };
+            0
+        }
+        let image = Image::new();
+        crate::domain::internal::tooltip::install_test_trim(&image);
+        image.function(diplomacy_page::HOVER, page as *const ()).function(super::super::OPINION_LINES.target().rva(), describe as *const ());
+        let world = Object::new(super::super::OPINION_PLAYER_ACTIVE + 1);
+        let ctx = Ctx {
+            country: Country::from_addr(1).unwrap(),
+            countries: CountryTable::from_addr(1).unwrap(),
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            player: FRA,
+            date: 0,
+        };
+        let capture = |ctx: &Ctx| {
+            let tips = read(image.memory(), ctx, Country::from_addr(2).unwrap(), ENG, &mut header::Header::default(), Tab::Actions).unwrap();
+            assert!(tips.iter().any(|(name, tip)| *name == c"button_view_player_country" && tip.main.as_bytes() == b"page"));
+            tips.into_vec().into_iter().filter(|(name, _)| [c"relation_value", c"relation_value_2"].contains(name)).collect::<Vec<_>>()
+        };
+        let tips = capture(&ctx);
+        assert_eq!(tips.len(), 2);
+        for (name, expected) in [(c"relation_value", b"ENG to FRA"), (c"relation_value_2", b"FRA to ENG")] {
+            let (_, tip) = tips.iter().find(|(key, _)| *key == name).unwrap();
+            assert_eq!(tip.main.as_bytes(), expected);
+            assert!(tip.delayed.is_empty());
+        }
+        world.set(super::super::OPINION_CHECK_PLAYER, &[1]);
+        assert!(capture(&ctx).is_empty());
+    }
 }

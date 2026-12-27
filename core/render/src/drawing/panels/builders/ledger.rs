@@ -21,6 +21,8 @@ const INDEX: usize = 0x48;
 pub(super) const DIRTY: usize = 0x4c;
 const BOOKMARKS: usize = 0x68;
 const BOOKMARK_STRIDE: usize = 0x30;
+const BOOKMARK_OPEN: usize = 0x28;
+const REBUILD_INDEX: GameFunction<1> = GameFunction::at(0x118b090);
 const PAGES: usize = 0x50;
 const STRIDE: usize = 0xb0;
 const COLUMNS: usize = 0x50;
@@ -60,6 +62,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x118c0b2, "4d 8b 4e 68 49 8b 4e 70", "Ledger bookmark vector").uses(&[BOOKMARKS, BOOKMARKS + 8]),
         Point::keep(0x118c0dd, "4b 8d 14 40 48 c1 e2 04 48 83 c2 08 49 03 d1", "Ledger bookmark key after three sixteen-byte units per bookmark").uses(&[8]),
         Point::keep(0x118ad83, "89 4f 10", "Ledger bookmark destination").uses(&[0x10]),
+        Point::keep(REBUILD_INDEX, "48 8b c4 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "Rebuild ledger index list"),
+        Point::keep(0x119361e, "41 80 7c ca 28 00 0f 94 c0 41 88 44 ca 28", "Toggle ledger index bookmark").uses(&[BOOKMARK_OPEN]),
         Point::keep(0x118c33e, "41 8b 8e a8 00 00 00", "Ledger layout").uses(&[0xa8]),
         Point::keep(0x118c290, "41 80 be ac 00 00 00 00", "Show ledger filters").uses(&[0xac]),
         Point::keep(0x118d439, "49 8b 56 18", "Ledger row provider").uses(&[0x18]),
@@ -124,6 +128,17 @@ pub(super) fn navigate(m: &Memory, h: &Host, from: usize, to: usize) -> Result<(
     }
     Ok(())
 }
+pub(super) fn toggle_bookmark(m: &Memory, h: &Host, idx: usize) -> Result<()> {
+    let bookmarks = m.ptr(h.owner + BOOKMARKS)?;
+    let length = containers::span(bookmarks, m.ptr(h.owner + BOOKMARKS + 8)?, BOOKMARK_STRIDE, 128)?;
+    if idx < length {
+        let open_at = bookmarks + idx * BOOKMARK_STRIDE + BOOKMARK_OPEN;
+        let next = u8::from(m.u8(open_at)? == 0);
+        m.write(open_at, &[next])?;
+        REBUILD_INDEX.call(m, [h.owner])?;
+    }
+    Ok(())
+}
 pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
     let m = p.w.m;
     let root = h.root.addr();
@@ -149,7 +164,32 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
         }
     }
     let layout = m.u32(page + 0xa8)?;
-    p.child(root, b"ledger_index", layout == 0)?;
+    let index_win = p.child(root, b"ledger_index", layout == 0)?;
+    if layout == 0 && index_win != 0 {
+        let list = p.w.listbox(index_win, b"list")?;
+        if list != 0 && m.ptr(list)? == m.at(eu4_harmony_core_native::objects::gui::classes::LIST_BOX) {
+            for node in containers::chain(m, m.ptr(list + GuiListBox::ROWS)?, eu4_harmony_core_native::objects::list::NEXT, 512)? {
+                let interface = m.ptr(node)?;
+                if interface == 0 {
+                    continue;
+                }
+                let row_win = m.ptr(interface + eu4_harmony_core_native::objects::GuiListEntry::ENTRY_WINDOW)?;
+                if row_win == 0 {
+                    continue;
+                }
+                if let Some(b) = p.w.button(row_win, c"button")? {
+                    let target = m.u32(b.0 + 0x10)? as usize;
+                    if p.w.row_label(row_win, c"index")?.is_some() {
+                        if target < count {
+                            p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Page(index, target)));
+                        }
+                    } else if target < length {
+                        p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Bookmark(target)));
+                    }
+                }
+            }
+        }
+    }
     p.label(root, c"page_number", (index + 1).to_string())?;
     p.label(root, c"ledger_header", title(m, page + 0x30)?)?;
     let rows = if layout == 3 { 0 } else { m.ptr(page + 0x18)?.wrapping_sub(m.base) };
@@ -182,6 +222,15 @@ fn search(w: &WidgetPass, root: usize, show: bool) -> Result<Option<LedgerSearch
     let text = w.call(editor, EDIT_TEXT, &[editor])?;
     Ok(LedgerSearch::new(game_string::read(w.m, text)?, lang::player() == lang::Language::SimpChinese))
 }
+const FILTER_TIPS: [&CStr; 7] = [
+    c"FILTER_ALLIES_DESC",
+    c"FILTER_RIVALS_DESC",
+    c"FILTER_WAR_ENEMIES_DESC",
+    c"FILTER_WAR_ALLIES_DESC",
+    c"FILTER_POS_OPINION_DESC",
+    c"FILTER_NEG_OPINION_DESC",
+    c"FILTER_PLAYERS_DESC",
+];
 fn filters(p: &mut Pass, h: &mut Host, show: bool, data: Option<&Snapshot>) -> Result<()> {
     let list = p.w.listbox(h.root.addr(), b"filter_list")?;
     if list == 0 {
@@ -194,10 +243,25 @@ fn filters(p: &mut Pass, h: &mut Host, show: bool, data: Option<&Snapshot>) -> R
     let Some(Snapshot::Ledger(page)) = data else { return Ok(()) };
     let labels = &page.filters;
     let live = h.rows(p.w, list, b"filter_list_item", 0..labels.len())?;
+    let can_localize = p.w.m.base != 0 && p.w.m.u8(p.w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0;
     for (i, root) in live.into_iter().enumerate() {
         let mask = 1 << i;
-        p.label(root, c"label", labels[i].as_bytes())?;
-        p.checkbox(root, h.groups & mask != 0, b"checkbox", Local::Filter(mask))?;
+        let tip = if can_localize {
+            FILTER_TIPS.get(i).map(|key| game_string::localized(p.w.m, key.as_ptr() as usize)).transpose()?.and_then(|bytes| GameText::from_vec(bytes).ok())
+        } else {
+            None
+        };
+        if let Some(field) = p.w.row_label(root, c"label")? {
+            p.w.text(field, labels[i].as_bytes())?;
+            if let Some(main) = &tip {
+                p.tips.tip(field.0, main);
+            }
+        }
+        if let Some(box_btn) = p.checkbox(root, h.groups & mask != 0, b"checkbox", Local::Filter(mask))? {
+            if let Some(main) = &tip {
+                p.tips.tip(box_btn.0, main);
+            }
+        }
     }
     Ok(())
 }
@@ -434,6 +498,7 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             for (item, &tag) in items.into_iter().zip(&c.flags) {
                 if let Some(button) = w.button(item, c"shield")? {
                     w.country_shield(idler, button, tag, true)?;
+                    w.set(button.0, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[button.0, 0])?;
                     p.tips.pair(button.0, &c.help, &c.delayed);
                 }
             }
@@ -463,6 +528,7 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             w.check()?;
             if at != 0 {
                 w.set(at, LEDGER_STATE, &[at, c.state as usize])?;
+                w.set(at, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[at, 0])?;
                 w.enabled(Button(at), c.enabled)?;
                 place(w, at, col)?;
             }

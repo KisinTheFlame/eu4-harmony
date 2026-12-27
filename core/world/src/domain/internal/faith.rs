@@ -1,7 +1,7 @@
-use super::{expansion::PROVOKE_DLC, text, Choice, GameText, Tip};
+use super::{expansion::PROVOKE_DLC, localized, text, Command, GameText, Tip};
 use crate::{
     commands::{write, Block},
-    domain::CheckedCall,
+    domain::{CheckedCall, ConfirmPrompt, ProvinceId},
     economy::STATIC_MODIFIER_DESCRIBE_SLOT,
     Country, Ctx, GResult, Tag,
 };
@@ -94,14 +94,30 @@ pub struct Tier {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Defender {
     pub holder: Option<Tag>,
+    pub capital: Option<ProvinceId>,
     pub tier: Option<Tier>,
-    pub claim: Choice,
+    pub claim: Tip,
+    pub confirmation: Option<Box<Claim>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub order: Command,
+    pub prompt: ConfirmPrompt,
 }
 
 impl Defender {
     pub(super) fn bytes(&self) -> usize {
-        self.claim.bytes() + self.tier.as_ref().map_or(0, |tier| tier.description.bytes())
+        self.claim.bytes()
+            + self.tier.as_ref().map_or(0, |tier| tier.description.bytes())
+            + self.confirmation.as_deref().map_or(0, |c| size_of::<Claim>() + c.order.bytes() + c.prompt.bytes())
     }
+}
+
+pub(super) fn capital(m: &Memory, ctx: &Ctx, tag: Option<Tag>) -> GResult<Option<ProvinceId>> {
+    let Some(tag) = tag.filter(|t| t.normal()) else { return Ok(None) };
+    let Some(province) = crate::country(m, ctx, tag)?.capital(m)? else { return Ok(None) };
+    Ok(ProvinceId::new(province.id(m)? as u32))
 }
 
 fn claim_description(m: &Memory, country: Country) -> GResult<Vec<u8>> {
@@ -148,29 +164,41 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, religion: Religion, name: &GameText
     };
     let (can, why) = game_string::written(m, |out| MAY_CLAIM.call(m, [ctx.country.addr(), 1, out]))?;
     let can = can as u8 != 0;
+    let cost = if can { claim_description(m, ctx.country)? } else { Vec::new() };
+    let confirmation = if can {
+        let mut body = game_string::localized(m, c"CONFIRMDOFDESC".as_ptr() as usize)?;
+        body.extend(b"\n\n");
+        body.extend_from_slice(&cost);
+        Some(Box::new(Claim {
+            order: Command::ClaimDefender { religion: religion.index(m)?, holder },
+            prompt: ConfirmPrompt { title: localized(m, "CONFIRMDOF")?, body: text(body)? },
+        }))
+    } else {
+        None
+    };
     let claim = if let Some(tag) = holder {
         let country = game_string::read(m, COUNTRY_NAME.call(m, [&raw const tag.0 as usize, 0, 0, 0])?)?;
         let mut main = game_string::localized_with(m, c"CURRENT_DEFENDER".as_ptr() as usize, &[(c"COUNTRY", &country), (c"RELIGION", name.as_bytes())])?;
         let mut delayed = if can {
             main.push(b'\n');
             main.extend(game_string::localized(m, c"CAN_CLAIM_DOF".as_ptr() as usize)?);
-            claim_description(m, ctx.country)?
+            cost
         } else {
             let tenure = game_string::localized_with(m, c"CURRENT_DEFENDER_TIP".as_ptr() as usize, &[(c"COUNTRY", &country)])?;
             shield_reasons(&why, &tenure)
         };
         delayed.push(b'\n');
         delayed.extend(benefits(m, level)?);
-        Choice::new(text(main)?, text(delayed)?, None)?
+        Tip::new(text(main)?, text(delayed)?)
     } else if can {
-        Choice::new(text(claim_description(m, ctx.country)?)?, text(benefits(m, level)?)?, Some(command(ctx.player)))?
+        Tip::new(text(cost)?, text(benefits(m, level)?)?)
     } else {
         let mut main = game_string::localized(m, c"CANT_CLAIM_DEFENDER".as_ptr() as usize)?;
         main.push(b'\n');
         main.extend(why);
-        Choice::new(super::trim(m, &main)?, GameText::empty(), None)?
+        Tip::from(super::trim(m, &main)?)
     };
-    Ok(Defender { holder, tier, claim })
+    Ok(Defender { holder, tier, claim, confirmation, capital: capital(m, ctx, holder)? })
 }
 
 #[cfg(test)]
@@ -184,7 +212,9 @@ mod tests {
         let holder = Defender {
             holder: Some(Tag(1)),
             tier: Some(Tier { frame: 3, description: Tip::from(text(b"tier".to_vec()).unwrap()) }),
-            claim: Choice::new(text(b"holder".to_vec()).unwrap(), text(delayed).unwrap(), None).unwrap(),
+            capital: None,
+            confirmation: None,
+            claim: Tip::new(text(b"holder".to_vec()).unwrap(), text(delayed).unwrap()),
         };
         assert_eq!(holder.bytes(), 4 + 6 + 19);
     }

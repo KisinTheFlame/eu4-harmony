@@ -22,8 +22,8 @@ use eu4_harmony_core_native::{
 use std::collections::HashSet;
 mod mission;
 mod prompts;
+pub(crate) use mission::{can_stop_fleet, task_kind, ArmyArray, HUNT_SETTING};
 pub use mission::{current_mission, ArmyMissionKind, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAY_DRILL};
-pub(crate) use mission::{task_kind, ArmyArray, HUNT_SETTING};
 #[cfg(any(test, feature = "testing"))]
 pub use prompts::prompt_test_functions;
 

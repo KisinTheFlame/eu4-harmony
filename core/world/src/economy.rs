@@ -1617,45 +1617,7 @@ mod tests {
     #[test]
     fn war_taxes_distinguishes_observe_mode_country_in_view_from_session_sender_and_formats_tooltip() {
         let _guard = ECON_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        extern "C" fn fake_str_append(s: usize, bytes: usize, count: usize) -> usize {
-            let cur = unsafe { game_string::text(s as *const u8) };
-            let extra = unsafe { std::slice::from_raw_parts(bytes as *const u8, count) };
-            let mut combined = Vec::with_capacity(cur.len() + extra.len());
-            combined.extend_from_slice(cur);
-            combined.extend_from_slice(extra);
-            unsafe {
-                let cap = *((s + game_string::CAPACITY) as *const usize);
-                if cap > game_string::INLINE {
-                    let old_ptr = *(s as *const *mut u8);
-                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(old_ptr, cap + 1)));
-                }
-                if combined.len() <= game_string::INLINE {
-                    *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
-                    game_string::set_inline(s as *mut u8, &combined);
-                } else {
-                    let new_cap = combined.len();
-                    let mut buf = vec![0u8; new_cap + 1].into_boxed_slice();
-                    buf[..new_cap].copy_from_slice(&combined);
-                    let raw = Box::into_raw(buf) as *mut u8;
-                    *(s as *mut *mut u8) = raw;
-                    *((s + 0x10) as *mut usize) = new_cap;
-                    *((s + game_string::CAPACITY) as *mut usize) = new_cap;
-                }
-            }
-            s
-        }
-        extern "C" fn fake_str_destroy(s: usize) -> usize {
-            unsafe {
-                let cap = *((s + game_string::CAPACITY) as *const usize);
-                if cap > game_string::INLINE {
-                    let ptr = *(s as *const *mut u8);
-                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, cap + 1)));
-                }
-                *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
-                game_string::truncate(s as *mut u8, 0);
-            }
-            0
-        }
+        use crate::test_strings;
         extern "C" fn fake_val_new(slot: usize) -> usize {
             unsafe {
                 std::ptr::write_bytes(slot as *mut u8, 0, game_string::VALUE);
@@ -1665,7 +1627,7 @@ mod tests {
             slot
         }
         extern "C" fn fake_val_destroy(slot: usize) -> usize {
-            fake_str_destroy(slot + game_string::VALUE_TEXT);
+            test_strings::destroy(slot + game_string::VALUE_TEXT);
             0
         }
         extern "C" fn fake_war_taxes_cost(_country: usize) -> usize {
@@ -1676,7 +1638,7 @@ mod tests {
             let before = cur.len();
             ensure_paragraph_break(&mut cur);
             if cur.len() > before {
-                fake_str_append(s, cur[before..].as_ptr() as usize, cur.len() - before);
+                test_strings::append(s, cur[before..].as_ptr(), cur.len() - before);
             }
             0
         }
@@ -1729,12 +1691,11 @@ mod tests {
         let session = GameSession::from_addr(session_obj.at()).unwrap();
 
         let image = Image::new();
-        game_string::APPEND.slot().store(fake_str_append as *const () as usize, Ordering::SeqCst);
+        crate::test_strings::install(&image);
         image
             .u64(globals::COUNTRY_MANAGER, manager.at() as u64)
             .u64(STATIC_MODIFIERS_DB, static_db.at() as u64)
             .i32(WAR_TAXES_DURATION_DEFINE, 2)
-            .function(game_string::DESTROY_AT.rva(), fake_str_destroy as *const ())
             .function(game_string::VALUE_NEW.rva(), fake_val_new as *const ())
             .function(game_string::VALUE_DESTROY.rva(), fake_val_destroy as *const ())
             .function(game_string::LOCALIZE_AT.rva(), fake_localize as *const ())

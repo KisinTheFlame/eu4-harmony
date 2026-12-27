@@ -181,6 +181,7 @@ pub(crate) fn choices(m: &Memory, c: Country, u: Unit, id: MapUnitId, out: &mut 
                 check.destroy_locally()?;
                 command = Some(Command {
                     created: None,
+                    transfer: Box::default(),
                     areas: Box::default(),
                     action,
                     targets: Box::new([id]),

@@ -77,6 +77,15 @@ impl<K: Ord> PageDemands<K> {
     pub(in crate::drawing) fn awaiting_publication(&self, owner: &K, lease: &PublicationLease<'_>) -> bool {
         self.0.lock().unwrap().get(owner).is_some_and(|entry| lease.awaiting_publication(entry))
     }
+
+    /// Whether `owner` already has a registered demand for `lease`'s viewer
+    /// context whose initial publication has arrived.
+    pub(in crate::drawing) fn ready_to_reveal(&self, owner: &K, lease: &PublicationLease<'_>) -> bool {
+        if !on_gui_thread() || lease.is_revoked() {
+            return false;
+        }
+        self.0.lock().unwrap().get(owner).is_some_and(|entry| entry.context.same_context(&lease.root()) && !lease.awaiting_publication(entry))
+    }
 }
 
 #[cfg(test)]

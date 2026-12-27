@@ -33,7 +33,7 @@ pub fn harsh_written(tag: Tag, faction: u64) -> String {
     written(tag, HARSH_TREATMENT, PowerKind::Mil, 0, -1, Some(("rebel_faction", id)))
 }
 
-const MAY_PROVOKE: GameFunction<2> = GameFunction::at(0xaa8390);
+pub(super) const MAY_PROVOKE: GameFunction<2> = GameFunction::at(0xaa8390);
 pub(in crate::domain) const PROVOKE_DLC: usize = 0x233ff44;
 static HAS_PROVOKE: CheckedCall<1> = CheckedCall::direct(0xf9bc5d, "e8 0e 40 13 ff", "DLC gate for provoking a revolt");
 const GROWTH: i32 = 0x7a;
@@ -65,12 +65,11 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 // The payload reader consumes the two identically named fields in order.
-fn provoke_written(command: &str, payload: &str, field: &str, country: Tag, id: u64) -> String {
+pub(super) fn provoke_written(command: &str, payload: &str, field: &str, country: Tag, id: u64) -> String {
     write(command, Block::new().block(payload, Block::new().tag(field, country.letters()).id(field, id)))
 }
-fn rebels(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Box<[Faction]>> {
+fn rebels(m: &Memory, ctx: &Ctx, subjects: bool, cores: &[Core]) -> GResult<Box<[Faction]>> {
     let provoke = HAS_PROVOKE.target().call(m, [m.at(PROVOKE_DLC)])? as u8 != 0;
-    let token = |n| crate::commands::type_name(m, n).ok_or_else(|| format!("unknown revolt token {n:#x}"));
     let mut rows = Vec::new();
     let direct = ctx.country.subjects().read(m, 4096)?;
     let mut seen = std::collections::BTreeSet::new();
@@ -102,27 +101,20 @@ fn rebels(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Box<[Faction]>> {
             if rows.len() == 4096 {
                 return Err("too many rebel factions".to_owned().into());
             }
-            if owner != ctx.player {
-                rows.push(rebels::row(m, ctx, f, Box::default())?);
-                continue;
-            }
-            let id = f.id(m)?;
-            let (may, why) = game_string::written(m, |out| MAY_TREAT_HARSHLY.call(m, [ctx.country.addr(), f.addr(), out, 0]))?;
-            let cost = power::Spending::new(m, HARSH_TREATMENT, PowerKind::Mil, 0)?.about_id(id).cost(m, ctx.player)?;
-            let detail = if why.is_empty() { number(cost)? } else { text(why)? };
-            let choice = Choice::new(localized(m, "harsh_treatment")?, detail, (may as u8 != 0).then(|| harsh_written(ctx.player, id)))?;
-            let mut actions = vec![Entry { id, choice, frame: 1, values: Box::default() }];
-            if provoke {
-                let (may, why) = game_string::written(m, |out| MAY_PROVOKE.call(m, [f.addr(), out]))?;
-                let order = if may as u8 != 0 { Some(provoke_written(&token(0x3972)?, &token(0x2aa9)?, &token(0xe6)?, ctx.player, id)) } else { None };
-                let choice = Choice::new(localized(m, "PROVOKE_REVOLT")?, text(why)?, order)?;
-                actions.push(Entry { id: !id, choice, frame: 1, values: Box::default() });
-            }
-            rows.push(rebels::row(m, ctx, f, actions.into_boxed_slice())?);
+            rows.push(rebels::row(m, ctx, f, provoke, cores)?);
         }
     }
     Ok(rows.into_boxed_slice())
 }
+fn stability_label(value: i32) -> GResult<GameText> {
+    let sign = match value.cmp(&0) {
+        std::cmp::Ordering::Greater => "+",
+        std::cmp::Ordering::Less => "-",
+        std::cmp::Ordering::Equal => "",
+    };
+    number(format!("{sign}{}", value.unsigned_abs() / 1000))
+}
+
 pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stability> {
     use crate::economy::Value::{Fixed, Integer, Text};
     let c = ctx.country;
@@ -132,12 +124,13 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stabilit
     let (_, capacity_lines) = game_string::written(m, |out| CAPACITY.target().call(m, [base, std::ptr::from_mut(&mut capacity) as usize, modifiers, out]))?;
     let current_policy = m.i32(base + stability::NATIVE_POLICY)?;
     let provinces = cores::capture(m, ctx)?;
+    let stability = c.stability(m)?;
     let tech = c.technology(m)?.ok_or_else(|| "missing colonial technology".to_owned())?;
     let growth = tech.colonial_growth(m)?.saturating_add(crate::modifiers::value(m, modifiers, GROWTH)?);
     Ok(Stability {
         stats: Box::new(statistics::capture(m, ctx, tech, capacity, &capacity_lines, &provinces)?),
         growth: balance(m, growth, 0)?,
-        stability: number(c.stability(m)? / 1000)?,
+        stability: stability_label(stability)?,
         exhaustion: crate::economy::localized(
             m,
             c"WAREX_PROGRESS",
@@ -147,7 +140,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stabilit
             ],
         )?,
         capacity_frame: if capacity > 0 { (i64::from(c.used_governing_capacity(m)?) * 100 / i64::from(capacity)).clamp(0, 100) as i32 } else { 0 },
-        step: c.stability(m)?.clamp(-3000, 3000) / 1000,
+        step: stability.clamp(-3000, 3000) / 1000,
         capacity: crate::economy::localized(m, c"GOVCAP_PROGRESS_VALUE", [(c"USED", Fixed(c.used_governing_capacity(m)?)), (c"CAP", Fixed(capacity))])?,
         efficiency: number(format!("{}%", i64::from(naval_doctrines::written(m, EFFICIENCY, base, modifiers)?) * 100 / 1000))?,
         range: number(naval_doctrines::written(m, RANGE, base, 0)? / 1000)?,
@@ -158,7 +151,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stabilit
         native: stability::policies(m, ctx, current_policy)?,
         manage: localized(m, if provinces.is_empty() { "NO_OVEREXT_PROVS" } else { "MANAGE_OVEREXTENSION" })?.into(),
         show_subjects: localized(m, "SHOW_SUBJECT_REVOLTS_DESC")?.into(),
-        rebels: rebels(m, ctx, subjects)?,
+        rebels: rebels(m, ctx, subjects, &provinces)?,
         disasters: disasters::capture(m, ctx)?,
         provinces,
     })
@@ -167,6 +160,12 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Stabilit
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stability_shows_a_sign_except_at_zero() {
+        let labels = [-3000, -1000, 0, 1000, 3000].map(|value| stability_label(value).unwrap().into_bytes());
+        assert_eq!(labels, [b"-3".as_slice(), b"-1", b"0", b"+1", b"+3"]);
+    }
+
     #[test]
     fn revolt_payload_preserves_order_and_both_halves_of_the_faction_id() {
         let tag = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));

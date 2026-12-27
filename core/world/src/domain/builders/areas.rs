@@ -1,6 +1,7 @@
 //! State controls use a representative owned province. Re-resolve the area,
 //! state and its capital at dispatch, including after a capital change.
 use super::*;
+use crate::economy::{localized, Value};
 use eu4_harmony_core_native::{containers, objects::EdictDefinition};
 use std::collections::BTreeMap;
 static MAKE: CheckedCall<3> = CheckedCall::direct(0x11d5c93, "e8 58 d8 21 ff", "Make state");
@@ -12,8 +13,10 @@ static CENTRALIZE: CheckedCall<2> = CheckedCall::direct(0x11d6cb0, "e8 cb ec 09 
 static CONCENTRATE: CheckedCall<8> = CheckedCall::direct(0x11d6c36, "e8 c5 c3 8e ff", "Concentration eligibility");
 static CORE_ALL: CheckedCall<3> = CheckedCall::direct(0x11d6d52, "e8 d9 d8 21 ff", "Core the area");
 static ELAPSED: CheckedCall<2> = CheckedCall::direct(0x11d8209, "e8 f2 e7 50 ff", "Edict duration");
+static LEVIATHAN_ACTIVE: CheckedCall<0> = CheckedCall::direct(0x11d6c5a, "e8 51 e5 79 ff", "Leviathan state actions active");
 const DEFINITIONS: usize = 0xabaa75;
 const AREA_DATA: usize = 0x1c88;
+const AREA_PROVINCES: usize = 0x88;
 pub(super) fn points() -> Vec<Point> {
     vec![
         MAKE.point(),
@@ -24,6 +27,8 @@ pub(super) fn points() -> Vec<Point> {
         CONCENTRATE.point(),
         CORE_ALL.point(),
         ELAPSED.point(),
+        LEVIATHAN_ACTIVE.point(),
+        Point::keep(0x11d66b1, "48 8b 99 90 00 00 00 48 2b 99 88 00 00 00", "Area province vector").uses(&[AREA_PROVINCES + 8, AREA_PROVINCES]),
         Point::keep(DEFINITIONS, "48 8b 05 4c 13 97 01", "Edict definitions"),
         Point::keep(0xabcf6a, "48 8b 56 1c", "Country of the state").uses(&[0x1c]),
         Point::keep(0x11d7f59, "8b 4f 18", "Edict start").uses(&[0x18]),
@@ -43,10 +48,17 @@ pub struct Area {
     pub province: ProvinceId,
     pub name: GameText,
     pub count: u32,
+    pub provinces_text: GameText,
     pub development: i32,
+    pub development_text: GameText,
     pub income: i32,
+    pub income_text: GameText,
     pub prosperity: Option<i32>,
+    pub prosperity_text: Option<GameText>,
+    pub status_tooltip: GameText,
+    pub core_all_tooltip: GameText,
     pub company: bool,
+    pub leviathan: bool,
     pub edict: GameText,
     pub time: GameText,
     pub days: i32,
@@ -56,6 +68,12 @@ pub struct Area {
 impl Area {
     pub(super) fn bytes(&self) -> usize {
         self.name.byte_len()
+            + self.provinces_text.byte_len()
+            + self.development_text.byte_len()
+            + self.income_text.byte_len()
+            + self.prosperity_text.as_ref().map_or(0, GameText::byte_len)
+            + self.status_tooltip.byte_len()
+            + self.core_all_tooltip.byte_len()
             + self.edict.byte_len()
             + self.time.byte_len()
             + size_of_val(&*self.choices)
@@ -156,6 +174,9 @@ pub(super) fn written(m: &Memory, w: &World, c: Country, p: Province, change: Ch
 }
 pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Snapshot> {
     let c = crate::country(m, w, actor)?;
+    let leviathan = LEVIATHAN_ACTIVE.target().call(m, [])? as u8 != 0;
+    let core_all_tooltip =
+        if q == Query::Tab(Tab::States) { text(game_string::localized(m, c"CORE_ALL_PROVINCES".as_ptr() as usize)?)? } else { GameText::empty() };
     let mut groups = BTreeMap::<usize, Vec<Province>>::new();
     for p in crate::provinces_owned_by(m, w.world, actor)? {
         let a = area(m, p)?;
@@ -171,30 +192,45 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
             continue;
         }
         let state = p.state(m)?.filter(|s| m.u64(s.addr() + 0x1c) == Ok(actor.0));
+        let area_name = investments::name(m, a)?;
+        let prosperity = state.map(|s| s.prosperity(m)).transpose()?;
         let mut row = Area {
             province,
-            name: investments::name(m, a)?,
+            name: area_name,
             count: provinces.len() as u32,
+            provinces_text: GameText::empty(),
             development: 0,
+            development_text: GameText::empty(),
             income: 0,
-            prosperity: state.map(|s| s.prosperity(m)).transpose()?,
+            income_text: GameText::empty(),
+            prosperity,
+            prosperity_text: None,
+            status_tooltip: GameText::empty(),
+            core_all_tooltip: core_all_tooltip.clone(),
             company: false,
+            leviathan,
             edict: GameText::empty(),
             time: GameText::empty(),
             days: 0,
             choices: Box::new([]),
             cores: Box::new([]),
         };
-        let choice = |change, label| -> GResult<Choice> {
+        let choice = |change, label, head: Option<&std::ffi::CStr>| -> GResult<Choice> {
             let (enabled, why) = game_string::written::<_, crate::Fail>(m, |out| check(m, w, c, p, change, out))?;
+            let (tooltip, delayed) = match head {
+                Some(key) => (text(game_string::localized(m, key.as_ptr() as usize)?)?, text(why)?),
+                None => (text(why)?, GameText::empty()),
+            };
             Ok(Choice {
                 label,
-                tooltip: text(why)?,
+                tooltip,
+                delayed,
                 order: enabled.then_some(Command { actor, owner: actor, province: Some(province), action: Action::Area(change) }),
                 ..Choice::default()
             })
         };
         if q == Query::Tab(Tab::States) {
+            let total_provinces = containers::span(m.ptr(a + AREA_PROVINCES)?, m.ptr(a + AREA_PROVINCES + 8)?, 4, 256)? as i32;
             let mut cores = Vec::new();
             let can_core = CORE_ALL.target().call(m, [c.addr(), a, 0])? as u8 != 0;
             for item in provinces {
@@ -210,12 +246,29 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
             }
             row.cores = cores.into_boxed_slice();
             INCOME.target().call(m, [a, std::ptr::from_mut(&mut row.income) as usize, actor.0 as usize])?;
-            let mut choices =
-                vec![choice(if state.is_some() { Change::Abandon } else { Change::Make }, GameText::empty())?, choice(Change::Concentrate, GameText::empty())?];
-            if let Some(s) = state {
-                let capital = CAPITAL.target().call(m, [s.addr()])?;
-                if capital != 0 {
-                    choices.push(choice(Change::Centralize(m.u32(capital + Province::ID)?), GameText::empty())?)
+            row.provinces_text =
+                localized(m, c"MACRO_STATES_NUM_PROVINCES", [(c"VAL", Value::Integer(row.count as i32)), (c"SIZE", Value::Integer(total_provinces))])?;
+            row.development_text = localized(m, c"MACRO_STATES_DEVELOPMENT", [(c"VAL", Value::Fixed(row.development))])?;
+            row.income_text = localized(m, c"MACRO_STATES_INCOME", [(c"VAL", Value::Fixed(row.income))])?;
+            row.prosperity_text = prosperity.map(|v| localized(m, c"MACRO_STATES_PROSPERITY", [(c"VAL", Value::Fixed(v))])).transpose()?;
+            let status_key = if state.is_some() { c"IS_A_STATE" } else { c"IS_A_TERRITORY" };
+            row.status_tooltip = localized(m, status_key, [(c"STATE", Value::Text(row.name.as_bytes()))])?;
+            let mut choices = vec![if state.is_some() {
+                choice(Change::Abandon, GameText::empty(), Some(c"ABANDON_STATE"))?
+            } else {
+                choice(Change::Make, GameText::empty(), Some(c"MAKE_STATE"))?
+            }];
+            if leviathan {
+                choices.push(choice(Change::Concentrate, GameText::empty(), Some(c"CONFIRM_CONSOLIDATE_DEVELOPMENT_TITLE"))?);
+                if let Some(s) = state {
+                    let capital = CAPITAL.target().call(m, [s.addr()])?;
+                    if capital != 0 {
+                        choices.push(choice(Change::Centralize(m.u32(capital + Province::ID)?), GameText::empty(), None)?);
+                    } else {
+                        choices.push(Choice::default());
+                    }
+                } else {
+                    choices.push(Choice { delayed: text(game_string::localized(m, c"CENTRALIZE_STATE_TERRITORY".as_ptr() as usize)?)?, ..Choice::default() });
                 }
             }
             row.choices = choices.into_boxed_slice();
@@ -229,10 +282,12 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
                 row.time = text(game_string::written(m, |out| ELAPSED.target().call(m, [out, row.days as usize]))?.1)?;
             }
             if matches!(q, Query::PickEdict(_)) {
-                row.choices = definitions(m)?.into_iter().enumerate().map(|(i, e)| choice(Change::Edict(i as u32), title(m, e)?)).collect::<GResult<_>>()?;
+                row.choices =
+                    definitions(m)?.into_iter().enumerate().map(|(i, e)| choice(Change::Edict(i as u32), title(m, e)?, None)).collect::<GResult<_>>()?;
             }
         }
         rows.push(row)
     }
+    rows.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
     Ok(Snapshot::Areas(rows.into_boxed_slice()))
 }

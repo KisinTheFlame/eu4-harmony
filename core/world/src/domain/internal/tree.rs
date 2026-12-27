@@ -11,7 +11,8 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-const HAS_HIGHLIGHT: usize = 0x194;
+const HIGHLIGHT: usize = 0x180;
+static ADJECTIVE: CheckedCall<1> = CheckedCall::direct(0xfc4571, "e8 8a 50 2c ff", "Country adjective for the mission tree title");
 const UNLOCKED: GameFunction<2> = GameFunction::at(0x8d4e50);
 const TITLE_KEY: GameFunction<2> = GameFunction::at(0x487ab0);
 const EXPAND: GameFunction<4> = GameFunction::at(0x6f7c90);
@@ -34,7 +35,9 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[missions::MISSIONS + missions::COLUMNS + containers::ARRAY_COUNT]),
         Point::keep(0xfc4721, "4d 8b 92 f0 99 00 00", "Compare the selected country's mission columns")
             .uses(&[missions::MISSIONS + missions::COLUMNS + containers::ARRAY_DATA]),
-        Point::keep(0xfc1d46, "83 ba 94 01 00 00 00", "Mission province highlighting").uses(&[HAS_HIGHLIGHT]),
+        ADJECTIVE.point(),
+        Point::keep(0xfc2561, "49 81 c0 80 01 00 00", "Mission province highlight trigger").uses(&[HIGHLIGHT]),
+        Point::keep(0xfc1d46, "83 ba 94 01 00 00 00", "Mission province highlighting").uses(&[HIGHLIGHT + containers::ARRAY_COUNT]),
         Point::keep(UNLOCKED, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "Check the prerequisite missions"),
         Point::keep(TITLE_KEY, "48 89 54 24 10 53 48 83 ec 30 48 8b da", "Build a mission title key"),
         Point::keep(0x487ac3, "48 8d 51 10 48 83 7a 18 10", "Read the mission key").uses(&[missions::KEY]),
@@ -76,6 +79,7 @@ pub struct Mission {
     pub eligible: bool,
     pub unlocked: bool,
     pub highlight: bool,
+    pub targets: Box<[crate::domain::ProvinceId]>,
     pub requirements: Box<[Cell]>,
     pub title: GameText,
     pub overview: Choice,
@@ -91,6 +95,7 @@ pub struct MissionCountry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tree {
     pub target: Tag,
+    pub title: GameText,
     pub signature: MissionSignature,
     pub countries: Box<[MissionCountry]>,
     pub nodes: Box<[Mission]>,
@@ -102,7 +107,8 @@ pub struct MissionSignature(pub u64);
 
 impl Tree {
     pub(super) fn bytes(&self) -> usize {
-        std::mem::size_of_val(&*self.countries)
+        self.title.byte_len()
+            + std::mem::size_of_val(&*self.countries)
             + self.countries.iter().map(|entry| entry.tip.bytes()).sum::<usize>()
             + std::mem::size_of_val(&*self.nodes)
             + std::mem::size_of_val(&*self.empty_cells)
@@ -118,6 +124,7 @@ impl Tree {
                         + n.rewards.bytes()
                         + n.country.as_ref().map_or(0, Tip::bytes)
                         + std::mem::size_of_val(&*n.requirements)
+                        + std::mem::size_of_val(&*n.targets)
                 })
                 .sum::<usize>()
     }
@@ -151,6 +158,11 @@ impl Layout {
 
 fn order(viewer: Tag, target: Tag, key: &str, done: bool, eligible: bool) -> Option<String> {
     (target == viewer && !done && eligible).then(|| missions::written(viewer, key))
+}
+
+fn window_title(m: &Memory, target: Tag) -> GResult<GameText> {
+    let adjective = game_string::read(m, ADJECTIVE.target().call(m, [&raw const target.0 as usize])?)?;
+    crate::economy::localized(m, c"ADJECTIVE_MISSION_TITLE", [(c"ADJ", crate::economy::Value::Text(&adjective))])
 }
 
 fn country_line(m: &Memory, key: &CStr, tag: Tag) -> GResult<GameText> {
@@ -248,6 +260,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
     countries.insert(0, ctx.player);
     let target = if countries.contains(&target) { target } else { ctx.player };
     let country = crate::country(m, ctx, target)?;
+    let heading = window_title(m, target)?;
     let countries = countries.into_iter().map(|tag| country_entry(m, ctx.player, target, tag)).collect::<GResult<Box<[_]>>>()?;
     let country_tip = Tip::from(country_line(m, if ctx.player == target { c"COUNTRY_MISSION" } else { c"COUNTRY_MISSION_OTHER" }, target)?);
     let columns = country.addr() + missions::MISSIONS + missions::COLUMNS;
@@ -283,12 +296,14 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
             }
         }
     }
+    let mut highlights = highlights::Highlights::default();
     let nodes = nodes
         .into_iter()
         .map(|(at, cell, key)| -> GResult<Mission> {
             let completed = missions::completed(m, country, at)?;
             let unlocked = UNLOCKED.call(m, [at, target.0 as usize])? as u8 != 0;
-            let highlight = !completed && m.i32(at + HAS_HIGHLIGHT)? != 0;
+            let highlight = !completed && m.i32(at + HIGHLIGHT + containers::ARRAY_COUNT)? != 0;
+            let targets = if highlight { highlights.capture(m, ctx, target, at + HIGHLIGHT)? } else { Box::default() };
             let eligible = unlocked && !completed && missions::CAN_COMPLETE.call(m, [at, target.0 as usize])? as u8 != 0;
             // Each native hover gets a fresh country scope. Script evaluation
             // in one branch must not advance another branch's scope.
@@ -296,7 +311,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
             let Prerequisites { cells, mut conditions, unmet } = prerequisites(m, conditions_scope.address(), country, at, &positions, !unlocked)?;
             let trigger = at + missions::TRIGGER;
             conditions.extend_from_slice(trim(m, &conditions_scope.formatted_lines(trigger)?)?.as_bytes());
-            let conditions = Tip::from(trim(m, &conditions)?);
+            let conditions = highlights::conditions(m, trim(m, &conditions)?, &targets)?;
             let mut scope = Scope::new(m, target, 0)?;
             let title = title(m, scope.address(), at)?;
             let mission_key = game_string::read(m, at + missions::KEY)?;
@@ -329,6 +344,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
                 eligible,
                 unlocked,
                 highlight,
+                targets,
                 requirements: cells.into_boxed_slice(),
                 title: trim(m, &title)?,
                 overview: Choice::new(text(overview)?, GameText::empty(), order(ctx.player, target, &key, completed, eligible))?,
@@ -338,12 +354,46 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<Tree> {
             })
         })
         .collect::<GResult<Box<[_]>>>()?;
-    Ok(Tree { target, signature: MissionSignature(signature.finish()), countries, nodes, empty_cells: layout.gaps.into() })
+    Ok(Tree { target, title: heading, signature: MissionSignature(signature.finish()), countries, nodes, empty_cells: layout.gaps.into() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_title_uses_the_displayed_countrys_adjective() {
+        use eu4_harmony_core_native::test_image::Image;
+        static ADJ: [u64; 4] = [u64::from_le_bytes(*b"ar\xe9a\0\0\0\0"), 0, 4, 15];
+        extern "C" fn adjective(tag: *const u64) -> usize {
+            if unsafe { *tag } == 42 {
+                ADJ.as_ptr() as usize
+            } else {
+                0
+            }
+        }
+        extern "C" fn localize(out: usize, key: *const std::ffi::c_char, args: usize, count: usize) -> usize {
+            if count == 1
+                && unsafe { CStr::from_ptr(key) } == c"ADJECTIVE_MISSION_TITLE"
+                && unsafe { CStr::from_ptr(*(args as *const *const std::ffi::c_char)) } == c"ADJ"
+            {
+                let value = unsafe { game_string::text((args + game_string::VALUE_TEXT) as *const u8) };
+                unsafe { game_string::set_inline(out as *mut u8, value) };
+            }
+            out
+        }
+        extern "C" fn unused(_: usize) -> usize {
+            0
+        }
+        let image = Image::new();
+        image
+            .function(ADJECTIVE.target().rva(), adjective as *const ())
+            .function(game_string::VALUE_NEW.rva(), unused as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), unused as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(game_string::DESTROY_AT.rva(), unused as *const ());
+        assert_eq!(window_title(image.memory(), Tag(42)).unwrap().as_bytes(), b"ar\xe9a");
+    }
 
     #[test]
     fn title_expansion_receives_the_key_and_scope_and_releases_both_strings() {

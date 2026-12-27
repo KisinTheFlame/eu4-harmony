@@ -43,6 +43,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x13acac0, "48 8b 41 38", "siege root").uses(&[SIEGE_ROOT]),
         Point::replace_hook(OPEN_SIEGE, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "select combat without following its location", &SELECT_SIEGE),
         Point::keep(0x13acafa, "48 8b 81 98 04 00 00 80 b8 68 03 00 00 00", "map permits siege window").uses(&[SIEGE_IDLER, SHOW_SIEGE]),
+        Point::keep(0x13af1ef, "c6 80 68 03 00 00 00", "Open the province instead of its siege").uses(&[SHOW_SIEGE]),
+        Point::keep(0x13af40c, "c6 80 68 03 00 00 00", "Select besiegers without reopening the siege").uses(&[SHOW_SIEGE]),
+        Point::keep(0x139c1a5, "c6 82 68 03 00 00 01", "Reopen the siege from the province").uses(&[SHOW_SIEGE]),
         Point::keep(0x13acb0e, "48 89 51 40", "selected combat").uses(&[SIEGE_COMBAT]),
         Point::keep(0x13ad9ff, "48 8b 51 48", "siege location").uses(&[SIEGE_SELECTION]),
         Point::keep(0x814f82, "49 8b 8d 28 12 00 00 48 8b 81 a0 00 00 00", "trade view and window").uses(&[TRADE_VIEW, TRADE_ROOT]),
@@ -60,6 +63,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x13d1334, "48 8b 81 a8 00 00 00 48 89 81 a0 00 00 00", "trade node window").uses(&[NODE_WINDOW, TRADE_ROOT]),
         Point::replace_hook(0x13d52f0, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56", "trade links refresh", &TRADE_LINKS),
         Point::replace_hook(0x13d74d0, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 48 8b fa", "trade sort", &TRADE_SORT),
+        Point::replace_hook(0x13d7020, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54", "Trade company assignment click", &TRADE_COMPANY_CLICK),
         // The deferred envoy call owns the entry address. Its first
         // instruction only saves rbx in the caller's home space.
         Point::replace_hook(0x13d6125, "48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57", "trade envoy rows", &TRADE_ENVOYS),
@@ -69,6 +73,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x13d46a0, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 98 f0 ff ff", "trade country rows", &TRADE_COUNTRIES),
         Point::replace_hook(0x134df00, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20", "state selection refresh", &STATE_SELECTION),
         Point::replace_hook(0x1376420, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20", "province status refresh", &PROVINCE_STATUS),
+        Point::replace_hook(0x134ad00, "40 53 48 83 ec 20 48 8b 91 58 09 00 00 48 8b d9", "Guard the native history toggle while selection is pending", &PROVINCE_HISTORY),
         Point::keep(0x134d657, "e8 74 6a ae ff", "province delegates to colony hover"),
         Point::keep(0xb7d3a9, "e8 32 36 83 00", "siege hover dispatch"),
         Point::keep(0xb86a42, "e8 49 b3 84 00", "trade hover dispatch"),
@@ -128,6 +133,10 @@ fn fleet_picker_active(m: &Memory, idler: usize) -> Result<bool> {
 }
 
 pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, publication: &Publication, id: TradeNodeId) -> Result<()> {
+    open_trade_node_at(m, idler, publication, id, None)
+}
+
+pub(super) fn open_trade_node_at(m: &Memory, idler: usize, publication: &Publication, id: TradeNodeId, center: Option<ProvinceId>) -> Result<()> {
     let Some(node) = publication.trade_node_controller_slot(id) else { return Ok(()) };
     if idler == 0 || fleet_picker_active(m, idler)? {
         return Ok(());
@@ -140,6 +149,9 @@ pub(in crate::drawing) fn open_trade_node_on_gui(m: &Memory, idler: usize, publi
     choose_trade(m, owner, node)?;
     m.write(owner + TRADE_SLIDE_CLOSE, &[0])?;
     OPENING.set(Query::selected(View::Trade, node));
+    if let Some(location) = center {
+        crate::drawing::meshes::picking::center(m, idler, location)?;
+    }
     Ok(())
 }
 
@@ -203,9 +215,13 @@ pub(super) fn dismiss(w: &WidgetPass, idler: usize, live: Live) -> Result<()> {
 fn dismiss_controller(w: &WidgetPass, idler: usize, panel: Controller) -> Result<()> {
     let m = w.m;
     match panel.view {
-        View::Province => panels::dialogs::rename::flush_places(m)?,
+        View::Province => {
+            super::retire_edicts_on_gui(m);
+            panels::dialogs::rename::flush_places(m)?;
+        }
         View::Colony => {}
         View::Trade => {
+            m.write(panel.owner + project::PICKING_MERCHANT, &[0])?;
             reset_overlay(w, m.ptr(idler + 0x1410)?)?;
             panels::defer_native_pause_removal(HostWindowId::from_addr(panel.owner));
         }
@@ -281,11 +297,13 @@ fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Re
     let province_root = m.ptr(owner + PROVINCE_ROOT)?;
     let colony_root = if colony != 0 { m.ptr(colony + COLONY_ROOT)? } else { 0 };
     if reference == 0 || !show {
+        super::retire_edicts_on_gui(m);
         panels::dialogs::rename::flush_places(m)?;
         cancel_open();
         w.slide_hide_root(province_root)?;
         w.slide_hide(colony_root)?;
     } else if changed {
+        super::retire_edicts_on_gui(m);
         panels::dialogs::rename::flush_places(m)?;
         cancel_open();
         w.hide_root(province_root)?;
@@ -354,6 +372,7 @@ fn choose_trade(m: &Memory, owner: usize, node: usize) -> Result<()> {
         return Ok(());
     }
     m.write(owner + TRADE_SELECTION, &node.to_ne_bytes())?;
+    m.write(owner + project::PICKING_MERCHANT, &[0])?;
     if m.ptr(owner + TRADE_ROOT)? == 0 {
         let root = m.ptr(owner + NODE_WINDOW)?;
         m.write(owner + TRADE_ROOT, &root.to_ne_bytes())?;
@@ -423,9 +442,13 @@ macro_rules! refresh {
 }
 refresh!(PROVINCE, 0);
 refresh!(PROVINCE_STATUS, 0);
+refresh!(PROVINCE_HISTORY, 0);
 refresh!(STATE_SELECTION, 0);
 refresh!(TRADE_COUNTRIES, 0);
 refresh!(TRADE_SORT, 0);
+// The controller retains this native listener while the window switches
+// nodes. Never let an unbound click rebuild a province list on the GUI.
+refresh!(TRADE_COMPANY_CLICK, 0);
 refresh!(TRADE_LINKS, 0);
 refresh!(TRADE_ENVOYS, 0);
 refresh!(HEADER, 0);
@@ -514,6 +537,25 @@ fn controller(m: &Memory, idler: usize, view: View) -> Result<Option<Controller>
         return Ok(None);
     }
     Ok(Some(Controller { view, owner, root: HostWindowId::from_addr(root) }))
+}
+
+#[cfg(feature = "dev")]
+pub(in crate::drawing::panels) fn inspection_roots(m: &Memory, idler: usize) -> Result<Vec<HostWindowId>> {
+    let mut roots = Vec::new();
+    for view in [View::Province, View::Colony, View::Trade, View::Siege] {
+        if let Some(c) = controller(m, idler, view)? {
+            roots.push(c.root);
+            if view == View::Province {
+                let edicts = super::HOSTS.with_borrow(|hosts| hosts.get(&View::Province).and_then(|h| h.edicts_window.as_ref().map(|(win, _)| *win)));
+                if let Some(win) = edicts {
+                    if win != 0 && m.u8(win + GuiWindow::DEAD)? == 0 && m.u8(win + GuiWindow::OPEN)? != 0 {
+                        roots.push(HostWindowId::from_addr(win));
+                    }
+                }
+            }
+        }
+    }
+    Ok(roots)
 }
 
 pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>> {

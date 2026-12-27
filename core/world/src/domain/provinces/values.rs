@@ -118,7 +118,7 @@ fn plots(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     let count = count as i32;
     let label = if page.native_buildings {
         let used = USED.target().call(m, [p.addr()])? as i32;
-        format!("{used}/{count}")
+        format!("{used} / {count}")
     } else {
         count.to_string()
     };

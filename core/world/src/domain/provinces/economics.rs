@@ -28,7 +28,7 @@ static POWER: CheckedCall<6> = CheckedCall::direct(0xa216dc, "e8 bf f5 ff ff", "
 static LEADER: CheckedCall<3> = CheckedCall::direct(0x137d25c, "e8 6f 2a 7e ff", "Trade leader power");
 static GLOBAL_OUTPUT: CheckedCall<2> = CheckedCall::direct(0x137e22d, "e8 4e 3c 9b ff", "World production of a trade good");
 static GOODS_SET: CheckedCall<1> = CheckedCall::direct(0x137e79b, "e8 a0 dd 5d ff", "Trade good modifiers");
-static GOLD: CheckedCall<1> = CheckedCall::direct(0x137e820, "e8 1b b5 d1 fe", "Gold mine");
+pub(super) static GOLD: CheckedCall<1> = CheckedCall::direct(0x137e820, "e8 1b b5 d1 fe", "Gold mine");
 static PRODUCER: CheckedCall<2> = CheckedCall::direct(0x137e897, "e8 14 b0 67 ff", "Trade good production leader");
 static DEPLETION: CheckedCall<4> = CheckedCall::direct(0x137e916, "e8 45 3b 69 ff", "Gold mine depletion");
 static DESCRIPTION: CheckedCall<2> = CheckedCall::direct(0x137e922, "e8 49 2f 9b ff", "Trade good description");
@@ -84,9 +84,8 @@ fn modifiers(m: &Memory, set: usize, precision: usize, goods: bool) -> GResult<V
     Ok(game_string::written(m, |out| m.call(method, &[set, out, 0, precision, usize::from(goods), RouteOptions::NO_TAG as usize, 0]))?.1)
 }
 
-fn development(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
-    let owner = crate::country(m, ctx, page.owner)?;
-    let tribe = owner.native(m)?;
+fn base_development(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    let tribe = if page.owner.valid() { crate::country(m, ctx, page.owner)?.native(m)? } else { 0 };
     let values = crate::domain::development(m, p)?;
     let db = STATIC_MODIFIERS.call(m, [])?;
     for (index, (field, key, set, raw)) in [
@@ -116,7 +115,11 @@ fn development(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
         page.explain_pair(field, main, delayed)?;
     }
     let changes = modifiers(m, DEVELOPMENT.target().call(m, [p.addr()])?, 0, false)?;
-    page.explain(Development, game_string::localized_with(m, c"PP_DEVELOPMENT".as_ptr() as usize, &[(c"EFFECT", &changes)])?)?;
+    page.explain(Development, game_string::localized_with(m, c"PP_DEVELOPMENT".as_ptr() as usize, &[(c"EFFECT", &changes)])?)
+}
+
+fn development(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    base_development(m, ctx, p, page)?;
     let count = COUNT.target().call(m, [p.addr()])? as i32;
     let mut cost = 0;
     let mut base = 0;
@@ -128,6 +131,10 @@ fn development(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
         game_string::localized_with(m, c"IMP_PROV_COST".as_ptr() as usize, &[(c"VAL", &price), (c"PROV", &name), (c"COUNT", count.to_string().as_bytes())])?;
     page.put(ImproveCost, price)?;
     page.explain_pair(ImproveCost, main, delayed)
+}
+
+pub(super) fn colony(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
+    base_development(m, ctx, p, page)
 }
 
 fn income(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
@@ -276,10 +283,11 @@ fn prices(m: &Memory, p: Province, good: TradeGood, page: &mut Page) -> GResult<
     GLOBAL_OUTPUT.target().call(m, [good.addr(), address(&mut global)])?;
     reads::OUTPUT.target().call(m, [p.addr(), address(&mut local), 0, address(&mut amount), address(&mut rate)])?;
     let output = decimal(m, local, 2)?;
-    page.put(GoodsProduction, &output)?;
+    let world_total = decimal(m, global, 2)?;
+    page.put(GoodsProduction, [reads::decimal(local, 2).as_bytes(), b"/", reads::decimal(global, 2).as_bytes()].concat())?;
     page.explain(
         GoodsProduction,
-        game_string::localized_with(m, c"PROVINCE_VIEW_TRADEGOODS_PRODUCTION".as_ptr() as usize, &[(c"NUM", &output), (c"TOTAL", &decimal(m, global, 2)?)])?,
+        game_string::localized_with(m, c"PROVINCE_VIEW_TRADEGOODS_PRODUCTION".as_ptr() as usize, &[(c"NUM", &output), (c"TOTAL", &world_total)])?,
     )?;
     resource(m, p, good, page, &current)
 }

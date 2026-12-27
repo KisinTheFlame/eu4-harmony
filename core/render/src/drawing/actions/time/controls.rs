@@ -110,7 +110,7 @@ mid_hook! {
 }
 
 struct Controls {
-    display: Option<(Display, bool, bool)>,
+    display: Option<(Display, bool, bool, bool, bool)>,
     date: Option<i32>,
     root: PublicationRoot,
     top: HostWindowId,
@@ -125,6 +125,8 @@ struct Widgets {
     faster: DisplayedObjectId,
     play: DisplayedObjectId,
     pause: DisplayedObjectId,
+    achievements: DisplayedObjectId,
+    timeline: DisplayedObjectId,
 }
 
 thread_local! {
@@ -169,7 +171,17 @@ impl Controls {
         } else {
             DisplayedObjectId::NONE
         };
-        Ok(Self { date: None, display: None, root, top, speed, widgets: Widgets { indicator, faster, play, pause }, _receivers: receivers })
+        let achievements = DisplayedObjectId::from_addr(pass.button(speed.addr(), c"button_achievements")?.map_or(0, |b| b.0));
+        let timeline = DisplayedObjectId::from_addr(pass.button(speed.addr(), c"button_timeline")?.map_or(0, |b| b.0));
+        Ok(Self {
+            date: None,
+            display: None,
+            root,
+            top,
+            speed,
+            widgets: Widgets { indicator, faster, play, pause, achievements, timeline },
+            _receivers: receivers,
+        })
     }
 }
 
@@ -290,13 +302,19 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     pass.scripted(widgets.pause.addr(), !display.play)?;
     let permissions = lease.publication().time().permissions;
     let faster = !permissions.faster_blocked;
-    for (owner, enabled) in [(widgets.indicator, !display.play || !permissions.resume_blocked), (widgets.faster, faster)] {
+    let timeline_enabled = display.play || m.i32(idler + InGameIdler::MODE).is_ok_and(|mode| mode == super::TIMELINE);
+    for (owner, enabled) in [
+        (widgets.indicator, !display.play || !permissions.resume_blocked),
+        (widgets.faster, faster),
+        (widgets.achievements, permissions.achievements_enabled),
+        (widgets.timeline, timeline_enabled),
+    ] {
         pass.enabled(Button(owner.addr()), enabled)?;
     }
     if pass.changed.get()
         && CONTROLS.with_borrow_mut(|slot| {
             slot.as_mut().is_some_and(|c| {
-                let state = (display, permissions.resume_blocked, faster);
+                let state = (display, permissions.resume_blocked, faster, permissions.achievements_enabled, timeline_enabled);
                 c.display.replace(state) != Some(state)
             })
         })
@@ -542,7 +560,13 @@ mod tests {
         let mut time =
             PublishedTime { date: panels::SessionDate::new(123), date_text: panels::GameText::from_bytes(b"11 Nov 1444").unwrap(), ..Default::default() };
         for (rev, player, holds, frame, normal_open, auto_open) in [(2, false, 1, 10, 0, 1), (3, true, 1, 10, 1, 0), (4, false, 0, 5, 0, 0)] {
-            time.permissions = panels::SpeedPermissions { unpause_allowed: true, can_change: true, resume_blocked: true, faster_blocked: rev != 4 };
+            time.permissions = panels::SpeedPermissions {
+                unpause_allowed: true,
+                can_change: true,
+                resume_blocked: true,
+                faster_blocked: rev != 4,
+                achievements_enabled: false,
+            };
             time.speed = GameSpeedStep::new(4);
             time.pause = PauseSnapshot { player_paused: player, ordered_window_holds: 0, native_window_holds: holds };
             super::super::world_executor()

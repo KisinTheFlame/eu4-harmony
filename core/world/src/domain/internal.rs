@@ -19,6 +19,7 @@ pub use naval_doctrines::points as naval_doctrines_points;
 pub use piety::points as piety_points;
 pub use policies::points as policies_points;
 pub use stability::points as stability_points;
+pub mod ancestors;
 pub mod aspects;
 mod conversion;
 pub(in crate::domain) mod council;
@@ -26,11 +27,15 @@ pub mod decisions;
 pub mod denominations;
 pub mod faith;
 mod faith_stats;
+pub(in crate::domain) mod highlights;
+pub mod shinto;
+pub use faith_stats::SubModifier;
 pub(in crate::domain) mod scales;
 pub use scales::{Gauge, Kind as GaugeKind};
 mod forces;
 mod forts;
 pub use forts::Forts;
+pub mod leader_prompt;
 pub mod leaders;
 pub mod missionaries;
 pub mod missions;
@@ -44,7 +49,7 @@ pub mod stability;
 pub use rites::{Options, Rite};
 mod disasters;
 pub mod expansion;
-mod rebels;
+pub mod rebels;
 pub(in crate::domain) mod tooltip;
 mod tree;
 pub use super::Tip;
@@ -73,6 +78,7 @@ pub enum Query {
     Stability,
     StabilityWithSubjects,
     Military,
+    Leader(leader_prompt::Request),
 }
 impl Query {
     pub fn variable_bytes(&self) -> usize {
@@ -83,6 +89,10 @@ impl Query {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Written(GameText),
+    Leader(leader_prompt::Order),
+    PickAncestor(ancestors::Pick),
+    ClaimDefender { religion: i32, holder: Option<Tag> },
+    Rebel(rebels::Order),
     Aspect(Box<aspects::Change>),
     Decision { name: ScriptedControlName, seed: DecisionSeed },
 }
@@ -91,6 +101,8 @@ impl Command {
     fn bytes(&self) -> usize {
         match self {
             Self::Written(text) => text.byte_len(),
+            Self::Leader(order) => order.bytes(),
+            Self::PickAncestor(_) | Self::Rebel(_) | Self::ClaimDefender { .. } => 0,
             Self::Aspect(change) => size_of::<aspects::Change>() + change.bytes(),
             Self::Decision { name, .. } => name.as_bytes().len(),
         }
@@ -208,6 +220,8 @@ impl Conversion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Religion {
+    pub shinto: Option<Box<shinto::Shinto>>,
+    pub controller_capital: Option<super::ProvinceId>,
     pub header: Box<faith_stats::Header>,
     pub faith: GameText,
     pub church: Option<Box<aspects::Church>>,
@@ -230,7 +244,7 @@ pub struct Faction {
     pub name: GameText,
     pub progress: GameText,
     pub details: rebels::Details,
-    pub actions: Box<[Entry]>,
+    pub actions: Box<[rebels::Action]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +308,7 @@ pub enum Snapshot {
     Decisions(Decisions),
     Stability(Stability),
     Military(Box<Military>),
+    Leader(Box<leader_prompt::Form>),
 }
 
 fn entries(rows: &[Entry]) -> usize {
@@ -310,6 +325,7 @@ impl Snapshot {
             Self::Religion(r) => {
                 std::mem::size_of_val(&*r.options)
                     + r.church.as_deref().map_or(0, aspects::Church::bytes)
+                    + r.shinto.as_deref().map_or(0, shinto::Shinto::bytes)
                     + r.options.iter().map(Options::bytes).sum::<usize>()
                     + labels(&[&r.faith, &r.unity, &r.strength])
                     + r.tolerance.iter().map(GameText::byte_len).sum::<usize>()
@@ -323,6 +339,7 @@ impl Snapshot {
                     + r.provinces.iter().map(Conversion::bytes).sum::<usize>()
             }
             Self::Missions(t) => t.bytes(),
+            Self::Leader(form) => form.bytes(),
             Self::Decisions(d) => d.bytes(),
             Self::Stability(s) => {
                 labels(&[&s.stability, &s.exhaustion, &s.capacity, &s.efficiency, &s.overextension, &s.range, &s.growth, &s.unrest])
@@ -335,7 +352,7 @@ impl Snapshot {
                     + std::mem::size_of_val(&*s.disasters)
                     + s.disasters.iter().map(disasters::Disaster::bytes).sum::<usize>()
                     + std::mem::size_of_val(&*s.rebels)
-                    + s.rebels.iter().map(|f| f.name.byte_len() + f.progress.byte_len() + f.details.bytes() + entries(&f.actions)).sum::<usize>()
+                    + s.rebels.iter().map(|f| f.name.byte_len() + f.progress.byte_len() + f.details.bytes() + rebels::action_bytes(&f.actions)).sum::<usize>()
                     + std::mem::size_of_val(&*s.provinces)
                     + s.provinces.iter().map(expansion::Core::bytes).sum::<usize>()
             }
@@ -376,17 +393,25 @@ impl Snapshot {
 pub fn points() -> Vec<Point> {
     [
         tree::points(),
+        highlights::points(),
+        ancestors::points(),
+        shinto::points(),
         rebels::points(),
         tooltip::points(),
         aspects::points(),
         // The capability registry is absent from world-only tests.
         #[cfg(test)]
         denominations::points(),
+        #[cfg(test)]
+        missionaries::points(),
+        #[cfg(test)]
+        stability::points(),
         council::points(),
         forces::points(),
         forts::points(),
         recruitment::points(),
         recruitment::generals::points(),
+        leader_prompt::points(),
         conversion::points(),
         faith_stats::points(),
         scales::points(),
@@ -444,12 +469,27 @@ pub fn evaluate(m: &Memory, world: &World, query: &Query) -> GResult<Snapshot> {
         Query::Religion | Query::ReligionWithSubjects => Snapshot::Religion(conversion::capture(m, &ctx, *query == Query::ReligionWithSubjects)?),
         Query::Stability | Query::StabilityWithSubjects => Snapshot::Stability(expansion::capture(m, &ctx, *query == Query::StabilityWithSubjects)?),
         Query::Military => Snapshot::Military(Box::new(forces::capture(m, &ctx)?)),
+        Query::Leader(request) => leader_prompt::capture(m, &ctx, *request)?.map_or(Snapshot::Empty, |form| Snapshot::Leader(Box::new(form))),
     })
 }
 
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
+        Command::Leader(order) => order.build(m, ctx, actor),
+        Command::PickAncestor(pick) => pick.build(m, ctx, actor).ok()?,
+        Command::ClaimDefender { religion, holder } => {
+            let country = crate::country(m, ctx, actor).ok()?;
+            let viewer = Ctx { player: actor, country, world: ctx.world, countries: ctx.countries, date: ctx.date };
+            if country.state_religion(m).ok()??.index(m).ok()? != *religion
+                || faith::defender_of(m, &viewer).ok()? != *holder
+                || faith::MAY_CLAIM.call(m, [country.addr(), 1, 0]).ok()? as u8 == 0
+            {
+                return None;
+            }
+            NativeCommand::from_written(m, &faith::command(actor)).ok()
+        }
+        Command::Rebel(order) => order.build(m, ctx, actor),
         Command::Written(text) => NativeCommand::from_written(m, std::str::from_utf8(text.as_bytes()).ok()?).ok(),
         Command::Aspect(change) => {
             let country = crate::country(m, ctx, actor).ok()?;
@@ -528,6 +568,7 @@ mod tests {
         use tree::MissionCountry;
         let choice = Choice::new(number(7).unwrap(), number(123).unwrap(), Some("complete".into())).unwrap();
         let node = Mission {
+            targets: Box::new([super::super::ProvinceId::new(1).unwrap()]),
             key: number(12).unwrap(),
             icon: number(34).unwrap(),
             cell: Cell { column: 1, row: 1 },
@@ -544,13 +585,17 @@ mod tests {
         };
         let countries = [Tag(1), Tag(2)].map(|tag| MissionCountry { tag, tip: Tip { main: number(3).unwrap(), delayed: number(456).unwrap() } });
         let s = Snapshot::Missions(Tree {
+            title: number(123).unwrap(),
             signature: Default::default(),
             target: Tag(1),
             countries: Box::new(countries),
             nodes: Box::new([node]),
             empty_cells: Box::new([Cell { column: 1, row: 0 }]),
         });
-        assert_eq!(s.variable_bytes(), size_of::<Mission>() + 2 * size_of::<MissionCountry>() + 2 * size_of::<Cell>() + 32);
+        assert_eq!(
+            s.variable_bytes(),
+            size_of::<Mission>() + 2 * size_of::<MissionCountry>() + 2 * size_of::<Cell>() + size_of::<super::super::ProvinceId>() + 35
+        );
     }
 
     #[test]

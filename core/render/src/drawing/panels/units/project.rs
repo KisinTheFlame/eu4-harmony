@@ -1,14 +1,15 @@
 use super::*;
+mod regions;
 use crate::drawing::panels::tooltips::TipSet;
 use eu4_harmony_core_native::{
     game_string,
     objects::{
         gui::{classes, functions, window_gui},
-        GuiEditBox, GuiListBox, GuiManager,
+        GuiButton, GuiEditBox, GuiListBox, GuiManager,
     },
 };
 use eu4_harmony_core_world::domain::{
-    units::{BattleView, ShipDeployment, Side},
+    units::{BattleView, MissionNode, ShipDeployment, Side},
     CheckedCall, Tip,
 };
 use panels::dialogs::rename::{self, Target};
@@ -19,6 +20,12 @@ static POSITION_COUNTER: CheckedCall<2> = CheckedCall::direct(0x1051076, "e8 95 
 pub(super) fn points() -> Vec<Point> {
     vec![
         POSITION_COUNTER.point(),
+        Point::keep(0x14590c2, "4c 8b 81 a8 00 00 00 ba 03 00 00 00", "Reorganization category icon frame")
+            .uses(&[eu4_harmony_core_native::objects::GuiElement::FRAME]),
+        Point::keep(0x145938d, "4c 8b 81 70 01 00 00 b2 01", "Right-click a category to transfer half").uses(&[GuiButton::SET_RIGHT_CLICK]),
+        Point::keep(0x141a265, "ff 90 70 01 00 00", "Enable right clicks on naval mission shields").uses(&[GuiButton::SET_RIGHT_CLICK]),
+        Point::keep(0x141a3fd, "4c 8b 81 68 01 00 00", "Let clicks through merchant indicators").uses(&[GuiButton::SET_LEFT_CLICK]),
+        Point::keep(0x1418685, "49 8d 4e 08", "Naval mission list element").uses(&[GuiListBox::ELEMENT]),
         Point::keep(0x146983b, "ff 90 b8 02 00 00", "Read the current unit sprite").uses(&[0x2b8]),
         Point::keep(0x14663a2, "48 8b 98 90 02 00 00", "Set the unit selection caption").uses(&[0x290]),
         Point::keep(0x1050c89, "48 81 c1 c8 00 00 00 48 8b 01 48 8d 54 24 20 ff 50 08", "Combat layout anchors").uses(&[0xc8, 8]),
@@ -29,6 +36,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1052a99, "48 8b 98 e8 01 00 00", "Battle counter lookup").uses(&[window_gui::FIND_ELEMENT]),
         Point::keep(0x1052b86, "49 8d 4c 24 30 ff d3", "Battle side GUI").uses(&[GuiWindow::GUI]),
     ]
+    .into_iter()
+    .chain(regions::points())
+    .collect()
 }
 pub(super) struct Paint<'a> {
     w: &'a WidgetPass<'a>,
@@ -119,6 +129,32 @@ impl<'a> Paint<'a> {
     fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<()> {
         self.local_tip(root, name, Some(action), &Tip::default())
     }
+    fn diplomatic_shield(&mut self, root: usize, name: &CStr, tag: Option<Tag>, row: bool, tip: Option<&GameText>) -> Result<()> {
+        let Some(button) = self.w.button(root, name)? else { return Ok(()) };
+        let tag = tag.filter(|t| t.valid());
+        if let Some(tag) = tag {
+            if row {
+                self.w.row_country_shield(self.idler, root, button, tag, true)?;
+            } else {
+                self.w.country_shield(self.idler, button, tag, true)?;
+            }
+            if let Some(tip) = tip {
+                self.tips.tip(button.0, tip);
+            }
+        } else if row {
+            self.w.row_scripted(root, button.0, false)?;
+        } else {
+            self.w.scripted(button.0, false)?;
+        }
+        let target = tag.filter(|t| t.normal());
+        for slot in [GuiButton::SET_LEFT_CLICK, GuiButton::SET_RIGHT_CLICK] {
+            self.w.set(button.0, slot, &[button.0, usize::from(target.is_some())])?;
+        }
+        if let Some(country) = target {
+            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Diplomacy(country)));
+        }
+        Ok(())
+    }
     fn local_tip(&mut self, root: usize, name: &CStr, action: Option<Local>, tip: &Tip) -> Result<()> {
         if let Some(button) = self.w.button(root, name)? {
             self.tips.tip(button.0, tip);
@@ -159,7 +195,7 @@ impl<'a> Paint<'a> {
         if root == windows.bar {
             self.local_tip(root, c"deselect_all", Some(Local::Clear), &page.deselect_all)?;
             self.action(root, c"mergebutton", &page.actions, Action::Merge)?;
-            let can_reorganize = page.actions.iter().any(|a| matches!(a.action, Action::Transfer(_)));
+            let can_reorganize = page.actions.iter().any(|a| matches!(a.action, Action::TransferKind { .. }));
             self.local_tip(root, c"reorganizebutton", can_reorganize.then_some(Local::Reorganize), &page.reorganize)?;
             self.label(root, c"desc", page.desc.as_bytes())?;
             if let Some(c) = page.cards.last() {
@@ -437,7 +473,7 @@ impl<'a> Paint<'a> {
                 } else {
                     self.w.visible(button.0, show)?;
                 }
-                if show && action == Settings && matches!(self.selection.mission, Some(Mission::Fleet)) {
+                if show && action == Settings && self.selection.naval_missions_open() {
                     self.w.enabled(button, false)?;
                     if let Some(v) = choice {
                         self.tips.pair(button.0, &v.help, &v.delayed);
@@ -551,6 +587,11 @@ impl<'a> Paint<'a> {
             }
         }
         self.controls(root, c)?;
+        let show_subunits = !(naval && self.selection.naval_missions_open());
+        self.show_list(root, b"subunitlist", show_subunits)?;
+        if !show_subunits {
+            return Ok(());
+        }
         let rows = self.list(host, root, b"subunitlist", b"subunit_entry", c.rows.iter().map(|r| r.id))?;
         for (window, row) in rows.into_iter().zip(&c.rows) {
             self.name(window, c"subunit_name", Target::Subunit(c.id, row.id), &row.name)?;
@@ -675,18 +716,77 @@ impl<'a> Paint<'a> {
         let rows = self.list(host, window, b"list", b"attachable_army_entry", targets.iter().map(|row| row.0))?;
         for (row, (_, country, choice)) in rows.into_iter().zip(targets) {
             self.label(row, c"name", choice.help.as_bytes())?;
-            if let Some(shield) = self.w.button(row, c"country")? {
-                self.w.country_shield(self.idler, shield, country, false)?;
-            }
+            self.diplomatic_shield(row, c"country", Some(country), true, None)?;
             self.action(row, c"background", std::slice::from_ref(choice), choice.action)?;
         }
         Ok(())
     }
+    fn reorg_categories(&mut self, window: usize, side: reorg::Side, card: &Card, page: &Snapshot) -> Result<()> {
+        if window == 0 {
+            return Ok(());
+        }
+        let suffix = match side {
+            reorg::Side::Left => "left",
+            reorg::Side::Right => "right",
+        };
+        let naval = card.id.kind == MapUnitKind::Navy;
+        let prefix = if naval { "nu" } else { "lu" };
+        let transfer = if naval { "naval" } else { "land" };
+        let totals = Totals::of(&card.rows);
+        for (index, category) in card.display.categories.iter().enumerate() {
+            let kind = if naval { index + 3 } else { index };
+            let tip = &page.reorg_tips[kind];
+            let number = index + 1;
+            let key = |field: &str| std::ffi::CString::new(format!("{prefix}_unit_type_{number}{field}_{suffix}")).unwrap();
+            if let Some(icon) = self.w.button(window, &key(""))? {
+                reorg::Control::Category(kind).apply(self.w, icon)?;
+                self.tips.tip(icon.0, tip);
+            }
+            if let Some(label) = self.w.label(window, &key("_count"))? {
+                self.w.text(label, totals.counts[kind].to_string().as_bytes())?;
+                self.tips.tip(label.0, tip);
+            }
+            if !naval {
+                if let Some(label) = self.w.label(window, &key("_value"))? {
+                    // The single panel already publishes the category sum
+                    // through 0xae8c10, before coloring excess cavalry.
+                    self.w.text(label, category.composition.as_bytes())?;
+                    self.tips.tip(label.0, tip);
+                }
+            }
+            let name = std::ffi::CString::new(format!("{transfer}_transfer_{suffix}{number}")).unwrap();
+            if let Some(button) = self.w.button(window, &name)? {
+                let action = Action::TransferKind { source: card.id, kind, half: false };
+                let choice = page.actions.iter().find(|choice| choice.action == action).ok_or("missing transfer category")?;
+                let command = choice.command.clone().ok_or("missing transfer order")?;
+                reorg::Control::Transfer.apply(self.w, button)?;
+                self.tips.tip(button.0, &choice.help);
+                self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::TransferKind(self.actor, command));
+            }
+        }
+        Ok(())
+    }
     fn reorganize(&mut self, root: usize, host: &mut Host, page: &Snapshot) -> Result<()> {
+        use reorg::{Column, Side};
+        // 0x1571570 starts a captured drag only if the background still
+        // accepts presses. Keep this receiver on the native input path.
+        let window = GuiWindow::from_addr(root).ok_or("missing reorganization window")?;
+        host.drag = eu4_harmony_core_native::objects::gui::drag::window_receiver(self.w.m, window)?.map(|button| DisplayedObjectId::from_addr(button.addr()));
         self.local(root, c"closebutton", Local::Reorganize)?;
         let [left, right] = &*page.cards else { return Ok(()) };
-        self.w.window(self.w.subwindow(root, b"naval_window")?, left.id.kind == MapUnitKind::Navy)?;
-        self.w.window(self.w.subwindow(root, b"army_window")?, left.id.kind == MapUnitKind::Army)?;
+        let navy = self.w.subwindow(root, b"naval_window")?;
+        let army = self.w.subwindow(root, b"army_window")?;
+        self.w.window(navy, left.id.kind == MapUnitKind::Navy)?;
+        self.w.window(army, left.id.kind == MapUnitKind::Army)?;
+        let categories = if left.id.kind == MapUnitKind::Navy { navy } else { army };
+        for (key, side, column) in [
+            (c"sort_type_left", Side::Left, Column::Type),
+            (c"sort_condition_left", Side::Left, Column::Condition),
+            (c"sort_type_right", Side::Right, Column::Type),
+            (c"sort_condition_right", Side::Right, Column::Condition),
+        ] {
+            self.local(root, key, Local::SortReorg(side, column))?;
+        }
         let choices: BTreeMap<_, _> = page
             .actions
             .iter()
@@ -695,17 +795,75 @@ impl<'a> Paint<'a> {
                 _ => None,
             })
             .collect();
-        for (card, list, template, name, select) in [
-            (left, b"left_list".as_slice(), b"reorg_entry".as_slice(), c"unitname_1", c"select_button_left"),
-            (right, b"right_list", b"reorg_entry_right", c"unitname_2", c"select_button_right"),
+        for (side, card, list, template, name, select) in [
+            (Side::Left, left, b"left_list".as_slice(), b"reorg_entry".as_slice(), c"unitname_1", c"select_button_left"),
+            (Side::Right, right, b"right_list", b"reorg_entry_right", c"unitname_2", c"select_button_right"),
         ] {
+            self.reorg_categories(categories, side, card, page)?;
             self.name(root, name, Target::Reorganize(card.id), &card.name)?;
-            self.local(root, select, Local::Units(UnitSelection::Select(card.id)))?;
-            let windows = self.list(host, root, list, template, card.rows.iter().map(|r| r.id))?;
-            for (window, row) in windows.into_iter().zip(&card.rows) {
+            self.local_tip(root, select, (!card.rows.is_empty()).then_some(Local::Units(UnitSelection::Select(card.id))), &page.reorg_select)?;
+            let sorted = self.selection.reorg_order[side as usize].sorted(&card.rows);
+            let windows = self.list(host, root, list, template, sorted.iter().map(|r| r.id))?;
+            for (window, row) in windows.into_iter().zip(sorted) {
                 self.label(window, c"subunit_name", row.name.as_bytes())?;
+                if let Some(icon) = self.w.icon(window, c"unit_type")? {
+                    self.w.frame(FrameTarget::Icon(icon), row.kind as i32 + 1)?;
+                }
                 self.label(window, c"subunit_type", row.model.as_bytes())?;
-                self.label(window, c"subunit_strength", row.strength.to_string())?;
+                self.label(window, c"subunit_strength", row.amount.as_bytes())?;
+                let flagship_band = row.flagship || row.stolen;
+                for (index, key) in [
+                    c"band_reorg_regiment",
+                    c"band_reorg_regiment_mercenary",
+                    c"band_reorg_regiment_banner",
+                    c"band_reorg_regiment_streltsy",
+                    c"band_reorg_regiment_cossacks",
+                    c"band_reorg_regiment_janissaries",
+                    c"band_reorg_regiment_rajput",
+                    c"band_reorg_regiment_marines",
+                    c"band_reorg_regiment_revolutionary_guard",
+                    c"band_reorg_regiment_cawa",
+                    c"band_reorg_regiment_carolean",
+                    c"band_reorg_regiment_hussars",
+                    c"band_reorg_regiment_tercio",
+                    c"band_reorg_regiment_musketeer",
+                    c"band_reorg_regiment_samurai",
+                    c"band_reorg_regiment_geobukseon",
+                    c"band_reorg_regiment_man_of_war",
+                    c"band_reorg_regiment_galleon",
+                    c"band_reorg_regiment_galleass",
+                    c"band_reorg_regiment_caravel",
+                    c"band_reorg_regiment_voc_indiamen",
+                    c"band_reorg_regiment_qizilbash",
+                    c"band_reorg_regiment_mamluks",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if let Some(icon) = self.w.icon(window, key)? {
+                        self.w.row_scripted(window, icon.0, reorg_band_visible(index, row.special, flagship_band))?;
+                    }
+                }
+                if let Some(icon) = self.w.icon(window, c"band_reorg_regiment_flagship")? {
+                    self.w.row_scripted(window, icon.0, flagship_band)?;
+                }
+                for key in [c"subunit_drill", c"subunit_drill_frame"] {
+                    if let Some(icon) = self.w.icon(window, key)? {
+                        self.w.row_scripted(window, icon.0, row.drill.is_some())?;
+                        if let Some(drill) = row.drill {
+                            if key == c"subunit_drill" {
+                                self.w.frame(FrameTarget::Icon(icon), drill.clamp(0, 100))?;
+                            }
+                            self.tips.tip(icon.0, &row.drill_tip);
+                        }
+                    }
+                }
+                if let Some(icon) = self.w.icon(window, c"flagship_icon")? {
+                    self.w.row_scripted(window, icon.0, row.flagship)?;
+                    if row.flagship {
+                        self.tips.tip(icon.0, &row.flagship_tip);
+                    }
+                }
                 let choice = choices.get(&row.id).map_or(&[][..], |c| std::slice::from_ref(*c));
                 self.action(window, c"transferbutton", choice, Action::Transfer(row.id))?;
             }
@@ -799,7 +957,15 @@ impl<'a> Paint<'a> {
                     self.w.visible(b.0, show)?;
                 }
                 if show {
-                    self.action(root, name, &page.actions, Action::Recruit(index))?;
+                    let choice = page.actions.iter().find(|v| v.action == Action::Recruit(index));
+                    self.w.enabled(b, choice.is_some_and(|v| v.enabled && v.command.is_some()))?;
+                    if let Some(choice) = choice {
+                        self.tips.pair(b.0, &choice.help, &choice.delayed);
+                        if choice.enabled && choice.command.is_some() {
+                            let request = panels::map_prompts::leader::Request::new(index, Some(card.id)).ok_or("invalid leader choice for unit")?;
+                            self.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Recruit(self.actor, request));
+                        }
+                    }
                 } else {
                     let enabled = page.actions.iter().any(|v| v.action == Action::Recruit(index) && v.enabled);
                     self.w.enabled(b, enabled)?;
@@ -871,9 +1037,7 @@ impl<'a> Paint<'a> {
             if window == 0 {
                 continue;
             }
-            if let (Some(button), Some(tag)) = (self.w.button(window, c"shield")?, s.country) {
-                self.w.country_shield(self.idler, button, tag, false)?;
-            }
+            self.diplomatic_shield(window, c"shield", s.country, false, None)?;
             self.label(window, c"leader_name", s.leader.as_ref().map_or(&[][..], |l| l.name.as_bytes()))?;
             let t = Totals::of(&s.troops);
             self.label(window, c"morale_label", b.morale_label.as_bytes())?;
@@ -984,6 +1148,60 @@ fn deployment<'a>(rank: &'a str, cells: &'a [Option<usize>], troops: &'a [Subuni
 mod tests {
     use super::*;
     #[test]
+    fn each_naval_mission_shows_only_its_own_list() {
+        assert_eq!(node_list(Mission::Trade), Some(b"tradenodelist".as_slice()));
+        for mode in [Mission::Pirates, Mission::Privateer] {
+            assert_eq!(node_list(mode), Some(b"privateernodelist".as_slice()));
+        }
+        for mode in [Mission::Fleet, Mission::Explore, Mission::Hunt, Mission::Retreat] {
+            assert_eq!(node_list(mode), None);
+        }
+    }
+    #[test]
+    fn node_sorting_keeps_the_fleet_and_preserves_ties_and_node_identity() {
+        let fleet = MapUnitId { id: 12, kind: MapUnitKind::Navy };
+        let mut selection = Selection { cards: vec![fleet], ..Default::default() };
+        selection.apply(&Local::Menu(Some(Mission::Trade)));
+        let node = |index, name: &[u8], trader_rank, income_rank, shield_rank, power| MissionNode {
+            index,
+            location: ProvinceId::new(index as u32).unwrap(),
+            name: GameText::from_bytes(name).unwrap(),
+            trader_rank,
+            income_rank,
+            shield_rank,
+            power,
+            leader: None,
+            leader_tip: GameText::empty(),
+            trader_frame: 1,
+            income_frame: None,
+            trader_tip: Tip::default(),
+            income_tip: Tip::default(),
+            power_tip: Tip::default(),
+            power_label: GameText::empty(),
+            send_tip: GameText::empty(),
+            command: None,
+        };
+        let nodes = [node(4, b"A", 0, 1, 5, 3), node(5, b"C", 3, 0, 6, 2), node(2, b"B", 0, 2, 7, 4)];
+        let order = |s: &Selection| s.node_order.sorted(&nodes).iter().map(|n| n.index).collect::<Vec<_>>();
+        assert_eq!(order(&selection), [5, 4, 2]);
+        for (column, sorted) in [
+            (NodeColumn::Trader, [4, 2, 5]),
+            (NodeColumn::Shield, [2, 5, 4]),
+            (NodeColumn::Name, [5, 2, 4]),
+            (NodeColumn::Income, [2, 4, 5]),
+            (NodeColumn::Power, [2, 4, 5]),
+            (NodeColumn::Power, [5, 4, 2]),
+        ] {
+            selection.apply(&Local::SortNodes(column));
+            assert_eq!(order(&selection), sorted);
+            assert_eq!(selection.mission, Some(Mission::Trade));
+            assert_eq!(selection.cards, [fleet]);
+        }
+        selection.apply(&Local::Menu(Some(Mission::Privateer)));
+        assert_eq!(order(&selection), [5, 4, 2]);
+        assert_eq!(nodes.each_ref().map(|n| n.index), [4, 5, 2]);
+    }
+    #[test]
     fn ship_categories_show_all_three_states() {
         assert_eq!(ship_counts(ShipDeployment { engaged: 7, reserve: 2, disengaged: 1 }), "7 / 2 / 1");
     }
@@ -1018,13 +1236,19 @@ pub(super) fn picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>,
         _ => Mission::Fleet,
     });
     for (&key, &popup) in windows.iter() {
-        if Some(key) != kind && w.m.u8(popup + GuiWindow::OPEN)? != 0 {
+        let region_dialog = key == Mission::Explore && menu.is_some_and(Mission::selects_region);
+        if Some(key) != kind && !region_dialog && w.m.u8(popup + GuiWindow::OPEN)? != 0 {
             w.window(popup, false)?;
             retire(popup);
         }
     }
     let Some(kind) = kind else { return Ok(0) };
+    open_picker(w, windows, kind)
+}
+
+fn open_picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>, kind: Mission) -> Result<usize> {
     let name: &[u8] = match kind {
+        Mission::Explore => b"naval_explore_window",
         Mission::Templates(_) => b"unit_view_template_list_win",
         Mission::Suppress => b"rebel_supression_panel",
         Mission::Siege => b"carpet_siege_panel",
@@ -1046,8 +1270,135 @@ pub(super) fn picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>,
     Ok(popup)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum NodeColumn {
+    Shield,
+    Name,
+    #[default]
+    Trader,
+    Income,
+    Power,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct NodeOrder {
+    column: NodeColumn,
+    reverse: bool,
+}
+impl NodeOrder {
+    pub(super) fn select(&mut self, column: NodeColumn) {
+        self.reverse = self.column == column && !self.reverse;
+        self.column = column;
+    }
+
+    fn sorted(self, nodes: &[MissionNode]) -> Vec<&MissionNode> {
+        let mut rows: Vec<_> = nodes.iter().collect();
+        rows.sort_by(|a, b| {
+            let order = match self.column {
+                NodeColumn::Shield => b.shield_rank.cmp(&a.shield_rank),
+                NodeColumn::Name => b.name.cmp(&a.name),
+                NodeColumn::Trader => b.trader_rank.cmp(&a.trader_rank),
+                NodeColumn::Income => b.income_rank.cmp(&a.income_rank),
+                NodeColumn::Power => b.power.cmp(&a.power),
+            };
+            if self.reverse {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        rows
+    }
+}
+
+const NODE_SORTS: [(&CStr, NodeColumn); 5] = [
+    (c"sort_shield", NodeColumn::Shield),
+    (c"sort_name", NodeColumn::Name),
+    (c"sort_trader", NodeColumn::Trader),
+    (c"sort_income_indicator", NodeColumn::Income),
+    (c"sort_current_power", NodeColumn::Power),
+];
+
+fn node_list(mode: Mission) -> Option<&'static [u8]> {
+    match mode {
+        Mission::Trade => Some(b"tradenodelist"),
+        Mission::Privateer | Mission::Pirates => Some(b"privateernodelist"),
+        _ => None,
+    }
+}
+
 impl Paint<'_> {
-    pub(super) fn menu(&mut self, popup: usize, host: &mut Host, page: &Snapshot) -> Result<()> {
+    fn show_list(&self, host: usize, name: &[u8], show: bool) -> Result<()> {
+        let list = self.w.listbox(host, name)?;
+        if list != 0 && self.w.m.ptr(list)? == self.w.m.at(classes::LIST_BOX) {
+            self.w.visible(list + GuiListBox::ELEMENT, show)?;
+        }
+        Ok(())
+    }
+
+    fn set_trade_node_chrome(&self, root: usize, show: bool) -> Result<()> {
+        if root == 0 {
+            return Ok(());
+        }
+        for (name, _) in NODE_SORTS {
+            if let Some(button) = self.w.button(root, name)? {
+                self.w.visible(button.0, show)?;
+            }
+        }
+        if let Some(icon) = self.w.icon(root, c"sort_nothing")? {
+            self.w.visible(icon.0, show)?;
+        }
+        Ok(())
+    }
+
+    fn trade_nodes(&mut self, host: &mut Host, root: usize, mode: Mission, list: &[u8], page: &Snapshot) -> Result<()> {
+        if root == 0 {
+            return Ok(());
+        }
+        self.set_trade_node_chrome(root, true)?;
+        for name in [b"tradenodelist".as_slice(), b"privateernodelist"] {
+            self.show_list(root, name, list == name)?;
+        }
+        for (name, column) in NODE_SORTS {
+            self.local(root, name, Local::SortNodes(column))?;
+        }
+        if let Some(button) = self.w.button(root, c"sort_shield")? {
+            self.tips.tip(button.0, &page.node_sort_help);
+        }
+        let nodes = self.selection.node_order.sorted(&page.mission_nodes);
+        let rows = self.list(host, root, list, b"tradenode_entry", nodes.iter().map(|n| menu_key((mode, n.index))))?;
+        for (row, node) in rows.into_iter().zip(nodes) {
+            self.local(row, c"goto_tradenode_button", Local::NodeCenter(node.location))?;
+            self.diplomatic_shield(row, c"shield", node.leader, true, Some(&node.leader_tip))?;
+            self.label(row, c"location", &node.name)?;
+            if let Some(label) = self.w.row_label(row, c"current_power")? {
+                self.w.text(label, node.power_label.as_bytes())?;
+                self.tips.tip(label.0, &node.power_tip);
+            }
+            for (name, frame, tip) in
+                [(c"trader_mission", Some(node.trader_frame), &node.trader_tip), (c"income_indicator", node.income_frame, &node.income_tip)]
+            {
+                if let Some(icon) = self.w.icon(row, name)? {
+                    self.w.row_scripted(row, icon.0, frame.is_some())?;
+                    self.w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, 0])?;
+                    if let Some(frame) = frame {
+                        self.w.frame(FrameTarget::Icon(icon), frame)?;
+                        self.tips.tip(icon.0, tip);
+                    }
+                }
+            }
+            if let Some(button) = self.w.button(row, c"send_merchant")? {
+                self.w.enabled(button, node.command.is_some())?;
+                self.tips.tip(button.0, &node.send_tip);
+                if let Some(command) = &node.command {
+                    self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::SendFleet(self.actor, command.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn menu(&mut self, popup: usize, pickers: &mut BTreeMap<Mission, usize>, host: &mut Host, page: &Snapshot) -> Result<()> {
         let Some(mode) = self.selection.mission else { return Ok(()) };
         if let Mission::Templates(id) = mode {
             self.local(popup, c"close", Local::Menu(None))?;
@@ -1096,7 +1447,25 @@ impl Paint<'_> {
             (b"arealist", if mode == Mission::Siege { b"carpet_item" } else { b"area_item" }, c"button")
         } else {
             self.local(popup, c"close", Local::Menu((!matches!(mode, Mission::Fleet | Mission::Retreat)).then_some(Mission::Fleet)))?;
-            self.w.window(self.w.subwindow(popup, b"tradenodelists")?, false)?;
+            let nodes = self.w.subwindow(popup, b"tradenodelists")?;
+            let list = node_list(mode);
+            self.show_list(popup, b"mission_listbox", list.is_none() && !mode.selects_region())?;
+            self.w.window(nodes, true)?;
+            if let Some(list) = list {
+                return self.trade_nodes(host, nodes, mode, list, page);
+            }
+            if nodes != 0 {
+                for name in [b"tradenodelist".as_slice(), b"privateernodelist"] {
+                    self.show_list(nodes, name, false)?;
+                }
+                self.set_trade_node_chrome(nodes, false)?;
+            }
+            if mode.selects_region() {
+                if let Some(dialog) = page.mission_dialog.as_deref() {
+                    self.regions(pickers, host, nodes, dialog)?;
+                }
+                return Ok(());
+            }
             (b"mission_listbox", b"select_mission_entry", c"select_button")
         };
         let choices: Vec<_> = page
@@ -1128,7 +1497,7 @@ impl Paint<'_> {
             }
             match choice.action {
                 Action::Area(i) => self.local(row, button, Local::Area(i))?,
-                Action::Pick(m) => self.local(row, button, Local::Menu(Some(m)))?,
+                Action::Pick(_) | Action::Target(Mission::Fleet, _) => self.fleet_choice(row, choice)?,
                 _ => self.action(row, button, &page.actions, choice.action)?,
             }
         }
@@ -1180,6 +1549,19 @@ fn deployment_follows_signed_template_offsets() {
     let step = Anchor { x: 5, y: -4 };
     assert_eq!(start.cell(step, 2, true), 40 | (8 << 32));
     assert_eq!(start.cell(step, 3, false), 45 | (12 << 32));
+}
+
+fn reorg_band_visible(index: usize, special: usize, flagship_or_stolen: bool) -> bool {
+    index == special && !(index == 0 && flagship_or_stolen)
+}
+
+#[test]
+fn reorg_bands_hide_default_banner_only_for_flagships() {
+    assert!(reorg_band_visible(0, 0, false));
+    assert!(!reorg_band_visible(0, 0, true));
+    assert!(!reorg_band_visible(19, 0, false));
+    assert!(reorg_band_visible(19, 19, false));
+    assert!(reorg_band_visible(19, 19, true));
 }
 
 fn replace_key(t: &GameText, key: &[u8]) -> Result<GameText> {
