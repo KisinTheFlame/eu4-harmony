@@ -183,7 +183,7 @@
 "0x9a1f0" = { kind = "function", name = "governing capacity share", notes = ["game/countries/countries.md"] }
 "0x9a205" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x9a670" = { kind = "function", notes = ["game/provinces/religion.md"] }
-"0x9a920" = { kind = "leaf", notes = ["game/countries/names.md", "game/provinces/religion.md"] }
+"0x9a920" = { kind = "leaf", notes = ["game/countries/government.md", "game/countries/names.md", "game/provinces/religion.md"] }
 "0x9aa80" = { kind = "function", notes = ["game/interface/camera.md", "game/provinces/provinces.md", "game/provinces/trade.md"] }
 "0x9af40" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x9b210" = { kind = "function", name = "message action destructor", notes = ["game/interface/frame-lifecycle.md"] }
@@ -452,6 +452,9 @@
 "0x16b07c" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x16b0a4" = { kind = "code", notes = ["game/military/recruiting.md", "game/provinces/provinces.md"] }
 "0x16e50e" = { kind = "code", notes = ["game/military/recruiting.md"] }
+"0x170a10" = { kind = "leaf", name = "append string to CArray", notes = ["game/countries/government.md"] }
+"0x170b20" = { kind = "function", name = "resize CArray of strings", notes = ["game/countries/government.md"] }
+"0x170baa" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x173180" = { kind = "function", notes = ["game/ai/ai.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x173370" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x1738f0" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
@@ -674,6 +677,7 @@
 "0x205c94" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x205ca0" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x205ca5" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x205d60" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x206060" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x2060f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x206260" = { kind = "function", name = "the main menu's part", notes = ["game/program/loading.md"] }
@@ -1103,8 +1107,9 @@
 "0x2d2d2d" = { kind = "code", notes = ["game/diplomacy/questions-and-offers.md", "game/military/armies.md", "game/military/routes.md"] }
 "0x2d2fc0" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
 "0x2d6ce3" = { kind = "code", notes = ["game/diplomacy/dependency-teardown.md"] }
+"0x2da3e7" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x2dc670" = { kind = "function", name = "reformation center deleting destructor", notes = ["game/provinces/reformation-centers.md"] }
-"0x2dc6b0" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/country-knowledge.md", "game/countries/names.md", "game/day/frame-scheduling.md"] }
+"0x2dc6b0" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/country-knowledge.md", "game/countries/government.md", "game/countries/names.md", "game/day/frame-scheduling.md"] }
 "0x2dc864" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x2dc95a" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x2dc992" = { kind = "code", name = "embraced institutions", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -1143,6 +1148,7 @@
 "0x2e05b5" = { kind = "code", name = "country heir", notes = ["game/countries/names.md"] }
 "0x2e05e2" = { kind = "code", name = "country consort", notes = ["game/countries/names.md"] }
 "0x2e0b23" = { kind = "code", name = "country monarch points", notes = ["game/countries/countries.md"] }
+"0x2e101c" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x2e10e2" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x2e1a30" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/interface/main-menu.md"] }
 "0x2e1c10" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -2010,10 +2016,15 @@
 "0x6a2196" = { kind = "leaf", name = "clamp scripted disaster progress", notes = ["game/countries/countries.md"] }
 "0x6a7af0" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/country-knowledge.md", "game/countries/names.md"] }
 "0x6a87d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x6b8f70" = { kind = "function", name = "CCompleteMissionEffect::Validate", notes = ["game/countries/government.md"] }
+"0x6b8f99" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x6b9110" = { kind = "function", name = "complete a mission by script", notes = ["game/countries/government.md"] }
 "0x6b912f" = { kind = "code", notes = ["game/countries/government.md"] }
+"0x6b9439" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x6b9471" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x6b9476" = { kind = "code", notes = ["game/countries/government.md"] }
+"0x6b94a0" = { kind = "function", name = "CCompleteMissionEffect::GetTooltip", notes = ["game/countries/government.md"] }
+"0x6b94f4" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x6bed3e" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6c27e2" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x6c7300" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -3049,6 +3060,7 @@
 "0x8d78a9" = { kind = "code", name = "series missions", notes = ["game/countries/government.md"] }
 "0x8d7a90" = { kind = "function", name = "execute mission reward command", notes = ["game/countries/government.md"] }
 "0x8d7aac" = { kind = "code", notes = ["game/countries/government.md"] }
+"0x8d7bbf" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x8d7cd1" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x8d7cd6" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x8d80d0" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -4689,6 +4701,7 @@
 "0xe913a0" = { kind = "function", notes = ["game/day/time.md"] }
 "0xe95610" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md", "game/program/saves.md"] }
 "0xe95e5e" = { kind = "code", notes = ["game/program/saves.md"] }
+"0xe99b1d" = { kind = "code", notes = ["game/countries/government.md"] }
 "0xe9b056" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0xea2000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xeb1c70" = { kind = "function", notes = ["game/countries/power-spending.md"] }
@@ -7542,6 +7555,7 @@
 "0x1c99758" = { kind = "data", notes = ["game/scripts/scripts.md"] }
 "0x1c997f8" = { kind = "data", notes = ["game/scripts/scripts.md"] }
 "0x1c99898" = { kind = "data", notes = ["game/scripts/scripts.md"] }
+"0x1c9e418" = { kind = "data", name = "CCompleteMissionEffect vtable", notes = ["game/countries/government.md"] }
 "0x1c9f6c0" = { kind = "data", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x1ca1288" = { kind = "data", notes = ["game/scripts/triggers.md"] }
 "0x1caaab8" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }

@@ -198,6 +198,12 @@ mod tests {
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),
             (
+                "completed_missions",
+                Target::Exempt(
+                    "null-mission branch requires a mod script invoking `complete_mission` on a mission key absent from the mission database so `0x6b8f70` leaves `this+0x38` null; both null-skip and resolved-mission forwarding branches are unit-tested directly, the dependency points are verified by offline-check, and normal scripted mission completions run in `on-actions`",
+                ),
+            ),
+            (
                 "threat_balance",
                 Target::Exempt(
                     "zero-divisor branch requires a mod lowering NDefines.NAI.ACCEPTABLE_BALANCE_THREAT_WEIGHT below 1.0; both branches are unit-tested directly on the stub and the nonzero path runs in `long-1800`",
