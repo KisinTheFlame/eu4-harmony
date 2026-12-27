@@ -138,6 +138,7 @@ impl<I: Clone + Eq> HostReconciler<I> {
             w,
             idler,
             manager,
+            actor: context.viewer.seen_as(),
             session: context.session,
             incarnation: context.incarnation,
             text_source: None,
@@ -165,15 +166,36 @@ impl<I: Clone + Eq> HostReconciler<I> {
         sequence: Option<PublicationSeq>,
         register: impl FnMut(bindings::Button, I) -> Result<bindings::Registration>,
     ) -> Result<()> {
-        let (host, context) = self.owner.ok_or("missing panel owner")?;
-        let result = (|| {
+        let (host, _) = self.owner.ok_or("missing panel owner")?;
+        let refreshed = (|| {
             w.refresh_scripted_host(host.addr(), viewer, target)?;
             for &window in &self.targets.external {
                 if w.m.u8(window + GuiWindow::DEAD)? == 0 && w.m.u8(window + GuiWindow::OPEN)? != 0 {
                     w.refresh_scripted_host(window, viewer, target)?;
                 }
             }
-            self.buttons.sync(host, std::mem::take(&mut self.targets.wanted), register)?;
+            Ok(())
+        })();
+        if let Err(error) = refreshed {
+            self.discard();
+            return Err(error);
+        }
+        self.commit_controls(sequence, register)
+    }
+    /// Bind controls on a native window whose owner supplies its own hover text.
+    pub(crate) fn commit_bindings(&mut self, register: impl FnMut(bindings::Button, I) -> Result<bindings::Registration>) -> Result<()> {
+        let (host, _) = self.owner.ok_or("missing panel owner")?;
+        self.buttons.sync(host, std::mem::take(&mut self.targets.wanted), register)
+    }
+    /// Publish controls and hover text without initiating a scripted window update.
+    pub(crate) fn commit_controls(
+        &mut self,
+        sequence: Option<PublicationSeq>,
+        register: impl FnMut(bindings::Button, I) -> Result<bindings::Registration>,
+    ) -> Result<()> {
+        let (host, context) = self.owner.ok_or("missing panel owner")?;
+        let result = (|| {
+            self.commit_bindings(register)?;
             let tips = std::mem::take(&mut self.targets.tips);
             let published = match sequence {
                 Some(seq) => tooltips::publish_host(host, seq, tips),
@@ -228,6 +250,7 @@ pub struct Scope<'a, 'm, I> {
     w: &'a WidgetPass<'m>,
     idler: IdlerId,
     manager: GuiManager,
+    actor: Tag,
     session: SessionId,
     incarnation: WorldIncarnation,
     text_source: Option<(usize, usize)>,
@@ -236,8 +259,11 @@ pub struct Scope<'a, 'm, I> {
     tree: &'a mut containers::Tree,
     targets: &'a mut Targets<I>,
 }
-impl<'m, I> Scope<'_, 'm, I> {
-    pub(crate) fn widgets(&self) -> &WidgetPass<'m> {
+impl<'a, 'm, I> Scope<'a, 'm, I> {
+    pub(crate) fn actor(&self) -> Tag {
+        self.actor
+    }
+    pub(crate) fn widgets(&self) -> &'a WidgetPass<'m> {
         self.w
     }
     pub(crate) fn idler(&self) -> IdlerId {
@@ -305,6 +331,10 @@ impl<'m, I> Scope<'_, 'm, I> {
     }
     pub fn window_tip<'t>(&mut self, tip: impl Into<TipSpec<'t>>) {
         self.tip(self.root, tip.into());
+    }
+    /// Editors and dynamically created controls have no named node.
+    pub(crate) fn element_tip<'t>(&mut self, id: DisplayedObjectId, tip: impl Into<TipSpec<'t>>) {
+        self.tip(id.addr(), tip.into());
     }
     fn tip(&mut self, at: usize, tip: TipSpec) {
         match tip {

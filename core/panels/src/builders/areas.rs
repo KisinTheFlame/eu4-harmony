@@ -4,7 +4,6 @@ use eu4_harmony_core_domain::{
     governance,
 };
 use eu4_harmony_core_native::{containers, objects::gui::grid};
-use panels::{tooltips::TipSet, widgets::FrameTarget};
 
 const STATES: usize = 0x50;
 const ADMIN: usize = 0xc0;
@@ -19,7 +18,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 fn tabs(p: &mut Pass, h: &mut Host) -> Result<()> {
-    let w = p.w;
+    let w = p.widgets();
     let header = w.subwindow(h.root.addr(), b"states_header")?;
     if header == 0 {
         return Ok(());
@@ -48,123 +47,85 @@ fn tabs(p: &mut Pass, h: &mut Host) -> Result<()> {
         let root = w.m.ptr(entry + grid::ROOT)?;
         let Some(button) = w.button(root, c"button")? else { continue };
         let Some(&(_, q, tip_key)) = tabs.iter().find(|(at, ..)| *at == button.0) else { continue };
-        if let Some(b) = p.local(root, c"button", Local::Select(q))? {
-            let active = match q {
-                Query::Tab(Tab::States) => h.query == Some(Query::Tab(Tab::States)),
-                Query::Edicts => matches!(h.query, Some(Query::Edicts | Query::PickEdict(_))),
-                Query::Investments => matches!(h.query, Some(Query::Investments | Query::Invest(_))),
-                _ => false,
-            };
-            w.button_frame(b, 1 + i32::from(active))?;
-            if w.m.base != 0 && w.m.u8(w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0 {
-                let localized = game_string::localized(w.m, tip_key.as_ptr() as usize)?;
-                if let Ok(main) = GameText::from_vec(localized) {
-                    p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(main, GameText::empty()));
-                }
-            }
-        }
+
+        let active = match q {
+            Query::Tab(Tab::States) => h.query == Some(Query::Tab(Tab::States)),
+            Query::Edicts => matches!(h.query, Some(Query::Edicts | Query::PickEdict(_))),
+            Query::Investments => matches!(h.query, Some(Query::Investments | Query::Invest(_))),
+            _ => false,
+        };
+
+        let tip = construction::localized_tip(w.m, Some(tip_key), true)?;
+        p.button_at(button, ButtonNode::local(c"button", Local::Select(q), tip.as_ref()).frame(1 + i32::from(active)), |_, _| Ok(()))?;
     }
     Ok(())
 }
-fn bind(p: &mut Pass, b: Button, cmd: Option<Command>, tip: &GameText, delayed: &GameText) -> Result<()> {
-    let key = DisplayedObjectId::from_addr(b.0);
-    p.w.enabled(b, cmd.is_some())?;
-    if tip.is_empty() {
-        p.tips.tip(b.0, delayed);
-    } else {
-        p.tips.pair(b.0, tip, delayed);
-    }
-    if let Some(c) = cmd {
-        p.wanted.insert(key, Intent::Order(p.actor, c));
-    }
-    Ok(())
+fn choice(p: &mut Pass, name: &CStr, c: Option<&Choice>) -> Result<()> {
+    let intent = c.and_then(|c| c.order.clone()).map(|cmd| Intent::Order(p.actor(), cmd));
+    p.button(ButtonNode::new(name, click(intent), c.map(construction::choice_tip)).show(Element(c.is_some()))).map(drop)
 }
-fn choice(p: &mut Pass, root: usize, name: &CStr, c: Option<&Choice>) -> Result<()> {
-    if let Some(b) = p.w.button(root, name)? {
-        p.w.visible(b.0, c.is_some())?;
-        if let Some(c) = c {
-            bind(p, b, c.order.clone(), &c.tooltip, &c.delayed)?;
-        }
-    }
-    Ok(())
-}
-fn estates(p: &mut Pass, h: &mut Host, list: usize, data: Option<&Snapshot>) -> Result<()> {
-    let Some(Snapshot::Estates(governance::Snapshot::Estates(s))) = data else { return clear(p, h, list) };
-    let selected = s.estates.iter().find(|e| Some(e.id) == h.estate);
+fn estates(p: &mut Pass, h: &Host, data: Option<&Snapshot>) -> Result<()> {
+    let Some(Snapshot::Estates(governance::Snapshot::Estates(s))) = data else { return p.clear_list(ListSpec::auto(construction::CONTENT)) };
+    let selected = s.estates.iter().find(|e| h.estate.is_open(e.id));
     let count = s.estates.len() + s.interactions.len() + selected.map_or(0, |e| e.privileges.len());
-    let live = h.rows(p.w, list, b"macro_estates_entry", 0..count)?;
-    for (&root, e) in live.iter().zip(&s.estates) {
-        p.label(root, c"unit_name", e.name.as_bytes())?;
-        p.label(root, c"loyalty", e.loyalty.as_bytes())?;
-        p.label(root, c"influence", e.influence.as_bytes())?;
-        p.label(root, c"territory", e.land.as_bytes())?;
-        if let Some(icon) = p.w.icon(root, c"icon_type")? {
-            p.w.visible(icon.0, true)?;
-            p.w.frame(FrameTarget::Icon(icon), e.icon)?;
-        }
-        if let Some(b) = p.local(root, c"build_button", Local::Estate(e.id))? {
-            p.w.button_frame(b, 1 + i32::from(h.estate == Some(e.id)))?;
-        }
-    }
-    let actions = s
+
+    let mut actions = s
         .interactions
         .iter()
         .map(|a| (&a.name, &a.action, false))
         .chain(selected.into_iter().flat_map(|e| e.privileges.iter().map(|v| (&v.name, &v.action, v.granted))));
-    for (root, (name, a, granted)) in live.into_iter().skip(s.estates.len()).zip(actions) {
-        p.label(root, c"unit_name", name.as_bytes())?;
-        for label in [c"loyalty", c"influence", c"territory"] {
-            p.label(root, label, [])?
+
+    p.page_rows(construction::CONTENT, h.query, b"macro_estates_entry", 0..count, |p, i| {
+        if let Some(e) = s.estates.get(i) {
+            p.text(c"unit_name", e.name.as_bytes())?;
+            p.text(c"loyalty", e.loyalty.as_bytes())?;
+            p.text(c"influence", e.influence.as_bytes())?;
+            p.text(c"territory", e.land.as_bytes())?;
+
+            p.icon(c"icon_type", Some(e.icon), TipSpec::Empty)?;
+            p.button(ButtonNode::local(c"build_button", Local::Estate(e.id), TipSpec::Empty).frame(1 + i32::from(h.estate.is_open(e.id))))?;
+        } else if let Some((name, a, granted)) = actions.next() {
+            p.text(c"unit_name", name.as_bytes())?;
+            for label in [c"loyalty", c"influence", c"territory"] {
+                p.text(label, [])?
+            }
+
+            p.icon(c"icon_type", None, TipSpec::Empty)?;
+            let intent = Command::estate(p.actor(), a).map(|c| Intent::Order(p.actor(), c));
+            p.button(ButtonNode::new(c"build_button", click(intent), &a.tooltip).frame(1 + i32::from(granted)))?;
         }
-        if let Some(icon) = p.w.icon(root, c"icon_type")? {
-            p.w.visible(icon.0, false)?
-        }
-        if let Some(b) = p.w.button(root, c"build_button")? {
-            p.w.button_frame(b, 1 + i32::from(granted))?;
-            bind(p, b, Command::estate(p.actor, a), &a.tooltip, &GameText::empty())?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
-fn clear(p: &Pass, h: &mut Host, list: usize) -> Result<()> {
-    h.retire_list(p.w.m, list)
-}
-pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, data: Option<&Snapshot>) -> Result<bool> {
-    let root = h.root.addr();
-    let states = p.child(root, b"states_tab_states", active && h.query == Some(Query::Tab(Tab::States)))?;
-    let edicts = p.child(root, b"states_tab_edicts", active && matches!(h.query, Some(Query::Edicts | Query::PickEdict(_))))?;
-    if !active {
-        return Ok(false);
-    }
+pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Result<bool> {
+    let admin = h.query == Some(Query::Tab(Tab::States));
+    let states = p.panel(b"states_tab_states", admin)?;
+    let edicts = p.panel(b"states_tab_edicts", matches!(h.query, Some(Query::Edicts | Query::PickEdict(_))))?;
     tabs(p, h)?;
     if h.query == Some(Query::Estates) {
-        super::set_list_visible(p.w, list, true)?;
-        estates(p, h, list, data)?;
+        estates(p, h, data)?;
         return Ok(true);
     }
     if matches!(h.query, Some(Query::Investments | Query::Invest(_))) {
         return Ok(false);
     }
-    let admin = h.query == Some(Query::Tab(Tab::States));
-    let window = if admin { states } else { edicts };
-    if window == 0 {
-        return Ok(true);
-    }
-    let list = super::find_list(p.w, window, b"listbox")?;
+    let Some(window) = (if admin { states } else { edicts }) else { return Ok(true) };
+    let mut p = p.at_window(window);
+    let list = b"listbox";
     let Some(Snapshot::Areas(rows)) = data else {
-        clear(p, h, list)?;
+        p.clear_list(ListSpec::auto(list))?;
         return Ok(true);
     };
     if matches!(h.query, Some(Query::PickEdict(_))) {
         let choices = rows.first().map_or(&[][..], |r| &*r.choices);
-        let live = h.rows(p.w, list, b"states_tab_edicts_entry", 0..choices.len())?;
-        for (root, c) in live.into_iter().zip(choices) {
-            p.label(root, c"state_name", c.label.as_bytes())?;
-            choice(p, root, c"pick_edict", Some(c))?;
-        }
+        p.page_rows(list, h.query, b"states_tab_edicts_entry", 0..choices.len(), |p, i| {
+            let c = &choices[i];
+            p.text(c"state_name", c.label.as_bytes())?;
+            choice(p, c"pick_edict", Some(c))
+        })?;
         return Ok(true);
     }
-    let can_localize = p.w.m.base != 0 && p.w.m.u8(p.w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0;
+    let can_localize = p.memory().base != 0 && p.memory().u8(p.memory().at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0;
     for (name, col, what) in [
         (c"name_button", 0, c"NAME"),
         (c"status_button", 1, c"STATUS"),
@@ -175,60 +136,48 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, active: bool, list: usize, dat
         (c"edict_button", 6, c"EDICT"),
         (c"time_button", 7, c"TIME"),
     ] {
-        if let Some(b) = p.local(window, name, Local::Sort(col))? {
-            if can_localize {
-                let label = game_string::localized(p.w.m, what.as_ptr() as usize)?;
-                let tip = game_string::localized_with(p.w.m, c"SORT_BY".as_ptr() as usize, &[(c"WHAT", &label)])?;
-                if let Ok(main) = GameText::from_vec(tip) {
-                    p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(main, GameText::empty()));
-                }
-            }
-        }
+        let tip = if can_localize {
+            let label = game_string::localized(p.memory(), what.as_ptr() as usize)?;
+            GameText::from_vec(game_string::localized_with(p.memory(), c"SORT_BY".as_ptr() as usize, &[(c"WHAT", &label)])?).ok()
+        } else {
+            None
+        };
+        p.local(name, Local::Sort(col), tip.as_ref())?;
     }
-    let mut rows = rows.iter().collect::<Vec<_>>();
-    if let Some(column) = h.sort.column {
-        rows.sort_by(|a, b| h.sort.compare(compare(a, b, column)))
-    }
+    let rows = h.sort.sorted(rows, |col, a, b| col.map_or(std::cmp::Ordering::Equal, |i| compare(a, b, i)), |_, _| std::cmp::Ordering::Equal);
     let template: &[u8] = if admin { b"states_tab_administration_entry" } else { b"states_tab_edicts_entry" };
-    let live = h.rows(p.w, list, template, rows.iter().map(|r| r.province.get() as usize))?;
-    for (root, r) in live.into_iter().zip(rows) {
-        p.label(root, c"state_name", r.name.as_bytes())?;
+
+    p.page_rows(list, h.query, template, rows.iter().map(|r| r.province.get() as usize), |p, i| {
+        let r = rows[i];
+        p.text(c"state_name", r.name.as_bytes())?;
         if !admin {
-            p.label(root, c"current_edict", r.edict.as_bytes())?;
-            p.label(root, c"time", r.time.as_bytes())?;
-            p.local(root, c"pick_edict", Local::Select(Query::PickEdict(r.province.get())))?;
-            continue;
+            p.text(c"current_edict", r.edict.as_bytes())?;
+            p.text(c"time", r.time.as_bytes())?;
+
+            return p.local(c"pick_edict", Local::Select(Query::PickEdict(r.province.get())), TipSpec::Empty);
         }
         let state = r.prosperity.is_some();
         for (name, show) in [(c"is_state_status", state), (c"is_territory_status", !state && !r.company), (c"is_trade_company_status", r.company)] {
-            if let Some(icon) = p.w.icon(root, name)? {
-                p.w.visible(icon.0, show)?;
-                if show {
-                    p.tips.tip(icon.0, &r.status_tooltip);
-                }
-            }
+            p.image(IconNode::new(name, show.then_some(&r.status_tooltip)).show(Element(show)))?;
         }
-        p.label(root, c"provinces", r.provinces_text.as_bytes())?;
-        p.label(root, c"development", r.development_text.as_bytes())?;
-        p.label(root, c"income", r.income_text.as_bytes())?;
-        if let Some(field) = p.w.row_label(root, c"prosperity")? {
-            p.w.row_scripted(root, field.0, r.prosperity_text.is_some())?;
-            if let Some(text) = &r.prosperity_text {
-                p.w.text(field, text.as_bytes())?;
-            }
-        }
-        choice(p, root, c"make_state", r.choices.first().filter(|_| !state))?;
-        choice(p, root, c"abandon_state", r.choices.first().filter(|_| state))?;
-        choice(p, root, c"concentrate_development", r.choices.get(1).filter(|_| r.leviathan))?;
-        choice(p, root, c"centralize_state", r.choices.get(2).filter(|_| r.leviathan))?;
-        if let Some(b) = p.w.button(root, c"core_all")? {
-            p.w.enabled(b, !r.cores.is_empty())?;
-            p.tips.tip(b.0, &r.core_all_tooltip);
-            if !r.cores.is_empty() {
-                p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Batch(p.actor, r.cores.clone()));
-            }
-        }
-    }
+        p.text(c"provinces", r.provinces_text.as_bytes())?;
+        p.text(c"development", r.development_text.as_bytes())?;
+        p.text(c"income", r.income_text.as_bytes())?;
+
+        p.field(
+            LabelNode::new(c"prosperity", r.prosperity_text.as_ref().map(GameText::as_bytes), TipSpec::Empty)
+                .row()
+                .show(RowScripted(r.prosperity_text.is_some())),
+        )?;
+        choice(p, c"make_state", r.choices.first().filter(|_| !state))?;
+        choice(p, c"abandon_state", r.choices.first().filter(|_| state))?;
+        choice(p, c"concentrate_development", r.choices.get(1).filter(|_| r.leviathan))?;
+        choice(p, c"centralize_state", r.choices.get(2).filter(|_| r.leviathan))?;
+
+        let intent = (!r.cores.is_empty()).then(|| Intent::Batch(p.actor(), r.cores.clone()));
+        p.button(ButtonNode::new(c"core_all", click(intent), &r.core_all_tooltip))?;
+        Ok(())
+    })?;
     Ok(true)
 }
 fn compare(a: &Area, b: &Area, column: usize) -> std::cmp::Ordering {

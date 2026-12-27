@@ -5,34 +5,32 @@ mod buildings;
 mod chart;
 mod construction;
 mod diplomacy;
-#[cfg(test)]
-use crate::host::PanelBus as _;
-pub(super) use diplomacy::{right_press, RightPress};
 mod flagship;
-pub(super) use flagship::open as open_flagship;
 mod hooks;
-pub use construction::{exploit_manpower, exploit_sailors, exploit_tax};
-pub(super) use hooks::pick_flagship;
-pub use hooks::pick_province;
-pub use hooks::show as open_builder_on_gui;
+mod hud;
 mod land;
 mod ledger;
+mod map;
+mod navy;
 mod templates;
+
 use super::{
     self as panels,
     actions::ApplyOutcome,
-    bindings::BindingSet,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
     page_demand::PageDemands,
+    reconciler::*,
     tooltips,
     widgets::{Button, Label, WidgetPass},
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
+    DisplayedObjectId, DomainCommand, HostWindowId, IdlerId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
+#[cfg(test)]
+use crate::host::PanelBus as _;
 use crate::{
     layout::{SELECT_SHORTCUT, SHORTCUTS, TUTORIAL_SHORTCUTS},
     publication::{DemandKey, DemandScope, HoverContent, PureOperation},
 };
+pub use construction::{exploit_manpower, exploit_sailors, exploit_tax};
+pub(super) use diplomacy::{right_press, RightPress};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_domain::builders::Composition;
 use eu4_harmony_core_domain::{
@@ -45,6 +43,10 @@ use eu4_harmony_core_native::{
     objects::{campaign::functions::TOGGLE_MENU, GuiListBox, GuiManager, GuiWindow, InGameIdler},
     points::Point,
 };
+pub(super) use flagship::open as open_flagship;
+pub(super) use hooks::pick_flagship;
+pub use hooks::pick_province;
+pub use hooks::show as open_builder_on_gui;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -87,25 +89,20 @@ impl Kind {
         }
     }
 }
-#[derive(Default, Clone, Copy)]
-struct Sort {
-    column: Option<usize>,
-    descending: bool,
-}
-impl Sort {
-    fn select(&mut self, i: usize) {
-        self.descending = self.column == Some(i) && !self.descending;
-        self.column = Some(i);
-    }
-    fn compare(self, cmp: std::cmp::Ordering) -> std::cmp::Ordering {
-        if self.descending {
-            cmp.reverse()
-        } else {
-            cmp
-        }
-    }
-}
 
+#[cfg(test)]
+use hud::bind_ledger;
+pub use hud::ledger_button_on_gui;
+use hud::{bind_hud_buttons, clear_hud_buttons};
+pub(super) use hud::{custom_mapmode_slot, cycle_custom_mapmode};
+use Visibility::{Element, RowScripted, Scripted};
+type Pass<'a, 'm> = Scope<'a, 'm, Intent>;
+type Sort = TableSort<Option<usize>>;
+impl Default for Sort {
+    fn default() -> Self {
+        Self::new(None, false)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Local {
     Center(panels::ProvinceId),
@@ -150,32 +147,62 @@ fn submit_orders(button: DisplayedObjectId, actor: Tag, orders: &[Command]) -> R
     panels::GuiInputs::batch(root, inputs).map_err(|e| format!("builder orders {e:?}"))?;
     Ok(ApplyOutcome::Rebuild)
 }
-pub(super) fn find_list(w: &WidgetPass, window: usize, name: &[u8]) -> Result<usize> {
-    let smooth = panels::lists::smooth(w, window, name)?;
-    if smooth != 0 {
-        return Ok(smooth);
-    }
-    w.listbox(window, name)
-}
 
-pub(super) fn set_list_visible(w: &WidgetPass, list: usize, show: bool) -> Result<()> {
-    if list == 0 {
-        return Ok(());
+impl From<Local> for Intent {
+    fn from(action: Local) -> Self {
+        Self::Local(action)
     }
-    if w.m.ptr(list)? == w.m.at(eu4_harmony_core_native::objects::gui::classes::SMOOTH_LIST_BOX) {
-        panels::lists::smooth_visible(w, list, show)
-    } else {
-        w.visible(list + GuiListBox::ELEMENT, show)
+}
+fn click<I>(intent: Option<I>) -> Click<I> {
+    match intent {
+        Some(intent) => Click::Action { enabled: true, intent },
+        None => Click::Decorative { enabled: false },
     }
 }
 
-fn template_hash(template: &[u8]) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    template.hash(&mut hasher);
-    hasher.finish()
+impl Pass<'_, '_> {
+    fn text(&mut self, name: &CStr, value: impl AsRef<[u8]>) -> Result<()> {
+        self.field(LabelNode::new(name, Some(value.as_ref()), TipSpec::Empty).row()).map(drop)
+    }
+    fn panel(&mut self, name: &[u8], show: bool) -> Result<Option<GuiWindow>> {
+        let window = self.widgets().subwindow(self.window().addr(), name)?;
+        self.widgets().window(window, show)?;
+        Ok(GuiWindow::from_addr(window))
+    }
+    fn page_rows(
+        &mut self,
+        name: &[u8],
+        query: Option<Query>,
+        template: &[u8],
+        keys: impl IntoIterator<Item = usize>,
+        render: impl FnMut(&mut Pass, usize) -> Result<()>,
+    ) -> Result<()> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let query = query.ok_or("list without active page")?;
+        let slot = if ledger::reuse_slots(query, template) { 0 } else { BuildHasherDefault::<DefaultHasher>::default().hash_one(query) };
+        self.rows(ListSpec::auto(name), keys.into_iter().map(|k| RowSpec::new(k, template).slot(slot)), render)
+    }
 }
-
+struct Display {
+    canvas: HostReconciler<Intent>,
+    host: Host,
+}
+impl Display {
+    fn discard(&mut self) {
+        self.canvas.discard();
+        self.host.targets.clear();
+        self.host.province_rows.clear();
+    }
+    fn hide(&mut self, kind: Kind) {
+        self.discard();
+        let host = &mut self.host;
+        host.query = None;
+        host.diplomacy_actions = false;
+        host.group = b"";
+        host.sort = Sort::default();
+        DEMANDS.remove(&kind);
+    }
+}
 struct Host {
     root: HostWindowId,
     owner: usize,
@@ -186,32 +213,38 @@ struct Host {
     diplomacy_actions: bool,
     group: &'static [u8],
     culture_title: GameText,
-    estate: Option<usize>,
+    estate: Subpanel<usize>,
     plans: [Composition; 2],
     chart: chart::Chart,
     highlights: BTreeMap<(Table, usize), usize>,
-    shield_lists: BTreeMap<(usize, usize), panels::mechanics::overlap::Overlap>,
-    diplomat_lists: BTreeMap<usize, panels::mechanics::overlap::Overlap>,
-    land: land::Picker,
-    navy: flagship::NavyPicker,
+
+    templates: bool,
     buildings: buildings::Picker,
-    smooth_lists: BTreeMap<usize, panels::lists::ManagedSmoothList<(Query, u64, usize)>>,
-    bindings: BindingSet<Intent>,
-    lists: BTreeMap<usize, ManagedList<(Option<Query>, usize)>>,
     targets: BTreeMap<u32, DisplayedObjectId>,
     province_rows: BTreeMap<u32, usize>,
 }
 impl Host {
-    fn hide(&mut self, kind: Kind) {
-        self.bindings.clear();
-        self.targets.clear();
-        self.province_rows.clear();
-        self.query = None;
-        self.diplomacy_actions = false;
-        self.group = b"";
-        self.sort = Sort::default();
-        DEMANDS.remove(&kind);
-        tooltips::retire_host(self.root);
+    fn new(root: HostWindowId, owner: usize, context: PublicationRoot) -> Self {
+        Self {
+            root,
+            owner,
+            context,
+            query: None,
+            sort: Sort::default(),
+            groups: 0,
+            diplomacy_actions: false,
+            group: b"",
+            culture_title: GameText::empty(),
+            estate: Subpanel::Closed,
+            plans: [Composition::new(false), Composition::new(true)],
+            chart: chart::Chart::default(),
+
+            highlights: BTreeMap::new(),
+            templates: false,
+            buildings: Default::default(),
+            targets: BTreeMap::new(),
+            province_rows: BTreeMap::new(),
+        }
     }
     fn select(&mut self, q: Option<Query>) {
         if self.query != q {
@@ -227,80 +260,16 @@ impl Host {
             self.query = q;
             self.chart.clear();
             self.sort = construction::initial_sort(q);
-            self.land.templates = false;
+            self.templates = false;
             self.targets.clear();
             self.province_rows.clear();
         }
     }
-    pub(super) fn retire_list(&mut self, m: &Memory, list: usize) -> Result<()> {
-        if list == 0 {
-            return Ok(());
-        }
-        if let Some(smooth) = self.smooth_lists.remove(&list) {
-            smooth.retire(m)?;
-        }
-        if let Some(control) = self.lists.get_mut(&list) {
-            control.retire(m)?;
-        }
-        Ok(())
-    }
-    fn bind(&mut self, kind: Kind, wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        let root = self.root;
-        let context = self.context;
-        self.bindings.sync(root, wanted, |button, intent| match intent {
-            Intent::Batch(actor, orders) | Intent::Diplomat(actor, orders) => {
-                let id = button.id;
-                button.local(move |_, _| submit_orders(id, actor, &orders))
-            }
-            Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Builders(cmd)),
-            Intent::Prompt(actor, cmd, prompt) => button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, None),
-            Intent::Local(action) => button.local(move |m, idler| apply(m, idler.addr(), kind, root, action)),
-        })
-    }
-    fn rows(&mut self, w: &WidgetPass, list: usize, template: &[u8], keys: impl Iterator<Item = usize>) -> Result<Vec<usize>> {
-        if list != 0 && w.m.ptr(list)? == w.m.at(eu4_harmony_core_native::objects::gui::classes::SMOOTH_LIST_BOX) {
-            let query = self.query.ok_or("list without active page")?;
-            if construction::tab(query) == Some(Tab::Buildings) {
-                if let Some(smooth) = self.smooth_lists.remove(&list) {
-                    smooth.retire(w.m)?;
-                }
-                return self.buildings.rows(w, list, template, query, keys);
-            }
-            let tag = template_hash(template);
-            let keys = keys.map(|k| (query, tag, k)).collect::<Vec<_>>();
-            let rows = self.smooth_lists.entry(list).or_insert_with(|| panels::lists::ManagedSmoothList::new(list)).update(w, template, &keys)?;
-            return Ok(rows.to_vec());
-        }
-        let Some(control) = GuiListBox::from_addr(list) else { return Ok(vec![]) };
-        let Some(manager) = GuiManager::current(w.m)? else { return Ok(vec![]) };
-        let query = self.query.ok_or("list without active page")?;
-        let page = (!ledger::reuse_slots(query, template)).then_some(query);
-        let keys = keys.map(|i| (page, i)).collect::<Vec<_>>();
-        let live = self.lists.entry(list).or_insert_with(|| ManagedList::new(control)).update(w, manager, template, &keys)?;
-        // ManagedList retains each window until its key leaves the list.
-        // A detached entry cannot be reused until its replacement is built.
-        if template == b"default_listbox_entry" {
-            let roots = live.iter().map(|r| r.root.addr()).collect::<std::collections::HashSet<_>>();
-            self.highlights.retain(|&(_, root), _| roots.contains(&root));
-            self.shield_lists.retain(|&(root, _), _| roots.contains(&root));
-        }
-        Ok(live.iter().map(|r| r.root.addr()).collect())
-    }
-}
-struct HudButtons {
-    minimap_host: HostWindowId,
-    hud_host: HostWindowId,
-    message_host: HostWindowId,
-    ledger_button: DisplayedObjectId,
-    custom_mapmodes: [DisplayedObjectId; 10],
-    tutorial: bool,
-    context: PublicationRoot,
-    _actions: Vec<PublishedLocalAction>,
 }
 thread_local! {
-    static HOSTS: RefCell<BTreeMap<Kind, Host>> = const { RefCell::new(BTreeMap::new()) };
+    static HOSTS: RefCell<BTreeMap<Kind, Display>> = const { RefCell::new(BTreeMap::new()) };
     static COMPANIES: RefCell<Option<PublicationRoot>> = const { RefCell::new(None) };
-    static HUD_BUTTONS: RefCell<Option<HudButtons>> = const { RefCell::new(None) };
+
 }
 static DEMANDS: PageDemands<Kind> = PageDemands::new();
 #[cfg(feature = "dev")]
@@ -336,7 +305,7 @@ pub(super) fn inspection_roots(m: &Memory, idler: usize) -> Result<Vec<HostWindo
 
 #[cfg(feature = "dev")]
 pub(super) fn has_checkbox(id: DisplayedObjectId, root: PublicationRoot) -> bool {
-    HOSTS.with_borrow(|hosts| hosts.values().any(|h| h.context.same_context(&root) && h.bindings.intent(id).is_some()))
+    HOSTS.with_borrow(|hosts| hosts.values().any(|d| d.host.context.same_context(&root) && d.canvas.intent(id).is_some()))
 }
 
 fn invalidate() {
@@ -423,280 +392,6 @@ pub fn toggle_ledger_on_gui(m: &Memory, idler: usize) -> Result<bool> {
     Ok(true)
 }
 
-pub fn ledger_button_on_gui(m: &Memory, idler: usize) -> Result<Option<DisplayedObjectId>> {
-    Ok(ledger_control(m, idler)?.map(|(_, button)| button))
-}
-
-fn ledger_control(m: &Memory, idler: usize) -> Result<Option<(HostWindowId, DisplayedObjectId)>> {
-    if idler == 0 || !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
-        return Ok(None);
-    }
-    let minimap = m.ptr(idler + InGameIdler::MINIMAP)?;
-    let root = if minimap == 0 { 0 } else { m.ptr(minimap + MINIMAP_ROOT)? };
-    if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 {
-        return Ok(None);
-    }
-    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
-    let button = w.find(root, GuiWindow::FIND_BUTTON, c"ledger_button")?;
-    Ok((button != 0).then(|| (HostWindowId::from_addr(root), DisplayedObjectId::from_addr(button))))
-}
-
-pub(super) fn custom_mapmode_slot(button: DisplayedObjectId) -> Option<(usize, bool)> {
-    HUD_BUTTONS.with_borrow(|hud| {
-        let hud = hud.as_ref()?;
-        let slot = hud.custom_mapmodes.iter().position(|&id| id == button)?;
-        Some((slot, hud.tutorial))
-    })
-}
-
-pub(super) fn cycle_custom_mapmode(m: &Memory, idler: usize, slot: usize, tutorial: bool, reverse: bool) -> Result<()> {
-    let panel = m.ptr(idler + InGameIdler::MINIMAP)?;
-    let root = if panel == 0 { 0 } else { m.ptr(panel + MINIMAP_ROOT)? };
-    let settings = m.ptr(m.at(crate::SETTINGS))?;
-    if panel == 0 || root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 || settings == 0 || slot >= 10 {
-        return Ok(());
-    }
-    let groups = m.ptr(settings + if tutorial { TUTORIAL_SHORTCUTS } else { SHORTCUTS })?;
-    if groups == 0 {
-        return Ok(());
-    }
-    let modes = eu4_harmony_core_native::objects::ValVec::<i32>::from_addr(groups + slot * 0x18).ok_or("missing map shortcut group")?.read(m, 256)?;
-    if modes.is_empty() {
-        CLOSE_MAPMODE_LIST.call(m, [panel])?;
-        return Ok(());
-    }
-    let indices = m.ptr(panel + MINIMAP_SHORTCUT_INDICES)?;
-    if indices == 0 {
-        return Ok(());
-    }
-    let idx_at = indices + slot * 4;
-    let raw = m.i32(idx_at)?;
-    let mut idx = if raw >= 0 && (raw as usize) < modes.len() { raw as usize } else { 0 };
-    if m.i32(idler + 0x2c)? == modes[idx] {
-        idx = if reverse { (idx + modes.len() - 1) % modes.len() } else { (idx + 1) % modes.len() };
-    }
-    m.write(idx_at, &(idx as u32).to_le_bytes())?;
-    let mode = modes[idx];
-    eu4_harmony_core_native::objects::map_rva::REFRESH.call(m, [idler, mode as usize, 0, 0])?;
-    let name = CString::new(format!("custom_mapmode_{}", slot + 1)).unwrap();
-    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
-    let button = w.find(root, GuiWindow::FIND_BUTTON, &name)?;
-    if button != 0 {
-        UPDATE_SHORTCUT_BUTTON.call(m, [panel, mode as usize, button])?;
-    }
-    game_string::with_string(m, name.as_bytes(), |s| SELECT_SHORTCUT.call(m, [panel, s]))?;
-    CLOSE_MAPMODE_LIST.call(m, [panel])?;
-    Ok(())
-}
-
-fn toggle_message_country_filter(m: &Memory, idler: usize) -> Result<()> {
-    let menu = m.ptr(idler + InGameIdler::MENU)?;
-    if menu != 0 && m.u8(menu + GuiWindow::OPEN)? != 0 {
-        return Ok(());
-    }
-    let filter = m.ptr(idler + COUNTRY_FILTER)?;
-    if filter == 0 {
-        return Ok(());
-    }
-    let win = m.ptr(filter + 8)?;
-    if win == 0 || m.u8(win + GuiWindow::DEAD)? != 0 {
-        return Ok(());
-    }
-    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
-    if m.u8(win + GuiWindow::OPEN)? != 0 {
-        let log = m.ptr(idler + MESSAGE_LOG)?;
-        if log != 0 {
-            REBUILD_MESSAGE_LOG.call(m, [log])?;
-        }
-        w.window(win, false)?;
-    } else {
-        w.window(win, true)?;
-        w.set(win, RAISE, &[win])?;
-    }
-    invalidate();
-    Ok(())
-}
-
-fn message_window_root(m: &Memory, idler: usize) -> Result<usize> {
-    let hud = m.ptr(idler + HUD_ROOT)?;
-    if hud == 0 || m.u8(hud + GuiWindow::DEAD)? != 0 {
-        return Ok(0);
-    }
-    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
-    let container = w.subwindow(hud, b"message_window_container")?;
-    if container == 0 {
-        return Ok(0);
-    }
-    let win = w.subwindow(container, b"message_window")?;
-    Ok(if win != 0 && m.u8(win + GuiWindow::DEAD)? == 0 { win } else { 0 })
-}
-
-fn bind_hud_buttons(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
-    bind_hud(m, idler, lease.root(), lease.alerts.as_ref().is_some_and(|a| a.tutorial))
-}
-
-#[cfg(test)]
-fn bind_ledger(m: &Memory, idler: usize, context: PublicationRoot) -> Result<()> {
-    bind_hud(m, idler, context, false)
-}
-
-fn clear_hud_buttons() {
-    if let Some(old) = HUD_BUTTONS.take() {
-        tooltips::retire_host(old.message_host);
-    }
-}
-
-fn bind_hud(m: &Memory, idler: usize, context: PublicationRoot, tutorial: bool) -> Result<()> {
-    let Some((minimap_host, ledger_button)) = ledger_control(m, idler)? else {
-        clear_hud_buttons();
-        return Ok(());
-    };
-    let hud_raw = m.ptr(idler + HUD_ROOT)?;
-    let hud_root = if hud_raw != 0 && m.u8(hud_raw + GuiWindow::DEAD)? == 0 { hud_raw } else { 0 };
-    let hud_host = HostWindowId::from_addr(hud_root);
-    let msg_root = message_window_root(m, idler)?;
-    let message_host = HostWindowId::from_addr(msg_root);
-    if HUD_BUTTONS.with_borrow(|old| {
-        old.as_ref().is_some_and(|b| {
-            b.minimap_host == minimap_host
-                && b.hud_host == hud_host
-                && b.message_host == message_host
-                && b.ledger_button == ledger_button
-                && b.tutorial == tutorial
-                && b.context.same_context(&context)
-        })
-    }) && panels::actions::published(ledger_button).is_some()
-    {
-        return Ok(());
-    }
-    clear_hud_buttons();
-    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
-    let root = minimap_host.addr();
-    let mut actions = Vec::with_capacity(18);
-    type HudButtonHandler = Box<dyn Fn(&Memory, panels::IdlerId) -> Result<ApplyOutcome>>;
-    let mut add = |host: HostWindowId, btn: usize, f: HudButtonHandler| -> Result<()> {
-        if btn != 0 {
-            let id = DisplayedObjectId::from_addr(btn);
-            let act = local_actions::register(host, id, f).ok_or("HUD button capacity")?;
-            actions.push(act);
-        }
-        Ok(())
-    };
-    add(
-        minimap_host,
-        ledger_button.addr(),
-        Box::new(|m, idler| {
-            toggle_ledger_on_gui(m, idler.addr())?;
-            Ok(ApplyOutcome::Rebuild)
-        }),
-    )?;
-    add(
-        minimap_host,
-        w.find(root, GuiWindow::FIND_BUTTON, c"menu_button")?,
-        Box::new(|m, idler| {
-            TOGGLE_MENU.call(m, [idler.addr()])?;
-            Ok(ApplyOutcome::Rebuild)
-        }),
-    )?;
-    add(
-        minimap_host,
-        w.find(root, GuiWindow::FIND_BUTTON, c"button_goto")?,
-        Box::new(|m, idler| {
-            let goto = m.ptr(idler.addr() + GOTO_BOX)?;
-            if goto != 0 {
-                SHOW_GOTO.call(m, [goto])?;
-                invalidate();
-            }
-            Ok(ApplyOutcome::Rebuild)
-        }),
-    )?;
-    add(
-        minimap_host,
-        w.find(root, GuiWindow::FIND_BUTTON, c"history_button")?,
-        Box::new(|m, idler| {
-            panels::mechanics::toggle(m, idler.addr(), eu4_harmony_core_domain::mechanics::Window::CountryHistory)?;
-            Ok(ApplyOutcome::Rebuild)
-        }),
-    )?;
-    add(
-        minimap_host,
-        w.find(root, GuiWindow::FIND_BUTTON, c"menubar_modifiers_button")?,
-        Box::new(|m, idler| {
-            panels::mechanics::toggle(m, idler.addr(), eu4_harmony_core_domain::mechanics::Window::TriggeredModifiers)?;
-            Ok(ApplyOutcome::Rebuild)
-        }),
-    )?;
-    let mut custom_mapmodes = [DisplayedObjectId::NONE; 10];
-    for (slot, item) in custom_mapmodes.iter_mut().enumerate() {
-        let name = CString::new(format!("custom_mapmode_{}", slot + 1)).unwrap();
-        let btn = w.find(root, GuiWindow::FIND_BUTTON, &name)?;
-        if btn != 0 {
-            *item = DisplayedObjectId::from_addr(btn);
-            add(
-                minimap_host,
-                btn,
-                Box::new(move |m, idler| {
-                    cycle_custom_mapmode(m, idler.addr(), slot, tutorial, false)?;
-                    Ok(ApplyOutcome::Rebuild)
-                }),
-            )?;
-        }
-    }
-    if hud_root != 0 {
-        let select_btn = w.find(hud_root, GuiWindow::FIND_BUTTON, c"observer_select_country")?;
-        add(
-            hud_host,
-            select_btn,
-            Box::new(|m, idler| {
-                m.write(idler.addr() + OBSERVER_SELECT_COUNTRY, &[1])?;
-                Ok(ApplyOutcome::Handled)
-            }),
-        )?;
-        let unselect_btn = w.find(hud_root, GuiWindow::FIND_BUTTON, c"observer_unselect")?;
-        add(
-            hud_host,
-            unselect_btn,
-            Box::new(|m, idler| {
-                m.write(idler.addr() + OBSERVER_SELECT_COUNTRY, &[0])?;
-                panels::close_country_pages(m, idler.addr())?;
-                if let Some(root) = panels::ordered_root() {
-                    panels::submit_input(root, crate::publication::InputPayload::ClearCountryInView)?;
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-        )?;
-    }
-    if msg_root != 0 {
-        let msg_btn = w.find(msg_root, GuiWindow::FIND_BUTTON, c"menubar_msg_settings")?;
-        add(
-            message_host,
-            msg_btn,
-            Box::new(|m, idler| {
-                toggle_message_country_filter(m, idler.addr())?;
-                Ok(ApplyOutcome::Rebuild)
-            }),
-        )?;
-        if m.base != 0 && m.u8(m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0 {
-            let mut msg_tips = BTreeMap::new();
-            for (name, key) in
-                [(c"msg_icons_filter_me", c"FILTER_ME"), (c"msg_icons_filter_interesting", c"FILTER_INTERESTING"), (c"msg_icons_filter_other", c"FILTER_OTHER")]
-            {
-                if let Some(control) = w.button_or_checkbox(msg_root, name)? {
-                    let localized = game_string::localized(m, key.as_ptr() as usize)?;
-                    if let Ok(main) = GameText::from_vec(localized) {
-                        msg_tips.insert(DisplayedObjectId::from_addr(control.0), HoverContent::new(main, GameText::empty()));
-                    }
-                }
-            }
-            if !tooltips::publish_window_host(message_host, context, msg_tips) {
-                return Err("message filter tooltip capacity".into());
-            }
-        }
-    }
-    HUD_BUTTONS.set(Some(HudButtons { minimap_host, hud_host, message_host, ledger_button, custom_mapmodes, tutorial, context, _actions: actions }));
-    Ok(())
-}
-
 pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
     flagship::close(m, idler)?;
     close_builder_on_gui(m, idler, false)?;
@@ -742,10 +437,11 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
         diplomacy::open(m, idler, target)?;
     }
     let changed = HOSTS.with_borrow_mut(|hosts| -> Result<bool> {
-        let Some(host) = hosts.get_mut(&kind).filter(|h| h.root == root && h.owner == owner) else { return Ok(false) };
+        let Some(display) = hosts.get_mut(&kind).filter(|d| d.host.root == root && d.host.owner == owner) else { return Ok(false) };
+        let host = &mut display.host;
         match action {
             Local::Center(_) => return Ok(false),
-            Local::Diplomacy(_) | Local::Close => host.hide(kind),
+            Local::Diplomacy(_) | Local::Close => display.hide(kind),
             Local::Building(q, at) => {
                 buildings::select(&WidgetPass::new(m, &panels::uses_ordered_inputs), host, at)?;
                 host.select(Some(q));
@@ -760,11 +456,11 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
                 }
                 host.select(Some(q));
             }
-            Local::Estate(id) => host.estate = (host.estate != Some(id)).then_some(id),
+            Local::Estate(id) => host.estate.toggle(id),
             Local::LandTemplates(show) => {
                 host.select(Some(Query::Tab(Tab::Land)));
                 m.write(owner + TAB, &(Tab::Land as u32).to_le_bytes())?;
-                host.land.templates = show;
+                host.templates = show;
             }
             Local::Edit(plan) => host.plans[usize::from(plan.fleet)] = plan,
             Local::Filter(bit) => host.groups ^= bit,
@@ -772,7 +468,7 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
             Local::Bookmark(index) => ledger::toggle_bookmark(m, host, index)?,
             Local::SeriesGroup(mask) => host.chart.group(mask),
             Local::Series(i) => host.chart.toggle(i),
-            Local::Sort(i) => host.sort.select(i),
+            Local::Sort(i) => host.sort.toggle(Some(i), |_| false),
             Local::ImproveRelations => {
                 host.diplomacy_actions = false;
                 host.group = b"";
@@ -808,43 +504,7 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
     }
     Ok(ApplyOutcome::Rebuild)
 }
-struct Pass<'a> {
-    w: &'a WidgetPass<'a>,
-    actor: Tag,
-    wanted: BTreeMap<DisplayedObjectId, Intent>,
-    tips: BTreeMap<DisplayedObjectId, HoverContent>,
-}
-impl Pass<'_> {
-    fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<Option<Button>> {
-        if root == 0 {
-            return Ok(None);
-        }
-        let b = self.w.button(root, name)?;
-        if let Some(button) = b {
-            self.w.enabled(button, true)?;
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
-        }
-        Ok(b)
-    }
-    fn checkbox(&mut self, root: usize, checked: bool, name: &[u8], action: Local) -> Result<Option<Button>> {
-        let Some(button) = self.w.checkbox(root, name, checked)? else { return Ok(None) };
-        self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
-        Ok(Some(button))
-    }
-    fn label(&self, root: usize, name: &CStr, bytes: impl AsRef<[u8]>) -> Result<()> {
-        if let Some(l) = self.w.row_label(root, name)? {
-            self.w.text(l, bytes.as_ref())?
-        }
-        Ok(())
-    }
-    fn child(&self, root: usize, name: &[u8], show: bool) -> Result<usize> {
-        let child = self.w.subwindow(root, name)?;
-        if child != 0 {
-            self.w.window(child, show)?
-        }
-        Ok(child)
-    }
-}
+
 pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
     p.extend([
@@ -877,109 +537,10 @@ pub(super) fn reset() {
     }
     DEMANDS.reset()
 }
-pub struct MapRows<'a> {
-    pub root: HostWindowId,
-    pub actor: Tag,
-    pub query: Query,
-    pub tab: Tab,
-    pub groups: u16,
-    pub rows: &'a [Row],
-}
-impl MapRows<'_> {
-    pub fn includes(&self, row: &Row) -> bool {
-        match self.tab {
-            Tab::Autonomy => row.autonomy > 0 || row.unrest > 0,
-            Tab::Development | Tab::Exploit => true,
-            _ => !row.territory || construction::territories(self.tab, self.groups),
-        }
-    }
-}
 
-pub fn temporary_map_mode(m: &Memory, idler: usize, base: u32) -> Result<Option<Option<u32>>> {
-    let owner = m.ptr(idler + MACRO)?;
-    if owner == 0 {
-        return Ok(None);
-    }
-    let root = m.ptr(owner + Kind::Builder.root())?;
-    if !WidgetPass::new(m, &|| true).is_sliding_open(root)? {
-        return Ok(None);
-    }
-    let hosted = panels::uses_ordered_inputs()
-        .then(|| {
-            HOSTS.with_borrow(|hosts| {
-                let host = hosts.get(&Kind::Builder)?;
-                (host.owner == owner && host.root.addr() == root).then_some(host.query?)
-            })
-        })
-        .flatten();
-    if let Some(current) = hosted {
-        let active = construction::query(m.u32(owner + TAB)?, Some(current)).unwrap_or(current);
-        let mode = match active {
-            Query::Tab(Tab::States) | Query::Estates => Some(0x23),
-            Query::Edicts | Query::PickEdict(_) => Some(0x24),
-            Query::Investments | Query::Invest(_) => Some(0x48),
-            Query::Companies | Query::Hire(_) => Some(0x49),
-            Query::Tab(Tab::Diplomacy) => Some(1),
-            Query::Diplomacy(_) => (base != 0x3b).then_some(0x30),
-            _ => (base != 0x3b).then_some(0x30),
-        };
-        return Ok(Some(mode));
-    }
-    let index = m.u32(owner + TAB)? as usize;
-    let Some(&tab) = Tab::ALL.get(index) else { return Ok(Some(None)) };
-    if tab == Tab::States {
-        return Ok(Some(Some(0x23)));
-    }
-    let tools = m.ptr(owner + 8)?;
-    if tools == 0 {
-        return Ok(Some(None));
-    }
-    let tool = m.ptr(tools + index * 8)?;
-    if tool == 0 {
-        return Ok(Some(None));
-    }
-    if tab == Tab::Diplomacy {
-        let dialog = m.ptr(tool + 0x138)?;
-        if dialog == 0 || m.u8(dialog + GuiWindow::OPEN)? == 0 || m.i32(tool + 0x150)? == 0x165 {
-            return Ok(Some(Some(1)));
-        }
-    } else if m.i32(tool + 0xd8)? == 1 {
-        return Ok(Some(Some(0x49)));
-    }
-    Ok(Some((base != 0x3b).then_some(0x30)))
-}
+pub use map::{map_rows, temporary_map_mode, MapBuilder, MapRows};
 
-pub enum MapBuilder<'a> {
-    Closed,
-    Open(Option<MapRows<'a>>),
-}
-pub fn map_rows<'a>(m: &Memory, idler: usize, lease: Option<&'a PublicationLease<'_>>) -> Result<MapBuilder<'a>> {
-    let owner = m.ptr(idler + MACRO)?;
-    if owner == 0 {
-        return Ok(MapBuilder::Closed);
-    }
-    let root = m.ptr(owner + Kind::Builder.root())?;
-    if !WidgetPass::new(m, &|| lease.is_none_or(|l| !l.is_revoked())).is_sliding_open(root)? {
-        return Ok(MapBuilder::Closed);
-    }
-    let page = HOSTS.with_borrow(|hosts| {
-        let lease = lease?;
-        let host = hosts.get(&Kind::Builder)?;
-        if host.owner != owner || host.root.addr() != root || !host.context.same_context(&lease.root()) {
-            return None;
-        }
-        let query = construction::demand(host.query?, host.groups);
-        let tab = construction::tab(query)?;
-        let rows = match DEMANDS.read(&Kind::Builder, lease) {
-            Some(ResolvedDemand::Builders(data)) => data.rows().unwrap_or_default(),
-            _ => &[],
-        };
-        Some(MapRows { root: host.root, actor: lease.root().viewer.seen_as(), query, tab, groups: host.groups, rows })
-    });
-    Ok(MapBuilder::Open(page))
-}
-
-fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Host>) -> Result<()> {
+fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Display>) -> Result<()> {
     bind_hud_buttons(m, idler, lease)?;
     let companies = COMPANIES.take().is_some_and(|root| root.same_context(&lease.root()));
     let mut first_error = flagship::update(m, idler, lease, valid).err();
@@ -989,19 +550,21 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         let owner = m.ptr(idler + kind.owner_offset())?;
         let root = if owner == 0 { 0 } else { m.ptr(owner + kind.root())? };
-        if hosts.get(&kind).is_some_and(|h| h.owner != owner || h.root.addr() != root || !h.context.same_context(&lease.root())) {
-            let mut old = hosts.remove(&kind).unwrap();
-            old.hide(kind);
-            if old.owner == owner && old.root.addr() == root && m.u8(root + GuiWindow::DEAD)? == 0 {
-                let _ = old.land.retire(m);
-                let _ = old.navy.retire(m);
-                let _ = old.buildings.retire(m);
-                for (_, list) in std::mem::take(&mut old.smooth_lists) {
-                    let _ = list.retire(m);
+
+        let live_host = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0;
+        if let Some(d) = hosts.get_mut(&kind) {
+            if !live_host || d.host.owner != owner || d.host.root.addr() != root {
+                d.hide(kind);
+                d.canvas.retire(m, false);
+                hosts.remove(&kind);
+            } else if !d.host.context.same_context(&lease.root()) {
+                d.hide(kind);
+                d.canvas.attach(m, d.host.root, lease.root());
+                let mut host = Host::new(d.host.root, owner, lease.root());
+                if d.host.context.incarnation == host.context.incarnation {
+                    host.highlights = std::mem::take(&mut d.host.highlights);
                 }
-                for list in old.lists.values_mut() {
-                    let _ = list.retire(m);
-                }
+                d.host = host;
             }
         }
         let native_open =
@@ -1014,35 +577,17 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         let live =
             || valid() && m.ptr(idler + kind.owner_offset()) == Ok(owner) && m.ptr(owner + kind.root()) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
-        let host = hosts.entry(kind).or_insert_with(|| Host {
-            root: HostWindowId::from_addr(root),
-            owner,
-            context: lease.root(),
-            query: None,
-            sort: Sort::default(),
-            groups: 0,
-            diplomacy_actions: false,
-            group: b"",
-            culture_title: GameText::empty(),
-            estate: None,
-            plans: [Composition::new(false), Composition::new(true)],
-            chart: chart::Chart::default(),
-            highlights: BTreeMap::new(),
-            shield_lists: BTreeMap::new(),
-            diplomat_lists: BTreeMap::new(),
-            land: land::Picker::default(),
-            navy: flagship::NavyPicker::default(),
-            buildings: buildings::Picker::default(),
-            smooth_lists: BTreeMap::new(),
-            bindings: BindingSet::default(),
-            lists: BTreeMap::new(),
-            targets: BTreeMap::new(),
-            province_rows: BTreeMap::new(),
-        });
+
+        let id = HostWindowId::from_addr(root);
+        let display = hosts.entry(kind).or_insert_with(|| Display { canvas: Default::default(), host: Host::new(id, owner, lease.root()) });
+        let Display { canvas, host } = display;
+        canvas.attach(m, id, lease.root());
         let step = (|| -> Result<()> {
             let w = WidgetPass::new(m, &live);
             w.check()?;
-            let mut pass = Pass { w: &w, actor: lease.root().viewer.seen_as(), wanted: BTreeMap::new(), tips: BTreeMap::new() };
+
+            let actor = lease.root().viewer.seen_as();
+            let mut pass = canvas.begin_pass(&w, IdlerId::from_addr(idler))?;
             let q = match kind {
                 Kind::Builder => construction::query(m.u32(owner + TAB)?, if companies { Some(Query::Companies) } else { host.query }),
                 Kind::Ledger => ledger::query(&mut pass, host)?,
@@ -1062,22 +607,28 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                 None
             };
             match kind {
-                Kind::Builder => construction::project(&mut pass, idler, host, snapshot)?,
-                Kind::Ledger => ledger::project(&mut pass, idler, host, snapshot)?,
+                Kind::Builder => construction::project(&mut pass, host, snapshot)?,
+                Kind::Ledger => ledger::project(&mut pass, host, snapshot)?,
             }
-            w.refresh_scripted_host(root, pass.actor, pass.actor)?;
-            w.check()?;
-            host.bind(kind, pass.wanted)?;
-            if !tooltips::publish_host(host.root, lease.sequence(), pass.tips) {
-                return Err("builder tooltip capacity".into());
-            }
-            Ok(())
+
+            let root = host.root;
+            let context = host.context;
+            canvas.commit_pass(&w, actor, Some(lease.sequence()), |button, intent| match intent {
+                Intent::Batch(actor, orders) | Intent::Diplomat(actor, orders) => {
+                    let id = button.id;
+                    button.local(move |_, _| submit_orders(id, actor, &orders))
+                }
+                Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Builders(cmd)),
+                Intent::Prompt(actor, cmd, prompt) => button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, None),
+                Intent::Local(action) => button.local(move |m, idler| apply(m, idler.addr(), kind, root, action)),
+            })
         })();
         if let Err(error) = step {
-            host.hide(kind);
             if !valid() || lease.is_revoked() {
+                display.discard();
                 return Err(error);
             }
+            display.hide(kind);
             first_error.get_or_insert(error);
         }
     }
@@ -1096,10 +647,13 @@ pub fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: 
     }
     let mut hosts = HOSTS.take();
     let result = update(m, idler, lease, valid, &mut hosts);
-    if !valid() {
-        for (kind, host) in &mut hosts {
-            host.hide(*kind)
+    if !valid() || lease.is_revoked() {
+        for display in hosts.values_mut() {
+            display.discard();
         }
+        flagship::discard();
+        clear_hud_buttons();
+        HOSTS.set(hosts);
         return false;
     }
     HOSTS.set(hosts);

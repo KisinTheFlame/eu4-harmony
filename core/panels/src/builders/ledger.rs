@@ -1,7 +1,7 @@
 use super::*;
-use crate::tooltips::TipSet;
+
 use eu4_harmony_core_native::{game_heap, objects::GuiTextBox};
-use panels::widgets::{FrameTarget, Icon};
+use panels::widgets::Icon;
 const PROJECT_SPRITE: usize = 0x2b0;
 const LEDGER_IMAGE: usize = 0x2a8;
 const REFIT: usize = 0x300;
@@ -139,33 +139,32 @@ pub(super) fn toggle_bookmark(m: &Memory, h: &Host, idx: usize) -> Result<()> {
     Ok(())
 }
 pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
-    let m = p.w.m;
+    let m = p.memory();
     let root = h.root.addr();
     let page = current(m, h)?;
     let index = m.u32(h.owner + INDEX)? as usize;
     let count = containers::span(m.ptr(h.owner + PAGES)?, m.ptr(h.owner + PAGES + 8)?, STRIDE, 128)?;
-    p.local(root, c"close", Local::Close)?;
+
+    p.local(c"close", Local::Close, TipSpec::Empty)?;
     for (button, to) in [(c"prev", adjacent(index, count, false)), (c"next", adjacent(index, count, true)), (c"index", 0)] {
-        p.local(root, button, Local::Page(index, to))?;
+        p.local(button, Local::Page(index, to), TipSpec::Empty)?;
     }
     let bookmarks = m.ptr(h.owner + BOOKMARKS)?;
     let length = containers::span(bookmarks, m.ptr(h.owner + BOOKMARKS + 8)?, BOOKMARK_STRIDE, 128)?;
     for (idx, name) in [c"bookmark_0", c"bookmark_1", c"bookmark_2", c"bookmark_3", c"bookmark_4"].into_iter().enumerate() {
-        if let Some(b) = p.w.button(root, name)? {
-            if idx < length {
-                let main = title(m, bookmarks + idx * BOOKMARK_STRIDE + 8)?;
-                p.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(ledger_text(main)?, GameText::empty()));
-            }
+        if let Some(b) = p.widgets().button(root, name)? {
+            let tip = if idx < length { Some(ledger_text(title(m, bookmarks + idx * BOOKMARK_STRIDE + 8)?)?) } else { None };
             let to = m.u32(b.0 + 0x10)? as usize;
-            if to < count {
-                p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Page(index, to)));
-            }
+            let click = if to < count { Click::Bound(Local::Page(index, to).into()) } else { Click::Inactive };
+            p.button_at(b, ButtonNode::new(name, click, tip.as_ref()), |_, _| Ok(()))?;
         }
     }
     let layout = m.u32(page + 0xa8)?;
-    let index_win = p.child(root, b"ledger_index", layout == 0)?;
-    if layout == 0 && index_win != 0 {
-        let list = p.w.listbox(index_win, b"list")?;
+
+    // The game owns these index entries and stores the navigation target on each sender.
+    if let Some(index_win) = p.panel(b"ledger_index", layout == 0)?.filter(|_| layout == 0) {
+        let index_win = index_win.addr();
+        let list = p.widgets().listbox(index_win, b"list")?;
         if list != 0 && m.ptr(list)? == m.at(eu4_harmony_core_native::objects::gui::classes::LIST_BOX) {
             for node in containers::chain(m, m.ptr(list + GuiListBox::ROWS)?, eu4_harmony_core_native::objects::list::NEXT, 512)? {
                 let interface = m.ptr(node)?;
@@ -176,21 +175,23 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
                 if row_win == 0 {
                     continue;
                 }
-                if let Some(b) = p.w.button(row_win, c"button")? {
+                if let Some(b) = p.widgets().button(row_win, c"button")? {
                     let target = m.u32(b.0 + 0x10)? as usize;
-                    if p.w.row_label(row_win, c"index")?.is_some() {
-                        if target < count {
-                            p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Page(index, target)));
-                        }
-                    } else if target < length {
-                        p.wanted.insert(DisplayedObjectId::from_addr(b.0), Intent::Local(Local::Bookmark(target)));
+
+                    let action = if p.widgets().row_label(row_win, c"index")?.is_some() {
+                        (target < count).then_some(Local::Page(index, target))
+                    } else {
+                        (target < length).then_some(Local::Bookmark(target))
+                    };
+                    if let Some(action) = action {
+                        p.button_at(b, ButtonNode::new(c"button", Click::Bound(action.into()), TipSpec::Empty), |_, _| Ok(()))?;
                     }
                 }
             }
         }
     }
-    p.label(root, c"page_number", (index + 1).to_string())?;
-    p.label(root, c"ledger_header", title(m, page + 0x30)?)?;
+    p.text(c"page_number", (index + 1).to_string())?;
+    p.text(c"ledger_header", title(m, page + 0x30)?)?;
     let rows = if layout == 3 { 0 } else { m.ptr(page + 0x18)?.wrapping_sub(m.base) };
     let Some(table) = crate::host().identify_table(rows, m.ptr(page + 8)?.wrapping_sub(m.base)) else { return Ok(None) };
     if table == Table::Pie {
@@ -200,15 +201,15 @@ pub(super) fn query(p: &mut Pass, h: &Host) -> Result<Option<Query>> {
     let columns = if table.graph() { m.u32(page + 0x88)? as usize } else { containers::span(m.ptr(page + COLUMNS)?, m.ptr(page + COLUMNS + 8)?, 0x50, 96)? };
     Ok((1..=512).contains(&columns).then_some(Query::Ledger { table, columns: columns as u16 }))
 }
-fn search(w: &WidgetPass, root: usize, show: bool) -> Result<Option<LedgerSearch>> {
+
+fn search(p: &mut Pass, root: usize, show: bool) -> Result<Option<LedgerSearch>> {
+    let w = p.widgets();
     let mut edit = w.call(root, GuiWindow::FIND_EDIT_BOX, &[root, c"ledger_text_filter".as_ptr() as usize])?;
     if edit == 0 {
         edit = w.call(root, GuiWindow::FIND_EDIT_BOX, &[root, c"search_editbox".as_ptr() as usize])?;
     }
     for name in [c"filter_edit_box_bg", c"filter_edit_box_icon"] {
-        if let Some(icon) = w.icon(root, name)? {
-            w.visible(icon.0, show)?
-        }
+        p.image(IconNode::new(name, TipSpec::Empty).show(Element(show)))?;
     }
     if edit == 0 {
         return Ok(None);
@@ -231,38 +232,21 @@ const FILTER_TIPS: [&CStr; 7] = [
     c"FILTER_PLAYERS_DESC",
 ];
 fn filters(p: &mut Pass, h: &mut Host, show: bool, data: Option<&Snapshot>) -> Result<()> {
-    let list = p.w.listbox(h.root.addr(), b"filter_list")?;
-    if list == 0 {
-        return Ok(());
-    }
-    p.w.visible(list + GuiListBox::ELEMENT, show)?;
+    p.list_visible(ListSpec::auto(b"filter_list"), show)?;
     if !show {
         return Ok(());
     }
     let Some(Snapshot::Ledger(page)) = data else { return Ok(()) };
     let labels = &page.filters;
-    let live = h.rows(p.w, list, b"filter_list_item", 0..labels.len())?;
-    let can_localize = p.w.m.base != 0 && p.w.m.u8(p.w.m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0;
-    for (i, root) in live.into_iter().enumerate() {
+    p.page_rows(b"filter_list", h.query, b"filter_list_item", 0..labels.len(), |p, i| {
         let mask = 1 << i;
-        let tip = if can_localize {
-            FILTER_TIPS.get(i).map(|key| game_string::localized(p.w.m, key.as_ptr() as usize)).transpose()?.and_then(|bytes| GameText::from_vec(bytes).ok())
-        } else {
-            None
-        };
-        if let Some(field) = p.w.row_label(root, c"label")? {
-            p.w.text(field, labels[i].as_bytes())?;
-            if let Some(main) = &tip {
-                p.tips.tip(field.0, main);
-            }
-        }
-        if let Some(box_btn) = p.checkbox(root, h.groups & mask != 0, b"checkbox", Local::Filter(mask))? {
-            if let Some(main) = &tip {
-                p.tips.tip(box_btn.0, main);
-            }
-        }
-    }
-    Ok(())
+        let tip = construction::localized_tip(p.memory(), FILTER_TIPS.get(i).copied(), true)?;
+        p.field(LabelNode::new(c"label", Some(labels[i].as_bytes()), tip.as_ref()).row())?;
+        let mut node = CheckboxNode::new(c"checkbox", h.groups & mask != 0, Click::Bound(Local::Filter(mask).into()), tip.as_ref());
+        node.0.lookup = Lookup::Checkbox(h.groups & mask != 0);
+        p.checkbox(node)?;
+        Ok(())
+    })
 }
 pub(super) fn initial_sort(query: Option<Query>) -> Sort {
     let column = match query {
@@ -270,11 +254,11 @@ pub(super) fn initial_sort(query: Option<Query>) -> Sort {
         Some(Query::Ledger { table: Table::Scores | Table::AgeScores, .. }) => Some(0),
         _ => None,
     };
-    Sort { column, descending: false }
+    Sort { by: column, descending: false }
 }
 
 pub(super) fn reuse_slots(query: Query, template: &[u8]) -> bool {
-    template == b"default_listbox_entry" && initial_sort(Some(query)).column.is_some()
+    template == b"default_listbox_entry" && initial_sort(Some(query)).by.is_some()
 }
 
 pub(super) fn order(data: &Ledger, groups: u16, mut search: Option<LedgerSearch>, sort: Sort) -> Vec<usize> {
@@ -284,10 +268,11 @@ pub(super) fn order(data: &Ledger, groups: u16, mut search: Option<LedgerSearch>
         .map(|n| n.viewer || ((groups == 0 || groups & n.groups != 0) && search.as_mut().is_none_or(|s| s(n.name.as_bytes().to_vec()))))
         .collect::<Vec<_>>();
     let mut indices = data.lines.iter().enumerate().filter_map(|(i, l)| l.nation.is_none_or(|n| keep.get(n) == Some(&true)).then_some(i)).collect::<Vec<_>>();
-    if let Some(column) = sort.column {
+    if let Some(column) = sort.by {
         indices.sort_by(|&a, &b| {
             let value = |i: usize| data.lines[i].cells.get(column).map(|c| (c.key(), c.text.as_bytes()));
-            sort.compare(value(a).cmp(&value(b)))
+
+            sort.compare(&a, &b, |_, &a, &b| value(a).cmp(&value(b)))
         })
     }
     indices
@@ -333,7 +318,9 @@ impl Column {
     }
 }
 
-fn label(w: &WidgetPass, root: usize, i: usize, col: Column, kind: u32, header: bool, text: &[u8]) -> Result<usize> {
+fn label(p: &mut Pass, i: usize, col: Column, kind: u32, header: bool, text: &[u8]) -> Result<usize> {
+    let root = p.window().addr();
+    let w = p.widgets();
     let at = LABEL.call(w.m, [i, root, if header { c"ledger_default_button_text".as_ptr() as usize } else { 0 }])?;
     w.check()?;
     if at != 0 {
@@ -347,7 +334,8 @@ fn label(w: &WidgetPass, root: usize, i: usize, col: Column, kind: u32, header: 
         let renderer = w.m.ptr(at + GuiTextBox::RENDERER)?;
         w.m.write(at + TEXT_ALIGN, &align.to_ne_bytes())?;
         w.m.write(renderer + RENDER_ALIGN, &align.to_ne_bytes())?;
-        w.text(Label(at), text)?;
+
+        p.field_at(Label(at), LabelNode::new(c"ledger_default_textbox", Some(text), TipSpec::Empty))?;
         w.visible(at, true)?;
         let y = if header { 10 } else { col.center(w, at, chart::LABEL_SIZE)? };
         let pos = eu4_harmony_core_domain::input::GuiPos::new(col.label_x(kind) + i32::from(header), y);
@@ -374,18 +362,16 @@ fn header_tip(m: &Memory, col: usize, main: Vec<u8>) -> Result<HoverContent> {
     Ok(HoverContent::new(ledger_text(main)?, ledger_text(delayed)?))
 }
 
-fn headers(p: &mut Pass, header: usize, list: usize, page: usize, n: usize, last: &[Cell], height: i32) -> Result<Vec<Column>> {
-    let w = p.w;
+fn headers(p: &mut Pass, header: usize, width: i32, page: usize, n: usize, last: &[Cell], height: i32) -> Result<Vec<Column>> {
+    let w = p.widgets();
     let m = w.m;
     if header != 0 {
         reset_window(w, header)?;
     }
     let start = m.ptr(page + COLUMNS)?;
-    let mut size = [0i32; 2];
-    WIDTH.target().call(m, [list, size.as_mut_ptr() as usize])?;
-    w.check()?;
+
     let columns = (0..n).map(|i| start + i * 0x50).collect::<Vec<_>>();
-    let mut remaining = size[0];
+    let mut remaining = width;
     let mut weight = 0;
     for &col in &columns {
         remaining -= m.i32(col + 0x44)?.max(0);
@@ -409,18 +395,18 @@ fn headers(p: &mut Pass, header: usize, list: usize, page: usize, n: usize, last
                 let mut size = [0i32; 2];
                 w.call(at, panels::widgets::ICON_SIZE, &[at, size.as_mut_ptr() as usize])?;
                 w.set(at, HEADER_POS, &[at, geometry.button_x(kind, size[0]) as u32 as usize])?;
-                w.visible(at, true)?;
-                w.enabled(Button(at), true)?;
-                p.wanted.insert(DisplayedObjectId::from_addr(at), Intent::Local(Local::Sort(i)));
+
+                p.button_at(Button(at), ButtonNode::local(c"ledger_default_button", Local::Sort(i), TipSpec::Empty).show(Element(true)), |_, _| Ok(()))?;
             }
             let main = title(m, col)?;
-            let field = label(w, header, i, geometry, kind, true, &main)?;
+
+            let field = label(&mut p.at_window(GuiWindow::from_addr(header).unwrap()), i, geometry, kind, true, &main)?;
             let tip = header_tip(m, col, main)?;
             if at != 0 && game_string::read(m, col + 0x20)? == b"ledger_default_button" {
-                p.tips.insert(DisplayedObjectId::from_addr(at), tip.clone());
+                p.element_tip(DisplayedObjectId::from_addr(at), tip.clone());
             }
             if field != 0 {
-                p.tips.insert(DisplayedObjectId::from_addr(field), tip);
+                p.element_tip(DisplayedObjectId::from_addr(field), tip);
             }
         }
         x += width;
@@ -455,9 +441,12 @@ fn place(w: &WidgetPass, at: usize, col: Column) -> Result<()> {
     w.set(at, HEADER_POS, &[at, pos])?;
     w.visible(at, true)
 }
-fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col: Column, c: &Cell) -> Result<()> {
+
+fn render(p: &mut Pass, j: usize, col: Column, c: &Cell) -> Result<()> {
+    let row = p.window().addr();
+    let idler = p.idler().addr();
     let x = col.x;
-    let w = p.w;
+    let w = p.widgets();
     let at = match c.kind {
         23 => {
             let at = chart::ICON.target().call(w.m, [j, row, c"ledger_shield".as_ptr() as usize, b'i' as usize])?;
@@ -484,25 +473,23 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
                 return Ok(());
             }
             let template: &[u8] = if c.kind == 3 { b"ledger_title_entry" } else { b"ledger_war_entry" };
-            let group = host.shield_lists.entry((row, j)).or_default();
-            let items = group.update(w, at, template, c.flags.iter().map(|t| t.0).collect())?;
-            if let Some(&first) = items.first() {
-                let mut size = [0i32; 2];
-                w.call(first, GuiWindow::GET_SIZE, &[first, size.as_mut_ptr() as usize])?;
-                let dimensions = col.width as u32 as u64 | ((size[1] as u32 as u64) << 32);
-                w.m.write(at + SHIELDS_SIZE, &dimensions.to_ne_bytes())?;
-                let y = (col.height - size[1]) / 2 + col.baseline;
-                w.set(at, SHIELDS_POS, &[at, x as u32 as usize | ((y as u32 as usize) << 32)])?;
-            }
-            for (item, &tag) in items.into_iter().zip(&c.flags) {
-                if let Some(button) = w.button(item, c"shield")? {
-                    w.country_shield(idler, button, tag, true)?;
-                    w.set(button.0, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[button.0, 0])?;
-                    p.tips.pair(button.0, &c.help, &c.delayed);
+
+            return p.group_at(at, c.flags.iter().enumerate().map(|(i, t)| RowSpec::new(i, template).slot(t.0)), |p, i| {
+                if i == 0 {
+                    let first = p.window().addr();
+                    let mut size = [0i32; 2];
+                    w.call(first, GuiWindow::GET_SIZE, &[first, size.as_mut_ptr() as usize])?;
+                    let dimensions = col.width as u32 as u64 | ((size[1] as u32 as u64) << 32);
+                    w.m.write(at + SHIELDS_SIZE, &dimensions.to_ne_bytes())?;
+                    let y = (col.height - size[1]) / 2 + col.baseline;
+                    w.set(at, SHIELDS_POS, &[at, x as u32 as usize | ((y as u32 as usize) << 32)])?;
                 }
-            }
-            w.set(at, eu4_harmony_core_native::objects::gui::overlapping::FORMAT, &[at])?;
-            return Ok(());
+
+                let mut node = ButtonNode::new(c"shield", Click::Inactive, (&c.help, &c.delayed));
+                node.keep_receiver = true;
+                node.shield = Some((c.flags[i], true));
+                p.paint_button(node, |w, b| w.set(b.0, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[b.0, 0])).map(drop)
+            });
         }
         21 | 22 | 25 => {
             let (template, key) = match c.kind {
@@ -513,11 +500,13 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             let at = chart::ICON.target().call(w.m, [j, row, template.as_ptr() as usize, key as usize])?;
             w.check()?;
             if at != 0 {
-                if c.kind == 25 {
-                    texture(w, at, c.image.as_bytes())?;
-                } else {
-                    w.frame(FrameTarget::Icon(Icon(at)), c.number)?;
-                }
+                let node = IconNode::new(template, TipSpec::Empty).frame((c.kind != 25).then_some(c.number));
+                p.image_at(Icon(at), node, |w, icon| {
+                    if c.kind == 25 {
+                        texture(w, icon.0, c.image.as_bytes())?;
+                    }
+                    Ok(())
+                })?;
                 place(w, at, col)?;
             }
             at
@@ -528,7 +517,8 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             if at != 0 {
                 w.set(at, LEDGER_STATE, &[at, c.state as usize])?;
                 w.set(at, eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK, &[at, 0])?;
-                w.enabled(Button(at), c.enabled)?;
+
+                p.button_at(Button(at), ButtonNode::new(c"ledger_default_button", Click::Decorative { enabled: c.enabled }, TipSpec::Empty), |_, _| Ok(()))?;
                 place(w, at, col)?;
             }
             at
@@ -539,17 +529,19 @@ fn render(p: &mut Pass, host: &mut Host, idler: usize, row: usize, j: usize, col
             if at != 0 {
                 w.set(at, 0x38, &[at, x as u32 as usize])?;
                 w.window(at, true)?;
-                p.label(at, c"ledger_great_project_name_label", c.text.as_bytes())?;
-                if let Some(icon) = w.icon(at, c"ledger_great_project_icon")? {
-                    game_string::with_string(w.m, c.image.as_bytes(), |s| w.set(icon.0, PROJECT_SPRITE, &[icon.0, s]))?;
-                    p.tips.pair(icon.0, &c.help, &c.delayed);
-                }
+
+                let mut project = p.at_window(GuiWindow::from_addr(at).unwrap());
+                project.text(c"ledger_great_project_name_label", c.text.as_bytes())?;
+                project.paint(IconNode::new(c"ledger_great_project_icon", (&c.help, &c.delayed)), |w, icon| {
+                    game_string::with_string(w.m, c.image.as_bytes(), |s| w.set(icon.0, PROJECT_SPRITE, &[icon.0, s]))
+                })?;
             }
             at
         }
-        _ => label(w, row, j, col, c.kind, false, c.text.as_bytes())?,
+
+        _ => label(p, j, col, c.kind, false, c.text.as_bytes())?,
     };
-    p.tips.pair(at, &c.help, &c.delayed);
+    p.element_tip(DisplayedObjectId::from_addr(at), (&c.help, &c.delayed));
     Ok(())
 }
 // Recreate a row when its widget types or the number of shields change.
@@ -565,35 +557,33 @@ pub(super) fn row_key(index: usize, cells: &[Cell]) -> usize {
     }
     (shape.finish() as usize) << 32 | index
 }
-pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Snapshot>) -> Result<()> {
-    let w = p.w;
+pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Result<()> {
+    let w = p.widgets();
     let root = h.root.addr();
     let page = current(w.m, h)?;
     let index_page = w.m.u32(page + 0xa8)? == 0;
     let filtered = h.query.is_some() && w.m.u8(page + 0xac)? != 0;
     filters(p, h, filtered, data)?;
-    let text = search(w, root, filtered)?;
-    let list = w.listbox(root, b"default_listbox")?;
+    let text = search(p, root, filtered)?;
+
+    let list = b"default_listbox";
     let graph = matches!(h.query,Some(Query::Ledger{table,..}) if table.graph());
     let pie = matches!(h.query, Some(Query::Ledger { table: Table::Pie, .. }));
     let ready = matches!(data, Some(Snapshot::Ledger(_)));
     let graph = graph && ready;
     let pie = pie && ready;
     let shown = h.query.is_some() && ready && !graph && !pie;
-    if let Some(bg) = w.icon(root, c"ledger_great_projects_bg")? {
-        w.visible(bg.0, index_page || shown && matches!(h.query, Some(Query::Ledger { table: Table::Projects, .. })))?;
-    }
-    let lines = p.child(root, b"ledger_linegraphs", graph)?;
-    let legend = p.child(root, b"ledger_linegraph_legend", graph)?;
-    let pies = p.child(root, b"ledger_piecharts", pie)?;
-    if let Some(bg) = w.icon(root, c"ledger_linegraph_bg")? {
-        w.visible(bg.0, index_page || graph)?
-    }
-    let header = p.child(root, b"ledger_sort_buttons", shown)?;
-    if list == 0 {
-        return Ok(());
-    }
-    w.visible(list + GuiListBox::ELEMENT, shown)?;
+
+    p.image(
+        IconNode::new(c"ledger_great_projects_bg", TipSpec::Empty)
+            .show(Element(index_page || shown && matches!(h.query, Some(Query::Ledger { table: Table::Projects, .. })))),
+    )?;
+    let lines = p.panel(b"ledger_linegraphs", graph)?;
+    let legend = p.panel(b"ledger_linegraph_legend", graph)?;
+    let pies = p.panel(b"ledger_piecharts", pie)?;
+    p.image(IconNode::new(c"ledger_linegraph_bg", TipSpec::Empty).show(Element(index_page || graph)))?;
+    let header = p.panel(b"ledger_sort_buttons", shown)?.map_or(0, |v| v.addr());
+    p.list_visible(ListSpec::auto(list), shown)?;
     let (Some(Query::Ledger { table, columns }), Some(Snapshot::Ledger(data))) = (h.query, data) else {
         // A pending demand must not destroy the preceding page's row slots.
         return Ok(());
@@ -610,20 +600,37 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
     }
     let template = b"default_listbox_entry";
     let reuse = h.query.is_some_and(|q| reuse_slots(q, template));
-    let live = h.rows(w, list, template, indices.iter().enumerate().map(|(slot, &i)| if reuse { slot } else { row_key(i, &data.lines[i].cells) }))?;
+
+    let Some(width) = p.list_width(ListSpec::auto(list), |list| {
+        let mut size = [0i32; 2];
+        WIDTH.target().call(w.m, [list.addr(), size.as_mut_ptr() as usize])?;
+        w.check()?;
+        Ok(size[0])
+    })?
+    else {
+        return Ok(());
+    };
+    let keys = indices.iter().enumerate().map(|(slot, &i)| if reuse { slot } else { row_key(i, &data.lines[i].cells) });
     // Native measurement uses the first row, including on the first page.
     let last = indices.last().map_or(&[][..], |&i| data.lines[i].cells.as_ref());
-    let mut size = [0i32; 2];
-    if let Some(&row) = live.first() {
-        w.call(row, GuiWindow::GET_SIZE, &[row, size.as_mut_ptr() as usize])?;
-    }
-    let positions = headers(p, header, list, page, columns as usize, last, size[1])?;
-    for (row, i) in live.into_iter().zip(indices) {
+
+    let mut positions = Vec::new();
+    let mut roots = std::collections::BTreeSet::new();
+    p.page_rows(list, h.query, template, keys, |p, slot| {
+        let row = p.window().addr();
+        roots.insert(row);
+        if slot == 0 {
+            let mut size = [0i32; 2];
+            w.call(row, GuiWindow::GET_SIZE, &[row, size.as_mut_ptr() as usize])?;
+
+            positions = headers(p, header, width, page, columns as usize, last, size[1])?;
+        }
+        let i = indices[slot];
         reset_window(w, row)?;
         let line = &data.lines[i];
         for (j, (c, &col)) in line.cells.iter().zip(&positions).enumerate() {
-            render(p, h, idler, row, j, col, c)?;
-            if c.kind == 23 && c.flags.first() == Some(&p.actor) {
+            render(p, j, col, c)?;
+            if c.kind == 23 && c.flags.first() == Some(&p.actor()) {
                 let at = if let Some(&old) = h.highlights.get(&(table, row)) {
                     old
                 } else {
@@ -637,7 +644,13 @@ pub(super) fn project(p: &mut Pass, idler: usize, h: &mut Host, data: Option<&Sn
                 h.highlights.insert((table, row), at);
             }
         }
+
+        Ok(())
+    })?;
+    if indices.is_empty() {
+        headers(p, header, width, page, columns as usize, last, 0)?;
     }
+    h.highlights.retain(|&(_, root), _| roots.contains(&root));
     Ok(())
 }
 

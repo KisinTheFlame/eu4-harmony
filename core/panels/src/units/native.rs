@@ -311,7 +311,7 @@ pub(super) fn teardown(m: &Memory, known_idler: usize, state: &mut super::State)
         if let Ok(existing) = Windows::with_picker(m, idler, state.leaders_window, false) {
             for (&root, host) in &mut state.hosts {
                 if existing.roots().any(|w| w == root) {
-                    let _ = host.retire_lists(m);
+                    host.canvas.retire(m, true);
                 }
             }
         }

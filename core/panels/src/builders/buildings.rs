@@ -11,7 +11,6 @@ use eu4_harmony_core_native::{
         GuiButton, GuiElement,
     },
 };
-use panels::{lists, tooltips::TipSet};
 
 static ART: CheckedCall<2> = CheckedCall::direct(0x124e68c, "e8 3f f0 2d 00", "Set a building grid toggle sprite");
 pub(super) fn points() -> Vec<Point> {
@@ -27,60 +26,19 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Default)]
 pub(super) struct Picker {
-    list: Option<lists::ManagedSmoothList<(Query, usize)>>,
     grid: Option<usize>,
     art: BTreeMap<usize, GameText>,
 }
-impl Picker {
-    pub(super) fn retire(&mut self, m: &Memory) -> Result<()> {
-        self.grid = None;
-        self.art.clear();
-        if let Some(list) = self.list.take() {
-            list.retire(m)?;
-        }
-        Ok(())
-    }
 
-    pub(super) fn rows(&mut self, w: &WidgetPass, list: usize, template: &[u8], query: Query, keys: impl Iterator<Item = usize>) -> Result<Vec<usize>> {
-        let keys = keys.map(|key| (query, key)).collect::<Vec<_>>();
-        let rows = self.list.get_or_insert_with(|| lists::ManagedSmoothList::new(list)).update(w, template, &keys)?;
-        if query != Query::Tab(Tab::Buildings) || self.grid != rows.first().copied() {
-            self.grid = None;
-            self.art.clear();
-        }
-        Ok(rows.to_vec())
+pub(super) fn header(p: &mut Pass, menu: &BuildingMenu) -> Result<()> {
+    for name in [c"macro_title", c"selected_building_title"] {
+        p.field(LabelNode::new(name, Some(menu.title.as_bytes()), &menu.tooltip).row())?;
     }
-}
-
-pub(super) fn list(w: &WidgetPass, root: usize) -> Result<usize> {
-    let at = lists::smooth(w, root, b"content_list")?;
-    if at != 0 {
-        lists::smooth_visible(w, at, true)?;
-        return Ok(at);
-    }
-    let at = w.listbox(root, b"content_list")?;
-    if at != 0 {
-        w.visible(at + GuiListBox::ELEMENT, true)?;
-    }
-    Ok(at)
-}
-
-pub(super) fn header(p: &mut Pass, root: usize, menu: &BuildingMenu) -> Result<()> {
-    let header = p.w.subwindow(root, b"building_province_list_header")?;
-    for (window, name) in [(root, c"macro_title"), (root, c"selected_building_title"), (header, c"selected_building_title")] {
-        if let Some(field) = p.w.row_label(window, name)? {
-            p.w.text(field, menu.title.as_bytes())?;
-            p.tips.tip(field.0, &menu.tooltip);
-        }
+    if let Some(mut header) = p.subwindow(b"building_province_list_header", None)? {
+        header.field(LabelNode::new(c"selected_building_title", Some(menu.title.as_bytes()), &menu.tooltip).row())?;
     }
     Ok(())
 }
-
-fn packed(pos: GuiPos) -> usize {
-    let [x, y] = pos.xy();
-    x as u32 as usize | ((y as u32 as usize) << 32)
-}
-
 fn position(w: &WidgetPass, toggle: usize) -> Result<GuiPos> {
     let mut xy = [0i32; 2];
     w.call(toggle, GuiElement::PLACED, &[toggle, xy.as_mut_ptr() as usize])?;
@@ -106,7 +64,7 @@ fn attachment(w: &WidgetPass, root: usize, manager: usize, name: &[u8]) -> Resul
     })
 }
 
-fn marks(w: &WidgetPass, overlay: usize, slot: &BuildingSlot) -> Result<()> {
+fn marks(p: &mut Pass, slot: &BuildingSlot) -> Result<()> {
     for (name, show) in [
         (c"cannot_select", slot.cannot_select),
         (c"already_built", slot.all_built),
@@ -114,34 +72,31 @@ fn marks(w: &WidgetPass, overlay: usize, slot: &BuildingSlot) -> Result<()> {
         (c"obsolete", slot.obsolete),
         (c"built_building", slot.built),
     ] {
-        if let Some(icon) = w.icon(overlay, name)? {
-            w.scripted(icon.0, show)?;
-        }
+        p.image(IconNode::new(name, TipSpec::Empty).show(Scripted(show)))?;
     }
     Ok(())
 }
 
 fn bind(p: &mut Pass, picker: &mut Picker, scene: usize, at: usize, slot: &BuildingSlot) -> Result<()> {
-    let w = p.w;
-    for sprite in &slot.sprites {
-        if game_string::with_string(w.m, sprite.as_bytes(), |s| functions::FIND_SPRITE.call(w.m, [scene, s]))? == 0 {
-            continue;
+    let action = if slot.enabled { Click::Bound(Intent::Local(Local::Building(slot.query, at))) } else { Click::Inactive };
+    let node = CheckboxNode::new(c"build_button", false, action, (&slot.tooltip, &slot.delayed));
+    p.button_at(Button(at), node.0, |w, _| {
+        for sprite in &slot.sprites {
+            if game_string::with_string(w.m, sprite.as_bytes(), |s| functions::FIND_SPRITE.call(w.m, [scene, s]))? == 0 {
+                continue;
+            }
+            if picker.art.get(&at) != Some(sprite) {
+                game_string::with_string(w.m, sprite.as_bytes(), |s| ART.target().call(w.m, [at, s]))?;
+                picker.art.insert(at, sprite.clone());
+            }
+            break;
         }
-        if picker.art.get(&at) != Some(sprite) {
-            game_string::with_string(w.m, sprite.as_bytes(), |s| ART.target().call(w.m, [at, s]))?;
-            picker.art.insert(at, sprite.clone());
-        }
-        break;
-    }
-    w.set(at, GuiElement::ENABLE, &[at, usize::from(slot.enabled)])?;
-    w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(slot.enabled)])?;
-    p.tips.pair(at, &slot.tooltip, &slot.delayed);
-    if slot.enabled {
-        p.wanted.insert(DisplayedObjectId::from_addr(at), Intent::Local(Local::Building(slot.query, at)));
-    }
-    Ok(())
-}
+        w.set(at, GuiElement::ENABLE, &[at, usize::from(slot.enabled)])?;
+        w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(slot.enabled)])?;
 
+        Ok(())
+    })
+}
 pub(super) fn select(w: &WidgetPass, host: &Host, at: usize) -> Result<()> {
     if let Some(grid) = host.buildings.grid {
         if let Some(glow) = w.icon(grid, c"current_building")? {
@@ -153,76 +108,75 @@ pub(super) fn select(w: &WidgetPass, host: &Host, at: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn grid(p: &mut Pass, host: &mut Host, list: usize, menu: &BuildingMenu) -> Result<()> {
-    let w = p.w;
+pub(super) fn grid(p: &mut Pass, host: &mut Host, menu: &BuildingMenu) -> Result<()> {
+    let w = p.widgets();
     let m = w.m;
     let Some(manager) = GuiManager::current(m)? else { return Ok(()) };
     let Some(scene) = manager.scene(m)? else { return Ok(()) };
     if menu.native {
         // Reserve key zero for the grid template even when the government
         // changes without a change to the active tab.
-        let rows = host.rows(w, list, b"window_for_building_icon", 1..=menu.slots.len())?;
-        for (root, slot) in rows.into_iter().zip(&menu.slots) {
-            if let Some(button) = w.checkbox(root, b"build_button", false)? {
+
+        host.buildings = Default::default();
+        return p.page_rows(construction::CONTENT, host.query, b"window_for_building_icon", 1..=menu.slots.len(), |p, i| {
+            let slot = &menu.slots[i];
+            if let Some(button) = w.checkbox(p.window().addr(), b"build_button", false)? {
                 bind(p, &mut host.buildings, scene.addr(), button.0, slot)?;
             }
-            marks(w, root, slot)?;
-            if let Some(icon) = w.icon(root, c"selected")? {
-                w.scripted(icon.0, false)?;
-            }
-        }
-        return Ok(());
+            marks(p, slot)?;
+            p.image(IconNode::new(c"selected", TipSpec::Empty).show(Scripted(false)))?;
+            Ok(())
+        });
     }
-    let live = host.rows(w, list, b"new_buildings_entry", std::iter::once(0))?;
-    let Some(root) = live.first().copied().and_then(GuiWindow::from_addr) else { return Ok(()) };
-    let index = root.toggle_index_addr();
-    if m.ptr(index)? != m.at(classes::WINDOW_TRIE) {
-        return Ok(());
-    }
-    host.buildings.grid = Some(root.addr());
-    if let Some(glow) = w.icon(root.addr(), c"current_building")? {
-        w.scripted(glow.0, false)?;
-    }
-    for node in containers::chain(m, root.toggle_names(m)?, checkbox::NAME_NEXT, 4096)? {
-        let name = game_string::read(m, node)?;
-        let Some(key) = name.strip_prefix(b"build_") else { continue };
-        let at = functions::TRIE_FIND.call(m, [index, node])?;
-        if at == 0 || m.ptr(at)? != m.at(classes::TOGGLE) {
-            continue;
+    p.page_rows(construction::CONTENT, host.query, b"new_buildings_entry", [0], |p, _| {
+        let root = p.window();
+        if host.buildings.grid != Some(root.addr()) {
+            host.buildings.art.clear();
         }
-        let slot = menu.slots.iter().find(|s| s.key.as_bytes() == key);
-        let cost = CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
-        if let Some(label) = w.row_label(root.addr(), &cost)? {
-            w.scripted(label.0, slot.is_some())?;
-            if let Some(slot) = slot {
-                w.text(label, slot.price.as_bytes())?;
-            }
+        let index = root.toggle_index_addr();
+        if m.ptr(index)? != m.at(classes::WINDOW_TRIE) {
+            return Ok(());
         }
-        let overlay_name = [b"overlay_".as_slice(), key].concat();
-        let mut overlay = w.subwindow(root.addr(), &overlay_name)?;
-        m.write(at + checkbox::HIDDEN, &[u8::from(slot.is_none())])?;
-        w.visible(at, slot.is_some())?;
-        let Some(slot) = slot else {
-            w.enabled(Button(at), false)?;
-            w.set(at, GuiButton::SET_LEFT_CLICK, &[at, 0])?;
-            if overlay != 0 {
-                w.window(overlay, false)?;
-            }
-            continue;
-        };
-        bind(p, &mut host.buildings, scene.addr(), at, slot)?;
-        if overlay == 0 {
-            overlay = attachment(w, root.addr(), manager.addr(), &overlay_name)?;
-        }
-        if overlay != 0 {
-            w.set(overlay, GuiWindow::SET_POSITION, &[overlay, packed(position(w, at)?)])?;
-            w.window(overlay, true)?;
-            marks(w, overlay, slot)?;
-        }
-    }
-    Ok(())
-}
+        host.buildings.grid = Some(root.addr());
 
+        p.image(IconNode::new(c"current_building", TipSpec::Empty).show(Scripted(false)))?;
+        for node in containers::chain(m, root.toggle_names(m)?, checkbox::NAME_NEXT, 4096)? {
+            let name = game_string::read(m, node)?;
+            let Some(key) = name.strip_prefix(b"build_") else { continue };
+            let at = functions::TRIE_FIND.call(m, [index, node])?;
+            if at == 0 || m.ptr(at)? != m.at(classes::TOGGLE) {
+                continue;
+            }
+            let slot = menu.slots.iter().find(|s| s.key.as_bytes() == key);
+            let cost = CString::new([key, b"_cost"].concat()).map_err(|e| e.to_string())?;
+
+            p.field(LabelNode::new(&cost, slot.map(|s| s.price.as_bytes()), TipSpec::Empty).row().show(Scripted(slot.is_some())))?;
+            let overlay_name = [b"overlay_".as_slice(), key].concat();
+            let mut overlay = w.subwindow(root.addr(), &overlay_name)?;
+            m.write(at + checkbox::HIDDEN, &[u8::from(slot.is_none())])?;
+            w.visible(at, slot.is_some())?;
+            let Some(slot) = slot else {
+                w.enabled(Button(at), false)?;
+                w.set(at, GuiButton::SET_LEFT_CLICK, &[at, 0])?;
+                if overlay != 0 {
+                    w.window(overlay, false)?;
+                }
+                continue;
+            };
+            bind(p, &mut host.buildings, scene.addr(), at, slot)?;
+            if overlay == 0 {
+                overlay = attachment(w, root.addr(), manager.addr(), &overlay_name)?;
+            }
+            if overlay != 0 {
+                w.set(overlay, GuiWindow::SET_POSITION, &[overlay, packed(position(w, at)?)])?;
+                w.window(overlay, true)?;
+
+                marks(&mut p.at_window(GuiWindow::from_addr(overlay).unwrap()), slot)?;
+            }
+        }
+        Ok(())
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +203,12 @@ mod tests {
         let at = toggle.at();
         let w = WidgetPass::new(m, &|| true);
         let mut picker = Picker::default();
+
+        let _guard = panels::test_publication_lock();
+        let context = panels::panel_bus().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
+        let mut canvas = HostReconciler::default();
+        canvas.attach(m, HostWindowId::from_addr(at), context);
         for (query, enabled) in [(Query::Manufactory, true), (Query::Building(4), false), (Query::Building(5), true)] {
             let slot = BuildingSlot {
                 query,
@@ -264,11 +224,13 @@ mod tests {
                 all_built: false,
                 built: !enabled,
             };
-            let mut p = Pass { w: &w, actor: Tag(1), wanted: BTreeMap::new(), tips: BTreeMap::new() };
+
+            let mut p = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
             bind(&mut p, &mut picker, 0, at, &slot).unwrap();
             assert_eq!(m.u8(at + 8), Ok(u8::from(enabled)));
             assert_eq!(m.u8(at + 9), Ok(u8::from(enabled)));
-            assert_eq!(p.wanted.remove(&DisplayedObjectId::from_addr(at)), enabled.then_some(Intent::Local(Local::Building(query, at))));
+
+            assert_eq!(canvas.pending_actions().get(&DisplayedObjectId::from_addr(at)), enabled.then_some(Intent::Local(Local::Building(query, at))).as_ref());
         }
     }
 }

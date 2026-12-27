@@ -302,6 +302,10 @@ impl<'a> LabelNode<'a> {
         self.visibility = v;
         self
     }
+    pub fn row(mut self) -> Self {
+        self.row = true;
+        self
+    }
     pub fn cached(mut self, key: u64) -> Self {
         self.cache = Some(key);
         self
@@ -340,6 +344,12 @@ impl<I> Scope<'_, '_, I> {
             Lookup::Checkbox(checked) => w.checkbox(self.root, node.name.to_bytes(), checked)?,
         };
         let Some(b) = button else { return Ok(false) };
+        self.button_at(b, node, custom)?;
+        Ok(true)
+    }
+    /// Use an already resolved sender, for example a toggle enumerated from the window trie.
+    pub(crate) fn button_at(&mut self, b: widgets::Button, node: ButtonNode<I>, custom: impl FnOnce(&WidgetPass, widgets::Button) -> Result<()>) -> Result<()> {
+        let w = self.w;
         if let Some(key) = node.sprite {
             sprite(w, b.0, key)?;
         }
@@ -353,9 +363,9 @@ impl<I> Scope<'_, '_, I> {
             } else {
                 w.country_shield(self.idler.addr(), b, tag, detach)?
             };
-            if !shown {
+            if !shown && !node.keep_receiver {
                 w.visible(b.0, false)?;
-                return Ok(true);
+                return Ok(());
             }
         } else {
             node.visibility.apply(self, b.0)?;
@@ -395,7 +405,7 @@ impl<I> Scope<'_, '_, I> {
         if node.covered {
             w.visible(b.0, false)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     pub fn label(&mut self, name: &CStr, text: &GameText) -> Result<()> {
@@ -411,6 +421,11 @@ impl<I> Scope<'_, '_, I> {
         let w = self.w;
         let label = if node.row { w.row_label(self.root, node.name)? } else { w.label(self.root, node.name)? };
         let Some(label) = label else { return Ok(false) };
+        self.field_at(label, node)?;
+        Ok(true)
+    }
+    pub(crate) fn field_at(&mut self, label: widgets::Label, node: LabelNode) -> Result<()> {
+        let w = self.w;
         node.visibility.apply(self, label.0)?;
         if let Some(bytes) = node.text {
             let next = node.cache.map(|value| CachedText { incarnation: self.incarnation, source: self.text_source, value });
@@ -427,7 +442,7 @@ impl<I> Scope<'_, '_, I> {
         if let Some(pos) = node.position {
             w.set(label.0, widgets::LABEL_POS, &[label.0, pos.xy().as_ptr() as usize])?;
         }
-        Ok(true)
+        Ok(())
     }
     pub fn icon<'t>(&mut self, name: &CStr, frame: Option<i32>, tip: impl Into<TipSpec<'t>>) -> Result<()> {
         self.image(IconNode::new(name, frame.map(|_| tip.into())).frame(frame).show(Visibility::Element(frame.is_some()))).map(drop)
@@ -438,6 +453,11 @@ impl<I> Scope<'_, '_, I> {
     pub(crate) fn paint(&mut self, node: IconNode, custom: impl FnOnce(&WidgetPass, widgets::Icon) -> Result<()>) -> Result<bool> {
         let w = self.w;
         let Some(icon) = w.icon(self.root, node.name)? else { return Ok(false) };
+        self.image_at(icon, node, custom)?;
+        Ok(true)
+    }
+    pub(crate) fn image_at(&mut self, icon: widgets::Icon, node: IconNode, custom: impl FnOnce(&WidgetPass, widgets::Icon) -> Result<()>) -> Result<()> {
+        let w = self.w;
         if let Some(path) = node.texture {
             icons::texture(w, icon.0, path)?;
         }
@@ -445,7 +465,7 @@ impl<I> Scope<'_, '_, I> {
         if let Some(tag) = node.shield.filter(|_| !node.visibility.hidden()) {
             if !w.icon_shield(self.idler.addr(), icon, tag)? {
                 w.visible(icon.0, false)?;
-                return Ok(true);
+                return Ok(());
             }
         } else {
             node.visibility.apply(self, icon.0)?;
@@ -466,7 +486,7 @@ impl<I> Scope<'_, '_, I> {
         if let Some(pos) = node.position {
             w.set(icon.0, GuiElement::PLACE, &[icon.0, packed(pos)])?;
         }
-        Ok(true)
+        Ok(())
     }
     /// Some layouts use an icon as a button. Its native signal is separate
     /// from the shortcut dispatcher. Button-like icons also track enablement.

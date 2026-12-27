@@ -89,7 +89,7 @@ pub(super) fn initial_sort(query: Option<Query>) -> Sort {
             | Query::Culture(_)
             | Query::DevelopmentWithSubjects
             | Query::MissionariesWithSubjects,
-        ) => Sort { column: Some(0), descending: true },
+        ) => Sort { by: Some(0), descending: true },
         _ => Sort::default(),
     }
 }
@@ -110,7 +110,8 @@ pub(super) fn territories(t: Tab, groups: u16) -> bool {
     };
     groups & show != 0
 }
-fn filters(p: &mut Pass, at: usize, t: Tab, groups: u16) -> Result<()> {
+
+fn filters(p: &mut Pass, t: Tab, groups: u16) -> Result<()> {
     for (tab, name, bit, default) in [
         (Tab::Buildings, c"show_subjects", BUILD_SUBJECTS, false),
         (Tab::Development, c"show_subjects", DEVELOP_SUBJECTS, false),
@@ -121,10 +122,8 @@ fn filters(p: &mut Pass, at: usize, t: Tab, groups: u16) -> Result<()> {
         if tab != t {
             continue;
         }
-        if let Some(button) = p.w.checkable(at, name, default ^ (groups & bit != 0))? {
-            p.w.enabled(button, true)?;
-            p.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Filter(bit)));
-        }
+
+        p.checkbox(CheckboxNode::new(name, default ^ (groups & bit != 0), Click::Action { enabled: true, intent: Local::Filter(bit).into() }, TipSpec::Empty))?;
     }
     Ok(())
 }
@@ -154,7 +153,7 @@ fn total(row: &Row) -> i32 {
 }
 pub(super) fn sorted(rows: &[Row], sort: Sort) -> Vec<&Row> {
     let mut order = rows.iter().collect::<Vec<_>>();
-    if let Some(i) = sort.column {
+    if let Some(i) = sort.by {
         let value = |r: &Row| match i {
             1 => total(r),
             2 => r.choices.first().map_or(0, |c| c.cost),
@@ -172,7 +171,7 @@ pub(super) fn sorted(rows: &[Row], sort: Sort) -> Vec<&Row> {
             _ => 0,
         };
         order.sort_by(|a, b| {
-            sort.compare(match i {
+            sort.compare(*a, *b, |_, a, b| match i {
                 0 => a.name.as_bytes().cmp(b.name.as_bytes()),
                 11 => a.detail.as_bytes().cmp(b.detail.as_bytes()),
                 _ => value(a).cmp(&value(b)),
@@ -181,20 +180,22 @@ pub(super) fn sorted(rows: &[Row], sort: Sort) -> Vec<&Row> {
     }
     order
 }
-fn menu(p: &mut Pass, host: &mut Host, list: usize, active: Tab, items: &[Selection]) -> Result<()> {
+
+fn menu(p: &mut Pass, host: &Host, active: Tab, items: &[Selection]) -> Result<()> {
     let template: &[u8] = if active == Tab::Land { b"window_for_land_units" } else { b"window_for_naval_units" };
-    let mut live = host.rows(p.w, list, template, 0..items.len() + 1)?;
-    if let Some(root) = live.pop() {
-        let designer = if active == Tab::Land { Tab::ArmyTemplate } else { Tab::FleetTemplate };
-        let title = if active == Tab::Land { c"MACRO_CREATE_LAND_TEMPLATE" } else { c"MACRO_CREATE_NAVY_TEMPLATE" };
-        p.label(root, c"unit_name", game_string::localized(p.w.m, title.as_ptr() as usize)?)?;
-        p.local(root, c"build_button", Local::Select(Query::Tab(designer)))?;
-    }
-    for (root, item) in live.into_iter().zip(items) {
-        p.label(root, c"unit_name", item.name.as_bytes())?;
-        p.local(root, c"build_button", Local::Select(item.query))?;
-    }
-    Ok(())
+
+    p.page_rows(CONTENT, host.query, template, 0..=items.len(), |p, i| {
+        if let Some(item) = items.get(i) {
+            p.text(c"unit_name", item.name.as_bytes())?;
+            p.local(c"build_button", Local::Select(item.query), TipSpec::Empty)
+        } else {
+            let designer = if active == Tab::Land { Tab::ArmyTemplate } else { Tab::FleetTemplate };
+            let title = if active == Tab::Land { c"MACRO_CREATE_LAND_TEMPLATE" } else { c"MACRO_CREATE_NAVY_TEMPLATE" };
+
+            p.text(c"unit_name", game_string::localized(p.memory(), title.as_ptr() as usize)?)?;
+            p.local(c"build_button", Local::Select(Query::Tab(designer)), TipSpec::Empty)
+        }
+    })
 }
 pub(super) fn amount(value: i32) -> String {
     format!("{:.2}", f64::from(value) / 1000.)
@@ -222,8 +223,15 @@ pub fn exploit_manpower(gain: i32) -> String {
         format!("{gain}")
     }
 }
-fn content(p: &mut Pass, host: &mut Host, list: usize, active: Tab, rows: &[Row]) -> Result<()> {
-    use panels::tooltips::TipSet;
+
+pub(super) fn choice_tip(c: &eu4_harmony_core_domain::builders::Choice) -> TipSpec<'_> {
+    if c.tooltip.is_empty() {
+        (&c.delayed).into()
+    } else {
+        (&c.tooltip, &c.delayed).into()
+    }
+}
+fn content(p: &mut Pass, host: &mut Host, list: &[u8], active: Tab, rows: &[Row]) -> Result<()> {
     let (template, buttons): (&[u8], &[&CStr]) = match active {
         Tab::Cores => (b"build_core_entry", &[c"send"]),
         Tab::Missionaries => (b"send_missionary_entry", &[c"send"]),
@@ -242,180 +250,130 @@ fn content(p: &mut Pass, host: &mut Host, list: usize, active: Tab, rows: &[Row]
     if active == Tab::Autonomy {
         rows.retain(|row| row.autonomy > row.autonomy_floor || row.unrest > 0);
     }
-    let live = host.rows(p.w, list, template, rows.iter().map(|r| r.province.get() as usize))?;
-    for (root, row) in live.into_iter().zip(rows) {
+
+    p.page_rows(list, host.query, template, rows.iter().map(|r| r.province.get() as usize), |p, i| {
+        let row = rows[i];
+        let autonomy = (active == Tab::Autonomy).then_some(&row.autonomy_tooltip);
         let cost = row.choices.first().map_or(0, |x| x.cost);
         if matches!(active, Tab::Cores | Tab::Missionaries | Tab::Autonomy | Tab::Culture | Tab::Development | Tab::Exploit) {
-            if let Some(banner) = p.local(root, c"category_banner_icon", Local::Center(row.province))? {
-                p.w.set(banner.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[banner.0, 1])?;
+            let name = c"category_banner_icon";
+            if !p.paint_button(ButtonNode::local(name, Local::Center(row.province), autonomy), |w, b| {
+                w.set(b.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[b.0, 1])
+            })? && autonomy.is_some()
+            {
+                p.image(IconNode::new(name, autonomy))?;
             }
         }
-        p.label(root, if active == Tab::Cores { c"core_name" } else { c"province_name" }, row.name.as_bytes())?;
+        let name = if active == Tab::Cores { c"core_name" } else { c"province_name" };
+        p.field(LabelNode::new(name, Some(row.name.as_bytes()), autonomy).row())?;
         if matches!(active, Tab::Cores | Tab::Development | Tab::Exploit) {
-            p.label(root, c"development", (total(row) / 1000).to_string())?
+            let tip = localized_tip(p.memory(), (active == Tab::Development).then_some(c"TOTAL_DEVELOPMENT"), true)?;
+            p.field(LabelNode::new(c"development", Some((total(row) / 1000).to_string().as_bytes()), tip.as_ref()).row())?;
         }
         if matches!(active, Tab::Development | Tab::Missionaries) {
             let icon = if active == Tab::Development { c"trade_good" } else { c"province_religion" };
-            if let Some(at) = p.w.icon(root, icon)? {
-                p.w.visible(at.0, row.icon > 0)?;
-                if row.icon > 0 {
-                    p.w.frame(panels::widgets::FrameTarget::Icon(at), row.icon)?;
-                }
-            }
+            p.icon(icon, (row.icon > 0).then_some(row.icon), TipSpec::Empty)?;
         }
         match active {
             Tab::Autonomy => {
-                p.label(root, c"rebels", row.rebel_name.as_bytes())?;
-                p.label(root, c"autonomy", format!("{}%", row.autonomy / 1000))?;
-                p.label(root, c"unrest", row.unrest_text.as_bytes())?;
-                for name in [c"rebels", c"province_name", c"autonomy", c"unrest"] {
-                    if let Some(field) = p.w.row_label(root, name)? {
-                        p.tips.tip(field.0, &row.autonomy_tooltip);
-                    }
-                }
-                if let Some(banner) = p.w.button(root, c"category_banner_icon")? {
-                    p.tips.tip(banner.0, &row.autonomy_tooltip);
-                } else if let Some(banner) = p.w.icon(root, c"category_banner_icon")? {
-                    p.tips.tip(banner.0, &row.autonomy_tooltip);
+                for (name, value) in [
+                    (c"rebels", row.rebel_name.as_bytes()),
+                    (c"autonomy", format!("{}%", row.autonomy / 1000).as_bytes()),
+                    (c"unrest", row.unrest_text.as_bytes()),
+                ] {
+                    p.field(LabelNode::new(name, Some(value), autonomy).row())?;
                 }
             }
             Tab::Development => {
-                p.label(root, c"cost", cost.to_string())?;
-                if let Some(field) = p.w.row_label(root, c"autonomy")? {
-                    p.w.text(field, format!("{}%", row.autonomy / 1000).as_bytes())?;
-                    insert_plain_tip(p, field.0, c"local_autonomy")?;
-                }
-                if let Some(field) = p.w.row_label(root, c"development")? {
-                    insert_plain_tip(p, field.0, c"TOTAL_DEVELOPMENT")?;
-                }
+                p.text(c"cost", cost.to_string())?;
+                let tip = localized_tip(p.memory(), Some(c"local_autonomy"), true)?;
+                p.field(LabelNode::new(c"autonomy", Some(format!("{}%", row.autonomy / 1000).as_bytes()), tip.as_ref()).row())?;
                 for (name, choice) in [c"tax", c"production", c"manpower"].into_iter().zip(&row.choices) {
-                    if let Some(l) = p.w.row_label(root, name)? {
-                        p.w.text(l, choice.label.as_bytes())?;
-                        p.tips.insert(DisplayedObjectId::from_addr(l.0), HoverContent::new(choice.modifier.clone(), choice.modifier_delayed.clone()));
-                    }
+                    p.field(LabelNode::new(name, Some(choice.label.as_bytes()), (&choice.modifier, &choice.modifier_delayed)).row())?;
                 }
             }
             Tab::Exploit => {
                 if let Some(c) = row.choices.first() {
-                    p.label(root, c"tax", [exploit_tax(c.gain).as_bytes(), b"\xa4"].concat())?;
+                    p.text(c"tax", [exploit_tax(c.gain).as_bytes(), b"\xa4"].concat())?;
                 }
                 if let Some(c) = row.choices.get(1) {
-                    p.label(root, c"sailor", exploit_sailors(c.gain))?;
+                    p.text(c"sailor", exploit_sailors(c.gain))?;
                 }
                 if let Some(c) = row.choices.get(2) {
-                    p.label(root, c"manpower", exploit_manpower(c.gain))?;
+                    p.text(c"manpower", exploit_manpower(c.gain))?;
                 }
             }
             Tab::Cores => {
-                p.label(root, c"coring_cost", cost.to_string())?;
+                p.text(c"coring_cost", cost.to_string())?;
                 if let Some(c) = row.choices.first() {
-                    p.label(root, c"overextension", format!("{}%", amount(c.gain)))?;
+                    p.text(c"overextension", format!("{}%", amount(c.gain)))?;
                 }
             }
             Tab::Missionaries => {
-                p.label(root, c"religion", row.detail.as_bytes())?;
+                p.text(c"religion", row.detail.as_bytes())?;
                 if let Some(c) = row.choices.first() {
-                    if let Some(l) = p.w.row_label(root, c"time")? {
-                        let value = row.progress.map(|n| format!("{}%", amount(n)));
-                        p.w.text(
-                            l,
-                            value.as_ref().map_or_else(|| if c.label.is_empty() { c.modifier.as_bytes() } else { c.label.as_bytes() }, |s| s.as_bytes()),
-                        )?;
-                        p.tips.insert(DisplayedObjectId::from_addr(l.0), HoverContent::new(c.delayed.clone(), c.tooltip.clone()));
-                    }
+                    let value = row.progress.map(|n| format!("{}%", amount(n)));
+                    let text = value.as_ref().map_or_else(|| if c.label.is_empty() { c.modifier.as_bytes() } else { c.label.as_bytes() }, |s| s.as_bytes());
+                    p.field(LabelNode::new(c"time", Some(text), (&c.delayed, &c.tooltip)).row())?;
                 }
             }
             Tab::Culture => {
-                if let Some(field) = p.w.row_label(root, c"culture")? {
-                    p.w.text(field, row.detail.as_bytes())?;
-                    p.tips.pair(field.0, &row.culture_tooltip, &row.culture_delayed);
-                }
-                if let Some(icon) = p.w.icon(root, c"culture_acceptance_icon")? {
-                    p.w.row_scripted(root, icon.0, row.culture_status_frame.is_some())?;
-                    if let Some(frame) = row.culture_status_frame {
-                        p.w.frame(panels::widgets::FrameTarget::Icon(icon), frame)?;
-                        p.tips.pair(icon.0, &row.culture_tooltip, &row.culture_delayed);
-                    }
-                }
-                p.label(root, c"cost", cost.to_string())?;
+                let tip = (&row.culture_tooltip, &row.culture_delayed);
+                p.field(LabelNode::new(c"culture", Some(row.detail.as_bytes()), tip).row())?;
+                let frame = row.culture_status_frame;
+                p.image(IconNode::new(c"culture_acceptance_icon", frame.map(|_| tip)).show(RowScripted(frame.is_some())).frame(frame))?;
+                p.text(c"cost", cost.to_string())?;
                 let converting = row.progress.is_some();
-                if let Some(icon) = p.w.icon(root, c"culture_progress")? {
-                    p.w.row_scripted(root, icon.0, converting)?;
-                    if let Some(progress) = row.progress {
-                        p.w.frame(panels::widgets::FrameTarget::Icon(icon), progress)?;
-                    }
+                for (key, frame) in [(c"culture_progress", row.progress), (c"culture_progress_frame", None)] {
+                    p.image(IconNode::new(key, TipSpec::Empty).show(RowScripted(converting)).frame(frame))?;
                 }
-                if let Some(icon) = p.w.icon(root, c"culture_progress_frame")? {
-                    p.w.row_scripted(root, icon.0, converting)?;
-                }
-                if let Some(cancel) = p.w.button(root, c"province_cultureprogress_cancel")? {
-                    p.w.row_scripted(root, cancel.0, converting)?;
-                    let cancel_choice = row.choices.get(1);
-                    let enabled = converting && cancel_choice.is_some_and(|c| c.order.is_some());
-                    p.w.enabled(cancel, !converting || enabled)?;
-                    if let Some(choice) = cancel_choice.filter(|_| enabled) {
-                        if let Some(cmd) = &choice.order {
-                            let key = DisplayedObjectId::from_addr(cancel.0);
-                            let intent = match &choice.confirm {
-                                Some(prompt) => Intent::Prompt(p.actor, cmd.clone(), prompt.clone()),
-                                None => Intent::Order(p.actor, cmd.clone()),
-                            };
-                            p.wanted.insert(key, intent);
-                        }
-                    }
-                }
+                let intent = row.choices.get(1).and_then(|c| {
+                    let cmd = c.order.clone()?;
+                    Some(match &c.confirm {
+                        Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
+                        None => Intent::Order(p.actor(), cmd),
+                    })
+                });
+                p.button(
+                    ButtonNode::new(c"province_cultureprogress_cancel", click(intent), TipSpec::Empty)
+                        .show(RowScripted(converting))
+                        .hidden(HiddenEnablement::Sync(true)),
+                )?;
             }
             Tab::States => {
-                p.label(root, c"province_name", row.detail.as_bytes())?;
-                p.label(root, c"building_cost", amount(cost))?;
+                p.text(c"province_name", row.detail.as_bytes())?;
+                p.text(c"building_cost", amount(cost))?;
             }
             Tab::Buildings => {
-                p.label(root, c"building_cost", row.detail.as_bytes())?;
-                p.label(root, c"free_slots", row.free_slots.to_string())?;
+                p.text(c"building_cost", row.detail.as_bytes())?;
+                p.text(c"free_slots", row.free_slots.to_string())?;
                 if let Some(c) = row.choices.first() {
-                    if let Some(l) = p.w.row_label(root, c"improvement_text")? {
-                        p.w.row_scripted(root, l.0, !c.label.is_empty())?;
-                        if !c.label.is_empty() {
-                            p.w.text(l, c.label.as_bytes())?;
-                        }
-                    }
+                    let show = !c.label.is_empty();
+                    p.field(LabelNode::new(c"improvement_text", show.then_some(c.label.as_bytes()), TipSpec::Empty).row().show(RowScripted(show)))?;
                 }
-                if let Some(icon) = p.w.icon(root, c"tradegood_icon")? {
-                    p.w.row_scripted(root, icon.0, row.icon > 0)?;
-                    if row.icon > 0 {
-                        p.w.frame(panels::widgets::FrameTarget::Icon(icon), row.icon)?;
-                    }
-                }
+                let frame = (row.icon > 0).then_some(row.icon);
+                p.image(IconNode::new(c"tradegood_icon", TipSpec::Empty).show(RowScripted(frame.is_some())).frame(frame))?;
             }
             _ => (),
         }
         for (name, choice) in buttons.iter().zip(&row.choices) {
-            let Some(button) = p.w.button(root, name)? else { continue };
-            let key = DisplayedObjectId::from_addr(button.0);
+            let mut node = ButtonNode::new(name, click(choice.order.clone().map(|cmd| Intent::Order(p.actor(), cmd))), choice_tip(choice));
             if active == Tab::Culture {
-                p.w.row_scripted(root, button.0, row.progress.is_none())?;
+                node.visibility = RowScripted(row.progress.is_none());
+                node.keep_receiver = true;
             }
-            p.w.enabled(button, choice.order.is_some())?;
-            if active == Tab::Buildings {
-                p.w.set(button.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[button.0, usize::from(choice.order.is_some())])?;
-            }
-            if host.query.is_some_and(map_tool) {
-                host.targets.insert(row.province.get(), key);
-            }
-            if !choice.tooltip.is_empty() || !choice.delayed.is_empty() {
-                let tip = if choice.tooltip.is_empty() {
-                    HoverContent::new(choice.delayed.clone(), GameText::empty())
-                } else {
-                    HoverContent::new(choice.tooltip.clone(), choice.delayed.clone())
-                };
-                p.tips.insert(key, tip);
-            }
-            if let Some(cmd) = &choice.order {
-                p.wanted.insert(key, Intent::Order(p.actor, cmd.clone()));
-            }
+            p.paint_button(node, |w, b| {
+                if active == Tab::Buildings {
+                    w.set(b.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[b.0, usize::from(choice.order.is_some())])?;
+                }
+                if host.query.is_some_and(map_tool) {
+                    host.targets.insert(row.province.get(), DisplayedObjectId::from_addr(b.0));
+                }
+                Ok(())
+            })?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 const TAB_TIPS: [Option<&CStr>; 13] = [
     Some(c"MACRO_LAND_UNITS"),
@@ -433,79 +391,51 @@ const TAB_TIPS: [Option<&CStr>; 13] = [
     Some(c"exploit_development"),
 ];
 
-fn insert_yellow_tip(p: &mut Pass, control: usize, key: &CStr) -> Result<()> {
-    let m = p.w.m;
-    if m.base == 0 || m.u8(m.at(eu4_harmony_core_native::game_string::LOCALIZE_AT)).unwrap_or(0) == 0 {
-        return Ok(());
+pub(super) fn localized_tip(m: &Memory, key: Option<&CStr>, plain: bool) -> Result<Option<GameText>> {
+    let Some(key) = key else { return Ok(None) };
+    if m.base == 0 || m.u8(m.at(game_string::LOCALIZE_AT)).unwrap_or(0) == 0 {
+        return Ok(None);
     }
-    let localized = eu4_harmony_core_native::game_string::localized(m, key.as_ptr() as usize)?;
-    let mut main = Vec::with_capacity(localized.len() + 4);
-    main.extend_from_slice(b"\xa7Y");
-    main.extend_from_slice(&localized);
-    main.extend_from_slice(b"\xa7!");
-    if let Ok(main) = GameText::from_vec(main) {
-        p.tips.insert(DisplayedObjectId::from_addr(control), HoverContent::new(main, GameText::empty()));
-    }
-    Ok(())
+    let value = game_string::localized(m, key.as_ptr() as usize)?;
+    let bytes = if plain { value } else { [b"\xa7Y".as_slice(), &value, b"\xa7!"].concat() };
+    Ok(GameText::from_vec(bytes).ok())
 }
-
-fn insert_plain_tip(p: &mut Pass, control: usize, key: &CStr) -> Result<()> {
-    let m = p.w.m;
-    if m.base == 0 || m.u8(m.at(eu4_harmony_core_native::game_string::LOCALIZE_AT)).unwrap_or(0) == 0 {
-        return Ok(());
-    }
-    let localized = eu4_harmony_core_native::game_string::localized(m, key.as_ptr() as usize)?;
-    if let Ok(main) = GameText::from_vec(localized) {
-        p.tips.insert(DisplayedObjectId::from_addr(control), HoverContent::new(main, GameText::empty()));
-    }
-    Ok(())
-}
-
-pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<&Snapshot>) -> Result<()> {
-    let root = host.root.addr();
+pub(super) const CONTENT: &[u8] = b"content_list";
+pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) -> Result<()> {
     let active = host.query.and_then(tab);
     host.targets.clear();
     host.province_rows.clear();
-    p.local(root, c"close_button", Local::Close)?;
+
+    p.local(c"close_button", Local::Close, TipSpec::Empty)?;
     for t in Tab::ALL {
         let name = TABS[t as usize];
         if !name.is_empty() {
-            if let Some(button) = p.w.checkable(root, name, active == Some(t))? {
-                p.w.enabled(button, true)?;
-                p.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(Local::Select(Query::Tab(t))));
-                if let Some(key) = TAB_TIPS[t as usize] {
-                    insert_yellow_tip(p, button.0, key)?;
-                }
-            }
+            let tip = localized_tip(p.memory(), TAB_TIPS[t as usize], false)?;
+            p.checkbox(CheckboxNode::new(name, active == Some(t), Click::Action { enabled: true, intent: Local::Select(Query::Tab(t)).into() }, tip.as_ref()))?;
         }
         let header = HEADERS[t as usize];
         if header.is_empty() {
             continue;
         }
         let shown = active == Some(t) && (t != Tab::Buildings || host.query.is_some_and(map_tool));
-        let at = p.child(root, header, shown)?;
-        if !shown || at == 0 {
-            continue;
-        }
-        filters(p, at, t, host.groups)?;
+
+        let Some(mut header) = p.subwindow(header, Some(shown))? else { continue };
+        let p = &mut header;
+        filters(p, t, host.groups)?;
         if matches!(t, Tab::ArmyTemplate | Tab::FleetTemplate) {
             let back = if t == Tab::ArmyTemplate { Tab::Land } else { Tab::Navy };
-            p.local(at, c"back_template_button", Local::Select(Query::Tab(back)))?;
-            templates::edit(p, host, at, t == Tab::FleetTemplate)?;
+            p.local(c"back_template_button", Local::Select(Query::Tab(back)), TipSpec::Empty)?;
+            templates::edit(p, host, t == Tab::FleetTemplate)?;
         } else if t == Tab::Land {
-            land::header(p, host, at, data)?;
+            land::header(p, host, data)?;
         } else if t == Tab::Culture {
-            p.local(at, c"select", Local::Select(Query::Cultures))?;
+            p.local(c"select", Local::Select(Query::Cultures), TipSpec::Empty)?;
         } else if t == Tab::Autonomy {
             for (name, column, tip) in [(c"can_increase_button", 15, c"can_increase_autonomy"), (c"can_decrease_button", 16, c"can_decrease_autonomy")] {
-                if let Some(button) = p.local(at, name, Local::Sort(column))? {
-                    insert_plain_tip(p, button.0, tip)?;
-                }
+                p.local(name, Local::Sort(column), localized_tip(p.memory(), Some(tip), true)?.as_ref())?;
             }
         } else if t == Tab::Buildings {
-            if let Some(button) = p.local(at, c"close_button", Local::Select(Query::Tab(t)))? {
-                insert_plain_tip(p, button.0, c"MACRO_BUILDING_LIST_WINDOW_CLOSE")?;
-            }
+            p.local(c"close_button", Local::Select(Query::Tab(t)), localized_tip(p.memory(), Some(c"MACRO_BUILDING_LIST_WINDOW_CLOSE"), true)?.as_ref())?;
         }
         for (name, column, tip, plain) in [
             (c"name_button", 0, (t == Tab::Buildings).then_some(c"SORT_BY_NAME"), true),
@@ -533,50 +463,32 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
             (c"manpower_value_button", 10, Some(c"LOCAL_MANPOWER_VALUE"), false),
             (c"culture_button", 11, Some(c"CHANGE_CULTURE"), false),
         ] {
-            if let Some(button) = p.local(at, name, Local::Sort(column))? {
-                if let Some(key) = tip {
-                    if plain {
-                        insert_plain_tip(p, button.0, key)?;
-                    } else {
-                        insert_yellow_tip(p, button.0, key)?;
-                    }
-                }
-            }
+            p.local(name, Local::Sort(column), localized_tip(p.memory(), tip, plain)?.as_ref())?;
         }
     }
     let choosing = host.query == Some(Query::Cultures);
-    let picker = p.child(root, b"select_culture_window", choosing)?;
+    let picker = p.panel(b"select_culture_window", choosing)?;
     let investing = active == Some(Tab::States);
-    let tc = p.child(root, b"states_tab_trade_companies", investing && matches!(host.query, Some(Query::Investments | Query::Invest(_))))?;
+    let tc = p.panel(b"states_tab_trade_companies", investing && matches!(host.query, Some(Query::Investments | Query::Invest(_))))?;
 
     let diplomatic = active == Some(Tab::Diplomacy);
     let improve = diplomatic && !host.diplomacy_actions && host.query == Some(Query::Tab(Tab::Diplomacy));
-    let action_types = p.child(root, b"select_diplo_action_type_window", diplomatic && !improve)?;
-    let targets = p.child(root, b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_))))?;
+    let action_types = p.panel(b"select_diplo_action_type_window", diplomatic && !improve)?;
+    let targets = p.panel(b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_))))?;
     let companies = host.query == Some(Query::Companies);
-    let panel = p.child(root, b"hire_mercenary_company_window", companies)?;
-    let rules = p.child(root, b"improve_relations_window", improve)?;
-    if improve && rules != 0 {
-        diplomacy::improve(p, host, rules, data)?;
+    let panel = p.panel(b"hire_mercenary_company_window", companies)?;
+    let rules = p.panel(b"improve_relations_window", improve)?;
+
+    if let Some(rules) = rules.filter(|_| improve) {
+        diplomacy::improve(&mut p.at_window(rules), host, data)?;
     }
     if !investing {
-        p.child(root, b"states_tab_states", false)?;
-        p.child(root, b"states_tab_edicts", false)?;
+        p.panel(b"states_tab_states", false)?;
+        p.panel(b"states_tab_edicts", false)?;
     }
-    let list = super::find_list(p.w, root, b"content_list")?;
-    if matches!(active, Some(Tab::Land | Tab::Navy | Tab::Buildings)) && !companies {
-        if let Some(smooth) = host.smooth_lists.remove(&list) {
-            smooth.retire(p.w.m)?;
-        }
-    }
-    if active != Some(Tab::Buildings) {
-        host.buildings.retire(p.w.m)?;
-    }
-    if active != Some(Tab::Navy) {
-        host.navy.retire(p.w.m)?;
-    }
-    if active != Some(Tab::Land) || companies {
-        host.land.retire(p.w.m)?;
+
+    if active != Some(Tab::Buildings) || host.query != Some(Query::Tab(Tab::Buildings)) {
+        host.buildings = Default::default();
     }
     if let Some(Snapshot::Provinces(page)) = data {
         if active == Some(Tab::Culture) && !page.title.is_empty() {
@@ -584,21 +496,13 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
         }
     }
     if (active != Some(Tab::Land) || companies) && active != Some(Tab::Navy) {
-        if let Some(field) = p.w.row_label(root, c"units_in_production")? {
-            p.w.scripted(field.0, false)?;
-        }
-        if let Some(field) = p.w.row_label(root, c"force_limit")? {
-            if active == Some(Tab::Cores) {
-                if let Some(Snapshot::Provinces(page)) = data {
-                    if !page.overextension.is_empty() {
-                        p.w.text(field, page.overextension.as_bytes())?;
-                    }
-                }
-                p.w.scripted(field.0, true)?;
-            } else {
-                p.w.scripted(field.0, false)?;
-            }
-        }
+        p.field(LabelNode::new(c"units_in_production", None, TipSpec::Empty).row().show(Scripted(false)))?;
+        let cores = active == Some(Tab::Cores);
+        let text = match data {
+            Some(Snapshot::Provinces(page)) if cores && !page.overextension.is_empty() => Some(page.overextension.as_bytes()),
+            _ => None,
+        };
+        p.field(LabelNode::new(c"force_limit", text, TipSpec::Empty).row().show(Scripted(cores)))?;
     }
     if !matches!(active, Some(Tab::Land | Tab::Navy | Tab::Buildings)) || companies {
         let province_title = data.filter(|_| !companies).and_then(|d| match d {
@@ -606,9 +510,9 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
             _ => None,
         });
         if let Some(title) = province_title {
-            p.label(root, c"macro_title", title.as_bytes())?;
+            p.text(c"macro_title", title.as_bytes())?;
         } else if active == Some(Tab::Culture) && !host.culture_title.is_empty() {
-            p.label(root, c"macro_title", host.culture_title.as_bytes())?;
+            p.text(c"macro_title", host.culture_title.as_bytes())?;
         } else if let Some(key) = match active {
             _ if companies => Some(c"MACRO_LAND_UNITS"),
             Some(Tab::Cores) => Some(c"CV_BUILD_CORE"),
@@ -623,9 +527,9 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
             Some(Tab::Exploit) => Some(c"EXPLOIT_PROVINCE"),
             _ => None,
         } {
-            let m = p.w.m;
+            let m = p.memory();
             if m.base != 0 && m.u8(m.at(game_string::LOCALIZE_AT)).unwrap_or(0) != 0 {
-                p.label(root, c"macro_title", game_string::localized(m, key.as_ptr() as usize)?)?;
+                p.text(c"macro_title", game_string::localized(m, key.as_ptr() as usize)?)?;
             }
         }
     }
@@ -633,105 +537,87 @@ pub(super) fn project(p: &mut Pass, idler: usize, host: &mut Host, data: Option<
         return land::project(p, host, menu);
     }
     if let Some(Snapshot::Navy(menu)) = data {
-        return flagship::navy(p, host, menu);
+        return navy::project(p, host, menu);
     }
+
+    let content_list = ListSpec::auto(CONTENT);
     if active == Some(Tab::Buildings) {
-        if let Some(Snapshot::Buildings(menu)) = data {
-            buildings::header(p, root, menu)?;
-            let list = buildings::list(p.w, root)?;
-            if list == 0 {
-                return Ok(());
-            }
-            if host.query == Some(Query::Tab(Tab::Buildings)) {
-                return buildings::grid(p, host, list, menu);
-            }
-            if host.sort.column.is_none() {
-                host.sort = Sort { column: Some(usize::from(menu.default_sort_column)), descending: true };
-            }
-            return content(p, host, list, Tab::Buildings, &menu.rows);
+        let Some(Snapshot::Buildings(menu)) = data else {
+            host.buildings = Default::default();
+            return p.clear_list(content_list);
+        };
+        buildings::header(p, menu)?;
+        p.list_visible(content_list, true)?;
+        if host.query == Some(Query::Tab(Tab::Buildings)) {
+            return buildings::grid(p, host, menu);
         }
-        host.buildings.retire(p.w.m)?;
-        return Ok(());
+        if host.sort.by.is_none() {
+            host.sort = Sort::new(Some(usize::from(menu.default_sort_column)), true);
+        }
+        return content(p, host, CONTENT, Tab::Buildings, &menu.rows);
     }
-    let template_editor = matches!(active, Some(Tab::ArmyTemplate | Tab::FleetTemplate));
-    super::set_list_visible(p.w, list, !choosing && !companies && !diplomatic && !template_editor)?;
-    if choosing && picker != 0 {
-        p.local(picker, c"cancel_button", Local::Select(Query::Tab(Tab::Culture)))?;
-        let choices = super::find_list(p.w, picker, b"listbox")?;
+    let editor = matches!(active, Some(Tab::ArmyTemplate | Tab::FleetTemplate));
+    p.list_visible(content_list, !choosing && !companies && !diplomatic && !editor)?;
+    if let Some(picker) = picker.filter(|_| choosing) {
+        let mut p = p.at_window(picker);
+        p.local(c"cancel_button", Local::Select(Query::Tab(Tab::Culture)), TipSpec::Empty)?;
         let items = match data {
             Some(Snapshot::Menu(items)) => items.as_ref(),
             _ => &[],
         };
-        let live = host.rows(p.w, choices, b"culture_item", 0..items.len())?;
-        for (at, item) in live.into_iter().zip(items) {
-            p.label(at, c"culture_name", item.name.as_bytes())?;
-            p.local(at, c"change_culture", Local::Select(item.query))?;
+        return p.page_rows(b"listbox", host.query, b"culture_item", 0..items.len(), |p, i| {
+            p.text(c"culture_name", items[i].name.as_bytes())?;
+            p.local(c"change_culture", Local::Select(items[i].query), TipSpec::Empty)
+        });
+    }
+    if investing {
+        if host.query != Some(Query::Estates) {
+            p.clear_list(ListSpec::auto(CONTENT))?;
         }
-        return Ok(());
-    }
-    if investing && host.query != Some(Query::Estates) {
-        host.retire_list(p.w.m, list)?;
-    }
-    if investing && (list != 0 || host.query != Some(Query::Estates)) && areas::project(p, host, true, list, data)? {
-        return Ok(());
-    }
-    if investing && tc != 0 {
-        let list = super::find_list(p.w, tc, b"investments_listbox")?;
-        match data {
-            Some(Snapshot::Menu(items)) => {
-                let live = host.rows(p.w, list, b"building_province_list_entry", 0..items.len())?;
-                for (at, item) in live.into_iter().zip(items) {
-                    p.label(at, c"province_name", item.name.as_bytes())?;
-                    p.local(at, c"province_button", Local::Select(item.query))?;
-                }
-            }
-            Some(Snapshot::Provinces(page)) => content(p, host, list, Tab::States, &page.rows)?,
-            _ => host.retire_list(p.w.m, list)?,
+        if areas::project(p, host, data)? {
+            return Ok(());
         }
-        return Ok(());
+        if let Some(tc) = tc {
+            let mut p = p.at_window(tc);
+            let list = b"investments_listbox";
+            return match data {
+                Some(Snapshot::Menu(items)) => p.page_rows(list, host.query, b"building_province_list_entry", 0..items.len(), |p, i| {
+                    p.text(c"province_name", items[i].name.as_bytes())?;
+                    p.local(c"province_button", Local::Select(items[i].query), TipSpec::Empty)
+                }),
+                Some(Snapshot::Provinces(page)) => content(&mut p, host, list, Tab::States, &page.rows),
+                _ => p.clear_list(ListSpec::auto(list)),
+            };
+        }
     }
     if diplomatic {
-        host.retire_list(p.w.m, list)?;
-        return diplomacy::project(p, idler, host, improve, action_types, targets, data);
+        p.clear_list(ListSpec::auto(CONTENT))?;
+        return diplomacy::project(p, host, improve, action_types, targets, data);
     }
-    if companies && panel != 0 {
-        let offers = super::find_list(p.w, panel, b"mercenary_company_list")?;
+    if let Some(panel) = panel.filter(|_| companies) {
+        p.clear_list(ListSpec::auto(CONTENT))?;
         let items = match data {
             Some(Snapshot::Companies(items)) => items.as_ref(),
             _ => &[],
         };
-        let live = host.rows(p.w, offers, b"mercenary_company_entry", 0..items.len())?;
-        for (at, c) in live.into_iter().zip(items) {
-            p.label(at, c"list_item_label", c.name.as_bytes())?;
-            p.label(at, c"hiring_cost", amount(c.price))?;
+
+        return p.at_window(panel).page_rows(b"mercenary_company_list", host.query, b"mercenary_company_entry", 0..items.len(), |p, i| {
+            let c = &items[i];
+            p.text(c"list_item_label", c.name.as_bytes())?;
+            p.text(c"hiring_cost", amount(c.price))?;
             for (name, value) in [(c"infantry_count", c.infantry), (c"cavalry_count", c.cavalry), (c"artillery_count", c.artillery), (c"manpower", c.manpower)]
             {
-                p.label(at, name, value.to_string())?;
+                p.text(name, value.to_string())?;
             }
             for name in [c"list_button1", c"list_button2"] {
-                if let Some(b) = p.w.button(at, name)? {
-                    let key = DisplayedObjectId::from_addr(b.0);
-                    p.w.enabled(b, c.available)?;
-                    if c.available {
-                        p.wanted.insert(key, Intent::Local(Local::Select(Query::Hire(c.id))));
-                    }
-                    if !c.tooltip.is_empty() {
-                        p.tips.insert(key, HoverContent::new(c.tooltip.clone(), GameText::empty()));
-                    }
-                }
+                p.button(ButtonNode::new(name, click(c.available.then_some(Intent::Local(Local::Select(Query::Hire(c.id))))), &c.tooltip))?;
             }
-        }
-        return Ok(());
-    }
-    if list == 0 {
-        return Ok(());
-    }
-    if template_editor {
-        return host.retire_list(p.w.m, list);
+            Ok(())
+        });
     }
     match (active, data) {
-        (Some(t), Some(Snapshot::Menu(items))) => menu(p, host, list, t, items),
-        (Some(t), Some(Snapshot::Provinces(page))) => content(p, host, list, t, &page.rows),
-        _ => host.retire_list(p.w.m, list),
+        (Some(t), Some(Snapshot::Menu(items))) if !editor => menu(p, host, t, items),
+        (Some(t), Some(Snapshot::Provinces(page))) if !editor => content(p, host, CONTENT, t, &page.rows),
+        _ => p.clear_list(ListSpec::auto(CONTENT)),
     }
 }

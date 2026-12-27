@@ -72,12 +72,15 @@ impl Color {
         let methods = end.wrapping_add_signed(w.m.i32(end - 4)? as isize);
         Ok(Self { methods, kind: c.color_type, reserved: 0, rgba: c.rgba, empty: u8::from(c.color_empty), padding: [0; 7] })
     }
-    fn legend(self, w: &WidgetPass, at: usize) -> Result<()> {
-        if let Some(icon) = w.icon(at, c"ledger_legend_plupp")? {
+
+    fn legend(self, p: &mut Pass) -> Result<()> {
+        p.paint(IconNode::new(c"ledger_legend_plupp", TipSpec::Empty), |w, icon| {
             w.set(icon.0, COLOR_SLOT, &[icon.0, std::ptr::from_ref(&self) as usize])?;
             w.m.write(icon.0 + LEGEND_DEFAULT, &[0])?;
-        }
-        Ok(())
+
+            Ok(())
+        })
+        .map(drop)
     }
 }
 #[repr(C)]
@@ -87,11 +90,10 @@ struct Sample {
     color: Color,
 }
 const _: () = assert!(size_of::<Sample>() == 0x30 && std::mem::offset_of!(Color, rgba) == 0x10);
-pub(super) fn pies(p: &Pass, h: &mut Host, parent: usize, data: &Ledger) -> Result<()> {
-    if parent == 0 {
-        return Ok(());
-    }
-    let w = p.w;
+
+pub(super) fn pies(p: &mut Pass, h: &Host, parent: Option<GuiWindow>, data: &Ledger) -> Result<()> {
+    let Some(parent) = parent.map(|v| v.addr()) else { return Ok(()) };
+    let w = p.widgets();
     let mut size = [0i32; 2];
     w.call(parent, CHART_SIZE, &[parent, size.as_mut_ptr() as usize])?;
     let headers = [c"LEDGER_PIE_RELIGON", c"LEDGER_PIE_PRODUCTION", c"LEDGER_PIE_CULTURES", c"LEDGER_PIE_PROVINCES"];
@@ -106,23 +108,27 @@ pub(super) fn pies(p: &Pass, h: &mut Host, parent: usize, data: &Ledger) -> Resu
         let pos = (x as u32 as usize) | ((y as u32 as usize) << 32);
         w.set(root, PLACE, &[root, pos])?;
         w.window(root, true)?;
-        p.label(root, c"ledger_piechart_header", game_string::localized(w.m, title.as_ptr() as usize)?)?;
-        let list = w.listbox(root, b"legend_list")?;
-        let live = h.rows(w, list, b"ledger_legend_piechart_entry", 0..line.cells.len())?;
-        for (at, c) in live.into_iter().zip(&line.cells) {
-            Color::new(w, c)?.legend(w, at)?;
-            p.label(at, c"ledger_default_textbox", c.text.as_bytes())?
-        }
-        let Some(icon) = w.icon(root, c"ledger_piechart")? else { continue };
-        let chart = w.call(icon.0, GET_CHART, &[icon.0])?;
-        if chart == 0 {
-            continue;
-        }
-        let samples = line.cells.iter().map(|c| Ok(Sample { value: c.number, reserved: 0, color: Color::new(w, c)? })).collect::<Result<Vec<_>>>()?;
-        let span = samples.as_ptr_range();
-        let vector = [span.start, span.end, span.end];
-        PIE.target().call(w.m, [chart, vector.as_ptr() as usize])?;
-        w.check()?;
+
+        let mut p = p.at_window(GuiWindow::from_addr(root).unwrap());
+        p.text(c"ledger_piechart_header", game_string::localized(w.m, title.as_ptr() as usize)?)?;
+        p.page_rows(b"legend_list", h.query, b"ledger_legend_piechart_entry", 0..line.cells.len(), |p, i| {
+            let c = &line.cells[i];
+            Color::new(w, c)?.legend(p)?;
+            p.text(c"ledger_default_textbox", c.text.as_bytes())
+        })?;
+        p.paint(IconNode::new(c"ledger_piechart", TipSpec::Empty), |w, icon| {
+            let chart = w.call(icon.0, GET_CHART, &[icon.0])?;
+            if chart == 0 {
+                return Ok(());
+            }
+            let samples = line.cells.iter().map(|c| Ok(Sample { value: c.number, reserved: 0, color: Color::new(w, c)? })).collect::<Result<Vec<_>>>()?;
+            let span = samples.as_ptr_range();
+            let vector = [span.start, span.end, span.end];
+            PIE.target().call(w.m, [chart, vector.as_ptr() as usize])?;
+            w.check()?;
+
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -135,7 +141,9 @@ fn scale(table: Table, max: i32, tick: i32) -> Vec<u8> {
         _ => (value / 1000).to_string().into_bytes(),
     }
 }
-fn axes(w: &WidgetPass, parent: usize, icon: usize, data: &Ledger, max: i32) -> Result<()> {
+
+fn axes(p: &mut Pass, parent: usize, icon: usize, data: &Ledger, max: i32) -> Result<()> {
+    let w = p.widgets();
     let Some(years) = data.years else { return Ok(()) };
     let pair = |at, method| -> Result<[i32; 2]> {
         let mut out = [0i32; 2];
@@ -159,24 +167,27 @@ fn axes(w: &WidgetPass, parent: usize, icon: usize, data: &Ledger, max: i32) -> 
         };
         let pos = eu4_harmony_core_domain::input::GuiPos::new(x + dx - label_width, y + dy + label_height / 2);
         w.set(at, ledger::LABEL_POS, &[at, std::ptr::from_ref(&pos) as usize])?;
-        w.text(Label(at), &value)?;
+
+        p.field_at(Label(at), LabelNode::new(c"ledger_default_textbox_right", Some(&value), TipSpec::Empty))?;
     }
     Ok(())
 }
-pub(super) fn show(p: &mut Pass, h: &mut Host, lines: usize, legend: usize, data: &Ledger, indices: &[usize]) -> Result<()> {
-    if lines == 0 || legend == 0 {
-        return Ok(());
+
+pub(super) fn show(p: &mut Pass, h: &mut Host, lines: Option<GuiWindow>, legend: Option<GuiWindow>, data: &Ledger, indices: &[usize]) -> Result<()> {
+    let (Some(lines), Some(legend)) = (lines, legend) else { return Ok(()) };
+    let lines = lines.addr();
+    let w = p.widgets();
+    let mut legend = p.at_window(legend);
+    if let Some(mut controls) = legend.subwindow(b"ledger_linegraph_legend_buttons", None)? {
+        for (name, mask) in [(c"linegraph_neighbours", 64), (c"linegraph_enemies", 128 | 4), (c"linegraph_friends", 1 | 8), (c"linegraph_clear", 0)] {
+            controls.local(name, Local::SeriesGroup(mask), TipSpec::Empty)?;
+        }
     }
-    let w = p.w;
-    let controls = w.subwindow(legend, b"ledger_linegraph_legend_buttons")?;
-    for (name, mask) in [(c"linegraph_neighbours", 64), (c"linegraph_enemies", 128 | 4), (c"linegraph_friends", 1 | 8), (c"linegraph_clear", 0)] {
-        p.local(controls, name, Local::SeriesGroup(mask))?;
-    }
-    let list = w.listbox(legend, b"legend_list")?;
-    let live = h.rows(w, list, b"ledger_legend_entry", indices.iter().copied())?;
     let mut selected = vec![false; data.lines.len().max(h.chart.count)];
     let mut max = 1000;
-    for (row, &i) in indices.iter().enumerate() {
+
+    let mut choices = Vec::with_capacity(indices.len());
+    for &i in indices {
         let line = &data.lines[i];
         let nation = line.nation.and_then(|n| data.nations.get(n));
         let key = nation.map_or(i, |n| n.tag.0 as usize);
@@ -187,16 +198,18 @@ pub(super) fn show(p: &mut Pass, h: &mut Host, lines: usize, legend: usize, data
         if visible {
             max = max.max(line.series.iter().copied().max().unwrap_or(0))
         }
-        if let Some(&at) = live.get(row) {
-            if let Some(cell) = line.cells.first() {
-                Color::new(w, cell)?.legend(w, at)?;
-                p.label(at, c"ledger_default_textbox", cell.text.as_bytes())?
-            }
-            if let Some(button) = p.local(at, c"ledger_legend_checkbox", Local::Series(key))? {
-                w.button_frame(button, 1 + i32::from(visible))?
-            }
-        }
+
+        choices.push((key, visible));
     }
+    legend.page_rows(b"legend_list", h.query, b"ledger_legend_entry", indices.iter().copied(), |p, i| {
+        let (key, visible) = choices[i];
+        if let Some(cell) = data.lines[indices[i]].cells.first() {
+            Color::new(w, cell)?.legend(p)?;
+            p.text(c"ledger_default_textbox", cell.text.as_bytes())?;
+        }
+        p.button(ButtonNode::local(c"ledger_legend_checkbox", Local::Series(key), TipSpec::Empty).frame(1 + i32::from(visible)))?;
+        Ok(())
+    })?;
     let range = max as f32 / 1000.;
     for (i, visible) in selected.into_iter().enumerate() {
         let icon = ICON.target().call(w.m, [i, lines, c"ledger_linechart".as_ptr() as usize, b'l' as usize])?;
@@ -205,7 +218,7 @@ pub(super) fn show(p: &mut Pass, h: &mut Host, lines: usize, legend: usize, data
             continue;
         }
         if i == 0 {
-            axes(w, lines, icon, data, max)?;
+            axes(p, lines, icon, data, max)?;
         }
         let Some(line) = data.lines.get(i).filter(|_| visible) else {
             w.visible(icon, false)?;

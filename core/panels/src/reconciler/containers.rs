@@ -54,6 +54,7 @@ fn center_mechanics(w: &WidgetPass, list: usize, anchor_name: &[u8]) -> Result<(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Auto,
     Standard,
     Smooth,
     Grid,
@@ -72,6 +73,36 @@ pub struct ListSpec<'a> {
 impl<'a> ListSpec<'a> {
     pub fn list(name: &'a [u8]) -> Self {
         Self { name, kind: Kind::Standard, visible: None, center: None, offset_y: 0, batch: false }
+    }
+    /// Use the effective layout's smooth list in preference to a standard list.
+    pub fn auto(name: &'a [u8]) -> Self {
+        Self { kind: Kind::Auto, ..Self::list(name) }
+    }
+    fn resolve(&mut self, w: &WidgetPass, root: usize) -> Result<usize> {
+        if self.kind == Kind::Auto {
+            let at = lists::smooth(w, root, self.name)?;
+            if at != 0 {
+                self.kind = Kind::Smooth;
+                return Ok(at);
+            }
+            self.kind = Kind::Standard;
+        }
+        match self.kind {
+            Kind::Standard => {
+                let at = w.listbox(root, self.name)?;
+                Ok(if at != 0 && w.m.ptr(at)? == w.m.at(classes::LIST_BOX) { at } else { 0 })
+            }
+            Kind::Smooth => lists::smooth(w, root, self.name),
+            Kind::Grid => w.grid(root, self.name),
+            Kind::Auto | Kind::Overlap | Kind::NamedOverlap => unreachable!(),
+        }
+    }
+    fn show(&self, w: &WidgetPass, at: usize, visible: bool) -> Result<()> {
+        match self.kind {
+            Kind::Smooth => lists::smooth_visible(w, at, visible),
+            Kind::Standard => w.visible(at + GuiListBox::ELEMENT, visible),
+            _ => Err("unsupported list visibility".into()),
+        }
     }
     pub fn smooth(name: &'a [u8]) -> Self {
         Self { kind: Kind::Smooth, ..Self::list(name) }
@@ -120,26 +151,7 @@ pub(super) struct Tree {
 impl Tree {
     pub(super) fn retire(self, m: &Memory) {
         for (at, c) in self.containers {
-            let mut c = c.borrow_mut();
-            let w = WidgetPass::new(m, &crate::on_gui_thread);
-            if c.valid(&w, at) != Ok(true) {
-                continue;
-            }
-            c.retire_rows(m);
-            match &mut c.native {
-                Native::List(list) => {
-                    let _ = list.retire(m);
-                }
-                Native::Smooth(list) => {
-                    let _ = std::mem::replace(list, ManagedSmoothList::new(at)).retire(m);
-                }
-                Native::Grid => {
-                    let _ = grid::CLEAR.call(m, [at]);
-                }
-                Native::Overlap => {
-                    let _ = w.set(at, overlapping::CLEAR, &[at]);
-                }
-            }
+            c.borrow_mut().retire(m, at);
         }
     }
 }
@@ -179,12 +191,34 @@ struct Container {
 impl Container {
     fn new(at: usize, kind: Kind) -> Self {
         let native = match kind {
+            Kind::Auto => unreachable!(),
             Kind::Standard => Native::List(ManagedList::new(GuiListBox::from_addr(at).unwrap())),
             Kind::Smooth => Native::Smooth(ManagedSmoothList::new(at)),
             Kind::Grid => Native::Grid,
             Kind::Overlap | Kind::NamedOverlap => Native::Overlap,
         };
         Self { native, rows: Vec::new(), next: 0, initialized: false, offset_y: 0 }
+    }
+    fn retire(&mut self, m: &Memory, at: usize) {
+        let w = WidgetPass::new(m, &crate::on_gui_thread);
+        if self.valid(&w, at) != Ok(true) {
+            return;
+        }
+        self.retire_rows(m);
+        match &mut self.native {
+            Native::List(list) => {
+                let _ = list.retire(m);
+            }
+            Native::Smooth(list) => {
+                let _ = std::mem::replace(list, ManagedSmoothList::new(at)).retire(m);
+            }
+            Native::Grid => {
+                let _ = grid::CLEAR.call(m, [at]);
+            }
+            Native::Overlap => {
+                let _ = w.set(at, overlapping::CLEAR, &[at]);
+            }
+        }
     }
     fn retire_rows(&mut self, m: &Memory) {
         for r in self.rows.drain(..) {
@@ -415,18 +449,34 @@ impl<I> Scope<'_, '_, I> {
     ) -> Result<()> {
         self.rows(ListSpec::list(name), keys.into_iter().map(|k| RowSpec::new(k, template)), render)
     }
+    /// The native width function belongs to standard lists only.
+    pub(crate) fn list_width(&self, mut spec: ListSpec, standard: impl FnOnce(GuiListBox) -> Result<i32>) -> Result<Option<i32>> {
+        let at = spec.resolve(self.w, self.root)?;
+        if at == 0 {
+            return Ok(None);
+        }
+        match spec.kind {
+            Kind::Standard => standard(GuiListBox::from_addr(at).unwrap()).map(Some),
+            Kind::Smooth => self.w.m.i32(at + LIST_SIZE).map(Some),
+            _ => Err("expected a list box".into()),
+        }
+    }
+    /// Hide an inactive page without replacing its rows or changing its scroll position.
+    pub(crate) fn list_visible(&self, mut spec: ListSpec, show: bool) -> Result<()> {
+        let at = spec.resolve(self.w, self.root)?;
+        if at != 0 {
+            spec.show(self.w, at, show)?;
+        }
+        Ok(())
+    }
     pub fn rows<'t>(
         &mut self,
         spec: ListSpec,
         rows: impl IntoIterator<Item = RowSpec<'t>>,
         render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
     ) -> Result<()> {
-        let at = match spec.kind {
-            Kind::Standard => self.w.listbox(self.root, spec.name)?,
-            Kind::Smooth => lists::smooth(self.w, self.root, spec.name)?,
-            Kind::Grid => self.w.grid(self.root, spec.name)?,
-            Kind::Overlap | Kind::NamedOverlap => unreachable!(),
-        };
+        let mut spec = spec;
+        let at = spec.resolve(self.w, self.root)?;
         if spec.center.is_some() && spec.kind != Kind::Smooth || spec.visible.is_some() && spec.kind == Kind::Grid {
             return Err("unsupported list layout".into());
         }
@@ -486,6 +536,32 @@ impl<I> Scope<'_, '_, I> {
         self.tree.containers.remove(&at);
         Ok(())
     }
+    pub(crate) fn clear_list(&mut self, mut spec: ListSpec) -> Result<()> {
+        let at = spec.resolve(self.w, self.root)?;
+        if let Some(container) = self.tree.containers.remove(&at) {
+            container.borrow_mut().retire(self.w.m, at);
+        }
+        Ok(())
+    }
+    /// Ledger columns allocate their own boxes and set the width before formatting.
+    pub(crate) fn group_at<'t>(
+        &mut self,
+        at: usize,
+        rows: impl IntoIterator<Item = RowSpec<'t>>,
+        render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
+    ) -> Result<()> {
+        self.populate(
+            at,
+            ListSpec { kind: Kind::Overlap, ..ListSpec::list(b"") },
+            &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(),
+            &|_, _| Ok(()),
+            render,
+        )?;
+        if at != 0 {
+            self.w.set(at, overlapping::FORMAT, &[at])?;
+        }
+        Ok(())
+    }
     pub fn group<'t>(
         &mut self,
         name: &CStr,
@@ -535,7 +611,7 @@ impl<I> Scope<'_, '_, I> {
             center_mechanics(self.w, at, anchor)?;
         }
         if let Some(visible) = spec.visible {
-            self.w.visible(at + GuiListBox::ELEMENT, visible)?;
+            spec.show(self.w, at, visible)?;
             if !visible {
                 return Ok(());
             }

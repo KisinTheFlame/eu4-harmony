@@ -40,30 +40,24 @@ pub(super) enum Column {
     Condition,
 }
 
-#[derive(Default)]
-pub(super) struct Order {
-    column: Column,
-    toggle: bool,
+impl Default for TableSort<Column> {
+    fn default() -> Self {
+        Self::new(Column::Type, false)
+    }
 }
-
-impl Order {
-    pub(super) fn select(&mut self, column: Column) {
-        if self.column == column {
-            self.toggle = !self.toggle;
-        }
-        self.column = column;
-    }
-
-    pub(super) fn sorted<'a>(&self, members: &'a [Subunit]) -> Vec<&'a Subunit> {
-        let mut rows: Vec<_> = members.iter().collect();
-        match (self.column, self.toggle) {
-            (Column::Type, false) => rows.sort_by_key(|r| (r.kind, Reverse(&r.type_key), Reverse(r.strength))),
-            (Column::Type, true) => rows.sort_by_key(|r| (Reverse(r.kind), &r.type_key, Reverse(r.strength))),
-            (Column::Condition, false) => rows.sort_by_key(|r| (r.strength, r.kind, Reverse(&r.type_key))),
-            (Column::Condition, true) => rows.sort_by_key(|r| (Reverse(r.strength), r.kind, Reverse(&r.type_key))),
-        }
-        rows
-    }
+pub(super) fn sorted(sort: TableSort<Column>, members: &[Subunit]) -> Vec<&Subunit> {
+    let by_type = |a: &Subunit, b: &Subunit| (a.kind, Reverse(&a.type_key)).cmp(&(b.kind, Reverse(&b.type_key)));
+    sort.sorted(
+        members,
+        |col, a, b| match col {
+            Column::Type => by_type(a, b),
+            Column::Condition => a.strength.cmp(&b.strength),
+        },
+        |a, b| match sort.by {
+            Column::Type => b.strength.cmp(&a.strength),
+            Column::Condition => by_type(a, b),
+        },
+    )
 }
 
 pub(super) fn submit(m: &Memory, idler: usize, root: HostWindowId, context: PublicationRoot, actor: Tag, command: Option<Command>) -> Result<()> {
@@ -119,7 +113,7 @@ mod tests {
     fn sort_toggles_are_independent_and_survive_column_changes() {
         let members = [(1, 1, b'b', 500), (2, 0, b'a', 500), (3, 0, b'b', 500), (4, 0, b'a', 700), (5, 0, b'a', 200)]
             .map(|(id, kind, key, strength)| Subunit { id, kind, type_key: Box::new([key]), strength, ..Default::default() });
-        let ids = |selection: &Selection, side: Side| selection.reorg_order[side as usize].sorted(&members).iter().map(|row| row.id).collect::<Vec<_>>();
+        let ids = |selection: &Selection, side: Side| sorted(selection.reorg_order[side as usize], &members).iter().map(|row| row.id).collect::<Vec<_>>();
         let mut selection = Selection::default();
         assert_eq!(ids(&selection, Side::Left), [3, 4, 2, 5, 1]);
         selection.apply(&Local::SortReorg(Side::Left, Column::Type));

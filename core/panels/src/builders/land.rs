@@ -1,123 +1,11 @@
 use super::*;
-use crate::tooltips::TipSet;
+
 use eu4_harmony_core_domain::builders::LandMenu;
-use eu4_harmony_core_native::{
-    game_heap,
-    objects::{gui::classes, list},
-};
-use panels::{lists, widgets::FrameTarget};
 
-#[derive(Default)]
-pub(super) struct Picker {
-    pub templates: bool,
-    live: Option<Content>,
-}
-
-// Unlike a homogeneous smooth list, the banner and body use different
-// templates. The body owns a standard list, which must retire first.
-pub(super) struct Content {
-    outer: usize,
-    templates: bool,
-    navy: bool,
-    pub banner: usize,
-    body: usize,
-    pub rows: ManagedList<usize>,
-}
-
-impl Content {
-    fn current(&self, m: &Memory) -> Result<bool> {
-        if m.ptr(self.outer)? != m.at(classes::SMOOTH_LIST_BOX) {
-            return Ok(false);
-        }
-        let mut node = m.ptr(self.outer + lists::SMOOTH_FIRST)?;
-        for root in [self.banner, self.body] {
-            if node == 0 {
-                return Ok(false);
-            }
-            let Some(entry) = m.ptr(node)?.checked_sub(lists::ENTRY_INTERFACE) else { return Ok(false) };
-            if m.ptr(entry)? != m.at(lists::SMOOTH_ROW) || m.ptr(entry + lists::SMOOTH_WINDOW)? != root {
-                return Ok(false);
-            }
-            node = m.ptr(node + list::NEXT)?;
-        }
-        Ok(node == 0)
-    }
-}
-
-pub(super) fn append(w: &WidgetPass, outer: usize, template: &[u8]) -> Result<usize> {
-    let m = w.m;
-    let manager = GuiManager::current(m)?.ok_or("no GUI manager for recruitment")?;
-    game_string::with_string(m, template, |name| {
-        w.check()?;
-        let entry = game_heap::new(m, lists::SMOOTH_SIZE)?;
-        if let Err(error) = lists::SMOOTH_NEW.call(m, [entry, manager.addr(), name]) {
-            game_heap::delete(m, entry, lists::SMOOTH_SIZE)?;
-            return Err(error);
-        }
-        let add = || -> Result<usize> {
-            w.check()?;
-            let root = m.ptr(entry + lists::SMOOTH_WINDOW)?;
-            if root == 0 {
-                return Err("missing recruitment row template".into());
-            }
-            m.write(entry + lists::SMOOTH_SNAP, &[1])?;
-            lists::SMOOTH_ADD.call(m, [outer, entry, 1])?;
-            Ok(root)
-        };
-        let root = match add() {
-            Ok(root) => root,
-            Err(error) => {
-                m.call(m.vslot(entry, 0)?, &[entry, 1])?;
-                return Err(error);
-            }
-        };
-        w.check()?;
-        Ok(root)
-    })
-}
-
-impl Picker {
-    pub(super) fn retire(&mut self, m: &Memory) -> Result<()> {
-        if let Some(mut content) = self.live.take() {
-            if content.current(m)? {
-                content.rows.retire(m)?;
-                lists::SMOOTH_CLEAR.call(m, [content.outer])?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn content(&mut self, w: &WidgetPass, outer: usize, navy: bool) -> Result<&mut Content> {
-        let reuse = match self.live.as_ref() {
-            Some(c) => c.outer == outer && c.navy == navy && c.templates == self.templates && c.current(w.m)?,
-            None => false,
-        };
-        if !reuse {
-            if let Some(mut old) = self.live.take() {
-                if old.outer == outer && old.current(w.m)? {
-                    old.rows.retire(w.m)?;
-                }
-            }
-            w.check()?;
-            lists::SMOOTH_CLEAR.call(w.m, [outer])?;
-            let template: &[u8] = match (navy, self.templates) {
-                (true, _) => b"build_category_entry_naval",
-                (false, true) => b"build_category_entry_land_template",
-                (false, false) => b"build_category_entry_land",
-            };
-            let banner = append(w, outer, template)?;
-            let body = append(w, outer, b"build_content_entry")?;
-            let list = GuiListBox::from_addr(w.listbox(body, b"list_to_fill")?).ok_or("missing recruitment list")?;
-            self.live = Some(Content { outer, templates: self.templates, navy, banner, body, rows: ManagedList::new(list) });
-        }
-        self.live.as_mut().ok_or_else(|| "missing recruitment content".into())
-    }
-}
-
-pub(super) fn header(p: &mut Pass, host: &Host, at: usize, data: Option<&Snapshot>) -> Result<()> {
+pub(super) fn header(p: &mut Pass, host: &Host, data: Option<&Snapshot>) -> Result<()> {
     let selected = if host.query == Some(Query::Companies) {
         1
-    } else if host.land.templates {
+    } else if host.templates {
         2
     } else {
         0
@@ -128,12 +16,11 @@ pub(super) fn header(p: &mut Pass, host: &Host, at: usize, data: Option<&Snapsho
         (c"land_templates_button", Local::LandTemplates(true)),
     ];
     for (i, (name, action)) in buttons.into_iter().enumerate() {
-        if let Some(b) = p.local(at, name, action)? {
-            p.w.button_frame(b, 1 + i32::from(selected == i))?;
-            if let Some(Snapshot::Land(menu)) = data {
-                p.tips.tip(b.0, &menu.tabs[i]);
-            }
-        }
+        let tip = match data {
+            Some(Snapshot::Land(menu)) => Some(&menu.tabs[i]),
+            _ => None,
+        };
+        p.button(ButtonNode::local(name, action, tip).frame(1 + i32::from(selected == i)))?;
     }
     Ok(())
 }
@@ -154,85 +41,69 @@ fn special_regiments_keep_their_own_rows_and_land_map_tool() {
     assert_eq!(construction::query(Tab::Navy as u32, Some(tool)), Some(Query::Tab(Tab::Navy)));
 }
 
+pub(super) fn limits(p: &mut Pass, title: &GameText, limit: &GameText, production: &GameText) -> Result<()> {
+    for (name, value) in [(c"macro_title", title), (c"force_limit", limit), (c"units_in_production", production)] {
+        p.field(LabelNode::new(name, Some(value.as_bytes()), TipSpec::Empty).row().show(Scripted(true)))?;
+    }
+    Ok(())
+}
 pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<()> {
-    let root = host.root.addr();
-    for (name, value) in [(c"macro_title", &menu.title), (c"force_limit", &menu.limit), (c"units_in_production", &menu.production)] {
-        if let Some(field) = p.w.row_label(root, name)? {
-            p.w.text(field, value.as_bytes())?;
-            p.w.scripted(field.0, true)?;
+    limits(p, &menu.title, &menu.limit, &menu.production)?;
+    let templates = host.templates;
+    let banner: &[u8] = if templates { b"build_category_entry_land_template" } else { b"build_category_entry_land" };
+    let sections = [RowSpec::new(0, banner), RowSpec::new(1, b"build_content_entry")];
+    p.rows(ListSpec::smooth(b"content_list").visible(true), sections, |p, i| {
+        if i == 0 {
+            let (title, icons, tips) = if templates {
+                (&menu.template_title, [c"infantry_icon", c"cavalry_icon", c"artillery_icon"], &menu.classes)
+            } else {
+                (&menu.title, [c"fire_icon", c"shock_icon", c"morale_icon"], &menu.stats)
+            };
+            p.text(c"title", title.as_bytes())?;
+            for (icon, help) in icons.into_iter().zip(tips) {
+                p.image(IconNode::new(icon, help))?;
+            }
+            return Ok(());
         }
-    }
-    let outer = lists::smooth(p.w, root, b"content_list")?;
-    if outer == 0 {
-        return Ok(());
-    }
-    lists::smooth_visible(p.w, outer, true)?;
-    let content = host.land.content(p.w, outer, false)?;
-    let (title, icons, tips) = if content.templates {
-        (&menu.template_title, [c"infantry_icon", c"cavalry_icon", c"artillery_icon"], &menu.classes)
-    } else {
-        (&menu.title, [c"fire_icon", c"shock_icon", c"morale_icon"], &menu.stats)
-    };
-    p.label(content.banner, c"title", title.as_bytes())?;
-    for (icon, help) in icons.into_iter().zip(tips) {
-        if let Some(at) = p.w.icon(content.banner, icon)? {
-            p.tips.tip(at.0, help);
-        }
-    }
-    let manager = GuiManager::current(p.w.m)?.ok_or("missing recruitment GUI manager")?;
-    if content.templates {
-        let keys = (0..=menu.templates.len()).collect::<Vec<_>>();
-        let rows = content.rows.update(p.w, manager, b"window_for_army_template", &keys)?;
-        for row in rows {
-            let at = row.root.addr();
-            let item = menu.templates.get(row.key);
-            p.label(at, c"unit_name", item.map_or(&menu.create, |t| &t.name).as_bytes())?;
-            for (j, field) in [c"inf", c"cav", c"art"].into_iter().enumerate() {
-                p.label(at, field, item.map(|t| t.plan.counts[j].to_string()).unwrap_or_default())?;
-            }
-            let query = item.map_or(Query::Tab(Tab::ArmyTemplate), |t| Query::Train(t.plan));
-            p.checkbox(at, false, b"build_button", Local::Select(query))?;
-        }
-    } else {
-        let keys = menu.units.iter().map(|u| unit_key(u.kind, u.category)).collect::<Vec<_>>();
-        let rows = content.rows.update(p.w, manager, b"window_for_land_units", &keys)?;
-        for (row, unit) in rows.iter().zip(&menu.units) {
-            let at = row.root.addr();
-            p.label(at, c"unit_name", unit.name.as_bytes())?;
-            p.label(at, c"base_cost", unit.cost.as_bytes())?;
-            p.label(at, c"amount", unit.amount.as_bytes())?;
-            if let Some(icon) = p.w.icon(at, c"icon_sailors")? {
-                p.w.visible(icon.0, !unit.sailors.is_empty())?;
-            }
-            if let Some(field) = p.w.row_label(at, c"sailors")? {
-                p.w.text(field, unit.sailors.as_bytes())?;
-                p.w.visible(field.0, !unit.sailors.is_empty())?;
-            }
-            if let Some(icon) = p.w.icon(at, c"icon_type")? {
-                p.w.frame(FrameTarget::Icon(icon), i32::from(unit.kind) + 1)?;
-            }
-            for (name, value) in [c"fire_offensive", c"fire_defensive", c"shock_offensive", c"shock_defensive", c"morale_offensive", c"morale_defensive"]
-                .into_iter()
-                .zip(unit.pips)
-            {
-                if let Some(icon) = p.w.icon(at, name)? {
-                    p.w.frame(FrameTarget::Icon(icon), value + 1)?;
+        if templates {
+            p.list(b"list_to_fill", b"window_for_army_template", 0..=menu.templates.len(), |p, i| {
+                let item = menu.templates.get(i);
+                p.text(c"unit_name", item.map_or(&menu.create, |t| &t.name).as_bytes())?;
+                for (j, field) in [c"inf", c"cav", c"art"].into_iter().enumerate() {
+                    p.text(field, item.map(|t| t.plan.counts[j].to_string()).unwrap_or_default())?;
                 }
-            }
-            let query = unit.query();
-            let selected = host.query == Some(query);
-            let next = if selected { Query::Tab(Tab::Land) } else { query };
-            if let Some(button) = p.checkbox(at, selected, b"build_button", Local::Select(next))? {
-                p.tips.pair(button.0, &unit.tooltip, &unit.delayed);
-                if selected {
-                    let key = DisplayedObjectId::from_addr(button.0);
+                let query = item.map_or(Query::Tab(Tab::ArmyTemplate), |t| Query::Train(t.plan));
+
+                p.toggle_build(false, Local::Select(query), TipSpec::Empty, false, None)?;
+                Ok(())
+            })
+        } else {
+            p.list(b"list_to_fill", b"window_for_land_units", menu.units.iter().map(|u| unit_key(u.kind, u.category)), |p, i| {
+                let unit = &menu.units[i];
+                p.text(c"unit_name", unit.name.as_bytes())?;
+                p.text(c"base_cost", unit.cost.as_bytes())?;
+                p.text(c"amount", unit.amount.as_bytes())?;
+                let show = Element(!unit.sailors.is_empty());
+                p.image(IconNode::new(c"icon_sailors", TipSpec::Empty).show(show))?;
+                p.field(LabelNode::new(c"sailors", Some(unit.sailors.as_bytes()), TipSpec::Empty).row().show(show))?;
+                p.image(IconNode::new(c"icon_type", TipSpec::Empty).frame(Some(i32::from(unit.kind) + 1)))?;
+                for (name, value) in [c"fire_offensive", c"fire_defensive", c"shock_offensive", c"shock_defensive", c"morale_offensive", c"morale_defensive"]
+                    .into_iter()
+                    .zip(unit.pips)
+                {
+                    p.image(IconNode::new(name, TipSpec::Empty).frame(Some(value + 1)))?;
+                }
+                let query = unit.query();
+                let selected = host.query == Some(query);
+                let next = if selected { Query::Tab(Tab::Land) } else { query };
+                if let Some(key) = p.toggle_build(selected, Local::Select(next), (&unit.tooltip, &unit.delayed), false, None)?.filter(|_| selected) {
                     for (index, destination) in menu.destinations.iter().enumerate() {
                         host.province_rows.insert(destination.province.get(), index);
                         host.targets.insert(destination.province.get(), key);
                     }
                 }
-            }
+                Ok(())
+            })
         }
-    }
-    Ok(())
+    })
 }

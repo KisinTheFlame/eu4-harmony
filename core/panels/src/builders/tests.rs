@@ -31,6 +31,7 @@ fn minimap_keeps_the_ledger_action_while_closed_and_dialogs_block_the_toggle() {
     register_checked(&crate::testing::declared());
     let context = panels::panel_bus().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
     let image = Image::new();
+    image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
     let m = image.memory();
     let minimap = Object::new(0x200).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_BUTTON, find as *const () as u64));
     let root = Object::new(0x200)
@@ -112,7 +113,7 @@ fn province_sorting_keeps_the_order_bound_to_its_province() {
     let rows = [row(1, "York", 1000), row(2, "London", 8000)];
     let mut sort = Sort::default();
     for (column, id) in [(0, 2), (0, 1), (1, 1), (1, 2)] {
-        sort.select(column);
+        sort.toggle(Some(column), |_| false);
         assert_eq!(construction::sorted(&rows, sort)[0].province.get(), id);
     }
 }
@@ -139,9 +140,9 @@ fn ledger_joins_the_group_union_with_name_search_and_preserves_the_viewer() {
     known.nations[3].groups = 128;
     assert_eq!(ledger::order(&known, 256 | 128, None, sort), [0, 1, 3]);
     assert_eq!(ledger::order(&known, 64, search(), sort), [0, 2]);
-    sort.select(0);
+    sort.toggle(Some(0), |_| false);
     assert_eq!(ledger::order(&data, 2 | 4, None, sort), [1, 2, 0]);
-    sort.select(0);
+    sort.toggle(Some(0), |_| false);
     assert_eq!(ledger::order(&data, 0, None, sort), [0, 2, 1, 3]);
 }
 #[test]
@@ -192,7 +193,7 @@ fn country_and_score_pages_reuse_visible_slots_but_order_by_different_values() {
         let query = Query::Ledger { table, columns: 2 };
         let mut sort = ledger::initial_sort(Some(query));
         assert_eq!(ledger::order(&data, 0, None, sort), expected);
-        sort.select(sort.column.unwrap());
+        sort.toggle(Some(sort.by.unwrap()), |_| false);
         assert_eq!(ledger::order(&data, 0, None, sort), [expected[2], expected[1], expected[0]]);
         assert!(ledger::reuse_slots(query, b"default_listbox_entry"));
         assert!(!ledger::reuse_slots(query, b"filter_list_item"));
@@ -245,7 +246,7 @@ fn exploit_and_autonomy_map_rows_match_native_truncation_and_filters() {
     assert!(page(Tab::Exploit, 0).includes(&sample(true, 0, 0)));
     for tab in [Tab::Cores, Tab::Missionaries, Tab::Autonomy, Tab::Culture, Tab::Development, Tab::Exploit] {
         let sort = construction::initial_sort(Some(Query::Tab(tab)));
-        assert_eq!((sort.column, sort.descending), (Some(0), true));
+        assert_eq!((sort.by, sort.descending), (Some(0), true));
     }
-    assert_eq!(construction::initial_sort(Some(Query::Tab(Tab::States))).column, None);
+    assert_eq!(construction::initial_sort(Some(Query::Tab(Tab::States))).by, None);
 }

@@ -341,3 +341,65 @@ fn a_batched_grid_formats_its_last_cell_and_rebuilds_for_new_dimensions() {
     CLEARED.take();
     ENTRIES.take();
 }
+
+#[test]
+fn auto_lists_keep_rows_across_cancellation_and_viewer_changes() {
+    extern "C" fn reveal(at: usize) {
+        write(at + 0x310, 1);
+    }
+    extern "C" fn conceal(at: usize) {
+        write(at + 0x310, 2);
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let methods = methods(&image);
+    image
+        .u64(GuiListBox::ELEMENT_CLASS + GuiElement::SHOW, reveal as *const () as u64)
+        .u64(GuiListBox::ELEMENT_CLASS + GuiElement::HIDE, conceal as *const () as u64)
+        .u64(classes::SMOOTH_LIST_BOX + 0xa0, reveal as *const () as u64)
+        .u64(classes::SMOOTH_LIST_BOX + 0xa8, conceal as *const () as u64);
+    for class in [classes::LIST_BOX, classes::SMOOTH_LIST_BOX] {
+        let list = Object::new(0x400).u64(0, m.at(class) as u64).u64(GuiListBox::ELEMENT, m.at(GuiListBox::ELEMENT_CLASS) as u64);
+        let element = list.at() + if class == classes::LIST_BOX { GuiListBox::ELEMENT } else { 0 };
+        let root = Object::new(32).u64(0, methods.at() as u64).u64(8, list.at() as u64);
+        let mut host = host(&image, &root);
+        image.u64(globals::MANAGER, methods.at() as u64);
+        let valid = std::cell::Cell::new(true);
+        let current = || valid.get();
+        let w = WidgetPass::new(m, &current);
+        let mut original = 0;
+        let mut pass = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        let result = pass.rows(ListSpec::auto(b"items").visible(true), [RowSpec::new(1, b"row")], |row, _| {
+            original = row.root;
+            row.window_tip(&GameText::from_bytes("tip").unwrap());
+            valid.set(false);
+            row.widgets().check()
+        });
+        assert!(result.is_err());
+        assert_eq!(read(element + 0x310), 1);
+        assert!(!host.pending_tips().is_empty());
+        host.discard();
+        assert!(host.pending_tips().is_empty());
+        valid.set(true);
+        CLEARED.take();
+
+        let (owner, mut context) = host.owner().unwrap();
+        context.session = context.session.next();
+        context.viewer = Viewer::Player(Tag(2));
+        context.viewer_serial = context.viewer_serial.next();
+        host.attach(m, owner, context);
+        let mut pass = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        pass.list_visible(ListSpec::auto(b"items"), false).unwrap();
+        assert_eq!(read(element + 0x310), 2);
+        pass.rows(ListSpec::auto(b"items"), [RowSpec::new(1, b"row")], |row, _| {
+            assert_eq!(row.root, original);
+            Ok(())
+        })
+        .unwrap();
+        assert!(CLEARED.take().is_empty());
+        host.retire(m, true);
+        assert_eq!(CLEARED.take(), [list.at()]);
+        ENTRIES.take();
+    }
+}

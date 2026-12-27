@@ -160,7 +160,8 @@ fn map_text(m: &Memory, owner: usize, left: usize, right: usize) -> Result<bool>
     let id = MAP_ID.take();
     let values = panels::with_active_lease(|lease| {
         HOSTS.with_borrow(|hosts| {
-            let host = hosts.get(&Kind::Builder)?;
+            let display = hosts.get(&Kind::Builder)?;
+            let host = &display.host;
             if host.owner != owner || !host.context.same_context(&lease.root()) {
                 return None;
             }
@@ -208,7 +209,8 @@ fn destination(m: &Memory, idler: usize, owner: usize) -> Result<Option<Displaye
     let Some(id) = crate::host().province(m, idler, pos)? else { return Ok(None) };
     let target = panels::with_active_lease(|lease| {
         HOSTS.with_borrow(|hosts| {
-            let host = hosts.get(&Kind::Builder)?;
+            let display = hosts.get(&Kind::Builder)?;
+            let host = &display.host;
             if host.owner != owner
                 || !host.context.same_context(&lease.root())
                 || !matches!(DEMANDS.read(&Kind::Builder, lease), Some(ResolvedDemand::Builders(_)))
@@ -279,7 +281,8 @@ pub(crate) fn pick_flagship(m: &Memory, idler: usize, lease: &PublicationLease<'
 
 fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: ProvinceId, flagship_only: bool) -> Result<bool> {
     let target = HOSTS.with_borrow(|hosts| {
-        let host = hosts.get(&Kind::Builder)?;
+        let display = hosts.get(&Kind::Builder)?;
+        let host = &display.host;
         let query = host.query.filter(|&q| construction::map_tool(q))?;
         if (flagship_only && query != Query::Flagship)
             || !host.context.same_context(&lease.root())
@@ -302,7 +305,7 @@ fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: 
         }
         let button = *host.targets.get(&id.get())?;
         if let Some(order) = choice.order.as_ref() {
-            let Intent::Order(actor, displayed) = host.bindings.intent(button)? else { return None };
+            let Intent::Order(actor, displayed) = display.canvas.intent(button)? else { return None };
             if displayed != order || Some(*actor) != lease.root().viewer.acting_country() {
                 return None;
             }

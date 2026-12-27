@@ -1,15 +1,17 @@
 //! GUI ownership ends at the publication boundary. Retain only window handles,
 //! displayed identities, registered actions and local choices between passes.
+mod actions;
+pub(super) use actions::{right_press, RightPress};
 mod native;
 mod project;
 mod reorg;
 use super::{
-    self as panels, actions::ApplyOutcome, bindings::BindingSet, lists::ManagedList, page_demand::PageDemands, scripted, tooltips, widgets::WidgetPass,
-    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
+    self as panels, actions::ApplyOutcome, page_demand::PageDemands, reconciler::*, scripted, tooltips, widgets::WidgetPass, DisplayedObjectId, DomainCommand,
+    HostWindowId, IdlerId, PublicationLease, PublicationRoot, ResolvedDemand, Tag,
 };
 #[cfg(test)]
 use crate::host::PanelBus as _;
-use crate::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
+use crate::publication::{DemandKey, DemandScope, PureOperation};
 use crate::UnitSelection;
 use eu4_harmony_core_base::{log_once, Result};
 use eu4_harmony_core_domain::{
@@ -76,18 +78,22 @@ impl Local {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Settings,
+    Attachment,
+}
 #[derive(Default)]
 struct Selection {
-    settings: bool,
+    panel: Subpanel<Panel>,
     mission: Option<Mission>,
-    node_order: project::NodeOrder,
+    node_order: TableSort<project::NodeColumn>,
     areas: Vec<i32>,
     cards: Vec<MapUnitId>,
-    sort: Option<Skill>,
-    ascending: bool,
+    sort: Option<TableSort<Skill>>,
     reorganizing: bool,
-    reorg_order: [reorg::Order; 2],
-    attaching: bool,
+    reorg_order: [TableSort<reorg::Column>; 2],
+
     conforming: Option<MapUnitId>,
 }
 impl Selection {
@@ -99,25 +105,31 @@ impl Selection {
     }
     fn apply(&mut self, action: &Local) {
         if let Local::SortReorg(side, column) = *action {
-            self.reorg_order[side as usize].select(column);
+            let sort = &mut self.reorg_order[side as usize];
+            let direction = sort.descending;
+            sort.toggle(column, |_| direction);
             return;
         }
         if let Local::SortNodes(column) = *action {
             if self.mission.is_some_and(Mission::selects_node) {
-                self.node_order.select(column);
+                self.node_order.toggle(column, |_| true);
             }
             return;
         }
-        self.settings = matches!(action, Local::Settings) && !self.settings;
+        match *action {
+            Local::Settings => self.panel.toggle(Panel::Settings),
+            Local::Attachment(id) if self.cards == [id] => self.panel.toggle(Panel::Attachment),
+            _ => self.panel.close(),
+        }
         self.conforming = match action {
             Local::Conform(id) if self.conforming != Some(*id) => Some(*id),
             _ => None,
         };
-        self.attaching = matches!(*action,Local::Attachment(id) if self.cards==[id]) && !self.attaching;
+
         if !matches!(action, Local::Area(_)) {
             self.areas.clear();
             self.mission = None;
-            self.node_order = project::NodeOrder::default();
+            self.node_order = TableSort::default();
         }
         if let Some(change) = action.selection_change() {
             if change.apply(&mut self.cards) {
@@ -135,32 +147,27 @@ impl Selection {
                     self.areas.push(area);
                 }
             }
-            Local::Sort(key) => {
-                self.ascending = self.sort == Some(key) && !self.ascending;
-                self.sort = Some(key);
-            }
+            Local::Sort(key) => match &mut self.sort {
+                Some(sort) => sort.toggle(key, |_| true),
+                None => self.sort = Some(TableSort::new(key, true)),
+            },
             Local::Reorganize if self.cards.len() == 2 => self.reorganizing = !self.reorganizing,
             Local::Clear => *self = Self::default(),
             _ => {}
         }
     }
     fn sorted<'a>(&self, leaders: &'a [Commander]) -> Vec<&'a Commander> {
-        let mut rows: Vec<_> = leaders.iter().collect();
-        let Some(skill) = self.sort else { return rows };
-        rows.sort_by(|a, b| {
-            let order = match skill {
-                Skill::Fire => b.fire.cmp(&a.fire),
-                Skill::Shock => b.shock.cmp(&a.shock),
-                Skill::Maneuver => b.maneuver.cmp(&a.maneuver),
-                Skill::Siege => b.siege.cmp(&a.siege),
-            };
-            if self.ascending {
-                order.reverse()
-            } else {
-                order
-            }
-        });
-        rows
+        let Some(sort) = self.sort else { return leaders.iter().collect() };
+        sort.sorted(
+            leaders,
+            |skill, a, b| match skill {
+                Skill::Fire => a.fire.cmp(&b.fire),
+                Skill::Shock => a.shock.cmp(&b.shock),
+                Skill::Maneuver => a.maneuver.cmp(&b.maneuver),
+                Skill::Siege => a.siege.cmp(&b.siege),
+            },
+            |_, _| std::cmp::Ordering::Equal,
+        )
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,216 +186,12 @@ enum Intent {
 #[derive(Default)]
 struct Host {
     drag: Option<DisplayedObjectId>,
-    bindings: BindingSet<Intent>,
-    lists: BTreeMap<usize, ManagedList<u64>>,
+    canvas: HostReconciler<Intent>,
 }
 pub(super) fn owns_drag(id: DisplayedObjectId) -> bool {
     let root = STATE.with(|cell| cell.try_borrow().ok()?.hosts.iter().find_map(|(&root, host)| (host.drag == Some(id)).then_some(root)));
     let (Some(window), Some(m)) = (root.and_then(GuiWindow::from_addr), eu4_harmony_core_native::memory()) else { return false };
     matches!(eu4_harmony_core_native::objects::gui::drag::window_receiver(m, window), Ok(Some(bg)) if bg.addr() == id.addr())
-}
-impl Host {
-    fn retire_lists(&mut self, m: &Memory) -> Result<()> {
-        for list in self.lists.values_mut() {
-            list.retire(m)?;
-        }
-        Ok(())
-    }
-
-    fn bind(&mut self, root: HostWindowId, context: PublicationRoot, desired: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
-        self.bindings.sync(root, desired, |button, intent| match intent {
-            Intent::Recruit(actor, request) => button.local(move |m, idler| {
-                if !native::ordered() || Windows::get(m, idler.addr())?.leaders != root.addr() {
-                    return Ok(ApplyOutcome::Handled);
-                }
-                panels::map_prompts::leader::open(idler, context, actor, request)
-            }),
-            Intent::TransferKind(actor, command) => button.local(move |m, idler| {
-                reorg::submit(m, idler.addr(), root, context, actor, command.transfer_order(false))?;
-                Ok(ApplyOutcome::Handled)
-            }),
-            Intent::PickFleet(actor, fleet, mode, stop) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.single == root.addr()
-                    && STATE.with_borrow(|s| s.selection.cards == [fleet] && s.selection.mission == Some(Mission::Fleet))
-                {
-                    if let Some(command) = &stop {
-                        let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(command.clone()) };
-                        panels::map_prompts::submit(context, [order]).map_err(|e| format!("fleet cancellation refused: {e:?}"))?;
-                    }
-                    STATE.with_borrow_mut(|s| s.selection.apply(&Local::Menu(Some(mode))));
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-            Intent::SendFleet(actor, cmd) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.single == root.addr()
-                    && STATE.with_borrow(|s| cmd.matches_fleet_picker(&s.selection.cards, s.selection.mission))
-                {
-                    let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
-                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("naval mission refused: {e:?}"))?;
-                    STATE.with_borrow_mut(|s| s.selection.apply(&Local::Menu(None)));
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-            Intent::Template(actor, cmd) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.bar == root.addr()
-                {
-                    let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
-                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("unit template refused: {e:?}"))?;
-                    STATE.with_borrow_mut(|s| s.selection.apply(&Local::Menu(None)));
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-            Intent::Create(actor, id, cmd) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.single == root.addr()
-                {
-                    let created = std::sync::Arc::new(std::sync::OnceLock::new());
-                    let order =
-                        panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone().with_new_unit(created.clone())) };
-                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("new unit refused: {e:?}"))?;
-                    STATE.with_borrow_mut(|s| s.new_unit = Some(NewUnit { source: id, created }));
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-            Intent::Assign(actor, cmd) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.leaders == root.addr()
-                {
-                    let order = panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Units(cmd.clone()) };
-                    panels::map_prompts::submit(context, [order]).map_err(|e| format!("leader assignment refused: {e:?}"))?;
-                    close_leaders_on_gui(m, idler.addr());
-                }
-                Ok(ApplyOutcome::Rebuild)
-            }),
-            Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Units(cmd)),
-            Intent::Prompt(actor, cmd, prompt) => button.local(move |m, idler| {
-                if native::ordered()
-                    && panels::ordered_root().is_some_and(|live| live.same_context(&context))
-                    && Windows::get(m, idler.addr())?.roots().any(|r| r == root.addr())
-                {
-                    panels::map_prompts::confirm_domain(
-                        m,
-                        idler.addr(),
-                        context,
-                        actor,
-                        DomainCommand::Units(cmd.clone()),
-                        (*prompt).clone(),
-                        (Windows::get(m, idler.addr())?.leaders == root.addr()).then_some(close_leaders_on_gui),
-                    )?;
-                }
-                Ok(ApplyOutcome::Handled)
-            }),
-            Intent::Local(action) => button.local(move |m, idler| {
-                if !native::ordered() {
-                    return Ok(ApplyOutcome::Handled);
-                }
-                let windows = Windows::get(m, idler.addr())?;
-                if !windows.roots().any(|r| r == root.addr()) {
-                    return Ok(ApplyOutcome::Handled);
-                }
-                if let Local::Diplomacy(tag) = action {
-                    panels::open_diplomacy(m, idler.addr(), tag)?;
-                    return Ok(ApplyOutcome::Rebuild);
-                }
-                if let Local::NodeCenter(id) = action {
-                    crate::host().center(m, idler.addr(), id)?;
-                    return Ok(ApplyOutcome::Rebuild);
-                }
-                if action == Local::Ignore {
-                    return Ok(ApplyOutcome::Handled);
-                }
-                if let Local::Cargo(id, armies) = &action {
-                    if crate::host().replace_map_units(*id, armies) {
-                        close_leaders_on_gui(m, idler.addr());
-                    }
-                    return Ok(ApplyOutcome::Rebuild);
-                }
-                if let Local::Cycle(id, next) = action {
-                    if let Some(target) = next {
-                        crate::host().cycle_units(m, idler.addr(), id, target)?;
-                    }
-                    return Ok(ApplyOutcome::Rebuild);
-                }
-                if action == Local::GotoSiege {
-                    m.write(idler.addr() + panels::provinces::SHOW_SIEGE, &[1])?;
-                    STATE.with_borrow_mut(|s| s.views = native::SelectionViews::default());
-                }
-                let change = action.selection_change();
-                if change.is_some_and(|change| !crate::host().edit_map_units(change)) {
-                    return Ok(ApplyOutcome::Rebuild);
-                }
-                if action == Local::Reorganize {
-                    Windows::show_reorg(m, idler.addr(), windows.reorg == 0)?;
-                } else if (change.is_some() || action == Local::Clear) && windows.reorg != 0 {
-                    Windows::show_reorg(m, idler.addr(), false)?;
-                }
-                if matches!(action, Local::OpenLeaders(_)) {
-                    Windows::show_leaders(m, idler.addr())?;
-                } else if action == Local::CloseLeaders || (windows.leaders != 0 && matches!(action, Local::Units(_) | Local::Clear)) {
-                    close_leaders_on_gui(m, idler.addr());
-                }
-                if action == Local::Clear {
-                    if let Some(context) = panels::ordered_root() {
-                        crate::host().clear_map(m, idler.addr(), context)?;
-                    }
-                }
-                STATE.with_borrow_mut(|s| s.selection.apply(&action));
-                Ok(ApplyOutcome::Rebuild)
-            }),
-        })
-    }
-}
-
-// Both mouse buttons share a registration. Rebinding to a different
-// source, destination or group of members expires the right press too.
-pub(super) enum RightPress {
-    Diplomacy(panels::PressStamp),
-    Transfer { stamp: panels::PressStamp, root: HostWindowId, actor: Tag },
-}
-pub(super) fn right_press(button: DisplayedObjectId, right: bool) -> Option<RightPress> {
-    if !right {
-        return None;
-    }
-    STATE.with_borrow(|state| {
-        state.hosts.iter().find_map(|(&root, host)| {
-            let stamp = || panels::panel_bus().capture_press(panels::actions::published(button)?.lifetime());
-            match host.bindings.intent(button)? {
-                Intent::Local(Local::Diplomacy(_)) => Some(RightPress::Diplomacy(stamp()?)),
-                Intent::TransferKind(actor, _) => Some(RightPress::Transfer { stamp: stamp()?, root: HostWindowId::from_addr(root), actor: *actor }),
-                _ => None,
-            }
-        })
-    })
-}
-impl RightPress {
-    pub(super) fn release(self, m: &Memory, idler: usize, button: DisplayedObjectId) -> Result<()> {
-        let Some(current) = panels::actions::published(button) else { return Ok(()) };
-        match self {
-            Self::Diplomacy(stamp) => {
-                panels::Action::from(current).apply(m, idler, Some(stamp))?;
-            }
-            Self::Transfer { stamp, root, actor } => {
-                if !panels::panel_bus().validate_press(stamp, current.lifetime()) {
-                    return Ok(());
-                }
-                let Some(context) = panels::ordered_root() else { return Ok(()) };
-                let order = STATE.with_borrow(|state| {
-                    let Intent::TransferKind(_, command) = state.hosts.get(&root.addr())?.bindings.intent(button)? else { return None };
-                    command.transfer_order(true)
-                });
-                reorg::submit(m, idler, root, context, actor, order)?;
-            }
-        }
-        Ok(())
-    }
 }
 struct NewUnit {
     source: MapUnitId,
@@ -431,7 +234,7 @@ impl State {
     fn retire_host(&mut self, m: &Memory, root: usize) -> Result<()> {
         if let Some(mut host) = self.hosts.remove(&root) {
             retire(root);
-            host.retire_lists(m)?;
+            host.canvas.retire(m, true);
         }
         Ok(())
     }
@@ -510,12 +313,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         Target::Reorganize(_) => closing || changed || windows.reorg == 0,
         Target::Place(..) => false,
     })?;
-    let retired = |root| closing || changed || !windows.roots().any(|w| w == root);
+    let retain_hosts = changed && !closing && state.context.is_some_and(|c| c.incarnation == lease.root().incarnation);
+    let retired = |root| closing || (changed && !retain_hosts) || !windows.roots().any(|w| w == root);
     if state.hosts.keys().copied().any(retired) {
         let existing = Windows::with_picker(m, idler, state.leaders_window, false)?;
         for (&root, host) in &mut state.hosts {
             if retired(root) && existing.roots().any(|w| w == root) {
-                host.retire_lists(m)?;
+                host.canvas.retire(m, true);
             }
         }
     }
@@ -546,8 +350,13 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     if closing || changed {
         let leaders_window = state.leaders_window;
         let pickers = std::mem::take(&mut state.pickers);
+        let retained = if retain_hosts { std::mem::take(&mut state.hosts) } else { BTreeMap::new() };
         state.clear();
-        if !changed {
+        state.hosts = retained;
+        for (&root, host) in &mut state.hosts {
+            host.canvas.attach(m, HostWindowId::from_addr(root), lease.root());
+        }
+        if !changed || retain_hosts {
             state.leaders_window = leaders_window;
             state.pickers = pickers;
             state.context = Some(lease.root());
@@ -594,9 +403,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         }
         // Detached pickers must not outlive the registrations for their rows.
         project::picker(&visibility, &mut state.pickers, None)?;
-        for (&root, host) in &mut state.hosts {
-            host.bindings.clear();
-            tooltips::retire_host(HostWindowId::from_addr(root))
+        for host in state.hosts.values_mut() {
+            host.canvas.discard();
         }
         return Ok(());
     };
@@ -684,18 +492,17 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let host = state.hosts.entry(root).or_default();
         let id = HostWindowId::from_addr(root);
         let actor = lease.root().viewer.seen_as();
-        let mut paint = project::Paint::new(&pass, idler, actor, &state.selection);
-        paint.draw(root, windows, host, page)?;
-        if root == picker_parent && popup != 0 {
-            paint.menu(popup, &mut state.pickers, host, page)?;
-            pass.refresh_scripted_host(popup, actor, actor)?;
+        host.canvas.attach(m, id, lease.root());
+        let mut view = host.canvas.begin_pass(&pass, IdlerId::from_addr(idler))?;
+        view.draw(windows, &state.selection, &mut host.drag, page)?;
+        if root == picker_parent {
+            if let Some(popup) = GuiWindow::from_addr(popup) {
+                view.at_window(popup).menu(&state.selection, &mut state.pickers, page)?;
+                pass.refresh_scripted_host(popup.addr(), actor, actor)?;
+            }
         }
         pass.check()?;
-        host.bind(id, lease.root(), paint.wanted)?;
-        if !tooltips::publish_host(id, lease.sequence(), paint.tips) {
-            return Err("unit help capacity".into());
-        }
-        pass.refresh_scripted_host(root, actor, actor)?;
+        host.canvas.commit_pass(&pass, actor, Some(lease.sequence()), actions::register(id, lease.root()))?;
     }
     if windows.single != 0 && host_state.army_panel != 0 {
         pass.check()?;
@@ -709,24 +516,27 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
     }
     let mut state = STATE.take();
     let result = update(m, idler, lease, valid, &mut state);
-    if result.is_err() || !valid() {
+    if result.is_err() || !valid() || lease.is_revoked() {
         if valid() && !lease.is_revoked() {
             let _ = state.hide_picker(m, &WidgetPass::new(m, valid), state.leaders_window);
             for &popup in state.pickers.values() {
                 let _ = WidgetPass::new(m, valid).window(popup, false);
             }
         }
-        state.clear()
-    } else {
-        STATE.set(state)
+        for host in state.hosts.values_mut() {
+            host.canvas.discard();
+            host.drag = None;
+        }
+        set_selected_army_id(None);
     }
+    STATE.set(state);
     if let Err(e) = result {
         if valid() && !lease.is_revoked() {
             panels::projection::log_domain_failure("units", Some(lease.root()), e);
         }
         return false;
     }
-    valid()
+    valid() && !lease.is_revoked()
 }
 
 #[cfg(test)]
@@ -746,9 +556,17 @@ mod tests {
         let context = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(actor)).unwrap().root();
         let root = HostWindowId::from_addr(1);
         let id = DisplayedObjectId::from_addr(2);
+        let image = eu4_harmony_core_native::test_image::Image::new();
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, 1);
+        let w = WidgetPass::new(image.memory(), &|| true);
         let bind = |action| {
             STATE.with_borrow_mut(|state| {
-                state.hosts.entry(root.addr()).or_default().bind(root, context, BTreeMap::from([(id, Intent::Local(action))])).unwrap();
+                let canvas = &mut state.hosts.entry(root.addr()).or_default().canvas;
+                canvas.attach(w.m, root, context);
+                let mut pass = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+                let node = ButtonNode::new(c"shield", Click::Bound(Intent::Local(action)), TipSpec::Empty);
+                pass.button_at(panels::widgets::Button(id.addr()), node, |_, _| Ok(())).unwrap();
+                canvas.commit_bindings(actions::register(root, context)).unwrap();
             })
         };
         bind(Local::Diplomacy(actor));
@@ -771,11 +589,11 @@ mod tests {
         selection.apply(&Local::Units(UnitSelection::Remove(army(10))));
         assert!(selection.single_panel(windows));
         selection.apply(&Local::Attachment(army(10)));
-        assert!(!selection.attaching);
+        assert!(!selection.panel.is_open(Panel::Attachment));
         selection.apply(&Local::Attachment(army(11)));
-        assert!(selection.attaching);
+        assert!(selection.panel.is_open(Panel::Attachment));
         selection.apply(&Local::OpenLeaders(army(11)));
-        assert!(!selection.attaching);
+        assert!(!selection.panel.is_open(Panel::Attachment));
         windows.leaders = 2;
         assert!(selection.single_panel(windows));
         selection.apply(&Local::Clear);

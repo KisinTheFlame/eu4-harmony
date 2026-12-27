@@ -54,78 +54,56 @@ fn dialog_position(w: &WidgetPass, nodes: usize) -> Result<GuiPos> {
     Ok(GuiPos::from_raw(pos))
 }
 
-impl Paint<'_> {
-    pub(super) fn fleet_choice(&mut self, row: usize, choice: &Choice) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn fleet_choice(&mut self, selection: &Selection, choice: &Choice) -> Result<()> {
         let mode = match choice.action {
             Action::Pick(mode) => mode,
             Action::Target(Mission::Fleet, _) => Mission::Fleet,
             _ => return Ok(()),
         };
-        if let Some(icon) = self.w.icon(row, c"icon")? {
-            let frame = mode.fleet_type().filter(|&n| n != 0).unwrap_or(10);
-            self.w.frame(FrameTarget::Icon(icon), frame as i32)?;
-        }
-        let Some(button) = self.w.button(row, c"select_button")? else { return Ok(()) };
-        self.w.enabled(button, self.selection.cards.len() == 1 && choice.enabled)?;
-        if let ([fleet], true) = (self.selection.cards.as_slice(), choice.enabled) {
-            let intent = Intent::PickFleet(self.actor, *fleet, mode, choice.command.clone());
-            self.wanted.insert(DisplayedObjectId::from_addr(button.0), intent);
-        }
-        Ok(())
+
+        let frame = mode.fleet_type().filter(|&n| n != 0).unwrap_or(10);
+        self.image(IconNode::new(c"icon", TipSpec::Empty).frame(Some(frame as i32)))?;
+        let intent = match (selection.cards.as_slice(), choice.enabled) {
+            ([fleet], true) => Some(Intent::PickFleet(self.actor(), *fleet, mode, choice.command.clone())),
+            _ => None,
+        };
+        self.button(ButtonNode::new(c"select_button", click(intent.is_some(), intent), help(choice))).map(drop)
     }
 
-    pub(super) fn regions(&mut self, pickers: &mut BTreeMap<Mission, usize>, host: &mut Host, nodes: usize, dialog: &MissionDialog) -> Result<()> {
-        if nodes == 0 {
-            return Ok(());
-        }
-        let [x, y] = dialog_position(self.w, nodes)?.xy();
-        let popup = open_picker(self.w, pickers, Mission::Explore)?;
-        if popup == 0 {
-            return Ok(());
-        }
-        let pos = x as u32 as usize | ((y as u32 as usize) << 32);
-        self.w.set(popup, GuiWindow::SET_POSITION, &[popup, pos])?;
-        self.label(popup, c"Title", &dialog.title)?;
-        if let Some(status) = self.w.button(popup, c"may_explore_status")? {
+    pub(super) fn regions(&mut self, pickers: &mut BTreeMap<Mission, usize>, dialog: &MissionDialog) -> Result<()> {
+        let w = self.widgets();
+        let position = dialog_position(w, self.window().addr())?;
+        let Some(popup) = GuiWindow::from_addr(open_picker(w, pickers, Mission::Explore)?) else { return Ok(()) };
+        w.set(popup.addr(), GuiWindow::SET_POSITION, &[popup.addr(), packed(position)])?;
+        let mut v = self.at_window(popup);
+        v.text(c"Title", &dialog.title)?;
+        let mut status = ButtonNode::new(c"may_explore_status", Click::Inactive, dialog.may_explore.map(|_| &dialog.status_tip))
+            .show(Scripted(dialog.may_explore.is_some()));
+        status.frame = dialog.may_explore.map(|can| 1 + i32::from(can));
+        v.paint_button(status, |w, b| {
             for slot in [GuiButton::SET_LEFT_CLICK, GuiButton::SET_RIGHT_CLICK] {
-                self.w.set(status.0, slot, &[status.0, 0])?;
+                w.set(b.0, slot, &[b.0, 0])?;
             }
-            self.w.scripted(status.0, dialog.may_explore.is_some())?;
-            if let Some(can) = dialog.may_explore {
-                self.w.button_frame(status, 1 + i32::from(can))?;
-                self.tips.tip(status.0, &dialog.status_tip);
-            }
-        }
-        let ids = dialog.rows.iter().map(|r| menu_key((r.kind, r.index)));
-        let rows = self.list(host, popup, b"list", b"exploration_entry", ids)?;
-        for (row, target) in rows.into_iter().zip(&dialog.rows) {
+            Ok(())
+        })?;
+        let ids = dialog.rows.iter().map(|r| menu_key((r.kind, r.index)) as usize);
+        v.list(b"list", b"exploration_entry", ids, |row, i| {
+            let target = &dialog.rows[i];
             let frame = target.kind.exploration_type();
-            if let Some(icon) = self.w.icon(row, c"exploration_type")? {
-                self.w.row_scripted(row, icon.0, frame.is_some())?;
-                if let Some(frame) = frame {
-                    self.w.frame(FrameTarget::Icon(icon), frame)?;
-                    self.tips.tip(icon.0, &target.tip);
-                }
+            row.image(IconNode::new(c"exploration_type", frame.map(|_| &target.tip)).show(RowScripted(frame.is_some())).frame(frame))?;
+            let mut label = LabelNode::new(c"location", Some(target.location.as_bytes()), &target.tip).row();
+            if let Some(l) = w.row_label(row.window().addr(), c"location")? {
+                label.position = w.original_position(l)?.map(|pos| location_position(pos, frame.is_some()));
             }
-            if let Some(label) = self.w.row_label(row, c"location")? {
-                self.w.text(label, target.location.as_bytes())?;
-                self.tips.tip(label.0, &target.tip);
-                if let Some(original) = self.w.original_position(label)? {
-                    panels::internal::move_label(self.w, label, location_position(original, frame.is_some()))?;
-                }
-            }
-            if let Some(button) = self.w.button(row, c"send")? {
-                self.w.enabled(button, target.command.is_some())?;
-                self.tips.tip(button.0, &target.tip);
-                if let Some(command) = &target.command {
-                    self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::SendFleet(self.actor, command.clone()));
-                }
-            }
-        }
-        self.w.refresh_scripted_host(popup, self.actor, self.actor)
+            row.field(label)?;
+            let intent = target.command.clone().map(|cmd| Intent::SendFleet(row.actor(), cmd));
+            row.button(ButtonNode::new(c"send", click(intent.is_some(), intent), &target.tip))?;
+            Ok(())
+        })?;
+        w.refresh_scripted_host(popup.addr(), v.actor(), v.actor())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,7 +120,7 @@ mod tests {
         for mode in [Mission::Explore, Mission::Hunt, Mission::Blockade, Mission::Intercept] {
             selection.apply(&Local::Menu(Some(mode)));
             assert!(selection.mission.is_some_and(Mission::selects_region));
-            assert!(node_list(mode).is_none());
+            assert!(missions::node_list(mode).is_none());
             selection.apply(&Local::Menu(Some(Mission::Fleet)));
             assert!(!selection.mission.is_some_and(Mission::selects_region));
         }

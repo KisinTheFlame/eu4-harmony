@@ -10,21 +10,21 @@ fn adjust(mut plan: Composition, i: usize, more: bool) -> Composition {
     }
     plan
 }
-pub(super) fn edit(p: &mut Pass, h: &Host, at: usize, fleet: bool) -> Result<()> {
+pub(super) fn edit(p: &mut Pass, h: &Host, fleet: bool) -> Result<()> {
     let plan = h.plans[usize::from(fleet)];
     let kinds: &[&str] = if fleet { &["heavy", "light", "galley", "transport"] } else { &["infantry", "cavalry", "artillery"] };
     for (i, name) in kinds.iter().copied().enumerate().chain(std::iter::once((4, "province"))) {
         let amount = if i == 4 { plan.provinces } else { plan.counts[i] };
         let key = |suffix: &str| CString::new(format!("{name}_{suffix}")).unwrap();
-        p.label(at, &key("amount"), amount.to_string())?;
+
+        p.text(&key("amount"), amount.to_string())?;
         for (suffix, more) in [("increase", true), ("decrease", false)] {
             let next = adjust(plan, i, more);
-            if let Some(button) = p.local(at, &key(suffix), Local::Edit(next))? {
-                p.w.enabled(button, next != plan)?
-            }
+            p.button(ButtonNode::new(&key(suffix), Click::Action { enabled: next != plan, intent: Local::Edit(next).into() }, TipSpec::Empty))?;
         }
     }
-    let w = p.w;
+    let w = p.widgets();
+    let at = p.window().addr();
     if let Some(button) = w.button(at, c"save_template_button")? {
         let field = if fleet { c"navy_template_new_name" } else { c"land_template_new_name" };
         let edit = w.call(at, GuiWindow::FIND_EDIT_BOX, &[at, field.as_ptr() as usize])?;
@@ -33,13 +33,11 @@ pub(super) fn edit(p: &mut Pass, h: &Host, at: usize, fleet: bool) -> Result<()>
             let editor = edit + GuiEditBox::EDITOR;
             let value = w.call(editor, ledger::EDIT_TEXT, &[editor])?;
             if let Ok(name) = GameText::from_bytes(game_string::read(w.m, value)?) {
-                save = Template { name, plan }.save(p.actor);
+                save = Template { name, plan }.save(p.actor());
             }
         }
-        w.enabled(button, save.is_some())?;
-        if let Some(order) = save {
-            p.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Order(p.actor, order));
-        }
+
+        p.button_at(button, ButtonNode::new(c"save_template_button", click(save.map(|c| Intent::Order(p.actor(), c))), TipSpec::Empty), |_, _| Ok(()))?;
     }
     Ok(())
 }
