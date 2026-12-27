@@ -129,7 +129,7 @@ fn only_confirmed_hits_submit_the_first_state_scope_and_native_keeps_its_shortcu
 }
 
 #[test]
-fn disabled_topbar_button_uses_one_ticket_across_l1_and_native_and_releases_on_destruction() {
+fn disabled_topbar_button_uses_one_ticket_across_gui_and_native_and_releases_on_destruction() {
     let _lock = panels::test_publication_lock();
     install();
     let bus = world_executor();

@@ -103,8 +103,8 @@ impl Route for Tour {
             self.pending = Some(Pending { started, input, handled: None, capture: None });
         }
         let pending = self.pending.as_mut().unwrap();
-        // Full frames normally service the input plan. During the hold only
-        // L1 frames run, so deliver one ordinary step per submission here.
+        // Native frames normally service the input plan. During the hold only
+        // GUI frames run, so deliver one ordinary step per submission here.
         if pending.input.is_some() && pending.handled.is_none() {
             input::presenting(size);
         }

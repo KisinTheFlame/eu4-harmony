@@ -138,8 +138,8 @@ fn sample<T>(m: &Memory, idler: usize, use_values: impl FnOnce(&Snapshot) -> T) 
 #[derive(Clone, Copy, Debug)]
 enum Draw {
     Inline,
-    Prepared,
-    L1,
+    Native,
+    Gui,
     Interaction,
 }
 
@@ -190,8 +190,8 @@ fn scope(values: Arc<Values>, draw: Draw) -> impl Drop {
     Restore(ACTIVE.replace(Some(active)), std::marker::PhantomData)
 }
 
-pub(super) fn activate(values: &Snapshot, is_l1: bool) -> impl Drop + use<> {
-    scope(values.0.clone(), if is_l1 { Draw::L1 } else { Draw::Prepared })
+pub(super) fn activate(values: &Snapshot, is_display: bool) -> impl Drop + use<> {
+    scope(values.0.clone(), if is_display { Draw::Gui } else { Draw::Native })
 }
 
 pub(super) fn activate_for_input(values: &Snapshot) -> impl Drop + use<> {
@@ -286,6 +286,12 @@ fn note(kind: Use) {
     static CALLS: [AtomicU64; DRAWS * KINDS] = [const { AtomicU64::new(0) }; DRAWS * KINDS];
     let n = CALLS[draw as usize * KINDS + kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_power_of_two() {
-        log!("drawing: GUI flags {draw:?} {kind:?} count={n}");
+        let mode = match draw {
+            Draw::Inline => "Inline",
+            Draw::Native => "Native",
+            Draw::Gui => "GUI",
+            Draw::Interaction => "Interaction",
+        };
+        log!("drawing: GUI flags {mode} {kind:?} count={n}");
     }
 }

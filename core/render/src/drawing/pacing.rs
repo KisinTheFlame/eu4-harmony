@@ -26,15 +26,15 @@ impl FrameRateConfig {
         }
     }
 
-    /// Target frame rate for full / main-menu / paused frames on the OS main
+    /// Target frame rate for native / main-menu / paused frames on the OS main
     /// thread, or `None` when no software wait should run:
     /// - `UNLIMITED`: never capped;
     /// - `vsync_active` with `Display` (`0`) or a cap `>= display_rate`:
-    ///   hardware VSync already paces full frames at the display's exact
+    ///   hardware VSync already paces native frames at the display's exact
     ///   crystal without beat-frequency judder;
     /// - `!vsync_active` (any finite/display limit) or `vsync_active` with an
     ///   explicit cap strictly below `display_rate`: returns `Some(rate)`.
-    pub(super) fn resolve_full_frame_rate(chosen: u32, display_rate: u32, vsync_active: bool) -> Option<u32> {
+    pub(super) fn resolve_native_frame_rate(chosen: u32, display_rate: u32, vsync_active: bool) -> Option<u32> {
         match chosen {
             UNLIMITED => None,
             0 if vsync_active => None,
@@ -97,7 +97,7 @@ pub(super) enum MsgWakeMode {
     /// once: wake immediately on clicks, keys, hotkeys, and synchronous
     /// `SendMessage` (`QS_KEY | QS_MOUSEBUTTON | QS_HOTKEY | QS_SENDMESSAGE`),
     /// ignoring high-rate `WM_MOUSEMOVE` so mouse motion cannot busy-spin while
-    /// clicks and keys never sleep behind the L1 frame interval.
+    /// clicks and keys never sleep behind the GUI frame interval.
     DiscreteInputOnly,
 }
 
@@ -125,7 +125,7 @@ pub(super) enum PaceOutcome {
 }
 
 pub(super) struct InputPacingPolicy {
-    next_l1: Instant,
+    next_frame: Instant,
     last_msg_wake_until: Option<Instant>,
     display_rate: u32,
     display_checked: Option<Instant>,
@@ -133,7 +133,7 @@ pub(super) struct InputPacingPolicy {
 
 impl InputPacingPolicy {
     pub(super) fn new(now: Instant) -> Self {
-        Self { next_l1: now, last_msg_wake_until: None, display_rate: 60, display_checked: None }
+        Self { next_frame: now, last_msg_wake_until: None, display_rate: 60, display_checked: None }
     }
 
     pub(super) fn clear(&mut self) {
@@ -141,7 +141,7 @@ impl InputPacingPolicy {
     }
 
     /// Take one reading before input or native work starts. An idle wait
-    /// can end right at next_l1, so align a new turn to the same cadence as
+    /// can end right at next_frame, so align a new turn to the same cadence as
     /// note_presented. An uncapped turn has no wait: use the display rate
     /// for optional work only.
     pub(super) fn resource_deadline(&mut self, chosen: u32, started: Instant, query_display: impl FnOnce() -> u32) -> Instant {
@@ -149,10 +149,10 @@ impl InputPacingPolicy {
         let interval = Duration::from_secs_f64(1.0 / rate.max(1) as f64);
         if chosen == UNLIMITED {
             started + interval
-        } else if self.next_l1 > started {
-            self.next_l1.min(started + interval)
+        } else if self.next_frame > started {
+            self.next_frame.min(started + interval)
         } else {
-            advance_next_l1(self.next_l1, started, started, interval)
+            advance_next_frame(self.next_frame, started, started, interval)
         }
     }
 
@@ -164,7 +164,7 @@ impl InputPacingPolicy {
         FrameRateConfig::resolve_rates(chosen, self.display_rate)
     }
 
-    fn refresh_display_rate_for_full(&mut self, chosen: u32, now: Instant, vsync_active: bool, query_display: impl FnOnce() -> u32) -> Option<u32> {
+    fn refresh_display_rate_for_native(&mut self, chosen: u32, now: Instant, vsync_active: bool, query_display: impl FnOnce() -> u32) -> Option<u32> {
         if chosen == UNLIMITED {
             return None;
         }
@@ -172,15 +172,15 @@ impl InputPacingPolicy {
             self.display_rate = query_display();
             self.display_checked = Some(now);
         }
-        FrameRateConfig::resolve_full_frame_rate(chosen, self.display_rate, vsync_active)
+        FrameRateConfig::resolve_native_frame_rate(chosen, self.display_rate, vsync_active)
     }
 
-    /// Whether an unpaused staged full frame (either dispatching a new day or
+    /// Whether an unpaused staged native frame (either dispatching a new day or
     /// finishing between days before the next visual deadline) can skip
-    /// redundant GPU presentation because `next_l1` has not been reached yet
+    /// redundant GPU presentation because `next_frame` has not been reached yet
     /// (preventing fast custom speeds and Speed 5 from exceeding
     /// `frame_rate_limit` without throttling simulation throughput).
-    pub(super) fn should_skip_full_draw(
+    pub(super) fn should_skip_native_draw(
         &mut self,
         chosen: u32,
         now: Instant,
@@ -191,10 +191,10 @@ impl InputPacingPolicy {
         if screenshot_active {
             return false;
         }
-        let Some(_) = self.refresh_display_rate_for_full(chosen, now, vsync_active, query_display) else {
+        let Some(_) = self.refresh_display_rate_for_native(chosen, now, vsync_active, query_display) else {
             return false;
         };
-        now < self.next_l1
+        now < self.next_frame
     }
 
     /// Plans a software deadline wait after a normal main-thread application
@@ -204,7 +204,7 @@ impl InputPacingPolicy {
     ///
     /// When `next_day_due` is `Some(day_due)` (unpaused single-player session),
     /// the returned sleep deadline is capped at `day_due` while keeping
-    /// `self.next_l1` at the visual frame deadline so a low frame rate limit
+    /// `self.next_frame` at the visual frame deadline so a low frame rate limit
     /// never delays a faster custom game speed.
     pub(super) fn plan_idle_frame_wait(
         &mut self,
@@ -214,28 +214,28 @@ impl InputPacingPolicy {
         next_day_due: Option<Instant>,
         query_display: impl FnOnce() -> u32,
     ) -> Option<Instant> {
-        let Some(rate) = self.refresh_display_rate_for_full(chosen, now, vsync_active, query_display) else {
-            self.next_l1 = now;
+        let Some(rate) = self.refresh_display_rate_for_native(chosen, now, vsync_active, query_display) else {
+            self.next_frame = now;
             self.last_msg_wake_until = None;
             return None;
         };
         let interval = Duration::from_secs_f64(1.0 / rate.max(1) as f64);
         self.last_msg_wake_until = None;
-        let visual_until = if self.next_l1 > now {
+        let visual_until = if self.next_frame > now {
             // Already advanced by `note_presented` during this frame; clamp in
             // case the player raised the frame-rate cap.
             let cap = now + interval;
-            if self.next_l1 > cap {
-                self.next_l1 = cap;
+            if self.next_frame > cap {
+                self.next_frame = cap;
             }
-            Some(self.next_l1)
-        } else if now.saturating_duration_since(self.next_l1) < interval {
-            self.next_l1 += interval;
-            Some(self.next_l1)
+            Some(self.next_frame)
+        } else if now.saturating_duration_since(self.next_frame) < interval {
+            self.next_frame += interval;
+            Some(self.next_frame)
         } else {
             // First frame or recovery after a stall/long frame: re-anchor
             // without adding an extra sleep on top of an already-late frame.
-            self.next_l1 = now;
+            self.next_frame = now;
             None
         }?;
         let effective = match next_day_due {
@@ -257,16 +257,16 @@ impl InputPacingPolicy {
         }
         let (perf_rate, _) = self.refresh_display_rate(chosen, now, query_display);
         let reported_rate = (chosen != UNLIMITED).then_some(perf_rate);
-        if self.next_l1 <= now {
+        if self.next_frame <= now {
             return (WaitPlan::DrawNow, reported_rate);
         }
-        let until = self.next_l1;
+        let until = self.next_frame;
         let wake_mode = if self.last_msg_wake_until == Some(until) { MsgWakeMode::DiscreteInputOnly } else { MsgWakeMode::AllInput };
         (WaitPlan::Wait { until, wake_mode }, reported_rate)
     }
 
     /// Applies the outcome of an interruptible OS wait and decides whether the
-    /// L1 frame should proceed to draw or return immediately to pump messages /
+    /// GUI frame should proceed to draw or return immediately to pump messages /
     /// take a day boundary.
     pub(super) fn apply_wake(&mut self, until: Instant, wake_mode: MsgWakeMode, wake: DeadlineWake) -> PaceOutcome {
         match wake {
@@ -282,10 +282,8 @@ impl InputPacingPolicy {
         PaceOutcome::Draw
     }
 
-    /// Advances `next_l1` after any prepared frame (`L1` or full) has
-    /// finished presenting—or after a held-back L1 turn under any limit—so the
-    /// next L1 turn sleeps interruptibly before drawing instead of slamming into
-    /// VSync or busy-spinning.
+    /// Advances the frame deadline after a presentation or a held turn.
+    /// The next wait remains interruptible even when a frame was held back.
     pub(super) fn note_presented(
         &mut self,
         chosen: u32,
@@ -295,19 +293,19 @@ impl InputPacingPolicy {
         query_display: impl FnOnce() -> u32,
     ) -> Option<u32> {
         if chosen == UNLIMITED && !held_back {
-            self.next_l1 = now;
+            self.next_frame = now;
             self.last_msg_wake_until = None;
             return None;
         }
         let (perf_rate, pace_rate) = self.refresh_display_rate(chosen, now, query_display);
         let interval = Duration::from_secs_f64(1.0 / pace_rate.max(1) as f64);
-        self.next_l1 = advance_next_l1(self.next_l1, draw_started, now, interval);
+        self.next_frame = advance_next_frame(self.next_frame, draw_started, now, interval);
         self.last_msg_wake_until = None;
         (chosen != UNLIMITED).then_some(perf_rate)
     }
 }
 
-fn advance_next_l1(prev_next: Instant, draw_started: Instant, now: Instant, interval: Duration) -> Instant {
+fn advance_next_frame(prev_next: Instant, draw_started: Instant, now: Instant, interval: Duration) -> Instant {
     let target =
         if prev_next <= draw_started && draw_started.saturating_duration_since(prev_next) < interval { prev_next + interval } else { draw_started + interval };
     target.max(now)
@@ -322,23 +320,23 @@ mod tests {
         assert_eq!(FrameRateConfig::resolve_rates(60, 144), (60, 60));
         assert_eq!(FrameRateConfig::resolve_rates(UNLIMITED, 144), (0, 144));
 
-        // Full-frame pacing skips software waits when hardware VSync already
+        // Native frame pacing skips software waits when hardware VSync already
         // bounds the display rate (avoiding beat-frequency judder), while
         // enforcing caps below the display rate and every non-unlimited cap
         // when VSync is off.
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(0, 144, true), None);
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(144, 144, true), None);
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(240, 144, true), None);
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(60, 144, true), Some(60));
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(0, 144, false), Some(144));
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(60, 144, false), Some(60));
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(240, 144, false), Some(240));
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(UNLIMITED, 144, false), None);
-        assert_eq!(FrameRateConfig::resolve_full_frame_rate(UNLIMITED, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(0, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(144, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(240, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(60, 144, true), Some(60));
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(0, 144, false), Some(144));
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(60, 144, false), Some(60));
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(240, 144, false), Some(240));
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(UNLIMITED, 144, false), None);
+        assert_eq!(FrameRateConfig::resolve_native_frame_rate(UNLIMITED, 144, true), None);
     }
 
     #[test]
-    fn idle_frame_wait_and_full_draw_skip_pace_cleanly_without_drift() {
+    fn idle_frame_wait_and_native_draw_skip_pace_cleanly_without_drift() {
         let t0 = Instant::now();
         let mut policy = InputPacingPolicy::new(t0);
         let interval_60 = Duration::from_secs_f64(1.0 / 60.0);
@@ -353,7 +351,7 @@ mod tests {
         let f3 = t1 + interval_60 + Duration::from_millis(2);
         assert_eq!(policy.plan_idle_frame_wait(60, f3, false, None, || 144), Some(t1 + interval_60 + interval_60));
 
-        // When a staged full frame already advanced `next_l1` into the future,
+        // When a staged native frame already advanced `next_frame` into the future,
         // `plan_idle_frame_wait` waits for that deadline without double-advancing,
         // and clamps if the player raises the cap.
         let before_deadline = t1 + interval_60 + Duration::from_millis(4);
@@ -362,7 +360,7 @@ mod tests {
         assert_eq!(policy.plan_idle_frame_wait(144, before_deadline, false, None, || 144), Some(before_deadline + interval_144));
 
         // Unpaused day due sooner than the visual frame deadline caps sleep at
-        // `day_due` without pulling `next_l1` forward, so fast custom speeds
+        // `day_due` without pulling `next_frame` forward, so fast custom speeds
         // stay unthrottled while visual frames stay at the chosen FPS cap.
         let cap30_base = t1 + Duration::from_secs(1);
         let interval_30 = Duration::from_secs_f64(1.0 / 30.0);
@@ -370,50 +368,50 @@ mod tests {
         let after_day = cap30_base + Duration::from_millis(5);
         let fast_day_due = cap30_base + Duration::from_millis(17);
         assert_eq!(policy.plan_idle_frame_wait(30, after_day, false, Some(fast_day_due), || 144), Some(fast_day_due));
-        assert!(policy.should_skip_full_draw(30, fast_day_due, false, false, || 144));
+        assert!(policy.should_skip_native_draw(30, fast_day_due, false, false, || 144));
         assert_eq!(policy.plan_idle_frame_wait(30, fast_day_due, false, Some(cap30_base + Duration::from_millis(50)), || 144), Some(cap30_base + interval_30));
         // An already-due day (e.g. unlimited speed) skips sleeping altogether.
         assert_eq!(policy.plan_idle_frame_wait(30, after_day, false, Some(after_day), || 144), None);
 
-        // Fast Speed 5 full frames skip redundant draws before `next_l1`, but
+        // Fast Speed 5 native frames skip redundant draws before `next_frame`, but
         // draw once the deadline arrives, when a screenshot is active, or when
         // pacing is inactive (Unlimited / hardware VSync at display rate).
         let _ = policy.note_presented(60, t1, t1 + Duration::from_millis(1), false, || 144);
         let mid_interval = t1 + Duration::from_millis(4);
-        assert!(policy.should_skip_full_draw(60, mid_interval, false, false, || 144));
-        assert!(policy.should_skip_full_draw(60, mid_interval, true, false, || 144));
-        assert!(!policy.should_skip_full_draw(60, mid_interval, false, true, || 144));
-        assert!(!policy.should_skip_full_draw(0, mid_interval, true, false, || 144));
-        assert!(!policy.should_skip_full_draw(UNLIMITED, mid_interval, false, false, || 144));
-        assert!(!policy.should_skip_full_draw(60, t1 + interval_60, false, false, || 144));
+        assert!(policy.should_skip_native_draw(60, mid_interval, false, false, || 144));
+        assert!(policy.should_skip_native_draw(60, mid_interval, true, false, || 144));
+        assert!(!policy.should_skip_native_draw(60, mid_interval, false, true, || 144));
+        assert!(!policy.should_skip_native_draw(0, mid_interval, true, false, || 144));
+        assert!(!policy.should_skip_native_draw(UNLIMITED, mid_interval, false, false, || 144));
+        assert!(!policy.should_skip_native_draw(60, t1 + interval_60, false, false, || 144));
     }
 
     #[test]
-    fn l1_wait_plan_switches_wake_modes_and_reanchors_after_present() {
+    fn gui_wait_plan_switches_wake_modes_and_reanchors_after_present() {
         let t0 = Instant::now();
         let mut policy = InputPacingPolicy::new(t0);
         let _ = policy.note_presented(60, t0, t0 + Duration::from_millis(1), false, || 60);
         let interval = Duration::from_secs_f64(1.0 / 60.0);
-        let l1_deadline = t0 + interval;
+        let frame_deadline = t0 + interval;
 
         // First wait uses AllInput to keep Windows hung-window check happy.
         let t1 = t0 + Duration::from_millis(2);
         let (plan, rate) = policy.plan_wait(60, t1, false, || 60);
         assert_eq!(rate, Some(60));
-        assert_eq!(plan, WaitPlan::Wait { until: l1_deadline, wake_mode: MsgWakeMode::AllInput });
+        assert_eq!(plan, WaitPlan::Wait { until: frame_deadline, wake_mode: MsgWakeMode::AllInput });
 
         // Waking early on WM_MOUSEMOVE skips drawing and downgrades subsequent waits to DiscreteInputOnly.
-        assert_eq!(policy.apply_wake(l1_deadline, MsgWakeMode::AllInput, DeadlineWake::MessageArrived), PaceOutcome::SkipDraw);
+        assert_eq!(policy.apply_wake(frame_deadline, MsgWakeMode::AllInput, DeadlineWake::MessageArrived), PaceOutcome::SkipDraw);
         let (plan2, _) = policy.plan_wait(60, t1 + Duration::from_millis(1), false, || 60);
-        assert_eq!(plan2, WaitPlan::Wait { until: l1_deadline, wake_mode: MsgWakeMode::DiscreteInputOnly });
-        // Presenting clears `last_msg_wake_until` and re-anchors after a long full frame.
-        let full_start = t0 + Duration::from_millis(40);
-        let _ = policy.note_presented(60, full_start, full_start + Duration::from_millis(2), false, || 60);
-        let (reanchored, _) = policy.plan_wait(60, full_start + Duration::from_millis(3), false, || 60);
-        assert_eq!(reanchored, WaitPlan::Wait { until: full_start + interval, wake_mode: MsgWakeMode::AllInput });
+        assert_eq!(plan2, WaitPlan::Wait { until: frame_deadline, wake_mode: MsgWakeMode::DiscreteInputOnly });
+        // Presenting clears `last_msg_wake_until` and re-anchors after a long native frame.
+        let native_start = t0 + Duration::from_millis(40);
+        let _ = policy.note_presented(60, native_start, native_start + Duration::from_millis(2), false, || 60);
+        let (reanchored, _) = policy.plan_wait(60, native_start + Duration::from_millis(3), false, || 60);
+        assert_eq!(reanchored, WaitPlan::Wait { until: native_start + interval, wake_mode: MsgWakeMode::AllInput });
 
-        assert_eq!(policy.apply_wake(full_start + interval, MsgWakeMode::AllInput, DeadlineWake::Reached), PaceOutcome::Draw);
-        assert_eq!(policy.plan_wait(UNLIMITED, full_start + Duration::from_millis(3), false, || 60).0, WaitPlan::DrawNow);
+        assert_eq!(policy.apply_wake(native_start + interval, MsgWakeMode::AllInput, DeadlineWake::Reached), PaceOutcome::Draw);
+        assert_eq!(policy.plan_wait(UNLIMITED, native_start + Duration::from_millis(3), false, || 60).0, WaitPlan::DrawNow);
     }
 
     #[test]
@@ -425,7 +423,7 @@ mod tests {
         policy.note_presented(100, start, start + ms(2), false, || unreachable!());
         assert_eq!(policy.resource_deadline(100, start + ms(7), || unreachable!()), start + ms(10));
         assert_eq!(policy.resource_deadline(100, start + ms(18), || unreachable!()), start + ms(20));
-        assert_eq!(policy.next_l1, start + ms(10));
+        assert_eq!(policy.next_frame, start + ms(10));
         let resumed = start + ms(100);
         assert_eq!(policy.resource_deadline(UNLIMITED, resumed, || 200), resumed + ms(5));
     }
@@ -435,7 +433,7 @@ mod tests {
         let t0 = Instant::now();
         let mut policy = InputPacingPolicy::new(t0);
 
-        // Normal unlimited draw does not advance next_l1 and draws immediately.
+        // Normal unlimited draw does not advance next_frame and draws immediately.
         assert_eq!(policy.note_presented(UNLIMITED, t0, t0 + Duration::from_millis(1), false, || 120), None);
         assert_eq!(policy.plan_wait(UNLIMITED, t0 + Duration::from_millis(1), false, || 120), (WaitPlan::DrawNow, None));
 
@@ -452,16 +450,16 @@ mod tests {
         // Once the crossing clears, unlimited draws immediately again.
         assert_eq!(policy.plan_wait(UNLIMITED, held_start + Duration::from_millis(1), false, || 120), (WaitPlan::DrawNow, None));
 
-        // After a real uncapped present, stale `next_l1` and `last_msg_wake_until`
+        // After a real uncapped present, stale `next_frame` and `last_msg_wake_until`
         // from an earlier held-back day are cleared so the next held-back day
         // starts fresh with `AllInput` and no leftover deadline.
         assert_eq!(policy.apply_wake(expected_until, MsgWakeMode::AllInput, DeadlineWake::MessageArrived), PaceOutcome::SkipDraw);
-        let full_now = held_start + Duration::from_millis(3);
-        assert_eq!(policy.note_presented(UNLIMITED, full_now, full_now, false, || 120), None);
-        assert_eq!(policy.plan_wait(UNLIMITED, full_now + Duration::from_millis(1), true, || 120), (WaitPlan::DrawNow, None));
-        let day2_held = full_now + Duration::from_millis(1);
+        let native_now = held_start + Duration::from_millis(3);
+        assert_eq!(policy.note_presented(UNLIMITED, native_now, native_now, false, || 120), None);
+        assert_eq!(policy.plan_wait(UNLIMITED, native_now + Duration::from_millis(1), true, || 120), (WaitPlan::DrawNow, None));
+        let day2_held = native_now + Duration::from_millis(1);
         assert_eq!(policy.note_presented(UNLIMITED, day2_held, day2_held, true, || 120), None);
-        let day2_until = full_now + Duration::from_secs_f64(1.0 / 120.0);
+        let day2_until = native_now + Duration::from_secs_f64(1.0 / 120.0);
         assert_eq!(
             policy.plan_wait(UNLIMITED, day2_held + Duration::from_millis(1), true, || 120),
             (WaitPlan::Wait { until: day2_until, wake_mode: MsgWakeMode::AllInput }, None)

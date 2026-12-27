@@ -1,4 +1,4 @@
-//! L1 uses the same executor-backed hover as the native presentation.
+//! GUI frames use the same executor-backed hover as the native presentation.
 //! The native hit still checks the candidate before consuming its bytes.
 use crate::window_ordering;
 use eu4_harmony_core_base::Result;

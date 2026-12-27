@@ -1,6 +1,6 @@
 //! An isolated test game's standard, unscaled HUD. Each stop sends the
 //! ordinary remote input plan through the window procedure one frame at a
-//! time. Only full frames normally service the queue, and none run here.
+//! time. Only native frames normally service the queue, and none run here.
 use crate::{
     d3d9,
     input::{self, Action, Button, Direction, FrameSize, Taken},
@@ -38,7 +38,7 @@ pub(super) struct Playback {
 
 impl Playback {
     pub(super) fn advance(&mut self, index: usize, m: &Memory, camera: usize) -> Result<bool> {
-        // Same logical viewport as complete_prepared_full_frame, on the main thread.
+        // Same logical viewport as complete_native_frame, on the main thread.
         let device = d3d9::producer(d3d9::last_device());
         let (w, h) = unsafe { d3d9::screen(device) };
         let size = FrameSize::new(w as u32, h as u32);

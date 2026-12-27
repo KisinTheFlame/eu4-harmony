@@ -445,7 +445,7 @@ fn glyph_on(mut pages: pages::Guard<'_, PageTexture, Look>, font: usize, scalar:
 }
 
 /// Like [`glyph`], but when called on the OS main thread outside an active
-/// D3D9 scene or prepared/L1 draw pass during button/tooltip layout
+/// D3D9 scene or prepared draw pass during button/tooltip layout
 /// (`0x1596660` / `0x159ec30`), grows `font`'s page synchronously on overflow
 /// instead of deferring growth to the next `Present` and baking `?` into the
 /// cached button texture. Off-main-thread callers (such as any un-deferred

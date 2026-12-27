@@ -634,7 +634,7 @@ impl Scheduler {
             && self
                 .pacing
                 .borrow_mut()
-                .should_skip_full_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
+                .should_skip_native_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
         {
             self.native.set(NativeFrame { skipped_for_cap: true, ..self.native.get() });
             host.finish_uploads(frame);

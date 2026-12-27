@@ -1,5 +1,5 @@
 //! Produce ordered GUI draws from the current scene, after tooltip filtering.
-//! Both trees and every L1 refresh sample their own controls. Only commands
+//! Both trees and every GUI refresh sample their own controls. Only commands
 //! that cannot retire or overwrite each other's resources can share a run.
 //! Commands retain the device resources, never the controls' wrappers.
 //! The native draw barriers below protect
@@ -93,7 +93,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Clone, Copy)]
 struct Pass {
-    l1: bool,
+    gui_frame: bool,
     overlay: bool,
 }
 
@@ -117,7 +117,7 @@ fn current() -> bool {
 
 /// Only the two outer lists in the prepared draw. While consuming either
 /// list, leave a nested draw (or a separately presented tooltip) native.
-pub(super) fn enter(l1: bool, generation: &'static AtomicU64, sequence: u64) -> impl Drop {
+pub(super) fn enter(gui_frame: bool, generation: &'static AtomicU64, sequence: u64) -> impl Drop {
     struct Restore(Option<Pass>, Option<Walk>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -125,7 +125,7 @@ pub(super) fn enter(l1: bool, generation: &'static AtomicU64, sequence: u64) -> 
             WALK.set(self.1);
         }
     }
-    Restore(NEXT.replace(Some(Pass { l1, overlay: false })), WALK.replace(Some(Walk { generation, sequence })), std::marker::PhantomData)
+    Restore(NEXT.replace(Some(Pass { gui_frame, overlay: false })), WALK.replace(Some(Walk { generation, sequence })), std::marker::PhantomData)
 }
 
 mid_hook! {
@@ -398,10 +398,10 @@ impl Counts {
         }
         use std::sync::atomic::{AtomicU64, Ordering};
         static SAMPLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-        let index = usize::from(pass.l1) * 2 + usize::from(pass.overlay);
+        let index = usize::from(pass.gui_frame) * 2 + usize::from(pass.overlay);
         let sample = SAMPLES[index].fetch_add(1, Ordering::Relaxed) + 1;
         if sample <= 4 || sample.is_power_of_two() {
-            let mode = if pass.l1 { "L1" } else { "prepared" };
+            let mode = if pass.gui_frame { "GUI" } else { "native" };
             let tree = if pass.overlay { "overlay" } else { "main" };
             let Self { culled, containers, sprites, text, direct, native, native_sprites, native_text, batches, multi } = self;
             let direct_text::Counts { empty, short, long, color, icon, other, lines, clip, font, length, copy_error, flag, incomplete } = direct;

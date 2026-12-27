@@ -105,7 +105,7 @@ struct Renderer {
     #[cfg(feature = "dev")]
     verified: bool,
     #[cfg(feature = "dev")]
-    l1: bool,
+    gui_frame: bool,
     #[cfg(feature = "dev")]
     draws: [u64; 2],
 }
@@ -117,11 +117,11 @@ thread_local! {
 
 pub(super) struct DrawScope;
 
-pub(super) fn enter(frame: Arc<snapshot::MapLayersSnapshot>, sequence: u64, _is_l1: bool, idler: usize) -> DrawScope {
+pub(super) fn enter(frame: Arc<snapshot::MapLayersSnapshot>, sequence: u64, _gui_frame: bool, idler: usize) -> DrawScope {
     RENDERER.with_borrow_mut(|r| {
         #[cfg(feature = "dev")]
         {
-            r.l1 = _is_l1;
+            r.gui_frame = _gui_frame;
         }
         // A display turn can adopt new map layers without replacing the scene.
         let changed = if frame.borders.gui_marks { r.palette_source.as_ptr() != Arc::as_ptr(&frame) } else { r.sequence != Some(sequence) };
@@ -131,7 +131,7 @@ pub(super) fn enter(frame: Arc<snapshot::MapLayersSnapshot>, sequence: u64, _is_
                 r.verified = false;
             }
             // Only the sealed capture reaches this point. Keep its color
-            // pointers stable across wrap views and every L1 redraw.
+            // pointers stable across wrap views and every GUI redraw.
             r.table.rebuild(&frame.borders.segments);
             // Exclusive preparation reuses its storage through Arc::get_mut.
             r.palette_source = if frame.borders.gui_marks { Arc::downgrade(&frame) } else { Weak::new() };
@@ -295,10 +295,10 @@ mid_hook! {
                     ctx.rdi = &**view as *const DrawLayer as usize;
                     #[cfg(feature = "dev")]
                     {
-                        let index = usize::from(r.l1);
+                        let index = usize::from(r.gui_frame);
                         r.draws[index] += 1;
                         if r.draws[index] == 1 || r.draws[index].is_multiple_of(2048) {
-                            log!("drawing: border passes with snapshot colors: {} prepared, {} L1", r.draws[0], r.draws[1]);
+                            log!("drawing: border passes with published colors: {} native, {} GUI", r.draws[0], r.draws[1]);
                         }
                     }
                     Exit::Draw

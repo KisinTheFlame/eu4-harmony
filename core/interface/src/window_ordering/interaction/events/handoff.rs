@@ -160,7 +160,7 @@ pub(in super::super) fn reserved(owner: usize, event: usize) -> Option<buttons::
     NATIVE.with_borrow(|n| n.reservations.get(&event)?.iter().find(|p| p.key == owner).cloned())
 }
 
-/// Full frames can deliver an input directly without a preceding staged pass.
+/// Native frames can deliver an input directly without a preceding staged pass.
 /// Promote its actual recipients at the same native edge as reserved presses.
 pub(in super::super) fn remember_press(event: usize, press: buttons::Press) {
     NATIVE.with_borrow_mut(|n| {

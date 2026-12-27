@@ -228,7 +228,7 @@ pub(super) fn observe(m: &Memory, prepare_frame: impl FnOnce() -> Option<Frame>,
     }
     let _guard = InFlight(test);
     let Some(frame) = prepare_frame() else {
-        test.end(Err("L1 frame unavailable".into()));
+        test.end(Err("GUI frame unavailable".into()));
         return None;
     };
     let step = match run.before(test, m, &frame) {
@@ -243,7 +243,7 @@ pub(super) fn observe(m: &Memory, prepare_frame: impl FnOnce() -> Option<Frame>,
     let elapsed = started.elapsed();
     let result = run.at.verify(test.request(), staged::current_publication_sequence(frame.idler())).and_then(|_| {
         if !drawn {
-            Err("L1 draw dropped".into())
+            Err("GUI draw dropped".into())
         } else if matches!(step, Step::Capture) {
             run.route.record(&run.at, elapsed)
         } else {

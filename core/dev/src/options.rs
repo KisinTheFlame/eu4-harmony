@@ -218,7 +218,7 @@ pub struct TestSwitches {
     pub queue_hold: bool,
     /// Camera positions to visit on one publication in an isolated test game.
     pub camera_tour: Vec<CameraStop>,
-    /// Unscaled screen input and minimum waits before each isolated L1 screenshot.
+    /// Unscaled screen input and minimum waits before each isolated GUI screenshot.
     pub gui_tour: Vec<GuiStop>,
     /// Hold the GUI route on an autosave, then the camera on the next command batch.
     pub gui_during_save: bool,
@@ -461,8 +461,8 @@ impl Options {
         ));
         lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks, self.crossings.simulate_present_overlay) {
             (true, _, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
-            (false, true, true) => "crossings: logging unheld renderer fallbacks + simulating Present overlay".to_string(),
-            (false, true, false) => "crossings: logging unheld renderer fallbacks".to_string(),
+            (false, true, true) => "crossings: logging off-thread renderer fallbacks + simulating Present overlay".to_string(),
+            (false, true, false) => "crossings: logging off-thread renderer fallbacks".to_string(),
             (false, false, true) => "crossings: simulating Present overlay".to_string(),
             (false, false, false) => "crossings: off".to_string(),
         });

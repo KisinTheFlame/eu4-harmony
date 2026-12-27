@@ -145,7 +145,7 @@ const FRAME_FADE: usize = 0xfc;
 
 mid_hook! {
     NAMES_DUE_HOOK(ctx) -> Rebuild = 0x10a5b6a, Skip = NAMES_SKIP => {
-        // The camera animates this value on every draw, including L1.
+        // The camera animates this value on every draw, including GUI frames.
         let fade = unsafe { *((ctx.rbx + FADE) as *const u32) };
         ctx.rax = fade as usize;
         unsafe { *((ctx.rbx + FRAME_FADE) as *mut u32) = fade };

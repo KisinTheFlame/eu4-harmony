@@ -26,7 +26,7 @@ const ON_LOST_DEVICE: usize = 0x14ddc70;
 const BEFORE_RESET: usize = 0x16d4bb0;
 /// `CApplication::Frame(app, normal)` (`0x14c25a0`), observed on return for
 /// simulation-thread shutdown on quit and main-thread frame-rate pacing across
-/// the main menu, paused sessions, and idle full frames.
+/// the main menu, paused sessions, and idle native frames.
 const APP_FRAME: usize = 0x14c25a0;
 
 type Present = unsafe extern "C" fn(usize) -> u8;
@@ -72,17 +72,17 @@ pub fn set_simulate_overlay(enabled: bool) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OverlayProbeAction {
     Skip,
-    LockReleased,
+    WrongThread,
     Run,
 }
 
 #[cfg(feature = "dev")]
-fn overlay_probe_action(prepared: bool, enabled: bool, lock_held: bool, frame_index: u64) -> OverlayProbeAction {
+fn overlay_probe_action(prepared: bool, enabled: bool, on_device_thread: bool, frame_index: u64) -> OverlayProbeAction {
     if !prepared || !enabled {
         return OverlayProbeAction::Skip;
     }
-    if !lock_held {
-        return OverlayProbeAction::LockReleased;
+    if !on_device_thread {
+        return OverlayProbeAction::WrongThread;
     }
     if frame_index.is_multiple_of(4) {
         OverlayProbeAction::Run
@@ -94,15 +94,15 @@ fn overlay_probe_action(prepared: bool, enabled: bool, lock_held: bool, frame_in
 #[cfg(feature = "dev")]
 fn maybe_run_overlay_probe(prepared: bool, device: Option<*mut c_void>) {
     let enabled = SIMULATE_OVERLAY.load(Ordering::Acquire);
-    let exclusive = stream::on_worker() || eu4_harmony_core_base::is_main_thread();
-    let action = overlay_probe_action(prepared, enabled, exclusive, OVERLAY_FRAMES.load(Ordering::Relaxed));
+    let on_device_thread = stream::on_worker() || eu4_harmony_core_base::is_main_thread();
+    let action = overlay_probe_action(prepared, enabled, on_device_thread, OVERLAY_FRAMES.load(Ordering::Relaxed));
     match action {
         OverlayProbeAction::Skip => {
             if prepared && enabled {
                 OVERLAY_FRAMES.fetch_add(1, Ordering::Relaxed);
             }
         }
-        OverlayProbeAction::LockReleased => {
+        OverlayProbeAction::WrongThread => {
             log_once!("error: drawing: present overlay probe ran outside the drawing and main threads");
         }
         OverlayProbeAction::Run => {
@@ -321,13 +321,13 @@ pub(super) fn grow_font_pages() {
 }
 
 /// Runs main-frame completion (`safe_point::presented`, text costs, and queued
-/// remote input playback) for a prepared full frame before the OS thread
+/// remote input playback) for a prepared native frame before the OS thread
 /// publishes it and hands the world to the simulation thread.
-pub(super) fn complete_prepared_full_frame() {
+pub(super) fn complete_native_frame() {
     complete_display_frame(true);
 }
 
-pub(super) fn complete_l1_display_frame(advance_input: bool) {
+pub(super) fn complete_gui_frame(advance_input: bool) {
     complete_display_frame(advance_input);
 }
 
@@ -711,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_prepared_and_l1_main_thread_paths_follow_frame_lifecycle() {
+    fn inline_native_and_gui_main_thread_paths_follow_frame_lifecycle() {
         let _ = take_events();
         let hold = HoldState::new();
         let hooks = test_hooks();
@@ -749,11 +749,11 @@ mod tests {
 
     #[cfg(feature = "dev")]
     #[test]
-    fn overlay_probe_action_checks_prepared_lock_and_throttling() {
+    fn overlay_probe_action_checks_prepared_frame_thread_and_throttling() {
         assert_eq!(overlay_probe_action(false, true, true, 0), OverlayProbeAction::Skip);
         assert_eq!(overlay_probe_action(true, false, true, 0), OverlayProbeAction::Skip);
-        assert_eq!(overlay_probe_action(true, true, false, 0), OverlayProbeAction::LockReleased);
-        assert_eq!(overlay_probe_action(true, true, false, 1), OverlayProbeAction::LockReleased);
+        assert_eq!(overlay_probe_action(true, true, false, 0), OverlayProbeAction::WrongThread);
+        assert_eq!(overlay_probe_action(true, true, false, 1), OverlayProbeAction::WrongThread);
         assert_eq!(overlay_probe_action(true, true, true, 0), OverlayProbeAction::Run);
         assert_eq!(overlay_probe_action(true, true, true, 1), OverlayProbeAction::Skip);
         assert_eq!(overlay_probe_action(true, true, true, 2), OverlayProbeAction::Skip);

@@ -164,10 +164,10 @@ On the simulation thread with ordered input, the subject command skips
 the page check at `0xaf3b0d` and returns through `0xaf3b5c`. Government reform
 skips the country tab refresh at `0x2c09f2` but resumes scope destruction at
 `0x2c0a0e`. Both pages consume the resulting publication. The merchant
-commands defer the separate trade view update at `0x274375` and `0x27498e`,
+commands skip the separate native trade view update at `0x274375` and `0x27498e`,
 after checking the local tag, returning through `0x2743b9` and `0x2749d2`
-respectively. The main thread checks the current idler
-and the open window before rebuilding the envoy list during deferred replay.
+respectively. The [map hooks](../../../core/render/src/drawing/map_dirty.rs)
+leave the GUI to update the envoy list from the resulting publication.
 
 The spending commands execute through slot `+0x48`. At `0x5d988a`
 the army and fleet command reads the tag at `command+0x50`. The sequence

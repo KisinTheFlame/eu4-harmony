@@ -119,11 +119,11 @@ impl Scenario for Concurrency {
                 text(&record["visual_diff"]),
             ),
             format!(
-                "Windowed unlimited burst: {} days, {} non-blank checks, {} stats window(s), max L1 fps {}, max skipped/10s {}, max held/10s {}.",
+                "Windowed unlimited burst: {} days, {} non-blank checks, {} stats window(s), max GUI fps {}, max skipped/10s {}, max held/10s {}.",
                 text(&record["windowed_unlimited"]["days_advanced"]),
                 text(&record["windowed_unlimited"]["live_frame_checks"]),
                 text(&record["windowed_unlimited"]["stats_windows"]),
-                text(&record["windowed_unlimited"]["max_l1_fps"]),
+                text(&record["windowed_unlimited"]["max_gui_fps"]),
                 text(&record["windowed_unlimited"]["max_skipped_per_10s"]),
                 text(&record["windowed_unlimited"]["max_held_per_10s"]),
             ),
@@ -283,7 +283,7 @@ impl Concurrency {
 
                 // Hold the cursor steady over a province in true windowed mode
                 // under `Unlimited` for > 10 s so `maybe_log_stats` emits a
-                // window. Guards steady-state windowed `Unlimited` L1 liveness
+                // window. Guards steady-state windowed `Unlimited` GUI liveness
                 // and no-draw turn bounds (forced held-back transitions are
                 // unit-tested directly in `drawing::pacing::tests`).
                 let () = game.ask_within(&InputRequest::Move { x: 960, y: 540, modifiers: None, scale: None }, Duration::from_secs(20))?;
@@ -304,23 +304,23 @@ impl Concurrency {
 
                 let msgs = windowed_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
                 let windows: Vec<DrawingWindowStats> = msgs.iter().filter_map(|m| parse_drawing_window_stats(m)).collect();
-                let max_l1_fps = windows.iter().map(|w| w.l1_fps).fold(0.0_f64, f64::max);
+                let max_gui_fps = windows.iter().map(|w| w.gui_fps).fold(0.0_f64, f64::max);
                 let max_skipped = windows.iter().map(|w| w.skipped).max().unwrap_or(0);
                 let max_held = windows.iter().map(|w| w.held).max().unwrap_or(0);
                 game.check(!windows.is_empty(), "windowed unlimited burst did not emit a `drawing:` stats window")?;
-                game.check(max_l1_fps > 0.0, format!("windowed unlimited burst recorded 0 L1 fps across {} stats window(s)", windows.len()))?;
+                game.check(max_gui_fps > 0.0, format!("windowed unlimited burst recorded 0 GUI fps across {} stats window(s)", windows.len()))?;
                 // At most ~240 Hz display pacing -> <= 2,400 held turns in 10 s;
                 // an unpaced busy-spin under `Unlimited` hits tens of thousands.
-                game.check(max_held <= 4_000, format!("windowed unlimited mode spun on held-back L1 turns: max {max_held} held turns in a 10 s window"))?;
+                game.check(max_held <= 4_000, format!("windowed unlimited mode spun on held-back GUI turns: max {max_held} held turns in a 10 s window"))?;
                 game.check(
                     max_skipped <= 10_000,
-                    format!("windowed unlimited mode spun on skipped L1 turns: max {max_skipped} skipped turns in a 10 s window"),
+                    format!("windowed unlimited mode spun on skipped GUI turns: max {max_skipped} skipped turns in a 10 s window"),
                 )?;
                 windowed_unlimited_stats = json!({
                     "days_advanced": windowed_days,
                     "live_frame_checks": windowed_checks,
                     "stats_windows": windows.len(),
-                    "max_l1_fps": (max_l1_fps * 10.0).round() / 10.0,
+                    "max_gui_fps": (max_gui_fps * 10.0).round() / 10.0,
                     "max_skipped_per_10s": max_skipped,
                     "max_held_per_10s": max_held,
                 });
@@ -405,7 +405,7 @@ impl Concurrency {
                 trace::verify_messages(&messages).map_err(Stop::Failed)?;
             }
             let windows: Vec<_> = messages.iter().filter_map(|s| parse_drawing_window_stats(s)).collect();
-            submissions += windows.iter().map(|w| 10. * (w.l1_fps + w.full_fps)).sum::<f64>();
+            submissions += windows.iter().map(|w| 10. * (w.gui_fps + w.native_fps)).sum::<f64>();
             snapshots.push(json!({"capture_time_us":trace.capture_us.unwrap_or_default(),"capture_bytes":trace.capture_bytes.unwrap_or_default(),
                 "captures":trace.captures,"source":if trace.capture_us.is_some()||trace.capture_bytes.is_some(){"publication"}else if dev{"not_logged"}else{"player_build"}}));
             race_results.push(json!({
@@ -667,12 +667,13 @@ mod tests {
 
     #[test]
     fn parses_drawing_window_stats() {
-        let line = "drawing: 42.3 L1 fps + 18.0 full fps (0 inline, 127 skipped, 14 held); async saves 1; presentation wait sim 4 ms / main 1 ms; 2 crossing(s), 9 deferred, held back longest by 0x8c1430 2x 12 ms";
-        assert_eq!(parse_drawing_window_stats(line), Some(DrawingWindowStats { l1_fps: 42.3, full_fps: 18., inline: 0, skipped: 127, held: 14 }));
+        let line = "drawing: 42.3 GUI fps + 18.0 native fps (0 inline, 127 skipped, 14 held); display 60Hz vsync=false cap=60; async saves 1";
+        assert_eq!(parse_drawing_window_stats(line), Some(DrawingWindowStats { gui_fps: 42.3, native_fps: 18., inline: 0, skipped: 127, held: 14 }));
         assert_eq!(parse_drawing_window_stats("drawing: simulation thread started (tid 123)"), None);
         assert_eq!(parse_drawing_window_stats(&line.replace("42.3", "NaN")), None);
+        assert_eq!(parse_drawing_window_stats(&line.replace("18.0", "-1.0")), None);
         assert_eq!(parse_drawing_window_stats(&line.replace("127 skipped, ", "")), None);
-        assert_eq!(parse_drawing_window_stats(&line.replace("full fps", "full fps + 0.0 inline fps")), parse_drawing_window_stats(line));
+        assert_eq!(parse_drawing_window_stats(&line.replace("native fps", "native fps + 0.0 inline fps")), parse_drawing_window_stats(line));
         assert!(super::trace::verify_messages(&[format!("{line}; L2 yields 0")]).is_err());
     }
 }

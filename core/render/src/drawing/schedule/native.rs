@@ -316,7 +316,7 @@ impl FrameHost for LiveHost<'_> {
         #[cfg(not(feature = "dev"))]
         let held_by_tour = false;
         if !held_by_tour {
-            crate::present::complete_l1_display_frame(advance_input);
+            crate::present::complete_gui_frame(advance_input);
         }
         #[cfg(feature = "dev")]
         staged::note_displayed(&frame);
@@ -432,7 +432,7 @@ impl FrameHost for LiveHost<'_> {
         self.autosave.take().unwrap_or_else(|| Box::new(native_autosave))
     }
     fn complete_native_frame(&mut self) {
-        crate::present::complete_prepared_full_frame();
+        crate::present::complete_native_frame();
     }
 
     fn retire_unstaged_frame(&mut self) {

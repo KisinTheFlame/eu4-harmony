@@ -41,7 +41,7 @@ impl Overlap {
         self.gui.last = Some(Stamp { at, tid });
     }
 
-    /// Includes L1 frames that reuse a prepared interface. A seal precedes
+    /// Includes GUI frames that reuse a prepared interface. A seal precedes
     /// queue admission, so it cannot count the frame being replayed.
     pub fn sealed(&mut self, at: u64, tid: u32) {
         self.frames.last = Some(Stamp { at, tid });

@@ -282,7 +282,7 @@ impl Batch {
                 }
                 Route::Local { bar, handler } => {
                     // The native wheel handlers read the rank computed before
-                    // event dispatch. Borrow just this bit, leaving full-frame
+                    // event dispatch. Borrow just this bit, leaving native frame
                     // hover transitions and their notifications untouched.
                     let before = m.u32(bar + BAR_VALUE)?;
                     let hit = owner + native::HIT_STATE;

@@ -585,7 +585,7 @@ pub(super) fn flush_inline(m: &Memory) {
     flush(m, false);
 }
 
-// Without an active prepared frame no L1 reader can use the old image.
+// Without an active prepared frame no GUI reader can use the old image.
 pub(super) fn flush_unpublished(m: &Memory) {
     flush(m, true);
 }
@@ -940,7 +940,7 @@ pub(in crate::drawing) mod tests {
     }
 
     #[test]
-    fn a_turn_without_publication_keeps_l1_on_the_resident_image_until_the_next_world_frame() {
+    fn a_turn_without_publication_keeps_gui_on_the_resident_image_until_the_next_world_frame() {
         let store = Store::default();
         store.replace(3, image(1), Transfer::Resident(Some(target().surface)));
         let old = store.capture();
@@ -949,11 +949,11 @@ pub(in crate::drawing) mod tests {
         store.replace(3, image(3), Transfer::BeforeDraw(target()));
         assert!(first.upgrade().is_none());
         assert!(!store.lock().changed);
-        store.submit(&old, |_, _| panic!("L1 updated a resident image")).unwrap();
+        store.submit(&old, |_, _| panic!("GUI updated a resident image")).unwrap();
         assert_eq!(old.image.as_ref().unwrap().pixels[0], 1);
         let next = store.capture();
         assert!(store.lock().staged.is_none());
-        assert!(store.submit(&old, |_, _| panic!("stale L1")).is_err());
+        assert!(store.submit(&old, |_, _| panic!("stale GUI")).is_err());
         assert!(store.waiting(true).is_none());
         store
             .submit(&next, |_, i| {
@@ -1049,7 +1049,7 @@ pub(in crate::drawing) mod tests {
             .unwrap();
         assert_eq!(calls, 1);
         assert!(store.waiting(false).is_none());
-        store.submit(&frame, |_, _| panic!("duplicate L1 upload")).unwrap();
+        store.submit(&frame, |_, _| panic!("duplicate GUI upload")).unwrap();
     }
 
     #[test]

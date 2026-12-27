@@ -1,10 +1,10 @@
-//! L1 skeletal animation and the clocks shared with full frames.
+//! Skeletal animation on GUI frames shares its clocks with native frames.
 //! [`advance_visible`] uses the mesh projection for this draw. Clip time
 //! continues outside the view, but only visible poses need bone matrices.
 //!
-//! On full frames, [`enter_dt_guard`] replaces only the `dt` argument of
+//! On native frames, [`enter_dt_guard`] replaces only the `dt` argument of
 //! `0x169bd80` and `0x16b57b0` with the remaining wall-clock delta since the
-//! previous L1/full step so animations and particles progress at uniform
+//! previous animation step so animations and particles progress at uniform
 //! 1.0x wall-clock time without altering `0x14f8180` (`CPdxEntitySystem::Update`),
 //! which still observes the full elapsed range for animation events.
 use super::{on_main, particles, APP};
@@ -40,7 +40,7 @@ const ANIM_MGR_BEGIN: usize = 0x00;
 const ANIM_MGR_END: usize = 0x08;
 const ANIM_MGR_TIME: usize = 0x18;
 
-/// Sanity cap on instance vector lengths walked during L1 frames.
+/// Sanity cap on instance vector lengths walked during GUI frames.
 pub(super) const MAX_INSTANCES: usize = 65_536;
 /// Matches EU4's per-substep particle cap (`0x1dc1528` = `0.1f`) and `WallClockDt`.
 pub(super) const MAX_ANIM_DT: f64 = 0.1;
@@ -50,16 +50,16 @@ static ANIM_DT_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 static ANIM_DT_VALUE: AtomicU64 = AtomicU64::new(0);
 
 /// Double-precision wall-clock delta tracker for 3D animation and particle
-/// updates, keeping L1 and full frames aligned to 1.0x wall time.
+/// updates, keeping GUI and native frames aligned to 1.0x wall time.
 pub(super) struct WallClockDt64 {
     last_step: Option<Instant>,
-    min_full_dt: f64,
+    min_native_dt: f64,
     max_dt: f64,
 }
 
 impl WallClockDt64 {
-    pub(super) const fn new(min_full_dt: f64, max_dt: f64) -> Self {
-        Self { last_step: None, min_full_dt, max_dt }
+    pub(super) const fn new(min_native_dt: f64, max_dt: f64) -> Self {
+        Self { last_step: None, min_native_dt, max_dt }
     }
 
     pub(super) fn take_unclamped(&mut self, now: Instant) -> Option<f64> {
@@ -69,7 +69,7 @@ impl WallClockDt64 {
     }
 
     pub(super) fn take_clamped(&mut self, now: Instant) -> Option<f64> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_full_dt, self.max_dt));
+        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_native_dt, self.max_dt));
         self.last_step = Some(now);
         dt
     }
@@ -84,7 +84,7 @@ thread_local! {
 }
 
 /// RAII scope active across `CInGameIdler::Update` (`0x8137c0`) so `0x169bd80`
-/// and `0x16b57b0` advance by the remaining wall-clock delta after L1 frames.
+/// and `0x16b57b0` advance by the remaining wall-clock delta after GUI frames.
 pub(super) struct AnimDtGuard;
 
 impl Drop for AnimDtGuard {
@@ -152,9 +152,9 @@ pub(super) fn reset() {
 
 /// Scopes wall-clock `dt` overrides for `0x169bd80` and `0x16b57b0` around
 /// `CInGameIdler::Update` (`0x8137c0`). Inline frames keep the native delta.
-pub(super) fn enter_dt_guard(now: Instant, capture_for_l1: bool) -> AnimDtGuard {
-    particles::arm(now, capture_for_l1);
-    if !capture_for_l1 {
+pub(super) fn enter_dt_guard(now: Instant, capture_for_display: bool) -> AnimDtGuard {
+    particles::arm(now, capture_for_display);
+    if !capture_for_display {
         ANIM_DT_OVERRIDE.store(0, Ordering::Release);
         ANIM_CLOCK.with(|c| c.borrow_mut().reset());
         return AnimDtGuard;
@@ -188,7 +188,7 @@ pub(super) fn vec_ptr_count(begin: usize, end: usize) -> Option<usize> {
     (count <= MAX_INSTANCES).then_some(count)
 }
 
-/// Called once per L1 draw on the GUI thread, with the current
+/// Called once per GUI draw on the GUI thread, with the current
 /// mesh binding checked for retirement after all native scene setters.
 pub(super) fn advance_visible(m: &Memory, instances: impl Iterator<Item = (usize, bool)>) -> Result<()> {
     let now = Instant::now();
@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn wall_clock_dt64_accumulates_uniform_wall_time_enforces_full_floor_and_clamps_spikes() {
+    fn wall_clock_dt64_accumulates_uniform_wall_time_enforces_native_floor_and_clamps_spikes() {
         let t0 = Instant::now();
         let mut anim = WallClockDt64::new(0.0, MAX_ANIM_DT);
         assert_eq!(anim.take_unclamped(t0), None);

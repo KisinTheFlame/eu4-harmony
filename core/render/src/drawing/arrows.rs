@@ -244,12 +244,12 @@ pub(super) fn begin_draw(m: &Memory) -> impl Drop {
     enter(current, "inline")
 }
 
-pub(super) fn activate(snapshot: &Snapshot, is_l1: bool) -> Option<impl Drop> {
+pub(super) fn activate(snapshot: &Snapshot, is_display: bool) -> Option<impl Drop> {
     let mut state = store();
     let resident = state.current.as_ref().filter(|r| r.matches(snapshot)).cloned()?;
     state.readers += 1;
     drop(state);
-    Some(enter(Some(resident), if is_l1 { "L1" } else { "prepared" }))
+    Some(enter(Some(resident), if is_display { "GUI" } else { "native" }))
 }
 
 fn headers() -> usize {
@@ -345,8 +345,8 @@ mid_hook! {
                     use std::sync::atomic::{AtomicUsize, Ordering};
                     static COUNTS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
                     let index = match a.mode {
-                        "prepared" => 0,
-                        "L1" => 1,
+                        "native" => 0,
+                        "GUI" => 1,
                         _ => 2,
                     };
                     let n = COUNTS[index].fetch_add(1, Ordering::Relaxed) + 1;

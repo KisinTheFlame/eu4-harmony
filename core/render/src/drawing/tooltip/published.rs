@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn native_and_l1_war_taxes_share_a_lease_and_supply_the_shortcut_once() {
+    fn native_and_gui_war_taxes_share_a_lease_and_supply_the_shortcut_once() {
         use crate::drawing::{
             panels::{self, DisplayedObjectId, GuiPassGuard, SnapshotHover},
             publication::*,

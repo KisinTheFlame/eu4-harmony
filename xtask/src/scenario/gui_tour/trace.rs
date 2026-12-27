@@ -483,22 +483,22 @@ pub(crate) fn parse_latest_country_expenses(text: &str, country: &str) -> Option
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DrawingWindowStats {
-    pub l1_fps: f64,
-    pub full_fps: f64,
+    pub gui_fps: f64,
+    pub native_fps: f64,
     pub inline: u64,
     pub skipped: u64,
     pub held: u64,
 }
 pub(crate) fn parse_drawing_window_stats(msg: &str) -> Option<DrawingWindowStats> {
-    let (l1, rest) = msg.strip_prefix("drawing: ")?.split_once(" L1 fps + ")?;
-    let (full, rest) = rest.split_once(" full fps")?;
+    let (gui, rest) = msg.strip_prefix("drawing: ")?.split_once(" GUI fps + ")?;
+    let (native, rest) = rest.split_once(" native fps")?;
     let (_, rest) = rest.split_once('(')?;
     let (stats, _) = rest.split_once(')')?;
     let count = |name| stats.split(',').find_map(|v| v.trim().strip_suffix(name)?.trim().parse().ok());
     let fps = |value: &str| value.trim().parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.);
     Some(DrawingWindowStats {
-        l1_fps: fps(l1)?,
-        full_fps: fps(full)?,
+        gui_fps: fps(gui)?,
+        native_fps: fps(native)?,
         inline: count(" inline")?,
         skipped: count(" skipped")?,
         held: count(" held").unwrap_or(0),
@@ -526,11 +526,11 @@ mod tests {
     }
 
     #[test]
-    fn drawing_window_stats_parses_unified_and_legacy_formats() {
-        let unified = "drawing: 133.1 L1 fps + 0.0 full fps + 0.0 inline fps (0 inline, 61 skipped); frame dt p50 7.0 / p95 8.5 / max 48.9 ms";
-        assert_eq!(parse_drawing_window_stats(unified), Some(DrawingWindowStats { l1_fps: 133.1, full_fps: 0.0, inline: 0, skipped: 61, held: 0 }));
-        let legacy = "drawing: 120.0 L1 fps + 20.5 full fps + 0.0 inline fps (0 inline, 12 skipped, 3 held); frame dt p50 7.0 ms";
-        assert_eq!(parse_drawing_window_stats(legacy), Some(DrawingWindowStats { l1_fps: 120.0, full_fps: 20.5, inline: 0, skipped: 12, held: 3 }));
+    fn drawing_window_stats_parses_optional_held_count() {
+        let unified = "drawing: 133.1 GUI fps + 0.0 native fps + 0.0 inline fps (0 inline, 61 skipped); frame dt p50 7.0 / p95 8.5 / max 48.9 ms";
+        assert_eq!(parse_drawing_window_stats(unified), Some(DrawingWindowStats { gui_fps: 133.1, native_fps: 0.0, inline: 0, skipped: 61, held: 0 }));
+        let with_held = "drawing: 120.0 GUI fps + 20.5 native fps + 0.0 inline fps (0 inline, 12 skipped, 3 held); frame dt p50 7.0 ms";
+        assert_eq!(parse_drawing_window_stats(with_held), Some(DrawingWindowStats { gui_fps: 120.0, native_fps: 20.5, inline: 0, skipped: 12, held: 3 }));
     }
 
     #[test]

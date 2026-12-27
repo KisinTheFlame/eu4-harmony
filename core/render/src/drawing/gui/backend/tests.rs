@@ -179,7 +179,7 @@ fn real_list_binds_retained_resources_in_order_and_releases_them_before_native_d
     let buffer = constants.at();
     let text_buffer = label.at() + 8;
     image.u64(SPRITE_QUAD, quad.at() as u64).u64(SPRITE_CONSTANTS, buffer as u64).u64(TEXT_CONSTANTS, text_buffer as u64);
-    draw_list(m, &target, list.at(), 3, Pass { l1: true, overlay: false });
+    draw_list(m, &target, list.at(), 3, Pass { gui_frame: true, overlay: false });
     assert_eq!(
         CALLS.take(),
         [
@@ -219,7 +219,7 @@ fn real_list_binds_retained_resources_in_order_and_releases_them_before_native_d
     wrapper.set(0, &texture.at().to_le_bytes());
     let list = Object::new(24).vector(0, &[sprite.at() as u64, sprite.at() as u64, other.at() as u64]);
     let _walk = super::super::enter(true, &GENERATION, 42);
-    draw_list(m, &target, list.at(), 3, Pass { l1: true, overlay: false });
+    draw_list(m, &target, list.at(), 3, Pass { gui_frame: true, overlay: false });
     assert_eq!(CALLS.take(), [Draw]);
     assert_eq!(texture.references(), 1);
 }

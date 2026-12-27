@@ -1,5 +1,5 @@
 //! Exercise real hit lists during day updates. The ordinary windows course
-//! also passes when all pointer input waits for the next full frame.
+//! also passes when all pointer input waits for the next native frame.
 use super::{
     extension_failures, mod_path, open_pointer_windows, press_key, visual, wait_for_log, window_scale, Build, Game, Mark, Parameter, Parameters, Played, Stop,
     ORDERING_MOD,

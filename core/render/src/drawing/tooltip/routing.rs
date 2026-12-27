@@ -270,7 +270,7 @@ fn window_hover(m: &Memory, window: HostWindowId, out: usize, hit: DisplayedObje
     let _guard = GuiPassGuard::enter(m, None);
     let bound = scripted::bound_scripted_control(hit);
     // The native definition groups shields with buttons. Match the
-    // projected kind so the same hit cannot issue another script on L1.
+    // projected kind so the same hit cannot run the script again on a GUI frame.
     if bound.as_ref().is_some_and(|b| b.kind == CustomControlKind::Shield && b.name.as_bytes() == control.name.as_bytes()) {
         control.kind = CustomControlKind::Shield;
     }

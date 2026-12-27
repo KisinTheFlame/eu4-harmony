@@ -48,7 +48,7 @@ impl FrameTimeStats {
     }
 
     /// Records the completion (or presentation start) timestamp of one main-thread
-    /// presented frame (inline, staged full, or L1).
+    /// presented frame (inline, native, or GUI).
     pub(super) fn note_present(&mut self, now: Instant) {
         if let Some(prev) = self.last_present {
             let delta = now.saturating_duration_since(prev);

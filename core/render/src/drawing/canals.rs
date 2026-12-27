@@ -326,7 +326,7 @@ pub(in crate::drawing) mod tests {
         let slot = Slot::default();
         let initial = slot.lock().capture();
         slot.stage(CANALS, Bitmap::sample(1));
-        slot.submit_with(&initial, |_, _| panic!("early L1 rebuild"), |_| unreachable!()).unwrap();
+        slot.submit_with(&initial, |_, _| panic!("early GUI rebuild"), |_| unreachable!()).unwrap();
         let first = slot.lock().capture();
         slot.stage(CANALS, Bitmap::sample(2));
         let skipped = Arc::downgrade(&slot.lock().staged.as_ref().unwrap().bitmap);
@@ -343,7 +343,7 @@ pub(in crate::drawing) mod tests {
             |_| Ok(()),
         )
         .unwrap();
-        slot.submit_with(&first, |_, _| panic!("duplicate L1 rebuild"), |_| unreachable!()).unwrap();
+        slot.submit_with(&first, |_, _| panic!("duplicate GUI rebuild"), |_| unreachable!()).unwrap();
         let next = slot.lock().capture();
         assert!(slot.submit_with(&first, |_, _| panic!("old frame"), |_| unreachable!()).is_err());
         slot.submit_with(

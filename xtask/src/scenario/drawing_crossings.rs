@@ -5,8 +5,8 @@
 //! relocation, province ceding, and devastation):
 //!
 //! 1. **Concurrent phase (`[crossings] log-renderer-fallbacks = true`)**:
-//!    runs speed-5 single-player simulation alongside L1 main-thread drawing
-//!    and reports unexpected renderer scenes or off-thread mesh releases.
+//!    runs speed-5 single-player simulation alongside GUI frames on the OS main thread
+//!    and reports unexpected renderer scenes or mesh release errors.
 //!    Also verifies bitmap
 //!    capture on the simulation thread and complete canal builds on the
 //!    drawing thread, including removal of the last canal.
@@ -14,8 +14,8 @@
 //!    restarts with the page-protection crossing scanner enabled across the
 //!    same scripted day mutations and resolves every reported `crossing:` call
 //!    stack against `eu4.exe`'s `.pdata` unwind table, failing if any stack
-//!    entering graphics/UI code lacks a frame in `CROSSINGS_AT`, the deferred
-//!    hook table, or an explicitly audited safe allowlist.
+//!    entering graphics or GUI code lacks a guarded entry point, a guarded
+//!    instruction range or an explicitly audited leaf function.
 use super::{logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_analysis::{ExceptionTable, PeImage};
 use eu4_harmony_remote::{
@@ -43,10 +43,10 @@ const AUDITED_RENDERER_FALLBACK_CALLERS: &[(u32, &str)] = &[];
 
 /// Audited leaf day-crossing function RVAs (matched ONLY against the innermost
 /// faulting function `primaries[0]`, never masking deeper callees) that enter
-/// `GAME_RANGES` during `CWorld::DailyUpdate` without mutating concurrent
-/// L1-drawn state.
+/// `GAME_RANGES` during `CWorld::DailyUpdate` without mutating state used by
+/// concurrent GUI frames.
 ///
-/// Every entry MUST document its game logic and why concurrent L1 drawing is
+/// Every entry MUST document its game logic and why concurrent GUI drawing is
 /// safe.
 const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x1580370, "tick profiler table helper (already in dev/crossings NOT_PRESENTATION)"),
@@ -58,11 +58,11 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x1054a20, "read-only CInGameIdler visibility/flag getter (no mutations)"),
     (0x10a10f0, "read-only vtable+0x2f0 visibility predicate called by 0x1054a20"),
     (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
-    (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
-    (0x16a64e0, "CPdxAudioVoice base constructor called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
-    (0x16a7d00, "CPdxAudioSDL::PlaySound audio slot allocation and playback under audio mutex/SDL_LockAudioDevice (pure audio subsystem; touches no L1 graphics or GUI state)"),
-    (0x16a7f00, "CPdxAudioSDL stereo pan buffer scaling called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
-    (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no graphics or GUI state)"),
+    (0x16a64e0, "CPdxAudioVoice base constructor called by 0x16a7d00 (pure audio subsystem; touches no graphics or GUI state)"),
+    (0x16a7d00, "CPdxAudioSDL::PlaySound audio slot allocation and playback under audio mutex/SDL_LockAudioDevice (pure audio subsystem; touches no graphics or GUI state)"),
+    (0x16a7f00, "CPdxAudioSDL stereo pan buffer scaling called by 0x16a7d00 (pure audio subsystem; touches no graphics or GUI state)"),
+    (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no graphics or GUI state)"),
     (0x14e3f00, "save stream header/token writer and checksum calculator in DO_AUTOSAVE (touches only save stream, no graphics or GUI state)"),
 ];
 
@@ -72,7 +72,7 @@ impl Scenario for DrawingCrossings {
     }
 
     fn about(&self) -> &'static str {
-        "concurrent rendering crossing audit: rare map/visual effects under unheld renderer-fallback and day-crossing coverage checks"
+        "concurrent rendering crossing audit: rare map/visual effects under off-thread renderer-fallback and day-crossing coverage checks"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -102,7 +102,7 @@ impl Scenario for DrawingCrossings {
         let guarded_ranges = declared_guarded_ranges();
         let user = game.user()?;
 
-        // Phase 1: concurrent L1 drawing with unheld renderer-fallback stack logging.
+        // Phase 1: concurrent GUI drawing with off-thread renderer-fallback stack logging.
         let p1_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -139,14 +139,11 @@ impl Scenario for DrawingCrossings {
         let overlay_probe_active = p1_msgs.iter().any(|m| m.contains("drawing: present overlay probe completed 10 passes"));
         let overlay_probe_errors: Vec<String> = p1_msgs
             .iter()
-            .filter(|m| {
-                m.contains("present overlay probe observed released")
-                    || m.contains("present overlay probe ran outside")
-                    || m.contains("present overlay probe BeginScene/EndScene failed")
-            })
+            .filter(|m| m.contains("present overlay probe ran outside") || m.contains("present overlay probe BeginScene/EndScene failed"))
             .cloned()
             .collect();
-        let mesh_unheld: Vec<String> = p1_msgs.iter().filter(|m| m.contains("let a mesh object go without the lock")).cloned().collect();
+        let mesh_release_errors: Vec<String> =
+            p1_msgs.iter().filter(|m| m.contains("let a mesh object go") || m.contains("drawing: could not release a selection mesh")).cloned().collect();
         let renderer_fallbacks: Vec<ParsedStack> = p1_msgs.iter().filter_map(|m| parse_renderer_fallback_line(m, &exceptions)).collect();
         let unexpected_fallbacks: Vec<String> =
             renderer_fallbacks.iter().filter(|s| !is_allowlisted(&s.primaries, AUDITED_RENDERER_FALLBACK_CALLERS)).map(ParsedStack::describe).collect();
@@ -204,8 +201,8 @@ impl Scenario for DrawingCrossings {
                 "crossings_by_frequency": crossings_by_frequency,
                 "overlay_probe_active": overlay_probe_active,
                 "overlay_probe_errors": overlay_probe_errors,
-                "mesh_unheld_count": mesh_unheld.len(),
-                "mesh_unheld": mesh_unheld,
+                "mesh_release_error_count": mesh_release_errors.len(),
+                "mesh_release_errors": mesh_release_errors,
                 "renderer_fallbacks_total": renderer_fallbacks.len(),
                 "unexpected_renderer_fallbacks": unexpected_fallbacks,
             },
@@ -234,11 +231,8 @@ impl Scenario for DrawingCrossings {
             overlay_probe_active,
             "Phase 1 core.log did not record `drawing: present overlay probe completed 10 passes`; simulated Present overlay did not execute repeatedly on prepared frames",
         )?;
-        game.check(
-            overlay_probe_errors.is_empty(),
-            format!("Phase 1 simulated Present overlay observed lock or D3D9 collision(s): {overlay_probe_errors:#?}"),
-        )?;
-        game.check(mesh_unheld.is_empty(), format!("Phase 1 recorded unheld mesh drops during concurrent drawing: {mesh_unheld:#?}"))?;
+        game.check(overlay_probe_errors.is_empty(), format!("Phase 1 simulated Present overlay reported thread or D3D9 errors: {overlay_probe_errors:#?}"))?;
+        game.check(mesh_release_errors.is_empty(), format!("Phase 1 recorded mesh release errors during concurrent drawing: {mesh_release_errors:#?}"))?;
         game.check(
             unexpected_fallbacks.is_empty(),
             format!(
@@ -277,7 +271,7 @@ impl Scenario for DrawingCrossings {
             "### Drawing crossings concurrency audit".into(),
             String::new(),
             format!(
-                "Phase 1 (concurrent, {} days) recorded {} canal captures, {} additions, {} removals, {} canal fallbacks, {} message UI crossings, Present overlay probe active {} (errors {}), {} unheld mesh drops and {} renderer fallbacks ({} unexpected).",
+                "Phase 1 (concurrent, {} days) recorded {} canal captures, {} additions, {} removals, {} canal fallbacks, {} message UI crossings, Present overlay probe active {} (errors {}), {} mesh release errors and {} renderer fallbacks ({} unexpected).",
                 text(&record["days"]),
                 text(&record["phase1"]["canal_captures"]),
                 text(&record["phase1"]["canal_builds"]),
@@ -286,7 +280,7 @@ impl Scenario for DrawingCrossings {
                 record["phase1"]["message_ui_crossings"].as_array().map_or(0, Vec::len),
                 text(&record["phase1"]["overlay_probe_active"]),
                 record["phase1"]["overlay_probe_errors"].as_array().map_or(0, Vec::len),
-                text(&record["phase1"]["mesh_unheld_count"]),
+                text(&record["phase1"]["mesh_release_error_count"]),
                 text(&record["phase1"]["renderer_fallbacks_total"]),
                 record["phase1"]["unexpected_renderer_fallbacks"].as_array().map_or(0, Vec::len),
             ),
@@ -412,9 +406,9 @@ fn extract_crossings_by_frequency(messages: &[String]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Parses a `drawing: unheld renderer fallback <into>: <f0> < <f1> ...` line.
+/// Parses a `drawing: off-thread renderer fallback <into>: <f0> < <f1> ...` line.
 fn parse_renderer_fallback_line(msg: &str, exceptions: &ExceptionTable) -> Option<ParsedStack> {
-    let rest = msg.strip_prefix("drawing: unheld renderer fallback ")?;
+    let rest = msg.strip_prefix("drawing: off-thread renderer fallback ")?;
     let (_, stack_part) = rest.split_once(": ")?;
     let (raw_rvas, primaries) = resolve_stack_rvas(stack_part, exceptions);
     Some(ParsedStack { raw_line: msg.to_string(), raw_rvas, primaries })
@@ -461,16 +455,16 @@ fn is_guarded_day_crossing(raw_rvas: &[u32], primaries: &[u32], guarded: &BTreeS
         || primaries.first().is_some_and(|leaf| allowlist.iter().any(|(allowed, _)| allowed == leaf))
 }
 
-/// Collects half-open mid-function code ranges deferred by `core/render`
+/// Collects half-open mid-function code ranges guarded by `core/render`
 /// (such as `SAVE_POST_UI..SAVE_POST_SKIP` inside `0x5cbee0`) so only calls
-/// originating inside the deferred block are accepted without masking the rest
+/// originating inside the guarded block are accepted without masking the rest
 /// of the enclosing function.
 fn declared_guarded_ranges() -> Vec<(u32, u32)> {
     eu4_harmony_core_render::drawing::guarded_crossing_ranges().to_vec()
 }
 
-/// Collects every function RVA guarded by `core/render` crossing/deferred
-/// hooks and suppressed on the simulation thread by `core/repairs` cursor
+/// Collects every function RVA guarded by `core/render` crossings
+/// and suppressed on the simulation thread by `core/repairs` cursor
 /// repair directly from their typed metadata so the audit cannot drift from
 /// the runtime hook tables.
 fn declared_guarded_rvas() -> BTreeSet<u32> {
@@ -486,7 +480,7 @@ mod tests {
     use eu4_harmony_analysis::ExceptionEntry;
 
     #[test]
-    fn declared_guarded_rvas_includes_crossings_and_deferred_hooks() {
+    fn declared_guarded_rvas_includes_crossings_and_queued_work() {
         let rvas = declared_guarded_rvas();
         // Only the canal rebuild call is guarded. Keep the rest of the map
         // update and the shared river-layer method visible to the scanner.
@@ -495,7 +489,7 @@ mod tests {
         assert!(declared_guarded_ranges().contains(&(0x78f225, 0x78f22c)));
         assert!(rvas.contains(&0x1448880), "missing PLACE_RESET");
         assert!(rvas.contains(&0xd3b130), "missing UNIT_DESTROYED");
-        // Deferred hook entries
+        // Mesh retirement, map updates and queued GUI work
         assert!(rvas.contains(&0x153e560), "missing MESH_LET_GO");
         assert!(rvas.contains(&0x8339f0), "missing DAILY_REFRESH");
         assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
@@ -514,7 +508,7 @@ mod tests {
             ExceptionEntry { begin: 0x12e0dd0, end: 0x12e0e40, unwind: 0, primary: 0x12e0dd0 },
             ExceptionEntry { begin: 0x12e1cd0, end: 0x12e1ff0, unwind: 0, primary: 0x12e1cd0 },
         ]);
-        let fallback = parse_renderer_fallback_line("drawing: unheld renderer fallback 0x16d7030: 0x12e1d55 < 0x12e0df2 < 0x78f22b", &dir).unwrap();
+        let fallback = parse_renderer_fallback_line("drawing: off-thread renderer fallback 0x16d7030: 0x12e1d55 < 0x12e0df2 < 0x78f22b", &dir).unwrap();
         assert_eq!(fallback.primaries, vec![0x12e1cd0, 0x12e0dd0, 0x78f040]);
 
         let (is_world, crossing) =
@@ -528,14 +522,14 @@ mod tests {
         let guarded = declared_guarded_rvas();
         let guarded_ranges = declared_guarded_ranges();
         assert!(guarded.contains(&0x1240490), "missing message log crossing 0x1240490");
-        assert!(guarded.contains(&0x8c07b0), "missing deferred message dispatch 0x8c07b0");
+        assert!(guarded.contains(&0x8c07b0), "missing queued message dispatch 0x8c07b0");
         assert!(guarded_ranges.contains(&(0x5cc055, 0x5cc095)), "missing SAVE_POST_UI range");
         assert!(is_guarded_day_crossing(&crossing.raw_rvas, &crossing.primaries, &guarded, &guarded_ranges, &[]));
         assert!(!is_guarded_day_crossing(&[0x78f0fc], &[0x78f040], &guarded, &guarded_ranges, &[]));
         assert!(!is_guarded_day_crossing(&[0x78f22c], &[0x78f040], &guarded, &guarded_ranges, &[]));
         assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &[0x1241af0, 0x8c07b0], &guarded, &guarded_ranges, &[]));
         assert!(!is_guarded_day_crossing(&[0x12e0dd0, 0x12e1cd0], &[0x12e0dd0, 0x12e1cd0], &guarded, &guarded_ranges, &[]));
-        // Half-open mid-function deferred range matches calls inside SAVE_POST_UI
+        // Half-open mid-function guarded range matches calls inside SAVE_POST_UI
         // (`0x5cc055..0x5cc095`) but neither before it nor at SAVE_POST_SKIP (`0x5cc095`).
         assert!(is_guarded_day_crossing(&[0x1547b00, 0x5cc087], &[0x1547b00, 0x5cbee0], &guarded, &guarded_ranges, &[]));
         assert!(!is_guarded_day_crossing(&[0x1547b00, 0x5cc010], &[0x1547b00, 0x5cbee0], &guarded, &guarded_ranges, &[]));

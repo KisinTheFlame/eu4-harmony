@@ -1,6 +1,6 @@
 # In-game frames and their state access
 
-The in-game frame polls input, executes allowed commands, updates interface state, prepares map markers and draws. A check inside a day may admit such a frame, so the day’s callers, shared renderer state and UI reads must be considered together. Harmony’s deferred work and presentation locking are changes around these native paths, not properties of vanilla.
+The in-game frame polls input, executes allowed commands, updates interface state, prepares map markers and draws. A check inside a day may admit such a frame, so the day’s callers, shared renderer state and UI reads must be considered together. During ordered play Harmony supplies the GUI with [immutable publications](gui-world-reads.md). A bounded [GUI queue](../../../core/render/src/drawing/gui_queue.rs) carries work such as opening questions and showing messages. The OS main thread records [device commands](rendering-architecture.md#device-commands-in-harmony) for the drawing thread.
 
 ## The in-game frame's steps, in order (read 2026-11-09)
 
@@ -62,7 +62,7 @@ What they are, by the strings they load and the source files their asserts name:
 | A center of trade updated | `0xa00270` → … → `0x474d80` (`UpdateCenterOfTrade`) → `0x13238b0` | A port's model (`westerngfx`, `_trade_node_port_0`) |
 | The [minimap](minimap.md) | a country's year (`0x2f7e90`) → a diplomatic action executed (`0x4e7c50` → `0x4ea820`) → `0x10b6c50` (`eu3minimap.cpp`, `map/minimap_base.bmp`) | The widget rebuilds its full texture and updates its sprite. The surrounding path also reaches sprite types (`0x156e0a0`, `spritetype.cpp`). |
 | A unit made | a native uprising (`0x75f630`) and others → the unit's constructor (`0xd3acd0`, `unit.cpp`) → `0x1448880` | Rebuilds the unit's place. `0x1326c60` classifies the unit and `0x1094e30` and `0x1095870` grow vectors in the [movement path](#unit-models-selection-and-movement-arrows). |
-| A government reform | `0x2ee280` → `0x7b0670` (`government_reform_stack.cpp`) → `0x7b1e10` → `0x1323560` (deferred to frame preparation) | Rebuilds each owned province's animated 3D `"flag"` entity (`0x158bf50`, `0x169e5e0`, `0x16a08f0`, `"idle"` animation) and flags `map+0x25a0 = 1` |
+| A government reform | `0x2ee280` → `0x7b0670` (`government_reform_stack.cpp`) → `0x7b1e10` → `0x1323560` (skipped during simulation work) | Rebuilds each owned province's animated 3D `"flag"` entity (`0x158bf50`, `0x169e5e0`, `0x16a08f0`, `"idle"` animation) and flags `map+0x25a0 = 1` |
 | A new age | the month (`0x75d690`) → `0x771000` (`new_age`) | Its window (`0xded0f0`, `new_age_objectives_entry`) |
 | [A canal added or removed](canal-rendering.md) | `add_canal` (`0x681690`) / `remove_canal` (`0x681f90`) → `0x78fb30` → `0x78f040` | Loading-font text (`0x10b3600`, `CANAL_CONSTRUCTION`), `CGraphicalMap` ambient-object hidden flags (`0x78ee30`), the canal bitmap (`[0x233fed8] + 0x300`, via `0x8869e0`), and, on a changed bitmap membership with a built layer, `pdxmap + 0x11e8` canal river-layer geometry (`0x12e0dd0` → `0x12e18b0` → `0x12e1cd0` + `0x12e15e0`) |
 | The frames inside a day | `0x758430` → `0x769ea0` → `0x14c25a0` | A whole frame, its drawing included |
@@ -186,7 +186,7 @@ Right before drawing (`0x81591c`), `CInGameIdler::Update` passes the frame delta
 4. **Particle systems** (`[services + 0x18]` == `[0x23496e8]` → `0x16b57b0`, gated by `byte [0x1fc23da] != 0`): `CPdxParticleSystemManager` holds an accumulated `f64` clock at `+0x00`, a `std::vector<ParticleInstance*>` at `+0x08..+0x18`, the maximum particle scratch count (`u32`) at `+0x38`, and a visibility-cull update flag (`u8`) at `+0x3c`. `0x16b57b0(mgr, dt, cam_pos, cam_dir)` splits `|dt|` into substeps capped at `max(0.1f, |dt| * 0.25f)`, runs particle simulation (`0x16b1570` → `0x16b05e0`, pure curve/physics/emission using the per-thread scratch table `0xdf320` at `0x2326408` and never touching game RNG `0x2325220`), sorts transparent particles against the camera (`0x16b16a0` → `0x16b1770`, reading `cam_pos` and normalized `cam_lookat - cam_pos` copied from `camera::POSITION`/`LOOK_AT` into `MAIN_VIEW + 0x180..+0x194` by `0x109f6d0`), and adds `dt` to `[mgr + 0x00]`. When `[mgr + 0x3c] != 0`, `0x16b1570` updates only active instances (`+0x54 != 0`) with `+0x55 != 0` and clears `+0x55 = 0` afterward. The [particle submission lists](particle-submission.md) determine which instances are marked for the current views.
 5. Positional 3D audio emitters (`[services + 0x20]` → `0x16aacf0`).
 
-Mutation surface guarded as crossings so L1 skeletal/particle stepping never races simulation mutations (for any non-deferred path reaching mesh/animation/particle creation or teardown; `0x7b1e10` → `0x1323560` itself is deferred to frame preparation):
+GUI frames advance skeletal animations and particles using the reconciled scene. The [map hooks](../../../core/render/src/drawing/map_dirty.rs) skip the native model update `0x7b1e10` → `0x1323560` during simulation work. [Mesh stamps](../../../core/render/src/drawing/meshes.rs) govern release after scene reconciliation. The following native operations can change the objects these frames use.
 
 - Skeletal: `0x169e5e0` (create/push instance, called by `0x153e260` and `0x153dc00`), `0x169e6d0` (erase/delete instance, called by `0x153e560` and `0x153dc00`), `0x16a08f0` (change animation clip/speed/blend, called by `0x1540370`), and `0x169e780` (immediate bone recompute, called by `0x14f13b0`).
 - Particles: `0x1588560` (`CPdxParticleType::CreateInstance`, vtable `0x1d97200 + 0x50`), `0x16b79a0` (erase/delete instance, called by `0x15a74e0` and `0x1565270`), and `0x16b8060` (stop emitters on a `ParticleInstance`, called by `0x14f0c90`, `0x14f1830`, and `0x14f18f0`).
@@ -244,11 +244,9 @@ The following describes the former `core/render/src/drawing/ui.rs` path.
 
 The OS main thread samples [government cultures](government-cultures.md),
 [diplomatic opinions](diplomatic-opinions.md) and the [ledger country
-filter](search.md) during the game's own refresh. The [scheduler](../../../core/render/src/drawing/schedule.rs)
-can enter UI sampling only after
-accepting a normal turn and taking the presentation lock. A display turn
-cannot start a sample, even if simulation finishes while the main thread
-holds the lock. The sole exception before the first pass is the
+filter](search.md) during the game's own refresh. The scheduler at that revision required exclusive access on a normal
+turn to start sampling. A display turn could not start a sample even if
+simulation finished during that turn. The sole exception before the first pass is the
 [initial assimilation list](government-cultures.md#assimilation-view) for
 the page under construction, while simulation is idle.
 
@@ -278,9 +276,9 @@ before frame publication, with no separate publication of page results.
 
 ## Panel reads before a crossing
 
-The simulation can inspect a window before it reaches the code that takes the presentation lock. On an ownership change, `0x139bff0` calls the province view's slot `+0x40` and reads its province at `+0x958` before calling `0x1347a50`. That slot (`0x1348370`) checks the open byte at `+0xf5` of the root at `view+0xa0` and, if necessary, of the alternate root at `[view+0x2f0]+0x558`. Another panel check, `0x1054a20`, calls the root's `+0x2f0` method before reading `+0xf5`. For `0x10a10f0` the method tests whether the slide state at `+0x564` is 2.
+Native simulation code can inspect a window before requesting a refresh. In ordered play [the ownership change hook](../../../core/render/src/drawing/map_dirty.rs) skips this inspection on the simulation thread. On an ownership change, `0x139bff0` calls the province view's slot `+0x40` and reads its province at `+0x958` before calling `0x1347a50`. That slot (`0x1348370`) checks the open byte at `+0xf5` of the root at `view+0xa0` and, if necessary, of the alternate root at `[view+0x2f0]+0x558`. Another panel check, `0x1054a20`, calls the root's `+0x2f0` method before reading `+0xf5`. For `0x10a10f0` the method tests whether the slide state at `+0x564` is 2.
 
-The [monthly AI budget](../day/monthly-update.md) at `0x122790` calls the expense calculation `0x36a540` at `0x1228ae`. After the three advisor salaries, it tests the idler's slot `+0x58`. The in-game table `0x1cb8460` has `0x8f450` there, which returns false. The following reads need no GUI call that takes the presentation lock.
+The [monthly AI budget](../day/monthly-update.md) at `0x122790` calls the expense calculation `0x36a540` at `0x1228ae`. After the three advisor salaries, it tests the idler's slot `+0x58`. The in-game table `0x1cb8460` has `0x8f450` there, which returns false. The following reads occur without entering a GUI refresh.
 
 1. At `0x36a63c`, `0x8208a0(idler)` walks the country pages at `idler+0x1110..0x1118` until a non-null page answers true at slot `+0x40`. Economy, court and diplomacy (vtables `0x1d38d68`, `0x1d3a168`, `0x1d3ac40`) all use `0x1054a20` above. A visible window sliding closed can therefore count as closed.
 2. If any page answers true and the selected index at `idler+0x1108` is zero, `0x36a658` through `0x36a679` copy four signed integers from **page zero** at `+0x58c`, `+0x598`, `+0x590` and `+0x594` to expense slots 1, 2, 4 and 5 respectively. Otherwise the game calculates those values from the country argument. There is no comparison with the player tag in this branch. These offsets belong to the page object, distinct from its window's position at `window+0x598`.
@@ -309,13 +307,13 @@ Whenever a category's membership changes, it sorts its linked list, removes ever
 
 Relink measures each added header and row through interface slot `+0x28`. It uses the content width from `0x10c0320` (zero for an empty list) and caps the height at outliner `+8`. Resizing (`0x6ed370`) updates the scroll range and runs layout. Relink reads the list element's position (list `+8`, slot `+0x98`), places the footer (outliner `+0x4a8`) at x = 0 and the list's bottom y through `0x1585d10`, then calls footer slot `+0x108` and list layout. At or above the height limit the footer overlaps the list by six GUI units.
 
-## Off-main-thread and L1 invariants
+## Simulation thread and GUI frame invariants
 
 Because vanilla EU4 relies on a synchronous, VSync-paced main loop, decoupling simulation onto a dedicated thread (ADR simulation-runs-off-the-main-thread) exposes three recurring hazards that must hold across every change:
 
 1. **OS/SDL thread-affinity audit for every offloaded entry**: not only `CWorld::DailyUpdate` (`0x758430`), but every offloaded game entry (such as `DO_AUTOSAVE` `0x5cbb00`) must be scanned in `dev/crossings` (`drawing-crossings`) against GUI, D3D9, `CMouse`, and SDL video/window/mouse/IME ranges (`0x174f000..0x1755000`, `0x1764000..0x1769000`) so off-main-thread UI side effects (like `0x5cbde0` -> `0x4708d0` setting `busy.ani`) are caught and guarded.
-2. **Single source of truth across full and L1 frames**: any visual state updated or read on both full and L1 frames (cursors, tooltips, map icons, camera, wheel hits) must share one authoritative coordinate space and handle state so stationary full ↔ L1 transitions are strictly idempotent across windowed, borderless, and fullscreen modes.
-3. **Bounded non-presenting main-loop turns**: every path in `ingame_frame_hook` that returns without calling `Present` (`SkipDraw`, `holding_back`, `FrameRateLimit::Unlimited`) must remain interruptibly paced so it cannot busy-spin `CApplication::Run`; `drawing:` stats report `(inline, skipped, held)` counts and `concurrency` bounds them in true windowed `Unlimited` mode.
+2. **Visual state across publications and redraws** must use one authoritative coordinate space and handle state for cursors, tooltips, map icons, camera movement and wheel hits. With stationary input, adopting a publication or redrawing the same scene must give the same result in windowed, borderless and fullscreen modes.
+3. **Bounded non-presenting main-loop turns**: every path in `ingame_frame_hook` that returns without calling `Present` (`SkipDraw`, `holding_back`, `FrameRateLimit::Unlimited`) must remain interruptibly paced so it cannot busy-spin `CApplication::Run`; the ten-second `drawing:` line reports GUI, native and inline frame rates plus inline and skipped counts. The `concurrency` scenario checks GUI progress and bounds skipped turns in windowed `Unlimited` mode.
 
 ## Other recorded addresses
 
@@ -496,11 +494,11 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x169e05f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x169e6d0` | function | `CAnimationManager::DestroyInstance(inst)`; erases and deletes a skeletal `AnimInstance` from its manager |
 | `0x169e92f` | code | Record manager time and compute the current pose when visible |
-| `0x16a32d0` | function | look up a sound effect by FNV hash in `pdx_audio.cpp` (pure audio subsystem; touches no L1 graphics or GUI state) |
+| `0x16a32d0` | function | look up a sound effect by FNV hash in `pdx_audio.cpp` (pure audio subsystem; touches no graphics or GUI state) |
 | `0x16a381d` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
-| `0x16a64e0` | function | `CPdxAudioVoice` base constructor called by `0x16a7d00` (pure audio subsystem; touches no L1 graphics or GUI state) |
-| `0x16a7d00` | function | `CPdxAudioSDL::PlaySound`; allocates a voice slot, loads WAV via `0x16a9e10`, applies stereo pan via `0x16a7f00`, and publishes under audio mutex + `SDL_LockAudioDevice` (pure audio subsystem; touches no L1 graphics or GUI state) |
-| `0x16a7f00` | function | `CPdxAudioSDL` stereo pan PCM scaling called by `0x16a7d00` (pure audio subsystem; touches no L1 graphics or GUI state) |
+| `0x16a64e0` | function | `CPdxAudioVoice` base constructor called by `0x16a7d00` (pure audio subsystem; touches no graphics or GUI state) |
+| `0x16a7d00` | function | `CPdxAudioSDL::PlaySound`; allocates a voice slot, loads WAV via `0x16a9e10`, applies stereo pan via `0x16a7f00`, and publishes under audio mutex + `SDL_LockAudioDevice` (pure audio subsystem; touches no graphics or GUI state) |
+| `0x16a7f00` | function | `CPdxAudioSDL` stereo pan PCM scaling called by `0x16a7d00` (pure audio subsystem; touches no graphics or GUI state) |
 | `0x16a9e10` | function | load and convert a WAV sound buffer in `pdx_audiosound_sdl.cpp` (`SDL_LoadWAV_RW` / `SDL_ConvertAudio`, called by `0x16a7d00`; pure audio subsystem) |
 | `0x16bbe5f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x16c2810` | function | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |

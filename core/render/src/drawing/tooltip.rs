@@ -1,9 +1,9 @@
-//! Tooltip preparation and L1 cursor-following under the simulation-thread
+//! Tooltip preparation and GUI cursor-following under the simulation-thread
 //! model. The in-game frame normally updates tooltips after its drawing
 //! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
 //! [`update`] during exclusive world access and skips the post-draw
-//! `0x6eb6e0` call. Between full frames, L1 can select published content
-//! ([`display_tooltip`]) and follow the live cursor ([`follow_cursor`]). For inline/paused frames,
+//! `0x6eb6e0` call. GUI frames can select published content
+//! ([`display_tooltip`]) and follow the live cursor ([`follow_cursor`]). For inline frames,
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
 mod coordinator;
@@ -278,7 +278,7 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[IDLER_MAP, MAP_TOOLTIPS_ON, IDLER_TOOLTIPS_TIME]),
         // mov rcx, r13; call 0x6eb6e0 (UPDATE): skipped only when this frame
-        // was staged and already ran `tooltip::update`; inline/paused frames
+        // was staged and already ran `tooltip::update`; inline frames
         // still run `0x6eb6e0` here (after `0xe1ac80`) so tooltip-driven
         // temporary map highlights stay visible.
         Point::mid_hook(UPDATE_AFTER_DRAWING, "49 8b cd e8 92 5d ed ff", "the tooltips updated after the drawing", &UPDATE_AFTER_DRAWING_HOOK),
@@ -348,7 +348,7 @@ const UPDATE_AFTER_DRAWING: usize = 0x815946;
 const UPDATE_AFTER_DONE: usize = 0x81594e;
 /// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
 /// before staging, telling `UPDATE_AFTER_DRAWING_HOOK` to skip the post-draw
-/// `0x6eb6e0` call on that frame while letting inline/paused frames run it
+/// `0x6eb6e0` call on that frame while letting inline frames run it
 /// after `0xe1ac80` in vanilla order.
 static SKIP_AFTER_DRAW: AtomicBool = AtomicBool::new(false);
 
@@ -517,7 +517,7 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
-/// Before an L1 frame draws, moves the tooltip by
+/// Before a GUI frame draws, moves the tooltip by
 /// what the cursor moved since the main thread placed it, kept on the screen as
 /// the game keeps it, and set as the game sets it. Returns whether the first
 /// GUI scene's cached draw list (`0x14dd010`) must be rebuilt — `false` when
@@ -542,7 +542,7 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     // in windowed mode `0x14e5e50` omits Windows' padded border (so its returned
     // coordinates differ from `ScreenToClient` by several pixels), and when
     // unfocused it returns `SDL_GetMouseState`. Using the same source as
-    // `placed.cursor` ensures a stationary cursor produces zero delta on L1
+    // `placed.cursor` ensures a stationary cursor produces zero delta on GUI
     // frames.
     let Some(now) = crate::input::game_cursor(m) else {
         return Ok(false);
@@ -725,7 +725,7 @@ mod tests {
         // When a tooltip is at least as tall as the screen (e.g. a dense
         // province tooltip at 1600x900), 0x14164a0 pins y to `screen_h - size_h`
         // (below-cursor) or `0` (above-cursor) rather than sliding continuously.
-        // Neither zero movement nor small L1 cursor movement may teleport it to
+        // Neither zero movement nor small GUI cursor movement may teleport it to
         // the opposite clamp bound.
         assert_eq!(followed(p(500, -50), c([800, 500]), c([800, 500]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, -50));
         assert_eq!(followed(p(500, -50), c([800, 500]), c([800, 499]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, -50));

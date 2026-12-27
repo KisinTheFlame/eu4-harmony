@@ -141,16 +141,16 @@ fn an_early_end_or_nested_frame_cannot_steal_the_next_tree() {
     static GENERATION: AtomicU64 = AtomicU64::new(1);
     let frame = enter(false, &GENERATION, 1);
     let first = NEXT.take().unwrap();
-    assert!(!first.l1 && !first.overlay);
+    assert!(!first.gui_frame && !first.overlay);
     assert!(NEXT.take().is_none());
     NEXT.set(Some(Pass { overlay: true, ..first }));
     {
         let _inner = enter(true, &GENERATION, 1);
         let inner = NEXT.get().unwrap();
-        assert!(inner.l1 && !inner.overlay);
+        assert!(inner.gui_frame && !inner.overlay);
     }
     let second = NEXT.get().unwrap();
-    assert!(!second.l1 && second.overlay);
+    assert!(!second.gui_frame && second.overlay);
     drop(frame);
     assert!(NEXT.take().is_none());
 }

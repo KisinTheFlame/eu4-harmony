@@ -283,7 +283,7 @@ impl Projection {
         // 0x14fc550 mirrored the old camera gate into +0x54. Let the
         // native workers see the newly visible attachments, then restore
         // the original bits before any subsequent native update.
-        self.with_active(m, |visible| advance_particles_l1(m, idler, manager, visible))
+        self.with_active(m, |visible| advance_visible_particles(m, idler, manager, visible))
     }
 
     fn with_active(&mut self, m: &Memory, advance: impl FnOnce(&[usize]) -> Result<()>) -> Result<()> {
@@ -320,7 +320,7 @@ pub(super) fn reset() {
 }
 
 impl Bindings {
-    pub(in crate::drawing) fn project(&self, m: &Memory, idler: usize, roots: &[Option<usize>], is_l1: bool) -> Result<impl Drop + use<>> {
+    pub(in crate::drawing) fn project(&self, m: &Memory, idler: usize, roots: &[Option<usize>], is_display: bool) -> Result<impl Drop + use<>> {
         struct Restore(Option<Projection>, std::marker::PhantomData<*const ()>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -329,7 +329,7 @@ impl Bindings {
         }
         let mut projection = SPARE.take().unwrap_or_default();
         projection.build(self, roots);
-        if is_l1 {
+        if is_display {
             projection.advance(m, idler, self.manager)?;
         }
         #[cfg(feature = "dev")]

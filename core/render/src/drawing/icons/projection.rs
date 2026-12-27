@@ -113,7 +113,7 @@ impl View {
         let [x, y, z] = anchor.point;
         let lane = |col: usize, height: f32| height * self.0[1][col] + x * self.0[0][col] + z * self.0[2][col] + self.0[3][col];
         let w = lane(3, y);
-        // Keep the L1 behind-camera guard. A reflected point must never
+        // Keep the GUI behind-camera guard. A reflected point must never
         // put an existing window over an unrelated part of the screen.
         if !w.is_finite() || w <= 1e-3 {
             return None;

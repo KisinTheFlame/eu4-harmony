@@ -228,7 +228,7 @@ impl GameCursor {
 
 /// The cursor in the window's client area (`ScreenToClient`), or the virtual
 /// cursor remote control holds: matches Win32 `WM_MOUSEMOVE` `lParam`
-/// coordinates for L1 input pacing.
+/// coordinates for GUI input pacing.
 pub fn client_cursor_now() -> Option<ClientCursor> {
     let cursor = if VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) { state().cursor } else { None };
     cursor.or_else(window::client_cursor)
@@ -931,7 +931,7 @@ mod tests {
         );
         assert!(active_checked && !called, "must not call 0x14e5e50 when WINDOWS_CURSOR is set but window is inactive");
 
-        // Active windowed game: delegates to 0x14e5e50 so L1 frames share the
+        // Active windowed game: delegates to 0x14e5e50 so GUI frames share the
         // exact windowed border offset that 0x1415390 and 0x14e9a70 used.
         assert_eq!(
             resolve_game_cursor(
@@ -948,7 +948,7 @@ mod tests {
         assert!(called);
 
         // Unfocused after SDL pumped FOCUS_LOST: 0x14e5e50 reads SDL_GetMouseState
-        // (does not call GetActiveWindow), matching full frames.
+        // (does not call GetActiveWindow), matching native frames.
         active_checked = false;
         called = false;
         assert_eq!(

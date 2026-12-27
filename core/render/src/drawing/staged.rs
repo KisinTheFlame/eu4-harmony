@@ -656,7 +656,7 @@ impl PresentationSubs for LiveSubs<'_> {
             return true;
         }
         let Some(idler) = super::InGameIdler::from_addr(idler) else { return true };
-        let slides_moved = match slides::advance_l1(self.m, idler) {
+        let slides_moved = match slides::advance_gui(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {
                 log!("drawing: window slides could not advance: {e}");

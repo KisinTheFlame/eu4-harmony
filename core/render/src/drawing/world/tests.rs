@@ -1996,7 +1996,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     // Leave `publication_ready == true` intentionally!
     assert_ready(&world, true);
 
-    // A completed save needs a full frame even after publication pickup.
+    // A completed save needs a native frame even after publication pickup.
     assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
     assert!(!world.busy());
     assert!(world.sim_active());

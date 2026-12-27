@@ -34,16 +34,16 @@ const PARTICLE_MGR_END: usize = 0x10;
 const PARTICLE_MGR_MAX_PARTICLES: usize = 0x38;
 const PARTICLE_MGR_CULL_FLAG: usize = 0x3c;
 /// `ParticleInstance` flags: active (`+0x54`) and rendered-visible latch
-/// (`+0x55`, set during full-frame `0x14f5c40` -> `0x15a75d0` and cleared by
+/// (`+0x55`, set during native frame `0x14f5c40` -> `0x15a75d0` and cleared by
 /// `0x16b1570`).
 const PARTICLE_INST_ACTIVE: usize = 0x54;
 const PARTICLE_INST_VISIBLE: usize = 0x55;
 
-/// Minimum full-frame `dt` fed to `0x16b57b0` so its `while (dt != 0.0)`
+/// Minimum native frame `dt` fed to `0x16b57b0` so its `while (dt != 0.0)`
 /// loop always runs `0x16b1570` and clears `particle_inst + 0x55`, even when
-/// a full frame lands on the same `Instant` tick as the preceding L1 frame.
+/// a native frame lands on the same `Instant` tick as the preceding GUI frame.
 /// Remains strictly positive after `0x16b57b0`'s `f32` conversion.
-const FULL_FRAME_MIN_PARTICLE_DT: f64 = 1e-6;
+const NATIVE_FRAME_MIN_PARTICLE_DT: f64 = 1e-6;
 
 /// Frame guard state for `particle_update_hook`:
 /// - `0`: outside `CInGameIdler::Update` (passthrough, no snapshot);
@@ -55,7 +55,7 @@ const PARTICLE_GUARD_OVERRIDE_DT: u32 = 2;
 static PARTICLE_FRAME_STATE: AtomicU32 = AtomicU32::new(PARTICLE_GUARD_OFF);
 static PARTICLE_DT_VALUE: AtomicU64 = AtomicU64::new(0);
 
-/// Visible particle instances captured right before the full frame's
+/// Visible particle instances captured right before the native frame's
 /// `0x16b57b0` clears their `+0x55` visibility latch.
 #[derive(Default)]
 struct VisibleParticlesSnapshot {
@@ -105,7 +105,7 @@ struct ParticleSortCtx {
 }
 
 thread_local! {
-    static PARTICLE_CLOCK: RefCell<WallClockDt64> = const { RefCell::new(WallClockDt64::new(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT)) };
+    static PARTICLE_CLOCK: RefCell<WallClockDt64> = const { RefCell::new(WallClockDt64::new(NATIVE_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT)) };
     static VISIBLE_PARTICLES: RefCell<VisibleParticlesSnapshot> = const { RefCell::new(VisibleParticlesSnapshot { part_mgr: 0, count: 0, entries: Vec::new() }) };
 }
 
@@ -169,9 +169,9 @@ pub(super) fn disarm() {
     PARTICLE_FRAME_STATE.store(PARTICLE_GUARD_OFF, Ordering::Release);
 }
 
-pub(super) fn arm(now: Instant, capture_for_l1: bool) {
+pub(super) fn arm(now: Instant, capture_for_display: bool) {
     VISIBLE_PARTICLES.with_borrow_mut(VisibleParticlesSnapshot::clear);
-    if !capture_for_l1 {
+    if !capture_for_display {
         disarm();
         PARTICLE_CLOCK.with(|c| c.borrow_mut().reset());
         return;
@@ -202,7 +202,7 @@ unsafe extern "C" fn particle_update_hook(mgr: usize, dt: f64, cam_pos: *const [
 }
 
 /// Captures every active particle instance whose `+0x55` visibility latch is
-/// set before the full frame's `0x16b57b0` consumes and clears it.
+/// set before the native frame's `0x16b57b0` consumes and clears it.
 fn snapshot_visible_particles(m: &Memory, part_mgr: usize) {
     VISIBLE_PARTICLES.with(|cell| {
         let mut snap = cell.borrow_mut();
@@ -253,7 +253,7 @@ fn read_vec3(m: &Memory, addr: usize) -> eu4_harmony_core_base::Result<[f32; 3]>
     Ok([f32::from_bits(m.u32(addr)?), f32::from_bits(m.u32(addr + 4)?), f32::from_bits(m.u32(addr + 8)?)])
 }
 
-fn advance_particles_l1(m: &Memory, idler: usize, part_mgr: usize, visible: &[usize]) -> eu4_harmony_core_base::Result<()> {
+fn advance_visible_particles(m: &Memory, idler: usize, part_mgr: usize, visible: &[usize]) -> eu4_harmony_core_base::Result<()> {
     let now = Instant::now();
     let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_unclamped(now)) else {
         return Ok(());
@@ -343,17 +343,17 @@ mod tests {
     }
 
     #[test]
-    fn particle_dt_advances_after_an_immediate_full_frame() {
+    fn particle_dt_advances_after_an_immediate_native_frame() {
         let t0 = Instant::now();
-        // Particle clock floors immediate full frames to a strictly positive f32-surviving step
+        // Particle clock floors immediate native frames to a strictly positive f32-surviving step
         // so `0x16b57b0` always executes `0x16b1570` and clears `+0x55`.
-        let mut part = WallClockDt64::new(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT);
+        let mut part = WallClockDt64::new(NATIVE_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT);
         assert_eq!(part.take_unclamped(t0), None);
         let t1 = t0 + Duration::from_millis(7);
         assert!((part.take_unclamped(t1).unwrap() - 0.007).abs() < 1e-6);
-        let full_dt = part.take_clamped(t1).expect("immediate full delta");
-        assert_eq!(full_dt, FULL_FRAME_MIN_PARTICLE_DT);
-        assert!((full_dt as f32) > 0.0);
+        let native_dt = part.take_clamped(t1).expect("immediate full delta");
+        assert_eq!(native_dt, NATIVE_FRAME_MIN_PARTICLE_DT);
+        assert!((native_dt as f32) > 0.0);
         assert_eq!(part.take_clamped(t1 + Duration::from_millis(500)), Some(MAX_ANIM_DT));
     }
 

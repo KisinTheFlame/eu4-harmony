@@ -1085,7 +1085,7 @@ fn scene_begins(_call: &mut Call) {
     let role = current_thread_role();
     if drawing_on() && (role.in_simulation_domain() || (role != ThreadRole::Main && WORLD_EXECUTOR.active_context().is_some())) {
         #[cfg(feature = "dev")]
-        log_unheld_renderer_call(_call.observed().unwrap_or(0));
+        log_off_thread_renderer_call(_call.observed().unwrap_or(0));
         log_unexpected_scene(role);
     }
 }
@@ -1113,7 +1113,7 @@ pub fn set_log_renderer_fallbacks(enabled: bool) {
     LOG_RENDERER_FALLBACKS.store(enabled, Ordering::Release);
 }
 #[cfg(feature = "dev")]
-fn log_unheld_renderer_call(into: usize) {
+fn log_off_thread_renderer_call(into: usize) {
     if !LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
         return;
     }
@@ -1146,7 +1146,7 @@ fn log_unheld_renderer_call(into: usize) {
         seen.push((into_rva, frames));
     }
     let described = if count > 0 { eu4_harmony_core_base::stack::describe(&frames[..count]) } else { eu4_harmony_core_base::stack::describe(&raw) };
-    log!("drawing: unheld renderer fallback {into_rva:#x}: {described}");
+    log!("drawing: off-thread renderer fallback {into_rva:#x}: {described}");
 }
 
 /// Checks whether the current session is single-player with the native local
@@ -2054,7 +2054,7 @@ fn maybe_log_stats() {
         let metrics = WORLD_EXECUTOR.metrics();
         // The scenario tools parse these two frame rate labels literally.
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; bus {metrics:?}; async saves {async_saves}",
+            "drawing: {:.1} GUI fps + {:.1} native fps + {:.1} inline fps ({inline} inline, {skipped} skipped){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; bus {metrics:?}; async saves {async_saves}",
             gui_fps,
             native_fps,
             inline_fps,

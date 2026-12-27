@@ -678,7 +678,7 @@ pub(super) fn held_liveness(game: &mut Game) -> Played<Value> {
     }
     game.check(report.observed.successful_submissions >= frames.len() as u64 && rates.iter().all(|v| *v > 0.), "missing held submissions")?;
     trace::finish(game, Mode::Simulation, mark, 9)?;
-    Ok(json!({"frames":frames,"l1_fps":rates,"submissions":report.observed.successful_submissions}))
+    Ok(json!({"frames":frames,"gui_fps":rates,"submissions":report.observed.successful_submissions}))
 }
 
 #[cfg(test)]

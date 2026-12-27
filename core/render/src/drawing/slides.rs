@@ -1,15 +1,15 @@
 //! UI window slide animations (`CWindow::Update`, `0x1546ac0`).
 //!
 //! Sliding panels in EU4 register on the idler's per-frame window list at
-//! `idler + 0x90` (`0x6ecbd0`), which `0x6ea380` walks on native full frames
+//! `idler + 0x90` (`0x6ecbd0`), which `0x6ea380` walks on native frames
 //! using `min(0.1, [idler + 0x310])`.
 //!
 //! In unified single-player presentation (`panels::uses_ordered_inputs()`),
-//! `0x8137c0` / `0x6ea380` no longer run during active play, so [`advance_l1`]
+//! `0x8137c0` / `0x6ea380` no longer run during active play, so [`advance_gui`]
 //! drives the complete `CWindow::Update` lifecycle on the GUI thread (advancing
 //! slides through completion, resetting `slide_state`, hiding `SLIDE_CLOSING`
 //! windows, and reaping dead windows from `idler + 0x90` via `0x6ecc80`).
-//! When falling back to staged dual-path drawing, [`advance_l1`] clamps steps
+//! When falling back to staged dual-path drawing, [`advance_gui`] clamps steps
 //! to `elapsed + step <= duration` and [`DtOverrideGuard`] lets `0x6ea380`
 //! finish the slide with the matching wall-clock delta.
 use super::staged::{DtOverrideGuard, WallClockDt};
@@ -49,13 +49,13 @@ const WINDOW_SLIDE_ELAPSED: usize = 0x558;
 /// `CWindow` packed `(x, y)` position updated by `0x15472e0`.
 const WINDOW_PLACE: usize = 0x598;
 
-/// Upper bound on nodes walked per L1 frame to guard against corrupted links.
+/// Upper bound on nodes walked per GUI frame to guard against corrupted links.
 const MAX_SLIDE_NODES: usize = 2048;
 
-/// Minimum `dt` fed to `0x6ea380` on full frames so a window whose L1 step
+/// Minimum `dt` fed to `0x6ea380` on native frames so a window whose GUI step
 /// was clamped to `elapsed == duration` is guaranteed to pass `elapsed + dt >
 /// duration` and finish during exclusive world access.
-const FULL_FRAME_MIN_DT: f32 = 1e-4;
+const NATIVE_FRAME_MIN_DT: f32 = 1e-4;
 const MAX_SLIDE_DT: f32 = 0.1;
 
 /// Non-zero while [`DtOverrideGuard`] is overriding `0x6ea41f`'s `dt`.
@@ -64,7 +64,7 @@ static SLIDE_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 static SLIDE_LENGTH_VALUE: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    static SLIDE_CLOCK: RefCell<WallClockDt> = const { RefCell::new(WallClockDt::new(FULL_FRAME_MIN_DT, MAX_SLIDE_DT)) };
+    static SLIDE_CLOCK: RefCell<WallClockDt> = const { RefCell::new(WallClockDt::new(NATIVE_FRAME_MIN_DT, MAX_SLIDE_DT)) };
 }
 
 pub(super) fn points() -> Vec<Point> {
@@ -111,10 +111,10 @@ pub(super) fn enter_dt_guard(now: Instant) -> DtOverrideGuard {
 }
 
 /// Returns a positive `dt` step for `CWindow::Update` (`0x1546ac0`) guaranteed
-/// to satisfy `elapsed + step <= duration` in IEEE-754 `f32`, keeping the L1
+/// to satisfy `elapsed + step <= duration` in IEEE-754 `f32`, keeping the GUI
 /// call strictly on the pure easing + `SetPosition` path without setting
 /// `done = 1`, draining completion delegates, or calling `Hide`.
-fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
+fn clamped_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
     if !elapsed.is_finite() || !duration.is_finite() || !dt.is_finite() {
         return None;
     }
@@ -128,10 +128,10 @@ fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
     (step > 0.0).then_some(step)
 }
 
-/// Advances `CWindow` slide animations on `idler + 0x90` during a GUI/L1
+/// Advances `CWindow` slide animations on `idler + 0x90` during a GUI
 /// frame. Returns `true` if any window changed its position, slide state, or
 /// open visibility so the caller marks the GUI scene dirty.
-pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn advance_gui(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_unclamped(Instant::now())) else {
         return Ok(false);
     };
@@ -184,7 +184,7 @@ pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_bas
             }
             let duration = f32::from_bits(m.u32(root.addr() + WINDOW_SLIDE_DURATION)?);
             let elapsed = f32::from_bits(m.u32(root.addr() + WINDOW_SLIDE_ELAPSED)?);
-            let Some(step) = safe_l1_slide_step(elapsed, duration, dt) else {
+            let Some(step) = clamped_slide_step(elapsed, duration, dt) else {
                 continue;
             };
             let before = root.position().read_array(m)?;
@@ -203,32 +203,32 @@ pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_bas
 
 #[cfg(test)]
 mod tests {
-    use super::safe_l1_slide_step;
+    use super::clamped_slide_step;
 
     #[test]
-    fn safe_l1_slide_step_keeps_elapsed_within_duration() {
-        assert_eq!(safe_l1_slide_step(0.0, 0.25, 0.007), Some(0.007));
+    fn clamped_slide_step_keeps_elapsed_within_duration() {
+        assert_eq!(clamped_slide_step(0.0, 0.25, 0.007), Some(0.007));
 
         // Overshooting step is clamped so `elapsed + step <= duration`.
-        let step = safe_l1_slide_step(0.245, 0.25, 0.01).expect("clamped step");
+        let step = clamped_slide_step(0.245, 0.25, 0.01).expect("clamped step");
         assert!(step > 0.0);
         assert!(0.245_f32 + step <= 0.25_f32);
         assert!((0.245_f32 + step - 0.25_f32).abs() < 1e-6);
 
         // Rounding-tricky pair where `duration - elapsed` can round up.
         for &(elapsed, duration) in &[(0.1_f32, 0.3_f32), (0.01, 0.35), (0.29999995, 0.3), (1e-6, 0.2)] {
-            let s = safe_l1_slide_step(elapsed, duration, 0.5).expect("clamped step");
+            let s = clamped_slide_step(elapsed, duration, 0.5).expect("clamped step");
             assert!(s > 0.0);
             assert!(elapsed + s <= duration, "elapsed={elapsed} duration={duration} step={s}");
         }
 
         // Already at/past duration or invalid inputs do not advance.
-        assert_eq!(safe_l1_slide_step(0.25, 0.25, 0.007), None);
-        assert_eq!(safe_l1_slide_step(0.3, 0.25, 0.007), None);
-        assert_eq!(safe_l1_slide_step(0.0, 0.0, 0.007), None);
-        assert_eq!(safe_l1_slide_step(0.0, -0.2, 0.007), None);
-        assert_eq!(safe_l1_slide_step(0.0, 0.25, 0.0), None);
-        assert_eq!(safe_l1_slide_step(f32::NAN, 0.25, 0.007), None);
-        assert_eq!(safe_l1_slide_step(0.0, f32::INFINITY, 0.007), None);
+        assert_eq!(clamped_slide_step(0.25, 0.25, 0.007), None);
+        assert_eq!(clamped_slide_step(0.3, 0.25, 0.007), None);
+        assert_eq!(clamped_slide_step(0.0, 0.0, 0.007), None);
+        assert_eq!(clamped_slide_step(0.0, -0.2, 0.007), None);
+        assert_eq!(clamped_slide_step(0.0, 0.25, 0.0), None);
+        assert_eq!(clamped_slide_step(f32::NAN, 0.25, 0.007), None);
+        assert_eq!(clamped_slide_step(0.0, f32::INFINITY, 0.007), None);
     }
 }

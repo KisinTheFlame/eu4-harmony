@@ -363,9 +363,9 @@ fn scale_cursor_to_gui(cursor: GameCursor, scale_x: f32, scale_y: f32) -> [f32; 
 ///
 /// `0x14e9a70` updates `CURSOR` and immediately runs `0x14defd0` against the
 /// previous draw's `HIT_LIST`, and `0x14ea3d0` explicitly skips `0x14dda50`
-/// for wheel events (`button == 4`). While L1 frames reuse GUI draw lists
+/// for wheel events (`button == 4`). When GUI frames reuse draw lists
 /// without running `0x14dd010`, moving the cursor onto a scrollable window and
-/// scrolling before the next full frame would otherwise dispatch the first
+/// scrolling before the next list rebuild would otherwise dispatch the first
 /// wheel notch against the stale hit list and leak it to map zoom.
 pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, cursor: GameCursor) -> Result<()> {
     if m.u8(m.at(OTHER_CAMERA))? != 0 {
@@ -446,7 +446,7 @@ fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -
 /// any visible, live GUI owner under the cursor satisfies `matches` (mirroring
 /// `0x14ea3d0`'s reverse-order multi-candidate wheel walk).
 ///
-/// Safe to call on L1 presentation turns with a valid prepared frame on the GUI thread.
+/// Safe to call on GUI presentation turns with a valid prepared frame on the GUI thread.
 pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(&Memory, usize) -> bool) -> Result<bool> {
     if m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(false);

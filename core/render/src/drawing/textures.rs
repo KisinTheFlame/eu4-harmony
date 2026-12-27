@@ -472,7 +472,7 @@ mod tests {
         })
         .unwrap();
         assert!(!slot.pending());
-        slot.submit_with(&new, |_, _, _, _| panic!("duplicate L1 transfer")).unwrap();
+        slot.submit_with(&new, |_, _, _, _| panic!("duplicate GUI transfer")).unwrap();
         let old = stage();
         assert!(slot
             .submit_with(&old, |_, _, _, _| {
