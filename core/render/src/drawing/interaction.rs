@@ -14,19 +14,7 @@ pub const MAX_EVENTS: usize = 65_536;
 
 pub const TRACE_BUTTONS: bool = cfg!(feature = "dev");
 
-/// A native callback can retire the input list, even while rechecking
-/// a binding. Use the command queue's world generation before touching
-/// the dispatcher's old event or receiver again.
-pub fn input_lifetime() -> impl Fn() -> Result<()> {
-    let epoch = super::actions::generation();
-    move || {
-        if super::actions::generation() == epoch {
-            Ok(())
-        } else {
-            Err("native input list retired".into())
-        }
-    }
-}
+pub use eu4_harmony_core_panels::input_lifetime;
 
 /// 0x831137 and 0x109e75f. Only an active desktop camera will take
 /// wheel events and then zero their delta under a blocking hover.
@@ -693,25 +681,7 @@ pub fn clear_map(m: &Memory, idler: usize, root: PublicationRoot) -> Result<bool
     Ok(active)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UnitSelection {
-    Select(MapUnitId),
-    Remove(MapUnitId),
-}
-
-impl UnitSelection {
-    pub(super) fn apply(self, units: &mut Vec<MapUnitId>) -> bool {
-        let (Self::Select(id) | Self::Remove(id)) = self;
-        if !units.contains(&id) {
-            return false;
-        }
-        match self {
-            Self::Select(_) => units.retain(|&u| u == id),
-            Self::Remove(_) => units.retain(|&u| u != id),
-        }
-        true
-    }
-}
+pub(in crate::drawing) use eu4_harmony_core_panels::UnitSelection;
 
 pub(super) fn cycle_units(m: &Memory, idler: usize, source: MapUnitId, target: MapUnitId) -> Result<()> {
     let province =
@@ -803,7 +773,7 @@ pub fn select_map_province(root: PublicationRoot, province: ProvinceId) {
     });
 }
 
-pub(super) const PROVINCE_SELECTABLE: usize = 0x10;
+pub(super) use eu4_harmony_core_panels::layout::PROVINCE_SELECTABLE;
 
 pub(super) const SELECTION_LIST: usize = 0x28;
 pub(super) const SELECTION_COUNT: usize = 0x38;
@@ -1539,7 +1509,7 @@ mod map_tests {
         invalid.selectable = false;
         state.selected.units = vec![omitted, invalid.id];
         root.revision = root.revision.next();
-        let mut p = Publication::new_placeholder(root, panels::PublicationSeq::new(2));
+        let mut p = super::super::publication::Publication::new_placeholder(root, panels::PublicationSeq::new(2));
         PublicationBuilder::wrap(&mut p)
             .set_player(panels::PublishedPlayerState {
                 actor_country: Some(OWNER),
@@ -1550,7 +1520,7 @@ mod map_tests {
         state.reconcile(&p);
         assert_eq!(state.selected.units, [omitted]);
         root.revision = root.revision.next();
-        state.reconcile(&Publication::new_placeholder(root, panels::PublicationSeq::new(3)));
+        state.reconcile(&super::super::publication::Publication::new_placeholder(root, panels::PublicationSeq::new(3)));
         assert!(state.selected.units.is_empty());
         state.context(PublicationRoot { session: root.session.next(), ..root });
         state.selected.units.push(omitted);

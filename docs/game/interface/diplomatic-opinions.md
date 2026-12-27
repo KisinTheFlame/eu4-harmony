@@ -106,7 +106,7 @@ and another tab can switch back.
 
 ### Refreshing a closed page
 
-The [GUI projects the page](../../../core/render/src/drawing/panels/foreign/diplomacy.rs)
+The [GUI projects the page](../../../core/panels/src/foreign/diplomacy.rs)
 from the publication when it opens. A native refresh of a closed page
 (`+0x48`, `+0x50`) does the following.
 
@@ -139,7 +139,7 @@ can hide and show its row windows during a refresh. Check for
 
 With ordered input, the [simulation](../../../core/world/src/domain/foreign/countries.rs)
 captures both opinion values and filter data for each candidate. The
-[diplomacy page](../../../core/render/src/drawing/panels/foreign/diplomacy.rs)
+[diplomacy page](../../../core/panels/src/foreign/diplomacy.rs)
 builds its rows from that publication.
 
 ### Former native refresh path

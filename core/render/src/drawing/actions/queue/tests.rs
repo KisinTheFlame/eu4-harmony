@@ -48,7 +48,7 @@ fn a_press_from_the_previous_viewer_is_rejected_before_reading_the_button() {
 fn reset_retires_orders_from_the_previous_generation() {
     let _lock = panels::test_publication_lock();
     let action = custom_button_order(ClickCustomButton::for_host(Tag(1), "test", Tag(1), publication::ScriptedProvince::NONE), BindingLifetime::NONE);
-    reset();
+    reset_queue();
     assert_eq!(action.enqueue(), Err(Refusal::Expired));
 }
 

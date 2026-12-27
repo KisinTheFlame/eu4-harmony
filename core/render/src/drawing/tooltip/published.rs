@@ -312,12 +312,7 @@ fn write_aggregate_string(m: &Memory, string_addr: usize, bytes: &[u8]) -> Resul
     game_string::append_checked(m, string_addr, bytes)
 }
 
-pub(in crate::drawing) fn trim_tooltip_whitespace(bytes: &[u8]) -> &[u8] {
-    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-    let start = bytes.iter().position(|&b| !is_ws(b)).unwrap_or(bytes.len());
-    let end = bytes[start..].iter().rposition(|&b| !is_ws(b)).map_or(start, |i| start + i + 1);
-    &bytes[start..end]
-}
+pub(in crate::drawing) use eu4_harmony_core_panels::trim_tooltip_whitespace;
 
 pub(super) fn replace_aggregate(m: &Memory, aggregate: usize, content: &crate::drawing::publication::HoverContent) -> Result<()> {
     for (offset, bytes) in [(0, trim_tooltip_whitespace(content.main.as_bytes())), (game_string::OBJECT, trim_tooltip_whitespace(content.delayed.as_bytes()))] {

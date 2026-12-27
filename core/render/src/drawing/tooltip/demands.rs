@@ -98,7 +98,7 @@ fn key(target: Hover, held: HeldModifiers) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(Query::Hover { target, modifiers }))
 }
 
-fn resolve(m: &Memory, hit: DisplayedObjectId, lease: &PublicationLease<'_>, target: Hover) -> Result<SnapshotHover> {
+fn resolve(m: &Memory, hit: DisplayedObjectId, lease: &panels::PublicationLease<'_>, target: Hover) -> Result<SnapshotHover> {
     if ACTIVE.request((), lease.root(), key(target, modifiers())).is_err() {
         clear();
         return Ok(SnapshotHover::Dismiss);

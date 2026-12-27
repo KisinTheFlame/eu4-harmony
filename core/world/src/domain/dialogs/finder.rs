@@ -4,7 +4,7 @@ use crate::domain::{self, ProvinceVisibility};
 pub use eu4_harmony_core_domain::dialogs::finder::{Destination, Match, Results};
 use eu4_harmony_core_native::{game_text, objects::Province};
 
-pub const MAX_INPUT: usize = 256;
+pub use eu4_harmony_core_domain::dialogs::finder::MAX_INPUT;
 const MAX_RESULTS: usize = 128;
 
 pub fn position(m: &Memory, ctx: &World, p: Province) -> GResult<Option<Destination>> {

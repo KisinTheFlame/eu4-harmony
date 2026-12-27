@@ -174,3 +174,11 @@ pub fn draws(seed: i32) -> impl FnMut() -> i32 {
         value ^ (value >> 18)
     }
 }
+
+pub fn trimmed(text: &GameText) -> Option<&[u8]> {
+    let bytes = text.as_bytes();
+    let keep = |b: &u8| !matches!(b, b'\n' | b'\t' | b'\r' | b' ');
+    let first = bytes.iter().position(keep)?;
+    let last = bytes.iter().rposition(keep)?;
+    (!bytes.contains(&0)).then_some(&bytes[first..=last])
+}

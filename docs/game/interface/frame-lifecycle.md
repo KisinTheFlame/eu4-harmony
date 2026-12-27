@@ -233,8 +233,8 @@ The reader of that last vector is unidentified. The writes establish effects on 
 
 ## Page values during a native refresh
 
-The [publication pass](../../../core/render/src/drawing/panels/pass.rs)
-now projects [page values](../../../core/render/src/drawing/panels/projection.rs)
+The [publication pass](../../../core/panels/src/pass.rs)
+now projects [page values](../../../core/panels/src/projection.rs)
 from the active publication. The simulation resolves page demands while
 [capturing that publication](../../../core/render/src/drawing/sim_loop/capture.rs).
 
@@ -252,7 +252,7 @@ the page under construction, while simulation is idle.
 
 Replaying navigation and running the native frame can each refresh the
 current page. Both scopes end before sealing. No closed page is prepared
-with a scope of its own: the GUI [projects a country page](../../../core/render/src/drawing/panels.rs)
+with a scope of its own: the GUI [projects a country page](../../../core/panels/src/lib.rs)
 from the publication as soon as it opens, and the idler reconciles the
 page's state with the game's own refresh in the next normal turn without
 repeating the player's input.

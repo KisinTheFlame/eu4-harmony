@@ -3,7 +3,7 @@ use super::*;
 pub use eu4_harmony_core_domain::dialogs::succession::{Choice, SuccessionWarKey};
 use eu4_harmony_core_native::{containers, game_heap, points::GameFunction};
 
-pub const VALID: usize = 0x106fe30;
+pub use eu4_harmony_core_native::objects::gui::SUCCESSION_VALID as VALID;
 const REMOVE: GameFunction<2> = GameFunction::at(0x756ae0);
 const SIZE: usize = 0x68;
 const TABLE: usize = 0x1c55d48;

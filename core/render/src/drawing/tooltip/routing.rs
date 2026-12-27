@@ -21,7 +21,7 @@ use std::cell::Cell;
 #[cfg(test)]
 mod tests;
 
-pub const ELEMENT_SHORTCUT_SLOT: usize = 0x198;
+pub use eu4_harmony_core_panels::{mounts_button_shortcut_method, ELEMENT_SHORTCUT_SLOT};
 pub(super) const SHORTCUT_CLASSES: [usize; 5] = [classes::BUTTON, 0x1d99fc8, 0x1d9a340, 0x1da1690, 0x1da2d38];
 const FORMAT_KEY_MODIFIERS: GameFunction<2> = GameFunction::at(0x1560190);
 const COUNTRY_VIEW_HOVER_SITE: usize = 0xb7d23b;
@@ -37,7 +37,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x149b6d0, "48 8b c4 48 89 58 08 48 89 70 18 55 57 41 56 48", "scripted tooltip by name", &PLAYER_HOVER),
         Point::keep(STATE_PROVINCE, "e8 53 fc 14 00 84 c0", "state window tooltip with a province"),
         Point::keep(STATE_PLAYER, "e8 a4 fb 14 00 84 c0", "state window tooltip in player scope"),
-        Point::method(classes::ICON, 0, 0xfaabd0, "identify a scripted tooltip icon"),
         Point::keep(0x14155f4usize, "49 8b 06 48 8d 54 24 30 49 8b ce ff 90 98 01 00 00", "query hit element shortcut before committing tooltip")
             .uses(&[ELEMENT_SHORTCUT_SLOT]),
         Point::keep(FORMAT_KEY_MODIFIERS, "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "format shortcut key and modifiers"),
@@ -105,25 +104,6 @@ pub fn append_shortcut_before_commit(main: &mut Vec<u8>, shortcut_line: Option<&
         main.push(b'\n');
         main.extend_from_slice(line);
     }
-}
-
-/// Checks whether `hit` mounts the button shortcut method (`0x15aeea0`) at
-/// virtual slot `+0x198`, covering all five native button and masked-shield
-/// virtual tables (`0x1d58218`, `0x1d99fc8`, `0x1d9a340`, `0x1da1690`, `0x1da2d38`).
-pub fn mounts_button_shortcut_method(m: &Memory, hit: DisplayedObjectId) -> Result<bool> {
-    if hit.is_null() {
-        return Ok(false);
-    }
-    let vtable = m.ptr(hit.addr())?;
-    if vtable == 0 {
-        return Ok(false);
-    }
-    let button_vtable = m.at(classes::BUTTON);
-    if vtable == button_vtable {
-        return Ok(true);
-    }
-    let expected_method = m.ptr(button_vtable + ELEMENT_SHORTCUT_SLOT).unwrap_or(0);
-    Ok(expected_method != 0 && m.ptr(vtable + ELEMENT_SHORTCUT_SLOT)? == expected_method)
 }
 
 /// Reads the raw shortcut key text of `hit` on the GUI thread without touching
@@ -390,17 +370,6 @@ replace_hook! {
         let m = eu4_harmony_core_native::hooked_memory();
         ctx.rax = usize::from(player_hover(&m, ctx.rcx, DisplayedObjectId::from_addr(ctx.rdx)) == Ok(true));
         Replace::Return
-    }
-}
-
-impl From<HoverContent> for TooltipContent {
-    fn from(content: HoverContent) -> Self {
-        Self {
-            main: content.main.into_bytes(),
-            delayed: content.delayed.into_bytes(),
-            flags: content.flags.to_raw(),
-            position: crate::input::GuiPos::new(0, 0),
-        }
     }
 }
 

@@ -74,9 +74,9 @@ const SIXTH_ARGUMENT: usize = 0x28;
 const UPDATE: usize = 0x10b7e65;
 const BIND: usize = 0x10b7ea0;
 const CLEAR_SHORTCUTS: GameFunction<1> = GameFunction::at(0x12498f0);
-pub(in crate::drawing) const SELECT_SHORTCUT: GameFunction<2> = GameFunction::at(0x1249820);
-pub(in crate::drawing) const SHORTCUTS: usize = 0x290;
-pub(in crate::drawing) const TUTORIAL_SHORTCUTS: usize = 0x2a8;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::SELECT_SHORTCUT;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::SHORTCUTS;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::TUTORIAL_SHORTCUTS;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![

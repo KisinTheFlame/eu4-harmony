@@ -28,13 +28,12 @@ use eu4_harmony_core_native::points::Point;
 #[cfg(test)]
 pub(super) use published::assert_projected_hover;
 pub(super) use published::dismiss_map;
-pub(in crate::drawing) use published::trim_tooltip_whitespace;
 pub use published::{dismiss_tooltip_now, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 pub(in crate::drawing) use routing::host_window_hover;
 pub use routing::{
     append_shortcut_before_commit, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line, resolve_hover_route, snapshot_hover,
-    SnapshotHover, ELEMENT_SHORTCUT_SLOT,
+    SnapshotHover,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -42,6 +41,7 @@ use std::sync::Mutex;
 use super::panels::{self, DisplayedObjectId, HostWindowId};
 use super::publication::{ProvinceId, PublicationSeq};
 use eu4_harmony_core_native::{objects::GuiButton, points::GameFunction};
+#[cfg(test)]
 use eu4_harmony_core_world::Tag;
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -54,11 +54,7 @@ const WORD_COUNT: usize = MARKS + 0x44;
 const LIMIT: usize = 0x300;
 const GROW: GameFunction<2> = GameFunction::at(0xa2ec80);
 
-#[derive(Clone, Copy)]
-pub(in crate::drawing) struct ShieldHighlight {
-    pub tag: Tag,
-    pub show_cores: bool,
-}
+pub(in crate::drawing) use eu4_harmony_core_panels::ShieldHighlight;
 
 // Core and claim rows share one province window. Their published text and
 // these bindings expire together, including when a row address is reused.
@@ -247,15 +243,7 @@ fn observe_holder(_: &mut eu4_harmony_core_native::hooks::Call) {
     owner_invalidated(0);
 }
 
-/// The two original game strings before the tooltip clock selects one
-/// or both for layout, with their native placement information.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TooltipContent {
-    pub main: Vec<u8>,
-    pub delayed: Vec<u8>,
-    pub flags: [u8; 4],
-    pub position: GuiPos,
-}
+pub use eu4_harmony_core_panels::TooltipContent;
 
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![

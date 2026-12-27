@@ -992,6 +992,10 @@ pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*};
     let mut all = drag::points();
     all.extend([
+        Point::keep(hints::MANAGER_LOAD, "48 8b 05 2d 95 1e 01", "Read the existing hint manager"),
+        Point::keep(0x1155827, "49 8b 4e 30 49 8b 46 38", "Hint definitions").uses(&[hints::DEFINITIONS, hints::DEFINITIONS + 8]),
+    ]);
+    all.extend([
         Point::keep(0x1544789, "48 8d 0d 70 94 84 00", "window element trie class").uses(&[classes::WINDOW_TRIE]),
         Point::method(classes::WINDOW_TRIE, 0x08, TRIE_FIND.rva(), "find a window element in a trie by string"),
         Point::keep(TRIE_FIND, "48 83 7a 18 10 48 8b 01 72 03 48 8b 12 48 ff 60 10", "window trie string lookup"),
@@ -1435,4 +1439,48 @@ pub fn points() -> Vec<Point> {
         Point::keep(CLOSE_PAPACY, "40 53 48 83 ec 20 48 8b 05 eb f3 06 01 48 8b d9 48 89 5c 24 30", "close the papacy"),
     ]);
     all
+}
+
+pub mod tributary {
+    pub const TAG: usize = 0x8;
+    pub const BUTTON: usize = 0x10;
+    pub const SIZE: usize = 0x18;
+}
+pub const SUCCESSION_VALID: usize = 0x106fe30;
+
+pub mod hints {
+    use crate::{containers, memory::Memory};
+    pub const MANAGER_LOAD: usize = 0x1156b54;
+    pub const DEFINITIONS: usize = 0x30;
+    /// The checked RIP-relative load is read-only. The singleton accessor
+    /// can construct a GUI manager if the database is absent.
+    pub fn manager(m: &Memory) -> Result<usize, String> {
+        let load = m.at(MANAGER_LOAD);
+        m.ptr((load + 7).wrapping_add_signed(m.i32(load + 3)? as isize))
+    }
+
+    pub fn definitions(m: &Memory, manager: usize) -> Result<Vec<usize>, String> {
+        containers::pointers(m, manager + DEFINITIONS, 4096)
+    }
+}
+
+pub const COURT_HELP: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xe27c90);
+
+pub const NATIVE_HELP: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xf4bba0);
+
+pub const MANDATE_OF_HEAVEN: usize = 0x233ff2c;
+
+pub const DLC_DISABLED: usize = 0x233fed6;
+
+pub mod edit_box_view {
+    use super::functions::EDIT_BOX_BLUR;
+    use crate::points::Point;
+    const EDIT_BOX_DESTROY: usize = 0x1533d90;
+    pub fn observe_blur(before: Option<crate::hooks::Observer>, after: Option<crate::hooks::Observer>) -> Point {
+        Point::observe(EDIT_BOX_BLUR, "48 89 5c 24 10 57 48 83 ec 20 80 b9 70 02 00 00", "edit box blur", 1, before, after)
+    }
+
+    pub fn observe_destroy(before: crate::hooks::Observer) -> Point {
+        Point::observe(EDIT_BOX_DESTROY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "edit box destroy", 1, Some(before), None)
+    }
 }

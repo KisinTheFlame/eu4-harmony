@@ -22,3 +22,5 @@ impl Results {
         size_of_val(self.entries.as_ref()) + self.entries.iter().map(|r| len(&r.name)).sum::<usize>()
     }
 }
+
+pub const MAX_INPUT: usize = 256;

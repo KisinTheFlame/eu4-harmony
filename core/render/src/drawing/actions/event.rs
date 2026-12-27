@@ -502,7 +502,7 @@ pub(super) fn lookup(address: HostWindowId, button: DisplayedObjectId) -> Option
     Some(WINDOWS.lock().unwrap().get(&address)?.buttons.get(&button)?.action.clone())
 }
 
-pub(super) fn posted(m: &Memory, address: HostWindowId, window_lifetime: BindingLifetime, pending: QuestionId) {
+pub(in crate::drawing) fn posted(m: &Memory, address: HostWindowId, window_lifetime: BindingLifetime, pending: QuestionId) {
     if WINDOWS.lock().unwrap().get(&address).is_some_and(|a| a.window_lifetime == window_lifetime && a.pending == pending) {
         dismiss(m, address, pending);
     }

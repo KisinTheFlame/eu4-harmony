@@ -50,7 +50,7 @@ const FULL_INNOVATION: usize = 0x1090;
 const HAS_EFFECTS: usize = 0x90;
 const INNOVATION: usize = 0x2438;
 pub(in crate::domain) const INNOVATION_ACTIVE: usize = 0x233ff38;
-const DISABLED: usize = 0x233fed6;
+use eu4_harmony_core_native::objects::gui::DLC_DISABLED as DISABLED;
 pub const DLC_DISABLED: usize = DISABLED;
 const KEY: usize = 0x10;
 // The database getter initializes on first use. Read only the installed static object.

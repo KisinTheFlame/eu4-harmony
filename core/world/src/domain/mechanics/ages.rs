@@ -14,7 +14,7 @@ pub const AGES: GameFunction<0> = GameFunction::at(0x8db70);
 /// ability, writing why not into the `std::string` reasons, as the
 /// command's check asks it; no for one it has taken, without a reason.
 pub const CAN_TAKE: GameFunction<3> = GameFunction::at(0x3f8d30);
-pub const MANDATE_OF_HEAVEN: usize = 0x233ff2c;
+pub use eu4_harmony_core_native::objects::gui::MANDATE_OF_HEAVEN;
 /// What an ability costs in splendor, a define, i32 thousandths.
 pub const ABILITY_COST: usize = 0x233e4e4;
 pub const MOST: usize = 1_000;

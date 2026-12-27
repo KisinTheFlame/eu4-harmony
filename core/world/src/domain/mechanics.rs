@@ -23,8 +23,8 @@ use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Poin
 
 // The GUI hooks these same providers. Only a simulation-owned private
 // selector can enter the native formatter in ordered play.
-pub const COURT_HELP: eu4_harmony_core_native::points::GameFunction<3> = eu4_harmony_core_native::points::GameFunction::at(0xe27c90);
-pub const NATIVE_HELP: eu4_harmony_core_native::points::GameFunction<3> = eu4_harmony_core_native::points::GameFunction::at(0xf4bba0);
+pub use eu4_harmony_core_native::objects::gui::COURT_HELP;
+pub use eu4_harmony_core_native::objects::gui::NATIVE_HELP;
 
 pub fn points() -> Vec<Point> {
     [

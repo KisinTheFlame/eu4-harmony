@@ -172,13 +172,7 @@ pub fn read(m: &Memory, ctx: &World, query: Query) -> GResult<Snapshot> {
     Ok(Snapshot { name, adjective, title, description, capital, flag, catalog, unique })
 }
 
-pub fn trimmed(text: &GameText) -> Option<&[u8]> {
-    let bytes = text.as_bytes();
-    let keep = |b: &u8| !matches!(b, b'\n' | b'\t' | b'\r' | b' ');
-    let first = bytes.iter().position(keep)?;
-    let last = bytes.iter().rposition(keep)?;
-    (!bytes.contains(&0)).then_some(&bytes[first..=last])
-}
+pub use eu4_harmony_core_domain::dialogs::customize::trimmed;
 
 pub fn build<'m>(m: &'m Memory, ctx: &World, actor: Tag, change: &Change) -> Option<NativeCommand<'m>> {
     if ctx.player.acting() != Some(actor) {

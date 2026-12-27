@@ -202,3 +202,5 @@ impl Snapshot {
 pub mod combat;
 pub mod display;
 pub mod orders;
+
+pub const MAX_SELECTED: usize = 256;

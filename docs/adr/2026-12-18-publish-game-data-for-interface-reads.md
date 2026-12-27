@@ -187,7 +187,7 @@ current selection. The simulation checks session, viewer, full target
 identity and binding preconditions, then lets the native session check
 and execute.
 
-Replace [queue](../../core/render/src/drawing/actions/queue.rs) tail and
+Replace [queue](../../core/panels/src/actions/queue.rs) tail and
 head inference with [per-command tracking](../game/scripts/commands.md#following-a-local-command-through-the-queue).
 Associate the ticket with the original sender invocation, the successful
 push of its incoming object to the intended handler, then its execution
@@ -239,7 +239,7 @@ two more kinds of ordered work.
 
 Migrate war taxes and mission preview buttons through this interface together.
 
-- Replace the war taxes binding (`core/render/src/drawing/panels/scene/bindings.rs`)
+- Replace the war taxes binding (`core/panels/src/scene/bindings.rs`)
   and live toggle (`core/render/src/drawing/actions/taxes.rs`) with
   the displayed country and setting, frame, eligibility and cost text.
   Replace the country read before setting the frame, the cached inverse
@@ -281,7 +281,7 @@ Replace only the intended receiver at its original position. Preserve
 every other receiver and its order, including the separate country and
 right-click receivers on shields. Never call both producers or fall
 through on a miss. Exclude these
-paths from [hidden preparation](../../core/render/src/drawing/panels/economy.rs).
+paths from [hidden preparation](../../core/panels/src/economy.rs).
 Preparing a hidden page must neither activate the AI expense substitution
 nor repeat evaluation. The exclusive owner posts synchronously at the
 original listener position. Hand off any earlier queued prefix before

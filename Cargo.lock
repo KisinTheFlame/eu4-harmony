@@ -362,6 +362,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "eu4-harmony-core-panels"
+version = "1.5.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-domain",
+ "eu4-harmony-core-native",
+ "eu4-harmony-remote",
+]
+
+[[package]]
 name = "eu4-harmony-core-remote"
 version = "1.5.2"
 dependencies = [
@@ -383,6 +393,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-domain",
  "eu4-harmony-core-native",
+ "eu4-harmony-core-panels",
  "eu4-harmony-core-text",
  "eu4-harmony-core-world",
  "eu4-harmony-remote",

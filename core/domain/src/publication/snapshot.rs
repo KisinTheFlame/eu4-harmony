@@ -322,11 +322,25 @@ pub trait Visuals {
 pub struct Publication<V: Visuals> {
     pub scene: Option<std::sync::Arc<V::Scene>>,
     pub flags: Option<V::Flags>,
-    arrows: PublishedMovementArrows,
     pub layers: Option<V::Layers>,
+    pub mesh_stamp: V::MeshStamp,
+    pub(super) data: PublicationData,
+}
+
+impl<V: Visuals> std::ops::Deref for Publication<V> {
+    type Target = PublicationData;
+
+    fn deref(&self) -> &PublicationData {
+        &self.data
+    }
+}
+
+/// The part every GUI pass can read without knowing how the map is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationData {
+    arrows: PublishedMovementArrows,
     root: PublicationRoot,
     sequence: PublicationSeq,
-    pub mesh_stamp: V::MeshStamp,
     time: PublishedTime,
     player: PublishedPlayerState,
     pub alerts: Option<PublishedAlerts>,
@@ -343,24 +357,26 @@ pub struct Publication<V: Visuals> {
 impl<V: Visuals> Publication<V> {
     pub fn new_placeholder(root: PublicationRoot, sequence: PublicationSeq) -> Self {
         Self {
-            root,
-            sequence,
             mesh_stamp: Default::default(),
             scene: None,
             layers: None,
             flags: None,
-            arrows: Default::default(),
-            time: PublishedTime::default(),
-            player: PublishedPlayerState::default(),
-            alerts: None,
-            outliner: None,
-            event_targets: Default::default(),
-            countries: PublishedCountries::default(),
-            provinces: PublishedProvinces::default(),
-            trade_node_origin: None,
-            demand_generation: 0,
-            demands: Vec::new(),
-            variable_bytes: 0,
+            data: PublicationData {
+                root,
+                sequence,
+                arrows: Default::default(),
+                time: PublishedTime::default(),
+                player: PublishedPlayerState::default(),
+                alerts: None,
+                outliner: None,
+                event_targets: Default::default(),
+                countries: PublishedCountries::default(),
+                provinces: PublishedProvinces::default(),
+                trade_node_origin: None,
+                demand_generation: 0,
+                demands: Vec::new(),
+                variable_bytes: 0,
+            },
         }
     }
 
@@ -371,46 +387,48 @@ impl<V: Visuals> Publication<V> {
         self.scene = None;
         self.layers = None;
         self.flags = None;
-        self.arrows = Default::default();
-        self.time = PublishedTime::default();
+        self.data.arrows = Default::default();
+        self.data.time = PublishedTime::default();
         // Replacing the boxed unit slice releases its entire allocation and all cargo.
-        self.player = PublishedPlayerState::default();
-        self.alerts = None;
-        self.outliner = None;
-        self.event_targets.clear();
-        self.countries.clear();
-        self.provinces.clear();
-        self.trade_node_origin = None;
-        self.demands.clear();
-        self.countries.summaries.shrink_to(2048);
-        self.countries.active_order.shrink_to(2048);
-        self.provinces.provinces.shrink_to(RETAINED_PROVINCES);
-        self.demands.shrink_to(32);
-        self.variable_bytes = 0;
+        self.data.player = PublishedPlayerState::default();
+        self.data.alerts = None;
+        self.data.outliner = None;
+        self.data.event_targets.clear();
+        self.data.countries.clear();
+        self.data.provinces.clear();
+        self.data.trade_node_origin = None;
+        self.data.demands.clear();
+        self.data.countries.summaries.shrink_to(2048);
+        self.data.countries.active_order.shrink_to(2048);
+        self.data.provinces.provinces.shrink_to(RETAINED_PROVINCES);
+        self.data.demands.shrink_to(32);
+        self.data.variable_bytes = 0;
     }
 
     pub fn reset_for_build(&mut self, root: PublicationRoot, sequence: PublicationSeq) {
-        self.root = root;
-        self.sequence = sequence;
+        self.data.root = root;
+        self.data.sequence = sequence;
         self.recycle();
     }
 
     pub fn set_root_revision(&mut self, revision: Revision) {
-        self.root.revision = revision;
+        self.data.root.revision = revision;
     }
 
+    pub fn stamp_time(&mut self, count: usize, pause: Option<Ticket>, speed: Option<Ticket>) {
+        self.data.time.pause_settled_through = pause;
+        self.data.time.speed_settled_through = speed;
+        self.data.time.pause.ordered_window_holds = count as u32;
+    }
+}
+
+impl PublicationData {
     pub const fn root(&self) -> PublicationRoot {
         self.root
     }
 
     pub const fn sequence(&self) -> PublicationSeq {
         self.sequence
-    }
-
-    pub fn stamp_time(&mut self, count: usize, pause: Option<Ticket>, speed: Option<Ticket>) {
-        self.time.pause_settled_through = pause;
-        self.time.speed_settled_through = speed;
-        self.time.pause.ordered_window_holds = count as u32;
     }
 
     pub const fn time(&self) -> &PublishedTime {
@@ -472,32 +490,32 @@ impl<'a, V: Visuals> PublicationBuilder<'a, V> {
     }
 
     pub const fn root(&self) -> PublicationRoot {
-        self.target.root
+        self.target.data.root
     }
 
     pub const fn sequence(&self) -> PublicationSeq {
-        self.target.sequence
+        self.target.data.sequence
     }
 
     pub fn event_target(&mut self, key: EventGoto, target: EventTarget) {
-        let requested = self.target.variable_bytes + size_of::<EventGoto>() + size_of::<EventTarget>() + target.tooltip.byte_len();
+        let requested = self.target.data.variable_bytes + size_of::<EventGoto>() + size_of::<EventTarget>() + target.tooltip.byte_len();
         if requested <= MAX_PUBLICATION_VARIABLE_BYTES {
-            self.target.variable_bytes = requested;
-            self.target.event_targets.insert(key, target);
+            self.target.data.variable_bytes = requested;
+            self.target.data.event_targets.insert(key, target);
         }
     }
 
     pub fn set_time(&mut self, time: PublishedTime) -> Result<(), CapacityError> {
-        let updated = self.target.variable_bytes - self.target.time.date_text.byte_len() + time.date_text.byte_len();
+        let updated = self.target.data.variable_bytes - self.target.data.time.date_text.byte_len() + time.date_text.byte_len();
         if updated > MAX_PUBLICATION_VARIABLE_BYTES {
             return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
         }
-        self.target.variable_bytes = updated;
-        self.target.time = time;
+        self.target.data.variable_bytes = updated;
+        self.target.data.time = time;
         Ok(())
     }
     pub fn apply_pause(&mut self, op: PauseInput) {
-        let time = &mut self.target.time;
+        let time = &mut self.target.data.time;
         match op {
             PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
             PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
@@ -506,26 +524,26 @@ impl<'a, V: Visuals> PublicationBuilder<'a, V> {
     }
 
     pub fn set_visuals(&mut self, flags: V::Flags, arrows: PublishedMovementArrows) -> Result<(), CapacityError> {
-        let old = self.target.flags.as_ref().map_or(0, V::flag_bytes) + self.target.arrows.variable_bytes();
-        let requested = self.target.variable_bytes - old + V::flag_bytes(&flags) + arrows.variable_bytes();
+        let old = self.target.flags.as_ref().map_or(0, V::flag_bytes) + self.target.data.arrows.variable_bytes();
+        let requested = self.target.data.variable_bytes - old + V::flag_bytes(&flags) + arrows.variable_bytes();
         if requested > MAX_PUBLICATION_VARIABLE_BYTES {
             return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested });
         }
-        self.target.variable_bytes = requested;
+        self.target.data.variable_bytes = requested;
         self.target.flags = Some(flags);
-        self.target.arrows = arrows;
+        self.target.data.arrows = arrows;
         Ok(())
     }
 
     pub fn set_player(&mut self, player: PublishedPlayerState) -> Result<(), CapacityError> {
-        let old_bytes = self.target.player.variable_bytes();
+        let old_bytes = self.target.data.player.variable_bytes();
         let new_bytes = player.variable_bytes();
-        let updated = self.target.variable_bytes.saturating_sub(old_bytes).saturating_add(new_bytes);
+        let updated = self.target.data.variable_bytes.saturating_sub(old_bytes).saturating_add(new_bytes);
         if updated > MAX_PUBLICATION_VARIABLE_BYTES {
             return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
         }
-        self.target.variable_bytes = updated;
-        self.target.player = player;
+        self.target.data.variable_bytes = updated;
+        self.target.data.player = player;
         Ok(())
     }
 
@@ -535,15 +553,16 @@ impl<'a, V: Visuals> PublicationBuilder<'a, V> {
         };
         let updated = self
             .target
+            .data
             .variable_bytes
-            .saturating_sub(cost(&self.target.alerts, self.target.outliner.as_deref()))
+            .saturating_sub(cost(&self.target.data.alerts, self.target.data.outliner.as_deref()))
             .saturating_add(cost(&alerts, outliner.as_deref()));
         if updated > MAX_PUBLICATION_VARIABLE_BYTES {
             return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
         }
-        self.target.variable_bytes = updated;
-        self.target.alerts = alerts;
-        self.target.outliner = outliner;
+        self.target.data.variable_bytes = updated;
+        self.target.data.alerts = alerts;
+        self.target.data.outliner = outliner;
         Ok(())
     }
 
@@ -554,83 +573,83 @@ impl<'a, V: Visuals> PublicationBuilder<'a, V> {
         summaries: impl IntoIterator<Item = CountrySummary>,
         active_order: impl IntoIterator<Item = Tag>,
     ) -> Result<(), CapacityError> {
-        self.target.countries.summaries.clear();
+        self.target.data.countries.summaries.clear();
         for summary in summaries {
-            if self.target.countries.summaries.len() >= MAX_PUBLISHED_COUNTRIES {
-                self.target.countries.summaries.clear();
+            if self.target.data.countries.summaries.len() >= MAX_PUBLISHED_COUNTRIES {
+                self.target.data.countries.summaries.clear();
                 return Err(CapacityError { limit: MAX_PUBLISHED_COUNTRIES, requested: MAX_PUBLISHED_COUNTRIES + 1 });
             }
-            self.target.countries.summaries.push(summary);
+            self.target.data.countries.summaries.push(summary);
         }
-        let countries = &mut self.target.countries;
+        let countries = &mut self.target.data.countries;
         if !countries.summaries.is_sorted_by_key(|c| c.tag.index()) {
             countries.summaries.sort_unstable_by_key(|c| c.tag.index());
         }
         countries.active_order.clear();
         for tag in active_order {
-            if self.target.countries.active_order.len() >= MAX_PUBLISHED_COUNTRIES {
-                self.target.countries.summaries.clear();
-                self.target.countries.active_order.clear();
+            if self.target.data.countries.active_order.len() >= MAX_PUBLISHED_COUNTRIES {
+                self.target.data.countries.summaries.clear();
+                self.target.data.countries.active_order.clear();
                 return Err(CapacityError { limit: MAX_PUBLISHED_COUNTRIES, requested: MAX_PUBLISHED_COUNTRIES + 1 });
             }
-            self.target.countries.active_order.push(tag);
+            self.target.data.countries.active_order.push(tag);
         }
         Ok(())
     }
 
     pub fn shield_cores(&mut self, tag: Tag, cores: impl Iterator<Item = ProvinceId>) -> Result<(), CapacityError> {
-        let cores: Box<[_]> = cores.filter(|&id| self.target.provinces.get(id).is_some_and(|p| p.owner != Some(tag))).collect();
+        let cores: Box<[_]> = cores.filter(|&id| self.target.data.provinces.get(id).is_some_and(|p| p.owner != Some(tag))).collect();
         if !cores.is_empty() {
-            let requested = self.target.variable_bytes + size_of_val(&*cores);
+            let requested = self.target.data.variable_bytes + size_of_val(&*cores);
             if requested > MAX_PUBLICATION_VARIABLE_BYTES {
                 return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested });
             }
-            self.target.variable_bytes = requested;
-            self.target.countries.unowned_cores.insert(tag.index(), cores);
+            self.target.data.variable_bytes = requested;
+            self.target.data.countries.unowned_cores.insert(tag.index(), cores);
         }
         Ok(())
     }
 
     pub fn bind_trade_nodes(&mut self, origin: usize, count: usize) {
-        self.target.trade_node_origin = ControllerArrayOrigin::bind(origin, count, V::NODE_STRIDE);
+        self.target.data.trade_node_origin = ControllerArrayOrigin::bind(origin, count, V::NODE_STRIDE);
     }
 
     pub fn bind_provinces(&mut self, first: usize, count: usize) {
-        self.target.provinces.origin = ControllerArrayOrigin::bind(first, count, V::PROVINCE_STRIDE);
+        self.target.data.provinces.origin = ControllerArrayOrigin::bind(first, count, V::PROVINCE_STRIDE);
     }
 
     /// Populates province summaries in place, reusing the recycled slot's
     /// `Vec<ProvinceSummary>` capacity without reallocating.
     pub fn fill_provinces(&mut self, provinces: impl IntoIterator<Item = ProvinceSummary>) -> Result<(), CapacityError> {
-        let old_bytes: usize = self.target.provinces.provinces.iter().map(ProvinceSummary::variable_bytes).sum();
-        self.target.variable_bytes = self.target.variable_bytes.saturating_sub(old_bytes);
-        self.target.provinces.clear();
+        let old_bytes: usize = self.target.data.provinces.provinces.iter().map(ProvinceSummary::variable_bytes).sum();
+        self.target.data.variable_bytes = self.target.data.variable_bytes.saturating_sub(old_bytes);
+        self.target.data.provinces.clear();
 
         // The live iterator filters the native array. Its upper bound avoids
         // geometric growth without reserving an overhaul map for every save.
         let provinces = provinces.into_iter();
         if let Some(count) = provinces.size_hint().1 {
-            self.target.provinces.provinces.reserve_exact(count.min(MAX_PUBLISHED_PROVINCES));
+            self.target.data.provinces.provinces.reserve_exact(count.min(MAX_PUBLISHED_PROVINCES));
         }
         let mut added_bytes = 0usize;
         for province in provinces {
-            if self.target.provinces.provinces.len() >= MAX_PUBLISHED_PROVINCES {
-                self.target.provinces.provinces.clear();
+            if self.target.data.provinces.provinces.len() >= MAX_PUBLISHED_PROVINCES {
+                self.target.data.provinces.provinces.clear();
                 return Err(CapacityError { limit: MAX_PUBLISHED_PROVINCES, requested: MAX_PUBLISHED_PROVINCES + 1 });
             }
             added_bytes = added_bytes.saturating_add(province.variable_bytes());
-            let projected = self.target.variable_bytes.saturating_add(added_bytes);
+            let projected = self.target.data.variable_bytes.saturating_add(added_bytes);
             if projected > MAX_PUBLICATION_VARIABLE_BYTES {
-                self.target.provinces.provinces.clear();
+                self.target.data.provinces.provinces.clear();
                 return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: projected });
             }
-            self.target.provinces.provinces.push(province);
+            self.target.data.provinces.provinces.push(province);
         }
-        let entries = &mut self.target.provinces.provinces;
+        let entries = &mut self.target.data.provinces.provinces;
         if !entries.is_sorted_by_key(|p| p.id) {
             entries.sort_unstable_by_key(|p| p.id);
         }
-        self.target.variable_bytes = self.target.variable_bytes.saturating_add(added_bytes);
+        self.target.data.variable_bytes = self.target.data.variable_bytes.saturating_add(added_bytes);
         Ok(())
     }
 
@@ -674,28 +693,28 @@ impl<'a, V: Visuals> PublicationBuilder<'a, V> {
         }
         let key = key.compact();
         let added_bytes = key.variable_bytes().saturating_add(value.variable_bytes());
-        match self.target.demands.binary_search_by(|entry| entry.key.cmp(&key)) {
+        match self.target.data.demands.binary_search_by(|entry| entry.key.cmp(&key)) {
             Ok(idx) => {
-                let previous = &self.target.demands[idx];
+                let previous = &self.target.data.demands[idx];
                 let prev_bytes = previous.key.variable_bytes().saturating_add(previous.value.variable_bytes());
-                let updated = self.target.variable_bytes.saturating_sub(prev_bytes).saturating_add(added_bytes);
+                let updated = self.target.data.variable_bytes.saturating_sub(prev_bytes).saturating_add(added_bytes);
                 if updated > MAX_PUBLICATION_VARIABLE_BYTES {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
-                self.target.variable_bytes = updated;
-                self.target.demands[idx] = CapturedDemand { key, value };
+                self.target.data.variable_bytes = updated;
+                self.target.data.demands[idx] = CapturedDemand { key, value };
                 Ok(())
             }
             Err(idx) => {
-                if self.target.demands.len() >= MAX_DEMAND_ENTRIES {
-                    return Err(CapacityError { limit: MAX_DEMAND_ENTRIES, requested: self.target.demands.len() + 1 }.into());
+                if self.target.data.demands.len() >= MAX_DEMAND_ENTRIES {
+                    return Err(CapacityError { limit: MAX_DEMAND_ENTRIES, requested: self.target.data.demands.len() + 1 }.into());
                 }
-                let updated = self.target.variable_bytes.saturating_add(added_bytes);
+                let updated = self.target.data.variable_bytes.saturating_add(added_bytes);
                 if updated > MAX_PUBLICATION_VARIABLE_BYTES {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
-                self.target.variable_bytes = updated;
-                self.target.demands.insert(idx, CapturedDemand { key, value });
+                self.target.data.variable_bytes = updated;
+                self.target.data.demands.insert(idx, CapturedDemand { key, value });
                 Ok(())
             }
         }
@@ -754,16 +773,16 @@ mod recycling_tests {
 
     #[test]
     fn a_key_that_cannot_fit_leaves_prior_answers_intact() {
-        let mut data = publication();
+        let mut snapshot = publication();
         let key = DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("income").unwrap() });
         let other = DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("tax").unwrap() });
-        data.variable_bytes = MAX_PUBLICATION_VARIABLE_BYTES - "income".len();
-        let mut builder = PublicationBuilder::wrap(&mut data);
+        snapshot.data.variable_bytes = MAX_PUBLICATION_VARIABLE_BYTES - "income".len();
+        let mut builder = PublicationBuilder::wrap(&mut snapshot);
         builder.capture_demand(&key, ResolvedDemand::Rule(RuleAnswer::Text(GameText::from_bytes(b"1").unwrap()))).unwrap();
         builder.capture_demand(&other, ResolvedDemand::Rule(RuleAnswer::Integer(1))).unwrap();
-        assert_eq!(data.variable_bytes(), MAX_PUBLICATION_VARIABLE_BYTES);
-        assert_eq!(data.get_demand(&key).unwrap().value, ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded));
-        assert!(data.get_demand(&other).is_none());
+        assert_eq!(snapshot.variable_bytes(), MAX_PUBLICATION_VARIABLE_BYTES);
+        assert_eq!(snapshot.get_demand(&key).unwrap().value, ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded));
+        assert!(snapshot.get_demand(&other).is_none());
     }
 
     #[test]
@@ -830,18 +849,18 @@ mod recycling_tests {
 
     #[test]
     fn recycling_releases_burst_storage_before_the_next_checkout() {
-        let mut data = publication();
-        data.countries.summaries.reserve(MAX_PUBLISHED_COUNTRIES);
-        data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
-        data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);
-        data.demands.reserve(MAX_DEMAND_ENTRIES);
-        PublicationBuilder::wrap(&mut data).bind_trade_nodes(1, 5);
-        data.recycle();
-        assert!(data.trade_node_origin.is_none());
-        assert!(data.countries.summaries.capacity() <= 2048);
-        assert!(data.countries.active_order.capacity() <= 2048);
-        assert!(data.provinces.provinces.capacity() <= RETAINED_PROVINCES);
-        assert!(data.demands.capacity() <= 32);
+        let mut snapshot = publication();
+        snapshot.data.countries.summaries.reserve(MAX_PUBLISHED_COUNTRIES);
+        snapshot.data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
+        snapshot.data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);
+        snapshot.data.demands.reserve(MAX_DEMAND_ENTRIES);
+        PublicationBuilder::wrap(&mut snapshot).bind_trade_nodes(1, 5);
+        snapshot.recycle();
+        assert!(snapshot.trade_node_origin.is_none());
+        assert!(snapshot.countries.summaries.capacity() <= 2048);
+        assert!(snapshot.countries.active_order.capacity() <= 2048);
+        assert!(snapshot.provinces.provinces.capacity() <= RETAINED_PROVINCES);
+        assert!(snapshot.demands.capacity() <= 32);
     }
 
     #[test]

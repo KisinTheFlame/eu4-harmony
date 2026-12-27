@@ -334,7 +334,7 @@ impl<V: Visuals> PublicationRing<V> {
             PhysicalSlot::Building { .. } => unreachable!("checked !is_building()"),
         };
         buffer.reset_for_build(root, sequence);
-        buffer.demand_generation = demand_generation;
+        buffer.data.demand_generation = demand_generation;
         Some(CheckedOutBuild { slot: SlotIndex(idx), epoch, sequence, demand_generation, buffer })
     }
 

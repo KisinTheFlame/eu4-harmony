@@ -55,6 +55,4 @@ pub fn world_executor() -> &'static Executor {
     &super::WORLD_EXECUTOR
 }
 
-pub(in crate::drawing) fn open_siege(m: &eu4_harmony_core_native::memory::Memory, view: usize, siege: SiegeIdentity) -> eu4_harmony_core_base::Result<()> {
-    super::panels::provinces::OPEN_SIEGE.call(m, [view, siege.address()]).map(drop)
-}
+pub(in crate::drawing) use eu4_harmony_core_panels::open_siege;

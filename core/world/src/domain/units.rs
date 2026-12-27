@@ -47,7 +47,7 @@ use eu4_harmony_core_native::{
 use std::collections::{HashMap, HashSet};
 
 pub const CAN_DISPLAY: eu4_harmony_core_native::points::GameFunction<1> = eu4_harmony_core_native::points::GameFunction::at(0x22a720);
-pub const MAX_SELECTED: usize = 256;
+pub use eu4_harmony_core_domain::units::MAX_SELECTED;
 const MAX_ROWS: usize = 8192;
 const MAX_BYTES: usize = 4 << 20;
 static LOOT: super::CheckedCall<3> = super::CheckedCall::direct(0x1467a0f, "e8 dc be d3 fe", "Army looting capacity");

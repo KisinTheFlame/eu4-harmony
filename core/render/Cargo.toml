@@ -13,6 +13,7 @@ name = "eu4_harmony_core_render"
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-domain = { path = "../domain" }
 eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-panels = { path = "../panels" }
 eu4-harmony-core-text = { path = "../text" }
 eu4-harmony-core-world = { path = "../world" }
 eu4-harmony-remote = { path = "../../remote" }
@@ -37,14 +38,15 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+eu4-harmony-core-panels = { path = "../panels", features = ["testing"] }
 eu4-harmony-core-world = { path = "../world", features = ["testing"] }
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 
 [features]
-dev = ["eu4-harmony-core-domain/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-world/dev"]
+dev = ["eu4-harmony-core-domain/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-panels/dev", "eu4-harmony-core-world/dev"]
 # Interface tests enable this to share the publication lock.
-testing = []
+testing = ["eu4-harmony-core-panels/testing"]
 
 [lints]
 workspace = true

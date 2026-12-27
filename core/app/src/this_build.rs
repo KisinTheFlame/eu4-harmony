@@ -144,12 +144,19 @@ mod tests {
         let speed_registry = vec!["app".to_string(), "speed_registry".to_string()];
         let speed_crate = vec!["speed".to_string()];
         assert!(texts[&speed_registry].contains("eu4_harmony_core_speed::ALL"), "app::speed_registry must compose eu4_harmony_core_speed::ALL");
+        // Panel hooks belong to the drawing speed-up, including in game-path comparisons.
+        let render_drawing = vec!["render".to_string(), "drawing".to_string()];
+        assert!(collects(&speed_registry, &render_drawing), "app::speed_registry must collect render::drawing");
         let mut loose = Vec::new();
         for module in &declaring {
             let mut at = module.clone();
             // Up the parents, each collecting the one below, to this module.
             let reached = loop {
-                if collects(&this, &at) || (at != speed_crate && collects(&speed_crate, &at)) || (at != speed_registry && collects(&speed_registry, &at)) {
+                if collects(&this, &at)
+                    || (at != speed_crate && collects(&speed_crate, &at))
+                    || (at != speed_registry && collects(&speed_registry, &at))
+                    || (at != render_drawing && collects(&render_drawing, &at))
+                {
                     break true;
                 }
                 let Some(parent) = at.split_last().map(|(_, parent)| parent.to_vec()) else { break false };

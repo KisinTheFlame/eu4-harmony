@@ -387,7 +387,7 @@ impl PresentationSubs for LiveSubs<'_> {
         let _routes = super::routes::activate(self.m, &frame.routes)?;
         let scene = SceneLease::acquire()?;
         scene.check(&lease.data)?;
-        let selected = scene.published().map(super::interaction::gui_selected_units).unwrap_or_default();
+        let selected = scene.published().map(|p| super::interaction::gui_selected_units(p)).unwrap_or_default();
         let units = scene.published().map(|p| p.map_units()).unwrap_or_default();
         let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_display, &selected, units)?;
         let layers = frame.layers(idler)?;

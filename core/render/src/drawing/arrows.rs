@@ -4,7 +4,7 @@
 pub(super) use scene::published::POSITION as POSITION_MESH;
 mod scene;
 
-use super::publication::{MapUnitId, Publication};
+use super::publication::{MapUnitId, PublicationData as Publication};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};

@@ -233,7 +233,7 @@ pub(super) fn trim(m: &Memory) {
 }
 
 const NOTICE: GameFunction<4> = GameFunction::at(0x11bde30);
-pub(super) const MAKE: GameFunction<5> = GameFunction::at(0x10a03f0);
+pub(super) use eu4_harmony_core_panels::layout::MAKE;
 
 #[cfg(feature = "dev")]
 replace_hook! {
@@ -244,8 +244,8 @@ replace_hook! {
 }
 const TEXT: GameFunction<3> = GameFunction::at(0x152ad90);
 const TEMPLATE: usize = 0x1fd6768;
-pub(in crate::drawing) const TABLE: usize = 0x1d2aba8;
-pub(in crate::drawing) const NOTICE_TABLE: usize = 0x1d65a28;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::NOTICE_TABLE;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::TABLE;
 const FLAG: usize = 0x1b8;
 const TEXT_BOX: usize = 0x98;
 const CLONE: GameFunction<2> = GameFunction::at(native::MESSAGE_ACTION_CLONE);
@@ -309,27 +309,7 @@ fn country_message(m: &Memory, title: usize, description: usize, flag: u8, sourc
     Ok(())
 }
 
-pub(super) fn construct(
-    m: &Memory,
-    idler: usize,
-    size: usize,
-    make: impl FnOnce(usize) -> Result<usize>,
-    fill: impl FnOnce(usize) -> Result<()>,
-) -> Result<()> {
-    let at = game_heap::new(m, size)?;
-    if at == 0 {
-        return Err("out of game memory".into());
-    }
-    if let Err(e) = make(at) {
-        game_heap::delete(m, at, size)?;
-        return Err(e);
-    }
-    if let Err(e) = fill(at).and_then(|()| QUEUE_POPUP.call(m, [idler, at]).map(drop)) {
-        m.call(m.vslot(at, 0)?, &[at, 1])?;
-        return Err(e);
-    }
-    Ok(())
-}
+pub(super) use eu4_harmony_core_panels::gui_queue::construct;
 fn message(m: &Memory, idler: usize, title: &[u8], description: &[u8], flag: u8, action: Option<stored::StoredActionHandle>) -> Result<()> {
     let mut agree = Storage::default();
     let mut empty = Storage::default();

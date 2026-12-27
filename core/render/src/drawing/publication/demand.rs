@@ -11,7 +11,7 @@ pub(in crate::drawing) fn handle_demand_request(
     };
     let preserve_replaced_uncaptured = ring.is_slot_space_exhausted();
     let current_pub = ring.current_revision_publication(ctx);
-    let current_root = current_pub.map(Publication::root);
+    let current_root = current_pub.map(|p| p.root());
     let all_satisfied = demands.apply(request, current_pub, preserve_replaced_uncaptured)?;
     if all_satisfied {
         if let Some(root) = current_root {

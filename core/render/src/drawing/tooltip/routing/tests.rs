@@ -47,21 +47,29 @@ fn host(button: &Object, host_name: &str) -> Object {
 }
 
 fn disabled_button() -> Object {
+    preview_button(true)
+}
+
+fn preview_button(disabled: bool) -> Object {
     let vtable = Object::new(0x310)
         .u64(scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, noop as *const () as u64)
         .u64(scripted::CTRL_SHOW_SLOT, noop as *const () as u64)
         .u64(scripted::CTRL_ENABLE_SLOT, set as *const () as u64)
         .u64(scripted::CTRL_SET_FRAME_SLOT, set as *const () as u64)
         .u64(GuiElement::NAME, name as *const () as u64);
-    Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(GuiElement::VISIBLE, 1).u8(0x289, 1)
+    Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(GuiElement::VISIBLE, 1).u8(0x289, u8::from(disabled))
 }
 
 fn project(build: &mut CheckedOutBuild, demands: Vec<DemandKey>) {
+    project_button(build, demands, false)
+}
+
+fn project_button(build: &mut CheckedOutBuild, demands: Vec<DemandKey>, enabled: bool) {
     for query in demands {
         let eval = ScriptedWindowTreeEval {
             buttons: vec![NamedButtonEval {
                 name: ScriptedControlName::try_from_str("preview").unwrap(),
-                eval: ScriptedButtonEval::Visible { enabled: false, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
+                eval: ScriptedButtonEval::Visible { enabled, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
             }],
             ..Default::default()
         };
@@ -126,6 +134,43 @@ fn only_confirmed_hits_submit_the_first_state_scope_and_native_keeps_its_shortcu
     assert!(player_hover(m, out.at(), hit).unwrap());
     assert_eq!(game_string::read(m, out.at()).unwrap(), b"Player");
     assert!(game_string::read(m, out.at() + game_string::OBJECT).unwrap().is_empty());
+}
+
+#[test]
+fn a_scripted_province_button_keeps_its_binding_from_demand_to_dispatch() {
+    let _lock = panels::test_publication_lock();
+    install();
+    let bus = world_executor();
+    let m = &Memory { base: 0 };
+    let button = preview_button(false);
+    let window = host(&button, "mod_host");
+    let host = HostWindowId::from_addr(window.at());
+    let hit = DisplayedObjectId::from_addr(button.at());
+    let scope = ScriptedHostScope::province(FRA, ScriptedProvince::from_raw(0));
+    scripted::remember_button(hit, host).unwrap();
+    {
+        let _pass = GuiPassGuard::enter(m, None);
+        scripted::refresh(m, host, scope);
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a window demand") };
+        assert_eq!(task.queries.len(), 1);
+        assert!(matches!(task.queries[0].scope, DemandScope::HostWindow { scope: s, .. } if s == scope));
+        project_button(&mut task.build, task.queries, true);
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        assert!(scripted::missing_scripted_button_snapshot(hit));
+    }
+    let _pass = GuiPassGuard::enter(m, None);
+    let bound = scripted::bound_scripted_control(hit).unwrap();
+    let payload = scope.click_payload("preview");
+    assert_eq!(bound.click.as_ref(), Some(&payload));
+    bound.bound_action.unwrap().enqueue_with_press(bus.capture_press(bound.lifetime)).unwrap();
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected an ordered click") };
+    assert_eq!(task.inputs.len(), 1);
+    assert_eq!(task.inputs[0].payload, InputPayload::Command { binding: bound.lifetime, command: OrderedCommand::CustomButton(payload) });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
+    scripted::scripted_control_destroyed(hit);
+    scripted::scripted_window_destroyed(host);
 }
 
 #[test]

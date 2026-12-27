@@ -18,7 +18,7 @@ use std::time::Instant;
 
 /// `CApplication` engine-services table pointer (`[app + 0x348]`), holding
 /// `CAnimationManager` at `+0x08` and `CPdxParticleSystemManager` at `+0x18`.
-pub(super) const APP_SERVICES: usize = 0x348;
+pub(super) use eu4_harmony_core_panels::layout::APP_SERVICES;
 const SERVICES_ANIM_MGR: usize = 0x08;
 
 /// Engine global gating `0x169bd80` in `CApplication::Update`.

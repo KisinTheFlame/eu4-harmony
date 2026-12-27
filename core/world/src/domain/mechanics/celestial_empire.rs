@@ -28,11 +28,7 @@ pub const DECREES: usize = 0x242bb08;
 const DECREE_ORDER: usize = 0x40;
 /// The on-screen array and the tooltip reader share this native record.
 /// Only the tag and the button comparison are read when building hover text.
-pub mod tributary {
-    pub const TAG: usize = 0x8;
-    pub const BUTTON: usize = 0x10;
-    pub const SIZE: usize = 0x18;
-}
+pub use eu4_harmony_core_native::objects::gui::tributary;
 /// A decree's fields.
 pub mod decree {
     /// Its key.

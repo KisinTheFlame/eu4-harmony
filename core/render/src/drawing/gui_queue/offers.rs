@@ -33,7 +33,7 @@ const REOPEN: GameFunction<1> = GameFunction::at(0x756c30);
 const POST_UNIQUE: GameFunction<2> = GameFunction::at(0x14ca210);
 const SUCCESSION: usize = 0x1d54a38;
 const CTA: usize = 0x1d548f8;
-pub(in crate::drawing) const TRIBUTE: usize = 0x1d547b8;
+pub(in crate::drawing) use eu4_harmony_core_panels::layout::TRIBUTE;
 const ACTIONS: [(usize, Rule); 9] = [
     (0x1d54518, Rule::Ordinary),
     (0x1d545b8, Rule::Object),
@@ -46,11 +46,8 @@ const ACTIONS: [(usize, Rule); 9] = [
     (0x1d54df8, Rule::Marriage),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::drawing) enum HostedDialog {
-    Action(OfferId),
-    SuccessionWar(SuccessionWarKey),
-}
+pub(in crate::drawing) use eu4_harmony_core_panels::HostedDialog;
+
 thread_local! {
     static HOSTED:RefCell<BTreeMap<usize,HostedDialog>>=const{RefCell::new(BTreeMap::new())};
     static POLLING:Cell<Option<PollResult>>=const{Cell::new(None)};

@@ -6,23 +6,19 @@ use super::{
         self, world_executor, BusTicket, GameSpeedStep, IdlerId, InputPayload, OrderedCommand, OrderedInput, PauseInput, PressStamp, PublicationRoot,
         PublishedTime, SpeedStepDirection, WindowHoldId,
     },
-    BoundAction, Refusal,
+    Refusal,
 };
 use crate::drawing::APP_SESSION;
 
 pub(in crate::drawing) use controls::{hide_banners, invalidate, project};
-use eu4_harmony_core_native::{
-    memory::Memory,
-    objects::{GuiWindow, InGameIdler},
-    points::Point,
-};
+use eu4_harmony_core_native::{memory::Memory, objects::InGameIdler, points::Point};
 
 use std::{
     collections::BTreeSet,
     sync::{LazyLock, Mutex},
 };
 
-const TIMELINE: i32 = 0x25;
+pub(in crate::drawing) const TIMELINE: i32 = 0x25;
 
 pub(super) fn points() -> Vec<Point> {
     controls::points()
@@ -38,13 +34,11 @@ fn local_session(m: &Memory, idler: IdlerId) -> Option<usize> {
     m.ptr(app + APP_SESSION).ok().filter(|&session| session != 0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimeControl {
-    Toggle,
-    Faster,
-    Slower,
-}
-
+#[cfg(test)]
+use super::TimeShortcutRefusal;
+pub use super::{menu_closed, ButtonPress, TimeControl};
+#[cfg(test)]
+use eu4_harmony_core_native::objects::GuiWindow;
 // Project only the values that can change with pending input. The formatted
 // date stays in the pinned publication.
 #[derive(Clone, Copy)]
@@ -58,56 +52,6 @@ pub(super) struct ControlState {
 impl From<&PublishedTime> for ControlState {
     fn from(time: &PublishedTime) -> Self {
         Self { speed: time.speed, pause: time.pause, pause_settled_through: time.pause_settled_through, speed_settled_through: time.speed_settled_through }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimeShortcutRefusal {
-    Full,
-}
-
-impl TimeControl {
-    /// Timeline playback exits through the next native world frame.
-    pub fn routes_input(self, m: &Memory, idler: IdlerId) -> bool {
-        panels::uses_ordered_inputs() && !self.timeline(m, idler)
-    }
-
-    fn timeline(self, m: &Memory, idler: IdlerId) -> bool {
-        self == Self::Toggle && idler.addr() != 0 && crate::drawing::displayed_map_mode(m, idler.addr()) == Ok(TIMELINE as u32)
-    }
-
-    /// A retained shortcut owns its original serial even before the
-    /// viewer's first publication. Only the FIFO itself can refuse it.
-    pub fn try_shortcut(self, m: &Memory, idler: IdlerId) -> Result<bool, TimeShortcutRefusal> {
-        if !self.routes_input(m, idler) {
-            return Ok(false);
-        }
-        let Some(root) = panels::ordered_root() else { return Ok(true) };
-        if !menu_closed(m, idler) {
-            return Ok(true);
-        }
-        let serial = panels::next_input_serial();
-        let attempt = move |m: &Memory, live: usize, serial| {
-            if live == 0 {
-                return Err(Refusal::Full);
-            }
-            if live != idler.addr() || !self.routes_input(m, idler) || !menu_closed(m, idler) {
-                return Err(Refusal::Expired);
-            }
-            if panels::with_interface_session(|p| p.root().same_context(&root), || false) != Some(true) {
-                return Err(Refusal::Full);
-            }
-            click(m, idler, self, None, serial)
-        };
-        match panels::GuiInputs::submit(root, serial, || attempt(m, idler.addr(), serial), attempt) {
-            Err(Refusal::Full) => Err(TimeShortcutRefusal::Full),
-            _ => Ok(true),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn shortcut(self, m: &Memory, idler: IdlerId) -> bool {
-        self.try_shortcut(m, idler).unwrap()
     }
 }
 
@@ -375,7 +319,7 @@ fn enqueue(control: TimeControl, stamp: PressStamp) -> Result<BusTicket, Refusal
     enqueue_serial(control, stamp, panels::next_input_serial())
 }
 
-pub(super) fn enqueue_serial(control: TimeControl, stamp: PressStamp, serial: panels::InputSerial) -> Result<BusTicket, Refusal> {
+pub(in crate::drawing) fn enqueue_serial(control: TimeControl, stamp: PressStamp, serial: panels::InputSerial) -> Result<BusTicket, Refusal> {
     if !panels::on_gui_thread() {
         return Err(Refusal::Expired);
     }
@@ -409,16 +353,13 @@ pub(super) fn enqueue_serial(control: TimeControl, stamp: PressStamp, serial: pa
     pending.submit(input, op)
 }
 
-fn menu_closed(m: &Memory, idler: IdlerId) -> bool {
-    idler.addr() != 0 && m.ptr(idler.addr() + InGameIdler::MENU).is_ok_and(|menu| menu == 0 || m.u8(menu + GuiWindow::OPEN) == Ok(0))
-}
-
-pub(super) struct ButtonPress<'a> {
-    pub order: &'a BoundAction,
-    pub stamp: Option<PressStamp>,
-}
-
-pub(super) fn click(m: &Memory, idler: IdlerId, control: TimeControl, button: Option<ButtonPress<'_>>, serial: panels::InputSerial) -> Result<(), Refusal> {
+pub(in crate::drawing) fn click(
+    m: &Memory,
+    idler: IdlerId,
+    control: TimeControl,
+    button: Option<ButtonPress<'_>>,
+    serial: panels::InputSerial,
+) -> Result<(), Refusal> {
     if control.timeline(m, idler) || !menu_closed(m, idler) || (control != TimeControl::Toggle && local_session(m, idler).is_none()) {
         return Ok(());
     }

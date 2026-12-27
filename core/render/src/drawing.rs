@@ -39,6 +39,10 @@ mod meshes;
 mod minimap;
 mod names;
 mod pacing;
+mod panel_goto;
+mod panel_host;
+#[cfg(test)]
+mod panel_tests;
 pub mod panels;
 mod parallel;
 mod particles;
@@ -294,7 +298,7 @@ replace_hook! {
     }
 }
 const IDLER_FRAME_LENGTH: usize = 0x1658;
-const IDLER_MAP: usize = 0x11c0;
+use eu4_harmony_core_panels::layout::IDLER_MAP;
 const MAP_LENGTH: usize = 0x8188f4;
 const MAP_LENGTH_TAKEN: usize = 0x8188fd;
 const IDLER_CAMERA_A: usize = 0x68;
@@ -500,7 +504,8 @@ pub(super) fn points() -> Vec<Point> {
     .chain(publication::points())
     .chain(actions::points())
     .chain(console::points())
-    .chain(panels::points())
+    .chain(interaction::map_points())
+    .chain(eu4_harmony_core_panels::points())
     .chain(alerts::points())
     .chain(resources::points())
     .chain(tooltip::points())

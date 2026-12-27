@@ -68,8 +68,8 @@ separately. The simulation removes panel pause owners from the vector at
 itself and belongs to the GUI.
 
 Before offering local navigation, Harmony
-[walks the prepared windows](../../../core/render/src/drawing/panels/scene/children.rs)
-and [binds controls](../../../core/render/src/drawing/panels/bindings.rs).
+[walks the prepared windows](../../../core/panels/src/scene/children.rs)
+and [binds controls](../../../core/panels/src/bindings.rs).
 Native list rows retain their own vtables and layouts.
 The visitor at `0x154e6fa` supplies the GUI element at list root `+8`.
 A list with an unrecognized interactive row leaves navigation to the

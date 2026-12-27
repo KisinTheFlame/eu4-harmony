@@ -715,7 +715,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
     if lease.as_ref().is_some_and(|l| l.publication().scene.is_some() && l.publication().flags.is_some()) && current.is_none() {
         return Err("map publication changed".into());
     }
-    let builder = panels::builders::map_rows(m, idler, current)?;
+    let builder = panels::builders::map_rows(m, idler, current.map(|lease| lease as &panels::PublicationLease<'_>))?;
     let open = matches!(builder, MapBuilder::Open(_));
     let builder = match builder {
         MapBuilder::Open(page) => page,

@@ -5,32 +5,18 @@ use crate::{conditions, GResult, World};
 pub use eu4_harmony_core_domain::mechanics::hints::Selection;
 use eu4_harmony_core_native::{containers, memory::Memory, points::Point};
 
-const MANAGER_LOAD: usize = 0x1156b54;
-const DEFINITIONS: usize = 0x30;
+pub use eu4_harmony_core_native::objects::gui::hints::{definitions, manager, DEFINITIONS, MANAGER_LOAD};
 const HINT_TRIGGER: usize = 0x368;
 const HINT_TUTORIAL: usize = 0x7483;
 const HINT_PLAYER_PRESENT: usize = 0x7484;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(MANAGER_LOAD, "48 8b 05 2d 95 1e 01", "Read the existing hint manager"),
-        Point::keep(0x1155827, "49 8b 4e 30 49 8b 46 38", "Hint definitions").uses(&[DEFINITIONS, DEFINITIONS + 8]),
         Point::keep(0x1153ff5, "48 8d 9f 68 03 00 00", "Hint trigger block").uses(&[HINT_TRIGGER]),
         Point::keep(0x11559cb, "49 63 85 7c 03 00 00", "Hint condition count").uses(&[HINT_TRIGGER + containers::ARRAY_COUNT]),
         Point::keep(0x1155788, "44 38 bf 83 74 00 00", "Tutorial hides hints").uses(&[HINT_TUTORIAL]),
         Point::keep(0x1155bf1, "80 b8 84 74 00 00 00", "Automatic hint display requires a player").uses(&[HINT_PLAYER_PRESENT]),
     ]
-}
-
-/// The checked RIP-relative load is read-only. The singleton accessor
-/// can construct a GUI manager if the database is absent.
-pub fn manager(m: &Memory) -> Result<usize, String> {
-    let load = m.at(MANAGER_LOAD);
-    m.ptr((load + 7).wrapping_add_signed(m.i32(load + 3)? as isize))
-}
-
-pub fn definitions(m: &Memory, manager: usize) -> Result<Vec<usize>, String> {
-    containers::pointers(m, manager + DEFINITIONS, 4096)
 }
 
 pub(super) fn select(m: &Memory, ctx: &World, indices: &[u32]) -> GResult<Selection> {
