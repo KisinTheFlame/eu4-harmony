@@ -1,5 +1,7 @@
 //! The active construction tool or ledger page supplies one demand.
 //! Country and province identities survive local sorting and filtering.
+pub use eu4_harmony_core_domain::builders::{rows_bytes, Action, Choice, Command, Confirmation, ProvincePage, Query, Row, Selection, Snapshot, Tab};
+use {companies::CompanyIdExt, flagship::OrderExt};
 mod areas;
 mod buildings;
 use super::governance;
@@ -11,7 +13,8 @@ mod diplomacy;
 pub use diplomacy::{ActionId, ActionMenu, Candidate, Offer};
 mod companies;
 mod flagship;
-pub use catalog::Table;
+use catalog::TableSource;
+pub use catalog::{IdentifyTable, Table};
 pub use companies::{Company, CompanyId};
 pub use flagship::{Designer, FlagshipDesign, FlagshipModification, NavyMenu, NavyUnit};
 mod improve;
@@ -40,221 +43,10 @@ pub use ledger::{Cell, Ledger, Line, Nation};
 pub(super) use templates::{has_local_template, local_templates, ARMY_CLASS, NAVY_CLASS};
 pub use templates::{Composition, Template};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum Tab {
-    Land,
-    Navy,
-    Buildings,
-    Cores,
-    Missionaries,
-    Autonomy,
-    Culture,
-    ArmyTemplate,
-    FleetTemplate,
-    Development,
-    States,
-    Diplomacy,
-    Exploit,
+pub(in crate::domain) trait BuildCommand: Sized {
+    fn written(&self) -> Option<String>;
 }
-impl Tab {
-    pub const ALL: [Self; 13] = [
-        Self::Land,
-        Self::Navy,
-        Self::Buildings,
-        Self::Cores,
-        Self::Missionaries,
-        Self::Autonomy,
-        Self::Culture,
-        Self::ArmyTemplate,
-        Self::FleetTemplate,
-        Self::Development,
-        Self::States,
-        Self::Diplomacy,
-        Self::Exploit,
-    ];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Query {
-    Ledger { table: Table, columns: u16 },
-    Tab(Tab),
-    Building(u32),
-    BuildingWithSubjects(u32),
-    Manufactory,
-    ManufactoryWithSubjects,
-    DevelopmentWithSubjects,
-    MissionariesWithSubjects,
-    Investments,
-    Edicts,
-    PickEdict(u32),
-    Estates,
-    Cultures,
-    Culture(u32),
-    Invest(i32),
-    Train(Composition),
-    Recruit(u8),
-    Flagship,
-    Design(FlagshipDesign),
-    DesignName(FlagshipDesign),
-    SpecialLand { kind: u8, category: u8 },
-    SpecialNavy { kind: u8, category: u8 },
-    Companies,
-    Hire(CompanyId),
-    Diplomacy(ActionId),
-}
-impl Query {
-    pub const fn variable_bytes(&self) -> usize {
-        0
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Snapshot {
-    Empty,
-    Ledger(Ledger),
-    Land(Box<LandMenu>),
-    Navy(Box<NavyMenu>),
-    Buildings(Box<BuildingMenu>),
-    Designer(Box<Designer>),
-    Areas(Box<[Area]>),
-    Estates(governance::Snapshot),
-    Provinces(ProvincePage),
-    Menu(Box<[Selection]>),
-    Companies(Box<[Company]>),
-    Templates(Box<[Template]>),
-    Diplomacy(ActionMenu),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProvincePage {
-    pub title: GameText,
-    pub overextension: GameText,
-    pub rows: Box<[Row]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Selection {
-    pub query: Query,
-    pub key: GameText,
-    pub name: GameText,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub territory: bool,
-    pub map_icon: bool,
-    pub province: ProvinceId,
-    pub name: GameText,
-    pub development: super::Development,
-    pub autonomy: i32,
-    pub autonomy_floor: i32,
-    pub unrest: i32,
-    pub unrest_text: GameText,
-    pub rebel_name: GameText,
-    pub autonomy_tooltip: GameText,
-    pub culture_tooltip: GameText,
-    pub culture_delayed: GameText,
-    pub culture_status_frame: Option<i32>,
-    pub free_slots: i32,
-    pub icon: i32,
-    pub progress: Option<i32>,
-    pub detail: GameText,
-    pub choices: Box<[Choice]>,
-}
-
-impl Choice {
-    fn bytes(&self) -> usize {
-        self.label.byte_len()
-            + self.confirm.as_ref().map_or(0, |p| size_of::<ConfirmPrompt>() + p.bytes())
-            + self.delayed.byte_len()
-            + self.modifier.byte_len()
-            + self.modifier_delayed.byte_len()
-            + self.tooltip.byte_len()
-            + self.order.as_ref().map_or(0, Command::bytes)
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Choice {
-    pub confirm: Option<Box<ConfirmPrompt>>,
-    pub label: GameText,
-    pub delayed: GameText,
-    pub modifier: GameText,
-    pub modifier_delayed: GameText,
-    pub cost: i32,
-    pub gain: i32,
-    pub improvement_value: i32,
-    pub tooltip: GameText,
-    pub order: Option<Command>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    owner: Tag,
-    actor: Tag,
-    province: Option<ProvinceId>,
-    action: Action,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Action {
-    Area(areas::Change),
-    Estate(governance::Command),
-    Train(Composition),
-    Save(Template),
-    Diplomatic { target: Tag, id: ActionId, key: GameText },
-    Automate(improve::Order),
-    Develop(u8),
-    Core,
-    Exploit(u8),
-    Autonomy(bool),
-    Missionary(bool),
-    Culture(GameText),
-    CancelCulture,
-    Build(u32),
-    Manufactory(u32),
-    Invest(i32),
-    Hire(CompanyId),
-    Recruit { kind: u8, unit: GameText },
-    FlagshipPort,
-    Flagship(Box<flagship::Order>),
-    SpecialLand { kind: u8, category: u8, unit: GameText },
-    SpecialNavy { kind: u8, category: u8, unit: GameText },
-}
-#[derive(Debug, PartialEq, Eq)]
-pub enum Confirmation<'a> {
-    Core,
-    Missionary { recall: bool },
-    Culture(&'a GameText),
-    CancelCulture,
-}
-
-impl Command {
-    pub fn confirmation(&self) -> Option<Confirmation<'_>> {
-        match &self.action {
-            Action::Core => Some(Confirmation::Core),
-            Action::Missionary(recall) => Some(Confirmation::Missionary { recall: *recall }),
-            Action::Culture(key) => Some(Confirmation::Culture(key)),
-            Action::CancelCulture => Some(Confirmation::CancelCulture),
-            _ => None,
-        }
-    }
-
-    pub fn estate(actor: Tag, choice: &governance::Action) -> Option<Self> {
-        choice.enabled.then(|| Self { actor, owner: actor, province: None, action: Action::Estate(choice.command.clone()) })
-    }
-    fn bytes(&self) -> usize {
-        match &self.action {
-            Action::Save(template) => template.name.byte_len(),
-            Action::Flagship(order) => order.bytes(),
-            Action::Estate(governance::Command::Written(s)) => s.byte_len(),
-            Action::Recruit { unit, .. }
-            | Action::SpecialLand { unit, .. }
-            | Action::SpecialNavy { unit, .. }
-            | Action::Culture(unit)
-            | Action::Diplomatic { key: unit, .. } => unit.byte_len(),
-            _ => 0,
-        }
-    }
+impl BuildCommand for Command {
     fn written(&self) -> Option<String> {
         use super::development::PowerKind;
         let id = self.province?.get();
@@ -297,52 +89,6 @@ impl Command {
     }
 }
 
-impl Snapshot {
-    pub fn rows(&self) -> Option<&[Row]> {
-        match self {
-            Self::Provinces(page) => Some(&page.rows),
-            Self::Navy(menu) => Some(&menu.rows),
-            Self::Buildings(menu) => Some(&menu.rows),
-            Self::Land(menu) => Some(&menu.destinations),
-            _ => None,
-        }
-    }
-
-    pub fn variable_bytes(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Ledger(l) => l.variable_bytes(),
-            Self::Areas(a) => size_of_val(&**a) + a.iter().map(Area::bytes).sum::<usize>(),
-            Self::Estates(s) => s.variable_bytes(),
-            Self::Templates(items) => size_of_val(&**items) + items.iter().map(|t| t.name.byte_len()).sum::<usize>(),
-            Self::Diplomacy(menu) => menu.variable_bytes(),
-            Self::Companies(items) => size_of_val(&**items) + items.iter().map(|c| c.name.byte_len() + c.tooltip.byte_len()).sum::<usize>(),
-            Self::Land(menu) => menu.variable_bytes(),
-            Self::Designer(designer) => designer.bytes(),
-            Self::Navy(menu) => menu.bytes(),
-            Self::Buildings(menu) => menu.bytes(),
-            Self::Menu(items) => size_of_val(&**items) + items.iter().map(|s| s.key.byte_len() + s.name.byte_len()).sum::<usize>(),
-            Self::Provinces(page) => page.title.byte_len() + page.overextension.byte_len() + rows_bytes(&page.rows),
-        }
-    }
-}
-fn rows_bytes(rows: &[Row]) -> usize {
-    size_of_val(rows)
-        + rows
-            .iter()
-            .map(|r| {
-                r.name.byte_len()
-                    + r.unrest_text.byte_len()
-                    + r.rebel_name.byte_len()
-                    + r.autonomy_tooltip.byte_len()
-                    + r.culture_tooltip.byte_len()
-                    + r.culture_delayed.byte_len()
-                    + r.detail.byte_len()
-                    + size_of_val(&*r.choices)
-                    + r.choices.iter().map(Choice::bytes).sum::<usize>()
-            })
-            .sum::<usize>()
-}
 fn text(bytes: impl AsRef<[u8]>) -> GResult<GameText> {
     Ok(GameText::from_bytes(bytes).map_err(|_| "builder text exceeds capacity".to_string())?)
 }

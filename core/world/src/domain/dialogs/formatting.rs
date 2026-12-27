@@ -2,6 +2,7 @@
 //! values read by that branch. No window, element or list is passed here.
 use super::*;
 use eu4_harmony_core_base::called_by_game;
+pub use eu4_harmony_core_domain::dialogs::formatting::tip_bytes;
 use eu4_harmony_core_native::points::GameFunction;
 use std::{cell::Cell, ffi::CStr};
 
@@ -116,9 +117,6 @@ impl<const N: usize> Drop for Values<'_, N> {
     }
 }
 
-pub(in crate::domain) fn tip_bytes(tips: &[(&CStr, Tip)]) -> usize {
-    size_of_val(tips) + tips.iter().map(|(_, t)| t.bytes()).sum::<usize>()
-}
 pub(super) fn yellow(value: impl std::fmt::Display) -> GResult<GameText> {
     let mut bytes = b"\xa7Y".to_vec();
     bytes.extend(value.to_string().as_bytes());

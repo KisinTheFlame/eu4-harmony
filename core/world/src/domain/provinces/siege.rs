@@ -6,6 +6,7 @@ use crate::{
     domain::{units, CheckedCall, MapUnitId},
     Country,
 };
+pub use eu4_harmony_core_domain::provinces::siege::{SiegeArt, SiegeView};
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{REBEL_FACTIONS, YES},
@@ -60,31 +61,10 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SiegeArt {
-    #[default]
-    Default,
-    Native,
-    Asian,
-    Muslim,
-    Indian,
-    Polynesian,
-    African,
+pub(in crate::domain) trait SiegeArtExt: Sized {
+    fn owner(m: &Memory, ctx: &Ctx, owner: Tag) -> GResult<Self>;
 }
-
-impl SiegeArt {
-    fn from_key(key: &[u8]) -> Self {
-        match key {
-            b"northamericagfx" | b"southamericagfx" => Self::Native,
-            b"muslimgfx" => Self::Muslim,
-            b"asiangfx" => Self::Asian,
-            b"indiangfx" => Self::Indian,
-            b"polynesiangfx" => Self::Polynesian,
-            b"africangfx" => Self::African,
-            _ => Self::Default,
-        }
-    }
-
+impl SiegeArtExt for SiegeArt {
     fn owner(m: &Memory, ctx: &Ctx, owner: Tag) -> GResult<Self> {
         if !owner.valid() {
             return Ok(Self::Default);
@@ -95,20 +75,6 @@ impl SiegeArt {
         }
         Ok(Self::from_key(&game_string::read(m, graphics + Country::GRAPHICS_KEY)?))
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SiegeView {
-    pub art: SiegeArt,
-    pub town_frame: Option<i32>,
-    pub assault: bool,
-    pub breach: bool,
-    pub attacker_rebel_shield: Option<i32>,
-    pub defender_rebel_shield: Option<i32>,
-    pub attacker_morale: u8,
-    pub defender_morale: u8,
-    pub defender_status: i32,
-    pub attacker_units: Box<[MapUnitId]>,
 }
 
 fn town_frame(level: i32, progress: i32) -> Option<i32> {

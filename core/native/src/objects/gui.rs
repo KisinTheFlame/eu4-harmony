@@ -764,7 +764,7 @@ native_object! {
 
 impl DiplomacyDialog {
     /// Months after [`DiplomaticAction::MADE`] during which the offer remains answerable.
-    pub const ANSWER_MONTHS: usize = 2;
+    pub const ANSWER_MONTHS: usize = eu4_harmony_core_domain::dialogs::offers::ANSWER_MONTHS;
 }
 
 native_object! {

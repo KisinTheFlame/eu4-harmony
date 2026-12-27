@@ -558,7 +558,7 @@ impl World {
     /// Byte offset of the player tag's kind byte (`Self::PLAYER + 6`).
     pub const PLAYER_KIND: usize = Self::PLAYER + 6;
     /// Tag kind of the observer tag `O00` (same as `tag::REBELS`).
-    pub const OBSERVE: u8 = 7;
+    pub const OBSERVE: u8 = eu4_harmony_core_domain::tag::OBSERVE;
     /// Byte offset of the `in_view` tag's validity byte (`Self::IN_VIEW + 7`).
     pub const IN_VIEW_VALID: usize = Self::IN_VIEW + 7;
 

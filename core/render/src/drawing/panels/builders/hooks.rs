@@ -375,7 +375,7 @@ fn event_matches_the_published_province_or_its_marker_without_reading_the_cursor
             state_flags: ProvinceStateFlags::from_bits(0),
             visibility: ProvinceVisibility::Visible,
         }])?;
-        builder.bind_provinces(array);
+        builder.bind_provinces(array.first, array.count);
         Ok(())
     })
     .unwrap();

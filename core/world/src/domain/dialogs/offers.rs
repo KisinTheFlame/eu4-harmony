@@ -1,9 +1,11 @@
 use super::*;
 use crate::commands;
+pub use eu4_harmony_core_domain::dialogs::offers::{Check, Decision, Evaluation, Offer, OfferId, Rule, StagedOfferAnswer, StagedShownOffer};
 use eu4_harmony_core_native::{
     layout::NativeObject,
-    objects::{diplomacy::classes, list, DiplomacyDialog, DiplomaticAction},
+    objects::{diplomacy::classes, list, DiplomaticAction},
 };
+#[cfg(test)]
 use eu4_harmony_remote::Date;
 
 use crate::domain::CheckedCall;
@@ -33,88 +35,13 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Rule {
-    Ordinary,
-    Alliance,
-    Marriage,
-    Restricted,
-    Action,
-    Object,
-    Peace,
-    Tribute,
+pub trait OfferIdExt: Sized {
+    fn read(m: &Memory, action: DiplomaticAction, rule: Rule) -> eu4_harmony_core_base::Result<Self>;
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Check {
-    id: u32,
-    from: u64,
-    made: i32,
-    kind: u32,
-    rule: Rule,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decision {
-    Open,
-    Close,
-    Expired,
-    Automatic(bool),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OfferId {
-    pub check: Check,
-    pub from: Tag,
-    pub to: Tag,
-    pub made: i32,
-}
-
-impl Check {
-    pub fn id(self) -> u32 {
-        self.id
-    }
-    pub fn is_call_to_arms(self) -> bool {
-        self.kind == 0x294d
-    }
-}
-
-impl OfferId {
-    pub fn read(m: &Memory, action: DiplomaticAction, rule: Rule) -> eu4_harmony_core_base::Result<Self> {
+impl OfferIdExt for OfferId {
+    fn read(m: &Memory, action: DiplomaticAction, rule: Rule) -> eu4_harmony_core_base::Result<Self> {
         Ok(Self::new(action.id(m)?, action.from(m)?, action.to(m)?, action.made(m)?, action.kind_token(m)?, rule))
     }
-
-    pub fn new(id: u32, from: Tag, to: Tag, made: i32, kind: u32, rule: Rule) -> Self {
-        let check = Check { id, from: from.0, made, kind, rule };
-        Self { check, from, to, made }
-    }
-
-    fn current(self, actor: Tag, today: i32) -> bool {
-        self.to == actor && Date(self.made).months_later(DiplomacyDialog::ANSWER_MONTHS as u32).is_some_and(|date| date.0 >= today)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Offer {
-    pub key: OfferId,
-    pub sender: GameText,
-    pub decision: Decision,
-    pub tribute_truce_blocks_decline: bool,
-    pub forced_peace_blocks_decline: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StagedShownOffer {
-    pub key: OfferId,
-    pub title: String,
-    pub description: String,
-    pub is_icon: bool,
-}
-
-pub struct Evaluation {
-    pub decision: Decision,
-    pub tribute_truce_blocks_decline: bool,
-    pub forced_peace_blocks_decline: bool,
 }
 
 pub fn evaluate_single_offer(m: &Memory, ctx: &World, key: OfferId, a: DiplomaticAction) -> GResult<Evaluation> {
@@ -275,24 +202,6 @@ pub(super) fn answer<'m>(m: &'m Memory, ctx: &World, actor: Tag, key: OfferId, a
         DiplomaticAction::DECLINED
     };
     Ok(NativeCommand::from_written(m, &written(m, a, Some(state))?).ok())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum StagedOfferAnswer {
-    Answered,
-    LetGo,
-    NotFound,
-}
-
-impl Evaluation {
-    fn choice(&self, accept: bool) -> Option<bool> {
-        match self.decision {
-            Decision::Open => Some(accept || self.forced_peace_blocks_decline),
-            Decision::Expired => Some(self.forced_peace_blocks_decline),
-            Decision::Automatic(choice) => Some(choice),
-            Decision::Close => None,
-        }
-    }
 }
 
 pub fn answer_staged_capability(m: &Memory, ctx: &World, session: GameSession, key: OfferId, accept: bool) -> GResult<StagedOfferAnswer> {

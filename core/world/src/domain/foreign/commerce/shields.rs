@@ -1,7 +1,8 @@
 //! The shield hover handlers also set temporary map highlights. Publish
 //! their text from the simulation without running those GUI handlers.
-use super::{country_name, decimal, loc, merchant, modifiers, rows, scaled_sources, t, tip, CheckedCall, Ctx, GResult, Memory, Point, Tag, Tip, EMBARGO};
+use super::{country_name, decimal, loc, merchant, modifiers, scaled_sources, t, tip, CheckedCall, Ctx, GResult, Memory, Point, Tag, Tip, EMBARGO};
 use crate::{Country, NativeWorld, MAX_COUNTRY_TAG_SLOTS};
+pub use eu4_harmony_core_domain::foreign::commerce::shields::{Shield, Shields};
 use eu4_harmony_core_native::{containers, game_string, objects::CountryRelation};
 
 const FLAGS: usize = 0x46;
@@ -46,25 +47,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x101c1ea, "8b 48 08", "Trade power given to the viewer").uses(&[AMOUNT]),
         Point::keep(0x101c2c6, "83 f8 0f", "First omitted trade transfer rank").uses(&[FIRST_EXCLUDED]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shield {
-    pub tag: Tag,
-    pub tip: Tip,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Shields {
-    pub outgoing: Box<[Shield]>,
-    pub incoming: Box<[Shield]>,
-    pub transfers: Box<[Shield]>,
-}
-
-impl Shields {
-    pub(super) fn bytes(&self) -> usize {
-        [&self.outgoing, &self.incoming, &self.transfers].into_iter().map(|group| rows(group, |s| s.tip.bytes())).sum()
-    }
 }
 
 fn embargoed(m: &Memory, relation: CountryRelation) -> GResult<bool> {

@@ -23,7 +23,7 @@ use std::collections::HashSet;
 mod mission;
 mod prompts;
 pub(crate) use mission::{can_stop_fleet, task_kind, ArmyArray, HUNT_SETTING};
-pub use mission::{current_mission, ArmyMissionKind, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAY_DRILL};
+pub use mission::{current_mission, MAY_DRILL};
 #[cfg(any(test, feature = "testing"))]
 pub use prompts::prompt_test_functions;
 
@@ -53,7 +53,7 @@ const MOVE_SIZE: usize = 0xa0;
 const TRANSPORT_SIZE: usize = 0x88;
 const MANAGER: usize = 0x140;
 pub(crate) const AUTO: usize = 0x233ff94;
-pub const MAX_GROUP: usize = MAX_ORDERED_INPUTS;
+pub use eu4_harmony_core_domain::commands::movement::*;
 pub const MAX_UNITS: usize = 50_000;
 const MOVE: GameFunction<7> = GameFunction::at(0xd5cd20);
 const CHECK_MOVE: GameFunction<1> = GameFunction::at(0xd5dee0);
@@ -172,71 +172,11 @@ pub(super) fn points() -> Vec<Point> {
     points.push(prompts::UNIT_LIST.point());
     points
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfirmedTransport {
-    armies: Box<[MapUnitId]>,
-    fleets: Box<[MapUnitId]>,
-    pub force: bool,
-    pub shift: bool,
-}
-impl ConfirmedTransport {
-    pub fn new(armies: &[MapUnitId], fleets: &[MapUnitId], force: bool, shift: bool) -> Option<Self> {
-        Self::valid_groups(armies, fleets).then(|| Self { armies: armies.into(), fleets: fleets.into(), force, shift })
-    }
-    fn valid_groups(armies: &[MapUnitId], fleets: &[MapUnitId]) -> bool {
-        let mut seen = HashSet::new();
-        [(armies, MapUnitKind::Army), (fleets, MapUnitKind::Navy)]
-            .into_iter()
-            .all(|(group, kind)| !group.is_empty() && group.len() <= MAX_GROUP && group.iter().all(|u| u.kind == kind && seen.insert(u.id)))
-    }
-    pub fn armies(&self) -> &[MapUnitId] {
-        &self.armies
-    }
-    pub fn fleets(&self) -> &[MapUnitId] {
-        &self.fleets
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AutoTransportPrompt {
-    pub text: domain::ConfirmPrompt,
-    pub actor: Tag,
-    pub destination: ProvinceId,
-    pub shift: bool,
-    pub force: bool,
-    pub armies: Box<[MapUnitId]>,
-    pub candidate_fleets: Box<[MapUnitId]>,
-}
-
-impl AutoTransportPrompt {
-    pub fn variable_bytes(&self) -> usize {
-        self.text.bytes() + (self.armies.len() + self.candidate_fleets.len()) * std::mem::size_of::<MapUnitId>()
-    }
-}
 
 pub enum MoveOutcome<'m> {
     Command(NativeCommand<'m>),
     Transport(TransportGroup, MapUnitId),
     MissionCancel(MissionCancelPrompt),
-}
-
-/// A confirmed move and its cancellations must fit in the ordered input queue.
-pub const MAX_ORDERED_INPUTS: usize = 256;
-
-/// One command per ticket. Expand a group or a fleet's cargo at submission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnitMove {
-    /// Capture the modifier at input time. Only AutoTransport can authorize a transport command.
-    Direct {
-        unit: MapUnitId,
-        shift: bool,
-        force_transport: bool,
-    },
-    Unload {
-        fleet: MapUnitId,
-        army: MapUnitId,
-        shift: bool,
-    },
-    AutoTransport(ConfirmedTransport),
 }
 
 pub fn identity(m: &Memory, u: Unit) -> GResult<Option<MapUnitId>> {
@@ -543,7 +483,7 @@ fn auto_transport<'m>(
     order: &ConfirmedTransport,
     cancellation_posted: &impl Fn(MapUnitId, ArmyMissionKind) -> bool,
 ) -> GResult<NativeCommand<'m>> {
-    if !ConfirmedTransport::valid_groups(&order.armies, &order.fleets) {
+    if !ConfirmedTransport::valid_groups(order.armies(), order.fleets()) {
         return Err("invalid transport selection".to_string().into());
     }
     if SETTING.call(m, [m.at(AUTO)])? & 255 == 0 || !land(m, to)? {
@@ -551,15 +491,15 @@ fn auto_transport<'m>(
     }
     let country = crate::country(m, ctx, actor)?;
     let route = TransportRoute { actor, to, shift: order.shift, force: order.force };
-    let first = route.army(m, ctx, order.armies[0], cancellation_posted)?;
+    let first = route.army(m, ctx, order.armies()[0], cancellation_posted)?;
     let mut armies = vec![first.addr()];
-    for &id in &order.armies[1..] {
+    for &id in &order.armies()[1..] {
         armies.push(route.army(m, ctx, id, cancellation_posted)?.addr());
     }
     let mut fleets = Vec::new();
     let mut explorer = false;
     let mut room = 0u64;
-    for &id in &order.fleets {
+    for &id in order.fleets() {
         let f = resolve(m, actor, id)?;
         let free = transport_room(m, f)?;
         if free == 0 {

@@ -1,6 +1,7 @@
 //! Compute the target cost on a fresh treaty. Only the resulting term
 //! identities and cash return to the editor, never its working vectors.
 use super::*;
+use eu4_harmony_core_domain::dialogs::peace::MAX_SELECTION;
 
 pub(in crate::domain::dialogs) const MAX_SCORE: usize = 0x233dbc0;
 const MIN_SCORE: usize = 0x233dbbc;

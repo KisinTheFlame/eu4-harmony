@@ -4,6 +4,7 @@ use super::*;
 use crate::drawing::icons::values::*;
 use capture::Source;
 use eu4_harmony_core_native::objects::{Battle, Leader, Regiment};
+use eu4_harmony_core_world::domain::alerts::ReadTradeNode;
 use game::domain::{self, alerts::TradeNodeId, builders::Tab, foreign::trade as t, DomainCommand};
 pub(super) mod badges;
 

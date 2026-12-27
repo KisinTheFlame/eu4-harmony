@@ -1,11 +1,13 @@
 //! The list entry stores the uprising tooltip separately. Its hover method
 //! also changes map highlights, so only call the text producers here.
 use super::*;
+pub use eu4_harmony_core_domain::internal::rebels::Details;
 mod actions;
 mod dialog;
 mod orders;
 use crate::{commands::movement::ArmyArray, conditions::Scope, domain::CheckedCall};
-pub(super) use actions::action_bytes;
+pub(super) use orders::OrderExt;
+
 pub use actions::{Action, Kind};
 use eu4_harmony_core_native::objects::{campaign::functions::COUNTRY_NAME, world::scope, RebelFaction, RebelFactionType, RouteOptions, World as NativeWorld};
 pub use orders::Order;
@@ -104,48 +106,6 @@ pub(super) fn points() -> Vec<Point> {
     .chain(actions::points())
     .chain(orders::points())
     .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Details {
-    pub demand_lines: Box<[GameText]>,
-    pub enforce_tip: Tip,
-    pub siege: GameText,
-    pub siege_frame: i32,
-    pub siege_tip: Tip,
-    pub army_description: GameText,
-    pub owner: Tag,
-    pub name: Tip,
-    pub shield: Tip,
-    pub target: Option<Tag>,
-    pub image: i32,
-    pub goal: GameText,
-    pub demands: Tip,
-    pub uprising: Tip,
-    pub army: GameText,
-    pub size: Tip,
-    pub count: GameText,
-    pub provinces: Tip,
-    pub handle: Tip,
-    pub subject: Tip,
-}
-
-impl Details {
-    pub(super) fn bytes(&self) -> usize {
-        self.goal.byte_len()
-            + std::mem::size_of_val(&*self.demand_lines)
-            + self.demand_lines.iter().map(GameText::byte_len).sum::<usize>()
-            + self.enforce_tip.bytes()
-            + self.siege.byte_len()
-            + self.siege_tip.bytes()
-            + self.army_description.byte_len()
-            + self.army.byte_len()
-            + self.count.byte_len()
-            + [&self.name, &self.shield, &self.demands, &self.uprising, &self.size, &self.provinces, &self.handle, &self.subject]
-                .into_iter()
-                .map(Tip::bytes)
-                .sum::<usize>()
-    }
 }
 
 fn uprising(m: &Memory, f: RebelFaction) -> GResult<Tip> {

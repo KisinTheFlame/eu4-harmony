@@ -9,12 +9,12 @@ use crate::{
     },
     Country,
 };
+pub use eu4_harmony_core_domain::internal::ancestors::{Ancestor, Ancestors, Candidate, Pick};
 use eu4_harmony_core_native::{
     containers,
     objects::{campaign::classes::POINTER_ARRAY as ARRAY_CLASS, Person, Religion as Faith, RouteOptions},
     points::GameFunction,
 };
-use std::mem::size_of_val;
 
 const HAS_ANCESTORS: GameFunction<1> = GameFunction::at(0xa80020);
 const CHOSEN: usize = 0x9ac0;
@@ -66,39 +66,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(COMMAND_CLASS, 0x20, 0xc3130, "Read ancestor command members"),
         Point::keep(0xc3130, "48 83 ec 48 41 81 f8 a9 2a 00 00", "Ancestor command members token").uses(&[0x2aa9]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ancestors {
-    pub chosen: Box<[Ancestor]>,
-    pub add_tip: Tip,
-    pub candidates: Box<[Candidate]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ancestor {
-    pub sprite: GameText,
-    pub tip: Tip,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub id: u64,
-    pub name: GameText,
-    pub effect: GameText,
-    pub tip: Tip,
-    pub pick: Choice,
-}
-
-impl Ancestors {
-    pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.add_tip.bytes()
-            + size_of_val(&*self.chosen)
-            + self.chosen.iter().map(|a| a.sprite.byte_len() + a.tip.bytes()).sum::<usize>()
-            + size_of_val(&*self.candidates)
-            + self.candidates.iter().map(|c| c.name.byte_len() + c.effect.byte_len() + c.tip.bytes() + c.pick.bytes()).sum::<usize>()
-    }
 }
 
 // The native list handles regencies, exclusions, duplicate rulers and traits,
@@ -194,14 +161,11 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Option<Box
     Ok(Some(Box::new(Ancestors { chosen, add_tip, candidates: candidates.into_boxed_slice() })))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pick {
-    id: u64,
-    slot: usize,
-    cost: i32,
+pub(in crate::domain) trait PickExt: Sized {
+    fn checked_order(&self, m: &Memory, country: Country, actor: Tag) -> GResult<Option<String>>;
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> GResult<Option<NativeCommand<'m>>>;
 }
-
-impl Pick {
+impl PickExt for Pick {
     fn checked_order(&self, m: &Memory, country: Country, actor: Tag) -> GResult<Option<String>> {
         let Some(faith) = country.state_religion(m)? else { return Ok(None) };
         if HAS_ANCESTORS.call(m, [faith.addr()])? as u8 == 0
@@ -221,7 +185,7 @@ impl Pick {
         Ok(None)
     }
 
-    pub(super) fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> GResult<Option<NativeCommand<'m>>> {
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> GResult<Option<NativeCommand<'m>>> {
         let country = crate::country(m, world, actor)?;
         let Some(order) = self.checked_order(m, country, actor)? else { return Ok(None) };
         Ok(NativeCommand::from_written(m, &order).ok())

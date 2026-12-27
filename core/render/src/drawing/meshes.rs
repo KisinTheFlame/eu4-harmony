@@ -320,7 +320,7 @@ mid_hook! {
 const MAX_DEFERRED_MESHES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct MeshStamp(u64);
+pub struct MeshStamp(u64);
 
 struct RetiredMesh {
     stamp: MeshStamp,

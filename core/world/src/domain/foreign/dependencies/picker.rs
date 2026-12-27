@@ -4,6 +4,7 @@
 use super::super::{subjects::Interaction as Definition, Order};
 use super::*;
 use crate::commands::NativeCommand;
+pub use eu4_harmony_core_domain::foreign::dependencies::picker::{Selection, SubjectOption};
 use eu4_harmony_core_native::{containers, game_heap, objects::CasusBelli};
 
 const THIRD_PARTY: usize = 0x60;
@@ -88,46 +89,10 @@ pub(super) fn customize(m: &Memory, kind: SubjectType, actor: Tag, tag: Tag) -> 
     local(m, if tag.kind() == 1 { c"CUSTOMIZE_SUBJECT_LIGHT" } else { c"CUSTOMIZE_SUBJECT" }).map(Some)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubjectOption {
-    pub name: GameText,
-    pub description: GameText,
-    pub tooltip: GameText,
-    pub delayed_tooltip: GameText,
-    pub enabled: bool,
-    pub command: Option<Command>,
+pub(in crate::domain) trait SelectionExt: Sized {
+    fn apply(&self, m: &Memory, at: usize) -> GResult<()>;
 }
-
-impl SubjectOption {
-    pub(super) fn bytes(&self) -> usize {
-        len(&self.name) + len(&self.description) + len(&self.tooltip) + len(&self.delayed_tooltip) + self.command.as_ref().map_or(0, Command::bytes)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::domain::foreign) enum Selection {
-    War { target: Tag, cb: i32 },
-    Change { from: GameText, to: GameText },
-    Upgrade { key: GameText, rescind: bool },
-}
-
-impl Selection {
-    pub(in crate::domain::foreign) fn bytes(&self) -> usize {
-        match self {
-            Self::War { .. } => 0,
-            Self::Change { from, to } => len(from) + len(to),
-            Self::Upgrade { key, .. } => len(key),
-        }
-    }
-
-    fn interaction(&self) -> &'static str {
-        match self {
-            Self::War { .. } => "start_colonial_war",
-            Self::Change { .. } => "change_colonial_type",
-            Self::Upgrade { .. } => "upgrade_subject_type",
-        }
-    }
-
+impl SelectionExt for Selection {
     // MAKE initializes the string empty and the index to -1.
     fn apply(&self, m: &Memory, at: usize) -> GResult<()> {
         let key = match self {

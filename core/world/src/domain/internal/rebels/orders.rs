@@ -1,10 +1,8 @@
 //! Resolve the faction again before constructing a command. Never keep the
 //! pointer in the native list row, even for actions displaying a confirmation.
 use super::*;
-use crate::{
-    domain::ProvinceId,
-    power::{self, Spending},
-};
+use crate::power::{self, Spending};
+pub use eu4_harmony_core_domain::internal::rebels::orders::Order;
 use eu4_harmony_remote::choices::PowerKind;
 
 pub(super) const ACCEPT_SIZE: usize = 0x120;
@@ -26,22 +24,11 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Order {
-    pub(super) faction: u64,
-    pub(super) seed: u32,
-    pub(super) kind: Kind,
-    pub(super) province: Option<ProvinceId>,
-    pub(super) owner: Tag,
-    pub(super) confirmed_amount: i32,
+pub(in crate::domain) trait OrderExt: Sized {
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>>;
 }
-
-impl Order {
-    pub fn uses_country_message_dialog(&self) -> bool {
-        matches!(self.kind, Kind::HarshTreatment | Kind::ProvokeRevolt)
-    }
-
-    pub(in crate::domain::internal) fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+impl OrderExt for Order {
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         let country = crate::country(m, world, actor).ok()?;
         let ctx = Ctx { player: actor, country, world: world.world, countries: world.countries, date: world.date };
         let f = country.rebel_factions().read(m, 4096).ok()?.into_iter().find(|f| f.id(m).ok() == Some(self.faction))?;

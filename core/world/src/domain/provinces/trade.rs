@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::foreign::trade as t;
+use details::TradeDetailsExt;
 use eu4_harmony_core_native::{containers, objects::campaign::functions::COUNTRY_NAME};
 use eu4_harmony_remote::merchants::Mission;
 

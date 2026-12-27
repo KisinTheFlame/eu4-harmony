@@ -1,5 +1,6 @@
 //! Resolve map destinations and special windows while the simulation owns the world.
 use super::*;
+use crate::domain::alerts::ReadTradeNode;
 use crate::{
     commands::{self, Block},
     domain::{
@@ -9,6 +10,7 @@ use crate::{
         ProvinceId,
     },
 };
+pub use eu4_harmony_core_domain::dialogs::goto::{Navigation, Request};
 
 const STOP_IMPROVING: u32 = 0x2f57;
 const ACTOR_FIELD: u32 = 0x289d;
@@ -22,23 +24,6 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[TARGET_FIELD as usize, ACTOR_FIELD as usize]),
         Point::keep(0x8306ae, "80 b9 10 01 00 00 00 74 25 48 83 b9 78 05 00 00 00", "Religion has a papacy").uses(&[USES_PAPACY]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Request {
-    Building(ProvinceId),
-    Merchant { province: ProvinceId, page: Option<u8> },
-    Country(u8),
-    Empire,
-    Papacy,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Navigation {
-    Camera { select: Option<ProvinceId>, position: finder::Destination },
-    Open { trade: Option<TradeNodeId>, page: Option<u8> },
-    Window(Window),
-    None,
 }
 
 pub fn read(m: &Memory, ctx: &World, request: Request) -> GResult<Navigation> {

@@ -84,12 +84,7 @@ pub fn free(m: &Memory, envoy: usize) -> GResult<bool> {
     Ok(m.u8(envoy + AWAY)? == 0)
 }
 
-/// How many envoys of a kind a country has in total and how many are free.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EnvoyCount {
-    pub total: u32,
-    pub free: u32,
-}
+pub use eu4_harmony_core_domain::EnvoyCount;
 
 /// The envoys of `kind` a country has, and how many of them are free.
 pub fn count(m: &Memory, country: Country, kind: Kind) -> GResult<EnvoyCount> {

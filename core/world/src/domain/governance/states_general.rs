@@ -6,6 +6,7 @@ use crate::{
     economy::{localized, Value},
     Country,
 };
+pub use eu4_harmony_core_domain::governance::states_general::{StatesGeneral, StatesGeneralSide};
 use eu4_harmony_core_native::{containers, points::GameFunction};
 use std::ffi::CStr;
 
@@ -27,22 +28,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf3e0b3, "8b 98 78 22 00 00", "States General balance").uses(&[BALANCE]),
         Point::keep(0xf3dd8b, "c7 45 97 47 46 58 5f", "States General sprite prefix"),
     ]
-}
-
-values! {
-    StatesGeneralSide {
-        sprite: GameText,
-        tip: Tip,
-    }
-}
-values! {
-    StatesGeneral {
-        statists: StatesGeneralSide,
-        monarchists: StatesGeneralSide,
-        value: GameText,
-        tip: GameText,
-    }
-    balance: i32,
 }
 
 struct Side {

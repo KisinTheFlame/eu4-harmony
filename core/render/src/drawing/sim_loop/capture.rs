@@ -1,5 +1,6 @@
 //! Build owned domain values and evaluate each requested key once.
 use super::*;
+use eu4_harmony_core_world::economy::ReadMaintenance;
 fn hover_result(value: scripted_gui::ScriptedHoverResult) -> Option<HoverRouteOutcome> {
     value.handled.then(|| HoverRouteOutcome::Resolved(HoverContent::with_flags(value.main, value.delayed, value.flags)))
 }
@@ -123,7 +124,7 @@ fn province_summary(
         base_production_milli: dev.production,
         base_manpower_milli: dev.manpower,
         culture: cultures.key(m, p)?,
-        state_flags: ProvinceStateFlags::read(m, p, actor, capital, occupied)?,
+        state_flags: game::domain::province_state_flags(m, p, actor, capital, occupied)?,
         visibility,
         displayable_siege,
     })
@@ -482,12 +483,12 @@ pub(super) fn populate_publication(
     if read_error {
         return Err(DemandWriteError::WorldRead);
     }
-    builder.bind_provinces(provinces);
+    builder.bind_provinces(provinces.first, provinces.count);
     // Resolve ownership once from the same publication as the border colors.
     let mut cores = Vec::new();
     for tag in tags {
         let country = game::country(m, ctx, tag).map_err(|_| DemandWriteError::WorldRead)?;
-        domain::dialogs::Hover::country_cores(m, country, &mut cores).map_err(|_| DemandWriteError::WorldRead)?;
+        domain::dialogs::country_cores(m, country, &mut cores).map_err(|_| DemandWriteError::WorldRead)?;
         builder.shield_cores(tag, cores.iter().copied())?;
     }
     use eu4_harmony_core_native::{

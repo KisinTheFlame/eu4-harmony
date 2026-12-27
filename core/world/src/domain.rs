@@ -1,6 +1,8 @@
 //! Shared reads under exclusive world ownership. No control or native scope escapes.
+#[cfg(test)]
+use crate::envoys::EnvoyCount;
 use crate::{
-    envoys::{self, EnvoyCount, Kind},
+    envoys::{self, Kind},
     Country, GResult, Province, Tag,
 };
 use eu4_harmony_core_native::{
@@ -17,46 +19,8 @@ const POWER_PROJECTION: usize = 0x227c;
 const HRE: usize = 0x20;
 const HOURS_PER_YEAR: usize = 0x2238;
 
-#[derive(Clone, Copy)]
-pub(crate) struct Rva(pub(crate) usize);
-
-// Follow calls to functions whose entries the capability crate already checks.
-// Derive each target once from the checked E8 instruction.
-pub struct CheckedCall<const N: usize> {
-    site: Rva,
-    bytes: &'static str,
-    what: &'static str,
-    target: std::sync::OnceLock<[usize; 1]>,
-}
-
-impl<const N: usize> CheckedCall<N> {
-    pub(crate) const fn new(site: Rva, bytes: &'static str, what: &'static str) -> Self {
-        Self { site, bytes, what, target: std::sync::OnceLock::new() }
-    }
-
-    /// The entry can be registered in a different crate. Keep the direct
-    /// call and derive its target from the same checked displacement.
-    pub const fn direct(site: usize, bytes: &'static str, what: &'static str) -> Self {
-        Self::new(Rva(site), bytes, what)
-    }
-
-    fn target_slot(&self) -> &[usize; 1] {
-        self.target.get_or_init(|| {
-            let bytes = eu4_harmony_core_native::points::hex(self.bytes).expect("direct call bytes");
-            let [0xe8, a, b, c, d] = bytes[..] else { panic!("expected a direct call") };
-            let delta = i32::from_le_bytes([a, b, c, d]);
-            [(self.site.0 + 5).wrapping_add_signed(delta as isize)]
-        })
-    }
-
-    pub fn point(&'static self) -> Point {
-        Point::keep(self.site.0, self.bytes, self.what).uses(self.target_slot())
-    }
-
-    pub fn target(&self) -> GameFunction<N> {
-        GameFunction::at(self.target_slot()[0])
-    }
-}
+pub use eu4_harmony_core_native::points::CheckedCall;
+pub(crate) use eu4_harmony_core_native::points::Rva;
 
 static REFORMS: CheckedCall<1> = CheckedCall::new(Rva(0x3f7a0d), "e8 be 2c 01 00", "find the country reforms");
 static NOMAD: CheckedCall<1> = CheckedCall::new(Rva(0x3f7dec), "e8 ff 49 3b 00", "test for a horde");
@@ -114,12 +78,10 @@ fn base_development(m: &Memory, getter: GameFunction<3>, province: usize) -> GRe
     Ok(out)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Development {
-    pub tax: i32,
-    pub production: i32,
-    pub manpower: i32,
-}
+pub use eu4_harmony_core_domain::{
+    ConfirmPrompt, CultureId, Development, DomainCommand, MapUnitId, MapUnitKind, ProvinceId, ProvinceStateFlags, ProvinceVisibility, PublishedTopbar,
+    RelationFlags, Tip,
+};
 
 fn whole_development(milli: i32) -> i32 {
     milli / 1000
@@ -176,34 +138,6 @@ pub(crate) fn points() -> Vec<Point> {
     points
 }
 
-/// Strongly typed 1-based province identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProvinceId(u32);
-
-impl ProvinceId {
-    pub const fn new(raw: u32) -> Option<Self> {
-        if raw == 0 || raw > crate::MAX_PROVINCES as u32 {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MapUnitKind {
-    Army,
-    Navy,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MapUnitId {
-    pub kind: MapUnitKind,
-    pub id: u64,
-}
 pub mod alerts;
 mod bar;
 pub mod builders;
@@ -217,118 +151,28 @@ pub mod outliner;
 pub mod provinces;
 pub mod units;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DomainCommand {
-    Development(development::Command),
-    Governance(governance::Command),
-    Foreign(foreign::Command),
-    Internal(internal::Command),
-    Mechanic(mechanics::Command),
-    Provinces(provinces::Command),
-    Units(units::Command),
-    Builders(builders::Command),
-    Dialogs(dialogs::Command),
-}
-
-impl DomainCommand {
-    pub fn build<'m>(&self, m: &'m Memory, ctx: &crate::World, session: GameSession, actor: Option<Tag>) -> Option<crate::commands::NativeCommand<'m>> {
-        match self {
-            Self::Development(command) => development::build_command(m, ctx, session, actor, command),
-            Self::Governance(command) => governance::build_command(m, ctx, session, actor, command),
-            Self::Foreign(command) => foreign::build_command(m, ctx, session, actor, command),
-            Self::Internal(command) => internal::build_command(m, ctx, session, actor, command),
-            Self::Mechanic(command) => mechanics::build_command(m, ctx, session, actor, command),
-            Self::Provinces(command) => provinces::build_command(m, ctx, session, actor, command),
-            Self::Units(command) => units::build_command(m, ctx, session, actor, command),
-            Self::Builders(command) => builders::build_command(m, ctx, session, actor, command),
-            Self::Dialogs(command) => dialogs::build_command(m, ctx, session, actor, command),
-        }
+pub fn build_domain_command<'m>(
+    cmd: &DomainCommand,
+    m: &'m Memory,
+    ctx: &crate::World,
+    session: GameSession,
+    actor: Option<Tag>,
+) -> Option<crate::commands::NativeCommand<'m>> {
+    match cmd {
+        DomainCommand::Development(command) => development::build_command(m, ctx, session, actor, command),
+        DomainCommand::Governance(command) => governance::build_command(m, ctx, session, actor, command),
+        DomainCommand::Foreign(command) => foreign::build_command(m, ctx, session, actor, command),
+        DomainCommand::Internal(command) => internal::build_command(m, ctx, session, actor, command),
+        DomainCommand::Mechanic(command) => mechanics::build_command(m, ctx, session, actor, command),
+        DomainCommand::Provinces(command) => provinces::build_command(m, ctx, session, actor, command),
+        DomainCommand::Units(command) => units::build_command(m, ctx, session, actor, command),
+        DomainCommand::Builders(command) => builders::build_command(m, ctx, session, actor, command),
+        DomainCommand::Dialogs(command) => dialogs::build_command(m, ctx, session, actor, command),
     }
 }
 
-use crate::economy::{GameText, SpriteFrame};
-pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
-
-/// The simulation formats both strings while it owns the objects named in the order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConfirmPrompt {
-    pub title: GameText,
-    pub body: GameText,
-}
-
-impl ConfirmPrompt {
-    pub fn bytes(&self) -> usize {
-        self.title.byte_len() + self.body.byte_len()
-    }
-}
-
-/// Both parts of a tooltip travel in the same publication.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Tip {
-    pub main: GameText,
-    pub delayed: GameText,
-}
-
-impl Tip {
-    pub fn is_empty(&self) -> bool {
-        self.main.is_empty() && self.delayed.is_empty()
-    }
-
-    pub fn new(main: GameText, delayed: GameText) -> Self {
-        Self { main, delayed }
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.main.byte_len() + self.delayed.byte_len()
-    }
-}
-
-impl From<GameText> for Tip {
-    fn from(main: GameText) -> Self {
-        Self::new(main, GameText::empty())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PublishedTopbar {
-    pub player_nation_text: GameText,
-    pub player_shield_glow: bool,
-    pub net_balance_negative: bool,
-    pub adm_power_cap: i32,
-    pub dip_power_cap: i32,
-    pub mil_power_cap: i32,
-    pub liberty_desire_milli: Option<i32>,
-    pub age_title: GameText,
-    pub ages_enabled: bool,
-    pub age_icon_frame: SpriteFrame,
-    pub in_golden_age: bool,
-    pub government_reforms: mechanics::ReformStatus,
-    pub score: i32,
-    pub score_all_ranks_green: bool,
-    pub score_rank_text: GameText,
-    pub colonist_targets: Box<[EnvoySlotTarget]>,
-    pub merchant_targets: Box<[EnvoySlotTarget]>,
-    pub missionary_targets: Box<[EnvoySlotTarget]>,
-    pub diplomat_targets: Box<[EnvoySlotTarget]>,
-    pub treasury_milli: i64,
-    pub manpower: i32,
-    pub max_manpower: i32,
-    pub sailors: i32,
-    pub max_sailors: i32,
-    pub stability: i32,
-    pub corruption_milli: i32,
-    pub prestige_milli: i32,
-    pub legitimacy_equivalent_milli: i32,
-    pub legitimacy_kind: Option<LegitimacyKind>,
-    pub power_projection_milli: i32,
-    pub adm_power: i32,
-    pub dip_power: i32,
-    pub mil_power: i32,
-    pub merchants: EnvoyCount,
-    pub colonists: EnvoyCount,
-    pub diplomats: EnvoyCount,
-    pub missionaries: EnvoyCount,
-}
+use crate::economy::GameText;
+pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, ReadDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 
 fn read_topbar(m: &Memory, c: Country, legitimacy_kind: Option<LegitimacyKind>) -> GResult<PublishedTopbar> {
     let shown = |getter: GameFunction<2>| -> GResult<i32> {
@@ -391,14 +235,6 @@ fn top_bar_kind(mut is: impl FnMut(GameFunction<1>) -> GResult<bool>) -> GResult
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ProvinceVisibility {
-    #[default]
-    TerraIncognita,
-    Fogged,
-    Visible,
-}
-
 pub fn discovered(m: &Memory, p: Province, viewer: Tag) -> GResult<bool> {
     if p.fogged(m)? & Province::UNDISCOVERED_BIT == 0 {
         return Ok(true);
@@ -427,9 +263,6 @@ pub fn visibility(m: &Memory, p: Province, actor: Option<Tag>) -> GResult<Provin
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CultureId(pub u32);
-
 pub fn culture_token(m: &Memory, p: Province) -> GResult<Option<CultureId>> {
     let Some(culture) = p.culture(m)? else { return Ok(None) };
     if m.call(m.vslot(culture.addr(), Province::VALID)?, &[culture.addr()])? as u8 == 0 {
@@ -438,78 +271,41 @@ pub fn culture_token(m: &Memory, p: Province) -> GResult<Option<CultureId>> {
     Ok(Some(CultureId(culture.token(m)?)))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProvinceStateFlags(u8);
-impl ProvinceStateFlags {
-    pub const CAPITAL: u8 = 1;
-    pub const ACTOR_CORE: u8 = 2;
-    pub const HRE: u8 = 4;
-    pub const PORT: u8 = 8;
-    pub const UNDER_SIEGE: u8 = 16;
-    pub const OCCUPIED: u8 = 32;
-    pub const HAS_WINTER: u8 = 64;
-    pub const NON_SELECTABLE: u8 = 128;
-    pub const fn contains(self, flags: u8) -> bool {
-        self.0 & flags == flags
+pub fn province_state_flags(m: &Memory, p: Province, actor: Option<Tag>, capital: bool, occupied: bool) -> GResult<ProvinceStateFlags> {
+    let mut flags = 0;
+    if capital {
+        flags |= ProvinceStateFlags::CAPITAL
     }
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-    pub const fn from_bits(bits: u8) -> Self {
-        Self(bits)
-    }
-    pub fn read(m: &Memory, p: Province, actor: Option<Tag>, capital: bool, occupied: bool) -> GResult<Self> {
-        let mut flags = 0;
-        if capital {
-            flags |= Self::CAPITAL
-        }
-        if let Some(actor) = actor {
-            let (begin, end) = p.cores().bounds(m)?;
-            for i in 0..containers::span(begin, end, 8, TAGS)? {
-                if Tag(m.u64(begin + 8 * i)?) == actor {
-                    flags |= Self::ACTOR_CORE;
-                    break;
-                }
+    if let Some(actor) = actor {
+        let (begin, end) = p.cores().bounds(m)?;
+        for i in 0..containers::span(begin, end, 8, TAGS)? {
+            if Tag(m.u64(begin + 8 * i)?) == actor {
+                flags |= ProvinceStateFlags::ACTOR_CORE;
+                break;
             }
         }
-        if p.hidden(m)? & HRE as u8 != 0 {
-            flags |= Self::HRE
-        }
-        if p.port(m)? != 0 {
-            flags |= Self::PORT
-        }
-        if p.active_siege(m)? != 0 {
-            flags |= Self::UNDER_SIEGE
-        }
-        if occupied {
-            flags |= Self::OCCUPIED
-        }
-        if p.winter_severity(m)? > 0 {
-            flags |= Self::HAS_WINTER
-        }
-        if let Some(geom) = p.geometry(m)? {
-            if geom.terrain(m)? & ProvinceGeometry::LAND == 0 || geom.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
-                flags |= Self::NON_SELECTABLE
-            }
-        }
-        Ok(Self(flags))
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RelationFlags(u32);
-impl RelationFlags {
-    pub const ALLY: u32 = 1;
-    pub const SUBJECT: u32 = 2;
-    pub const OVERLORD: u32 = 4;
-    pub const RIVAL: u32 = 8;
-    pub const AT_WAR: u32 = 16;
-    pub const fn bits(self) -> u32 {
-        self.0
+    if p.hidden(m)? & HRE as u8 != 0 {
+        flags |= ProvinceStateFlags::HRE
     }
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
+    if p.port(m)? != 0 {
+        flags |= ProvinceStateFlags::PORT
     }
+    if p.active_siege(m)? != 0 {
+        flags |= ProvinceStateFlags::UNDER_SIEGE
+    }
+    if occupied {
+        flags |= ProvinceStateFlags::OCCUPIED
+    }
+    if p.winter_severity(m)? > 0 {
+        flags |= ProvinceStateFlags::HAS_WINTER
+    }
+    if let Some(geom) = p.geometry(m)? {
+        if geom.terrain(m)? & ProvinceGeometry::LAND == 0 || geom.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
+            flags |= ProvinceStateFlags::NON_SELECTABLE
+        }
+    }
+    Ok(ProvinceStateFlags::from_bits(flags))
 }
 
 const TAGS: usize = 32768;
@@ -561,7 +357,7 @@ impl Relations {
         if self.enemies.contains(&i32::from(other.index())) {
             flags |= RelationFlags::AT_WAR
         }
-        RelationFlags(flags)
+        RelationFlags::from_bits(flags)
     }
 }
 
@@ -580,18 +376,18 @@ mod tests {
         let p = Province::from_addr(province.at()).unwrap();
         for severity in [-1i32, 0, 1, 3] {
             province.set(Province::WINTER_SEVERITY, &severity.to_le_bytes());
-            let flags = ProvinceStateFlags::read(image.memory(), p, None, true, true).unwrap();
+            let flags = province_state_flags(image.memory(), p, None, true, true).unwrap();
             assert_eq!(flags.contains(ProvinceStateFlags::HAS_WINTER), severity > 0);
             assert!(!flags.contains(ProvinceStateFlags::NON_SELECTABLE));
             assert!(flags.contains(ProvinceStateFlags::CAPITAL | ProvinceStateFlags::OCCUPIED));
         }
         let geom = Object::new(ProvinceGeometry::CLIMATE + 8);
         province.set(Province::GEOMETRY, &(geom.at() as u64).to_le_bytes());
-        assert!(ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
+        assert!(province_state_flags(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
         geom.set(ProvinceGeometry::TERRAIN, &[ProvinceGeometry::LAND]);
-        assert!(!ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
+        assert!(!province_state_flags(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
         geom.set(ProvinceGeometry::CLIMATE, &[ProvinceGeometry::IMPASSABLE]);
-        assert!(ProvinceStateFlags::read(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
+        assert!(province_state_flags(image.memory(), p, None, false, false).unwrap().contains(ProvinceStateFlags::NON_SELECTABLE));
     }
 
     #[test]
@@ -617,8 +413,8 @@ mod tests {
         p.set(Province::DISCOVERED_BY, &0u64.to_le_bytes());
         assert!(discovered(m, p_ref, HAB).is_err());
         assert_eq!(visibility(m, p_ref, None).unwrap(), ProvinceVisibility::Visible);
-        assert_eq!(ProvinceStateFlags::read(m, p_ref, Some(FRA), true, true).unwrap().bits(), 63);
-        assert_eq!(ProvinceStateFlags::read(m, p_ref, None, false, false).unwrap().bits(), 28);
+        assert_eq!(province_state_flags(m, p_ref, Some(FRA), true, true).unwrap().bits(), 63);
+        assert_eq!(province_state_flags(m, p_ref, None, false, false).unwrap().bits(), 28);
     }
 
     #[test]

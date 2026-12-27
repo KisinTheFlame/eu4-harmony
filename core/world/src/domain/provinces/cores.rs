@@ -9,6 +9,7 @@ use crate::{
     flags::WORLD_OPTIONS,
     modifiers, Country,
 };
+pub use eu4_harmony_core_domain::provinces::cores::{CoreShield, ShieldKind};
 use eu4_harmony_core_native::{
     objects::{
         campaign::{functions::RELATION_AT_WAR, tag},
@@ -69,22 +70,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1362e35, "41 b8 14 01 00 00", "Owner modifier for core duration").uses(&[CORE_DURATION as usize]),
         Point::keep(0x1362e9d, "41 69 d4 38 22 00 00", "Core duration in hours").uses(&[YEAR as usize]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShieldKind {
-    Core,
-    TerritorialCore,
-    Claim,
-    PermanentClaim,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CoreShield {
-    pub tag: Tag,
-    pub kind: ShieldKind,
-    pub active: bool,
-    pub tip: Tip,
 }
 
 fn includes(tags: &[Tag], tag: Tag) -> bool {

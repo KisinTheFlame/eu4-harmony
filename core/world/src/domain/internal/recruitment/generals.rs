@@ -1,6 +1,7 @@
 //! The country and person reads of the military buttons in 0xb7caf0.
 //! The dispatcher itself needs the interface and never runs here.
 use super::{token, CONSORT, HEIR, RULER};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     domain::{

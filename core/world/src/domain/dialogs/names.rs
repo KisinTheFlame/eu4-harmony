@@ -1,7 +1,10 @@
 //! Naming a colony, subject, colonial region or heir from a message window.
 //! Only the simulation thread resolves the target and builds the command.
-use super::{Country, GResult, GameText, Memory, NativeCommand, Point, Tag, World};
-use crate::{commands::names, domain::ProvinceId};
+use super::{Country, GResult, Memory, NativeCommand, Point, Tag, World};
+use crate::commands::names;
+#[cfg(test)]
+use crate::{domain::ProvinceId, economy::GameText};
+pub use eu4_harmony_core_domain::dialogs::names::Rename;
 use eu4_harmony_core_native::{game_string, objects::Person, points::GameFunction};
 
 pub(in crate::domain) const INTERREGNUM: GameFunction<1> = GameFunction::at(0xa4f1e0);
@@ -28,29 +31,11 @@ pub fn heir_name(m: &Memory, country: Country) -> GResult<Vec<u8>> {
     Ok(name)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rename {
-    Colony { province: ProvinceId, name: GameText },
-    Subject { subject: Tag, name: GameText },
-    Region { subject: Tag, name: GameText },
-    Heir { name: GameText },
+pub(in crate::domain) trait RenameExt: Sized {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>>;
 }
-
-impl Rename {
-    pub fn valid(&self) -> bool {
-        let name = match self {
-            Self::Colony { name, .. } | Self::Heir { name } => name,
-            Self::Subject { subject, name } | Self::Region { subject, name } => {
-                if !subject.valid() {
-                    return false;
-                }
-                name
-            }
-        };
-        !name.is_empty() && !name.as_bytes().contains(&0)
-    }
-
-    pub(super) fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+impl RenameExt for Rename {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         if !self.valid() {
             return None;
         }

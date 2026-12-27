@@ -8,6 +8,8 @@ use crate::{
     },
     Ctx,
 };
+use eu4_harmony_core_domain::dialogs::outgoing::pick;
+pub use eu4_harmony_core_domain::dialogs::outgoing::{Action, Claim, Detail, Exchange, Faction, InsultPick, Scornful, ScornfulEnemy, Steps, Verdict};
 use eu4_harmony_core_native::{layout::NativeObject, objects::DiplomaticAction};
 
 use crate::domain::CheckedCall;
@@ -37,7 +39,6 @@ const ENEMIES: usize = 0x2218;
 const ENEMIES_END: usize = 0x2220;
 static ELIGIBLE: CheckedCall<3> = CheckedCall::direct(0x85a3db, "e8 b0 eb ff ff", "insult conditions");
 static WORDS: CheckedCall<4> = CheckedCall::direct(0xee9b0a, "e8 f1 f8 96 ff", "insult wording");
-const REBELS: u32 = 0x2dde;
 const SURRENDER: u32 = 0x33c4;
 static LAND_CHOICE: CheckedCall<0> = CheckedCall::direct(0xeec3b3, "e8 58 8d a8 ff", "land and favor rules for calling allies");
 static SUPPORT_COST: CheckedCall<4> = CheckedCall::direct(0xeef49e, "e8 1d 81 bb ff", "cost of supporting a faction");
@@ -82,71 +83,11 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Exchange {
-    pub favors: i32,
-    trust: i32,
+pub trait ActionExt: Sized {
+    fn read(m: &Memory, a: DiplomaticAction) -> eu4_harmony_core_base::Result<Self>;
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Steps {
-    cost: i32,
-    gain: i32,
-    limit: i32,
-}
-impl Steps {
-    fn new(favors: i32, trust: u8, cost: i32, gain: i32) -> Option<Self> {
-        let cost = cost.checked_mul(1000)?;
-        if cost <= 0 || gain <= 0 {
-            return None;
-        }
-        let room = (100 - i32::from(trust)).max(0);
-        let limit = (favors.max(0) / cost).min(room / gain + i32::from(room % gain != 0));
-        Some(Self { cost, gain, limit })
-    }
-    fn at(self, count: i32) -> Option<Exchange> {
-        if !(0..=self.limit).contains(&count) {
-            return None;
-        }
-        Some(Exchange { favors: self.cost.checked_mul(count)?, trust: self.gain.checked_mul(count)? })
-    }
-    pub fn change(self, current: Exchange, more: bool) -> Option<Exchange> {
-        let count = current.favors / self.cost;
-        self.at(if more { count.checked_add(1)? } else { count.checked_sub(1)? })
-    }
-    fn permits(self, choice: Exchange) -> bool {
-        choice.favors > 0 && self.at(choice.favors / self.cost) == Some(choice)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Detail {
-    Plain,
-    Form(Input),
-    Gift(i32),
-    Claim(Option<ProvinceId>),
-    Country(Picker, Option<u64>),
-    Cardinal(bool),
-    Insult(Option<InsultPick>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Action {
-    script: Option<GameText>,
-    from: u64,
-    pub to: u64,
-    token: u32,
-    offer: bool,
-    war: Option<i32>,
-    pub confirmed_insult: Option<i32>,
-    pub detail: Detail,
-    pub land: bool,
-    pub faction: Option<u64>,
-    pub exchange: Option<Exchange>,
-}
-
-impl Action {
-    pub fn read(m: &Memory, a: DiplomaticAction) -> eu4_harmony_core_base::Result<Self> {
+impl ActionExt for Action {
+    fn read(m: &Memory, a: DiplomaticAction) -> eu4_harmony_core_base::Result<Self> {
         let token = a.kind_token(m)?;
         let offer = a.offer(m)?;
         let call = token == CALL_TO_ARMS;
@@ -177,162 +118,6 @@ impl Action {
             land: call && m.u8(a.addr() + LAND)? != 0,
         })
     }
-    fn detail(token: u32, offer: bool) -> Detail {
-        if let Some(form) = Form::for_action(token, offer) {
-            return Detail::Form(Input::new(form));
-        }
-        Picker::for_token(token).map_or(Detail::Plain, |picker| Detail::Country(picker, None))
-    }
-    pub fn variable_bytes(&self) -> usize {
-        self.script.as_ref().map_or(0, len)
-    }
-    pub fn federation(&self) -> Option<bool> {
-        (self.token == 0x2f0f).then_some(self.offer)
-    }
-    pub fn sender(&self) -> Tag {
-        Tag(self.from)
-    }
-    pub fn selects_faction(&self) -> bool {
-        self.token == REBELS && self.offer
-    }
-    pub fn is_call(&self) -> bool {
-        self.war.is_some()
-    }
-    fn matches(&self, other: &Self) -> bool {
-        self.from == other.from
-            && self.to == other.to
-            && self.token == other.token
-            && self.offer == other.offer
-            && self.script == other.script
-            && self.war == other.war
-            && std::mem::discriminant(&self.detail) == std::mem::discriminant(&other.detail)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Claim {
-    pub province: ProvinceId,
-    pub name: GameText,
-    pub development: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Faction {
-    pub id: u64,
-    pub name: GameText,
-    pub progress: i32,
-    pub cost: i32,
-}
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
-pub struct Verdict {
-    pub intervention: Option<Box<Intervention>>,
-    pub scornful: Option<Box<Scornful>>,
-    pub parameters: Option<Box<Parameters>>,
-    pub max_gift: i32,
-    pub wording: GameText,
-    pub insult_id: Option<i32>,
-    pub candidates: Box<[Candidate]>,
-    pub claims: Box<[Claim]>,
-    pub factions: Box<[Faction]>,
-    pub steps: Option<Steps>,
-    pub land_choice: bool,
-    pub sender_name: GameText,
-    pub recipient_name: GameText,
-    pub title: GameText,
-    pub description: GameText,
-    pub allowed: bool,
-    pub score: Option<GameText>,
-    pub reasons: GameText,
-    pub bar_frame: i32,
-    pub show_threshold: bool,
-    pub refusal: GameText,
-}
-
-impl Verdict {
-    pub(super) fn variable_bytes(&self) -> usize {
-        self.parameters.as_ref().map_or(0, |p| p.bytes())
-            + self.intervention.as_ref().map_or(0, |w| w.bytes())
-            + self.scornful.as_ref().map_or(0, |s| {
-                size_of::<Scornful>()
-                    + len(&s.description)
-                    + len(&s.toggle_tip)
-                    + len(&s.random_tip)
-                    + len(&s.back_tip)
-                    + len(&s.back_empty_tip)
-                    + size_of_val(s.enemies.as_ref())
-                    + s.enemies.iter().map(|e| len(&e.name)).sum::<usize>()
-            })
-            + size_of_val(self.candidates.as_ref())
-            + self.candidates.iter().map(|c| len(&c.name) + len(&c.reason)).sum::<usize>()
-            + size_of_val(self.claims.as_ref())
-            + self.claims.iter().map(|c| len(&c.name)).sum::<usize>()
-            + size_of_val(self.factions.as_ref())
-            + self.factions.iter().map(|f| len(&f.name)).sum::<usize>()
-            + len(&self.sender_name)
-            + len(&self.recipient_name)
-            + len(&self.wording)
-            + len(&self.title)
-            + len(&self.description)
-            + self.score.as_ref().map_or(0, len)
-            + len(&self.reasons)
-            + len(&self.refusal)
-    }
-}
-
-// The game draws twice from a private seed. A set with no eligible insults must
-// not reach the native division by the number of available entries.
-fn pick(seed: u32, count: usize) -> Option<usize> {
-    let advance = |s: u32| s.wrapping_mul(214013).wrapping_add(2531011);
-    let first = advance(seed);
-    let second = advance(first);
-    let value = ((first >> 16) & 32767) | (((second >> 16) & 32767) << 15);
-    (value as usize).checked_rem(count)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct InsultPick {
-    first: u32,
-    seed: u32,
-}
-
-impl InsultPick {
-    pub fn new(today: u32) -> Self {
-        Self { first: today, seed: today }
-    }
-
-    // The date stays fixed while the window is open. Skip repeated draws
-    // in either direction, bounding the search even for a mod with one insult.
-    pub fn change(self, forward: bool, count: usize) -> Self {
-        if count < 2 {
-            return self;
-        }
-        let mut seed = self.seed;
-        for _ in 0..4096 {
-            let Some(next) = (if forward { seed.checked_add(1) } else { seed.checked_sub(1) }).filter(|&n| n >= self.first) else { break };
-            seed = next;
-            if pick(seed, count) != pick(self.seed, count) {
-                return Self { seed, ..self };
-            }
-        }
-        self
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScornfulEnemy {
-    pub tag: Tag,
-    pub name: GameText,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Scornful {
-    pub count: usize,
-    pub description: GameText,
-    pub toggle_tip: GameText,
-    pub random_tip: GameText,
-    pub back_tip: GameText,
-    pub back_empty_tip: GameText,
-    pub enemies: Box<[ScornfulEnemy]>,
 }
 
 fn enemy_tags(m: &Memory, recipient: Country, sender: Tag) -> GResult<Vec<Tag>> {

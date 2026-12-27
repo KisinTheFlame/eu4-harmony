@@ -10,6 +10,7 @@ use crate::{
     power::Spending,
     Province,
 };
+pub use eu4_harmony_core_domain::internal::rebels::actions::{Action, Kind};
 use eu4_harmony_remote::choices::PowerKind;
 #[cfg(test)]
 mod tests;
@@ -63,36 +64,10 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    AcceptDemands,
-    Stability,
-    HarshTreatment,
-    ProvokeRevolt,
-    BuildCore,
-    SendMissionary,
-    ChangeCulture,
+pub trait ActionExt: Sized {
+    fn enable(&mut self, m: &Memory, f: RebelFaction, owner: Tag, confirmed_amount: i32) -> GResult<()>;
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Action {
-    pub kind: Kind,
-    pub choice: Choice,
-    pub label: GameText,
-    pub confirmation: Option<ConfirmPrompt>,
-    pub province: Option<ProvinceId>,
-}
-
-pub(in crate::domain::internal) fn action_bytes(rows: &[Action]) -> usize {
-    std::mem::size_of_val(rows)
-        + rows.iter().map(|r| r.label.byte_len() + r.choice.bytes() + r.confirmation.as_ref().map_or(0, ConfirmPrompt::bytes)).sum::<usize>()
-}
-
-impl Action {
-    fn new(kind: Kind, tip: Tip) -> Self {
-        Self { kind, choice: Choice { title: tip.main, detail: tip.delayed, command: None }, label: GameText::empty(), confirmation: None, province: None }
-    }
-
+impl ActionExt for Action {
     fn enable(&mut self, m: &Memory, f: RebelFaction, owner: Tag, confirmed_amount: i32) -> GResult<()> {
         self.choice.command =
             Some(Command::Rebel(Order { faction: f.id(m)?, seed: f.seed(m)?, kind: self.kind, province: self.province, owner, confirmed_amount }));

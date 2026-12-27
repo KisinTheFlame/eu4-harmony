@@ -12,6 +12,9 @@ use crate::{
     },
     economy::{localized, Value, STATIC_MODIFIER_DESCRIBE_SLOT},
 };
+pub use eu4_harmony_core_domain::governance::revolution::{Revolution, RevolutionOrder, RevolutionSpread};
+#[cfg(test)]
+use eu4_harmony_core_domain::governance::Storage;
 use eu4_harmony_core_native::objects::campaign::{
     functions::{COUNTRY_NAME, FIND_NAMED_ENTRY, STATIC_MODIFIERS},
     globals::ON_ACTION_MANAGER as ON_ACTIONS,
@@ -62,30 +65,10 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-values! {
-    Revolution {
-        spread: Option<RevolutionSpread>,
-        claim: Option<Action>,
-        target_tip: Tip,
-        player_tip: Option<Tip>,
-    }
-    target: Option<Tag>,
+pub(in crate::domain) trait RevolutionOrderExt: Sized {
+    fn written(self, actor: Tag) -> String;
 }
-values! {
-    RevolutionSpread {
-        embrace: Action,
-        bar: PowerBar,
-    }
-    revolutionary: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RevolutionOrder {
-    Embrace,
-    Claim { target: Option<Tag> },
-}
-
-impl RevolutionOrder {
+impl RevolutionOrderExt for RevolutionOrder {
     fn written(self, actor: Tag) -> String {
         let key = match self {
             Self::Embrace => "embrace_revolution",

@@ -3,6 +3,7 @@
 //! so stop at the two output vectors and copy only their display values.
 use super::*;
 use crate::domain::CheckedCall;
+pub use eu4_harmony_core_domain::provinces::history::HistoryRow;
 use eu4_harmony_core_native::{containers, game_heap, objects::list};
 
 const FIRST: usize = 0x50;
@@ -21,19 +22,6 @@ pub(super) fn points() -> Vec<Point> {
         MONTH.point(),
         DAY.point(),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryRow {
-    pub year: GameText,
-    pub date: GameText,
-    pub description: GameText,
-}
-
-impl HistoryRow {
-    pub(super) fn bytes(&self) -> usize {
-        self.year.byte_len() + self.date.byte_len() + self.description.byte_len()
-    }
 }
 
 #[derive(Default)]

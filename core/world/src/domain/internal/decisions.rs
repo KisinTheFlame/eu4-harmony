@@ -1,5 +1,6 @@
-use super::{effect_lines, highlights, text, trim, Choice, GResult, GameText, Tip};
+use super::{effect_lines, highlights, text, trim, Choice, GResult, Tip};
 use crate::{commands::DecisionSeed, conditions::Scope};
+pub use eu4_harmony_core_domain::internal::decisions::{Banner, Binding, Row};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
@@ -9,24 +10,6 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-
-/// All four categories are rebuilt together. One signed seed therefore
-/// identifies the scopes of every row in this particular list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Binding {
-    list: u64,
-    seed: i32,
-}
-
-impl Binding {
-    pub(super) fn refresh(previous: Option<Self>, list: u64, current: DecisionSeed) -> Self {
-        previous.filter(|old| old.list == list).unwrap_or(Self { list, seed: current.0 })
-    }
-
-    pub(super) fn seed(self) -> DecisionSeed {
-        DecisionSeed(self.seed)
-    }
-}
 
 pub const MAJOR: usize = 0x20c;
 const HIGHLIGHT: usize = 0x120;
@@ -71,15 +54,6 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-/// The four channels travel as their original float bits. The native color
-/// object's vtable is supplied only when the GUI applies the tint.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Banner {
-    pub kind: u32,
-    pub rgba: [u32; 4],
-    pub flag: u8,
-}
-
 fn banner(m: &Memory, at: usize, major: bool) -> GResult<Banner> {
     let mut rgba = [0; 4];
     for (i, channel) in rgba.iter_mut().enumerate() {
@@ -94,33 +68,6 @@ fn banner(m: &Memory, at: usize, major: bool) -> GResult<Banner> {
     }
     rgba[3] = 1f32.to_bits();
     Ok(Banner { kind: COLOR_TYPE as u32, rgba, flag: 1 })
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Row {
-    pub id: u64,
-    pub major: bool,
-    pub muted: bool,
-    pub title: GameText,
-    pub description: Tip,
-    pub info: Tip,
-    pub targets: Box<[crate::domain::ProvinceId]>,
-    pub sprite: GameText,
-    pub banner: Banner,
-    pub notice: Choice,
-    pub select: Choice,
-}
-
-impl Row {
-    pub(super) fn bytes(&self) -> usize {
-        self.title.byte_len()
-            + self.description.bytes()
-            + self.info.bytes()
-            + std::mem::size_of_val(&*self.targets)
-            + self.sprite.byte_len()
-            + self.notice.bytes()
-            + self.select.bytes()
-    }
 }
 
 pub(super) fn row(m: &Memory, at: usize, key: &str, ctx: &crate::Ctx, seed: DecisionSeed, highlights: &mut highlights::Highlights) -> GResult<Row> {

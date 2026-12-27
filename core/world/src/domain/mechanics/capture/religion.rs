@@ -2,6 +2,7 @@
 //! but use different slot rules, tooltips, and controls.
 use super::*;
 use crate::domain::{development, internal::denominations as d};
+pub use eu4_harmony_core_domain::mechanics::capture::religion::Site;
 use eu4_harmony_core_native::objects::{ChurchAspect, Religion, RouteOptions};
 use eu4_harmony_remote::choices::PowerKind;
 
@@ -41,14 +42,6 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[ChurchAspect::POTENTIAL + containers::ARRAY_DATA, ChurchAspect::POTENTIAL + containers::ARRAY_COUNT]),
         Point::keep(0xe19e2b, "ff 50 30", "Evaluate blessing potential").uses(&[POTENTIAL_MET]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Site {
-    pub faith_icon: i32,
-    pub converted: bool,
-    pub controlled: bool,
-    pub discovered: bool,
 }
 
 pub(super) fn read(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {

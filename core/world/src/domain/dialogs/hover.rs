@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{self, MapUnitId, MapUnitKind, ProvinceId, ProvinceVisibility};
+pub use eu4_harmony_core_domain::dialogs::hover::{Hover, MapTarget, Modifiers};
 use eu4_harmony_core_native::{
     objects::{Adjacency, Province, ProvinceGeometry, RebelFactionType, RouteOptions, Terrain, Unit},
     points::GameFunction,
@@ -81,47 +82,24 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) static MODE_TEXT: domain::CheckedCall<3> = domain::CheckedCall::direct(0x82395f, "e8 1c ec ff ff", "map mode title or description");
 pub(super) static RANK_TEXT: domain::CheckedCall<3> = domain::CheckedCall::direct(0xb83d01, "e8 4a b4 83 ff", "country rank and government tooltip");
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Modifiers {
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MapTarget {
-    Province(ProvinceId),
-    Stack { province: ProvinceId, unit: u64, fleet: bool },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Hover {
-    Mode { number: i32, shortcut: bool },
-    Map { target: MapTarget, mode: i32, selected: Option<MapUnitId> },
-    Shield { index: i32 },
-    Control { name: GameText, def_main: GameText, def_delayed: GameText },
-}
-
-impl Hover {
-    /// The simulation owns the core chain. Only province numbers cross into the GUI.
-    pub fn country_cores(m: &Memory, country: Country, ids: &mut Vec<ProvinceId>) -> GResult<()> {
-        use eu4_harmony_core_native::objects::list;
-        let mut node = m.ptr(country.addr() + COUNTRY_CORES)?;
-        ids.clear();
-        for _ in 0..crate::MAX_PROVINCES {
-            if node == 0 {
-                return Ok(());
-            }
-            if let Some(id) = ProvinceId::new(m.u32(node)?) {
-                ids.push(id);
-            }
-            node = m.ptr(node + list::NEXT)?;
+/// The simulation owns the core chain. Only province numbers cross into the GUI.
+pub fn country_cores(m: &Memory, country: Country, ids: &mut Vec<ProvinceId>) -> GResult<()> {
+    use eu4_harmony_core_native::objects::list;
+    let mut node = m.ptr(country.addr() + COUNTRY_CORES)?;
+    ids.clear();
+    for _ in 0..crate::MAX_PROVINCES {
+        if node == 0 {
+            return Ok(());
         }
-        if node != 0 {
-            return Err("invalid country core list".to_string().into());
+        if let Some(id) = ProvinceId::new(m.u32(node)?) {
+            ids.push(id);
         }
-        Ok(())
+        node = m.ptr(node + list::NEXT)?;
     }
+    if node != 0 {
+        return Err("invalid country core list".to_string().into());
+    }
+    Ok(())
 }
 
 /// The four bytes removed from each string at the end of 0xb7caf0.

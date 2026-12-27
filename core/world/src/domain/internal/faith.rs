@@ -5,6 +5,7 @@ use crate::{
     economy::STATIC_MODIFIER_DESCRIBE_SLOT,
     Country, Ctx, GResult, Tag,
 };
+pub use eu4_harmony_core_domain::internal::faith::{Claim, Defender, Tier};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
@@ -83,35 +84,6 @@ pub fn defender_of(m: &Memory, ctx: &Ctx) -> GResult<Option<Tag>> {
 /// The command claiming it: the country alone.
 pub fn command(player: Tag) -> String {
     write("claimdefender", Block::new().tag("country", player.letters()))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tier {
-    pub frame: i32,
-    pub description: Tip,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Defender {
-    pub holder: Option<Tag>,
-    pub capital: Option<ProvinceId>,
-    pub tier: Option<Tier>,
-    pub claim: Tip,
-    pub confirmation: Option<Box<Claim>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Claim {
-    pub order: Command,
-    pub prompt: ConfirmPrompt,
-}
-
-impl Defender {
-    pub(super) fn bytes(&self) -> usize {
-        self.claim.bytes()
-            + self.tier.as_ref().map_or(0, |tier| tier.description.bytes())
-            + self.confirmation.as_deref().map_or(0, |c| size_of::<Claim>() + c.order.bytes() + c.prompt.bytes())
-    }
 }
 
 pub(super) fn capital(m: &Memory, ctx: &Ctx, tag: Option<Tag>) -> GResult<Option<ProvinceId>> {

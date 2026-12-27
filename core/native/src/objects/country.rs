@@ -18,7 +18,7 @@ use std::sync::{
     Mutex,
 };
 
-const UNIT_KINDS: usize = 7;
+use eu4_harmony_core_domain::development::effects::UNIT_KINDS;
 const INCOME_CATEGORIES: usize = 19;
 const EXPENSE_CATEGORIES: usize = 38;
 
@@ -401,7 +401,7 @@ native_object! {
 
 impl RouteOptions {
     /// Raw tag bits naming no country (`---`).
-    pub const NO_TAG: u64 = 0x2d2d2d;
+    pub const NO_TAG: u64 = eu4_harmony_core_domain::Tag::NONE.0;
 }
 
 native_object! {

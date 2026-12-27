@@ -252,40 +252,7 @@ pub mod functions {
     pub const TOGGLE_MENU: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x824810);
 }
 
-/// A country tag, a u64: three letters, then at these bit positions the
-/// country's index (i16), its kind (u8) and a byte that is nonzero when the
-/// tag is valid.
-pub mod tag {
-    pub const INDEX: usize = 32;
-    pub const KIND: usize = 48;
-    pub const VALID: usize = 56;
-    /// The kind of rebel factions.
-    pub const REBELS: u8 = 7;
-}
-
-/// Country tag as stored by the game (see [`tag`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Tag(pub u64);
-impl Tag {
-    pub const NONE: Self = Self(super::RouteOptions::NO_TAG);
-    pub fn index(self) -> i16 {
-        (self.0 >> tag::INDEX) as u16 as i16
-    }
-    pub fn kind(self) -> u8 {
-        (self.0 >> tag::KIND) as u8
-    }
-    pub fn valid(self) -> bool {
-        self.0 >> tag::VALID != 0
-    }
-    /// A real country (not a rebel faction or an empty tag).
-    pub fn normal(self) -> bool {
-        self.valid() && self.index() > 0 && self.kind() != tag::REBELS
-    }
-    pub fn letters(self) -> [u8; 3] {
-        let b = self.0.to_le_bytes();
-        [b[0], b[1], b[2]]
-    }
-}
+pub use eu4_harmony_core_domain::{tag, Tag};
 
 pub use super::list;
 use crate::points::Point;

@@ -1,6 +1,8 @@
 //! The template list command replaces the country's full list. Re-read
 //! both kinds at dispatch and reject any lossy serialization.
 use super::*;
+use eu4_harmony_core_domain::builders::templates::safe;
+pub use eu4_harmony_core_domain::builders::templates::{Composition, Template};
 use eu4_harmony_core_native::containers;
 const SYNCED: usize = 0x2300;
 const LOCAL: usize = 0x22e8;
@@ -37,38 +39,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xd76651usize, "44 8b 43 44 45 85 c0 74 0d ba 86 27 00 00", "Transport count"),
         Point::keep(0xd76667usize, "44 8b 43 40 45 85 c0 74 0d ba 87 27 00 00", "Galley count"),
     ]
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Composition {
-    pub fleet: bool,
-    pub provinces: u16,
-    pub counts: [u16; 4],
-    pub(in crate::domain) option: bool,
-}
-impl Composition {
-    pub fn new(fleet: bool) -> Self {
-        Self { fleet, provinces: 1, counts: [0; 4], option: false }
-    }
-    pub fn valid(self) -> bool {
-        self.provinces > 0 && (self.fleet || self.counts[3] == 0) && self.counts.iter().any(|&v| v != 0)
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Template {
-    pub name: GameText,
-    pub plan: Composition,
-}
-impl Template {
-    pub fn save(&self, actor: Tag) -> Option<Command> {
-        if !self.plan.valid() || safe(&self.name).is_none() {
-            return None;
-        }
-        Some(Command { actor, owner: actor, province: None, action: Action::Save(self.clone()) })
-    }
-}
-fn safe(name: &GameText) -> Option<&str> {
-    let s = std::str::from_utf8(name.as_bytes()).ok()?;
-    (!s.trim().is_empty() && !s.contains(['"', '\\', '\r', '\n', '\0'])).then_some(s)
 }
 pub(in crate::domain) fn has_local_template(m: &Memory, country: Country, army: bool) -> GResult<bool> {
     let list = country.addr() + LOCAL;

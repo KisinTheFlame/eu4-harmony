@@ -8,6 +8,7 @@
 //! their reasons as the view's tooltip shows them. The framework writes that
 //! command, has the game read it, asks its checks, and posts it through the
 //! command layer.
+use eu4_harmony_core_world::domain::ReadDefine;
 use eu4_harmony_core_world::domain::foreign::subjects::*;
 
 use super::{action, commands, countries, country, fail, modifiers, with_state, Country, Ctx, GResult, Session, Status, Tag};

@@ -5,6 +5,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Country, CountryManager, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_world::flags::ReadShieldColor;
 use eu4_harmony_core_world::flags::{
     ShieldFlagColor, ALTERNATE, COLOR_INDICES, FORCE_CUSTOM, GOVERNMENT_FLAG, GOVERNMENT_STATE, PALETTE, RELATED, SPECIAL_FLAG, TOTAL_TAGS, USUAL,
     WORLD_OPTIONS,

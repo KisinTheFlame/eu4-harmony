@@ -1,25 +1,12 @@
-use super::GameText;
 use crate::{
     commands::{write, Block},
     GResult, Tag,
 };
+pub use eu4_harmony_core_domain::mechanics::parliament::View;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct View {
-    pub picker_title: GameText,
-    pub enacted_title: GameText,
-    pub enacted_effect: GameText,
-}
-
-impl View {
-    pub(super) fn bytes(&self) -> usize {
-        self.picker_title.byte_len() + self.enacted_title.byte_len() + self.enacted_effect.byte_len()
-    }
-}
 
 /// The country's parliament, null without one: the issues on offer, a game
 /// array of i32 indices into the issues' database; the debate going on,

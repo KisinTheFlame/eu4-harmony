@@ -1,4 +1,6 @@
-use super::{len, merchants as merchant, rows, text, trade as t, Choice, Command, GameText};
+use super::BuildCommand;
+use super::{merchants as merchant, text, trade as t, Choice, Command, GameText};
+use crate::domain::alerts::ReadTradeNode;
 use crate::{
     commands::{write, Block},
     domain::{
@@ -9,6 +11,7 @@ use crate::{
     economy::FORMAT_MODIFIER_BREAKDOWN,
     envoys, modifiers, power, province_array, Ctx, GResult, Tag,
 };
+pub use eu4_harmony_core_domain::foreign::commerce::{Node, Trade, TradeDestination, TradeTips};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
@@ -142,135 +145,8 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Trade {
-    pub efficiency: GameText,
-    pub range: GameText,
-    pub steering: GameText,
-    pub global: GameText,
-    pub privateer: GameText,
-    pub goods: GameText,
-    pub inland: GameText,
-    pub embargo: GameText,
-    pub income: GameText,
-    pub mercantilism: GameText,
-    pub promote: Choice,
-    pub promote_delayed: GameText,
-    pub tips: TradeTips,
-    pub shields: shields::Shields,
-    pub nodes: Box<[Node]>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
-    pub location: i32,
-    pub destination: Option<TradeDestination>,
-    pub name: GameText,
-    pub leader: Option<Tag>,
-    pub leader_tip: GameText,
-    pub income_frame: Option<i32>,
-    pub indicator_tip: Tip,
-    pub income_tip: Tip,
-    pub power_tip: Tip,
-    pub total_tip: Tip,
-    pub value_tip: Tip,
-    pub mission_tip: Tip,
-    pub send_tip: GameText,
-    pub send_label: GameText,
-    pub may_send: bool,
-    pub income_label: GameText,
-    pub total_label: GameText,
-    pub power_label: GameText,
-    pub value_label: GameText,
-    pub power: i32,
-    pub total: i32,
-    pub share: i32,
-    pub value: i32,
-    pub income: i32,
-    pub collects: bool,
-    pub home: bool,
-    pub mission: Option<bool>,
-    pub arriving: bool,
-    pub merchant_name: GameText,
-    pub collect_delayed: GameText,
-    pub transfer_delayed: GameText,
-    pub collect: Choice,
-    pub transfer: Choice,
-    pub recall: Choice,
-}
-impl Trade {
-    pub(super) fn bytes(&self) -> usize {
-        [&self.efficiency, &self.range, &self.steering, &self.global, &self.privateer, &self.goods, &self.embargo, &self.income, &self.mercantilism]
-            .into_iter()
-            .map(len)
-            .sum::<usize>()
-            + len(&self.inland)
-            + self.promote.bytes()
-            + len(&self.promote_delayed)
-            + self.tips.bytes()
-            + self.shields.bytes()
-            + rows(&self.nodes, |n| {
-                len(&n.name)
-                    + len(&n.leader_tip)
-                    + n.indicator_tip.bytes()
-                    + n.income_tip.bytes()
-                    + n.power_tip.bytes()
-                    + n.total_tip.bytes()
-                    + n.value_tip.bytes()
-                    + n.mission_tip.bytes()
-                    + len(&n.send_tip)
-                    + len(&n.send_label)
-                    + len(&n.income_label)
-                    + len(&n.power_label)
-                    + len(&n.total_label)
-                    + len(&n.value_label)
-                    + len(&n.merchant_name)
-                    + len(&n.collect_delayed)
-                    + len(&n.transfer_delayed)
-                    + n.collect.bytes()
-                    + n.transfer.bytes()
-                    + n.recall.bytes()
-            })
-    }
-}
-
 fn tip(main: Vec<u8>, delayed: Vec<u8>) -> GResult<Tip> {
     Ok(Tip::new(text(main)?, text(delayed)?))
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TradeTips {
-    pub efficiency: Tip,
-    pub global: Tip,
-    pub range: Tip,
-    pub steering: Tip,
-    pub mercantilism: Tip,
-    pub privateer: Tip,
-    pub inland: Tip,
-    pub goods: Tip,
-    pub embargo: Tip,
-    pub income: Tip,
-    pub pie: Tip,
-}
-
-impl TradeTips {
-    fn bytes(&self) -> usize {
-        [
-            &self.efficiency,
-            &self.global,
-            &self.range,
-            &self.steering,
-            &self.mercantilism,
-            &self.privateer,
-            &self.inland,
-            &self.goods,
-            &self.embargo,
-            &self.income,
-            &self.pie,
-        ]
-        .into_iter()
-        .map(Tip::bytes)
-        .sum()
-    }
 }
 
 fn loc(m: &Memory, key: &CStr) -> GResult<Vec<u8>> {
@@ -284,11 +160,6 @@ fn percent(m: &Memory, value: i32, digits: usize) -> GResult<Vec<u8>> {
 }
 fn amount(m: &Memory, key: &CStr, value: i32, digits: usize) -> GResult<Vec<u8>> {
     Ok(game_string::localized_with(m, key.as_ptr() as usize, &[(c"VAL", &decimal(m, value, digits)?)])?)
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TradeDestination {
-    pub province: crate::domain::ProvinceId,
-    pub node: crate::domain::alerts::TradeNodeId,
 }
 
 pub(in crate::domain) fn country_name(m: &Memory, tag: Tag) -> GResult<Vec<u8>> {

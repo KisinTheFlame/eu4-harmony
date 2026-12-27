@@ -5,6 +5,7 @@ use crate::{
     domain::foreign::{acts, diplomacy::*},
     Ctx,
 };
+pub use eu4_harmony_core_domain::builders::diplomacy::{ActionId, ActionMenu, Candidate, Offer};
 use eu4_harmony_core_native::{
     layout::NativeObject,
     objects::{
@@ -35,12 +36,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x11cc866, "0f b6 86 8f 28 00 00", "Country great power flag").uses(&[Country::SHIELD_GLOW]),
     ]
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ActionId {
-    token: u32,
-    offer: bool,
-    script: u64,
-}
 macro_rules! immediate {
     ($d:tt; custom {$($custom:tt)*} detailed {$($details:tt)*} simple {$( $simple:ident $token:literal $offer:literal $name:literal $at:literal $key:literal; )*}) => {
         fn immediate(id:ActionId)->bool{
@@ -49,43 +44,6 @@ macro_rules! immediate {
     };
 }
 crate::foreign_actions!(immediate,$);
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Offer {
-    pub id: ActionId,
-    pub group: GameText,
-    pub category: GameText,
-    pub name: GameText,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub target: Tag,
-    pub name: GameText,
-    pub help: GameText,
-    pub score: Option<i32>,
-    pub open: bool,
-    pub order: Option<Command>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionMenu {
-    pub can_papal: bool,
-    pub can_hre: bool,
-    pub can_great_power: bool,
-    pub header_tips: [GameText; 8],
-    pub offers: Box<[Offer]>,
-    pub candidates: Box<[Candidate]>,
-    pub rules: Box<[ImproveRule]>,
-}
-impl ActionMenu {
-    pub(super) fn variable_bytes(&self) -> usize {
-        self.header_tips.iter().map(GameText::byte_len).sum::<usize>()
-            + size_of_val(&*self.offers)
-            + size_of_val(&*self.rules)
-            + self.rules.iter().map(ImproveRule::bytes).sum::<usize>()
-            + self.offers.iter().map(|o| o.name.byte_len() + o.group.byte_len() + o.category.byte_len()).sum::<usize>()
-            + size_of_val(&*self.candidates)
-            + self.candidates.iter().map(|c| c.name.byte_len() + c.help.byte_len() + c.order.as_ref().map_or(0, Command::bytes)).sum::<usize>()
-    }
-}
 fn view(m: &Memory, w: &World, actor: Tag) -> GResult<Ctx> {
     Ok(Ctx { world: w.world, date: w.date, countries: w.countries, player: actor, country: crate::country(m, w, actor)? })
 }

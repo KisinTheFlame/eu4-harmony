@@ -1,5 +1,6 @@
 //! Capability call identity, view, status, and error primitives shared across
 //! `render`, `world`, `capabilities`, `lua`, and `remote`.
+use crate::{CapacityError, ScriptedNameError};
 pub use eu4_harmony_remote::{Acting, As};
 
 /// How much of the game a read gives (GLOSSARY: Player's view, Full view;
@@ -85,6 +86,17 @@ impl Fail {
     /// capability words itself.
     pub fn new(status: Status, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }
+    }
+}
+
+impl From<CapacityError> for Fail {
+    fn from(error: CapacityError) -> Self {
+        Self { status: Status::InvalidArgument, message: error.to_string() }
+    }
+}
+impl From<ScriptedNameError> for Fail {
+    fn from(error: ScriptedNameError) -> Self {
+        Self { status: Status::InvalidArgument, message: error.to_string() }
     }
 }
 

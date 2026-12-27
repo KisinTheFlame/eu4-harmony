@@ -7,6 +7,7 @@ use crate::economy::{
     localized,
     Value::{Integer, Text},
 };
+pub use eu4_harmony_core_domain::builders::land::{LandMenu, LandUnit};
 use eu4_harmony_core_native::{
     layout::PtrCArray,
     objects::{campaign::classes, UnitType},
@@ -87,66 +88,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x11ce016, "48 8b 46 10 8b 50 10", "Recruitment row unit type and kind").uses(&[0x10, UnitType::KIND]),
         Point::keep(0x11ce639, "49 83 c6 20", "Delayed unit description").uses(&[game_string::OBJECT]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LandUnit {
-    pub kind: u8,
-    pub category: u8,
-    pub name: GameText,
-    pub cost: GameText,
-    pub amount: GameText,
-    pub sailors: GameText,
-    pub pips: [i32; 6],
-    pub tooltip: GameText,
-    pub delayed: GameText,
-}
-
-impl LandUnit {
-    pub fn query(&self) -> Query {
-        if self.category == 0 {
-            Query::Recruit(self.kind)
-        } else {
-            Query::SpecialLand { kind: self.kind, category: self.category }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LandMenu {
-    pub title: GameText,
-    pub limit: GameText,
-    pub production: GameText,
-    pub template_title: GameText,
-    pub create: GameText,
-    pub tabs: [GameText; 3],
-    pub stats: [GameText; 3],
-    pub classes: [GameText; 3],
-    pub units: Box<[LandUnit]>,
-    pub templates: Box<[Template]>,
-    pub destinations: Box<[Row]>,
-}
-
-impl LandMenu {
-    pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(self)
-            + size_of_val(&*self.units)
-            + size_of_val(&*self.templates)
-            + rows_bytes(&self.destinations)
-            + [&self.title, &self.limit, &self.production, &self.template_title, &self.create]
-                .into_iter()
-                .chain(&self.tabs)
-                .chain(&self.stats)
-                .chain(&self.classes)
-                .map(GameText::byte_len)
-                .sum::<usize>()
-            + self
-                .units
-                .iter()
-                .map(|u| u.name.byte_len() + u.cost.byte_len() + u.amount.byte_len() + u.sailors.byte_len() + u.tooltip.byte_len() + u.delayed.byte_len())
-                .sum::<usize>()
-            + self.templates.iter().map(|t| t.name.byte_len()).sum::<usize>()
-    }
 }
 
 fn lookup(m: &Memory, key: &CStr) -> GResult<GameText> {

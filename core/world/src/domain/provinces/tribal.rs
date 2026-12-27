@@ -7,6 +7,7 @@ use crate::{
     power::Spending,
     Country,
 };
+pub use eu4_harmony_core_domain::provinces::tribal::Colony;
 use eu4_harmony_core_native::{
     containers,
     objects::{campaign::functions::STATIC_MODIFIERS, Construction, Religion, RouteOptions},
@@ -16,14 +17,6 @@ use std::ffi::CStr;
 
 #[cfg(test)]
 mod tests;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Colony {
-    pub settled: bool,
-    pub progress: Option<u8>,
-    pub home: Option<ProvinceId>,
-    pub natives_icon: i32,
-}
 
 static SETTLED: CheckedCall<1> = CheckedCall::direct(0xe3284c, "e8 4f db bd ff", "Province is an unfinished colony");
 static HOME: CheckedCall<1> = CheckedCall::direct(0xe33652, "e8 a9 2f 49 ff", "Home of the expelled minorities");

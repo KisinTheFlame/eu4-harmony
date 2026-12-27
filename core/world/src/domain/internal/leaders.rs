@@ -1,4 +1,5 @@
 use super::{localized, text, Choice, GameText, Tip};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     domain::{governance::modifier_texture, provinces::region_name, CheckedCall},
@@ -9,6 +10,7 @@ use crate::{
     Country, GResult,
 };
 use crate::{modifiers, Ctx};
+pub use eu4_harmony_core_domain::internal::leaders::{Personality, Row};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{Leader as NativeLeader, Person, Unit};
@@ -105,40 +107,6 @@ pub fn handles(m: &Memory, ctx: &Ctx) -> GResult<Vec<NativeLeader>> {
     Ok(list.read(m, count as usize)?)
 }
 pub const KINDS: [LeaderKind; 4] = [LeaderKind::General, LeaderKind::Admiral, LeaderKind::Conquistador, LeaderKind::Explorer];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Personality {
-    pub texture: GameText,
-    pub tip: Tip,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub id: u64,
-    pub location: Option<crate::domain::ProvinceId>,
-    pub name: GameText,
-    pub assignment: GameText,
-    pub overview: Tip,
-    pub kind: Tip,
-    pub frame: i32,
-    pub female: bool,
-    pub pips: [i32; 4],
-    pub personality: Option<Personality>,
-    pub dismiss: Choice,
-    pub detach: Choice,
-}
-
-impl Row {
-    pub(super) fn bytes(&self) -> usize {
-        self.name.byte_len()
-            + self.assignment.byte_len()
-            + self.overview.bytes()
-            + self.kind.bytes()
-            + self.personality.as_ref().map_or(0, |p| p.texture.byte_len() + p.tip.bytes())
-            + self.dismiss.bytes()
-            + self.detach.bytes()
-    }
-}
 
 pub(in crate::domain) fn headers(m: &Memory) -> GResult<[Tip; 4]> {
     let header = |main, delayed| -> GResult<Tip> { Ok(Tip::new(localized(m, main)?, localized(m, delayed)?)) };

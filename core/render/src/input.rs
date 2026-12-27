@@ -103,39 +103,7 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
     }
 }
 
-/// A cursor position in Win32 window client-area pixels (`ScreenToClient`,
-/// `WM_MOUSEMOVE` `lParam`, or remote control's virtual cursor).
-///
-/// Kept distinct from [`GameCursor`], [`GuiPos`], and [`DesktopCursor`] so
-/// client-area coordinates cannot be silently compared against desktop-screen,
-/// GUI logical, or `0x14e5e50` coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClientCursor([i32; 2]);
-
-impl ClientCursor {
-    pub const fn new(x: i32, y: i32) -> Self {
-        Self([x, y])
-    }
-
-    pub const fn from_raw(xy: [i32; 2]) -> Self {
-        Self(xy)
-    }
-
-    /// Unpacks signed 16-bit Win32 client coordinates from a mouse message `lParam`.
-    pub const fn from_lparam(lparam: isize) -> Self {
-        let x = (lparam & 0xffff) as u16 as i16 as i32;
-        let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
-        Self([x, y])
-    }
-
-    pub const fn xy(self) -> [i32; 2] {
-        self.0
-    }
-
-    pub const fn manhattan_distance(self, other: Self) -> i32 {
-        self.0[0].saturating_sub(other.0[0]).saturating_abs().saturating_add(self.0[1].saturating_sub(other.0[1]).saturating_abs())
-    }
-}
+pub use eu4_harmony_core_domain::input::{ClientCursor, GameCursor, GuiPos, HeldModifiers};
 
 /// A cursor position in Win32 desktop pixels (`GetCursorPos`, `ClientToScreen`),
 /// which may be signed on multi-monitor desktops.
@@ -152,25 +120,6 @@ impl DesktopCursor {
     }
 
     const fn xy(self) -> [i32; 2] {
-        self.0
-    }
-}
-
-/// A position in GUI logical units (after scaling by the game's `to_gui`
-/// factors, as tooltip placement and GUI hit testing use).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GuiPos([i32; 2]);
-
-impl GuiPos {
-    pub const fn new(x: i32, y: i32) -> Self {
-        Self([x, y])
-    }
-
-    pub const fn from_raw(xy: [i32; 2]) -> Self {
-        Self(xy)
-    }
-
-    pub const fn xy(self) -> [i32; 2] {
         self.0
     }
 }
@@ -196,33 +145,6 @@ impl FrameSize {
 
     pub fn scaled(self, scale: u32) -> Self {
         Self { width: super::screenshot::png::scaled(self.width, scale), height: super::screenshot::png::scaled(self.height, scale) }
-    }
-}
-
-/// A cursor position in the game's own `0x14e5e50` coordinate space, matching
-/// what tooltip placement (`0x1415390`) and GUI input preparation (`0x14e9a70`)
-/// read.
-///
-/// In windowed mode (`fullScreen=no`, `borderless=no`), `0x14e5e50` omits
-/// Windows' padded border, so its returned coordinates differ from
-/// [`ClientCursor`] by a constant offset; when unfocused it falls back to
-/// `SDL_GetMouseState`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GameCursor([i32; 2]);
-
-impl GameCursor {
-    pub const fn from_raw(xy: [i32; 2]) -> Self {
-        Self(xy)
-    }
-
-    pub const fn xy(self) -> [i32; 2] {
-        self.0
-    }
-
-    /// Scales into GUI units using the game's `cvttss2si` truncation
-    /// (`0x141578b..0x14157b2` and `0x14e9ad6..0x14e9b16`).
-    pub fn to_gui(self, scale: [f32; 2]) -> GuiPos {
-        GuiPos([(self.0[0] as f32 * scale[0]) as i32, (self.0[1] as f32 * scale[1]) as i32])
     }
 }
 
@@ -537,14 +459,6 @@ pub fn cursor(from_remote: bool) -> Result<Cursor, Error> {
     let s = state();
     let at = s.frame.and_then(|frame| window::cursor(s.cursor, frame));
     Ok(Cursor { at, buttons: s.held.buttons.clone(), keys: s.held.keys.clone() })
-}
-
-/// Which modifier keys remote control is currently holding down for the game.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HeldModifiers {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
 }
 
 /// Modifiers remote control has handed the game for clicks and hovers. The

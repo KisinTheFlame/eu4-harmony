@@ -8,36 +8,12 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use eu4_harmony_core_world::domain::units::ViewBinding;
-use eu4_harmony_core_world::{self as game, commands::movement, domain, GResult, Tag};
+#[cfg(test)]
+use eu4_harmony_core_world::Tag;
+use eu4_harmony_core_world::{self as game, commands::movement, domain, GResult};
 pub(in crate::drawing) use place::simulating;
 
 use domain::units::CAN_DISPLAY;
-pub const MAX_PUBLISHED_ARROWS: usize = 512;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedUnitArrow {
-    pub id: MapUnitId,
-    pub style_name: Box<[u8]>,
-    pub path_points: Box<[[u32; 3]]>,
-    pub anchor: [u32; 3],
-    pub total_len: u32,
-    pub place_offset: u32,
-    pub at_origin: bool,
-    pub target_progress: u32,
-    pub raw_advance: u32,
-    pub flag: u8,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PublishedMovementArrows {
-    pub entries: Box<[PublishedUnitArrow]>,
-}
-
-impl PublishedMovementArrows {
-    pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.entries) + self.entries.iter().map(|a| a.style_name.len() + size_of_val(&*a.path_points)).sum::<usize>()
-    }
-}
 
 const LIMIT: usize = 16384;
 pub(crate) const SELECTABLES: usize = 0x2180;
@@ -53,59 +29,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x11711f4usize, "03 51 28", "selection sort strength").uses(&[Regiment::STRENGTH]),
     ]);
     points
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct UnitSortKey {
-    pub regiment_count: u32,
-    pub strength_milli: i32,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedMapUnit {
-    pub id: MapUnitId,
-    pub owner: Tag,
-    pub province: ProvinceId,
-    pub next_path_province: Option<ProvinceId>,
-    pub in_combat: bool,
-    pub displayable_battle: Option<ViewBinding>,
-    pub displayable_siege: Option<SiegeIdentity>,
-    pub stack_slot: u8,
-    pub world_pos: [u32; 3],
-    pub sort_key: UnitSortKey,
-    pub selectable: bool,
-    pub embarked: bool,
-    pub retreating: bool,
-    pub locked: bool,
-    pub transport_capacity: u32,
-    pub aboard: Box<[MapUnitId]>,
-    /// Visibility filtering is intentional. Only capacity limits prevent a full landing.
-    pub aboard_complete: bool,
-}
-impl PublishedMapUnit {
-    pub fn siege(&self) -> Option<SiegeIdentity> {
-        self.displayable_siege
-    }
-
-    /// Preserve the native cargo order for a single atomic submit_batch.
-    pub fn unload_orders(&self, destination: ProvinceId, shift: bool) -> impl Iterator<Item = OrderedCommand> + '_ {
-        self.aboard.iter().map(move |&army| OrderedCommand::MoveUnits {
-            actor: self.owner,
-            destination,
-            order: UnitMove::Unload { fleet: self.id, army, shift },
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedMapUnits {
-    pub entries: Box<[PublishedMapUnit]>,
-    pub complete: bool,
-}
-
-impl Default for PublishedMapUnits {
-    fn default() -> Self {
-        Self { entries: Box::default(), complete: true }
-    }
 }
 
 #[cfg(test)]

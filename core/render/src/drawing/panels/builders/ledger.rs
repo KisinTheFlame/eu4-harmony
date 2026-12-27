@@ -13,6 +13,8 @@ static IMAGE: CheckedCall<5> = CheckedCall::direct(0x8efeb0, "e8 8b 89 c6 00", "
 use eu4_harmony_core_base::lang;
 use eu4_harmony_core_native::{containers, objects::GuiEditBox, points::GameFunction};
 use eu4_harmony_core_text::unicode::LedgerSearch;
+use eu4_harmony_core_world::domain::builders::IdentifyTable;
+
 use eu4_harmony_core_world::domain::{
     builders::{Cell, Ledger},
     CheckedCall,

@@ -13,9 +13,9 @@
 //!   main-thread exclusive ownership is active, signaled while idle with
 //!   unconsumed outputs/completions, and reset once consumed.
 
-use super::publication::demand::{handle_demand_request, DemandEvaluation, DemandHandle, DemandSnapshot, DemandTable};
 use super::publication::queues::{Admission, DispatchedInput, DispatchedPrefix, EventAck, EventBatch, OrderedInputQueue, OutputEventQueue, TicketLedger};
-use super::publication::ring::{AcquiredSlot, CheckedOutBuild, LeaseOwner, PinnedHoverItem, PublicationLease, PublicationRing, SlotIndex};
+use super::publication::{demand::handle_demand_request, DemandEvaluation, DemandHandle, DemandSnapshot, DemandTable};
+use super::publication::{AcquiredSlot, CheckedOutBuild, LeaseOwner, PinnedHoverItem, PublicationLease, PublicationRing, SlotIndex};
 use super::publication::{
     BindingEpoch, BindingLifetime, CommandReceipt, DemandError, DemandKey, DemandOutcome, DemandRequest, DeviceGeneration, GameSpeedStep, HoverRouteOutcome,
     HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationEvent, PublicationRoot,
@@ -978,6 +978,11 @@ impl Executor {
     }
 }
 
+impl super::publication::queues::EventOwner for Executor {
+    fn acknowledge_events(&self, ack: EventAck) -> bool {
+        Executor::acknowledge_events(self, ack)
+    }
+}
 impl LeaseOwner for Executor {
     fn accepts_demand(&self, epoch: BindingEpoch, handle: &DemandHandle, generation: u64) -> bool {
         let m = self.lock();

@@ -1,6 +1,7 @@
 //! Third countries chosen for diplomatic actions. A stale choice must
 //! still occur in the recipient's current list before a command is made.
 use super::*;
+pub use eu4_harmony_core_domain::dialogs::outgoing::countries::{Candidate, Picker};
 use eu4_harmony_core_native::containers;
 const COUNTRY_OPTIONS: usize = 0x1d20;
 const COUNTRY_TOTAL: usize = 0x1d2c;
@@ -13,33 +14,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1082ca1, "48 8b 88 20 1d 00 00 48 89 4d ef 48 63 80 2c 1d 00 00", "countries for diplomatic relations")
             .uses(&[COUNTRY_OPTIONS, COUNTRY_TOTAL]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Picker {
-    Ally,
-    Relations,
-    Enforce,
-    Intervene,
-}
-impl Picker {
-    pub(super) fn for_token(token: u32) -> Option<Self> {
-        match token {
-            0x3375 | 0x3bcb => Some(Self::Ally),
-            0x3bcd => Some(Self::Relations),
-            0x2dda => Some(Self::Enforce),
-            0x343e => Some(Self::Intervene),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub tag: Tag,
-    pub name: GameText,
-    pub enabled: bool,
-    pub reason: GameText,
 }
 
 pub(super) fn choices(m: &Memory, world: &World, recipient: Country, key: &Action, picker: Picker, action: DiplomaticAction) -> GResult<Box<[Candidate]>> {

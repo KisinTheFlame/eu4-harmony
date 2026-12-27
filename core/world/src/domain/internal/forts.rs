@@ -5,6 +5,7 @@ use crate::{
     economy::{self, Value},
     Country,
 };
+pub use eu4_harmony_core_domain::internal::forts::Forts;
 use eu4_harmony_core_native::points::GameFunction;
 
 const TOTAL: GameFunction<1> = GameFunction::at(0x116420);
@@ -25,22 +26,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfb94b2, "48 8d 0d 6b 6a 38 01", "Automatic maintenance drilling setting").uses(&[DRILLING]),
         HAS_DRILLING.point(),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Forts {
-    pub label: GameText,
-    pub active: Tip,
-    pub mothball: Choice,
-    pub activate: Choice,
-    pub automatic: bool,
-    pub toggle: Choice,
-}
-
-impl Forts {
-    pub(super) fn bytes(&self) -> usize {
-        self.label.byte_len() + self.active.bytes() + self.mothball.bytes() + self.activate.bytes() + self.toggle.bytes()
-    }
 }
 
 struct Counts {

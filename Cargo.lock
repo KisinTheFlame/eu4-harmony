@@ -265,6 +265,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "eu4-harmony-core-domain"
+version = "1.5.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-remote",
+]
+
+[[package]]
 name = "eu4-harmony-core-fonts"
 version = "1.5.2"
 dependencies = [
@@ -338,6 +346,7 @@ name = "eu4-harmony-core-native"
 version = "1.5.2"
 dependencies = [
  "eu4-harmony-core-base",
+ "eu4-harmony-core-domain",
  "eu4-harmony-core-macros",
  "eu4-harmony-core-native-sys",
  "eu4-harmony-folders",
@@ -372,6 +381,7 @@ name = "eu4-harmony-core-render"
 version = "1.5.2"
 dependencies = [
  "eu4-harmony-core-base",
+ "eu4-harmony-core-domain",
  "eu4-harmony-core-native",
  "eu4-harmony-core-text",
  "eu4-harmony-core-world",
@@ -448,6 +458,7 @@ name = "eu4-harmony-core-world"
 version = "1.5.2"
 dependencies = [
  "eu4-harmony-core-base",
+ "eu4-harmony-core-domain",
  "eu4-harmony-core-native",
  "eu4-harmony-remote",
 ]

@@ -620,7 +620,7 @@ impl Host {
                             if view != 0 {
                                 close_all_on_gui(m, idler.addr())?;
                                 m.write(idler.addr() + SHOW_SIEGE, &[1])?;
-                                siege.open(m, view)?;
+                                crate::drawing::publication::open_siege(m, view, siege)?;
                             }
                         }
                     }

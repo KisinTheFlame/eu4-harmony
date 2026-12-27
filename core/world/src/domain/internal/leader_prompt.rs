@@ -3,22 +3,23 @@
 use super::{
     ancestors::MONARCH_ID, leaders, localized, recruitment::generals, text, Command, Ctx, GResult, GameText, Memory, NativeCommand, Point, Tag, World,
 };
+#[cfg(test)]
+use crate::domain::{MapUnitId, MapUnitKind};
 use crate::{
     commands::{movement::SETTING, write, Block},
-    domain::{development::DRILLING, units, CheckedCall, MapUnitId, MapUnitKind},
+    domain::{development::DRILLING, units, CheckedCall},
     economy::{
         localized as fill,
         Value::{Integer, Text},
     },
 };
+use eu4_harmony_core_domain::internal::leader_prompt::fingerprint;
+pub use eu4_harmony_core_domain::internal::leader_prompt::{Form, Order, Request};
 use eu4_harmony_core_native::{
     game_string, game_text,
     objects::campaign::globals::{SEED, SEEDED},
 };
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static FIXED_SEED: AtomicU64 = AtomicU64::new(0);
 
@@ -61,44 +62,12 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Request {
-    // Four recruit buttons followed by ruler, heir and consort.
-    index: usize,
-    unit: Option<MapUnitId>,
-    previous: u64,
-    clicked: u32,
+trait RequestExt: Sized {
+    fn naming(self, m: &Memory) -> GResult<bool>;
+    fn available(self, m: &Memory, ctx: &Ctx) -> GResult<bool>;
+    fn royal(self, m: &Memory, ctx: &Ctx) -> GResult<Option<Royal>>;
 }
-
-fn fingerprint(name: &[u8]) -> u64 {
-    let mut hash = DefaultHasher::new();
-    name.hash(&mut hash);
-    hash.finish()
-}
-
-impl Request {
-    pub fn new(index: usize, unit: Option<MapUnitId>) -> Option<Self> {
-        (index < 7 && unit.is_none_or(|u| (u.kind == MapUnitKind::Navy) == matches!(index, 1 | 3))).then(|| Self {
-            index,
-            unit,
-            previous: fingerprint(&[]),
-            clicked: 0,
-        })
-    }
-
-    // Use the instant of the click for every evaluation of the same demand.
-    pub fn at_click(self, time: std::time::SystemTime) -> Self {
-        Self { clicked: time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as u32, ..self }
-    }
-
-    pub fn reroll(self, previous: &[u8]) -> Self {
-        Self { previous: fingerprint(previous), ..self }
-    }
-
-    fn kind(self) -> usize {
-        self.index.min(4)
-    }
-
+impl RequestExt for Request {
     fn naming(self, m: &Memory) -> GResult<bool> {
         Ok(self.kind() != 4 && SETTING.call(m, [m.at(DRILLING)])? as u8 != 0)
     }
@@ -128,38 +97,11 @@ struct Royal {
     order: GameText,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Form {
-    pub title: GameText,
-    pub description: GameText,
-    pub random_tip: GameText,
-    pub name_tip: GameText,
-    pub order: Order,
+pub(in crate::domain) trait OrderExt: Sized {
+    fn recruit(&self, tag: [u8; 3]) -> Option<String>;
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>>;
 }
-
-impl Form {
-    pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>() + self.title.byte_len() + self.description.byte_len() + self.random_tip.byte_len() + self.name_tip.byte_len() + self.order.bytes()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Order {
-    request: Request,
-    royal: Option<u64>,
-    pub name: Option<GameText>,
-    female: bool,
-}
-
-impl Order {
-    pub fn request(&self) -> Request {
-        self.request
-    }
-
-    pub(super) fn bytes(&self) -> usize {
-        self.name.as_ref().map_or(0, GameText::byte_len)
-    }
-
+impl OrderExt for Order {
     fn recruit(&self, tag: [u8; 3]) -> Option<String> {
         let kind = self.request.kind();
         if kind == 4 {
@@ -180,7 +122,7 @@ impl Order {
         ))
     }
 
-    pub(super) fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+    fn build<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         let ctx = Ctx { player: actor, country: crate::country(m, world, actor).ok()?, world: world.world, countries: world.countries, date: world.date };
         if !self.request.available(m, &ctx).ok()? || self.request.naming(m).ok()? != self.name.is_some() {
             return None;

@@ -77,7 +77,7 @@ pub(super) fn reset() {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) struct PublishedScene {
+pub struct PublishedScene {
     pub(in crate::drawing) icons: super::icons::values::PublishedMapIcons,
     in_game_world: bool,
     rnw_generating: bool,

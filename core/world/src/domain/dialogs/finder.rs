@@ -1,34 +1,11 @@
 //! Search never publishes a province address or a hidden capital.
 use super::*;
 use crate::domain::{self, ProvinceVisibility};
+pub use eu4_harmony_core_domain::dialogs::finder::{Destination, Match, Results};
 use eu4_harmony_core_native::{game_text, objects::Province};
 
 pub const MAX_INPUT: usize = 256;
 const MAX_RESULTS: usize = 128;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Destination {
-    pub x: i16,
-    pub y: i16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Match {
-    pub name: GameText,
-    pub position: Destination,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Results {
-    pub home: Option<Destination>,
-    pub entries: Box<[Match]>,
-}
-
-impl Results {
-    pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(self.entries.as_ref()) + self.entries.iter().map(|r| len(&r.name)).sum::<usize>()
-    }
-}
 
 pub fn position(m: &Memory, ctx: &World, p: Province) -> GResult<Option<Destination>> {
     if domain::visibility(m, p, ctx.player.acting())? == ProvinceVisibility::TerraIncognita {

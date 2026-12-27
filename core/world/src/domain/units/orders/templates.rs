@@ -140,11 +140,11 @@ fn recruit_into<'m>(m: &'m Memory, c: Country, u: Unit, id: MapUnitId, delta: us
     result
 }
 
-impl Command {
-    pub fn is_template(&self) -> bool {
-        matches!(self.action, Action::Template { .. })
-    }
-    pub fn template_orders<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>> {
+pub trait BuildCommand: Sized {
+    fn template_orders<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>>;
+}
+impl BuildCommand for Command {
+    fn template_orders<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>> {
         let Action::Template { index, plan } = self.action else { return None };
         let [id] = *self.targets else { return None };
         if ctx.player.acting() != Some(actor) || plan.fleet != (id.kind == MapUnitKind::Navy) {

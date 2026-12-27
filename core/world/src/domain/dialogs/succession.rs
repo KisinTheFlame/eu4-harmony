@@ -1,5 +1,6 @@
 //! Succession choices belong to the pending actor and subject, even after a load.
 use super::*;
+pub use eu4_harmony_core_domain::dialogs::succession::{Choice, SuccessionWarKey};
 use eu4_harmony_core_native::{containers, game_heap, points::GameFunction};
 
 pub const VALID: usize = 0x106fe30;
@@ -28,24 +29,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x106fe5a, "83 b8 44 13 00 00 00 75 0a 80 78 26 07", "succession war subject alive check").uses(&[0x1344, 0x26]),
         Point::keep(0x106fac8, "48 8b 92 f0 18 00 00", "succession war subject overlord").uses(&[0x18f0]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SuccessionWarKey {
-    pub actor: Tag,
-    pub subject: Tag,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Choice {
-    pub key: SuccessionWarKey,
-    pub valid: bool,
-}
-
-impl SuccessionWarKey {
-    fn matches(self, actor: Tag, subject: Tag) -> bool {
-        self.actor.index() == actor.index() && self.subject.index() == subject.index()
-    }
 }
 
 pub fn is_valid(m: &Memory, ctx: &World, key: SuccessionWarKey) -> GResult<bool> {

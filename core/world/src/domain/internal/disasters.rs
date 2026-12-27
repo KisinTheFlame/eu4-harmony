@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::dialogs::hover::topbar::with_tooltip_aggregate;
+pub use eu4_harmony_core_domain::internal::disasters::Disaster;
 use eu4_harmony_core_native::{containers, points::GameFunction};
 const DESCRIPTION: GameFunction<2> = GameFunction::at(0x47a9a0);
 const TIMELINE: GameFunction<4> = GameFunction::at(0x47b570);
@@ -26,21 +27,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf7cfc5, "49 8d 56 18 48 c7 45 d8 0f 00 00 00 48 c7 45 d0 0d 00 00 00 f2 0f 10 0d 7f 73 dc 00", "Disaster sprite prefix and key")
             .uses(&[KEY]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Disaster {
-    pub id: u64,
-    pub frame: i32,
-    pub sprite: GameText,
-    pub icon: Tip,
-    pub progress: Tip,
-}
-
-impl Disaster {
-    pub(super) fn bytes(&self) -> usize {
-        self.sprite.byte_len() + self.icon.bytes() + self.progress.bytes()
-    }
 }
 
 pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Box<[Disaster]>> {

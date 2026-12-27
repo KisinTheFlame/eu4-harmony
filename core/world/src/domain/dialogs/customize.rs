@@ -1,11 +1,16 @@
 //! Country customization. The GUI edits indices and text from an owned
 //! publication. Only the simulation reads the catalog or constructs commands.
 use super::{country_name, functions, game_string, text, Country, GResult, GameText, Memory, NativeCommand, Point, Tag, World};
+use crate::flags::ReadShieldColor;
 use crate::{
     commands::names,
     domain::{foreign::subjects, CheckedCall, ProvinceId},
     fail, flags, ShieldFlagColor, Status,
 };
+#[cfg(test)]
+use eu4_harmony_core_domain::dialogs::customize::Design;
+use eu4_harmony_core_domain::dialogs::customize::RETRIES;
+pub use eu4_harmony_core_domain::dialogs::customize::{Catalog, Change, Flag, Query, Snapshot};
 use eu4_harmony_core_native::{containers, objects::map};
 
 use eu4_harmony_core_native::objects::campaign::globals::{FLAG_PATTERN_CATALOG as CATALOG, SEED, SEEDED as FIXED_SEED};
@@ -15,7 +20,6 @@ const COLOR_SIZE: usize = 0x28;
 const REGISTERED: usize = 0x38;
 const NODE_FLAG: usize = 0x28;
 const COUNTRY_COLOR: usize = 0x24e8;
-const RETRIES: usize = 20;
 static ADJECTIVE: CheckedCall<1> = CheckedCall::direct(0xe2c368, "e8 93 d2 45 ff", "initial adjective in country customization");
 static TRADE_COMPANY: CheckedCall<1> = CheckedCall::direct(0xe2bf9a, "e8 21 0f 98 ff", "choose the trade company description");
 static PATTERNS: CheckedCall<1> = CheckedCall::direct(0xe2c8f6, "e8 a5 68 62 ff", "count all flag patterns across the atlases");
@@ -61,59 +65,10 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Query {
-    pub target: Tag,
-    pub is_new: bool,
-    pub flag: Option<Flag>,
+pub(in crate::domain) trait FlagExt: Sized {
+    fn read(m: &Memory, at: usize, original: ShieldFlagColor) -> GResult<Self>;
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    pub name: GameText,
-    pub adjective: GameText,
-    pub title: GameText,
-    pub description: GameText,
-    pub capital: Option<ProvinceId>,
-    pub flag: Flag,
-    pub catalog: Catalog,
-    pub unique: bool,
-}
-
-impl Snapshot {
-    pub fn variable_bytes(&self) -> usize {
-        self.name.byte_len() + self.adjective.byte_len() + self.title.byte_len() + self.description.byte_len() + size_of_val(self.catalog.taken.as_ref())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub target: Tag,
-    pub is_new: bool,
-    pub name: GameText,
-    pub adjective: GameText,
-    pub flag: Flag,
-    pub preview_only: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Flag {
-    pub(crate) kind: u32,
-    pub(crate) map: i32,
-    pub(crate) pattern: i32,
-    pub(crate) emblem: i32,
-    pub(crate) colors: [i32; 3],
-    // Previews change the live color. Decline needs the color at opening.
-    pub(crate) original: ShieldFlagColor,
-}
-
-impl Default for Flag {
-    fn default() -> Self {
-        Self { kind: 0x165, map: -1, pattern: -1, emblem: 0, colors: [0; 3], original: ShieldFlagColor::DEFAULT }
-    }
-}
-
-impl Flag {
+impl FlagExt for Flag {
     fn read(m: &Memory, at: usize, original: ShieldFlagColor) -> GResult<Self> {
         let first = m.ptr(at + flags::COLOR_INDICES)?;
         let end = m.ptr(at + flags::COLOR_INDICES + 8)?;
@@ -129,43 +84,12 @@ impl Flag {
             original,
         })
     }
-
-    fn key(self) -> Design {
-        Design { pattern: self.pattern, emblem: self.emblem, first: self.colors[0], second: self.colors[1] }
-    }
-
-    fn field(&mut self, index: usize) -> Option<&mut i32> {
-        match index {
-            0 => Some(&mut self.map),
-            1 => Some(&mut self.emblem),
-            2 => Some(&mut self.pattern),
-            3..=5 => Some(&mut self.colors[index - 3]),
-            _ => None,
-        }
-    }
 }
 
-// 0x451ed0 replaces the candidate's map and third color with the registered
-// values before comparing. They therefore cannot distinguish two flags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Design {
-    pattern: i32,
-    emblem: i32,
-    first: i32,
-    second: i32,
+pub(in crate::domain) trait CatalogExt: Sized {
+    fn read(m: &Memory, at: usize, target: Tag) -> GResult<Self>;
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Catalog {
-    maps: i32,
-    emblems: i32,
-    patterns: i32,
-    colors: i32,
-    fixed_seed: Option<i32>,
-    taken: Box<[Design]>,
-}
-
-impl Catalog {
+impl CatalogExt for Catalog {
     fn read(m: &Memory, at: usize, target: Tag) -> GResult<Self> {
         let palette = |offset| containers::span(m.ptr(at + offset)?, m.ptr(at + offset + 8)?, COLOR_SIZE, containers::MOST);
         let mut taken = Vec::new();
@@ -183,87 +107,6 @@ impl Catalog {
             fixed_seed: (m.u8(m.at(FIXED_SEED))? != 0).then(|| m.i32(m.at(SEED))).transpose()?,
             taken: taken.into_boxed_slice(),
         })
-    }
-
-    fn count(&self, index: usize) -> i32 {
-        match index {
-            0 => self.maps,
-            1 => self.emblems,
-            2 => self.patterns,
-            3..=5 => self.colors,
-            _ => 0,
-        }
-    }
-
-    pub fn unique(&self, flag: Flag) -> bool {
-        self.taken.binary_search(&flag.key()).is_err()
-    }
-
-    pub fn counter(&self, mut flag: Flag, index: usize) -> Vec<u8> {
-        let Some(&mut value) = flag.field(index) else { return Vec::new() };
-        let shown = if index == 0 { value.max(0) } else { value };
-        format!("{}/{}", i64::from(shown) + 1, self.count(index)).into_bytes()
-    }
-
-    pub fn step(&self, mut flag: Flag, index: usize, right: bool) -> Flag {
-        let count = self.count(index);
-        if count == 0 {
-            return flag;
-        }
-        let Some(value) = flag.field(index) else { return flag };
-        *value = if right {
-            value.saturating_add(1).rem_euclid(count)
-        } else if *value <= 0 {
-            count - 1
-        } else {
-            *value - 1
-        };
-        flag.map = flag.map.max(0);
-        flag
-    }
-
-    pub fn random(&self, mut flag: Flag, seed: u64) -> Flag {
-        let mut draw = draws(self.fixed_seed.unwrap_or(seed as i32));
-        for _ in 0..=RETRIES {
-            // The map color is independent of random_flag.
-            for index in [2, 3, 4, 5, 1] {
-                let count = self.count(index);
-                if count > 0 {
-                    *flag.field(index).unwrap() = draw() % count;
-                }
-            }
-            if self.unique(flag) {
-                break;
-            }
-        }
-        flag
-    }
-}
-
-// The window creates a private generator. At most 105 draws are needed,
-// all from the first twist before the offset wraps. Use the game's signed
-// shifts and remainder without touching the world's random sequence.
-fn draws(seed: i32) -> impl FnMut() -> i32 {
-    const DRAWS: usize = (RETRIES + 1) * 5;
-    const OFFSET: usize = 397;
-    const _: () = assert!(OFFSET + DRAWS <= 624);
-    let mut state = [seed; OFFSET + DRAWS];
-    for i in 1..state.len() {
-        let last = state[i - 1];
-        state[i] = (last ^ (last >> 30)).wrapping_mul(0x6c078965).wrapping_add(i as i32);
-    }
-    let mut i = 0;
-    move || {
-        let word = (state[i] & i32::MIN) | (state[i + 1] & i32::MAX);
-        let mut value = (word >> 1) ^ state[i + OFFSET];
-        i += 1;
-        if word % 2 == 1 {
-            value ^= 0x9908b0dfu32 as i32;
-        }
-        value ^= value >> 11;
-        value ^= (value & 0xff3a58adu32 as i32) << 7;
-        value ^= (value & 0xffffdf8cu32 as i32) << 15;
-        value ^ (value >> 18)
     }
 }
 

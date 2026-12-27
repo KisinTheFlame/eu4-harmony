@@ -1,5 +1,13 @@
 use crate::Country;
 use crate::GResult;
+/// An idea group of the database.
+pub struct Group {
+    pub handle: IdeaGroup,
+    pub key: String,
+    pub category: u32,
+    pub ideas: Vec<usize>,
+}
+
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::{containers, game_string, objects::IdeaGroup};
@@ -66,14 +74,6 @@ pub(super) fn points() -> Vec<Point> {
         // The spend check compares the country's points of the skill with
         // the cost.
     ]
-}
-
-/// An idea group of the database.
-pub struct Group {
-    pub handle: IdeaGroup,
-    pub key: String,
-    pub category: u32,
-    pub ideas: Vec<usize>,
 }
 
 pub fn database(m: &Memory) -> GResult<usize> {

@@ -5,6 +5,8 @@ use crate::{
     domain::foreign::merchants::ENVOY_ID as ENVOY,
     envoys::{self, AUTOMATION, JOB},
 };
+use eu4_harmony_core_domain::builders::improve::{Assignment, Mission};
+pub use eu4_harmony_core_domain::builders::improve::{AutomatedDiplomat, ImproveRule, Order};
 use eu4_harmony_core_native::{containers, objects::Construction, points::GameFunction};
 use std::{ffi::CString, mem::offset_of};
 
@@ -73,29 +75,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1177305, "c7 40 44 3b 36 00 00", "Remove an automated diplomat").uses(&[AUTOMATE]),
         Point::keep(0x1178e5a, "c7 40 44 22 2b 00 00", "Cancel the diplomat's mission").uses(&[CANCEL]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImproveRule {
-    pub index: usize,
-    pub button: Choice,
-    pub diplomats: Box<[AutomatedDiplomat]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AutomatedDiplomat {
-    pub id: i32,
-    pub tooltip: GameText,
-    pub delayed: GameText,
-    pub orders: Box<[Command]>,
-}
-
-impl ImproveRule {
-    pub(super) fn bytes(&self) -> usize {
-        self.button.bytes()
-            + size_of_val(&*self.diplomats)
-            + self.diplomats.iter().map(|d| d.tooltip.byte_len() + d.delayed.byte_len() + size_of_val(&*d.orders)).sum::<usize>()
-    }
 }
 
 #[repr(C)]
@@ -206,30 +185,6 @@ fn icon(m: &Memory, actor: Tag, rule: usize, assignment: Assignment) -> GResult<
     result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Assignment {
-    index: usize,
-    id: i32,
-    recall: Option<Mission>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Mission {
-    destination: Option<ProvinceId>,
-    kind: u32,
-}
-
-impl Assignment {
-    fn orders(self, actor: Tag) -> Box<[Command]> {
-        let release = Order::Release(self).command(actor);
-        if self.recall.is_some() {
-            Box::new([release, Order::Recall(self).command(actor)])
-        } else {
-            Box::new([release])
-        }
-    }
-}
-
 fn recallable(m: &Memory, envoy: usize) -> GResult<Option<Mission>> {
     if m.u8(envoy + envoys::AWAY)? != 2 {
         return Ok(None);
@@ -286,18 +241,10 @@ pub(super) fn capture(m: &Memory, country: Country, actor: Tag) -> GResult<Box<[
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Order {
-    Assign(usize),
-    Release(Assignment),
-    Recall(Assignment),
+pub(in crate::domain) trait OrderExt: Sized {
+    fn fields(self, actor: Tag) -> Block;
 }
-
-impl Order {
-    fn command(self, actor: Tag) -> Command {
-        Command { owner: actor, actor, province: None, action: Action::Automate(self) }
-    }
-
+impl OrderExt for Order {
     fn fields(self, actor: Tag) -> Block {
         let country = Block::new().tag("country", actor.letters());
         match self {

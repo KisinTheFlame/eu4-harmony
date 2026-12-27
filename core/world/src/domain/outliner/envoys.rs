@@ -1,5 +1,6 @@
 //! Envoy pool membership, mission presentation and command identity.
 use super::*;
+use crate::domain::alerts::ReadTradeNode;
 use eu4_harmony_core_native::objects::{Construction, RouteOptions};
 
 static DIPLOMAT_INFO: CheckedCall<3> = CheckedCall::direct(0x12bd1e1, "e8 ba 01 00 00", "Diplomatic mission target and progress");

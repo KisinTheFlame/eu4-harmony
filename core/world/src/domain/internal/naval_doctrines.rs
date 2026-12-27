@@ -1,4 +1,5 @@
 use super::{localized, text, Choice, Entry};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     domain::{development::INNOVATION_ACTIVE, CheckedCall, Tip},
@@ -8,6 +9,7 @@ use crate::{
     },
     Ctx, GResult, Tag,
 };
+pub use eu4_harmony_core_domain::internal::naval_doctrines::Chooser;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -106,14 +108,6 @@ pub fn whole(thousandths: i32) -> i32 {
 /// the members of a tuple, written last first.
 pub fn command(player: Tag, key: &str) -> String {
     write("naval_doctrine", Block::new().block("members", Block::new().tag("dummy", player.letters()).quoted("dummy", key)))
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Chooser {
-    pub frame: Option<i32>,
-    pub enabled: bool,
-    pub tip: Tip,
-    pub rows: Box<[Entry]>,
 }
 
 fn describe(m: &Memory, at: usize, formatter: &CheckedCall<2>) -> GResult<Vec<u8>> {

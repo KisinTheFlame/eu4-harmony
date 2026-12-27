@@ -4,31 +4,14 @@ use super::*;
 use crate::drawing::publication::{GuiActionInput, InputPayload, PublicationRoot};
 use eu4_harmony_core_native::hooks::Call;
 use panels::{DisplayedObjectId, HostWindowId};
-use std::{
-    collections::BTreeMap,
-    sync::{atomic::AtomicU64, Arc},
-};
+use std::{collections::BTreeMap, sync::atomic::AtomicU64};
 
 const MAX_STORED_ACTIONS: usize = 1024;
 const CLICKABLE: usize = 0x1cc1ca0;
 const LOG_ACTION: usize = 0x90;
 const IMPLEMENTATION: usize = 0x38;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    owner: Owner,
-    serial: u64,
-}
-#[derive(Debug, PartialEq, Eq)]
-struct Lease {
-    key: Key,
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        RETIRED.lock().unwrap().push(self.key);
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredActionId(Arc<Lease>);
+use crate::drawing::publication::ActionKey as Key;
+pub use crate::drawing::publication::StoredActionId;
 pub(super) struct StoredActionHandle {
     root: PublicationRoot,
     id: StoredActionId,
@@ -38,7 +21,7 @@ enum Stored {
     Message(pinned::PinnedMessage),
 }
 static ACTIONS: Mutex<BTreeMap<Key, Stored>> = Mutex::new(BTreeMap::new());
-static RETIRED: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+
 type Bindings<T> = Mutex<BTreeMap<T, StoredActionHandle>>;
 static COUNTRY: Bindings<HostWindowId> = Mutex::new(BTreeMap::new());
 static POPUP_ACTIONS: Bindings<HostWindowId> = Mutex::new(BTreeMap::new());
@@ -52,7 +35,7 @@ fn register(root: PublicationRoot, value: Stored) -> Result<StoredActionHandle> 
         return Err("message action capacity reached".into());
     }
     actions.insert(key, value);
-    Ok(StoredActionHandle { root, id: StoredActionId(Arc::new(Lease { key })) })
+    Ok(StoredActionHandle { root, id: StoredActionId::new(key) })
 }
 fn current() -> Result<PublicationRoot> {
     WORLD_EXECUTOR.active_context().map(|c| c.root()).ok_or_else(|| "missing action owner".into())
@@ -64,7 +47,7 @@ pub(super) fn message(action: pinned::PinnedMessage) -> Result<StoredActionHandl
     register(current()?, Stored::Message(action))
 }
 pub(in crate::drawing) fn drain() {
-    let retired = std::mem::take(&mut *RETIRED.lock().unwrap());
+    let retired = StoredActionId::take_retired();
     for key in retired {
         let old = ACTIONS.lock().unwrap().remove(&key);
         drop(old);
@@ -177,7 +160,7 @@ replace_hook! {
 pub(in crate::drawing) fn execute(m: &Memory, idler: usize, input: GuiActionInput) -> Result<effects::Outcome> {
     let (id, window) = match input {
         GuiActionInput::CountryMessage { id } => {
-            let key = id.0.key;
+            let key = id.key();
             if Some(key.owner) != owner() {
                 return Err("expired country action".into());
             }
@@ -192,7 +175,7 @@ pub(in crate::drawing) fn execute(m: &Memory, idler: usize, input: GuiActionInpu
         GuiActionInput::MessagePopup { id, window } => (id, Some(window)),
         GuiActionInput::MessageLog { id } => (id, None),
     };
-    let key = id.0.key;
+    let key = id.key();
     if Some(key.owner) != owner() {
         return Err("expired message action".into());
     }
@@ -287,5 +270,5 @@ fn only_the_simulation_or_a_quiescent_clear_releases_actions() {
     super::clear();
     assert_eq!(RELEASED.load(Ordering::Relaxed), 7);
     assert!(ACTIONS.lock().unwrap().is_empty());
-    assert!(RETIRED.lock().unwrap().is_empty());
+    assert!(StoredActionId::take_retired().is_empty());
 }

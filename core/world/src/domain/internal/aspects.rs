@@ -6,6 +6,7 @@ use crate::{
     domain::{development::modifier_lines, dialogs::hover::topbar::describe, CheckedCall, ConfirmPrompt},
     economy::{self, Value},
 };
+pub use eu4_harmony_core_domain::internal::aspects::{Aspect, Change, Church, Confirmation, Operation, Replacement, Slot};
 use eu4_harmony_core_native::{
     containers,
     objects::{ChurchAspect, Religion as Faith, RouteOptions},
@@ -72,61 +73,6 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Church {
-    pub kind: Rite,
-    pub religion: GameText,
-    pub name: GameText,
-    pub power: GameText,
-    pub power_tip: Tip,
-    pub view_tip: Tip,
-    pub view_sprite: GameText,
-    pub slots: Box<[Slot]>,
-    pub candidates: Box<[Aspect]>,
-    pub celebrate: Choice,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Slot {
-    pub empty: bool,
-    pub available: bool,
-    pub texture: GameText,
-    pub choice: Choice,
-    pub remove: Option<Confirmation>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Aspect {
-    pub id: u64,
-    pub category: Option<usize>,
-    pub texture: GameText,
-    pub description: Tip,
-    pub effect: GameText,
-    pub pick: Choice,
-    pub add: Option<Confirmation>,
-}
-
-impl Church {
-    pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.religion.byte_len()
-            + self.name.byte_len()
-            + self.power.byte_len()
-            + self.power_tip.bytes()
-            + self.view_tip.bytes()
-            + self.view_sprite.byte_len()
-            + self.celebrate.bytes()
-            + std::mem::size_of_val(&*self.slots)
-            + self.slots.iter().map(|s| s.texture.byte_len() + s.choice.bytes() + s.remove.as_ref().map_or(0, Confirmation::bytes)).sum::<usize>()
-            + std::mem::size_of_val(&*self.candidates)
-            + self
-                .candidates
-                .iter()
-                .map(|a| a.texture.byte_len() + a.description.bytes() + a.effect.byte_len() + a.pick.bytes() + a.add.as_ref().map_or(0, Confirmation::bytes))
-                .sum::<usize>()
-    }
-}
-
 fn written(m: &Memory, function: GameFunction<2>, object: usize) -> GResult<GameText> {
     text(game_string::written(m, |out| function.call(m, [object, out]))?.1)
 }
@@ -163,56 +109,13 @@ fn power_tip(m: &Memory, country: usize, church: usize) -> GResult<Tip> {
     Ok(Tip::new(trim(m, &main)?, trim(m, &delayed)?))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Confirmation {
-    pub change: Change,
-    pub prompt: ConfirmPrompt,
+pub(in crate::domain) trait ChangeExt: Sized {
+    fn checked_order(&self, m: &Memory, country: crate::Country, actor: Tag) -> GResult<Option<String>>;
 }
-
-impl Confirmation {
-    fn bytes(&self) -> usize {
-        self.change.bytes() + self.prompt.bytes()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Change {
-    religion: GameText,
-    key: String,
-    operation: Operation,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Operation {
-    Add,
-    Remove,
-    Category { category: usize, replace: Option<Replacement> },
-    Celebrate,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Replacement {
-    index: usize,
-    previous: String,
-}
-
-impl Change {
-    pub fn remove(&self) -> bool {
-        self.operation == Operation::Remove
-    }
-
-    pub(super) fn bytes(&self) -> usize {
-        self.religion.byte_len()
-            + self.key.len()
-            + match &self.operation {
-                Operation::Category { replace: Some(slot), .. } => slot.previous.len(),
-                _ => 0,
-            }
-    }
-
+impl ChangeExt for Change {
     // The confirmation outlives the row. Resolve the key again and repeat
     // the checks from 0xfdc2f0 / 0xfdc0f0 before creating a native order.
-    pub(super) fn checked_order(&self, m: &Memory, country: crate::Country, actor: Tag) -> GResult<Option<String>> {
+    fn checked_order(&self, m: &Memory, country: crate::Country, actor: Tag) -> GResult<Option<String>> {
         let Some(faith) = country.state_religion(m)? else { return Ok(None) };
         if faith.key().read(m)? != self.religion.as_bytes() {
             return Ok(None);

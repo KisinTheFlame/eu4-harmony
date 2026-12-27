@@ -2,6 +2,7 @@
 //! list in file order. Only the GUI owns that list and the disabled flags.
 //! Simulation evaluates the immutable triggers by their definition indices.
 use crate::{conditions, GResult, World};
+pub use eu4_harmony_core_domain::mechanics::hints::Selection;
 use eu4_harmony_core_native::{containers, memory::Memory, points::Point};
 
 const MANAGER_LOAD: usize = 0x1156b54;
@@ -30,13 +31,6 @@ pub fn manager(m: &Memory) -> Result<usize, String> {
 
 pub fn definitions(m: &Memory, manager: usize) -> Result<Vec<usize>, String> {
     containers::pointers(m, manager + DEFINITIONS, 4096)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selection {
-    Suppressed,
-    Idle,
-    Matched { index: u32, show: bool },
 }
 
 pub(super) fn select(m: &Memory, ctx: &World, indices: &[u32]) -> GResult<Selection> {

@@ -1,59 +1,16 @@
 //! Mission targets belong to a single displayed army or fleet.
 use super::*;
+pub use eu4_harmony_core_domain::units::orders::missions::Mission;
 use eu4_harmony_core_native::{containers, game_heap, objects::Map};
 pub(in crate::domain::units) mod regions;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Mission {
-    Templates(MapUnitId),
-    Retreat,
-    Fleet,
-    Trade,
-    Privateer,
-    Pirates,
-    Hunt,
-    Blockade,
-    Intercept,
-    Explore,
-    Coast,
-    Circumnavigate,
-    Suppress,
-    Siege,
-}
 use Mission::*;
 
-impl Command {
-    pub fn matches_fleet_picker(&self, selection: &[MapUnitId], menu: Option<Mission>) -> bool {
-        let Action::Target(kind, _) = self.action else { return false };
-        let expected = if kind.exploration_type().is_some() { Explore } else { kind };
-        (expected.selects_node() || expected.selects_region()) && menu == Some(expected) && self.targets.as_ref() == selection
-    }
+pub(in crate::domain) trait MissionExt: Sized {
+    fn available(self, m: &Memory, fleet: Unit) -> GResult<bool>;
 }
-
-impl Mission {
-    pub fn selects_node(self) -> bool {
-        matches!(self, Trade | Privateer | Pirates)
-    }
-
-    pub fn selects_region(self) -> bool {
-        matches!(self, Explore | Hunt | Blockade | Intercept)
-    }
-
-    pub fn fleet_type(self) -> Option<usize> {
-        Some(match self {
-            Fleet => 0,
-            Trade => 1,
-            Privateer => 2,
-            Pirates => 3,
-            Explore => 5,
-            Hunt => 7,
-            Blockade => 8,
-            Intercept => 9,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn available(self, m: &Memory, fleet: Unit) -> GResult<bool> {
+impl MissionExt for Mission {
+    fn available(self, m: &Memory, fleet: Unit) -> GResult<bool> {
         let Some(mode) = self.fleet_type() else { return Ok(false) };
         Ok(fleet.task(m)? != 0 && controls::AVAILABLE.target().call(m, [mode, fleet.addr(), 0])? as u8 != 0)
     }

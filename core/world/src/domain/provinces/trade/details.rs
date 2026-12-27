@@ -1,6 +1,8 @@
 //! Trade node links, fleet missions, pirate hunting and temporary power.
 //! Only stable destinations, tags and finished game text reach the GUI.
 use super::*;
+use crate::domain::alerts::ReadTradeNode;
+pub use eu4_harmony_core_domain::provinces::trade::details::{EnvoyOption, IncomingNode, MerchantChoice, PowerModifier, TradeDetails, TradePolicy};
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -59,57 +61,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IncomingNode {
-    pub name: GameText,
-    pub tip: Tip,
-    pub node: TradeNodeId,
-    pub location: Option<ProvinceId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PowerModifier {
-    pub country: Tag,
-    pub tip: Tip,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnvoyOption {
-    pub action: Action,
-    pub caption: GameText,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MerchantChoice {
-    pub action: Action,
-    pub caption: GameText,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TradePolicy {
-    pub index: i32,
-    pub sprite: GameText,
-    pub active: bool,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TradeDetails {
-    pub incoming: Vec<IncomingNode>,
-    pub outgoing: Vec<IncomingNode>,
-    pub modifiers: Vec<PowerModifier>,
-    pub pirates: Option<Tag>,
-    pub merchant_status: GameText,
-    pub picking_label: GameText,
-    pub show_cancel_button: bool,
-    pub envoy_actions: Vec<EnvoyOption>,
-    pub collect_merchants: Vec<MerchantChoice>,
-    pub transfer_merchants: Vec<MerchantChoice>,
-    pub policies: Vec<TradePolicy>,
-}
-
 // The native formatter only reads these three fields. It never touches the
 // row's GUI base, and writes to a caller-owned string. No live row is needed.
 #[repr(C)]
@@ -120,27 +71,11 @@ struct ModifierRow {
     node: usize,
 }
 
-impl TradeDetails {
-    pub(in crate::domain::provinces) fn bytes(&self) -> usize {
-        self.incoming.capacity() * size_of::<IncomingNode>()
-            + self.incoming.iter().map(|r| r.name.byte_len() + r.tip.bytes()).sum::<usize>()
-            + self.outgoing.capacity() * size_of::<IncomingNode>()
-            + self.outgoing.iter().map(|r| r.name.byte_len() + r.tip.bytes()).sum::<usize>()
-            + self.modifiers.capacity() * size_of::<PowerModifier>()
-            + self.modifiers.iter().map(|r| r.tip.bytes()).sum::<usize>()
-            + self.merchant_status.byte_len()
-            + self.picking_label.byte_len()
-            + self.envoy_actions.capacity() * size_of::<EnvoyOption>()
-            + self.envoy_actions.iter().map(|r| r.caption.byte_len()).sum::<usize>()
-            + self.collect_merchants.capacity() * size_of::<MerchantChoice>()
-            + self.collect_merchants.iter().map(|r| r.caption.byte_len()).sum::<usize>()
-            + self.transfer_merchants.capacity() * size_of::<MerchantChoice>()
-            + self.transfer_merchants.iter().map(|r| r.caption.byte_len()).sum::<usize>()
-            + self.policies.capacity() * size_of::<TradePolicy>()
-            + self.policies.iter().map(|r| r.sprite.byte_len()).sum::<usize>()
-    }
-
-    pub(super) fn modifiers(&mut self, m: &Memory, node: usize, entry: usize, country: Tag) -> GResult<()> {
+pub(in crate::domain) trait TradeDetailsExt: Sized {
+    fn modifiers(&mut self, m: &Memory, node: usize, entry: usize, country: Tag) -> GResult<()>;
+}
+impl TradeDetailsExt for TradeDetails {
+    fn modifiers(&mut self, m: &Memory, node: usize, entry: usize, country: Tag) -> GResult<()> {
         let first = m.ptr(entry + MODIFIERS)?;
         if first == 0 {
             return Ok(());

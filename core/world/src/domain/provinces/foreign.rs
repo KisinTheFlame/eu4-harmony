@@ -1,6 +1,7 @@
 mod tips;
 
 use super::*;
+use crate::domain::foreign::OpinionValueExt;
 use crate::{
     domain::{self, CheckedCall},
     Country,

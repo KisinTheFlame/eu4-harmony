@@ -1,4 +1,5 @@
 use super::*;
+use crate::economy::ReadMaintenance;
 use crate::{
     domain::{
         dialogs::hover::topbar::{describe, with_tooltip_aggregate},
@@ -10,6 +11,7 @@ use crate::{
         Value::{Fixed, Integer, Text},
     },
 };
+pub use eu4_harmony_core_domain::development::budget::Hovers;
 use eu4_harmony_core_native::{
     objects::{gui::functions::ADD_MONTHS, list, world::trade_nodes, CountryCachedData, Loan as NativeLoan, RouteOptions},
     points::GameFunction,
@@ -429,30 +431,6 @@ impl Components {
             ("ARMYMAINTENANCE", e[4]),
             ("FLEETMAINTENANCE", e[5]),
         ]
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Hovers {
-    pub incomes_total: Tip,
-    pub expenses_total: Tip,
-    pub balance: Tip,
-    pub war_exhaustion: Tip,
-    pub development_base: Tip,
-    pub inflation_info: Tip,
-    pub inflation_dev_icon: Tip,
-    pub inflation_linechart: Tip,
-}
-
-impl Hovers {
-    pub(super) fn bytes(&self) -> usize {
-        self.incomes_total.bytes()
-            + self.expenses_total.bytes()
-            + self.balance.bytes()
-            + self.war_exhaustion.bytes()
-            + self.development_base.bytes()
-            + self.inflation_info.bytes()
-            + self.inflation_dev_icon.bytes()
-            + self.inflation_linechart.bytes()
     }
 }
 

@@ -3,6 +3,7 @@
 use super::*;
 use crate::drawing::publication::{HoverContent, OrderedCommand};
 use eu4_harmony_core_native::objects::{GuiListBox, GuiManager, SendDiplomacyWindow};
+use eu4_harmony_core_world::domain::dialogs::outgoing::ActionExt;
 use eu4_harmony_core_world::{
     domain::dialogs::outgoing::{Action, Adjustment, Controls, Detail, Form, Input, Picker, Selection, Steps, Verdict},
     economy::GameText,

@@ -1,8 +1,10 @@
 //! The three country pages share a viewer but have independent demand lifetimes.
 //! Only owned values cross the publication boundary.
+pub use eu4_harmony_core_domain::foreign::{len, ButtonTip, Choice, Command, Order, Query, Snapshot, Tab, Tabs, Target};
 pub mod acts;
 pub(in crate::domain) mod commerce;
 mod countries;
+pub(super) use countries::OpinionValueExt;
 pub(in crate::domain) use countries::{PERCENTAGE, SHORT_NAME};
 mod dependencies;
 pub(in crate::domain) use dependencies::{CONQUEST_OF_PARADISE, EL_DORADO};
@@ -17,57 +19,12 @@ mod vassals;
 use crate::{commands::NativeCommand, country, economy::GameText, Ctx, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Target(u64);
-impl Target {
-    pub fn new(tag: Tag) -> Self {
-        Self(tag.0)
-    }
-    pub fn tag(self) -> Tag {
-        Tag(self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Tab {
-    Actions,
-    Opinions,
-    Feedback,
-}
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Query {
-    Empty,
-    Diplomacy { target: Target, tab: Tab, rivals: Option<Target> },
-    Trade,
-    Subjects { selected: Option<Target> },
-    SubjectOptions { subject: Target, interaction: u32 },
-}
-impl Query {
-    pub fn variable_bytes(&self) -> usize {
-        0
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Snapshot {
-    Empty,
-    Diplomacy(Box<countries::Diplomacy>),
-    Trade(Box<commerce::Trade>),
-    Subjects(Box<dependencies::Subjects>),
-}
 pub use commerce::{Node, Trade, TradeDestination};
 pub(in crate::domain) use countries::tech_tip;
 pub(in crate::domain) use countries::UNLAWFUL;
 pub use countries::{Diplomacy, Opinion, OpinionValue, Outgoing};
 pub use dependencies::{Colony, Company, Government, Interaction, Metric, Ongoing, Subject, Subjects};
 pub use dependencies::{InteractionAction, SubjectOption};
-// The common tab strip asks these questions even while opening a single
-// country page. Keep both answers in the same publication as that page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Tabs {
-    pub subjects: bool,
-    pub estates: bool,
-}
 const COMPANIES: usize = crate::Country::COMPANIES;
 pub fn tabs(m: &Memory, c: crate::Country) -> GResult<Tabs> {
     Ok(Tabs {
@@ -75,78 +32,18 @@ pub fn tabs(m: &Memory, c: crate::Country) -> GResult<Tabs> {
         estates: c.estates().len(m, 32768)? != 0,
     })
 }
-impl Snapshot {
-    pub fn variable_bytes(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Diplomacy(d) => size_of::<Diplomacy>() + d.bytes(),
-            Self::Trade(t) => size_of::<Trade>() + t.bytes(),
-            Self::Subjects(s) => size_of::<Subjects>() + s.bytes(),
-        }
-    }
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    actor: Tag,
-    subject: Option<Tag>,
-    order: Order,
+pub(in crate::domain) trait BuildCommand: Sized {
+    fn subject(actor: Tag, subject: Tag, written: String) -> GResult<Self>;
+    fn new(actor: Tag, subject: Option<Tag>, written: String) -> GResult<Self>;
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Order {
-    PromoteInvestments { province: super::ProvinceId, active: bool },
-    Rival { previous: Tag },
-    Feedback { index: usize, checked: bool },
-    Written(GameText),
-    Interaction(GameText),
-    SubjectChoice(Box<dependencies::picker::Selection>),
-    Release { colony: bool, play_as: bool },
-}
-impl Command {
-    pub fn release(actor: Tag, subject: Tag, play_as: bool) -> Self {
-        Self { actor, subject: Some(subject), order: Order::Release { colony: true, play_as } }
-    }
-    pub fn release_vassal(actor: Tag, subject: Tag, play_as: bool) -> Self {
-        Self { actor, subject: Some(subject), order: Order::Release { colony: false, play_as } }
-    }
-    pub fn play_as(&self) -> Option<Tag> {
-        match self.order {
-            Order::Release { play_as: true, .. } => self.subject,
-            _ => None,
-        }
-    }
+impl BuildCommand for Command {
     fn subject(actor: Tag, subject: Tag, written: String) -> GResult<Self> {
         Ok(Self { actor, subject: Some(subject), order: Order::Interaction(text(written)?) })
-    }
-    fn bytes(&self) -> usize {
-        match &self.order {
-            Order::Rival { .. } | Order::Release { .. } | Order::Feedback { .. } | Order::PromoteInvestments { .. } => 0,
-            Order::Written(s) | Order::Interaction(s) => len(s),
-            Order::SubjectChoice(s) => size_of_val(s.as_ref()) + s.bytes(),
-        }
     }
     fn new(actor: Tag, subject: Option<Tag>, written: String) -> GResult<Self> {
         Ok(Self { actor, subject, order: Order::Written(text(written)?) })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Choice {
-    pub tooltip: GameText,
-    pub command: Option<Command>,
-}
-impl Choice {
-    fn bytes(&self) -> usize {
-        len(&self.tooltip) + self.command.as_ref().map_or(0, Command::bytes)
-    }
-}
-
-/// The country pages supply these localized lines when a button has no
-/// tooltip in its definition. Shortcuts belong to the control itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ButtonTip {
-    pub name: &'static std::ffi::CStr,
-    pub main: GameText,
 }
 
 fn button_tips(m: &Memory, keys: &[(&'static std::ffi::CStr, &str)]) -> GResult<Box<[ButtonTip]>> {
@@ -155,12 +52,6 @@ fn button_tips(m: &Memory, keys: &[(&'static std::ffi::CStr, &str)]) -> GResult<
 
 fn text(raw: impl AsRef<[u8]>) -> GResult<GameText> {
     GameText::from_bytes(raw).map_err(|_| "foreign page text too long".to_string().into())
-}
-fn len(t: &GameText) -> usize {
-    t.as_bytes().len()
-}
-fn rows<T>(items: &[T], bytes: impl Fn(&T) -> usize) -> usize {
-    size_of_val(items) + items.iter().map(bytes).sum::<usize>()
 }
 
 pub fn points() -> Vec<Point> {

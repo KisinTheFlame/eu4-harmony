@@ -7,6 +7,7 @@ use eu4_harmony_core_native::{
     game_text,
     objects::gui::functions::{SET_FIRST_SHIELD, SET_SECOND_SHIELD},
 };
+use eu4_harmony_core_world::domain::dialogs::offers::OfferIdExt;
 use std::ffi::CStr;
 
 type Table = [usize; 96];

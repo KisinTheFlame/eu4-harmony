@@ -1,4 +1,5 @@
 use super::{effect_lines, localized, text, trim, Choice, Ctx, Entry, GameText, Tip};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     conditions::Scope,

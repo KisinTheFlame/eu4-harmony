@@ -1,18 +1,20 @@
 //! The native action list and every pointer into it stay on the simulation
 //! thread. Window choices carry the same identity as the confirmation demand.
 use super::{localized, CATEGORY};
+use crate::domain::dialogs::outgoing::ActionExt;
 use crate::{
     commands,
     domain::{
         dialogs::{
-            formatting::{native, Tip, Values},
+            formatting::{native, Values},
             outgoing::{self, Action as DialogAction},
         },
-        foreign::{acts, diplomacy::*, len, rows, text, GameText},
+        foreign::{acts, diplomacy::*, text, GameText},
         CheckedCall,
     },
     Ctx, GResult, Tag,
 };
+pub use eu4_harmony_core_domain::foreign::countries::actions::{Actions, Entry, Group, Outgoing};
 use eu4_harmony_core_native::{
     game_heap, game_string,
     layout::{NativeObject, ValVec},
@@ -46,59 +48,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf1d797, "81 fd eb 29 00 00 74 43 81 fd 81 2a 00 00 74 34 81 fd b4 2b 00 00 74 25 81 fd c9 32 00 00 74 16 81 fd 3a 34 00 00 74 07 ba e8 03 00 00 eb 21 ba 50 00 00 00 eb 1a ba 4b 00 00 00 eb 13 ba 28 00 00 00 eb 0c ba 14 00 00 00 eb 05 ba 3c 00 00 00", "Remaining diplomacy category weights"),
         OTHER_CBS.point(), DIRECT_CB.point(), UNLAWFUL.point(),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outgoing {
-    Peace { sender: Tag, target: Tag },
-    Declare { sender: Tag, target: Tag, title: GameText },
-    Confirm { action: DialogAction, template: &'static [u8] },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub category: Option<u32>,
-    pub caption: GameText,
-    pub sprite: GameText,
-    pub enabled: bool,
-    pub allowed: bool,
-    pub button: Tip,
-    pub diplomat: Option<Tip>,
-    pub casus_belli: Option<Tip>,
-    pub acceptance: Option<(bool, Tip)>,
-    pub outgoing: Outgoing,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    pub token: u32,
-    pub caption: GameText,
-    pub sprite: GameText,
-    pub expanded: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Actions {
-    pub groups: Box<[Group]>,
-    pub entries: Box<[Entry]>,
-}
-impl Actions {
-    pub(super) fn bytes(&self) -> usize {
-        rows(&self.groups, |g| len(&g.caption) + len(&g.sprite))
-            + rows(&self.entries, |e| {
-                len(&e.caption)
-                    + len(&e.sprite)
-                    + e.button.bytes()
-                    + e.diplomat.as_ref().map_or(0, Tip::bytes)
-                    + e.casus_belli.as_ref().map_or(0, Tip::bytes)
-                    + e.acceptance.as_ref().map_or(0, |(_, tip)| tip.bytes())
-                    + match &e.outgoing {
-                        Outgoing::Declare { title, .. } => len(title),
-                        Outgoing::Confirm { action, .. } => action.variable_bytes(),
-                        _ => 0,
-                    }
-            })
-    }
 }
 
 // The list's insertion sort compares weights, preserving panel order on ties.

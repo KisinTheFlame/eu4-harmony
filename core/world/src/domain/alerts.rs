@@ -1,8 +1,11 @@
 //! Run the game's condition switch with private, short-lived native storage.
 //! Its constructor supplies the game's own slot keys and default texts. No
 //! window, offer, settings vector or world pointer belongs to a publication.
-use super::{GameText, MapUnitId, ProvinceId, Tag};
+#[cfg(test)]
+use super::MapUnitId;
+use super::{GameText, ProvinceId, Tag};
 use crate::{commands::movement, GResult};
+pub use eu4_harmony_core_domain::alerts::{Alert, AlertAction, AlertSlotId, Decoration, Overlay, PublishedAlerts, TargetCounts, TradeNodeId, COUNT};
 use eu4_harmony_core_native::{
     containers, game_string, hooked_memory,
     memory::Memory,
@@ -17,7 +20,6 @@ use eu4_harmony_core_native::{
 };
 use std::cell::{Cell, RefCell};
 
-pub const COUNT: usize = 0x72;
 pub const STRIDE: usize = 0xa8;
 pub const PRIORITY: usize = 0xc8;
 pub const TEXT: usize = 0x58;
@@ -33,28 +35,12 @@ pub const UPDATE: GameFunction<1> = GameFunction::at(0xdf5860);
 const MAX_TARGETS: usize = 16384;
 const MAX_BYTES: usize = 1 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Hash)]
-pub struct AlertSlotId(u8);
-impl AlertSlotId {
-    pub fn new(index: usize) -> Option<Self> {
-        (index < COUNT).then_some(Self(index as u8))
-    }
-    pub fn index(self) -> usize {
-        self.0 as usize
-    }
+pub trait ReadTradeNode: Sized {
+    fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>>;
+    fn index(nodes: usize, count: usize, node: usize) -> Option<Self>;
 }
-
-/// Index in the current world's inline trade node array. No native address
-/// survives publication or a change of world.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TradeNodeId(usize);
-
-impl TradeNodeId {
-    pub const fn slot_index(self) -> usize {
-        self.0
-    }
-
-    pub fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
+impl ReadTradeNode for TradeNodeId {
+    fn identify(m: &Memory, world: World, node: usize) -> GResult<Option<Self>> {
         let nodes = m.ptr(world.addr() + NODES)?;
         let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
         Ok(Self::index(nodes, count, node))
@@ -63,108 +49,20 @@ impl TradeNodeId {
     fn index(nodes: usize, count: usize, node: usize) -> Option<Self> {
         let offset = node.checked_sub(nodes)?;
         let index = offset / NODE_SIZE;
-        (nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index)).then_some(Self(index))
+        (nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index)).then_some(Self::from_slot(index))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AlertAction {
-    CountryPage(u8),
-    Diplomacy(Tag),
-    MacrobuilderTab(u8),
-    CycleCountries(Box<[Tag]>),
-    CycleProvinces(Box<[ProvinceId]>),
-    CenterProvinces(Box<[ProvinceId]>),
-    CenterProvince(ProvinceId),
-    CycleUnits(Box<[MapUnitId]>),
-    CycleTradeNodes(Box<[TradeNodeId]>),
-    OpenTradeNode(TradeNodeId),
-    SelectProvince(ProvinceId),
-    Window(AlertSlotId),
-    None,
+pub(in crate::domain) trait TargetCountsExt: Sized {
+    fn label(self) -> GResult<GameText>;
 }
-impl AlertAction {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::CycleCountries(ids) => size_of_val(&**ids),
-            Self::CycleTradeNodes(ids) => size_of_val(&**ids),
-            Self::CycleUnits(ids) => size_of_val(&**ids),
-            Self::CycleProvinces(ids) | Self::CenterProvinces(ids) => size_of_val(&**ids),
-            _ => 0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TargetCounts {
-    pub countries: u32,
-    pub provinces: u32,
-    pub groups: u32,
-}
-impl TargetCounts {
+impl TargetCountsExt for TargetCounts {
     fn label(self) -> GResult<GameText> {
         let n = self.countries.max(self.groups).max(self.provinces);
         if n == 0 {
             return Ok(GameText::empty());
         }
         super::bar::text(n.to_string().into_bytes())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Overlay {
-    pub sprite: GameText,
-    pub hidden: bool,
-    pub frame: u32,
-    pub scale_bits: u32,
-}
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Decoration {
-    pub overlay: Option<Overlay>,
-    pub alternate_banner: Option<bool>,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Alert {
-    pub slot: AlertSlotId,
-    pub priority: u8,
-    pub frame: u8,
-    pub decoration: Decoration,
-    pub instant: GameText,
-    pub delayed: GameText,
-    pub flags: [u8; 4],
-    pub counts: TargetCounts,
-    pub count_text: GameText,
-    pub action: AlertAction,
-}
-impl Alert {
-    fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.count_text.byte_len()
-            + self.instant.byte_len()
-            + self.delayed.byte_len()
-            + self.action.bytes()
-            + self.decoration.overlay.as_ref().map_or(0, |o| o.sprite.byte_len())
-    }
-}
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PublishedAlerts {
-    active: Box<[Alert]>,
-    pub tutorial: bool,
-}
-impl PublishedAlerts {
-    #[cfg(feature = "testing")]
-    pub fn for_test(row: Alert) -> Self {
-        Self { active: Box::new([row]), tutorial: false }
-    }
-
-    pub fn active(&self) -> &[Alert] {
-        &self.active
-    }
-    pub fn get(&self, slot: AlertSlotId) -> Option<&Alert> {
-        self.active.binary_search_by_key(&slot, |a| a.slot).ok().map(|i| &self.active[i])
-    }
-    pub fn variable_bytes(&self) -> usize {
-        self.active.iter().map(Alert::bytes).sum()
     }
 }
 
@@ -527,7 +425,7 @@ fn collect(m: &Memory, world: World, base: usize, tutorial: bool) -> GResult<Pub
             continue;
         }
         let at = base + STRIDE * index;
-        let slot = AlertSlotId(index as u8);
+        let slot = AlertSlotId::new(index).unwrap();
         // Use the game's own count guard, including its vector-of-groups stride.
         let mut guard = [0u64; 3];
         GUARD.call(m, [guard.as_mut_ptr() as usize, base, index])?;
@@ -691,7 +589,7 @@ mod tests {
         let names = Object::new(0x30).u8(0, 8).points_to(0x28, Object::new(0x30));
         let base = Object::new(SIZE).points_to(EXPLORERS, names).list(PROVINCE_LIST + 0x37 * TARGET_STRIDE, vec![(province, false)]);
         let world = World::from_addr(base.at()).unwrap();
-        let AlertAction::CycleUnits(ids) = action(m, world, base.at(), AlertSlotId(0x37)).unwrap() else { panic!() };
+        let AlertAction::CycleUnits(ids) = action(m, world, base.at(), AlertSlotId::new(0x37).unwrap()).unwrap() else { panic!() };
         assert_eq!(ids.iter().map(|unit| unit.id).collect::<Vec<_>>(), [42, 41]);
     }
 
@@ -705,9 +603,12 @@ mod tests {
         let array = Object::new(24).u64(0, (nodes.at() + 2 * NODE_SIZE) as u64).u64(8, nodes.at() as u64).u64(16, (nodes.at() + NODE_SIZE) as u64);
         for (index, at) in [(0x4f, POLICY_NODES), (0x5d, MERCHANT_NODES)] {
             let base = Object::new(SIZE).u64(at, array.at() as u64).i32(at + 12, 3);
-            assert_eq!(action(m, world, base.at(), AlertSlotId(index)).unwrap(), AlertAction::CycleTradeNodes(Box::new([TradeNodeId(2), TradeNodeId(1)])));
+            assert_eq!(
+                action(m, world, base.at(), AlertSlotId::new(index as usize).unwrap()).unwrap(),
+                AlertAction::CycleTradeNodes(Box::new([TradeNodeId::from_slot(2), TradeNodeId::from_slot(1)]))
+            );
         }
-        assert_eq!(TradeNodeId(2).slot_index(), 2);
+        assert_eq!(TradeNodeId::from_slot(2).slot_index(), 2);
         data.set(NODE_COUNT, &2i32.to_le_bytes());
         assert_eq!(TradeNodeId::identify(m, world, nodes.at() + 2 * NODE_SIZE).unwrap(), None);
     }
@@ -747,7 +648,7 @@ mod tests {
         };
         let published = PublishedAlerts { active: Box::new([row]), tutorial: false };
         assert_eq!(published.variable_bytes(), size_of::<Alert>() + size_of::<MapUnitId>() + 10);
-        assert!(published.get(AlertSlotId(0x4a)).is_none());
+        assert!(published.get(AlertSlotId::new(0x4a).unwrap()).is_none());
         assert_eq!(published.get(slot).unwrap().delayed.as_bytes(), b"Port");
     }
 }

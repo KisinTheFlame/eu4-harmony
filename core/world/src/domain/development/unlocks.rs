@@ -3,6 +3,7 @@
 //! calling its lazy getter during publication could construct the database.
 use super::*;
 use crate::domain::CheckedCall;
+pub use eu4_harmony_core_domain::development::unlocks::{Ability, BuildingUnlock, CurrentUnit};
 use eu4_harmony_core_native::objects::{Building, PtrList, PtrVec, UnitType};
 use eu4_harmony_core_native::points::GameFunction;
 
@@ -66,12 +67,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x100eaf9usize, "48 63 47 10", "Unit kind in technology unlocks").uses(&[UnitType::KIND]),
         Point::keep(0x100215fusize, "8d 57 01 48 8b c8", "One-based unit unlock frame"),
     ]
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BuildingUnlock {
-    pub index: i32,
-    pub tooltip: GameText,
-    pub sprite: GameText,
 }
 pub(super) fn definitions(m: &Memory) -> GResult<Vec<Option<Building>>> {
     // Decode the RIP-relative load in the checked getter prologue.
@@ -140,13 +135,6 @@ pub(super) fn buildings(m: &Memory, level: usize, c: Country, definitions: &[Opt
     Ok(result)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ability {
-    pub index: usize,
-    pub name: GameText,
-    pub sprite: GameText,
-}
-
 pub(super) fn abilities(m: &Memory, level: usize, next: bool) -> GResult<Vec<Ability>> {
     let mut result = Vec::new();
     for i in 0..ABILITIES {
@@ -167,12 +155,6 @@ pub(super) fn abilities(m: &Memory, level: usize, next: bool) -> GResult<Vec<Abi
 pub(in crate::domain) fn unit_text(m: &Memory, unit: UnitType, method: usize) -> GResult<GameText> {
     let target = m.vslot(unit.addr(), method)?;
     text(game_string::written(m, |out| m.call(target, &[unit.addr(), out]))?.1)
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CurrentUnit {
-    pub name: GameText,
-    pub tooltip: Tip,
 }
 
 pub(super) fn current(m: &Memory, c: Country) -> GResult<Vec<CurrentUnit>> {

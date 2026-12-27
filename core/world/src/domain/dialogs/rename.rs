@@ -1,8 +1,9 @@
 use super::*;
-use crate::{
-    commands::{self, Block},
-    domain::ProvinceId,
-};
+use crate::commands::{self, Block};
+#[cfg(test)]
+use crate::domain::ProvinceId;
+use eu4_harmony_core_domain::dialogs::rename::changed;
+pub use eu4_harmony_core_domain::dialogs::rename::{Place, Rename, Subunit, UnitChange};
 use eu4_harmony_core_native::game_text;
 
 const PROVINCE_NAME: u32 = 0x27b5;
@@ -30,32 +31,16 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Province,
-    Capital,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rename {
-    pub province: ProvinceId,
-    pub place: Place,
-    pub before: GameText,
-    pub after: GameText,
-}
-
 pub(in crate::domain) fn capital_name(m: &Memory, p: eu4_harmony_core_native::objects::Province, geographic: Vec<u8>) -> GResult<Vec<u8>> {
     let custom = game_string::read(m, p.addr() + CITY)?;
     Ok(if custom.is_empty() { geographic } else { custom })
 }
 
-impl Rename {
-    pub const MAX_BYTES: usize = 256;
-    pub fn changed(&self) -> bool {
-        changed(&self.before, &self.after)
-    }
-
-    pub(super) fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+pub(in crate::domain) trait RenameExt: Sized {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>>;
+}
+impl RenameExt for Rename {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         if !self.changed() {
             return None;
         }
@@ -84,22 +69,11 @@ impl Rename {
     }
 }
 
-fn changed(before: &GameText, after: &GameText) -> bool {
-    before != after
-        && len(before) <= Rename::MAX_BYTES
-        && len(after) <= Rename::MAX_BYTES
-        && !after.as_bytes().iter().any(|b| b.is_ascii_control() || *b == b'"')
+pub(in crate::domain) trait UnitChangeExt: Sized {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>>;
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnitChange {
-    pub id: crate::domain::MapUnitId,
-    pub before: GameText,
-    pub after: GameText,
-}
-
-impl UnitChange {
-    pub(super) fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+impl UnitChangeExt for UnitChange {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         if self.after.as_bytes().is_empty() || !changed(&self.before, &self.after) {
             return None;
         }
@@ -121,18 +95,11 @@ impl UnitChange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Subunit {
-    pub unit: crate::domain::MapUnitId,
-    pub id: u64,
-    pub before: GameText,
-    pub after: GameText,
+pub(in crate::domain) trait SubunitExt: Sized {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>>;
 }
-impl Subunit {
-    pub fn changed(&self) -> bool {
-        !self.after.as_bytes().is_empty() && changed(&self.before, &self.after)
-    }
-    pub(super) fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
+impl SubunitExt for Subunit {
+    fn build<'m>(&self, m: &'m Memory, ctx: &World, actor: Tag) -> Option<NativeCommand<'m>> {
         if !self.changed() {
             return None;
         }

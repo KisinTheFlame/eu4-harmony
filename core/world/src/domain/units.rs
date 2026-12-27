@@ -1,4 +1,5 @@
 //! Selected armies and fleets. All handles expire before publication.
+pub use eu4_harmony_core_domain::units::{choices_bytes, Card, Commander, Query, Snapshot, Subunit};
 mod combat;
 mod commanders;
 mod display;
@@ -27,6 +28,7 @@ fn trim_choices(m: &Memory, choices: &mut [Choice]) -> GResult<()> {
 
 mod confirmations;
 mod orders;
+pub use orders::templates::BuildCommand as TemplateOrders;
 pub(in crate::domain) use orders::{checked_unit, merge_order, merge_refusal};
 mod tooltips;
 pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
@@ -54,60 +56,10 @@ static MAXIMUM: super::CheckedCall<4> = super::CheckedCall::direct(0x1467fd1, "e
 static DRILL: super::CheckedCall<4> = super::CheckedCall::direct(0x1468118, "e8 23 3e 8e ff", "Strength weighted drill");
 static MAY_TRAIN: super::CheckedCall<1> = super::CheckedCall::direct(0xae72da, "e8 71 58 ff ff", "Regiment drill eligibility");
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Query {
-    pub combat: Option<ViewBinding>,
-    pub leaders: bool,
-    pub mission: Option<Mission>,
-    pub areas: Box<[i32]>,
-    /// The GUI supplies the entire selection in merge order.
-    pub selected: Box<[MapUnitId]>,
-    /// A local subset expires as soon as the source selection changes.
-    pub basis: Box<[MapUnitId]>,
-    /// The order of cards retained by the GUI. An empty slice follows the selection.
-    pub cards: Box<[MapUnitId]>,
+pub(in crate::domain) trait CommanderExt: Sized {
+    fn read(m: &Memory, l: Leader) -> GResult<Self>;
 }
-impl Query {
-    pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.areas) + size_of_val(&*self.cards) + size_of_val(&*self.basis) + size_of_val(&*self.selected)
-    }
-
-    fn select_cards(&self, selected: &mut Vec<(MapUnitId, Unit)>) -> Box<[MapUnitId]> {
-        let selection: Box<[_]> = selected.iter().map(|(id, _)| *id).collect();
-        if self.basis == selection && !self.cards.is_empty() && self.cards.iter().all(|key| selection.contains(key)) {
-            selected.retain(|(id, _)| self.cards.contains(id));
-            selected.sort_by_key(|(id, _)| self.cards.iter().position(|key| key == id));
-        }
-        selection
-    }
-
-    fn gui_order(&self, mut owned: HashMap<MapUnitId, Unit>) -> Vec<(MapUnitId, Unit)> {
-        self.selected.iter().filter_map(|&id| owned.remove(&id).map(|unit| (id, unit))).collect()
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Commander {
-    pub id: u64,
-    pub name: GameText,
-    pub frame: i32,
-    pub kind_tip: Tip,
-    pub female: bool,
-    pub personality: Option<native_leaders::Personality>,
-    pub unassigned: bool,
-    pub drilling: Option<Tip>,
-    pub fire: i32,
-    pub shock: i32,
-    pub maneuver: i32,
-    pub siege: i32,
-}
-impl Commander {
-    fn bytes(&self) -> usize {
-        self.name.byte_len()
-            + self.kind_tip.bytes()
-            + self.personality.as_ref().map_or(0, |p| p.texture.byte_len() + p.tip.bytes())
-            + self.drilling.as_ref().map_or(0, Tip::bytes)
-    }
+impl CommanderExt for Commander {
     fn read(m: &Memory, l: Leader) -> GResult<Self> {
         let frame = native_leaders::FRAME.call(m, [l.addr()])? as i32;
         let mut personality = native_leaders::personality(m, l)?;
@@ -133,30 +85,10 @@ impl Commander {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Subunit {
-    pub id: u64,
-    pub name: GameText,
-    pub model: GameText,
-    /// The reorganization lists compare the unit type's content key.
-    pub type_key: Box<[u8]>,
-    pub help: GameText,
-    pub delayed: GameText,
-    pub kind: usize,
-    pub strength: i32,
-    pub morale: i32,
-    pub drill: Option<i32>,
-    pub special: usize,
-    pub stolen: bool,
-    pub amount: GameText,
-    pub drill_tip: Tip,
-    pub flagship_tip: Tip,
-    pub modifications: Box<[native_leaders::Personality]>,
-    pub flagship: bool,
-    pub disengaged: bool,
-    pub target: Option<u64>,
+pub(in crate::domain) trait SubunitExt: Sized {
+    fn read(m: &Memory, country: Option<crate::Country>, r: Regiment) -> GResult<Self>;
 }
-impl Subunit {
+impl SubunitExt for Subunit {
     fn read(m: &Memory, country: Option<crate::Country>, r: Regiment) -> GResult<Self> {
         let model = r.r#type(m)?.ok_or_else(|| "missing unit type".to_string())?;
         let kind = model.kind(m)? as usize;
@@ -198,101 +130,6 @@ impl Subunit {
             target: None,
             disengaged: kind >= 3 && m.u8(r.addr() + 0x90)? != 0,
         })
-    }
-    fn bytes(&self) -> usize {
-        self.name.byte_len()
-            + self.model.byte_len()
-            + self.type_key.len()
-            + self.amount.byte_len()
-            + self.drill_tip.bytes()
-            + self.flagship_tip.bytes()
-            + size_of_val(&*self.modifications)
-            + self.modifications.iter().map(|p| p.texture.byte_len() + p.tip.bytes()).sum::<usize>()
-            + self.help.byte_len()
-            + self.delayed.byte_len()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Card {
-    pub display: display::Display,
-    pub id: MapUnitId,
-    pub next: Option<MapUnitId>,
-    pub previous: Option<MapUnitId>,
-    pub name: GameText,
-    pub company: bool,
-    pub yellow_morale: bool,
-    pub leader_tip: Tip,
-    pub locked: bool,
-    pub exiled: bool,
-
-    pub morale: i32,
-    pub drill: Option<i32>,
-    pub leader: Option<Commander>,
-    pub rows: Box<[Subunit]>,
-    pub choices: Box<[Choice]>,
-}
-impl Card {
-    fn bytes(&self) -> usize {
-        self.name.byte_len()
-            + self.display.bytes()
-            + self.leader_tip.bytes()
-            + self.leader.as_ref().map_or(0, Commander::bytes)
-            + size_of_val(&*self.rows)
-            + self.rows.iter().map(Subunit::bytes).sum::<usize>()
-            + choices_bytes(&self.choices)
-    }
-}
-
-fn choices_bytes(choices: &[Choice]) -> usize {
-    size_of_val(choices) + choices.iter().map(Choice::bytes).sum::<usize>()
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Snapshot {
-    pub headers: [Tip; 4],
-    pub desc: GameText,
-    pub caption: GameText,
-    pub no_leader: GameText,
-    pub deselect_all: Tip,
-    pub reorganize: Tip,
-    pub reorg_select: Tip,
-    pub reorg_tips: [GameText; 7],
-    pub close_unit: Tip,
-    pub center_unit: Tip,
-    pub select_unit: Tip,
-    pub selection: Box<[MapUnitId]>,
-    pub cards: Box<[Card]>,
-    pub leaders: Box<[Commander]>,
-    pub actions: Box<[Choice]>,
-    pub mission_nodes: Box<[MissionNode]>,
-    pub mission_dialog: Option<Box<MissionDialog>>,
-    pub node_sort_help: GameText,
-    pub battle: Option<Box<BattleView>>,
-}
-impl Snapshot {
-    pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.selection)
-            + self.headers.iter().map(Tip::bytes).sum::<usize>()
-            + self.desc.byte_len()
-            + self.caption.byte_len()
-            + self.no_leader.byte_len()
-            + self.deselect_all.bytes()
-            + self.reorganize.bytes()
-            + self.reorg_select.bytes()
-            + self.reorg_tips.iter().map(GameText::byte_len).sum::<usize>()
-            + self.close_unit.bytes()
-            + self.center_unit.bytes()
-            + self.select_unit.bytes()
-            + size_of_val(&*self.cards)
-            + self.cards.iter().map(Card::bytes).sum::<usize>()
-            + size_of_val(&*self.leaders)
-            + self.leaders.iter().map(Commander::bytes).sum::<usize>()
-            + choices_bytes(&self.actions)
-            + self.node_sort_help.byte_len()
-            + size_of_val(&*self.mission_nodes)
-            + self.mission_nodes.iter().map(MissionNode::bytes).sum::<usize>()
-            + self.mission_dialog.as_deref().map_or(0, MissionDialog::bytes)
-            + self.battle.as_ref().map_or(0, |b| size_of::<BattleView>() + b.bytes())
     }
 }
 

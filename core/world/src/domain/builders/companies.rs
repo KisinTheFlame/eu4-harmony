@@ -1,4 +1,5 @@
 use super::*;
+pub use eu4_harmony_core_domain::builders::companies::{Company, CompanyId};
 const OFFERS: usize = 0x23f0;
 const OFFER_COUNT: usize = 0x23fc;
 const ID: usize = 0x10;
@@ -18,24 +19,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x411353, "48 89 50 10", "Company identity").uses(&[ID]),
     ]
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CompanyId(u64);
-impl CompanyId {
-    pub(super) fn block(self) -> Block {
+pub(in crate::domain) trait CompanyIdExt: Sized {
+    fn block(self) -> Block;
+}
+impl CompanyIdExt for CompanyId {
+    fn block(self) -> Block {
         Block::new().word("id", self.0 >> 32).word("type", self.0 as u32)
     }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Company {
-    pub id: CompanyId,
-    pub name: GameText,
-    pub price: i32,
-    pub infantry: i32,
-    pub cavalry: i32,
-    pub artillery: i32,
-    pub manpower: i32,
-    pub available: bool,
-    pub tooltip: GameText,
 }
 fn offers(m: &Memory, c: Country) -> GResult<impl Iterator<Item = usize>> {
     let n = m.u32(c.addr() + OFFER_COUNT)? as usize;

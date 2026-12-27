@@ -1,6 +1,7 @@
 //! Only the row vector and the inputs used by the installed pair exist
 //! during enumeration. Native row addresses die before publication.
 use super::*;
+pub use eu4_harmony_core_domain::builders::ledger::{Cell, Ledger, Line, Nation};
 use eu4_harmony_core_native::{
     containers, game_heap, hooked_memory,
     objects::{campaign::functions::COUNTRY_NAME, list},
@@ -81,56 +82,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Nation {
-    pub tag: Tag,
-    pub name: GameText,
-    pub groups: u16,
-    pub viewer: bool,
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cell {
-    pub kind: u32,
-    pub number: i32,
-    pub wide: i64,
-    pub help: GameText,
-    pub delayed: GameText,
-    pub rgba: [u32; 4],
-    pub color_type: u32,
-    pub color_empty: bool,
-    pub text: GameText,
-    pub flags: Box<[Tag]>,
-    pub image: GameText,
-    pub frame: i32,
-    pub enabled: bool,
-    pub state: i32,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Line {
-    pub nation: Option<usize>,
-    pub cells: Box<[Cell]>,
-    pub series: Box<[i32]>,
-    pub selected: bool,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ledger {
-    pub table: Table,
-    pub filters: Box<[GameText]>,
-    pub years: Option<[i32; 5]>,
-    pub nations: Box<[Nation]>,
-    pub lines: Box<[Line]>,
-}
-impl Ledger {
-    pub(super) fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.filters)
-            + self.filters.iter().map(GameText::byte_len).sum::<usize>()
-            + size_of_val(&*self.nations)
-            + self.nations.iter().map(|n| n.name.byte_len()).sum::<usize>()
-            + size_of_val(&*self.lines)
-            + self.lines.iter().map(|l| size_of_val(&*l.cells) + size_of_val(&*l.series) + l.cells.iter().map(Cell::bytes).sum::<usize>()).sum::<usize>()
-    }
-}
-
 struct Walk {
     owner: usize,
     groups: BTreeMap<usize, Tag>,
@@ -183,7 +134,11 @@ fn memberships(m: &Memory, viewer: Country) -> GResult<BTreeMap<i16, u16>> {
     Ok(members)
 }
 
-impl Cell {
+pub(in crate::domain) trait CellExt: Sized {
+    fn main_help(&self, m: &Memory, provided: Vec<u8>) -> GResult<GameText>;
+    fn format(&self, m: &Memory, at: usize) -> GResult<GameText>;
+}
+impl CellExt for Cell {
     fn main_help(&self, m: &Memory, provided: Vec<u8>) -> GResult<GameText> {
         // The ledger's shield hover path (0x118bc1a) names the displayed
         // country, which need not be the country used to filter the row.
@@ -194,17 +149,6 @@ impl Cell {
             }
         }
         text(provided)
-    }
-
-    fn bytes(&self) -> usize {
-        size_of_val(&*self.flags) + self.image.byte_len() + self.text.byte_len() + self.help.byte_len() + self.delayed.byte_len()
-    }
-    pub fn key(&self) -> i64 {
-        if matches!(self.kind, 13..=15) {
-            self.wide
-        } else {
-            i64::from(self.number)
-        }
     }
     fn format(&self, m: &Memory, at: usize) -> GResult<GameText> {
         let precision = m.i32(at + 4)?;

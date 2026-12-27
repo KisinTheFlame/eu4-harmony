@@ -1,4 +1,5 @@
 use super::{localized, text, trim, Choice, GameText};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     domain::development::{has_effects, modifier_lines, modifier_name},

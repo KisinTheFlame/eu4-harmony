@@ -6,40 +6,12 @@ use crate::{
     domain::{CheckedCall, HOURS_PER_YEAR},
     economy::{localized, Value},
 };
+pub use eu4_harmony_core_domain::governance::privileges::{Impact, PickerRow, Privilege};
 use eu4_harmony_core_native::{
     containers,
     objects::{EstateEntry, ModifierType, StructVec},
     points::GameFunction,
 };
-
-values! {
-    Privilege {
-        name: GameText,
-        sprite: GameText,
-        action: Action,
-        granted_tip: Tip,
-        picker: Option<Box<PickerRow>>,
-    }
-    id: usize,
-    granted: bool,
-}
-values! {
-    PickerRow {
-        title: GameText,
-        description: GameText,
-        modifiers: GameText,
-        effects: GameText,
-        cooldown: GameText,
-        impacts: [Impact; 4],
-    }
-}
-values! {
-    Impact {
-        value: GameText,
-        tooltip: GameText,
-        texture: GameText,
-    }
-}
 
 const SPRITE: usize = 0x38;
 const EFFECTS_BEGIN: usize = 0x68;

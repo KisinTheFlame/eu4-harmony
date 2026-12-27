@@ -7,6 +7,7 @@ use crate::{
     },
     Province,
 };
+pub use eu4_harmony_core_domain::internal::expansion::cores::Core;
 use eu4_harmony_core_native::objects::Construction;
 use std::cmp::Reverse;
 
@@ -38,44 +39,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf82e93, "81 79 08 fd 2d 00 00", "Coring construction in the stability page").uses(&[Construction::KIND, CORE as usize]),
         Point::keep(0xf82eb6, "48 83 c1 10 48 8b 01 48 8d 55 f8 ff 50 18", "Coring progress tooltip").uses(&[PROGRESS, DESCRIBE]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Core {
-    pub id: ProvinceId,
-    pub owned_index: usize,
-    pub name: Tip,
-    pub culture: Tip,
-    pub development: GameText,
-    pub development_tip: Tip,
-    pub impact: GameText,
-    pub impact_tip: Tip,
-    pub cost: GameText,
-    pub cost_tip: Tip,
-    pub build: Choice,
-    pub cancel: Choice,
-    /// The construction comparator uses thousandths, even when two bars show the same percentage.
-    pub completion: Option<i32>,
-    pub progress_tip: Tip,
-    pub included: bool,
-    pub points: i32,
-    pub development_value: i32,
-    pub impact_share: i32,
-}
-impl Core {
-    pub(in crate::domain::internal) fn bytes(&self) -> usize {
-        self.name.bytes()
-            + self.culture.bytes()
-            + self.development.byte_len()
-            + self.development_tip.bytes()
-            + self.impact.byte_len()
-            + self.impact_tip.bytes()
-            + self.cost.byte_len()
-            + self.cost_tip.bytes()
-            + self.build.bytes()
-            + self.cancel.bytes()
-            + self.progress_tip.bytes()
-    }
 }
 
 fn describe(m: &Memory, ctx: &Ctx, p: Province, owned_index: usize, existing: bool, budget: &mut i32) -> GResult<Core> {

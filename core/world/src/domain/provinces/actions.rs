@@ -236,7 +236,10 @@ pub(super) fn core_buttons(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) 
     let allowed = may as u8 != 0 && Spending::about_province(m, 17, p.addr(), 0)?.allowed(m, page.actor)?;
     page.choice_pair(Core, main, breakdown, allowed.then(|| spend(page.actor, page.province, 17, 0)))
 }
-impl Page {
+pub(in crate::domain) trait SpendPower: Sized {
+    fn power(&mut self, m: &Memory, p: Province, action: Action, kind: usize, skill: usize, cost: (usize, Vec<u8>)) -> GResult<()>;
+}
+impl SpendPower for Page {
     fn power(&mut self, m: &Memory, p: Province, action: Action, kind: usize, skill: usize, (may, tip): (usize, Vec<u8>)) -> GResult<()> {
         let allowed = may as u8 != 0 && Spending::about_province(m, kind, p.addr(), skill)?.allowed(m, self.actor)?;
         self.choice(action, tip, allowed.then(|| spend(self.actor, self.province, kind, skill)))

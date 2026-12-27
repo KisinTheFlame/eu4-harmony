@@ -6,26 +6,13 @@ use crate::{
     domain::{development, CheckedCall},
     Country, Province,
 };
+pub use eu4_harmony_core_domain::governance::modifier_boxes::GovernmentModifier;
 use eu4_harmony_core_native::{
     containers,
     objects::{campaign::classes, list, ModifierSet, NamedModifier, PtrList},
     points::GameFunction,
 };
 use std::mem::offset_of;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GovernmentModifier {
-    Modifier { texture: GameText, tip: Tip },
-    Trade { frame: i32, tip: Tip },
-}
-impl Storage for GovernmentModifier {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Modifier { texture, tip } => texture.bytes() + tip.bytes(),
-            Self::Trade { tip, .. } => tip.bytes(),
-        }
-    }
-}
 
 const YEAR: i32 = 0x2238;
 const GOLDEN: usize = 0x560;

@@ -14,6 +14,7 @@ use eu4_harmony_core_native::{
     objects::{campaign::classes::EVENT_WINDOW, gui::functions, DiplomacyDialog, EventWindow, GuiDialog, GuiWindow, InGameIdler},
     points::Point,
 };
+use eu4_harmony_core_world::domain::dialogs::offers::OfferIdExt;
 use eu4_harmony_core_world::domain::dialogs::SuccessionWarKey;
 use eu4_harmony_core_world::domain::dialogs::{Command, OfferId, Query, Snapshot};
 use std::{cell::RefCell, collections::BTreeMap};

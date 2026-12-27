@@ -3,6 +3,7 @@
 use super::values::{aggregate, decimal};
 use super::*;
 use crate::domain::dialogs::hover::topbar;
+pub use eu4_harmony_core_domain::foreign::dependencies::details::{Details, Government};
 const RESOURCES: GameFunction<3> = GameFunction::at(0xae8c10);
 const TREASURY: GameFunction<2> = GameFunction::at(0x14341e0);
 const BALANCE: GameFunction<4> = GameFunction::at(0x14bd200);
@@ -49,37 +50,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf54d88, "bf 70 07 00 00", "subject ledger income").uses(&[Country::LAST_INCOME]),
         Point::keep(0xf54ea5, "bf bc 07 00 00", "subject ledger expenses").uses(&[Country::LAST_EXPENSES]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Government {
-    Unity,
-    Native,
-    Devotion,
-    Meritocracy,
-    Legitimacy,
-    Republic,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Details {
-    pub heading: Metric,
-    pub development: Metric,
-    pub manpower: Metric,
-    pub sailors: Metric,
-    pub treasury: Metric,
-    pub income: Metric,
-    pub expenses: Metric,
-    pub balance: Metric,
-    pub government: Box<[(Government, Metric)]>,
-}
-impl Details {
-    pub(super) fn bytes(&self) -> usize {
-        [&self.heading, &self.development, &self.manpower, &self.sailors, &self.treasury, &self.income, &self.expenses, &self.balance]
-            .into_iter()
-            .map(Metric::bytes)
-            .sum::<usize>()
-            + rows(&self.government, |(_, metric)| metric.bytes())
-    }
 }
 
 fn government(m: &Memory, c: Country, tag: Tag) -> GResult<Box<[(Government, Metric)]>> {

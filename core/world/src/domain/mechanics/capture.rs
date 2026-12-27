@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ReadDefine;
 mod celestial;
 mod chronicle;
 mod faction;
@@ -224,38 +225,11 @@ fn combine(label: &GameText, detail: &[u8]) -> GResult<GameText> {
 fn fixed(value: i32) -> GResult<GameText> {
     text(format!("{:.2}", crate::thousandths(value)))
 }
-impl Page {
-    fn new(window: Window, actor: Tag) -> Self {
-        Self {
-            debating: false,
-            enacted: false,
-            can_start: false,
-            can_reset: false,
-            parliament: Default::default(),
-            empire: Default::default(),
-            papacy: Default::default(),
-            is_member: false,
-            can_pick_bull: false,
-            tips: vec![],
-            age_icons: vec![],
-            era: Era::Available,
-            unified: false,
-            cohesion: 0,
-            age_key: GameText::empty(),
-            council: Council::Absent,
-            window,
-            actor,
-            ruler: None,
-            title: GameText::empty(),
-            value: GameText::empty(),
-            secondary: GameText::empty(),
-            growth: GameText::empty(),
-            description: GameText::empty(),
-            breakdown: GameText::empty(),
-            rows: vec![],
-            actions: vec![],
-        }
-    }
+pub(in crate::domain) trait CapturePage: Sized {
+    fn choice(&self, id: &str, allowed: bool, tooltip: impl Into<Tip>, written: String) -> GResult<Choice>;
+    fn ruler(&mut self, m: &Memory, tag: Tag) -> GResult<()>;
+}
+impl CapturePage for Page {
     fn choice(&self, id: &str, allowed: bool, tooltip: impl Into<Tip>, written: String) -> GResult<Choice> {
         let command = if allowed && self.actor.normal() {
             Some(Command { window: self.window, actor: self.actor, identity: text(id)?, written: text(written)? })

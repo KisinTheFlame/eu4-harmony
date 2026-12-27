@@ -1,12 +1,13 @@
 //! Trade company entries in the subjects list. The region's province list
 //! selects the command target. The participant's provinces supply the node
 //! and trade power, and can be a different subset in a different order.
-use super::{dlc, len, local, localized, text, values, written, yellow, CheckedCall, Command, Ctx, GResult, GameText, Memory, Metric, Point, Tag, Tip};
+use super::{dlc, len, local, localized, text, values, written, yellow, CheckedCall, Ctx, GResult, GameText, Memory, Metric, Point, Tag, Tip};
 use crate::{
     commands::{write, Block},
-    domain::{development::modifier_lines, foreign::Order, ProvinceId},
+    domain::{development::modifier_lines, ProvinceId},
     Province, MAX_PROVINCES,
 };
+pub use eu4_harmony_core_domain::foreign::dependencies::companies::Company;
 use eu4_harmony_core_native::{
     containers, game_string,
     objects::{campaign::functions::STATIC_MODIFIERS, TradeNode, TradeNodeDefinition},
@@ -70,35 +71,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xb0b571, "8b 5b 58 ba 43 28 00 00", "Investment province token").uses(&[0x2843]),
         Point::keep(0xb0b344, "49 8b 83 a8 08 00 00", "Investment target company").uses(&[PROVINCE_COMPANY]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Company {
-    pub province: ProvinceId,
-    pub name: Metric,
-    pub region: GameText,
-    pub payment: Metric,
-    pub efficiency_sort: i32,
-    pub trade_power: i32,
-    pub strong: bool,
-    pub merchant: Option<Tip>,
-    pub promoting: bool,
-    pub investment: Option<Tip>,
-}
-
-impl Company {
-    pub(super) fn bytes(&self) -> usize {
-        self.name.bytes()
-            + len(&self.region)
-            + self.payment.bytes()
-            + self.merchant.as_ref().map_or(0, Tip::bytes)
-            + self.investment.as_ref().map_or(0, Tip::bytes)
-    }
-
-    pub fn promote(&self, actor: Tag) -> Option<Command> {
-        self.investment.as_ref()?;
-        Some(Command { actor, subject: None, order: Order::PromoteInvestments { province: self.province, active: self.promoting } })
-    }
 }
 
 fn first(m: &Memory, region: usize) -> GResult<Option<ProvinceId>> {

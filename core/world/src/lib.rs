@@ -2,7 +2,7 @@
 //! and tracking shared by `capabilities`, `render`, and `dev`. [`economy`] publishes
 //! maintenance prices and evaluates war taxes. [`scripted_gui`] evaluates
 //! scripted controls and tooltips. Call [`on_world_reset`] at the world boundary.
-//! Depends on `base`, `native`, and `eu4-harmony-remote`.
+//! Depends on `base`, `domain`, `native`, and `eu4-harmony-remote`.
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
@@ -19,7 +19,7 @@ pub mod modifiers;
 pub mod player;
 pub mod power;
 pub mod scripted_gui;
-mod scripted_name;
+use eu4_harmony_core_domain::scripted_name;
 pub mod status;
 #[cfg(test)]
 mod test_strings;
@@ -33,6 +33,8 @@ pub fn on_world_reset() -> Vec<commands::CommandReceipt> {
     economy::reset_economy_simulation();
     receipts
 }
+
+pub use eu4_harmony_core_domain::foreign_actions;
 
 use eu4_harmony_core_native::{
     containers,
@@ -94,7 +96,7 @@ pub fn unbulleted(line: &str) -> &str {
     line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '－' | '•' | '·'))
 }
 
-pub const MAX_COUNTRY_TAG_SLOTS: usize = 32_767;
+pub use eu4_harmony_core_domain::{game_text, tag, MAX_COUNTRY_TAG_SLOTS, MAX_PROVINCES};
 
 /// Every country's tag, by tag index; empty slots and invalid tags are skipped.
 pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
@@ -522,7 +524,6 @@ pub fn provinces_owned_by_any(m: &Memory, world: NativeWorld, owners: &[Tag]) ->
     Ok(matched)
 }
 
-pub const MAX_PROVINCES: usize = 50_000;
 // Native IDs are one-based. Slot zero is not a publishable province.
 const MAX_PROVINCE_SLOTS: usize = MAX_PROVINCES + 1;
 pub const MAX_UNITS: usize = 100_000;

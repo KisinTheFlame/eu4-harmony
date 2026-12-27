@@ -11,25 +11,12 @@ use crate::{
     },
     modifiers,
 };
+pub use eu4_harmony_core_domain::governance::government_tips::GovernmentTips;
 use eu4_harmony_core_native::{
     containers,
     objects::{campaign::functions::COUNTRY_NAME, Culture, ModifierType, StructVec},
 };
 use std::collections::HashSet;
-
-values! {
-    GovernmentTips {
-        name: Tip,
-        rank: [Tip; 3],
-        cultures: Tip,
-        cultures_icon: Tip,
-        capacity_tip: Tip,
-        absolutism: Tip,
-        max_absolutism: Tip,
-        zeal: Tip,
-        max_zeal: Tip,
-    }
-}
 
 static DESCRIPTION: CheckedCall<2> = CheckedCall::direct(0xf3aef5, "e8 96 dc 85 ff", "Government type description");
 static BENEFITS: CheckedCall<7> = CheckedCall::direct(0xf3af5b, "e8 00 42 87 ff", "Government rank and reform benefits");

@@ -2,7 +2,7 @@
 use super::{
     countries::{name, INTEREST_LIST},
     dependencies::values::FORMAT_FIXED,
-    len, rows, text,
+    text,
 };
 use crate::{
     commands::NativeCommand,
@@ -11,6 +11,7 @@ use crate::{
     economy::{GameText, MAX_GAME_TEXT_BYTES},
     Country, Ctx, GResult, ProvinceArray, Tag,
 };
+pub use eu4_harmony_core_domain::foreign::vassals::{Vassal, Vassals};
 use eu4_harmony_core_native::{
     game_heap, game_string,
     memory::Memory,
@@ -44,26 +45,6 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[RELEASE_CLASS]),
         Point::keep(0xedd4ab, "80 b8 0d 08 00 00 00", "Controller change after creating a vassal").uses(&[ALLOW_HANDOVER]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Vassals {
-    pub enabled: bool,
-    pub entries: Box<[Vassal]>,
-}
-impl Vassals {
-    pub(super) fn bytes(&self) -> usize {
-        rows(&self.entries, |v| len(&v.name) + len(&v.provinces) + len(&v.tooltip) + v.confirm.as_ref().map_or(0, ConfirmPrompt::bytes))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Vassal {
-    pub tag: Tag,
-    pub name: GameText,
-    pub provinces: GameText,
-    pub tooltip: GameText,
-    pub confirm: Option<ConfirmPrompt>,
 }
 
 // The list owns a game-heap node per tag. Drain it before any country

@@ -17,7 +17,7 @@ pub(super) struct WorldSnapshot {
 
 /// Only the identity of the immutable allocation participates in publication equality.
 #[derive(Clone)]
-pub(super) struct PublishedLayers(Arc<MapLayersSnapshot>);
+pub struct PublishedLayers(Arc<MapLayersSnapshot>);
 
 impl std::fmt::Debug for PublishedLayers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

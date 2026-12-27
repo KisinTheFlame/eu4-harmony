@@ -1,4 +1,5 @@
 use super::*;
+pub use eu4_harmony_core_domain::provinces::construction::{MapConstruction, MapProgressBar, MapProgressKind};
 use eu4_harmony_core_native::objects::{Building, Construction, UnitType};
 mod plots;
 pub(super) use plots::buildings;
@@ -49,20 +50,6 @@ fn queue_kind(m: &Memory, c: Construction) -> GResult<u8> {
     Ok(m.call(m.vslot(c.addr(), QUEUE_KIND)?, &[c.addr()])? as u8)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapProgressKind {
-    Army,
-    Navy,
-    Construction,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MapProgressBar {
-    pub slot: usize,
-    pub kind: MapProgressKind,
-    pub percent: u8,
-}
-
 /// City entities follow the first entry in each queue bucket. Even when a
 /// bar is hidden, its entity still occupies one of the four visible slots.
 pub fn map_progress_bars(m: &Memory, p: Province, subject_only: bool) -> GResult<Vec<MapProgressBar>> {
@@ -110,13 +97,6 @@ pub fn map_progress_bars(m: &Memory, p: Province, subject_only: bool) -> GResult
 }
 
 use crate::domain::builders::Tab;
-pub struct MapConstruction {
-    pub index: usize,
-    pub tab: Tab,
-    pub frame: i32,
-    pub percent: u8,
-    pub cancel: Option<Command>,
-}
 
 pub fn map_constructions(m: &Memory, p: Province, actor: Tag) -> GResult<Vec<MapConstruction>> {
     let mut items = Vec::new();

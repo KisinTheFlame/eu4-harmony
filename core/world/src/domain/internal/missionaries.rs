@@ -1,4 +1,5 @@
 use super::{localized, number, province_name, text, trim, Choice, Conversion, Tip};
+use crate::domain::internal::ChoiceExt;
 use crate::{
     commands::{write, Block},
     domain::{development::modifier_lines, CheckedCall},
@@ -8,6 +9,7 @@ use crate::{
     },
     envoys, Country, Ctx, GResult, Province, Tag,
 };
+pub use eu4_harmony_core_domain::internal::missionaries::Automatic;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::{
     game_string,
@@ -71,21 +73,6 @@ pub fn points() -> Vec<Point> {
 pub fn written(owner: Tag, player: Tag, province: u32, recall: bool) -> String {
     let send = Block::new().tag("country", owner.letters()).tag("owned_by", player.letters()).word("location", province);
     write("send_missionary", if recall { send.word("cancel", "yes") } else { send })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Automatic {
-    pub title: GameText,
-    pub tip: Tip,
-    pub count: u32,
-    pub assign: Choice,
-    pub remove: Choice,
-}
-
-impl Automatic {
-    pub(super) fn bytes(&self) -> usize {
-        self.title.byte_len() + self.tip.bytes() + self.assign.bytes() + self.remove.bytes()
-    }
 }
 
 fn automate(player: Tag, assign: bool) -> String {

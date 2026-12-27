@@ -1,5 +1,8 @@
 use super::*;
+#[cfg(test)]
+use crate::domain::internal::rebels::orders::OrderExt;
 use crate::{conditions, player::Player, power, Country, CountryTable};
+use eu4_harmony_core_domain::internal::rebels::actions::action_bytes;
 use eu4_harmony_core_native::{
     game_heap,
     test_image::{Image, Object},

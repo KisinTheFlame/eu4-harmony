@@ -11,6 +11,7 @@ use crate::{
     },
     modifiers,
 };
+pub use eu4_harmony_core_domain::internal::forces::overview::{Column, Overview, Row};
 use eu4_harmony_core_native::objects::UnitType;
 
 static GROUP: CheckedCall<1> = CheckedCall::direct(0xfb4eed, "e8 3e 6e 37 ff", "Military unit group");
@@ -55,53 +56,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfb61af, "41 b8 7c 01 00 00", "Cavalry shock modifier").uses(&[SHOCK[1] as usize]),
         Point::keep(0xfb67a0, "41 b8 7d 01 00 00", "Artillery shock modifier").uses(&[SHOCK[2] as usize]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Column {
-    pub value: GameText,
-    pub tip: Tip,
-}
-
-impl Column {
-    fn bytes(&self) -> usize {
-        self.value.byte_len() + self.tip.bytes()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Row {
-    pub kind: Column,
-    pub cost: Column,
-    pub power: Column,
-    pub fire: Column,
-    pub shock: Column,
-    pub count: Column,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Overview {
-    pub rows: [Row; 7],
-    pub technology: Column,
-    pub regiment_cost: Tip,
-    pub ship_cost: Tip,
-    pub amount: Tip,
-    pub power: Tip,
-    pub fire: Tip,
-    pub shock: Tip,
-    pub cannons: Tip,
-    pub hull: Tip,
-}
-
-impl Overview {
-    pub(in crate::domain::internal) fn bytes(&self) -> usize {
-        self.technology.bytes()
-            + [&self.regiment_cost, &self.ship_cost, &self.amount, &self.power, &self.fire, &self.shock, &self.cannons, &self.hull]
-                .into_iter()
-                .map(Tip::bytes)
-                .sum::<usize>()
-            + self.rows.iter().flat_map(|r| [&r.kind, &r.cost, &r.power, &r.fire, &r.shock, &r.count]).map(Column::bytes).sum::<usize>()
-    }
 }
 
 fn technology_label(m: &Memory, country: usize) -> GResult<Column> {

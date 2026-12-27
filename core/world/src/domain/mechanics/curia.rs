@@ -3,6 +3,7 @@ use crate::{
     commands::{write, Block},
     GResult, Tag,
 };
+pub use eu4_harmony_core_domain::mechanics::curia::{CardinalValues, PapacyContext, PapacyState, Side};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::{
@@ -14,30 +15,6 @@ use eu4_harmony_core_native::{
     },
 };
 use eu4_harmony_core_native::{game_string, objects::map};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PapacyState {
-    pub emperor: bool,
-    pub papal_state: bool,
-    pub crusade: Option<Tag>,
-    pub tithe_frame: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(u8)]
-pub enum Side {
-    Conciliatory = 1,
-    Harsh = 2,
-}
-
-/// Sort on native values before the display rounds the election odds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CardinalValues {
-    pub count: i32,
-    pub chance: i32,
-    pub influence: i32,
-    pub invested: i32,
-}
 
 /// The papacy's actions, the game's own array of pointers (its data at
 /// `+0x18`, its count at `+0x24`), which the papal action command names
@@ -157,13 +134,6 @@ pub(super) fn points() -> Vec<Point> {
             BULL_COST_FACTOR,
         ]),
     ]
-}
-
-/// The player's papacy and its curia, while its religion has a papacy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PapacyContext {
-    pub papacy: usize,
-    pub curia: usize,
 }
 
 pub fn papacy(m: &Memory, country: Country) -> GResult<Option<PapacyContext>> {

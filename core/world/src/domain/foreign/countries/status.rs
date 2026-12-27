@@ -1,9 +1,10 @@
 //! The diplomacy page enumerates agreements, groups subjects by type, and
 //! builds the two strings for each shield in one pass. Give that pass a
 //! private destination. The game still owns its temporary lists and strings.
-use super::{rivals, rows, text, Ctx, GResult, GameText, Tag};
+use super::{rivals, text, Ctx, GResult, GameText, Tag};
 use crate::domain::dialogs::formatting::{self, Tip, Values};
 use eu4_harmony_core_base::called_by_game;
+pub use eu4_harmony_core_domain::foreign::countries::status::{Shield, Status, Statuses};
 use eu4_harmony_core_native::{
     game_string,
     memory::{hooked_memory, memory, Memory},
@@ -90,31 +91,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xef6452, "48 8d 97 b8 01 00 00", "Delayed diplomatic progress text").uses(&[SHIELD_DELAYED]),
         Point::keep(0xef6497, "4c 8d 67 58", "Diplomatic progress subject").uses(&[SHIELD_SUBJECT]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Statuses {
-    pub rows: Box<[Status]>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Status {
-    pub sprite: GameText,
-    pub tip: Tip,
-    pub shields: Box<[Shield]>,
-    pub template: &'static [u8],
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shield {
-    pub tag: Tag,
-    pub enabled: bool,
-    pub tip: Tip,
-    pub progress: Option<i32>,
-    pub value: Option<GameText>,
-}
-impl Statuses {
-    pub(super) fn bytes(&self) -> usize {
-        rows(&self.rows, |r| r.sprite.byte_len() + r.tip.bytes() + rows(&r.shields, |s| s.tip.bytes() + s.value.as_ref().map_or(0, GameText::byte_len)))
-    }
 }
 
 // The enumerator can keep several row pointers at once. Values keeps each

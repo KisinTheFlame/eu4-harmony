@@ -13,7 +13,9 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
+#[cfg(test)]
 use panels::{SessionId, WorldIncarnation};
+
 use std::{
     collections::VecDeque,
     sync::{
@@ -59,11 +61,7 @@ pub(super) fn sound(item: super::audio::QueuedSound) {
 
 static QUEUE: Mutex<Queue<Item>> = Mutex::new(Queue(VecDeque::new()));
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Owner {
-    session: SessionId,
-    incarnation: WorldIncarnation,
-}
+use super::publication::ActionOwner as Owner;
 fn owner() -> Option<Owner> {
     WORLD_EXECUTOR.active_context().map(|ctx| Owner { session: ctx.session, incarnation: ctx.incarnation })
 }

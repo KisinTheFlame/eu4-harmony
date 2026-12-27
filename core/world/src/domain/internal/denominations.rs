@@ -1,5 +1,6 @@
 use crate::commands::{write, Block};
 use crate::{conditions, content, power, Country, GResult, Tag};
+pub use eu4_harmony_core_domain::internal::denominations::Reform;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -722,15 +723,6 @@ pub fn enable_choice(m: &Memory, fervor: usize, effect: usize) -> GResult<Choice
     let (may, reasons) = content::checked(m, |t| Ok(MAY_ENABLE_FERVOR.call(m, [fervor, effect, t])?))?;
     let cost = vec![Amount::new(Resource::Fervor, f64::from(m.i32(effect + FERVOR_COST)?))];
     Ok(if may { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
-}
-
-/// One of the country's religious reforms.
-pub struct Reform {
-    pub key: String,
-    pub group: usize,
-    /// Its index in the reforms' database, which the spending names it by.
-    pub index: i32,
-    pub passed: bool,
 }
 
 /// The country's religious reforms, group by group, each in its group's

@@ -409,7 +409,7 @@ impl SelectionViews {
             }
         }
         if let Some(target) = self.siege.filter(|_| opening_siege) {
-            target.open(m, siege)?;
+            crate::drawing::publication::open_siege(m, siege, target)?;
         }
         if previous.selecting != self.selecting {
             move_chat(m, idler, self.selecting)?;

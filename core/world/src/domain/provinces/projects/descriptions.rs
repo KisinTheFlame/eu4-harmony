@@ -9,13 +9,6 @@ const UPGRADE_TIP: usize = 0x80;
 const MOVE_TIP: usize = 0xb8;
 const DESTINATION: usize = 0x90;
 const START_TIER: usize = 0x1d35;
-impl Boost {
-    /// Shared with the monument capabilities. Days and ducats are in thousandths.
-    pub const MANPOWER_DAYS: usize = 0x233e354;
-    pub const MONEY_DAYS: usize = 0x233e358;
-    pub const MANPOWER_COST: usize = 0x233da2c;
-    pub const MONEY_COST: usize = 0x233da30;
-}
 static BENEFITS: CheckedCall<5> = CheckedCall::direct(0x13974aa, "e8 c1 08 44 ff", "Great project tier benefits");
 static CONDITIONS: CheckedCall<3> = CheckedCall::direct(0x139b14b, "e8 f0 da 43 ff", "Great project modifier requirements");
 static BUILD_COST: CheckedCall<5> = CheckedCall::direct(0x7d5b76, "e8 05 20 00 00", "Great project construction cost");

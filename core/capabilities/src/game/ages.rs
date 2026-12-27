@@ -2,6 +2,7 @@
 //! abilities, taking one through the game's own command
 //! (docs/game/provinces/institutions-ages-monuments.md, "Ages").
 
+use eu4_harmony_core_world::domain::ReadDefine;
 use super::content::{self, checks};
 use super::{action, thousandths, Country, Ctx, GResult, NativeWorld, Session};
 use eu4_harmony_core_native::game_string;

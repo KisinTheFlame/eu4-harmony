@@ -1,3 +1,4 @@
+use super::clients::ClientSetupExt;
 use super::*;
 mod tips;
 use crate::{

@@ -1,6 +1,7 @@
 //! Read the war from the recipient's side, including separate peace checks.
 //! The recipient need not lead that side.
 use super::*;
+pub use eu4_harmony_core_domain::dialogs::outgoing::intervention::{Intervention, Participant};
 use eu4_harmony_core_native::objects::War;
 
 const GOAL_NAME: usize = 0x40;
@@ -21,50 +22,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf19336, "ff 90 a0 00 00 00 48 8b 03 48 8d 55 d0 48 8b cb ff 50 48", "selected war goal hover description")
             .uses(&[GOAL_PROGRESS, GOAL_DESC]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Participant {
-    pub tag: Tag,
-    pub name: GameText,
-    pub shield_delayed: GameText,
-    pub leader_tip: GameText,
-    pub not_full_ally_tip: GameText,
-    pub no_peace_tip: GameText,
-    pub great_power: bool,
-    pub leader: bool,
-    pub no_full_ally: bool,
-    pub no_peace: bool,
-}
-
-impl Participant {
-    fn extra_bytes(&self) -> usize {
-        len(&self.name) + len(&self.shield_delayed) + len(&self.leader_tip) + len(&self.not_full_ally_tip) + len(&self.no_peace_tip)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Intervention {
-    pub name: GameText,
-    pub score: GameText,
-    pub goal: GameText,
-    pub goal_delayed: GameText,
-    pub progress: Option<i32>,
-    pub allies: Box<[Participant]>,
-    pub enemies: Box<[Participant]>,
-}
-
-impl Intervention {
-    pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + len(&self.name)
-            + len(&self.score)
-            + len(&self.goal)
-            + len(&self.goal_delayed)
-            + size_of_val(self.allies.as_ref())
-            + size_of_val(self.enemies.as_ref())
-            + self.allies.iter().chain(self.enemies.iter()).map(Participant::extra_bytes).sum::<usize>()
-    }
 }
 
 fn side(m: &Memory, world: &World, war: War, tags: &[Tag], opposing: bool, glow: bool) -> GResult<Box<[Participant]>> {

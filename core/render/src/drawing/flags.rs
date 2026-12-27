@@ -45,7 +45,7 @@ pub(super) fn points() -> Vec<Point> {
 /// No address or publication index. The owner of the complete frame
 /// supplies these exact values to both initial and repeated draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Snapshot(Arc<Values>);
+pub struct Snapshot(Arc<Values>);
 
 #[derive(Default)]
 struct Scratch {

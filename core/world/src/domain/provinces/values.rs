@@ -9,6 +9,7 @@ use crate::{
     },
     modifiers, Country,
 };
+pub use eu4_harmony_core_domain::provinces::values::Revolution;
 use eu4_harmony_core_native::{
     containers,
     objects::{
@@ -185,13 +186,6 @@ fn force_limits(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
         page.explain_pair(field, main, delayed)?;
     }
     Ok(())
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Revolution {
-    pub center: bool,
-    pub present: bool,
-    pub progress: Option<i32>,
 }
 
 fn revolution(m: &Memory, world: crate::NativeWorld, p: Province, page: &mut Page) -> GResult<()> {

@@ -3,6 +3,7 @@ use crate::{
     domain::CheckedCall,
     scripted_gui::{ScriptedHost, ScriptedHostScope, ScriptedProvince},
 };
+pub use eu4_harmony_core_domain::provinces::clients::ClientSetup;
 use eu4_harmony_core_native::{
     game_heap,
     objects::{campaign::functions::SUBJECT_TYPE, Country, NativeString, ValVec, World as NativeWorld},
@@ -36,29 +37,16 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ClientSetup {
-    pub title: GameText,
-    pub description: GameText,
-    pub default_name: GameText,
-    pub city_government: GameText,
-    pub city_description: GameText,
-    pub revolution_available: bool,
-    pub own_dynasty_available: bool,
+pub(in crate::domain) trait ClientSetupExt: Sized {
+    fn trading_city(&mut self, m: &Memory, reform: usize) -> GResult<()>;
 }
-impl ClientSetup {
-    pub(super) fn trading_city(&mut self, m: &Memory, reform: usize) -> GResult<()> {
+impl ClientSetupExt for ClientSetup {
+    fn trading_city(&mut self, m: &Memory, reform: usize) -> GResult<()> {
         if reform != 0 {
             self.city_government = text(game_string::written(m, |out| CITY_GOVERNMENT.target().call(m, [reform, out]))?.1)?;
             self.city_description = text(game_string::written(m, |out| CITY_DESCRIPTION.target().call(m, [reform, out]))?.1)?;
         }
         Ok(())
-    }
-    pub(super) fn initial(&self) -> Order {
-        Order::CreateClientState { name: None, government: 0, local_dynasty: !self.own_dynasty_available }
-    }
-    pub(super) fn bytes(&self) -> usize {
-        self.title.byte_len() + self.description.byte_len() + self.default_name.byte_len() + self.city_government.byte_len() + self.city_description.byte_len()
     }
 }
 

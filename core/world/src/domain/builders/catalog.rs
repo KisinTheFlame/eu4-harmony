@@ -1,61 +1,9 @@
 //! The ledger constructor pairs one enumerator and one value provider per
 //! table. Identify the installed pair instead of assuming a page number.
 use super::*;
+pub use eu4_harmony_core_domain::builders::catalog::Table;
 use eu4_harmony_core_native::points::GameFunction;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Table {
-    Countries,
-    Government,
-    Scores,
-    TeamScores,
-    AgeScores,
-    ScoreGraph,
-    Technology,
-    Religions,
-    Regions,
-    Provinces,
-    GlobalProvinces,
-    ColoniesAvailable,
-    SizeGraph,
-    Colonies,
-    Advisors,
-    Leaders,
-    Rulers,
-    Emperors,
-    PreviousRulers,
-    Projects,
-    Land,
-    Armies,
-    Naval,
-    Navies,
-    ArmyLosses,
-    NavalLosses,
-    NationalArmies,
-    NationalNavies,
-    Regiments,
-    Ships,
-    Income,
-    IncomeOverview,
-    IncomeGraph,
-    InflationGraph,
-    TechnologyOverview,
-    Expenses,
-    Loans,
-    TradeNodes,
-    TradeGoods,
-    StrategicGoods,
-    Locations,
-    TradeCountries,
-    TradeCenters,
-    Friendly,
-    Hostile,
-    Coalitions,
-    Claims,
-    Wars,
-    GreatPowers,
-    Pie,
-}
 pub(super) struct Source {
     pub table: Table,
     pub rows: GameFunction<1>,
@@ -112,20 +60,6 @@ const TABLES: &[Source] = &[
     Source { table: Table::Wars, rows: GameFunction::at(0x11b3fe0), value: GameFunction::at(0x11b4090) },
     Source { table: Table::GreatPowers, rows: GameFunction::at(0x119c470), value: GameFunction::at(0x119c630) },
 ];
-impl Table {
-    pub fn identify(rows: usize, value: usize) -> Option<Self> {
-        if rows == 0 && value == ledger::PIE.rva() {
-            return Some(Self::Pie);
-        }
-        TABLES.iter().find(|s| s.rows.rva() == rows && s.value.rva() == value).map(|s| s.table)
-    }
-    pub(super) fn source(self) -> &'static Source {
-        &TABLES[self as usize]
-    }
-    pub fn graph(self) -> bool {
-        matches!(self, Self::ScoreGraph | Self::SizeGraph | Self::IncomeGraph | Self::InflationGraph)
-    }
-}
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1198a90usize, "48 89 6c 24 18 56 57 41 56 48 83 ec 20 48 8b 35", "Ledger Countries rows"),
@@ -213,6 +147,26 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x119c630usize, "41 83 f8 05 0f 87 18 03 00 00 48 89 5c 24 08 48", "Ledger GreatPowers column values"),
     ]
 }
+pub trait IdentifyTable: Sized {
+    fn identify(rows: usize, value: usize) -> Option<Self>;
+}
+impl IdentifyTable for Table {
+    fn identify(rows: usize, value: usize) -> Option<Self> {
+        if rows == 0 && value == ledger::PIE.rva() {
+            return Some(Self::Pie);
+        }
+        TABLES.iter().find(|s| s.rows.rva() == rows && s.value.rva() == value).map(|s| s.table)
+    }
+}
+pub(super) trait TableSource {
+    fn source(self) -> &'static Source;
+}
+impl TableSource for Table {
+    fn source(self) -> &'static Source {
+        &TABLES[self as usize]
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn every_registered_pair_selects_its_own_page() {

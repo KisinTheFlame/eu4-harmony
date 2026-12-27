@@ -3,6 +3,7 @@
 use super::capture::{localized, nation};
 use super::{curia, empire, parliament, GameText, Window};
 use crate::{country, domain::CheckedCall, Country, GResult, Tag, World};
+pub use eu4_harmony_core_domain::mechanics::strip::{FactionLayout, Slot, StripKind};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
@@ -61,44 +62,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x80d3a2, "49 8b 84 24 f0 18 00 00", "Overlord tag").uses(&[Country::OVERLORD]),
         Point::keep(0x80d474, "48 81 c1 90 00 00 00", "Blessing religion key").uses(&[RELIGION_NAME]),
     ]
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StripKind {
-    Panel(Window),
-    Factions(FactionLayout),
-    Revolution { target: Tag, center: Option<crate::domain::ProvinceId> },
-    ReligiousReforms,
-    Blessings,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FactionLayout {
-    Country([u8; 3]),
-    Merchant,
-    Revolutionary,
-}
-impl FactionLayout {
-    pub fn template(self) -> Vec<u8> {
-        match self {
-            Self::Country(tag) => [tag.as_slice(), b"_faction_view"].concat(),
-            Self::Merchant => b"merchant_republic_faction_view".to_vec(),
-            Self::Revolutionary => b"revolutionary_republic_faction_view".to_vec(),
-        }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Slot {
-    pub kind: StripKind,
-    pub frame: i32,
-    pub number: GameText,
-    pub main_tooltip: GameText,
-    pub delayed_tooltip: GameText,
-    pub glow: bool,
-}
-impl Slot {
-    pub(super) fn bytes(&self) -> usize {
-        self.number.byte_len() + self.main_tooltip.byte_len() + self.delayed_tooltip.byte_len()
-    }
 }
 
 fn tooltip(m: &Memory, ctx: &World, c: Country, kind: StripKind) -> GResult<(GameText, GameText)> {

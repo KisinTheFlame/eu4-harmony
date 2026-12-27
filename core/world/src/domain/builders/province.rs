@@ -1,3 +1,4 @@
+use super::flagship::OrderExt;
 use super::*;
 use crate::{
     domain::{dialogs::hover::topbar::with_tooltip_aggregate, internal::missionaries},

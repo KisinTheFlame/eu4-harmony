@@ -1,5 +1,6 @@
 //! Execute ordered inputs and track native command tickets through settlement.
 use super::*;
+use eu4_harmony_core_world::domain::{provinces::BannerOrders, units::TemplateOrders};
 
 pub(super) struct TrackedBusTicket {
     bus_ticket: Ticket,
@@ -322,7 +323,7 @@ pub(super) fn post_command(
                     DialogCommandBuild::Post(native) => native,
                 }
             } else {
-                let native = command.build(m, ctx, session, actor)?;
+                let native = eu4_harmony_core_world::domain::build_domain_command(&command, m, ctx, session, actor)?;
                 if let domain::DomainCommand::Foreign(foreign) = &command {
                     if let Some(colony) = foreign.play_as() {
                         if TRACKED_TICKETS.lock().unwrap().len() + 2 > native_commands::MAX_TRACKED_TICKETS {

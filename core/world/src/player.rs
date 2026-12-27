@@ -41,47 +41,7 @@ const LEAVE_VIEW_CALL: usize = 0x817036;
 /// The tag the menubar's button passes to take the view out.
 const NO_COUNTRY: u64 = 0x2d2d2d;
 
-/// The player of a game going on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Player {
-    /// The player plays this country.
-    Plays(Tag),
-    /// Observe mode: the player plays no country. `own` is the observer's
-    /// tag, `in_view` the country in view, if any.
-    Observes { own: Tag, in_view: Option<Tag> },
-}
-
-impl Player {
-    /// The player's own tag. A session lasts while it does: a change of the
-    /// country in view leaves it as it is (ADR
-    /// observe-mode-acts-as-the-country-in-view).
-    pub fn own(self) -> Tag {
-        match self {
-            Self::Plays(country) => country,
-            Self::Observes { own, .. } => own,
-        }
-    }
-
-    /// The country remote control and extensions act as: the one played, or
-    /// the one in view; none while the player observes with none in view.
-    pub fn acting(self) -> Option<Tag> {
-        match self {
-            Self::Plays(country) => Some(country),
-            Self::Observes { in_view, .. } => in_view,
-        }
-    }
-
-    pub fn observing(self) -> bool {
-        matches!(self, Self::Observes { .. })
-    }
-
-    /// The tag the game takes for the player's country, as its getter
-    /// (`0x811b20`) gives it: the fog of war is that country's, and with
-    /// none, the observer's, which hides nothing.
-    pub fn seen_as(self) -> Tag {
-        self.acting().unwrap_or(self.own())
-    }
-}
+pub use eu4_harmony_core_domain::Player;
 
 /// What a read shows, by the view it reads and the player (GLOSSARY:
 /// Player's view; ADR remote-control-reads-the-players-view): the one place

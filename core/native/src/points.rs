@@ -4,6 +4,9 @@
 //! undoing (ADR framework-succeeds-or-fails-as-a-whole). [`install`] applies
 //! every point or none, and [`Memory::at`] gives the address of only what a
 //! point checks. [`this_build`] gathers every point of a build.
+mod checked_call;
+pub use checked_call::{CheckedCall, Rva};
+
 use super::{
     hooks::{self, ObservedEntry, Observer},
     memory::Memory,

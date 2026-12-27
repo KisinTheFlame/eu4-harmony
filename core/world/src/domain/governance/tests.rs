@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::court::RoyalActionExt;
 use super::*;
 
 const FRA: Tag = Tag(0x0100_0007_0041_5246);

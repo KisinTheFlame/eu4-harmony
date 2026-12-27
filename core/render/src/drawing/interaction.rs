@@ -660,7 +660,7 @@ fn finish_left_release(
             select_map_province(p.root(), id);
             let view = m.ptr(idler + SIEGE_VIEW)?;
             if view != 0 {
-                siege.open(m, view)?;
+                crate::drawing::publication::open_siege(m, view, siege)?;
             }
             return Ok(());
         }
@@ -1349,7 +1349,7 @@ mod map_tests {
                     visibility,
                     displayable_siege: crate::drawing::publication::SiegeIdentity::from_native(77),
                 }])?;
-                builder.bind_provinces(eu4_harmony_core_world::ProvinceArray { first: 0x10000, count: 184 });
+                builder.bind_provinces(0x10000, 184);
                 Ok(())
             })
             .unwrap();

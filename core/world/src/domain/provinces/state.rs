@@ -4,6 +4,7 @@ mod special;
 use crate::domain::CheckedCall;
 pub(super) use descriptions::{adjective, income_header, income_line, tips, EDICT_EFFECT, TRADE_COMPANY};
 use eu4_harmony_core_native::{containers, game_heap};
+pub use special::BuildCommand as BannerOrders;
 static STATE_TYPES: CheckedCall<0> = CheckedCall::direct(0x135174d, "e8 be 5d 78 ff", "state view definitions");
 static SELECT: CheckedCall<3> = CheckedCall::direct(0x1351760, "e8 6b 66 78 ff", "visible state views");
 static DATABASE: CheckedCall<0> = CheckedCall::direct(0x13c6f97, "e8 c4 b8 77 ff", "trade company investment definitions");

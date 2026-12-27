@@ -107,14 +107,19 @@ fn banners(target: ProvinceId, amount: i32, ratio: i32) -> Option<Order> {
     (cavalry > 0 || infantry > 0).then_some(Order::Banners { target, cavalry, infantry })
 }
 
-impl Command {
+pub trait BuildCommand: Sized {
+    fn banner_orders<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>>;
+    fn banner_texts(&self, page: &Page) -> Option<impl Iterator<Item = String>>;
+}
+impl BuildCommand for Command {
     // Revalidate the whole split once before submitting either order.
-    pub fn banner_orders<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>> {
+    fn banner_orders<'m>(&self, m: &'m Memory, world: &World, actor: Tag) -> Option<Vec<NativeCommand<'m>>> {
         if self.action != Action::RaiseBanners || self.actor != actor || world.player.acting() != Some(actor) {
             return None;
         }
         let Snapshot::Page(page) = super::super::capture(m, world, &self.query, Some(self.province)).ok()? else { return None };
-        self.banner_texts(&page)?.map(|written| NativeCommand::from_written(m, &written).ok()).collect()
+        let commands = self.banner_texts(&page)?.map(|written| NativeCommand::from_written(m, &written).ok()).collect();
+        commands
     }
     fn banner_texts(&self, page: &Page) -> Option<impl Iterator<Item = String>> {
         let Order::Banners { target, cavalry, infantry } = self.order else { return None };

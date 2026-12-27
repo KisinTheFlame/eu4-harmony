@@ -4,6 +4,7 @@ use crate::{
     envoys::{self, Kind},
     Country, GResult, Tag, World,
 };
+pub use eu4_harmony_core_domain::bar::{EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 use eu4_harmony_core_native::{game_string, memory::Memory, objects::campaign::functions::COUNTRY_NAME, points::Point};
 static DATE: CheckedCall<3> = CheckedCall::new(Rva(0x1432256), "e8 35 56 09 00", "format the top bar date");
 static GLOW_RULE: CheckedCall<0> = CheckedCall::new(Rva(0x1435661), "e8 7a 3f cf fe", "shield rule enabled");
@@ -20,25 +21,17 @@ static SUFFIX: CheckedCall<1> = CheckedCall::new(Rva(0x1432a22), "e8 69 cc 2e 00
 const GLOW: usize = Country::SHIELD_GLOW;
 use eu4_harmony_core_native::objects::Age;
 
-/// An integer define in the game image. Only dependency points and test images need its RVA.
-#[derive(Clone, Copy)]
-pub struct IntDefine(usize);
-
-impl IntDefine {
-    pub const fn rva(self) -> usize {
-        self.0
-    }
-
-    pub fn read(self, m: &Memory) -> GResult<i32> {
-        Ok(m.i32(m.at(self.0))?)
+pub trait ReadDefine: Sized {
+    fn read(self, m: &Memory) -> GResult<i32>;
+}
+impl ReadDefine for IntDefine {
+    fn read(self, m: &Memory) -> GResult<i32> {
+        Ok(m.i32(m.at(self.rva()))?)
     }
 }
 
-pub const GOLDEN_ERA_YEARS: IntDefine = IntDefine(0x233e2d0);
 const GREEN: usize = 0x233e2b8;
 const RANKS: usize = 0xc5c;
-pub const MIN_LIBERTY_DESIRE: IntDefine = IntDefine(0x233dda4);
-pub const MAX_LIBERTY_DESIRE: IntDefine = IntDefine(0x233dbcc);
 const CAN_LOCATE: usize = 0x40;
 const ASSIGNMENT: usize = 0x10;
 const TARGET: usize = 0x38;
@@ -183,16 +176,6 @@ pub(in crate::domain) fn ordinal(m: &Memory, place: usize) -> GResult<Vec<u8>> {
     Ok(bytes)
 }
 
-/// One entry per pool position. Only locatable envoys advance the match
-/// count, but the final-position fallback and wrap use the full pool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnvoySlotTarget {
-    Unlocatable,
-    IdleCapital(Option<ProvinceId>),
-    AssignedWithoutProvince,
-    Province(ProvinceId),
-}
-
 fn targets(m: &Memory, c: Country, kind: Kind) -> GResult<Box<[EnvoySlotTarget]>> {
     let province_id =
         |p: Option<crate::Province>| -> GResult<Option<ProvinceId>> { Ok(p.map(|p| p.id(m)).transpose()?.and_then(|id| ProvinceId::new(id as u32))) };
@@ -254,15 +237,6 @@ pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<Publ
     bar.missionary_targets = targets(m, c, Kind::Missionary)?;
     bar.diplomat_targets = targets(m, c, Kind::Diplomat)?;
     Ok(bar)
-}
-impl PublishedTopbar {
-    pub fn variable_bytes(&self) -> usize {
-        self.player_nation_text.byte_len()
-            + self.age_title.byte_len()
-            + self.score_rank_text.byte_len()
-            + (self.colonist_targets.len() + self.merchant_targets.len() + self.missionary_targets.len() + self.diplomat_targets.len())
-                * size_of::<EnvoySlotTarget>()
-    }
 }
 
 #[cfg(test)]

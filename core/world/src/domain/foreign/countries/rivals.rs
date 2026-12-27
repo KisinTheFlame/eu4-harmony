@@ -1,5 +1,6 @@
 //! The two shield strips and the rival picker. Both native row hover methods
 //! also highlight countries on the map. Invoke only their text writers here.
+use super::OpinionValueExt;
 use super::{header::PERCENTAGE, name, OpinionValue, EXTRA};
 use crate::{
     commands::NativeCommand,
@@ -7,13 +8,14 @@ use crate::{
     domain::{
         foreign::{
             diplomacy::{CAN_DROP_RIVAL, CAN_RIVAL},
-            len, rows, text, Command, GameText, Order,
+            text, Command, GameText, Order,
         },
         internal::council::MONTHLY,
         CheckedCall, ConfirmPrompt, Tip,
     },
     power, Country, Ctx, GResult, Tag,
 };
+pub use eu4_harmony_core_domain::foreign::countries::rivals::{Candidate, Rivals, Shield, Strength};
 use eu4_harmony_core_native::{
     containers, game_string,
     memory::Memory,
@@ -75,67 +77,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf16492, "c7 40 44 af 2f 00 00 48 c7 40 48 ff ff 00 00 48 8d 05 c0 e5 d3 00", "Remove rival command").uses(&[REMOVE_CLASS, REMOVE]),
         Point::keep(0xeda8d6, "4c 8d 0d 33 a2 d7 00 4c 89 08 c7 40 44 05 30 00 00", "Replace rival command").uses(&[REPLACE_CLASS, REPLACE]),
     ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shield {
-    pub tag: Tag,
-    pub enabled: bool,
-    pub tip: Tip,
-    pub remove: Option<ConfirmPrompt>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Strength {
-    pub value: i64,
-    pub label: GameText,
-    pub tip: GameText,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub tag: Tag,
-    pub name: GameText,
-    pub opinion: OpinionValue,
-    pub army: Strength,
-    pub navy: Strength,
-    pub hostile: bool,
-    pub tip: GameText,
-    pub confirm: Option<(Command, ConfirmPrompt)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rivals {
-    pub excluded: bool,
-    pub unavailable: bool,
-    pub at_war: bool,
-    pub rivals: Box<[Shield]>,
-    pub enemies: Box<[Shield]>,
-    pub rival_tip: Tip,
-    pub enemy_tip: Tip,
-    pub hostile_tip: GameText,
-    pub candidates: Box<[Candidate]>,
-}
-
-impl Rivals {
-    pub(super) fn bytes(&self) -> usize {
-        let shield = |s: &Shield| s.tip.bytes() + s.remove.as_ref().map_or(0, ConfirmPrompt::bytes);
-        self.rival_tip.bytes()
-            + self.enemy_tip.bytes()
-            + len(&self.hostile_tip)
-            + rows(&self.rivals, shield)
-            + rows(&self.enemies, shield)
-            + rows(&self.candidates, |c| {
-                len(&c.name)
-                    + c.opinion.bytes()
-                    + len(&c.army.label)
-                    + len(&c.army.tip)
-                    + len(&c.navy.label)
-                    + len(&c.navy.tip)
-                    + len(&c.tip)
-                    + c.confirm.as_ref().map_or(0, |(cmd, prompt)| cmd.bytes() + prompt.bytes())
-            })
-    }
 }
 
 fn lookup(m: &Memory, key: &CStr, values: &[(&CStr, &[u8])]) -> GResult<GameText> {
@@ -457,12 +398,6 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag, open: Option<
         hostile_tip: lookup(m, c"VIEW_US_AS_RIVALS", &[])?,
         candidates,
     })
-}
-
-impl Command {
-    pub fn remove_rival(actor: Tag, tag: Tag) -> Self {
-        Self { actor, subject: Some(tag), order: Order::Rival { previous: tag } }
-    }
 }
 
 // A click cannot change meaning if a rival disappears or the active country

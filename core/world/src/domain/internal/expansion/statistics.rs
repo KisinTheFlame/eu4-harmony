@@ -9,6 +9,7 @@ use crate::{
     },
     modifiers,
 };
+pub use eu4_harmony_core_domain::internal::expansion::statistics::Statistics;
 use eu4_harmony_core_native::objects::{campaign::functions::STATIC_MODIFIERS, CountryModifiers, ModifierSet, RouteOptions};
 mod areas;
 static REBELS: CheckedCall<0> = CheckedCall::direct(0xf8acf9, "e8 d2 a3 af ff", "Rebel manager");
@@ -75,62 +76,6 @@ pub(super) fn points() -> Vec<Point> {
     .into_iter()
     .chain(areas::points())
     .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Statistics {
-    pub collapse: Tip,
-    pub collapse_frame: i32,
-    pub rebel_title: GameText,
-    pub stability_icon: Tip,
-    pub stability: Tip,
-    pub exhaustion: Tip,
-    pub war_frame: i32,
-    pub monthly: Tip,
-    pub monthly_label: GameText,
-    pub monthly_frame: i32,
-    pub range: Tip,
-    pub growth: Tip,
-    pub efficiency: Tip,
-    pub capacity: Tip,
-    pub states: Tip,
-    pub states_label: GameText,
-    pub territories: Tip,
-    pub territories_label: GameText,
-    pub overextension: Tip,
-    pub unrest: Tip,
-    pub disasters: Tip,
-    pub core_all: Tip,
-}
-
-impl Statistics {
-    pub(in crate::domain::internal) fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.rebel_title.byte_len()
-            + self.states_label.byte_len()
-            + self.territories_label.byte_len()
-            + self.monthly_label.byte_len()
-            + [
-                &self.stability_icon,
-                &self.stability,
-                &self.exhaustion,
-                &self.monthly,
-                &self.range,
-                &self.growth,
-                &self.efficiency,
-                &self.capacity,
-                &self.states,
-                &self.territories,
-                &self.overextension,
-                &self.unrest,
-                &self.disasters,
-                &self.collapse,
-                &self.core_all,
-            ]
-            .into_iter()
-            .map(Tip::bytes)
-            .sum::<usize>()
-    }
 }
 
 fn balance(m: &Memory, value: i32, signed: bool) -> GResult<Vec<u8>> {
