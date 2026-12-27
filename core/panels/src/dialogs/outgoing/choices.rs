@@ -54,82 +54,46 @@ impl Change {
     }
 }
 
-pub(super) fn draw(
-    idler: usize,
-    page: &mut Page,
-    host: HostWindowId,
-    pass: &WidgetPass,
-    v: Option<&Verdict>,
-    buttons: &mut Bindings,
-    tips: &mut BTreeMap<DisplayedObjectId, HoverContent>,
-) -> Result<()> {
-    let (name, checked, change) = match page.draft.detail {
-        Detail::Plain | Detail::Form(_) | Detail::Country(_, _) | Detail::Claim(_) => return Ok(()),
+pub(super) fn draw(view: &mut View, detail: Detail, v: Option<&Verdict>) -> Result<()> {
+    match detail {
+        Detail::Plain | Detail::Form(_) | Detail::Country(_, _) | Detail::Claim(_) => (),
         Detail::Gift(amount) => {
-            if let Some(label) = pass.label(host.addr(), c"money_string")? {
-                pass.text(label, (amount / 1000).to_string().as_bytes())?;
-            }
-            return Ok(());
+            view.field(LabelNode::new(c"money_string", Some((amount / 1000).to_string().as_bytes()), TipSpec::Empty))?;
         }
-        Detail::Cardinal(pay) => (b"treasury".as_slice(), pay, Change::Treasury),
+        Detail::Cardinal(pay) => {
+            let mut node = ButtonNode::new(c"treasury", Click::Bound(Choice::Change(Change::Treasury)), TipSpec::Empty);
+            node.lookup = Lookup::Checkbox(pay);
+            view.button(node)?;
+        }
         Detail::Insult(seed) => {
             let scorn = v.and_then(|v| v.scornful.as_deref());
             let available = scorn.is_some();
-            let selected = page.insult.is_some();
-            for key in [c"scornful_button_text", c"scornful_effect_text"] {
-                if let Some(label) = pass.label(host.addr(), key)? {
-                    pass.scripted(label.0, available)?;
-                    if key == c"scornful_button_text" && available {
-                        if let Some(s) = scorn.filter(|s| !s.toggle_tip.is_empty()) {
-                            tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(s.toggle_tip.clone(), GameText::empty()));
-                        }
-                    }
-                }
-            }
+            let selected = v.is_some_and(|v| v.insult_id.is_some());
+            let tip = scorn.map(|s| &s.toggle_tip);
+            view.field(LabelNode::new(c"scornful_button_text", None, tip).show(Visibility::Scripted(available)))?;
+            view.field(LabelNode::new(c"scornful_effect_text", None, TipSpec::Empty).show(Visibility::Scripted(available)))?;
             for (key, text) in [(c"scornful_text", v.map(|v| &v.wording)), (c"scornful_enemies_text", scorn.map(|s| &s.description))] {
-                if let Some(label) = pass.label(host.addr(), key)? {
-                    pass.scripted(label.0, selected)?;
-                    if selected {
-                        if let Some(text) = text {
-                            pass.text(label, text.as_bytes())?;
-                        }
-                    }
-                }
+                let text = text.filter(|_| selected).map(GameText::as_bytes);
+                view.field(LabelNode::new(key, text, TipSpec::Empty).show(Visibility::Scripted(selected)))?;
             }
-            if let Some(button) = pass.checkbox(host.addr(), b"scornful", seed.is_some())? {
-                pass.m.write(button.0 + checkbox::HIDDEN, &[u8::from(!available)])?;
-                pass.visible(button.0, available)?;
-                if available {
-                    if let Some(s) = scorn.filter(|s| !s.toggle_tip.is_empty()) {
-                        tips.insert(DisplayedObjectId::from_addr(button.0), HoverContent::new(s.toggle_tip.clone(), GameText::empty()));
-                    }
-                    bind(page, buttons, host, button, Choice::Change(Change::Scornful))?;
-                }
+            // The native toggle checks this separate flag during SHOW.
+            if let Some(button) = view.widgets().checkbox(view.window().addr(), b"scornful", seed.is_some())? {
+                view.memory().write(button.0 + checkbox::HIDDEN, &[u8::from(!available)])?;
+                let node = ButtonNode::new(c"scornful", Click::Bound(Choice::Change(Change::Scornful)), tip).show(Visibility::Element(available));
+                view.button_at(button, node, |_, _| Ok(()))?;
             }
             let enemies = if selected { scorn.map_or(&[][..], |s| s.enemies.as_ref()) } else { &[][..] };
-            if let (Some(list), Some(manager)) = (GuiListBox::from_addr(pass.listbox(host.addr(), b"scornful_enemies")?), GuiManager::current(pass.m)?) {
-                let mut rows = page.countries.remove(&list.addr()).unwrap_or_else(|| ManagedList::new(list));
-                let keys = enemies.iter().map(|e| e.tag.0).collect::<Vec<_>>();
-                let entries = rows.update(pass, manager, b"EnemyShieldWindow", &keys)?;
-                countries::list_visibility(pass, list, true)?;
-                for (row, enemy) in entries.iter().zip(enemies) {
-                    let window = row.root.addr();
-                    if let Some(button) = pass.button(window, c"EnemyShield")? {
-                        let id = DisplayedObjectId::from_addr(button.0);
-                        pass.row_country_shield(idler, window, button, enemy.tag, true)?;
-                        if !enemy.name.is_empty() {
-                            tips.insert(id, HoverContent::new(enemy.name.clone(), GameText::empty()));
-                        }
-                        bind(page, buttons, host, button, Choice::Diplomacy(enemy.tag, id))?;
-                    }
-                }
-                page.countries.insert(list.addr(), rows);
-            }
-            return Ok(());
+            let specs = enemies.iter().map(|enemy| RowSpec::new(enemy.tag.0 as usize, b"EnemyShieldWindow"));
+            view.rows(ListSpec::list(b"scornful_enemies").visible(true), specs, |row, i| {
+                let enemy = &enemies[i];
+                row.button(
+                    ButtonNode::new(c"EnemyShield", Click::Bound(Choice::Diplomacy(enemy.tag)), &enemy.name)
+                        .country_button(enemy.tag)
+                        .show(Visibility::RowScripted(true)),
+                )?;
+                Ok(())
+            })?;
         }
-    };
-    if let Some(button) = pass.checkbox(host.addr(), name, checked)? {
-        bind(page, buttons, host, button, Choice::Change(change))?;
     }
     Ok(())
 }

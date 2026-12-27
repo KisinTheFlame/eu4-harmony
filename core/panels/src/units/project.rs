@@ -20,7 +20,7 @@ use eu4_harmony_core_native::{
 };
 use missions::{menu_key, open_picker};
 pub(super) use missions::{picker, NodeColumn};
-use panels::dialogs::rename::{self, Target};
+use panels::dialogs::rename::Target;
 use panels::widgets::{FrameTarget, Icon};
 use std::ffi::CStr;
 use Visibility::{Element, RowScripted, Scripted};
@@ -124,10 +124,8 @@ impl View<'_, '_> {
         let Some(box_view) = GuiEditBox::from_addr(edit) else {
             return self.text(key, value.as_bytes());
         };
-        if m.ptr(edit)? == m.at(classes::EDIT_BOX) && rename::bind(w, box_view, target, value)? {
-            let editor = edit + GuiEditBox::EDITOR;
-            game_string::with_string(m, value.as_bytes(), |s| w.set(editor, 0x80, &[editor, s]))?;
-            rename::REFRESH.target().call(m, [edit])?;
+        if m.ptr(edit)? == m.at(classes::EDIT_BOX) {
+            self.rename_at(box_view, target, value)?;
         }
         w.check()
     }

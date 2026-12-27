@@ -7,7 +7,6 @@ use eu4_harmony_core_domain::{
     Tag,
 };
 use eu4_harmony_core_native::{hooked_memory, objects::MessageIcon};
-use panels::local_actions::{self, PublishedLocalAction};
 
 pub const BANK: usize = 0x1d65500;
 pub const COUNTRY: usize = 0x1d65590;
@@ -16,21 +15,18 @@ pub const ID: usize = 0x240;
 pub const BORROWER: usize = 0x248;
 pub const EXPIRY: usize = 0x250;
 static LOANS: PageDemands<()> = PageDemands::new();
-struct Binding {
-    root: PublicationRoot,
-    host: HostWindowId,
-    window: GuiDialog,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Intent {
     key: LoanKey,
     action: LoanAction,
-    _action: PublishedLocalAction,
 }
-type Buttons = BTreeMap<DisplayedObjectId, Binding>;
+type Displays = BTreeMap<DisplayedObjectId, HostReconciler<Intent>>;
 thread_local! {
-    static BUTTONS: RefCell<Buttons> = const { RefCell::new(BTreeMap::new()) };
+    static DISPLAYS: RefCell<Displays> = const { RefCell::new(BTreeMap::new()) };
 }
 pub(super) fn reset() {
     LOANS.reset();
-    BUTTONS.take();
+    DISPLAYS.take();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +124,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     }
     if windows.is_empty() {
         LOANS.remove(&());
-        BUTTONS.take();
+        DISPLAYS.take();
         return Ok(());
     }
     let mut keys: Vec<_> = windows.iter().map(|w| w.2).collect();
@@ -144,8 +140,8 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         },
         _ => None,
     };
-    let mut old = BUTTONS.take();
-    let mut next = Buttons::new();
+    let mut old = DISPLAYS.take();
+    let mut next = Displays::new();
     for (window, icon, key, decline) in windows {
         if !valid() {
             break;
@@ -172,45 +168,34 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         let host = HostWindowId::from_addr(gui.addr());
         let current = || valid() && window.window(m) == Ok(Some(gui)) && gui.dead(m) == Ok(false);
         let pass = WidgetPass::new(m, &current);
+        let id = DisplayedObjectId::from_addr(window.addr());
+        let mut canvas = old.remove(&id).filter(|c| c.owner().is_some_and(|(h, r)| h == host && r.same_context(&root))).unwrap_or_default();
+        canvas.attach(m, host, root);
+        let mut view = canvas.begin_pass(&pass, IdlerId::from_addr(idler.addr()))?;
         for (name, action) in [(c"AgreeButton", LoanAction::Repay), (c"DeclineButton", decline)] {
-            let Some(button) = pass.button(gui.addr(), name)? else { continue };
-            let enabled = state.enabled(action);
-            pass.enabled(button, enabled)?;
-            if !enabled {
-                continue;
-            }
-            let id = DisplayedObjectId::from_addr(button.0);
-            let binding = if let Some(b) = old.remove(&id).filter(|b| {
-                b.host == host
-                    && b.window == window
-                    && b.key == key
-                    && b.action == action
-                    && b.root.same_context(&root)
-                    && panels::actions::published(id).is_some()
-            }) {
-                b
-            } else {
-                let receiver = local_actions::register(host, id, move |m, current| {
-                    if !active()
-                        || current.addr() != idler.addr()
-                        || !panels::ordered_root().is_some_and(|r| r.same_context(&root))
-                        || !super::open_popup_dialogs(m, idler)?.contains(&window)
-                        || window.window(m)? != Some(gui)
-                        || gui.dead(m)?
-                    {
-                        return Ok(ApplyOutcome::Handled);
-                    }
-                    answer(m, window, key, action)
-                })
-                .ok_or("loan receiver capacity")?;
-                Binding { root, host, window, key, action, _action: receiver }
-            };
-            next.insert(id, binding);
+            let click =
+                if state.enabled(action) { Click::Action { enabled: true, intent: Intent { key, action } } } else { Click::Decorative { enabled: false } };
+            view.button(ButtonNode::new(name, click, TipSpec::Empty))?;
         }
         pass.check()?;
+        canvas.commit_bindings(|button, Intent { key, action }| {
+            button.local(move |m, current| {
+                if !active()
+                    || current.addr() != idler.addr()
+                    || !panels::ordered_root().is_some_and(|r| r.same_context(&root))
+                    || !super::open_popup_dialogs(m, idler)?.contains(&window)
+                    || window.window(m)? != Some(gui)
+                    || gui.dead(m)?
+                {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                answer(m, window, key, action)
+            })
+        })?;
+        next.insert(id, canvas);
     }
     if valid() {
-        BUTTONS.set(next);
+        DISPLAYS.set(next);
     }
     Ok(())
 }

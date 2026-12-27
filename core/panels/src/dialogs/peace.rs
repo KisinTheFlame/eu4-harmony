@@ -1,22 +1,12 @@
 use super::*;
-use crate::publication::HoverContent;
+mod treaty;
 use crate::publication::OrderedCommand;
 use eu4_harmony_core_domain::dialogs::peace::{Draft, Evaluation, Gold, OptionRow, Term};
-use eu4_harmony_core_domain::economy::GameText;
-use eu4_harmony_core_native::objects::{campaign::Tag, GuiListBox, GuiManager};
+use eu4_harmony_core_native::objects::campaign::Tag;
+use eu4_harmony_core_native::objects::{map_rva, war_peace as formatting};
 use eu4_harmony_core_native::points::GameFunction;
-use eu4_harmony_core_native::{
-    game_string,
-    objects::{gui::checkbox, map_rva, war_peace as formatting, GuiElement},
-};
 use formatting::{DEMAND_TAB, TARGET};
-use panels::widgets::{Button, FrameTarget};
-use panels::{
-    actions::ApplyOutcome,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
-    tooltips,
-};
+use panels::{actions::ApplyOutcome, tooltips};
 use std::ffi::CStr;
 const WIDTH: GameFunction<2> = GameFunction::at(0x152b1d0);
 const DIRTY: usize = 0x9a0;
@@ -65,7 +55,8 @@ fn show(m: &Memory, view: usize, target: Tag) -> Result<()> {
 fn close(m: &Memory, view: usize) -> Result<()> {
     let open = m.u8(view + OPEN)? != 0;
     m.write(view + OPEN, &[0])?;
-    WidgetPass::new(m, &active).window(m.ptr(view + ROOT)?, false)?;
+    let root = m.ptr(view + ROOT)?;
+    WidgetPass::new(m, &active).window(root, false)?;
     panels::defer_native_pause_removal(HostWindowId::from_addr(view));
     reset();
     invalidate();
@@ -113,7 +104,7 @@ fn native_edit(m: &Memory, view: usize, b: Option<usize>, name: Option<&CStr>, r
     let host = HostWindowId::from_addr(m.ptr(view + ROOT)?);
     let at = if let Some(name) = name { WidgetPass::new(m, &active).button(host.addr(), name)?.map(|b| b.0) } else { b };
     let Some(at) = at else { return Ok(()) };
-    if let Some(command) = PAGE.with_borrow(|p| p.as_ref()?.edits.get(&DisplayedObjectId::from_addr(at)).map(|v| v.0.clone())) {
+    if let Some(command) = PAGE.with_borrow(|p| p.as_ref()?.canvas.intent(DisplayedObjectId::from_addr(at)).cloned()) {
         edit(m, host, &command, right)?;
     }
     Ok(())
@@ -182,7 +173,7 @@ enum Edit {
     Send(Draft),
 }
 struct Selection {
-    sort: Sort,
+    sort: TableSort<usize>,
     suggesting: bool,
     tabs: [Draft; 2],
     demand: bool,
@@ -190,7 +181,7 @@ struct Selection {
 }
 impl Selection {
     fn new(target: Tag, demand: bool) -> Self {
-        Self { sort: Sort { column: 1, ascending: true }, tabs: [Draft::new(target, false), Draft::new(target, true)], demand, category: 0, suggesting: false }
+        Self { sort: TableSort::new(1, false), tabs: [Draft::new(target, false), Draft::new(target, true)], demand, category: 0, suggesting: false }
     }
     fn current(&self) -> &Draft {
         &self.tabs[usize::from(self.demand)]
@@ -210,26 +201,30 @@ impl Selection {
             Edit::Clear => *draft = Draft::new(draft.target(), self.demand),
             Edit::Toggle(term) => draft.toggle(term.clone()),
             Edit::Gold { increase, amounts } => amounts.apply(draft, *increase, right, shift),
-            Edit::Sort(column) => self.sort.change(*column),
+            Edit::Sort(column) => {
+                let descending = self.sort.descending;
+                self.sort.toggle(*column, |_| descending);
+            }
             Edit::Diplomacy(_) | Edit::Send(_) | Edit::Cancel => {}
         }
     }
 }
 
 struct Page {
-    root: PublicationRoot,
-    opening_target: Tag,
-    window: HostWindowId,
     selection: Selection,
-    rows: BTreeMap<usize, ManagedList<usize>>,
-    edits: BTreeMap<DisplayedObjectId, (Edit, PublishedLocalAction)>,
+    canvas: HostReconciler<Edit>,
+}
+impl Page {
+    fn matches(&self, window: HostWindowId, root: PublicationRoot) -> bool {
+        self.canvas.owner().is_some_and(|(host, context)| host == window && root.same_context(&context))
+    }
 }
 thread_local! {static PAGE:RefCell<Option<Page>>=const{RefCell::new(None)};}
 static DEMAND: PageDemands<()> = PageDemands::new();
 
 pub(super) fn reset() {
-    if let Some(old) = PAGE.take() {
-        tooltips::retire_host(old.window);
+    if let Some(mut page) = PAGE.take() {
+        page.canvas.discard();
     }
     DEMAND.reset();
 }
@@ -246,7 +241,7 @@ pub fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id:
     if let Some(ResolvedDemand::Dialogs(data)) = DEMAND.read(&(), lease) {
         if let Snapshot::Peace(eval) = data.as_ref() {
             let action = PAGE.with_borrow(|p| {
-                let p = p.as_ref().filter(|p| p.root.same_context(&lease.root()) && p.window == window && p.opening_target == target)?;
+                let p = p.as_ref().filter(|p| p.matches(window, lease.root()) && p.selection.current().target() == target)?;
                 let row = eval.terms.iter().find(|e| e.term.kind == 3 && e.term.province_id() == Some(id))?;
                 (row.enabled || p.selection.current().selected(&row.term)).then(|| Edit::Toggle(row.term.clone()))
             });
@@ -258,30 +253,17 @@ pub fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id:
     Ok(true)
 }
 
-struct Sort {
-    column: usize,
-    ascending: bool,
-}
-impl Sort {
-    fn change(&mut self, column: usize) {
-        if self.column == column {
-            self.ascending = !self.ascending;
-        }
-        self.column = column;
-    }
-    fn compare(&self, a: &OptionRow, b: &OptionRow) -> std::cmp::Ordering {
-        let cmp = match self.column {
-            0 => a.receiver.cmp(&b.receiver),
-            1 => (a.term.kind != 27).cmp(&(b.term.kind != 27)).then_with(|| a.name.cmp(&b.name)),
-            2 => a.score.cmp(&b.score),
-            3 => a.prestige.cmp(&b.prestige),
-            4 => a.overex.cmp(&b.overex),
-            5 => a.dip.cmp(&b.dip),
-            _ => a.giver.cmp(&b.giver),
-        };
-        let cmp = if self.ascending { cmp } else { cmp.reverse() };
-        cmp.then_with(|| a.term.cmp(&b.term))
-    }
+fn compare(sort: TableSort<usize>, a: &OptionRow, b: &OptionRow) -> std::cmp::Ordering {
+    sort.compare(a, b, |column, a, b| match column {
+        0 => a.receiver.cmp(&b.receiver),
+        1 => (a.term.kind != 27).cmp(&(b.term.kind != 27)).then_with(|| a.name.cmp(&b.name)),
+        2 => a.score.cmp(&b.score),
+        3 => a.prestige.cmp(&b.prestige),
+        4 => a.overex.cmp(&b.overex),
+        5 => a.dip.cmp(&b.dip),
+        _ => a.giver.cmp(&b.giver),
+    })
+    .then_with(|| a.term.cmp(&b.term))
 }
 
 pub(crate) struct RightPress {
@@ -298,10 +280,11 @@ pub(crate) fn right_press(button: DisplayedObjectId, right: bool) -> Option<Righ
     }
     PAGE.with_borrow(|p| {
         let p = p.as_ref()?;
-        let (command @ Edit::Gold { .. }, _) = p.edits.get(&button)? else { return None };
+        let command @ Edit::Gold { .. } = p.canvas.intent(button)? else { return None };
+        let (host, root) = p.canvas.owner()?;
         Some(RightPress {
-            host: p.window,
-            root: p.root,
+            host,
+            root,
             draft: p.selection.current().clone(),
             command: command.clone(),
             lifetime: panels::actions::published(button)?.lifetime().get(),
@@ -333,7 +316,7 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
     }
     let Some(root) = panels::ordered_root() else { return Ok(ApplyOutcome::Handled) };
     let finish = PAGE.with_borrow_mut(|page| -> Result<bool> {
-        let Some(p) = page.as_mut().filter(|p| p.window == host && p.root.same_context(&root)) else { return Ok(false) };
+        let Some(p) = page.as_mut().filter(|p| p.matches(host, root)) else { return Ok(false) };
         let draft = p.selection.current();
         if draft.target().0 != m.u64(view + TARGET)? || draft.demand != (m.u8(view + DEMAND_TAB)? != 0) {
             return Ok(false);
@@ -358,8 +341,7 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
             _ => {}
         }
         p.selection.apply(command, right, shift);
-        p.opening_target = p.selection.current().target();
-        m.write(view + TARGET, &p.opening_target.0.to_le_bytes())?;
+        m.write(view + TARGET, &p.selection.current().target().0.to_le_bytes())?;
         m.write(view + DEMAND_TAB, &[u8::from(p.selection.demand)])?;
         Ok(false)
     })?;
@@ -371,25 +353,6 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
     Ok(ApplyOutcome::Rebuild)
 }
 
-const ICONS: [&CStr; 7] = [
-    c"peace_icon_cede",
-    c"peace_icon_revokecores",
-    c"peace_icon_returncores",
-    c"peace_icon_cancelvassal",
-    c"peace_icon_annultreaty",
-    c"peace_icon_releasenation",
-    c"peace_icon_treaties",
-];
-const GLOW: [&CStr; 7] = [
-    c"peace_icon_cede_glow",
-    c"peace_icon_revokecores_glow",
-    c"peace_icon_returncores_glow",
-    c"peace_icon_cancelvassal_glow",
-    c"peace_icon_annultreaty_glow",
-    c"peace_icon_releasenation_glow",
-    c"peace_icon_treaties_glow",
-];
-const SORTS: [&CStr; 7] = [c"sort_receiver", c"sort_text", c"sort_cost", c"sort_prestige", c"sort_overex", c"sort_dip_cost", c"sort_giver"];
 struct Category {
     enabled: bool,
     frame: i32,
@@ -408,281 +371,13 @@ fn category(i: i32, active: i32, draft: &Draft, rows: &[OptionRow]) -> Category 
 fn cash(value: i32) -> String {
     format!("{}.{:03}", value / 1000, value % 1000).trim_end_matches('0').trim_end_matches('.').to_owned()
 }
-fn check(w: &WidgetPass, window: usize, key: &CStr, selected: bool, frame: i32, enabled: bool) -> Result<Option<Button>> {
-    let at = game_string::with_string(w.m, key.to_bytes(), |s| w.call(window, GuiWindow::FIND_CHECKBOX, &[window, s]))?;
-    if at == 0 {
-        return Ok(None);
-    }
-    w.m.write(at + checkbox::FRAME, &u32::from(selected).to_le_bytes())?;
-    w.set(at, GuiElement::FRAME, &[at, frame as usize])?;
-    w.enabled(Button(at), enabled)?;
-    Ok(Some(Button(at)))
-}
 
-fn draw(page: &mut Page, pass: &WidgetPass, lease: &PublicationLease<'_>, result: Option<&Evaluation>) -> Result<()> {
-    let host = page.window;
-    let root = host.addr();
-    let draft = page.selection.current();
-    let mut desired = BTreeMap::new();
-    let mut tips = BTreeMap::new();
-    let empty = Evaluation::default();
-    let ready = result.is_some();
-    let r = result.unwrap_or(&empty);
-    let who = lease.root().viewer.acting_country();
-    let idler = panels::gui_idler_addr();
-    let hover = |tips: &mut Tips, at: usize, name: &CStr| {
-        if let Some((_, t)) = r.tips.iter().find(|(k, _)| *k == name) {
-            tip(tips, at, t);
-        }
-    };
-    for (key, demand) in [(c"demand_tab", true), (c"offer_tab", false)] {
-        let selected = demand == draft.demand;
-        if let Some(b) = check(pass, root, key, selected, if selected { 1 } else { 2 }, true)? {
-            desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Tab(demand));
-        }
-    }
-    for (key, tag) in [(c"player_shield", who), (c"opponent_shield", Some(draft.target()))] {
-        if let (Some(b), Some(tag)) = (pass.button(root, key)?, tag) {
-            pass.country_shield(idler, b, tag, true)?;
-            pass.set(b.0, GuiElement::INDEX, &[b.0, tag.index() as i32 as usize])?;
-            if tag.normal() {
-                desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Diplomacy(tag));
-            }
-            hover(&mut tips, b.0, key);
-        }
-    }
-    for (i, &key) in CATEGORIES.iter().enumerate() {
-        let state = category(i as i32, page.selection.category, draft, &r.terms);
-        for (name, frame) in [(key, state.frame), (ICONS[i], state.icon)] {
-            if let Some(b) = pass.button(root, name)? {
-                pass.enabled(b, state.enabled)?;
-                pass.button_frame(b, frame)?;
-                if state.enabled {
-                    desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Category(i as i32));
-                }
-                hover(&mut tips, b.0, key);
-            }
-        }
-        if let Some(icon) = pass.icon(root, GLOW[i])? {
-            pass.scripted(icon.0, state.glow)?;
-        }
-    }
-    for (key, command, enabled) in [
-        (c"reset_button", Edit::Clear, true),
-        (c"send", Edit::Send(draft.clone()), r.send),
-        (c"cancel", Edit::Cancel, true),
-        (c"suggest_peace_button", Edit::Suggest, ready && (!draft.demand || r.suggest)),
-        (c"surrender_button", Edit::Suggest, ready && (draft.demand || r.suggest)),
-        (c"inccash", Edit::Gold { increase: true, amounts: r.gold }, r.gold.can_add),
-        (c"deccash", Edit::Gold { increase: false, amounts: r.gold }, ready && draft.cash > 0),
-    ]
-    .into_iter()
-    .chain(SORTS.into_iter().enumerate().map(|(i, key)| (key, Edit::Sort(i), true)))
-    {
-        if let Some(b) = pass.button(root, key)? {
-            let visible = match key {
-                _ if key == c"suggest_peace_button" => draft.demand,
-                _ if key == c"surrender_button" => !draft.demand,
-                _ => true,
-            };
-            if command == Edit::Suggest {
-                pass.scripted(b.0, visible)?;
-            }
-            pass.enabled(b, enabled)?;
-            if visible && enabled {
-                desired.insert(DisplayedObjectId::from_addr(b.0), command);
-            }
-            hover(&mut tips, b.0, key);
-            if key == c"send" && ready {
-                game_string::with_string(pass.m, r.send_label.as_bytes(), |s| pass.set(b.0, 0x290, &[b.0, s, 0]))?;
-            }
-            if key == c"send" && !r.refusal.as_bytes().is_empty() {
-                tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(r.refusal.clone(), GameText::empty()));
-            }
-        }
-    }
-    for (name, show) in [
-        (c"peace_view_demand_bg", draft.demand),
-        (c"peace_view_offer_bg", !draft.demand),
-        (c"player_shield_AL", r.actor_leader),
-        (c"opponent_shield_AL", r.target_leader),
-        (c"war_wargoal_icon", r.has_goal),
-        (c"coalition_icon", r.coalition),
-        (c"terms_accepted", r.accepts() && !r.better),
-        (c"terms_declined", ready && !r.accepts()),
-        (c"better_offer_icon", r.better),
-    ] {
-        if let Some(icon) = pass.icon(root, name)? {
-            pass.scripted(icon.0, show)?;
-            hover(&mut tips, icon.0, name);
-            if show && [c"terms_accepted", c"terms_declined", c"better_offer_icon"].contains(&name) {
-                tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(r.reasons.clone(), GameText::empty()));
-            }
-        }
-    }
-    sprite(pass, root, c"war_cb_icon", r.cb.as_bytes())?;
-    for (name, key) in [
-        (c"prestige_icon", c"prestige_value"),
-        (c"dip_icon", c"dip_value"),
-        (c"overex_icon", c"overex_value"),
-        (c"adm_icon", c"adm_value"),
-        (c"aggressiveexp_icon", c"aggressiveexp_value"),
-        (c"icon_gold", c"cash"),
-        (c"war_cb_icon", c"war_cb_icon"),
-    ] {
-        if let Some(icon) = pass.icon(root, name)? {
-            hover(&mut tips, icon.0, key);
-        }
-    }
-    for (key, value) in &r.labels {
-        if let Some(label) = pass.row_label(root, key)? {
-            pass.text(label, value.as_bytes())?;
-            hover(&mut tips, label.0, key);
-        }
-    }
-    for (key, value) in [
-        (c"war_name", r.war_name.as_bytes()),
-        (c"cash", cash(draft.cash).as_bytes()),
-        (c"warscore", format!("{}%", r.war_score).as_bytes()),
-        (c"offer_score", r.cost.to_string().as_bytes()),
-    ] {
-        if let Some(label) = pass.row_label(root, key)? {
-            pass.text(label, value)?;
-            hover(&mut tips, label.0, key);
-        }
-    }
-    if let Some(label) = pass.row_label(root, c"warscore_label")? {
-        hover(&mut tips, label.0, c"warscore");
-    }
-    if let Some(manager) = GuiManager::current(pass.m)? {
-        let list = pass.listbox(root, b"peace_list")?;
-        let allies = pass.listbox(root, b"affected_allies")?;
-        let enemies = pass.listbox(root, b"affected_enemies")?;
-        let other = pass.listbox(root, b"belligerents_box")?;
-        page.rows.retain(|at, _| [list, allies, enemies, other].contains(at));
-        for (at, template, enemy) in [
-            (allies, b"affected_allies_shield_item".as_slice(), Some(false)),
-            (enemies, b"affected_enemies_shield_item", Some(true)),
-            (other, b"BelligerentShieldItem", None),
-        ] {
-            let Some(listbox) = GuiListBox::from_addr(at) else { continue };
-            let keys = r.affected.iter().enumerate().filter_map(|(i, a)| (Some(a.enemy) == enemy).then_some(i)).collect::<Vec<_>>();
-            for row in page.rows.entry(at).or_insert_with(|| ManagedList::new(listbox)).update(pass, manager, template, &keys)? {
-                let a = &r.affected[row.key];
-                let window = row.root.addr();
-                if let Some(b) = pass.button(window, c"ShieldButton")? {
-                    pass.country_shield(idler, b, a.tag, true)?;
-                    pass.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
-                    pass.enabled(b, a.enabled)?;
-                    if a.separate {
-                        desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Target(a.tag));
-                    }
-                    tip(&mut tips, b.0, &a.shield);
-                }
-                if let Some(icon) = pass.icon(window, if a.enemy { c"no_peace" } else { c"Opinion_icon" })? {
-                    if !a.enemy {
-                        pass.frame(FrameTarget::Icon(icon), a.opinion.unwrap_or(2))?;
-                    }
-                    pass.row_scripted(window, icon.0, if a.enemy { !a.separate } else { a.opinion.is_some() })?;
-                    tip(&mut tips, icon.0, &a.icon);
-                }
-            }
-        }
-        if let Some(listbox) = GuiListBox::from_addr(list) {
-            let mut keys = r.terms.iter().enumerate().filter_map(|(i, row)| (row.category == page.selection.category).then_some(i)).collect::<Vec<_>>();
-            keys.sort_by(|&a, &b| page.selection.sort.compare(&r.terms[a], &r.terms[b]));
-            for row in page.rows.entry(list).or_insert_with(|| ManagedList::new(listbox)).update(pass, manager, b"peace_entry", &keys)? {
-                let entry = &r.terms[row.key];
-                let window = row.root.addr();
-                let selected = draft.selected(&entry.term);
-                let frame = if !selected {
-                    1
-                } else if draft.demand {
-                    2
-                } else {
-                    5
-                };
-                if let Some(b) = check(pass, window, c"select", selected, frame, entry.enabled || selected)? {
-                    if entry.enabled || selected {
-                        desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Toggle(entry.term.clone()));
-                    }
-                    tip(&mut tips, b.0, &entry.tip);
-                }
-                let overex =
-                    format!("{}{}.{}%", if entry.overex < 0 { "-" } else { "" }, entry.overex.unsigned_abs() / 1000, entry.overex.unsigned_abs() / 100 % 10);
-                for (key, value) in [
-                    (c"text", entry.name.as_bytes()),
-                    (c"score", format!("{}%", entry.score).as_bytes()),
-                    (c"dip_cost", entry.dip.to_string().as_bytes()),
-                    (c"overex", overex.as_bytes()),
-                    (c"prestige", (entry.prestige / 1000).to_string().as_bytes()),
-                ] {
-                    if let Some(label) = pass.row_label(window, key)? {
-                        pass.text(label, value)?;
-                        if key == c"text" && (entry.first.is_some() || entry.second.is_some()) {
-                            WIDTH.call(pass.m, [label.0, 0x7a])?;
-                        }
-                        tip(&mut tips, label.0, &entry.tip);
-                    }
-                }
-                for (key, tag, tooltip) in [(c"country_flag", entry.first, &entry.tip), (c"country_flag_2", entry.second, &entry.second_tip)] {
-                    if let Some(b) = pass.button(window, key)? {
-                        if let Some(tag) = tag {
-                            pass.country_shield(idler, b, tag, true)?;
-                            pass.set(b.0, GuiElement::INDEX, &[b.0, tag.index() as i32 as usize])?;
-                            if tag.normal() {
-                                desired.insert(DisplayedObjectId::from_addr(b.0), Edit::Diplomacy(tag));
-                            }
-                            tip(&mut tips, b.0, tooltip);
-                        }
-                        pass.row_scripted(window, b.0, tag.is_some())?;
-                    }
-                }
-                for key in [c"core_button", c"perma_claim_button", c"claim_button"] {
-                    if let Some(b) = pass.button(window, key)? {
-                        let show = entry.mark == Some(key);
-                        if let Some(tag) = who.filter(|_| show) {
-                            pass.country_shield(idler, b, tag, true)?;
-                            tip(&mut tips, b.0, &entry.mark_tip);
-                        }
-                        pass.row_scripted(window, b.0, show)?;
-                    }
-                }
-                for (key, show, tooltip) in [
-                    (c"desire_icon", true, &entry.tip),
-                    (c"wargoal_icon", entry.mark == Some(c"wargoal_icon"), &entry.mark_tip),
-                    (c"unlawful_territory", entry.unlawful, &entry.unlawful_tip),
-                ] {
-                    if let Some(icon) = pass.icon(window, key)? {
-                        if key == c"desire_icon" {
-                            pass.frame(FrameTarget::Icon(icon), entry.desire)?;
-                        }
-                        pass.row_scripted(window, icon.0, show)?;
-                        if show {
-                            tip(&mut tips, icon.0, tooltip);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    page.edits.retain(|button, (edit, _)| {
-        if desired.get(button) == Some(edit) && panels::actions::published(*button).is_some() {
-            desired.remove(button);
-            true
-        } else {
-            false
-        }
-    });
-    for (button, action) in desired {
-        let next = action.clone();
-        let receiver = local_actions::register(host, button, move |m, _| edit(m, host, &next, false)).ok_or("peace receiver capacity")?;
-        page.edits.insert(button, (action, receiver));
-    }
-    if !tooltips::publish_host(host, lease.sequence(), tips) {
-        return Err("peace tooltip capacity".into());
-    }
-    pass.check()
+fn draw(page: &mut Page, pass: &WidgetPass, idler: IdlerId, lease: &PublicationLease<'_>, result: Option<&Evaluation>) -> Result<()> {
+    let mut view = page.canvas.begin_pass(pass, idler)?;
+    let host = HostWindowId::from_addr(view.window().addr());
+    treaty::draw(&mut view, &page.selection, result, lease.root().viewer.acting_country())?;
+    pass.check()?;
+    page.canvas.commit_controls(Some(lease.sequence()), |button, action| button.local(move |m, _| edit(m, host, &action, false)))
 }
 
 pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
@@ -709,21 +404,37 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     pass.check()?;
     let root = lease.root();
     let mut page = match PAGE.take() {
-        Some(p) if p.root.same_context(&root) && p.window == window && p.opening_target == target => p,
+        Some(mut page) if page.canvas.owner().is_some_and(|(host, _)| host == window) => {
+            if !page.matches(window, root) || page.selection.current().target() != target {
+                page.canvas.discard();
+                page.selection = Selection::new(target, m.u8(owner + DEMAND_TAB)? != 0);
+            }
+            page
+        }
         old => {
-            if let Some(p) = old {
-                tooltips::retire_host(p.window);
+            if let Some(mut previous) = old {
+                previous.canvas.discard();
             }
-            Page {
-                root,
-                window,
-                opening_target: target,
-                selection: Selection::new(target, m.u8(owner + DEMAND_TAB)? != 0),
-                rows: BTreeMap::new(),
-                edits: BTreeMap::new(),
-            }
+            Page { selection: Selection::new(target, m.u8(owner + DEMAND_TAB)? != 0), canvas: HostReconciler::default() }
         }
     };
+    page.canvas.attach(m, window, root);
+    let projected = refresh(&mut page, &pass, IdlerId::from_addr(idler.addr()), lease);
+    match projected {
+        Ok(true) if current() => PAGE.set(Some(page)),
+        Ok(false) if current() => {
+            page.canvas.discard();
+            close(m, owner)?;
+        }
+        _ => page.canvas.discard(),
+    }
+    projected.map(drop)
+}
+
+// The suggestion can take another publication. Keep the editor open
+// with the unavailable actions disabled until its draft has been evaluated.
+fn refresh(page: &mut Page, pass: &WidgetPass, idler: IdlerId, lease: &PublicationLease<'_>) -> Result<bool> {
+    let root = lease.root();
     if page.selection.suggesting {
         let target = page.selection.current().target();
         let demand = page.selection.demand;
@@ -731,8 +442,7 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         DEMAND.request((), root, DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(query))).map_err(|e| format!("peace suggestion: {e:?}"))?;
         if let Some(ResolvedDemand::Dialogs(data)) = DEMAND.read(&(), lease) {
             if matches!(data.as_ref(),Snapshot::Peace(result) if !result.valid) {
-                tooltips::retire_host(window);
-                return close(m, owner);
+                return Ok(false);
             }
             if let Snapshot::Suggested(draft) = data.as_ref() {
                 if draft.target() == target && draft.demand == demand {
@@ -742,11 +452,8 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
             }
         }
         if page.selection.suggesting {
-            draw(&mut page, &pass, lease, None)?;
-            if current() {
-                PAGE.set(Some(page));
-            }
-            return Ok(());
+            draw(page, pass, idler, lease, None)?;
+            return Ok(true);
         }
     }
     let query = Query::Peace(page.selection.current().clone());
@@ -759,22 +466,16 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         _ => None,
     };
     if result.is_some_and(|r| !r.valid) {
-        tooltips::retire_host(window);
-        return close(m, owner);
+        return Ok(false);
     }
-    page.root = root;
-    let drawn = draw(&mut page, &pass, lease, result);
-    if drawn.is_ok() && current() {
-        PAGE.set(Some(page));
-    } else {
-        tooltips::retire_host(window);
-    }
-    drawn
+    draw(page, pass, idler, lease, result)?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_domain::economy::GameText;
     #[test]
     fn separate_tabs_and_clear_do_not_retarget_a_draft() {
         let mut selection = Selection::new(Tag(9), true);
@@ -829,21 +530,21 @@ mod tests {
         };
         let a = row(1);
         let mut b = row(2);
-        let mut sort = Selection::new(Tag(7), true).sort;
-        assert_eq!(sort.column, 1);
-        assert!(sort.ascending);
+        let mut selection = Selection::new(Tag(7), true);
+        assert_eq!(selection.sort.by, 1);
+        assert!(!selection.sort.descending);
         for column in 0..7 {
-            sort.change(column);
-            assert!(sort.compare(&a, &b).is_lt());
-            sort.change(column);
-            assert!(sort.compare(&a, &b).is_gt());
-            sort.change(column);
-            assert!(sort.ascending);
+            selection.apply(&Edit::Sort(column), false, false);
+            assert!(compare(selection.sort, &a, &b).is_lt());
+            selection.apply(&Edit::Sort(column), false, false);
+            assert!(compare(selection.sort, &a, &b).is_gt());
+            selection.apply(&Edit::Sort(column), false, false);
+            assert!(!selection.sort.descending);
         }
-        sort.change(1);
+        selection.apply(&Edit::Sort(1), false, false);
         b.term.kind = 27;
-        assert!(sort.compare(&b, &a).is_lt());
-        sort.change(3);
-        assert!(sort.compare(&a, &b).is_lt());
+        assert!(compare(selection.sort, &b, &a).is_lt());
+        selection.apply(&Edit::Sort(3), false, false);
+        assert!(compare(selection.sort, &a, &b).is_lt());
     }
 }

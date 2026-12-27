@@ -1,7 +1,8 @@
 //! The native dispatcher has already identified a declaration at this
 //! branch. Read the selected diplomacy page, never its action argument.
-use super::super::{open_popup_dialogs, tip, Tips};
+use super::super::open_popup_dialogs;
 use super::*;
+use controls::enabled;
 use eu4_harmony_core_domain::{
     Tag,
     {
@@ -11,7 +12,6 @@ use eu4_harmony_core_domain::{
     },
 };
 use eu4_harmony_core_native::objects::gui::diplomacy_page;
-use panels::widgets::{Button, FrameTarget};
 use std::rc::{Rc, Weak};
 
 const ALLOCATE: usize = 0xf0adbd;
@@ -35,7 +35,7 @@ fn route(m: &Memory, page: usize) -> Result<()> {
     let Some(sender) = root.viewer.acting_country() else { return Ok(()) };
     let target = Tag(m.u64(page + diplomacy_page::TARGET)?);
     let outgoing = Outgoing::Declare { sender, target, title: GameText::empty() };
-    if open(m, panels::IdlerId::from_addr(panels::gui_idler_addr()), root, &outgoing)? == ApplyOutcome::Rebuild {
+    if open(m, IdlerId::from_addr(panels::gui_idler_addr()), root, &outgoing)? == ApplyOutcome::Rebuild {
         panels::pass::invalidate_projection();
     }
     Ok(())
@@ -50,7 +50,7 @@ enum Edit {
     Call(Tag),
     Promise(Tag),
     Enemy(Tag),
-    Diplomacy(Tag, DisplayedObjectId),
+    Diplomacy(Tag),
 }
 fn toggle(tags: &mut Vec<Tag>, tag: Tag) {
     if let Some(i) = tags.iter().position(|t| *t == tag) {
@@ -74,13 +74,8 @@ fn change(d: &mut DeclareWarDraft, edit: &Edit) {
     }
 }
 
-type Buttons = BTreeMap<Edit, (DisplayedObjectId, PublishedLocalAction)>;
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Row {
-    Header(usize),
-    Goal(usize),
-    Country(Tag),
-}
+type DeclarationView<'a, 'm> = Scope<'a, 'm, Edit>;
+
 struct Declaration {
     dialog: GuiDialog,
     host: HostWindowId,
@@ -88,15 +83,14 @@ struct Declaration {
     draft: DeclareWarDraft,
     prompt: Option<ConfirmPrompt>,
     confirmation: Weak<()>,
-    buttons: Buttons,
-    lists: BTreeMap<usize, ManagedList<Row>>,
+    canvas: HostReconciler<Edit>,
 }
 thread_local! {static PAGE:RefCell<Option<Declaration>>=const{RefCell::new(None)};}
 static DEMAND: PageDemands<()> = PageDemands::new();
 
 pub(super) fn reset() {
-    if let Some(page) = PAGE.take() {
-        tooltips::retire_host(page.host);
+    if let Some(mut page) = PAGE.take() {
+        page.canvas.discard();
     }
     DEMAND.reset();
 }
@@ -109,8 +103,7 @@ pub(super) fn start(dialog: GuiDialog, window: GuiWindow, root: PublicationRoot,
         draft: DeclareWarDraft::new(sender, target),
         prompt: None,
         confirmation: Weak::new(),
-        buttons: BTreeMap::new(),
-        lists: BTreeMap::new(),
+        canvas: HostReconciler::default(),
     }));
 }
 
@@ -159,17 +152,17 @@ fn close(m: &Memory, idler: usize) {
     panels::pass::invalidate_projection();
 }
 
-fn choose(m: &Memory, idler: panels::IdlerId, edit: &Edit) -> Result<ApplyOutcome> {
+fn choose(m: &Memory, idler: IdlerId, edit: &Edit) -> Result<ApplyOutcome> {
     let idler = idler.addr();
     let selected = PAGE.with_borrow(|slot| {
         let p = slot.as_ref()?;
-        (p.confirmation.upgrade().is_none() && p.buttons.contains_key(edit) && p.live(m, idler) == Ok(true))
+        (p.confirmation.upgrade().is_none() && p.canvas.has_intent(edit) && p.live(m, idler) == Ok(true))
             .then(|| (p.dialog, p.root, p.draft.clone(), p.prompt.clone()))
     });
     let Some((dialog, root, draft, prompt)) = selected else { return Ok(ApplyOutcome::Handled) };
     match edit {
         Edit::Cancel => dialog.set_done(m, true)?,
-        Edit::Diplomacy(tag, _) => {
+        Edit::Diplomacy(tag) => {
             if tag.normal() {
                 panels::open_diplomacy(m, idler, *tag)?;
             }
@@ -189,7 +182,7 @@ fn choose(m: &Memory, idler: panels::IdlerId, edit: &Edit) -> Result<ApplyOutcom
             if let Some(p) = slot {
                 change(&mut p.draft, edit);
                 p.prompt = None;
-                p.buttons.retain(|key, _| *key == Edit::Cancel);
+                p.canvas.retain_bindings(|key| *key == Edit::Cancel);
                 tooltips::retire_host(p.host);
             }
         }),
@@ -198,187 +191,102 @@ fn choose(m: &Memory, idler: panels::IdlerId, edit: &Edit) -> Result<ApplyOutcom
     Ok(ApplyOutcome::Rebuild)
 }
 
-struct Bindings<'a> {
-    host: HostWindowId,
-    old: &'a mut Buttons,
-    next: Buttons,
-    tips: Tips,
+fn participant(row: &mut DeclarationView, v: &Evaluation, p: &Participant, ally: bool) -> Result<()> {
+    row.button(
+        ButtonNode::new(c"country_flag", enabled(Edit::Diplomacy(p.tag), p.tag.normal()), TipSpec::Empty)
+            .country_button(p.tag)
+            .show(Visibility::RowScripted(true)),
+    )?;
+    row.field(LabelNode::new(c"name", Some(p.name.as_bytes()), TipSpec::Empty).row())?;
+    let call = if ally { Edit::Call(p.tag) } else { Edit::Enemy(p.tag) };
+    row.button(ButtonNode::new(c"call_checkbox", enabled(call, p.can_call), &p.call_tip).show(Visibility::RowScripted(true)).frame(p.call_frame))?;
+    let mut promise = ButtonNode::local(c"promise_land_checkbox", Edit::Promise(p.tag), &p.land_tip).show(Visibility::RowScripted(p.land));
+    if p.land {
+        promise = promise.frame(1 + i32::from(v.draft.promised.contains(&p.tag)));
+    }
+    row.button(promise)?;
+    row.field(LabelNode::new(c"favors_cost", Some(v.cost.as_bytes()), &p.cost_tip).row().show(Visibility::Scripted(p.favors)))?;
+    row.image(IconNode::new(c"ai_accept", p.acceptance.map(|_| &p.acceptance_tip)).frame(p.acceptance).show(Visibility::RowScripted(p.acceptance.is_some())))?;
+    if !ally {
+        row.image(IconNode::new(c"ai_coalition", p.coalition.as_ref()).show(Visibility::RowScripted(p.coalition.is_some())))?;
+    }
+    Ok(())
 }
-impl Bindings<'_> {
-    fn bind(&mut self, pass: &WidgetPass, button: Button, edit: Edit, enabled: bool) -> Result<()> {
-        pass.enabled(button, enabled)?;
-        if !enabled {
-            return Ok(());
-        }
-        let id = DisplayedObjectId::from_addr(button.0);
-        let action = if let Some((_, old)) = self.old.remove(&edit).filter(|(old, _)| *old == id && panels::actions::published(id).is_some()) {
-            old
-        } else {
-            let choice = edit.clone();
-            local_actions::register(self.host, id, move |m, idler| choose(m, idler, &choice)).ok_or("declaration receiver capacity")?
-        };
-        self.next.insert(edit, (id, action));
-        Ok(())
-    }
 
-    fn participant(&mut self, pass: &WidgetPass, idler: usize, row: usize, v: &Evaluation, p: &Participant, ally: bool) -> Result<()> {
-        if let Some(flag) = pass.button(row, c"country_flag")? {
-            pass.row_country_shield(idler, row, flag, p.tag, true)?;
-            self.bind(pass, flag, Edit::Diplomacy(p.tag, DisplayedObjectId::from_addr(flag.0)), p.tag.normal())?;
-        }
-        if let Some(t) = pass.row_label(row, c"name")? {
-            pass.text(t, p.name.as_bytes())?;
-        }
-        if let Some(b) = pass.button(row, c"call_checkbox")? {
-            pass.row_scripted(row, b.0, true)?;
-            pass.button_frame(b, p.call_frame)?;
-            tip(&mut self.tips, b.0, &p.call_tip);
-            self.bind(pass, b, if ally { Edit::Call(p.tag) } else { Edit::Enemy(p.tag) }, p.can_call)?;
-        }
-        if let Some(b) = pass.button(row, c"promise_land_checkbox")? {
-            pass.row_scripted(row, b.0, p.land)?;
-            if p.land {
-                pass.button_frame(b, 1 + i32::from(v.draft.promised.contains(&p.tag)))?;
-                tip(&mut self.tips, b.0, &p.land_tip);
-                self.bind(pass, b, Edit::Promise(p.tag), true)?;
-            }
-        }
-        if let Some(t) = pass.row_label(row, c"favors_cost")? {
-            pass.text(t, v.cost.as_bytes())?;
-            pass.scripted(t.0, p.favors)?;
-            tip(&mut self.tips, t.0, &p.cost_tip);
-        }
-        if let Some(i) = pass.icon(row, c"ai_accept")? {
-            pass.row_scripted(row, i.0, p.acceptance.is_some())?;
-            if let Some(frame) = p.acceptance {
-                pass.frame(FrameTarget::Icon(i), frame)?;
-                tip(&mut self.tips, i.0, &p.acceptance_tip);
-            }
-        }
-        if !ally {
-            if let Some(i) = pass.icon(row, c"ai_coalition")? {
-                pass.row_scripted(row, i.0, p.coalition.is_some())?;
-                if let Some(t) = &p.coalition {
-                    tip(&mut self.tips, i.0, t);
-                }
-            }
+fn rows(view: &mut DeclarationView, v: &Evaluation) -> Result<()> {
+    // If a script offers the same goal twice, the last banner owns the
+    // choice. Country links, in contrast, are independent per shield.
+    let last: BTreeMap<_, _> = v.goals.iter().enumerate().filter_map(|(i, item)| item.goal.as_ref().map(|goal| (goal, i))).collect();
+    let specs = v
+        .goals
+        .iter()
+        .enumerate()
+        .map(|(i, item)| RowSpec::new(i, if item.goal.is_some() { b"DeclareWarDialog_wargoalentry" } else { b"DeclareWarDialog_wargoalcbentry" }));
+    view.rows(ListSpec::list(b"war_goals"), specs, |row, i| {
+        let item = &v.goals[i];
+        row.field(LabelNode::new(c"name", Some(item.name.as_bytes()), &item.tip).row())?;
+        if let Some(goal) = &item.goal {
+            let click = if last[goal] == i { Click::Action { enabled: true, intent: Edit::Select(goal.clone()) } } else { Click::Decorative { enabled: true } };
+            row.button(ButtonNode::new(c"banner", click, &item.tip).frame(1 + i32::from(v.draft.goal == *goal)))?;
+        } else {
+            row.image(IconNode::new(c"icon", &item.tip).sprite(item.sprite.as_bytes()).show(Visibility::Scripted(!item.sprite.is_empty())))?;
         }
         Ok(())
+    })?;
+    for (ally, name, template, values) in [
+        (true, b"allies".as_slice(), b"DeclareWarDialog_allyentry".as_slice(), &v.allies),
+        (false, b"enemies".as_slice(), b"DeclareWarDialog_enemyentry".as_slice(), &v.enemies),
+    ] {
+        view.list(name, template, values.iter().map(|p| p.tag.0 as usize), |row, i| participant(row, v, &values[i], ally))?;
     }
-    fn rows(&mut self, pass: &WidgetPass, idler: usize, lists: &mut BTreeMap<usize, ManagedList<Row>>, v: &Evaluation) -> Result<()> {
-        let Some(manager) = GuiManager::current(pass.m)? else { return Ok(()) };
-        let w = self.host.addr();
-        if let Some(list) = GuiListBox::from_addr(pass.listbox(w, b"war_goals")?) {
-            let keys = v.goals.iter().enumerate().map(|(i, r)| if r.goal.is_none() { Row::Header(i) } else { Row::Goal(i) }).collect::<Vec<_>>();
-            let rows = lists.entry(list.addr()).or_insert_with(|| ManagedList::new(list));
-            let template = |i: usize| -> &'static [u8] {
-                if v.goals[i].goal.is_some() {
-                    b"DeclareWarDialog_wargoalentry"
-                } else {
-                    b"DeclareWarDialog_wargoalcbentry"
-                }
-            };
-            for (entry, item) in rows.update_with_template(pass, manager, &keys, template, |_, _| Ok(()))?.iter().zip(&v.goals) {
-                let row = entry.root.addr();
-                if let Some(t) = pass.row_label(row, c"name")? {
-                    pass.text(t, item.name.as_bytes())?;
-                    tip(&mut self.tips, t.0, &item.tip);
-                }
-                if let Some(goal) = &item.goal {
-                    if let Some(b) = pass.button(row, c"banner")? {
-                        pass.button_frame(b, 1 + i32::from(v.draft.goal == *goal))?;
-                        tip(&mut self.tips, b.0, &item.tip);
-                        self.bind(pass, b, Edit::Select(goal.clone()), true)?;
-                    }
-                } else {
-                    super::super::sprite(pass, row, c"icon", item.sprite.as_bytes())?;
-                    if let Some(i) = pass.icon(row, c"icon")? {
-                        tip(&mut self.tips, i.0, &item.tip);
-                    }
-                }
-            }
-        }
-        for (ally, name, template, values) in [
-            (true, b"allies".as_slice(), b"DeclareWarDialog_allyentry".as_slice(), &v.allies),
-            (false, b"enemies".as_slice(), b"DeclareWarDialog_enemyentry".as_slice(), &v.enemies),
-        ] {
-            let Some(list) = GuiListBox::from_addr(pass.listbox(w, name)?) else { continue };
-            let keys = values.iter().map(|p| Row::Country(p.tag)).collect::<Vec<_>>();
-            let rows = lists.entry(list.addr()).or_insert_with(|| ManagedList::new(list));
-            for (entry, p) in rows.update(pass, manager, template, &keys)?.iter().zip(values) {
-                self.participant(pass, idler, entry.root.addr(), v, p, ally)?;
-            }
-        }
-        Ok(())
+    Ok(())
+}
+
+pub(super) fn hide_chance<I>(view: &mut Scope<I>) -> Result<()> {
+    view.field(LabelNode::new(c"chance_string", Some(b""), TipSpec::Empty).show(Visibility::Element(false)))?;
+    for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
+        view.image(IconNode::new(key, TipSpec::Empty).show(Visibility::Scripted(false)))?;
     }
-    fn draw(&mut self, pass: &WidgetPass, idler: usize, lists: &mut BTreeMap<usize, ManagedList<Row>>, v: &Evaluation) -> Result<()> {
-        let w = self.host.addr();
-        for (key, value) in [(c"Title", &v.title), (c"Description", &v.description), (c"allies_title", &v.allies_title)] {
-            if let Some(t) = pass.label(w, key)? {
-                pass.text(t, value.as_bytes())?;
-            }
-        }
-        for (key, tag, name) in [(c"LeftShield", v.draft.sender, &v.left), (c"RightShield", v.draft.target, &v.right)] {
-            if let Some(b) = pass.button_or_shield(w, key)? {
-                pass.country_shield(idler, b, tag, true)?;
-                self.bind(pass, b, Edit::Diplomacy(tag, DisplayedObjectId::from_addr(b.0)), tag.normal())?;
-                self.tips.insert(DisplayedObjectId::from_addr(b.0), HoverContent::new(name.clone(), GameText::empty()));
-            }
-        }
-        if let Some(label) = pass.label(w, c"chance_string")? {
-            pass.text(label, b"")?;
-            pass.visible(label.0, false)?;
-        }
-        for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
-            if let Some(icon) = pass.icon(w, key)? {
-                pass.scripted(icon.0, false)?;
-            }
-        }
-        let child = pass.child_window(w, b"aggressive_expansion")?;
-        if child != 0 {
-            pass.window(child, v.expansion.is_some())?;
-            if let Some(value) = &v.expansion {
-                if let Some(t) = pass.label(child, c"aggressive_expansion_desc")? {
-                    pass.text(t, value.as_bytes())?;
-                    tip(&mut self.tips, t.0, &v.expansion_tip);
-                }
-                if let Some(i) = pass.icon(child, c"aggressive_expansion_icon")? {
-                    tip(&mut self.tips, i.0, &v.expansion_tip);
-                }
-            }
-        }
-        if let Some(b) = pass.button(w, c"colonial_war_button")? {
-            pass.scripted(b.0, v.colonial)?;
-            pass.button_frame(b, 1 + i32::from(v.draft.colonial_war))?;
-            self.bind(pass, b, Edit::Colonial, v.colonial_enabled)?;
-            tip(&mut self.tips, b.0, &v.colonial_tip);
-        }
-        if let Some(t) = pass.label(w, c"colonial_war_text")? {
-            pass.scripted(t.0, v.colonial)?;
-            tip(&mut self.tips, t.0, &v.colonial_tip);
-        }
-        if let Some(b) = pass.button(w, c"no_wargoal_banner")? {
-            pass.button_frame(b, 1 + i32::from(v.draft.goal == Goal::NoCasusBelli))?;
-            self.bind(pass, b, Edit::Select(Goal::NoCasusBelli), v.no_cb)?;
-        }
-        if let Some(i) = pass.icon(w, c"no_wargoal_icon")? {
-            pass.set(i.0, eu4_harmony_core_native::objects::GuiElement::ENABLE, &[i.0, usize::from(v.no_cb)])?;
-        }
-        for force in &v.forces {
-            if let Some(t) = pass.label(w, force.label)? {
-                pass.text(t, force.value.as_bytes())?;
-                tip(&mut self.tips, t.0, &force.tip);
-            }
-            if let Some(i) = pass.icon(w, force.icon)? {
-                tip(&mut self.tips, i.0, &force.tip);
-            }
-        }
-        if let Some(i) = pass.icon(w, c"incomplete_enemy_forces_info_icon")? {
-            pass.scripted(i.0, v.incomplete)?;
-            tip(&mut self.tips, i.0, &v.fog);
-        }
-        self.rows(pass, idler, lists, v)
+    Ok(())
+}
+
+fn draw(view: &mut DeclarationView, v: &Evaluation) -> Result<()> {
+    for (key, value) in [(c"Title", &v.title), (c"Description", &v.description), (c"allies_title", &v.allies_title)] {
+        view.label(key, value)?;
     }
+    for (key, tag, name) in [(c"LeftShield", v.draft.sender, &v.left), (c"RightShield", v.draft.target, &v.right)] {
+        view.button(ButtonNode::new(key, enabled(Edit::Diplomacy(tag), tag.normal()), name).shield(Some(tag), true).keep_receiver())?;
+    }
+    hide_chance(view)?;
+    let pass = view.widgets();
+    if let Some(window) = GuiWindow::from_addr(pass.child_window(view.window().addr(), b"aggressive_expansion")?) {
+        pass.window(window.addr(), v.expansion.is_some())?;
+        if let Some(value) = &v.expansion {
+            let mut expansion = view.at_window(window);
+            expansion.label_tip(c"aggressive_expansion_desc", value, &v.expansion_tip)?;
+            expansion.image(IconNode::new(c"aggressive_expansion_icon", &v.expansion_tip))?;
+        }
+    }
+    view.button(
+        ButtonNode::new(c"colonial_war_button", enabled(Edit::Colonial, v.colonial_enabled), &v.colonial_tip)
+            .show(Visibility::Scripted(v.colonial))
+            .frame(1 + i32::from(v.draft.colonial_war))
+            .keep_receiver(),
+    )?;
+    view.field(LabelNode::new(c"colonial_war_text", None, &v.colonial_tip).show(Visibility::Scripted(v.colonial)))?;
+    view.button(
+        ButtonNode::new(c"no_wargoal_banner", enabled(Edit::Select(Goal::NoCasusBelli), v.no_cb), TipSpec::Empty)
+            .frame(1 + i32::from(v.draft.goal == Goal::NoCasusBelli)),
+    )?;
+    view.paint(IconNode::new(c"no_wargoal_icon", TipSpec::Empty), |pass, icon| {
+        pass.set(icon.0, eu4_harmony_core_native::objects::GuiElement::ENABLE, &[icon.0, usize::from(v.no_cb)])
+    })?;
+    for force in &v.forces {
+        view.label_tip(force.label, &force.value, &force.tip)?;
+        view.image(IconNode::new(force.icon, &force.tip))?;
+    }
+    view.image(IconNode::new(c"incomplete_enemy_forces_info_icon", &v.fog).show(Visibility::Scripted(v.incomplete)))?;
+    rows(view, v)
 }
 
 pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
@@ -409,37 +317,30 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         };
         if let Some(v) = view {
             if page.draft != v.draft || page.prompt != v.confirm_prompt {
-                page.buttons.remove(&Edit::Send);
+                page.canvas.retain_bindings(|edit| *edit != Edit::Send);
             }
             page.draft = v.draft.clone();
             page.prompt = v.confirm_prompt.clone();
         }
         let available = page.confirmation.upgrade().is_none();
-        let mut bindings = Bindings { host, old: &mut page.buttons, next: Buttons::new(), tips: Tips::new() };
-        if let Some(b) = pass.button(host.addr(), c"DeclineButton")? {
-            bindings.bind(&pass, b, Edit::Cancel, true)?;
-        }
-        if let Some(b) = pass.button(host.addr(), c"AgreeButton")? {
-            let confirm = eu4_harmony_core_native::game_string::localized(m, c"CONFIRM".as_ptr() as usize)?;
-            eu4_harmony_core_native::game_string::with_string(m, &confirm, |s| pass.set(b.0, panels::foreign::CAPTION, &[b.0, s, 0]))?;
-            bindings.bind(&pass, b, Edit::Send, available && view.is_some_and(|v| v.allowed))?;
-            if let Some(v) = view {
-                tip(&mut bindings.tips, b.0, &v.agree);
-            }
-        }
+        page.canvas.attach(m, host, lease.root());
+        let mut scope = page.canvas.begin_pass(&pass, IdlerId::from_addr(idler.addr()))?;
+        scope.local(c"DeclineButton", Edit::Cancel, TipSpec::Empty)?;
+        let send = enabled(Edit::Send, available && view.is_some_and(|v| v.allowed));
+        controls::caption(&mut scope, ButtonNode::new(c"AgreeButton", send, view.map(|v| &v.agree)), c"CONFIRM")?;
         if let Some(v) = view {
-            bindings.draw(&pass, idler.addr(), &mut page.lists, v)?;
+            draw(&mut scope, v)?;
         }
-        if !tooltips::publish_host(host, lease.sequence(), bindings.tips) {
-            return Err("declaration tooltip capacity".into());
-        }
-        page.buttons = bindings.next;
-        pass.check()
+        pass.check()?;
+        page.canvas.commit_controls(Some(lease.sequence()), |button, edit| button.local(move |m, idler| choose(m, idler, &edit)))
     })();
-    if current() {
+    if result.is_err() {
+        page.canvas.discard();
+    }
+    if current() && page.root.same_context(&lease.root()) {
         PAGE.set(Some(page));
     } else {
-        tooltips::retire_host(host);
+        page.canvas.retire(m, false);
         DEMAND.reset();
     }
     result

@@ -1,59 +1,38 @@
-use super::super::{panels, Binding, Local, Paint, Row};
-use crate::tooltips::TipSet;
-use eu4_harmony_core_base::Result;
-use eu4_harmony_core_domain::foreign::Diplomacy;
-use eu4_harmony_core_native::{
-    game_string,
-    objects::{gui::functions::FIND_SPRITE, GuiManager},
-};
-use panels::{development::icons, widgets::FrameTarget};
+use super::*;
+use eu4_harmony_core_native::objects::{gui::functions::FIND_SPRITE, GuiManager};
 
-impl Paint<'_> {
-    pub(super) fn statuses(&mut self, root: usize, page: &Diplomacy) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn statuses(&mut self, page: &Diplomacy) -> Result<()> {
         let rows = &page.statuses.rows;
-        let m = self.widgets.m;
+        let m = self.memory();
         let scene = GuiManager::current(m)?.ok_or("missing diplomacy GUI manager")?.scene(m)?.ok_or("missing diplomacy GUI scene")?.addr();
-        let windows = self.rows(root, b"diplomatic_listbox", b"countrydiplomacyview_diplistitem", (0..rows.len()).map(Row::Status))?;
-        for (window, row) in windows.into_iter().zip(rows) {
-            if let Some(icon) = self.widgets.icon(window, c"icon")? {
+        self.list(b"diplomatic_listbox", b"countrydiplomacyview_diplistitem", 0..rows.len(), |view, i| {
+            let row = &rows[i];
+            view.paint(IconNode::new(c"icon", &row.tip), |w, icon| {
                 let key = row.sprite.as_bytes();
                 if game_string::with_string(m, key, |at| FIND_SPRITE.call(m, [scene, at]))? != 0 {
-                    icons::sprite(&self.widgets, icon.0, key)?;
+                    panels::development::icons::sprite(w, icon.0, key)?;
                 }
-                self.tips.tip(icon.0, &row.tip);
-            }
-            if let Some(label) = self.widgets.label(window, c"infotext")? {
-                self.widgets.scripted(label.0, false)?;
-            }
-            let shields = self.overlap(window, b"box", row.template, row.shields.iter().map(|s| Row::Country(s.tag)))?;
-            for (child, shield) in shields.into_iter().zip(&row.shields) {
-                if let Some(button) = self.widgets.button(child, c"shield")? {
-                    self.widgets.row_country_shield(self.idler, child, button, shield.tag, true)?;
-                    if shield.enabled {
-                        self.bind(button, Binding::Local(Local::Select(shield.tag)))?;
-                    } else {
-                        self.widgets.enabled(button, false)?;
-                    }
-                    self.tips.tip(button.0, &shield.tip);
+                Ok(())
+            })?;
+            view.field(LabelNode::new(c"infotext", None, TipSpec::Empty).show(Scripted(false)))?;
+            let at = view.widgets().overlapping_box(view.window().addr(), c"box")?;
+            let specs = row.shields.iter().enumerate().map(|(i, s)| RowSpec::new(i, row.template).slot(s.tag.0));
+            view.group_at(at, specs, |child, j| {
+                let item = &row.shields[j];
+                let click = available(item.enabled.then_some(Local::Select(item.tag).into()));
+                child.button(shield(c"shield", item.tag, click, &item.tip))?;
+                if let Some(text) = &item.value {
+                    child.label_tip(c"value", text, &item.tip)?;
                 }
-                if let Some(text) = &shield.value {
-                    let at = self.label(child, c"value", text.as_bytes())?;
-                    self.tips.tip(at, &shield.tip);
-                }
-                if row.template != b"countrydiplomacyview_shieldprogressitem" {
-                    continue;
-                }
-                for name in [c"progress", c"progressframe"] {
-                    if let Some(icon) = self.widgets.icon(child, name)? {
-                        if let Some(value) = shield.progress.filter(|_| name == c"progress") {
-                            self.widgets.frame(FrameTarget::Icon(icon), value)?;
-                        }
-                        self.widgets.row_scripted(child, icon.0, shield.progress.is_some())?;
-                        self.tips.tip(icon.0, &shield.tip);
+                if row.template == b"countrydiplomacyview_shieldprogressitem" {
+                    for name in [c"progress", c"progressframe"] {
+                        let frame = item.progress.filter(|_| name == c"progress");
+                        child.image(IconNode::new(name, &item.tip).frame(frame).show(RowScripted(item.progress.is_some())))?;
                     }
                 }
-            }
-        }
-        Ok(())
+                Ok(())
+            })
+        })
     }
 }

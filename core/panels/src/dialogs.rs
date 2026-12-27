@@ -1,7 +1,7 @@
 //! GUI state holds window identities only within the displayed context.
 use super::{
-    self as panels, page_demand::PageDemands, widgets::WidgetPass, DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot,
-    PublishedReceiver, ResolvedDemand,
+    self as panels, page_demand::PageDemands, reconciler::*, widgets::WidgetPass, DisplayedObjectId, DomainCommand, HostWindowId, IdlerId, PublicationLease,
+    PublicationRoot, ResolvedDemand,
 };
 use crate::publication::{DemandKey, DemandScope, PureOperation};
 use crate::HostedDialog;
@@ -80,14 +80,7 @@ fn active() -> bool {
     panels::uses_ordered_inputs() && panels::on_gui_thread()
 }
 
-struct Answer {
-    root: PublicationRoot,
-    host: HostWindowId,
-    command: Command,
-    _receiver: PublishedReceiver,
-}
-
-type Answers = BTreeMap<DisplayedObjectId, Answer>;
+type Answers = BTreeMap<HostWindowId, HostReconciler<Command>>;
 thread_local! {
     static ANSWERS:RefCell<Answers>=const{RefCell::new(BTreeMap::new())};
 }
@@ -308,28 +301,12 @@ fn project_offers(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, 
         let host = HostWindowId::from_addr(window.addr());
         let current = || valid() && dialog.window(m) == Ok(Some(window)) && m.u8(window.addr() + GuiWindow::DEAD) == Ok(0);
         let pass = WidgetPass::new(m, &current);
-        for (name, accept) in [(c"AgreeButton", true), (c"DeclineButton", false)] {
-            let Some(button) = pass.button(window.addr(), name)? else { continue };
-            let id = DisplayedObjectId::from_addr(button.0);
-            let command = match choice {
-                HostedDialog::Action(offer) => Command::Answer { offer, accept, automatic: false },
-                HostedDialog::SuccessionWar(key) => Command::SuccessionWar { key, accept },
-            };
-            let enabled = ready && (accept || !blocked);
-            pass.enabled(button, enabled)?;
-            if !enabled {
-                continue;
-            }
-            let binding = if let Some(existing) =
-                old.remove(&id).filter(|b| b.host == host && b.command == command && root.same_context(&b.root) && panels::actions::published(id).is_some())
-            {
-                existing
-            } else {
-                let receiver = PublishedReceiver::publish(host, id, Some(actor), DomainCommand::Dialogs(command.clone())).ok_or("offer receiver capacity")?;
-                Answer { root, host, command, _receiver: receiver }
-            };
-            next.insert(id, binding);
-        }
+        let mut canvas = old.remove(&host).unwrap_or_default();
+        canvas.attach(m, host, root);
+        let mut view = canvas.begin_pass(&pass, IdlerId::from_addr(idler.addr()))?;
+        incoming::answers(&mut view, choice, ready, blocked)?;
+        canvas.commit_bindings(|button, command| button.command(actor, DomainCommand::Dialogs(command)))?;
+        next.insert(host, canvas);
         pass.check()?;
     }
     if valid() {
@@ -388,22 +365,6 @@ fn reserve_pause(m: &Memory, owner: usize) -> Result<()> {
 fn invalidate() {
     panels::pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
-}
-
-fn sprite(w: &WidgetPass, root: usize, name: &std::ffi::CStr, key: &[u8]) -> Result<()> {
-    if let Some(icon) = w.icon(root, name)? {
-        if !key.is_empty() {
-            eu4_harmony_core_native::game_string::with_string(w.m, key, |s| w.set(icon.0, 0x2b0, &[icon.0, s]))?;
-        }
-        w.scripted(icon.0, !key.is_empty())?;
-    }
-    Ok(())
-}
-
-type Tips = BTreeMap<DisplayedObjectId, crate::publication::HoverContent>;
-fn tip(tips: &mut Tips, at: usize, value: &eu4_harmony_core_domain::Tip) {
-    use super::tooltips::TipSet;
-    tips.tip(at, value);
 }
 
 #[cfg(test)]

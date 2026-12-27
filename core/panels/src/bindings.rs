@@ -69,6 +69,14 @@ impl<I: Clone + Eq> BindingSet<I> {
         self.0.get(&id).map(|binding| &binding.intent)
     }
 
+    pub fn has_intent(&self, intent: &I) -> bool {
+        self.0.values().any(|binding| &binding.intent == intent)
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&I) -> bool) {
+        self.0.retain(|_, binding| keep(&binding.intent));
+    }
+
     pub fn sync(
         &mut self,
         host: HostWindowId,

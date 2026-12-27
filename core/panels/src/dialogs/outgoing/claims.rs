@@ -59,3 +59,20 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x1078940, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57", "display state claims", &UPDATE_STATE),
     ]
 }
+
+pub(super) fn draw(view: &mut View, pick: Option<ProvinceId>, v: &Verdict) -> Result<()> {
+    if view.list_tip(b"provincelist", TipSpec::Empty, |_, _| Ok(()))?.is_none() {
+        return Ok(());
+    }
+    view.label(c"info_text", if v.refusal.is_empty() { &v.description } else { &v.refusal })?;
+    view.list(b"provincelist", b"fabricateclaim_province_entry", v.claims.iter().map(|entry| entry.province.get() as usize), |row, i| {
+        let entry = &v.claims[i];
+        row.field(LabelNode::new(c"info_text", Some(entry.name.as_bytes()), TipSpec::Empty).row())?;
+        row.field(LabelNode::new(c"development_text", Some(entry.development.to_string().as_bytes()), TipSpec::Empty).row())?;
+        row.button(
+            ButtonNode::new(c"sell_prov_button", Click::Bound(Choice::Claim(entry.province)), TipSpec::Empty)
+                .frame(1 + i32::from(pick == Some(entry.province))),
+        )?;
+        Ok(())
+    })
+}

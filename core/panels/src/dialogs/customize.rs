@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     gui_queue,
-    publication::{DemandUnavailable, GameText, HoverContent, OrderedCommand, ProvinceId},
+    publication::{DemandUnavailable, GameText, OrderedCommand, ProvinceId},
 };
 use eu4_harmony_core_domain::{
     dialogs::customize::{self, Catalog, Change, Flag},
@@ -13,7 +13,7 @@ use eu4_harmony_core_native::{
     game_string,
     objects::{gui::classes, GuiButton, GuiEditBox},
 };
-use panels::{actions::ApplyOutcome, bindings::BindingSet, map_prompts, provinces, tooltips};
+use panels::{actions::ApplyOutcome, map_prompts};
 use std::{
     ffi::CStr,
     time::{SystemTime, UNIX_EPOCH},
@@ -104,7 +104,7 @@ struct Form {
     unique: bool,
     capital: Option<ProvinceId>,
     catalog: Catalog,
-    bindings: BindingSet<Action>,
+    canvas: HostReconciler<Action>,
 }
 
 struct Page {
@@ -118,10 +118,8 @@ thread_local! {
 static DEMANDS: PageDemands<Tag> = PageDemands::new();
 
 pub(super) fn reset() {
-    for (_, page) in PAGES.take() {
-        if let Some(form) = page.form {
-            tooltips::retire_host(HostWindowId::from_addr(form.window.addr()));
-        }
+    for page in PAGES.take().into_values() {
+        page.discard();
     }
     DEMANDS.reset();
 }
@@ -133,7 +131,7 @@ pub fn open(target: Tag, is_new: bool) -> Result<()> {
     }
     let request = Request { root, target, is_new };
     request.demand(None)?;
-    PAGES.with_borrow_mut(|pages| pages.insert(target, Page { request, form: None }));
+    Page { request, form: None }.store();
     invalidate();
     Ok(())
 }
@@ -147,7 +145,7 @@ impl Form {
         let template = if request.target.kind() == 1 { b"CustomizeColony".as_slice() } else { b"ConfirmCreateClientState" };
         let m = w.m;
         let mut opened = None;
-        game_string::with_string(m, template, |name| {
+        let result = game_string::with_string(m, template, |name| {
             let empty = [0usize; 8];
             gui_queue::construct(
                 m,
@@ -157,22 +155,7 @@ impl Form {
                 |at| {
                     let dialog = GuiDialog::from_addr(at).ok_or("missing customization dialog")?;
                     let window = dialog.window(m)?.ok_or("missing customization window")?;
-                    let root = window.addr();
-                    map_prompts::passive_background(w, root)?;
-                    for (key, value) in [(c"Title", &data.title), (c"Description", &data.description)] {
-                        if let Some(field) = w.label(root, key)? {
-                            w.text(field, value.as_bytes())?;
-                        }
-                    }
-                    for (key, value) in [(c"state_name", &data.name), (c"state_adjective", &data.adjective)] {
-                        let edit = editor(w, root, key)?;
-                        let at = edit.editor().addr();
-                        game_string::with_string(m, value.as_bytes(), |s| w.set(at, provinces::SET_EDITOR_TEXT, &[at, s]))?;
-                        provinces::DRAW_NAME.target().call(m, [edit.addr()])?;
-                        w.check()?;
-                        provinces::CARET.target().call(m, [edit.addr()])?;
-                        w.check()?;
-                    }
+                    map_prompts::passive_background(w, window.addr())?;
                     let mut form = Self {
                         dialog,
                         window,
@@ -182,65 +165,70 @@ impl Form {
                         unique: data.unique,
                         capital: data.capital,
                         catalog: data.catalog.clone(),
-                        bindings: BindingSet::default(),
+                        canvas: HostReconciler::default(),
                     };
-                    form.draw(w, idler, request)?;
+                    form.draw(w, idler, request, Some(data))?;
                     opened = Some(form);
                     Ok(())
                 },
             )
-        })?;
+        });
+        if let Err(error) = result {
+            // The native queue can reject a fully populated window.
+            if let Some(mut form) = opened {
+                form.canvas.discard();
+            }
+            return Err(error);
+        }
         panels::scene_changed();
         opened.ok_or_else(|| "missing country customization form".into())
     }
 
-    fn draw(&mut self, w: &WidgetPass, idler: usize, request: Request) -> Result<()> {
+    fn draw(&mut self, w: &WidgetPass, idler: usize, request: Request, initial: Option<&customize::Snapshot>) -> Result<()> {
         let root = self.window.addr();
         let host = HostWindowId::from_addr(root);
         let target = request.target;
-        let mut wanted = BTreeMap::new();
-        let mut bind = |key: &CStr, action: Option<Action>, show: bool| -> Result<()> {
-            if let Some(button) = w.button(root, key)? {
-                w.scripted(button.0, show)?;
-                if show {
-                    w.enabled(button, action.is_some())?;
-                }
-                if let Some(action) = action.filter(|_| show) {
-                    wanted.insert(DisplayedObjectId::from_addr(button.0), action);
-                }
+        self.canvas.attach(w.m, host, request.root);
+        let mut view = self.canvas.begin_pass(w, IdlerId::from_addr(idler))?;
+        // Once opened, the native editors own both the draft and the caret.
+        if let Some(data) = initial {
+            view.label(c"Title", &data.title)?;
+            view.label(c"Description", &data.description)?;
+            for (key, value) in [(c"state_name", &data.name), (c"state_adjective", &data.adjective)] {
+                let edit = editor(w, root, key)?;
+                view.seed_editor(edit, value, input::EditorRefresh::NameAndCaret)?;
             }
-            Ok(())
-        };
-        let mut tips = BTreeMap::new();
-        if let Some(shield) = w.button_or_shield(root, c"LeftShield")? {
-            w.country_shield(idler, shield, target, true)?;
+        }
+        let shield = ButtonNode::new(c"LeftShield", Click::Inactive, &self.shield_name).shield(Some(target), true).keep_receiver();
+        view.paint_button(shield, |w, shield| {
             for slot in [GuiButton::SET_LEFT_CLICK, GuiButton::SET_RIGHT_CLICK] {
                 w.set(shield.0, slot, &[shield.0, 0])?;
             }
-            if !self.shield_name.is_empty() {
-                tips.insert(DisplayedObjectId::from_addr(shield.0), HoverContent::new(self.shield_name.clone(), GameText::empty()));
-            }
-        }
-        if !tooltips::publish_window_host(host, request.root, tips) {
-            return Err("country customization tooltip capacity".into());
-        }
-        bind(c"GotoButton", self.capital.map(Action::Capital), true)?;
-        bind(c"DeclineButton", Some(Action::Cancel), !request.is_new)?;
+            Ok(())
+        })?;
+        control(&mut view, c"GotoButton", self.capital.map(Action::Capital), true)?;
+        control(&mut view, c"DeclineButton", Some(Action::Cancel), !request.is_new)?;
         let valid = self.unique && names(w, root)?.valid();
-        bind(c"AgreeButton", valid.then_some(Action::Accept(self.current)), true)?;
+        control(&mut view, c"AgreeButton", valid.then_some(Action::Accept(self.current)), true)?;
         if target.kind() != 1 {
-            bind(c"random_flag", Some(Action::Random), true)?;
+            control(&mut view, c"random_flag", Some(Action::Random), true)?;
             for (index, field) in SELECTORS.iter().enumerate() {
                 for (key, right) in [(field.left, false), (field.right, true)] {
-                    bind(key, Some(Action::Step { index, right }), true)?;
+                    control(&mut view, key, Some(Action::Step { index, right }), true)?;
                 }
-                if let Some(label) = w.label(root, field.counter)? {
-                    w.text(label, &self.catalog.counter(self.current, index))?;
-                }
+                view.field(LabelNode::new(field.counter, Some(&self.catalog.counter(self.current, index)), TipSpec::Empty))?;
             }
         }
-        self.bindings.sync(host, wanted, |button, action| button.local(move |m, idler| choose(m, idler.addr(), target, host, action)))
+        self.canvas.commit_controls(None, |button, action| button.local(move |m, idler| choose(m, idler.addr(), target, host, action)))
     }
+}
+
+fn control(view: &mut Scope<Action>, name: &CStr, action: Option<Action>, show: bool) -> Result<()> {
+    let click = match action {
+        Some(intent) => Click::Action { enabled: true, intent },
+        None => Click::Decorative { enabled: false },
+    };
+    view.button(ButtonNode::new(name, click, TipSpec::Empty).show(Visibility::Scripted(show))).map(drop)
 }
 
 fn choose(m: &Memory, idler: usize, target: Tag, host: HostWindowId, action: Action) -> Result<ApplyOutcome> {
@@ -291,14 +279,12 @@ fn choose(m: &Memory, idler: usize, target: Tag, host: HostWindowId, action: Act
     };
     let result = run();
     if matches!(result, Ok(true)) {
-        if let Some(form) = page.form {
-            tooltips::retire_host(HostWindowId::from_addr(form.window.addr()));
-        }
+        page.discard();
         DEMANDS.remove(&target);
     } else if current() {
-        PAGES.with_borrow_mut(|pages| pages.insert(target, page));
-    } else if let Some(form) = page.form {
-        tooltips::retire_host(HostWindowId::from_addr(form.window.addr()));
+        page.store();
+    } else {
+        page.discard();
     }
     result?;
     Ok(ApplyOutcome::Rebuild)
@@ -317,16 +303,17 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         // across them and preserve all live editors on a transient failure.
         let result = page.refresh(&w, idler, &dialogs, lease);
         if matches!(result, Ok(false)) {
-            if let Some(form) = page.form {
-                tooltips::retire_host(HostWindowId::from_addr(form.window.addr()));
-            }
+            page.discard();
             DEMANDS.remove(&target);
         } else if panels::ordered_root().is_some_and(|root| root.same_context(&page.request.root)) {
-            PAGES.with_borrow_mut(|pages| {
-                pages.entry(target).or_insert(page);
+            PAGES.with_borrow_mut(|pages| match pages.entry(target) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(page);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => page.discard(),
             });
-        } else if let Some(form) = page.form {
-            tooltips::retire_host(HostWindowId::from_addr(form.window.addr()));
+        } else {
+            page.discard();
         }
         result?;
         w.check()?;
@@ -335,6 +322,18 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
 }
 
 impl Page {
+    fn store(self) {
+        if let Some(old) = PAGES.with_borrow_mut(|pages| pages.insert(self.request.target, self)) {
+            old.discard();
+        }
+    }
+
+    fn discard(self) {
+        if let Some(mut form) = self.form {
+            form.canvas.discard();
+        }
+    }
+
     fn refresh(&mut self, w: &WidgetPass, idler: InGameIdler, dialogs: &[GuiDialog], lease: &PublicationLease<'_>) -> Result<bool> {
         let m = w.m;
         let request = self.request;
@@ -373,7 +372,7 @@ impl Page {
                 form.unique = false;
                 request.demand(Some(form.current))?;
             }
-            form.draw(w, idler.addr(), request)?;
+            form.draw(w, idler.addr(), request, None)?;
         } else if let Some(data) = data {
             self.form = Some(Form::create(w, idler.addr(), request, data)?);
         }

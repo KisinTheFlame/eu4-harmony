@@ -153,8 +153,12 @@ impl<'a> WidgetPass<'a> {
     }
 
     pub(super) fn checkbox(&self, window: usize, name: &[u8], checked: bool) -> Result<Option<Button>> {
+        self.checkbox_frame(window, name, checked, 1 + i32::from(checked))
+    }
+
+    pub(super) fn checkbox_frame(&self, window: usize, name: &[u8], checked: bool, frame: i32) -> Result<Option<Button>> {
         let at = game_string::with_string(self.m, name, |key| self.call(window, GuiWindow::FIND_CHECKBOX, &[window, key]))?;
-        self.set_checkbox(at, checked)
+        self.set_checkbox(at, checked, frame)
     }
 
     // Mods may define the same command as a two-frame button. Look up an
@@ -169,7 +173,7 @@ impl<'a> WidgetPass<'a> {
             let at = game_string::with_string(self.m, name.to_bytes(), |key| functions::TRIE_FIND.call(self.m, [index, key]))?;
             self.check()?;
             if at != 0 {
-                return self.set_checkbox(at, checked);
+                return self.set_checkbox(at, checked, 1 + i32::from(checked));
             }
         }
         let button = self.button(window, name)?;
@@ -179,7 +183,7 @@ impl<'a> WidgetPass<'a> {
         Ok(button)
     }
 
-    fn set_checkbox(&self, at: usize, checked: bool) -> Result<Option<Button>> {
+    fn set_checkbox(&self, at: usize, checked: bool, frame: i32) -> Result<Option<Button>> {
         if at == 0 || self.m.ptr(at)? != self.m.at(classes::TOGGLE) {
             return Ok(None);
         }
@@ -187,7 +191,7 @@ impl<'a> WidgetPass<'a> {
         // native click setter also broadcasts to every attached receiver.
         self.m.write(at + checkbox::FRAME, &u32::from(checked).to_le_bytes())?;
         let button = Button(at);
-        self.frame(FrameTarget::Button(button), 1 + i32::from(checked))?;
+        self.frame(FrameTarget::Button(button), frame)?;
         Ok(Some(button))
     }
 

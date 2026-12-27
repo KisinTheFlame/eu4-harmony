@@ -9,17 +9,23 @@ use eu4_harmony_core_domain::{
         ProvinceId,
     },
 };
-use eu4_harmony_core_native::{game_string, objects::camera::functions::LOOK_AT_POSITION, points::GameFunction};
+use eu4_harmony_core_native::{
+    game_string,
+    objects::{
+        camera::functions::LOOK_AT_POSITION,
+        gui::{checkbox, classes},
+    },
+    points::GameFunction,
+};
 use panels::{
     actions::ApplyOutcome,
-    local_actions::{self, PublishedLocalAction},
+    widgets::{Button, FrameTarget},
 };
 use std::collections::VecDeque;
 
 pub(super) const POPUP_DELETE: usize = 0x8c22a0;
 const PLAIN_DIALOG_DELETE: usize = 0x10a05b0;
 const STARTUP_WINDOW: usize = 0x10;
-const TOGGLE_CHECKED: usize = 0x100;
 pub const AGREE_METHOD: usize = 0x8cc310;
 const DECLINE_METHOD: usize = 0x838b20;
 const AGREE_ACTION: usize = 0x170;
@@ -237,25 +243,21 @@ pub(crate) fn replay(m: &Memory, idler: usize) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    Accept,
-    Decline,
+    CloseStartup,
+    ToggleStartup,
+    Dismiss { decline: bool },
     Shield,
     Settings,
 }
 
-struct Binding {
-    root: PublicationRoot,
-    dialog: GuiDialog,
-    host: HostWindowId,
-    role: Role,
-    _action: PublishedLocalAction,
+type Displays = BTreeMap<DisplayedObjectId, HostReconciler<Role>>;
+thread_local! {
+    static DISPLAYS: RefCell<Displays> = const { RefCell::new(BTreeMap::new()) };
 }
-type Buttons = BTreeMap<DisplayedObjectId, Binding>;
-thread_local! {static BUTTONS:RefCell<Buttons>=const{RefCell::new(BTreeMap::new())};}
 pub(super) fn reset() {
     TRAVEL.reset();
     PENDING.take();
-    BUTTONS.take();
+    DISPLAYS.take();
 }
 
 fn plain(decline: bool, decision: usize, travel: usize) -> bool {
@@ -297,179 +299,134 @@ pub(super) fn can_dismiss(m: &Memory, dialog: GuiDialog, decline: bool) -> Resul
     Ok(dialog.vslot(m, method_offset)? == m.at(method) && dismissible(decline, m.ptr(dialog.addr() + action)?, travel, HostWindowId::from_addr(dialog.addr())))
 }
 
+impl Role {
+    fn apply(self, m: &Memory, dialog: GuiDialog, window: GuiWindow, sender: DisplayedObjectId) -> Result<ApplyOutcome> {
+        match self {
+            Self::CloseStartup | Self::ToggleStartup => {
+                if m.ptr(dialog.addr())? != m.at(super::STARTUP_POPUP_VTABLE) || m.ptr(dialog.addr() + STARTUP_WINDOW)? != window.addr() {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                if self == Self::CloseStartup {
+                    m.write(dialog.addr() + super::STARTUP_CLOSED, &[1])?;
+                } else {
+                    if m.ptr(sender.addr())? != m.at(classes::TOGGLE) {
+                        return Ok(ApplyOutcome::Handled);
+                    }
+                    let checked = m.u32(sender.addr() + checkbox::FRAME)? == 0;
+                    m.write(sender.addr() + checkbox::FRAME, &u32::from(checked).to_le_bytes())?;
+                    WidgetPass::new(m, &active).frame(FrameTarget::Button(Button(sender.addr())), 1 + i32::from(checked))?;
+                }
+                m.write(dialog.addr() + super::STARTUP_DIRTY_SETTINGS, &[0])?;
+            }
+            _ if dialog.window(m)? != Some(window) => return Ok(ApplyOutcome::Handled),
+            Self::Dismiss { decline } => {
+                if !can_dismiss(m, dialog, decline)? {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                if !decline && m.ptr(dialog.addr())? == m.at(crate::layout::TABLE) {
+                    crate::host().accept_country_message(m, dialog.addr())?;
+                } else {
+                    dialog.set_done(m, true)?;
+                }
+            }
+            Self::Shield => {
+                crate::host().follow_shield(m, sender.addr())?;
+                return Ok(ApplyOutcome::Rebuild);
+            }
+            Self::Settings => {
+                if dialog.vslot(m, 0)? != m.at(POPUP_DELETE) || dialog.done(m)? {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let handler = m.ptr(dialog.addr() + MESSAGE_HANDLER)?;
+                if handler == 0 {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                OPEN_MESSAGE_SETTINGS.call(m, [handler, dialog.addr() + EMBEDDED_MESSAGE])?;
+            }
+        }
+        panels::pass::invalidate_projection();
+        Ok(ApplyOutcome::Rebuild)
+    }
+}
+
+impl Scope<'_, '_, Role> {
+    fn startup_controls(&mut self) -> Result<()> {
+        self.button(ButtonNode::new(c"close_button", Click::Bound(Role::CloseStartup), TipSpec::Empty))?;
+        // Read the native toggle without rewriting its check mark during projection.
+        let name = c"checkbox_dont_show_again";
+        let w = self.widgets();
+        let window = self.window().addr();
+        let at = game_string::with_string(w.m, name.to_bytes(), |key| w.call(window, GuiWindow::FIND_CHECKBOX, &[window, key]))?;
+        if at != 0 && w.m.ptr(at)? == w.m.at(classes::TOGGLE) {
+            self.button_at(Button(at), ButtonNode::new(name, Click::Bound(Role::ToggleStartup), TipSpec::Empty), |_, _| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn message_controls(&mut self, dialog: GuiDialog) -> Result<()> {
+        for (name, decline) in [(c"CenterOK", false), (c"AgreeButton", false), (c"DeclineButton", true)] {
+            if can_dismiss(self.memory(), dialog, decline)? {
+                self.button(ButtonNode::new(name, Click::Bound(Role::Dismiss { decline }), TipSpec::Empty))?;
+            }
+        }
+        for name in [c"LeftShield", c"RightShield"] {
+            let mut node = ButtonNode::new(name, Click::Bound(Role::Shield), TipSpec::Empty);
+            node.lookup = Lookup::ButtonOrShield;
+            self.button(node)?;
+        }
+        if dialog.vslot(self.memory(), 0)? == self.memory().at(POPUP_DELETE) {
+            self.button(ButtonNode::new(c"Settings", Click::Bound(Role::Settings), TipSpec::Empty))?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
     let root = lease.root();
-    let mut old = BUTTONS.take();
-    let mut next = Buttons::new();
+    let mut old = DISPLAYS.take();
+    let mut next = Displays::new();
     let w = WidgetPass::new(m, valid);
     for dialog in super::open_popup_dialogs(m, idler)? {
-        if m.ptr(dialog.addr())? == m.at(super::STARTUP_POPUP_VTABLE) {
+        let startup = m.ptr(dialog.addr())? == m.at(super::STARTUP_POPUP_VTABLE);
+        let window = if startup {
             if m.u8(dialog.addr() + super::STARTUP_CLOSED)? != 0 {
                 continue;
             }
-            let Some(window) = GuiWindow::from_addr(m.ptr(dialog.addr() + STARTUP_WINDOW)?) else { continue };
-            if window.dead(m)? {
+            GuiWindow::from_addr(m.ptr(dialog.addr() + STARTUP_WINDOW)?)
+        } else {
+            if dialog.vslot(m, 0)? != m.at(POPUP_DELETE) && !is_plain_callback_dialog(m, dialog)? && !is_country_or_notice_dialog(m, dialog)? {
                 continue;
             }
-            let host = HostWindowId::from_addr(window.addr());
-            if let Some(button) = w.button(host.addr(), c"close_button")? {
-                let id = DisplayedObjectId::from_addr(button.0);
-                let binding = if let Some(existing) = old.remove(&id).filter(|b| {
-                    b.host == host && b.dialog == dialog && b.role == Role::Accept && root.same_context(&b.root) && panels::actions::published(id).is_some()
-                }) {
-                    existing
-                } else {
-                    let action = local_actions::register(host, id, move |m, current| {
-                        if active()
-                            && current.addr() == idler.addr()
-                            && super::open_popup_dialogs(m, idler)?.contains(&dialog)
-                            && m.ptr(dialog.addr())? == m.at(super::STARTUP_POPUP_VTABLE)
-                            && m.ptr(dialog.addr() + STARTUP_WINDOW)? == window.addr()
-                        {
-                            m.write(dialog.addr() + super::STARTUP_CLOSED, &[1])?;
-                            m.write(dialog.addr() + super::STARTUP_DIRTY_SETTINGS, &[0])?;
-                            panels::pass::invalidate_projection();
-                            return Ok(ApplyOutcome::Rebuild);
-                        }
-                        Ok(ApplyOutcome::Handled)
-                    })
-                    .ok_or("startup close capacity")?;
-                    Binding { root, dialog, host, role: Role::Accept, _action: action }
-                };
-                next.insert(id, binding);
-            }
-            let checkbox = game_string::with_string(m, b"checkbox_dont_show_again", |key| w.call(host.addr(), GuiWindow::FIND_CHECKBOX, &[host.addr(), key]))?;
-            if checkbox != 0 && m.ptr(checkbox)? == m.at(eu4_harmony_core_native::objects::gui::classes::TOGGLE) {
-                let id = DisplayedObjectId::from_addr(checkbox);
-                let binding = if let Some(existing) = old.remove(&id).filter(|b| {
-                    b.host == host && b.dialog == dialog && b.role == Role::Decline && root.same_context(&b.root) && panels::actions::published(id).is_some()
-                }) {
-                    existing
-                } else {
-                    let action = local_actions::register(host, id, move |m, current| {
-                        if active()
-                            && current.addr() == idler.addr()
-                            && super::open_popup_dialogs(m, idler)?.contains(&dialog)
-                            && m.ptr(dialog.addr())? == m.at(super::STARTUP_POPUP_VTABLE)
-                            && m.ptr(dialog.addr() + STARTUP_WINDOW)? == window.addr()
-                            && m.ptr(checkbox)? == m.at(eu4_harmony_core_native::objects::gui::classes::TOGGLE)
-                        {
-                            let checked = m.u32(checkbox + TOGGLE_CHECKED)? == 0;
-                            m.write(checkbox + TOGGLE_CHECKED, &u32::from(checked).to_le_bytes())?;
-                            let pass = WidgetPass::new(m, &active);
-                            pass.frame(panels::widgets::FrameTarget::Button(panels::widgets::Button(checkbox)), 1 + i32::from(checked))?;
-                            m.write(dialog.addr() + super::STARTUP_DIRTY_SETTINGS, &[0])?;
-                            panels::pass::invalidate_projection();
-                            return Ok(ApplyOutcome::Rebuild);
-                        }
-                        Ok(ApplyOutcome::Handled)
-                    })
-                    .ok_or("startup checkbox capacity")?;
-                    Binding { root, dialog, host, role: Role::Decline, _action: action }
-                };
-                next.insert(id, binding);
-            }
-            continue;
-        }
-        if dialog.vslot(m, 0)? != m.at(POPUP_DELETE) && !is_plain_callback_dialog(m, dialog)? && !is_country_or_notice_dialog(m, dialog)? {
-            continue;
-        }
-        let Some(window) = dialog.window(m)? else { continue };
+            dialog.window(m)?
+        };
+        let Some(window) = window else { continue };
         if window.dead(m)? {
             continue;
         }
         let host = HostWindowId::from_addr(window.addr());
-        for (name, decline) in [(c"CenterOK", false), (c"AgreeButton", false), (c"DeclineButton", true)] {
-            if !can_dismiss(m, dialog, decline)? {
-                continue;
-            }
-            let Some(button) = w.button(host.addr(), name)? else { continue };
-            let id = DisplayedObjectId::from_addr(button.0);
-            let role = if decline { Role::Decline } else { Role::Accept };
-            let binding = if let Some(existing) = old
-                .remove(&id)
-                .filter(|b| b.host == host && b.dialog == dialog && b.role == role && root.same_context(&b.root) && panels::actions::published(id).is_some())
-            {
-                existing
-            } else {
-                let action = local_actions::register(host, id, move |m, current| {
-                    if active()
-                        && current.addr() == idler.addr()
-                        && super::open_popup_dialogs(m, idler)?.contains(&dialog)
-                        && dialog.window(m)? == Some(window)
-                        && can_dismiss(m, dialog, decline)?
-                    {
-                        if !decline && m.ptr(dialog.addr())? == m.at(crate::layout::TABLE) {
-                            crate::host().accept_country_message(m, dialog.addr())?;
-                        } else {
-                            dialog.set_done(m, true)?;
-                        }
-                        panels::pass::invalidate_projection();
-                        return Ok(ApplyOutcome::Rebuild);
-                    }
-                    Ok(ApplyOutcome::Handled)
-                })
-                .ok_or("message receiver capacity")?;
-                Binding { root, dialog, host, role, _action: action }
-            };
-            next.insert(id, binding);
+        let id = DisplayedObjectId::from_addr(dialog.addr());
+        let mut canvas = old.remove(&id).filter(|c| c.owner().is_some_and(|(h, r)| h == host && r.same_context(&root))).unwrap_or_default();
+        canvas.attach(m, host, root);
+        let mut view = canvas.begin_pass(&w, IdlerId::from_addr(idler.addr()))?;
+        if startup {
+            view.startup_controls()?;
+        } else {
+            view.message_controls(dialog)?;
         }
-        for name in [c"LeftShield", c"RightShield"] {
-            let Some(button) = w.button_or_shield(host.addr(), name)? else { continue };
-            let id = DisplayedObjectId::from_addr(button.0);
-            let binding = if let Some(existing) = old.remove(&id).filter(|b| {
-                b.host == host && b.dialog == dialog && b.role == Role::Shield && root.same_context(&b.root) && panels::actions::published(id).is_some()
-            }) {
-                existing
-            } else {
-                let btn_addr = button.0;
-                let action = local_actions::register(host, id, move |m, current| {
-                    if active() && current.addr() == idler.addr() && super::open_popup_dialogs(m, idler)?.contains(&dialog) && dialog.window(m)? == Some(window)
-                    {
-                        crate::host().follow_shield(m, btn_addr)?;
-                        return Ok(ApplyOutcome::Rebuild);
-                    }
-                    Ok(ApplyOutcome::Handled)
-                })
-                .ok_or("message shield capacity")?;
-                Binding { root, dialog, host, role: Role::Shield, _action: action }
-            };
-            next.insert(id, binding);
-        }
-        if dialog.vslot(m, 0)? == m.at(POPUP_DELETE) {
-            if let Some(button) = w.button(host.addr(), c"Settings")? {
-                let id = DisplayedObjectId::from_addr(button.0);
-                let binding = if let Some(existing) = old.remove(&id).filter(|b| {
-                    b.host == host && b.dialog == dialog && b.role == Role::Settings && root.same_context(&b.root) && panels::actions::published(id).is_some()
-                }) {
-                    existing
-                } else {
-                    let action = local_actions::register(host, id, move |m, current| {
-                        if active()
-                            && current.addr() == idler.addr()
-                            && super::open_popup_dialogs(m, idler)?.contains(&dialog)
-                            && dialog.window(m)? == Some(window)
-                            && dialog.vslot(m, 0)? == m.at(POPUP_DELETE)
-                            && !dialog.done(m)?
-                        {
-                            let handler = m.ptr(dialog.addr() + MESSAGE_HANDLER)?;
-                            if handler != 0 {
-                                OPEN_MESSAGE_SETTINGS.call(m, [handler, dialog.addr() + EMBEDDED_MESSAGE])?;
-                                panels::pass::invalidate_projection();
-                                return Ok(ApplyOutcome::Rebuild);
-                            }
-                        }
-                        Ok(ApplyOutcome::Handled)
-                    })
-                    .ok_or("message settings capacity")?;
-                    Binding { root, dialog, host, role: Role::Settings, _action: action }
-                };
-                next.insert(id, binding);
-            }
-        }
+        w.check()?;
+        canvas.commit_bindings(|button, role| {
+            let sender = button.id;
+            button.local(move |m, current| {
+                if !active() || current.addr() != idler.addr() || !super::open_popup_dialogs(m, idler)?.contains(&dialog) {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                role.apply(m, dialog, window, sender)
+            })
+        })?;
+        next.insert(id, canvas);
     }
     w.check()?;
-    BUTTONS.set(next);
+    DISPLAYS.set(next);
     Ok(())
 }
 

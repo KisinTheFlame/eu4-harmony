@@ -1,6 +1,4 @@
-use super::{Binding, DisplayedObjectId, GameText, Paint, Row, Sort, State, Subject, Subjects, BONUS_STATE, CLICKS};
-use crate::tooltips::TipSet;
-use eu4_harmony_core_base::Result;
+use super::*;
 use eu4_harmony_core_domain::foreign::Company;
 use eu4_harmony_core_native::{
     objects::{GuiButton, GuiSignal},
@@ -25,7 +23,19 @@ pub(super) enum Entry<'a> {
     Company(&'a Company),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Row {
+    Country(Tag),
+    Company(panels::ProvinceId),
+}
+
 impl<'a> Entry<'a> {
+    pub(super) fn spec(self, index: usize) -> RowSpec<'static> {
+        match self.key() {
+            Row::Country(tag) => RowSpec::new(index, b"subject_item").slot(tag.0),
+            Row::Company(province) => RowSpec::new(index, b"subject_trade_company_item").slot(province.get() as u64),
+        }
+    }
     pub(super) fn key(self) -> Row {
         match self {
             Self::Subject(s) => Row::Country(s.tag),
@@ -81,16 +91,11 @@ impl<'a> Entry<'a> {
 
 impl State {
     pub(super) fn compare(&self, a: Entry<'_>, b: Entry<'_>) -> Ordering {
-        let order = match self.sort {
+        self.sort.compare(&a, &b, |column, a, b| match column {
             Sort::Kind => a.kind().cmp(b.kind()),
             Sort::Name => a.name().cmp(b.name()),
             sort => a.value(sort).cmp(&b.value(sort)),
-        };
-        if self.reverse {
-            order.reverse()
-        } else {
-            order
-        }
+        })
     }
 
     pub(super) fn sorted_rows<'a>(&self, data: &'a Subjects) -> Vec<Entry<'a>> {
@@ -102,44 +107,39 @@ impl State {
     }
 }
 
-impl Paint<'_> {
-    pub(super) fn company_row(&mut self, w: usize, company: &Company) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn company_row(&mut self, company: &Company) -> Result<()> {
+        let idler = self.idler().addr();
+        let viewer = self.actor();
         for name in [c"flag", c"subject_company_icon"] {
-            let Some(icon) = self.widgets.icon(w, name)? else { continue };
-            if name == c"flag" {
-                self.widgets.icon_shield(self.idler, icon, self.display.viewer)?;
-                self.widgets.detach_diplomacy(self.idler, icon.0)?;
-                self.widgets.check()?;
-                self.widgets.m.write(icon.0 + FLAG_RECEIVER, &CLICKS.receiver(self.widgets.m).to_le_bytes())?;
-            } else {
-                CLICKS.subscribe(&self.widgets, icon)?;
-            }
-            self.widgets.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, 1])?;
-            self.wanted.insert(DisplayedObjectId::from_addr(icon.0), Binding::Center(company.province));
-            self.tips.tip(icon.0, &company.name.tip);
+            let w = self.widgets();
+            let Some(icon) = w.icon(self.window().addr(), name)? else { continue };
+            self.image_at(icon, IconNode::new(name, &company.name.tip), |w, icon| {
+                if name == c"flag" {
+                    w.icon_shield(idler, icon, viewer)?;
+                    w.detach_diplomacy(idler, icon.0)?;
+                    w.check()?;
+                    w.m.write(icon.0 + FLAG_RECEIVER, &CLICKS.receiver(w.m).to_le_bytes())?;
+                } else {
+                    CLICKS.subscribe(w, icon)?;
+                }
+                w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, 1])
+            })?;
+            self.fallback_binding(DisplayedObjectId::from_addr(icon.0), Binding::Center(company.province));
         }
-        self.metric(w, c"name", Some(&company.name))?;
-        self.metric(w, c"income", Some(&company.payment))?;
-        if let Some(icon) = self.widgets.icon(w, c"icon_strong_merchant")? {
-            self.widgets.scripted(icon.0, company.merchant.is_some())?;
-            if let Some(tip) = &company.merchant {
-                self.widgets.set(icon.0, BONUS_STATE, &[icon.0, if company.strong { 0 } else { 3 }])?;
-                self.tips.tip(icon.0, tip);
+        self.metric(c"name", Some(&company.name))?;
+        self.metric(c"income", Some(&company.payment))?;
+        let merchant = company.merchant.as_ref();
+        self.paint(IconNode::new(c"icon_strong_merchant", merchant).show(Scripted(merchant.is_some())), |w, icon| {
+            if merchant.is_some() {
+                w.set(icon.0, BONUS_STATE, &[icon.0, if company.strong { 0 } else { 3 }])?;
             }
-        }
-        if let Some(button) = self.widgets.button(w, c"promote_investments_button")? {
-            self.widgets.scripted(button.0, company.investment.is_some())?;
-            if let Some(tip) = &company.investment {
-                self.tips.tip(button.0, tip);
-            }
-            if let Some(command) = company.promote(self.display.viewer) {
-                self.bind(button, Binding::Order(command))?;
-            }
-        }
-        if let Some(glow) = self.widgets.icon(w, c"promote_investments_button_glow")? {
-            self.widgets.scripted(glow.0, company.investment.is_some() && company.promoting)?;
-            self.widgets.set(glow.0, GuiButton::SET_LEFT_CLICK, &[glow.0, 0])?;
-        }
+            Ok(())
+        })?;
+        let click = company.promote(viewer).map_or(Click::Inactive, |command| available(Some(Binding::Order(command))));
+        self.button(ButtonNode::new(c"promote_investments_button", click, company.investment.as_ref()).show(Scripted(company.investment.is_some())))?;
+        let glow = IconNode::new(c"promote_investments_button_glow", TipSpec::Empty).show(Scripted(company.investment.is_some() && company.promoting));
+        self.paint(glow, |w, icon| w.set(icon.0, GuiButton::SET_LEFT_CLICK, &[icon.0, 0]))?;
         Ok(())
     }
 }
@@ -194,9 +194,9 @@ mod tests {
             (Sort::Army, false),
             (Sort::Action, false),
         ] {
-            state.sort = sort;
+            state.sort.by = sort;
             for reverse in [true, false] {
-                state.reverse = reverse;
+                state.sort.descending = reverse;
                 let rows = state.sorted_rows(&data);
                 assert_eq!(rows.len(), 2);
                 assert_ne!(rows[0].key(), rows[1].key());
@@ -204,8 +204,8 @@ mod tests {
             }
         }
         data.companies[0].strong = false;
-        state.sort = Sort::Bonus;
-        assert_eq!(Entry::Company(&data.companies[0]).value(state.sort), 1);
+        state.sort.by = Sort::Bonus;
+        assert_eq!(Entry::Company(&data.companies[0]).value(state.sort.by), 1);
         state.overlord_mode = true;
         assert_eq!(state.sorted_rows(&data).len(), 2);
     }

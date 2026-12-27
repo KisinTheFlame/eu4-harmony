@@ -1,11 +1,7 @@
 //! Project a third country from the same verdict that controls agreement.
 use super::*;
 use eu4_harmony_core_domain::dialogs::outgoing::Candidate;
-use eu4_harmony_core_native::{
-    game_string,
-    objects::gui::{classes, overlapping},
-};
-use panels::widgets::FrameTarget;
+use eu4_harmony_core_native::{game_string, objects::gui::classes};
 
 const SHOW_LIST: usize = 0xa0;
 const HIDE_LIST: usize = 0xa8;
@@ -73,10 +69,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn list_visibility(pass: &WidgetPass, list: GuiListBox, show: bool) -> Result<()> {
-    pass.set(list.addr(), if show { SHOW_LIST } else { HIDE_LIST }, &[list.addr()])
-}
-
 pub(super) fn select(picker: Picker, current: Option<u64>, tag: u64) -> Detail {
     let toggle_off = picker == Picker::Intervene && current == Some(tag);
     Detail::Country(picker, (!toggle_off).then_some(tag))
@@ -90,94 +82,47 @@ pub(super) fn initial(detail: Detail, first: &mut bool, rows: &[Candidate]) -> O
     Some(Detail::Country(Picker::Intervene, Some(only.tag.0)))
 }
 
-fn intervention(
-    idler: usize,
-    page: &mut Page,
-    host: HostWindowId,
-    pass: &WidgetPass,
-    v: &Verdict,
-    buttons: &mut Bindings,
-    tips: &mut BTreeMap<DisplayedObjectId, HoverContent>,
-) -> Result<()> {
-    if let Some(button) = pass.button(host.addr(), c"AgreeButton")? {
-        let confirm = game_string::localized(pass.m, c"INTERVENE_AGREE_TEXT".as_ptr() as usize)?;
-        game_string::with_string(pass.m, &confirm, |s| pass.set(button.0, panels::foreign::CAPTION, &[button.0, s, 0]))?;
-    }
-    let at = pass.overlapping_box(host.addr(), c"warslist")?;
+fn intervention(view: &mut View, v: &Verdict) -> Result<()> {
+    let pass = view.widgets();
+    let at = pass.overlapping_box(view.window().addr(), c"warslist")?;
     if at != 0 {
         let cant_raw = game_string::localized(pass.m, c"CANT_INTERVENE".as_ptr() as usize)?;
-        let cant_plain = GameText::from_bytes(&cant_raw).unwrap_or_else(|_| GameText::empty());
-        let cant_red = GameText::from_bytes([b"\xa7R".as_slice(), &cant_raw, b"\xa7!"].concat()).unwrap_or_else(|_| GameText::empty());
-        let keys = v.candidates.iter().map(|c| c.tag.0).collect();
-        let rows = page.wars.update(pass, at, b"InterveneDiplomacyDialogue_warentry", keys)?;
-        for (window, entry) in rows.into_iter().zip(&v.candidates) {
-            if let Some(icon) = pass.icon(window, c"invalid")? {
-                pass.scripted(icon.0, !entry.enabled)?;
-                if !entry.enabled {
-                    tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(cant_plain.clone(), entry.reason.clone()));
-                }
-            }
-            if let Some(button) = pass.button(window, c"shield")? {
-                pass.country_shield(idler, button, entry.tag, true)?;
-                // The invalid mark blocks agreement, not inspecting the war.
-                bind(page, buttons, host, button, Choice::Country(entry.tag.0))?;
-                let delayed = if entry.enabled { GameText::empty() } else { cant_red.clone() };
-                tips.insert(DisplayedObjectId::from_addr(button.0), HoverContent::new(entry.name.clone(), delayed));
-            }
-        }
-        pass.set(at, overlapping::FORMAT, &[at])?;
+        let cant_plain = GameText::from_bytes(&cant_raw).unwrap_or_default();
+        let cant_red = GameText::from_bytes([b"\xa7R".as_slice(), &cant_raw, b"\xa7!"].concat()).unwrap_or_default();
+        let rows = v.candidates.iter().map(|c| RowSpec::new(c.tag.0 as usize, b"InterveneDiplomacyDialogue_warentry"));
+        view.group_at(at, rows, |row, i| {
+            let entry = &v.candidates[i];
+            let reason = (!entry.enabled).then_some((&cant_plain, &entry.reason));
+            row.image(IconNode::new(c"invalid", reason).show(Visibility::Scripted(!entry.enabled)))?;
+            // The invalid mark blocks agreement, not inspecting the war.
+            let tip = if entry.enabled { TipSpec::Text(&entry.name) } else { TipSpec::Pair(&entry.name, &cant_red) };
+            row.button(ButtonNode::new(c"shield", Click::Bound(Choice::Country(entry.tag.0)), tip).country_button(entry.tag))?;
+            Ok(())
+        })?;
     }
     let war = v.intervention.as_deref();
+    let visible = Visibility::Scripted(war.is_some());
     for key in [c"alliestitle", c"enemiestitle", c"warscoretitle"] {
-        if let Some(label) = pass.label(host.addr(), key)? {
-            pass.scripted(label.0, war.is_some())?;
-        }
+        view.field(LabelNode::new(key, None, TipSpec::Empty).show(visible))?;
     }
+    let goal = war.map(|w| (&w.goal, &w.goal_delayed));
     for (key, value) in [(c"warname", war.map(|w| &w.name)), (c"warscorevalue", war.map(|w| &w.score)), (c"wargoal", war.map(|w| &w.goal))] {
-        if let Some(label) = pass.label(host.addr(), key)? {
-            if let Some(value) = value {
-                pass.text(label, value.as_bytes())?;
-            }
-            pass.scripted(label.0, war.is_some())?;
-            if key == c"wargoal" {
-                if let Some(w) = war {
-                    tips.insert(DisplayedObjectId::from_addr(label.0), HoverContent::new(w.goal.clone(), w.goal_delayed.clone()));
-                }
-            }
-        }
+        view.field(LabelNode::new(key, value.map(GameText::as_bytes), goal.filter(|_| key == c"wargoal")).show(visible))?;
     }
-    if let Some(icon) = pass.icon(host.addr(), c"wargoal_progress_frame")? {
-        pass.scripted(icon.0, war.is_some())?;
-    }
-    if let Some(icon) = pass.icon(host.addr(), c"wargoal_progress")? {
-        let progress = war.and_then(|w| w.progress);
-        if let Some(frame) = progress {
-            pass.frame(FrameTarget::Icon(icon), frame)?;
-        }
-        pass.scripted(icon.0, progress.is_some())?;
-        if let Some(w) = war.filter(|_| progress.is_some()) {
-            tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(w.goal.clone(), w.goal_delayed.clone()));
-        }
-    }
-    let Some(manager) = GuiManager::current(pass.m)? else { return Ok(()) };
+    view.image(IconNode::new(c"wargoal_progress_frame", TipSpec::Empty).show(visible))?;
+    let progress = war.and_then(|w| w.progress);
+    view.image(IconNode::new(c"wargoal_progress", goal.filter(|_| progress.is_some())).frame(progress).show(Visibility::Scripted(progress.is_some())))?;
     for (name, side) in [(b"allieslist".as_slice(), war.map(|w| &w.allies)), (b"enemieslist", war.map(|w| &w.enemies))] {
-        let Some(list) = GuiListBox::from_addr(pass.listbox(host.addr(), name)?) else { continue };
         let side = side.map_or(&[][..], |rows| rows.as_ref());
-        let keys = side.iter().map(|c| c.tag.0).collect::<Vec<_>>();
-        let mut rows = page.countries.remove(&list.addr()).unwrap_or_else(|| ManagedList::new(list));
-        let entries = rows.update(pass, manager, b"InterveneDiplomacyDialogue_countryentry", &keys)?;
-        list_visibility(pass, list, war.is_some())?;
-        for (row, entry) in entries.iter().zip(side) {
-            let window = row.root.addr();
-            if let Some(label) = pass.row_label(window, c"name")? {
-                pass.text(label, entry.name.as_bytes())?;
-            }
-            if let Some(button) = pass.button(window, c"shield")? {
-                pass.row_country_shield(idler, window, button, entry.tag, true)?;
-                let id = DisplayedObjectId::from_addr(button.0);
-                bind(page, buttons, host, button, Choice::Diplomacy(entry.tag, id))?;
-                tips.insert(id, HoverContent::new(entry.name.clone(), entry.shield_delayed.clone()));
-            }
+        let specs = side.iter().map(|entry| RowSpec::new(entry.tag.0 as usize, b"InterveneDiplomacyDialogue_countryentry"));
+        view.rows(ListSpec::list(name).visible(war.is_some()), specs, |row, i| {
+            let entry = &side[i];
+            row.field(LabelNode::new(c"name", Some(entry.name.as_bytes()), TipSpec::Empty).row())?;
+            row.button(
+                ButtonNode::new(c"shield", Click::Bound(Choice::Diplomacy(entry.tag)), (&entry.name, &entry.shield_delayed))
+                    .country_button(entry.tag)
+                    .show(Visibility::RowScripted(true)),
+            )?;
             for (key, show, tip) in [
                 (c"great_power_glow", entry.great_power, None),
                 (c"leader", entry.leader, Some(&entry.leader_tip)),
@@ -185,83 +130,55 @@ fn intervention(
                 (c"no_demand", false, None),
                 (c"no_peace", entry.no_peace, Some(&entry.no_peace_tip)),
             ] {
-                if let Some(icon) = pass.icon(window, key)? {
-                    pass.row_scripted(window, icon.0, show)?;
-                    if show {
-                        if let Some(tip) = tip.filter(|s| !s.is_empty()) {
-                            tips.insert(DisplayedObjectId::from_addr(icon.0), HoverContent::new(tip.clone(), GameText::empty()));
-                        }
-                    }
-                }
+                row.image(IconNode::new(key, tip.filter(|_| show)).show(Visibility::RowScripted(show)))?;
             }
-        }
-        page.countries.insert(list.addr(), rows);
+            Ok(())
+        })?;
     }
     Ok(())
 }
 
-pub(super) fn draw(
-    idler: usize,
-    page: &mut Page,
-    host: HostWindowId,
-    pass: &WidgetPass,
-    v: &Verdict,
-    buttons: &mut BTreeMap<Choice, (DisplayedObjectId, PublishedLocalAction)>,
-    tips: &mut BTreeMap<DisplayedObjectId, HoverContent>,
-) -> Result<()> {
-    let Detail::Country(picker, pick) = page.draft.detail else { return Ok(()) };
-    let Some(manager) = GuiManager::current(pass.m)? else { return Ok(()) };
+pub(super) fn draw(view: &mut View, picker: Picker, pick: Option<u64>, v: &Verdict) -> Result<()> {
     let (names, template, button, label): (&[&[u8]], &[u8], _, _) = match picker {
         Picker::Ally | Picker::Relations => (&[b"list"], b"subject_interaction_entry2", c"interact_button", c"info_text"),
         Picker::Enforce => {
             let selected = v.candidates.iter().find(|c| Some(c.tag.0) == pick);
-            if let Some(label) = pass.label(host.addr(), c"againstname")? {
-                pass.text(label, selected.map_or(&[][..], |c| c.name.as_bytes()))?;
-            }
-            if let Some(button) = pass.button(host.addr(), c"againstshield")? {
-                if let Some(entry) = selected {
-                    pass.country_shield(idler, button, entry.tag, true)?;
-                    let id = DisplayedObjectId::from_addr(button.0);
-                    bind(page, buttons, host, button, Choice::Diplomacy(entry.tag, id))?;
-                    tips.insert(id, HoverContent::new(entry.name.clone(), entry.reason.clone()));
-                } else {
-                    pass.scripted(button.0, false)?;
-                }
+            view.field(LabelNode::new(c"againstname", Some(selected.map_or(&[][..], |c| c.name.as_bytes())), TipSpec::Empty))?;
+            if let Some(entry) = selected {
+                view.button(
+                    ButtonNode::new(c"againstshield", Click::Bound(Choice::Diplomacy(entry.tag)), (&entry.name, &entry.reason)).country_button(entry.tag),
+                )?;
+            } else {
+                view.button(ButtonNode::new(c"againstshield", Click::Inactive, TipSpec::Empty).show(Visibility::Scripted(false)))?;
             }
             (&[b"enemieslist", b"enemieslist2"], b"EnforcePeaceDiplomacyDialogue_enemyentry", c"shield", c"name")
         }
-        Picker::Intervene => return intervention(idler, page, host, pass, v, buttons, tips),
+        Picker::Intervene => return intervention(view, v),
     };
-    let entries: BTreeMap<_, _> = v.candidates.iter().map(|c| (c.tag.0, c)).collect();
-    let mut old = std::mem::take(&mut page.countries);
     for (index, name) in names.iter().enumerate() {
-        let Some(list) = GuiListBox::from_addr(pass.listbox(host.addr(), name)?) else { continue };
-        let ids = v.candidates.iter().enumerate().filter(|(i, _)| names.len() == 1 || usize::from(*i >= 4) == index).map(|(_, c)| c.tag.0).collect::<Vec<_>>();
-        let mut rows = old.remove(&list.addr()).unwrap_or_else(|| ManagedList::new(list));
-        for row in rows.update(pass, manager, template, &ids)? {
-            let entry = entries[&row.key];
-            let window = row.root.addr();
-            if let Some(text) = pass.row_label(window, label)? {
-                pass.text(text, entry.name.as_bytes())?;
-            }
-            if let Some(flag) = pass.button(window, c"country_flag")? {
-                pass.country_shield(idler, flag, entry.tag, true)?;
-            }
-            let Some(control) = pass.button(window, button)? else { continue };
-            if picker == Picker::Enforce {
-                pass.row_country_shield(idler, window, control, entry.tag, true)?;
+        let candidates = if names.len() == 1 {
+            v.candidates.as_ref()
+        } else {
+            let (first, rest) = v.candidates.split_at(v.candidates.len().min(4));
+            if index == 0 {
+                first
             } else {
-                pass.button_frame(control, 1 + i32::from(pick == Some(row.key)))?;
+                rest
             }
-            pass.enabled(control, entry.enabled)?;
-            let id = DisplayedObjectId::from_addr(control.0);
-            tips.insert(id, HoverContent::new(entry.name.clone(), entry.reason.clone()));
-            if !entry.enabled {
-                continue;
-            }
-            bind(page, buttons, host, control, Choice::Country(row.key))?;
-        }
-        page.countries.insert(list.addr(), rows);
+        };
+        view.list(name, template, candidates.iter().map(|entry| entry.tag.0 as usize), |row, i| {
+            let entry = &candidates[i];
+            row.field(LabelNode::new(label, Some(entry.name.as_bytes()), TipSpec::Empty).row())?;
+            row.button(ButtonNode::new(c"country_flag", Click::Inactive, TipSpec::Empty).country_button(entry.tag))?;
+            let click = controls::enabled(Choice::Country(entry.tag.0), entry.enabled);
+            let control = ButtonNode::new(button, click, (&entry.name, &entry.reason));
+            row.button(if picker == Picker::Enforce {
+                control.country_button(entry.tag).show(Visibility::RowScripted(true))
+            } else {
+                control.frame(1 + i32::from(pick == Some(entry.tag.0)))
+            })?;
+            Ok(())
+        })?;
     }
     Ok(())
 }

@@ -227,6 +227,11 @@ impl<'a, I> ButtonNode<'a, I> {
         self.tip = tip.into();
         self
     }
+    /// A regular button whose receiver is independent of flag availability.
+    pub(crate) fn country_button(mut self, tag: Tag) -> Self {
+        self.shield = Some((tag, true));
+        self.keep_receiver()
+    }
     pub fn shield(mut self, tag: Option<Tag>, detach: bool) -> Self {
         self.lookup = Lookup::ButtonOrShield;
         self.shield = tag.map(|t| (t, detach));
@@ -356,14 +361,18 @@ impl<I> Scope<'_, '_, I> {
     pub fn button(&mut self, node: ButtonNode<I>) -> Result<bool> {
         self.paint_button(node, |_, _| Ok(()))
     }
-    pub(crate) fn paint_button(&mut self, node: ButtonNode<I>, custom: impl FnOnce(&WidgetPass, widgets::Button) -> Result<()>) -> Result<bool> {
+    pub(crate) fn paint_button(&mut self, mut node: ButtonNode<I>, custom: impl FnOnce(&WidgetPass, widgets::Button) -> Result<()>) -> Result<bool> {
         let w = self.w;
         let button = match node.lookup {
             Lookup::Button => w.button(self.root, node.name)?,
             Lookup::ButtonOrShield => w.button_or_shield(self.root, node.name)?,
             Lookup::ButtonOrCheckbox => w.button_or_checkbox(self.root, node.name)?,
             Lookup::Checkable(checked) => w.checkable(self.root, node.name, checked)?,
-            Lookup::Checkbox(checked) => w.checkbox(self.root, node.name.to_bytes(), checked)?,
+            Lookup::Checkbox(checked) => {
+                // Apply the final sprite once. A checked treaty can use frame five.
+                let frame = node.frame.take().unwrap_or(1 + i32::from(checked));
+                w.checkbox_frame(self.root, node.name.to_bytes(), checked, frame)?
+            }
         };
         let Some(b) = button else { return Ok(false) };
         self.button_at(b, node, custom)?;

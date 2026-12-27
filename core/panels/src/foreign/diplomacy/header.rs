@@ -1,12 +1,6 @@
-use super::super::{
-    panels::{
-        internal::move_label,
-        widgets::{FrameTarget, ORIGINAL_POSITION},
-    },
-    subjects::SUBJECT_SPRITE_SLOT,
-    Paint,
-};
-use eu4_harmony_core_base::Result;
+use super::*;
+use crate::foreign::subjects::SUBJECT_SPRITE_SLOT;
+use crate::widgets::ORIGINAL_POSITION;
 use eu4_harmony_core_domain::foreign::Diplomacy;
 use eu4_harmony_core_domain::input::GuiPos;
 use eu4_harmony_core_native::{game_string, points::Point};
@@ -21,17 +15,13 @@ fn title_position(original: GuiPos, second_icon: bool) -> GuiPos {
     GuiPos::new(if second_icon { x } else { x.saturating_sub(20) }, y)
 }
 
-impl Paint<'_> {
-    pub(super) fn header(&mut self, root: usize, s: &Diplomacy) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn header(&mut self, owner: usize, s: &Diplomacy) -> Result<()> {
         let h = &s.header;
-        let own = self.display.viewer == s.target;
-        if let Some(button) = self.widgets.button(root, c"countryshield")? {
-            self.widgets.country_shield(self.idler, button, s.target, true)?;
-            self.widgets.set(button.0, eu4_harmony_core_native::objects::GuiElement::INDEX, &[button.0, 0])?;
-            self.bind(button, super::super::Binding::CenterOpt(h.capital))?;
-        }
-        let w = &self.widgets;
-        let m = w.m;
+        let own = self.actor() == s.target;
+        let node = shield(c"countryshield", s.target, available(Some(Binding::CenterOpt(h.capital))), TipSpec::Empty).show(Visibility::Keep);
+        self.paint_button(node, |w, b| w.set(b.0, GuiElement::INDEX, &[b.0, 0]))?;
+        let w = self.widgets();
         for (name, show) in [
             (c"countryshield_glow", h.glow),
             (c"member_of_HRE", h.hre),
@@ -45,9 +35,7 @@ impl Paint<'_> {
             (c"relation_bg", !own),
             (c"relation_bg_2", !own),
         ] {
-            if let Some(icon) = w.icon(root, name)? {
-                w.scripted(icon.0, show)?;
-            }
+            self.image(IconNode::new(name, TipSpec::Empty).show(Scripted(show)))?;
         }
         for (name, frame) in [
             (c"government_rank", Some(h.rank)),
@@ -58,35 +46,24 @@ impl Paint<'_> {
             (c"monarch_gender", h.ruler_gender),
             (c"heir_gender", h.heir_gender),
         ] {
-            if let Some(icon) = w.icon(root, name)? {
-                if let Some(frame) = frame {
-                    w.frame(FrameTarget::Icon(icon), frame)?;
-                }
-                w.scripted(icon.0, frame.is_some())?;
-            }
+            self.image(IconNode::new(name, TipSpec::Empty).frame(frame).show(Scripted(frame.is_some())))?;
         }
         for (name, relation) in [(c"attitude_icons_strip", &h.towards), (c"attitude_icons_strip02", &h.from)] {
-            if let Some(icon) = w.icon(root, name)? {
-                if let Some(frame) = relation.as_ref().and_then(|d| d.attitude) {
-                    w.frame(FrameTarget::Icon(icon), frame)?;
-                }
-                w.scripted(icon.0, relation.is_some())?;
-            }
+            self.image(IconNode::new(name, TipSpec::Empty).frame(relation.as_ref().and_then(|d| d.attitude)).show(Scripted(relation.is_some())))?;
         }
-        if let Some(icon) = w.icon(root, c"religious_school_icon")? {
+        self.paint(IconNode::new(c"religious_school_icon", TipSpec::Empty).show(Scripted(h.school.is_some())), |w, icon| {
             if let Some(sprite) = &h.school {
-                game_string::with_string(m, sprite.as_bytes(), |key| w.set(icon.0, SUBJECT_SPRITE_SLOT, &[icon.0, key]))?;
+                game_string::with_string(w.m, sprite.as_bytes(), |key| w.set(icon.0, SUBJECT_SPRITE_SLOT, &[icon.0, key]))?;
             }
-            w.scripted(icon.0, h.school.is_some())?;
-        }
+            Ok(())
+        })?;
         // Moving the live position repeatedly would drift left. The renderer
         // retains the original position from the effective .gui separately.
         for (name, value) in [(c"label_nation", &s.name), (c"label_fog", &h.title)] {
-            if let Some(label) = w.label(root, name)? {
-                w.text(label, value.as_bytes())?;
-                if let Some(original) = w.original_position(label)? {
-                    move_label(w, label, title_position(original, h.secondary.is_some() || h.school.is_some()))?;
-                }
+            if let Some(label) = w.label(self.window().addr(), name)? {
+                let mut node = LabelNode::new(name, Some(value.as_bytes()), TipSpec::Empty);
+                node.position = w.original_position(label)?.map(|pos| title_position(pos, h.secondary.is_some() || h.school.is_some()));
+                self.field_at(label, node)?;
             }
         }
         for (name, value) in [
@@ -110,13 +87,13 @@ impl Paint<'_> {
             (c"naval_forcelimit_value", &h.forces.navy),
             (c"manpower_value", &h.forces.manpower),
         ] {
-            self.label(root, name, value.as_bytes())?;
+            self.label(name, value)?;
         }
         // Hidden controls keep their text, except for improve relations
         // which the page always refreshes, even on a foreign country. When
         // opening a foreign target from a viewer-targeted page, 0xf002c0 runs
         // one viewer refresh before 0xf01870 switches to the foreign country.
-        let write_own_stats = own || super::super::take_seeded_diplomacy_header(self.display.owner, self.display.viewer);
+        let write_own_stats = own || super::super::take_seeded_diplomacy_header(owner, self.actor());
         for (name, value, show) in [
             (c"improve_relation_value", Some(&h.improve), own),
             (c"num_relations_value", write_own_stats.then_some(&h.slots), own),
@@ -128,12 +105,7 @@ impl Paint<'_> {
             (c"monarch_heir_info", h.heir_info.as_ref(), h.heir_info.is_some()),
             (c"election_info", h.election.as_ref(), h.election.is_some()),
         ] {
-            if let Some(label) = w.label(root, name)? {
-                if let Some(value) = value {
-                    w.text(label, value.as_bytes())?;
-                }
-                w.scripted(label.0, show)?;
-            }
+            self.field(LabelNode::new(name, value.map(GameText::as_bytes), TipSpec::Empty).show(Scripted(show)))?;
         }
         Ok(())
     }

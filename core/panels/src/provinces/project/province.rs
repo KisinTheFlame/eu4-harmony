@@ -38,7 +38,8 @@ impl Pass<'_, '_> {
         self.offer_disabling(top, c"move_capital", data.move_capital, Action::MoveCapital)?;
         self.offer_disabling(top, c"move_trade_port", data.move_port, Action::MovePort)?;
         use eu4_harmony_core_domain::dialogs::rename::Place;
-        use panels::dialogs::rename::{self, Target};
+        use panels::dialogs::rename::Target;
+        let province = self.page.province;
         for (key, field, place) in [(c"provincename", Name, Place::Province), (c"capitalname", CapitalName, Place::Capital)] {
             let at = self.w.call(top, GuiWindow::FIND_EDIT_BOX, &[top, key.as_ptr() as usize])?;
             let Some(edit) = GuiEditBox::from_addr(at) else { continue };
@@ -52,14 +53,7 @@ impl Pass<'_, '_> {
             }
             self.w.visible(at, !state)?;
             self.w.m.write(at + GuiEditBox::READ_ONLY, &[u8::from(!data.editable)])?;
-            if rename::bind(self.w, edit, Target::Place(self.page.province, place), name)? {
-                let editor = edit.editor().addr();
-                game_string::with_string(self.w.m, name.as_bytes(), |s| self.w.set(editor, SET_EDITOR_TEXT, &[editor, s]))?;
-                DRAW_NAME.target().call(self.w.m, [at])?;
-                self.w.check()?;
-                CARET.target().call(self.w.m, [at])?;
-                self.w.check()?;
-            }
+            self.at(top).rename_at(edit, Target::Place(province, place), name)?;
         }
         Ok(())
     }

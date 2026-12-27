@@ -73,6 +73,34 @@ pub(super) fn focused(m: &Memory) -> Result<Option<GuiEditBox>> {
     Ok(Some(editor))
 }
 
+impl<I> Scope<'_, '_, I> {
+    // Only seed a new editor or refresh a name after its binding accepts a change.
+    // A focused editor owns its draft and caret until it commits.
+    pub(super) fn seed_editor(&self, edit: GuiEditBox, value: &panels::GameText, refresh: EditorRefresh) -> Result<()> {
+        use eu4_harmony_core_native::game_string;
+        use panels::provinces;
+        let w = self.widgets();
+        let at = edit.editor().addr();
+        game_string::with_string(w.m, value.as_bytes(), |s| w.set(at, provinces::SET_EDITOR_TEXT, &[at, s]))?;
+        match refresh {
+            EditorRefresh::Unit => {
+                rename::REFRESH.target().call(w.m, [edit.addr()])?;
+            }
+            EditorRefresh::NameAndCaret => {
+                provinces::DRAW_NAME.target().call(w.m, [edit.addr()])?;
+                w.check()?;
+                provinces::CARET.target().call(w.m, [edit.addr()])?;
+            }
+        }
+        w.check()
+    }
+}
+
+pub(super) enum EditorRefresh {
+    Unit,
+    NameAndCaret,
+}
+
 fn deliver(m: &Memory, editor: GuiEditBox, event: usize, device: u32) -> Result<u16> {
     if device == 2 {
         let iface = editor.addr() + GuiEditBox::LISTENER;

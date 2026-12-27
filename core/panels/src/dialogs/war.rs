@@ -1,21 +1,17 @@
 use super::*;
+mod overview;
 pub(crate) mod strip;
 use eu4_harmony_core_domain::dialogs::war::{Battle, Overview, Participant};
 use eu4_harmony_core_domain::input::GuiPos;
 use eu4_harmony_core_domain::Tag;
-use eu4_harmony_core_native::objects::{GuiElement, GuiListBox, GuiManager};
+use eu4_harmony_core_native::objects::GuiManager;
 use eu4_harmony_core_native::{
     game_string,
     objects::{gui::positions, war_peace as formatting},
     points::GameFunction,
 };
 use formatting::{ALLIES, ENEMY, OFFER, OPPONENTS};
-use panels::{
-    actions::ApplyOutcome,
-    lists::ManagedList,
-    local_actions::{self, PublishedLocalAction},
-    tooltips,
-};
+use panels::{actions::ApplyOutcome, tooltips};
 use std::{cmp::Ordering, ffi::CStr};
 
 pub(crate) const WAR_VIEW: usize = 0x10b8;
@@ -52,52 +48,38 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-#[derive(Clone, Copy, Default)]
-struct Sort {
-    column: usize,
-    reverse: bool,
+type Sort = TableSort<usize>;
+fn sort_by(sort: &mut Sort, column: usize) {
+    let reverse = sort.descending;
+    sort.toggle(column, |_| reverse);
 }
-impl Sort {
-    fn click(&mut self, column: usize) {
-        if self.column == column {
-            self.reverse = !self.reverse
-        }
-        self.column = column;
-    }
-    fn direction(self, ord: Ordering) -> Ordering {
-        if self.reverse {
-            ord.reverse()
-        } else {
-            ord
-        }
-    }
-    fn participant(self, a: &Participant, b: &Participant) -> Ordering {
-        let primary = match self.column {
-            1 => b.enthusiasm.cmp(&a.enthusiasm),
-            2 => b.exhaustion.cmp(&a.exhaustion),
-            3 => b.stability.cmp(&a.stability),
-            4 => b.balance.cmp(&a.balance),
-            5 => b.participation.cmp(&a.participation),
-            _ => a.name.cmp(&b.name),
-        };
-        b.leader
-            .cmp(&a.leader)
-            .then(self.direction(primary))
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.tag.index().cmp(&b.tag.index()))
-            .then_with(|| a.tag.0.cmp(&b.tag.0))
-    }
-    fn battle(self, a: &Battle, b: &Battle) -> Ordering {
-        let primary = match self.column {
-            1 => b.land.cmp(&a.land),
-            2 => a.name.cmp(&b.name),
-            3 => a.numbers.cmp(&b.numbers),
-            4 => b.score.cmp(&a.score),
-            5 => b.won.cmp(&a.won),
-            _ => a.index.cmp(&b.index),
-        };
-        self.direction(primary).then_with(|| a.index.cmp(&b.index))
-    }
+fn participant(sort: Sort, a: &Participant, b: &Participant) -> Ordering {
+    b.leader
+        .cmp(&a.leader)
+        .then_with(|| {
+            sort.compare(a, b, |column, a, b| match column {
+                1 => b.enthusiasm.cmp(&a.enthusiasm),
+                2 => b.exhaustion.cmp(&a.exhaustion),
+                3 => b.stability.cmp(&a.stability),
+                4 => b.balance.cmp(&a.balance),
+                5 => b.participation.cmp(&a.participation),
+                _ => a.name.cmp(&b.name),
+            })
+        })
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.tag.index().cmp(&b.tag.index()))
+        .then_with(|| a.tag.0.cmp(&b.tag.0))
+}
+fn battle(sort: Sort, a: &Battle, b: &Battle) -> Ordering {
+    sort.compare(a, b, |column, a, b| match column {
+        1 => b.land.cmp(&a.land),
+        2 => a.name.cmp(&b.name),
+        3 => a.numbers.cmp(&b.numbers),
+        4 => b.score.cmp(&a.score),
+        5 => b.won.cmp(&a.won),
+        _ => a.index.cmp(&b.index),
+    })
+    .then_with(|| a.index.cmp(&b.index))
 }
 const US: [&CStr; 6] =
     [c"sort_us_name", c"sort_us_war_capacity", c"sort_us_war_exhaustion", c"sort_us_stability", c"sort_us_economy", c"sort_us_participation"];
@@ -106,19 +88,16 @@ const THEM: [&CStr; 6] =
 const HISTORY: [&CStr; 5] = [c"sort_type", c"sort_name", c"sort_winloose", c"sort_score", c"sort_win"];
 struct Page {
     enemy: u64,
-    targets: BTreeMap<DisplayedObjectId, (Choice, PublishedLocalAction)>,
-    context: PublicationRoot,
-    host: HostWindowId,
     owner: usize,
     sorts: [Sort; 3],
-    lists: BTreeMap<usize, ManagedList<u64>>,
+    canvas: HostReconciler<Choice>,
 }
 static DEMAND: PageDemands<()> = PageDemands::new();
 thread_local! {static PAGE:RefCell<Option<Page>>=const{RefCell::new(None)};}
 
 pub(super) fn reset() {
-    if let Some(old) = PAGE.take() {
-        tooltips::retire_host(old.host);
+    if let Some(mut page) = PAGE.take() {
+        page.canvas.discard();
     }
     DEMAND.reset();
 }
@@ -222,7 +201,7 @@ fn choose(m: &Memory, idler: usize, owner: usize, choice: Choice) -> Result<Appl
         Choice::Sort { table, column } => {
             PAGE.with_borrow_mut(|page| {
                 if let Some(page) = page.as_mut().filter(|p| p.owner == owner) {
-                    page.sorts[table].click(column);
+                    sort_by(&mut page.sorts[table], column);
                 }
             });
             invalidate();
@@ -234,8 +213,8 @@ fn from_native(owner: usize, name: &CStr) {
     let m = hooked_memory();
     let Some(choice) = PAGE.with_borrow(|p| {
         let p = p.as_ref().filter(|p| p.owner == owner)?;
-        let b = WidgetPass::new(&m, &active).button(p.host.addr(), name).ok()??;
-        Some(p.targets.get(&DisplayedObjectId::from_addr(b.0))?.0)
+        let b = WidgetPass::new(&m, &active).button(p.canvas.owner()?.0.addr(), name).ok()??;
+        p.canvas.intent(DisplayedObjectId::from_addr(b.0)).copied()
     }) else {
         return;
     };
@@ -244,29 +223,18 @@ fn from_native(owner: usize, name: &CStr) {
     }
 }
 
-fn click(m: &Memory, owner: usize, button: usize, battle: bool) -> Result<()> {
-    let pass = WidgetPass::new(m, &active);
-    for (i, headers) in [US.as_slice(), THEM.as_slice(), HISTORY.as_slice()].into_iter().enumerate() {
-        if (i == 2) != battle {
-            continue;
-        }
-        let root = m.ptr(owner + if battle { HISTORY_WINDOW } else { WINDOW })?;
-        if root == 0 {
-            continue;
-        }
-        for (j, name) in headers.iter().enumerate() {
-            if pass.button(root, name)?.is_some_and(|b| b.0 == button) {
-                PAGE.with_borrow_mut(|page| {
-                    if let Some(page) = page.as_mut().filter(|p| p.owner == owner) {
-                        page.sorts[i].click(j + usize::from(battle));
-                    }
-                });
-                invalidate();
-                return Ok(());
-            }
+fn sort_click(owner: usize, button: usize, history: bool) {
+    let Some(choice @ Choice::Sort { table, .. }) = PAGE.with_borrow(|page| {
+        let page = page.as_ref().filter(|p| p.owner == owner)?;
+        page.canvas.intent(DisplayedObjectId::from_addr(button)).copied()
+    }) else {
+        return;
+    };
+    if (table == 2) == history {
+        if let Err(e) = choose(&hooked_memory(), panels::gui_idler_addr(), owner, choice) {
+            log_once!("drawing: war sort failed: {e}");
         }
     }
-    Ok(())
 }
 
 macro_rules! handler {
@@ -292,21 +260,10 @@ handler!(CLOSE_WAR, |owner, _| {
 handler!(NEGOTIATE, |owner, _| from_native(owner, c"goto_peace_view"));
 handler!(SURRENDER, |owner, _| from_native(owner, c"goto_unconditional_surrender"));
 handler!(LEAD, |owner, _| from_native(owner, c"assume_leadership_button"));
-handler!(COUNTRIES, |owner, button| {
-    let _ = click(&eu4_harmony_core_native::hooked_memory(), owner, button, false);
-});
-handler!(BATTLES, |owner, button| {
-    let _ = click(&eu4_harmony_core_native::hooked_memory(), owner, button, true);
-});
+handler!(COUNTRIES, |owner, button| sort_click(owner, button, false));
+handler!(BATTLES, |owner, button| sort_click(owner, button, true));
 handler!(REFRESH, |_, _| invalidate());
 handler!(FRAME, |_, _| {});
-
-fn label(w: &WidgetPass, window: usize, name: &CStr, bytes: &[u8]) -> Result<()> {
-    if let Some(l) = w.row_label(window, name)? {
-        w.text(l, bytes)?;
-    }
-    Ok(())
-}
 
 fn battle_score(n: i32) -> String {
     let value = n.unsigned_abs();
@@ -317,187 +274,16 @@ fn score_place(anchor: GuiPos, score: i32, max: i32) -> GuiPos {
     let dx = ((score as f32 * 100. / max.max(1) as f32 + 100.) / 200. * 450.) as i32;
     GuiPos::new(x + 24 + dx, y + 375)
 }
-fn position_score(w: &WidgetPass, manager: GuiManager, root: usize, view: &Overview) -> Result<()> {
-    let db = manager.definitions_addr();
-    let position = |key: &[u8], fallback: GuiPos| -> Result<usize> {
-        let at = game_string::with_string(w.m, key, |s| w.call(db, positions::FIND, &[db, s]))?;
-        let anchor = if at == 0 {
-            fallback
-        } else {
-            let n = w.m.u64(at + positions::VALUE)?;
-            GuiPos::new(n as i32, (n >> 32) as i32)
-        };
-        let [x, y] = score_place(anchor, view.score, view.max_score).xy();
-        Ok((x as u32 as usize) | ((y as usize) << 32))
-    };
-    if let Some(icon) = w.icon(root, c"waroverview_icon")? {
-        w.set(icon.0, 0x288, &[icon.0, position(b"waroverview_icon_offset", GuiPos::new(112, 49))?])?;
-    }
-    if let Some(field) = w.row_label(root, c"waroverview_value")? {
-        let place = position(b"waroverview_value_offset", GuiPos::new(123, 54))?;
-        w.set(field.0, 0x260, &[field.0, std::ptr::from_ref(&place) as usize])?;
-    }
-    Ok(())
-}
 
-fn draw(page: &mut Page, w: &WidgetPass, idler: usize, overview: &Overview, lease: &PublicationLease<'_>) -> Result<()> {
-    let root = page.host.addr();
-    let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
-    let mut tips = BTreeMap::new();
-    let mut targets = BTreeMap::new();
-    let actor = lease.root().viewer.acting_country();
-    let leader = overview.them[0].tag;
-    let battles = w.m.ptr(page.owner + HISTORY_WINDOW)?;
-    let losses = w.m.ptr(page.owner + LOSSES)?;
-    w.window(losses, overview.losses)?;
-    let lookup = |key: &CStr| overview.tips.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
-    for (key, enabled, choice) in [
-        (c"goto_peace_view", overview.can_offer, Choice::Peace(leader)),
-        (c"goto_unconditional_surrender", overview.surrender, Choice::Surrender(actor.unwrap_or_default(), leader, overview.date)),
-        (c"assume_leadership_button", overview.leadership, Choice::Lead(leader)),
-    ] {
-        if let Some(b) = w.button(root, key)? {
-            w.enabled(b, enabled)?;
-            if enabled {
-                targets.insert(DisplayedObjectId::from_addr(b.0), choice);
-            }
-            if let Some(t) = lookup(key) {
-                tip(&mut tips, b.0, t);
-            }
-        }
-    }
-    for (i, key) in US.iter().enumerate() {
-        for (table, name) in [(0, *key), (1, THEM[i])] {
-            if let Some(b) = w.button(root, name)? {
-                targets.insert(DisplayedObjectId::from_addr(b.0), Choice::Sort { table, column: i });
-                if let Some(value) = lookup(key) {
-                    tip(&mut tips, b.0, value);
-                }
-            }
-        }
-    }
-    if battles != 0 {
-        for (j, name) in HISTORY.iter().enumerate() {
-            if let Some(b) = w.button(battles, name)? {
-                targets.insert(DisplayedObjectId::from_addr(b.0), Choice::Sort { table: 2, column: j + 1 });
-            }
-        }
-        if let Some(b) = w.button(battles, c"close")? {
-            targets.insert(DisplayedObjectId::from_addr(b.0), Choice::Close);
-            if let Some(value) = lookup(c"close") {
-                tip(&mut tips, b.0, value);
-            }
-        }
-        if let (Some(b), Some(t)) = (w.row_label(battles, c"BattlesHeader")?, lookup(c"BattlesHeader")) {
-            tip(&mut tips, b.0, t);
-        }
-    }
-    sprite(w, root, c"war_cb_icon", overview.cb.as_bytes())?;
-    label(w, root, c"nameofwar", overview.name.as_bytes())?;
-    label(w, root, c"startofwar", overview.started.as_bytes())?;
-    label(w, root, c"war_goal", overview.goal.as_bytes())?;
-    label(w, root, c"waroverview_value", format!("{}%", overview.score).as_bytes())?;
-    position_score(w, manager, root, overview)?;
-    for (key, source) in
-        [(c"war_goal", c"war_goal"), (c"war_goal_title", c"war_goal"), (c"nameofwar", c"nameofwar"), (c"waroverview_value", c"waroverview_value")]
-    {
-        if let (Some(f), Some(value)) = (w.row_label(root, key)?, lookup(source)) {
-            tip(&mut tips, f.0, value);
-        }
-    }
-    for (key, source) in [
-        (c"ticking_war_score", c"ticking_war_score"),
-        (c"ticking_war_score_icon", c"ticking_war_score"),
-        (c"war_goal_progress", c"war_goal"),
-        (c"war_goal_progress_frame", c"war_goal"),
-        (c"waroverview_icon", c"waroverview_value"),
-        (c"war_cb_icon", c"war_cb_icon"),
-    ] {
-        if let Some(icon) = w.icon(root, key)? {
-            if key == c"war_goal_progress" {
-                w.scripted(icon.0, overview.progress.is_some())?;
-                if let Some(n) = overview.progress {
-                    w.frame(panels::widgets::FrameTarget::Icon(icon), n)?;
-                }
-            }
-            if key == c"ticking_war_score" {
-                w.frame(panels::widgets::FrameTarget::Icon(icon), overview.tick_frame)?;
-            }
-            if let Some(value) = lookup(source) {
-                tip(&mut tips, icon.0, value);
-            }
-        }
-    }
-    for (name, count, value) in &overview.counts {
-        let window = if name.to_bytes().contains(&b'_') { losses } else { root };
-        if window == 0 {
-            continue;
-        }
-        if let Some(f) = w.row_label(window, name)? {
-            w.text(f, count.as_bytes())?;
-            tip(&mut tips, f.0, value);
-        }
-        let key = std::ffi::CString::new([name.to_bytes(), b"_icon"].concat()).unwrap();
-        if let Some(icon) = w.icon(window, &key)? {
-            tip(&mut tips, icon.0, value);
-        }
-    }
-    for (i, (name, side)) in [(b"us".as_slice(), &overview.us), (b"them".as_slice(), &overview.them)].into_iter().enumerate() {
-        let at = w.listbox(root, name)?;
-        let Some(list) = GuiListBox::from_addr(at) else { continue };
-        let mut ordered = side.iter().collect::<Vec<_>>();
-        ordered.sort_by(|a, b| page.sorts[i].participant(a, b));
-        let keys = ordered.iter().map(|p| p.tag.0).collect::<Vec<_>>();
-        let rows = page.lists.entry(at).or_insert_with(|| ManagedList::new(list)).update(w, manager, b"waroverview_countryItem", &keys)?;
-        for (row, p) in rows.iter().zip(ordered) {
-            let window = row.root.addr();
-            label(w, window, c"CountryName", &[b" ".as_slice(), p.name.as_bytes()].concat())?;
-            for (key, v) in [
-                (c"warCapacityValue", &p.rating),
-                (c"warExhaustionValue", &p.exhaustion_text),
-                (c"StabilityValue", &p.stability_text),
-                (c"economyValue", &p.balance_text),
-                (c"participationValue", &p.participation_text),
-            ] {
-                label(w, window, key, v.as_bytes())?;
-            }
-            if let Some(b) = w.button(window, c"shield")? {
-                w.country_shield(idler, b, p.tag, true)?;
-                w.set(b.0, GuiElement::INDEX, &[b.0, p.tag.index() as i32 as usize])?;
-                let choice = if i == 1 && actor.is_some() && !p.no_peace { Choice::Peace(p.tag) } else { Choice::Diplomacy(p.tag) };
-                targets.insert(DisplayedObjectId::from_addr(b.0), choice);
-            }
-            for (key, show) in [(c"leader", p.leader), (c"no_demand", false), (c"no_full_ally", p.no_full_ally), (c"no_peace", p.no_peace)] {
-                if let Some(icon) = w.icon(window, key)? {
-                    w.row_scripted(window, icon.0, show)?;
-                }
-            }
-            for (key, value) in &p.tips {
-                let at = if *key == c"shield" {
-                    w.button(window, key)?.map(|v| v.0)
-                } else if *key == c"leader" || key.to_bytes().starts_with(b"no_") {
-                    w.icon(window, key)?.map(|v| v.0)
-                } else {
-                    w.row_label(window, key)?.map(|v| v.0)
-                };
-                if let Some(at) = at {
-                    tip(&mut tips, at, value);
-                }
-            }
-        }
-    }
-    page.targets.retain(|id, (tag, _)| {
-        if targets.get(id) == Some(tag) && panels::actions::published(*id).is_some() {
-            targets.remove(id);
-            true
-        } else {
-            false
-        }
-    });
-    let enemy = page.enemy;
+fn draw(page: &mut Page, pass: &WidgetPass, idler: usize, overview: &Overview, lease: &PublicationLease<'_>) -> Result<()> {
     let owner = page.owner;
-    for (id, tag) in targets {
-        let action = local_actions::register(page.host, id, move |m, current| {
+    let enemy = page.enemy;
+    let mut view = page.canvas.begin_pass(pass, IdlerId::from_addr(idler))?;
+    let root = view.window().addr();
+    overview::draw(&mut view, owner, overview, page.sorts, lease.root().viewer.acting_country())?;
+    pass.check()?;
+    page.canvas.commit_controls(Some(lease.sequence()), |button, choice| {
+        button.local(move |m, current| {
             if active()
                 && current.addr() == idler
                 && m.ptr(idler + WAR_VIEW)? == owner
@@ -505,45 +291,11 @@ fn draw(page: &mut Page, w: &WidgetPass, idler: usize, overview: &Overview, leas
                 && m.u64(owner + ENEMY)? == enemy
                 && m.u8(root + GuiWindow::OPEN)? != 0
             {
-                return choose(m, idler, owner, tag);
+                return choose(m, idler, owner, choice);
             }
             Ok(ApplyOutcome::Handled)
         })
-        .ok_or("war negotiation receiver capacity")?;
-        page.targets.insert(id, (tag, action));
-    }
-
-    if battles != 0 {
-        let at = w.listbox(battles, b"battles")?;
-        if let Some(list) = GuiListBox::from_addr(at) {
-            let mut ordered = overview.battles.iter().collect::<Vec<_>>();
-            ordered.sort_by(|a, b| page.sorts[2].battle(a, b));
-            let keys = ordered.iter().map(|b| b.index as u64).collect::<Vec<_>>();
-            let rows = page.lists.entry(at).or_insert_with(|| ManagedList::new(list)).update(w, manager, b"waroverview_battleItem", &keys)?;
-            for (row, b) in rows.iter().zip(ordered) {
-                let window = row.root.addr();
-                label(w, window, c"BattleName", b.name.as_bytes())?;
-                label(w, window, c"Numbers", b.numbers.as_bytes())?;
-                label(w, window, c"battlescore", battle_score(b.score).as_bytes())?;
-                label(w, window, c"WinOrLoose", b.outcome.as_bytes())?;
-                for (key, value) in &b.tips {
-                    let at = if key.to_bytes().ends_with(b"_battle") { w.icon(window, key)?.map(|v| v.0) } else { w.row_label(window, key)?.map(|v| v.0) };
-                    if let Some(at) = at {
-                        tip(&mut tips, at, value);
-                    }
-                }
-                for (name, show) in [(c"land_battle", b.land), (c"naval_battle", !b.land)] {
-                    if let Some(icon) = w.icon(window, name)? {
-                        w.row_scripted(window, icon.0, show)?;
-                    }
-                }
-            }
-        }
-    }
-    if !tooltips::publish_host(page.host, lease.sequence(), tips) {
-        return Err("war tooltip capacity".into());
-    }
-    w.check()
+    })
 }
 
 pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> Result<()> {
@@ -570,31 +322,38 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     pass.check()?;
     let host = HostWindowId::from_addr(root);
     let context = lease.root();
-    let mut page = match PAGE.take() {
-        Some(page) if page.context.same_context(&context) && page.host == host && page.owner == owner && page.enemy == enemy => page,
-        old => {
-            if let Some(old) = old {
-                tooltips::retire_host(old.host);
-            }
-            Page { context, host, owner, enemy, targets: BTreeMap::new(), sorts: Default::default(), lists: BTreeMap::new() }
-        }
-    };
-    DEMAND.request((), context, DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(Query::War { enemy }))).map_err(|e| format!("war demand: {e:?}"))?;
-    if let Some(ResolvedDemand::Dialogs(data)) = DEMAND.read(&(), lease) {
-        if let Snapshot::War(overview) = data.as_ref() {
-            if overview.us.is_empty() {
-                close(m, owner)?;
-                tooltips::retire_host(host);
-                DEMAND.reset();
-                return Ok(());
-            }
-            draw(&mut page, &pass, idler.addr(), overview, lease)?;
-        }
+    let mut page = PAGE.take().unwrap_or_else(|| Page { owner, enemy, sorts: [Sort::new(0, false); 3], canvas: HostReconciler::default() });
+    if page.owner != owner || page.enemy != enemy {
+        page.canvas.discard();
+        page.owner = owner;
+        page.enemy = enemy;
+        page.sorts = [Sort::new(0, false); 3];
     }
-    if current() {
+    if page.canvas.attach(m, host, context).is_some() {
+        page.sorts = [Sort::new(0, false); 3];
+    }
+    let projected: Result<bool> = (|| {
+        DEMAND
+            .request((), context, DemandKey::new(DemandScope::Viewer, PureOperation::Dialogs(Query::War { enemy })))
+            .map_err(|e| format!("war demand: {e:?}"))?;
+        if let Some(ResolvedDemand::Dialogs(data)) = DEMAND.read(&(), lease) {
+            if let Snapshot::War(overview) = data.as_ref() {
+                if overview.us.is_empty() || overview.them.is_empty() {
+                    page.canvas.discard();
+                    close(m, owner)?;
+                    return Ok(false);
+                }
+                draw(&mut page, &pass, idler.addr(), overview, lease)?;
+            }
+        }
+        Ok(current())
+    })();
+    if matches!(projected, Ok(true)) {
         PAGE.set(Some(page));
+    } else {
+        page.canvas.discard();
     }
-    Ok(())
+    projected.map(drop)
 }
 
 #[cfg(test)]
@@ -617,18 +376,18 @@ mod tests {
         let mut battles = [Battle { index: 9, ..Default::default() }, Battle { index: 4, ..Default::default() }];
         for column in 0..6 {
             for reverse in [false, true] {
-                let sort = Sort { column, reverse };
-                rows.sort_by(|a, b| sort.participant(a, b));
+                let sort = Sort::new(column, reverse);
+                rows.sort_by(|a, b| participant(sort, a, b));
                 assert_eq!(rows.each_ref().map(|p| p.tag.0), [9, 3, 7]);
-                battles.sort_by(|a, b| sort.battle(a, b));
+                battles.sort_by(|a, b| battle(sort, a, b));
                 assert_eq!(battles[0].index, if column == 0 && reverse { 9 } else { 4 });
             }
         }
-        let mut sort = Sort::default();
+        let mut sort = Sort::new(0, false);
         rows[2].exhaustion = 9000;
-        sort.click(2);
-        assert_eq!(sort.participant(&rows[2], &rows[1]), Ordering::Less);
-        sort.click(2);
-        assert_eq!(sort.participant(&rows[2], &rows[1]), Ordering::Greater);
+        sort_by(&mut sort, 2);
+        assert_eq!(participant(sort, &rows[2], &rows[1]), Ordering::Less);
+        sort_by(&mut sort, 2);
+        assert_eq!(participant(sort, &rows[2], &rows[1]), Ordering::Greater);
     }
 }

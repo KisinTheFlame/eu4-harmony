@@ -1,13 +1,8 @@
-use super::{
-    panels::{self, widgets::FrameTarget},
-    Binding, DisplayedObjectId, Local, Page, Paint, Row, Sort, DISPLAYS,
-};
-use crate::tooltips::TipSet;
-use eu4_harmony_core_base::Result;
+use super::*;
 use eu4_harmony_core_domain::foreign::{Trade, TradeDestination};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{application::idler, gui::overlapping, Application, GuiElement},
+    objects::{application::idler, Application, GuiElement},
     points::Point,
 };
 
@@ -57,8 +52,8 @@ pub(crate) fn right_press(button: DisplayedObjectId, right: bool) -> Option<Righ
     }
     DISPLAYS.with_borrow(|map| {
         let display = map.get(&Page::Trade)?;
-        let Binding::Local(action @ (Local::TradeNode(_) | Local::Diplomacy(_))) = display.buttons.intent(button)? else { return None };
-        Some(RightPress { context: display.context?, lifetime: panels::actions::published(button)?.lifetime(), action: action.clone() })
+        let Binding::Local(action @ (Local::TradeNode(_) | Local::Diplomacy(_))) = display.canvas.intent(button)? else { return None };
+        Some(RightPress { context: display.canvas.owner()?.1, lifetime: panels::actions::published(button)?.lifetime(), action: action.clone() })
     })
 }
 
@@ -81,52 +76,44 @@ impl RightPress {
     }
 }
 
-impl Paint<'_> {
-    pub(super) fn trade_shields(&mut self, root: usize, trade: Option<&Trade>) -> Result<()> {
+impl View<'_, '_> {
+    pub(super) fn trade_shields(&mut self, trade: Option<&Trade>) -> Result<()> {
         for (list, empty, shields) in [
             (c"trade_our_embargoes_list", c"trade_our_embargoes_none", trade.map(|t| &t.shields.outgoing)),
             (c"trade_embargoes_on_us_list", c"trade_embargoes_on_us_none", trade.map(|t| &t.shields.incoming)),
             (c"transferring_trade_list", c"transferring_trade_none", trade.map(|t| &t.shields.transfers)),
         ] {
-            let at = self.widgets.overlapping_box(root, list)?;
-            if let Some(label) = self.widgets.label(root, empty)? {
-                self.widgets.scripted(label.0, shields.is_some_and(|s| s.is_empty()))?;
-            }
+            let w = self.widgets();
+            let at = w.overlapping_box(self.window().addr(), list)?;
+            self.field(LabelNode::new(empty, None, TipSpec::Empty).show(Scripted(shields.is_some_and(|s| s.is_empty()))))?;
             if at == 0 {
                 continue;
             }
-            self.boxes.insert(at);
-            let group = self.display.icons.entry(at).or_default();
             let Some(shields) = shields else {
-                // The next viewer has no publication yet. Discard the old
-                // receivers together with the rows that owned them.
-                group.clear(&self.widgets, at)?;
-                self.widgets.visible(at, false)?;
+                self.clear_group(at)?;
+                w.visible(at, false)?;
                 continue;
             };
-            let keys = shields.iter().map(|s| s.tag.0).collect();
-            let rows = group.update(&self.widgets, at, b"countrytradeview_embargoeitem", keys)?;
-            self.widgets.visible(at, true)?;
-            for (window, shield) in rows.into_iter().zip(shields) {
-                let Some(button) = self.widgets.button_or_shield(window, c"shield")? else { continue };
-                if self.widgets.row_country_shield(self.idler, window, button, shield.tag, true)? {
-                    self.widgets.set(button.0, LEFT_CLICKS, &[button.0, 1])?;
-                    self.widgets.set(button.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button.0, 0])?;
-                    self.bind(button, Binding::Local(Local::Diplomacy(shield.tag)))?;
-                    self.tips.tip(button.0, &shield.tip);
+            let rows = shields.iter().enumerate().map(|(i, s)| RowSpec::new(i, b"countrytradeview_embargoeitem").slot(s.tag.0));
+            w.visible(at, true)?;
+            self.group_at(at, rows, |row, i| {
+                let item = &shields[i];
+                let Some(b) = w.button_or_shield(row.window().addr(), c"shield")? else { return Ok(()) };
+                let node = if w.row_country_shield(row.idler().addr(), row.window().addr(), b, item.tag, true)? {
+                    w.set(b.0, LEFT_CLICKS, &[b.0, 1])?;
+                    w.set(b.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[b.0, 0])?;
+                    ButtonNode::local(c"shield", Local::Diplomacy(item.tag), &item.tip)
                 } else {
-                    self.widgets.enabled(button, false)?;
-                    self.widgets.row_scripted(window, button.0, false)?;
-                }
-            }
-            self.widgets.set(at, overlapping::FORMAT, &[at])?;
+                    ButtonNode::new(c"shield", available(None), TipSpec::Empty).show(RowScripted(false)).hidden(HiddenEnablement::ForceDisabled)
+                };
+                row.button_at(b, node, |_, _| Ok(()))
+            })?;
         }
-        self.display.icons.retain(|at, _| self.boxes.contains(at));
         Ok(())
     }
 
-    pub(super) fn trade(&mut self, root: usize, t: &Trade) -> Result<()> {
-        self.trade_shields(root, Some(t))?;
+    pub(super) fn trade(&mut self, t: &Trade, state: &State) -> Result<()> {
+        self.trade_shields(Some(t))?;
         let tips = &t.tips;
         for (name, label, icon, value, tip) in [
             (c"trade_efficiency_value", Some(c"trade_efficiency_label"), Some(c"trade_efficiency_icon"), &t.efficiency, &tips.efficiency),
@@ -140,32 +127,20 @@ impl Paint<'_> {
             (c"inland_merchant_value", Some(c"inland_merchant_label"), None, &t.inland, &tips.inland),
             (c"global_tradegoods_value", Some(c"global_tradegoods_label"), None, &t.goods, &tips.goods),
         ] {
-            let at = self.label(root, name, value.as_bytes())?;
-            self.tips.tip(at, tip);
+            self.label_tip(name, value, tip)?;
             if let Some(name) = label {
-                if let Some(field) = self.widgets.label(root, name)? {
-                    self.tips.tip(field.0, tip);
-                }
+                self.field(LabelNode::new(name, None, tip))?;
             }
             if let Some(name) = icon {
-                if let Some(icon) = self.widgets.icon(root, name)? {
-                    self.tips.tip(icon.0, tip);
-                }
+                self.image(IconNode::new(name, tip))?;
             }
         }
-        if let Some(icon) = self.widgets.icon(root, c"trade_income_from_trade_pie")? {
-            self.tips.tip(icon.0, &tips.pie);
-        }
-        if let Some(button) = self.widgets.button(root, c"promote_mercantilism")? {
-            self.order(button, &t.promote)?;
-            self.tips.pair(button.0, &t.promote.tooltip, &t.promote_delayed);
-        }
-        let list = self.widgets.subwindow(root, b"trade_node_list_window")?;
-        if list == 0 {
-            return Ok(());
-        }
-        let selected = t.nodes.iter().find(|n| Some(n.location) == self.display.state.merchant);
-        self.widgets.window(list, selected.is_none())?;
+        self.image(IconNode::new(c"trade_income_from_trade_pie", &tips.pie))?;
+        self.button(ButtonNode::new(c"promote_mercantilism", t.promote.click(), (&t.promote.tooltip, &t.promote_delayed)))?;
+        let selected = t.nodes.iter().find(|n| state.merchant.is_open(n.location));
+        let Some(mut list) = self.subwindow(b"trade_node_list_window", None)? else { return Ok(()) };
+        // Keep the list current while the merchant picker covers it.
+        list.widgets().window(list.window().addr(), selected.is_none())?;
         for (name, sort) in [
             (c"sort_name", Sort::Name),
             (c"sort_shield", Sort::Home),
@@ -177,12 +152,11 @@ impl Paint<'_> {
             (c"sort_total_power", Sort::Total),
             (c"sort_current_value", Sort::Value),
         ] {
-            self.button(list, name, Local::Sort(sort))?;
+            list.local(name, Local::Sort(sort), TipSpec::Empty)?;
         }
-        let mut nodes = t.nodes.iter().collect::<Vec<_>>();
-        let state = &self.display.state;
-        nodes.sort_by(|a, b| {
-            let order = match state.sort {
+        let nodes = state.sort.sorted(
+            &t.nodes,
+            |column, a, b| match column {
                 Sort::Home => b.home.cmp(&a.home),
                 Sort::Available => b.may_send.cmp(&a.may_send),
                 Sort::Collect => b.collects.cmp(&a.collects),
@@ -192,33 +166,30 @@ impl Paint<'_> {
                 Sort::Value => b.value.cmp(&a.value),
                 Sort::Income => b.income.cmp(&a.income),
                 _ => a.name.as_bytes().cmp(b.name.as_bytes()),
-            };
-            if state.reverse {
-                order.reverse()
-            } else {
-                order
-            }
-        });
-        let windows = self.rows(list, b"tradenode_list", b"trade_node_item", nodes.iter().map(|n| Row::Node(n.location)))?;
-        for (w, n) in windows.into_iter().zip(nodes) {
-            self.label(w, c"location", n.name.as_bytes())?;
-            if let Some(button) = self.widgets.button(w, c"goto_tradenode_button")? {
-                self.widgets.set(button.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button.0, 1])?;
-                self.bind(button, Binding::Local(Local::TradeNode(n.destination)))?;
-            }
-            if let Some(button) = self.widgets.button(w, c"shield")? {
-                if let Some(tag) = n.leader.filter(|tag| tag.normal()) {
-                    if self.widgets.row_country_shield(self.idler, w, button, tag, true)? {
-                        self.widgets.set(button.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button.0, 1])?;
-                        self.bind(button, Binding::Local(Local::Diplomacy(tag)))?;
+            },
+            |_, _| std::cmp::Ordering::Equal,
+        );
+        list.list(b"tradenode_list", b"trade_node_item", nodes.iter().map(|n| n.location as usize), |row, i| {
+            let n = nodes[i];
+            row.label(c"location", &n.name)?;
+            row.paint_button(ButtonNode::local(c"goto_tradenode_button", Local::TradeNode(n.destination), TipSpec::Empty), |w, b| {
+                w.set(b.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[b.0, 1])
+            })?;
+            let w = row.widgets();
+            let window = row.window().addr();
+            if let Some(b) = w.button(window, c"shield")? {
+                let node = if let Some(tag) = n.leader.filter(|tag| tag.normal()) {
+                    if w.row_country_shield(row.idler().addr(), window, b, tag, true)? {
+                        w.set(b.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[b.0, 1])?;
+                        ButtonNode::local(c"shield", Local::Diplomacy(tag), &n.leader_tip)
                     } else {
-                        self.widgets.row_scripted(w, button.0, false)?;
+                        ButtonNode::new(c"shield", Click::Inactive, &n.leader_tip).show(RowScripted(false)).keep_receiver()
                     }
-                    self.tips.tip(button.0, &n.leader_tip);
                 } else {
-                    self.widgets.set(button.0, GuiElement::INDEX, &[button.0, 0])?;
-                    self.widgets.row_scripted(w, button.0, false)?;
-                }
+                    w.set(b.0, GuiElement::INDEX, &[b.0, 0])?;
+                    ButtonNode::new(c"shield", Click::Inactive, TipSpec::Empty).show(RowScripted(false))
+                };
+                row.button_at(b, node, |_, _| Ok(()))?;
             }
             for (name, value, tip) in [
                 (c"income", &n.income_label, &n.income_tip),
@@ -226,64 +197,35 @@ impl Paint<'_> {
                 (c"current_power", &n.power_label, &n.power_tip),
                 (c"current_value", &n.value_label, &n.value_tip),
             ] {
-                let at = self.label(w, name, value.as_bytes())?;
-                self.tips.tip(at, tip);
+                row.label_tip(name, value, tip)?;
             }
-            if let Some(icon) = self.widgets.icon(w, c"income_indicator")? {
-                self.widgets.scripted(icon.0, n.income_frame.is_some())?;
-                if let Some(frame) = n.income_frame {
-                    self.widgets.frame(FrameTarget::Icon(icon), frame)?;
-                    self.tips.tip(icon.0, &n.indicator_tip);
-                }
-                // The node button behind the indicator receives left clicks.
-                self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
+            // The node button behind the indicators receives left clicks.
+            let indicator =
+                IconNode::new(c"income_indicator", n.income_frame.map(|_| &n.indicator_tip)).show(Scripted(n.income_frame.is_some())).frame(n.income_frame);
+            let mission = IconNode::new(c"trader_mission", &n.mission_tip).frame(Some(match n.mission {
+                None => 1,
+                Some(false) => 2,
+                Some(true) => 3,
+            }));
+            for node in [indicator, mission] {
+                row.paint(node, |w, icon| w.set(icon.0, LEFT_CLICKS, &[icon.0, 0]))?;
             }
-            if let Some(icon) = self.widgets.icon(w, c"trader_mission")? {
-                self.widgets.frame(
-                    FrameTarget::Icon(icon),
-                    match n.mission {
-                        None => 1,
-                        Some(false) => 2,
-                        Some(true) => 3,
-                    },
-                )?;
-                self.widgets.set(icon.0, LEFT_CLICKS, &[icon.0, 0])?;
-                self.tips.tip(icon.0, &n.mission_tip);
-            }
-            if let Some(button) = self.widgets.button(w, c"send_merchant")? {
-                self.caption(button, &n.send_label)?;
-                self.tips.tip(button.0, &n.send_tip);
-                if n.may_send {
-                    self.bind(button, super::Binding::Local(Local::Merchant(Some(n.location))))?;
-                } else {
-                    self.widgets.enabled(button, false)?;
-                }
-            }
-        }
-        let popup = self.widgets.subwindow(root, b"send_merchant_window")?;
-        self.widgets.window(popup, selected.is_some())?;
-        if popup == 0 {
-            return Ok(());
-        }
+            let click = available(n.may_send.then_some(Local::Merchant(Some(n.location)).into()));
+            row.captioned(ButtonNode::new(c"send_merchant", click, &n.send_tip), &n.send_label)
+        })?;
+        let Some(mut popup) = self.subwindow(b"send_merchant_window", Some(selected.is_some()))? else { return Ok(()) };
         let Some(node) = selected else { return Ok(()) };
-        self.label(popup, c"trade_node", node.name.as_bytes())?;
+        popup.label(c"trade_node", &node.name)?;
         for size in [b"normal".as_slice(), b"large", b"huge"] {
-            let window = self.widgets.subwindow(popup, size)?;
-            if window == 0 {
-                continue;
-            }
-            self.button(window, c"cancel_button", Local::Merchant(None))?;
-            self.choice(window, c"recall_button", &node.recall)?;
+            let Some(mut window) = popup.subwindow(size, None)? else { continue };
+            window.local(c"cancel_button", Local::Merchant(None), TipSpec::Empty)?;
+            window.button(ButtonNode::new(c"recall_button", node.recall.click(), node.recall.tip()))?;
             for (list, choice, delayed) in
                 [(b"office_list".as_slice(), &node.collect, &node.collect_delayed), (b"transit_list", &node.transfer, &node.transfer_delayed)]
             {
-                for row in self.rows(window, list, b"envoy_item", std::iter::once(Row::Node(node.location)))? {
-                    if let Some(button) = self.widgets.button(row, c"item")? {
-                        self.caption(button, &node.merchant_name)?;
-                        self.order(button, choice)?;
-                        self.tips.pair(button.0, &choice.tooltip, delayed);
-                    }
-                }
+                window.list(list, b"envoy_item", [node.location as usize], |row, _| {
+                    row.captioned(ButtonNode::new(c"item", choice.click(), (&choice.tooltip, delayed)), &node.merchant_name)
+                })?;
             }
         }
         Ok(())
@@ -298,7 +240,10 @@ mod tests {
     #[test]
     fn pending_trade_clears_all_shields_and_hides_both_boxes_and_empty_labels() {
         use eu4_harmony_core_native::{
-            objects::{gui::classes, GuiWindow},
+            objects::{
+                gui::{classes, globals, overlapping},
+                GuiWindow,
+            },
             test_image::Image,
         };
         extern "C" fn find(root: usize, name: *const std::ffi::c_char) -> usize {
@@ -333,24 +278,20 @@ mod tests {
         for offset in [0x400, 0x600, 0x800] {
             root.set(offset, &m.at(classes::TEXT_BOX).to_le_bytes());
         }
-        let mut display = super::super::Display::default();
-        let mut paint = Paint {
-            widgets: panels::widgets::WidgetPass::new(m, &|| true),
-            page: Page::Trade,
-            idler: 0,
-            display: &mut display,
-            tips: Default::default(),
-            wanted: Default::default(),
-            boxes: Default::default(),
-        };
-        paint.trade_shields(root.at(), None).unwrap();
+        let _guard = panels::test_publication_lock();
+        let root_id = panels::panel_bus().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
+        image.u64(globals::MANAGER, 1);
+        let mut canvas = HostReconciler::<Binding>::default();
+        canvas.attach(m, HostWindowId::from_addr(root.at()), root_id);
+        let w = WidgetPass::new(m, &|| true);
+        canvas.begin_pass(&w, IdlerId::from_addr(0)).unwrap().trade_shields(None).unwrap();
         for offset in [0x100, 0x200, 0x300] {
             assert_eq!(m.u16(root.at() + offset + 8).unwrap(), 0x101);
         }
         for offset in [0x400, 0x600, 0x800] {
             assert_eq!(m.u8(root.at() + offset + 9).unwrap(), 1);
         }
-        assert!(paint.wanted.is_empty());
+        assert!(canvas.pending_actions().is_empty());
     }
 
     #[test]

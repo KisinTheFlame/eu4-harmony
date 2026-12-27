@@ -1,8 +1,5 @@
-use super::super::{close_rivals, panels, Binding, Command, DisplayedObjectId, DomainCommand, Local, Page, Paint, Row, Sort, Tag, DISPLAYS};
-use crate::tooltips::TipSet;
-use eu4_harmony_core_base::Result;
-use eu4_harmony_core_domain::{foreign::Diplomacy, ConfirmPrompt};
-use eu4_harmony_core_native::memory::Memory;
+use super::*;
+use eu4_harmony_core_domain::ConfirmPrompt;
 
 // A filled slot offers replacement on left click and removal on right click.
 // The removal must still refer to the same shield and published receiver.
@@ -20,10 +17,10 @@ pub(crate) fn right_press(button: DisplayedObjectId, right: bool) -> Option<Righ
     }
     DISPLAYS.with_borrow(|map| {
         let display = map.get(&Page::Diplomacy)?;
-        let Binding::Local(Local::ReplaceRival(tag, Some(prompt))) = display.buttons.intent(button)? else { return None };
+        let Binding::Local(Local::ReplaceRival(tag, Some(prompt))) = display.canvas.intent(button)? else { return None };
         Some(RightPress {
-            context: display.context?,
-            viewer: display.viewer,
+            context: display.canvas.owner()?.1,
+            viewer: display.canvas.owner()?.1.viewer.seen_as(),
             tag: *tag,
             lifetime: panels::actions::published(button)?.lifetime().get(),
             prompt: prompt.clone(),
@@ -50,55 +47,44 @@ impl RightPress {
     }
 }
 
-impl Paint<'_> {
-    pub(super) fn rivals(&mut self, root: usize, s: &Diplomacy) -> Result<()> {
-        let own = s.target == self.display.viewer;
+impl View<'_, '_> {
+    pub(super) fn rivals(&mut self, s: &Diplomacy, state: &State) -> Result<()> {
+        let own = s.target == self.actor();
         let r = &s.rivals;
         for (name, tip) in [(c"label_rivals", &r.rival_tip), (c"label_enemies", &r.enemy_tip)] {
-            if let Some(label) = self.widgets.label(root, name)? {
-                self.widgets.scripted(label.0, !r.unavailable)?;
-                self.tips.tip(label.0, tip);
-            }
+            self.field(LabelNode::new(name, None, tip).show(Scripted(!r.unavailable)))?;
         }
-        if let Some(label) = self.widgets.label(root, c"label_rivals_not_possible")? {
-            self.widgets.scripted(label.0, r.unavailable)?;
-        }
+        self.field(LabelNode::new(c"label_rivals_not_possible", None, TipSpec::Empty).show(Scripted(r.unavailable)))?;
         for (name, template, shields, edit) in [
             (c"enemies_box", b"countrydiplomacyview_shielditem".as_slice(), &r.enemies, false),
             (c"rivals_box", b"countrydiplomacyview_shielditem_rival", &r.rivals, own),
         ] {
-            let group = self.widgets.overlapping_box(root, name)?;
+            let group = self.widgets().overlapping_box(self.window().addr(), name)?;
             if group == 0 {
                 continue;
             }
-            self.widgets.visible(group, !r.excluded)?;
-            let keys = shields.iter().enumerate().map(|(i, row)| Row::RivalSlot(i, row.tag));
-            let windows = self.overlap(root, name.to_bytes(), template, keys)?;
-            for (window, slot) in windows.into_iter().zip(shields.iter()) {
-                let Some(button) = self.widgets.button(window, c"shield")? else { continue };
-                self.widgets.row_country_shield(self.idler, window, button, slot.tag, true)?;
-                self.tips.tip(button.0, &slot.tip);
-                self.widgets.set(button.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[button.0, usize::from(slot.remove.is_some())])?;
-                if !slot.enabled {
-                    self.widgets.enabled(button, false)?;
+            self.widgets().visible(group, !r.excluded)?;
+            let specs = shields.iter().enumerate().map(|(i, s)| RowSpec::new(i, template).slot(s.tag.0));
+            self.group_at(group, specs, |row, i| {
+                let slot = &shields[i];
+                let click = if !slot.enabled {
+                    available(None)
                 } else if !edit {
-                    self.bind(button, Binding::Local(Local::Select(slot.tag)))?;
+                    available(Some(Local::Select(slot.tag).into()))
                 } else if !r.at_war {
                     let action = if slot.tag.valid() { Local::ReplaceRival(slot.tag, slot.remove.clone()) } else { Local::Rivals(true) };
-                    self.bind(button, Binding::Local(action))?;
-                }
-            }
+                    available(Some(action.into()))
+                } else {
+                    Click::Inactive
+                };
+                row.paint_button(shield(c"shield", slot.tag, click, &slot.tip), |w, b| {
+                    w.set(b.0, panels::scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[b.0, usize::from(slot.remove.is_some())])
+                })
+                .map(drop)
+            })?;
         }
-        let window = self.widgets.subwindow(root, b"select_rivals_window")?;
-        if window == 0 {
-            return Ok(());
-        }
-        let open = own && self.display.state.rivals;
-        self.widgets.window(window, open)?;
-        if !open {
-            return Ok(());
-        }
-        self.button(window, c"back", Local::Rivals(false))?;
+        let Some(mut picker) = self.subwindow(b"select_rivals_window", Some(own && state.menu.is_open(Menu::Rivals)))? else { return Ok(()) };
+        picker.local(c"back", Local::Rivals(false), TipSpec::Empty)?;
         for (name, sort) in [
             (c"rival_name_button", Sort::Name),
             (c"rival_relations_button", Sort::Opinion),
@@ -106,47 +92,32 @@ impl Paint<'_> {
             (c"rival_navy_button", Sort::Navy),
             (c"rival_rivals_button", Sort::Rival),
         ] {
-            self.button(window, name, Local::RivalSort(sort))?;
+            picker.local(name, Local::RivalSort(sort), TipSpec::Empty)?;
         }
-        let state = &self.display.state;
-        let mut rows = r.candidates.iter().collect::<Vec<_>>();
-        rows.sort_by(|a, b| {
-            let order = match state.rival_sort {
+        let rows = state.rival_sort.sorted(
+            &r.candidates,
+            |column, a, b| match column {
                 Sort::Opinion => b.opinion.score.cmp(&a.opinion.score),
                 Sort::Army => b.army.value.cmp(&a.army.value),
                 Sort::Navy => b.navy.value.cmp(&a.navy.value),
                 Sort::Rival => b.hostile.cmp(&a.hostile),
                 _ => a.name.as_bytes().cmp(b.name.as_bytes()),
-            };
-            let order = if state.rival_reverse { order.reverse() } else { order };
-            order.then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
-        });
-        let windows = self.rows(window, b"list", b"possible_rival_entry", rows.iter().map(|c| Row::Country(c.tag)))?;
-        for (w, row) in windows.into_iter().zip(rows) {
-            self.label(w, c"name", row.name.as_bytes())?;
+            },
+            |a, b| a.name.as_bytes().cmp(b.name.as_bytes()),
+        );
+        picker.list(b"list", b"possible_rival_entry", rows.iter().map(|c| c.tag.0 as usize), |view, i| {
+            let row = rows[i];
+            view.label(c"name", &row.name)?;
             for (key, label, tip) in
                 [(c"opinion", &row.opinion.label, &row.opinion.tooltip), (c"army", &row.army.label, &row.army.tip), (c"navy", &row.navy.label, &row.navy.tip)]
             {
-                let at = self.label(w, key, label.as_bytes())?;
-                self.tips.tip(at, tip);
+                view.label_tip(key, label, tip)?;
             }
-            if let Some(icon) = self.widgets.icon(w, c"is_our_rival")? {
-                self.widgets.row_scripted(w, icon.0, row.hostile)?;
-                self.tips.tip(icon.0, &r.hostile_tip);
-            }
-            for name in [c"flag", c"button_action"] {
-                let Some(button) = self.widgets.button(w, name)? else { continue };
-                if name == c"flag" {
-                    self.widgets.row_country_shield(self.idler, w, button, row.tag, true)?;
-                }
-                self.tips.tip(button.0, &row.tip);
-                if let Some((command, prompt)) = &row.confirm {
-                    self.bind(button, Binding::Rival(command.clone(), prompt.clone()))?;
-                } else {
-                    self.widgets.enabled(button, false)?;
-                }
-            }
-        }
-        Ok(())
+            view.image(IconNode::new(c"is_our_rival", &r.hostile_tip).show(RowScripted(row.hostile)))?;
+            let click = || available(row.confirm.as_ref().map(|(command, prompt)| Binding::Rival(command.clone(), prompt.clone())));
+            view.button(shield(c"flag", row.tag, click(), &row.tip))?;
+            view.button(ButtonNode::new(c"button_action", click(), &row.tip))?;
+            Ok(())
+        })
     }
 }

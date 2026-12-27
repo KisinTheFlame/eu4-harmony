@@ -54,7 +54,7 @@ pub fn modal_open(m: &Memory, idler: usize) -> Result<bool> {
     Ok(false)
 }
 
-pub fn open(m: &Memory, idler: panels::IdlerId, root: PublicationRoot, outgoing: &Outgoing) -> Result<ApplyOutcome> {
+pub fn open(m: &Memory, idler: IdlerId, root: PublicationRoot, outgoing: &Outgoing) -> Result<ApplyOutcome> {
     let current = || panels::ordered_root().is_some_and(|now| now.same_context(&root));
     let idler = idler.addr();
     if !active() || idler == 0 || idler != panels::gui_idler_addr() || !current() || modal_open(m, idler)? {
@@ -97,29 +97,17 @@ pub fn open(m: &Memory, idler: panels::IdlerId, root: PublicationRoot, outgoing:
                 panels::map_prompts::passive_background(&pass, w)?;
                 pass.set(w, GuiWindow::SET_POSITION, &[w, position])?;
                 // Only a verdict for this exact action can activate confirmation.
-                if let Some(button) = pass.button(w, c"AgreeButton")? {
-                    pass.enabled(button, false)?;
-                    let confirm = game_string::localized(m, c"CONFIRM".as_ptr() as usize)?;
-                    game_string::with_string(m, &confirm, |s| pass.set(button.0, panels::foreign::CAPTION, &[button.0, s, 0]))?;
-                }
+                let mut canvas = HostReconciler::<()>::default();
+                canvas.attach(m, HostWindowId::from_addr(w), root);
+                let mut view = canvas.begin_pass(&pass, IdlerId::from_addr(idler))?;
+                let agree = ButtonNode::new(c"AgreeButton", Click::Decorative { enabled: false }, TipSpec::Empty);
+                controls::caption(&mut view, agree, c"CONFIRM")?;
                 for (key, tag) in [(c"LeftShield", sender), (c"RightShield", target)] {
-                    if let Some(button) = pass.button_or_shield(w, key)? {
-                        pass.country_shield(idler, button, tag, true)?;
-                    }
+                    view.button(ButtonNode::new(key, Click::Inactive, TipSpec::Empty).shield(Some(tag), true).keep_receiver())?;
                 }
                 if let Outgoing::Declare { title, .. } = outgoing {
-                    if let Some(label) = pass.label(w, c"Title")? {
-                        pass.text(label, title.as_bytes())?;
-                    }
-                    if let Some(label) = pass.label(w, c"chance_string")? {
-                        pass.text(label, b"")?;
-                        pass.visible(label.0, false)?;
-                    }
-                    for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
-                        if let Some(icon) = pass.icon(w, key)? {
-                            pass.scripted(icon.0, false)?;
-                        }
-                    }
+                    view.label(c"Title", title)?;
+                    declare::hide_chance(&mut view)?;
                 }
                 opened.set(Some(Modal { root, dialog, window, action: action.clone() }));
                 pass.check()

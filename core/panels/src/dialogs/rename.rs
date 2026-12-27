@@ -75,6 +75,20 @@ pub(super) fn reset() {
     BINDINGS.take();
 }
 
+impl<I> Scope<'_, '_, I> {
+    pub(crate) fn rename_at(&self, editor: GuiEditBox, target: Target, name: &GameText) -> Result<()> {
+        use super::input::EditorRefresh;
+        if bind(self.widgets(), editor, target, name)? {
+            let refresh = match target {
+                Target::Place(..) => EditorRefresh::NameAndCaret,
+                Target::Unit(_) | Target::Reorganize(_) | Target::Subunit(..) => EditorRefresh::Unit,
+            };
+            self.seed_editor(editor, name, refresh)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn bind(w: &WidgetPass, editor: GuiEditBox, target: Target, name: &GameText) -> Result<bool> {
     w.check()?;
     let Some(context) = panels::pass::ordered_root() else { return Ok(false) };

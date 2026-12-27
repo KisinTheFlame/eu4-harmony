@@ -1,14 +1,7 @@
 //! The bottom bar owns an overlapping box, whose rows differ from list box entries.
 use super::*;
-use eu4_harmony_core_native::objects::{
-    campaign::Tag,
-    gui::{classes, overlapping},
-};
-use panels::{
-    actions::ApplyOutcome,
-    lists,
-    local_actions::{self, PublishedLocalAction},
-};
+use eu4_harmony_core_domain::dialogs::war::Shield;
+use eu4_harmony_core_native::objects::GuiButton;
 
 const MENU: usize = 0x11a0;
 const NATIVE: usize = 0x815dbc;
@@ -33,26 +26,18 @@ mid_hook! {
     }
 }
 
-struct Row {
-    enemy: Tag,
-    root: GuiWindow,
-    button: DisplayedObjectId,
-    _click: PublishedLocalAction,
-}
-
+#[derive(Default)]
 struct Strip {
-    context: PublicationRoot,
-    host: HostWindowId,
+    canvas: HostReconciler<Tag>,
     list: usize,
-    rows: Vec<Row>,
 }
 
 static WARS: PageDemands<()> = PageDemands::new();
 thread_local! {static STRIP:RefCell<Option<Strip>>=const{RefCell::new(None)};}
 
 pub(in crate::dialogs) fn reset() {
-    if let Some(old) = STRIP.take() {
-        tooltips::retire_host(old.host);
+    if let Some(mut state) = STRIP.take() {
+        state.canvas.discard();
     }
     WARS.reset();
 }
@@ -70,8 +55,9 @@ pub(crate) fn right_press(button: DisplayedObjectId, right: bool) -> Option<Righ
     }
     STRIP.with_borrow(|state| {
         let state = state.as_ref()?;
-        let row = state.rows.iter().find(|r| r.button == button)?;
-        Some(RightPress { context: state.context, host: state.host, enemy: row.enemy, lifetime: panels::actions::published(button)?.lifetime().get() })
+        let (host, context) = state.canvas.owner()?;
+        let enemy = *state.canvas.intent(button)?;
+        Some(RightPress { context, host, enemy, lifetime: panels::actions::published(button)?.lifetime().get() })
     })
 }
 impl RightPress {
@@ -91,8 +77,8 @@ impl RightPress {
         Ok(())
     }
 }
-fn open(m: &Memory, idler: usize, tag: Tag) -> Result<ApplyOutcome> {
-    if active() && idler != 0 && STRIP.with_borrow(|s| s.as_ref().is_some_and(|s| s.rows.iter().any(|r| r.enemy == tag))) {
+fn open(m: &Memory, idler: usize, button: DisplayedObjectId, tag: Tag) -> Result<ApplyOutcome> {
+    if active() && idler != 0 && STRIP.with_borrow(|s| s.as_ref().is_some_and(|s| s.canvas.intent(button) == Some(&tag))) {
         let owner = m.ptr(idler + WAR_VIEW)?;
         if owner != 0 {
             super::open(m, owner, tag)?;
@@ -111,8 +97,8 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     }
     let current = || valid() && m.ptr(at + MENU) == Ok(menu);
     let pass = WidgetPass::new(m, &current);
-    let list = pass.call(menu, GuiWindow::FIND_OVERLAPPING_BOX, &[menu, c"WarOverviewButtonList".as_ptr() as usize])?;
-    if list == 0 || m.ptr(list)? != m.at(classes::OVERLAPPING_BOX) {
+    let list = pass.overlapping_box(menu, c"WarOverviewButtonList")?;
+    if list == 0 {
         reset();
         return Ok(());
     }
@@ -126,62 +112,48 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         },
         _ => &[],
     };
-    let mut state = match STRIP.take() {
-        Some(state)
-            if state.context.same_context(&context)
-                && state.host == host
-                && state.list == list
-                && state.rows.iter().map(|r| r.enemy).eq(entries.iter().map(|e| e.enemy))
-                && state.rows.iter().all(|r| panels::actions::published(r.button).is_some()) =>
-        {
-            state
-        }
-        old => {
-            if let Some(old) = old {
-                tooltips::retire_host(old.host);
-            }
-            pass.set(list, overlapping::CLEAR, &[list])?;
-            let manager = m.ptr(at + panels::scripted::IDLER_SHIELD_HELPER)?;
-            if manager == 0 {
-                return Ok(());
-            }
-            let mut rows = Vec::new();
-            for entry in entries {
-                let row = lists::create(&pass, manager, b"waroverview_shieldItem")?;
-                pass.set(list, overlapping::ADD, &[list, row.entry.addr(), 1])?;
-                let Some(button) = pass.button(row.root.addr(), c"button_war_overview_item")? else { return Err("missing war overview button".into()) };
-                pass.set(button.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[button.0, 1])?;
-                let button = DisplayedObjectId::from_addr(button.0);
-                let enemy = entry.enemy;
-                let receiver = local_actions::register(host, button, move |m, idler| open(m, idler.addr(), enemy)).ok_or("war strip capacity")?;
-                rows.push(Row { enemy, root: row.root, button, _click: receiver });
-            }
-            Strip { context, host, list, rows }
-        }
-    };
+    let mut state = STRIP.take().unwrap_or_default();
+    if state.list != list {
+        state.canvas.retire(m, false);
+        state.list = list;
+    }
+    state.canvas.attach(m, host, context);
+    let projected = draw(&mut state, &pass, IdlerId::from_addr(at), entries, lease);
+    if projected.is_ok() && current() {
+        STRIP.set(Some(state));
+    } else {
+        state.canvas.discard();
+    }
+    projected
+}
+
+fn draw(state: &mut Strip, pass: &WidgetPass, idler: IdlerId, entries: &[Shield], lease: &PublicationLease<'_>) -> Result<()> {
+    let list = state.list;
+    let mut view = state.canvas.begin_pass(pass, idler)?;
+    if pass.m.ptr(idler.addr() + panels::scripted::IDLER_SHIELD_HELPER)? == 0 {
+        view.clear_group(list)?;
+        state.canvas.discard();
+        return Ok(());
+    }
+    let rows = entries.iter().enumerate().map(|(i, entry)| RowSpec::new(i, b"waroverview_shieldItem").slot(entry.enemy.0));
+    view.shield_group_at(list, rows, |row, i| shield(row, &entries[i]))?;
     // The idler shows the overlapping box even when the last war ends.
     pass.visible(list, true)?;
-    let mut tips = BTreeMap::new();
-    for (row, entry) in state.rows.iter().zip(entries) {
-        pass.scripted(row.button.addr(), true)?;
-        if let Some(icon) = pass.icon(row.root.addr(), c"waroverview_icon")? {
-            pass.icon_shield(at, icon, entry.enemy)?;
-        }
-        if let Some(progress) = pass.row_label(row.root.addr(), c"progress")? {
-            pass.text(progress, entry.progress.as_bytes())?;
-            pass.scripted(progress.0, true)?;
-        }
-        sprite(&pass, row.root.addr(), c"war_enthusiasm_icon", entry.sprite)?;
-        tip(&mut tips, row.button.addr(), &entry.tip);
-        if let Some(icon) = pass.icon(row.root.addr(), c"war_enthusiasm_icon")? {
-            tip(&mut tips, icon.0, &entry.enthusiasm);
-        }
-    }
-    if !tooltips::publish_host(host, lease.sequence(), tips) {
-        return Err("war shield tooltip capacity".into());
-    }
     pass.check()?;
-    state.context = context;
-    STRIP.set(Some(state));
+    state.canvas.commit_controls(Some(lease.sequence()), |button, enemy| {
+        let id = button.id;
+        button.local(move |m, idler| open(m, idler.addr(), id, enemy))
+    })
+}
+
+fn shield(row: &mut Scope<Tag>, entry: &Shield) -> Result<()> {
+    let button = ButtonNode::new(c"button_war_overview_item", Click::Bound(entry.enemy), &entry.tip).show(Visibility::Scripted(true));
+    if !row.paint_button(button, |w, b| w.set(b.0, GuiButton::SET_RIGHT_CLICK, &[b.0, 1]))? {
+        return Err("missing war overview button".into());
+    }
+    let idler = row.idler().addr();
+    row.paint(IconNode::new(c"waroverview_icon", TipSpec::Empty), |w, i| w.icon_shield(idler, i, entry.enemy).map(drop))?;
+    row.field(LabelNode::new(c"progress", Some(entry.progress.as_bytes()), TipSpec::Empty).row().show(Visibility::Scripted(true)))?;
+    row.image(IconNode::new(c"war_enthusiasm_icon", &entry.enthusiasm).sprite(entry.sprite).show(Visibility::Scripted(!entry.sprite.is_empty())))?;
     Ok(())
 }

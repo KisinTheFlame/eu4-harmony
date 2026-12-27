@@ -96,6 +96,20 @@ impl<I: Clone + Eq> HostReconciler<I> {
     pub(crate) fn intent(&self, id: DisplayedObjectId) -> Option<&I> {
         self.buttons.intent(id)
     }
+    pub(crate) fn has_intent(&self, intent: &I) -> bool {
+        self.buttons.has_intent(intent)
+    }
+    /// Editing a draft can invalidate submission while leaving cancel available.
+    pub(crate) fn retain_bindings(&mut self, keep: impl FnMut(&I) -> bool) {
+        self.buttons.retain(keep);
+    }
+    pub(crate) fn trim_tips(&mut self) {
+        self.targets.tips.retain(|_, tip| {
+            tip.main = GameText::from_bytes(crate::trim_tooltip_whitespace(tip.main.as_bytes())).unwrap_or_default();
+            tip.delayed = GameText::from_bytes(crate::trim_tooltip_whitespace(tip.delayed.as_bytes())).unwrap_or_default();
+            !tip.is_empty()
+        });
+    }
     pub(crate) fn row_hit(&self, surface: DisplayedObjectId) -> Option<DisplayedObjectId> {
         self.targets.hits.get(&surface).copied()
     }

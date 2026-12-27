@@ -34,6 +34,20 @@ pub(super) fn rule(m: &Memory, dialog: GuiDialog) -> Result<Rule> {
     .unwrap_or(Rule::Ordinary))
 }
 
+/// Shortcuts use the same decision as the controls. Disabled answers
+/// must have no published receiver, including during a pending demand.
+pub(super) fn answers(view: &mut Scope<Command>, choice: HostedDialog, ready: bool, blocked: bool) -> Result<()> {
+    for (name, accept) in [(c"AgreeButton", true), (c"DeclineButton", false)] {
+        let intent = match choice {
+            HostedDialog::Action(offer) => Command::Answer { offer, accept, automatic: false },
+            HostedDialog::SuccessionWar(key) => Command::SuccessionWar { key, accept },
+        };
+        let click = if ready && (accept || !blocked) { Click::Action { enabled: true, intent } } else { Click::Decorative { enabled: false } };
+        view.button(ButtonNode::new(name, click, TipSpec::Empty))?;
+    }
+    Ok(())
+}
+
 fn open(m: &Memory, at: usize) -> bool {
     GuiDialog::from_addr(at).is_some_and(|dialog| dialog.done(m) == Ok(false))
 }

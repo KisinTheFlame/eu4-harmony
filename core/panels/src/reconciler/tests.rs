@@ -425,3 +425,58 @@ fn stacked_controls_publish_only_visible_live_tips() {
     assert_eq!(host.pending_tips().len(), 1);
     assert!(host.pending_tip(ids[0]).is_some());
 }
+
+#[test]
+fn treaty_selection_writes_the_model_and_only_the_requested_frame() {
+    extern "C" fn paint(at: usize, value: i32) {
+        show(at);
+        frame(at, value);
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = Object::new(0xb00).points_to(0, Object::new(GuiWindow::FIND_CHECKBOX + 8).u64(GuiWindow::FIND_CHECKBOX, find as *const () as u64));
+    let toggle = Object::new(0x400).u64(0, m.at(classes::TOGGLE) as u64);
+    root.set(8, &toggle.at().to_ne_bytes());
+    image.u64(classes::TOGGLE + GuiElement::FRAME, paint as *const () as u64);
+    let mut canvas = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+    for (i, (selected, sprite)) in [(true, 5), (true, 1), (false, 2)].into_iter().enumerate() {
+        let mut button = ButtonNode::new(c"select", Click::Bound(1), TipSpec::Empty).frame(sprite);
+        button.lookup = Lookup::Checkbox(selected);
+        assert!(view.checkbox(CheckboxNode(button)).unwrap());
+        assert_eq!(m.u8(toggle.at() + 8), Ok(i as u8 + 1));
+        assert_eq!(m.i32(toggle.at() + checkbox::FRAME), Ok(i32::from(selected)));
+        assert_eq!(m.i32(toggle.at() + 12), Ok(sprite));
+    }
+}
+
+#[test]
+fn editing_a_dialog_keeps_cancel_and_retires_the_previous_agreement() {
+    use crate::actions::{published, ApplyOutcome};
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let root = controls(&image);
+    let mut canvas = host(&image, &root);
+    let w = WidgetPass::new(image.memory(), &|| true);
+    let send = DisplayedObjectId::from_addr(1);
+    let cancel = DisplayedObjectId::from_addr(2);
+    let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+    view.fallback_binding(send, 1);
+    view.fallback_binding(cancel, 2);
+    let blank = GameText::from_bytes(" \r\n").unwrap();
+    let delayed = GameText::from_bytes("  refused\t").unwrap();
+    view.element_tip(send, (&blank, &delayed));
+    view.element_tip(cancel, &blank);
+    canvas.trim_tips();
+    assert_eq!(canvas.pending_tip(send).unwrap().delayed.as_bytes(), b"refused");
+    assert!(canvas.pending_tip(cancel).is_none());
+    canvas.commit_bindings(|b, _| b.local(|_, _| Ok(ApplyOutcome::Handled))).unwrap();
+    let lifetime = published(cancel).unwrap().lifetime();
+    assert!(canvas.has_intent(&1));
+    canvas.retain_bindings(|intent| *intent == 2);
+    assert!(!canvas.has_intent(&1));
+    assert!(published(send).is_none());
+    assert_eq!(published(cancel).unwrap().lifetime(), lifetime);
+}

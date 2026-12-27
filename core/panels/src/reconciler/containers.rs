@@ -1,6 +1,7 @@
 //! The native list owns its entries. Each entry owns the state of all
 //! containers below its window, including those inside a subwindow.
 use super::*;
+mod groups;
 use crate::lists::{self, ManagedList, ManagedSmoothList};
 use eu4_harmony_core_domain::input::GuiPos;
 use eu4_harmony_core_native::{
@@ -11,9 +12,10 @@ use eu4_harmony_core_native::{
     },
     points::GameFunction,
 };
+#[cfg(test)]
+pub(crate) use groups::chunked;
 use std::{
     cell::RefCell,
-    ffi::CString,
     rc::{Rc, Weak},
 };
 
@@ -60,6 +62,7 @@ enum Kind {
     Grid,
     Overlap,
     NamedOverlap,
+    ShieldGroup,
 }
 
 pub struct ListSpec<'a> {
@@ -110,7 +113,7 @@ impl<'a> ListSpec<'a> {
                 }
                 Ok(at)
             }
-            Kind::Auto | Kind::NamedOverlap => unreachable!(),
+            Kind::Auto | Kind::NamedOverlap | Kind::ShieldGroup => unreachable!(),
         }
     }
     fn show(&self, w: &WidgetPass, at: usize, visible: bool) -> Result<()> {
@@ -214,7 +217,7 @@ impl Container {
             Kind::Standard => Native::List(ManagedList::new(GuiListBox::from_addr(at).unwrap())),
             Kind::Smooth => Native::Smooth(ManagedSmoothList::new(at)),
             Kind::Grid => Native::Grid,
-            Kind::Overlap | Kind::NamedOverlap => Native::Overlap,
+            Kind::Overlap | Kind::NamedOverlap | Kind::ShieldGroup => Native::Overlap,
         };
         Self { native, rows: Vec::new(), next: 0, initialized: false, offset_y: 0 }
     }
@@ -272,15 +275,9 @@ impl Container {
         }
     }
 
-    fn update(
-        &mut self,
-        w: &WidgetPass,
-        manager: GuiManager,
-        at: usize,
-        spec: &ListSpec,
-        specs: &[RowSpec],
-        initialize: &dyn Fn(usize, usize) -> Result<()>,
-    ) -> Result<()> {
+    fn update<I>(&mut self, scope: &Scope<I>, at: usize, spec: &ListSpec, specs: &[RowSpec], initialize: &dyn Fn(usize, usize) -> Result<()>) -> Result<()> {
+        let w = scope.widgets();
+        let manager = scope.manager;
         w.check()?;
         let m = w.m;
         if self.offset_y != spec.offset_y {
@@ -375,8 +372,12 @@ impl Container {
             }
             Native::Overlap => {
                 w.set(at, overlapping::CLEAR, &[at])?;
+                let owner = if spec.kind == Kind::ShieldGroup { m.ptr(scope.idler.addr() + crate::scripted::IDLER_SHIELD_HELPER)? } else { manager.addr() };
+                if owner == 0 {
+                    return Err("missing overlapping row owner".into());
+                }
                 for row in &mut rows {
-                    let entry = lists::create(w, manager.addr(), &row.template)?;
+                    let entry = lists::create(w, owner, &row.template)?;
                     w.set(at, overlapping::ADD, &[at, entry.entry.addr(), 1])?;
                     row.root = entry.root.addr();
                 }
@@ -573,25 +574,6 @@ impl<I> Scope<'_, '_, I> {
         }
         Ok(())
     }
-    /// Ledger columns allocate their own boxes and set the width before formatting.
-    pub(crate) fn group_at<'t>(
-        &mut self,
-        at: usize,
-        rows: impl IntoIterator<Item = RowSpec<'t>>,
-        render: impl FnMut(&mut Scope<I>, usize) -> Result<()>,
-    ) -> Result<()> {
-        self.populate(
-            at,
-            ListSpec { kind: Kind::Overlap, ..ListSpec::list(b"") },
-            &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(),
-            &|_, _| Ok(()),
-            render,
-        )?;
-        if at != 0 {
-            self.w.set(at, overlapping::FORMAT, &[at])?;
-        }
-        Ok(())
-    }
     pub fn group<'t>(
         &mut self,
         name: &CStr,
@@ -618,18 +600,23 @@ impl<I> Scope<'_, '_, I> {
         if at == 0 {
             return Ok(());
         }
-        let cell = self.tree.containers.entry(at).or_insert_with(|| {
-            let cell = Rc::new(RefCell::new(Container::new(at, spec.kind)));
-            if spec.kind == Kind::Grid {
-                GRIDS.with_borrow_mut(|g| {
-                    g.retain(|_, v| v.strong_count() != 0);
-                    g.insert(at, Rc::downgrade(&cell));
-                });
-            }
-            cell
-        });
+        let cell = self
+            .tree
+            .containers
+            .entry(at)
+            .or_insert_with(|| {
+                let cell = Rc::new(RefCell::new(Container::new(at, spec.kind)));
+                if spec.kind == Kind::Grid {
+                    GRIDS.with_borrow_mut(|g| {
+                        g.retain(|_, v| v.strong_count() != 0);
+                        g.insert(at, Rc::downgrade(&cell));
+                    });
+                }
+                cell
+            })
+            .clone();
         let mut c = cell.borrow_mut();
-        c.update(self.w, self.manager, at, &spec, rows, initialize)?;
+        c.update(self, at, &spec, rows, initialize)?;
         if spec.kind == Kind::NamedOverlap {
             if self.w.m.u8(at + GuiElement::VISIBLE)? != 0 {
                 self.w.visible(at, true)?;
@@ -651,48 +638,4 @@ impl<I> Scope<'_, '_, I> {
         }
         Ok(())
     }
-    pub fn overlapping<'t, T>(
-        &mut self,
-        prefix: &str,
-        per_box: usize,
-        items: &'t [T],
-        spec: impl Fn(usize, &'t T) -> RowSpec<'t>,
-        mut render: impl FnMut(&mut Scope<I>, &T) -> Result<()>,
-    ) -> Result<()> {
-        let w = self.w;
-        chunked(w, self.root, prefix, per_box, items, |at, group| {
-            let rows: Vec<_> = group.iter().enumerate().map(|(i, t)| spec(i, t)).collect();
-            self.populate(at, ListSpec { kind: Kind::Overlap, ..ListSpec::list(b"") }, &rows, &|_, _| Ok(()), |row, i| render(row, &group[i]))
-        })
-    }
-}
-
-pub(crate) fn chunked<'t, T>(
-    w: &WidgetPass,
-    root: usize,
-    prefix: &str,
-    per_box: usize,
-    items: &'t [T],
-    mut fill: impl FnMut(usize, &'t [T]) -> Result<()>,
-) -> Result<()> {
-    if per_box == 0 || per_box > LIMIT {
-        return Err("invalid overlapping box capacity".into());
-    }
-    let mut groups = items.chunks(per_box);
-    for index in 1..=LIMIT {
-        let name = CString::new(format!("{prefix}{index}")).map_err(|_| "invalid box name")?;
-        let at = w.overlapping_box(root, &name)?;
-        if at == 0 {
-            break;
-        }
-        let group = groups.next().unwrap_or_default();
-        fill(at, group)?;
-        if !group.is_empty() {
-            w.set(at, overlapping::FORMAT, &[at])?;
-            if w.m.u8(at + GuiElement::VISIBLE)? != 0 {
-                w.visible(at, true)?;
-            }
-        }
-    }
-    Ok(())
 }
