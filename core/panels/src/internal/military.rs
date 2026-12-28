@@ -2,6 +2,9 @@ use super::*;
 use eu4_harmony_core_domain::internal::Military;
 use eu4_harmony_core_native::objects::{GuiElement, GuiTextBox};
 const SHIFTED: usize = 0xaf8;
+const SHOW_POSITION: usize = 0x52c;
+const SLIDE_START: usize = 0x53c;
+const SLIDE_TARGET: usize = 0x544;
 const SET_TEXT_POSITION: usize = 0x168;
 const MOVE_SCROLLBAR: eu4_harmony_core_native::points::GameFunction<2> = eu4_harmony_core_native::points::GameFunction::at(0x15545c0);
 use eu4_harmony_core_native::objects::gui::GuiTextRenderer;
@@ -30,6 +33,9 @@ const DOCTRINES: usize = 0x668;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xfbc2ff, "45 38 a6 f8 0a 00 00", "Professionalism layout already applied").uses(&[SHIFTED]),
+        Point::keep(0x82069e, "48 8b 01 48 8b 91 2c 05 00 00 ff 50 30", "Reset country page position to show_position on close")
+            .uses(&[SHOW_POSITION, GuiWindow::SET_POSITION]),
+        Point::keep(0x1546dae, "4c 89 87 3c 05 00 00 48 89 9f 44 05 00 00", "Window slide endpoints").uses(&[SLIDE_START, SLIDE_TARGET]),
         Point::keep(0xfbc31e, "ff 90 58 01 00 00", "Professionalism window size").uses(&[GuiWindow::GET_SIZE]),
         Point::keep(0xfbc420, "48 8b 88 18 01 00 00 8b 91 20 02 00 00 44 8b 81 24 02 00 00", "Military title position")
             .uses(&[GuiTextBox::RENDERER, GuiTextRenderer::POS]),
@@ -78,39 +84,53 @@ impl View<'_, '_> {
         if let Some(icon) = background {
             w.scripted(icon.0, drilling)?;
         }
-        if prof == 0 || (m.u8(page + SHIFTED)? != 0) == drilling {
-            return Ok(if drilling { prof } else { 0 });
+        if prof == 0 {
+            return Ok(0);
         }
         let mut size = [0i32; 2];
         w.call(prof, GuiWindow::GET_SIZE, &[prof, size.as_mut_ptr() as usize])?;
-        let dy = if drilling { size[1] } else { -size[1] };
         let packed = |x: i32, y: i32| x as u32 as usize | ((y as u32 as usize) << 32);
-        let shift = |at: usize, element: usize, slot: usize, delta: i32| -> Result<()> {
-            let mut pos = [0i32; 2];
-            w.call(element, GuiElement::PLACED, &[element, pos.as_mut_ptr() as usize])?;
-            let [x, y] = eu4_harmony_core_domain::input::GuiPos::from_raw(pos).xy();
-            w.set(at, slot, &[at, packed(x, y.saturating_add(delta))])
-        };
-        shift(root, root + GuiWindow::GUI, GuiWindow::SET_POSITION, dy)?;
-        if let Some(icon) = background {
-            shift(icon.0, icon.0, GuiElement::PLACE, -dy)?;
-        }
-        if let Some(b) = w.button(root, c"close_button")? {
-            shift(b.0, b.0, GuiElement::PLACE, -dy)?;
-        }
-        if let Some(title) = w.label(root, c"window_title")? {
-            let renderer = m.ptr(title.0 + GuiTextBox::RENDERER)?;
-            if renderer != 0 {
-                let pos = renderer + GuiTextRenderer::POS;
-                let target = eu4_harmony_core_domain::input::GuiPos::new(m.i32(pos)?, m.i32(pos + 4)?.saturating_sub(dy));
-                move_label(w, title, target)?;
+        if (m.u8(page + SHIFTED)? != 0) != drilling {
+            let dy = if drilling { size[1] } else { -size[1] };
+            let shift = |at: usize, element: usize, slot: usize, delta: i32| -> Result<()> {
+                let mut pos = [0i32; 2];
+                w.call(element, GuiElement::PLACED, &[element, pos.as_mut_ptr() as usize])?;
+                let [x, y] = eu4_harmony_core_domain::input::GuiPos::from_raw(pos).xy();
+                w.set(at, slot, &[at, packed(x, y.saturating_add(delta))])
+            };
+            if let Some(icon) = background {
+                shift(icon.0, icon.0, GuiElement::PLACE, -dy)?;
             }
+            if let Some(b) = w.button(root, c"close_button")? {
+                shift(b.0, b.0, GuiElement::PLACE, -dy)?;
+            }
+            if let Some(title) = w.label(root, c"window_title")? {
+                let renderer = m.ptr(title.0 + GuiTextBox::RENDERER)?;
+                if renderer != 0 {
+                    let pos = renderer + GuiTextRenderer::POS;
+                    let target = eu4_harmony_core_domain::input::GuiPos::new(m.i32(pos)?, m.i32(pos + 4)?.saturating_sub(dy));
+                    move_label(w, title, target)?;
+                }
+            }
+            let doctrine = m.ptr(page + DOCTRINES)?;
+            if doctrine != 0 {
+                shift(doctrine, doctrine + GuiWindow::GUI, GuiWindow::SET_POSITION, dy)?;
+            }
+            m.write(page + SHIFTED, &[u8::from(drilling)])?;
         }
-        let doctrine = m.ptr(page + DOCTRINES)?;
-        if doctrine != 0 {
-            shift(doctrine, doctrine + GuiWindow::GUI, GuiWindow::SET_POSITION, dy)?;
+        // Closing another tab restores the root independently of the shifted children.
+        let show_y = m.i32(root + SHOW_POSITION + 4)?;
+        let wanted_y = show_y.saturating_add(if drilling { size[1] } else { 0 });
+        let gui = root + GuiWindow::GUI;
+        let mut pos = [0i32; 2];
+        w.call(gui, GuiElement::PLACED, &[gui, pos.as_mut_ptr() as usize])?;
+        if pos[1] != wanted_y {
+            w.set(root, GuiWindow::SET_POSITION, &[root, packed(pos[0], wanted_y)])?;
         }
-        m.write(page + SHIFTED, &[u8::from(drilling)])?;
+        if m.i32(root + GuiWindow::SLIDE_STATE)? == 1 && (m.i32(root + SLIDE_START + 4)? != wanted_y || m.i32(root + SLIDE_TARGET + 4)? != wanted_y) {
+            m.write(root + SLIDE_START + 4, &wanted_y.to_le_bytes())?;
+            m.write(root + SLIDE_TARGET + 4, &wanted_y.to_le_bytes())?;
+        }
         Ok(if drilling { prof } else { 0 })
     }
 
