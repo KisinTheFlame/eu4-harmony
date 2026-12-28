@@ -52,6 +52,7 @@ pub mod entry {
 pub mod interaction {
     pub const TOKEN: usize = 0x8;
     pub const KEY: usize = 0x30;
+    pub const CENTER: usize = 0x90;
     pub const COST_POWER: usize = 0x94;
     pub const COST: usize = 0x98;
     pub const TRIGGER: usize = 0xa0;
@@ -92,6 +93,7 @@ pub fn points() -> Vec<Point> {
         // The interaction's constructor copies the mechanic's key and its own.
         Point::keep(0x7b5930usize, "49 8d 50 10", "mechanic key").uses(&[definition::KEY]),
         Point::keep(0x7b599fusize, "48 8d 4f 30", "interaction key").uses(&[interaction::KEY]),
+        Point::keep(0x13b41f3usize, "80 be 90 00 00 00 00", "interaction button centering").uses(&[interaction::CENTER]),
         // The interaction check: its offer, cooldown, cost and trigger.
         Point::keep(0x7b6afausize, "48 8d 8b 08 01 00 00", "interaction potential").uses(&[interaction::POTENTIAL]),
         Point::keep(0x7b6b34usize, "44 8b 83 ac 01 00 00", "interaction cooldown token").uses(&[interaction::COOLDOWN]),

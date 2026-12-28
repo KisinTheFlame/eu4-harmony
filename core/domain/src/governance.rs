@@ -193,7 +193,7 @@ values! {
         template: GameText,
         bar: Option<PowerBar>,
         action: Action,
-    }
+    } center: bool,
 }
 
 values! {

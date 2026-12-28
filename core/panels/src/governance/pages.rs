@@ -1,10 +1,15 @@
 use super::*;
+use eu4_harmony_core_domain::input::GuiPos;
+use eu4_harmony_core_native::objects::GuiElement;
+use panels::lists::{self, RowSize};
 use std::ffi::CString;
 use Visibility::*;
 const KEEP_TOP_BACKGROUND: usize = 0x6a0;
 const REFORMS_PER_ROW: usize = 0xe0;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x13b41fc, "49 8b 07 48 8d 54 24 30 49 8b cf ff 90 e0 00 00 00 8b 18 49 8b 4e 60 48 83 c1 30 48 8b 01 48 8d 54 24 30 ff 90 e0 00 00 00 8b 38 2b fb 49 8b 0f 48 8b 99 88 02 00 00", "Center government interaction button inside its entry").uses(&[lists::ELEMENT_SIZE, GuiWindow::GUI, GuiElement::PLACE]),
+        Point::keep(0x13b6216, "48 8b 48 60 48 85 c9 74 10 48 8b 01 45 33 c0 48 8d 55 6f ff 90 60 01 00 00 48 8b 55 6f 48 8b 4f 08 e8 b4 df 1c 00", "Resize government interaction row to tallest entry").uses(&[lists::SMOOTH_WINDOW, lists::SET_ROW_SIZE]),
         Point::keep(0xf397a8, "80 bb a0 06 00 00 00", "Keep the top government background").uses(&[KEEP_TOP_BACKGROUND]),
         Point::keep(0x1058ccc, "f7 b9 e0 00 00 00", "horizontal reform count from the position definition").uses(&[REFORMS_PER_ROW]),
     ]
@@ -147,7 +152,7 @@ impl View<'_, '_> {
         }
         Ok(())
     }
-    pub(super) fn government(&mut self, page: usize, c: &data::Government, state: State) -> Result<()> {
+    pub(super) fn government(&mut self, page: usize, c: &data::Government, state: State, bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
         self.text_source(page, c.gov_kind);
         self.field(LabelNode::new(c"government_name", Some(c.name.as_bytes()), &c.tips.name).cached(c.rank as u64))?;
         self.icon(c"government_type_icon", Some(c.type_frame), &c.type_tip)?;
@@ -214,9 +219,27 @@ impl View<'_, '_> {
                 window.reform_levels(&c.tiers)?;
             }
         }
-        self.mechanics(&c.mechanics)
+        self.mechanics(&c.mechanics, bases)
     }
-    fn mechanics(&mut self, items: &[data::MechanicRow]) -> Result<()> {
+
+    fn center_interaction(&self, bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
+        let w = self.widgets();
+        let root = self.window().addr();
+        let Some(b) = w.button(root, c"government_interaction_button")? else { return Ok(()) };
+        let mut pos = [0i32; 2];
+        let out = w.call(b.0, GuiElement::PLACED, &[b.0, pos.as_mut_ptr() as usize])?;
+        let [cur_x, cur_y] = if out != 0 { [w.m.i32(out)?, w.m.i32(out + 4)?] } else { pos };
+        let base_x = *bases.entry(DisplayedObjectId::from_addr(b.0)).or_insert(cur_x);
+        let btn_w = RowSize::element(w, b.0)?.width;
+        let row_w = RowSize::element(w, root + GuiWindow::GUI)?.width;
+        let wanted_x = base_x.saturating_add(row_w.saturating_sub(btn_w) / 2);
+        if cur_x != wanted_x {
+            w.set(b.0, GuiElement::PLACE, &[b.0, packed(GuiPos::new(wanted_x, cur_y))])?;
+        }
+        Ok(())
+    }
+
+    fn mechanics(&mut self, items: &[data::MechanicRow], bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
         use data::MechanicRow::*;
         self.image(IconNode::new(c"government_mechanics_bg", TipSpec::Empty).show(Scripted(!items.is_empty())))?;
         let list = ListSpec::smooth(b"specific_governments_list").centered(b"specific_governments_list_position").visible(!items.is_empty());
@@ -231,6 +254,7 @@ impl View<'_, '_> {
                 },
             )
         });
+        let mut resized = false;
         self.rows(list, rows, |row, i| match &items[i] {
             Power { bar, .. } => row.power_bar(Some(bar)),
             StatesGeneral(values) => row.states_general(values),
@@ -239,12 +263,34 @@ impl View<'_, '_> {
                     .iter()
                     .enumerate()
                     .map(|(i, item)| RowSpec::new(i, if item.template.is_empty() { b"government_interaction_type" } else { item.template.as_bytes() }));
+                let mut max_h = 0;
                 row.rows(ListSpec::smooth(b"government_interaction_list"), buttons, |button, i| {
                     button.interaction(c"government_interaction_button", &items[i])?;
+                    if items[i].center {
+                        button.center_interaction(bases)?;
+                    }
+                    max_h = max_h.max(RowSize::window(button.widgets(), button.window().addr())?.height);
                     button.power_bar(items[i].bar.as_ref())
-                })
+                })?;
+                if max_h > 0 {
+                    let w = row.widgets();
+                    let outer = row.window().addr();
+                    let mut size = RowSize::window(w, outer)?;
+                    if size.height != max_h {
+                        size.height = max_h;
+                        size.set_window(w, outer)?;
+                        size.set_smooth(w, lists::smooth(w, outer, b"government_interaction_list")?)?;
+                        resized = true;
+                    }
+                }
+                Ok(())
             }
-        })
+        })?;
+        if resized {
+            let w = self.widgets();
+            lists::relayout_smooth(w, lists::smooth(w, self.window().addr(), b"specific_governments_list")?)?;
+        }
+        Ok(())
     }
     fn power_bar(&mut self, bar: Option<&data::PowerBar>) -> Result<()> {
         let visible = Element(bar.is_some());

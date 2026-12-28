@@ -9,7 +9,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{classes, functions},
-        list, GuiListBox, GuiListEntry, GuiManager, GuiWindow,
+        list, GuiElement, GuiListBox, GuiListEntry, GuiManager, GuiWindow,
     },
     points::{GameFunction, Point},
 };
@@ -37,6 +37,11 @@ pub(super) const SMOOTH_WINDOW: usize = 0x60;
 pub(super) const SMOOTH_SIZE: usize = 0x68;
 pub(super) const FIND_SMOOTH: usize = 0x1a0;
 
+const SET_SMOOTH_SIZE: GameFunction<2> = GameFunction::at(0x15841f0);
+const SMOOTH_UPDATE: usize = 8;
+pub(crate) const ELEMENT_SIZE: usize = 0xe0;
+pub(crate) const SET_ROW_SIZE: usize = 0x160;
+const SMOOTH_STEP: GameFunction<2> = GameFunction::at(0x1583d50);
 const SMOOTH_SHOW: usize = 0xa0;
 const SMOOTH_HIDE: usize = 0xa8;
 const SMOOTH_SCROLLBAR: usize = 0x230;
@@ -54,6 +59,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf28072, "b9 68 00 00 00", "smooth entry allocation").uses(&[SMOOTH_SIZE]),
         Point::keep(0x1583cba, "48 89 83 e0 00 00 00", "smooth list head").uses(&[SMOOTH_FIRST]),
         Point::keep(0x1583c72, "48 8d 7e 38", "smooth entry interface").uses(&[ENTRY_INTERFACE]),
+        Point::keep(SET_SMOOTH_SIZE, "48 89 5c 24 18 48 89 54 24 10 57 48 83 ec 20", "Set smooth listbox dimensions"),
+        Point::keep(0x1583d8e, "48 83 c5 f8", "Recover smooth list from update interface").uses(const { &[SMOOTH_UPDATE.wrapping_neg()] }),
+        Point::keep(0x1583a6d, "c6 81 cd 00 00 00 01", "Show the smooth list element").uses(&[SMOOTH_UPDATE + GuiElement::VISIBLE]),
+        Point::keep(SMOOTH_STEP, "40 55 48 81 ec 80 00 00 00 80 b9 c5 00 00 00 00", "Update smooth listbox row positions").uses(&[GuiElement::VISIBLE]),
+        Point::keep(0x121083e, "c6 02 01 48 8b 48 10", "Snap each smooth list entry").uses(&[list::NEXT]),
         Point::method(SMOOTH, SMOOTH_SHOW, 0x1583a60, "show smooth list"),
         Point::method(SMOOTH, SMOOTH_HIDE, 0x1583b30, "hide smooth list"),
         Point::keep(0x1583ad2, "48 8b 8f 30 02 00 00", "smooth scrollbar").uses(&[SMOOTH_SCROLLBAR]),
@@ -146,6 +156,66 @@ pub(super) fn smooth(pass: &WidgetPass, window: usize, name: &[u8]) -> Result<us
 }
 pub(super) fn smooth_visible(pass: &WidgetPass, at: usize, show: bool) -> Result<()> {
     pass.set(at, if show { SMOOTH_SHOW } else { SMOOTH_HIDE }, &[at])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowSize {
+    pub width: i32,
+    pub height: i32,
+}
+
+impl RowSize {
+    pub fn element(w: &WidgetPass, element: usize) -> Result<Self> {
+        let mut size = [0i32; 2];
+        let out = w.call(element, ELEMENT_SIZE, &[element, size.as_mut_ptr() as usize])?;
+        let [width, height] = if out != 0 { [w.m.i32(out)?, w.m.i32(out + 4)?] } else { size };
+        Ok(Self { width, height })
+    }
+
+    pub fn window(w: &WidgetPass, window: usize) -> Result<Self> {
+        let mut size = [0i32; 2];
+        w.call(window, GuiWindow::GET_SIZE, &[window, size.as_mut_ptr() as usize])?;
+        Ok(Self { width: size[0], height: size[1] })
+    }
+
+    pub fn set_window(self, w: &WidgetPass, window: usize) -> Result<()> {
+        let size = [self.width, self.height];
+        w.set(window, SET_ROW_SIZE, &[window, size.as_ptr() as usize, 0])
+    }
+
+    pub fn set_smooth(self, w: &WidgetPass, list: usize) -> Result<()> {
+        if list != 0 {
+            let packed = self.width as u32 as usize | ((self.height as u32 as usize) << 32);
+            SET_SMOOTH_SIZE.call(w.m, [list, packed])?;
+            w.check()?;
+        }
+        Ok(())
+    }
+}
+
+/// Recompute positions immediately after a row changes size, even while paused.
+pub(crate) fn relayout_smooth(pass: &WidgetPass, list_at: usize) -> Result<()> {
+    let m = pass.m;
+    if list_at == 0 || m.ptr(list_at)? != m.at(SMOOTH) {
+        return Ok(());
+    }
+    pass.check()?;
+    let element = list_at + SMOOTH_UPDATE;
+    if m.u8(element + GuiElement::VISIBLE)? != 0 {
+        pass.set(list_at, SMOOTH_SHOW, &[list_at])?;
+    }
+    for node in eu4_harmony_core_native::containers::chain(m, m.ptr(list_at + SMOOTH_FIRST)?, list::NEXT, MAX_ROWS)? {
+        let iface = m.ptr(node)?;
+        if iface != 0 {
+            m.write(iface + (SMOOTH_SNAP - ENTRY_INTERFACE), &[1])?;
+        }
+    }
+    if m.base != 0 {
+        // The update interface takes elapsed time in XMM1.
+        m.call_ptr_f32(m.at(SMOOTH_STEP), element, 0.0)?;
+        pass.check()?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -374,6 +444,49 @@ mod tests {
 
     thread_local! {
         static NEXT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn resizing_snaps_all_smooth_rows_before_the_zero_time_step() {
+        const SHOWN: usize = 0x20;
+        const STEPPED: usize = 0x21;
+        extern "C" fn show(list: usize) {
+            unsafe { *((list + SHOWN) as *mut u8) = 1 };
+        }
+        extern "C" fn step(interface: usize, elapsed: f32) {
+            let list = interface - SMOOTH_UPDATE;
+            let m = Memory { base: 0 };
+            let mut node = m.ptr(list + SMOOTH_FIRST).unwrap();
+            let mut snapped = 0;
+            while node != 0 {
+                let row = m.ptr(node).unwrap() - ENTRY_INTERFACE;
+                snapped += m.u8(row + SMOOTH_SNAP).unwrap();
+                node = m.ptr(node + list::NEXT).unwrap();
+            }
+            if elapsed == 0.0 {
+                m.write(list + STEPPED, &[snapped]).unwrap();
+            }
+        }
+
+        register_checked(&crate::testing::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image.function(SMOOTH_STEP.rva(), step as *const ()).u64(SMOOTH + SMOOTH_SHOW, show as *const () as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        let rows = [Object::new(SMOOTH_SIZE), Object::new(SMOOTH_SIZE)];
+        let tail = Object::new(24).u64(0, (rows[1].at() + ENTRY_INTERFACE) as u64);
+        let head = Object::new(24).u64(0, (rows[0].at() + ENTRY_INTERFACE) as u64).points_to(list::NEXT, tail);
+        let list = Object::new(SMOOTH_FIRST + 8).u64(0, m.at(SMOOTH) as u64).points_to(SMOOTH_FIRST, head);
+        for visible in [0, 1] {
+            list.set(SMOOTH_UPDATE + GuiElement::VISIBLE, &[visible]);
+            list.set(STEPPED, &[0]);
+            for row in &rows {
+                row.set(SMOOTH_SNAP, &[0]);
+            }
+            relayout_smooth(&pass, list.at()).unwrap();
+            assert_eq!(m.u8(list.at() + SHOWN), Ok(visible));
+            assert_eq!(m.u8(list.at() + STEPPED), Ok(2));
+        }
     }
 
     #[test]

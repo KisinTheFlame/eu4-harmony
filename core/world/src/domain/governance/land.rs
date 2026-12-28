@@ -215,7 +215,7 @@ fn interactions(m: &Memory, c: &Ctx) -> GResult<Box<[Interaction]>> {
             e::CAN_INTERACT.call(m, [c.country.addr(), at, out])
         })?;
         let action = action(can as u8 != 0, text(main)?, e::written_interaction(c.player, index))?;
-        interactions.push(Interaction { name, action, sprite: text(format!("GFX_{key}"))?, template: GameText::empty(), bar: None })
+        interactions.push(Interaction { name, action, sprite: text(format!("GFX_{key}"))?, template: GameText::empty(), bar: None, center: false })
     }
     Ok(interactions.into_boxed_slice())
 }

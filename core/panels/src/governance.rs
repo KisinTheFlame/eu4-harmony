@@ -107,22 +107,26 @@ type View<'a, 'm> = Scope<'a, 'm, Intent>;
 struct Display {
     state: State,
     canvas: HostReconciler<Intent>,
+    interaction_bases: BTreeMap<DisplayedObjectId, i32>,
     pie: Option<pie::Chart>,
 }
 impl Display {
     fn attach(&mut self, m: &Memory, host: HostWindowId, context: PublicationRoot) {
         if let Some(old) = self.canvas.attach(m, host, context) {
+            self.interaction_bases.clear();
             self.clear_pie();
             DEMANDS.remove(&old);
             self.state = State::default();
         }
     }
     fn hide(&mut self, m: &Memory, live: bool) {
+        self.interaction_bases.clear();
         self.clear_pie();
         self.state.menu.close();
         self.canvas.hide(m, live);
     }
     fn retire(&mut self, m: &Memory, live: bool) {
+        self.interaction_bases.clear();
         self.clear_pie();
         if let Some((host, _)) = self.canvas.owner() {
             DEMANDS.remove(&host);
@@ -244,7 +248,7 @@ fn project(
     let state = display.state;
     match snapshot.as_ref() {
         Snapshot::Court(c) => view.court(c, state.menu)?,
-        Snapshot::Government(c) => view.government(page, c, state)?,
+        Snapshot::Government(c) => view.government(page, c, state, &mut display.interaction_bases)?,
         Snapshot::Estates(c) => {
             display.pie = pie::project(&w, page, c, lease.sequence())?;
             view.estates(idler, page, c, state.menu)?;

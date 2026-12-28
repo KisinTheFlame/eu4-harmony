@@ -193,7 +193,7 @@ fn interaction(m: &Memory, c: &Ctx, state: usize, key: &GameText, at: usize) -> 
     let action = interaction_action(enabled, tip, key.clone(), text(game_string::key(m, at + mech::interaction::KEY)?)?, name.clone(), body);
     let sprite = text(game_string::read(m, at + SPRITE)?)?;
     let template = text(game_string::read(m, at + TEMPLATE)?)?;
-    Ok(Interaction { name, sprite, template, bar: None, action })
+    Ok(Interaction { name, sprite, template, bar: None, center: m.u8(at + mech::interaction::CENTER)? != 0, action })
 }
 
 pub(super) fn interaction_order(m: &Memory, c: &Ctx, mechanic: &GameText, interaction: &GameText) -> GResult<Option<String>> {
@@ -364,7 +364,7 @@ mod mechanic_tests {
     fn item(cost: u32) -> Definition {
         let name = text(b"name").unwrap();
         let action = interaction_action(true, Tip::default(), text(b"m").unwrap(), text(b"i").unwrap(), name.clone(), text(b"body").unwrap());
-        Definition { cost, visible: Some(Interaction { name, sprite: GameText::empty(), template: GameText::empty(), bar: None, action }) }
+        Definition { cost, visible: Some(Interaction { name, sprite: GameText::empty(), template: GameText::empty(), bar: None, center: false, action }) }
     }
     #[test]
     fn groups_visible_interactions_in_threes_between_standalone_powers() {
