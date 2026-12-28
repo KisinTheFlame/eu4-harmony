@@ -114,6 +114,18 @@ impl Pass<'_, '_> {
         host.local.building_list = selector != 0;
         self.at(buildings)
             .button(ButtonNode::local(c"building_close_button", Intent::Local(Local::Buildings), TipSpec::Empty).show(Visibility::Scripted(selector == 0)))?;
+        if self.live.owner != 0 {
+            let bview = m.ptr(self.live.owner + BUILDINGS_VIEW)?;
+            if bview != 0 {
+                if let Some(btn) = self.w.button(buildings, c"building_close_button")? {
+                    let gfx = self.w.call(btn.0, BUTTON_GRAPHIC, &[btn.0])?;
+                    if gfx != 0 {
+                        let pos = bview + if native { CLOSE_POS_NATIVES } else { CLOSE_POS_DEFAULT };
+                        self.w.set(gfx, SET_GRAPHIC_POS, &[gfx, pos])?;
+                    }
+                }
+            }
+        }
         if selector == 0 {
             host.building_art.clear();
             return Ok(());

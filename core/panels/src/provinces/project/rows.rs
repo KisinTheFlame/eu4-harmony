@@ -2,6 +2,11 @@ use super::geography::sprite_if_changed;
 use super::*;
 
 mod buildings;
+const BUILDINGS_VIEW: usize = 0x2e8;
+const CLOSE_POS_DEFAULT: usize = 0x64;
+const CLOSE_POS_NATIVES: usize = 0x6c;
+const BUTTON_GRAPHIC: usize = 0x2c0;
+const SET_GRAPHIC_POS: usize = 0x168;
 static TOGGLE_SPRITE: CheckedCall<2> = CheckedCall::direct(0x124e6f1, "e8 da ef 2d 00", "Set the artwork on a building toggle");
 const PROJECT_LIST: usize = 0x1a0;
 const PROJECT_FIRST: usize = 0xe0;
@@ -15,6 +20,14 @@ static NEW: CheckedCall<3> = CheckedCall::direct(0x1398cd0, "e8 0b 9e 1e 00", "g
 pub(super) fn points() -> Vec<Point> {
     vec![
         TOGGLE_SPRITE.point(),
+        Point::keep(0x1346a20, "48 8b 8e e8 02 00 00", "Province buildings sub-controller").uses(&[BUILDINGS_VIEW]),
+        Point::keep(
+            0x1391eb0,
+            "48 8b 10 48 8b c8 ff 92 c0 02 00 00 48 8b 08 4c 8b 81 68 01 00 00 48 8b c8 80 bd 80 00 00 00 00 74 24 49 8d 56 6c 41 ff d0",
+            "Position building_close_button for native buildings",
+        )
+        .uses(&[BUTTON_GRAPHIC, SET_GRAPHIC_POS, CLOSE_POS_NATIVES]),
+        Point::keep(0x1391ef6, "49 8d 56 64 41 ff d0", "Restore default building_close_button position").uses(&[CLOSE_POS_DEFAULT]),
         NEW.point(),
         Point::keep(0x13bcc53, "48 8b 4e 38 48 83 c1 08 48 8b 01 49 8b d5 ff 90 18 01 00 00", "Assign province tooltip group to edicts listbox")
             .uses(&[GuiListBox::ELEMENT, eu4_harmony_core_native::objects::gui::window_gui::SET_TOOLTIP_GROUP]),
