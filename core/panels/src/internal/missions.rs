@@ -15,6 +15,7 @@ pub(super) fn points() -> Vec<Point> {
     Point::keep(HEIGHT,"f6 41 04 02 4c 8b c1 0f bf 41 02","Grid height"),
     Point::keep(PITCH,"48 89 5c 24 08 0f bf 41 02 45 0f b7 d8","Grid slot height"),
     Point::keep(0xfc1723, "ff 90 80 00 00 00", "Enable a mission connector for a completed prerequisite").uses(&[GuiElement::ENABLE]),
+    Point::keep(0xfc1a5c, "ff 90 68 02 00 00", "Enable a mission icon before checking prerequisites").uses(&[GuiElement::ENABLE_INPUT]),
     Point::keep(0xfc3d32,"49 8b 8f 98 01 00 00 48 8b 01 ff 50 48 49 8b 8f 90 01 00 00","Detach the smooth list row before rebuilding the grid").uses(&[GRID,LIST]),
     Point::keep(0xfc4432,"4c 8b 77 60 49 8b 06 48 8b b0 60 01 00 00 49 8b 8f 90 01 00 00 4c 8d 91 f8 00 00 00 48 8b 81 30 01 00 00 48 8b 90 7c 01 00 00 48 89 95 b8 00 00 00 48 81 c1 c8 00 00 00 48 c1 ea 20 e8 0d b7 5c 00 44 0f b7 c0 0f b7 95 bc 00 00 00 49 8b ca e8 ea b8 5c 00","Resolve the mission grid layout from its live definition"),
     Point::keep(0xfc4489,"41 0f af dd 48 8d 4f 38 48 8b 01 48 8d 95 c0 00 00 00 ff 50 28 8b 10 89 95 b0 00 00 00 89 9d b4 00 00 00 45 33 c0 48 8d 95 b0 00 00 00 49 8b ce ff d6","Resize the mission grid row"),
@@ -297,7 +298,9 @@ impl View<'_, '_> {
             };
             cell.image(IconNode::new(c"mission_entry_icon", &node.overview).sprite(sprite).show(Scripted(!node.eligible)))?;
             cell.image(IconNode::new(c"mission_entry_rewards", &node.rewards).show(Scripted(true)).frame(Some(frame)))?;
-            cell.image(IconNode::new(c"mission_icon", &node.overview).sprite(node.icon.as_bytes()))?;
+            let mut mission_icon = IconNode::new(c"mission_icon", &node.overview).sprite(node.icon.as_bytes()).show(Scripted(true));
+            mission_icon.input = Some(node.completed || node.unlocked);
+            cell.image(mission_icon)?;
         }
         Ok(())
     }
