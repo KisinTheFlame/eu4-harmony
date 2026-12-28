@@ -72,6 +72,7 @@ pub fn interface_settled() -> bool {
         && !gui_queue::needs_gui_pass()
         && !scene::has_pending_floating_text()
         && tooltip::tooltip_demands_settled()
+        && cursor::is_settled()
         && WORLD_EXECUTOR.latest_published_sequence().is_some_and(|seq| panels::display_sequence().map(|s| s.get()) == Some(seq))
 }
 

@@ -22,6 +22,7 @@ impl Executor {
             m.active_session = session;
             if session.is_none() {
                 m.next_safe_point_due = None;
+                m.next_place_due = None;
                 m.safe_points = false;
             }
             self.worker.notify_all();
@@ -155,14 +156,16 @@ impl Executor {
                             && m.active_session.is_some()
                             && m.context.is_some()
                     });
-                    let deadline = deadline.into_iter().chain(m.next_safe_point_due).min();
+                    let place_due = m.next_place_due.filter(|_| m.context.is_some() && m.ring.can_reserve_build());
+                    let deadline = deadline.into_iter().chain(m.next_safe_point_due).chain(place_due).min();
                     if let Some(due) = deadline {
                         let wait_for = due.saturating_duration_since(Instant::now());
                         if !wait_for.is_zero() {
                             m = self.worker.wait_timeout(m, wait_for).unwrap_or_else(|e| e.into_inner()).0;
                             continue;
                         }
-                        if m.safe_due(Instant::now()) || m.autonomous_time_step_due(Instant::now()) {
+                        let now = Instant::now();
+                        if m.safe_due(now) || m.autonomous_time_step_due(now) || m.place_due(now) {
                             continue;
                         }
                     }
@@ -332,11 +335,13 @@ impl Executor {
             }
         }
 
-        // 3. Pure-read demand, coalesced dirty-revision capture, or deferred native pause flush.
-        let target_root = m.pending_pure_root().or_else(|| m.pending_native_pause_flush.then(|| m.context.map(|c| c.root())).flatten());
+        // 3. Pure-read demand, coalesced dirty-revision capture, deferred native pause flush, or settling unit places.
+        let place_due = m.place_due(Instant::now());
+        let target_root = m.pending_pure_root().or_else(|| (m.pending_native_pause_flush || place_due).then(|| m.context.map(|c| c.root())).flatten());
         if let Some(root) = target_root {
             if m.ring.can_reserve_build() {
                 m.pending_native_pause_flush = false;
+                m.next_place_due = None;
                 let DemandSnapshot { generation: demand_gen, queries } = m.demands.snapshot_queries();
                 let build = m.ring.checkout_build(root, demand_gen).expect("checked can_reserve_build");
                 let checked_out_build = Some(CheckedOutBuildMeta::from(&build));
@@ -419,6 +424,16 @@ impl Executor {
         let mut m = self.lock();
         if m.safe_points {
             m.next_safe_point_due = recurring.then(|| Instant::now() + std::time::Duration::from_millis(16));
+        }
+    }
+
+    pub(in crate::drawing) fn pace_place_settling(&self, settling: bool) {
+        let mut m = self.lock();
+        if m.drains == 0 && !matches!(m.owner, Owner::Stopped) && m.context.is_some() {
+            m.next_place_due = settling.then(|| Instant::now() + std::time::Duration::from_millis(16));
+            if m.next_place_due.is_some() {
+                self.worker.notify_all();
+            }
         }
     }
 }

@@ -683,4 +683,15 @@ fn retiring_a_stale_display_draw_allows_the_next_native_frame_to_stage_instead_o
     let native_frame = frames.commit(frames.begin(0x100).unwrap()).unwrap();
     assert!(!with_frame(&frames, &mut subs, &native_frame, false, |s| s.submit(&native_frame)));
     assert!(frames.begin(0x100).is_none(), "native prepared draw failure still triggers one inline recovery");
+
+    let _lock = panels::test_publication_lock();
+    crate::drawing::WORLD_EXECUTOR
+        .install_world(true, crate::drawing::publication::SessionId::FIRST, crate::drawing::publication::Viewer::Player(eu4_harmony_core_world::Tag(1)))
+        .unwrap();
+    assert!(panels::uses_ordered_inputs());
+    let ordered_frames = Publication::default();
+    let ordered_frame = ordered_frames.commit(ordered_frames.begin(0x100).unwrap()).unwrap();
+    assert!(!with_frame(&ordered_frames, &mut subs, &ordered_frame, false, |s| s.submit(&ordered_frame)));
+    assert!(ordered_frames.begin(0x100).is_some(), "ordered three-thread mode must never wedge Publication::begin on retry_inline");
+    crate::drawing::WORLD_EXECUTOR.reset_world(true);
 }

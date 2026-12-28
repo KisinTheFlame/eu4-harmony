@@ -193,7 +193,30 @@ fn known_to_viewer(m: &Memory, viewer: Option<Country>, tag: Tag, capital: Optio
 }
 pub(super) const IS_INTERESTING_COUNTRY: GameFunction<2> = GameFunction::at(0x84c080);
 pub(super) const INTEREST: usize = 0x70;
-fn country_summary(m: &Memory, ctx: &game::World, tag: Tag, has_player: bool, viewer: Option<Country>) -> game::GResult<CountrySummary> {
+pub(super) const WORLD_GREAT_POWERS: usize = 0x1e58;
+pub(super) const GREAT_POWERS_BEGIN: usize = 0x28;
+pub(super) const GREAT_POWERS_END: usize = 0x30;
+const GREAT_POWER_ENTRY_SIZE: usize = 0x0c;
+
+fn great_power_indices(m: &Memory, world: World) -> game::GResult<Vec<i16>> {
+    let table = m.ptr(world.addr() + WORLD_GREAT_POWERS)?;
+    if table == 0 {
+        return Ok(Vec::new());
+    }
+    let begin = m.ptr(table + GREAT_POWERS_BEGIN)?;
+    let end = m.ptr(table + GREAT_POWERS_END)?;
+    if begin == 0 || end <= begin {
+        return Ok(Vec::new());
+    }
+    let count = ((end - begin) / GREAT_POWER_ENTRY_SIZE).min(256);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push((m.u64(begin + i * GREAT_POWER_ENTRY_SIZE)? >> 32) as i16);
+    }
+    Ok(out)
+}
+
+fn country_summary(m: &Memory, ctx: &game::World, tag: Tag, has_player: bool, viewer: Option<Country>, great_powers: &[i16]) -> game::GResult<CountrySummary> {
     let c = game::country(m, ctx, tag)?;
     let capital = c.capital(m)?;
     let interesting_to_viewer = if let Some(viewer) = viewer {
@@ -205,6 +228,7 @@ fn country_summary(m: &Memory, ctx: &game::World, tag: Tag, has_player: bool, vi
     Ok(CountrySummary {
         interesting_to_viewer,
         known_to_viewer: !has_player || known_to_viewer(m, viewer, tag, capital)?,
+        great_power: great_powers.contains(&tag.index()),
         capital_position: if has_player { None } else { capital.map(|p| domain::dialogs::finder::position(m, ctx, p)).transpose()?.flatten() },
         tag,
         overlord: Some(c.overlord(m)?).filter(|t| t.valid()),
@@ -344,24 +368,24 @@ pub(super) fn native_time_changed(m: &Memory, root: PublicationRoot) -> bool {
     game::world_context_any(m).and_then(|ctx| native_time(m, &ctx, current_sp_session())).is_ok_and(|current| current != time)
 }
 
+const DEFAULT_FIRST_PLACE_DT: f32 = 1.0 / 60.0;
+
 #[derive(Default)]
 struct PlaceClock(Option<(PublicationRoot, Instant)>);
 
 impl PlaceClock {
-    fn step(&mut self, root: PublicationRoot, paused: bool, now: Instant) -> f32 {
-        let previous = self.0.take();
-        if paused {
-            return 0.0;
-        }
-        self.0 = Some((root, now));
-        previous.filter(|(old, _)| old.same_context(&root)).map_or(0.0, |(_, last)| now.saturating_duration_since(last).as_secs_f32().min(0.1))
+    fn step(&mut self, root: PublicationRoot, now: Instant) -> f32 {
+        let previous = self.0.replace((root, now));
+        previous
+            .filter(|(old, _)| old.session == root.session && old.incarnation == root.incarnation)
+            .map_or(DEFAULT_FIRST_PLACE_DT, |(_, last)| now.saturating_duration_since(last).as_secs_f32().clamp(0.001, 0.1))
     }
 }
 
 static PLACE_CLOCK: Mutex<PlaceClock> = Mutex::new(PlaceClock(None));
 
 #[test]
-fn places_advance_only_between_running_captures_of_the_same_viewer() {
+fn places_advance_across_captures_of_the_same_world_incarnation() {
     let mut clock = PlaceClock::default();
     let start = Instant::now();
     let mut root = PublicationRoot {
@@ -371,15 +395,16 @@ fn places_advance_only_between_running_captures_of_the_same_viewer() {
         viewer_serial: ViewerSerial::new(1),
         revision: Revision::new(1),
     };
-    assert_eq!(clock.step(root, false, start), 0.0);
+    assert_eq!(clock.step(root, start), DEFAULT_FIRST_PLACE_DT);
     root.revision = root.revision.next();
     let time = |ms| start + Duration::from_millis(ms);
-    assert_eq!(clock.step(root, false, time(25)), 0.025);
-    assert_eq!(clock.step(root, false, time(525)), 0.1);
-    assert_eq!(clock.step(root, true, time(550)), 0.0);
-    assert_eq!(clock.step(root, false, time(575)), 0.0);
+    assert_eq!(clock.step(root, time(25)), 0.025);
+    assert_eq!(clock.step(root, time(525)), 0.1);
+    assert_eq!(clock.step(root, time(525)), 0.001);
     root.viewer_serial = ViewerSerial::new(2);
-    assert_eq!(clock.step(root, false, time(600)), 0.0);
+    assert_eq!(clock.step(root, time(550)), 0.025);
+    root.incarnation = WorldIncarnation::new(2);
+    assert_eq!(clock.step(root, time(575)), DEFAULT_FIRST_PLACE_DT);
 }
 
 pub(super) fn populate_publication(
@@ -429,21 +454,20 @@ pub(super) fn populate_publication(
         log_once!("drawing: could not publish country flags: {e}");
         DemandWriteError::WorldRead
     })?;
-    let dt = session.filter(|_| units::simulating()).map(|_| {
-        let paused = time.pause.is_paused() || WORLD_EXECUTOR.pause_snapshot().is_paused();
-        PLACE_CLOCK.lock().unwrap().step(builder.root(), paused, Instant::now())
-    });
+    let dt = session.filter(|_| units::simulating()).map(|_| PLACE_CLOCK.lock().unwrap().step(builder.root(), Instant::now()));
     let map = units::capture_map(m, ctx, builder.root(), dt).map_err(|e| {
         log_once!("drawing: could not publish map units: {e:?}");
         DemandWriteError::WorldRead
     })?;
     places.dt = dt;
     places.stepped = map.stepped;
+    places.settling |= map.settling;
     builder.set_visuals(flags, map.arrows)?;
     let has_player = m.u8(ctx.world.addr() + HAS_PLAYER).map_err(|_| DemandWriteError::WorldRead)? != 0;
     builder.set_player(PublishedPlayerState {
         has_player,
         ironman: ctx.world.ironman(m).map_err(|_| DemandWriteError::WorldRead)?,
+        observer_runs_time: ctx.world.observer_runs_time(m).map_err(|_| DemandWriteError::WorldRead)?,
         ai_preferences,
         map_units: map.units,
         session_sender: viewer.sender_tag(),
@@ -453,11 +477,11 @@ pub(super) fn populate_publication(
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
+    let great_powers = great_power_indices(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
     let mut failed = false;
-    let summaries = tags
-        .iter()
-        .copied()
-        .map_while(|tag| country_summary(m, ctx, tag, has_player, displayed.filter(|_| viewer.seen_as().normal())).map_err(|_| failed = true).ok());
+    let summaries = tags.iter().copied().map_while(|tag| {
+        country_summary(m, ctx, tag, has_player, displayed.filter(|_| viewer.seen_as().normal()), &great_powers).map_err(|_| failed = true).ok()
+    });
     builder.fill_countries(summaries, active_order.iter().copied())?;
     if failed {
         return Err(DemandWriteError::WorldRead);

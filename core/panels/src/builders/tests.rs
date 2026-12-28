@@ -91,6 +91,7 @@ fn selecting_another_tab_forgets_the_pending_destination() {
 fn province_sorting_keeps_the_order_bound_to_its_province() {
     let row = |id, name, tax| Row {
         territory: false,
+        queued_recruitment: false,
         map_icon: true,
         province: ProvinceId::new(id).unwrap(),
         name: text(name),
@@ -219,6 +220,7 @@ fn exploit_and_autonomy_map_rows_match_native_truncation_and_filters() {
 
     let sample = |territory, autonomy, unrest| Row {
         territory,
+        queued_recruitment: false,
         map_icon: true,
         province: ProvinceId::new(236).unwrap(),
         name: text("London"),

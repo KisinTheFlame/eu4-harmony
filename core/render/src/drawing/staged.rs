@@ -281,6 +281,10 @@ impl PresentationSubs for LiveSubs<'_> {
         let ordered = panels::uses_ordered_inputs();
         let _pass = ordered.then(|| panels::GuiPassGuard::enter(self.m, Some(idler)));
         if ordered {
+            super::cursor::sync_on_main(self.m, idler);
+            if let Err(e) = super::idler_gui::step_on_main(self.m, idler) {
+                log_once!("drawing: idler GUI update failed: {e}");
+            }
             // An inline scene still uses the simulation's map. A transient
             // failure may leave virtual pages, so finish any outstanding
             // device work before letting the game walk its own draw lists.
@@ -370,6 +374,10 @@ impl PresentationSubs for LiveSubs<'_> {
                 log_once!("drawing: popup removal failed: {e}");
                 true
             });
+            changed |= super::idler_gui::step_on_main(self.m, idler.addr()).unwrap_or_else(|e| {
+                log_once!("drawing: idler GUI update failed: {e}");
+                true
+            });
             changed |= update_gui(self.m, idler.addr()).unwrap_or_else(|e| {
                 log_once!("drawing: GUI update failed: {e}");
                 true
@@ -419,6 +427,14 @@ impl PresentationSubs for LiveSubs<'_> {
             SceneLease::acquire()?.check(&lease.data)?;
             let moved = GUI_REUSE.with(|r| r.current.get().is_some_and(|(_, _, dirty)| dirty));
             refresh_scene(self.m, moved)?;
+        }
+        if panels::uses_ordered_inputs() {
+            if !is_display {
+                if let Err(e) = super::idler_gui::step_on_main(self.m, idler) {
+                    log_once!("drawing: idler GUI update failed: {e}");
+                }
+            }
+            super::cursor::sync_on_main(self.m, idler);
         }
         if !FRAMES.valid(lease) || SceneLease::acquire()?.check(&lease.data).is_err() {
             return Err("retired while applying panel visibility".into());
@@ -727,7 +743,8 @@ fn with_frame<S: PresentationSubs>(frames: &Publication, subs: &mut S, frame: &F
     let _flags = flags::activate(&frame.data.flags, is_display);
     let result = action(subs);
     if let Err(e) = result {
-        if frames.retire(frame.data.sequence, !is_display) {
+        let retry_inline = !is_display && !panels::uses_ordered_inputs();
+        if frames.retire(frame.data.sequence, retry_inline) {
             subs.clear_snapshot();
             log!("drawing: invalidated map frame: {e}");
         }
@@ -742,6 +759,7 @@ pub(super) fn reset_all(m: &Memory, on_main: bool) {
     let mut subs = LiveSubs { m };
     reset_all_with(&FRAMES, &mut subs, on_main, reset_camera_dt);
     if on_main {
+        super::cursor::reset();
         borders::reset();
     }
 }

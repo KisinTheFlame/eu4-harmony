@@ -38,6 +38,7 @@ fn capture(m: &Memory, ctx: &game::World, root: PublicationRoot) -> GResult<Publ
 
 pub(crate) struct MapValues {
     pub stepped: std::collections::HashSet<usize>,
+    pub settling: bool,
     pub units: PublishedMapUnits,
     pub arrows: PublishedMovementArrows,
 }
@@ -149,7 +150,8 @@ pub(crate) fn capture_map(m: &Memory, ctx: &game::World, root: PublicationRoot, 
         });
     }
     complete &= result.len() < LIMIT && scanned < containers::MOST;
-    Ok(MapValues { stepped, units: PublishedMapUnits { entries: result.into_boxed_slice(), complete }, arrows: places.finish() })
+    let (arrows, settling) = places.finish();
+    Ok(MapValues { stepped, settling, units: PublishedMapUnits { entries: result.into_boxed_slice(), complete }, arrows })
 }
 
 #[cfg(test)]

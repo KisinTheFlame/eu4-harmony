@@ -16,6 +16,7 @@ static CONVERT: CheckedCall<3> = CheckedCall::direct(0x11c8ac1, "e8 7a 2f 1c ff"
 static TARGETS: CheckedCall<3> = CheckedCall::direct(0x11fb8a9, "e8 02 92 81 ff", "Province conversion targets");
 static PRICE: CheckedCall<5> = CheckedCall::direct(0x11c8af7, "e8 64 c3 84 ff", "Culture conversion cost");
 static RECRUIT: CheckedCall<10> = CheckedCall::direct(0x11c1e28, "e8 43 47 18 ff", "Regular unit recruitment");
+static QUEUED_RECRUITMENT: CheckedCall<1> = CheckedCall::direct(0x833878, "e8 d3 7f 1e 00", "Province already has queued land or naval recruitment");
 static UNREST: CheckedCall<3> = CheckedCall::direct(0x6de680, "e8 9b 8c 32 00", "Displayed unrest");
 static TAX: CheckedCall<7> = CheckedCall::direct(0x40620e, "e8 6d a2 60 00", "Province tax for exploitation");
 static SAILORS: CheckedCall<6> = CheckedCall::direct(0x4065b7, "e8 14 61 60 00", "Province sailors for exploitation");
@@ -51,6 +52,7 @@ pub(super) fn points() -> Vec<Point> {
         PRICE.point(),
         TARGETS.point(),
         RECRUIT.point(),
+        QUEUED_RECRUITMENT.point(),
         UNREST.point(),
         CULTURE_HELP.point(),
         COLORED_UNREST.point(),
@@ -538,6 +540,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         }
         rows.push(Row {
             territory,
+            queued_recruitment: matches!(q, Query::Recruit(_)) && QUEUED_RECRUITMENT.target().call(m, [p.addr()])? as u8 != 0,
             map_icon: true,
             province,
             icon,

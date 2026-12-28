@@ -654,6 +654,7 @@ mod tests {
             owned_provinces: 1,
             interesting_to_viewer: false,
             known_to_viewer: true,
+            great_power: false,
             capital_position: None,
             overlord: None,
             capital: None,

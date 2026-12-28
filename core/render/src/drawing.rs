@@ -25,12 +25,14 @@ pub use gui_test::{gui_tour, GuiStop};
 mod canals;
 mod colors;
 mod console;
+mod cursor;
 pub use console::{needs_main_thread as console_command_needs_main_thread, WINDOW as CONSOLE_WINDOW};
 mod flags;
 mod glyphs;
 mod gui;
 mod gui_queue;
 mod icons;
+mod idler_gui;
 pub mod interaction;
 mod map;
 mod map_dirty;
@@ -504,12 +506,14 @@ pub(super) fn points() -> Vec<Point> {
     .chain(publication::points())
     .chain(actions::points())
     .chain(console::points())
+    .chain(cursor::points())
     .chain(interaction::map_points())
     .chain(eu4_harmony_core_panels::points())
     .chain(alerts::points())
     .chain(resources::points())
     .chain(tooltip::points())
     .chain(icons::points())
+    .chain(idler_gui::points())
     .chain(slides::points())
     .chain(animations::points())
     .chain(audio::points())

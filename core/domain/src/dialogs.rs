@@ -27,6 +27,7 @@ pub enum Query {
     Suggest { target: u64, demand: bool },
     War { enemy: u64 },
     Hover { target: Hover, modifiers: Modifiers },
+    UnitCursor { unit: crate::MapUnitId, target: MapTarget },
 }
 
 impl Query {
@@ -43,7 +44,7 @@ impl Query {
             Self::Wars | Self::War { .. } | Self::Suggest { .. } => 0,
             Self::Peace(draft) => draft.variable_bytes(),
             Self::Hover { target: Hover::Control { name, def_main, def_delayed }, .. } => len(name) + len(def_main) + len(def_delayed),
-            Self::Hover { .. } => 0,
+            Self::Hover { .. } | Self::UnitCursor { .. } => 0,
         }
     }
 }
@@ -64,6 +65,7 @@ pub enum Snapshot {
     Suggested(peace::Draft),
     War(Box<war::Overview>),
     Hover { main: GameText, delayed: GameText },
+    UnitCursor(u8),
 }
 
 impl Snapshot {
@@ -72,7 +74,7 @@ impl Snapshot {
             Self::Customize(data) => size_of::<customize::Snapshot>() + data.variable_bytes(),
             Self::SuccessionWars(rows) => size_of_val(rows.as_ref()),
             Self::Loans(rows) => size_of_val(rows.as_ref()),
-            Self::GoTo(_) | Self::DeclarationExpired => 0,
+            Self::GoTo(_) | Self::DeclarationExpired | Self::UnitCursor(_) => 0,
             Self::Action(value) => size_of::<outgoing::Verdict>() + value.variable_bytes(),
             Self::Declare(value) => size_of::<declare::Evaluation>() + value.variable_bytes(),
             Self::Wars(rows) => {

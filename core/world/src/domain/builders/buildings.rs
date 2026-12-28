@@ -373,6 +373,7 @@ fn row(m: &Memory, c: Country, actor: Tag, p: Province, b: Building, shared: boo
     Ok(Some(Row {
         province,
         territory: false,
+        queued_recruitment: false,
         map_icon,
         name: province_name(actor, owner, name(m, p)?)?,
         development: crate::domain::development(m, p)?,

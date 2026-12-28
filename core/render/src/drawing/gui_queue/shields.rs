@@ -160,6 +160,7 @@ fn shield_requires_the_published_country_and_viewer() {
         tag,
         interesting_to_viewer: false,
         known_to_viewer: false,
+        great_power: false,
         capital_position: Some(pos),
         capital: panels::ProvinceId::new(1),
         overlord: None,

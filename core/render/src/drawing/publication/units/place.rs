@@ -39,6 +39,7 @@ pub(super) struct Position {
 pub(super) struct Capture<'a> {
     m: &'a Memory,
     dt: Option<f32>,
+    settling: bool,
     path: [usize; 3],
     arrows: Vec<PublishedUnitArrow>,
     bytes: usize,
@@ -54,11 +55,11 @@ impl Drop for Capture<'_> {
 
 impl<'a> Capture<'a> {
     pub(super) fn new(m: &'a Memory, dt: Option<f32>) -> Self {
-        Self { m, dt, path: [0; 3], arrows: Vec::new(), bytes: 0 }
+        Self { m, dt, settling: false, path: [0; 3], arrows: Vec::new(), bytes: 0 }
     }
 
-    pub(super) fn finish(mut self) -> PublishedMovementArrows {
-        PublishedMovementArrows { entries: std::mem::take(&mut self.arrows).into_boxed_slice() }
+    pub(super) fn finish(mut self) -> (PublishedMovementArrows, bool) {
+        (PublishedMovementArrows { entries: std::mem::take(&mut self.arrows).into_boxed_slice() }, self.settling)
     }
 
     pub(super) fn advance(&mut self, u: Unit, id: MapUnitId, province: ProvinceId, owned: bool) -> GResult<Position> {
@@ -68,9 +69,12 @@ impl<'a> Capture<'a> {
         if place == 0 {
             return Ok(Position::default());
         }
+        let before = f32::from_bits(m.u32(place + OFFSET)?);
         // The second argument travels in xmm1.
         let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
         unsafe { update(place, dt) };
+        let after = f32::from_bits(m.u32(place + OFFSET)?);
+        self.settling |= after.is_finite() && (after - before) > 1e-4;
         let slot = SLOT.call(m, [u.addr()])? as u8;
         let mut words = [0u32; 3];
         POSITION.call(m, [place, words.as_mut_ptr() as usize])?;
@@ -304,7 +308,8 @@ mod tests {
         let mut capture = Capture::new(m, Some(0.05));
         assert_eq!(capture.advance(u, id, province, false).unwrap().words, [5, 6, 7]);
         assert_eq!(capture.advance(u, id, province, true).unwrap().slot, 3);
-        let arrows = capture.finish();
+        let (arrows, settling) = capture.finish();
+        assert!(settling);
         assert_eq!(RELEASED.get(), 36);
         drop(points);
         let [route] = &*arrows.entries else { panic!("expected one owned route") };

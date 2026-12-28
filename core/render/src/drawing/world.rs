@@ -373,6 +373,7 @@ struct Mailbox {
     safe_points: bool,
     sim_safe_point_triggered: bool,
     next_safe_point_due: Option<Instant>,
+    next_place_due: Option<Instant>,
     active_session: Option<Session>,
     // Coalesced GUI work. Ordered inputs retain individual FIFO receipts.
     pending_scene_sync: bool,

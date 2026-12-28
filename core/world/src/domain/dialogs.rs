@@ -27,6 +27,7 @@ pub use succession::{DialogCommandBuild, SuccessionWarKey};
 pub mod outgoing;
 pub mod peace;
 pub mod rename;
+mod unit_cursor;
 pub mod war;
 pub use hover::{country_cores, Hover, MapTarget, Modifiers};
 pub use offers::{Check, Decision, Offer, OfferId, Rule};
@@ -55,6 +56,7 @@ pub fn points() -> Vec<Point> {
     points.extend(names::points());
     points.extend(customize::points());
     points.extend(peace::points());
+    points.extend(unit_cursor::points());
     points.extend(war::points());
     points
 }
@@ -74,6 +76,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         Query::Suggest { target, demand } => peace::suggest(m, ctx, Tag(*target), *demand),
         Query::War { enemy } => war::read(m, ctx, Tag(*enemy)),
         Query::Hover { target, modifiers } => hover::read(m, ctx, target, *modifiers),
+        Query::UnitCursor { unit, target } => unit_cursor::evaluate(m, ctx, *unit, *target).map(Snapshot::UnitCursor),
     }
 }
 

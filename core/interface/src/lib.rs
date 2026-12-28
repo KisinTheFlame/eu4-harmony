@@ -385,6 +385,7 @@ mod tests {
                 let summaries = countries.iter().map(|&tag| CountrySummary {
                     interesting_to_viewer: false,
                     known_to_viewer: true,
+                    great_power: false,
                     capital_position: None,
                     tag,
                     overlord: None,

@@ -48,6 +48,7 @@ impl Mailbox {
         self.safe_points = false;
         self.sim_safe_point_triggered = false;
         self.next_safe_point_due = None;
+        self.next_place_due = None;
         self.pending_gui_head_order = None;
         self.pending_scene_sync = false;
         self.pending_completion = None;
@@ -173,6 +174,7 @@ impl Executor {
         m.context = Some(ctx);
         m.pending_gui_head_order = None;
         m.last_pure_attempt = None;
+        m.next_place_due = None;
 
         let worker_active = m.owner.busy();
         m.ring.revoke_all_and_release_storage(worker_active);

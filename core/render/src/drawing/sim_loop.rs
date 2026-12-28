@@ -467,7 +467,7 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
                     log_once!("drawing: could not evaluate music conditions: {e}");
                 }
                 let layers = super::snapshot::capture_layers(m).and_then(|layers| {
-                    build.buffer.scene = Some(super::scene::capture(m, &ctx, &build.buffer, places)?);
+                    build.buffer.scene = Some(super::scene::capture(m, &ctx, &build.buffer, &mut places)?);
                     Ok(layers)
                 });
                 match layers {
@@ -478,6 +478,11 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandKey], co
                     }
                 }
             }
+            if places.settling && completion.advanced_revision.is_none() && !completion.ran_session {
+                let next = WORLD_EXECUTOR.active_context().map_or_else(|| build.root().revision.next(), |c| c.revision.max(build.root().revision).next());
+                completion.advanced_revision = Some(next);
+            }
+            WORLD_EXECUTOR.pace_place_settling(places.settling);
             completion.build = Some(build);
         }
     }
@@ -493,7 +498,7 @@ pub(super) fn initial_scene(m: &Memory) -> eu4_harmony_core_base::Result<Publica
     let mut p = Publication::new_placeholder(root, PublicationSeq::new(0));
     let mut places = super::scene::PlacePass::default();
     populate_publication(m, &ctx, current_sp_session(), &mut PublicationBuilder::wrap(&mut p), &[], &mut places).map_err(|e| format!("{e:?}"))?;
-    p.scene = Some(super::scene::capture(m, &ctx, &p, places)?);
+    p.scene = Some(super::scene::capture(m, &ctx, &p, &mut places)?);
     Ok(p)
 }
 
@@ -824,6 +829,8 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[TUTORIAL, CHAPTER, CHAPTERS, CHAPTER_UNLOCK]),
         Point::keep(IS_INTERESTING_COUNTRY, "48 c1 ea 20 44 0f bf c2 48 8b 51 08 48 8b ca", "Test interest in a country"),
         Point::keep(0x1240e87, "4c 8b 48 70", "Country interest list").uses(&[INTEREST]),
+        Point::keep(0x1435478, "4c 8b 80 58 1e 00 00 48 b8 ab aa aa aa aa aa aa aa 0f 5b f6 4d 8b 58 28 4d 8b 50 30", "Read great powers list for shield glow")
+            .uses(&[WORLD_GREAT_POWERS, GREAT_POWERS_BEGIN, GREAT_POWERS_END]),
         Point::keep(DELAY, "48 89 5c 24 10 48 89 6c 24 18 57 41 56 41 57", "compare other players' dates with the delay limit"),
         Point::keep(0x1432d19, "33 d2 8b 0d 17 cf f0 00 e8 3a 13 40 ff", "speed indicator peer delay check").uses(&[RESUME_LIMIT]),
         Point::keep(0x1432d7c, "33 d2 8b 0d 78 ce f0 00 e8 d7 12 40 ff", "speed increase peer delay check").uses(&[FASTER_LIMIT]),

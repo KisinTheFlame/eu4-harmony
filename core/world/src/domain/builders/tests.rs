@@ -26,6 +26,7 @@ fn demands_contain_only_scalar_identities() {
         overextension: text("Overextension: 0%").unwrap(),
         rows: Box::new([Row {
             territory: false,
+            queued_recruitment: false,
             map_icon: true,
             province: ProvinceId::new(236).unwrap(),
             name: text("London").unwrap(),

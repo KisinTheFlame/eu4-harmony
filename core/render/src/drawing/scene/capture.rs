@@ -81,7 +81,7 @@ impl Source<'_> {
         Ok(None)
     }
 }
-pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &Publication, mut places: PlacePass) -> Result<Arc<PublishedScene>> {
+pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &Publication, places: &mut PlacePass) -> Result<Arc<PublishedScene>> {
     let world = ctx.world.addr();
     let idler = m.ptr(world + 0x1e00)?;
     let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
@@ -212,7 +212,7 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
             }
         }
         if scene.map_mode != 0x25 {
-            value.units = units::select(&src, p, visible, &mut places, &mut scene.icons)?;
+            value.units = units::select(&src, p, visible, places, &mut scene.icons)?;
         }
         scene.provinces[i] = value;
     }
@@ -277,7 +277,7 @@ fn capture_owns_fog_discovery_and_blockade_across_changes_to_the_province() {
         image.function(rva, empty as *const ());
     }
     let publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
-    let read = || capture(image.memory(), &ctx, &publication, PlacePass::default()).unwrap();
+    let read = || capture(image.memory(), &ctx, &publication, &mut PlacePass::default()).unwrap();
     let pending = [1u32];
     let start = pending.as_ptr() as usize;
     graphics.set(points::PENDING_MARKERS, &start.to_le_bytes());

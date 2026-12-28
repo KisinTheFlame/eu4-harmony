@@ -94,6 +94,7 @@ pub struct PublishedTime {
 pub struct PublishedPlayerState {
     pub has_player: bool,
     pub ironman: bool,
+    pub observer_runs_time: bool,
     pub ai_preferences: Option<[u8; 0x44]>,
     pub session_sender: Tag,
     pub actor_country: Option<Tag>,
@@ -116,6 +117,7 @@ impl PublishedPlayerState {
 pub struct CountrySummary {
     pub interesting_to_viewer: bool,
     pub known_to_viewer: bool,
+    pub great_power: bool,
     pub capital_position: Option<crate::dialogs::finder::Destination>,
     pub tag: Tag,
     pub overlord: Option<Tag>,

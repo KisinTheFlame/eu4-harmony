@@ -10,6 +10,7 @@ impl Mailbox {
             safe_points: false,
             sim_safe_point_triggered: false,
             next_safe_point_due: None,
+            next_place_due: None,
             next_admission_order: 0,
             pending_gui_head_order: None,
             retired_receipts: VecDeque::new(),
@@ -231,7 +232,11 @@ impl Mailbox {
     }
 
     fn pure_ready(&mut self) -> bool {
-        (self.pending_pure_root().is_some() || self.pending_native_pause_flush) && self.ring.can_reserve_build()
+        (self.pending_pure_root().is_some() || self.pending_native_pause_flush || self.place_due(Instant::now())) && self.ring.can_reserve_build()
+    }
+
+    pub(super) fn place_due(&self, now: Instant) -> bool {
+        self.context.is_some() && self.next_place_due.is_some_and(|due| due <= now)
     }
 
     pub(super) fn due_session_ready(&self) -> bool {

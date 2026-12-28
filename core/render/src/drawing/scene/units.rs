@@ -168,8 +168,11 @@ pub(super) fn select(
         }
         if let Some(dt) = pass.dt {
             if super::super::publication::units::simulating() && pass.stepped.insert(u) {
+                let before = float(m, place + 0x30)?;
                 let advance: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(place::UPDATE)) };
                 unsafe { advance(place, dt) };
+                let after = float(m, place + 0x30)?;
+                pass.settling |= after.is_finite() && (after - before) > 1e-4;
             }
         }
         let regiments = containers::pointers(m, u + Unit::REGIMENTS, containers::MOST)?;

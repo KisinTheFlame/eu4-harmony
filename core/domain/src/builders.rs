@@ -133,6 +133,7 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub territory: bool,
+    pub queued_recruitment: bool,
     pub map_icon: bool,
     pub province: ProvinceId,
     pub name: GameText,

@@ -848,6 +848,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             b.set_player(PublishedPlayerState {
                 has_player: true,
                 ironman: false,
+                observer_runs_time: false,
                 ai_preferences: None,
                 topbar: None,
                 map_units: Default::default(),
@@ -1546,6 +1547,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
                 [CountrySummary {
                     interesting_to_viewer: false,
                     known_to_viewer: true,
+                    great_power: false,
                     capital_position: None,
                     tag: FRA,
                     overlord: None,
@@ -4386,6 +4388,7 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
                 tags.clone().rev().map(|tag| CountrySummary {
                     interesting_to_viewer: false,
                     known_to_viewer: true,
+                    great_power: false,
                     capital_position: None,
                     tag,
                     overlord: None,

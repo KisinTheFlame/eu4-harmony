@@ -139,6 +139,7 @@ pub(super) fn prepare_controls(m: &Memory, draft: &mut Draft, p: &crate::drawing
         return Err("reset during GUI list preparation".into());
     }
     draft.input.hover = subs.update_tooltips(idler).hover;
+    crate::drawing::cursor::sync_on_main(m, idler);
     if !FRAMES.owns(draft) {
         return Err("reset during hover preparation".into());
     }

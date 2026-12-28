@@ -9,6 +9,31 @@ const WINDOW: usize = 0x98;
 const DONE: usize = 0x90;
 const BUTTON: usize = 0x120;
 const STATE: usize = 0x100;
+const FILTER_ICON_FN: usize = 0x823fb0;
+const ICON_EMBEDDED_MESSAGE: usize = 0x138;
+const ICON_FILTER_ME_A: usize = 0x420;
+const ICON_FILTER_ME_B: usize = 0x421;
+const ICON_FILTER_INTERESTING: usize = 0x422;
+const ICON_FILTER_OTHER: usize = 0x423;
+
+pub(in crate::drawing) fn icon_visible(m: &Memory, idler: usize, icon: usize) -> Result<bool> {
+    let Some(p) = Participants::resolve(m, icon + ICON_EMBEDDED_MESSAGE) else { return Ok(false) };
+    let me = m.u8(idler + ICON_FILTER_ME_A)? != 0 || m.u8(idler + ICON_FILTER_ME_B)? != 0;
+    let interesting = m.u8(idler + ICON_FILTER_INTERESTING)? != 0;
+    let other = m.u8(idler + ICON_FILTER_OTHER)? != 0;
+    Ok((me && p.own()) || (interesting && p.interesting) || (other && !p.interesting))
+}
+
+replace_hook! {
+    FILTER_ICON(ctx) => {
+        if !ordered() {
+            return Replace::Original;
+        }
+        let m = hooked_memory();
+        ctx.rax = usize::from(icon_visible(&m, ctx.rcx, ctx.rdx).unwrap_or(false));
+        Replace::Return
+    }
+}
 
 pub(super) fn ordered() -> bool {
     panels::uses_ordered_inputs() && panels::on_gui_thread()
@@ -181,6 +206,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x12434ad, "c6 87 90 00 00 00 01", "Finish editing settings").uses(&[DONE]),
         Point::keep(SAVE, "48 89 5c 24 08 48 89 74 24 20 57 41 54 41 55 41 56 41 57", "Save message settings"),
         Point::keep(REFRESH, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "Refresh message settings"),
+        Point::replace_hook(
+            FILTER_ICON_FN,
+            "48 89 5c 24 08 48 89 74 24 10 48 8b 05 b7 be b1 01",
+            "Filter right-side message icons against published participants",
+            &FILTER_ICON,
+        )
+        .uses(&[WORLD]),
     ]
 }
 

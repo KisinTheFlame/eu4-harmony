@@ -40,6 +40,7 @@ pub(super) use units::PublishedUnitSlot;
 pub(super) struct PlacePass {
     pub dt: Option<f32>,
     pub stepped: HashSet<usize>,
+    pub settling: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Lifetime {
