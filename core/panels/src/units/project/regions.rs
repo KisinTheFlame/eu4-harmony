@@ -13,6 +13,18 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         FIND_POSITION.point(),
         Point::keep(
+            0x1452e8d,
+            "48 8b 4e 38 48 83 c1 30 48 8b 01 48 8d 54 24 50 ff 90 d8 00 00 00 48 8b 46 38 48 8b 98 78 01 00 00",
+            "Position naval missions window from single unit panel",
+        )
+        .uses(&[GuiWindow::GUI, WINDOW_POSITION, LAYOUT]),
+        Point::keep(
+            0x1466156,
+            "48 8b 4f 40 48 83 c1 30 48 8b 01 48 8d 54 24 50 ff 90 d8 00 00 00",
+            "Position unit template list window from single unit panel",
+        )
+        .uses(&[GuiWindow::GUI, WINDOW_POSITION]),
+        Point::keep(
             0x1416e5a,
             "48 83 c1 30 48 8b 01 48 8d 55 30 ff 90 d8 00 00 00 48 8b 86 98 02 00 00 48 8b 98 78 01 00 00",
             "Mission window screen position and layout",
@@ -38,20 +50,30 @@ fn location_position(original: GuiPos, exploration: bool) -> GuiPos {
     GuiPos::new(if exploration { x } else { x.saturating_sub(20) }, y)
 }
 
-fn dialog_position(w: &WidgetPass, nodes: usize) -> Result<GuiPos> {
-    let gui = nodes + GuiWindow::GUI;
+pub(super) fn window_position(w: &WidgetPass, window: usize) -> Result<GuiPos> {
+    let gui = window + GuiWindow::GUI;
     let mut pos = [0i32; 2];
     w.call(gui, WINDOW_POSITION, &[gui, pos.as_mut_ptr() as usize])?;
-    let layout = w.m.ptr(nodes + LAYOUT)?;
-    if layout != 0 {
-        let anchor = game_string::with_string(w.m, b"exploration_dialog_position", |name| FIND_POSITION.target().call(w.m, [layout, name]))?;
-        w.check()?;
-        if anchor != 0 {
-            pos[0] = pos[0].saturating_add(w.m.i32(anchor + positions::VALUE)?);
-            pos[1] = pos[1].saturating_add(w.m.i32(anchor + positions::VALUE + 4)?);
-        }
-    }
     Ok(GuiPos::from_raw(pos))
+}
+
+pub(super) fn offset(m: &Memory, origin: GuiPos, anchor: usize) -> Result<GuiPos> {
+    if anchor == 0 {
+        return Ok(origin);
+    }
+    let [x, y] = origin.xy();
+    Ok(GuiPos::new(x.saturating_add(m.i32(anchor + positions::VALUE)?), y.saturating_add(m.i32(anchor + positions::VALUE + 4)?)))
+}
+
+pub(super) fn dialog_position(w: &WidgetPass, window: usize, key: &[u8]) -> Result<GuiPos> {
+    let origin = window_position(w, window)?;
+    let layout = w.m.ptr(window + LAYOUT)?;
+    if layout == 0 {
+        return Ok(origin);
+    }
+    let anchor = game_string::with_string(w.m, key, |name| FIND_POSITION.target().call(w.m, [layout, name]))?;
+    w.check()?;
+    offset(w.m, origin, anchor)
 }
 
 impl View<'_, '_> {
@@ -73,8 +95,8 @@ impl View<'_, '_> {
 
     pub(super) fn regions(&mut self, pickers: &mut BTreeMap<Mission, usize>, dialog: &MissionDialog) -> Result<()> {
         let w = self.widgets();
-        let position = dialog_position(w, self.window().addr())?;
-        let Some(popup) = GuiWindow::from_addr(open_picker(w, pickers, Mission::Explore)?) else { return Ok(()) };
+        let position = dialog_position(w, self.window().addr(), b"exploration_dialog_position")?;
+        let Some(popup) = GuiWindow::from_addr(open_picker(w, pickers, Mission::Explore, 0)?) else { return Ok(()) };
         w.set(popup.addr(), GuiWindow::SET_POSITION, &[popup.addr(), packed(position)])?;
         let mut v = self.at_window(popup);
         v.text(c"Title", &dialog.title)?;

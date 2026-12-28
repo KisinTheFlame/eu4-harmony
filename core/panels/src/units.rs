@@ -402,7 +402,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             visibility.window(windows.reorg, false)?;
         }
         // Detached pickers must not outlive the registrations for their rows.
-        project::picker(&visibility, &mut state.pickers, None)?;
+        project::picker(&visibility, &mut state.pickers, None, 0)?;
         for host in state.hosts.values_mut() {
             host.canvas.discard();
         }
@@ -466,7 +466,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     };
     if picker_parent == 0 && state.selection.mission.take().is_some() {
         state.selection.areas.clear();
-        project::picker(&visibility, &mut state.pickers, None)?;
+        project::picker(&visibility, &mut state.pickers, None, 0)?;
     }
     if windows == Windows::default() {
         return Ok(());
@@ -486,7 +486,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     if state.selection.mission.is_some_and(Mission::selects_region) && page.mission_dialog.is_none() {
         state.selection.mission = None;
     }
-    let popup = project::picker(&pass, &mut state.pickers, state.selection.mission)?;
+    let popup = project::picker(&pass, &mut state.pickers, state.selection.mission, windows.single)?;
     for root in windows.roots() {
         pass.check()?;
         let host = state.hosts.entry(root).or_default();

@@ -1,6 +1,8 @@
 use super::*;
+use eu4_harmony_core_domain::input::GuiPos;
+use eu4_harmony_core_native::objects::gui::positions;
 
-pub(in crate::units) fn picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>, menu: Option<Mission>) -> Result<usize> {
+pub(in crate::units) fn picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>, menu: Option<Mission>, single: usize) -> Result<usize> {
     windows.retain(|_, popup| w.m.u8(*popup + GuiWindow::DEAD) == Ok(0));
     let kind = menu.map(|v| match v {
         Mission::Templates(_) => windows.keys().copied().find(|k| matches!(k, Mission::Templates(_))).unwrap_or(v),
@@ -15,10 +17,32 @@ pub(in crate::units) fn picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Missio
         }
     }
     let Some(kind) = kind else { return Ok(0) };
-    open_picker(w, windows, kind)
+    open_picker(w, windows, kind, single)
 }
 
-pub(super) fn open_picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>, kind: Mission) -> Result<usize> {
+fn fit_template_position(pos: GuiPos, height: i32, viewport: i32) -> GuiPos {
+    let [x, y] = pos.xy();
+    GuiPos::new(x, y.min(viewport.saturating_sub(height)))
+}
+
+fn template_position(w: &WidgetPass, single: usize, popup: usize) -> Result<GuiPos> {
+    let origin = regions::window_position(w, single)?;
+    let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
+    let db = manager.definitions_addr();
+    let anchor = game_string::with_string(w.m, b"unit_view_template_list_win_offset", |name| w.call(db, positions::FIND, &[db, name]))?;
+    let mut pos = regions::offset(w.m, origin, anchor)?;
+    if let Some(scene) = manager.scene(w.m)? {
+        if let Some(bg) = w.icon(popup, c"background")? {
+            let viewport = (scene.viewport(w.m)? >> 32) as i32;
+            let mut size = [0i32; 2];
+            w.call(bg.0, panels::widgets::ICON_SIZE, &[bg.0, size.as_mut_ptr() as usize])?;
+            pos = fit_template_position(pos, size[1], viewport);
+        }
+    }
+    Ok(pos)
+}
+
+pub(super) fn open_picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, usize>, kind: Mission, single: usize) -> Result<usize> {
     let name: &[u8] = match kind {
         Mission::Explore => b"naval_explore_window",
         Mission::Templates(_) => b"unit_view_template_list_win",
@@ -39,6 +63,16 @@ pub(super) fn open_picker(w: &WidgetPass<'_>, windows: &mut BTreeMap<Mission, us
         popup
     };
     w.window(popup, true)?;
+    if single != 0 {
+        let pos = if name == b"navalmissions" {
+            regions::dialog_position(w, single, b"naval_mission_window_position")?
+        } else if matches!(kind, Mission::Templates(_)) {
+            template_position(w, single, popup)?
+        } else {
+            return Ok(popup);
+        };
+        w.set(popup, GuiWindow::SET_POSITION, &[popup, packed(pos)])?;
+    }
     Ok(popup)
 }
 
@@ -212,6 +246,12 @@ pub(super) fn menu_key(id: impl std::hash::Hash) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn template_background_stays_above_the_viewport_bottom() {
+        let origin = GuiPos::new(20, 315);
+        assert_eq!(fit_template_position(origin, 400, 720), origin);
+        assert_eq!(fit_template_position(origin, 435, 720), GuiPos::new(20, 285));
+    }
     #[test]
     fn each_naval_mission_shows_only_its_own_list() {
         assert_eq!(node_list(Mission::Trade), Some(b"tradenodelist".as_slice()));
