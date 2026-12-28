@@ -339,7 +339,7 @@ extern "system" fn slot_clicked(_: usize, sender: usize) {
                 && matches!(
                     (page, state.canvas.intent(id)),
                     (6, Some(Action::HolySite(_) | Action::Aspect(_) | Action::Local(Local::Rite(Rite::Aspect | Rite::Anglican) | Local::JewishAspect(_))))
-                        | (8, Some(Action::Cycle(_)))
+                        | (8, Some(Action::Highlight(_)))
                 )
         })
     });

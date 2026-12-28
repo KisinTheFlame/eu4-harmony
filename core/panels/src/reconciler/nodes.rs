@@ -159,6 +159,7 @@ pub struct ButtonNode<'a, I> {
     pub caption: Option<&'a GameText>,
     /// Only the face follows visibility. A sibling can still use the receiver.
     pub keep_receiver: bool,
+    pub provinces: Option<&'a [ProvinceId]>,
 }
 
 impl<'a, I> ButtonNode<'a, I> {
@@ -177,6 +178,7 @@ impl<'a, I> ButtonNode<'a, I> {
             covered: false,
             caption: None,
             keep_receiver: false,
+            provinces: None,
         }
     }
     pub fn local(name: &'a CStr, intent: impl Into<I>, tip: impl Into<TipSpec<'a>>) -> Self {
@@ -233,6 +235,10 @@ impl<'a, I> ButtonNode<'a, I> {
         self.tip = tip.into();
         self
     }
+    pub fn provinces(mut self, targets: &'a [ProvinceId]) -> Self {
+        self.provinces = Some(targets);
+        self
+    }
     /// A regular button whose receiver is independent of flag availability.
     pub(crate) fn country_button(mut self, tag: Tag) -> Self {
         self.shield = Some((tag, true));
@@ -276,6 +282,7 @@ pub struct IconNode<'a> {
     pub shield: Option<Tag>,
     pub input: Option<bool>,
     pub position: Option<GuiPos>,
+    pub provinces: Option<&'a [ProvinceId]>,
 }
 impl<'a> IconNode<'a> {
     pub fn new(name: &'a CStr, tip: impl Into<TipSpec<'a>>) -> Self {
@@ -290,6 +297,7 @@ impl<'a> IconNode<'a> {
             shield: None,
             input: None,
             position: None,
+            provinces: None,
         }
     }
     pub fn show(mut self, v: Visibility) -> Self {
@@ -314,6 +322,10 @@ impl<'a> IconNode<'a> {
     }
     pub fn shield(mut self, tag: Tag) -> Self {
         self.shield = Some(tag);
+        self
+    }
+    pub fn provinces(mut self, targets: &'a [ProvinceId]) -> Self {
+        self.provinces = Some(targets);
         self
     }
 }
@@ -443,6 +455,9 @@ impl<I> Scope<'_, '_, I> {
             }
             if live {
                 self.tip(b.0, node.tip);
+                if !node.visibility.hidden() {
+                    self.provinces(b.0, node.provinces);
+                }
             }
         }
         if let Some(frame) = node.frame {
@@ -539,6 +554,9 @@ impl<I> Scope<'_, '_, I> {
             w.set(icon.0, PROGRESS, &[icon.0, percent as usize])?;
         }
         self.tip(icon.0, node.tip);
+        if !node.visibility.hidden() {
+            self.provinces(icon.0, node.provinces);
+        }
         if let Some(input) = node.input {
             w.set(icon.0, if input { GuiElement::ENABLE_INPUT } else { GuiElement::DISABLE_INPUT }, &[icon.0])?;
         }

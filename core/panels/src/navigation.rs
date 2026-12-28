@@ -402,6 +402,7 @@ fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) 
         GameFunction::<2>::at(0x1aa090).call(m, [other + 0x140, std::ptr::from_ref(&idler) as usize])?;
     }
     defer_native_pause_removal(HostWindowId::from_addr(controls.roots.common));
+    let _ = crate::host().clear_province_highlights(m, idler, false);
     if missions_open {
         internal::leave_missions(m, idler);
     }
@@ -695,6 +696,7 @@ fn commit_country_transition(m: &Memory, idler: usize, p: &Prepared, intent: Int
         internal::leave_missions(m, idler);
     }
     if !intent.after.open {
+        let _ = crate::host().clear_province_highlights(m, idler, false);
         retire_country_demands();
     }
     // Local navigation changes the displayed hosts even on a pinned publication.

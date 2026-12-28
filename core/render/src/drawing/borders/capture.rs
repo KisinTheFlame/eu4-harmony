@@ -3,7 +3,7 @@
 use super::classify::{Inputs, Province as Mark};
 use super::segments::Segments;
 use super::{GEOMETRY_EPOCH, RECORDS};
-use crate::drawing::{map, panels::ProvinceId, producing_layers, APP, FRAME_DRAWN, PDX_MAP};
+use crate::drawing::{map, panels::ProvinceId, producing_layers, tooltip::ALTERNATE, APP, FRAME_DRAWN, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
@@ -24,7 +24,6 @@ const COUNTRY_WORDS: usize = MARKS + 0x44;
 const COUNTRY_LIMIT: usize = 0x300;
 const SELECTED_ID: usize = 0x308;
 const SHOW_GROUP: usize = 0x30c;
-const ALTERNATE: usize = 0x30d;
 const KEEP_TEMPORARY: usize = MARKS + 0x256;
 const SPECIAL_PROVINCE: usize = 0x110;
 const SPECIAL_COLOR: usize = 0x120;

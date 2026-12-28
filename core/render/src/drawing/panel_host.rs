@@ -393,6 +393,15 @@ impl MapInteraction for RenderPanelHost {
     fn center(&self, m: &Memory, idler: usize, id: ProvinceId) -> Result<(), String> {
         super::meshes::picking::center(m, idler, id)
     }
+    fn goto_province(&self, m: &Memory, idler: usize, id: ProvinceId) -> Result<(), String> {
+        tooltip::goto_province(m, idler, id)
+    }
+    fn highlight_provinces(&self, m: &Memory, idler: usize, provinces: &[ProvinceId]) -> Result<(), String> {
+        tooltip::lock_province_highlights(m, idler, provinces)
+    }
+    fn clear_province_highlights(&self, m: &Memory, idler: usize, respect_tutorial: bool) -> Result<(), String> {
+        tooltip::clear_province_highlights(m, idler, respect_tutorial)
+    }
     fn province(&self, m: &Memory, idler: usize, pos: GameCursor) -> Result<Option<ProvinceId>, String> {
         super::meshes::picking::province(m, idler, pos)
     }

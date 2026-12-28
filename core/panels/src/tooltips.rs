@@ -1,7 +1,7 @@
 //! Published text follows the displayed frame, even when a newer publication is available.
-use super::{on_gui_thread, pass, DisplayedObjectId, GameText, HostWindowId, PublicationRoot, PublicationSeq, TooltipContent};
+use super::{on_gui_thread, pass, DisplayedObjectId, GameText, HostWindowId, ProvinceId, PublicationRoot, PublicationSeq, TooltipContent};
 use crate::publication::{HoverContent, MAX_PUBLICATION_VARIABLE_BYTES};
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub(super) trait HoverSource {
     fn hover(&self) -> HoverContent;
@@ -122,6 +122,7 @@ enum Lifetime {
 struct Host {
     lifetime: Lifetime,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
+    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
     bytes: usize,
 }
 
@@ -135,30 +136,59 @@ pub(super) fn host_windows() -> Vec<HostWindowId> {
 }
 
 pub fn publish_host(host: HostWindowId, sequence: PublicationSeq, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
-    publish(host, Lifetime::Frame(sequence), elements)
+    publish(host, Lifetime::Frame(sequence), elements, BTreeMap::new())
+}
+
+pub fn publish_host_with_highlights(
+    host: HostWindowId,
+    sequence: PublicationSeq,
+    elements: BTreeMap<DisplayedObjectId, HoverContent>,
+    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+) -> bool {
+    publish(host, Lifetime::Frame(sequence), elements, highlights)
 }
 
 pub fn publish_window_host(host: HostWindowId, root: PublicationRoot, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
-    publish(host, Lifetime::Window(root), elements)
+    publish(host, Lifetime::Window(root), elements, BTreeMap::new())
 }
 
-fn publish(host: HostWindowId, lifetime: Lifetime, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
+pub fn publish_window_host_with_highlights(
+    host: HostWindowId,
+    root: PublicationRoot,
+    elements: BTreeMap<DisplayedObjectId, HoverContent>,
+    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+) -> bool {
+    publish(host, Lifetime::Window(root), elements, highlights)
+}
+
+fn highlight_bytes(ids: &[ProvinceId]) -> usize {
+    std::mem::size_of_val(ids)
+}
+
+fn publish(
+    host: HostWindowId,
+    lifetime: Lifetime,
+    elements: BTreeMap<DisplayedObjectId, HoverContent>,
+    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+) -> bool {
     if !on_gui_thread() || host.is_null() {
         return false;
     }
     HOSTS.with_borrow_mut(|hosts| {
         hosts.remove(&host);
-        if elements.is_empty() {
+        if elements.is_empty() && highlights.is_empty() {
             return true;
         }
-        if hosts.len() >= MAX_HOSTS || elements.len() + hosts.values().map(|h| h.elements.len()).sum::<usize>() > MAX_ELEMENTS {
+        let count = elements.len().saturating_add(highlights.len());
+        let existing_count = hosts.values().map(|h| h.elements.len().saturating_add(h.highlights.len())).sum::<usize>();
+        if hosts.len() >= MAX_HOSTS || count.saturating_add(existing_count) > MAX_ELEMENTS {
             return false;
         }
-        let bytes = elements.values().map(HoverContent::variable_bytes).sum::<usize>();
+        let bytes = elements.values().map(HoverContent::variable_bytes).sum::<usize>() + highlights.values().map(|ids| highlight_bytes(ids)).sum::<usize>();
         if bytes + hosts.values().map(|h| h.bytes).sum::<usize>() > MAX_PUBLICATION_VARIABLE_BYTES {
             return false;
         }
-        hosts.insert(host, Host { lifetime, elements, bytes });
+        hosts.insert(host, Host { lifetime, elements, highlights, bytes });
         true
     })
 }
@@ -169,7 +199,10 @@ pub(super) fn retire_element(element: DisplayedObjectId) {
             if let Some(content) = host.elements.remove(&element) {
                 host.bytes -= content.variable_bytes();
             }
-            !host.elements.is_empty()
+            if let Some(ids) = host.highlights.remove(&element) {
+                host.bytes -= highlight_bytes(&ids);
+            }
+            !host.elements.is_empty() || !host.highlights.is_empty()
         });
     });
 }
@@ -182,6 +215,13 @@ pub fn reset() {
     HOSTS.take();
 }
 
+fn host_visible(lifetime: &Lifetime, sequence: Option<PublicationSeq>, root: Option<PublicationRoot>) -> bool {
+    match lifetime {
+        Lifetime::Frame(seq) => sequence == Some(*seq),
+        Lifetime::Window(origin) => root.is_some_and(|r| r.same_context(origin)),
+    }
+}
+
 pub fn lookup(hit: DisplayedObjectId) -> Option<TooltipContent> {
     if !on_gui_thread() {
         return None;
@@ -191,11 +231,21 @@ pub fn lookup(hit: DisplayedObjectId) -> Option<TooltipContent> {
     HOSTS.with_borrow(|hosts| {
         hosts.values().find_map(|host| {
             let content = host.elements.get(&hit)?;
-            let visible = match host.lifetime {
-                Lifetime::Frame(seq) => sequence == Some(seq),
-                Lifetime::Window(origin) => root.is_some_and(|r| r.same_context(&origin)),
-            };
-            visible.then(|| content.clone().into())
+            host_visible(&host.lifetime, sequence, root).then(|| content.clone().into())
+        })
+    })
+}
+
+pub fn lookup_provinces(hit: DisplayedObjectId) -> Option<Rc<[ProvinceId]>> {
+    if !on_gui_thread() {
+        return None;
+    }
+    let sequence = pass::display_sequence();
+    let root = pass::projected_root().or_else(super::ordered_root);
+    HOSTS.with_borrow(|hosts| {
+        hosts.values().find_map(|host| {
+            let ids = host.highlights.get(&hit)?;
+            host_visible(&host.lifetime, sequence, root).then(|| Rc::clone(ids))
         })
     })
 }
@@ -268,6 +318,33 @@ mod tests {
         assert!(lookup(hit).is_some());
         let _pass = GuiPassGuard::enter(&m, None);
         assert!(lookup(hit).is_none());
+        reset();
+    }
+
+    #[test]
+    fn province_highlights_follow_host_sequence_and_retire_with_element_or_host() {
+        let _guard = test_publication_lock();
+        let bus = panel_bus();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let seq = bus.acquire().unwrap().sequence();
+        let host = HostWindowId::from_addr(11);
+        let hit = DisplayedObjectId::from_addr(12);
+        let targets: Rc<[ProvinceId]> = Rc::from([151, 183].map(|id| ProvinceId::new(id).unwrap()));
+        let m = Memory { base: 0 };
+        let pass = GuiPassGuard::enter(&m, None);
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        assert_eq!(lookup_provinces(hit).as_deref(), Some(&*targets));
+        retire_element(hit);
+        assert!(lookup_provinces(hit).is_none());
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        retire_host(host);
+        assert!(lookup_provinces(hit).is_none());
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        drop(pass);
+        bus.publish_initial(Revision::new(2), |_| Ok(())).unwrap();
+        let _pass = GuiPassGuard::enter(&m, None);
+        assert!(lookup_provinces(hit).is_none());
         reset();
     }
 }

@@ -113,6 +113,7 @@ pub(crate) fn leave_missions(m: &Memory, idler: usize) {
     if !panels::on_gui_thread() {
         return;
     }
+    let _ = crate::host().clear_province_highlights(m, idler, false);
     clear_selection();
     let first = panels::pages(m, idler).unwrap_or(0);
     let page = if first == 0 { 0 } else { m.ptr(first + 8 * 7).unwrap_or(0) };
@@ -272,13 +273,14 @@ impl View<'_, '_> {
             cell.field(LabelNode::new(c"mission_title", Some(node.title.as_bytes()), TipSpec::Empty).show(Scripted(true)))?;
             let action = match &node.overview.command {
                 Some(command) => Click::Action { enabled: true, intent: Action::Post(command.clone()) },
-                None if node.eligible => Click::Action { enabled: true, intent: Action::Cycle([].as_slice().into()) },
+                None if node.eligible => Click::Action { enabled: true, intent: Action::Highlight([].as_slice().into()) },
                 None => Click::Decorative { enabled: true },
             };
             let mut mission = ButtonNode::new(c"mission_entry_button", action, &node.overview).show(Scripted(node.eligible));
             mission.keep_receiver = true;
             cell.button(mission)?;
-            let mut conditions = ButtonNode::local(c"mission_entry_conditions_button", Action::Cycle(node.targets.as_ref().into()), &node.conditions)
+            let mut conditions = ButtonNode::local(c"mission_entry_conditions_button", Action::Highlight(node.targets.as_ref().into()), &node.conditions)
+                .provinces(&node.targets)
                 .show(Scripted(node.highlight));
             conditions.keep_receiver = true;
             cell.button(conditions)?;
@@ -288,7 +290,7 @@ impl View<'_, '_> {
                 cell.image(IconNode::new(c"country_icon", TipSpec::Empty).show(Scripted(false)))?;
             }
             cell.image(IconNode::new(c"mission_entry_rewards_glow", &node.overview).show(Scripted(node.eligible)))?;
-            cell.image(IconNode::new(c"mission_entry_conditions", &node.conditions).show(Scripted(!node.highlight)))?;
+            cell.image(IconNode::new(c"mission_entry_conditions", &node.conditions).provinces(&node.targets).show(Scripted(!node.highlight)))?;
             let (frame, sprite): (i32, &[u8]) = if node.completed {
                 (3, b"GFX_mission_icons_frame_complete")
             } else if !node.unlocked {

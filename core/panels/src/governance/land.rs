@@ -2,11 +2,10 @@ use super::{pages::field, *};
 #[cfg(test)]
 use crate::host::PanelBus as _;
 use eu4_harmony_core_domain::ProvinceId;
-use panels::{bindings, internal::ProvinceCycle};
+use panels::{bindings, internal::FocusTargets};
 use std::rc::Rc;
 
-// Keep the cursor across changes to the agenda text. Replacing the agenda
-// or its targets retires the binding and any press that began on it.
+// Replacing the agenda or its targets retires the binding and any press that began on it.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Agenda {
     key: GameText,
@@ -19,7 +18,7 @@ impl Agenda {
     }
 
     pub(super) fn bind(self, button: bindings::Button) -> Result<bindings::Registration> {
-        ProvinceCycle::bind(button, self.targets)
+        FocusTargets::bind(button, self.targets)
     }
 }
 
@@ -60,10 +59,11 @@ impl View<'_, '_> {
         self.field(LabelNode::new(c"agenda_title", None, &c.agenda_title))?;
         let agenda = c.agenda.as_ref();
         let tip = agenda.map(|a| &a.tip);
+        let targets = agenda.map_or(&[][..], |a| &a.targets);
         self.label(c"agenda_effects", agenda.map_or(&GameText::empty(), |a| &a.reward))?;
-        self.icon(c"agenda_icon", agenda.map(|a| a.icon), tip)?;
+        self.image(IconNode::new(c"agenda_icon", tip).frame(agenda.map(|a| a.icon)).provinces(targets).show(Visibility::Element(agenda.is_some())))?;
         let click = agenda.map_or(Click::Inactive, |a| Click::Action { enabled: true, intent: Intent::Agenda(Agenda::new(a)) });
-        self.button(ButtonNode::new(c"agenda_state", click, tip).show(Visibility::Element(agenda.is_some())))?;
+        self.button(ButtonNode::new(c"agenda_state", click, tip).provinces(targets).show(Visibility::Element(agenda.is_some())))?;
         let interactions = (0..c.interactions.len()).map(|i| RowSpec::new(i, b"crown_land_interaction_item"));
         self.rows(ListSpec::grid(b"crown_land_interactions"), interactions, |row, i| row.interaction(c"interaction_button", &c.interactions[i]))?;
         self.page_grid(self.memory().ptr(page + SHARE_GRID)?, b"estate_dev_share_item", c.estates.len() + 1, |row, i| {
@@ -132,13 +132,16 @@ mod tests {
         };
         let first = bind(&agenda);
         assert_eq!(click(&first), 1);
+        assert!(panel_bus().keep_temporary_highlights());
+        assert_eq!(panel_bus().highlighted_provinces().iter().map(|id| id.get()).collect::<Vec<_>>(), vec![1, 3]);
         agenda.tip = GameText::from_bytes(b"updated").unwrap();
-        assert_eq!(click(&bind(&agenda)), 3);
+        assert_eq!(click(&bind(&agenda)), 1);
         assert_eq!(click(&first), 1);
         agenda.targets.swap(0, 1);
         let reordered = bind(&agenda);
         assert_eq!(click(&first), 0);
         assert_eq!(click(&reordered), 3);
+        assert_eq!(panel_bus().highlighted_provinces().iter().map(|id| id.get()).collect::<Vec<_>>(), vec![3, 1]);
         agenda.key = GameText::from_bytes(b"two").unwrap();
         let replaced = bind(&agenda);
         assert_eq!(click(&reordered), 0);

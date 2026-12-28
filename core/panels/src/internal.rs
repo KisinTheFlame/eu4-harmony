@@ -154,7 +154,7 @@ enum Action {
     Center(ProvinceId),
     LeaderLocation(Option<ProvinceId>),
     HolySite(ProvinceId),
-    Cycle(std::rc::Rc<[ProvinceId]>),
+    Highlight(std::rc::Rc<[ProvinceId]>),
     PickAncestor(Box<Choice>),
     Recruit(panels::map_prompts::leader::Request),
     Confirm(Command, ConfirmPrompt),
@@ -612,7 +612,7 @@ impl State {
                     .ok_or("missing province publication")??;
                 Ok(ApplyOutcome::Rebuild)
             }),
-            Action::Cycle(targets) => ProvinceCycle::bind(button, targets),
+            Action::Highlight(targets) => FocusTargets::bind(button, targets),
             Action::ResolveRebel(resolve) => resolve.register(button, root, actor),
             Action::Recruit(request) => button.local(move |_, idler| panels::map_prompts::leader::open(idler, root, actor, request)),
             Action::Confirm(command, prompt) => button.confirm(root, actor, DomainCommand::Internal(command), prompt, None),
@@ -670,12 +670,9 @@ impl State {
         Ok(())
     }
 }
-#[derive(Default)]
-pub(super) struct ProvinceCycle(std::cell::Cell<usize>);
+pub(super) struct FocusTargets;
 
-impl ProvinceCycle {
-    // The binding survives an equal projection. A different target
-    // list replaces it, retiring both the old press and its cursor.
+impl FocusTargets {
     pub(super) fn bind(button: panels::bindings::Button, targets: std::rc::Rc<[ProvinceId]>) -> Result<panels::bindings::Registration> {
         let cycle = Self::default();
         button.local(move |m, idler| {

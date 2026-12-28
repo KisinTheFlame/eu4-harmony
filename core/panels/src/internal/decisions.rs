@@ -62,8 +62,8 @@ impl View<'_, '_> {
             |row, i| {
                 let item = &d.decisions[i];
                 row.label_tip(c"title", &item.title, &item.description)?;
-                let cycle = (!item.targets.is_empty()).then(|| Action::Cycle(item.targets.as_ref().into()));
-                row.clickable_icon(IconNode::new(c"info_icon", &item.info), &rites::CLICKS, cycle, IconRole::Link, |_, _| Ok(()))?;
+                let highlight = (!item.targets.is_empty()).then(|| Action::Highlight(item.targets.as_ref().into()));
+                row.clickable_icon(IconNode::new(c"info_icon", &item.info).provinces(&item.targets), &rites::CLICKS, highlight, IconRole::Link, |_, _| Ok(()))?;
                 row.button(choice(c"decision_checkbox", &item.notice).frame(1 + i32::from(!item.muted)))?;
                 row.command(c"select_button", &item.select)
             },

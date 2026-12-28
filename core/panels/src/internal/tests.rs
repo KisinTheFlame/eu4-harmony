@@ -1,26 +1,19 @@
 use super::*;
 #[test]
-fn each_binding_cycles_its_own_targets_and_retries_failed_focus() {
+fn condition_focus_locks_all_targets_and_always_centers_the_first_province() {
     let ids = [12, 34].map(|v| ProvinceId::new(v).unwrap());
-    let cycle = ProvinceCycle::default();
-    assert!(!cycle.advance(&[], |_| unreachable!()).unwrap());
-    assert!(cycle.advance(&ids, |_| Err("no camera".into())).is_err());
+    assert!(!FocusTargets::apply(&[], |_| unreachable!()).unwrap());
+    assert!(FocusTargets::apply(&ids, |_| Err("no camera".into())).is_err());
     let mut focused = Vec::new();
     for _ in 0..3 {
-        assert!(cycle
-            .advance(&ids, |id| {
-                focused.push(id.get());
-                Ok(())
-            })
-            .unwrap());
-    }
-    assert!(ProvinceCycle::default()
-        .advance(&ids, |id| {
-            focused.push(id.get());
+        assert!(FocusTargets::apply(&ids, |targets| {
+            assert_eq!(targets, &ids);
+            focused.push(targets[0].get());
             Ok(())
         })
         .unwrap());
-    assert_eq!(focused, [12, 34, 12, 12]);
+    }
+    assert_eq!(focused, [12, 12, 12]);
 }
 
 #[test]

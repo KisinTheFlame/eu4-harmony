@@ -128,6 +128,9 @@ pub trait Dialogs {
 /// Map interaction and selection.
 pub trait MapInteraction {
     fn center(&self, m: &Memory, idler: usize, id: ProvinceId) -> Result<(), String>;
+    fn goto_province(&self, m: &Memory, idler: usize, id: ProvinceId) -> Result<(), String>;
+    fn highlight_provinces(&self, m: &Memory, idler: usize, provinces: &[ProvinceId]) -> Result<(), String>;
+    fn clear_province_highlights(&self, m: &Memory, idler: usize, respect_tutorial: bool) -> Result<(), String>;
     fn province(&self, m: &Memory, idler: usize, pos: GameCursor) -> Result<Option<ProvinceId>, String>;
     fn select_map_province(&self, root: PublicationRoot, id: ProvinceId);
     fn selected_province(&self) -> Option<ProvinceId>;

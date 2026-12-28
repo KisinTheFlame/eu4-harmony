@@ -52,6 +52,9 @@ const COUNTRY_BITS: usize = 0xe8;
 const WORDS: usize = 0xf0;
 const WORD_COUNT: usize = MARKS + 0x44;
 const LIMIT: usize = 0x300;
+pub(in crate::drawing) const ALTERNATE: usize = 0x30d;
+const KEEP_TEMPORARY: usize = MARKS + 0x256;
+const FLASH_PROVINCE: usize = 0x28;
 const GROW: GameFunction<2> = GameFunction::at(0xa2ec80);
 
 pub(in crate::drawing) use eu4_harmony_core_panels::ShieldHighlight;
@@ -109,18 +112,51 @@ fn country_bit(m: &Memory, idler: usize, index: usize, set: bool) -> eu4_harmony
     Ok(new != old)
 }
 
-fn core_bit(m: &Memory, idler: usize, id: ProvinceId, set: bool) -> eu4_harmony_core_base::Result<bool> {
+fn flag_bit(m: &Memory, idler: usize, id: ProvinceId, bit: u8, set: bool) -> eu4_harmony_core_base::Result<bool> {
     let flags = m.ptr(idler + PROVINCE_FLAGS)?;
     if flags == 0 || id.get() >= m.u32(idler + FLAG_COUNT)? {
         return Ok(false);
     }
     let at = flags + id.get() as usize;
     let old = m.u8(at)?;
-    let new = if set { old | 4 } else { old & !4 };
+    let new = if set { old | bit } else { old & !bit };
     if new != old {
         m.write(at, &[new])?;
     }
     Ok(new != old)
+}
+
+fn core_bit(m: &Memory, idler: usize, id: ProvinceId, set: bool) -> eu4_harmony_core_base::Result<bool> {
+    flag_bit(m, idler, id, 4, set)
+}
+
+fn clear_province_flag_bits(m: &Memory, idler: usize, mask: u8) -> eu4_harmony_core_base::Result<bool> {
+    let flag_count = m.u32(idler + FLAG_COUNT)? as usize;
+    if flag_count > usize::from(u16::MAX) + 1 {
+        return Err("invalid province highlight flag count".into());
+    }
+    let flags = m.ptr(idler + PROVINCE_FLAGS)?;
+    if flags == 0 || flag_count == 0 {
+        return Ok(false);
+    }
+    let mut changed = false;
+    let mut batch = [0u8; 256];
+    for start in (0..flag_count).step_by(batch.len()) {
+        let len = batch.len().min(flag_count - start);
+        m.read_into(flags + start, &mut batch[..len])?;
+        let mut dirty = false;
+        for byte in &mut batch[..len] {
+            if *byte & mask != 0 {
+                *byte &= !mask;
+                dirty = true;
+            }
+        }
+        if dirty {
+            m.write(flags + start, &batch[..len])?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 impl Applied {
@@ -129,10 +165,19 @@ impl Applied {
         if owned != 0 || shield.tag.kind() == 7 {
             applied.country = usize::try_from(shield.tag.index()).ok().filter(|&i| country_bit(m, idler, i, true) == Ok(true));
         }
-        if shield.show_cores {
+        if shield.show_cores && m.u8(idler + KEEP_TEMPORARY) == Ok(0) {
             applied.cores.extend(cores.iter().copied().filter(|&id| core_bit(m, idler, id, true) == Ok(true)));
         }
         applied
+    }
+
+    fn apply_provinces(m: &Memory, idler: usize, hit: DisplayedObjectId, provinces: &[ProvinceId]) -> Option<Self> {
+        if provinces.is_empty() || m.u8(idler + KEEP_TEMPORARY) != Ok(0) {
+            return None;
+        }
+        let mut applied = Self { memory: *m, idler, hit, country: None, cores: Vec::new() };
+        applied.cores.extend(provinces.iter().copied().filter(|&id| core_bit(m, idler, id, true) == Ok(true)));
+        Some(applied)
     }
 
     fn write(&self) {
@@ -140,8 +185,10 @@ impl Applied {
         if let Some(index) = self.country {
             let _ = country_bit(m, self.idler, index, true);
         }
-        for &id in &self.cores {
-            let _ = core_bit(m, self.idler, id, true);
+        if m.u8(self.idler + KEEP_TEMPORARY) == Ok(0) {
+            for &id in &self.cores {
+                let _ = core_bit(m, self.idler, id, true);
+            }
         }
     }
 
@@ -150,10 +197,92 @@ impl Applied {
         if let Some(index) = self.country {
             let _ = country_bit(m, self.idler, index, false);
         }
-        for id in self.cores {
-            let _ = core_bit(m, self.idler, id, false);
+        if m.u8(self.idler + KEEP_TEMPORARY) == Ok(0) {
+            for id in self.cores {
+                let _ = core_bit(m, self.idler, id, false);
+            }
         }
     }
+}
+
+fn drop_hover_cores_before_overwrite() {
+    if let Some(mut applied) = APPLIED.take() {
+        applied.cores.clear();
+        if applied.country.is_some() && applied.idler == panels::gui_idler_addr() {
+            applied.clear();
+        }
+    }
+}
+
+/// Locks temporary province highlights (`[idler + 0xc0]` bit `0x04` and
+/// `[idler + 0x30e] = 1`) and centers the camera on the first target province,
+/// matching `0xfc2530` (missions), `0x1063860` (decisions), and `0xf28560` (agendas).
+pub(in crate::drawing) fn lock_province_highlights(m: &Memory, idler: usize, provinces: &[ProvinceId]) -> eu4_harmony_core_base::Result<()> {
+    let Some(&first) = provinces.first() else { return Ok(()) };
+    if idler == 0 || !panels::on_gui_thread() {
+        return Ok(());
+    }
+    drop_hover_cores_before_overwrite();
+    m.write(idler + KEEP_TEMPORARY, &[0])?;
+    clear_province_flag_bits(m, idler, 2 | 4)?;
+    for &id in provinces {
+        let _ = core_bit(m, idler, id, true);
+    }
+    m.write(idler + KEEP_TEMPORARY, &[1])?;
+    if m.base != 0 {
+        super::meshes::picking::center(m, idler, first)?;
+    }
+    super::staged::bump_gui_reuse_epoch();
+    Ok(())
+}
+
+/// Clears locked province highlights (`[idler + 0x30e] = 0` and bits `0x02 | 0x04`),
+/// optionally respecting tutorial highlight mode (`[idler + 0x30d] == 0`) as in `0x9f3050`.
+pub(in crate::drawing) fn clear_province_highlights(m: &Memory, idler: usize, respect_tutorial: bool) -> eu4_harmony_core_base::Result<()> {
+    if idler == 0 || !panels::on_gui_thread() {
+        return Ok(());
+    }
+    if respect_tutorial && m.u8(idler + ALTERNATE)? == 0 {
+        return Ok(());
+    }
+    drop_hover_cores_before_overwrite();
+    let had_keep = m.u8(idler + KEEP_TEMPORARY)? != 0;
+    if had_keep {
+        m.write(idler + KEEP_TEMPORARY, &[0])?;
+    }
+    let cleared = clear_province_flag_bits(m, idler, 2 | 4)?;
+    if had_keep || cleared {
+        super::staged::bump_gui_reuse_epoch();
+    }
+    Ok(())
+}
+
+/// World-free GUI equivalent of `0x6ebc90` (`CGotoBox` / event province jump):
+/// centers the camera on `id`, flashes `id` on `graphical_map + 0x28`, and marks
+/// `id` with bit `0x02` when tutorial highlight mode (`[idler + 0x30d] == 0`) is inactive.
+pub(in crate::drawing) fn goto_province(m: &Memory, idler: usize, id: ProvinceId) -> eu4_harmony_core_base::Result<()> {
+    if idler == 0 || !panels::on_gui_thread() {
+        return Ok(());
+    }
+    if m.base != 0 {
+        super::meshes::picking::center(m, idler, id)?;
+    }
+    let app = m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::APPLICATION)?;
+    if app != 0 {
+        let graphical_map = m.ptr(app + eu4_harmony_core_native::objects::Application::MAP)?;
+        if graphical_map != 0 {
+            m.write(graphical_map + FLASH_PROVINCE, &(id.get() as i32).to_le_bytes())?;
+        }
+    }
+    if m.u8(idler + ALTERNATE)? != 0 {
+        drop_hover_cores_before_overwrite();
+        m.write(idler + KEEP_TEMPORARY, &[0])?;
+        clear_province_flag_bits(m, idler, 2 | 4)?;
+        m.write(idler + ALTERNATE, &[1])?;
+        let _ = flag_bit(m, idler, id, 2, true);
+    }
+    super::staged::bump_gui_reuse_epoch();
+    Ok(())
 }
 
 pub(super) fn sync_before_draw(m: &Memory, idler: usize) {
@@ -193,6 +322,12 @@ fn clear_highlight() -> bool {
 fn highlight(m: &Memory, hit: DisplayedObjectId) {
     let idler = panels::gui_idler_addr();
     if idler == 0 || hit.is_null() || !panels::on_gui_thread() {
+        return;
+    }
+    if let Some(provinces) = panels::tooltips::lookup_provinces(hit) {
+        if let Some(applied) = Applied::apply_provinces(m, idler, hit, &provinces) {
+            APPLIED.replace(Some(applied));
+        }
         return;
     }
     panels::with_active_lease(|lease| {
@@ -327,6 +462,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe1adac, "48 8b 8e c0 00 00 00 42 80 0c 09 04", "temporary core highlight").uses(&[PROVINCE_FLAGS, 4]),
         Point::keep(0xe1ac9a, "49 63 43 44 33 d2 49 8b 4b 38", "country highlight word count").uses(&[WORD_COUNT - MARKS, WORDS - MARKS]),
         Point::keep(0xe1b037, "4c 63 41 14", "province mark count").uses(&[FLAG_COUNT - MARKS]),
+        Point::keep(0x9f3073, "41 80 bb 0d 03 00 00 00", "preserve tutorial highlights on province selection").uses(&[ALTERNATE]),
+        Point::keep(0x9f3082, "41 c6 83 0e 03 00 00 00", "clear locked temporary highlights on province selection").uses(&[KEEP_TEMPORARY]),
+        Point::keep(0xfc54e9, "41 c6 83 0e 03 00 00 00", "clear locked temporary highlights when hiding missions").uses(&[KEEP_TEMPORARY]),
+        Point::keep(0x6ebcb9, "4c 8b 80 60 03 00 00 41 89 78 28", "flash jumped province on graphical map")
+            .uses(&[eu4_harmony_core_native::objects::Application::MAP, FLASH_PROVINCE]),
         Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner), None),
         Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner), None),
         Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder), None),
@@ -759,6 +899,80 @@ mod tests {
         assert!(leave_hover());
         assert_eq!(m.u8(flags.at() + 1), Ok(3));
         ROWS.take();
+    }
+
+    #[test]
+    fn condition_highlights_lock_on_click_and_clear_on_selection_close_or_goto() {
+        use super::*;
+        use eu4_harmony_core_native::{
+            objects::{Application, InGameIdler},
+            test_image::Object,
+        };
+        let _lock = panels::test_publication_lock();
+        let m = &Memory { base: 0 };
+        let flags = Object::new(6).u8(1, 1);
+        let graphical_map = Object::new(FLASH_PROVINCE + 8);
+        let app = Object::new(Application::MAP + 8).u64(Application::MAP, graphical_map.at() as u64);
+        let idler = Object::new(InGameIdler::SELECTION + 8)
+            .u64(InGameIdler::APPLICATION, app.at() as u64)
+            .u32(FLAG_COUNT, 6)
+            .u64(PROVINCE_FLAGS, flags.at() as u64)
+            .u8(ALTERNATE, 1);
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(crate::drawing::publication::Revision::new(1), |_| Ok(())).unwrap();
+        let seq = bus.acquire().unwrap().sequence();
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        let host = HostWindowId::from_addr(21);
+        let hit = DisplayedObjectId::from_addr(22);
+        let p2 = ProvinceId::new(2).unwrap();
+        let p4 = ProvinceId::new(4).unwrap();
+        let targets: std::rc::Rc<[ProvinceId]> = std::rc::Rc::from([p2, p4]);
+        assert!(panels::tooltips::publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, std::rc::Rc::clone(&targets))])));
+
+        // Hover sets bit 0x04 while KEEP_TEMPORARY == 0 and clears it on leave.
+        highlight(m, hit);
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        assert_eq!(m.u8(flags.at() + 4), Ok(4));
+        assert!(leave_hover());
+        assert_eq!(m.u8(flags.at() + 2), Ok(0));
+        assert_eq!(m.u8(flags.at() + 4), Ok(0));
+
+        // Clicking while hovered locks KEEP_TEMPORARY = 1; leaving hover afterwards must preserve bit 0x04.
+        highlight(m, hit);
+        lock_province_highlights(m, idler.at(), &targets).unwrap();
+        assert_eq!(m.u8(idler.at() + KEEP_TEMPORARY), Ok(1));
+        assert_eq!(m.u8(flags.at() + 1), Ok(1));
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        assert_eq!(m.u8(flags.at() + 4), Ok(4));
+        let _ = leave_hover();
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        assert_eq!(m.u8(flags.at() + 4), Ok(4));
+
+        // Tutorial highlight mode (ALTERNATE == 0) is preserved on province selection, cleared on country close.
+        m.write(idler.at() + ALTERNATE, &[0]).unwrap();
+        clear_province_highlights(m, idler.at(), true).unwrap();
+        assert_eq!(m.u8(idler.at() + KEEP_TEMPORARY), Ok(1));
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        clear_province_highlights(m, idler.at(), false).unwrap();
+        assert_eq!(m.u8(idler.at() + KEEP_TEMPORARY), Ok(0));
+        assert_eq!(m.u8(flags.at() + 2), Ok(0));
+        assert_eq!(m.u8(flags.at() + 4), Ok(0));
+
+        // Normal selection (ALTERNATE == 1) clears locked highlights, and goto_province flashes and sets bit 0x02.
+        m.write(idler.at() + ALTERNATE, &[1]).unwrap();
+        lock_province_highlights(m, idler.at(), &targets).unwrap();
+        clear_province_highlights(m, idler.at(), true).unwrap();
+        assert_eq!(m.u8(idler.at() + KEEP_TEMPORARY), Ok(0));
+        assert_eq!(m.u8(flags.at() + 2), Ok(0));
+        lock_province_highlights(m, idler.at(), &targets).unwrap();
+        let p3 = ProvinceId::new(3).unwrap();
+        goto_province(m, idler.at(), p3).unwrap();
+        assert_eq!(m.i32(graphical_map.at() + FLASH_PROVINCE), Ok(3));
+        assert_eq!(m.u8(idler.at() + KEEP_TEMPORARY), Ok(0));
+        assert_eq!(m.u8(flags.at() + 2), Ok(0));
+        assert_eq!(m.u8(flags.at() + 3), Ok(2));
+        panels::tooltips::reset();
     }
 
     #[test]

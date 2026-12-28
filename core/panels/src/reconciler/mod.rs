@@ -11,7 +11,7 @@ use crate::{
     publication::{HoverContent, ScriptedHostScope, SessionId, WorldIncarnation},
     tooltips::{self, TipSet},
     widgets::WidgetPass,
-    DisplayedObjectId, GameText, HostWindowId, IdlerId, PublicationRoot, PublicationSeq, Tag,
+    DisplayedObjectId, GameText, HostWindowId, IdlerId, ProvinceId, PublicationRoot, PublicationSeq, Tag,
 };
 #[cfg(test)]
 pub(crate) use containers::chunked;
@@ -27,6 +27,7 @@ pub use state::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::CStr,
+    rc::Rc,
 };
 
 pub(super) fn points() -> Vec<Point> {
@@ -46,6 +47,7 @@ struct Targets<I> {
     wanted: BTreeMap<DisplayedObjectId, I>,
     hits: BTreeMap<DisplayedObjectId, DisplayedObjectId>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
+    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
     external: BTreeSet<usize>,
     slides: BTreeSet<(SessionId, usize)>,
     previous: BTreeSet<(SessionId, usize)>,
@@ -71,6 +73,7 @@ impl<I> Default for HostReconciler<I> {
                 wanted: BTreeMap::new(),
                 hits: BTreeMap::new(),
                 tips: BTreeMap::new(),
+                highlights: BTreeMap::new(),
                 external: BTreeSet::new(),
                 slides: BTreeSet::new(),
                 previous: BTreeSet::new(),
@@ -150,6 +153,7 @@ impl<I: Clone + Eq> HostReconciler<I> {
         targets.hits.clear();
         targets.wanted.clear();
         targets.tips.clear();
+        targets.highlights.clear();
         Ok(Scope {
             w,
             idler,
@@ -240,9 +244,9 @@ impl<I: Clone + Eq> HostReconciler<I> {
     fn retain_visible_tips(&mut self, m: &Memory) {
         // Stacked drawers can share a hit location. Script evaluation may
         // have hidden an element since its node supplied the tooltip.
-        self.targets
-            .tips
-            .retain(|id, tip| !tip.is_empty() && GuiElement::from_addr(id.addr()).is_some_and(|e| e.visible(m) == Ok(true) && e.dead(m) == Ok(false)));
+        let visible = |id: &DisplayedObjectId| GuiElement::from_addr(id.addr()).is_some_and(|e| e.visible(m) == Ok(true) && e.dead(m) == Ok(false));
+        self.targets.tips.retain(|id, tip| !tip.is_empty() && visible(id));
+        self.targets.highlights.retain(|id, ids| !ids.is_empty() && visible(id));
     }
 
     /// Bind controls on a native window whose owner supplies its own hover text.
@@ -260,9 +264,10 @@ impl<I: Clone + Eq> HostReconciler<I> {
         let result = (|| {
             self.commit_bindings(register)?;
             let tips = std::mem::take(&mut self.targets.tips);
+            let highlights = std::mem::take(&mut self.targets.highlights);
             let published = match sequence {
-                Some(seq) => tooltips::publish_host(host, seq, tips),
-                None => tooltips::publish_window_host(host, context, tips),
+                Some(seq) => tooltips::publish_host_with_highlights(host, seq, tips, highlights),
+                None => tooltips::publish_window_host_with_highlights(host, context, tips, highlights),
             };
             if !published {
                 return Err("panel tooltip capacity exceeded".into());
@@ -288,6 +293,7 @@ impl<I: Clone + Eq> HostReconciler<I> {
         }
         self.clear_bindings();
         self.targets.tips.clear();
+        self.targets.highlights.clear();
         self.targets.wanted.clear();
         if let Some((host, _)) = self.owner {
             tooltips::retire_host(host);
@@ -428,6 +434,13 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
             TipSpec::Tip(t) => self.targets.tips.tip(at, t),
             TipSpec::Pair(a, b) => self.targets.tips.pair(at, a, b),
             TipSpec::Content(t) => self.targets.tips.tip(at, &t),
+        }
+    }
+    fn provinces(&mut self, at: usize, provinces: Option<&[ProvinceId]>) {
+        if at != 0 {
+            if let Some(ids) = provinces.filter(|ids| !ids.is_empty()) {
+                self.targets.highlights.insert(DisplayedObjectId::from_addr(at), Rc::from(ids));
+            }
         }
     }
 }

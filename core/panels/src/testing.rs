@@ -228,6 +228,29 @@ impl MapInteraction for TestPanelHost {
         self.state().centered = Some(id);
         Ok(())
     }
+    fn goto_province(&self, _m: &Memory, _idler: usize, id: ProvinceId) -> Result<(), String> {
+        let mut s = self.state();
+        s.centered = Some(id);
+        s.flashed_province = Some(id);
+        s.highlighted_provinces = vec![id];
+        s.keep_temporary_highlights = false;
+        Ok(())
+    }
+    fn highlight_provinces(&self, _m: &Memory, _idler: usize, provinces: &[ProvinceId]) -> Result<(), String> {
+        if let Some(&first) = provinces.first() {
+            let mut s = self.state();
+            s.centered = Some(first);
+            s.highlighted_provinces = provinces.to_vec();
+            s.keep_temporary_highlights = true;
+        }
+        Ok(())
+    }
+    fn clear_province_highlights(&self, _m: &Memory, _idler: usize, _respect_tutorial: bool) -> Result<(), String> {
+        let mut s = self.state();
+        s.highlighted_provinces.clear();
+        s.keep_temporary_highlights = false;
+        Ok(())
+    }
     fn province(&self, _m: &Memory, _idler: usize, _pos: GameCursor) -> Result<Option<ProvinceId>, String> {
         Ok(self.state().province)
     }
@@ -387,6 +410,9 @@ struct State {
     head: Option<u64>,
     province: Option<ProvinceId>,
     centered: Option<ProvinceId>,
+    flashed_province: Option<ProvinceId>,
+    highlighted_provinces: Vec<ProvinceId>,
+    keep_temporary_highlights: bool,
     units: Vec<MapUnitId>,
     selected_army_id: Option<u64>,
     army_extensions_ready: Option<bool>,
@@ -425,6 +451,15 @@ impl TestPanelHost {
     }
     pub fn take_focus(&self) -> Option<ProvinceId> {
         self.state().centered.take()
+    }
+    pub fn take_flashed_province(&self) -> Option<ProvinceId> {
+        self.state().flashed_province.take()
+    }
+    pub fn highlighted_provinces(&self) -> Vec<ProvinceId> {
+        self.state().highlighted_provinces.clone()
+    }
+    pub fn keep_temporary_highlights(&self) -> bool {
+        self.state().keep_temporary_highlights
     }
     pub fn metrics(&self) -> Metrics {
         let s = self.state();
