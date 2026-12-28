@@ -5,7 +5,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
-        gui::{checkbox, functions, sprite_nodes},
+        gui::{checkbox, functions, sprite_nodes, GuiScrollbar},
         GuiButton, GuiEditBox, GuiElement, GuiManager, GuiScene, GuiTextBox, GuiTextRenderer, InlineArray, TextTexture,
     },
 };
@@ -104,6 +104,21 @@ impl Screen {
 
 fn position(m: &Memory, at: usize) -> Result<GuiPoint> {
     Ok(GuiPoint { x: m.i32(at)?, y: m.i32(at + 4)? })
+}
+
+fn union_rect(a: Option<ScreenRect>, b: Option<ScreenRect>) -> Option<ScreenRect> {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let left = a.x.min(b.x);
+            let top = a.y.min(b.y);
+            let right = (a.x + a.w).max(b.x + b.w);
+            let bottom = (a.y + a.h).max(b.y + b.h);
+            Some(ScreenRect { x: left, y: top, w: right - left, h: bottom - top })
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 
 fn text_position(m: &Memory, renderer: GuiTextRenderer) -> Result<GuiPoint> {
@@ -408,6 +423,8 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
         "icon"
     } else if class == m.at(classes::EDIT_BOX) {
         "edit_box"
+    } else if class == m.at(classes::SCROLLBAR) {
+        "scrollbar"
     } else {
         return Ok(None);
     };
@@ -499,6 +516,37 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
             control.position = position(m, addr + 0x250)?;
             if let Some(screen) = screen {
                 control.screen_rect = edit_rect(m, screen, edit, control.position)?;
+            }
+        }
+        "scrollbar" => {
+            let bar = GuiScrollbar::from_addr(addr).ok_or("missing scrollbar")?;
+            control.position = GuiPoint { x: i32::from(bar.pos_x(m)? as i32 as i16), y: i32::from(bar.pos_y(m)? as i32 as i16) };
+            for (part, primary, fallback) in [
+                (bar.thumb(m)?, 0x168, None),
+                (bar.track(m)?, GuiScrollbar::TRACK_NODE, None),
+                (bar.decrement(m)?, 0x290, Some(0x188)),
+                (bar.increment(m)?, 0x290, Some(0x188)),
+            ] {
+                let Some(part_elem) = GuiElement::from_addr(part) else { continue };
+                if part_elem.dead(m)? || !part_elem.visible(m)? {
+                    continue;
+                }
+                let mut sprite = read_sprite_node(m, m.ptr(part + primary)?, screen)?;
+                if let Some(alt) = fallback.filter(|_| sprite.rect.is_none() || sprite.alpha_permille.is_none()) {
+                    let alt_sprite = read_sprite_node(m, m.ptr(part + alt)?, screen)?;
+                    if sprite.rect.is_none() {
+                        sprite.rect = alt_sprite.rect;
+                    }
+                    if sprite.alpha_permille.is_none() {
+                        sprite.alpha_permille = alt_sprite.alpha_permille;
+                    }
+                }
+                if control.alpha_permille.is_none() {
+                    control.alpha_permille = sprite.alpha_permille;
+                }
+                if screen.is_some() {
+                    control.screen_rect = union_rect(control.screen_rect, sprite.rect);
+                }
             }
         }
         _ => unreachable!(),

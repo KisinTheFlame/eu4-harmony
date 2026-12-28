@@ -17,7 +17,6 @@ const SHIELD_CLASS: usize = 0x1d28af8;
 const CREATE_BUTTON: usize = 0x40;
 const CAPACITY: usize = 0x10;
 const LIST_NODE: usize = 0x188;
-const LIST_WIDTH: usize = 0x1c0;
 const TRANSLATION: usize = 0x9c;
 const RESIZE: GameFunction<3> = GameFunction::at(0xe2aa90);
 const DROP_SHIELD: GameFunction<1> = GameFunction::at(0xe29950);
@@ -35,7 +34,7 @@ pub(in super::super) fn points() -> Vec<Point> {
         Point::keep(0xe271fb, "48 8b 70 40", "Create a standalone shield").uses(&[CREATE_BUTTON]),
         Point::keep(0xe27011, "48 8b 82 88 01 00 00", "Tributary list scene node").uses(&[LIST_NODE]),
         Point::method(GuiListBox::ELEMENT_CLASS, GuiElement::PLACED, sprite_nodes::DIRECT_SIZE, "Tributary list placement"),
-        Point::keep(0xe27486, "66 0f 6e b9 c0 01 00 00", "Tributary list width").uses(&[LIST_WIDTH]),
+        Point::keep(0xe27486, "66 0f 6e b9 c0 01 00 00", "Tributary list width").uses(&[GuiListBox::WIDTH]),
         Point::keep(0xe2703f, "f3 0f 2c 82 9c 00 00 00", "Parent scene horizontal translation").uses(&[TRANSLATION]),
         Point::keep(0xe27030, "f3 0f 10 82 a0 00 00 00", "Parent scene vertical translation").uses(&[TRANSLATION + size_of::<f32>()]),
         Point::keep(0xe295ad, "4c 8b 82 68 01 00 00", "Decree left-click eligibility").uses(&[GuiButton::SET_LEFT_CLICK]),
@@ -162,7 +161,7 @@ impl Mechanic<'_, '_> {
             GuiPos::new(offset as i32, (offset >> 32) as i32)
         };
         let limit = containers::bounded(m.i32(m.at(SHIELD_ROW_LIMIT))?, 4096)?.max(1);
-        let positions = shield_positions(list_origin(w, list)?, step, m.i32(list + LIST_WIDTH)?, limit, rows.len());
+        let positions = shield_positions(list_origin(w, list)?, step, m.i32(list + GuiListBox::WIDTH)?, limit, rows.len());
         let create = m.i32(owner + SHIELDS + containers::ARRAY_COUNT)? == 0;
         for (i, (row, pos)) in rows.into_iter().zip(positions).enumerate() {
             let entry = data + i * tributary::SIZE;

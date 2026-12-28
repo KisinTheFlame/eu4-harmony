@@ -426,7 +426,9 @@ native_object! {
         /// Subwindow table (`std::vector<SubwindowEntry>`).
         sub subwindows: StructVec<SubwindowEntry> @ 0x958,
         addr toggle_index @ 0x818,
+        addr scrollbar_index @ 0x918,
         toggle_names: usize @ 0x9b8,
+        scrollbar_names: usize @ 0xa18,
         /// Container node in the GUI scene.
         node: usize @ 0xa30,
     }
@@ -464,6 +466,8 @@ impl GuiWindow {
     pub const FIND_ICON: usize = 0xc8;
     /// Find a checkbox by game string.
     pub const FIND_CHECKBOX: usize = 0x120;
+    /// Find a standalone scrollbar by game string (`0x15484a0`).
+    pub const FIND_SCROLLBAR: usize = 0x128;
     /// Vtable offset starting window teardown.
     pub const KILL: usize = 0x130;
     pub const ADD_SUBWINDOW: usize = 0x140;
@@ -512,17 +516,26 @@ native_object! {
         addr element @ 0x08,
         /// First row for layout.
         rows: usize @ 0xe0,
+        /// Configured viewport width in pixels (`i32`).
+        width: i32 @ 0x1c0,
     }
 }
 
 native_object! {
-    /// A scrollbar's four child controls.
+    /// A scrollbar's position and four child controls (`classes::SCROLLBAR`).
     pub struct GuiScrollbar {
+        pos_x: f32 @ 0x118,
+        pos_y: f32 @ 0x11c,
         thumb: usize @ 0x158,
         track: usize @ 0x2f0,
         decrement: usize @ 0x2f8,
         increment: usize @ 0x3e0,
     }
+}
+
+impl GuiScrollbar {
+    /// Sprite node offset on the scrollbar's [`Self::TRACK`] control (`0x15f7427`).
+    pub const TRACK_NODE: usize = 0x180;
 }
 
 impl GuiListBox {
@@ -1257,6 +1270,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xf668a9, "ff 92 90 00 00 00 c6 83 30 02 00 00 01", "hide the play as checkbox").uses(&[GuiElement::HIDE, checkbox::HIDDEN]),
         Point::method(classes::WINDOW, GuiWindow::FIND_EDIT_BOX, FIND_EDIT_BOX.rva(), "window edit box method"),
         Point::method(classes::WINDOW, GuiWindow::FIND_ICON, FIND_ICON.rva(), "window icon method"),
+        Point::method(classes::WINDOW, GuiWindow::FIND_SCROLLBAR, 0x15484a0, "window scrollbar method"),
+        Point::keep(0x15484a0, "48 81 c1 18 09 00 00 48 8b 01 48 ff 60 08", "window scrollbar trie lookup").uses(&[GuiWindow::SCROLLBAR_INDEX]),
+        Point::method(classes::SCROLLBAR, GuiElement::SHOW, 0x1555980, "scrollbar show method"),
+        Point::method(classes::SCROLLBAR, GuiElement::HIDE, 0x15558f0, "scrollbar hide method"),
+        Point::method(classes::SCROLLBAR, GuiElement::PLACED, 0x1555800, "scrollbar placed method"),
+        Point::keep(0x1555800, "f3 0f 2c 81 18 01 00 00 44 0f bf c0 f3 0f 2c 81 1c 01 00 00", "scrollbar placed coordinates")
+            .uses(&[GuiScrollbar::POS_X, GuiScrollbar::POS_Y]),
+        Point::method(classes::SCROLLBAR, GuiElement::NAME, ELEMENT_NAME.rva(), "scrollbar name method"),
         Point::method(classes::BUTTON, GuiElement::NAME, ELEMENT_NAME.rva(), "button name method"),
         Point::method(classes::TOGGLE, GuiElement::NAME, ELEMENT_NAME.rva(), "checkbox name method"),
         Point::method(classes::TEXT_BOX, GuiElement::NAME, ELEMENT_NAME.rva(), "text box name method"),

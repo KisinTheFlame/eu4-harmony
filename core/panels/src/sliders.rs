@@ -8,7 +8,7 @@ use crate::publication::{
     Ticket as BusTicket,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{memory::Memory, points::Point};
+use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point};
 use std::cell::Cell;
 
 /// Ten control slots checked by `0xeb4307..0xeb438d` before `0xeb4aa0` runs.
@@ -32,12 +32,11 @@ pub const LISTENER_STEP_DOWN: usize = 0xd8;
 pub const LISTENER_STEP_UP: usize = 0xe0;
 pub const LISTENER_RELEASE_OR_TRACK: usize = 0xf0;
 
-const FIND_SLIDER: usize = 0x128;
 const SUBSCRIBE: usize = 8;
 const LISTENER: usize = 0xc0;
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0xebc9f3usize, "48 8b 99 28 01 00 00", "Find the slider in its list row").uses(&[FIND_SLIDER]),
+        Point::keep(0xebc9f3usize, "48 8b 99 28 01 00 00", "Find the slider in its list row").uses(&[GuiWindow::FIND_SCROLLBAR]),
         Point::keep(0xebca79usize, "4c 8b 40 08 49 8d 97 c0 00 00 00 41 ff d0", "Connect the maintenance listener").uses(&[SUBSCRIBE, LISTENER]),
         Point::method(super::economy::CLASS, 0x38, 0xeb3e50, "economy page maintenance commit on leave"),
         Point::keep(0xeb3e50usize, "e9 0b 00 00 00", "economy slider maintenance commit thunk"),
@@ -120,7 +119,7 @@ pub(super) fn read_control_slots(m: &Memory, page: usize) -> Result<EconomyContr
 /// A slider and its preceding value row are separate list entries. The
 /// page owns the ten slots used by the native commit and writeback paths.
 pub(super) fn install(pass: &super::widgets::WidgetPass, page: usize, slot: usize, window: usize, value: usize) -> Result<()> {
-    let slider = eu4_harmony_core_native::game_string::with_string(pass.m, b"slider", |at| pass.call(window, FIND_SLIDER, &[window, at]))?;
+    let slider = eu4_harmony_core_native::game_string::with_string(pass.m, b"slider", |at| pass.call(window, GuiWindow::FIND_SCROLLBAR, &[window, at]))?;
     if slider != 0 {
         let sub = slider + SLIDER_VALUE_SUBOBJECT;
         pass.call(sub, SUBSCRIBE, &[sub, page + LISTENER])?;

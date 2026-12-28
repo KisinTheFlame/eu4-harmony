@@ -1179,6 +1179,9 @@ fn play_run(
             };
             let () = ask_ui(game, &TimeRequest::Pause {})?;
             if matches!(entry, SessionEntry::Load(save) if save != EARLY) {
+                // Vanilla always renders the loaded viewer's initial HUD frame
+                // before servicing the observer switch over the remote pipe.
+                let _ = capture_settled_tree(game, mode, &last_stop, failures)?;
                 game.observe_with_no_country()?;
             } else {
                 settle_questions(game)?;

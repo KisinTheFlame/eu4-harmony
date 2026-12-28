@@ -45,7 +45,16 @@ fn image() -> Image {
         .function(functions::TRIE_FIND.rva(), find as *const ())
         .u64(classes::WINDOW_GUI + GuiElement::NAME, m.at(functions::WINDOW_NAME) as u64)
         .u64(classes::DERIVED_WINDOW_GUI + GuiElement::NAME, m.at(functions::WINDOW_NAME) as u64);
-    for class in [classes::TEXT_BOX, classes::BUTTON, classes::BACKGROUND, classes::ICON, classes::BASE_ICON, classes::EDIT_BOX, classes::TOGGLE] {
+    for class in [
+        classes::TEXT_BOX,
+        classes::BUTTON,
+        classes::BACKGROUND,
+        classes::ICON,
+        classes::BASE_ICON,
+        classes::EDIT_BOX,
+        classes::TOGGLE,
+        classes::SCROLLBAR,
+    ] {
         image.u64(class + GuiElement::NAME, m.at(functions::ELEMENT_NAME) as u64);
     }
     image
@@ -478,4 +487,60 @@ fn unwalked_sprite_nodes_accumulate_ancestor_translations_and_report_alpha() {
     icon.set(0x168, &bar.at().to_le_bytes());
     let bar_snap = controls::snapshot(m, screen, icon.at()).unwrap().unwrap();
     assert_eq!(bar_snap.alpha_permille, Some(0));
+}
+
+#[test]
+fn standalone_scrollbar_trie_reports_visibility_position_and_union_bounds() {
+    use eu4_harmony_core_native::objects::gui::{sprite_nodes, GuiScrollbar};
+    let image = image();
+    let m = image.memory();
+    image.u64(classes::IMAGE + 0x10, m.at(sprite_nodes::IMAGE_ALPHA) as u64);
+    let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene());
+    let sprite = Object::new(0x160).u64(0, m.at(classes::IMAGE_TYPE) as u64).i32(0xa8, 16).i32(0xac, 16).u32(0x90, 1);
+    let sprite_node = |tx: f32, ty: f32| {
+        Object::new(0x1f0)
+            .u64(0, m.at(classes::IMAGE) as u64)
+            .u64(0x1b8, sprite.at() as u64)
+            .u32(GuiTextRenderer::WORLD_TX, tx.to_bits())
+            .u32(GuiTextRenderer::WORLD_TY, ty.to_bits())
+            .u32(0x144, 1.0f32.to_bits())
+            .u32(0x1e4, 1.0f32.to_bits())
+    };
+    let dec = Object::new(0x298).u64(0, m.at(classes::BUTTON) as u64).u8(GuiElement::VISIBLE, 1).points_to(0x290, sprite_node(10.0, -36.0));
+    let inc = Object::new(0x298).u64(0, m.at(classes::BUTTON) as u64).u8(GuiElement::VISIBLE, 1).points_to(0x290, sprite_node(90.0, -36.0));
+    let thumb = Object::new(0x1f8).u64(0, m.at(classes::BACKGROUND) as u64).u8(GuiElement::VISIBLE, 1).points_to(0x168, sprite_node(30.0, -36.0));
+    let track = Object::new(0x190).u8(GuiElement::VISIBLE, 1).points_to(GuiScrollbar::TRACK_NODE, sprite_node(26.0, -36.0));
+    let scrollbar = Object::new(0x400)
+        .u64(0, m.at(classes::SCROLLBAR) as u64)
+        .string(0x20, "priv_scrollbar")
+        .u8(GuiElement::VISIBLE, 1)
+        .u32(GuiScrollbar::POS_X, 14.0f32.to_bits())
+        .u32(GuiScrollbar::POS_Y, 82.0f32.to_bits())
+        .u64(GuiScrollbar::THUMB, thumb.at() as u64)
+        .u64(GuiScrollbar::TRACK, track.at() as u64)
+        .u64(GuiScrollbar::DECREMENT, dec.at() as u64)
+        .u64(GuiScrollbar::INCREMENT, inc.at() as u64);
+    let key = Object::new(0x30).string(0, "priv_scrollbar").u64(0x20, scrollbar.at() as u64);
+    let win = window_object(m, "estate_item")
+        .points_to(GuiWindow::NODE, Object::new(0x120).u64(GuiScene::PARENT, 1))
+        .u64(GuiWindow::SCROLLBAR_INDEX, m.at(classes::WINDOW_TRIE) as u64)
+        .u64(GuiWindow::SCROLLBAR_NAMES, key.at() as u64);
+    let mgr = mgr.vector(GuiManager::REGISTERED_WIDGETS, &[(win.at() + GuiWindow::GUI) as u64]);
+    let idler = Object::new(0x500).u64(0, m.at(campaign::classes::MAP_MANAGER) as u64);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
+
+    let tree = inspect_tree(m, tree_args()).unwrap();
+    assert!(tree.unbound_controls.is_empty(), "scrollbar buttons must be recognized as scrollbar parts: {:?}", tree.unbound_controls);
+    let [bar] = tree.windows[0].controls.as_slice() else { panic!("{:?}", tree.windows) };
+    assert_eq!((bar.name.as_str(), bar.kind.as_str(), bar.visible), ("priv_scrollbar", "scrollbar", true));
+    assert_eq!(bar.position, GuiPoint { x: 14, y: 82 });
+    assert_eq!(bar.alpha_permille, Some(1000));
+    assert_eq!(bar.screen_rect, Some(ScreenRect { x: 20, y: 40, w: 192, h: 32 }));
+
+    scrollbar.set(GuiElement::VISIBLE, &[0]);
+    let tree_hidden = inspect_tree(m, tree_args()).unwrap();
+    let [hidden_bar] = tree_hidden.windows[0].controls.as_slice() else { panic!("{:?}", tree_hidden.windows) };
+    assert!(!hidden_bar.visible);
+    assert_eq!(hidden_bar.screen_rect, None);
 }

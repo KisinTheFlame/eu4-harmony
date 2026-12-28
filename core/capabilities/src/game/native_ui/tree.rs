@@ -44,6 +44,7 @@ struct Trie {
 }
 
 const TOGGLES: Trie = Trie { head: GuiWindow::TOGGLE_NAMES, index: GuiWindow::TOGGLE_INDEX, class: classes::TOGGLE };
+const SCROLLBARS: Trie = Trie { head: GuiWindow::SCROLLBAR_NAMES, index: GuiWindow::SCROLLBAR_INDEX, class: classes::SCROLLBAR };
 const EDITS: Trie = Trie { head: 0x9a0, index: 0x7d8, class: classes::EDIT_BOX };
 const LISTS: Trie = Trie { head: 0x9d0, index: 0x858, class: classes::LIST_BOX };
 const GRIDS: Trie = Trie { head: 0x9e8, index: 0x898, class: classes::GRID_BOX };
@@ -167,6 +168,7 @@ fn control_addresses(m: &Memory, win: GuiWindow) -> Result<Vec<usize>> {
     }
     EDITS.visit(m, win, |_, addr| add(addr))?;
     TOGGLES.visit(m, win, |_, addr| add(addr))?;
+    SCROLLBARS.visit(m, win, |_, addr| add(addr))?;
     if win.is_class(m, classes::DERIVED_WINDOW)? {
         let head = m.ptr(win.addr() + GuiWindow::DERIVED_BUTTONS)?;
         if head != 0 {

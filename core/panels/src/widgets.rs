@@ -276,6 +276,15 @@ impl<'a> WidgetPass<'a> {
         game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_LIST_BOX, &[window, at]))
     }
 
+    pub fn scrollbar(&self, window: usize, name: &[u8]) -> Result<usize> {
+        self.check()?;
+        if window == 0 {
+            return Ok(0);
+        }
+        let at = game_string::with_borrowed(name, |key| self.call(window, GuiWindow::FIND_SCROLLBAR, &[window, key]))?;
+        Ok(if at != 0 && self.m.ptr(at)? == self.m.at(classes::SCROLLBAR) { at } else { 0 })
+    }
+
     pub fn refresh_scripted_host(&self, root: usize, from: Tag, target: Tag) -> Result<()> {
         self.check()?;
         if root != 0 {

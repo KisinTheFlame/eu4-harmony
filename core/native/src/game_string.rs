@@ -318,6 +318,27 @@ pub fn written<T, E: From<String>>(m: &Memory, write: impl FnOnce(usize) -> std:
     with_output(m, |at| Ok((write(at)?, read(m, at)?)))
 }
 
+/// Supply a read-only temporary `const std::string&` view over `bytes` without
+/// touching the game heap. The callee must only read the string during
+/// `use_string` and must not move, mutate, or retain it.
+pub fn with_borrowed<T>(bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    if bytes.len() <= INLINE {
+        let mut string = empty();
+        unsafe { set_inline(string.as_mut_ptr().cast(), bytes) };
+        return use_string(string.as_ptr() as usize);
+    }
+    let mut nul_terminated = Vec::with_capacity(bytes.len() + 1);
+    nul_terminated.extend_from_slice(bytes);
+    nul_terminated.push(0);
+    let mut string = [0usize; OBJECT / 8];
+    string[0] = nul_terminated.as_ptr() as usize;
+    string[SIZE / 8] = bytes.len();
+    string[CAPACITY / 8] = bytes.len().max(INLINE + 1);
+    let result = use_string(string.as_ptr() as usize);
+    drop(nul_terminated);
+    result
+}
+
 /// Supply an owned temporary game string. A setter may move or replace
 /// the contents. Only inline contents have no allocation to release.
 pub fn with_string<T>(m: &Memory, bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
