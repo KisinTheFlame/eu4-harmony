@@ -4,7 +4,7 @@
 mod markers;
 pub(super) use markers::{CAPITAL_HEIGHT, DETAIL_RANGE};
 pub(super) use rings::LOOKUP as MESH_TYPE;
-pub(in crate::drawing) use scene::MESH_CLASS;
+pub(in crate::drawing) use scene::{MESH_CLASS, PLAYING};
 pub(in crate::drawing) mod picking;
 pub(super) mod projection;
 mod records;
@@ -240,10 +240,11 @@ pub(super) fn activate(
     let views = projection::views(m, m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::CAMERA)?)?;
     projected.select(&bound, &views, &rings::selected(selected, units))?;
     if is_display || super::panels::uses_ordered_inputs() {
-        animations::advance_visible(
-            m,
-            bound.objects.iter().zip(&projected.visible).filter_map(|(object, &visible)| (object.animation != 0).then_some((object.animation, visible))),
-        )?;
+        let object_anims =
+            bound.objects.iter().zip(&projected.visible).filter_map(|(object, &visible)| (object.animation != 0).then_some((object.animation, visible)));
+        let attach_anims = bound.attachment_animations.iter().zip(&projected.visible).filter_map(|(&anim, &visible)| (anim != 0).then_some((anim, visible)));
+        animations::advance_visible(m, object_anims.chain(attach_anims))?;
+        projected.update_attachments(m, &bound)?;
     }
     let particles = bound.particles.project(m, idler, &projected.roots, is_display)?;
     #[cfg(feature = "dev")]

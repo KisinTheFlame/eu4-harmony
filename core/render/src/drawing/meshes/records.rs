@@ -21,9 +21,57 @@ pub(super) const PART_SIZE: usize = 0x108;
 pub(super) const MATERIAL_SIZE: usize = 0x30;
 const MAX_CONSTANTS: usize = 0xd0 - 0x40; // local constant buffer minus the matrix
 
+#[derive(Clone, Copy)]
+pub(super) enum ParentMatrix {
+    Slot(usize),
+    Fixed([f32; 16]),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ChildAttachment {
+    Bone { parent: ParentMatrix, bone: usize, local_from_bone: [f32; 16] },
+    Rigid { parent_slot: usize, local_from_parent: [f32; 16] },
+}
+
+pub(super) fn words_to_f32(words: [u32; 16]) -> [f32; 16] {
+    words.map(f32::from_bits)
+}
+
+pub(super) fn f32_to_words(mat: [f32; 16]) -> [u32; 16] {
+    mat.map(f32::to_bits)
+}
+
+pub(super) fn mul_4x4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0f32; 16];
+    for r in 0..4 {
+        let a0 = a[r * 4];
+        let a1 = a[r * 4 + 1];
+        let a2 = a[r * 4 + 2];
+        let a3 = a[r * 4 + 3];
+        for c in 0..4 {
+            out[r * 4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c] + a3 * b[12 + c];
+        }
+    }
+    out
+}
+
+pub(super) fn scale_axes(mut mat: [f32; 16], scale: f32) -> [f32; 16] {
+    for v in &mut mat[..12] {
+        *v *= scale;
+    }
+    mat
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CapturedAttachment {
+    pub attachment: Option<ChildAttachment>,
+    pub animation: usize,
+}
+
 pub(super) struct Placement {
     pub kind: usize,
     pub transform: [u32; 16],
+    pub attachment: Option<ChildAttachment>,
     pub constants: Option<Range<usize>>,
     pub levels: Range<usize>,
     pub translucent: u8,
@@ -148,6 +196,8 @@ pub(super) struct Resident {
     pub rings: [Option<scene::Root>; 2],
     pub values: Arc<Values>,
     pub objects: Vec<Object>,
+    pub attachment_animations: Vec<usize>,
+    pub has_dynamic_attachments: bool,
     pub levels: Vec<Span>,
     pub instances: HashMap<usize, usize>,
     animations: HashSet<usize>,
@@ -161,6 +211,7 @@ impl Resident {
         let values = &self.values;
         values.scene.bytes()
             + size_of_val(&*self.objects)
+            + size_of_val(&*self.attachment_animations)
             + size_of_val(&*self.levels)
             + size_of_val(&*values.placements)
             + values.constants.len()
@@ -188,10 +239,25 @@ impl Resident {
         self.instances.clear();
         self.animations.clear();
         self.objects.clear();
+        self.attachment_animations.clear();
+        self.has_dynamic_attachments = false;
         self.levels.clear();
     }
 
-    pub fn capture_object(&mut self, m: &Memory, out: &mut Values, mesh: usize, raw: Object, kind: usize) -> Result<()> {
+    #[cfg(test)]
+    pub fn capture_object(&mut self, m: &Memory, out: &mut Values, mesh: usize, raw: Object, kind: usize) -> Result<usize> {
+        self.capture_attached_object(m, out, mesh, raw, kind, CapturedAttachment::default())
+    }
+
+    pub fn capture_attached_object(
+        &mut self,
+        m: &Memory,
+        out: &mut Values,
+        mesh: usize,
+        raw: Object,
+        kind: usize,
+        attached: CapturedAttachment,
+    ) -> Result<usize> {
         let slot = out.placements.len();
         if slot >= MOST {
             return Err("too many map mesh placements".into());
@@ -257,6 +323,7 @@ impl Resident {
         out.placements.push(Placement {
             kind,
             transform: raw.transform,
+            attachment: attached.attachment,
             constants,
             levels: first..first + count,
             translucent: raw.translucent,
@@ -266,8 +333,13 @@ impl Resident {
         if raw.animation != 0 {
             self.animations.insert(raw.animation);
         }
+        if attached.animation != 0 {
+            self.animations.insert(attached.animation);
+        }
+        self.has_dynamic_attachments |= attached.attachment.is_some();
+        self.attachment_animations.push(attached.animation);
         self.objects.push(Object { kind: raw.kind, animation: raw.animation, textures: raw.textures, ..Object::default() });
-        Ok(())
+        Ok(slot)
     }
 
     pub fn bind(&mut self, values: Arc<Values>) {

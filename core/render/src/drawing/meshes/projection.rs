@@ -52,6 +52,7 @@ pub(super) struct Projected {
     pub draws: [[Vec<Draw>; MESH_VIEW_COUNT]; 3],
     pub roots: Vec<Option<usize>>,
     pub visible: Vec<bool>,
+    resolved: Vec<[u32; 16]>,
     #[cfg(feature = "dev")]
     pub units: usize,
     #[cfg(feature = "dev")]
@@ -166,4 +167,83 @@ impl Projected {
         }
         Ok(())
     }
+
+    pub fn update_attachments(&mut self, m: &Memory, bound: &Resident) -> Result<()> {
+        if !bound.has_dynamic_attachments || bound.objects.is_empty() {
+            return Ok(());
+        }
+        let placements = &bound.values.placements;
+        self.resolved.clear();
+        self.resolved.reserve(placements.len());
+        let mut any_updated = false;
+        for (slot, placement) in placements.iter().enumerate() {
+            let mut current = placement.transform;
+            if self.visible.get(slot).copied().unwrap_or(false) {
+                if let Some(att) = &placement.attachment {
+                    match *att {
+                        ChildAttachment::Bone { parent, bone, ref local_from_bone } => {
+                            let anim = bound.attachment_animations.get(slot).copied().unwrap_or(0);
+                            if let Some(bone_mat) = read_local_bone(m, anim, bone)? {
+                                let parent_mat = match parent {
+                                    ParentMatrix::Slot(ps) => words_to_f32(self.resolved.get(ps).copied().unwrap_or(placement.transform)),
+                                    ParentMatrix::Fixed(mat) => mat,
+                                };
+                                let world = mul_4x4(local_from_bone, &mul_4x4(&bone_mat, &parent_mat));
+                                if world.iter().all(|v| v.is_finite()) {
+                                    current = f32_to_words(world);
+                                    any_updated = true;
+                                }
+                            }
+                        }
+                        ChildAttachment::Rigid { parent_slot, ref local_from_parent } => {
+                            if let Some(&parent_words) = self.resolved.get(parent_slot) {
+                                let world = mul_4x4(local_from_parent, &words_to_f32(parent_words));
+                                if world.iter().all(|v| v.is_finite()) {
+                                    current = f32_to_words(world);
+                                    any_updated = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.resolved.push(current);
+        }
+        if !any_updated {
+            return Ok(());
+        }
+        let objects_base = bound.objects.as_ptr() as usize;
+        let objects_len = bound.objects.len();
+        for draw in self.draws.iter_mut().flatten().flatten() {
+            let byte_offset = draw.object.wrapping_sub(objects_base);
+            if byte_offset.is_multiple_of(size_of::<Object>()) {
+                let slot = byte_offset / size_of::<Object>();
+                if slot < objects_len && placements[slot].attachment.is_some() {
+                    draw.transform = self.resolved[slot];
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_local_bone(m: &Memory, anim: usize, bone: usize) -> Result<Option<[f32; 16]>> {
+    if anim == 0 {
+        return Ok(None);
+    }
+    let skel = m.ptr(anim + scene::ANIM_SKELETON)?;
+    if skel == 0 {
+        return Ok(None);
+    }
+    let count = m.i32(skel)?;
+    if count <= 0 || bone >= count as usize {
+        return Ok(None);
+    }
+    let bones = m.ptr(anim + scene::ANIM_LOCAL_BONES)?;
+    if bones == 0 {
+        return Ok(None);
+    }
+    let mut mat = [0f32; 16];
+    unsafe { read(m, bones + bone * size_of::<[f32; 16]>(), std::slice::from_mut(&mut mat))? };
+    Ok(mat.iter().all(|v| v.is_finite()).then_some(mat))
 }

@@ -22,6 +22,7 @@ struct State {
 struct Marker {
     city: Option<Arc<[CityEntitySpec]>>,
     smoke: Option<Smoke>,
+    unit_anims: [Option<(usize, UnitAnimState, UnitAnimState)>; UNIT_COUNT],
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 pub(super) fn reset() {
@@ -303,17 +304,24 @@ impl Frame<'_> {
                 let unit = slots.next_if(|u| u.slot as usize == slot).filter(|_| show);
                 let model = bind(UNITS + slot * 8, unit.and_then(|u| u.entity_desc), unit.map(|u| u.owner))?;
                 if let Some(unit) = unit.filter(|_| model.entity != 0) {
-                    let mut sample = 0i32;
-                    if (9..=10).contains(&slot) {
-                        GameFunction::at(points::BATTLE_PHASE).call(m, [marker + 0xa28, std::ptr::from_mut(&mut sample) as usize])?;
+                    let desired = (model.entity, unit.primary_anim, unit.fallback_anim);
+                    let needs_play = model.created || cached.unit_anims[slot] != Some(desired) || meshes::PLAYING.call(m, [model.entity])? as u8 == 0;
+                    if needs_play {
+                        let mut sample = 0i32;
+                        if (9..=10).contains(&slot) {
+                            GameFunction::at(points::BATTLE_PHASE).call(m, [marker + 0xa28, std::ptr::from_mut(&mut sample) as usize])?;
+                        }
+                        let phase = sample as f32 / 1000. * 2.;
+                        if !play(m, model.entity, unit.primary_anim, phase)? {
+                            play(m, model.entity, unit.fallback_anim, phase)?;
+                        }
+                        refresh_pose(m, model.entity)?;
+                        cached.unit_anims[slot] = Some(desired);
                     }
-                    let phase = sample as f32 / 1000. * 2.;
-                    if !play(m, model.entity, unit.primary_anim, phase)? {
-                        play(m, model.entity, unit.fallback_anim, phase)?;
-                    }
-                    refresh_pose(m, model.entity)?;
                     let scale = if slot == 19 { float(m, m.at(points::NAVAL_SCALE))? } else { 1. };
                     transform_scaled(m, model.entity, unit.pos, unit.facing, scale)?;
+                } else {
+                    cached.unit_anims[slot] = None;
                 }
             }
             for offset in (FIRST_ENTITY..UNITS).step_by(8) {
@@ -505,7 +513,7 @@ mod tests {
             .u64(0x2367f40, 0)
             .i32(0x233ea7c, 100f32.to_bits() as i32)
             .i32(0x233ea1c, 1f32.to_bits() as i32);
-        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x14f2f70, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
+        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x14fcd70, 0x14f2f70, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
             image.function(rva, noop as *const ());
         }
         image

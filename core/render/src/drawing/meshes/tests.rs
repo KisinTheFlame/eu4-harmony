@@ -257,3 +257,79 @@ fn reconciliation_releases_only_the_sealed_prefix_even_at_capacity() {
     assert_eq!(remaining.len(), 1);
     assert_eq!((remaining[0].mesh, remaining[0].free), (0xfeed, 3));
 }
+
+#[test]
+fn bone_attached_child_draws_follow_live_skeleton_matrices_across_display_frames() {
+    use eu4_harmony_core_native::test_image::Object as TestObj;
+
+    let m = Memory { base: 0 };
+    let skel = TestObj::new(8).i32(0, 2);
+    let write_bone_1 = |bones: &TestObj, mat: [f32; 16]| {
+        for (i, v) in mat.into_iter().enumerate() {
+            bones.set(64 + i * 4, &v.to_bits().to_le_bytes());
+        }
+    };
+    let bones = TestObj::new(128);
+    write_bone_1(
+        &bones,
+        [
+            1f32, 0., 0., 0., //
+            0., 1., 0., 0., //
+            0., 0., 1., 0., //
+            3., 4., 5., 1.,
+        ],
+    );
+    let anim = TestObj::new(0x20).u64(scene::ANIM_SKELETON, skel.at() as u64).u64(scene::ANIM_LOCAL_BONES, bones.at() as u64);
+
+    let mut bound = capture(false).unwrap();
+    let parent_world = [
+        1f32, 0., 0., 0., //
+        0., 1., 0., 0., //
+        0., 0., 1., 0., //
+        10., 20., 30., 1.,
+    ];
+    let child_local = scale_axes(
+        [
+            1f32, 0., 0., 0., //
+            0., 1., 0., 0., //
+            0., 0., 1., 0., //
+            0.5, 1.5, -2.0, 1.,
+        ],
+        2.0,
+    );
+    {
+        let values = Arc::get_mut(&mut bound.values).unwrap();
+        values.placements[0].transform = f32_to_words(parent_world);
+        values.placements[1].attachment = Some(ChildAttachment::Bone { parent: ParentMatrix::Slot(0), bone: 1, local_from_bone: child_local });
+    }
+    bound.attachment_animations[1] = anim.at();
+    bound.has_dynamic_attachments = true;
+
+    let mut projected = Projected::default();
+    projected.select(&bound, &[eye(0.), None, None], &[]).unwrap();
+    projected.update_attachments(&m, &bound).unwrap();
+
+    let child_ptr = std::ptr::from_ref(&bound.objects[1]) as usize;
+    let read_child_translation = |p: &Projected| -> [f32; 3] {
+        let draw = p.draws[0][0].iter().find(|d| d.object == child_ptr).expect("child opaque draw");
+        [f32::from_bits(draw.transform[12]), f32::from_bits(draw.transform[13]), f32::from_bits(draw.transform[14])]
+    };
+    // v_world = child_local_pos + bone_1_pos + parent_pos = (0.5 + 3 + 10, 1.5 + 4 + 20, -2 + 5 + 30)
+    assert_eq!(read_child_translation(&projected), [13.5, 25.5, 33.0]);
+    let draw = projected.draws[0][0].iter().find(|d| d.object == child_ptr).unwrap();
+    assert_eq!(f32::from_bits(draw.transform[0]), 2.0, "uniform entity scale applies to basis axes");
+
+    // Step bone 1 pose in place (as 144Hz animations::advance_visible does between publications)
+    write_bone_1(
+        &bones,
+        [
+            1f32, 0., 0., 0., //
+            0., 1., 0., 0., //
+            0., 0., 1., 0., //
+            7., -1., 2., 1.,
+        ],
+    );
+    projected.select(&bound, &[eye(0.), None, None], &[]).unwrap();
+    projected.update_attachments(&m, &bound).unwrap();
+    assert_eq!(read_child_translation(&projected), [17.5, 20.5, 30.0]);
+}
