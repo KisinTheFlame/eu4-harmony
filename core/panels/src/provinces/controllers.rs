@@ -26,9 +26,14 @@ const NODE_WINDOW: usize = 0xa8;
 const COMPANY_WINDOW: usize = 0xb0;
 const TRADE_SELECTION: usize = 0xf8;
 const TRADE_SLIDE_CLOSE: usize = 0x50e;
+const DIPLO_MESSAGE_ICONS: usize = 0x1198;
+const SECONDARY_MESSAGE_ICONS: usize = 0x11a0;
+use eu4_harmony_core_native::objects::gui::globals::OTHER_CAMERA;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x13cd599, "80 3d af 29 f7 00 00 0f 84 99 00 00 00 48 89 7c 24 38 48 8b bb 80 02 00 00 48 8b 8f 98 11 00 00 48 85 c9 74 0b 48 8b 01 b2 01 ff 90 98 02 00 00 48 8b 8f a0 11 00 00", "Slide message icons aside when opening trade node interface").uses(&[OTHER_CAMERA, DIPLO_MESSAGE_ICONS, GuiWindow::SLIDE_HIDE_ROOT, SECONDARY_MESSAGE_ICONS]),
+        Point::keep(0x13cd73e, "80 3d 0a 28 f7 00 00 74 3a 48 8b 9b 80 02 00 00 48 8b 8b 98 11 00 00 48 85 c9 74 09 48 8b 01 ff 90 88 02 00 00 48 8b 8b a0 11 00 00", "Restore message icons when closing trade node interface").uses(&[OTHER_CAMERA, DIPLO_MESSAGE_ICONS, GuiWindow::SLIDE_SHOW_ROOT, SECONDARY_MESSAGE_ICONS]),
         Point::keep(0x13cd6d7,"48 8b 88 10 14 00 00 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 80 bb 0e 05 00 00 00 75 1b 40 84 ff 75 16 48 8b 8b a0 00 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 eb 12 48 8b 8b a0 00 00 00 b2 01 48 8b 01 ff 90 90 02 00 00","reset trade overlay and close trade panel").uses(&[0x1410,0x534,0x50e]),
         Point::keep(0x818159,"48 8b 01 ff 90 f0 02 00 00 84 c0 75 59 33 ff 83 7b 30 02 74 1c f3 0f 10 0d 8e 94 5a 01 48 8b 4b 28 e8 71 b0 da ff 48 89 7b 28 c7 43 30 02 00 00 00","stop siege sound unless the window retains the siege").uses(&[0x2f0,0x30,0x28]),
         Point::keep(FADE,"48 8b 05 59 8d e6 01 4c 8b c1 48 8b 90 48 03 00 00","fade an application sound handle").uses(&[0x348]),
@@ -104,12 +109,36 @@ thread_local! {
 pub(super) fn cancel_open() {
     OPENING.set(None);
 }
+fn slide_trade_message_icons(w: &WidgetPass, idler: usize, opening: bool) -> Result<()> {
+    if idler == 0 || w.m.base == 0 || w.m.u8(w.m.at(OTHER_CAMERA))? == 0 {
+        return Ok(());
+    }
+    let icons = w.m.ptr(idler + DIPLO_MESSAGE_ICONS)?;
+    let second = w.m.ptr(idler + SECONDARY_MESSAGE_ICONS)?;
+    if opening {
+        w.set(icons, GuiWindow::SLIDE_HIDE_ROOT, &[icons, 1])?;
+        if second != 0 && w.m.u8(second + GuiWindow::OPEN)? != 0 {
+            w.set(second, GuiWindow::SLIDE_HIDE_ROOT, &[second, 1])?;
+        }
+    } else {
+        w.set(icons, GuiWindow::SLIDE_SHOW_ROOT, &[icons])?;
+        if second != 0 && w.m.u8(second + GuiWindow::OPEN)? == 0 {
+            w.set(second, GuiWindow::SLIDE_SHOW_ROOT, &[second])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
     if OPENING.get() == Some(live.query) {
         let root = live.root.addr();
         match live.query.view {
             View::Province => w.slide_show_root(root)?,
-            View::Colony | View::Trade => w.slide_show(root)?,
+            View::Colony => w.slide_show(root)?,
+            View::Trade => {
+                w.slide_show(root)?;
+                slide_trade_message_icons(w, panels::gui_idler_addr(), true)?;
+            }
             View::Siege => {
                 w.slide_show(root)?;
                 w.call(root, GuiWindow::RAISE_NODE, &[root])?;
@@ -222,6 +251,7 @@ fn dismiss_controller(w: &WidgetPass, idler: usize, panel: Controller) -> Result
         View::Colony => {}
         View::Trade => {
             m.write(panel.owner + project::PICKING_MERCHANT, &[0])?;
+            slide_trade_message_icons(w, idler, false)?;
             reset_overlay(w, m.ptr(idler + 0x1410)?)?;
             panels::defer_native_pause_removal(HostWindowId::from_addr(panel.owner));
         }
@@ -269,6 +299,9 @@ fn close(w: &WidgetPass, panel: Controller) -> Result<()> {
     }
 }
 pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<()> {
+    if live.query.view == View::Trade && destination != View::Trade {
+        slide_trade_message_icons(w, panels::gui_idler_addr(), false)?;
+    }
     if live.query.view == View::Province {
         panels::dialogs::rename::flush_places(w.m)?;
     }
@@ -579,6 +612,38 @@ pub(super) fn live(m: &Memory, idler: usize, view: View) -> Result<Option<Live>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trade_slides_secondary_icons_only_when_their_open_state_changes() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        const SLIDE: usize = 8;
+        extern "C" fn hide(window: usize, animate: usize) {
+            unsafe { *((window + SLIDE) as *mut u8) = animate as u8 };
+        }
+        extern "C" fn show(window: usize) {
+            unsafe { *((window + SLIDE) as *mut u8) = 2 };
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::testing::declared());
+        let image = Image::new();
+        let w = WidgetPass::new(image.memory(), &|| true);
+        let methods = Object::new(GuiWindow::SLIDE_HIDE_ROOT + 8)
+            .u64(GuiWindow::SLIDE_HIDE_ROOT, hide as *const () as u64)
+            .u64(GuiWindow::SLIDE_SHOW_ROOT, show as *const () as u64);
+        let icons = Object::new(0x100).u64(0, methods.at() as u64);
+        let second = Object::new(0x100).u64(0, methods.at() as u64);
+        let idler = Object::new(SECONDARY_MESSAGE_ICONS + 8).u64(DIPLO_MESSAGE_ICONS, icons.at() as u64).u64(SECONDARY_MESSAGE_ICONS, second.at() as u64);
+        image.i32(OTHER_CAMERA, 0);
+        slide_trade_message_icons(&w, idler.at(), true).unwrap();
+        assert_eq!(w.m.u8(icons.at() + SLIDE), Ok(0));
+        image.i32(OTHER_CAMERA, 1);
+        for (opening, open, expected) in [(true, 0, 0), (true, 1, 1), (false, 1, 0), (false, 0, 2)] {
+            second.set(GuiWindow::OPEN, &[open]);
+            second.set(SLIDE, &[0]);
+            slide_trade_message_icons(&w, idler.at(), opening).unwrap();
+            assert_eq!(w.m.u8(icons.at() + SLIDE), Ok(if opening { 1 } else { 2 }));
+            assert_eq!(w.m.u8(second.at() + SLIDE), Ok(expected));
+        }
+    }
+
     #[test]
     fn escape_dismisses_trade_even_when_the_selection_is_empty() {
         use eu4_harmony_core_native::{objects::gui::window_gui, test_image::Object};
