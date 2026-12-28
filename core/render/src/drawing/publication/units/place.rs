@@ -70,11 +70,13 @@ impl<'a> Capture<'a> {
             return Ok(Position::default());
         }
         let before = f32::from_bits(m.u32(place + OFFSET)?);
+        let before_spline = m.ptr(place + SPLINE)?;
         // The second argument travels in xmm1.
         let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
         unsafe { update(place, dt) };
         let after = f32::from_bits(m.u32(place + OFFSET)?);
-        self.settling |= after.is_finite() && (after - before) > 1e-4;
+        let after_spline = m.ptr(place + SPLINE)?;
+        self.settling |= after.is_finite() && ((after - before).abs() > 1e-4 || (after_spline != 0 && after_spline != before_spline));
         let slot = SLOT.call(m, [u.addr()])? as u8;
         let mut words = [0u32; 3];
         POSITION.call(m, [place, words.as_mut_ptr() as usize])?;
@@ -341,5 +343,14 @@ mod tests {
         assert!(slot.flags.is_none());
         assert!(slot.arrows().is_empty());
         assert_eq!(slot.variable_bytes(), 0);
+
+        // Redirecting an already-moving unit resets OFFSET downward (e.g. 3.5 -> 0.05)
+        // and must still report settling = true so 16ms place pacing continues.
+        let place_addr = m.ptr(unit.at() + PLACE).unwrap();
+        m.write(place_addr + OFFSET, &3.5f32.to_bits().to_le_bytes()).unwrap();
+        let mut redirect_capture = Capture::new(m, Some(0.05));
+        let _ = redirect_capture.advance(u, id, province, false).unwrap();
+        let (_, redirect_settling) = redirect_capture.finish();
+        assert!(redirect_settling);
     }
 }

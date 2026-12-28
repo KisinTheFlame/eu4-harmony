@@ -5098,3 +5098,37 @@ fn bootstrap_installs_and_publishes_under_simulation_ownership() {
     assert_eq!(world.acquire().unwrap().root(), root);
     assert!(world.acknowledge_published_scene(root));
 }
+
+#[test]
+fn ordered_post_recycling_unused_build_advances_straight_to_due_session_capture() {
+    for paused in [false, true] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        world.set_active_session(Some(SESSION));
+        world.sync_native_player_paused(paused);
+        let payload = InputPayload::Command { binding: world.next_binding_lifetime(), command: sample_war_taxes_command(FRA, false, true) };
+        let ticket = world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+
+        let first = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = first.work else { panic!("expected ordered inputs") };
+        assert!(batch.build.is_some());
+        if paused {
+            world.request_paused_commands_after_ordered(SESSION);
+        } else {
+            world.request_unpaused_session_after_ordered(SESSION);
+        }
+        let report = OrderedInputReport::CommandPosted { ticket, postponements: 0, settled: None };
+        world.complete_simulation(first.token, SimulationCompletion { input_reports: vec![report], unused_build: batch.build, ..Default::default() });
+        assert!(!world.lock().awaiting_dirty_capture(), "recycling unused pre-command build must not force a PureDemand detour");
+
+        let next = world.receive_simulation().unwrap();
+        let build = match next.work {
+            SimulationWork::Commands(commands) if paused => commands.build,
+            SimulationWork::TimeStep(step) if !paused => step.build,
+            other => panic!("expected immediate session settlement, got {:?}", std::mem::discriminant(&other)),
+        };
+        assert!(build.is_some());
+        world.complete_simulation(next.token, SimulationCompletion { ran_session: true, build, ..Default::default() });
+        assert_eq!(world.acquire().unwrap().root().revision, ctx.revision.next());
+    }
+}

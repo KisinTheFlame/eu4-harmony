@@ -62,9 +62,9 @@ impl Executor {
 
         let prev_rev = m.context.map(|c| c.revision);
         let had_dirty_revision = m.ring.dirty_revision().is_some();
-        Self::validate_build(m, &task, &mut completion);
+        let cancelled_unused = Self::validate_build(m, &task, &mut completion);
         let applied_revision = Self::apply_pause_reports(m, &task, &mut completion);
-        Self::recover_missing_build(m, &task, &completion);
+        Self::recover_missing_build(m, &task, &completion, cancelled_unused, applied_revision);
         let posted_to_session = Self::publish_results(m, &task, &mut completion, applied_revision);
         // Settle native posts before revoking unposted work. The old build
         // cannot represent the new viewer, even at the same revision.
@@ -106,15 +106,30 @@ impl Executor {
         self.worker.notify_all();
     }
 
-    fn validate_build(m: &mut Mailbox, task: &RunningTask, completion: &mut SimulationCompletion) {
+    fn validate_build(m: &mut Mailbox, task: &RunningTask, completion: &mut SimulationCompletion) -> bool {
         if completion.switched_viewer.is_some() {
             completion.build = None;
+            completion.unused_build = None;
         }
+        let mut cancelled_unused = false;
         if let Some(expected) = task.checked_out_build {
             completion.build =
                 completion.build.take().filter(|build| build.slot == expected.slot && build.epoch == expected.epoch && build.sequence() == expected.sequence);
+            if completion.build.is_none() {
+                if let Some(unused) = completion
+                    .unused_build
+                    .take()
+                    .filter(|build| build.slot == expected.slot && build.epoch == expected.epoch && build.sequence() == expected.sequence)
+                {
+                    m.ring.cancel_build(unused);
+                    cancelled_unused = true;
+                }
+            } else {
+                completion.unused_build = None;
+            }
         } else {
             completion.build = None;
+            completion.unused_build = None;
         }
 
         if let Some(rev) = completion.advanced_revision {
@@ -136,6 +151,7 @@ impl Executor {
                 }
             }
         }
+        cancelled_unused
     }
 
     fn apply_pause_reports(m: &mut Mailbox, task: &RunningTask, completion: &mut SimulationCompletion) -> Option<Revision> {
@@ -172,9 +188,16 @@ impl Executor {
         applied_revision
     }
 
-    fn recover_missing_build(m: &mut Mailbox, task: &RunningTask, completion: &SimulationCompletion) {
+    fn recover_missing_build(
+        m: &mut Mailbox,
+        task: &RunningTask,
+        completion: &SimulationCompletion,
+        cancelled_unused: bool,
+        applied_revision: Option<Revision>,
+    ) {
         match (task.checked_out_build, completion.build.as_ref()) {
             (_, Some(_)) => {}
+            (Some(_), None) if cancelled_unused && !completion.ran_session && completion.advanced_revision.is_none() && applied_revision.is_none() => {}
             (Some(expected), None) if task.session.is_some() && !completion.ran_session => {
                 // Sub-day accumulation leaves the published revision unchanged.
                 m.ring.abort_missing_build(expected.slot, expected.epoch, expected.sequence);

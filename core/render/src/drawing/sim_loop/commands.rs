@@ -543,9 +543,7 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
     let releases_only = build.is_none()
         && deferred_native_posts.is_empty()
         && inputs.iter().all(|item| matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))));
-    if !releases_only {
-        flush_native_pause_removals(m, build.is_some());
-    }
+    let removed_pause = if !releases_only { flush_native_pause_removals(m, build.is_some()) } else { false };
     let mut replay_before = |next: Option<u64>| {
         while deferred_native_posts.front().is_some_and(|post| next.is_none_or(|order| post.admission_order < order)) {
             let post = deferred_native_posts.pop_front().unwrap();
@@ -555,12 +553,18 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
             }
         }
     };
-    let mut changes_world = inputs.iter().any(|i| {
-        matches!(
-            i.payload,
-            InputPayload::SetMapMode { .. } | InputPayload::ConsoleCommand { .. } | InputPayload::ClearCountryInView | InputPayload::SetCountryInView { .. }
-        )
-    });
+    let mut changes_world = removed_pause
+        || inputs.iter().any(|i| {
+            matches!(
+                i.payload,
+                InputPayload::SetMapMode { .. }
+                    | InputPayload::ConsoleCommand { .. }
+                    | InputPayload::ClearCountryInView
+                    | InputPayload::SetCountryInView { .. }
+            )
+        });
+    let requires_publication =
+        inputs.iter().any(|i| matches!(i.payload, InputPayload::EconomyPreview(_) | InputPayload::Pause(_) | InputPayload::HoverScript(_)));
     let before_own = game::world_context_any(m).ok().map(|c| c.player.own());
     let mut input_reports = Vec::with_capacity(inputs.len());
     let mut inputs = inputs.into_iter();
@@ -589,14 +593,17 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
         return SimulationCompletion::default();
     }
     replay_before(None);
+    let mut deferred_session = false;
     if let Some(session) = current_sp_session() {
         if GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s)) {
             let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
             let paused = idler == 0 || game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
             if !paused {
                 WORLD_EXECUTOR.request_unpaused_session_after_ordered(session);
+                deferred_session = true;
             } else if idler != 0 && crate::drawing::owns_paused_session(m, idler, session) && crate::drawing::can_dispatch_paused(m, session.session) {
                 WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
+                deferred_session = true;
             }
         }
     }
@@ -608,8 +615,13 @@ pub(super) fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletio
     if changes_world {
         completion.advanced_revision = Some(root.revision.next());
     }
-    if build.is_some() || changes_world {
-        capture(m, build, &demands, &mut completion);
+    let should_capture = changes_world || requires_publication || after_own != before_own || (!deferred_session && WORLD_EXECUTOR.needs_capture());
+    if should_capture {
+        if build.is_some() || changes_world {
+            capture(m, build, &demands, &mut completion);
+        }
+    } else {
+        completion.unused_build = build;
     }
     sync_pause_and_deadline(m);
     completion

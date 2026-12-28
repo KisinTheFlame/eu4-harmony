@@ -199,6 +199,7 @@ pub(in crate::drawing) struct SimulationCompletion {
     pub ran_session: bool,
     pub switched_viewer: Option<Viewer>,
     pub build: Option<CheckedOutBuild>,
+    pub unused_build: Option<CheckedOutBuild>,
     pub advanced_revision: Option<Revision>,
     pub input_reports: Vec<OrderedInputReport>,
     pub posted_updates: Vec<PostedTicketUpdate>,
