@@ -135,7 +135,7 @@ fn score_goto_entry(
     dynamic: &[u8],
     raw_query: &[u8],
     norm_query: &[u8],
-    pinyin_query: &mut pinyin::Query,
+    pinyin_query: Option<&mut pinyin::Query>,
     exact: bool,
 ) -> (Option<i32>, bool) {
     if display == raw_query {
@@ -147,13 +147,15 @@ fn score_goto_entry(
     if (exact || norm_query.len() > 2) && byte_find(normalized, 0, norm_query).is_some() {
         return (Some(-4), false);
     }
-    if let Some(kind) = pinyin_query.match_target(normalized) {
-        let score = match kind {
-            MatchKind::Exact => -3,
-            MatchKind::Prefix => -2,
-            MatchKind::Substring => -1,
-        };
-        return (Some(score), false);
+    if let Some(pq) = pinyin_query {
+        if let Some(kind) = pq.match_target(normalized) {
+            let score = match kind {
+                MatchKind::Exact => -3,
+                MatchKind::Prefix => -2,
+                MatchKind::Substring => -1,
+            };
+            return (Some(score), false);
+        }
     }
     if exact {
         return (None, false);
@@ -163,6 +165,37 @@ fn score_goto_entry(
         dist = dist.min(pinyin::levenshtein(dynamic, norm_query).saturating_add(1));
     }
     (Some(dist), false)
+}
+
+/// Reusable matcher for the in-game Find / Goto box (`0x1141e00`), combining
+/// accent-folded literal matching, Simplified Chinese pinyin tiers, and byte
+/// Levenshtein distance with dynamic province-name fallback.
+pub struct GotoMatcher {
+    raw_query: Vec<u8>,
+    norm_query: Vec<u8>,
+    pinyin: Option<pinyin::Query>,
+    exact: bool,
+}
+
+impl GotoMatcher {
+    pub fn new(raw_query: &[u8], simplified_chinese: bool, exact: bool) -> Option<Self> {
+        if raw_query.is_empty() {
+            return None;
+        }
+        let norm_query = normalize_query(raw_query);
+        let pinyin = simplified_chinese.then(|| pinyin::Query::new(&norm_query, true));
+        Some(Self { raw_query: raw_query.to_vec(), norm_query, pinyin, exact })
+    }
+
+    pub fn for_player(raw_query: &[u8], exact: bool) -> Option<Self> {
+        Self::new(raw_query, lang::player() == Language::SimpChinese, exact)
+    }
+
+    pub fn score(&mut self, display: &[u8], dynamic_raw: &[u8]) -> (Option<i32>, bool) {
+        let normalized = normalize_query(display);
+        let dynamic = if dynamic_raw.is_empty() { Vec::new() } else { normalize_query(dynamic_raw) };
+        score_goto_entry(display, &normalized, &dynamic, &self.raw_query, &self.norm_query, self.pinyin.as_mut(), self.exact)
+    }
 }
 
 #[called_by_game]
@@ -193,7 +226,7 @@ unsafe extern "C" fn goto_search(list: *mut GotoSearchList, raw_query_str: *cons
             game_string::text((*entry).normalized_dynamic_name.as_ptr()),
             raw_query,
             &norm_query,
-            &mut pinyin_query,
+            Some(&mut pinyin_query),
             exact_mode,
         );
         if let Some(score) = score {
@@ -308,7 +341,17 @@ mod tests {
     fn score_one(display: &[u8], normalized: &[u8], dynamic: &[u8], query: &[u8], exact: bool) -> (Option<i32>, bool) {
         let nq = normalize_query(query);
         let mut pq = pinyin::Query::new(&nq, true);
-        score_goto_entry(display, normalized, dynamic, query, &nq, &mut pq, exact)
+        score_goto_entry(display, normalized, dynamic, query, &nq, Some(&mut pq), exact)
+    }
+
+    #[test]
+    fn goto_matcher_disables_pinyin_outside_simplified_chinese_and_folds_accents() {
+        let mut zh = GotoMatcher::new(b"bj", true, true).unwrap();
+        assert_eq!(zh.score(&gt("北京"), b""), (Some(-3), false));
+        let mut en = GotoMatcher::new(b"bj", false, true).unwrap();
+        assert_eq!(en.score(&gt("北京"), b""), (None, false));
+        let mut accented = GotoMatcher::new(b"gron", false, false).unwrap();
+        assert_eq!(accented.score("Grönhörn".as_bytes(), b""), (Some(-4), false));
     }
 
     #[test]
@@ -328,7 +371,7 @@ mod tests {
         let scores: Vec<i32> = cases
             .iter()
             .map(|(d, n, expect_exact)| {
-                let (s, ex) = score_goto_entry(d, n, b"", &q, &nq, &mut pq, false);
+                let (s, ex) = score_goto_entry(d, n, b"", &q, &nq, Some(&mut pq), false);
                 assert_eq!(ex, *expect_exact);
                 s.unwrap()
             })

@@ -59,7 +59,7 @@ const CORE_CRATE_DAG: &[(&str, &[&str])] = &[
     ("speed", &["base", "native"]),
     ("text", &["base", "fonts", "native"]),
     ("tweaks", &["base", "native"]),
-    ("world", &["base", "domain", "native"]),
+    ("world", &["base", "domain", "native", "text"]),
 ];
 
 fn core_dir() -> PathBuf {

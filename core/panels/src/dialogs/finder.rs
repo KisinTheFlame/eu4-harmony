@@ -2,14 +2,20 @@
 //! in-game search and destination methods are replaced. Setup shares this class.
 use super::*;
 use eu4_harmony_core_domain::{
-    dialogs::finder::{Destination, MAX_INPUT},
+    dialogs::finder::{MatchKind, MAX_INPUT},
     economy::GameText,
+    input::GuiPos,
+    ProvinceId,
 };
-use eu4_harmony_core_native::objects::{camera::functions::LOOK_AT_POSITION, GuiEditBox, GuiListBox, GuiManager};
-use panels::actions::ApplyOutcome;
+use eu4_harmony_core_native::{
+    game_string,
+    objects::{GuiEditBox, GuiListBox, GuiManager},
+};
+use panels::{actions::ApplyOutcome, reconciler::Visibility::RowScripted};
 
 const FINDER: usize = 0x1428;
 const ROOT: usize = 0x30;
+const COUNTRY_TITLE_SHIFT: i32 = 0x16;
 static SEARCH: PageDemands<()> = PageDemands::new();
 thread_local! {static PAGE:RefCell<Option<Page>>=const{RefCell::new(None)};}
 
@@ -28,7 +34,8 @@ enum Edit {
     Exact,
     First,
     Home,
-    Row(Destination),
+    Cancel,
+    Row(ProvinceId),
 }
 
 struct Page {
@@ -36,8 +43,8 @@ struct Page {
     list: GuiListBox,
     exact: bool,
     input: GameText,
-    first: Option<Destination>,
-    home: Option<Destination>,
+    first: Option<ProvinceId>,
+    home: Option<ProvinceId>,
 }
 
 pub(super) fn reset() {
@@ -45,29 +52,65 @@ pub(super) fn reset() {
     PAGE.take();
 }
 
+fn find_edit(m: &Memory, root: usize) -> Result<Option<GuiEditBox>> {
+    Ok(GuiEditBox::from_addr(functions::FIND_EDIT_BOX.call(m, [root, c"goto_edit".as_ptr() as usize])?))
+}
+
 fn input(m: &Memory, root: usize) -> Result<GameText> {
-    let edit = GuiEditBox::from_addr(functions::FIND_EDIT_BOX.call(m, [root, c"goto_edit".as_ptr() as usize])?).ok_or("missing finder edit box")?;
+    let edit = find_edit(m, root)?.ok_or("missing finder edit box")?;
     if edit.editor().text().len(m)? > MAX_INPUT {
         return Ok(GameText::empty());
     }
     GameText::from_vec(edit.editor().text().read(m)?).map_err(|_| "finder input too long".into())
 }
 
-fn destination(action: Edit, same_text: bool, first: Option<Destination>, home: Option<Destination>) -> Option<Destination> {
+fn close_box(m: &Memory, root: usize, clear_text: bool) -> Result<()> {
+    let w = WidgetPass::new(m, &active);
+    if let Some(edit) = find_edit(m, root)? {
+        if clear_text {
+            let editor = edit.editor().addr();
+            game_string::with_string(m, b"", |s| w.set(editor, panels::provinces::SET_EDITOR_TEXT, &[editor, s]))?;
+            panels::provinces::DRAW_NAME.target().call(m, [edit.addr()])?;
+        }
+        if edit.focused(m)? {
+            w.set(edit.addr(), GuiEditBox::BLUR, &[edit.addr()])?;
+        }
+    }
+    w.window(root, false)?;
+    let list = w.listbox(root, b"provinces")?;
+    if list != 0 && clear_text {
+        w.set(list, GuiListBox::CLEAR, &[list])?;
+    }
+    reset();
+    Ok(())
+}
+
+fn destination(action: Edit, same_text: bool, first: Option<ProvinceId>, home: Option<ProvinceId>) -> Option<ProvinceId> {
     match action {
         Edit::Home => home,
         Edit::First if same_text => first,
-        Edit::Row(pos) if same_text => Some(pos),
+        Edit::Row(province) if same_text => Some(province),
         _ => None,
     }
+}
+
+fn title_position(base: GuiPos, kind: MatchKind) -> GuiPos {
+    let [x, y] = base.xy();
+    GuiPos::new(if kind == MatchKind::Country { x.saturating_sub(COUNTRY_TITLE_SHIFT) } else { x }, y)
 }
 
 fn apply(m: &Memory, idler: usize, root: usize, edit: Edit) -> Result<ApplyOutcome> {
     if !active() || root == 0 {
         return Ok(ApplyOutcome::Handled);
     }
+    if edit == Edit::Cancel {
+        close_box(m, root, false)?;
+        panels::pass::invalidate_projection();
+        crate::host().bump_gui_reuse_epoch();
+        return Ok(ApplyOutcome::Rebuild);
+    }
     let current = input(m, root)?;
-    let pos = PAGE.with_borrow_mut(|page| {
+    let target = PAGE.with_borrow_mut(|page| {
         let p = page.as_mut().filter(|p| p.canvas.owner().is_some_and(|(host, _)| host.addr() == root))?;
         if edit == Edit::Exact {
             p.exact = !p.exact;
@@ -78,10 +121,9 @@ fn apply(m: &Memory, idler: usize, root: usize, edit: Edit) -> Result<ApplyOutco
         }
         destination(edit, p.input == current, p.first, p.home)
     });
-    if let Some(pos) = pos {
-        LOOK_AT_POSITION.call(m, [idler, pos.x as usize, pos.y as usize])?;
-        WidgetPass::new(m, &active).window(root, false)?;
-        reset();
+    if let Some(province) = target {
+        crate::host().goto_province(m, idler, province)?;
+        close_box(m, root, true)?;
     }
     panels::pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
@@ -147,12 +189,16 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
         _ => None,
     };
     let entries = results.map_or(&[][..], |found| found.entries.as_ref());
+    let goto_enabled = results.is_some_and(|found| found.has_exact_match);
     page.home = results.and_then(|found| found.home);
-    page.first = entries.first().map(|r| r.position);
+    page.first = entries.first().map(|r| r.province);
     let mut view = page.canvas.begin_pass(&w, IdlerId::from_addr(at))?;
-    for (name, action, enabled) in
-        [(c"goto", Edit::First, page.first.is_some()), (c"button_home", Edit::Home, page.home.is_some()), (c"exact_checkbox", Edit::Exact, true)]
-    {
+    for (name, action, enabled) in [
+        (c"goto", Edit::First, goto_enabled),
+        (c"button_home", Edit::Home, page.home.is_some()),
+        (c"exact_checkbox", Edit::Exact, true),
+        (c"cancel", Edit::Cancel, true),
+    ] {
         let mut node = ButtonNode::new(name, Click::Action { enabled, intent: action }, TipSpec::Empty);
         if action == Edit::Exact {
             node = node.frame(1 + i32::from(page.exact));
@@ -161,9 +207,16 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
     }
     view.list(b"provinces", b"province_finder_entry", 0..entries.len(), |row, i| {
         let entry = &entries[i];
-        row.field(LabelNode::new(c"title", Some(entry.name.as_bytes()), TipSpec::Empty).row())?;
-        row.icon(c"area_icon", None, TipSpec::Empty)?;
-        row.button(ButtonNode::new(c"button", Click::Bound(Edit::Row(entry.position)), TipSpec::Empty))?;
+        let base_pos = row
+            .widgets()
+            .row_label(row.window().addr(), c"title")?
+            .and_then(|label| row.widgets().original_position(label).ok().flatten())
+            .unwrap_or(GuiPos::new(34, 7));
+        let mut title = LabelNode::new(c"title", Some(entry.name.as_bytes()), TipSpec::Empty).row();
+        title.position = Some(title_position(base_pos, entry.kind));
+        row.field(title)?;
+        row.image(IconNode::new(c"area_icon", TipSpec::Empty).show(RowScripted(entry.kind == MatchKind::Area)))?;
+        row.checkbox(CheckboxNode::new(c"button", false, Click::Action { enabled: true, intent: Edit::Row(entry.province) }, TipSpec::Empty))?;
         Ok(())
     })?;
     page.canvas.commit_bindings(|button, edit| button.local(move |m, _| apply(m, at, root, edit)))?;
@@ -176,11 +229,17 @@ pub(super) fn project(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'
 mod tests {
     use super::*;
     #[test]
-    fn enter_and_row_click_reject_a_previous_edit() {
-        let pos = Destination { x: 142, y: 67 };
-        assert_eq!(destination(Edit::First, true, Some(pos), None), Some(pos));
-        assert_eq!(destination(Edit::First, false, Some(pos), None), None);
-        assert_eq!(destination(Edit::Row(pos), false, None, None), None);
-        assert_eq!(destination(Edit::Change, true, Some(pos), None), None);
+    fn enter_row_click_and_country_title_offset_follow_goto_box_rules() {
+        let prov = ProvinceId::new(183).unwrap();
+        assert_eq!(destination(Edit::First, true, Some(prov), None), Some(prov));
+        assert_eq!(destination(Edit::First, false, Some(prov), None), None);
+        assert_eq!(destination(Edit::Row(prov), true, None, None), Some(prov));
+        assert_eq!(destination(Edit::Row(prov), false, None, None), None);
+        assert_eq!(destination(Edit::Change, true, Some(prov), None), None);
+        assert_eq!(destination(Edit::Cancel, true, Some(prov), Some(prov)), None);
+        let base = GuiPos::new(34, 7);
+        assert_eq!(title_position(base, MatchKind::Province), GuiPos::new(34, 7));
+        assert_eq!(title_position(base, MatchKind::Area), GuiPos::new(34, 7));
+        assert_eq!(title_position(base, MatchKind::Country), GuiPos::new(12, 7));
     }
 }

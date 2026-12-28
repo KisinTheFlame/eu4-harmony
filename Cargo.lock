@@ -472,6 +472,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-domain",
  "eu4-harmony-core-native",
+ "eu4-harmony-core-text",
  "eu4-harmony-remote",
 ]
 

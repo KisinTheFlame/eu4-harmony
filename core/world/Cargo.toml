@@ -13,6 +13,7 @@ name = "eu4_harmony_core_world"
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-domain = { path = "../domain" }
 eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-text = { path = "../text" }
 eu4-harmony-remote = { path = "../../remote" }
 
 [dev-dependencies]

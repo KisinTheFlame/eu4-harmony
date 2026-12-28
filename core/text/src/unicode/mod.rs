@@ -38,7 +38,7 @@ pub use edit_box::formatted_scalars;
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 pub use fill::{prepare_glyph, set_request_map_names_rebuild};
 pub use glyphs::{caption_glyphs, tooltip_glyphs, CaptionGlyph, GlyphRequest};
-pub use search::{CountrySearchKey, LedgerSearch};
+pub use search::{CountrySearchKey, GotoMatcher, LedgerSearch};
 
 /// Framework font files mounted into the game's file system at startup.
 pub fn files() -> Vec<File> {

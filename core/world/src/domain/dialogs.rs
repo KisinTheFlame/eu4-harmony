@@ -46,6 +46,7 @@ pub fn points() -> Vec<Point> {
     let mut points = offers::points();
     points.extend(succession::points());
     points.extend(loans::points());
+    points.extend(finder::points());
     points.extend(goto::points());
     points.push(hover::MODE_TEXT.point());
     points.push(hover::RANK_TEXT.point());
