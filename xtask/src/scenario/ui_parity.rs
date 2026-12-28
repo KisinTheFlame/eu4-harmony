@@ -538,9 +538,19 @@ fn canonicalize_equal_strength_outliner_units(capture: &Capture) -> (Vec<NativeW
             end += 1;
         }
         if end - i > 1 {
-            let slots: Vec<String> = windows[i..end].iter().map(|w| w.path.clone()).collect();
+            let slots: Vec<_> = windows[i..end].iter().map(|w| (w.path.clone(), w.position)).collect();
             windows[i..end].sort_by_key(unit_tie_order_key);
-            for (row, slot_path) in windows[i..end].iter_mut().zip(slots) {
+            for (row, (slot_path, to)) in windows[i..end].iter_mut().zip(slots) {
+                let from = row.position;
+                if from != to {
+                    let dx = to.x - from.x;
+                    let dy = to.y - from.y;
+                    row.position = to;
+                    for rect in row.controls.iter_mut().filter_map(|c| c.screen_rect.as_mut()) {
+                        rect.x += dx;
+                        rect.y += dy;
+                    }
+                }
                 if row.path != slot_path {
                     remapped.insert(std::mem::replace(&mut row.path, slot_path.clone()), slot_path);
                 }
@@ -760,6 +770,14 @@ fn animations_settled(tree: &NativeUiTree) -> bool {
     !tree.windows.iter().any(|w| w.open && w.slide_state != 0)
 }
 
+fn positions_settled(first: &NativeUiTree, second: &NativeUiTree) -> bool {
+    first.windows.iter().filter(|w| w.open).map(|w| (&w.name, &w.path, w.position)).eq(second
+        .windows
+        .iter()
+        .filter(|w| w.open)
+        .map(|w| (&w.name, &w.path, w.position)))
+}
+
 #[cfg(test)]
 fn checked_tree(tree: NativeUiTree) -> Played<NativeUiTree> {
     if !tree.unbound_controls.is_empty() {
@@ -782,7 +800,7 @@ fn capture_settled_tree(game: &mut Game, mode: &'static str, stop_id: &str, fail
         if tree.settled && animations_settled(&tree) {
             sleep(Duration::from_millis(40));
             let second: NativeUiTree = ask_ui(game, &request)?;
-            if second.settled && animations_settled(&second) {
+            if second.settled && animations_settled(&second) && positions_settled(&tree, &second) {
                 break second;
             }
         }
@@ -2189,25 +2207,63 @@ mod tests {
     }
 
     #[test]
-    fn equal_strength_outliner_unit_ties_ignore_heap_order_without_masking_strength_or_estate_order() {
-        let unit_row = |idx: usize, label: &str, info: &str| {
-            let mut entry = control("entry_text");
-            entry.kind = "text_box".into();
-            entry.text = Some(label.into());
-            let mut strength = control("info_text");
-            strength.kind = "text_box".into();
-            strength.text = Some(info.into());
-            NativeWindowEntry {
-                path: format!("outliner/outliner_list[{idx}]"),
-                name: "outliner_unit_entry".into(),
-                relation: "list_row".into(),
-                open: true,
-                slide_state: 0,
-                position: GuiPoint::default(),
-                controls: vec![entry, strength],
-                containers: Vec::new(),
+    fn open_map_icons_must_stop_moving_between_samples() {
+        let mut first = capture().tree;
+        first.windows.push(window("unit_mapicon"));
+        let mut second = first.clone();
+        second.windows[1].position.y += 1;
+        assert!(animations_settled(&second));
+        assert!(!positions_settled(&first, &second));
+        second.windows[1].open = false;
+        assert!(!positions_settled(&first, &second));
+        first.windows[1].open = false;
+        assert!(positions_settled(&first, &second));
+    }
+
+    fn unit_row(idx: usize, label: &str, info: &str) -> NativeWindowEntry {
+        let mut entry = control("entry_text");
+        entry.kind = "text_box".into();
+        entry.text = Some(label.into());
+        let mut strength = control("info_text");
+        strength.kind = "text_box".into();
+        strength.text = Some(info.into());
+        NativeWindowEntry {
+            path: format!("outliner/outliner_list[{idx}]"),
+            name: "outliner_unit_entry".into(),
+            relation: "list_row".into(),
+            open: true,
+            slide_state: 0,
+            position: GuiPoint::default(),
+            controls: vec![entry, strength],
+            containers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tied_units_move_their_screen_rectangles_to_the_sorted_slots() {
+        let mut sample = capture();
+        sample.tree.windows = vec![unit_row(1, "B", "12,000"), unit_row(2, "A", "12,000")];
+        let slots = [GuiPoint { x: 3, y: 8 }, GuiPoint { x: 7, y: 32 }];
+        for (row, pos) in sample.tree.windows.iter_mut().zip(slots) {
+            row.position = pos;
+            for (i, control) in row.controls.iter_mut().enumerate() {
+                control.screen_rect = Some(ScreenRect { x: pos.x + i as i32, y: pos.y + 5, w: 11, h: 12 });
             }
-        };
+        }
+        let (sorted, _) = canonicalize_equal_strength_outliner_units(&sample);
+        for ((row, slot), label) in sorted.iter().zip(&sample.tree.windows).zip(["A", "B"]) {
+            assert_eq!(row.controls[0].text.as_deref(), Some(label));
+            assert_eq!(row.path, slot.path);
+            assert_eq!(row.position, slot.position);
+            for (control, expected) in row.controls.iter().zip(&slot.controls) {
+                assert_eq!(control.screen_rect, expected.screen_rect);
+                assert_eq!(control.position, expected.position);
+            }
+        }
+    }
+
+    #[test]
+    fn equal_strength_outliner_unit_ties_ignore_heap_order_without_masking_strength_or_estate_order() {
         let mut a = capture();
         let mut b = capture();
         a.tree.windows = vec![unit_row(1, "Free Company", "12,000"), unit_row(2, "Frisian Free Company", "12,000 £general_16 ")];
