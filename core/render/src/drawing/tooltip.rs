@@ -586,6 +586,10 @@ pub(super) fn owner_invalidated(owner: usize) {
 /// the tooltip node lives in the second GUI scene (`graphics + 0x2b0`), which
 /// `0x14dd540` always walks fresh on every frame.
 pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+    follow_cursor_with(m, idler, crate::input::game_cursor)
+}
+
+fn follow_cursor_with(m: &Memory, idler: usize, read_cursor: impl FnOnce(&Memory) -> Option<GameCursor>) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
         return Ok(false);
@@ -606,15 +610,9 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     // unfocused it returns `SDL_GetMouseState`. Using the same source as
     // `placed.cursor` ensures a stationary cursor produces zero delta on GUI
     // frames.
-    let Some(now) = crate::input::game_cursor(m) else {
+    let Some(now) = read_cursor(m) else {
         return Ok(false);
     };
-    // No GUI target means the map provider used a particular point. Its
-    // result cannot follow a moving cursor, even on a stationary camera.
-    if now != placed.cursor && m.ptr(placed.tooltips + published::TARGET)? == 0 {
-        drop(placing);
-        return dismiss_map(m, idler);
-    }
     let manager = m.ptr(placed.tooltips + TOOLTIPS_MANAGER)?;
     if manager == 0 {
         return Ok(false);
@@ -794,5 +792,64 @@ mod tests {
         assert_eq!(followed(p(500, -50), c([800, 500]), c([800, 499]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, -50));
         assert_eq!(followed(p(500, 0), c([800, 800]), c([800, 801]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, 0));
         assert_eq!(followed(p(500, 0), c([800, 500]), c([805, 499]), [1.0, 1.0], s(1600, 900), s(300, 900)), p(505, 0));
+    }
+
+    #[test]
+    fn map_tooltip_follows_cursor_motion_without_dismissing() {
+        use super::*;
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use std::cell::Cell;
+
+        thread_local! {
+            static GRAPHICS_ADDR: Cell<usize> = const { Cell::new(0) };
+            static LAST_SET_PLACE: Cell<[i32; 2]> = const { Cell::new([0, 0]) };
+        }
+        extern "C" fn graphics_of(_: usize) -> usize {
+            GRAPHICS_ADDR.get()
+        }
+        extern "C" fn gui_size(_: usize, out: *mut [i32; 2]) -> usize {
+            unsafe { *out = [240, 120] };
+            0
+        }
+        extern "C" fn set_place(_: usize, pair: *const [i32; 2]) -> usize {
+            LAST_SET_PLACE.set(unsafe { *pair });
+            0
+        }
+        extern "C" fn oriented(out: *mut u64, _: u32, _: usize, xy: *const [i32; 2]) -> *const u64 {
+            let [x, y] = unsafe { *xy };
+            unsafe { *out = (x as u32 as u64) | ((y as u32 as u64) << 32) };
+            out
+        }
+
+        let image = Image::new();
+        image.function(ORIENTED, oriented as *const ()).u64(OTHER_CAMERA, 0);
+        let m = image.memory();
+        let graphics = Object::new(SECOND_SCENE_ROOT.max(GuiScene::CURSOR_SCALE_Y) + 16)
+            .u32(GuiScene::CURSOR_SCALE_X, 1.0f32.to_bits())
+            .u32(GuiScene::CURSOR_SCALE_Y, 1.0f32.to_bits())
+            .i32(GuiScene::SIZE, 1920)
+            .i32(GuiScene::SIZE + 4, 1080);
+        GRAPHICS_ADDR.set(graphics.at());
+        let mgr_vt = Object::new(MANAGER_GRAPHICS + 8).u64(MANAGER_GRAPHICS, graphics_of as *const () as usize as u64);
+        let manager = Object::new(16).u64(0, mgr_vt.at() as u64);
+        let gui_vt = Object::new(GUI_SET_PLACE.max(GUI_SIZE) + 8)
+            .u64(GUI_SIZE, gui_size as *const () as usize as u64)
+            .u64(GUI_SET_PLACE, set_place as *const () as usize as u64);
+        let gui = Object::new(NODE_PARENT + 8).u64(0, gui_vt.at() as u64).u64(NODE_PARENT, (graphics.at() + SECOND_SCENE_ROOT) as u64);
+        let window = Object::new(WINDOW_PLACE.max(WINDOW_ANCHOR).max(WINDOW_GUI) + 16).u8(GuiElement::VISIBLE, 1).u64(WINDOW_GUI, gui.at() as u64);
+        let tooltips = Object::new(published::TARGET.max(TOOLTIPS_WINDOW).max(TOOLTIPS_MANAGER) + 16)
+            .u64(published::TARGET, 0)
+            .u64(TOOLTIPS_MANAGER, manager.at() as u64)
+            .u64(TOOLTIPS_WINDOW, window.at() as u64);
+        let idler = Object::new(IDLER_TOOLTIPS + 8).u64(IDLER_TOOLTIPS, tooltips.at() as u64);
+
+        let initial_place = GuiPos::new(400, 300);
+        *PLACING.lock().unwrap() = Some((Placed { tooltips: tooltips.at(), cursor: GameCursor::from_raw([400, 300]), place: initial_place }, initial_place));
+        let rebuild_first_scene = follow_cursor_with(m, idler.at(), |_| Some(GameCursor::from_raw([401, 302]))).unwrap();
+        assert!(!rebuild_first_scene);
+        assert_eq!(LAST_SET_PLACE.get(), [401, 302]);
+        assert_eq!(m.u8(window.at() + GuiElement::VISIBLE), Ok(1));
+        assert_eq!(PLACING.lock().unwrap().as_ref().map(|(_, set)| *set), Some(GuiPos::new(401, 302)));
+        *PLACING.lock().unwrap() = None;
     }
 }
