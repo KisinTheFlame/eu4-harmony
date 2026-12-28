@@ -601,14 +601,14 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Re
     let template = b"default_listbox_entry";
     let reuse = h.query.is_some_and(|q| reuse_slots(q, template));
 
-    let Some(width) = p.list_width(ListSpec::auto(list), |list| {
-        let mut size = [0i32; 2];
-        WIDTH.target().call(w.m, [list.addr(), size.as_mut_ptr() as usize])?;
-        w.check()?;
-        Ok(size[0])
-    })?
-    else {
-        return Ok(());
+    let ledger_root = p.window();
+    let measure = |scope: &mut Pass| {
+        scope.at_window(ledger_root).list_width(ListSpec::auto(list), |list| {
+            let mut size = [0i32; 2];
+            WIDTH.target().call(w.m, [list.addr(), size.as_mut_ptr() as usize])?;
+            w.check()?;
+            Ok(size[0])
+        })
     };
     let keys = indices.iter().enumerate().map(|(slot, &i)| if reuse { slot } else { row_key(i, &data.lines[i].cells) });
     // Native measurement uses the first row, including on the first page.
@@ -620,10 +620,11 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Re
         let row = p.window().addr();
         roots.insert(row);
         if slot == 0 {
-            let mut size = [0i32; 2];
-            w.call(row, GuiWindow::GET_SIZE, &[row, size.as_mut_ptr() as usize])?;
-
-            positions = headers(p, header, width, page, columns as usize, last, size[1])?;
+            if let Some(width) = measure(p)? {
+                let mut size = [0i32; 2];
+                w.call(row, GuiWindow::GET_SIZE, &[row, size.as_mut_ptr() as usize])?;
+                positions = headers(p, header, width, page, columns as usize, last, size[1])?;
+            }
         }
         let i = indices[slot];
         reset_window(w, row)?;
@@ -648,7 +649,19 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Re
         Ok(())
     })?;
     if indices.is_empty() {
-        headers(p, header, width, page, columns as usize, last, 0)?;
+        if let Some(mut width) = measure(p)? {
+            if width == 0 && w.m.base != 0 {
+                // An empty standard list has no first row to measure.
+                let temp = panels::lists::create(w, p.manager().addr(), template)?;
+                let mut size = [0i32; 2];
+                let root = temp.root.addr();
+                let measured = w.call(root, GuiWindow::GET_SIZE, &[root, size.as_mut_ptr() as usize]);
+                panels::lists::destroy(w.m, temp.entry.addr());
+                measured?;
+                width = size[0];
+            }
+            headers(p, header, width, page, columns as usize, last, 0)?;
+        }
     }
     h.highlights.retain(|&(_, root), _| roots.contains(&root));
     Ok(())

@@ -86,7 +86,7 @@ pub fn create(pass: &WidgetPass, manager: usize, template: &[u8]) -> Result<NewR
     })
 }
 
-pub(super) fn destroy(m: &Memory, entry: usize) {
+pub(crate) fn destroy(m: &Memory, entry: usize) {
     let interface = entry + ENTRY_INTERFACE;
     if let Ok(destroy) = m.vslot(interface, 0) {
         let _ = m.call(destroy, &[interface, 1]);

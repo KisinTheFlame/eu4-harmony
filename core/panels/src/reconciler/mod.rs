@@ -334,6 +334,9 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
     pub(crate) fn widgets(&self) -> &'a WidgetPass<'m> {
         self.w
     }
+    pub(crate) fn manager(&self) -> GuiManager {
+        self.manager
+    }
     pub(crate) fn idler(&self) -> IdlerId {
         self.idler
     }
