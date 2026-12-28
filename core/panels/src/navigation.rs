@@ -359,6 +359,9 @@ fn navigation_scene(m: &Memory, idler: usize) -> Result<Arc<Prepared>> {
 
 pub fn open_country_page(m: &Memory, idler: usize, page: CountryPageIndex) -> Result<()> {
     let _pass = GuiPassGuard::enter(m, Some(idler));
+    if player().is_none() {
+        return Ok(());
+    }
     let p = navigation_scene(m, idler)?;
     let nav = &p.navigation;
     let after = Selection { last: page.as_usize(), open: true };
@@ -785,4 +788,26 @@ fn local_preview(m: &Memory, idler: usize, intent: Intent, already_seeded_econom
         EconomyPricingAction::VisibilityOnly
     };
     preview(intent.after, action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_domain::publication::{PublishedPlayerState, Revision, SessionId, Viewer};
+    use eu4_harmony_core_native::test_image::Image;
+
+    #[test]
+    fn open_country_page_is_a_clean_noop_in_observe_mode_with_no_country_in_view() {
+        let _guard = crate::test_publication_lock();
+        let bus = crate::panel_bus();
+        let viewer = Viewer::Observe { session_sender: Tag(0), country_in_view: None };
+        bus.install_world(true, SessionId::FIRST, viewer).unwrap();
+        bus.publish_initial(Revision::new(1), |b| {
+            b.set_player(PublishedPlayerState { session_sender: Tag(0), actor_country: None, ..Default::default() })?;
+            Ok(())
+        })
+        .unwrap();
+        let image = Image::new();
+        assert_eq!(open_country_page(image.memory(), 0, CountryPageIndex::try_from_usize(0).unwrap()), Ok(()));
+    }
 }

@@ -493,19 +493,39 @@ pub fn cancel_map_press() {
     MAP_INPUT.with_borrow_mut(|s| s.left = None);
 }
 
+fn right_click_actor(p: &Publication) -> Option<eu4_harmony_core_world::Tag> {
+    p.player().actor_country.filter(|&tag| p.root().viewer.is_observing() || tag == p.player().session_sender)
+}
+
+fn observer_country_pick(p: &Publication, picked: Option<ProvinceId>) -> Option<panels::InputPayload> {
+    let province = picked.and_then(|id| p.provinces().get(id))?;
+    match province.owner {
+        Some(country) => Some(panels::InputPayload::SetCountryInView { country }),
+        None if p.root().viewer.acting_country().is_some() => Some(panels::InputPayload::ClearCountryInView),
+        None => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MapMouseInput {
+    pos: GameCursor,
+    button: u32,
+    press: bool,
+    mods: MapModifiers,
+}
+
 pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: bool, mods: MapModifiers) -> Result<bool> {
-    map_mouse_with(m, idler, pos, button, press, mods, staged::picking_models)
+    map_mouse_with(m, idler, MapMouseInput { pos, button, press, mods }, staged::picking_models, picking::province)
 }
 
 fn map_mouse_with(
     m: &Memory,
     idler: usize,
-    pos: GameCursor,
-    button: u32,
-    press: bool,
-    mods: MapModifiers,
+    input: MapMouseInput,
     press_models: impl FnOnce(usize, PublicationRoot) -> Option<std::sync::Arc<picking::Models>>,
+    pick_province: impl Fn(&Memory, usize, GameCursor) -> Result<Option<ProvinceId>>,
 ) -> Result<bool> {
+    let MapMouseInput { pos, button, press, mods } = input;
     if !panels::uses_ordered_inputs() || !matches!(button, 1 | 2) {
         return Ok(false);
     }
@@ -521,7 +541,7 @@ fn map_mouse_with(
                 s.last_group = None;
                 (s.selected.units.clone(), s.right.take())
             });
-            let actor = p.player().actor_country.filter(|&tag| tag == p.player().session_sender);
+            let actor = right_click_actor(p);
             if press {
                 if !ids.is_empty() && actor.is_none() {
                     return Ok(false);
@@ -532,7 +552,7 @@ fn map_mouse_with(
             let Some(pressed) = pressed.filter(|held| held.units == ids) else { return Ok(true) };
             if ids.is_empty() {
                 if !drag_distance(pressed.origin, pos) {
-                    let province = picking::province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
+                    let province = pick_province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
                     if let Some(owner) = province
                         .filter(|v| v.visibility != super::publication::ProvinceVisibility::TerraIncognita)
                         .and_then(|v| v.owner)
@@ -544,7 +564,7 @@ fn map_mouse_with(
                 return Ok(true);
             }
             let Some(actor) = actor else { return Ok(false) };
-            if let Some(destination) = picking::province(m, idler, pos)? {
+            if let Some(destination) = pick_province(m, idler, pos)? {
                 let commands = movement(p.map_units(), &ids, actor, destination, mods, |a, b| picking::landing(m, a, b))?;
                 if !commands.is_empty() {
                     if let Err(reason) = panels::map_prompts::submit(p.root(), commands) {
@@ -580,9 +600,8 @@ fn map_mouse_with(
             if armed_observer_pick {
                 m.write(idler + panels::builders::OBSERVER_SELECT_COUNTRY, &[0])?;
             }
-            let province = picking::province(m, idler, pos)?.and_then(|id| p.provinces().get(id));
-            if let Some(country) = province.filter(|v| v.visibility != super::publication::ProvinceVisibility::TerraIncognita).and_then(|v| v.owner) {
-                panels::submit_input(p.root(), panels::InputPayload::SetCountryInView { country })?;
+            if let Some(payload) = observer_country_pick(p, pick_province(m, idler, pos)?) {
+                panels::submit_input(p.root(), payload)?;
             }
             panels::close_map_panels(m, idler)?;
             return Ok(true);
@@ -951,7 +970,14 @@ mod map_tests {
     }
 
     fn press_with_models(m: &Memory, idler: usize) -> bool {
-        map_mouse_with(m, idler, GameCursor::from_raw([4, 6]), 1, true, MapModifiers::default(), |_, _| Some(Default::default())).unwrap()
+        map_mouse_with(
+            m,
+            idler,
+            MapMouseInput { pos: GameCursor::from_raw([4, 6]), button: 1, press: true, mods: MapModifiers::default() },
+            |_, _| Some(Default::default()),
+            |_, _, _| Ok(None),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1560,5 +1586,151 @@ mod map_tests {
         assert_eq!(build(&[fleet, other]), orders);
         assert!(build(&[fleet, a]).is_empty());
         assert!(build(&[fleet, MapUnitId { kind: Navy, id: 12 }]).is_empty());
+    }
+
+    #[test]
+    fn observe_mode_allows_right_click_unit_movement_only_for_country_in_view() {
+        use crate::drawing::world::SimulationWork;
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use panels::{GuiPassGuard, Revision, SessionId, Viewer};
+
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let idler = Object::new(0x2000).points_to(InGameIdler::SELECTION, Object::new(0x180));
+        let bus = panels::world_executor();
+        let observe_sender = Tag(0);
+        let in_view = Viewer::Observe { session_sender: observe_sender, country_in_view: Some(OWNER) };
+        bus.install_world(true, SessionId::FIRST, in_view).unwrap();
+        let army = unit(MapUnitKind::Army, 1, 10, 500);
+        let army_id = army.id;
+        let root = bus
+            .publish_initial(Revision::new(1), |p| {
+                p.set_player(panels::PublishedPlayerState {
+                    session_sender: observe_sender,
+                    actor_country: Some(OWNER),
+                    map_units: PublishedMapUnits { entries: Box::new([army.clone()]), complete: true },
+                    ..Default::default()
+                })
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let pos = GameCursor::from_raw([12, 18]);
+        let dest = ProvinceId::new(9).unwrap();
+        {
+            let _pass = GuiPassGuard::enter(m, None);
+            MAP_INPUT.with_borrow_mut(|s| {
+                s.context(root);
+                s.selected.units = vec![army_id];
+            });
+            assert!(map_mouse_with(
+                m,
+                idler.at(),
+                MapMouseInput { pos, button: 2, press: true, mods: MapModifiers::default() },
+                |_, _| None,
+                |_, _, _| Ok(Some(dest)),
+            )
+            .unwrap());
+            assert!(map_mouse_with(
+                m,
+                idler.at(),
+                MapMouseInput { pos, button: 2, press: false, mods: MapModifiers::default() },
+                |_, _| None,
+                |_, _, _| Ok(Some(dest)),
+            )
+            .unwrap());
+        }
+        let dispatch = bus.receive_simulation().expect("observer move order submitted");
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!("expected ordered inputs") };
+        assert_eq!(batch.inputs.len(), 1);
+        assert!(matches!(
+            batch.inputs[0].payload,
+            panels::InputPayload::Command {
+                command: OrderedCommand::MoveUnits {
+                    actor,
+                    destination,
+                    order: UnitMove::Direct { unit, shift: false, force_transport: false },
+                },
+                ..
+            } if actor == OWNER && destination == dest && unit == army_id
+        ));
+        bus.complete_simulation(dispatch.token, Default::default());
+
+        // With no country in view, right-click press with selected units is refused.
+        let no_country = Viewer::Observe { session_sender: observe_sender, country_in_view: None };
+        bus.switch_viewer(true, no_country).unwrap();
+        let root2 = bus
+            .publish_initial(Revision::new(2), |p| {
+                p.set_player(panels::PublishedPlayerState {
+                    session_sender: observe_sender,
+                    actor_country: None,
+                    map_units: PublishedMapUnits { entries: Box::new([army]), complete: true },
+                    ..Default::default()
+                })
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        {
+            let _pass = GuiPassGuard::enter(m, None);
+            MAP_INPUT.with_borrow_mut(|s| {
+                s.context(root2);
+                s.selected.units = vec![army_id];
+            });
+            assert!(!map_mouse_with(
+                m,
+                idler.at(),
+                MapMouseInput { pos, button: 2, press: true, mods: MapModifiers::default() },
+                |_, _| None,
+                |_, _, _| Ok(Some(dest)),
+            )
+            .unwrap());
+        }
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        reset_map();
+    }
+
+    #[test]
+    fn observer_country_pick_switches_on_owned_provinces_and_clears_on_unowned_or_sea() {
+        use crate::drawing::publication::{ProvinceSummary, ProvinceVisibility};
+        use panels::{Revision, SessionId, Viewer};
+
+        let other = Tag(0x0100_0002_0047_4e45);
+        let summary = |id: u32, owner: Option<Tag>, visibility: ProvinceVisibility| ProvinceSummary {
+            id: ProvinceId::new(id).unwrap(),
+            owner,
+            controller: owner,
+            visibility,
+            base_tax_milli: 0,
+            base_production_milli: 0,
+            base_manpower_milli: 0,
+            culture: Default::default(),
+            state_flags: Default::default(),
+            displayable_siege: None,
+        };
+        let build_pub = |viewer: Viewer| {
+            let root = PublicationRoot {
+                session: SessionId::FIRST,
+                incarnation: panels::WorldIncarnation::new(1),
+                viewer,
+                viewer_serial: ViewerSerial::new(1),
+                revision: Revision::new(1),
+            };
+            let mut p = super::super::publication::Publication::new_placeholder(root, panels::PublicationSeq::new(1));
+            PublicationBuilder::wrap(&mut p)
+                .fill_provinces([summary(1, Some(other), ProvinceVisibility::TerraIncognita), summary(2, None, ProvinceVisibility::Visible)])
+                .unwrap();
+            p
+        };
+
+        let watching = build_pub(Viewer::Observe { session_sender: Tag(0), country_in_view: Some(OWNER) });
+        assert_eq!(observer_country_pick(&watching, ProvinceId::new(1)), Some(panels::InputPayload::SetCountryInView { country: other }));
+        assert_eq!(observer_country_pick(&watching, ProvinceId::new(2)), Some(panels::InputPayload::ClearCountryInView));
+        assert_eq!(observer_country_pick(&watching, None), None);
+
+        let free_observer = build_pub(Viewer::Observe { session_sender: Tag(0), country_in_view: None });
+        assert_eq!(observer_country_pick(&free_observer, ProvinceId::new(1)), Some(panels::InputPayload::SetCountryInView { country: other }));
+        assert_eq!(observer_country_pick(&free_observer, ProvinceId::new(2)), None);
     }
 }
