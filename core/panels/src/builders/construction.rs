@@ -162,7 +162,7 @@ pub(super) fn tab(q: Query) -> Option<Tab> {
         Query::MissionariesWithSubjects => Tab::Missionaries,
         Query::Cultures | Query::Culture(_) => Tab::Culture,
         Query::Invest(_) | Query::Investments | Query::Edicts | Query::PickEdict(_) | Query::Estates => Tab::States,
-        Query::Diplomacy(_) => Tab::Diplomacy,
+        Query::DiplomacyGroup(_) | Query::Diplomacy(_, _) => Tab::Diplomacy,
         Query::Recruit(0..=2) | Query::SpecialLand { .. } | Query::Companies | Query::Hire(_) => Tab::Land,
         Query::Recruit(_) | Query::SpecialNavy { .. } | Query::Flagship => Tab::Navy,
         Query::Ledger { .. } | Query::Design(_) | Query::DesignName(_) => return None,
@@ -591,7 +591,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
     let diplomatic = active == Some(Tab::Diplomacy);
     let improve = diplomatic && !host.diplomacy_actions && host.query == Some(Query::Tab(Tab::Diplomacy));
     let action_types = p.panel(b"select_diplo_action_type_window", diplomatic && !improve)?;
-    let targets = p.panel(b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_))))?;
+    let targets = p.panel(b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_, _))))?;
     let companies = host.query == Some(Query::Companies);
     let panel = p.panel(b"hire_mercenary_company_window", companies)?;
     let rules = p.panel(b"improve_relations_window", improve)?;

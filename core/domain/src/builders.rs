@@ -12,6 +12,7 @@ pub use companies::CompanyId;
 pub use diplomacy::ActionId;
 pub use diplomacy::ActionMenu;
 pub use diplomacy::Candidate;
+pub use diplomacy::DiplomacyGroup;
 pub use diplomacy::Offer;
 pub use flagship::Designer;
 pub use flagship::FlagshipDesign;
@@ -90,7 +91,8 @@ pub enum Query {
     SpecialNavy { kind: u8, category: u8 },
     Companies,
     Hire(CompanyId),
-    Diplomacy(ActionId),
+    DiplomacyGroup(DiplomacyGroup),
+    Diplomacy(DiplomacyGroup, ActionId),
 }
 
 impl Query {
@@ -194,7 +196,6 @@ pub enum Action {
     Estate(governance::Command),
     Train(Composition),
     Save(Template),
-    Diplomatic { target: Tag, id: ActionId, key: GameText },
     Automate(improve::Order),
     Develop(u8),
     Core,
@@ -241,11 +242,7 @@ impl Command {
             Action::Save(template) => template.name.byte_len(),
             Action::Flagship(order) => order.bytes(),
             Action::Estate(governance::Command::Written(s)) => s.byte_len(),
-            Action::Recruit { unit, .. }
-            | Action::SpecialLand { unit, .. }
-            | Action::SpecialNavy { unit, .. }
-            | Action::Culture(unit)
-            | Action::Diplomatic { key: unit, .. } => unit.byte_len(),
+            Action::Recruit { unit, .. } | Action::SpecialLand { unit, .. } | Action::SpecialNavy { unit, .. } | Action::Culture(unit) => unit.byte_len(),
             _ => 0,
         }
     }

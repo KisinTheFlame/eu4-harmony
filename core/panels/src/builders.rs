@@ -34,8 +34,9 @@ pub(super) use diplomacy::{right_press, RightPress};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_domain::builders::Composition;
 use eu4_harmony_core_domain::{
-    builders::{Command, Query, Row, Snapshot, Tab, Table},
+    builders::{Command, DiplomacyGroup, Query, Row, Snapshot, Tab, Table},
     economy::GameText,
+    foreign::Outgoing,
 };
 use eu4_harmony_core_native::{
     game_string,
@@ -106,13 +107,12 @@ impl Default for Sort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Local {
     Center(panels::ProvinceId),
-    Diplomacy(Tag),
+    Flag { target: Tag, capital: Option<panels::ProvinceId> },
     Estate(usize),
     Edit(Composition),
     LandTemplates(bool),
     ImproveRelations,
-    HeaderGroup(&'static [u8]),
-    Group(&'static [u8]),
+    HeaderGroup(DiplomacyGroup),
     Close,
     Select(Query),
     Building(Query, usize),
@@ -130,7 +130,9 @@ enum Intent {
     Diplomat(Tag, Box<[Command]>),
     Order(Tag, Command),
     Prompt(Tag, Command, Box<eu4_harmony_core_domain::ConfirmPrompt>),
+    Outgoing(Tag, Box<Outgoing>),
 }
+
 fn submit_orders(button: DisplayedObjectId, actor: Tag, orders: &[Command]) -> Result<ApplyOutcome> {
     use crate::publication::{InputPayload, OrderedCommand, OrderedInput};
     let Some(root) = panels::ordered_root().filter(|r| r.viewer.acting_country() == Some(actor)) else { return Ok(ApplyOutcome::Handled) };
@@ -198,8 +200,6 @@ impl Display {
         self.discard();
         let host = &mut self.host;
         host.query = None;
-        host.diplomacy_actions = false;
-        host.group = b"";
         host.sort = Sort::default();
         DEMANDS.remove(&kind);
     }
@@ -211,8 +211,6 @@ struct Host {
     query: Option<Query>,
     sort: Sort,
     groups: u16,
-    diplomacy_actions: bool,
-    group: &'static [u8],
     culture_title: GameText,
     estate: Subpanel<usize>,
     plans: [Composition; 2],
@@ -234,8 +232,6 @@ impl Host {
             query: None,
             sort: Sort::default(),
             groups: 0,
-            diplomacy_actions: false,
-            group: b"",
             culture_title: GameText::empty(),
             estate: Subpanel::Closed,
             plans: [Composition::new(false), Composition::new(true)],
@@ -251,15 +247,6 @@ impl Host {
     }
     fn select(&mut self, q: Option<Query>) {
         if self.query != q {
-            let prev_tab = self.query.and_then(construction::tab);
-            let next_tab = q.and_then(construction::tab);
-            if prev_tab != next_tab {
-                self.diplomacy_actions = false;
-                self.group = b"";
-            }
-            if matches!(q, Some(Query::Diplomacy(_))) {
-                self.diplomacy_actions = true;
-            }
             self.query = q;
             self.chart.clear();
             self.sort = construction::initial_sort(q);
@@ -436,15 +423,18 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
         crate::host().center(m, idler, province)?;
         return Ok(ApplyOutcome::Handled);
     }
-    if let Local::Diplomacy(target) = action {
-        diplomacy::open(m, idler, target)?;
+    if let Local::Flag { capital, .. } = action {
+        if let Some(province) = capital {
+            crate::host().center(m, idler, province)?;
+        }
+        return Ok(ApplyOutcome::Handled);
     }
     let changed = HOSTS.with_borrow_mut(|hosts| -> Result<bool> {
         let Some(display) = hosts.get_mut(&kind).filter(|d| d.host.root == root && d.host.owner == owner) else { return Ok(false) };
         let host = &mut display.host;
         match action {
-            Local::Center(_) => return Ok(false),
-            Local::Diplomacy(_) | Local::Close => display.hide(kind),
+            Local::Center(_) | Local::Flag { .. } => return Ok(false),
+            Local::Close => display.hide(kind),
             Local::Building(q, at) => {
                 buildings::select(&WidgetPass::new(m, &panels::uses_ordered_inputs), host, at)?;
                 host.select(Some(q));
@@ -452,10 +442,6 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
             Local::Select(q) => {
                 if let Some(tab) = construction::tab(q) {
                     m.write(owner + TAB, &(tab as u32).to_le_bytes())?
-                }
-                if q == Query::Tab(Tab::Diplomacy) {
-                    host.diplomacy_actions = false;
-                    host.group = b"";
                 }
                 host.select(Some(q));
             }
@@ -473,25 +459,16 @@ fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local
             Local::Series(i) => host.chart.toggle(i),
             Local::Sort(i) => host.sort.toggle(Some(i), |_| false),
             Local::ImproveRelations => {
-                host.diplomacy_actions = false;
-                host.group = b"";
                 host.select(Some(Query::Tab(Tab::Diplomacy)));
             }
             Local::HeaderGroup(group) => {
-                host.diplomacy_actions = true;
-                host.group = group;
-                host.select(Some(Query::Tab(Tab::Diplomacy)));
-            }
-            Local::Group(group) => {
-                host.diplomacy_actions = true;
-                host.group = if host.group == group { b"" } else { group };
-                host.select(Some(Query::Tab(Tab::Diplomacy)));
+                host.select(Some(Query::DiplomacyGroup(group)));
             }
         }
         Ok(true)
     })?;
     if changed {
-        if matches!(action, Local::Close | Local::Diplomacy(_)) {
+        if matches!(action, Local::Close) {
             let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
             match kind {
                 Kind::Builder => {
@@ -623,7 +600,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     button.local(move |_, _| submit_orders(id, actor, &orders))
                 }
                 Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Builders(cmd)),
-                Intent::Prompt(actor, cmd, prompt) => button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, None),
+                Intent::Prompt(actor, cmd, prompt) => button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, None)
+                Intent::Outgoing(target, outgoing) => button.local(move |m, idler| diplomacy::open_outgoing(m, idler, context, target, &outgoing)),
                 Intent::Local(action) => button.local(move |m, idler| apply(m, idler.addr(), kind, root, action)),
             })
         })();

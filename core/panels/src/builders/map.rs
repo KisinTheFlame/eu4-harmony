@@ -41,8 +41,8 @@ pub fn temporary_map_mode(m: &Memory, idler: usize, base: u32) -> Result<Option<
             Query::Edicts | Query::PickEdict(_) => Some(0x24),
             Query::Investments | Query::Invest(_) => Some(0x48),
             Query::Companies | Query::Hire(_) => Some(0x49),
-            Query::Tab(Tab::Diplomacy) => Some(1),
-            Query::Diplomacy(_) => (base != 0x3b).then_some(0x30),
+            Query::Tab(Tab::Diplomacy) | Query::DiplomacyGroup(_) => Some(1),
+            Query::Diplomacy(_, _) => (base != 0x3b).then_some(0x30),
             _ => (base != 0x3b).then_some(0x30),
         };
         return Ok(Some(mode));

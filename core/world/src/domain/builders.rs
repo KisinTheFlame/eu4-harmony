@@ -10,7 +10,7 @@ pub(in crate::domain) use buildings::generic as generic_manufactory;
 pub use buildings::{BuildingMenu, BuildingSlot};
 mod catalog;
 mod diplomacy;
-pub use diplomacy::{ActionId, ActionMenu, Candidate, Offer};
+pub use diplomacy::{ActionId, ActionMenu, Candidate, DiplomacyGroup, Offer};
 mod companies;
 mod flagship;
 use catalog::TableSource;
@@ -57,8 +57,7 @@ impl BuildCommand for Command {
             (!s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))).then(|| s.to_owned())
         };
         Some(match &self.action {
-            Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::Train(_) => return None,
-            Action::Diplomatic { .. } | Action::Automate(_) => return None,
+            Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::Train(_) | Action::Automate(_) => return None,
             Action::Develop(skill) => crate::power::written(tag, 7, *[PowerKind::Adm, PowerKind::Dip, PowerKind::Mil].get(*skill as usize)?, id as i32),
             Action::Core => crate::power::written(tag, 17, PowerKind::Adm, id as i32),
             Action::Exploit(skill) if *skill < 3 => {
@@ -157,7 +156,7 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     if let Query::Tab(tab @ (Tab::ArmyTemplate | Tab::FleetTemplate)) = query {
         return templates::page(m, crate::country(m, ctx, actor)?, *tab == Tab::FleetTemplate);
     }
-    if matches!(query, Query::Tab(Tab::Diplomacy) | Query::Diplomacy(_)) {
+    if matches!(query, Query::Tab(Tab::Diplomacy) | Query::DiplomacyGroup(_) | Query::Diplomacy(_, _)) {
         return diplomacy::capture(m, ctx, actor, *query).map(Snapshot::Diplomacy);
     }
     province::capture(m, ctx, actor, *query)
@@ -165,9 +164,6 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
     if actor != Some(command.actor) || ctx.player.acting() != actor {
         return None;
-    }
-    if let Action::Diplomatic { target, id, key } = &command.action {
-        return diplomacy::build(m, ctx, command.actor, *target, *id, key).ok().flatten();
     }
     if let Action::Automate(order) = command.action {
         let country = crate::country(m, ctx, command.actor).ok()?;

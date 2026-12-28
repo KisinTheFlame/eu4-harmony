@@ -12,6 +12,16 @@ pub enum Outgoing {
     Confirm { action: DialogAction, template: &'static [u8] },
 }
 
+impl Outgoing {
+    pub fn variable_bytes(&self) -> usize {
+        match self {
+            Self::Declare { title, .. } => len(title),
+            Self::Confirm { action, .. } => action.variable_bytes(),
+            Self::Peace { .. } => 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub category: Option<u32>,
