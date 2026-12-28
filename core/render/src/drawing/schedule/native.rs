@@ -56,7 +56,7 @@ impl FrameHost for LiveHost<'_> {
             if active.session != sim_loop::expected_session_id() {
                 return false;
             }
-            return staged::has_matching_frame(self.current_idler(), active.root(), WORLD_EXECUTOR.device_generation());
+            return staged::has_active_frame(self.current_idler());
         }
         staged::is_active()
     }

@@ -25,12 +25,10 @@ impl Drop for PickingGuard {
     }
 }
 
-pub(in crate::drawing) fn has_matching_frame(
-    idler: usize,
-    root: crate::drawing::publication::PublicationRoot,
-    device: crate::drawing::publication::DeviceGeneration,
-) -> bool {
-    FRAMES.matching(idler, root, device).is_some()
+pub(in crate::drawing) fn has_active_frame(idler: usize) -> bool {
+    let Ok(lease) = SceneLease::acquire() else { return false };
+    let Ok(Some(source)) = lease.source() else { return false };
+    FRAMES.matching(idler, source.root, source.device).is_some()
 }
 pub(super) fn reconcile_world(
     m: &Memory,

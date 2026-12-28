@@ -44,7 +44,7 @@ impl SceneLease {
         let Some(lease) = &self.0 else { return Ok(None) };
         let bus = world_executor();
         let device = bus.device_generation();
-        if bus.active_context().is_none_or(|c| c.root() != lease.root()) || lease.is_revoked() {
+        if bus.active_context().is_none_or(|c| !c.root().same_context(&lease.root()) || c.revision < lease.root().revision) || lease.is_revoked() {
             return Err("world changed during frame preparation".into());
         }
         Ok(Some(FrameSource { root: lease.root(), publication: lease.sequence(), device }))
@@ -398,5 +398,65 @@ mod tests {
         bus.publish_initial(Revision::new(5), |_| Ok(())).unwrap();
         draft.source = Some(FrameSource { root: r2, publication: PublicationSeq::new(1), device });
         assert!(SceneLease::acquire().unwrap().check_handoff(&draft).is_err());
+    }
+
+    #[test]
+    fn unrevoked_publication_stays_drawable_and_interactive_while_next_revision_builds() {
+        use super::super::{has_active_frame, FRAMES};
+        use crate::drawing::panels::test_publication_lock;
+        use crate::drawing::publication::{Revision, SessionId, SimulationWork, Viewer};
+        use eu4_harmony_core_world::Tag;
+
+        let _guard = test_publication_lock();
+        FRAMES.clear();
+        let bus = world_executor();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let r1 = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let source_r1 = {
+            let lease_r1 = SceneLease::acquire().unwrap();
+            lease_r1.source().unwrap().unwrap()
+        };
+        assert_eq!(source_r1.root, r1);
+
+        let mut draft_r1 = FRAMES.begin(77).unwrap();
+        draft_r1.source = Some(source_r1);
+        let _frame_r1 = FRAMES.commit(draft_r1).unwrap();
+        assert!(has_active_frame(77));
+
+        // Simulation marks revision 2 dirty and checks out a build slot while
+        // R1 remains the latest published slot. GUI draw and input checks on R1
+        // must stay uninterrupted until R2 actually commits.
+        bus.note_world_dirty(Revision::new(2));
+        assert_eq!(bus.active_context().unwrap().revision, Revision::new(2));
+        let in_flight = bus.receive_simulation().expect("dirty revision capture");
+        let SimulationWork::PureDemand(mut task) = in_flight.work else { panic!("expected pure demand capture") };
+        {
+            let during_build = SceneLease::acquire().unwrap();
+            assert_eq!(during_build.source().unwrap(), Some(source_r1));
+            assert!(during_build.check(&_frame_r1.data).is_ok());
+            assert!(has_active_frame(77));
+        }
+
+        // Once R2 commits, the R1 frame no longer matches the active publication
+        // until the GUI commits a draft prepared from R2.
+        task.build.buffer.set_root_revision(Revision::new(2));
+        bus.complete_simulation(in_flight.token, crate::drawing::publication::SimulationCompletion { build: Some(task.build), ..Default::default() });
+        let after_commit = SceneLease::acquire().unwrap();
+        let source_r2 = after_commit.source().unwrap().unwrap();
+        assert_eq!(source_r2.root.revision, Revision::new(2));
+        assert!(after_commit.check(&_frame_r1.data).is_err());
+        assert!(!has_active_frame(77));
+
+        let mut draft_r2 = FRAMES.begin(77).unwrap();
+        draft_r2.source = Some(source_r2);
+        let _frame_r2 = FRAMES.commit(draft_r2).unwrap();
+        assert!(after_commit.check(&_frame_r2.data).is_ok());
+        assert!(has_active_frame(77));
+
+        // Context changes (viewer switch / world reset) invalidate immediately
+        // even before the replacement publication finishes building.
+        bus.switch_viewer(true, Viewer::Player(Tag(2))).unwrap();
+        assert!(!has_active_frame(77));
+        FRAMES.clear();
     }
 }
