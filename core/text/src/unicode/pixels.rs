@@ -131,7 +131,12 @@ struct Quad {
 fn snap(t: Transform, origin: (f32, f32), exact: Quad, width: u16, height: u16) -> Option<Quad> {
     let (width, height) = (width as f32, height as f32);
     let (across, down) = (exact.right - exact.left, exact.top - exact.bottom);
-    let near = |pixels: f32, texels: f32| (pixels - texels).abs() <= 0.5 + texels * 0.015;
+    // A fixed half-pixel allowance is far too large for a 2x2 punctuation
+    // glyph: at an interface scale below 1 (0.9, for example) the projection
+    // is about 10% off, which passes for tiny glyphs but correctly fails for
+    // letters, so only periods and commas move. Allow only the rounding of
+    // the texture's own scale.
+    let near = |pixels: f32, texels: f32| (pixels - texels).abs() <= 0.05 + texels * 0.01;
     if width < 1.0 || height < 1.0 || !near(t.ax * across, width) || !near(-t.ay * down, height) {
         return None;
     }
@@ -528,6 +533,20 @@ mod tests {
         let t = screen(1.6, 0.0, 0.0);
         let exact = Quad { left: 10.0, right: 22.0, bottom: 0.0, top: 14.0 };
         assert_eq!(snap(t, (-0.5, 0.5), exact, 12, 14), None);
+    }
+
+    #[test]
+    fn tiny_glyphs_in_a_scaled_interface_are_left_alone() {
+        // A 2x2 period at UI scales below and above 1: its projected size is
+        // not its texel size, so the game must keep its own placement.
+        let exact = Quad { left: 10.0, right: 12.0, bottom: 5.0, top: 7.0 };
+        for s in [0.9f32, 1.1] {
+            let t = screen(s, 0.3, -0.1377778);
+            assert_eq!(snap(t, (-0.5, 0.5), exact, 2, 2), None, "scale {s}");
+        }
+        // A texel-to-pixel 2x2 period is still snapped.
+        let t = screen(1.0, 0.3, -0.1377778);
+        assert!(snap(t, (-0.5, 0.5), exact, 2, 2).is_some());
     }
 
     #[test]
