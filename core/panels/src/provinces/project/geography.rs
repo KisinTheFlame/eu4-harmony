@@ -113,7 +113,8 @@ impl Pass<'_, '_> {
         if let Some(icon) = w.icon(root, c"province_terrain")? {
             let name = value(self.page, TerrainSprite);
             if !name.is_empty() && m.ptr(icon.0)? == m.at(classes::ICON) {
-                let colony_name = match (self.page.query.view, name.strip_prefix(b"GFX_terrain_")) {
+                let suffix = name.strip_prefix(b"GFX_combat_terrain_").or_else(|| name.strip_prefix(b"GFX_terrain_"));
+                let colony_name = match (self.page.query.view, suffix) {
                     (View::Colony, Some(suffix)) => {
                         let candidate = [b"GFX_colony_terrain_".as_slice(), suffix].concat();
                         let found = game_string::with_string(m, &candidate, |n| LOOKUP.target().call(m, [graphics, n]))?;

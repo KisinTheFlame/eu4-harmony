@@ -661,7 +661,7 @@ impl<I> Scope<'_, '_, I> {
                 Native::List(list) => Some(list.entry(i)),
                 _ => None,
             };
-            render(&mut Scope { entry, root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
+            render(&mut Scope { entry, in_row: true, root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
         }
         if matches!(spec.kind, Kind::Overlap | Kind::NamedOverlap | Kind::ShieldGroup) && !rows.is_empty() {
             groups::format_group(self.w, at)?;

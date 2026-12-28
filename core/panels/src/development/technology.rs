@@ -252,15 +252,30 @@ impl View<'_, '_> {
             });
         }
         icons.sort_by_key(|item| item.order);
+        let mut slot_width = None;
         let rows = icons.iter().map(|u| RowSpec::new(u.key, u.template));
         self.artwork_group(c"tech_researchitems", rows, |row, index| {
+            let width = match slot_width {
+                Some(width) => width,
+                None => {
+                    let first = row.window().addr();
+                    let mut size = [0i32; 2];
+                    row.widgets().call(first, GuiWindow::GET_SIZE, &[first, size.as_mut_ptr() as usize])?;
+                    *slot_width.insert(size[0])
+                }
+            };
             let icon = &icons[index];
             let node = IconNode::new(c"item_icon", icon.tip).frame(icon.frame);
-            if let Some(sprite) = icon.sprite {
-                artwork.image(row, node, sprite)?;
-            } else {
-                row.image(node)?;
-            }
+            row.paint(node, |w, item| {
+                if let Some(sprite) = icon.sprite {
+                    artwork.sprite(w, item.0, sprite)?;
+                }
+                let mut size = [0i32; 2];
+                w.call(item.0, crate::widgets::ICON_SIZE, &[item.0, size.as_mut_ptr() as usize])?;
+                let pos =
+                    eu4_harmony_core_domain::input::GuiPos::new(((width as f32 - size[0] as f32) * 0.5) as i32, ((width as f32 - size[1] as f32) * 0.5) as i32);
+                w.set(item.0, eu4_harmony_core_native::objects::GuiElement::PLACE, &[item.0, packed(pos)])
+            })?;
             Ok(())
         })
     }

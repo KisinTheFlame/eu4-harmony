@@ -107,20 +107,22 @@ type View<'a, 'm> = Scope<'a, 'm, Intent>;
 struct Display {
     state: State,
     canvas: HostReconciler<Intent>,
-    interaction_bases: BTreeMap<DisplayedObjectId, i32>,
+    interaction_bases: BTreeMap<(DisplayedObjectId, Vec<u8>), i32>,
     pie: Option<pie::Chart>,
 }
 impl Display {
     fn attach(&mut self, m: &Memory, host: HostWindowId, context: PublicationRoot) {
+        let same_incarnation = self.canvas.owner().is_some_and(|(old, root)| old == host && root.incarnation == context.incarnation);
         if let Some(old) = self.canvas.attach(m, host, context) {
-            self.interaction_bases.clear();
+            if !same_incarnation {
+                self.interaction_bases.clear();
+            }
             self.clear_pie();
             DEMANDS.remove(&old);
             self.state = State::default();
         }
     }
     fn hide(&mut self, m: &Memory, live: bool) {
-        self.interaction_bases.clear();
         self.clear_pie();
         self.state.menu.close();
         self.canvas.hide(m, live);

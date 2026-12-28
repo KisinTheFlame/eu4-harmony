@@ -83,6 +83,7 @@ struct Display {
 struct EdictsWindow {
     window: GuiWindow,
     list: eu4_harmony_core_native::objects::GuiListBox,
+    parent_root: usize,
 }
 impl EdictsWindow {
     fn live(&self, m: &Memory) -> bool {

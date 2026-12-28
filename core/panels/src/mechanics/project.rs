@@ -68,6 +68,15 @@ fn placed(w: &WidgetPass, object: usize) -> Result<GuiPos> {
     w.call(object, GuiElement::PLACED, &[object, xy.as_mut_ptr() as usize])?;
     Ok(GuiPos::from_raw(xy))
 }
+
+fn revolution_flag_offset(w: &WidgetPass) -> Result<GuiPos> {
+    use eu4_harmony_core_native::objects::gui::positions::VALUE;
+    let entry = crate::development::rows::template(w, b"revolution_flag_offset")?;
+    if entry == 0 {
+        return Ok(GuiPos::new(4, 5));
+    }
+    Ok(GuiPos::new(w.m.i32(entry + VALUE)?, w.m.i32(entry + VALUE + 4)?))
+}
 fn slot_at(slots: &[Slot], index: usize, has_button: bool) -> Option<&Slot> {
     slots.get(index.checked_sub(1)?).filter(|_| has_button && index <= 8)
 }
@@ -145,7 +154,7 @@ impl<'m> Mechanic<'_, 'm> {
         let mut glow = IconNode::new(c"hre_strip_glow", TipSpec::Empty).show(Visibility::Element(false));
         let mut revolution = None;
         for index in 1..=8 {
-            // Move only the shared glow to the button's live anchor.
+            // Move only the shared glow and revolution flag to their live button anchors.
             let name = CString::new(format!("f_button_{index}")).unwrap();
             let bg = CString::new(format!("menubar_floating_bg_{index}")).unwrap();
             let number = CString::new(format!("floating_number_{index}")).unwrap();
@@ -156,9 +165,10 @@ impl<'m> Mechanic<'_, 'm> {
             self.optional_label(&number, value.map(|s| &s.number), value)?;
             let Some(button) = button else { continue };
             let kind = slot.map_or(0, |s| strip_kind(s.kind));
+            let mut rev_slot = None;
             let action = slot.and_then(|s| match s.kind {
                 StripKind::Revolution { target, center } => {
-                    revolution = Some((target, center, s));
+                    rev_slot = Some((target, center, s));
                     Some(Local::Revolution { target, center })
                 }
                 kind => view(kind).map(Local::Toggle),
@@ -174,15 +184,26 @@ impl<'m> Mechanic<'_, 'm> {
                 }
                 Ok(())
             })?;
+            if let Some((target, center, s)) = rev_slot {
+                let [ax, ay] = placed(w, button.0)?.xy();
+                let [ox, oy] = revolution_flag_offset(w)?.xy();
+                revolution = Some((target, center, s, GuiPos::new(ax.wrapping_add(ox), ay.wrapping_add(oy))));
+            }
             if let Some(s) = slot.filter(|s| s.kind == StripKind::Panel(Window::Empire)) {
                 glow = IconNode::new(c"hre_strip_glow", s).show(Visibility::Element(s.glow));
                 glow.position = Some(placed(w, button.0)?);
             }
         }
         self.image(glow)?;
-        self.image(shown(c"revolution_flag", revolution.is_some(), TipSpec::Empty))?;
-        if let Some((target, center, slot)) = revolution {
-            self.button(ButtonNode::local(c"revolution_flag", Local::Revolution { target, center }, slot).country_button(target))?;
+        let mut rev_icon = shown(c"revolution_flag", revolution.is_some(), TipSpec::Empty);
+        if let Some((_, _, _, pos)) = revolution {
+            rev_icon.position = Some(pos);
+        }
+        self.image(rev_icon)?;
+        if let Some((target, center, slot, pos)) = revolution {
+            self.paint_button(ButtonNode::local(c"revolution_flag", Local::Revolution { target, center }, slot).country_button(target), |w, b| {
+                w.set(b.0, GuiElement::PLACE, &[b.0, packed(pos)])
+            })?;
         } else {
             self.button(shield(c"revolution_flag", None, TipSpec::Empty))?;
         }

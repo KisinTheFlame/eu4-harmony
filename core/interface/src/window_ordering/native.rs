@@ -250,7 +250,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[GuiWindow::DEAD]),
         Point::keep(0x1547d0busize, "48 8b 83 30 0a 00 00 c6 80 78 01 00 00 01", "window child traversal gate").uses(&[CHILDREN_SHOWN]),
         Point::keep(0x14dd80dusize, "ff 92 70 02 00 00", "scene child traversal method slot").uses(&[0x270]),
-        Point::keep(0x11483a0usize, "0f b6 81 78 01 00 00 c3", "window child traversal eligibility"),
         Point::keep(YES, "b0 01 c3", "unconditional child traversal eligibility"),
         Point::keep(WALK, "4d 85 c0 0f 84 97 02 00 00 4c 8b dc 4d 89 43 18", "GUI traversal without drawing"),
         Point::keep(HITS, "4c 8b dc 55 57 41 54 41 56 41 57 48 83 ec 50", "GUI cursor hit collection"),

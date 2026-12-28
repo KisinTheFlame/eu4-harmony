@@ -253,15 +253,20 @@ impl Pass<'_, '_> {
         } else {
             self.button_visible(province, c"occupied_by_shield", false)?;
         }
+        let exploitable = self.exploit_dlc_enabled()?;
+        for (name, action) in [
+            (c"tax_base_exploit_button", Action::Exploit(0)),
+            (c"prod_base_exploit_button", Action::Exploit(1)),
+            (c"mp_base_exploit_button", Action::Exploit(2)),
+        ] {
+            self.guarded(province, name, action, Visibility::Scripted(exploitable))?;
+        }
         self.orders(
             province,
             &[
                 (c"tax_base_increase_button", Action::Improve(0)),
                 (c"prod_base_increase_button", Action::Improve(1)),
                 (c"mp_base_increase_button", Action::Improve(2)),
-                (c"tax_base_exploit_button", Action::Exploit(0)),
-                (c"prod_base_exploit_button", Action::Exploit(1)),
-                (c"mp_base_exploit_button", Action::Exploit(2)),
                 (c"inc_autonomy_button", Action::Raise),
                 (c"dec_autonomy_button", Action::Lower),
                 (c"religion_button", Action::Missionary),

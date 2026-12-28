@@ -5,6 +5,7 @@ use panels::development::icons;
 
 const SELECTION: &[u8] = b"blessing_selection";
 const SET_SITE_COLOR: usize = 0xf0;
+const SET_ALPHA: usize = 0x2d8;
 const SITE_KIND: usize = 0x2329f18;
 const SITE_RGBA: usize = 0x2329f20;
 const SITE_WHITE: usize = 0x2329f30;
@@ -42,6 +43,7 @@ pub(in super::super) fn points() -> Vec<Point> {
         Point::keep(0xe163cc, "48 8d 05 cd 28 e3 00", "Holy site color class").uses(&[VTABLE_COLOR]),
         Point::keep(0xe163d7, "48 8d 05 42 3b 51 01", "Controlled holy site color").uses(&[SITE_RGBA]),
         Point::keep(0xe163f7, "0f b6 05 32 3b 51 01", "Controlled holy site white flag").uses(&[SITE_WHITE]),
+        Point::keep(0xe178ea, "48 8b ce 41 ff 96 d8 02 00 00", "Set blessing slot icon opacity").uses(&[SET_ALPHA]),
     ];
     points.extend(LOST_SITE.iter().map(|load| Point::keep_bytes(load.site, &load.bytes, "Lost holy site color").uses(&load.source)));
     points
@@ -125,6 +127,18 @@ impl Mechanic<'_, '_> {
                     }
                     w.set(icon.0, GuiElement::ENABLE, &[icon.0, usize::from(!row.selected || row.progress != 0)])
                 })?;
+                if let Some(icon) = (!row.sprite.is_empty()).then(|| w.icon(self.window().addr(), c"blessing_icon")).transpose()?.flatten() {
+                    // `0xe17450` + `0xe17e90`: selected blessings restore alpha `1.0`, while unselected
+                    // `_blessing_select_glow` slots reset their start timestamp every frame unless the
+                    // sprite literally matches `"GFX_copts_blessing_select_glow"`, yielding `sin(0) = 0.0`.
+                    let alpha = if row.selected || row.sprite.as_bytes() == b"GFX_copts_blessing_select_glow" { 1.0_f32 } else { 0.0_f32 };
+                    w.check()?;
+                    let slot = w.m.vslot(icon.0, SET_ALPHA).unwrap_or(0);
+                    if slot != 0 {
+                        let set_alpha: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(slot) };
+                        unsafe { set_alpha(icon.0, alpha) };
+                    }
+                }
                 self.image(IconNode::new(c"blessing_icon_slot", &row.choice))?;
             }
             Group::AvailableBlessings => {

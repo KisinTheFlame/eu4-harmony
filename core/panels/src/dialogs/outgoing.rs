@@ -195,6 +195,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(SHIELDS, "48 8b 52 10 c6 44 24 20 01", "native diplomatic shields"),
         Point::keep(CONSTRUCTED, "48 8b 8c 24 f0 00 00 00", "release the dialog definition"),
         Point::replace_hook(0xedf290, "48 89 5c 24 18 55 56 57 41 56 41 57 48 8b ec", "published diplomatic chance", &CHANCE),
+        Point::keep(0xedf2e6, "48 8b 08 4c 8b 81 d0 02 00 00 48 8d 55 38 48 8b c8 41 ff d0 0f bf 38", "Read diplo_chance_reasons icon width")
+            .uses(&[panels::widgets::ICON_SIZE]),
+        Point::keep(0xedf311, "48 8b 08 4c 8b 81 98 00 00 00 48 8d 55 30 48 8b c8 41 ff d0", "Read diplo_chance_reasons position")
+            .uses(&[eu4_harmony_core_native::objects::GuiElement::PLACED]),
         Point::replace_hook(0xedfbf0, "40 53 48 83 ec 20 48 8b d9 48 8b 89 c8 01 00 00", "cancel diplomacy locally", &DECLINE),
         Point::replace_hook(0xeec2a0, "48 8b 91 c0 01 00 00 80 7a 53 00 0f 94 c0 88 42 53", "change the displayed land choice", &LAND),
         Point::keep(CALL, "e9 2b 3e ff ff", "call ally identity"),

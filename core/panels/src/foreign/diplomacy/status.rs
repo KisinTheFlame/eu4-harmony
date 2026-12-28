@@ -1,11 +1,12 @@
 use super::*;
-use eu4_harmony_core_native::objects::{gui::functions::FIND_SPRITE, GuiManager};
+use eu4_harmony_core_native::objects::{gui::functions::FIND_SPRITE, GuiElement, GuiManager};
 
 impl View<'_, '_> {
     pub(super) fn statuses(&mut self, page: &Diplomacy) -> Result<()> {
         let rows = &page.statuses.rows;
         let m = self.memory();
         let scene = GuiManager::current(m)?.ok_or("missing diplomacy GUI manager")?.scene(m)?.ok_or("missing diplomacy GUI scene")?.addr();
+        let list_width = self.list_width(ListSpec::list(b"diplomatic_listbox"), |list| m.i32(list.addr() + super::STATUS_LIST_WIDTH))?;
         self.list(b"diplomatic_listbox", b"countrydiplomacyview_diplistitem", 0..rows.len(), |view, i| {
             let row = &rows[i];
             view.paint(IconNode::new(c"icon", &row.tip), |w, icon| {
@@ -17,6 +18,14 @@ impl View<'_, '_> {
             })?;
             view.field(LabelNode::new(c"infotext", None, TipSpec::Empty).show(Scripted(false)))?;
             let at = view.widgets().overlapping_box(view.window().addr(), c"box")?;
+            if at != 0 {
+                if let Some(list_width) = list_width {
+                    let mut placed = [0i32; 2];
+                    view.widgets().call(at, GuiElement::PLACED, &[at, placed.as_mut_ptr() as usize])?;
+                    let box_width = list_width - placed[0] - super::STATUS_BOX_MARGIN;
+                    m.write(at + super::STATUS_BOX_SIZE, &box_width.to_ne_bytes())?;
+                }
+            }
             let specs = row.shields.iter().enumerate().map(|(i, s)| RowSpec::new(i, row.template).slot(s.tag.0));
             view.group_at(at, specs, |child, j| {
                 let item = &row.shields[j];

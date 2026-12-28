@@ -127,11 +127,45 @@ pub(super) fn factions(view: &mut View, pick: Option<u64>, v: &Verdict) -> Resul
 pub(super) fn chance<I>(view: &mut Scope<I>, verdict: Option<&Verdict>) -> Result<()> {
     let acceptance = verdict.filter(|v| v.score.is_some());
     let text = acceptance.and_then(|v| v.score.as_ref()).map(GameText::as_bytes);
+    let threshold_pos = if acceptance.is_some_and(|v| v.show_threshold) { threshold_position(view)? } else { None };
     view.field(LabelNode::new(c"chance_string", text, acceptance.map(|v| &v.reasons)).show(Visibility::Element(acceptance.is_some())))?;
     for key in [c"chance_string_bg", c"diplo_chance_reasons", c"diplo_chance_threshold", c"diplo_chance_frame"] {
         let shown = acceptance.filter(|v| key != c"diplo_chance_threshold" || v.show_threshold);
         let frame = shown.filter(|_| key == c"diplo_chance_reasons").map(|v| v.bar_frame);
-        view.image(IconNode::new(key, shown.map(|v| &v.reasons)).frame(frame).show(Visibility::Scripted(shown.is_some())))?;
+        let mut node = IconNode::new(key, shown.map(|v| &v.reasons)).frame(frame).show(Visibility::Scripted(shown.is_some()));
+        if key == c"diplo_chance_threshold" {
+            node.position = threshold_pos;
+        }
+        view.image(node)?;
     }
     Ok(())
+}
+
+fn threshold_position<I>(view: &Scope<I>) -> Result<Option<eu4_harmony_core_domain::input::GuiPos>> {
+    use eu4_harmony_core_domain::input::GuiPos;
+    use eu4_harmony_core_native::objects::GuiElement;
+    let w = view.widgets();
+    let root = view.window().addr();
+    let (Some(reasons), Some(thresh)) = (w.icon(root, c"diplo_chance_reasons")?, w.icon(root, c"diplo_chance_threshold")?) else {
+        return Ok(None);
+    };
+    if w.m.vslot(reasons.0, panels::widgets::ICON_SIZE).unwrap_or(0) == 0
+        || w.m.vslot(reasons.0, GuiElement::PLACED).unwrap_or(0) == 0
+        || w.m.vslot(thresh.0, panels::widgets::ICON_SIZE).unwrap_or(0) == 0
+    {
+        return Ok(None);
+    }
+    let mut size = [0i32; 2];
+    let out = w.call(reasons.0, panels::widgets::ICON_SIZE, &[reasons.0, size.as_mut_ptr() as usize])?;
+    let reasons_w = i32::from(if out != 0 { w.m.u16(out)? as i16 } else { size[0] as i16 });
+    let mut placed = [0i32; 2];
+    let out = w.call(reasons.0, GuiElement::PLACED, &[reasons.0, placed.as_mut_ptr() as usize])?;
+    let [reasons_x, reasons_y] = if out != 0 { [w.m.i32(out)?, w.m.i32(out + 4)?] } else { placed };
+    let mut thresh_size = [0i32; 2];
+    let out = w.call(thresh.0, panels::widgets::ICON_SIZE, &[thresh.0, thresh_size.as_mut_ptr() as usize])?;
+    let thresh_w = if out != 0 { w.m.i32(out)? } else { thresh_size[0] };
+    let nudge = ((reasons_w as f32) * -0.01_f32) as i32;
+    let x = (f64::from(reasons_x.wrapping_sub(nudge)) + f64::from(reasons_w.wrapping_sub(thresh_w)) * 0.5_f64) as i32;
+    let y = reasons_y.wrapping_sub(10);
+    Ok(Some(GuiPos::new(x, y)))
 }

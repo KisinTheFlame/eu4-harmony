@@ -38,7 +38,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(HOLDER, 0x90, 0x15a15a0, "hide a tooltip"),
         Point::keep(0x15a1580, "c6 81 c5 00 00 00 01 48 8b 89 d0 00 00 00 48 8b 01 48 ff 60 60", "show and activate the tooltip node")
             .uses(&[GuiElement::VISIBLE, WINDOW_GUI]),
-        Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[TextTexture::ACTIVE]),
         Point::keep(0x14160ae, "49 8b 84 24 44 01 00 00 48 89 44 24 38 66 44 89 7c 24 30 41 0f b7 84 24 40 01 00 00 66 89 44 24 28",
             "pass the tooltip padding and width to composition").uses(&[PADDING, WIDTH]),
         Point::keep(0x1551316, "44 0f b7 75 78 66 44 89 75 68 66 45 89 b4 24 18 02 00 00 44 0f b7 ad 80 00 00 00 66 45 89 ac 24 1a 02 00 00 48 8b 85 88 00 00 00 49 89 84 24 1c 02 00 00",

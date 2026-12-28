@@ -115,8 +115,8 @@ impl Pass<'_, '_> {
         self.at(buildings)
             .button(ButtonNode::local(c"building_close_button", Intent::Local(Local::Buildings), TipSpec::Empty).show(Visibility::Scripted(selector == 0)))?;
         if self.live.owner != 0 {
-            let bview = m.ptr(self.live.owner + BUILDINGS_VIEW)?;
-            if bview != 0 {
+            let bview = self.live.owner + BUILDINGS_VIEW;
+            if m.ptr(bview + BUILDINGS_WINDOW)? == buildings {
                 if let Some(btn) = self.w.button(buildings, c"building_close_button")? {
                     let gfx = self.w.call(btn.0, BUTTON_GRAPHIC, &[btn.0])?;
                     if gfx != 0 {

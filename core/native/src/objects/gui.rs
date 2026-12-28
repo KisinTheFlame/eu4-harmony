@@ -171,12 +171,22 @@ native_object! {
 }
 
 impl GuiScene {
+    /// Local X translation (`f32`) on each scene node (`0x14dd855`).
+    pub const LOCAL_TX: usize = 0x9c;
+    /// Local Y translation (`f32`) on each scene node (`0x14dd867`).
+    pub const LOCAL_TY: usize = 0xa0;
+    /// World transform matrix `(0, 0)` diagonal entry (`1.0f32` once walked by `0x14dd010` / `0x14dd7a0`, `0` on unwalked nodes).
+    pub const WORLD_MATRIX_XX: usize = 0xac;
     /// Offset of the next sibling pointer on each scene node.
     pub const NEXT_SIBLING: usize = 0xf8;
     /// Offset of the first child pointer on each scene node.
     pub const FIRST_CHILD: usize = 0x100;
     /// Offset of the parent pointer on each child node.
     pub const PARENT: usize = 0x110;
+    /// Nonzero when a scene node appends itself to [`Self::DRAW_LIST`] (`0x1148230`).
+    pub const NODE_DRAWN: usize = 0x120;
+    /// Nonzero when a window container node traverses its children (`0x11483a0`).
+    pub const NODE_TRAVERSE_CHILDREN: usize = 0x178;
     /// Offset of the embedded second scene root on [`GuiScene`].
     pub const SECOND_ROOT: usize = 0x2b0;
     /// Start of the first GUI scene's prepared draw/hit/owner list rebuild in
@@ -315,6 +325,8 @@ native_object! {
 
 impl MouseInput {
     pub const MOUSE_OBJECT: usize = 8;
+    /// Current cursor index (`i32`) on the `CMouse` object at [`Self::MOUSE_OBJECT`].
+    pub const CURRENT_CURSOR: usize = 0xf0;
     pub const PRESSED: u32 = 3;
     pub const DOUBLE: u32 = 5;
     /// Right mouse button.
@@ -894,6 +906,8 @@ pub mod sprite_nodes {
     pub const PROGRESS_SIZE: usize = 0x15d9110;
     pub const READ_SPRITE_SIZE: usize = 0x156da40;
     pub const READ_SHIELD_SIZE: usize = 0x1233dc0;
+    pub const IMAGE_ALPHA: usize = 0x13a8d90;
+    pub const NODE_ALPHA: usize = 0x15bab30;
 }
 
 /// The functions the methods above are, by RVA.
@@ -1011,6 +1025,15 @@ pub fn points() -> Vec<Point> {
         .uses(&[GuiButton::BACKGROUND_FRAME, GuiButton::BACKGROUND_TRANSPARENT]),
         Point::keep(sprite_nodes::CORNERED_SIZE, "48 8b 81 a8 01 00 00 48 89 02 48 8b c2 c3", "cornered-tile node dimensions").uses(&[0x1a8]),
         Point::keep(sprite_nodes::DIRECT_SIZE, "48 8b 81 b0 01 00 00 48 89 02 48 8b c2 c3", "direct node dimensions").uses(&[0x1b0]),
+        Point::keep(sprite_nodes::IMAGE_ALPHA, "f3 0f 10 81 e4 01 00 00 c3", "image and shield node alpha getter").uses(&[0x1e4]),
+        Point::keep(sprite_nodes::NODE_ALPHA, "f3 0f 10 41 54 c3", "scene node alpha getter").uses(&[0x54]),
+        Point::keep(
+            0x14dd855,
+            "f3 0f 58 83 9c 00 00 00 f3 0f 11 45 0f f3 0f 10 45 13 f3 0f 58 83 a0 00 00 00",
+            "scene node local translation accumulation",
+        )
+        .uses(&[GuiScene::LOCAL_TX, GuiScene::LOCAL_TY]),
+        Point::keep(0x14dd882, "0f 11 93 ac 00 00 00", "scene node world transform matrix diagonal").uses(&[GuiScene::WORLD_MATRIX_XX]),
         Point::keep(
             sprite_nodes::PROGRESS_SIZE,
             "48 8b 81 b0 01 00 00 48 8b 88 0c 01 00 00 48 8b c2 89 0a 48 c1 e9 20 89 4a 04 c3",
@@ -1436,6 +1459,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x15f45a1usize, "80 bf 70 02 00 00 00", "text renderer alwaystransparent flag").uses(&[GuiTextRenderer::TRANSPARENT]),
         Point::keep(0x15937a6usize, "83 b9 24 01 00 00 03", "button disabled state").uses(&[GuiButton::STATE, GuiButton::STATE_DISABLED as usize]),
         Point::keep(0x15aeff1usize, "80 bb 89 02 00 00 00", "button ignores input flag").uses(&[GuiButton::TRANSPARENT]),
+        Point::keep(0x1148230usize, "0f b6 81 20 01 00 00 c3", "scene node own draw byte").uses(&[GuiScene::NODE_DRAWN]),
+        Point::keep(0x11483a0usize, "0f b6 81 78 01 00 00 c3", "window container child traversal byte").uses(&[GuiScene::NODE_TRAVERSE_CHILDREN]),
         Point::keep(CLOSE_PAPACY, "40 53 48 83 ec 20 48 8b 05 eb f3 06 01 48 8b d9 48 89 5c 24 30", "close the papacy"),
     ]);
     all
@@ -1467,6 +1492,8 @@ pub mod hints {
 pub const COURT_HELP: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xe27c90);
 
 pub const NATIVE_HELP: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xf4bba0);
+
+pub const CRADLE_OF_CIVILIZATION: usize = 0x233ff24;
 
 pub const MANDATE_OF_HEAVEN: usize = 0x233ff2c;
 

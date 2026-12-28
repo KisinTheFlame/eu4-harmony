@@ -38,6 +38,12 @@ pub(super) fn points() -> Vec<Point> {
     all.push(
         Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9 48 8b 99 48 06 00 00", "Open the ages popup from the top bar").uses(&[panels::topbar::IDLER]),
     );
+    all.extend([
+        Point::keep(0x80d0af, "49 8b 06 48 8b b3 e0 00 00 00 48 8d 55 97 49 8b ce ff 90 98 00 00 00", "Read the revolution button anchor and offset")
+            .uses(&[eu4_harmony_core_native::objects::gui::positions::VALUE, eu4_harmony_core_native::objects::GuiElement::PLACED]),
+        Point::keep(0x80d1dc, "48 8b 06 48 8b 54 24 48 48 8b ce ff 90 88 02 00 00", "Place the revolution flag on the strip")
+            .uses(&[eu4_harmony_core_native::objects::GuiElement::PLACE]),
+    ]);
 
     all
 }
@@ -159,7 +165,7 @@ fn close_others(m: &Memory, idler: usize, except: Option<View>) -> Result<()> {
         let owner = m.ptr(idler + v.slot)?;
         if owner != 0 {
             let root = m.ptr(owner + v.root)?;
-            if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
+            if WidgetPass::new(m, &|| true).window_needs_hide(root)? {
                 set_view(m, owner, v, false)?
             }
         }

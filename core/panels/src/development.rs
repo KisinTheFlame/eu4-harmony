@@ -607,6 +607,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xfa631cusize, "48 8d 05 75 0b da 00 48 89 06", "Ideas page class").uses(&[IDEAS]),
         Point::keep(0x1015736, "ff 90 88 00 00 00 49 8b 06 49 8b ce ff 50 60", "Raise institutions drawer graphics node").uses(&[GuiWindow::RAISE_NODE]),
         Point::keep(0x1015105usize, "ff 90 80 02 00 00", "Show technology on tab switch").uses(&[OPEN]),
+        Point::keep(0x100fe61usize, "48 8b 08 4c 8b 81 d0 02 00 00", "Measure a technology unlock icon").uses(&[super::widgets::ICON_SIZE]),
+        Point::keep(0x100feadusize, "48 8b 07 48 8b 98 88 02 00 00", "Center a technology unlock icon")
+            .uses(&[eu4_harmony_core_native::objects::GuiElement::PLACE]),
     ];
     for (class, slot, rva, bytes, description, hook) in [
         (TECHNOLOGY, 0x20, 0x1015000usize, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40", "Open technology from another tab", &TECH_OPEN),

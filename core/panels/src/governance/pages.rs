@@ -152,7 +152,13 @@ impl View<'_, '_> {
         }
         Ok(())
     }
-    pub(super) fn government(&mut self, page: usize, c: &data::Government, state: State, bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
+    pub(super) fn government(
+        &mut self,
+        page: usize,
+        c: &data::Government,
+        state: State,
+        bases: &mut BTreeMap<(DisplayedObjectId, Vec<u8>), i32>,
+    ) -> Result<()> {
         self.text_source(page, c.gov_kind);
         self.field(LabelNode::new(c"government_name", Some(c.name.as_bytes()), &c.tips.name).cached(c.rank as u64))?;
         self.icon(c"government_type_icon", Some(c.type_frame), &c.type_tip)?;
@@ -222,14 +228,14 @@ impl View<'_, '_> {
         self.mechanics(&c.mechanics, bases)
     }
 
-    fn center_interaction(&self, bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
+    fn center_interaction(&self, template: &[u8], bases: &mut BTreeMap<(DisplayedObjectId, Vec<u8>), i32>) -> Result<()> {
         let w = self.widgets();
         let root = self.window().addr();
         let Some(b) = w.button(root, c"government_interaction_button")? else { return Ok(()) };
         let mut pos = [0i32; 2];
         let out = w.call(b.0, GuiElement::PLACED, &[b.0, pos.as_mut_ptr() as usize])?;
         let [cur_x, cur_y] = if out != 0 { [w.m.i32(out)?, w.m.i32(out + 4)?] } else { pos };
-        let base_x = *bases.entry(DisplayedObjectId::from_addr(b.0)).or_insert(cur_x);
+        let base_x = *bases.entry((DisplayedObjectId::from_addr(b.0), template.to_vec())).or_insert(cur_x);
         let btn_w = RowSize::element(w, b.0)?.width;
         let row_w = RowSize::element(w, root + GuiWindow::GUI)?.width;
         let wanted_x = base_x.saturating_add(row_w.saturating_sub(btn_w) / 2);
@@ -239,7 +245,7 @@ impl View<'_, '_> {
         Ok(())
     }
 
-    fn mechanics(&mut self, items: &[data::MechanicRow], bases: &mut BTreeMap<DisplayedObjectId, i32>) -> Result<()> {
+    fn mechanics(&mut self, items: &[data::MechanicRow], bases: &mut BTreeMap<(DisplayedObjectId, Vec<u8>), i32>) -> Result<()> {
         use data::MechanicRow::*;
         self.image(IconNode::new(c"government_mechanics_bg", TipSpec::Empty).show(Scripted(!items.is_empty())))?;
         let list = ListSpec::smooth(b"specific_governments_list").centered(b"specific_governments_list_position").visible(!items.is_empty());
@@ -265,9 +271,10 @@ impl View<'_, '_> {
                     .map(|(i, item)| RowSpec::new(i, if item.template.is_empty() { b"government_interaction_type" } else { item.template.as_bytes() }));
                 let mut max_h = 0;
                 row.rows(ListSpec::smooth(b"government_interaction_list"), buttons, |button, i| {
+                    let template = if items[i].template.is_empty() { b"government_interaction_type".as_slice() } else { items[i].template.as_bytes() };
                     button.interaction(c"government_interaction_button", &items[i])?;
                     if items[i].center {
-                        button.center_interaction(bases)?;
+                        button.center_interaction(template, bases)?;
                     }
                     max_h = max_h.max(RowSize::window(button.widgets(), button.window().addr())?.height);
                     button.power_bar(items[i].bar.as_ref())

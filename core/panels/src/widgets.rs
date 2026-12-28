@@ -17,7 +17,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{checkbox, classes, functions, window_gui, GuiTextBox},
-        GuiButton, GuiCallback, GuiElement, GuiSignal, GuiWindow,
+        GuiButton, GuiCallback, GuiElement, GuiScene, GuiSignal, GuiWindow,
     },
 };
 use std::{cell::Cell, ffi::CStr};
@@ -294,6 +294,9 @@ impl<'a> WidgetPass<'a> {
     pub fn icon_shield(&self, idler: usize, icon: Icon, tag: Tag) -> Result<bool> {
         self.shield(idler, icon.0, tag, false, None)
     }
+    pub fn row_icon_shield(&self, idler: usize, row_window: usize, icon: Icon, tag: Tag) -> Result<bool> {
+        self.shield(idler, icon.0, tag, false, Some(row_window))
+    }
     fn shield(&self, idler: usize, at: usize, tag: Tag, detach_diplomacy: bool, row: Option<usize>) -> Result<bool> {
         self.check()?;
         if at == 0 || idler == 0 {
@@ -415,6 +418,17 @@ impl<'a> WidgetPass<'a> {
             }
             return Ok(());
         }
+        if vt == self.m.at(classes::TOGGLE) {
+            if !show {
+                self.visible(object, false)?;
+            }
+            self.m.write(object + checkbox::HIDDEN, &[u8::from(!show)])?;
+            self.changed.set(true);
+            if show && open {
+                self.visible(object, true)?;
+            }
+            return Ok(());
+        }
         if vt != self.m.at(classes::ICON)
             && vt != self.m.at(classes::BASE_ICON)
             && !super::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(object))?
@@ -454,6 +468,17 @@ impl<'a> WidgetPass<'a> {
             }
             return Ok(());
         }
+        if vt == self.m.at(classes::TOGGLE) {
+            if !show {
+                self.visible(object, false)?;
+            }
+            self.m.write(object + checkbox::HIDDEN, &[u8::from(!show)])?;
+            self.changed.set(true);
+            if show {
+                self.visible(object, true)?;
+            }
+            return Ok(());
+        }
         if vt != self.m.at(classes::ICON)
             && vt != self.m.at(classes::BASE_ICON)
             && !super::mounts_button_shortcut_method(self.m, super::DisplayedObjectId::from_addr(object))?
@@ -468,9 +493,30 @@ impl<'a> WidgetPass<'a> {
         }
     }
 
+    /// Freshly constructed `.gui` windows start with `GuiWindow::OPEN == 0` while
+    /// their scene container still permits child traversal until hidden once.
+    pub(crate) fn window_needs_hide(&self, window: usize) -> Result<bool> {
+        if window == 0 {
+            return Ok(false);
+        }
+        if self.m.u8(window + GuiWindow::OPEN)? != 0 {
+            return Ok(true);
+        }
+        let Ok(vt) = self.m.ptr(window) else { return Ok(false) };
+        if vt != self.m.at(classes::WINDOW) && vt != self.m.at(classes::DERIVED_WINDOW) {
+            return Ok(false);
+        }
+        let Ok(node) = self.m.ptr(window + GuiWindow::NODE) else { return Ok(false) };
+        Ok(node != 0 && (self.m.u8(node + GuiScene::NODE_DRAWN) != Ok(0) || self.m.u8(node + GuiScene::NODE_TRAVERSE_CHILDREN) != Ok(0)))
+    }
+
     pub fn window(&self, window: usize, show: bool) -> Result<()> {
         self.check()?;
-        if window != 0 && (self.m.u8(window + GuiWindow::OPEN)? != 0) != show {
+        if window == 0 {
+            return Ok(());
+        }
+        let needs_call = if show { self.m.u8(window + GuiWindow::OPEN)? == 0 } else { self.window_needs_hide(window)? };
+        if needs_call {
             let gui = window + GuiWindow::GUI;
             self.set(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
         }
@@ -492,7 +538,7 @@ impl<'a> WidgetPass<'a> {
 
     pub fn hide_root(&self, window: usize) -> Result<()> {
         self.check()?;
-        if window != 0 && self.m.u8(window + GuiWindow::OPEN)? != 0 {
+        if self.window_needs_hide(window)? {
             self.set(window, GuiWindow::HIDE_ROOT, &[window])?;
         }
         Ok(())
@@ -627,6 +673,44 @@ mod tests {
         window.set(GuiWindow::OPEN, &[1]);
         pass.row_scripted(window.at(), row.0, true).unwrap();
         assert_eq!(m.u8(field.at() + 8), Ok(4));
+    }
+
+    #[test]
+    fn closing_an_unopened_window_still_detaches_an_active_scene_container() {
+        extern "C" fn hide_gui(gui: usize) {
+            let m = Memory { base: 0 };
+            let win = gui - GuiWindow::GUI;
+            let node = m.ptr(win + GuiWindow::NODE).unwrap();
+            m.write(win + GuiWindow::OPEN, &[0]).unwrap();
+            m.write(node + GuiScene::NODE_DRAWN, &[0]).unwrap();
+            m.write(node + GuiScene::NODE_TRAVERSE_CHILDREN, &[0]).unwrap();
+            let count = m.u32(win + 8).unwrap() + 1;
+            m.write(win + 8, &count.to_le_bytes()).unwrap();
+        }
+        extern "C" fn hide_root(win: usize) {
+            hide_gui(win + GuiWindow::GUI);
+        }
+        register_checked(&crate::testing::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .u64(classes::WINDOW_GUI + window_gui::HIDE, hide_gui as *const () as u64)
+            .u64(classes::WINDOW + GuiWindow::HIDE_ROOT, hide_root as *const () as u64);
+        let node = Object::new(0x180).u8(GuiScene::NODE_TRAVERSE_CHILDREN, 1);
+        let win = Object::new(0xa80)
+            .u64(0, m.at(classes::WINDOW) as u64)
+            .u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64)
+            .u64(GuiWindow::NODE, node.at() as u64);
+        let pass = WidgetPass::new(m, &|| true);
+        pass.window(win.at(), false).unwrap();
+        assert_eq!(m.u32(win.at() + 8), Ok(1));
+        pass.window(win.at(), false).unwrap();
+        assert_eq!(m.u32(win.at() + 8), Ok(1));
+        node.set(GuiScene::NODE_DRAWN, &[1]);
+        pass.hide_root(win.at()).unwrap();
+        assert_eq!(m.u32(win.at() + 8), Ok(2));
+        pass.hide_root(win.at()).unwrap();
+        assert_eq!(m.u32(win.at() + 8), Ok(2));
     }
 
     #[test]

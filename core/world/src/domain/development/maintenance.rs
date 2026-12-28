@@ -32,7 +32,7 @@ const PROVINCE_NAME: usize = 0x10;
 const ENVOY_NAME: usize = 0x20;
 const CORRUPTION: usize = 0xb1;
 const PER_DEV: usize = 0x233dc90;
-pub(in crate::domain) const DRILLING: usize = 0x233ff24;
+pub(in crate::domain) use eu4_harmony_core_native::objects::gui::CRADLE_OF_CIVILIZATION as DRILLING;
 const REINFORCE_COST: usize = 0x10a;
 const LAND_COST: usize = 0x3a;
 const NAVAL_COST: usize = 0x3b;

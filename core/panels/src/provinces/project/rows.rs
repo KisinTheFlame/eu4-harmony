@@ -2,11 +2,14 @@ use super::geography::sprite_if_changed;
 use super::*;
 
 mod buildings;
-const BUILDINGS_VIEW: usize = 0x2e8;
+const BUILDINGS_VIEW: usize = 0x2160;
+const BUILDINGS_WINDOW: usize = 0x18;
 const CLOSE_POS_DEFAULT: usize = 0x64;
 const CLOSE_POS_NATIVES: usize = 0x6c;
 const BUTTON_GRAPHIC: usize = 0x2c0;
 const SET_GRAPHIC_POS: usize = 0x168;
+const PARENT_GRAPHICS: usize = 0x138;
+const SET_PARENT_GRAPHICS: usize = 0xe8;
 static TOGGLE_SPRITE: CheckedCall<2> = CheckedCall::direct(0x124e6f1, "e8 da ef 2d 00", "Set the artwork on a building toggle");
 const PROJECT_LIST: usize = 0x1a0;
 const PROJECT_FIRST: usize = 0xe0;
@@ -20,7 +23,8 @@ static NEW: CheckedCall<3> = CheckedCall::direct(0x1398cd0, "e8 0b 9e 1e 00", "g
 pub(super) fn points() -> Vec<Point> {
     vec![
         TOGGLE_SPRITE.point(),
-        Point::keep(0x1346a20, "48 8b 8e e8 02 00 00", "Province buildings sub-controller").uses(&[BUILDINGS_VIEW]),
+        Point::keep(0x1346215, "48 8d 8b 60 21 00 00 e8 2f 79 04 00", "Inline province buildings sub-controller").uses(&[BUILDINGS_VIEW]),
+        Point::keep(0x13908bb, "4c 39 61 18", "Buildings window in sub-controller").uses(&[BUILDINGS_WINDOW]),
         Point::keep(
             0x1391eb0,
             "48 8b 10 48 8b c8 ff 92 c0 02 00 00 48 8b 08 4c 8b 81 68 01 00 00 48 8b c8 80 bd 80 00 00 00 00 74 24 49 8d 56 6c 41 ff d0",
@@ -29,6 +33,12 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[BUTTON_GRAPHIC, SET_GRAPHIC_POS, CLOSE_POS_NATIVES]),
         Point::keep(0x1391ef6, "49 8d 56 64 41 ff d0", "Restore default building_close_button position").uses(&[CLOSE_POS_DEFAULT]),
         NEW.point(),
+        Point::keep(
+            0x13bcba0,
+            "48 8b 47 30 48 8b 98 e8 00 00 00 48 8b 4e 08 48 8b 01 ff 90 38 01 00 00 48 8b d0 48 8d 4f 30 ff d3",
+            "Attach edicts window to province view graphics",
+        )
+        .uses(&[GuiWindow::GUI, SET_PARENT_GRAPHICS, PARENT_GRAPHICS]),
         Point::keep(0x13bcc53, "48 8b 4e 38 48 83 c1 08 48 8b 01 49 8b d5 ff 90 18 01 00 00", "Assign province tooltip group to edicts listbox")
             .uses(&[GuiListBox::ELEMENT, eu4_harmony_core_native::objects::gui::window_gui::SET_TOOLTIP_GROUP]),
         Point::keep(
@@ -225,9 +235,20 @@ impl Pass<'_, '_> {
                 self.w.set(list_elem, window_gui::SET_TOOLTIP_GROUP, &[list_elem, s])?;
                 self.w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, s])
             })?;
-            host.edicts_window = Some(EdictsWindow { window: GuiWindow::from_addr(win).unwrap(), list: GuiListBox::from_addr(list_at).unwrap() });
+            host.edicts_window =
+                Some(EdictsWindow { window: GuiWindow::from_addr(win).unwrap(), list: GuiListBox::from_addr(list_at).unwrap(), parent_root: 0 });
         }
-        let win = host.edicts_window.as_ref().unwrap().window.addr();
+        let prov_root = self.live.root.addr();
+        let edicts = host.edicts_window.as_mut().unwrap();
+        let win = edicts.window.addr();
+        if prov_root != 0 && edicts.parent_root != prov_root {
+            let parent = self.w.call(prov_root, PARENT_GRAPHICS, &[prov_root])?;
+            if parent != 0 {
+                let gui = win + GuiWindow::GUI;
+                self.w.set(gui, SET_PARENT_GRAPHICS, &[gui, parent])?;
+                edicts.parent_root = prov_root;
+            }
+        }
 
         if m.u8(win + GuiWindow::OPEN)? == 0 {
             let gui = win + GuiWindow::GUI;

@@ -42,7 +42,13 @@ impl Visibility {
     fn apply<I>(self, s: &mut Scope<I>, at: usize) -> Result<()> {
         match self {
             Self::Keep => Ok(()),
-            Self::Element(show) => s.w.visible(at, show),
+            Self::Element(show) => {
+                if s.in_row {
+                    s.w.row_scripted(s.root, at, show)
+                } else {
+                    s.w.visible(at, show)
+                }
+            }
             Self::Scripted(show) => s.w.scripted(at, show),
             Self::RowScripted(show) => s.w.row_scripted(s.root, at, show),
             Self::SlideDeferred(show) => {
@@ -394,13 +400,17 @@ impl<I> Scope<'_, '_, I> {
             w.enabled(b, false)?;
         }
         if let Some((tag, detach)) = node.shield.filter(|_| !node.visibility.hidden()) {
-            let shown = if matches!(node.visibility, Visibility::RowScripted(true)) {
+            let shown = if self.in_row || matches!(node.visibility, Visibility::RowScripted(true)) {
                 w.row_country_shield(self.idler.addr(), self.root, b, tag, detach)?
             } else {
                 w.country_shield(self.idler.addr(), b, tag, detach)?
             };
             if !shown && !node.keep_receiver {
-                w.visible(b.0, false)?;
+                if self.in_row {
+                    w.row_scripted(self.root, b.0, false)?;
+                } else {
+                    w.visible(b.0, false)?;
+                }
                 return Ok(());
             }
         } else {
@@ -439,7 +449,11 @@ impl<I> Scope<'_, '_, I> {
             w.button_frame(b, frame)?;
         }
         if node.covered {
-            w.visible(b.0, false)?;
+            if self.in_row {
+                w.row_scripted(self.root, b.0, false)?;
+            } else {
+                w.scripted(b.0, false)?;
+            }
         }
         Ok(())
     }
@@ -499,14 +513,23 @@ impl<I> Scope<'_, '_, I> {
         }
         custom(w, icon)?;
         if let Some(tag) = node.shield.filter(|_| !node.visibility.hidden()) {
-            if !w.icon_shield(self.idler.addr(), icon, tag)? {
-                w.visible(icon.0, false)?;
+            let shown = if self.in_row || matches!(node.visibility, Visibility::RowScripted(true)) {
+                w.row_icon_shield(self.idler.addr(), self.root, icon, tag)?
+            } else {
+                w.icon_shield(self.idler.addr(), icon, tag)?
+            };
+            if !shown {
+                if self.in_row {
+                    w.row_scripted(self.root, icon.0, false)?;
+                } else {
+                    w.visible(icon.0, false)?;
+                }
                 return Ok(());
             }
         } else {
             node.visibility.apply(self, icon.0)?;
         }
-        if let Some(key) = node.sprite {
+        if let Some(key) = node.sprite.filter(|k| !k.is_empty()) {
             sprite(w, icon.0, key)?;
         }
         if let Some(frame) = node.frame {

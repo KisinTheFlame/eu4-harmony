@@ -16,11 +16,23 @@ use eu4_harmony_core_native::{
 
 use panels::widgets::{ICON_SIZE, LABEL_POS};
 
+pub(super) const STATUS_LIST_WIDTH: usize = 0x1c0;
+pub(super) const STATUS_BOX_SIZE: usize = 0xd0;
+pub(super) const STATUS_BOX_MARGIN: i32 = 0x28;
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xefb14c, "4c 8b 81 d0 02 00 00", "Feedback bar dimensions").uses(&[ICON_SIZE]),
         Point::keep(0xefb177, "4c 8b 88 88 02 00 00", "Feedback indicator position").uses(&[GuiElement::PLACE]),
         Point::keep(0xefb1bc, "4c 8b 88 60 02 00 00", "Feedback value position").uses(&[LABEL_POS]),
+        Point::keep(0xedc280, "8b 82 c0 01 00 00", "Relation list width").uses(&[STATUS_LIST_WIDTH]),
+        Point::keep(
+            0xef6976,
+            "48 8b 08 4c 8b 81 98 00 00 00 48 8d 54 24 60 48 8b c8 41 ff d0 44 2b 30 41 83 ee 28",
+            "Relation shield box placement and right margin",
+        )
+        .uses(&[GuiElement::PLACED, STATUS_BOX_MARGIN as usize]),
+        Point::keep(0xef69a9, "48 89 87 d0 00 00 00", "Relation shield box dimensions").uses(&[STATUS_BOX_SIZE]),
     ]
 }
 

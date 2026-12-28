@@ -54,9 +54,9 @@ use std::{
 };
 
 const MACRO: usize = 0x1100;
-const MINIMAP_ROOT: usize = 0x720;
+pub const MINIMAP_ROOT: usize = 0x720;
 const MINIMAP_SHORTCUT_INDICES: usize = 0x760;
-const HUD_ROOT: usize = 0x1178;
+pub const HUD_ROOT: usize = 0x1178;
 pub const OBSERVER_SELECT_COUNTRY: usize = 0x5ba8;
 const MESSAGE_LOG: usize = 0x12d0;
 const COUNTRY_FILTER: usize = 0x458;
@@ -401,7 +401,7 @@ pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
     let ledger = m.ptr(idler + Kind::Ledger.owner_offset())?;
     if ledger != 0 {
         let root = m.ptr(ledger + Kind::Ledger.root())?;
-        if root != 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
+        if WidgetPass::new(m, &|| true).window_needs_hide(root)? {
             hide_ledger(m, ledger, root)?;
         }
     }

@@ -28,10 +28,15 @@ const TRADE_SELECTION: usize = 0xf8;
 const TRADE_SLIDE_CLOSE: usize = 0x50e;
 const DIPLO_MESSAGE_ICONS: usize = 0x1198;
 const SECONDARY_MESSAGE_ICONS: usize = 0x11a0;
+const TRADE_OVERLAY: usize = 0x1410;
+const OVERLAY_BASE_POS: usize = 0x534;
+const WINDOW_SET_POS: usize = 0x30;
+const WINDOW_GET_SIZE: usize = 0x158;
 use eu4_harmony_core_native::objects::gui::globals::OTHER_CAMERA;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x83186e, "48 8b 87 10 14 00 00 48 8d 54 24 40 48 8b 98 34 05 00 00 48 8b 87 28 12 00 00 48 89 5c 24 30 48 8b 88 a0 00 00 00 48 8b 01 ff 90 58 01 00 00 48 8b 8f 10 14 00 00 48 c1 eb 20 2b 58 04 48 8b 01 89 5c 24 34 48 8b 54 24 30 ff 50 30", "Lift diplomatic message icons above trade node interface").uses(&[TRADE_OVERLAY, OVERLAY_BASE_POS, TRADE_VIEW, TRADE_ROOT, WINDOW_GET_SIZE, WINDOW_SET_POS]),
         Point::keep(0x13cd599, "80 3d af 29 f7 00 00 0f 84 99 00 00 00 48 89 7c 24 38 48 8b bb 80 02 00 00 48 8b 8f 98 11 00 00 48 85 c9 74 0b 48 8b 01 b2 01 ff 90 98 02 00 00 48 8b 8f a0 11 00 00", "Slide message icons aside when opening trade node interface").uses(&[OTHER_CAMERA, DIPLO_MESSAGE_ICONS, GuiWindow::SLIDE_HIDE_ROOT, SECONDARY_MESSAGE_ICONS]),
         Point::keep(0x13cd73e, "80 3d 0a 28 f7 00 00 74 3a 48 8b 9b 80 02 00 00 48 8b 8b 98 11 00 00 48 85 c9 74 09 48 8b 01 ff 90 88 02 00 00 48 8b 8b a0 11 00 00", "Restore message icons when closing trade node interface").uses(&[OTHER_CAMERA, DIPLO_MESSAGE_ICONS, GuiWindow::SLIDE_SHOW_ROOT, SECONDARY_MESSAGE_ICONS]),
         Point::keep(0x13cd6d7,"48 8b 88 10 14 00 00 48 8b 01 48 8b 91 34 05 00 00 ff 50 30 80 bb 0e 05 00 00 00 75 1b 40 84 ff 75 16 48 8b 8b a0 00 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 eb 12 48 8b 8b a0 00 00 00 b2 01 48 8b 01 ff 90 90 02 00 00","reset trade overlay and close trade panel").uses(&[0x1410,0x534,0x50e]),
@@ -136,8 +141,12 @@ pub(super) fn reveal(w: &WidgetPass, live: Live) -> Result<()> {
             View::Province => w.slide_show_root(root)?,
             View::Colony => w.slide_show(root)?,
             View::Trade => {
+                let idler = panels::gui_idler_addr();
                 w.slide_show(root)?;
-                slide_trade_message_icons(w, panels::gui_idler_addr(), true)?;
+                slide_trade_message_icons(w, idler, true)?;
+                if idler != 0 {
+                    lift_overlay(w, w.m.ptr(idler + TRADE_OVERLAY)?, root)?;
+                }
             }
             View::Siege => {
                 w.slide_show(root)?;
@@ -230,9 +239,23 @@ pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
     close_map_panels(m, idler).map(drop)
 }
 
+fn lift_overlay(w: &WidgetPass, overlay: usize, trade_root: usize) -> Result<()> {
+    if overlay == 0 || trade_root == 0 {
+        return Ok(());
+    }
+    let base = w.m.u64(overlay + OVERLAY_BASE_POS)?;
+    let mut scratch = [0i32; 2];
+    let out = w.call(trade_root, WINDOW_GET_SIZE, &[trade_root, scratch.as_mut_ptr() as usize])?;
+    let height = if out != 0 { w.m.i32(out + 4)? } else { scratch[1] };
+    let base_x = base as i32;
+    let lifted_y = ((base >> 32) as i32).wrapping_sub(height);
+    let packed = (base_x as u32 as usize) | ((lifted_y as u32 as usize) << 32);
+    w.set(overlay, WINDOW_SET_POS, &[overlay, packed])
+}
+
 fn reset_overlay(w: &WidgetPass, root: usize) -> Result<()> {
     if root != 0 {
-        w.set(root, 0x30, &[root, w.m.ptr(root + 0x534)?])?;
+        w.set(root, WINDOW_SET_POS, &[root, w.m.ptr(root + OVERLAY_BASE_POS)?])?;
     }
     Ok(())
 }
@@ -252,7 +275,7 @@ fn dismiss_controller(w: &WidgetPass, idler: usize, panel: Controller) -> Result
         View::Trade => {
             m.write(panel.owner + project::PICKING_MERCHANT, &[0])?;
             slide_trade_message_icons(w, idler, false)?;
-            reset_overlay(w, m.ptr(idler + 0x1410)?)?;
+            reset_overlay(w, m.ptr(idler + TRADE_OVERLAY)?)?;
             panels::defer_native_pause_removal(HostWindowId::from_addr(panel.owner));
         }
         View::Siege => {
@@ -300,7 +323,11 @@ fn close(w: &WidgetPass, panel: Controller) -> Result<()> {
 }
 pub(super) fn redirect(w: &WidgetPass, live: Live, destination: View) -> Result<()> {
     if live.query.view == View::Trade && destination != View::Trade {
-        slide_trade_message_icons(w, panels::gui_idler_addr(), false)?;
+        let idler = panels::gui_idler_addr();
+        slide_trade_message_icons(w, idler, false)?;
+        if idler != 0 {
+            reset_overlay(w, w.m.ptr(idler + TRADE_OVERLAY)?)?;
+        }
     }
     if live.query.view == View::Province {
         panels::dialogs::rename::flush_places(w.m)?;
@@ -443,6 +470,10 @@ pub(super) fn route_trade(m: &Memory, live: Live, company: bool, valid: &dyn Fn(
     pass.check()?;
     m.write(live.owner + TRADE_ROOT, &root.to_ne_bytes())?;
     pass.slide_show(root)?;
+    let idler = panels::gui_idler_addr();
+    if idler != 0 {
+        lift_overlay(&pass, m.ptr(idler + TRADE_OVERLAY)?, root)?;
+    }
     panels::pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
     Ok(true)
@@ -663,6 +694,31 @@ mod tests {
         assert!(close_map_panels(m, idler.at()).unwrap());
         assert_eq!(m.u8(root.at() + GuiWindow::OPEN).unwrap(), 0);
         assert!(!close_map_panels(m, idler.at()).unwrap());
+    }
+
+    #[test]
+    fn trade_overlay_lifts_by_trade_window_height_and_resets_to_base_position() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        const RECORDED_POS: usize = 0x10;
+        extern "C" fn set_pos(window: usize, packed: usize) {
+            unsafe { *((window + RECORDED_POS) as *mut u64) = packed as u64 };
+        }
+        extern "C" fn get_size(_window: usize, out: *mut [i32; 2]) -> *mut [i32; 2] {
+            unsafe { out.write([980, 490]) };
+            out
+        }
+        let image = Image::new();
+        let w = WidgetPass::new(image.memory(), &|| true);
+        let overlay_vtbl = Object::new(WINDOW_SET_POS + 8).u64(WINDOW_SET_POS, set_pos as *const () as u64);
+        let base_packed = (10u32 as u64) | ((2100u32 as u64) << 32);
+        let overlay = Object::new(OVERLAY_BASE_POS + 8).u64(0, overlay_vtbl.at() as u64).u64(OVERLAY_BASE_POS, base_packed);
+        let trade_vtbl = Object::new(WINDOW_GET_SIZE + 8).u64(WINDOW_GET_SIZE, get_size as *const () as u64);
+        let trade_root = Object::new(0x100).u64(0, trade_vtbl.at() as u64);
+        lift_overlay(&w, overlay.at(), trade_root.at()).unwrap();
+        let expected_lifted = (10u32 as u64) | ((1610u32 as u64) << 32);
+        assert_eq!(w.m.u64(overlay.at() + RECORDED_POS), Ok(expected_lifted));
+        reset_overlay(&w, overlay.at()).unwrap();
+        assert_eq!(w.m.u64(overlay.at() + RECORDED_POS), Ok(base_packed));
     }
 
     #[test]

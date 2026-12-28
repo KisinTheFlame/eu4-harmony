@@ -35,8 +35,8 @@ use eu4_harmony_core_native::points::CheckedCall;
 use eu4_harmony_core_native::{
     containers,
     objects::{
-        gui::{classes, overlapping},
-        GuiEditBox, GuiElement, GuiListBox, GuiManager,
+        gui::{classes, overlapping, positions, CRADLE_OF_CIVILIZATION, DLC_DISABLED},
+        GuiEditBox, GuiElement, GuiListBox, GuiManager, GuiTextBox, GuiTextRenderer,
     },
 };
 use std::ffi::CStr;
@@ -73,6 +73,8 @@ pub(super) fn points() -> Vec<Point> {
         CARET.point(),
         Point::keep(0x1347642, "41 ff 90 80 00 00 00", "set province edit text").uses(&[SET_EDITOR_TEXT]),
         Point::keep(0x13c9aac, "48 8b b1 90 02 00 00", "merchant order caption").uses(&[ROW_CAPTION]),
+        Point::keep(0x13743a0, "80 3d 7d bb fc 00 00 74 0d 80 3d 26 bb fc 00 00", "exploit development DLC switch in province view")
+            .uses(&[CRADLE_OF_CIVILIZATION, DLC_DISABLED]),
     ]);
     all
 }
@@ -347,8 +349,41 @@ impl<'m> Pass<'_, 'm> {
         scope.button(node.show(show))?;
         Ok(())
     }
+    pub(super) fn exploit_dlc_enabled(&self) -> Result<bool> {
+        Ok(self.w.m.u8(self.w.m.at(CRADLE_OF_CIVILIZATION))? != 0 && self.w.m.u8(self.w.m.at(DLC_DISABLED))? == 0)
+    }
     fn development(&mut self, root: usize) -> Result<()> {
-        self.values(root, &[(c"tax_base_value", Tax), (c"prod_base_value", Production), (c"mp_base_value", Manpower), (c"development_value", Development)])?;
+        if root == 0 {
+            return Ok(());
+        }
+        let anchor_y = if self.page.query.view == View::Province {
+            let key: &[u8] = if self.exploit_dlc_enabled()? {
+                b"development_value_vertical_position_exploitable"
+            } else {
+                b"development_value_vertical_position_not_exploitable"
+            };
+            let def = crate::development::rows::template(self.w, key)?;
+            (def != 0).then(|| self.w.m.i32(def + positions::VALUE + 4)).transpose()?
+        } else {
+            None
+        };
+        let page = self.page;
+        let w = self.w;
+        let mut scope = self.at(root);
+        for (name, field) in [(c"tax_base_value", Tax), (c"prod_base_value", Production), (c"mp_base_value", Manpower)] {
+            let mut node = LabelNode::new(name, Some(value(page, field)), explanation(page, field));
+            if let Some(y) = anchor_y {
+                if let Some(label) = w.label(root, name)? {
+                    let renderer = w.m.ptr(label.0 + GuiTextBox::RENDERER)?;
+                    if renderer != 0 {
+                        let x = w.m.i32(renderer + GuiTextRenderer::POS)?;
+                        node.position = Some(eu4_harmony_core_domain::input::GuiPos::new(x, y));
+                    }
+                }
+            }
+            scope.field(node)?;
+        }
+        scope.field(LabelNode::new(c"development_value", Some(value(page, Development)), explanation(page, Development)))?;
         if self.page.query.view != View::Colony || !value(self.page, Devastation).is_empty() {
             self.values(root, &[(c"devastation_value", Devastation)])?;
         }
