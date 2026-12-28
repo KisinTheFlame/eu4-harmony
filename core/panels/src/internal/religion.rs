@@ -21,6 +21,8 @@ const PIETY_OFFSET: i32 = 26;
 const AUTHORITY_OFFSET: i32 = 6;
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0xe40c64, "ff 90 88 00 00 00 49 8b 4f 18 48 8b 01 ff 50 60", "Raise Confucian harmonization picker graphics node")
+            .uses(&[GuiWindow::RAISE_NODE]),
         Point::keep(0xfe7ff3, "48 8b 86 8c 01 00 00 48 89 84 24 80 00 00 00 83 c0 3e", "Center the current religion icon from its original position")
             .uses(&[FAITH_ICON_ANCHOR, FAITH_ICON_SHIFT as usize]),
         Point::keep(0xfe8037, "48 ff a0 88 02 00 00", "Place the current religion icon").uses(&[GuiElement::PLACE]),

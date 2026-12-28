@@ -133,6 +133,8 @@ impl View<'_, '_> {
             _ => None,
         };
         if let Some(mut child) = self.drawer(b"institutions_window", selection.is_some())? {
+            let win = child.window().addr();
+            child.widgets().set(win, GuiWindow::RAISE_NODE, &[win])?;
             child.institutions(state, t, selection.flatten(), lease)?;
         } else {
             state.detail.reset();

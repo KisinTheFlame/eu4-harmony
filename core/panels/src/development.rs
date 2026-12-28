@@ -605,6 +605,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut p = vec![
         Point::keep(0x10146deusize, "48 8d 05 4b a1 d3 00 48 89 07", "Technology page class").uses(&[TECHNOLOGY]),
         Point::keep(0xfa631cusize, "48 8d 05 75 0b da 00 48 89 06", "Ideas page class").uses(&[IDEAS]),
+        Point::keep(0x1015736, "ff 90 88 00 00 00 49 8b 06 49 8b ce ff 50 60", "Raise institutions drawer graphics node").uses(&[GuiWindow::RAISE_NODE]),
         Point::keep(0x1015105usize, "ff 90 80 02 00 00", "Show technology on tab switch").uses(&[OPEN]),
     ];
     for (class, slot, rva, bytes, description, hook) in [

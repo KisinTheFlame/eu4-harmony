@@ -175,6 +175,10 @@ impl View<'_, '_> {
             };
             let mut parent = self.at_window(parent);
             let Some(mut popup) = parent.subwindow(p.screen, Some(show))? else { continue };
+            if kind == Harmonize {
+                let win = popup.window().addr();
+                popup.widgets().set(win, GuiWindow::RAISE_NODE, &[win])?;
+            }
             any_open = true;
             let Some(group) = selected.and_then(options) else { continue };
             harmonize_open |= group.kind == Harmonize;
