@@ -75,7 +75,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     if active.is_none() && MAY_GROW.target().call(m, [ctx.country.addr(), p.addr(), 0])? as u8 == 0 {
         return page.offer(action, tip, None, None);
     }
-    let prompt = ConfirmPrompt { title: localized(m, title, [])?, body: localized(m, body, [(c"PROV", Value::Text(details::province_name(page)))])? };
+    let prompt = ConfirmPrompt::new(localized(m, title, [])?, localized(m, body, [(c"PROV", Value::Text(details::province_name(page)))])?);
     let fields = Block::new().tag("country", page.actor.letters()).word("location", page.province.get()).word("settlement_growth_construction", "yes");
     page.offer(action, tip, Some(write(order, fields)), Some(prompt))
 }

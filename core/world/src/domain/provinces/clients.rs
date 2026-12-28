@@ -105,7 +105,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
                 c"CS_CONFIRM_ADD_PROVINCE_DESC".as_ptr() as usize,
                 &[(c"PROVINCE", details::province_name(page)), (c"COUNTRY", &name), (c"SUBJECTTYPE", &subject)],
             )?)?;
-            page.publish_choice(Action::AddClientState(tag), tip.into(), Some(Order::AddClientState(tag)), Some(ConfirmPrompt { title, body }));
+            page.publish_choice(Action::AddClientState(tag), tip.into(), Some(Order::AddClientState(tag)), Some(ConfirmPrompt::new(title, body)));
         }
     }
     if create || page.overview.trading_city == Some(true) {
@@ -117,7 +117,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         page.client_setup.own_dynasty_available = DYNASTY.target().call(m, [crate::domain::REFORMS.target().call(m, [owner])?])? as u8 != 0;
         let title = details::name(m, "CS_NEW_TITLE")?;
         let body = text(game_string::localized_with(m, c"CS_NEW_DESC".as_ptr() as usize, &[(c"PROVINCE", details::province_name(page))])?)?;
-        page.publish_choice(Action::CreateClientState, title.clone().into(), Some(page.client_setup.initial()), Some(ConfirmPrompt { title, body }));
+        page.publish_choice(Action::CreateClientState, title.clone().into(), Some(page.client_setup.initial()), Some(ConfirmPrompt::new(title, body)));
     }
     Ok(())
 }

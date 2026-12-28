@@ -75,11 +75,15 @@ pub struct Choice {
     pub title: GameText,
     pub detail: GameText,
     pub command: Option<Command>,
+    pub confirm: Option<super::ConfirmPrompt>,
 }
 
 impl Choice {
     pub fn bytes(&self) -> usize {
-        self.title.byte_len() + self.detail.byte_len() + self.command.as_ref().map_or(0, Command::bytes)
+        self.title.byte_len()
+            + self.detail.byte_len()
+            + self.command.as_ref().map_or(0, Command::bytes)
+            + self.confirm.as_ref().map_or(0, super::ConfirmPrompt::bytes)
     }
 }
 

@@ -81,10 +81,14 @@ pub(super) fn drilling(m: &Memory) -> GResult<bool> {
 pub(super) fn capture(m: &Memory, ctx: &Ctx, drilling: bool) -> GResult<Forts> {
     let country = ctx.country.addr();
     let counts = Counts { total: TOTAL.call(m, [country])? as i32, mothballed: MOTHBALLED.call(m, [country])? as i32 };
-    let choice = |key, mothball| {
+    let choice = |key, mothball| -> GResult<Choice> {
         let reason = counts.reason(mothball);
         let delayed = reason.map(|key| localized(m, key)).transpose()?.unwrap_or_default();
-        Choice::new(localized(m, key)?, delayed, reason.is_none().then(|| forces::fort_order(ctx.player, mothball)))
+        let mut c = Choice::new(localized(m, key)?, delayed, reason.is_none().then(|| forces::fort_order(ctx.player, mothball)))?;
+        if mothball && reason.is_none() {
+            c = c.confirmed(localized(m, "CONFIRM_MOTHBALL_ALL_TITLE")?, localized(m, "CONFIRM_MOTHBALL_ALL_DESC")?);
+        }
+        Ok(c)
     };
     let label = counts.label()?;
     let active = economy::localized(m, c"FORTS_ACTIVE", [(c"X", Value::Text(label.as_bytes()))])?.into();

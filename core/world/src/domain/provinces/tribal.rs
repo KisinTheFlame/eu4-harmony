@@ -28,14 +28,14 @@ static MIGRATION_COST: CheckedCall<6> = CheckedCall::direct(0xe3453a, "e8 01 66 
 static DATE: CheckedCall<3> = CheckedCall::direct(0xe346c6, "e8 65 11 8b ff", "Next migration date");
 static NOMAD: CheckedCall<1> = CheckedCall::direct(0xe32b1b, "e8 c0 26 59 ff", "Migratory native tribe");
 static ADD: CheckedCall<3> = CheckedCall::direct(0xe32b65, "e8 86 38 ae ff", "Colony tribal land requirements");
-static DISCONNECTED: CheckedCall<2> = CheckedCall::direct(0xe392f4, "e8 97 cd ad ff", "Adding tribal land abandons old land");
+pub(super) static DISCONNECTED: CheckedCall<2> = CheckedCall::direct(0xe392f4, "e8 97 cd ad ff", "Adding tribal land abandons old land");
 static SETTLE: CheckedCall<4> = CheckedCall::direct(0xe32aec, "e8 2f 40 ae ff", "Colony settlement requirements");
 static GAINS: CheckedCall<4> = CheckedCall::direct(0xe34894, "e8 17 28 ae ff", "Tribal development to settle");
 static SETTLE_COST: CheckedCall<4> = CheckedCall::direct(0xe348ef, "e8 1c 29 ae ff", "Tribal settlement power costs");
 static ASSIMILATION: CheckedCall<3> = CheckedCall::direct(0xe3642d, "e8 9e 2e bd ff", "Native assimilation bonus multiplier");
 static INIT_SET: CheckedCall<1> = CheckedCall::direct(0xe36445, "e8 e6 53 ab ff", "Initialize temporary assimilation modifier set");
 static COPY_SET: CheckedCall<2> = CheckedCall::direct(0xe36455, "e8 86 3a 4f ff", "Copy native assimilation modifiers");
-static SCALE_SET: CheckedCall<2> = CheckedCall::direct(0xe36474, "e8 a7 44 ab ff", "Scale native assimilation modifiers");
+pub(super) static SCALE_SET: CheckedCall<2> = CheckedCall::direct(0xe36474, "e8 a7 44 ab ff", "Scale native assimilation modifiers");
 static FORMAT_SET: CheckedCall<7> = CheckedCall::direct(0xe3649d, "e8 fe 18 ab ff", "Format native assimilation modifiers");
 static DROP_SET: CheckedCall<1> = CheckedCall::direct(0xe364e6, "e8 c5 df 25 ff", "Release temporary assimilation modifier set");
 static USES_PAPACY: CheckedCall<1> = CheckedCall::direct(0xe32c88, "e8 13 89 c4 ff", "Religion uses papacy for colonial grants");
@@ -242,14 +242,8 @@ fn add_land(m: &Memory, p: Province, page: &mut Page, native: usize) -> GResult<
         return page.choice_pair(Action::AddTribalLand, main.as_bytes(), why, None);
     }
     let cost = Spending::about_province(m, TRIBAL_LAND, p.addr(), 0)?.cost(m, page.actor)?;
-    let body = |key| localized(m, key, [(c"PROV", Value::Text(name)), (c"COST", Value::Fixed(cost.wrapping_mul(1000)))]);
-    let key = if DISCONNECTED.target().call(m, [native, page.province.get() as usize])? as u8 != 0 {
-        c"CONFIRM_CANCEL_ADD_TRIBAL_LAND_ABANDON_DESC"
-    } else {
-        c"CONFIRM_CANCEL_ADD_TRIBAL_LAND_DESC"
-    };
-    let prompt = ConfirmPrompt { title: localized(m, c"CONFIRM_CANCEL_ADD_TRIBAL_LAND", [])?, body: body(key)? };
-    let tip = Tip::new(main, body(c"ADD_TRIBAL_LAND_DESC")?);
+    let prompt = prompts::tribal_land(m, name, native, page.province.get(), cost)?;
+    let tip = Tip::new(main, localized(m, c"ADD_TRIBAL_LAND_DESC", [(c"PROV", Value::Text(name)), (c"COST", Value::Fixed(cost.wrapping_mul(1000)))])?);
     page.offer(Action::AddTribalLand, tip, Some(actions::spend(page.actor, page.province, TRIBAL_LAND, 0)), Some(prompt))
 }
 
@@ -308,7 +302,7 @@ fn migrate(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, native: usize) -
     if building_ships(m, ctx)? {
         body.extend(localized(m, c"WARNING_CONSTRUCTION_LOST", [])?.as_bytes());
     }
-    let prompt = ConfirmPrompt { title: localized(m, c"CONFIRM_MIGRATE", [])?, body: text(body)? };
+    let prompt = ConfirmPrompt::new(localized(m, c"CONFIRM_MIGRATE", [])?, text(body)?);
     page.offer(Action::Migrate, Tip::new(main, text(delayed)?), Some(migration(page.actor, page.province)), Some(prompt))
 }
 

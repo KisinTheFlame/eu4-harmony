@@ -1,4 +1,26 @@
 use super::*;
+
+fn close_building_list(_: &Memory, _: usize) {
+    HOSTS.with_borrow_mut(|hosts| {
+        if let Some(host) = hosts.get_mut(&View::Province) {
+            host.display.local.apply(Local::BuildingList(false));
+        }
+    });
+    panels::pass::invalidate_projection();
+    crate::host().bump_gui_reuse_epoch();
+}
+
+fn close_edicts_window(m: &Memory, _: usize) {
+    HOSTS.with_borrow_mut(|hosts| {
+        if let Some(host) = hosts.get_mut(&View::Province) {
+            host.display.local.edicts = false;
+            let _ = host.retire_edicts_window(m);
+        }
+    });
+    panels::pass::invalidate_projection();
+    crate::host().bump_gui_reuse_epoch();
+}
+
 pub(super) fn register(
     live: Live,
     context: PublicationRoot,
@@ -10,7 +32,7 @@ pub(super) fn register(
         Intent::SendColonist(picker, command) => {
             button.local(move |m, idler| project::submit_colonist(m, idler.addr(), live, context, actor, picker, &command))
         }
-        Intent::Construct(command) => button.local(move |m, idler| {
+        Intent::Construct(command, confirm) => button.local(move |m, idler| {
             use crate::publication::OrderedCommand;
             if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
                 return Ok(ApplyOutcome::Handled);
@@ -18,6 +40,18 @@ pub(super) fn register(
             let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
             let active = HOSTS.with_borrow(|hosts| hosts.get(&View::Province).is_some_and(|h| h.live == live && h.display.local.building_list));
             if !active {
+                return Ok(ApplyOutcome::Handled);
+            }
+            if let Some(text) = &confirm {
+                panels::map_prompts::confirm_domain(
+                    m,
+                    idler.addr(),
+                    root,
+                    actor,
+                    DomainCommand::Provinces(command.clone()),
+                    text.clone(),
+                    Some(close_building_list),
+                )?;
                 return Ok(ApplyOutcome::Handled);
             }
             let build = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(command.clone()) };
@@ -29,22 +63,27 @@ pub(super) fn register(
             });
             Ok(ApplyOutcome::Rebuild)
         }),
-        Intent::Enact(command) => button.local(move |m, idler| {
+        Intent::Enact(command, confirm) => button.local(move |m, idler| {
             use crate::publication::OrderedCommand;
             if controllers::bypass() || controllers::live(m, idler.addr(), live.query.view)? != Some(live) {
                 return Ok(ApplyOutcome::Handled);
             }
             let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+            if let Some(text) = &confirm {
+                panels::map_prompts::confirm_domain(
+                    m,
+                    idler.addr(),
+                    root,
+                    actor,
+                    DomainCommand::Provinces(command.clone()),
+                    text.clone(),
+                    Some(close_edicts_window),
+                )?;
+                return Ok(ApplyOutcome::Handled);
+            }
             let enact = OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Provinces(command.clone()) };
             panels::map_prompts::submit(root, [enact]).map_err(|e| format!("edict command refused {e:?}"))?;
-            HOSTS.with_borrow_mut(|hosts| {
-                if let Some(host) = hosts.get_mut(&View::Province).filter(|h| h.live == live) {
-                    host.display.local.edicts = false;
-                    let _ = host.retire_edicts_window(m);
-                }
-            });
-            panels::pass::invalidate_projection();
-            crate::host().bump_gui_reuse_epoch();
+            close_edicts_window(m, idler.addr());
             Ok(ApplyOutcome::Rebuild)
         }),
         Intent::ReassignMerchant(command) => button.local(move |m, idler| {
@@ -65,7 +104,7 @@ pub(super) fn register(
             crate::host().bump_gui_reuse_epoch();
             Ok(ApplyOutcome::Rebuild)
         }),
-        Intent::StateCores(commands) => {
+        Intent::StateCores(commands, confirm) => {
             let id = button.id;
             button.local(move |m, idler| {
                 use crate::publication::{InputPayload, OrderedCommand, OrderedInput};
@@ -73,6 +112,11 @@ pub(super) fn register(
                     return Ok(ApplyOutcome::Handled);
                 }
                 let Some(root) = panels::ordered_root().filter(|r| r.same_context(&context)) else { return Ok(ApplyOutcome::Handled) };
+                if let Some(text) = &confirm {
+                    let domain_cmds: Box<[_]> = commands.iter().cloned().map(DomainCommand::Provinces).collect();
+                    panels::map_prompts::confirm_domain_batch(m, idler.addr(), root, actor, domain_cmds, text.clone(), None)?;
+                    return Ok(ApplyOutcome::Handled);
+                }
                 let Some(bound) = panels::actions::published(id) else { return Ok(ApplyOutcome::Handled) };
                 let binding = bound.lifetime();
                 let batch = commands

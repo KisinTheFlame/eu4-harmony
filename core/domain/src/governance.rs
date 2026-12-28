@@ -296,7 +296,11 @@ impl Action {
         Self { enabled, tooltip, delayed, command, confirm: None }
     }
     pub fn confirmed(mut self, title: GameText, body: GameText) -> Self {
-        self.confirm = Some(ConfirmPrompt { title, body });
+        self.confirm = Some(ConfirmPrompt::new(title, body));
+        self
+    }
+    pub fn confirmed_country_message(mut self, title: GameText, body: GameText) -> Self {
+        self.confirm = Some(ConfirmPrompt::country_message(title, body));
         self
     }
 }

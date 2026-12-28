@@ -1,5 +1,5 @@
 pub use eu4_harmony_core_domain::foreign::countries::{Diplomacy, Feedback, Interest, Opinion, OpinionValue};
-mod actions;
+pub(in crate::domain) mod actions;
 mod header;
 mod hover;
 pub(super) mod rivals;

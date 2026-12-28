@@ -14,7 +14,10 @@ pub(super) fn available(intent: Option<Binding>) -> Click<Binding> {
 }
 impl PanelAction<Binding> for Choice {
     fn click(&self) -> Click<Binding> {
-        available(self.command.clone().map(Binding::Order))
+        available(self.command.clone().map(|cmd| match &self.confirm {
+            Some(prompt) => Binding::Confirm(cmd, prompt.clone()),
+            None => Binding::Order(cmd),
+        }))
     }
     fn tip(&self) -> TipSpec<'_> {
         (&self.tooltip).into()

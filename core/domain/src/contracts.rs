@@ -47,14 +47,34 @@ pub enum DomainCommand {
     Builders(builders::Command),
     Dialogs(dialogs::Command),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConfirmDialog {
+    #[default]
+    DefaultConfirm,
+    CountryMessage,
+}
+
 /// The simulation formats both strings while it owns the objects named in the order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfirmPrompt {
     pub title: GameText,
     pub body: GameText,
+    pub dialog: ConfirmDialog,
 }
 
 impl ConfirmPrompt {
+    pub const fn new(title: GameText, body: GameText) -> Self {
+        Self { title, body, dialog: ConfirmDialog::DefaultConfirm }
+    }
+
+    pub const fn country_message(title: GameText, body: GameText) -> Self {
+        Self { title, body, dialog: ConfirmDialog::CountryMessage }
+    }
+
+    pub const fn is_country_message(&self) -> bool {
+        matches!(self.dialog, ConfirmDialog::CountryMessage)
+    }
+
     pub fn bytes(&self) -> usize {
         self.title.byte_len() + self.body.byte_len()
     }

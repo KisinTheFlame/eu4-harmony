@@ -30,6 +30,8 @@ const MODIFIER_IDS: usize = 0xc8;
 const VACANT: usize = 0x328;
 const NON_TIER: usize = 0x58;
 const LOCKED: usize = 0x5b;
+const POTENTIAL_CONDITIONS: usize = 0x1b0;
+const POTENTIAL_COUNT: usize = 0x1c4;
 const TRIGGER_COUNT: usize = 0x23c;
 const RANK_LIMIT: usize = 0x319d;
 const DEFAULT_RANK_LIMIT: usize = 0x233e35c;
@@ -59,6 +61,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x105b054, "48 05 28 03 00 00", "vacant reform in the default government").uses(&[VACANT]),
         Point::keep(0x7b2d99, "80 7a 58 00", "reform outside the tier sequence").uses(&[NON_TIER]),
         Point::keep(0x105b87c, "80 78 5b 00", "reform prevents a later change").uses(&[LOCKED]),
+        Point::keep(0x105c376, "83 b9 c4 01 00 00 00", "reform potential condition count on change confirmation").uses(&[POTENTIAL_COUNT]),
+        Point::keep(0x105c38a, "48 81 c1 b0 01 00 00", "reform potential conditions on change confirmation").uses(&[POTENTIAL_CONDITIONS]),
         Point::keep(0x105b4fd, "83 b9 3c 02 00 00 00", "reform trigger count").uses(&[TRIGGER_COUNT]),
         Point::keep(0x105b392, "ba 9d 31 00 00", "reform rank limit attribute").uses(&[RANK_LIMIT]),
         Point::keep(0x105b3ae, "8b 0d a8 2f 2e 01", "default government rank limit").uses(&[DEFAULT_RANK_LIMIT]),
@@ -210,6 +214,53 @@ impl Level {
         Ok(Tip::new(main, text(delayed)?))
     }
 
+    fn confirm_prompt(&self, m: &Memory, c: &Ctx, at: usize, reform: &GameText) -> GResult<crate::domain::ConfirmPrompt> {
+        let mut scope = Scope::new(m, c.player, 0)?;
+        let (_, mut benefits) = game_string::written(m, |out| BENEFITS.call(m, [at, out, scope.address()]))?;
+        benefits.insert(0, b'\n');
+        let mut body = if self.vacant {
+            loc(m, c"VACANT_REFORM_CONFIRM_DESC", &[(c"REFORM", reform.as_bytes()), (c"BENEFITS", &benefits)])?.into_bytes()
+        } else if self.changing() {
+            let potential = if m.i32(at + POTENTIAL_COUNT)? != 0 {
+                let lines = scope.formatted_lines(at + POTENTIAL_CONDITIONS)?;
+                loc(m, c"CHANGE_REFORM_POTENTIAL", &[(c"CONDITIONS", &lines)])?
+            } else {
+                GameText::empty()
+            };
+            localized(
+                m,
+                c"CHANGE_REFORM_CONFIRM_DESC",
+                [
+                    (c"REFORM", Value::Text(reform.as_bytes())),
+                    (c"COST", Value::Fixed(self.change_cost)),
+                    (c"BENEFITS", Value::Text(&benefits)),
+                    (c"POTENTIAL", Value::Text(potential.as_bytes())),
+                ],
+            )?
+            .into_bytes()
+        } else {
+            localized(
+                m,
+                c"ENACT_REFORM_CONFIRM_DESC",
+                [(c"REFORM", Value::Text(reform.as_bytes())), (c"COST", Value::Integer(self.enact_cost)), (c"BENEFITS", Value::Text(&benefits))],
+            )?
+            .into_bytes()
+        };
+        if m.u8(at + LOCKED)? != 0 {
+            append(&mut body, &local(m, "REFORM_WONT_BE_ABLE_TO_SWITCH_OUT")?);
+        }
+        let limit = ATTRIBUTE.call(m, [at, RANK_LIMIT])?;
+        let mut rank = if limit == 0 { 0 } else { m.i32(limit)? };
+        if rank == 0 {
+            rank = m.i32(m.at(DEFAULT_RANK_LIMIT))?;
+        }
+        if rank < m.i32(c.country.addr() + r::RANK)? {
+            let rank = local(m, &format!("RANK_{rank}"))?;
+            append(&mut body, &loc(m, c"FORCED_RANK_CHANGE_ON_ENACT", &[(c"RANK", rank.as_bytes())])?);
+        }
+        Ok(crate::domain::ConfirmPrompt::country_message(local(m, "REFORM_CONFIRM_TITLE")?, text(body)?))
+    }
+
     fn row(&self, m: &Memory, c: &Ctx, at: usize, index: usize) -> GResult<Reform> {
         let addr = at + r::REFORM_KEY;
         let key = game_string::key(m, addr)?;
@@ -221,7 +272,11 @@ impl Level {
         let cmd = if self.changing() { r::written_change(c.player, &key, index) } else { r::written_select(c.player, &key) };
         let tip = self.tooltip(m, c, at, &name, available, enabled)?;
         let sprite = text(game_string::written(m, |out| REFORM_SPRITE.target().call(m, [at, out]))?.1)?;
-        Ok(Reform { name, sprite, selected, action: action(enabled, tip, cmd)? })
+        let mut act = action(enabled, tip, cmd)?;
+        if enabled {
+            act.confirm = Some(self.confirm_prompt(m, c, at, &name)?);
+        }
+        Ok(Reform { name, sprite, selected, action: act })
     }
 }
 

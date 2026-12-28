@@ -7,7 +7,7 @@ pub mod ages;
 mod capture;
 pub use capture::religion::Site;
 pub mod hints;
-pub(in crate::domain) use capture::{country_government_reforms, current_age_tooltip, AGE_ABSOLUTISM, POSSESSIVE, POWERS, SIGNED_BALANCE};
+pub(in crate::domain) use capture::{country_government_reforms, current_age_tooltip, AGE_ABSOLUTISM, POSSESSIVE, POWERS, RULER_TITLE, SIGNED_BALANCE};
 pub mod celestial_empire;
 pub mod curia;
 pub mod empire;
@@ -15,8 +15,8 @@ pub mod factions;
 pub mod parliament;
 mod strip;
 pub use super::Tip;
-pub(in crate::domain) use strip::REVOLUTION;
 pub use strip::{FactionLayout, Slot, StripKind};
+pub(in crate::domain) use strip::{PARLIAMENT_NAME, REVOLUTION};
 
 use crate::{commands::NativeCommand, economy::GameText, GResult, Tag, World};
 use eu4_harmony_core_native::{memory::Memory, objects::GameSession, points::Point};

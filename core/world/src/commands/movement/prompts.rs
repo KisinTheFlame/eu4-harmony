@@ -16,7 +16,7 @@ pub(super) fn mission(m: &Memory, kind: MissionCancelKind, unit: Unit) -> GResul
         MissionCancelKind::DrillingLoad => (c"CANCEL_DRILLING_LOAD_CONFIRM_TITLE", c"CANCEL_DRILLING_LOAD_CONFIRM_DESC", c"NAVY"),
     };
     let name = game_string::read(m, m.call(m.vslot(unit.addr(), Unit::DISPLAY_NAME)?, &[unit.addr()])?)?;
-    Ok(ConfirmPrompt { title: localized(m, title, [])?, body: localized(m, body, [(field, Value::Text(&name))])? })
+    Ok(ConfirmPrompt::country_message(localized(m, title, [])?, localized(m, body, [(field, Value::Text(&name))])?))
 }
 
 fn unit_list(m: &Memory, units: &[usize]) -> GResult<Vec<u8>> {
@@ -32,7 +32,7 @@ pub(super) fn transport(m: &Memory, actor: Tag, armies: &[MapUnitId], fleets: &[
         c"MOVE_AUTO_TRANSPORT_DIALOG",
         [(c"UNIT", Value::Text(&unit_list(m, &units)?)), (c"LIST", Value::Text(&unit_list(m, fleets)?)), (c"DESTINATION", Value::Text(&destination))],
     )?;
-    Ok(ConfirmPrompt { title: localized(m, c"MOVE_AUTO_TRANSPORT_TITLE", [])?, body })
+    Ok(ConfirmPrompt::country_message(localized(m, c"MOVE_AUTO_TRANSPORT_TITLE", [])?, body))
 }
 
 #[cfg(any(test, feature = "testing"))]

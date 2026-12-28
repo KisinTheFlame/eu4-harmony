@@ -29,7 +29,7 @@ pub use construction::{GridBuilding, GridOverlay, Plot, PlotKind};
 pub use values::Revolution;
 pub(super) mod cores;
 pub use cores::{CoreShield, ShieldKind};
-mod details;
+pub(in crate::domain) mod details;
 pub(super) use details::ENACT;
 mod projects;
 pub use projects::{Boost, ProjectRow};
@@ -44,7 +44,7 @@ mod controls;
 mod foreign;
 mod hover;
 mod overview;
-mod prompts;
+pub(in crate::domain) mod prompts;
 mod razing;
 mod reads;
 mod siege;
@@ -123,6 +123,30 @@ impl CapturePage for Page {
         let needs_dialog = matches!(
             action,
             Action::Claim
+                | Action::Core
+                | Action::State
+                | Action::Territory
+                | Action::Concentrate
+                | Action::Centralize
+                | Action::Enact(_)
+                | Action::Metropolitan
+                | Action::Pasha(_)
+                | Action::HolyOrder(_)
+                | Action::Expand
+                | Action::Reduce
+                | Action::MoveCapital
+                | Action::MovePort
+                | Action::Seat(_)
+                | Action::StopCore(_)
+                | Action::StopConversion(_)
+                | Action::Missionary
+                | Action::Build(_)
+                | Action::Exploit(_)
+                | Action::Raze
+                | Action::Empire(_)
+                | Action::Sortie
+                | Action::Frontier
+                | Action::Company(_)
                 | Action::RaiseBanners
                 | Action::RaiseCawa
                 | Action::CreateJanissaries
@@ -512,7 +536,7 @@ mod tests {
             assert!(page.choice(action, [], Some("order".into())).is_err());
             page.choice(action, [], None).unwrap();
             assert!(page.choices.last().unwrap().command.is_none());
-            let dialog = ConfirmPrompt { title: text("title").unwrap(), body: text("body").unwrap() };
+            let dialog = ConfirmPrompt::new(text("title").unwrap(), text("body").unwrap());
             page.offer(action, Tip::default(), Some("order".into()), Some(dialog.clone())).unwrap();
             let choice = page.choices.last().unwrap();
             assert_eq!(choice.confirm.as_ref(), Some(&dialog));
@@ -538,7 +562,7 @@ mod tests {
         let mut page = Page::new(selection(), Tag(1), ProvinceId::new(1).unwrap(), Tag(2), Tag(3));
         page.put(Field::Name, b"Rome").unwrap();
         page.explain_pair(Field::Name, b"Capital", b"city").unwrap();
-        page.choice_pair(Action::Core, b"tip", b"reason", Some("order".into())).unwrap();
+        page.choice_pair(Action::Assault, b"tip", b"reason", Some("order".into())).unwrap();
         page.rows.push(Row {
             identity: 7,
             name: text(b"entry").unwrap(),
@@ -688,5 +712,40 @@ mod tests {
         assert_ne!(press, capture(42, 2));
         assert_ne!(press, capture(41, 3));
         assert_eq!(press, capture(41, 2));
+    }
+    #[test]
+    fn newly_confirmed_province_actions_reject_unconfirmed_orders() {
+        let mut page = Page::new(selection(), Tag(1), ProvinceId::new(1).unwrap(), Tag(1), Tag(1));
+        let prompt = ConfirmPrompt::new(text("Title").unwrap(), text("Body").unwrap());
+        for action in [
+            Action::Core,
+            Action::State,
+            Action::Territory,
+            Action::Concentrate,
+            Action::Centralize,
+            Action::Enact(Some(0)),
+            Action::Enact(None),
+            Action::Metropolitan,
+            Action::Pasha(false),
+            Action::HolyOrder(1),
+            Action::Expand,
+            Action::Reduce,
+            Action::MoveCapital,
+            Action::MovePort,
+            Action::Seat(false),
+            Action::StopCore(1),
+            Action::StopConversion(1),
+            Action::Missionary,
+            Action::Build(1),
+            Action::Exploit(0),
+            Action::Raze,
+            Action::Empire(false),
+            Action::Sortie,
+            Action::Frontier,
+            Action::Company(false),
+        ] {
+            assert!(page.choice(action, b"tip", Some("order".into())).is_err(), "{action:?} must require ConfirmPrompt");
+            page.offer(action, Tip::default(), Some("order".into()), Some(prompt.clone())).unwrap();
+        }
     }
 }

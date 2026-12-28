@@ -33,6 +33,9 @@ pub const CHECK: GameFunction<3> = GameFunction::at(0x958e10);
 pub(in crate::domain) const MODIFIER_LINES: GameFunction<4> = GameFunction::at(0x8ebc60);
 const CAN_REPEAL: GameFunction<3> = GameFunction::at(0x9594d0);
 static FREE_LINE: CheckedCall<3> = CheckedCall::direct(0xfc8a36, "e8 c5 31 4f 00", "Format a free policy slot");
+const ACTIVE_COUNT_IN_CATEGORY: usize = 0x1c;
+const POLICY_POWER_COST: usize = 0x233da9c;
+const POLICY_MIN_YEARS: usize = 0x233f6b4;
 const DISPLAY_NAME: usize = 0x18;
 const IDEAS: usize = 0x320;
 const IDEA_KEY: usize = 0x10;
@@ -46,6 +49,9 @@ pub fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(MODIFIER_LINES, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "Policy modifier lines for a country"),
         Point::keep(CAN_REPEAL, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56", "Check the date a policy can be repealed"),
+        Point::keep(0xfc9172, "42 8b 5c c1 1c", "Active policies in category count").uses(&[ACTIVE_COUNT_IN_CATEGORY]),
+        Point::keep(0xfc918b, "0f af 05 0a 49 37 01", "Policy monthly monarch power cost").uses(&[POLICY_POWER_COST]),
+        Point::keep(0xfc91f5, "8b 0d b9 64 37 01", "Policy minimum active years").uses(&[POLICY_MIN_YEARS]),
         FREE_LINE.point(),
         Point::keep(0xfc9b8d, "49 8d 54 24 18", "Localized policy name").uses(&[DISPLAY_NAME]),
         Point::keep(0xfc776b, "48 8b 87 20 03 00 00 48 8b 10 48 83 c2 10", "Policy idea group sprites").uses(&[IDEAS, IDEA_KEY]),
@@ -146,16 +152,41 @@ pub(super) fn candidate(m: &Memory, ctx: &Ctx, policy: usize, id: u64) -> GResul
     let mut scope = Scope::new(m, ctx.player, 0)?;
     append_effects(m, policy, &mut scope, &mut delayed, ENACT)?;
     append_effects(m, policy, &mut scope, &mut delayed, REPEAL)?;
-    let choice = Choice::new(text(why)?, text(delayed)?, (allowed as u8 != 0).then(|| written("enable_unlockable", ctx.player, &key)))?;
     let title = text(game_string::read(m, policy + DISPLAY_NAME)?)?;
+    let caption = effect_caption(m, policy, ctx.player)?;
+    let enabled = allowed as u8 != 0;
+    let mut choice = Choice::new(text(why)?, text(delayed)?, enabled.then(|| written("enable_unlockable", ctx.player, &key)))?;
+    if enabled {
+        let category = m.i32(policy + CATEGORY)?.clamp(0, 2) as usize;
+        let active_in_cat = m.i32(ctx.country.addr() + ACTIVE + category * ACTIVE_STRIDE + ACTIVE_COUNT_IN_CATEGORY)?;
+        let free_slots = super::council::FREE.call(m, [ctx.country.addr() + ACTIVE, category, 0])? as i32;
+        let cost = (active_in_cat + 1 - free_slots).max(0).wrapping_mul(m.i32(m.at(POLICY_POWER_COST))?);
+        let power_type = localized(m, ["MON_ADM_LONG", "MON_DIP_LONG", "MON_MIL_LONG"][category])?;
+        let years = m.i32(m.at(POLICY_MIN_YEARS))?.to_string();
+        let mut body = loc(
+            m,
+            c"CONFIRMADDPOLICY_TEXT",
+            [
+                (c"NAME", Text(title.as_bytes())),
+                (c"COST", crate::economy::Value::Integer(cost)),
+                (c"TYPE", Text(power_type.as_bytes())),
+                (c"YEARS", Text(years.as_bytes())),
+                (c"EFFECTS", Text(caption.as_bytes())),
+            ],
+        )?
+        .into_bytes();
+        append_effects(m, policy, &mut scope, &mut body, ENACT)?;
+        choice = choice.confirmed(localized(m, "CONFIRMADDPOLICY")?, text(body)?);
+    }
     let icon = crate::domain::development::texture(m, policy, 0)?;
-    Ok(Entry { id, choice, frame: 1, values: Box::new([title, effect_caption(m, policy, ctx.player)?, icon]) })
+    Ok(Entry { id, choice, frame: 1, values: Box::new([title, caption, icon]) })
 }
 
 pub(super) fn slot(m: &Memory, ctx: &Ctx, policy: usize, id: u64, order: usize) -> GResult<Entry> {
     let key = game_string::key(m, policy + KEY)?;
+    let raw_name = game_string::read(m, policy + DISPLAY_NAME)?;
     let mut main = b"\xa7Y".to_vec();
-    main.extend(game_string::read(m, policy + DISPLAY_NAME)?);
+    main.extend(&raw_name);
     main.extend_from_slice(b"\xa7!\n");
     main.extend(effect_caption(m, policy, ctx.player)?.into_bytes());
     ensure_paragraph_break(&mut main);
@@ -179,12 +210,18 @@ pub(super) fn slot(m: &Memory, ctx: &Ctx, policy: usize, id: u64, order: usize) 
     ensure_paragraph_break(&mut delayed);
     let (allowed, why) = game_string::written(m, |out| CAN_REPEAL.call(m, [ctx.country.addr() + ACTIVE, policy, out]))?;
     delayed.extend(why);
-    append_effects(m, policy, Scope::new(m, ctx.player, 0)?.as_mut(), &mut delayed, REPEAL)?;
+    let mut scope = Scope::new(m, ctx.player, 0)?;
+    append_effects(m, policy, &mut scope, &mut delayed, REPEAL)?;
     delayed.extend(localized(m, "ACTIVE_POLICY_INTERACTION_TOOLTIP_SHOW")?.into_bytes());
     let may_remove = allowed as u8 != 0;
     if may_remove {
         delayed.extend(localized(m, "ACTIVE_POLICY_INTERACTION_TOOLTIP_REMOVE")?.into_bytes());
     }
-    let choice = Choice::new(text(main)?, text(delayed)?, may_remove.then(|| written("disable_unlockable", ctx.player, &key)))?;
+    let mut choice = Choice::new(text(main)?, text(delayed)?, may_remove.then(|| written("disable_unlockable", ctx.player, &key)))?;
+    if may_remove {
+        let mut body = loc(m, c"CONFIRMCANCELPOLICY_TEXT", [(c"NAME", Text(&raw_name))])?.into_bytes();
+        append_effects(m, policy, &mut scope, &mut body, REPEAL)?;
+        choice = choice.confirmed(localized(m, "CONFIRMCANCELPOLICY")?, text(body)?);
+    }
     Ok(Entry { id, choice, frame: order as i32, values: Box::new([sprite(first)?, sprite(second)?]) })
 }

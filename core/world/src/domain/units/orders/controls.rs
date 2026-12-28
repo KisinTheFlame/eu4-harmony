@@ -206,6 +206,7 @@ pub(super) fn choices(m: &Memory, owner: Country, u: Unit, id: MapUnitId, entrie
             old.enabled = enabled && old.command.is_some();
             if !enabled {
                 old.command = None;
+                old.confirm = None;
             }
         } else {
             let command = if enabled { order(m, u, id, action, active)? } else { None };

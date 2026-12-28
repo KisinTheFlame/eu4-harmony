@@ -70,7 +70,7 @@ pub(super) fn cancel(m: &Memory, ctx: &Ctx, page: &mut Page, integrating: bool, 
             let title = text(game_string::localized(m, title.as_ptr() as usize)?)?;
             let body = text(game_string::localized(m, desc.as_ptr() as usize)?)?;
             let command = written(m, proposal)?;
-            return page.offer(Action::StopIntegration(integrating), tip, Some(command), Some(ConfirmPrompt { title, body }));
+            return page.offer(Action::StopIntegration(integrating), tip, Some(command), Some(ConfirmPrompt::new(title, body)));
         }
     }
     page.offer(Action::StopIntegration(integrating), tip, None, None)
@@ -144,5 +144,5 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, owner: Country, page: 
     )?);
     let (_, reason) = game_string::written(m, |out| COST.target().call(m, [at, &raw mut cost as usize, out]))?;
     body.extend(reason);
-    page.offer(Action::Claim, Tip::new(GameText::empty(), text(why)?), Some(command), Some(ConfirmPrompt { title: text(title)?, body: text(body)? }))
+    page.offer(Action::Claim, Tip::new(GameText::empty(), text(why)?), Some(command), Some(ConfirmPrompt::new(text(title)?, text(body)?)))
 }

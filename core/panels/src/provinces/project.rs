@@ -182,7 +182,7 @@ fn choice_intent(page: &Page, c: &eu4_harmony_core_domain::provinces::Choice) ->
             ]))
         }
         (Some(prompt), Action::CreateClientState | Action::TradingCity) => Intent::Setup(command.clone(), prompt.clone(), Box::new(page.client_setup.clone())),
-        (None, Action::Enact(_)) => Intent::Enact(command.clone()),
+        (_, Action::Enact(_)) => Intent::Enact(command.clone(), c.confirm.clone()),
         _ => Intent::Order(command.clone(), c.confirm.clone()),
     };
 

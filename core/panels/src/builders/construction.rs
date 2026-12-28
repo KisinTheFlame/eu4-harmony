@@ -474,7 +474,11 @@ fn content(p: &mut Pass, host: &mut Host, list: &[u8], active: Tab, rows: &[Row]
             _ => (),
         }
         for (name, choice) in buttons.iter().zip(&row.choices) {
-            let mut node = ButtonNode::new(name, click(choice.order.clone().map(|cmd| Intent::Order(p.actor(), cmd))), choice_tip(choice));
+            let intent = choice.order.clone().map(|cmd| match &choice.confirm {
+                Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
+                None => Intent::Order(p.actor(), cmd),
+            });
+            let mut node = ButtonNode::new(name, click(intent), choice_tip(choice));
             if active == Tab::Culture {
                 node.visibility = RowScripted(row.progress.is_none());
                 node.keep_receiver = true;
@@ -589,7 +593,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
     let tc = p.panel(b"states_tab_trade_companies", investing && matches!(host.query, Some(Query::Investments | Query::Invest(_))))?;
 
     let diplomatic = active == Some(Tab::Diplomacy);
-    let improve = diplomatic && !host.diplomacy_actions && host.query == Some(Query::Tab(Tab::Diplomacy));
+    let improve = diplomatic && host.query == Some(Query::Tab(Tab::Diplomacy));
     let action_types = p.panel(b"select_diplo_action_type_window", diplomatic && !improve)?;
     let targets = p.panel(b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_, _))))?;
     let companies = host.query == Some(Query::Companies);

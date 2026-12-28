@@ -96,11 +96,12 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     if may as u8 != 0 {
         rewards(m, ctx, p, page, &mut delayed)?;
     }
-    page.choice_pair(
+    let enabled = page.owner == actor && may as u8 != 0;
+    let confirm = enabled.then(|| prompts::raze(m, &delayed)).transpose()?;
+    page.offer(
         Action::Raze,
-        game_string::localized(m, c"HORDE_RAZE_TOOLTIP_INSTANT".as_ptr() as usize)?,
-        delayed,
-        (page.owner == actor && may as u8 != 0)
-            .then(|| write("raze_province", Block::new().word("country", actor.index()).word("province", page.province.get()))),
+        Tip::new(text(game_string::localized(m, c"HORDE_RAZE_TOOLTIP_INSTANT".as_ptr() as usize)?)?, text(delayed)?),
+        enabled.then(|| write("raze_province", Block::new().word("country", actor.index()).word("province", page.province.get()))),
+        confirm,
     )
 }

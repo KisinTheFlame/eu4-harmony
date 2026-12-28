@@ -12,11 +12,11 @@ use eu4_harmony_core_native::{
 };
 use std::ffi::CString;
 
-const CORE_ARRAY: usize = 0x1c3a580;
+pub(in crate::domain) const CORE_ARRAY: usize = 0x1c3a580;
 static IS_STATE: CheckedCall<2> = CheckedCall::direct(0x1351bcc, "e8 ff 00 0a ff", "area statehood for maintenance");
 static MAINTENANCE: CheckedCall<4> = CheckedCall::direct(0x1351be5, "e8 26 f9 09 ff", "state maintenance");
-static CORE_ALL: CheckedCall<5> = CheckedCall::direct(0x1349eba, "e8 a1 a2 0a ff", "affordable state cores in native order");
-const AREA_IDS: usize = 0x88;
+pub(in crate::domain) static CORE_ALL: CheckedCall<5> = CheckedCall::direct(0x1349eba, "e8 a1 a2 0a ff", "affordable state cores in native order");
+pub(super) const AREA_IDS: usize = 0x88;
 const LIST: usize = 0x10;
 const EDICT_NUMBER: usize = 0x2d0;
 static SHARED_WAR: CheckedCall<3> = CheckedCall::direct(0x1375c9a, "e8 01 ed ff fe", "War shared with the occupying subject");
@@ -34,7 +34,7 @@ static EDICTS: CheckedCall<0> = CheckedCall::direct(0x13bce25, "e8 d6 db 6f ff",
 static AVAILABLE: CheckedCall<2> = CheckedCall::direct(0x13bce48, "e8 23 b7 6f ff", "state edict availability");
 pub(in crate::domain) static ENACT: CheckedCall<3> = CheckedCall::direct(0x13bc581, "e8 2a 06 70 ff", "state edict requirements");
 pub(super) static FACTOR: CheckedCall<4> = CheckedCall::direct(0x1394385, "e8 66 9d 69 ff", "province governing cost factor");
-static GOVERN: CheckedCall<4> = CheckedCall::direct(0x133ee14, "e8 d7 f8 6e ff", "province governing cost");
+pub(super) static GOVERN: CheckedCall<4> = CheckedCall::direct(0x133ee14, "e8 d7 f8 6e ff", "province governing cost");
 
 const SPREAD_CONDITIONS: usize = 0x138;
 static INSTITUTION_AMOUNT: CheckedCall<4> = CheckedCall::direct(0x134afa4, "e8 c7 2d 17 00", "Institution progress as a percentage");
@@ -144,10 +144,13 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         let member = p.hidden(m)? & Province::TRADE_COMPANY_BIT != 0;
         let (check, verb) = if member { (&REMOVE, "remove_from_trade_company") } else { (&ADD, "add_to_trade_company") };
         let (allowed, tip) = game_string::written(m, |out| check.target().call(m, [c, p.addr(), out]))?;
-        page.choice(
+        let enabled = allowed as u8 != 0;
+        let confirm = enabled.then(|| prompts::trade_company(m, ctx, p, page, member)).transpose()?;
+        page.offer(
             Action::Company(member),
-            tip,
-            (allowed as u8 != 0).then(|| write(verb, Block::new().tag("country", actor.letters()).word("province", id))),
+            Tip::from(text(tip)?),
+            enabled.then(|| write(verb, Block::new().tag("country", actor.letters()).word("province", id))),
+            confirm,
         )?;
         conversions(m, ctx, p, page)?;
     }
@@ -160,7 +163,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
         state::capture(m, ctx, p, page)?;
         if page.state_views.contains(&StateView::HolyOrders) && actor == page.owner {
             if let Some(state) = p.state(m)? {
-                holy_orders(m, ctx, state.addr(), page)?;
+                holy_orders(m, ctx, p, state.addr(), page)?;
             }
         }
     }
@@ -252,8 +255,9 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
     }
     Ok(())
 }
-fn holy_orders(m: &Memory, ctx: &Ctx, state: usize, page: &mut Page) -> GResult<()> {
+fn holy_orders(m: &Memory, ctx: &Ctx, p: Province, state: usize, page: &mut Page) -> GResult<()> {
     use crate::domain::internal::denominations as orders;
+    let (_, area_name) = prompts::area_and_name(m, p)?;
     let current = m.ptr(state + orders::STATE_ORDER)?;
     let (allowed, reasons) = game_string::written(m, |out| orders::MAY_ORDER_STATE.call(m, [state, ctx.player.0 as usize, out]))?;
     for (key, order) in orders::holy_orders(m)? {
@@ -273,7 +277,7 @@ fn holy_orders(m: &Memory, ctx: &Ctx, state: usize, page: &mut Page) -> GResult<
         delayed.extend(&separator);
         delayed.extend(modifiers);
         delayed.extend(&separator);
-        delayed.extend(benefits);
+        delayed.extend(&benefits);
         let power = match m.u32(order + orders::ORDER_POWER)? {
             1 => ctx.country.power_dip(m)?,
             2 => ctx.country.power_mil(m)?,
@@ -291,7 +295,8 @@ fn holy_orders(m: &Memory, ctx: &Ctx, state: usize, page: &mut Page) -> GResult<
             delayed.extend(refusal);
         }
         let enabled = current == 0 && allowed as u8 != 0 && orders::order_choice(m, ctx.player, ctx.country, order)?.can;
-        page.choice_pair(action, main, delayed, enabled.then(|| orders::holy_order_text(page.actor, page.province.get(), &key)))?;
+        let confirm = enabled.then(|| prompts::holy_order(m, order, label.as_bytes(), &area_name, &benefits)).transpose()?;
+        page.offer(action, Tip::new(text(main)?, text(delayed)?), enabled.then(|| orders::holy_order_text(page.actor, page.province.get(), &key)), confirm)?;
         page.rows.push(Row { identity, name: label, amount: GameText::empty(), effect: GameText::empty(), progress: 0, choice: Some(action) });
     }
     Ok(())
@@ -564,11 +569,11 @@ fn state_members(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult
 // The game appends at most one candidate per area member. Reserve the entire
 // input length so the game never needs to resize the borrowed storage.
 #[repr(C)]
-struct CoreCandidates {
-    table: usize,
-    data: *mut usize,
-    capacity: i32,
-    count: i32,
+pub(in crate::domain) struct CoreCandidates {
+    pub(in crate::domain) table: usize,
+    pub(in crate::domain) data: *mut usize,
+    pub(in crate::domain) capacity: i32,
+    pub(in crate::domain) count: i32,
 }
 fn state_cores(m: &Memory, ctx: &Ctx, page: &mut Page, area: usize, members: &[i32]) -> GResult<()> {
     let mut storage = vec![0usize; members.len()];
@@ -582,6 +587,10 @@ fn state_cores(m: &Memory, ctx: &Ctx, page: &mut Page, area: usize, members: &[i
         return Err("invalid state core candidates".to_string().into());
     }
     page.put(Field::CoreCost, format!("{count}/{eligible}  {total} ADM"))?;
+    if count > 0 {
+        let area_name = game_string::read(m, area + 0x68)?;
+        page.state_cores_confirm = Some(prompts::core_all_state(m, &area_name, &raw const candidates as usize, count as i32, eligible, total)?);
+    }
     let mut area_ids = members.iter().copied().collect::<std::collections::HashSet<_>>();
     for &address in &storage[..count] {
         let Some(id) = Query::selected(View::Province, address)
@@ -826,7 +835,9 @@ fn edicts(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
         let (allowed, tip) = game_string::written(m, |out| ENACT.target().call(m, [state.addr(), edict.addr(), out]))?;
         let action = Action::Enact(Some(number));
         let body = Block::new().tag("country", page.actor.letters()).word("province", page.province.get()).word("which", number);
-        page.choice(action, tip, (allowed as u8 != 0).then(|| write("enact_edict", body)))?;
+        let enabled = allowed as u8 != 0;
+        let confirm = enabled.then(|| prompts::edict(m, &area_label, Some(edict))).transpose()?;
+        page.offer(action, Tip::from(text(tip)?), enabled.then(|| write("enact_edict", body)), confirm)?;
         let caption = name(m, &edict.key().key(m)?)?;
         let raw_effect = describe(m, edict.addr() + state::EDICT_EFFECT, Tag(RouteOptions::NO_TAG))?;
         let trimmed = raw_effect.trim_ascii();
@@ -837,7 +848,9 @@ fn edicts(m: &Memory, p: Province, page: &mut Page) -> GResult<()> {
     let (allowed, tip) = game_string::written(m, |out| ENACT.target().call(m, [state.addr(), 0, out]))?;
     let clear = Action::Enact(None);
     let body = Block::new().tag("country", page.actor.letters()).word("province", page.province.get());
-    page.choice(clear, tip, (allowed as u8 != 0).then(|| write("enact_edict", body)))?;
+    let enabled = allowed as u8 != 0;
+    let confirm = enabled.then(|| prompts::edict(m, &area_label, None)).transpose()?;
+    page.offer(clear, Tip::from(text(tip)?), enabled.then(|| write("enact_edict", body)), confirm)?;
     let no_edict_tip = reads::colored(b'Y', &game_string::localized(m, c"NO_EDICT_PLAIN".as_ptr() as usize)?);
     page.edicts.push(EdictRow {
         identity: 0,

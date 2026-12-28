@@ -61,13 +61,17 @@ pub fn loans_of(m: &Memory, country: Country) -> GResult<Vec<Loan>> {
     Ok(country.loans().read(m, MOST)?)
 }
 
+/// The interest left to pay on `loan` when repaid now, in thousandths.
+pub fn fee(m: &Memory, loan: Loan) -> GResult<i32> {
+    let mut fee = 0i32;
+    let at = FEE.call(m, [loan.addr(), &mut fee as *mut i32 as usize])?;
+    Ok(if at == 0 { fee } else { m.i32(at)? })
+}
+
 /// What repaying `loan` costs now, in thousandths of ducats: its amount and
 /// the interest left.
 pub fn price(m: &Memory, loan: Loan) -> GResult<i64> {
-    let mut fee = 0i32;
-    let at = FEE.call(m, [loan.addr(), &mut fee as *mut i32 as usize])?;
-    let fee = if at == 0 { fee } else { m.i32(at)? };
-    Ok(loan.amount(m)? as i64 * 1000 + fee as i64)
+    Ok(loan.amount(m)? as i64 * 1000 + fee(m, loan)? as i64)
 }
 
 pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blocked: bool) -> GResult<Offer> {
@@ -91,10 +95,10 @@ pub(super) fn take(m: &Memory, c: Country, amount: i32, max_corruption: i32, blo
         INTEREST_DUE
             .target()
             .call(m, [&raw mut fee as usize, &raw const principal as usize, &raw const interest as usize, m.u32(m.at(LOAN_TERM))? as usize])?;
-        confirm = Some(ConfirmPrompt {
-            title: loc(m, "CV_TAKE_LOAN_CONFIRM_TITLE")?,
-            body: localized(m, c"CV_TAKE_LOAN_CONFIRM_TEXT", [(c"VAL", Integer(amount)), (c"FEE", Text(&economy::decimal(m, fee, 2)?))])?,
-        });
+        confirm = Some(ConfirmPrompt::new(
+            loc(m, "CV_TAKE_LOAN_CONFIRM_TITLE")?,
+            localized(m, c"CV_TAKE_LOAN_CONFIRM_TEXT", [(c"VAL", Integer(amount)), (c"FEE", Text(&economy::decimal(m, fee, 2)?))])?,
+        ));
         main.push(b'\n');
         main.extend_from_slice(loc(m, "INTEREST")?.as_bytes());
         main.extend_from_slice(b": \xa7Y");
@@ -154,5 +158,13 @@ pub(super) fn repay_all(m: &Memory, c: Country, total: usize) -> GResult<Offer> 
         main.extend(game_string::written(m, |out| PARTIAL_REPAYMENT.call(m, [out, 0, 0, &raw const count as usize, 0, &raw const cost as usize]))?.1);
         text(main)?
     };
-    Ok(Offer { confirm: None, enabled: count > 0, tooltip, delayed: GameText::empty(), command: Command::RepayAll })
+    let confirm = (count > 0)
+        .then(|| {
+            Ok::<_, crate::Fail>(ConfirmPrompt::new(
+                loc(m, "CV_REPAY_ALL_LOANS_CONFIRM_TITLE")?,
+                localized(m, c"CV_REPAY_ALL_LOANS_CONFIRM_TEXT", [(c"NUM", Integer(count)), (c"VAL", Fixed(cost)), (c"FEE", Fixed(fees))])?,
+            ))
+        })
+        .transpose()?;
+    Ok(Offer { confirm, enabled: count > 0, tooltip, delayed: GameText::empty(), command: Command::RepayAll })
 }

@@ -35,6 +35,7 @@ pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
 pub use orders::missions::regions::{MissionDialog, MissionRegion};
 pub use orders::{build_command, Action, Choice, Command, Mission, MissionNode};
 pub(in crate::domain) use tooltips::FORMAT_REASON_LINE;
+pub(in crate::domain) use tooltips::LEADER_SUMMARY_TIP;
 
 use super::{bar::text, ConfirmPrompt, MapUnitId, MapUnitKind, Tip};
 use crate::{commands::movement, economy::GameText, GResult, Tag, World};

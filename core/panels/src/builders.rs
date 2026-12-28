@@ -127,12 +127,24 @@ enum Local {
 enum Intent {
     Local(Local),
     Batch(Tag, Box<[Command]>),
+    PromptBatch(Tag, Box<[Command]>, Box<eu4_harmony_core_domain::ConfirmPrompt>),
     Diplomat(Tag, Box<[Command]>),
     Order(Tag, Command),
     Prompt(Tag, Command, Box<eu4_harmony_core_domain::ConfirmPrompt>),
     Outgoing(Tag, Box<Outgoing>),
 }
 
+fn close_builder_edict_picker(_: &Memory, _: usize) {
+    HOSTS.with_borrow_mut(|hosts| {
+        if let Some(display) = hosts.get_mut(&Kind::Builder) {
+            if matches!(display.host.query, Some(Query::PickEdict(_))) {
+                display.host.select(Some(Query::Edicts));
+            }
+        }
+    });
+    panels::pass::invalidate_projection();
+    crate::host().bump_gui_reuse_epoch();
+}
 fn submit_orders(button: DisplayedObjectId, actor: Tag, orders: &[Command]) -> Result<ApplyOutcome> {
     use crate::publication::{InputPayload, OrderedCommand, OrderedInput};
     let Some(root) = panels::ordered_root().filter(|r| r.viewer.acting_country() == Some(actor)) else { return Ok(ApplyOutcome::Handled) };
@@ -599,8 +611,17 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     let id = button.id;
                     button.local(move |_, _| submit_orders(id, actor, &orders))
                 }
+                Intent::PromptBatch(actor, orders, prompt) => {
+                    let commands: Box<[_]> = orders.iter().cloned().map(DomainCommand::Builders).collect();
+                    button.confirm_batch(context, actor, commands, *prompt, None)
+                }
                 Intent::Order(actor, cmd) => button.command(actor, DomainCommand::Builders(cmd)),
-                Intent::Prompt(actor, cmd, prompt) => button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, None)
+                Intent::Prompt(actor, cmd, prompt) => {
+                    let close =
+                        matches!(cmd.action, eu4_harmony_core_domain::builders::Action::Area(eu4_harmony_core_domain::builders::areas::Change::Edict(_)))
+                            .then_some(close_builder_edict_picker as fn(&Memory, usize));
+                    button.confirm(context, actor, DomainCommand::Builders(cmd), *prompt, close)
+                }
                 Intent::Outgoing(target, outgoing) => button.local(move |m, idler| diplomacy::open_outgoing(m, idler, context, target, &outgoing)),
                 Intent::Local(action) => button.local(move |m, idler| apply(m, idler.addr(), kind, root, action)),
             })

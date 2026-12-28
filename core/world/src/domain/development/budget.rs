@@ -144,7 +144,7 @@ fn bankruptcy_prompt(m: &Memory) -> GResult<ConfirmPrompt> {
         c"CV_GO_BANKRUPT_TEXT",
         [(c"EFFECT", Text(effects.as_bytes())), (c"DURATION", Integer(duration)), (c"ADDITIONAL_EFFECT", Text(additional.as_bytes()))],
     )?;
-    Ok(ConfirmPrompt { title: loc(m, "CV_GO_BANKRUPT_TITLE")?, body })
+    Ok(ConfirmPrompt::new(loc(m, "CV_GO_BANKRUPT_TITLE")?, body))
 }
 
 fn debase_prompt(m: &Memory, ctx: &World, c: Country, count: i32) -> GResult<ConfirmPrompt> {
@@ -159,7 +159,7 @@ fn debase_prompt(m: &Memory, ctx: &World, c: Country, count: i32) -> GResult<Con
             game_string::read(m, out)
         })?)?;
     }
-    Ok(ConfirmPrompt { title: loc(m, "CV_DEBASE_CURRENCY_CONFIRM_TITLE")?, body })
+    Ok(ConfirmPrompt::new(loc(m, "CV_DEBASE_CURRENCY_CONFIRM_TITLE")?, body))
 }
 
 fn debase(m: &Memory, c: Country, ctx: &World, limit: i32, blocked: bool) -> GResult<Option<Debasement>> {
@@ -276,20 +276,21 @@ fn loan(m: &Memory, l: NativeLoan, cash: i64) -> GResult<Loan> {
     let lender = l.lender(m)?;
     let lender = if lender.normal() { text(lender.letters())? } else { loc(m, "BANK")? };
     let price = loans::price(m, l)?;
+    let fee = loans::fee(m, l)?;
     let amount = text(format!("{} ({:.2}%)", l.amount(m)?, f64::from(l.interest(m)?) / 1000.))?;
     let expiry = crate::domain::date_text(m, l.due(m)?)?;
-    let tooltip = if cash >= price {
-        loc(m, "CV_ECONOMY_LOAN_REPAY_DESC")?
-    } else {
-        localized(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", [(c"VAL", Fixed(price as i32))])?
-    };
-    Ok(Loan {
-        id,
-        lender,
-        amount,
-        expiry,
-        pay: Offer { confirm: None, enabled: cash >= price, tooltip, delayed: GameText::empty(), command: Command::Repay(id) },
-    })
+    let enabled = cash >= price;
+    let tooltip =
+        if enabled { loc(m, "CV_ECONOMY_LOAN_REPAY_DESC")? } else { localized(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", [(c"VAL", Fixed(price as i32))])? };
+    let confirm = enabled
+        .then(|| {
+            Ok::<_, crate::Fail>(ConfirmPrompt::new(
+                loc(m, "CV_REPAY_LOAN_CONFIRM_TITLE")?,
+                localized(m, c"CV_REPAY_LOAN_CONFIRM_TEXT", [(c"VAL", Fixed(price as i32)), (c"FEE", Text(&economy::decimal(m, fee, 2)?))])?,
+            ))
+        })
+        .transpose()?;
+    Ok(Loan { id, lender, amount, expiry, pay: Offer { confirm, enabled, tooltip, delayed: GameText::empty(), command: Command::Repay(id) } })
 }
 fn sum_at(items: &[i32], indices: &[usize]) -> i32 {
     indices.iter().fold(0i32, |n, &i| n.wrapping_add(items[i]))

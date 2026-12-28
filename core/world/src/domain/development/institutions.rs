@@ -256,6 +256,15 @@ pub(super) fn capture(
         embrace.enabled = allowed & 255 != 0;
         embrace.tooltip = text(reasons)?;
         embrace.delayed = effect_tip(m, c.tag(m)?, it.addr() + EMBRACED_EFFECT, c"INSTI_EMBRACED_EFFECT")?;
+        if embrace.enabled {
+            let title = format_text(m, c"CV_EMBRACE_INSTITUTION", &[(c"NAME", name.as_bytes())])?;
+            let body = if embrace.delayed.is_empty() {
+                embrace.tooltip.clone()
+            } else {
+                text([embrace.tooltip.as_bytes(), b"\n", embrace.delayed.as_bytes()].concat())?
+            };
+            embrace.confirm = Some(crate::domain::ConfirmPrompt::new(title, body));
+        }
     }
     Ok(Institution {
         origin,

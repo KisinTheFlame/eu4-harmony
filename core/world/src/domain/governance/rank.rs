@@ -23,6 +23,9 @@ const CULTURE_COUNTRY: usize = 0xe0;
 const GROUP_COUNTRY: usize = 0xf8;
 const FREE_CULTURES: usize = 0x1248;
 const BROTHER_CULTURE: usize = 0x190;
+const DEMOTE_UNREST_MODIFIER: usize = 0x1c0;
+const LOCAL_UNREST_MOD_ID: i32 = 10;
+const DEMOTE_UNREST_YEARS: usize = 0x233e28c;
 const HAS_VALUES: usize = 0x90;
 const DESCRIBE: usize = 0x50;
 
@@ -39,6 +42,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf2f0f4, "ff 50 50", "Describe culture modifiers").uses(&[DESCRIBE]),
         Point::keep(0xf2f3e8, "49 8b 87 48 12 00 00", "Freely accepted cultures").uses(&[FREE_CULTURES]),
         Point::keep(0xf2f88f, "48 8b b8 90 01 00 00", "Reduced penalties for a related culture").uses(&[BROTHER_CULTURE]),
+        Point::keep(0xf30603, "48 8b 88 c0 01 00 00", "Demote culture unrest static modifier").uses(&[DEMOTE_UNREST_MODIFIER]),
+        Point::keep(0xf30750, "8b 05 36 db 40 01", "Demote culture unrest duration years").uses(&[DEMOTE_UNREST_YEARS]),
         Point::keep(0xf2f89c, "ff 90 90 00 00 00", "Whether the related culture modifier applies").uses(&[HAS_VALUES]),
     ]
 }
@@ -52,7 +57,13 @@ pub(super) fn change(m: &Memory, c: &Ctx) -> GResult<Tip> {
 pub(super) fn strengthen(m: &Memory, c: &Ctx) -> GResult<Action> {
     // The check writes both the refusal and the successful spending explanation to the main string.
     let (can, main) = game_string::written(m, |out| r::CAN_STRENGTHEN.call(m, [c.country.addr(), out]))?;
-    action(can as u8 != 0, text(main)?, power::written(c.player.letters(), r::STRENGTHEN, PowerKind::Mil, 0))
+    let enabled = can as u8 != 0;
+    let tip = text(main)?;
+    let mut act = action(enabled, tip.clone(), power::written(c.player.letters(), r::STRENGTHEN, PowerKind::Mil, 0))?;
+    if enabled {
+        act.confirm = Some(crate::domain::ConfirmPrompt::new(local(m, "STRGOVTTITLE")?, tip));
+    }
+    Ok(act)
 }
 
 fn upgrade_benefits(m: &Memory, c: &Ctx, rank: i32) -> GResult<Vec<u8>> {
@@ -223,7 +234,49 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         // The row compares diplomatic points to the spending cost for
         // demotion. Its tooltip still comes from the culture check.
         let enabled = if matches!(kind, CultureActionKind::Demote) { demote_enabled } else { can as u8 != 0 };
-        action(enabled, tooltip, cu::written(c.player, kind, id))
+        let mut act = action(enabled, tooltip, cu::written(c.player, kind, id))?;
+        if enabled {
+            use crate::economy::{localized as fill, Value};
+            let prompt = match kind {
+                CultureActionKind::SetPrimary => {
+                    let cost = power::cost(m, c.player, cu::SET_PRIMARY, PowerKind::Dip, id)?;
+                    crate::domain::ConfirmPrompt::new(
+                        local(m, "SELECT_CULTURE_CONFIRM_TITLE")?,
+                        fill(m, c"SELECT_CULTURE_CONFIRM_DESC", [(c"NAME", Value::Text(name.as_bytes())), (c"COST", Value::Integer(cost))])?,
+                    )
+                }
+                CultureActionKind::Promote => {
+                    let cost = power::cost(m, c.player, cu::PROMOTE, PowerKind::Dip, id)?;
+                    crate::domain::ConfirmPrompt::new(
+                        local(m, "PROMOTE_CULTURE_CONFIRM_TITLE")?,
+                        fill(m, c"PROMOTE_CULTURE_CONFIRM_DESC", [(c"NAME", Value::Text(name.as_bytes())), (c"COST", Value::Integer(cost))])?,
+                    )
+                }
+                CultureActionKind::Demote => {
+                    let cost = power::cost(m, c.player, cu::DEMOTE, PowerKind::Dip, id)?;
+                    let set = m.ptr(STATIC_MODIFIERS.call(m, [])? + DEMOTE_UNREST_MODIFIER)?;
+                    let raw_unrest = if set == 0 { 0 } else { crate::modifiers::value(m, set, LOCAL_UNREST_MOD_ID)? };
+                    let (_, unrest) =
+                        game_string::written(m, |out| crate::domain::mechanics::SIGNED_BALANCE.call(m, [out, &raw const raw_unrest as usize, 0, 0, 0]))?;
+                    let years = m.i32(m.at(DEMOTE_UNREST_YEARS))?;
+                    crate::domain::ConfirmPrompt::new(
+                        local(m, "DEMOTE_CULTURE_CONFIRM_TITLE")?,
+                        fill(
+                            m,
+                            c"DEMOTE_CULTURE_CONFIRM_DESC",
+                            [
+                                (c"NAME", Value::Text(name.as_bytes())),
+                                (c"COST", Value::Integer(cost)),
+                                (c"UNREST", Value::Text(&unrest)),
+                                (c"YEARS", Value::Integer(years)),
+                            ],
+                        )?,
+                    )
+                }
+            };
+            act.confirm = Some(prompt);
+        }
+        Ok(act)
     };
     // Native select and demote controls are present only for explicit
     // promotions. A cultural union can accept an entire group.

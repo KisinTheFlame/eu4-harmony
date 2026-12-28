@@ -23,7 +23,7 @@ const REDUCE_TOKEN: usize = 0x2719;
 const BOOST_TOKEN: usize = 0x2886;
 const MAY_BOOST: GameFunction<2> = GameFunction::at(0x382970);
 const BOOST_TEXT: GameFunction<6> = GameFunction::at(0xf90130);
-const ABSOLUTISM: GameFunction<7> = GameFunction::at(0x8cd10);
+pub(in crate::domain) const ABSOLUTISM: GameFunction<7> = GameFunction::at(0x8cd10);
 
 /// The most a country's stability, in thousandths, can be.
 pub const MOST: i32 = 3000;
@@ -106,7 +106,15 @@ pub(super) fn policies(m: &Memory, ctx: &Ctx, current: i32) -> GResult<[Choice; 
         let description = localized(m, &format!("{key}_desc"))?;
         let lines = modifier_lines(m, set, false)?;
         let delayed = text([description.as_bytes(), b"\n\n", lines.as_bytes()].concat())?;
-        Choice::new(trim(m, &main)?, delayed, (allowed && !selected).then(|| native_policy_written(ctx.player, index)))
+        let can_change = allowed && !selected;
+        let mut choice = Choice::new(trim(m, &main)?, delayed, can_change.then(|| native_policy_written(ctx.player, index)))?;
+        if can_change {
+            let desc_key = if current == 0 { c"CONFIRM_NATIVE_POLICY_FIRST_TIME_DESC" } else { c"CONFIRM_NATIVE_POLICY_DESC" };
+            let mut body = game_string::localized_with(m, desc_key.as_ptr() as usize, &[(c"NAME", name.as_bytes())])?;
+            body.extend_from_slice(lines.as_bytes());
+            choice = choice.confirmed(localized(m, "CONFIRM_NATIVE_POLICY")?, text(body)?);
+        }
+        Ok(choice)
     };
     Ok([policy(1, COEXIST)?, policy(2, TRADE)?, policy(3, HOSTILE)?])
 }

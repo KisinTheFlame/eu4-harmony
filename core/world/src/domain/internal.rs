@@ -62,10 +62,24 @@ pub use tree::{Cell, Mission, MissionSignature, Tree};
 
 pub(in crate::domain) trait ChoiceExt: Sized {
     fn new(title: GameText, detail: GameText, order: Option<String>) -> GResult<Self>;
+    fn confirmed(self, title: GameText, body: GameText) -> Self;
+    fn confirmed_country_message(self, title: GameText, body: GameText) -> Self;
 }
 impl ChoiceExt for Choice {
     fn new(title: GameText, detail: GameText, order: Option<String>) -> GResult<Self> {
-        Ok(Self { title, detail, command: order.map(|s| text(s.into_bytes()).map(Command::Written)).transpose()? })
+        Ok(Self { title, detail, command: order.map(|s| text(s.into_bytes()).map(Command::Written)).transpose()?, confirm: None })
+    }
+    fn confirmed(mut self, title: GameText, body: GameText) -> Self {
+        if self.command.is_some() {
+            self.confirm = Some(super::ConfirmPrompt::new(title, body));
+        }
+        self
+    }
+    fn confirmed_country_message(mut self, title: GameText, body: GameText) -> Self {
+        if self.command.is_some() {
+            self.confirm = Some(super::ConfirmPrompt::country_message(title, body));
+        }
+        self
     }
 }
 
@@ -209,7 +223,7 @@ mod tests {
             id: 7,
             frame: 1,
             values: Box::new([number(123).unwrap()]),
-            choice: Choice { title: number(12).unwrap(), detail: number(4).unwrap(), command: Some(cmd(2)) },
+            choice: Choice { title: number(12).unwrap(), detail: number(4).unwrap(), command: Some(cmd(2)), confirm: None },
         };
         let mut policies = std::array::from_fn(|_| Category::default());
         policies[2].cost = number(10).unwrap();
@@ -286,5 +300,27 @@ mod tests {
         assert_eq!(missionaries::written(eng, fra, 18, true), r#"send_missionary={ country="ENG" owned_by="FRA" location=18 cancel=yes }"#);
         assert_eq!(stability::native_policy_written(eng, 3), r#"set_native_policy={ country="ENG" policy=3 }"#);
         assert!(Choice::new(GameText::empty(), GameText::empty(), None).unwrap().command.is_none());
+    }
+
+    #[test]
+    fn choice_confirmation_attaches_only_to_executable_orders_with_matching_dialog_kind() {
+        use eu4_harmony_core_domain::ConfirmDialog;
+        let disabled = Choice::new(GameText::empty(), GameText::empty(), None).unwrap().confirmed(number(12).unwrap(), number(34).unwrap());
+        assert!(disabled.confirm.is_none());
+
+        let default_confirm =
+            Choice::new(GameText::empty(), GameText::empty(), Some("cmd".into())).unwrap().confirmed(number(12).unwrap(), number(345).unwrap());
+        let p1 = default_confirm.confirm.as_ref().unwrap();
+        assert_eq!(p1.dialog, ConfirmDialog::DefaultConfirm);
+        assert!(!p1.is_country_message());
+        assert_eq!(p1.bytes(), 5);
+
+        let country_msg = Choice::new(GameText::empty(), GameText::empty(), Some("cmd".into()))
+            .unwrap()
+            .confirmed_country_message(number(12).unwrap(), number(3456).unwrap());
+        let p2 = country_msg.confirm.as_ref().unwrap();
+        assert_eq!(p2.dialog, ConfirmDialog::CountryMessage);
+        assert!(p2.is_country_message());
+        assert_eq!(p2.bytes(), 6);
     }
 }

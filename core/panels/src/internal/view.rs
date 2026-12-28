@@ -18,9 +18,15 @@ pub(super) fn click(intent: Option<Action>) -> Click<Action> {
         None => Click::Decorative { enabled: false },
     }
 }
+fn choice_click(item: &Choice, after: Option<AfterConfirm>) -> Click<Action> {
+    click(item.command.clone().map(|cmd| match &item.confirm {
+        Some(prompt) => Action::Confirm(cmd, prompt.clone(), after),
+        None => Action::Post(cmd),
+    }))
+}
 impl PanelAction<Action> for Choice {
     fn click(&self) -> Click<Action> {
-        click(self.command.clone().map(Action::Post))
+        choice_click(self, None)
     }
     fn tip(&self) -> TipSpec<'_> {
         self.into()
@@ -28,6 +34,9 @@ impl PanelAction<Action> for Choice {
 }
 pub(super) fn choice<'a>(name: &'a CStr, item: &'a Choice) -> ButtonNode<'a, Action> {
     ButtonNode::new(name, item.click(), item)
+}
+pub(super) fn choice_closing<'a>(name: &'a CStr, item: &'a Choice, after: AfterConfirm) -> ButtonNode<'a, Action> {
+    ButtonNode::new(name, choice_click(item, Some(after)), item)
 }
 
 impl View<'_, '_> {

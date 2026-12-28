@@ -114,7 +114,11 @@ impl View<'_, '_> {
             let tip = teaching_tips.get(index);
             row.label_tip(c"name", &item.choice.title, tip)?;
             row.label_tip(c"effect", &item.choice.detail, tip)?;
-            let mut button = if index == taken { ButtonNode::local(c"button", Local::Back, TipSpec::Empty) } else { choice(c"button", &item.choice) };
+            let mut button = if index == taken {
+                ButtonNode::local(c"button", Local::Back, TipSpec::Empty)
+            } else {
+                choice_closing(c"button", &item.choice, AfterConfirm::CloseTeaching)
+            };
             // Preserve the complete teaching tooltip, including delayed text.
             if let Some(tip) = tip.filter(|t| !t.is_empty()) {
                 button = button.tip(tip);

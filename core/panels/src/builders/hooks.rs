@@ -306,7 +306,7 @@ fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: 
         }
         let button = *host.targets.get(&id.get())?;
         if let Some(order) = choice.order.as_ref() {
-            let Intent::Order(actor, displayed) = display.canvas.intent(button)? else { return None };
+            let (Intent::Order(actor, displayed) | Intent::Prompt(actor, displayed, _)) = display.canvas.intent(button)? else { return None };
             if displayed != order || Some(*actor) != lease.root().viewer.acting_country() {
                 return None;
             }

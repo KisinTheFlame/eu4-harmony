@@ -91,10 +91,8 @@ fn only_the_open_selected_institution_can_read_the_published_tooltips() {
 #[test]
 fn shift_selects_the_matching_order_and_description_at_release() {
     use eu4_harmony_core_domain::economy::GameText;
-    let question = |count| Question {
-        command: Command::Debase(count),
-        text: ConfirmPrompt { title: GameText::empty(), body: GameText::from_bytes(count.to_string()).unwrap() },
-    };
+    let question =
+        |count| Question { command: Command::Debase(count), text: ConfirmPrompt::new(GameText::empty(), GameText::from_bytes(count.to_string()).unwrap()) };
     let choices = Questions { ordinary: question(1), shifted: Some(question(5)) };
     assert_eq!(choices.select(false), &question(1));
     assert_eq!(choices.select(true), &question(5));

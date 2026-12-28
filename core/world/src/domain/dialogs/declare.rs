@@ -160,7 +160,7 @@ fn confirmation(m: &Memory, at: usize) -> GResult<Option<ConfirmPrompt>> {
     let title = text(game_string::localized(m, c"CONFIRM_DECLARE_WAR_TITLE".as_ptr() as usize)?)?;
     let mut body = game_string::localized(m, c"CONFIRM_DECLARE_WAR_DESC_PREPEND".as_ptr() as usize)?;
     body.extend(details);
-    Ok(Some(ConfirmPrompt { title, body: text(body)? }))
+    Ok(Some(ConfirmPrompt::new(title, text(body)?)))
 }
 fn expansion(m: &Memory, at: usize) -> GResult<Option<GameText>> {
     let mut amount = 0i32;

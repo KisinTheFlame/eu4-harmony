@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
 };
 
 static RECALL: CheckedCall<3> = CheckedCall::direct(0x137976a, "e8 a1 2d fd fe", "Recall the province missionary");
-static DURATION: CheckedCall<5> = CheckedCall::direct(0x13799a2, "e8 29 b6 fd fe", "Missionary conversion time and progress");
+pub(super) static DURATION: CheckedCall<5> = CheckedCall::direct(0x13799a2, "e8 29 b6 fd fe", "Missionary conversion time and progress");
 static CONSTRUCTION: CheckedCall<2> = CheckedCall::direct(0x13799cf, "e8 1c 21 6a ff", "Ongoing construction in the province");
 static COPY_FAITH: CheckedCall<2> = CheckedCall::direct(0x1379c3c, "e8 1f 68 00 00", "Copy province religion modifiers");
 static ADD_FAITH: CheckedCall<2> = CheckedCall::direct(0x1379c5c, "e8 bf 07 57 ff", "Add country religion modifiers");
@@ -29,8 +29,8 @@ static CULTURE: CheckedCall<3> = CheckedCall::direct(0x137a96e, "e8 dd 38 66 ff"
 static UNREST: CheckedCall<3> = CheckedCall::direct(0x137ac93, "e8 a8 79 00 00", "Unrest and modifiers");
 static LOCAL: CheckedCall<1> = CheckedCall::direct(0x137acef, "e8 fc 63 fe ff", "Local autonomy effects");
 static NATIONAL: CheckedCall<1> = CheckedCall::direct(0x137ad08, "e8 23 49 e6 fe", "National autonomy effects");
-static COPY_SET: CheckedCall<2> = CheckedCall::direct(0x137acfe, "e8 0d 02 07 ff", "Copy autonomy modifiers");
-static DROP_SET: CheckedCall<1> = CheckedCall::direct(0x137b1d0, "e8 db 92 d1 fe", "Release copied autonomy modifiers");
+pub(super) static COPY_SET: CheckedCall<2> = CheckedCall::direct(0x137acfe, "e8 0d 02 07 ff", "Copy autonomy modifiers");
+pub(super) static DROP_SET: CheckedCall<1> = CheckedCall::direct(0x137b1d0, "e8 db 92 d1 fe", "Release copied autonomy modifiers");
 static MINIMUM: CheckedCall<3> = CheckedCall::direct(0x137b0fd, "e8 ee f6 69 ff", "Local autonomy floor");
 static LIMIT: CheckedCall<4> = CheckedCall::direct(0x137b154, "e8 47 f8 69 ff", "Local autonomy ceiling");
 static REASONS: CheckedCall<2> = CheckedCall::direct(0x137b236, "e8 75 bb 72 ff", "Rebel demands");

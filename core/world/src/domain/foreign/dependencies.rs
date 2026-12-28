@@ -112,10 +112,10 @@ fn liberation(m: &Memory, ctx: &Ctx, colony: Country) -> GResult<ConfirmPrompt> 
             return Err("colony province list too long".to_string().into());
         }
     }
-    Ok(ConfirmPrompt {
-        title: text(game_string::localized(m, c"LIBERATE_COLONY".as_ptr() as usize)?)?,
-        body: text(game_string::localized_with(m, c"LIBERATE_COLONY_DESC".as_ptr() as usize, &[(c"COUNTRY", name(m, colony)?.as_bytes()), (c"LIST", &list)])?)?,
-    })
+    Ok(ConfirmPrompt::new(
+        text(game_string::localized(m, c"LIBERATE_COLONY".as_ptr() as usize)?)?,
+        text(game_string::localized_with(m, c"LIBERATE_COLONY_DESC".as_ptr() as usize, &[(c"COUNTRY", name(m, colony)?.as_bytes()), (c"LIST", &list)])?)?,
+    ))
 }
 fn local(m: &Memory, key: &CStr) -> GResult<GameText> {
     text(game_string::localized(m, key.as_ptr() as usize)?)
@@ -195,7 +195,7 @@ fn provinces(m: &Memory, ctx: &Ctx, tag: Tag, i: &super::subjects::Interaction, 
         } else {
             text(id.to_string())?
         };
-        let choice = Choice { tooltip: body, command: Some(Command::subject(ctx.player, tag, command(ctx, tag, i, false, None, Some(id)))?) };
+        let choice = Choice { tooltip: body, command: Some(Command::subject(ctx.player, tag, command(ctx, tag, i, false, None, Some(id)))?), confirm: None };
         entries.push(ProvinceChoice { id, name, choice });
     }
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
@@ -267,6 +267,7 @@ fn tributes(m: &Memory, ctx: &Ctx, tag: Tag, c: Country) -> GResult<Vec<Choice>>
                 } else {
                     None
                 },
+                confirm: None,
             });
         }
     }
@@ -292,7 +293,7 @@ fn focuses(m: &Memory, ctx: &Ctx, s: &Subjects) -> GResult<Box<[Focus]>> {
         };
         let command = selected.filter(|e| allowed && e.owned > 0 && e.focus != code as i32).map(order).transpose()?;
         let all = s.entries.iter().filter(|e| s.can_set_mil_focus && allowed && e.accepts_focus).map(order).collect::<GResult<Vec<_>>>()?;
-        choices.push(Focus { button, allowed, choice: Choice { tooltip, command }, all: all.into() });
+        choices.push(Focus { button, allowed, choice: Choice { tooltip, command, confirm: None }, all: all.into() });
     }
     Ok(choices.into())
 }

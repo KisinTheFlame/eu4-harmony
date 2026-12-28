@@ -179,7 +179,7 @@ impl Cores {
         body.extend_from_slice(&separator);
         body.extend_from_slice(&separator);
         body.extend(game_string::localized(m, c"RELEASE_REFORMS".as_ptr() as usize)?);
-        Ok(ConfirmPrompt { title: text(game_string::localized(m, c"CREATEVASSAL".as_ptr() as usize)?)?, body: text(body)? })
+        Ok(ConfirmPrompt::new(text(game_string::localized(m, c"CREATEVASSAL".as_ptr() as usize)?)?, text(body)?))
     }
 }
 

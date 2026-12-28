@@ -218,6 +218,7 @@ enum Binding {
     Local(Local),
     Customize(Tag),
     Order(Command),
+    Confirm(Command, eu4_harmony_core_domain::ConfirmPrompt),
     SubmitAndClose(Box<[Command]>, Local),
     Province(crate::publication::ProvinceId),
     Outgoing(eu4_harmony_core_domain::foreign::Outgoing),
@@ -407,6 +408,7 @@ fn register(
             Ok(ApplyOutcome::Rebuild)
         }),
         Binding::Order(cmd) => button.command(actor, DomainCommand::Foreign(cmd)),
+        Binding::Confirm(cmd, text) => button.confirm(context, actor, DomainCommand::Foreign(cmd), text, None),
         Binding::SubmitAndClose(commands, close) => button.local(move |m, _| {
             if !commands.is_empty() {
                 let orders = commands.iter().cloned().map(|cmd| panels::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Foreign(cmd) });

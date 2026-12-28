@@ -253,17 +253,29 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
             },
         )?;
         if !page.choices.iter().any(|c| c.action == action) {
-            let confirm = if order.is_some() && matches!(action, Action::Cancel(..)) {
-                let Some(b) = Building::from_addr(c.makes(m)?) else { continue };
-                Some(prompts::cancel(m, p, page, b, completed)?)
-            } else {
-                None
+            let confirm = match action {
+                Action::Cancel(..) if order.is_some() => {
+                    let Some(b) = Building::from_addr(c.makes(m)?) else { continue };
+                    Some(prompts::cancel(m, p, page, b, completed)?)
+                }
+                Action::StopCore(_) if order.is_some() => Some(prompts::stop_core(m, page)?),
+                Action::StopConversion(_) if order.is_some() => Some(prompts::stop_conversion(m, page)?),
+                _ => None,
             };
             page.offer(action, cancel_tip.clone().into(), order, confirm)?;
         }
         page.construction = Some(ProgressBar { action, percent, icon, tip: progress_tip(m, c, p)?, cancel_tip });
     }
     Ok(())
+}
+
+pub(in crate::domain) fn has_centralize_construction(m: &Memory, p: Province) -> GResult<bool> {
+    for c in p.constructions().read(m, 1024)? {
+        if m.call(m.vslot(c.addr(), QUEUE_KIND)?, &[c.addr()])? as u8 == 11 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

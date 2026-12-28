@@ -422,8 +422,9 @@ fn selector(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, choices: &[Buil
         let written = if enabled { details::building_order(build, page.actor, page.province.get()) } else { None };
         let tag = if page.native_buildings { page.owner } else { page.actor };
         let tip = tooltip(m, |out| DESCRIBE.target().call(m, [b.addr(), out, tag.0 as usize, 0, p.addr()]))?;
-        page.offer(build, tip, written, None)?;
         let raw_name = prompts::building_name(m, b, p)?;
+        let confirm = written.is_some().then(|| prompts::build_building(m, ctx, p, page, b, &raw_name, price)).transpose()?;
+        page.offer(build, tip, written, confirm)?;
         let (name, amount, effect) = if page.native_buildings {
             let (_, cost_line) = game_string::written(m, |out| NATIVE_COST.target().call(m, [b.addr(), out, page.owner.0 as usize, p.addr(), 0]))?;
             let effect_line =

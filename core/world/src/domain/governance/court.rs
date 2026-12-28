@@ -224,7 +224,11 @@ impl RoyalRules {
                 )?,
             ),
         };
-        Ok(Some(button.confirmed(local(m, key)?, body)))
+        if action == RoyalAction::Introduce {
+            Ok(Some(button.confirmed_country_message(local(m, key)?, body)))
+        } else {
+            Ok(Some(button.confirmed(local(m, key)?, body)))
+        }
     }
 }
 
@@ -440,5 +444,5 @@ pub(super) fn expand_administration(m: &Memory, c: &Ctx) -> GResult<Action> {
             EXPAND_TEXT.target().call(m, [out, c"EXPAND_ADMINISTRATION_CONFIRM_DESC".as_ptr() as usize, 0, &raw const cost as usize, 0, effect])
         })
     })?;
-    Ok(expand.confirmed(local(m, "EXPAND_ADMINISTRATION_CONFIRM_TITLE")?, text(desc)?))
+    Ok(expand.confirmed_country_message(local(m, "EXPAND_ADMINISTRATION_CONFIRM_TITLE")?, text(desc)?))
 }

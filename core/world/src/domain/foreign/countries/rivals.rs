@@ -186,7 +186,7 @@ pub(super) fn shield(m: &Memory, ctx: &Ctx, tag: Tag, editable: bool, at_war: bo
             REMOVE_TEXT.target().call(m, [out, c"CONFIRMREMOVERIVAL_TEXT".as_ptr() as usize, 0, native_name, 0, &raw const points as usize])
         })?
         .1;
-        Some(ConfirmPrompt { title: lookup(m, c"CONFIRMREMOVERIVAL", &[])?, body: text(body)? })
+        Some(ConfirmPrompt::new(lookup(m, c"CONFIRMREMOVERIVAL", &[])?, text(body)?))
     } else {
         None
     };
@@ -329,9 +329,9 @@ fn candidates(m: &Memory, ctx: &Ctx, previous: Tag) -> GResult<Box<[Candidate]>>
         })?;
         let (tip, confirm) = if allowed {
             let prompt = if let Some(old) = &old {
-                ConfirmPrompt {
-                    title: lookup(m, c"CONFIRMREPLACERIVAL", &[])?,
-                    body: lookup(
+                ConfirmPrompt::new(
+                    lookup(m, c"CONFIRMREPLACERIVAL", &[])?,
+                    lookup(
                         m,
                         c"CONFIRMREPLACERIVAL_TEXT",
                         &[
@@ -341,12 +341,12 @@ fn candidates(m: &Memory, ctx: &Ctx, previous: Tag) -> GResult<Box<[Candidate]>>
                             (c"OLDRIVAL", old.as_bytes()),
                         ],
                     )?,
-                }
+                )
             } else {
-                ConfirmPrompt {
-                    title: lookup(m, c"CONFIRMADDRIVAL", &[])?,
-                    body: lookup(m, c"CONFIRMADDRIVAL_TEXT", &[(c"NAME", name.as_bytes()), (c"EFF", effects.as_bytes())])?,
-                }
+                ConfirmPrompt::new(
+                    lookup(m, c"CONFIRMADDRIVAL", &[])?,
+                    lookup(m, c"CONFIRMADDRIVAL_TEXT", &[(c"NAME", name.as_bytes()), (c"EFF", effects.as_bytes())])?,
+                )
             };
             let command = Command { actor: ctx.player, subject: Some(tag), order: Order::Rival { previous } };
             (text(change_label(m, &name)?)?, Some((command, prompt)))

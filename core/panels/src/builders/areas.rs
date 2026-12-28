@@ -61,7 +61,13 @@ fn tabs(p: &mut Pass, h: &mut Host) -> Result<()> {
     Ok(())
 }
 fn choice(p: &mut Pass, name: &CStr, c: Option<&Choice>) -> Result<()> {
-    let intent = c.and_then(|c| c.order.clone()).map(|cmd| Intent::Order(p.actor(), cmd));
+    let intent = c.and_then(|c| {
+        let cmd = c.order.clone()?;
+        Some(match &c.confirm {
+            Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
+            None => Intent::Order(p.actor(), cmd),
+        })
+    });
     p.button(ButtonNode::new(name, click(intent), c.map(construction::choice_tip)).show(Element(c.is_some()))).map(drop)
 }
 fn estates(p: &mut Pass, h: &Host, data: Option<&Snapshot>) -> Result<()> {
@@ -91,7 +97,10 @@ fn estates(p: &mut Pass, h: &Host, data: Option<&Snapshot>) -> Result<()> {
             }
 
             p.icon(c"icon_type", None, TipSpec::Empty)?;
-            let intent = Command::estate(p.actor(), a).map(|c| Intent::Order(p.actor(), c));
+            let intent = Command::estate(p.actor(), a).map(|c| match &a.confirm {
+                Some(prompt) => Intent::Prompt(p.actor(), c, Box::new(prompt.clone())),
+                None => Intent::Order(p.actor(), c),
+            });
             p.button(ButtonNode::new(c"build_button", click(intent), &a.tooltip).frame(1 + i32::from(granted)))?;
         }
         Ok(())
@@ -174,7 +183,10 @@ pub(super) fn project(p: &mut Pass, h: &mut Host, data: Option<&Snapshot>) -> Re
         choice(p, c"concentrate_development", r.choices.get(1).filter(|_| r.leviathan))?;
         choice(p, c"centralize_state", r.choices.get(2).filter(|_| r.leviathan))?;
 
-        let intent = (!r.cores.is_empty()).then(|| Intent::Batch(p.actor(), r.cores.clone()));
+        let intent = (!r.cores.is_empty()).then(|| match &r.core_all_confirm {
+            Some(prompt) => Intent::PromptBatch(p.actor(), r.cores.clone(), Box::new(prompt.clone())),
+            None => Intent::Batch(p.actor(), r.cores.clone()),
+        });
         p.button(ButtonNode::new(c"core_all", click(intent), &r.core_all_tooltip))?;
         Ok(())
     })?;

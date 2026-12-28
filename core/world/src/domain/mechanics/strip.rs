@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 static SLOT_NUMBER: CheckedCall<2> = CheckedCall::direct(0x830efc, "e8 9f 2a ed 00", "Format the floating button number");
-pub(super) const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
+pub(in crate::domain) const PARLIAMENT_NAME: GameFunction<2> = GameFunction::at(0x961e20);
 const NATIVE: GameFunction<1> = GameFunction::at(0x40a720);
 pub(super) const REFORM_DLC: GameFunction<0> = GameFunction::at(0x9759c0);
 const HAS_PARLIAMENT: GameFunction<1> = GameFunction::at(0x9623a0);

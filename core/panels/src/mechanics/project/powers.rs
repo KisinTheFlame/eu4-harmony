@@ -4,7 +4,7 @@ use eu4_harmony_core_native::objects::GuiButton;
 
 fn prompt(actor: Tag, row: &Row) -> Option<Intent> {
     let command = row.choice.command.clone()?;
-    let prompt = ConfirmPrompt { title: row.value.clone(), body: row.detail.clone() };
+    let prompt = ConfirmPrompt::new(row.value.clone(), row.detail.clone());
     Some(Intent::Prompt(actor, command, prompt))
 }
 

@@ -18,19 +18,19 @@ use eu4_harmony_core_native::{
 static AVAILABLE: CheckedCall<0> = CheckedCall::direct(0x13ceef1, "e8 6a 5e 5a ff", "Trade companies available");
 static INVESTMENTS: CheckedCall<3> = CheckedCall::direct(0x13d237e, "e8 bd f4 76 ff", "Investments lost when closing a trade company");
 static BONUS: CheckedCall<3> = CheckedCall::direct(0x13cf933, "e8 08 0a 79 ff", "Production from trade companies in a node");
-static DATE: CheckedCall<3> = CheckedCall::direct(0x13cea4b, "e8 e0 6d 31 ff", "Trade company penalty end date");
+pub(super) static DATE: CheckedCall<3> = CheckedCall::direct(0x13cea4b, "e8 e0 6d 31 ff", "Trade company penalty end date");
 const COMPANIES: usize = 0x58;
 const OWNER: usize = 0x1c0;
 const REGION: usize = 0x10;
 const DEFINITION: usize = 8;
 const NAME: usize = 0x70;
 const PROVINCES: usize = 0x68;
-const PROVINCE_REGION: usize = 0x8a8;
+pub(super) const PROVINCE_REGION: usize = 0x8a8;
 const VALID: usize = 8;
 const PRODUCTION: usize = 0x920;
 const GOODS: i32 = 0x15;
-const MONTHS: usize = 0x233f244;
-const JOIN: [usize; 3] = [0xb00, 0x540, 0x530];
+pub(super) const MONTHS: usize = 0x233f244;
+pub(super) const JOIN: [usize; 3] = [0xb00, 0x540, 0x530];
 const LEAVE: [usize; 3] = [0xcc0, 0x520, 0x510];
 const DESCRIBE: usize = 0x50;
 const ADD_COMMAND: usize = 0x1c8dea0;
@@ -100,7 +100,7 @@ impl Selection {
     }
 }
 
-fn region_name(m: &Memory, region: usize) -> GResult<Vec<u8>> {
+pub(super) fn region_name(m: &Memory, region: usize) -> GResult<Vec<u8>> {
     Ok(game_string::read(m, m.ptr(region + DEFINITION)? + NAME)?)
 }
 
@@ -129,7 +129,7 @@ fn participants(m: &Memory, node: usize, page: &mut Page) -> GResult<()> {
     page.explain(Field::CompanyProduction, tip.as_bytes())
 }
 
-fn effects(m: &Memory, join: bool) -> GResult<Vec<u8>> {
+pub(super) fn effects(m: &Memory, join: bool) -> GResult<Vec<u8>> {
     let db = STATIC_MODIFIERS.call(m, [])?;
     let mut lines = Vec::new();
     for offset in if join { JOIN } else { LEAVE } {
@@ -231,7 +231,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, array: ProvinceArray, node: &mercha
         game_string::written(m, |out| INVESTMENTS.target().call(m, [ctx.player.0 as usize, region, out]))?.1
     };
     let body = confirmation(m, ctx, details::province_name(page), region, selection.join, &delayed)?;
-    let prompt = ConfirmPrompt { title: title.clone(), body };
+    let prompt = ConfirmPrompt::new(title.clone(), body);
     page.offer(action, Tip::new(title, text(delayed)?), selection.written(ctx.player), Some(prompt))
 }
 
@@ -315,7 +315,7 @@ mod tests {
         for action in [Action::JoinCompany, Action::LeaveCompany] {
             let mut batch = Selection { join: action == Action::JoinCompany, targets: vec![id(1), id(2)] };
             assert!(page.choice(action, [], batch.written(ACTOR)).is_err());
-            let prompt = ConfirmPrompt { title: text("title").unwrap(), body: text("body").unwrap() };
+            let prompt = ConfirmPrompt::new(text("title").unwrap(), text("body").unwrap());
             page.offer(action, Tip::default(), batch.written(ACTOR), Some(prompt.clone())).unwrap();
             let original = page.choices.last().unwrap().command.clone().unwrap();
             batch.targets.pop();

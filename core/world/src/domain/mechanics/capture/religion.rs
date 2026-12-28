@@ -174,6 +174,11 @@ fn blessings(m: &Memory, ctx: &World, c: Country, faith: Religion, p: &mut Page)
         let (allowed, why) = game_string::written(m, |out| d::MAY_BLESS.call(m, [c.addr(), item.addr(), out]))?;
         let help = if allowed as u8 != 0 { format_text(m, c"PICK_BLESSING_DESC", &[(c"NAME", row.name.as_bytes())])? } else { text(why)? };
         row.choice = p.choice(&key, allowed as u8 != 0, Tip::new(help, localized(m, "BLESSINGS_EXPLAIN")?), d::blessing_text(p.actor, &key))?;
+        if row.choice.command.is_some() {
+            let desc = format_text(m, c"CONFIRM_PICK_BLESSING_DESC", &[(c"NAME", row.name.as_bytes())])?;
+            let body = text([desc.as_bytes(), b"\n", row.detail.as_bytes()].concat())?;
+            row.choice.prompt = Some(crate::domain::ConfirmPrompt::new(localized(m, "CONFIRM_PICK_BLESSING_TITLE")?, body));
+        }
         p.rows.push(row);
     }
     Ok(())

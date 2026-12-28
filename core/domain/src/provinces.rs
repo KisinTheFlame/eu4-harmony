@@ -724,6 +724,7 @@ pub struct Page {
     pub statuses: Vec<DiplomaticStatus>,
     pub overview: Overview,
     pub state_header: StateHeader,
+    pub state_cores_confirm: Option<ConfirmPrompt>,
     pub state_provinces: Vec<StateProvinceRow>,
     pub edicts: Vec<EdictRow>,
     pub institutions: Vec<InstitutionRow>,
@@ -792,6 +793,7 @@ impl Page {
             statuses: vec![],
             overview: Overview::default(),
             state_header: StateHeader::default(),
+            state_cores_confirm: None,
             state_provinces: vec![],
             edicts: vec![],
             institutions: vec![],
@@ -860,6 +862,7 @@ impl Page {
             + self.grid_buildings.capacity() * size_of::<GridBuilding>()
             + self.grid_buildings.iter().map(GridBuilding::bytes).sum::<usize>()
             + self.state_header.bytes()
+            + self.state_cores_confirm.as_ref().map_or(0, ConfirmPrompt::bytes)
             + self.state_provinces.capacity() * size_of::<StateProvinceRow>()
             + self.state_provinces.iter().map(StateProvinceRow::bytes).sum::<usize>()
             + self.edicts.capacity() * size_of::<EdictRow>()

@@ -38,8 +38,19 @@ impl Button {
         text: eu4_harmony_core_domain::ConfirmPrompt,
         after: Option<fn(&Memory, usize)>,
     ) -> Result<Registration> {
+        self.confirm_batch(root, actor, Box::new([command]), text, after)
+    }
+
+    pub fn confirm_batch(
+        self,
+        root: super::PublicationRoot,
+        actor: Tag,
+        commands: Box<[DomainCommand]>,
+        text: eu4_harmony_core_domain::ConfirmPrompt,
+        after: Option<fn(&Memory, usize)>,
+    ) -> Result<Registration> {
         self.local(move |m, idler| {
-            super::map_prompts::confirm_domain(m, idler.addr(), root, actor, command.clone(), text.clone(), after)?;
+            super::map_prompts::confirm_domain_batch(m, idler.addr(), root, actor, commands.clone(), text.clone(), after)?;
             Ok(actions::ApplyOutcome::Handled)
         })
     }

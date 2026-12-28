@@ -224,8 +224,8 @@ impl Pass<'_, '_> {
 
     fn build_choice(&mut self, at: usize, cmd: Action) -> Result<()> {
         let choice = self.page.choices.iter().find(|c| c.action == cmd);
-        let click = match choice.and_then(|c| c.command.as_ref()) {
-            Some(command) => Click::Action { enabled: true, intent: Intent::Construct(command.clone()) },
+        let click = match choice.and_then(|c| c.command.as_ref().map(|command| (command, &c.confirm))) {
+            Some((command, confirm)) => Click::Action { enabled: true, intent: Intent::Construct(command.clone(), confirm.clone()) },
             None => Click::Decorative { enabled: false },
         };
         let node = ButtonNode::new(c"building", click, choice.map(|c| (&c.tip, &c.delayed)));
@@ -403,8 +403,8 @@ impl Pass<'_, '_> {
             let intent = gb
                 .action
                 .and_then(|cmd| self.page.choices.iter().find(|c| c.action == cmd))
-                .and_then(|c| c.command.as_ref())
-                .map_or(Intent::Disabled, |command| Intent::Construct(command.clone()));
+                .and_then(|c| c.command.as_ref().map(|command| Intent::Construct(command.clone(), c.confirm.clone())))
+                .unwrap_or(Intent::Disabled);
             let node = ButtonNode::new(c"building", Click::Action { enabled: gb.enabled, intent }, &gb.tip);
             self.scope.button_at(panels::widgets::Button(at), node, |_, _| Ok(()))?;
             self.w.set(at, GuiButton::SET_LEFT_CLICK, &[at, usize::from(gb.left_click)])?;

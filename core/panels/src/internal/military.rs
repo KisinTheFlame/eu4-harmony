@@ -286,7 +286,7 @@ impl View<'_, '_> {
         if let Some(mut popup) = self.picker(page, DOCTRINES, doctrine.enabled && selection.popup.is_open(Local::Doctrine))? {
             popup.local(c"back_button", Local::Back, TipSpec::Empty)?;
             popup.entries(b"domesticpanel_naval_doctrine_select_list", b"domesticpanel_naval_doctrine_selection_entry", &doctrine.rows, |row, item| {
-                row.button(choice(c"naval_doctrine_selection_button", &item.choice).frame(item.frame)).map(drop)
+                row.button(choice_closing(c"naval_doctrine_selection_button", &item.choice, AfterConfirm::ClosePopup).frame(item.frame)).map(drop)
             })?;
         }
         Ok(())

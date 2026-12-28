@@ -34,7 +34,7 @@ pub(super) fn points() -> Vec<Point> {
 
 fn defender_action(defender: &eu4_harmony_core_domain::internal::faith::Defender) -> Option<Action> {
     if let Some(claim) = &defender.confirmation {
-        Some(Action::Confirm(claim.order.clone(), claim.prompt.clone()))
+        Some(Action::Confirm(claim.order.clone(), claim.prompt.clone(), None))
     } else {
         defender.capital.map(Action::Center)
     }
@@ -325,7 +325,7 @@ mod tests {
         let id = ProvinceId::new(183).unwrap();
         let holder = Some(Tag(1));
         let order = Command::ClaimDefender { religion: 3, holder };
-        let prompt = ConfirmPrompt { title: GameText::empty(), body: GameText::empty() };
+        let prompt = ConfirmPrompt::new(GameText::empty(), GameText::empty());
         let mut defender = Defender {
             holder,
             capital: Some(id),
@@ -333,7 +333,7 @@ mod tests {
             claim: Default::default(),
             confirmation: Some(Box::new(Claim { order: order.clone(), prompt: prompt.clone() })),
         };
-        assert!(defender_action(&defender) == Some(Action::Confirm(order.clone(), prompt)));
+        assert!(defender_action(&defender) == Some(Action::Confirm(order.clone(), prompt, None)));
         assert_ne!(order, Command::ClaimDefender { religion: 3, holder: Some(Tag(2)) });
         defender.confirmation = None;
         assert!(defender_action(&defender) == Some(Action::Center(id)));

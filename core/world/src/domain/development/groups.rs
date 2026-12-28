@@ -192,7 +192,7 @@ pub(in crate::domain) fn religious_idea_prompt(m: &Memory, country: Country, nam
     };
     let key = CString::new(key).map_err(|_| "invalid religious idea key".to_string())?;
     let body = localized(m, &key, [(c"NAME", Text(name.as_bytes()))])?;
-    Ok(ConfirmPrompt { title, body })
+    Ok(ConfirmPrompt::new(title, body))
 }
 
 struct Capture<'a> {
@@ -333,7 +333,7 @@ impl Capture<'_> {
                 body.extend_from_slice(localized(m, c"IDEA_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
             }
         }
-        Ok(ConfirmPrompt { title, body: text(body)? })
+        Ok(ConfirmPrompt::new(title, text(body)?))
     }
 
     fn abandon(&self, g: &ideas::Group, name: &GameText, count: usize, kind: PowerKind) -> GResult<(Tip, ConfirmPrompt)> {
@@ -380,7 +380,7 @@ impl Capture<'_> {
                 })
             })
         })?;
-        Ok((Tip::new(main, text(delayed)?), ConfirmPrompt { title, body: text(body)? }))
+        Ok((Tip::new(main, text(delayed)?), ConfirmPrompt::new(title, text(body)?)))
     }
 
     fn group(&self, g: &ideas::Group, mode: Mode) -> GResult<Group> {
@@ -493,7 +493,7 @@ impl Capture<'_> {
                     let title = format_text(m, c"CV_UNLOCK_IDEAGROUP_DIALOG_TITLE", &[(c"NAME", name.as_bytes())])?;
                     let mut body = format_text(m, c"CV_UNLOCK_IDEAGROUP_DIALOG_DESC", &[(c"NAME", name.as_bytes())])?.into_bytes();
                     body.push(b'\n');
-                    Some(ConfirmPrompt { title, body: text(body)? })
+                    Some(ConfirmPrompt::new(title, text(body)?))
                 } else {
                     None
                 };

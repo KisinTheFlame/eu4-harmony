@@ -16,6 +16,7 @@ const GURU_KEY: usize = 0x18;
 const GURU_MODIFIERS: usize = 0xe8;
 const TEACHING_NAME: usize = 0x18;
 const TEACHING_DESCRIBE: usize = 0x58;
+const GURU_TEACHING_MODIFIER: usize = 0x1120;
 pub(super) const ALL: usize = ReligionDatabase::ALL;
 const ALLOWED: GameFunction<2> = GameFunction::at(0x2c5c80);
 pub(super) const AVAILABLE: GameFunction<1> = GameFunction::at(0xa7b6d0);
@@ -26,6 +27,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x105ff48, "48 8d 57 18 48 83 7a 18 10 72 03 48 8b 12", "Guru localisation key").uses(&[GURU_KEY]),
         Point::keep(0x105ff95, "48 8d 8f e8 00 00 00", "Guru modifier set").uses(&[GURU_MODIFIERS]),
         Point::keep(0x105d7db, "ff 50 58", "Describe a guru teaching modifier").uses(&[TEACHING_DESCRIBE]),
+        Point::keep(0x105f428, "48 8b 88 20 11 00 00", "Guru teaching static modifier").uses(&[GURU_TEACHING_MODIFIER]),
         Point::keep(0xfeb9b0, "e8 ab e1 0a ff 48 83 c0 28 48 8b 18", "Religions offered for conversion").uses(&[ALL]),
         Point::keep(ALLOWED, "48 8b 41 10 48 85 c0 74 18", "Religion permits conversion to another faith"),
         Point::keep(AVAILABLE, "48 83 ec 28 4c 8b d1 48 81 c1 08 01 00 00", "Conversion target is active"),
@@ -144,7 +146,29 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Box<[Optio
                     delayed.extend(b"\xa7!\n");
                 }
                 let order = write("select_teaching", Block::new().block("members", Block::new().tag("dummy", t.letters()).quoted("dummy", &key)));
-                let choice = Choice::new(title, detail, affordable.then_some(order))?;
+                let mut choice = Choice::new(title, detail.clone(), affordable.then_some(order))?;
+                if affordable {
+                    let statics = eu4_harmony_core_native::objects::campaign::functions::STATIC_MODIFIERS.call(m, [])?;
+                    let extra = crate::domain::dialogs::hover::topbar::describe(m, m.ptr(statics + GURU_TEACHING_MODIFIER)?, Tag(no_tag))?;
+                    let mut mod_lines = detail.as_bytes().to_vec();
+                    if !extra.is_empty() {
+                        if !mod_lines.is_empty() && !mod_lines.ends_with(b"\n") {
+                            mod_lines.push(b'\n');
+                        }
+                        mod_lines.extend_from_slice(&extra);
+                    }
+                    let body = crate::economy::localized(
+                        m,
+                        c"CONFIRM_SELECT_TEACHING_DESC",
+                        [
+                            (c"NAME", crate::economy::Value::Text(&raw_name)),
+                            (c"COST", crate::economy::Value::Integer(points)),
+                            (c"POWER", crate::economy::Value::Text(&power_name)),
+                            (c"MOD", crate::economy::Value::Text(&mod_lines)),
+                        ],
+                    )?;
+                    choice = choice.confirmed_country_message(localized(m, "CONFIRM_SELECT_TEACHING")?, body);
+                }
                 teaching_items.push(Entry { id: teaching_items.len() as u64, frame: 1, choice, values: Box::default() });
                 teaching_tips.push(Tip::new(pick_head.clone(), text(delayed)?));
             }

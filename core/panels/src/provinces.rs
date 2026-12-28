@@ -45,15 +45,15 @@ enum Intent {
     RightOnly(RightClick),
     LeaveSiege(project::SiegeDestination),
     Local(Local),
-    Construct(Command),
-    Enact(Command),
+    Construct(Command, Option<ConfirmPrompt>),
+    Enact(Command, Option<ConfirmPrompt>),
     ReassignMerchant(Command),
     SendColonist(MinorityPicker, Command),
     Disabled,
     Order(Command, Option<ConfirmPrompt>),
     Boost(Box<[BoostPrompt; 2]>),
     Setup(Command, ConfirmPrompt, Box<eu4_harmony_core_domain::provinces::ClientSetup>),
-    StateCores(Vec<Command>),
+    StateCores(Vec<Command>, Option<ConfirmPrompt>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BoostPrompt {
@@ -182,7 +182,7 @@ pub fn building_choice(button: DisplayedObjectId) -> bool {
         hosts.get(&View::Province).is_some_and(|host| {
             host.display.local.building_list
                 && host.display.building_art.contains_key(&button)
-                && matches!(host.canvas.intent(button), Some(Intent::Construct(_) | Intent::Disabled))
+                && matches!(host.canvas.intent(button), Some(Intent::Construct(..) | Intent::Disabled))
         })
     })
 }

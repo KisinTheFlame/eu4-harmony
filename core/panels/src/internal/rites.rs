@@ -256,7 +256,7 @@ impl View<'_, '_> {
                 row.label_tip(c"school_effect", &item.values[1], tip)?;
                 row.label(c"school_relation", &item.values[2])?;
                 row.image(IconNode::new(c"school_icon", group.icon_tips.get(index)).sprite(item.values[3].as_bytes()))?;
-                return row.command(p.choose, &item.choice);
+                return row.button(choice_closing(p.choose, &item.choice, AfterConfirm::ClosePopup)).map(drop);
             }
             let visibility = if kind == Cult { RowScripted(tip.is_some()) } else { Visibility::Keep };
             if kind == Cult {
@@ -271,7 +271,7 @@ impl View<'_, '_> {
                     return Ok(());
                 }
             }
-            let mut button = choice(p.choose, &item.choice).show(visibility);
+            let mut button = choice_closing(p.choose, &item.choice, AfterConfirm::ClosePopup).show(visibility);
             if let Some(tip) = tip {
                 let (image, effect) = match kind {
                     Deity => (c"deity_item_icon", Some(c"deity_item_effect")),

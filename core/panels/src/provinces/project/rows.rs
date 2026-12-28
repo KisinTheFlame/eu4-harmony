@@ -161,7 +161,7 @@ impl Pass<'_, '_> {
         }
         let commands = self.page.choices.iter().filter(|c| matches!(c.action, Action::StateCore(_))).filter_map(|c| c.command.clone()).collect::<Vec<_>>();
         let enabled = !commands.is_empty() && commands.len() <= panels::MAX_ORDERED_INPUTS;
-        let intent = if enabled { Intent::StateCores(commands) } else { Intent::Disabled };
+        let intent = if enabled { Intent::StateCores(commands, self.page.state_cores_confirm.clone()) } else { Intent::Disabled };
         self.at(state).button(ButtonNode::new(c"core_all", Click::Action { enabled, intent }, TipSpec::Empty))?;
         let mut members = self.page.state_provinces.iter().collect::<Vec<_>>();
         let order = host.local.state_sort.order();

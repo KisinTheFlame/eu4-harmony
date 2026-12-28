@@ -22,6 +22,7 @@ const INFLUENCE: usize = 0x854;
 const LAND: usize = 0x858;
 const ABSOLUTISM: usize = 0x85c;
 const MAX_ABSOLUTISM_OFFSET: usize = 0x6720;
+const GRANT_PRIVILEGE_COST: usize = 0x233e4d8;
 const NAME: GameFunction<4> = GameFunction::at(0x729f80);
 const DESCRIPTION: GameFunction<4> = GameFunction::at(0x72a250);
 // The four inputs are in registers. The callee also writes a temporary
@@ -30,6 +31,7 @@ const SUMMARY: GameFunction<5> = GameFunction::at(0x72a5e0);
 const MODIFIERS: GameFunction<5> = GameFunction::at(0x72ad00);
 const EFFECTS: GameFunction<6> = GameFunction::at(0x72ca00);
 const HAS_MODIFIERS: GameFunction<2> = GameFunction::at(0x72d030);
+const REVOKE_LOYALTY_COST: GameFunction<2> = GameFunction::at(0x37da20);
 static LOYALTY_TYPE: CheckedCall<2> = CheckedCall::direct(0x10971a8, "e8 63 d2 68 ff", "estate loyalty modifier index");
 static INFLUENCE_TYPE: CheckedCall<2> = CheckedCall::direct(0x1097936, "e8 65 cb 68 ff", "estate influence modifier index");
 static DATE: CheckedCall<2> = CheckedCall::direct(0x109696d, "e8 ae e2 64 ff", "privilege cooldown date");
@@ -51,6 +53,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(MODIFIERS, "4c 89 4c 24 20 48 89 54 24 10 48 89 4c 24 08 55", "privilege modifiers for the picker"),
         Point::keep(EFFECTS, "48 89 5c 24 08 48 89 54 24 10 55 56 57 41 54 41", "describe privilege effects"),
         Point::keep(HAS_MODIFIERS, "40 53 48 83 ec 20 83 b9 0c 02 00 00 00 48 8b d9", "test active privilege modifiers"),
+        Point::keep(REVOKE_LOYALTY_COST, "40 53 48 83 ec 20 48 8b da 48 81 c1 c0 28 00 00", "estate loyalty cost of revoking a privilege"),
+        Point::keep(0x1098343, "69 3d 8b 61 2a 01 e8 03 00 00", "crown land cost of granting a privilege").uses(&[GRANT_PRIVILEGE_COST]),
         LOYALTY_TYPE.point(),
         INFLUENCE_TYPE.point(),
         DATE.point(),
@@ -186,15 +190,46 @@ impl Picker<'_> {
         } else {
             Tip::default()
         };
-        Ok(Privilege {
-            id,
-            name: text(name)?,
-            sprite: text(game_string::read(m, at + SPRITE)?)?,
-            action: action(enabled, button, command)?,
-            granted_tip,
-            granted,
-            picker,
-        })
+        let mut act = action(enabled, button, command)?;
+        if enabled {
+            let mut scope = conditions::Scope::new(m, tag, 0)?;
+            let (_, effect) = game_string::written(m, |out| SUMMARY.call(m, [at, out, scope.address(), self.entry.addr(), 0]))?;
+            let prompt = if granted {
+                let mut val = 0i32;
+                REVOKE_LOYALTY_COST.call(m, [self.country.country.addr(), &raw mut val as usize])?;
+                crate::domain::ConfirmPrompt::country_message(
+                    local(m, "CONFIRM_REVOKE_PRIVILEGE_TITLE")?,
+                    localized(
+                        m,
+                        c"CONFIRM_REVOKE_PRIVILEGE_DESC",
+                        [
+                            (c"PRIVILEGE", Value::Text(&name)),
+                            (c"ESTATE", Value::Text(self.estate.as_bytes())),
+                            (c"EFFECT", Value::Text(&effect)),
+                            (c"VAL", Value::Fixed(val)),
+                        ],
+                    )?,
+                )
+            } else {
+                let cost = m.i32(m.at(GRANT_PRIVILEGE_COST))?.wrapping_mul(1000);
+                let key = if cost != 0 { c"CONFIRM_GRANT_PRIVILEGE_DESC" } else { c"CONFIRM_GRANT_PRIVILEGE_DESC_NO_COST" };
+                crate::domain::ConfirmPrompt::country_message(
+                    local(m, "CONFIRM_GRANT_PRIVILEGE_TITLE")?,
+                    localized(
+                        m,
+                        key,
+                        [
+                            (c"PRIVILEGE", Value::Text(&name)),
+                            (c"ESTATE", Value::Text(self.estate.as_bytes())),
+                            (c"COST", Value::Fixed(cost)),
+                            (c"EFFECT", Value::Text(&effect)),
+                        ],
+                    )?,
+                )
+            };
+            act.confirm = Some(prompt);
+        }
+        Ok(Privilege { id, name: text(name)?, sprite: text(game_string::read(m, at + SPRITE)?)?, action: act, granted_tip, granted, picker })
     }
 }
 

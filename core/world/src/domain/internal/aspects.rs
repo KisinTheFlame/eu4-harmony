@@ -184,7 +184,7 @@ impl Terms {
             body.extend_from_slice(b"\n\n");
             body.extend(game_string::written(m, |out| ASPECT_EFFECT.call(m, [aspect.addr(), out, player.0 as usize, RouteOptions::NO_TAG as usize]))?.1);
         }
-        Ok(Confirmation { change, prompt: ConfirmPrompt { title, body: text(body)? } })
+        Ok(Confirmation { change, prompt: ConfirmPrompt::new(title, text(body)?) })
     }
 }
 

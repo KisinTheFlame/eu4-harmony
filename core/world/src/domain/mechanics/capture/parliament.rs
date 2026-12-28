@@ -124,10 +124,10 @@ fn reset(m: &Memory, p: &mut Page, at: usize, identity: &str, name: &GameText) -
         let effects = reset_effects(m, p.actor)?;
         let tip = Tip::new(main, reset_help(m, &effects)?);
         let mut choice = p.choice(identity, true, tip, written_reset(p.actor))?;
-        choice.prompt = Some(ConfirmPrompt {
-            title: localized(m, "CONFIRM_RESET_DEBATE")?,
-            body: economy::localized(m, c"CONFIRM_RESET_DEBATE_DESC", [(c"ISSUE", Value::Text(name.as_bytes())), (c"EFFECTS", Value::Text(&effects))])?,
-        });
+        choice.prompt = Some(ConfirmPrompt::new(
+            localized(m, "CONFIRM_RESET_DEBATE")?,
+            economy::localized(m, c"CONFIRM_RESET_DEBATE_DESC", [(c"ISSUE", Value::Text(name.as_bytes())), (c"EFFECTS", Value::Text(&effects))])?,
+        ));
         choice
     } else {
         Choice { tooltip: main, delayed: text(reason)?, ..Choice::default() }

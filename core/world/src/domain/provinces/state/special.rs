@@ -86,12 +86,11 @@ pub(super) fn raise(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, units: 
         Regiments::Banners => {
             let ratio = modifiers::value(m, modifiers::values(m, country)?, CAVALRY_SHARE as i32)?;
             let Some(order) = banners(target, amount, ratio) else { return page.choice(action, effect, None) };
-            let prompt =
-                ConfirmPrompt { title: localized(m, c"CONFIRRAISEBANNER", [])?, body: localized(m, c"CONFIRRAISEBANNER_TEXT", [(c"EFFECT", Text(&effect))])? };
+            let prompt = ConfirmPrompt::new(localized(m, c"CONFIRRAISEBANNER", [])?, localized(m, c"CONFIRRAISEBANNER_TEXT", [(c"EFFECT", Text(&effect))])?);
             page.offer_order(action, text(effect)?.into(), Some(order), Some(prompt))
         }
         Regiments::Cawa => {
-            let prompt = ConfirmPrompt { title: localized(m, c"CREATECAWA", [])?, body: text(effect)? };
+            let prompt = ConfirmPrompt::new(localized(m, c"CREATECAWA", [])?, text(effect)?);
             let written = builders::recruit_special(ctx.player, target, kind, units as u8, amount);
             page.offer(action, prompt.body.clone().into(), Some(written), Some(prompt))
         }
@@ -156,7 +155,7 @@ pub(super) fn janissaries(m: &Memory, p: Province, page: &mut Page) -> GResult<(
         return page.choice_pair(action, main, effect, None);
     }
     let amount = JANISSARY_COUNT.target().call(m, [state])? as i32;
-    let prompt = ConfirmPrompt { title: localized(m, c"CREATEJANISSARIES", [])?, body: localized(m, c"CREATEJANISSARIES_TEXT", [(c"EFFECT", Text(&effect))])? };
+    let prompt = ConfirmPrompt::new(localized(m, c"CREATEJANISSARIES", [])?, localized(m, c"CREATEJANISSARIES_TEXT", [(c"EFFECT", Text(&effect))])?);
     // Unlike the other two confirmations the native order names the selected province.
     let written = builders::recruit_special(page.actor, page.province, 0, JANISSARY, amount);
     page.offer(action, Tip::new(text(main)?, text(effect)?), Some(written), Some(prompt))
@@ -217,7 +216,7 @@ mod tests {
             let disabled = page.choices.last().unwrap();
             assert_eq!(disabled.delayed.as_bytes(), b"B");
             assert!(disabled.command.is_none() && disabled.confirm.is_none());
-            let prompt = ConfirmPrompt { title: text(b"T").unwrap(), body: text(b"E").unwrap() };
+            let prompt = ConfirmPrompt::new(text(b"T").unwrap(), text(b"E").unwrap());
             page.offer(action, Tip::default(), Some(written.clone()), Some(prompt.clone())).unwrap();
             let enabled = page.choices.last().unwrap();
             assert_eq!(enabled.confirm.as_ref(), Some(&prompt));

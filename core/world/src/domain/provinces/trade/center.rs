@@ -56,9 +56,9 @@ impl Level {
     fn prompt(&self, m: &Memory, up: bool, cost: i32) -> GResult<ConfirmPrompt> {
         let title = if up { c"COT_UPGRADE_CONFIRM_TITLE" } else { c"COT_DOWNGRADE_CONFIRM_TITLE" };
         let body = if up { c"COT_UPGRADE_CONFIRM_DESC" } else { c"COT_DOWNGRADE_CONFIRM_DESC" };
-        Ok(ConfirmPrompt {
-            title: localized(m, title, [])?,
-            body: localized(
+        Ok(ConfirmPrompt::new(
+            localized(m, title, [])?,
+            localized(
                 m,
                 body,
                 [
@@ -68,7 +68,7 @@ impl Level {
                     (c"BENEFITS", Value::Text(&self.modifiers)),
                 ],
             )?,
-        })
+        ))
     }
 }
 

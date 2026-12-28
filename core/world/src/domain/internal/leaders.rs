@@ -152,7 +152,7 @@ struct Assignment {
     detach: Choice,
 }
 
-fn assignment(m: &Memory, unit: Option<Unit>, royal: bool) -> GResult<Assignment> {
+fn assignment(m: &Memory, leader: NativeLeader, leader_name: &[u8], unit: Option<Unit>, royal: bool) -> GResult<Assignment> {
     let Some(unit) = unit else {
         return Ok(Assignment {
             label: text(b"---".to_vec())?,
@@ -167,7 +167,18 @@ fn assignment(m: &Memory, unit: Option<Unit>, royal: bool) -> GResult<Assignment
     let description = format_text(m, c"CURRENTLY_ASSIGNED_TO", [(c"NAME", Text(label.as_bytes())), (c"WHERE", Text(&region))])?;
     let main = format_text(m, c"CV_MILITARY_DETACH", [(c"ARMY", Text(label.as_bytes())), (c"LOCATION", Text(&location))])?;
     let order = if royal { None } else { Some(detach_text(unit.id(m)?)) };
-    Ok(Assignment { label, description, detach: Choice::new(main, GameText::empty(), order)? })
+    let mut detach = Choice::new(main, GameText::empty(), order)?;
+    if !royal {
+        let (_, desc) = game_string::written(m, |out| crate::domain::units::LEADER_SUMMARY_TIP.call(m, [leader.addr(), out]))?;
+        let title = format_text(m, c"CV_MILITARY_DETACH_LEADER_DIALOG_TITLE", [(c"NAME", Text(leader_name))])?;
+        let body = format_text(
+            m,
+            c"CV_MILITARY_DETACH_LEADER_DIALOG_DESC",
+            [(c"NAME", Text(leader_name)), (c"ARMY", Text(label.as_bytes())), (c"LOCATION", Text(&location)), (c"DESC", Text(&desc))],
+        )?;
+        detach = detach.confirmed(title, body);
+    }
+    Ok(Assignment { label, description, detach })
 }
 
 pub(super) fn row(m: &Memory, country: [u8; 3], leader: NativeLeader, royals: &Royals) -> GResult<Row> {
@@ -176,7 +187,8 @@ pub(super) fn row(m: &Memory, country: [u8; 3], leader: NativeLeader, royals: &R
     let unit = leader.unit(m)?;
     let ruler = Some(leader) == royals.ruler;
     let heir = Some(leader) == royals.heir;
-    let assignment = assignment(m, unit, ruler || heir)?;
+    let name = text(leader.name().read(m)?)?;
+    let assignment = assignment(m, leader, name.as_bytes(), unit, ruler || heir)?;
     let refusal = if ruler {
         Some("CV_MILITARY_DISMISS_LEADER_NOTKING")
     } else if heir {
@@ -184,8 +196,13 @@ pub(super) fn row(m: &Memory, country: [u8; 3], leader: NativeLeader, royals: &R
     } else {
         unit.map(|_| "CV_MILITARY_DISMISS_LEADER_NOTCOMM")
     };
-    let dismiss = Choice::new(localized(m, refusal.unwrap_or("DISMISS"))?, GameText::empty(), refusal.is_none().then(|| dismiss_text(country, id)))?;
-    let name = text(leader.name().read(m)?)?;
+    let mut dismiss = Choice::new(localized(m, refusal.unwrap_or("DISMISS"))?, GameText::empty(), refusal.is_none().then(|| dismiss_text(country, id)))?;
+    if refusal.is_none() {
+        let (_, desc) = game_string::written(m, |out| crate::domain::units::LEADER_SUMMARY_TIP.call(m, [at, out]))?;
+        let title = format_text(m, c"CV_MILITARY_DISMISS_LEADER_DIALOG_TITLE", [(c"NAME", Text(name.as_bytes()))])?;
+        let body = format_text(m, c"CV_MILITARY_DISMISS_LEADER_DIALOG_DESC", [(c"NAME", Text(name.as_bytes())), (c"DESC", Text(&desc))])?;
+        dismiss = dismiss.confirmed(title, body);
+    }
     let key = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
     let main = text(game_string::localized(m, key.as_ptr() as usize)?)?;
     let activation = leader.activation(m)?;

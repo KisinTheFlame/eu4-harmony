@@ -354,6 +354,12 @@ fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Re
     if !panels::on_gui_thread() {
         return Ok(());
     }
+    if show && reference != 0 {
+        let idler = panels::gui_idler_addr();
+        if idler != 0 {
+            let _ = crate::host().clear_province_highlights(m, idler, true);
+        }
+    }
     let changed = m.ptr(owner + PROVINCE_SELECTION)? != reference;
     let colony = m.ptr(owner + COLONY_VIEW)?;
     let w = WidgetPass::new(m, &panels::uses_ordered_inputs);

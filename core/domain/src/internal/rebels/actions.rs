@@ -28,6 +28,12 @@ pub fn action_bytes(rows: &[Action]) -> usize {
 
 impl Action {
     pub fn new(kind: Kind, tip: Tip) -> Self {
-        Self { kind, choice: Choice { title: tip.main, detail: tip.delayed, command: None }, label: GameText::empty(), confirmation: None, province: None }
+        Self {
+            kind,
+            choice: Choice { title: tip.main, detail: tip.delayed, command: None, confirm: None },
+            label: GameText::empty(),
+            confirmation: None,
+            province: None,
+        }
     }
 }

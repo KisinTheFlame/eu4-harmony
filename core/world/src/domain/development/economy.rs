@@ -147,7 +147,15 @@ pub(super) fn reduce_inflation(m: &Memory, c: Country, actor: Tag) -> GResult<Of
     if delayed.last() == Some(&b'\n') {
         delayed.pop();
     }
-    Ok(Offer { confirm: None, enabled, tooltip, delayed: text(delayed)?, command: Command::ReduceInflation })
+    let confirm = enabled
+        .then(|| {
+            Ok::<_, crate::Fail>(crate::domain::ConfirmPrompt::new(
+                loc(m, "CV_COMBAT_INFLATION_DIALOG_TITLE")?,
+                format_text(m, c"CV_COMBAT_INFLATION_DIALOG_DESC", &[(c"POWER_COST", cost_text.as_bytes())])?,
+            ))
+        })
+        .transpose()?;
+    Ok(Offer { confirm, enabled, tooltip, delayed: text(delayed)?, command: Command::ReduceInflation })
 }
 
 fn trim_trailing_newlines(bytes: &mut Vec<u8>) {

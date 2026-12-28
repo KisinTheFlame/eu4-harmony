@@ -3,7 +3,7 @@
 pub use eu4_harmony_core_domain::foreign::{len, ButtonTip, Choice, Command, Order, Query, Snapshot, Tab, Tabs, Target};
 pub mod acts;
 pub(in crate::domain) mod commerce;
-mod countries;
+pub(in crate::domain) mod countries;
 pub(super) use countries::OpinionValueExt;
 pub(in crate::domain) use countries::{PERCENTAGE, SHORT_NAME};
 mod dependencies;
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn nested_arrays_commands_and_native_text_are_charged_once() {
-        let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()) };
+        let choice = Choice { tooltip: text([0xa7, b'G', b'1']).unwrap(), command: Some(Command::subject(FRA, ENG, "order".into()).unwrap()), confirm: None };
         let subject = Subjects {
             selected: Some(ENG),
             interactions: Box::new([Interaction {
@@ -231,7 +231,7 @@ mod tests {
             income: text("5.01").unwrap(),
             mercantilism: empty(),
             nodes: Box::new([]),
-            promote: Choice { tooltip: text("cost").unwrap(), command: Some(Command::new(FRA, None, "promote".into()).unwrap()) },
+            promote: Choice { tooltip: text("cost").unwrap(), command: Some(Command::new(FRA, None, "promote".into()).unwrap()), confirm: None },
         };
         assert_eq!(Snapshot::Trade(Box::new(trade)).variable_bytes(), size_of::<Trade>() + 4 + 4 + 7 + 4);
     }

@@ -20,6 +20,7 @@ pub struct Area {
     pub days: i32,
     pub choices: Box<[Choice]>,
     pub cores: Box<[Command]>,
+    pub core_all_confirm: Option<ConfirmPrompt>,
 }
 
 impl Area {
@@ -36,6 +37,7 @@ impl Area {
             + size_of_val(&*self.choices)
             + self.choices.iter().map(Choice::bytes).sum::<usize>()
             + size_of_val(&*self.cores)
+            + self.core_all_confirm.as_ref().map_or(0, ConfirmPrompt::bytes)
     }
 }
 
@@ -45,5 +47,38 @@ pub enum Change {
     Abandon,
     Centralize(u32),
     Concentrate,
-    Edict(u32),
+    Edict(Option<u32>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_bytes_accounts_for_core_all_confirm_text() {
+        let prompt = ConfirmPrompt::new(GameText::from_bytes(b"Core All").unwrap(), GameText::from_bytes(b"Body text").unwrap());
+        let area = Area {
+            province: ProvinceId::new(1).unwrap(),
+            name: GameText::from_bytes(b"Home Counties").unwrap(),
+            count: 2,
+            provinces_text: GameText::empty(),
+            development: 0,
+            development_text: GameText::empty(),
+            income: 0,
+            income_text: GameText::empty(),
+            prosperity: None,
+            prosperity_text: None,
+            status_tooltip: GameText::empty(),
+            core_all_tooltip: GameText::empty(),
+            company: false,
+            leviathan: true,
+            edict: GameText::empty(),
+            time: GameText::empty(),
+            days: 0,
+            choices: Box::new([]),
+            cores: Box::new([]),
+            core_all_confirm: Some(prompt.clone()),
+        };
+        assert_eq!(area.bytes(), b"Home Counties".len() + prompt.bytes());
+    }
 }

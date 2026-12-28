@@ -122,7 +122,7 @@ impl Site<'_> {
             c"CONFIRMGREATPROJECTTEXTLEDGER",
             [(c"GREATPROJECT", Value::Text(name.as_bytes())), (c"PROVINCE", Value::Text(details::province_name(page)))],
         )?;
-        Ok(ConfirmPrompt { title, body: text([body.as_bytes(), b"\n", ledger.as_bytes()].concat())? })
+        Ok(ConfirmPrompt::new(title, text([body.as_bytes(), b"\n", ledger.as_bytes()].concat())?))
     }
 
     pub(super) fn cancel_prompt(&self, def: GreatProjectDef, c: Construction, kind: u8, refund: i32, name: &GameText, page: &Page) -> GResult<ConfirmPrompt> {
@@ -155,7 +155,7 @@ impl Site<'_> {
                 [(c"BUILDING", Value::Text(name.as_bytes())), (c"PROVINCE", Value::Text(province)), (c"PERCENTAGE_RETURNED", Value::Fixed(refund))],
             )?
         };
-        Ok(ConfirmPrompt { title, body })
+        Ok(ConfirmPrompt::new(title, body))
     }
 }
 
@@ -194,6 +194,6 @@ impl Prices {
             Boost::Money => (c"CONFIRMGREATPROJECT_BOOST_MONEY_TEXT", c"COST", Value::Text(money.as_bytes())),
         };
         let body = localized(m, key, [(name, amount), (c"DAYS", Value::Text(days.as_bytes()))])?;
-        Ok(ConfirmPrompt { title: localized(m, c"CONFIRMGREATPROJECT_BOOST_TITLE", [])?, body })
+        Ok(ConfirmPrompt::new(localized(m, c"CONFIRMGREATPROJECT_BOOST_TITLE", [])?, body))
     }
 }

@@ -9,7 +9,7 @@ use std::ffi::CStr;
 use Action::*;
 
 static CORE_COST: CheckedCall<4> = CheckedCall::direct(0x137b93b, "e8 40 5a fe ff", "Core price breakdown");
-static CORE_MONTHS: CheckedCall<2> = CheckedCall::direct(0x137baf8, "e8 b3 5c 00 ff", "Months to make a core");
+pub(super) static CORE_MONTHS: CheckedCall<2> = CheckedCall::direct(0x137baf8, "e8 b3 5c 00 ff", "Months to make a core");
 static TRIBAL: CheckedCall<3> = CheckedCall::direct(0x137b847, "e8 a4 ab 59 ff", "Tribal land requirements");
 static DEPLETION: CheckedCall<4> = CheckedCall::direct(0xa2964b, "e8 10 8e fe ff", "Gold depletion chance after development");
 const GOLD_THRESHOLD: usize = 0x233da84;
@@ -155,8 +155,10 @@ fn tribal(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, tribe: usize) -> 
     let main = game_string::localized_with(m, c"ADD_TRIBAL_LAND".as_ptr() as usize, &[(c"PROV", name)])?;
     let (may, mut delayed) = game_string::written(m, |out| TRIBAL.target().call(m, [tribe, p.addr(), out]))?;
     let mut cost = Spending::about_province(m, 41, p.addr(), 0)?;
+    let mut cost_points = 0i32;
     if may as u8 != 0 {
         let price = cost.cost_breakdown(m, page.actor)?;
+        cost_points = price.points;
         delayed = localized(m, c"ADD_TRIBAL_LAND_DESC", [(c"PROV", Value::Text(name)), (c"COST", Value::Fixed(price.points.wrapping_mul(1000)))])?
             .as_bytes()
             .to_vec();
@@ -166,7 +168,8 @@ fn tribal(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, tribe: usize) -> 
         delayed.extend(price.modifiers);
     }
     let allowed = may as u8 != 0 && cost.allowed(m, ctx.player)?;
-    page.choice_pair(Core, main, delayed, allowed.then(|| spend(page.actor, page.province, 41, 0)))
+    let confirm = allowed.then(|| prompts::tribal_land(m, name, tribe, page.province.get(), cost_points)).transpose()?;
+    page.offer(Core, Tip::new(text(main)?, text(delayed)?), allowed.then(|| spend(page.actor, page.province, 41, 0)), confirm)
 }
 
 pub(super) fn core_buttons(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<()> {
@@ -234,7 +237,8 @@ pub(super) fn core_buttons(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) 
         }
     }
     let allowed = may as u8 != 0 && Spending::about_province(m, 17, p.addr(), 0)?.allowed(m, page.actor)?;
-    page.choice_pair(Core, main, breakdown, allowed.then(|| spend(page.actor, page.province, 17, 0)))
+    let confirm = allowed.then(|| prompts::core(m, ctx, p, page)).transpose()?;
+    page.offer(Core, Tip::new(text(main)?, text(breakdown)?), allowed.then(|| spend(page.actor, page.province, 17, 0)), confirm)
 }
 pub(in crate::domain) trait SpendPower: Sized {
     fn power(&mut self, m: &Memory, p: Province, action: Action, kind: usize, skill: usize, cost: (usize, Vec<u8>)) -> GResult<()>;
@@ -253,16 +257,20 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
     for kind in 0..3 {
         improve(m, ctx, p, page, kind)?;
         let (may, tip) = game_string::written(m, |out| EXPLOIT.target().call(m, [c, kind, a, out]))?;
-        page.choice(
+        let enabled = may as u8 != 0;
+        let confirm = enabled.then(|| prompts::exploit(m, &tip)).transpose()?;
+        page.offer(
             Exploit(kind as u8),
-            tip,
-            (may as u8 != 0).then(|| {
+            Tip::from(text(tip)?),
+            enabled.then(|| {
                 let members = Block::new().tag("dummy", actor.letters()).word("dummy", kind).word("dummy", id);
                 write("exploit_development", Block::new().block("members", members))
             }),
+            confirm,
         )?;
     }
 
+    let (area, area_name) = prompts::area_and_name(m, p)?;
     for (action, check, key) in [
         (Raise, &RAISE, "increase_autonomy_command"),
         (Lower, &LOWER, "decrease_autonomy_command"),
@@ -270,10 +278,16 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
         (Territory, &TERRITORY, "abandon_state_command"),
     ] {
         let (may, tip) = game_string::written(m, |out| check.target().call(m, [c, a, out]))?;
-        page.choice(
+        let enabled = page.owner == actor && may as u8 != 0;
+        let confirm = match action {
+            State if enabled => Some(prompts::make_state(m, ctx.world, ctx.country, actor, p, area, &area_name)?),
+            Territory if enabled => Some(prompts::abandon_state(m, ctx.world, ctx.country, page.owner, p, area, &area_name)?),
+            _ => None,
+        };
+        page.offer(
             action,
-            tip,
-            (page.owner == actor && may as u8 != 0).then(|| {
+            Tip::from(text(tip)?),
+            enabled.then(|| {
                 let fields = if matches!(action, State | Territory) {
                     Block::new().word("province", id)
                 } else {
@@ -281,6 +295,7 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
                 };
                 write(key, fields)
             }),
+            confirm,
         )?;
     }
 
@@ -289,12 +304,14 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> G
         let recall = mission != 0 && m.u64(mission + missionaries::SENDER)? == actor.0;
         let (_, tip) = game_string::written(m, |out| missionaries::WHY_NOT.call(m, [c, out, a]))?;
         let send = mission == 0 && missionaries::MAY_SEND.call(m, [c, a])? as u8 != 0 && tip.is_empty();
-        page.offer(Missionary, society::missionary(m, ctx, p, page)?, (send || recall).then(|| missionaries::written(page.owner, actor, id, recall)), None)?;
+        let confirm = (send || recall).then(|| prompts::missionary(m, ctx.country, p, details::province_name(page), recall)).transpose()?;
+        page.offer(Missionary, society::missionary(m, ctx, p, page)?, (send || recall).then(|| missionaries::written(page.owner, actor, id, recall)), confirm)?;
     }
     use eu4_harmony_core_native::objects::campaign::functions::{MAY_MOVE_CAPITAL, MAY_MOVE_TRADE_PORT};
     for (button, kind, skill, check) in [(MoveCapital, 16, 0, MAY_MOVE_CAPITAL), (MovePort, 28, 1, MAY_MOVE_TRADE_PORT)] {
-        let may = check.call(m, [c, a, 0, 0])? as u8 != 0;
-        page.choice(button, [], may.then(|| spend(actor, page.province, kind, skill)))?;
+        let may = check.call(m, [c, a, 0, 0])? as u8 != 0 && Spending::about_province(m, kind, a, skill)?.allowed(m, actor)?;
+        let confirm = may.then(|| prompts::move_capital_or_port(m, p, page, button == MovePort)).transpose()?;
+        page.offer(button, Tip::default(), may.then(|| spend(actor, page.province, kind, skill)), confirm)?;
     }
     Ok(())
 }
@@ -328,8 +345,10 @@ pub(super) fn colony(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GRe
     };
     page.choice(RecallColonist, trim_tooltip_bytes(&recall_tip), recall)?;
     if THIRD_ROME.target().call(m, [])? as u8 != 0 && crate::modifiers::has(m, c, SIBERIAN_FRONTIER)? {
-        let allowed = game_string::written(m, |out| MAY_FRONTIER.target().call(m, [c, at, 0, out]))?;
-        page.power(m, p, Frontier, 38, 1, allowed)?;
+        let (may, tip) = game_string::written(m, |out| MAY_FRONTIER.target().call(m, [c, at, 0, out]))?;
+        let allowed = may as u8 != 0 && Spending::about_province(m, 38, at, 1)?.allowed(m, page.actor)?;
+        let confirm = allowed.then(|| prompts::frontier(m, &tip)).transpose()?;
+        page.offer(Frontier, Tip::from(text(tip)?), allowed.then(|| spend(page.actor, page.province, 38, 1)), confirm)?;
     }
     Ok(())
 }
@@ -347,8 +366,12 @@ pub(super) fn siege(m: &Memory, ctx: &Ctx, p: Province, siege: usize, page: &mut
                 full.extend(tip);
             }
             tip = trim_tooltip_bytes(&full).to_vec();
+            let allowed = may as u8 != 0 && Spending::about_province(m, kind, p.addr(), 2)?.allowed(m, page.actor)?;
+            let confirm = allowed.then(|| prompts::sortie(m, p, page)).transpose()?;
+            page.offer(action, Tip::from(text(tip)?), allowed.then(|| spend(page.actor, page.province, kind, 2)), confirm)?;
+        } else {
+            page.power(m, p, action, kind, 2, (may, tip))?;
         }
-        page.power(m, p, action, kind, 2, (may, tip))?;
     }
     Ok(())
 }

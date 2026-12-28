@@ -188,14 +188,14 @@ impl Capture {
                         label = [&[0xa7, color][..], &label, b"\xa7!"].concat();
                     }
                     if !automated && matches!(target, Target::Diplomat { mission: Some(_), .. }) {
-                        confirm = Some(super::super::ConfirmPrompt {
-                            title: text(game_string::localized(m, c"CANCEL_DIPLOMAT_DIALOG_TITLE".as_ptr() as usize)?)?,
-                            body: text(game_string::localized_with(
+                        confirm = Some(super::super::ConfirmPrompt::new(
+                            text(game_string::localized(m, c"CANCEL_DIPLOMAT_DIALOG_TITLE".as_ptr() as usize)?)?,
+                            text(game_string::localized_with(
                                 m,
                                 c"CANCEL_DIPLOMAT_DIALOG_DESC".as_ptr() as usize,
                                 &[(c"ACTIVITY", activity(m, envoy)?.as_bytes())],
                             )?)?,
-                        });
+                        ));
                     }
                     let [main, delayed] = diplomat_tip(m, envoy, id)?;
                     let left = if Some(p) != c.capital(m)? && p.owner(m)?.normal() { Open::Diplomacy(p.owner(m)?) } else { Open::Center(province) };

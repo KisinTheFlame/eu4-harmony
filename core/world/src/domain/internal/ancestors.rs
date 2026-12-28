@@ -136,7 +136,7 @@ fn candidate(m: &Memory, country: Country, person: Person, slot: usize, cost: i3
         let title = localized(m, "CONFIRM_PICK_ANCESTOR")?;
         let detail = fill(m, c"CONFIRM_PICK_ANCESTOR_DESC", [(c"MONARCH", Text(&monarch)), (c"EFFECT", Text(lines.as_bytes())), (c"COST", Integer(cost))])?;
         let command = Some(Command::PickAncestor(Pick { id, slot, cost }));
-        (tip, Choice { title, detail, command })
+        (tip, Choice { title, detail, command, confirm: None })
     };
     Ok(Candidate { id, name, effect: effect.unwrap_or_default(), tip: tip.into(), pick })
 }
@@ -350,7 +350,12 @@ mod tests {
             name: number(12).unwrap(),
             effect: number(34).unwrap(),
             tip: number(56).unwrap().into(),
-            pick: Choice { title: number(78).unwrap(), detail: number(90).unwrap(), command: Some(Command::PickAncestor(Pick { id: 1, slot: 1, cost: 5 })) },
+            pick: Choice {
+                title: number(78).unwrap(),
+                detail: number(90).unwrap(),
+                command: Some(Command::PickAncestor(Pick { id: 1, slot: 1, cost: 5 })),
+                confirm: None,
+            },
         };
         let ancestors = Ancestors { chosen: Box::new([chosen]), add_tip: Tip::new(number(3).unwrap(), number(4).unwrap()), candidates: Box::new([row]) };
         assert_eq!(ancestors.bytes(), size_of::<Ancestors>() + size_of::<Ancestor>() + size_of::<Candidate>() + 17);

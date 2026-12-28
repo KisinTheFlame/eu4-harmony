@@ -143,7 +143,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, religion: Religion, name: &GameText
         body.extend_from_slice(&cost);
         Some(Box::new(Claim {
             order: Command::ClaimDefender { religion: religion.index(m)?, holder },
-            prompt: ConfirmPrompt { title: localized(m, "CONFIRMDOF")?, body: text(body)? },
+            prompt: ConfirmPrompt::new(localized(m, "CONFIRMDOF")?, text(body)?),
         }))
     } else {
         None

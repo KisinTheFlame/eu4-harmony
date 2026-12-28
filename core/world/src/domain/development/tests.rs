@@ -154,7 +154,7 @@ fn technology_charges_spare_capacity_and_nested_requirements() {
 #[test]
 fn ideas_charge_each_group_and_command_text() {
     let offer = Offer {
-        confirm: Some(ConfirmPrompt { title: text("ab").unwrap(), body: text("cd").unwrap() }),
+        confirm: Some(ConfirmPrompt::new(text("ab").unwrap(), text("cd").unwrap())),
         enabled: true,
         delayed: text("d").unwrap(),
         tooltip: text("123").unwrap(),

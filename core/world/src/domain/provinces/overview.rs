@@ -268,7 +268,7 @@ fn mechanics(m: &Memory, ctx: &Ctx, p: Province, owner: Country, page: &mut Page
                 Action::TradingCity,
                 Tip::new(title.clone(), GameText::empty()),
                 Some(Order::TradingCity(None)),
-                Some(ConfirmPrompt { title, body }),
+                Some(ConfirmPrompt::new(title, body)),
             );
         }
     }

@@ -117,7 +117,7 @@ fn harsh(m: &Memory, ctx: &Ctx, f: RebelFaction) -> GResult<Action> {
         let name = f.display().read(m)?;
         let body = format_text(m, c"CONFIRMHARSHTREATMENTTEXT", [(c"MIL", Integer(cost.points)), (c"NAME", Text(&name)), (c"REDUCE", Fixed(reduce))])?;
         row.confirmation =
-            Some(ConfirmPrompt { title: localized(m, "CONFIRMHARSHTREATMENT")?, body: stability::with_absolutism(m, ctx, HARSH_TOKEN, body.as_bytes())? });
+            Some(ConfirmPrompt::country_message(localized(m, "CONFIRMHARSHTREATMENT")?, stability::with_absolutism(m, ctx, HARSH_TOKEN, body.as_bytes())?));
         row.enable(m, f, ctx.player, cost.points)?;
     }
     Ok(row)
@@ -142,7 +142,7 @@ fn provoke(m: &Memory, ctx: &Ctx, f: RebelFaction) -> GResult<Action> {
         row.choice.title = format_text(m, c"PROVOKE_REVOLT_INSTANT", [(c"SIZE", Integer(size)), (c"EXTRA", Text(&percent))])?;
         let name = f.display().read(m)?;
         let body = format_text(m, c"PROVOKE_REVOLT_CONFIRM", [(c"NAME", Text(&name)), (c"BONUS", Text(&percent)), (c"SIZE", Integer(size))])?;
-        row.confirmation = Some(ConfirmPrompt { title: localized(m, "PROVOKE_REVOLT")?, body });
+        row.confirmation = Some(ConfirmPrompt::country_message(localized(m, "PROVOKE_REVOLT")?, body));
         row.enable(m, f, ctx.player, size)?;
     }
     Ok(row)

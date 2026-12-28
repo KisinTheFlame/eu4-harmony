@@ -105,14 +105,14 @@ pub(super) fn eligible(m: &Memory, c: Country, u: Unit, kind: MapUnitKind) -> GR
         let delayed = if allowed {
             if let Some(old) = assigned {
                 let province = place(m, u.location(m)?.ok_or_else(|| "missing army location".to_string())?)?;
-                confirm = Some(Box::new(ConfirmPrompt {
-                    title: text(loc(m, c"CONFIRM_REASSIGN_LEADER_TITLE")?)?,
-                    body: localized(
+                confirm = Some(Box::new(ConfirmPrompt::new(
+                    text(loc(m, c"CONFIRM_REASSIGN_LEADER_TITLE")?)?,
+                    localized(
                         m,
                         c"CONFIRM_REASSIGN_LEADER_DESC",
                         [(c"UNIT", Text(&name(m, old)?)), (c"TARGET", Text(&name(m, u)?)), (c"PROVINCE", Text(province.as_bytes()))],
                     )?,
-                }));
+                )));
             }
             text(loc(m, c"SELECT_LEADER")?)?
         } else {

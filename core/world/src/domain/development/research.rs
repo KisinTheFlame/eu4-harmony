@@ -198,7 +198,7 @@ fn research_prompt(m: &Memory, ctx: &World, c: Country, t: &technology::Category
             body.extend_from_slice(localized(m, c"TECH_WILL_INCREASE_INNOVATIVENESS", [(c"VAL", Fixed(gain as i32))])?.as_bytes());
         }
     }
-    Ok(ConfirmPrompt { title, body: text(body)? })
+    Ok(ConfirmPrompt::new(title, text(body)?))
 }
 
 // The record covers the highest level reached. The grace period includes

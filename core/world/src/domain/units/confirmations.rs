@@ -29,7 +29,13 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 pub(super) fn upgrade(m: &Memory, description: &[u8]) -> GResult<Box<ConfirmPrompt>> {
-    Ok(Box::new(ConfirmPrompt { title: text(tooltips::localized(m, c"CONFIRM_UPGRADE_FLEET_TITLE")?)?, body: text(description.to_vec())? }))
+    Ok(Box::new(ConfirmPrompt::new(text(tooltips::localized(m, c"CONFIRM_UPGRADE_FLEET_TITLE")?)?, text(description.to_vec())?)))
+}
+
+pub(super) fn stop_drilling(m: &Memory, unit: Unit) -> GResult<Box<ConfirmPrompt>> {
+    let name = game_string::read(m, m.call(m.vslot(unit.addr(), Unit::DISPLAY_NAME)?, &[unit.addr()])?)?;
+    let body = game_string::localized_with(m, c"CONFIRM_STOP_DRILLING_TEXT".as_ptr() as usize, &[(c"ARMY", &name)])?;
+    Ok(Box::new(ConfirmPrompt::new(text(tooltips::localized(m, c"CONFIRM_STOP_DRILLING_TITLE")?)?, text(body)?)))
 }
 
 pub(super) fn disband(m: &Memory, owner: Country, unit: Unit, kind: MapUnitKind) -> GResult<Box<ConfirmPrompt>> {
@@ -69,7 +75,7 @@ pub(super) fn disband(m: &Memory, owner: Country, unit: Unit, kind: MapUnitKind)
             }
         }
     }
-    Ok(Box::new(ConfirmPrompt { title: text(tooltips::localized(m, c"CONFIRM_DISBAND_TITLE")?)?, body: text(body)? }))
+    Ok(Box::new(ConfirmPrompt::new(text(tooltips::localized(m, c"CONFIRM_DISBAND_TITLE")?)?, text(body)?)))
 }
 
 fn at_sea(m: &Memory, unit: Unit) -> GResult<bool> {

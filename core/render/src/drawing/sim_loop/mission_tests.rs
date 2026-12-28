@@ -125,9 +125,14 @@ fn with_units(test: impl FnOnce(&Image, &game::World, &Object)) {
     let _fleet = fleet.list(Unit::ABOARD, cargo.into_iter().map(|unit| (unit, false)).collect());
     let _country = country.list(Country::UNITS, vec![(army, false), (_fleet, false)]);
 
-    let previous = ACTIVE_SESSION.lock().unwrap().replace(Session { session: SESSION.get(), world: ctx.world.addr() });
+    struct ActiveSessionGuard(Option<Session>);
+    impl Drop for ActiveSessionGuard {
+        fn drop(&mut self) {
+            *ACTIVE_SESSION.lock().unwrap() = self.0;
+        }
+    }
+    let _active_guard = ActiveSessionGuard(ACTIVE_SESSION.lock().unwrap().replace(Session { session: SESSION.get(), world: ctx.world.addr() }));
     test(&image, &ctx, &task);
-    *ACTIVE_SESSION.lock().unwrap() = previous;
 }
 
 #[test]
@@ -164,7 +169,7 @@ fn mission_prompts_settle_without_posting_and_release_the_native_array() {
             assert_eq!(
                 wb.kind,
                 WritebackKind::MissionCancelPrompt(MissionCancelPrompt {
-                    text: Default::default(),
+                    text: eu4_harmony_core_domain::ConfirmPrompt::country_message(GameText::empty(), GameText::empty()),
                     actor,
                     destination,
                     order: MissionCancelOrder::Direct { unit, shift: true, force_transport: true },

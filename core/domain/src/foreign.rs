@@ -119,15 +119,16 @@ impl Command {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     pub tooltip: GameText,
     pub command: Option<Command>,
+    pub confirm: Option<super::ConfirmPrompt>,
 }
 
 impl Choice {
     pub fn bytes(&self) -> usize {
-        len(&self.tooltip) + self.command.as_ref().map_or(0, Command::bytes)
+        len(&self.tooltip) + self.command.as_ref().map_or(0, Command::bytes) + self.confirm.as_ref().map_or(0, super::ConfirmPrompt::bytes)
     }
 }
 

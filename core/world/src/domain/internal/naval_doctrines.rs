@@ -139,12 +139,17 @@ fn effects(m: &Memory, at: usize, tag: Tag, lines: &mut Vec<u8>) -> GResult<()> 
 }
 
 fn row(m: &Memory, ctx: &Ctx, at: usize, current: usize, id: u64) -> GResult<Entry> {
-    let mut main = [b"\xa7Y".as_slice(), &describe(m, at, &NAME)?, b"\xa7!\n"].concat();
+    let doc_name = describe(m, at, &NAME)?;
+    let doc_mods = describe(m, at, &MODIFIERS)?;
+    let mut main = [b"\xa7Y".as_slice(), &doc_name, b"\xa7!\n"].concat();
     main.extend(describe(m, at, &DESCRIPTION)?);
     next_line(&mut main);
-    main.extend(describe(m, at, &MODIFIERS)?);
+    main.extend(&doc_mods);
     effects(m, at, ctx.player, &mut main)?;
     let mut order = None;
+    let mut cost = 0i32;
+    let mut sailors = 0i32;
+    let mut current_name = Vec::new();
     if at == current {
         ensure_paragraph_break(&mut main);
         main.extend(localized(m, "NAVAL_DOCTRINE_CURRENT")?.as_bytes());
@@ -156,16 +161,16 @@ fn row(m: &Memory, ctx: &Ctx, at: usize, current: usize, id: u64) -> GResult<Ent
             next_line(&mut main);
             main.extend(why);
         } else {
-            let cost = written(m, COST, ctx.country.addr(), at)?;
+            cost = written(m, COST, ctx.country.addr(), at)?;
             if cost > 0 {
-                let mut sailors = 0i32;
                 SAILORS.target().call(m, [ctx.country.addr(), &raw mut sailors as usize])?;
                 ensure_paragraph_break(&mut main);
                 main.extend(format_text(m, c"NAVAL_DOCTRINE_COST", [(c"COST", Fixed(cost)), (c"SAILORS", Fixed(sailors))])?.as_bytes());
             }
             if current != 0 {
+                current_name = describe(m, current, &NAME)?;
                 ensure_paragraph_break(&mut main);
-                main.extend(format_text(m, c"NAVAL_DOCTRINE_REMOVE_CURRENT", [(c"DOCTRINE", Text(&describe(m, current, &NAME)?))])?.as_bytes());
+                main.extend(format_text(m, c"NAVAL_DOCTRINE_REMOVE_CURRENT", [(c"DOCTRINE", Text(&current_name))])?.as_bytes());
             }
             if ctx.country.treasury(m)? < cost {
                 ensure_paragraph_break(&mut main);
@@ -175,7 +180,39 @@ fn row(m: &Memory, ctx: &Ctx, at: usize, current: usize, id: u64) -> GResult<Ent
             }
         }
     }
-    let choice = Choice::new(text(main)?, GameText::empty(), order)?;
+    let enabled = order.is_some();
+    let mut choice = Choice::new(text(main)?, GameText::empty(), order)?;
+    if enabled {
+        let mut body = format_text(m, c"NAVAL_DOCTRINE_CHANGE_DESC", [(c"DOCTRINE", Text(&doc_name))])?.into_bytes();
+        if cost > 0 {
+            next_line(&mut body);
+            body.extend_from_slice(format_text(m, c"NAVAL_DOCTRINE_CHANGE_COST", [(c"COST", Fixed(cost)), (c"SAILORS", Fixed(sailors))])?.as_bytes());
+        }
+        next_line(&mut body);
+        body.extend_from_slice(&doc_mods);
+        let mut scope = crate::conditions::Scope::new(m, ctx.player, 0)?;
+        let add_block = at + ADD_EFFECT;
+        if m.ptr(add_block + END)?.saturating_sub(m.ptr(add_block + FIRST)?) >= size_of::<usize>() {
+            let fx = super::tooltip::effect_lines(m, add_block, scope.address())?;
+            ensure_paragraph_break(&mut body);
+            body.extend_from_slice(localized(m, "NAVAL_DOCTRINE_CHANGE_EFFECT")?.as_bytes());
+            next_line(&mut body);
+            body.extend_from_slice(fx.as_bytes());
+        }
+        if current != 0 {
+            ensure_paragraph_break(&mut body);
+            body.extend_from_slice(format_text(m, c"NAVAL_DOCTRINE_CHANGE_REMOVAL", [(c"DOCTRINE", Text(&current_name))])?.as_bytes());
+            let rem_block = current + REMOVE_EFFECT;
+            if m.ptr(rem_block + END)?.saturating_sub(m.ptr(rem_block + FIRST)?) >= size_of::<usize>() {
+                let fx = super::tooltip::effect_lines(m, rem_block, scope.address())?;
+                next_line(&mut body);
+                body.extend_from_slice(localized(m, "NAVAL_DOCTRINE_CHANGE_REMOVED_EFFECT")?.as_bytes());
+                next_line(&mut body);
+                body.extend_from_slice(fx.as_bytes());
+            }
+        }
+        choice = choice.confirmed_country_message(localized(m, "NAVAL_DOCTRINE_CHANGE_TITLE")?, text(body)?);
+    }
     Ok(Entry { id, choice, frame: m.i32(at + ICON)?, values: Box::default() })
 }
 

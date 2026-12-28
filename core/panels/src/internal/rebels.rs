@@ -94,7 +94,7 @@ fn intent(item: &RebelAction) -> Option<Action> {
     Some(match item.kind {
         Kind::AcceptDemands | Kind::Stability | Kind::BuildCore => Action::ResolveRebel(Resolve { command, prompt: None }),
         Kind::ProvokeRevolt => Action::ResolveRebel(Resolve { command, prompt: Some(item.confirmation.clone()?) }),
-        Kind::HarshTreatment => Action::Confirm(command, item.confirmation.clone()?),
+        Kind::HarshTreatment => Action::Confirm(command, item.confirmation.clone()?, None),
         Kind::SendMissionary | Kind::ChangeCulture => Action::Post(command),
     })
 }
@@ -295,7 +295,7 @@ mod tests {
         row.confirmation = Some(ConfirmPrompt::default());
         assert!(matches!(intent(&row), Some(Action::ResolveRebel(Resolve { prompt: Some(_), .. }))));
         row.kind = Kind::HarshTreatment;
-        assert!(matches!(intent(&row), Some(Action::Confirm(_, _))));
+        assert!(matches!(intent(&row), Some(Action::Confirm(..))));
         row.choice.command = None;
         assert!(intent(&row).is_none());
     }

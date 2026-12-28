@@ -208,12 +208,15 @@ pub(super) fn actions(m: &Memory, ctx: &World, owner: Country, u: Unit, id: MapU
         }
         let drilling = movement::current_mission(m, u)? == Some(movement::ArmyMissionKind::Drilling);
         let mut out = 0u8;
-        menu.add(
+        let drill_answer = game_string::written(m, |t| movement::MAY_DRILL.call(m, [at, t, std::ptr::from_mut(&mut out) as usize]))?;
+        let drill_confirm = (drilling && drill_answer.0 as u8 != 0).then(|| confirmations::stop_drilling(m, u)).transpose()?;
+        menu.add_choice(
             Drill,
             if drilling { c"DISABLE_ARMY_DRILL" } else { c"ENABLE_ARMY_DRILL" },
             drilling as u64,
-            game_string::written(m, |t| movement::MAY_DRILL.call(m, [at, t, std::ptr::from_mut(&mut out) as usize]))?,
+            drill_answer,
             write("drill_army_mission", unit().word("reason", 54)),
+            drill_confirm,
         )?;
         let aboard = u.to_transport(m)?;
         menu.add(
@@ -695,7 +698,7 @@ fn counts_nested_allocations_once() {
     page.reorg_select = name.clone().into();
     page.reorg_tips[1] = name.clone();
     page.actions = Box::new([Choice {
-        confirm: Some(Box::new(ConfirmPrompt { title: name.clone(), body: name.clone() })),
+        confirm: Some(Box::new(ConfirmPrompt::new(name.clone(), name.clone()))),
         action: Action::Disband,
         active: false,
         enabled: true,

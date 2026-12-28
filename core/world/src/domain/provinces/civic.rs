@@ -104,9 +104,11 @@ fn concentrate(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
     } else {
         None
     };
-    page.choice(Action::Concentrate, tip, verb)
+    let (_, area_name) = prompts::area_and_name(m, p)?;
+    let confirm = verb.is_some().then(|| prompts::concentrate(m, area, &area_name, page.actor, page.owner)).transpose()?;
+    page.offer(Action::Concentrate, Tip::from(text(tip)?), verb, confirm)
 }
-fn pasha(m: &Memory, ctx: &Ctx, at: usize, page: &mut Page) -> GResult<()> {
+fn pasha(m: &Memory, ctx: &Ctx, p: Province, at: usize, page: &mut Page) -> GResult<()> {
     let reforms = REFORMS.target().call(m, [ctx.country.addr()])?;
     if reforms == 0 || MAY_APPOINT.target().call(m, [reforms])? as u8 == 0 {
         return Ok(());
@@ -119,7 +121,9 @@ fn pasha(m: &Memory, ctx: &Ctx, at: usize, page: &mut Page) -> GResult<()> {
             Block::new().tag("country", page.actor.letters()).word("province", page.province.get()).word(&field, if appointed { "no" } else { "yes" }),
         )
     });
-    page.choice(Action::Pasha(appointed), game_string::localized(m, key.as_ptr() as usize)?, order)
+    let (_, area_name) = prompts::area_and_name(m, p)?;
+    let confirm = order.is_some().then(|| prompts::pasha(m, at, &area_name, appointed)).transpose()?;
+    page.offer(Action::Pasha(appointed), Tip::from(text(game_string::localized(m, key.as_ptr() as usize)?)?), order, confirm)
 }
 fn country_order(page: &Page, verb: &str) -> String {
     write(verb, Block::new().tag("country", page.actor.letters()).word("province", page.province.get()))
@@ -156,7 +160,8 @@ pub(super) fn infrastructure_choices(m: &Memory, ctx: &Ctx, p: Province, page: &
             check.target().call(m, [p.addr(), actor, out])
         })?;
         let order = (page.owner == ctx.player && allowed as u8 != 0).then(|| infrastructure(verb, page.province, ctx.player));
-        page.choice_pair(action, game_string::localized(m, title.as_ptr() as usize)?, delayed, order)?;
+        let confirm = order.is_some().then(|| prompts::infrastructure(m, page, action == Action::Expand, cost, &description)).transpose()?;
+        page.offer(action, Tip::new(text(game_string::localized(m, title.as_ptr() as usize)?)?, text(delayed)?), order, confirm)?;
     }
     Ok(())
 }
@@ -175,19 +180,27 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
                 JOIN.target().call(m, [country, p.addr(), out, 0x3f])
             }
         })?;
-        page.choice(Action::Empire(member), tip, (allowed as u8 != 0).then(|| country_order(page, verb)))?;
+        let enabled = allowed as u8 != 0;
+        let confirm = enabled.then(|| prompts::empire(m, ctx, p, page, member)).transpose()?;
+        page.offer(Action::Empire(member), Tip::from(text(tip)?), enabled.then(|| country_order(page, verb)), confirm)?;
         let state = p.state(m)?;
         if matches!(page.query.detail, Detail::State | Detail::Edicts) {
             if let Some(state) = state {
-                pasha(m, ctx, state.addr(), page)?;
+                let (_, area_name) = prompts::area_and_name(m, p)?;
+                pasha(m, ctx, p, state.addr(), page)?;
                 let (allowed, tip) = game_string::written(m, |out| CENTRALIZE.target().call(m, [state.addr(), out]))?;
-                page.choice(
+                let enabled = allowed as u8 != 0;
+                let confirm = enabled.then(|| prompts::centralize(m, ctx.country, state.addr(), &area_name)).transpose()?;
+                page.offer(
                     Action::Centralize,
-                    tip,
-                    (allowed as u8 != 0).then(|| write("centralize_state", Block::new().word("province", page.province.get()))),
+                    Tip::from(text(tip)?),
+                    enabled.then(|| write("centralize_state", Block::new().word("province", page.province.get()))),
+                    confirm,
                 )?;
                 let (allowed, tip) = game_string::written(m, |out| CONSECRATE.target().call(m, [state.addr(), out]))?;
-                page.choice(Action::Metropolitan, tip, (allowed as u8 != 0).then(|| country_order(page, "consecrate_patriarch_command")))?;
+                let enabled = allowed as u8 != 0;
+                let confirm = enabled.then(|| prompts::metropolitan(m, &tip)).transpose()?;
+                page.offer(Action::Metropolitan, Tip::from(text(tip)?), enabled.then(|| country_order(page, "consecrate_patriarch_command")), confirm)?;
             }
         }
     }
@@ -219,7 +232,8 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     let allowed =
         (seat || p.state(m)?.is_some()) && (rule == 0 || CHECK.target().call(m, [rule, ctx.player.0 as usize, page.province.get() as usize, 0])? as u8 != 0);
     let tip = game_string::localized(m, key.as_ptr() as usize)?;
-    page.choice(Action::Seat(seat), tip, allowed.then(|| country_order(page, verb)))
+    let confirm = allowed.then(|| prompts::seat(m, ctx, p, page, parliament, seat)).transpose()?;
+    page.offer(Action::Seat(seat), Tip::from(text(tip)?), allowed.then(|| country_order(page, verb)), confirm)
 }
 
 #[cfg(test)]

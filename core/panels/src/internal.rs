@@ -40,7 +40,7 @@ pub(super) use military::move_label;
 use missions::reset_missions_target;
 pub(super) use missions::{leave_missions, reset_missions_page};
 use std::{cell::RefCell, collections::BTreeMap, ffi::CStr};
-use view::{choice, click};
+use view::{choice, choice_closing, click};
 
 struct Page {
     index: usize,
@@ -147,6 +147,12 @@ impl Selection {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AfterConfirm {
+    ClosePopup,
+    CloseTeaching,
+}
+
 #[derive(PartialEq, Eq, Clone)]
 enum Action {
     Local(Local),
@@ -157,12 +163,39 @@ enum Action {
     Highlight(std::rc::Rc<[ProvinceId]>),
     PickAncestor(Box<Choice>),
     Recruit(panels::map_prompts::leader::Request),
-    Confirm(Command, ConfirmPrompt),
+    Confirm(Command, ConfirmPrompt, Option<AfterConfirm>),
     ResolveRebel(rebels::Resolve),
     Diplomacy(Tag),
     Post(Command),
     Aspect(Box<eu4_harmony_core_domain::internal::aspects::Confirmation>),
     CoreAll(std::rc::Rc<[Command]>),
+}
+
+fn close_popup(_: &Memory, _: usize) {
+    VISITED.with_borrow_mut(|pages| {
+        for state in pages.values_mut() {
+            if state.visible && state.selection.popup.current().is_some() {
+                state.selection.apply(Local::Back);
+                state.canvas.clear_bindings();
+                panels::pass::invalidate_projection();
+                crate::host().bump_gui_reuse_epoch();
+            }
+        }
+    });
+}
+
+fn close_teaching(m: &Memory, _: usize) {
+    let picker = VISITED.with_borrow_mut(|pages| {
+        let state = pages.get_mut(&6)?;
+        state.selection.apply(Local::Back);
+        state.canvas.clear_bindings();
+        panels::pass::invalidate_projection();
+        crate::host().bump_gui_reuse_epoch();
+        Some(state.faith.teaching_picker)
+    });
+    if let Some(window) = picker.filter(|w| *w != 0) {
+        let _ = WidgetPass::new(m, &panels::on_gui_thread).window(window, false);
+    }
 }
 fn submit_cores(root: PublicationRoot, actor: Tag, orders: &[Command]) -> Result<()> {
     use crate::publication::{panel_bus, InputPayload, OrderedCommand, OrderedInput, MAX_ORDERED_INPUTS};
@@ -615,11 +648,18 @@ impl State {
             Action::Highlight(targets) => FocusTargets::bind(button, targets),
             Action::ResolveRebel(resolve) => resolve.register(button, root, actor),
             Action::Recruit(request) => button.local(move |_, idler| panels::map_prompts::leader::open(idler, root, actor, request)),
-            Action::Confirm(command, prompt) => button.confirm(root, actor, DomainCommand::Internal(command), prompt, None),
+            Action::Confirm(command, prompt, after) => {
+                let close = match after {
+                    Some(AfterConfirm::ClosePopup) => Some(close_popup as fn(&Memory, usize)),
+                    Some(AfterConfirm::CloseTeaching) => Some(close_teaching as fn(&Memory, usize)),
+                    None => None,
+                };
+                button.confirm(root, actor, DomainCommand::Internal(command), prompt, close)
+            }
             Action::PickAncestor(pick) => {
-                let Choice { title, detail: body, command } = *pick;
+                let Choice { title, detail: body, command, .. } = *pick;
                 let command = DomainCommand::Internal(command.ok_or("missing ancestor command")?);
-                let prompt = ConfirmPrompt { title, body };
+                let prompt = ConfirmPrompt::country_message(title, body);
                 button.local(move |m, idler| {
                     panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, command.clone(), prompt.clone(), None)?;
                     let picker = VISITED.with_borrow_mut(|pages| {
@@ -674,9 +714,8 @@ pub(super) struct FocusTargets;
 
 impl FocusTargets {
     pub(super) fn bind(button: panels::bindings::Button, targets: std::rc::Rc<[ProvinceId]>) -> Result<panels::bindings::Registration> {
-        let cycle = Self::default();
         button.local(move |m, idler| {
-            if cycle.advance(&targets, |id| crate::host().center(m, idler.addr(), id))? {
+            if Self::apply(&targets, |ids| crate::host().highlight_provinces(m, idler.addr(), ids))? {
                 Ok(ApplyOutcome::Rebuild)
             } else {
                 Ok(ApplyOutcome::Handled)
@@ -684,12 +723,11 @@ impl FocusTargets {
         })
     }
 
-    fn advance(&self, targets: &[ProvinceId], center: impl FnOnce(ProvinceId) -> Result<()>) -> Result<bool> {
-        if let Some(&id) = targets.get(self.0.get()) {
-            center(id)?;
-            self.0.set((self.0.get() + 1) % targets.len());
-            return Ok(true);
+    fn apply(targets: &[ProvinceId], highlight: impl FnOnce(&[ProvinceId]) -> Result<()>) -> Result<bool> {
+        if targets.is_empty() {
+            return Ok(false);
         }
-        Ok(false)
+        highlight(targets)?;
+        Ok(true)
     }
 }

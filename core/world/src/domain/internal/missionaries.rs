@@ -179,13 +179,19 @@ pub(super) fn province(m: &Memory, ctx: &Ctx, owner: Country, p: Province, relig
         let sender = crate::country(m, ctx, sender)?;
         progress_tip = Tip::new(text([main.as_bytes(), &separator, status.as_bytes()].concat())?, duration(m, sender, p, true, &mut months)?.main);
         caption = localized(m, "CANCEL")?;
-        Choice::new(main, GameText::empty(), recall.then(|| written(tag, ctx.player, id, true)))?
+        let mut choice = Choice::new(main, GameText::empty(), recall.then(|| written(tag, ctx.player, id, true)))?;
+        if recall {
+            let prompt = crate::domain::provinces::prompts::missionary(m, ctx.country, p, name.as_bytes(), true)?;
+            choice = choice.confirmed(prompt.title, prompt.body);
+        }
+        choice
     } else if MAY_SEND.call(m, [country, p.addr()])? as u8 != 0 {
         let monthly = upkeep / 12;
         caption = economy::localized(m, c"PW_SEND_MISSIONARY_COST", [(c"COST", Fixed(monthly))])?;
         let cost = economy::localized(m, c"CONFIRMMISSION_MAINTENANCE_COST", [(c"COST", Fixed(monthly))])?;
         let delayed = text([cost.as_bytes(), b"\n\n", maintenance(m, ctx.country, p)?.as_bytes()].concat())?;
-        Choice::new(localized(m, "CLICK_TO_SEND_MISSIONARY")?, delayed, Some(written(tag, ctx.player, id, false)))?
+        let prompt = crate::domain::provinces::prompts::missionary(m, ctx.country, p, name.as_bytes(), false)?;
+        Choice::new(localized(m, "CLICK_TO_SEND_MISSIONARY")?, delayed, Some(written(tag, ctx.player, id, false)))?.confirmed(prompt.title, prompt.body)
     } else {
         caption = localized(m, "SEND")?;
         let (_, why) = game_string::written(m, |out| WHY_NOT.call(m, [country, out, p.addr()]))?;

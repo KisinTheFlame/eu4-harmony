@@ -14,16 +14,17 @@ static GROWTH: CheckedCall<2> = CheckedCall::direct(0x13531fa, "e8 21 95 76 ff",
 static DECLINE: CheckedCall<1> = CheckedCall::direct(0x1353420, "e8 eb 91 76 ff", "Declining prosperity");
 static PERCENT: CheckedCall<4> = CheckedCall::direct(0x1353298, "e8 83 93 16 00", "Prosperity chance percentage");
 static CORE_AREA: CheckedCall<3> = CheckedCall::direct(0x134ccfd, "e8 2e 79 0a ff", "Core all requirements");
-static INVESTMENTS: CheckedCall<3> = CheckedCall::direct(0x134c665, "e8 26 53 7f ff", "Trade company investments removed on statehood");
-static POWER_PRICE: CheckedCall<2> = CheckedCall::direct(0x134c6f5, "e8 a6 05 0c ff", "Centralization power cost");
-static REFORM_PRICE: CheckedCall<3> = CheckedCall::direct(0x134c71d, "e8 2e 04 0c ff", "Centralization reform progress cost");
+pub(in crate::domain::provinces) static INVESTMENTS: CheckedCall<3> =
+    CheckedCall::direct(0x134c665, "e8 26 53 7f ff", "Trade company investments removed on statehood");
+pub(in crate::domain::provinces) static POWER_PRICE: CheckedCall<2> = CheckedCall::direct(0x134c6f5, "e8 a6 05 0c ff", "Centralization power cost");
+pub(in crate::domain::provinces) static REFORM_PRICE: CheckedCall<3> = CheckedCall::direct(0x134c71d, "e8 2e 04 0c ff", "Centralization reform progress cost");
 const PROSPERITY_GAIN: usize = 0x233f7b8;
 const PROSPERITY_LOSS: usize = 0x233f79c;
 const PROSPERITY_EFFECT: usize = 0x250;
 pub(in crate::domain::provinces) const EDICT_EFFECT: usize = 0x120;
 pub(in crate::domain::provinces) const TRADE_COMPANY: usize = 0x8a8;
-const YEARS: usize = 0x233e34c;
-const REDUCTION: usize = 0x233dafc;
+pub(in crate::domain::provinces) const YEARS: usize = 0x233e34c;
+pub(in crate::domain::provinces) const REDUCTION: usize = 0x233dafc;
 
 pub(super) fn points() -> Vec<Point> {
     vec![

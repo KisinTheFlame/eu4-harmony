@@ -73,8 +73,8 @@ fn domain_dialog_keeps_the_clicked_order_and_only_agreement_submits_it() {
     let bus = panel_bus();
     let root = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap().root();
     let make = |count| {
-        let command = Box::new(DomainCommand::Development(Command::Debase(count)));
-        let prompt = Prompt::Domain { actor: ACTOR, command, declaration: None, after_accept: None };
+        let commands = Box::new([DomainCommand::Development(Command::Debase(count))]);
+        let prompt = Prompt::Domain { actor: ACTOR, commands, declaration: None, after_accept: None };
         Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) }
     };
     drop(make(1));

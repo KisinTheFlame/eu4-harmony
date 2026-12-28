@@ -90,7 +90,7 @@ impl View<'_, '_> {
                         row.text_tip(c"effect", &item.choice)?;
                     }
                 }
-                row.command(c"select", &item.choice)
+                row.button(choice_closing(c"select", &item.choice, AfterConfirm::ClosePopup)).map(drop)
             },
         )
     }

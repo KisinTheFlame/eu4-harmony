@@ -269,7 +269,7 @@ fn harmonized(m: &Memory, c: Country) -> GResult<Box<[Entry]>> {
             rows.push(Entry {
                 id: (u64::from(is_group) << 32) | index as u64,
                 frame: faith.icon(m)?,
-                choice: Choice { title, detail, command: None },
+                choice: Choice { title, detail, command: None, confirm: None },
                 values: Box::default(),
             });
         }

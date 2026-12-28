@@ -129,7 +129,7 @@ enum Prompt {
     Leader(Rc<leader::Dialog>),
     Mission(MissionCancelPrompt),
     Transport(AutoTransportPrompt),
-    Domain { actor: Tag, command: Box<DomainCommand>, declaration: Option<Rc<()>>, after_accept: Option<fn(&Memory, usize)> },
+    Domain { actor: Tag, commands: Box<[DomainCommand]>, declaration: Option<Rc<()>>, after_accept: Option<fn(&Memory, usize)> },
     Colony(colony::Release),
     Subject(Rc<subject::Form>),
     Setup { actor: Tag, command: Box<ProvinceCommand>, object: usize, form: Rc<ClientForm> },
@@ -147,34 +147,21 @@ impl Prompt {
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
     }
-    fn uses_country_message_dialog(&self) -> bool {
-        use eu4_harmony_core_domain::governance::{Command, RoyalAction};
-        match self {
-            Self::Mission(_) | Self::Transport(_) => true,
-            Self::Leader(_) => false,
-            Self::Subject(_) => false,
-            Self::Colony(_) | Self::Setup { .. } => false,
-            Self::Domain { command, .. } => match command.as_ref() {
-                DomainCommand::Internal(eu4_harmony_core_domain::internal::Command::PickAncestor(_)) => true,
-                DomainCommand::Internal(eu4_harmony_core_domain::internal::Command::Rebel(order)) => order.uses_country_message_dialog(),
-                DomainCommand::Builders(_) | DomainCommand::Governance(Command::Written(_)) => true,
-                DomainCommand::Governance(Command::Succession(s)) => s.action() == RoyalAction::Introduce,
-                _ => false,
-            },
-        }
-    }
     fn accept(&self, root: PublicationRoot) -> std::result::Result<Admission<Vec<BusTicket>>, SubmitRefusal> {
         if !self.valid_for(root) {
             return Err(SubmitRefusal::Expired);
         }
         match self {
-            Self::Domain { actor, command, declaration, after_accept } => {
-                if let DomainCommand::Dialogs(eu4_harmony_core_domain::dialogs::Command::Declare(boxed)) = command.as_ref() {
+            Self::Domain { actor, commands, declaration, after_accept } => {
+                if commands.is_empty() || commands.len() > MAX_ORDERED_INPUTS {
+                    return Err(SubmitRefusal::Expired);
+                }
+                if let [DomainCommand::Dialogs(eu4_harmony_core_domain::dialogs::Command::Declare(boxed))] = commands.as_ref() {
                     if !declaration.as_ref().is_some_and(|token| dialogs::outgoing::declare::pending(root, &boxed.0, boxed.1.as_ref(), token)) {
                         return Err(SubmitRefusal::Expired);
                     }
                 }
-                let admission = submit(root, [OrderedCommand::Domain { actor: Some(*actor), command: (**command).clone() }])?;
+                let admission = submit(root, commands.iter().cloned().map(|command| OrderedCommand::Domain { actor: Some(*actor), command }))?;
                 if let Some(close) = after_accept {
                     let idler = gui_idler_addr();
                     if idler != 0 {
@@ -282,12 +269,27 @@ pub fn confirm_domain(
     text: ConfirmPrompt,
     after_accept: Option<fn(&Memory, usize)>,
 ) -> Result<()> {
-    let declaration = if matches!(command, DomainCommand::Dialogs(eu4_harmony_core_domain::dialogs::Command::Declare(..))) {
+    confirm_domain_batch(m, idler, root, actor, Box::new([command]), text, after_accept)
+}
+
+pub fn confirm_domain_batch(
+    m: &Memory,
+    idler: usize,
+    root: PublicationRoot,
+    actor: Tag,
+    commands: Box<[DomainCommand]>,
+    text: ConfirmPrompt,
+    after_accept: Option<fn(&Memory, usize)>,
+) -> Result<()> {
+    if commands.is_empty() || commands.len() > MAX_ORDERED_INPUTS {
+        return Ok(());
+    }
+    let declaration = if matches!(commands.as_ref(), [DomainCommand::Dialogs(eu4_harmony_core_domain::dialogs::Command::Declare(..))]) {
         Some(dialogs::outgoing::declare::reserve().ok_or("declaration confirmation already closed or pending")?)
     } else {
         None
     };
-    let prompt = Prompt::Domain { actor, command: Box::new(command), declaration, after_accept };
+    let prompt = Prompt::Domain { actor, commands, declaration, after_accept };
     if !on_gui_thread() || idler == 0 || !prompt.valid_for(root) || !panel_bus().active_context().is_some_and(|ctx| ctx.root().same_context(&root)) {
         return Ok(());
     }
@@ -295,7 +297,7 @@ pub fn confirm_domain(
 }
 
 fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: &ConfirmPrompt) -> Result<()> {
-    let country_message = prompt.uses_country_message_dialog();
+    let country_message = text.is_country_message();
     let callback = Callback { table: &TABLE, answer: Rc::new(Answer { root, prompt, used: AtomicBool::new(false) }) };
     let mut agree = [0usize; 8];
     agree[7] = std::ptr::from_ref(&callback) as usize;

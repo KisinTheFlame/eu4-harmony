@@ -20,7 +20,7 @@ const FREE_CHRONICLES: GameFunction<1> = GameFunction::at(0x1045610);
 const COUNTRY_MONARCHS: GameFunction<2> = GameFunction::at(0x3129f0);
 const FREE_MONARCHS: GameFunction<1> = GameFunction::at(0x8eac0);
 const MONARCH_DATE: GameFunction<4> = GameFunction::at(0x312ae0);
-const RULER_TITLE: GameFunction<3> = GameFunction::at(0x315ad0);
+pub(in crate::domain) const RULER_TITLE: GameFunction<3> = GameFunction::at(0x315ad0);
 const FORMAT_CHRONICLE: GameFunction<7> = GameFunction::at(0x1042510);
 
 const TRIGGERED_ENTRIES: usize = 0x10;

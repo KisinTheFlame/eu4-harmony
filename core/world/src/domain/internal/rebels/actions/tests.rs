@@ -107,7 +107,7 @@ fn template_order_and_permissions_include_two_distinct_confirmations() {
     for row in &all {
         if let Some(Command::Rebel(order)) = &row.choice.command {
             assert_eq!((order.faction, order.seed), (ID, SEED));
-            assert_eq!(order.uses_country_message_dialog(), row.confirmation.is_some());
+            assert_eq!(matches!(order.kind, HarshTreatment | ProvokeRevolt), row.confirmation.as_ref().is_some_and(ConfirmPrompt::is_country_message));
             assert_eq!(order.province, row.province);
         }
     }

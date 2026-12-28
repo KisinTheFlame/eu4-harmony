@@ -257,8 +257,7 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
         let country = c.addr();
         let province = p.addr();
         Ok(match &cmd.action {
-            Action::Diplomatic { .. } | Action::Automate(_) => false,
-            Action::Area(_) | Action::Estate(_) | Action::Save(_) => false,
+            Action::Automate(_) | Action::Area(_) | Action::Estate(_) | Action::Save(_) => false,
             Action::Train(plan) => templates::allowed(m, *plan, actor, p, out)?,
             Action::Develop(skill) => {
                 let kind = *skill as usize;
@@ -358,7 +357,7 @@ fn confirmation(m: &Memory, request: Confirmation<'_>, territory: bool, province
         body.push(b'\n');
         body.extend_from_slice(choice.delayed.as_bytes());
     }
-    Ok(ConfirmPrompt { title: text(title)?, body: text(body)? })
+    Ok(ConfirmPrompt::new(text(title)?, text(body)?))
 }
 
 pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<Snapshot> {

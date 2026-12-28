@@ -35,6 +35,7 @@ static TRANSFER: CheckedCall<3> = CheckedCall::direct(0x101dd68, "e8 43 d7 b3 ff
 static RANGE: CheckedCall<2> = CheckedCall::direct(0x1021c83, "e8 48 e7 32 ff", "trade range");
 static PROMOTE: CheckedCall<3> = CheckedCall::direct(0x1022461, "e8 3a 23 3d ff", "trade page mercantilism check");
 const BASE_INCOME: usize = 0x778;
+const MERCANTILISM_GAIN_DEFINE: usize = 0x233dc44;
 
 static RANGE_LABEL: CheckedCall<2> = CheckedCall::direct(0x10201fa, "e8 41 39 6e 00", "Trade range label");
 static MERCANTILISM_LABEL: CheckedCall<4> = CheckedCall::direct(0x10202b5, "e8 e6 de 49 00", "Mercantilism label");
@@ -140,6 +141,7 @@ pub(super) fn points() -> Vec<Point> {
         EFFICIENCY.point(),
         RANGE.point(),
         PROMOTE.point(),
+        Point::keep(0x1019b8c, "48 63 0d b1 40 32 01", "Mercantilism gained per promotion").uses(&[MERCANTILISM_GAIN_DEFINE]),
         Point::keep(0x10225c8, "49 63 9d 78 07 00 00", "Trade income last month").uses(&[BASE_INCOME]),
     ]);
     points
@@ -345,7 +347,7 @@ impl Assignment<'_> {
                 command = Some(Command::new(actor, None, merchant::send_written(actor, self.location, id, mission))?);
             }
         }
-        Ok(MissionOption { choice: Choice { command, tooltip: text(main)? }, delayed: text(delayed)? })
+        Ok(MissionOption { choice: Choice { command, tooltip: text(main)?, confirm: None }, delayed: text(delayed)? })
     }
 }
 
@@ -505,13 +507,30 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
     if delayed.last() == Some(&b'\n') {
         delayed.pop();
     }
+    let promote_enabled = allowed as u8 != 0;
+    let promote_confirm = promote_enabled
+        .then(|| -> GResult<crate::domain::ConfirmPrompt> {
+            let mut spending = power::Spending::new(m, power::PROMOTE_MERCANTILISM, PowerKind::Dip, 0)?;
+            let cost_str = spending.cost(m, actor)?.to_string();
+            let gain = ((i64::from(m.i32(m.at(MERCANTILISM_GAIN_DEFINE))?) * 1000) / 100_000) as i32;
+            let (_, val) = game_string::written(m, |out| SIGNED_BALANCE.target().call(m, [out, &raw const gain as usize, 2, 1, 0]))?;
+            let title = text(loc(m, c"CV_PROMOTE_MERCANTILISM_DIALOG_TITLE")?)?;
+            let body = text(game_string::localized_with(
+                m,
+                c"CV_PROMOTE_MERCANTILISM_DESC".as_ptr() as usize,
+                &[(c"POWER_COST", cost_str.as_bytes()), (c"VAL", &val)],
+            )?)?;
+            Ok(crate::domain::ConfirmPrompt::new(title, body))
+        })
+        .transpose()?;
     let promote = Choice {
         tooltip: text(why)?,
-        command: if allowed as u8 != 0 {
+        command: if promote_enabled {
             Some(Command::new(actor, None, power::written(actor.letters(), power::PROMOTE_MERCANTILISM, PowerKind::Dip, 0))?)
         } else {
             None
         },
+        confirm: promote_confirm,
     };
     let provinces = province_array(m, ctx.world)?;
 
@@ -559,6 +578,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx) -> GResult<Trade> {
             } else {
                 None
             },
+            confirm: None,
         };
 
         let income = node_income(m, ctx, n.address, &country_text)?;

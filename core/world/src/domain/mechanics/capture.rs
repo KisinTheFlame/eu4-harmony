@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::ReadDefine;
 mod celestial;
 mod chronicle;
+pub(in crate::domain) use chronicle::RULER_TITLE;
 mod faction;
 mod imperial;
 mod papal;
@@ -397,7 +398,7 @@ fn golden_era_choice(m: &Memory, c: Country, p: &Page, id: &str) -> GResult<Choi
     let (may, help) = game_string::written(m, |out| ages::MAY_ENACT_GOLDEN_ERA.call(m, [c.addr(), out]))?;
     let mut choice = p.choice(id, may as u8 != 0, text(help)?, ages::golden_era_command(p.actor))?;
     if choice.command.is_some() {
-        choice.prompt = Some(crate::domain::ConfirmPrompt { title: localized(m, "GOLDENAGETTITLE")?, body: choice.tooltip.clone() });
+        choice.prompt = Some(crate::domain::ConfirmPrompt::new(localized(m, "GOLDENAGETTITLE")?, choice.tooltip.clone()));
     }
     Ok(choice)
 }
@@ -406,7 +407,7 @@ fn ability_prompt(m: &Memory, name: &GameText, effects: &[u8]) -> GResult<crate:
     use crate::economy::Value::Text;
     let title = localized(m, "CONFIRAGEABILITY")?;
     let body = crate::economy::localized(m, c"CONFIRAGEABILITY_TEXT", [(c"ABILITY", Text(name.as_bytes())), (c"EFFECT", Text(effects))])?;
-    Ok(crate::domain::ConfirmPrompt { title, body })
+    Ok(crate::domain::ConfirmPrompt::new(title, body))
 }
 
 fn age(m: &Memory, ctx: &World, c: Country, p: &mut Page) -> GResult<()> {
@@ -619,7 +620,7 @@ mod tests {
         page.age_icons.push((text("icon_age").unwrap(), pair.clone()));
         row.tips.push((Field::ReformToggle, pair.clone()));
         row.choice = page.choice("id", true, pair, command.clone()).unwrap();
-        row.choice.prompt = Some(crate::domain::ConfirmPrompt { title: text("A").unwrap(), body: text("B\n").unwrap() });
+        row.choice.prompt = Some(crate::domain::ConfirmPrompt::new(text("A").unwrap(), text("B\n").unwrap()));
         let field_bytes = size_of::<(Field, Tip)>() * (page.tips.capacity() + row.tips.capacity());
         let icon_bytes = size_of::<(GameText, Tip)>() * page.age_icons.capacity();
         page.rows.push(row);

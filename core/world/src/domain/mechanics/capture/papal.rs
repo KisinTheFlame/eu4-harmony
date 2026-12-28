@@ -244,8 +244,7 @@ fn appointment(m: &Memory, p: &Page, at: usize) -> GResult<Choice> {
     })?);
     let mut choice = p.choice("", can_appoint && can_pay, text(header)?, curia::appoint_text(p.actor))?;
     if choice.command.is_some() {
-        choice.prompt =
-            Some(ConfirmPrompt { title: localized(m, "CURIA_APPOINT_CARDINAL_SELF_TITLE")?, body: text(format(c"CURIA_APPOINT_CARDINAL_SELF_DESC")?)? });
+        choice.prompt = Some(ConfirmPrompt::new(localized(m, "CURIA_APPOINT_CARDINAL_SELF_TITLE")?, text(format(c"CURIA_APPOINT_CARDINAL_SELF_DESC")?)?));
     }
     Ok(choice)
 }
@@ -282,7 +281,7 @@ fn indulgence_confirmation(m: &Memory, at: usize, c: Country, actor: Tag) -> GRe
     if m.u8(c.addr() + EXCOMMUNICATED)? != 0 {
         body = combine(&body, localized(m, "EXCOMM_INDULG")?.as_bytes())?;
     }
-    Ok(ConfirmPrompt { title: localized(m, "CURIA_BUY_INDULGENCE_TITLE")?, body })
+    Ok(ConfirmPrompt::new(localized(m, "CURIA_BUY_INDULGENCE_TITLE")?, body))
 }
 
 fn controls(m: &Memory, p: &mut Page, at: usize, c: Country) -> GResult<()> {
@@ -319,10 +318,10 @@ fn controls(m: &Memory, p: &mut Page, at: usize, c: Country) -> GResult<()> {
         header.extend_from_slice(&reasons);
         let mut choice = p.choice("", may as u8 != 0, text(header)?, members_text("call_ecumenical_council", p.actor))?;
         if choice.command.is_some() {
-            choice.prompt = Some(ConfirmPrompt {
-                title: localized(m, "CURIA_CALL_ECUMENICAL_COUNCIL_TITLE")?,
-                body: council_description(m, at, c"CURIA_CALL_ECUMENICAL_COUNCIL_DESC")?,
-            });
+            choice.prompt = Some(ConfirmPrompt::new(
+                localized(m, "CURIA_CALL_ECUMENICAL_COUNCIL_TITLE")?,
+                council_description(m, at, c"CURIA_CALL_ECUMENICAL_COUNCIL_DESC")?,
+            ));
         }
         p.actions.push((Action::Council, choice));
     } else {
@@ -400,7 +399,7 @@ fn position(m: &Memory, ctx: &World, c: Country, p: &mut Page, papacy: usize, at
     let header = [b"\xa7Y".as_slice(), row.name.as_bytes(), b"\xa7!"].concat();
     row.choice = p.choice("", may as u8 != 0, with_reasons(&header, &reason)?, curia::council_text(p.actor, side, None))?;
     if row.choice.command.is_some() {
-        row.choice.prompt = Some(ConfirmPrompt { title: row.name.clone(), body: format_text(m, desc, &[(c"IMPACT", impact.as_bytes())])? });
+        row.choice.prompt = Some(ConfirmPrompt::new(row.name.clone(), format_text(m, desc, &[(c"IMPACT", impact.as_bytes())])?));
     }
     p.rows.push(row);
     Ok(())
@@ -452,7 +451,7 @@ fn concessions(m: &Memory, papacy: usize, at: usize, c: Country, p: &mut Page) -
                         c"COUNCIL_CONCESSION_C_DESC",
                         [(c"IMPACT", Value::Text(impact.as_bytes())), (c"NAME", Value::Text(row.name.as_bytes())), (c"COST", Value::Fixed(price))],
                     )?;
-                    row.choice.prompt = Some(ConfirmPrompt { title: localized(m, "COUNCIL_CONCESSION_C_TITLE")?, body });
+                    row.choice.prompt = Some(ConfirmPrompt::new(localized(m, "COUNCIL_CONCESSION_C_TITLE")?, body));
                 }
             }
             p.rows.push(row);
@@ -484,7 +483,7 @@ fn bull_prompt(m: &Memory, name: &GameText, price: i32, effects: &[u8], pope: &G
             (c"RELIGION", &religion.name().read(m)?),
         ],
     )?;
-    Ok(ConfirmPrompt { title: localized(m, "CURIA_PICK_GOLDEN_BULL_TITLE")?, body })
+    Ok(ConfirmPrompt::new(localized(m, "CURIA_PICK_GOLDEN_BULL_TITLE")?, body))
 }
 
 fn candidate_share(score: i32, total: i64) -> i32 {

@@ -62,6 +62,18 @@ fn title(m: &Memory, e: EdictDefinition) -> GResult<GameText> {
     let key = std::ffi::CString::new(e.key().read(m)?).map_err(|e| e.to_string())?;
     text(game_string::localized(m, key.as_ptr() as usize)?)
 }
+fn runtime_area(m: &Memory, w: &World, a: usize) -> GResult<usize> {
+    let manager = m.ptr(w.world.addr() + AREA_DATA)?;
+    if manager == 0 || a == 0 {
+        return Ok(0);
+    }
+    let data = m.ptr(manager + 0x18)?;
+    let index = m.u32(a + 0x10)? as usize;
+    if data == 0 || index > 32768 {
+        return Ok(0);
+    }
+    Ok(m.ptr(data + 0x98 * index + 0x38)?)
+}
 fn check(m: &Memory, w: &World, c: Country, p: Province, change: Change, out: usize) -> GResult<bool> {
     let actor = c.tag(m)?;
     let a = area(m, p)?;
@@ -72,10 +84,22 @@ fn check(m: &Memory, w: &World, c: Country, p: Province, change: Change, out: us
     let ok = match change {
         Change::Make => MAKE.target().call(m, [c.addr(), p.addr(), out])?,
         Change::Abandon => ABANDON.target().call(m, [c.addr(), p.addr(), out])?,
-        Change::Edict(id) => {
+        Change::Edict(which) => {
             let Some(state) = state else { return Ok(false) };
-            let Some(e) = definitions(m)?.get(id as usize).copied() else { return Ok(false) };
-            EDICT.target().call(m, [state.addr(), e.addr(), out])?
+            let target = match which {
+                Some(id) => definitions(m)?.get(id as usize).copied().map_or(0, EdictDefinition::addr),
+                None => {
+                    if state.edict(m)?.is_some() {
+                        0
+                    } else {
+                        return Ok(false);
+                    }
+                }
+            };
+            if which.is_some() && target == 0 {
+                return Ok(false);
+            }
+            EDICT.target().call(m, [state.addr(), target, out])?
         }
         Change::Centralize(capital) => {
             let Some(s) = state else { return Ok(false) };
@@ -86,20 +110,11 @@ fn check(m: &Memory, w: &World, c: Country, p: Province, change: Change, out: us
             CENTRALIZE.target().call(m, [s.addr(), out])?
         }
         Change::Concentrate => {
-            let manager = m.ptr(w.world.addr() + AREA_DATA)?;
-            if manager == 0 {
-                return Ok(false);
-            }
-            let data = m.ptr(manager + 0x18)?;
-            let index = m.u32(a + 0x10)? as usize;
-            if data == 0 || index > 32768 {
-                return Ok(false);
-            }
-            let at = m.ptr(data + 0x98 * index + 0x38)?;
+            let at = runtime_area(m, w, a)?;
             if at == 0 {
                 return Ok(false);
             }
-            CONCENTRATE.target().call(m, [at, actor.0 as usize, actor.0 as usize, 0, 0, 0, 0, 0])?
+            CONCENTRATE.target().call(m, [at, actor.0 as usize, actor.0 as usize, 0, 0, 0, 0, out])?
         }
     };
     Ok(ok as u8 != 0)
@@ -116,7 +131,9 @@ pub(super) fn written(m: &Memory, w: &World, c: Country, p: Province, change: Ch
         Change::Make => commands::write("make_state_command", province),
         Change::Abandon => commands::write("abandon_state_command", province),
         Change::Centralize(capital) => commands::write(&key(0x3be7)?, Block::new().word("province", capital)),
-        Change::Edict(which) => commands::write("enact_edict", Block::new().tag("country", actor).word("province", id).word("which", which)),
+        Change::Edict(which) => {
+            commands::write("enact_edict", Block::new().tag("country", actor).word("province", id).word("which", which.map_or(-1, |i| i as i32)))
+        }
         Change::Concentrate => {
             let raw = game_string::read(m, area(m, p).ok()? + investments::AREA_NAME).ok()?;
             let name = std::str::from_utf8(&raw).ok()?;
@@ -169,14 +186,36 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
             days: 0,
             choices: Box::new([]),
             cores: Box::new([]),
+            core_all_confirm: None,
         };
+        let raw_area_name = game_string::read(m, a + 0x68)?;
+        let edicts = definitions(m)?;
         let choice = |change, label, head: Option<&std::ffi::CStr>| -> GResult<Choice> {
             let (enabled, why) = game_string::written::<_, crate::Fail>(m, |out| check(m, w, c, p, change, out))?;
             let (tooltip, delayed) = match head {
                 Some(key) => (text(game_string::localized(m, key.as_ptr() as usize)?)?, text(why)?),
                 None => (text(why)?, GameText::empty()),
             };
+            let confirm = if enabled {
+                let prompt = match change {
+                    Change::Make => crate::domain::provinces::prompts::make_state(m, w.world, c, actor, p, a, &raw_area_name)?,
+                    Change::Abandon => crate::domain::provinces::prompts::abandon_state(m, w.world, c, actor, p, a, &raw_area_name)?,
+                    Change::Concentrate => crate::domain::provinces::prompts::concentrate(m, runtime_area(m, w, a)?, &raw_area_name, actor, actor)?,
+                    Change::Centralize(_) => {
+                        let s = state.ok_or_else(|| "missing state for centralize prompt".to_string())?;
+                        crate::domain::provinces::prompts::centralize(m, c, s.addr(), &raw_area_name)?
+                    }
+                    Change::Edict(which) => {
+                        let def = which.and_then(|id| edicts.get(id as usize).copied());
+                        crate::domain::provinces::prompts::edict(m, &raw_area_name, def)?
+                    }
+                };
+                Some(Box::new(prompt))
+            } else {
+                None
+            };
             Ok(Choice {
+                confirm,
                 label,
                 tooltip,
                 delayed,
@@ -197,6 +236,26 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
                     if let Some(cmd) = province::choice(m, c, item, cmd)?.order {
                         cores.push(cmd)
                     }
+                }
+            }
+            if !cores.is_empty() && total_provinces > 0 {
+                use crate::domain::provinces::details::{CoreCandidates, CORE_ALL as STATE_CORE_ALL, CORE_ARRAY};
+                let cap = (total_provinces as usize).max(cores.len());
+                let mut storage = vec![0usize; cap];
+                let mut candidates = CoreCandidates { table: m.at(CORE_ARRAY), data: storage.as_mut_ptr(), capacity: cap as i32, count: 0 };
+                let mut total_cost = 0i32;
+                let mut eligible = 0i32;
+                STATE_CORE_ALL.target().call(m, [c.addr(), a, &raw mut candidates as usize, &raw mut total_cost as usize, &raw mut eligible as usize])?;
+                let count = containers::bounded(candidates.count, cap)?;
+                if candidates.data == storage.as_mut_ptr() && count > 0 {
+                    row.core_all_confirm = Some(crate::domain::provinces::prompts::core_all_state(
+                        m,
+                        &raw_area_name,
+                        &raw const candidates as usize,
+                        count as i32,
+                        eligible,
+                        total_cost,
+                    )?);
                 }
             }
             row.cores = cores.into_boxed_slice();
@@ -237,8 +296,12 @@ pub(super) fn capture(m: &Memory, w: &World, actor: Tag, q: Query) -> GResult<Sn
                 row.time = text(game_string::written(m, |out| ELAPSED.target().call(m, [out, row.days as usize]))?.1)?;
             }
             if matches!(q, Query::PickEdict(_)) {
-                row.choices =
-                    definitions(m)?.into_iter().enumerate().map(|(i, e)| choice(Change::Edict(i as u32), title(m, e)?, None)).collect::<GResult<_>>()?;
+                let mut choices: Vec<Choice> =
+                    edicts.iter().copied().enumerate().map(|(i, e)| choice(Change::Edict(Some(i as u32)), title(m, e)?, None)).collect::<GResult<_>>()?;
+                if s.edict(m)?.is_some() {
+                    choices.push(choice(Change::Edict(None), localized(m, c"NO_EDICT", [])?, None)?);
+                }
+                row.choices = choices.into_boxed_slice();
             }
         }
         rows.push(row)

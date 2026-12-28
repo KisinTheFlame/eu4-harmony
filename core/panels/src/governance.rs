@@ -160,6 +160,15 @@ fn close_pool(_: &Memory, _: usize) {
     panels::pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
 }
+fn close_privileges(_: &Memory, _: usize) {
+    DISPLAYS.with_borrow_mut(|pages| {
+        if let Some(d) = pages.get_mut(&13).filter(|d| matches!(d.state.menu.current(), Some(Menu::Privileges(_)))) {
+            d.state.menu.close();
+        }
+    });
+    panels::pass::invalidate_projection();
+    crate::host().bump_gui_reuse_epoch();
+}
 pub(super) fn reset() {
     DEMANDS.reset();
     let live_memory = eu4_harmony_core_native::memory().copied();
@@ -285,8 +294,14 @@ fn project(
             Ok(ApplyOutcome::Rebuild)
         }),
         Intent::Prompt(order, text) => {
-            let hire = matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. });
-            button.confirm(context, viewer, DomainCommand::Governance(order), text, hire.then_some(close_pool))
+            let after = if matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. }) {
+                Some(close_pool as fn(&Memory, usize))
+            } else if q == Query::Estates {
+                Some(close_privileges as fn(&Memory, usize))
+            } else {
+                None
+            };
+            button.confirm(context, viewer, DomainCommand::Governance(order), text, after)
         }
         Intent::Order(order) => button.command(viewer, DomainCommand::Governance(order)),
     })

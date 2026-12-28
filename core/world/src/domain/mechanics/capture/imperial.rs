@@ -175,7 +175,7 @@ fn controls(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GResult<()> {
         let mut leave = p.choice("leave", allowed, tip, empire::written_leave(p.actor))?;
         if allowed {
             let body = game_string::written(m, |out| LEAVE_EFFECTS.call(m, [actor, out, 0]))?.1;
-            leave.prompt = Some(ConfirmPrompt { title: localized(m, "LEAVE_HRE_CONFIRM")?, body: text(body)? });
+            leave.prompt = Some(ConfirmPrompt::new(localized(m, "LEAVE_HRE_CONFIRM")?, text(body)?));
         }
         p.actions.push((Action::LeaveEmpire, leave));
     } else {
@@ -184,7 +184,7 @@ fn controls(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GResult<()> {
         let title = if allowed { localized(m, "JOIN_EMPIRE")? } else { format_text(m, c"CANNOT_JOIN_EMPIRE", &[(c"REASONS", &reasons)])? };
         let mut join = p.choice("join", allowed, title.clone(), empire::written_join(p.actor))?;
         if allowed {
-            join.prompt = Some(ConfirmPrompt { title: title.clone(), body: localized(m, "JOIN_EMPIRE_CONFIRM_DESC")? });
+            join.prompt = Some(ConfirmPrompt::new(title.clone(), localized(m, "JOIN_EMPIRE_CONFIRM_DESC")?));
         }
         p.actions.push((Action::JoinEmpire, join));
         // Join covers the disabled Leave button at the same anchor.
@@ -195,10 +195,8 @@ fn controls(m: &Memory, ctx: &World, p: &mut Page, at: usize) -> GResult<()> {
     let tip = if count > 0 { format_text(m, c"ADD_PROVINCES_TO_HRE_TOOLTIP", &[(c"NUM", num.as_bytes())])? } else { localized(m, "NO_PROVINCES_TO_ADD")? };
     let mut add = p.choice(&num, count > 0, tip, empire::written_add(p.actor))?;
     if count > 0 {
-        add.prompt = Some(ConfirmPrompt {
-            title: localized(m, "ADD_PROVINCES_TO_EMPIRE")?,
-            body: format_text(m, c"ADD_PROVINCES_TO_EMPIRE_DESC", &[(c"NUM", num.as_bytes())])?,
-        });
+        add.prompt =
+            Some(ConfirmPrompt::new(localized(m, "ADD_PROVINCES_TO_EMPIRE")?, format_text(m, c"ADD_PROVINCES_TO_EMPIRE_DESC", &[(c"NUM", num.as_bytes())])?));
     }
     p.actions.push((Action::AddAll, add));
     let (allowed, reasons) = game_string::written(m, |out| DISMANTLE.call(m, [c.addr(), out]))?;
@@ -460,7 +458,7 @@ pub(super) fn empire_page(m: &Memory, ctx: &World, p: &mut Page) -> GResult<()> 
                 let mut revoke = p.choice(&key, true, GameText::empty(), written_revoke(emperor))?;
                 let description = format_text(m, c"HRE_REVOKE_CONFIRM_DESC", &[(c"REFORM", row.name.as_bytes())])?;
                 let effects = game_string::written(m, |out| REVOKE_EFFECTS.target().call(m, [at, out]))?.1;
-                revoke.prompt = Some(ConfirmPrompt { title: localized(m, "HRE_REVOKE_CONFIRM_TITLE")?, body: combine(&description, &effects)? });
+                revoke.prompt = Some(ConfirmPrompt::new(localized(m, "HRE_REVOKE_CONFIRM_TITLE")?, combine(&description, &effects)?));
                 row.imperial.revoke = Some(Box::new(revoke));
             }
             if show_vote {

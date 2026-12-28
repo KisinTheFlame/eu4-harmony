@@ -153,7 +153,7 @@ pub(super) fn festival(m: &Memory, church: usize, actor: Tag, faith: Faith, term
         detail.extend(cost_line(c"CHURCH_POWER_NOT_ENOUGH")?.as_bytes());
     }
     let command = (allowed && enough).then(|| Command::Aspect(Box::new(Change { religion: terms.religion.clone(), key, operation: Operation::Celebrate })));
-    Ok(Choice { title: trim(m, &title)?, detail: trim(m, &detail)?, command })
+    Ok(Choice { title: trim(m, &title)?, detail: trim(m, &detail)?, command, confirm: None })
 }
 
 fn celebrate(m: &Memory, change: &Change, church: usize, actor: Tag, faith: Faith) -> GResult<Option<String>> {

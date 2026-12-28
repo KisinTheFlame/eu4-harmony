@@ -9,9 +9,3 @@ pub struct Order {
     pub owner: Tag,
     pub confirmed_amount: i32,
 }
-
-impl Order {
-    pub fn uses_country_message_dialog(&self) -> bool {
-        matches!(self.kind, Kind::HarshTreatment | Kind::ProvokeRevolt)
-    }
-}

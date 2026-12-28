@@ -85,7 +85,7 @@ fn rows(m: &Memory, tag: Tag, at: usize, active: &[usize]) -> GResult<Box<[Entry
         let title = text([value.as_bytes(), b"\n", &name].concat())?;
         let detail = development::institutions::scaled_sources(m, at, index, false)?;
         let icon = development::texture(m, at, position)?;
-        let choice = Choice { title, detail, command: None };
+        let choice = Choice { title, detail, command: None, confirm: None };
         rows.push((name, Entry { id: index as u64, values: Box::new([value, icon]), choice, frame: 1 }));
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));

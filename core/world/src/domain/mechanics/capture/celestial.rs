@@ -221,7 +221,7 @@ fn reform_prompt(m: &Memory, item: usize, title: &GameText) -> GResult<ConfirmPr
     command[COMMAND_REFORM / 8] = item;
     let mut body = economy::localized(m, c"ARE_YOU_SURE_PASS_REFORM", [(c"REFORMTITLE", Value::Text(title.as_bytes()))])?.into_bytes();
     body.extend(game_string::written(m, |out| REFORM_COST.target().call(m, [command.as_ptr() as usize, out]))?.1);
-    Ok(ConfirmPrompt { title: title.clone(), body: text(body)? })
+    Ok(ConfirmPrompt::new(title.clone(), text(body)?))
 }
 
 pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
@@ -259,7 +259,7 @@ fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<(
             [(c"MERITOCRACYCOST", Value::Fixed(m.i32(item + COST)?)), (c"YEARS", Value::Fixed(years)), (c"EFFECTS", Value::Text(&effects))],
         )?;
         body.extend_from_slice(cost.as_bytes());
-        row.choice.prompt = Some(ConfirmPrompt { title: text(&header)?, body: text(body)? });
+        row.choice.prompt = Some(ConfirmPrompt::new(text(&header)?, text(body)?));
     }
     if !header.is_empty() {
         header.push(b'\n');
@@ -361,10 +361,7 @@ mod tests {
             row.choice = p.choice("test", allowed, GameText::empty(), celestial_empire::written_enact("test")).unwrap();
             decree(m, item.at(), vec![], &mut row).unwrap();
             assert_eq!(row.choice.delayed.as_bytes(), b" only one bonus text");
-            assert_eq!(
-                row.choice.prompt,
-                allowed.then(|| ConfirmPrompt { title: text("decree").unwrap(), body: text("pass decree? only one 12.5 for 2").unwrap() })
-            );
+            assert_eq!(row.choice.prompt, allowed.then(|| ConfirmPrompt::new(text("decree").unwrap(), text("pass decree? only one 12.5 for 2").unwrap())));
         }
         let prompt = reform_prompt(m, 42, &text("reform").unwrap()).unwrap();
         assert_eq!(prompt.body.as_bytes(), b"pass reform? mandate");

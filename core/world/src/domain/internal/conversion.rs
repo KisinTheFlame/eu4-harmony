@@ -58,7 +58,13 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, subjects: bool) -> GResult<Religion
     let piety = if piety::uses_piety(m, ctx.country)? {
         let action = |check: GameFunction<2>, title: &str, kind: &str| -> GResult<Choice> {
             let (may, why) = game_string::written(m, |out| check.call(m, [c, out]))?;
-            Choice::new(localized(m, title)?, text(why)?, (may as u8 != 0).then(|| piety::text(kind, ctx.player)))
+            let enabled = may as u8 != 0;
+            let detail = text(why)?;
+            let mut choice = Choice::new(localized(m, title)?, detail.clone(), enabled.then(|| piety::text(kind, ctx.player)))?;
+            if enabled {
+                choice = choice.confirmed_country_message(localized(m, "CONFIRM_ACTION_T")?, detail);
+            }
+            Ok(choice)
         };
         Some([action(piety::MAY_ENFORCE, "positive_piety", "use_high_piety")?, action(piety::MAY_CALL, "negative_piety", "use_low_piety")?])
     } else {

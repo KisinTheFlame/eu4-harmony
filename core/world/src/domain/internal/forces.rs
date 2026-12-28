@@ -93,7 +93,12 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx) -> GResult<Military> {
     let slackening = m.u8(c.addr() + SLACKENING)? != 0;
     let (can, why) = game_string::written(m, |out| SLACKEN.call(m, [c.addr(), usize::from(!slackening), out]))?;
     let token = crate::commands::type_name(m, SLACKEN_TOKEN).ok_or_else(|| "unknown recruitment standards command".to_owned())?;
-    let slacken = Choice::new(localized(m, "SLACKENRECRUITSTANDS")?, text(why)?, (can as u8 != 0).then(|| piety::text(&token, ctx.player)))?;
+    let slacken_enabled = can as u8 != 0;
+    let slacken_detail = text(why)?;
+    let mut slacken = Choice::new(localized(m, "SLACKENRECRUITSTANDS")?, slacken_detail.clone(), slacken_enabled.then(|| piety::text(&token, ctx.player)))?;
+    if slacken_enabled {
+        slacken = slacken.confirmed_country_message(localized(m, "CONFIRM_SLACKEN")?, slacken_detail);
+    }
     let professionalism = c.army_professionalism(m)?;
     let discipline = navy::written(m, DISCIPLINE, c.addr(), 0)?;
     let mut tactics = 0i32;
