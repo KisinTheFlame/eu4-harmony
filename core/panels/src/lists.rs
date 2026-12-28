@@ -247,7 +247,7 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
         }
         Ok(node == 0)
     }
-    /// Native layout leaves the scroll position and entry animation to CLEAR and ADD.
+    /// Native layout leaves scrolling to CLEAR and ADD. Both layouts snap new rows.
     pub(super) fn update_layout<'a>(&mut self, pass: &WidgetPass, keys: &[K], template: impl Fn(K) -> &'a [u8], layout: SmoothLayout) -> Result<&[usize]> {
         let m = pass.m;
         pass.check()?;
@@ -283,9 +283,7 @@ impl<K: Copy + Eq + Hash> ManagedSmoothList<K> {
                     if root == 0 {
                         return Err("missing smooth row window".into());
                     }
-                    if layout == SmoothLayout::RestoreScroll {
-                        m.write(row + SMOOTH_SNAP, &[1])?;
-                    }
+                    m.write(row + SMOOTH_SNAP, &[1])?;
                     SMOOTH_ADD.call(m, [self.at, row, 1])?;
                     Ok(root)
                 })();
@@ -556,7 +554,7 @@ mod tests {
         assert_eq!(m.u8(mixed[1] + TEMPLATE_INITIAL), Ok(b'r'));
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(1.5f32.to_bits()));
         let native = view.update_layout(&pass, &[1], |_| b"row", SmoothLayout::Native).unwrap();
-        assert_eq!(m.u8(native[0] + SMOOTH_SNAP), Ok(0));
+        assert_eq!(m.u8(native[0] + SMOOTH_SNAP), Ok(1));
         assert_eq!(m.u32(bar.at() + SLIDER + VALUE), Ok(0));
         view.retire(m).unwrap();
         assert_eq!(m.ptr(list.at() + SMOOTH_FIRST), Ok(0));
