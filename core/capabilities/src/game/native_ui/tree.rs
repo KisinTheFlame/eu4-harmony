@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     containers,
     memory::Memory,
     objects::{
-        gui::{grid, overlapping},
+        gui::{globals, grid, overlapping, MouseInput},
         GuiElement, GuiListBox, GuiListEntry, GuiManager, GuiScene, GuiWindow, NativeString, StructVec, ValVec,
     },
 };
@@ -280,6 +280,46 @@ fn scene_root_ranks(m: &Memory, scene: Option<GuiScene>) -> Result<BTreeMap<usiz
     Ok(ranks)
 }
 
+fn current_cursor_index(m: &Memory) -> Option<i32> {
+    let input = m.ptr(m.at(globals::INPUT)).ok().filter(|&p| p != 0)?;
+    let mouse = m.ptr(input + MouseInput::MOUSE_OBJECT).ok().filter(|&p| p != 0)?;
+    m.i32(mouse + MouseInput::CURRENT_CURSOR).ok()
+}
+
+fn closed_window_draws(m: &Memory, scene: Option<GuiScene>, live: &[GuiWindow], pending: &BTreeMap<usize, Window>) -> Result<Vec<String>> {
+    let Some(scene) = scene else { return Ok(Vec::new()) };
+    let mut closed_nodes = BTreeMap::new();
+    for &win in live {
+        if !win.open(m)? && win.slide_state(m)? != GuiWindow::SLIDE_CLOSING {
+            let node = win.node(m)?;
+            if node != 0 {
+                let name = pending.get(&win.addr()).map(|w| w.name.as_str()).filter(|s| !s.is_empty()).map_or_else(|| format!("0x{:x}", win.addr()), str::to_owned);
+                closed_nodes.insert(node, name);
+            }
+        }
+    }
+    if closed_nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root_a = scene.root_addr();
+    let root_b = scene.addr() + GuiScene::SECOND_ROOT;
+    let mut leaked = BTreeSet::new();
+    for drawn in scene.draw_list().read(m, MAX_REGISTERED)? {
+        let mut cur = drawn;
+        for _ in 0..32 {
+            if cur == 0 || cur == root_a || cur == root_b {
+                break;
+            }
+            if let Some(name) = closed_nodes.get(&cur) {
+                leaked.insert(name.clone());
+                break;
+            }
+            cur = m.ptr(cur + GuiScene::PARENT).unwrap_or(0);
+        }
+    }
+    Ok(leaked.into_iter().collect())
+}
+
 pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::Tree) -> GResult<NativeUiTree> {
     let idler = active_idler(m)?;
     let open_only = open_only.unwrap_or(true);
@@ -367,6 +407,9 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             audit.check(m, idler, &data.name, at)?;
         }
     }
+    let is_settled = settled(m, idler);
+    let closed_draws = if is_settled { closed_window_draws(m, scene, &live, &pending)? } else { Vec::new() };
+    let cursor_index = current_cursor_index(m);
     let mut roots = Vec::new();
     let mut nested = Vec::new();
     for win in live {
@@ -397,5 +440,12 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             walk.visit(win, data.name.clone(), "root", 0)?;
         }
     }
-    Ok(NativeUiTree { unbound_controls: audit.violations, settled: settled(m, idler), client_size, windows: walk.windows })
+    Ok(NativeUiTree {
+        unbound_controls: audit.violations,
+        closed_window_draws: closed_draws,
+        settled: is_settled,
+        cursor_index,
+        client_size,
+        windows: walk.windows,
+    })
 }

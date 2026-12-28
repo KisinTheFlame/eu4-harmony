@@ -6,7 +6,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{checkbox, functions, sprite_nodes},
-        GuiButton, GuiEditBox, GuiElement, GuiManager, GuiTextBox, GuiTextRenderer, InlineArray, TextTexture,
+        GuiButton, GuiEditBox, GuiElement, GuiManager, GuiScene, GuiTextBox, GuiTextRenderer, InlineArray, TextTexture,
     },
 };
 use eu4_harmony_remote::native_ui::{GuiPoint, NativeElementSnapshot, ScreenRect};
@@ -111,9 +111,68 @@ fn text_position(m: &Memory, renderer: GuiTextRenderer) -> Result<GuiPoint> {
     Ok(GuiPoint { x, y })
 }
 
+fn resolved_world_translation(m: &Memory, node: usize) -> Result<(f32, f32)> {
+    let direct_tx = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TX)?);
+    let direct_ty = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TY)?);
+    // `CGraphicsNode`'s constructor (`0x1561fd0`) initializes `+0xac..+0xe8` to
+    // the identity matrix (`WORLD_MATRIX_XX = 1.0`, `WORLD_TX = 0.0`,
+    // `WORLD_TY = 0.0`), while `0x14dd010` / `0x14dd7a0` compute world
+    // translations strictly by summing `LOCAL_TX/TY` (`+0x9c/+0xa0`) down the
+    // `GuiScene::PARENT` (`+0x110`) chain. Walking `PARENT` whenever attached
+    // gives identical coordinates before and after `CGui::Draw`.
+    if m.ptr(node + GuiScene::PARENT)? == 0 {
+        return Ok((direct_tx, direct_ty));
+    }
+    let mut tx = 0.0_f32;
+    let mut ty = 0.0_f32;
+    let mut cur = node;
+    for _ in 0..32 {
+        if cur == 0 {
+            break;
+        }
+        let parent = m.ptr(cur + GuiScene::PARENT)?;
+        if parent == 0 {
+            let wx = f32::from_bits(m.u32(cur + GuiTextRenderer::WORLD_TX)?);
+            let wy = f32::from_bits(m.u32(cur + GuiTextRenderer::WORLD_TY)?);
+            if !wx.is_finite() || !wy.is_finite() {
+                return Ok((direct_tx, direct_ty));
+            }
+            tx += wx;
+            ty += wy;
+            break;
+        }
+        let lx = f32::from_bits(m.u32(cur + GuiScene::LOCAL_TX)?);
+        let ly = f32::from_bits(m.u32(cur + GuiScene::LOCAL_TY)?);
+        if !lx.is_finite() || !ly.is_finite() {
+            return Ok((direct_tx, direct_ty));
+        }
+        tx += lx;
+        ty += ly;
+        cur = parent;
+    }
+    Ok((tx, ty))
+}
+
+fn quantize_alpha(alpha: f32) -> Option<u16> {
+    alpha.is_finite().then(|| (alpha.clamp(0.0, 1.0) * 1000.0).round() as u16)
+}
+
+fn read_node_alpha_permille(m: &Memory, node: usize, class: usize) -> Result<Option<u16>> {
+    if node == 0 || class == 0 {
+        return Ok(None);
+    }
+    let getter = m.ptr(class + 0x10).unwrap_or(0);
+    if getter == m.at(sprite_nodes::IMAGE_ALPHA) {
+        return Ok(quantize_alpha(f32::from_bits(m.u32(node + 0x1e4)?)));
+    }
+    if getter == m.at(sprite_nodes::NODE_ALPHA) {
+        return Ok(quantize_alpha(f32::from_bits(m.u32(node + 0x54)?)));
+    }
+    Ok(None)
+}
+
 fn text_rect(m: &Memory, screen: Screen, r: GuiTextRenderer, local: GuiPoint, override_size: Option<Size>) -> Result<Option<ScreenRect>> {
-    let tx = r.world_tx(m)?;
-    let ty = r.world_ty(m)?;
+    let (tx, ty) = resolved_world_translation(m, r.addr())?;
     if !tx.is_finite() || !ty.is_finite() {
         return Ok(None);
     }
@@ -210,6 +269,7 @@ fn caption_size(m: &Memory, node: usize) -> Result<Option<Size>> {
 #[derive(Default)]
 struct Sprite {
     frame: Option<i32>,
+    alpha_permille: Option<u16>,
     rect: Option<ScreenRect>,
 }
 
@@ -236,7 +296,8 @@ fn read_sprite_node(m: &Memory, node: usize, screen: Option<Screen>) -> Result<S
         return Ok(Sprite::default());
     }
     let frame = if is_progress { i32::from(m.u16(node + 0x1a8)?) } else { m.i32(node + 0x64)? };
-    let mut sprite = Sprite { frame: Some(frame), rect: None };
+    let alpha_permille = read_node_alpha_permille(m, node, class)?;
+    let mut sprite = Sprite { frame: Some(frame), alpha_permille, rect: None };
     let Some(screen) = screen else { return Ok(sprite) };
     let (mut origin_size, mut hit_size) = if is_image {
         let Some(bounds) = image_bounds(m, node)? else { return Ok(sprite) };
@@ -278,8 +339,7 @@ fn read_sprite_node(m: &Memory, node: usize, screen: Option<Screen>) -> Result<S
         return Ok(sprite);
     }
     // Sprites share the scene transform and scissor fields with text nodes.
-    let tx = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TX)?);
-    let ty = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TY)?);
+    let (tx, ty) = resolved_world_translation(m, node)?;
     if !tx.is_finite() || !ty.is_finite() {
         return Ok(sprite);
     }
@@ -366,6 +426,7 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
         truncated: None,
         frame: None,
         index: None,
+        alpha_permille: None,
         text: None,
         position: GuiPoint::default(),
         screen_rect: None,
@@ -374,8 +435,10 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
         "checkbox" => {
             control.disabled = Some(m.u8(addr + checkbox::ENABLED)? == 0);
             control.frame = Some(m.i32(addr + checkbox::FRAME)?);
+            let sprite = read_sprite_node(m, m.ptr(addr + checkbox::SPRITE)?, screen)?;
+            control.alpha_permille = sprite.alpha_permille;
             if screen.is_some() {
-                control.screen_rect = read_sprite_node(m, m.ptr(addr + checkbox::SPRITE)?, screen)?.rect;
+                control.screen_rect = sprite.rect;
             }
         }
         "text_box" => {
@@ -384,6 +447,8 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
             let renderer = tb.renderer(m)?;
             control.truncated = Some(renderer.map_or(Ok(false), |r| r.truncated(m))?);
             if let Some(r) = renderer {
+                let r_class = m.ptr(r.addr())?;
+                control.alpha_permille = read_node_alpha_permille(m, r.addr(), r_class)?;
                 control.position = text_position(m, r)?;
                 if let Some(screen) = screen {
                     control.screen_rect = text_rect(m, screen, r, control.position, None)?;
@@ -401,17 +466,28 @@ pub(super) fn snapshot(m: &Memory, screen: Option<Screen>, addr: usize) -> Resul
             control.index = Some(button.index(m)?);
             control.text = if background { None } else { caption(m, button)? };
             control.position = position(m, addr + 0x178)?;
-            if let Some(screen) = screen {
-                let primary = m.ptr(addr + if background { 0x168 } else { 0x290 })?;
-                control.screen_rect = read_sprite_node(m, primary, Some(screen))?.rect;
-                if !background && control.screen_rect.is_none() {
-                    control.screen_rect = read_sprite_node(m, m.ptr(addr + 0x188)?, Some(screen))?.rect;
+            let primary = m.ptr(addr + if background { 0x168 } else { 0x290 })?;
+            let primary_sprite = read_sprite_node(m, primary, screen)?;
+            control.alpha_permille = primary_sprite.alpha_permille;
+            if screen.is_some() {
+                control.screen_rect = primary_sprite.rect;
+                if !background && (control.screen_rect.is_none() || control.alpha_permille.is_none()) {
+                    let fallback = read_sprite_node(m, m.ptr(addr + 0x188)?, screen)?;
+                    if control.screen_rect.is_none() {
+                        control.screen_rect = fallback.rect;
+                    }
+                    if control.alpha_permille.is_none() {
+                        control.alpha_permille = fallback.alpha_permille;
+                    }
                 }
+            } else if !background && control.alpha_permille.is_none() {
+                control.alpha_permille = read_sprite_node(m, m.ptr(addr + 0x188)?, None)?.alpha_permille;
             }
         }
         "icon" => {
             let sprite = read_sprite_node(m, m.ptr(addr + 0x168)?, screen)?;
             control.frame = sprite.frame;
+            control.alpha_permille = sprite.alpha_permille;
             control.index = Some(m.i32(addr + GuiButton::INDEX)?);
             control.position = position(m, addr + 0x198)?;
             control.screen_rect = sprite.rect;

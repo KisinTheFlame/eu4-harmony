@@ -87,6 +87,9 @@ pub struct NativeElementSnapshot {
     pub frame: Option<i32>,
     /// Bound index, such as a shield's country index.
     pub index: Option<i32>,
+    /// Quantized element opacity in permille (`0..=1000`), when backed by a scene node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_permille: Option<u16>,
     /// Losslessly encoded game text or button caption.
     pub text: Option<String>,
     pub position: GuiPoint,
@@ -141,8 +144,14 @@ pub enum UnboundControlReason {
 pub struct NativeUiTree {
     /// All open managed windows, independent of the requested tree filter.
     pub unbound_controls: Vec<UnboundControlViolation>,
+    /// Closed windows that still contributed prepared nodes to the active scene draw list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_window_draws: Vec<String>,
     /// Whether the displayed GUI has caught up with inputs, hover results and publications.
     pub settled: bool,
+    /// Active in-game mouse cursor index (`CMouse + 0xf0`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_index: Option<i32>,
     /// Client viewport dimensions in pixels, when available from the active GUI scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_size: Option<GuiPoint>,
@@ -170,7 +179,9 @@ mod tests {
         assert!(matches!(NativeTooltipSnapshot::shape(), Shape::Object { .. }));
         let tree = NativeUiTree {
             unbound_controls: vec![],
+            closed_window_draws: vec![],
             settled: true,
+            cursor_index: Some(0),
             client_size: Some(GuiPoint { x: 1920, y: 1080 }),
             windows: vec![NativeWindowEntry {
                 path: "panel/list[0]".into(),

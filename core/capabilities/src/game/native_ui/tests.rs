@@ -427,3 +427,55 @@ fn top_level_roots_follow_scene_sibling_order_and_wait_for_camera_glides() {
     camera.set(Camera::MOVING, &[0]);
     assert!(inspect_tree(m, tree_args()).unwrap().settled);
 }
+
+#[test]
+fn unwalked_sprite_nodes_accumulate_ancestor_translations_and_report_alpha() {
+    use eu4_harmony_core_native::objects::gui::sprite_nodes;
+    let image = image();
+    let m = image.memory();
+    image
+        .u64(classes::IMAGE + 0x10, m.at(sprite_nodes::IMAGE_ALPHA) as u64)
+        .u64(classes::PROGRESS_BAR_NODE + 0x10, m.at(sprite_nodes::NODE_ALPHA) as u64);
+    let mgr = Object::new(0x220).points_to(GuiManager::SCENE, scene());
+    let screen = controls::Screen::read(m, GuiManager::from_addr(mgr.at())).unwrap();
+
+    // Walked parent container (`WORLD_MATRIX_XX != 0`) at `(100, -60)` with an
+    // unwalked child sprite node (`WORLD_MATRIX_XX == 0`) at local `(40, -20)`.
+    let parent = Object::new(0x130)
+        .u32(GuiScene::WORLD_MATRIX_XX, 1.0f32.to_bits())
+        .u32(GuiTextRenderer::WORLD_TX, 100.0f32.to_bits())
+        .u32(GuiTextRenderer::WORLD_TY, (-60.0f32).to_bits());
+    let sprite = Object::new(0x160).u64(0, m.at(classes::IMAGE_TYPE) as u64).i32(0xa8, 25).i32(0xac, 24).u32(0x90, 1);
+    // Newly constructed `CImage` nodes (`0x1561fd0`) initialize
+    // `WORLD_MATRIX_XX = 1.0` with `WORLD_TX/TY = 0.0` before the next scene walk.
+    let child = Object::new(0x1f0)
+        .u64(0, m.at(classes::IMAGE) as u64)
+        .points_to(0x1b8, sprite)
+        .u64(GuiScene::PARENT, parent.at() as u64)
+        .u32(GuiScene::WORLD_MATRIX_XX, 1.0f32.to_bits())
+        .u32(GuiScene::LOCAL_TX, 40.0f32.to_bits())
+        .u32(GuiScene::LOCAL_TY, (-20.0f32).to_bits())
+        .u32(0x144, 1.0f32.to_bits())
+        .u32(0x1e4, 0.25f32.to_bits());
+    let icon = Object::new(0x1e8)
+        .u64(0, m.at(classes::ICON) as u64)
+        .string(0x20, "enthusiasm_icon")
+        .u8(GuiElement::VISIBLE, 1)
+        .u64(0x168, child.at() as u64)
+        .i32(0x198, 40)
+        .i32(0x19c, 20);
+    let snap = controls::snapshot(m, screen, icon.at()).unwrap().unwrap();
+    assert_eq!(snap.alpha_permille, Some(250));
+    assert_eq!(snap.screen_rect, Some(ScreenRect { x: 280, y: 112, w: 50, h: 48 }));
+
+    let bar = Object::new(0x1b8)
+        .u64(0, m.at(classes::PROGRESS_BAR_NODE) as u64)
+        .u32(0x54, 0.0f32.to_bits())
+        .u32(0x1a8, 50)
+        .points_to(0x1b0, Object::new(0x118).i32(0x10c, 20).i32(0x110, 5))
+        .u32(GuiScene::WORLD_MATRIX_XX, 1.0f32.to_bits())
+        .u32(GuiTextRenderer::WORLD_TY, (-10.0f32).to_bits());
+    icon.set(0x168, &bar.at().to_le_bytes());
+    let bar_snap = controls::snapshot(m, screen, icon.at()).unwrap().unwrap();
+    assert_eq!(bar_snap.alpha_permille, Some(0));
+}

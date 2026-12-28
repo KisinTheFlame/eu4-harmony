@@ -6,9 +6,11 @@ use eu4_harmony_logging::CORE;
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     console::ConsoleRequest,
-    input::{Button, InputRequest, Keys},
+    input::{Button, Direction, InputRequest, Keys},
     menu::MenuRequest,
-    native_ui::{NativeElementSnapshot, NativeTooltipSnapshot, NativeUiRequest, NativeUiTree, NativeWindowEntry, ScreenRect, UnboundControlViolation},
+    native_ui::{
+        GuiPoint, NativeElementSnapshot, NativeTooltipSnapshot, NativeUiRequest, NativeUiTree, NativeWindowEntry, ScreenRect, UnboundControlViolation,
+    },
     questions::{Question, QuestionRequest},
     session::Session,
     time::{Time, TimeRequest},
@@ -569,8 +571,78 @@ fn canonicalize_equal_strength_outliner_units(capture: &Capture) -> (Vec<NativeW
     (windows, tooltips)
 }
 
+fn is_mapicon_window(w: &NativeWindowEntry) -> bool {
+    w.name.ends_with("_mapicon") || w.path.split('/').next().is_some_and(|root| root.ends_with("_mapicon"))
+}
+
+fn point_matches(a: GuiPoint, b: GuiPoint, mapicon: bool) -> bool {
+    if !mapicon {
+        a == b
+    } else {
+        (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2
+    }
+}
+
+fn rect_matches(a: Option<ScreenRect>, b: Option<ScreenRect>, mapicon: bool) -> bool {
+    if !mapicon {
+        return a == b;
+    }
+    match (a, b) {
+        (None, None) => true,
+        (Some(ra), Some(rb)) => (ra.x - rb.x).abs() <= 2 && (ra.y - rb.y).abs() <= 2 && (ra.w - rb.w).abs() <= 2 && (ra.h - rb.h).abs() <= 2,
+        _ => false,
+    }
+}
+
+fn wall_clock_pulsing_alpha_bounds(
+    a_tree: &NativeUiTree,
+    b_tree: &NativeUiTree,
+    window: &NativeWindowEntry,
+    control_name: &str,
+) -> Option<(&'static str, std::ops::RangeInclusive<u16>)> {
+    if window.name == "minimap_panel"
+        && control_name == "custom_mapmode_overlay"
+        && a_tree.windows.iter().any(|w| w.path == "minimap_panel/mapmode_list_window" && w.open)
+        && b_tree.windows.iter().any(|w| w.path == "minimap_panel/mapmode_list_window" && w.open)
+    {
+        return Some(("minimap_panel/custom_mapmode_overlay", 0..=1000));
+    }
+    if window.name == "topbar" && control_name == "player_shield_glow" {
+        return Some(("topbar/player_shield_glow", 0..=1000));
+    }
+    if window.name == "countrydiplomacyview" && control_name == "countryshield_glow" {
+        return Some(("countrydiplomacyview/countryshield_glow", 0..=1000));
+    }
+    if window.path == "provinceview/province_window" && control_name == "bad_religion_icon" {
+        return Some(("provinceview/bad_religion_icon", 200..=1000));
+    }
+    if (window.path == "single_unitpanel/actual" || (window.path.starts_with("multi_unitpanel/unitlist[") && window.path.ends_with("]/actual")))
+        && control_name == "no_leader_glow_button"
+    {
+        return Some(("unitpanel/no_leader_glow_button", 200..=1000));
+    }
+    if window.path.starts_with("provinceview/buildings_window/general_buildings_window/") && control_name == "building_canbuild" {
+        let slot = window.path.rsplit('/').next().unwrap_or_default();
+        return if slot.starts_with("empty") || slot.starts_with("locked") {
+            Some(("provinceview/building_canbuild_slot", 200..=1000))
+        } else {
+            Some(("provinceview/building_canbuild_upgrade", 550..=1000))
+        };
+    }
+    None
+}
+
+#[derive(Default)]
+struct PulseSamples {
+    first_stop: String,
+    first_path: String,
+    vanilla_values: Vec<u16>,
+    three_thread_values: Vec<u16>,
+}
+
 fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
     let mut out = Vec::new();
+    let mut pulse_samples: BTreeMap<&'static str, PulseSamples> = BTreeMap::new();
     for id in vanilla.keys().chain(three_thread.keys()).collect::<BTreeSet<_>>() {
         let sides = [vanilla.get(id), three_thread.get(id)];
         let mut add = |category, path: &str, nth, detail| {
@@ -580,6 +652,18 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
             add("open_window", "", 0, json!({"scope":"stop","change":presence(sides[0].is_some())}));
             continue;
         };
+        let extra_closed_draws: Vec<_> = b.tree.closed_window_draws.iter().filter(|w| !a.tree.closed_window_draws.contains(w)).cloned().collect();
+        if !extra_closed_draws.is_empty() {
+            add(
+                "closed_window_draw",
+                "",
+                0,
+                json!({"extra_in_three_thread":extra_closed_draws,"vanilla":a.tree.closed_window_draws,"three_thread":b.tree.closed_window_draws}),
+            );
+        }
+        if a.tree.cursor_index != b.tree.cursor_index {
+            add("cursor", "", 0, json!({"vanilla":a.tree.cursor_index,"three_thread":b.tree.cursor_index}));
+        }
         let (a_windows, a_tooltips) = canonicalize_equal_strength_outliner_units(a);
         let (b_windows, b_tooltips) = canonicalize_equal_strength_outliner_units(b);
         for ((path, nth), windows) in pairs(&a_windows, &b_windows, |w| w.path.as_str()) {
@@ -587,6 +671,10 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
                 add("open_window", path, nth, json!({"change":presence(windows[0].is_some())}));
                 continue;
             };
+            let mapicon = is_mapicon_window(wa);
+            if wa.open && wb.open && !point_matches(wa.position, wb.position, mapicon) {
+                add("window_position", path, nth, json!({"vanilla":wa.position,"three_thread":wb.position}));
+            }
             for (((name, kind), occurrence), [left, right]) in pairs(&wa.containers, &wb.containers, |c| (&c.name, &c.kind)) {
                 if left != right {
                     let change = if left.is_some() && right.is_some() { "different" } else { presence(left.is_some()) };
@@ -617,11 +705,32 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
                 // when recycled across provinces (frame-lifecycle.md, 0x132e0c0), so two
                 // runs whose camera glide transiently visited one extra border province
                 // can retain different stale strings on a label that is hidden in both.
-                if (x.visible || y.visible || !wa.name.ends_with("_mapicon")) && x.text != y.text {
+                if (x.visible || y.visible || !mapicon) && x.text != y.text {
                     field("control_text", json!(x.text), json!(y.text));
                 }
                 if x.visible && y.visible && (x.frame != y.frame || x.index != y.index) {
                     field("control_frame_or_index", json!({"frame":x.frame,"index":x.index}), json!({"frame":y.frame,"index":y.index}));
+                }
+                if x.visible && y.visible {
+                    if let Some((pulse_key, bounds)) = wall_clock_pulsing_alpha_bounds(&a.tree, &b.tree, wa, name) {
+                        let valid = x.alpha_permille.is_some_and(|v| bounds.contains(&v)) && y.alpha_permille.is_some_and(|v| bounds.contains(&v));
+                        if !valid {
+                            field("control_alpha", json!(x.alpha_permille), json!(y.alpha_permille));
+                        } else if let (Some(va), Some(vb)) = (x.alpha_permille, y.alpha_permille) {
+                            let entry = pulse_samples.entry(pulse_key).or_insert_with(|| PulseSamples {
+                                first_stop: id.clone(),
+                                first_path: path.into(),
+                                ..Default::default()
+                            });
+                            entry.vanilla_values.push(va);
+                            entry.three_thread_values.push(vb);
+                        }
+                    } else if x.alpha_permille != y.alpha_permille {
+                        field("control_alpha", json!(x.alpha_permille), json!(y.alpha_permille));
+                    }
+                }
+                if x.visible && y.visible && !rect_matches(x.screen_rect, y.screen_rect, mapicon) {
+                    field("control_rect", json!(x.screen_rect), json!(y.screen_rect));
                 }
             }
         }
@@ -671,6 +780,23 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
             );
         }
     }
+    for (pulse_key, sample) in pulse_samples {
+        if sample.three_thread_values.len() >= 3 && sample.vanilla_values.iter().any(|&v| v < 1000) && sample.three_thread_values.iter().all(|&v| v == 1000) {
+            out.push(Difference {
+                stop_id: sample.first_stop,
+                category: "control_alpha",
+                window_path: sample.first_path,
+                window_occurrence: 0,
+                detail: json!({
+                    "pulse_control": pulse_key,
+                    "frozen_at_1000": true,
+                    "samples": sample.three_thread_values.len(),
+                    "vanilla_sample": sample.vanilla_values,
+                    "three_thread_sample": sample.three_thread_values,
+                }),
+            });
+        }
+    }
     out
 }
 
@@ -699,7 +825,7 @@ fn map_terrain_candidates(tree: &NativeUiTree) -> Vec<Point> {
     let top = (ch as i32 / 20).max(54);
     let mut blocked = Vec::new();
     for w in tree.windows.iter().filter(|w| w.open) {
-        let mapicon = w.name.ends_with("_mapicon");
+        let mapicon = is_mapicon_window(w);
         for r in w.controls.iter().filter(|c| c.visible).filter_map(|c| c.screen_rect).filter(|r| r.w > 0 && r.h > 0) {
             if mapicon {
                 blocked.push((r.x - pad, r.y - top, r.x + r.w + pad, r.y + r.h + pad));
@@ -1324,14 +1450,14 @@ impl Tour<'_> {
     fn popup(&mut self, id: &str, windows: &[&str], names: &[&str]) -> Played<()> {
         *self.last_stop = id.into();
         let mut before = BTreeMap::<String, usize>::new();
-        for w in self.tree.windows.iter().filter(|w| matches!(w.relation.as_str(), "root" | "subwindow") && !w.name.ends_with("_mapicon")) {
+        for w in self.tree.windows.iter().filter(|w| matches!(w.relation.as_str(), "root" | "subwindow") && !is_mapicon_window(w)) {
             *before.entry(w.path.clone()).or_default() += 1;
         }
         let clicked = self.try_click_control(windows, names)?;
         let mut seen = BTreeMap::<String, usize>::new();
         let mut added = Vec::new();
         if clicked {
-            for w in self.tree.windows.iter().filter(|w| matches!(w.relation.as_str(), "root" | "subwindow") && !w.name.ends_with("_mapicon")) {
+            for w in self.tree.windows.iter().filter(|w| matches!(w.relation.as_str(), "root" | "subwindow") && !is_mapicon_window(w)) {
                 let count = seen.entry(w.path.clone()).or_default();
                 *count += 1;
                 if *count > before.get(&w.path).copied().unwrap_or(0) && !added.contains(&w.path) {
@@ -1519,6 +1645,16 @@ impl Tour<'_> {
                         &[slot.as_deref().unwrap_or(page)],
                         &["add_privilege", "privilege_frame_button", "privilege_frame"],
                     )?;
+                    let bounds = client_bounds(&self.tree);
+                    let scroll_point = controls(&self.tree, &["estates_listbox", page])
+                        .find_map(|(_, c)| c.visible.then_some(c.screen_rect).flatten().and_then(|r| center(r, bounds)));
+                    if let Some(Point { x, y }) = scroll_point {
+                        let () = ask_ui(self.game, &InputRequest::Scroll { x, y, direction: Direction::Down, amount: Some(4), modifiers: None, scale: None })?;
+                        self.refresh()?;
+                        self.stop(&format!("{prefix}_estates_scrolled"), &[page])?;
+                        let () = ask_ui(self.game, &InputRequest::Scroll { x, y, direction: Direction::Up, amount: Some(4), modifiers: None, scale: None })?;
+                        self.refresh()?;
+                    }
                 }
                 _ => {}
             }
@@ -1887,6 +2023,7 @@ mod tests {
             truncated: None,
             frame: Some(1),
             index: Some(3),
+            alpha_permille: Some(1000),
             text: Some("Take loan".into()),
             position: GuiPoint::default(),
             screen_rect: Some(ScreenRect { x: 20, y: 30, w: 11, h: 12 }),
@@ -1912,7 +2049,14 @@ mod tests {
             date: Date(42),
             navigation: Vec::new(),
             settled_timed_out: false,
-            tree: NativeUiTree { unbound_controls: vec![], settled: true, client_size: Some(GuiPoint { x: 1920, y: 1080 }), windows: vec![window("economy")] },
+            tree: NativeUiTree {
+                unbound_controls: vec![],
+                closed_window_draws: vec![],
+                settled: true,
+                cursor_index: Some(0),
+                client_size: Some(GuiPoint { x: 1920, y: 1080 }),
+                windows: vec![window("economy")],
+            },
             tooltips: vec![TooltipSample {
                 window_path: "economy".into(),
                 control_name: "take_loan".into(),
@@ -1971,15 +2115,78 @@ mod tests {
     }
 
     #[test]
-    fn equal_trees_and_reordered_controls_ignore_pixel_and_display_timing_differences() {
+    fn equal_trees_and_reordered_controls_ignore_display_timing_and_catch_geometry_cursor_and_scene_leaks() {
         assert!(diff_runs(&run(capture()), &run(capture())).is_empty());
         let mut a = capture();
         let mut b = capture();
         a.tree.windows[0].controls.push(control("other"));
         b.tree.windows[0].controls.insert(0, control("other"));
-        b.tree.windows[0].controls[1].screen_rect.as_mut().unwrap().x += 1;
+        a.tree.closed_window_draws = vec!["alerts_parent".into()];
+        b.tree.closed_window_draws = vec!["alerts_parent".into()];
         b.tooltips[0].tip.displayed.clear();
         assert!(diff_runs(&run(a), &run(b)).is_empty());
+
+        let mut a = capture();
+        let mut b = capture();
+        a.tree.closed_window_draws = vec!["alerts_parent".into()];
+        b.tree.windows[0].controls[0].screen_rect.as_mut().unwrap().x += 1;
+        b.tree.windows[0].controls[0].alpha_permille = Some(0);
+        b.tree.windows[0].position.y += 4;
+        b.tree.cursor_index = Some(1);
+        b.tree.closed_window_draws = vec!["alerts_parent".into(), "hre_window".into()];
+        let cats: Vec<_> = diff_runs(&run(a), &run(b)).into_iter().map(|d| d.category).collect();
+        assert_eq!(cats, ["closed_window_draw", "cursor", "window_position", "control_alpha", "control_rect"]);
+    }
+
+    #[test]
+    fn wall_clock_pulsing_controls_allow_phase_differences_but_reject_frozen_or_out_of_range_alpha() {
+        let make_stop = |shield_alpha: u16, empty_alpha: u16, upgrade_alpha: u16| {
+            let mut c = capture();
+            let mut topbar = window("topbar");
+            let mut glow = control("player_shield_glow");
+            glow.kind = "icon".into();
+            glow.alpha_permille = Some(shield_alpha);
+            topbar.controls = vec![glow];
+
+            let mut empty_plot = window("provinceview/buildings_window/general_buildings_window/empty0_0");
+            empty_plot.name = "building".into();
+            let mut empty_canbuild = control("building_canbuild");
+            empty_canbuild.alpha_permille = Some(empty_alpha);
+            empty_plot.controls = vec![empty_canbuild];
+
+            let mut upgrade_plot = window("provinceview/buildings_window/general_buildings_window/fort_15th");
+            upgrade_plot.name = "building".into();
+            let mut upgrade_canbuild = control("building_canbuild");
+            upgrade_canbuild.alpha_permille = Some(upgrade_alpha);
+            upgrade_plot.controls = vec![upgrade_canbuild];
+
+            c.tree.windows = vec![topbar, empty_plot, upgrade_plot];
+            c.tooltips.clear();
+            c
+        };
+
+        let vanilla =
+            BTreeMap::from([("s1".into(), make_stop(420, 514, 610)), ("s2".into(), make_stop(815, 240, 740)), ("s3".into(), make_stop(260, 890, 890))]);
+        let pulsing_three_thread =
+            BTreeMap::from([("s1".into(), make_stop(730, 903, 820)), ("s2".into(), make_stop(190, 310, 590)), ("s3".into(), make_stop(910, 675, 675))]);
+        assert!(diff_runs(&vanilla, &pulsing_three_thread).is_empty());
+
+        // Frozen `1000` across 3+ stops is caught immediately.
+        let frozen_three_thread = BTreeMap::from([
+            ("s1".into(), make_stop(1000, 1000, 1000)),
+            ("s2".into(), make_stop(1000, 1000, 1000)),
+            ("s3".into(), make_stop(1000, 1000, 1000)),
+        ]);
+        let frozen_diffs = diff_runs(&vanilla, &frozen_three_thread);
+        assert_eq!(frozen_diffs.len(), 3);
+        assert!(frozen_diffs.iter().all(|d| d.category == "control_alpha" && d.detail["frozen_at_1000"] == true));
+
+        // Out-of-bounds empty plot (`< 200`) and upgrade plot (`< 550`) are each rejected on a single stop.
+        let out_of_range =
+            BTreeMap::from([("s1".into(), make_stop(730, 150, 400)), ("s2".into(), make_stop(190, 310, 590)), ("s3".into(), make_stop(910, 675, 675))]);
+        let range_diffs = diff_runs(&vanilla, &out_of_range);
+        assert_eq!(range_diffs.len(), 2);
+        assert!(range_diffs.iter().all(|d| d.category == "control_alpha"));
     }
 
     #[test]
@@ -2299,5 +2506,15 @@ mod tests {
         assert!(diff_runs(&ra, &rb).is_empty());
         rb.get_mut("stop").unwrap().tree.windows[0].controls[0].visible = true;
         assert!(!diff_runs(&ra, &rb).is_empty());
+
+        let mut sub_a = capture();
+        let mut sub_b = capture();
+        let mut big_a = window("development_mapicon/big");
+        big_a.name = "big".into();
+        let mut big_b = big_a.clone();
+        big_b.controls[0].screen_rect.as_mut().unwrap().y += 1;
+        sub_a.tree.windows = vec![big_a];
+        sub_b.tree.windows = vec![big_b];
+        assert!(diff_runs(&run(sub_a), &run(sub_b)).is_empty());
     }
 }
