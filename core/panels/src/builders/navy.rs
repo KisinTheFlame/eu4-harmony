@@ -99,6 +99,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &NavyMenu) -> Result<
         }
         sections.push(Create);
     }
+    let mut resized = false;
     p.rows(ListSpec::smooth(b"content_list").visible(true), sections.iter().copied().map(Section::spec), |p, i| {
         let list = b"list_to_fill";
         match sections[i] {
@@ -118,7 +119,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &NavyMenu) -> Result<
                 for (icon, key) in icons {
                     p.image(IconNode::new(icon, &localized(p.memory(), key)?))?;
                 }
-                Ok(())
+                return Ok(());
             }
             Ships => p.list(list, b"window_for_naval_units", keys.clone(), |p, i| p.ship(host, menu, i)),
             Flagship => p.list(list, b"window_for_naval_units", [0], |p, _| {
@@ -154,6 +155,12 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &NavyMenu) -> Result<
                     }
                 })
             }
-        }
-    })
+        }?;
+        resized |= construction::fit_list_to_fill(p)?;
+        Ok(())
+    })?;
+    if resized {
+        construction::relayout_content(p)?;
+    }
+    Ok(())
 }

@@ -192,6 +192,7 @@ impl Display {
         self.canvas.discard();
         self.host.targets.clear();
         self.host.province_rows.clear();
+        self.host.content_layout = None;
     }
     fn hide(&mut self, kind: Kind) {
         self.discard();
@@ -220,6 +221,7 @@ struct Host {
 
     templates: bool,
     buildings: buildings::Picker,
+    content_layout: Option<construction::ContentLayout>,
     targets: BTreeMap<u32, DisplayedObjectId>,
     province_rows: BTreeMap<u32, usize>,
 }
@@ -242,6 +244,7 @@ impl Host {
             highlights: BTreeMap::new(),
             templates: false,
             buildings: Default::default(),
+            content_layout: None,
             targets: BTreeMap::new(),
             province_rows: BTreeMap::new(),
         }
@@ -520,6 +523,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x816faf,"48 8b 47 08 8b 4f 38 48 8b 0c c8 48 8b 01 ff 50 20 48 8b 4f 20 83 79 2c 30 75 0e 8b 51 30 45 33 c9 45 33 c0 e8 18 b0 00 00 48 8b 4f 30 b2 01 48 8b 01 ff 90 90 02 00 00","close active builder tool").uses(&[8,0x38,0x20,0x290,0x2c,0x30]),
     ]);
     p.extend(areas::points());
+    p.extend(construction::points());
     p.extend(buildings::points());
     p.extend(flagship::points());
     p.extend(diplomacy::points());

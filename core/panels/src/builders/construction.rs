@@ -1,5 +1,122 @@
 use super::*;
 use eu4_harmony_core_domain::builders::Selection;
+use eu4_harmony_core_domain::input::GuiPos;
+use eu4_harmony_core_native::objects::gui::classes;
+use panels::lists::{self, RowSize};
+
+const BASE_CONTENT_SIZE: usize = 0xa8;
+const BASE_CONTENT_POS: usize = 0xb0;
+const CONTENT_SMOOTH_LIST: usize = 0x4d8;
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(hooks::LAYOUT_CONTENT_LIST, "40 57 48 83 ec 20 48 8b f9 48 8b 89 d8 04 00 00", "Layout macrobuilder content_list for active tab")
+            .uses(&[CONTENT_SMOOTH_LIST]),
+        Point::keep(0x11c492f, "48 8b 97 a8 00 00 00 e8 b5 f8 3b 00 48 8b 97 b0 00 00 00", "Default macrobuilder content_list size and position")
+            .uses(&[BASE_CONTENT_SIZE, BASE_CONTENT_POS]),
+        Point::keep(0x11c4aa5, "48 8b 8f d8 04 00 00 48 8b 01 ff 90 90 00 00 00", "Place the macrobuilder content list")
+            .uses(&[CONTENT_SMOOTH_LIST, GuiListBox::SET_POSITION]),
+        Point::keep(
+            0x11cd55b,
+            "48 8b 7f 60 48 8b 07 48 8b 98 60 01 00 00 48 8d 4e 08 48 8b 01 48 8d 54 24 50 ff 90 e0 00 00 00",
+            "Resize macrobuilder content entry to list_to_fill size",
+        )
+        .uses(&[lists::SMOOTH_WINDOW, lists::SET_ROW_SIZE, GuiListBox::ELEMENT, lists::ELEMENT_SIZE]),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContentLayout {
+    list: usize,
+    size: RowSize,
+    pos: GuiPos,
+}
+
+impl ContentLayout {
+    fn for_tab(mut self, active: Tab, query: Option<Query>, native_buildings: Option<bool>) -> Option<Self> {
+        let (dw, dh, dy) = match active {
+            Tab::ArmyTemplate | Tab::FleetTemplate => return None,
+            Tab::Land => (0, -15, 15),
+            Tab::Navy => (0, 35, -35),
+            Tab::Buildings if query != Some(Query::Tab(Tab::Buildings)) => (30, 17, -12),
+            Tab::Buildings if native_buildings == Some(false) => (30, 77, -22),
+            Tab::Culture => (0, -30, 30),
+            _ => (0, 0, 0),
+        };
+        let [x, y] = self.pos.xy();
+        self.pos = GuiPos::new(x, y.saturating_add(dy));
+        self.size.width = self.size.width.saturating_add(dw);
+        self.size.height = self.size.height.saturating_add(dh);
+        Some(self)
+    }
+}
+
+fn layout_content_list(w: &WidgetPass, host: &mut Host, active: Option<Tab>, native_buildings: Option<bool>) -> Result<()> {
+    let Some(active) = active else { return Ok(()) };
+    let m = w.m;
+    if m.base == 0 || host.owner == 0 {
+        return Ok(());
+    }
+    let list = m.ptr(host.owner + CONTENT_SMOOTH_LIST)?;
+    if list == 0 || m.ptr(list)? != m.at(classes::SMOOTH_LIST_BOX) {
+        host.content_layout = None;
+        return Ok(());
+    }
+    let size = m.u64(host.owner + BASE_CONTENT_SIZE)?;
+    let pos = m.u64(host.owner + BASE_CONTENT_POS)?;
+    let base = ContentLayout { list, size: RowSize { width: size as i32, height: (size >> 32) as i32 }, pos: GuiPos::new(pos as i32, (pos >> 32) as i32) };
+    let Some(layout) = base.for_tab(active, host.query, native_buildings) else { return Ok(()) };
+    if host.content_layout != Some(layout) {
+        layout.size.set_smooth(w, list)?;
+        w.set(list, GuiListBox::SET_POSITION, &[list, packed(layout.pos)])?;
+        host.content_layout = Some(layout);
+    }
+    Ok(())
+}
+
+pub(super) fn fit_list_to_fill(p: &mut Pass) -> Result<bool> {
+    let w = p.widgets();
+    let window = p.window().addr();
+    let list = w.listbox(window, b"list_to_fill")?;
+    if list == 0 {
+        return Ok(false);
+    }
+    let size = RowSize::element(w, list + GuiListBox::ELEMENT)?;
+    if RowSize::window(w, window)? == size {
+        return Ok(false);
+    }
+    size.set_window(w, window)?;
+    Ok(true)
+}
+
+pub(super) fn relayout_content(p: &Pass) -> Result<()> {
+    let w = p.widgets();
+    lists::relayout_smooth(w, lists::smooth(w, p.window().addr(), CONTENT)?)
+}
+
+#[test]
+fn each_content_layout_uses_the_original_dimensions_and_position() {
+    let base = ContentLayout { list: 1, size: RowSize { width: 400, height: 500 }, pos: GuiPos::new(12, 70) };
+    for (query, native, width, height, y) in [
+        (Query::Tab(Tab::Land), None, 400, 485, 85),
+        (Query::Tab(Tab::Navy), None, 400, 535, 35),
+        (Query::Tab(Tab::Culture), None, 400, 470, 100),
+        (Query::Tab(Tab::Buildings), Some(false), 430, 577, 48),
+        (Query::Tab(Tab::Buildings), Some(true), 400, 500, 70),
+        (Query::Tab(Tab::Buildings), None, 400, 500, 70),
+        (Query::Building(1), Some(false), 430, 517, 58),
+        (Query::Manufactory, Some(true), 430, 517, 58),
+        (Query::Tab(Tab::Cores), None, 400, 500, 70),
+    ] {
+        let layout = base.for_tab(tab(query).unwrap(), Some(query), native).unwrap();
+        assert_eq!(layout.size, RowSize { width, height });
+        assert_eq!(layout.pos, GuiPos::new(12, y));
+    }
+    for editor in [Tab::ArmyTemplate, Tab::FleetTemplate] {
+        assert_eq!(base.for_tab(editor, Some(Query::Tab(editor)), None), None);
+    }
+}
+
 const HEADERS: [&[u8]; 13] = [
     b"land_units_header",
     b"",
@@ -533,6 +650,11 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
             }
         }
     }
+    let native_buildings = match data {
+        Some(Snapshot::Buildings(menu)) => Some(menu.native),
+        _ => None,
+    };
+    layout_content_list(p.widgets(), host, active, native_buildings)?;
     if let Some(Snapshot::Land(menu)) = data {
         return land::project(p, host, menu);
     }

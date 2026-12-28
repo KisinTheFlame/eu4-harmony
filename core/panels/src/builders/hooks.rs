@@ -7,6 +7,7 @@ use crate::{
 use eu4_harmony_core_native::objects::Application;
 use eu4_harmony_core_native::{hooked_memory, mid_hook, objects::World, replace_hook};
 
+pub(super) const LAYOUT_CONTENT_LIST: usize = 0x11c48f0;
 const CONSTRUCTION_MARKER: usize = 0x800;
 
 pub(super) fn points() -> Vec<Point> {
@@ -17,7 +18,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x80a338, "48 89 86 78 16 00 00", "Install ledger").uses(&[InGameIdler::OVERLAY]),
         Point::keep(0x831720, "c6 81 a8 5b 00 00 01 c3", "Arm observer country-selection click").uses(&[OBSERVER_SELECT_COUNTRY]),
         Point::replace_hook(0x11c4390, "48 89 6c 24 18 57 48 83 ec 20", "Open construction tool", &OPEN),
-        Point::replace_hook(0x11c48f0, "40 57 48 83 ec 20 48 8b f9", "Refresh the secondary construction window", &SECONDARY),
+        Point::replace_hook(LAYOUT_CONTENT_LIST, "40 57 48 83 ec 20 48 8b f9", "Refresh the secondary construction window", &SECONDARY),
         Point::replace_hook(0x11c5180, "48 89 5c 24 08 48 89 74 24 10", "Rebuild construction choices", &REBUILD),
         Point::replace_hook(0x11c4ad0, "48 89 5c 24 10 48 89 74 24 18", "Update construction window", &UPDATE),
         Point::mid_hook(0x123689c, "48 8b 05 d5 95 10 01", "Skip the mercenary map mode reset on ordered input", &MERCENARY_MAP)

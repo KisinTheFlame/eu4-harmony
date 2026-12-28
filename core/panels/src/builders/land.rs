@@ -52,6 +52,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
     let templates = host.templates;
     let banner: &[u8] = if templates { b"build_category_entry_land_template" } else { b"build_category_entry_land" };
     let sections = [RowSpec::new(0, banner), RowSpec::new(1, b"build_content_entry")];
+    let mut resized = false;
     p.rows(ListSpec::smooth(b"content_list").visible(true), sections, |p, i| {
         if i == 0 {
             let (title, icons, tips) = if templates {
@@ -104,6 +105,12 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
                 }
                 Ok(())
             })
-        }
-    })
+        }?;
+        resized |= construction::fit_list_to_fill(p)?;
+        Ok(())
+    })?;
+    if resized {
+        construction::relayout_content(p)?;
+    }
+    Ok(())
 }
