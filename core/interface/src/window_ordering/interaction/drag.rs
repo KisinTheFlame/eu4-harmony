@@ -67,6 +67,14 @@ pub(super) fn captured() -> bool {
     PRESSED.get().is_some()
 }
 
+pub(super) fn reset() {
+    PRESSED.set(None);
+}
+
+pub(super) fn sync_ordered() {
+    PRESSED.set(None);
+}
+
 fn registered(m: &Memory, manager: usize) -> Result<std::ops::Range<usize>> {
     let begin = m.ptr(manager + ELEMENTS)?;
     let end = m.ptr(manager + ELEMENTS + 8)?;
@@ -91,7 +99,7 @@ fn find(m: &Memory, manager: usize, background: usize) -> Result<Option<usize>> 
 
 fn pressed(call: &mut Call) {
     PRESSED.set(None);
-    if call.faulted() || !eu4_harmony_core_base::is_main_thread() {
+    if call.faulted() || !eu4_harmony_core_base::is_main_thread() || eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
         return;
     }
     let m = call.memory();

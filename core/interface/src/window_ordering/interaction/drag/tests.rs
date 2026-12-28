@@ -113,3 +113,24 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     assert_eq!(advance(m, &scene).unwrap(), Drag::None);
     assert_eq!(PRESSED.get(), None);
 }
+
+#[test]
+fn ordered_mode_never_latches_background_drag_and_sync_clears_stale_capture() {
+    use eu4_harmony_core_native::objects::campaign::Tag;
+    use eu4_harmony_core_render::drawing::panels;
+
+    let _guard = panels::test_publication_lock();
+    let bus = panels::world_executor();
+    bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+    assert!(panels::uses_ordered_inputs());
+
+    // Even if a prior non-ordered frame left a stale drag index or local press,
+    // `sync_ordered` clears both latches so subsequent 3D map left/right clicks
+    // are never permanently dropped by `drag::captured()` or `buttons::held()`.
+    PRESSED.set(Some(42));
+    assert!(captured());
+    sync_ordered();
+    super::super::buttons::sync_ordered();
+    assert!(!captured());
+    assert!(!super::super::buttons::held());
+}

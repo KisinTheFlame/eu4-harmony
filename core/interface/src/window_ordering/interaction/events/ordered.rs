@@ -91,6 +91,8 @@ pub(in super::super) fn dispatch(m: &Memory, idler: usize, progress: &mut Progre
         progress.caret = editing || focused()?;
         progress.pointer = dragging || m.ptr(manager + 0x130)? != last_hover;
     }
+    drag::sync_ordered();
+    buttons::sync_ordered();
     let hovered = m.ptr(manager + 0x130)? != 0;
     if hovered {
         interaction::hover_province(m, idler, None)?;

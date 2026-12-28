@@ -158,6 +158,12 @@ thread_local! {
 pub(in super::super) fn reset() {
     PANEL_PRESS.take();
     PRESS.take();
+    super::drag::reset();
+}
+
+pub(super) fn sync_ordered() {
+    PANEL_PRESS.take();
+    PRESS.take();
 }
 
 fn apply(m: &Memory, idler: usize, scene: &Scene, press: &Press) -> Result<ApplyOutcome> {
