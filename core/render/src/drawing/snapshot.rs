@@ -254,7 +254,7 @@ pub(super) fn drain(m: &Memory) {
     vegetation::drain(m);
     canals::drain(m);
     minimap::drain(m);
-    glyphs::drain(m);
+    glyphs::release_staged_map_layers(m);
     names::invalidate();
 }
 

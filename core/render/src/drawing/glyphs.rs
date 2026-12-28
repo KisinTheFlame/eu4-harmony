@@ -380,6 +380,13 @@ impl State {
         }
     }
 
+    fn has_staged_layer(&self, layer: usize) -> bool {
+        let banks = [layer + FIRST_VECTOR, layer + FIRST_VECTOR + VECTOR_BYTES];
+        self.owned_layers.contains_key(&layer)
+            || self.layers.contains(&layer)
+            || banks.into_iter().any(|p| self.owned_pages.contains_key(&p) || self.page_counts.contains_key(&p))
+    }
+
     fn reset(&mut self) {
         self.retired_pages.extend(std::mem::take(&mut self.owned_pages).into_values().flatten());
         self.retired_layers.extend(std::mem::take(&mut self.owned_layers).into_values());
@@ -642,11 +649,29 @@ pub(super) fn before_rebuild(m: &Memory) {
     STORE.lock().changed();
 }
 
-pub(super) fn drain(m: &Memory) {
+pub(super) fn release_staged_map_layers(m: &Memory) {
     PREPARING.set(false);
-    if super::on_main() {
-        drain_retired(m);
-        flush_inline(m);
+    if !super::on_main() {
+        reset();
+        return;
+    }
+    let map =
+        m.ptr(m.at(super::APP)).ok().filter(|&app| app != 0).and_then(|app| m.ptr(app + eu4_harmony_core_native::objects::Application::MAP).ok()).unwrap_or(0);
+    let mut released_any = false;
+    if map != 0 {
+        let staged_layers: Vec<usize> = {
+            let state = STORE.lock();
+            [map + names::LOCAL, map + names::COUNTRY].into_iter().filter(|&layer| state.has_staged_layer(layer)).collect()
+        };
+        for layer in staged_layers {
+            names::release_native_layer(m, layer);
+            released_any = true;
+        }
+    }
+    STORE.lock().reset();
+    drain_retired(m);
+    if released_any {
+        super::FORCE_MAP_NAMES_REBUILD.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1073,5 +1098,21 @@ mod tests {
             assert!(!PREPARING.get());
         });
         assert!(!PREPARING.get());
+    }
+
+    #[test]
+    fn staged_layer_tracking_distinguishes_in_game_staging_from_native_frontend_layers() {
+        let mut state = State::default();
+        let local = 0x10_0000 + names::LOCAL;
+        let country = 0x10_0000 + names::COUNTRY;
+        assert!(!state.has_staged_layer(local));
+        assert!(!state.has_staged_layer(country));
+
+        state.note_layer_pages(country, country + FIRST_VECTOR, 2);
+        assert!(!state.has_staged_layer(local));
+        assert!(state.has_staged_layer(country));
+
+        state.retire(country + FIRST_VECTOR);
+        assert!(!state.has_staged_layer(country));
     }
 }

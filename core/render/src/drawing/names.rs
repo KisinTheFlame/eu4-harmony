@@ -9,8 +9,8 @@ use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-const LOCAL: usize = 0x4e8;
-const COUNTRY: usize = 0x590;
+pub(super) const LOCAL: usize = 0x4e8;
+pub(super) const COUNTRY: usize = 0x590;
 const BUFFERS: usize = 0x70;
 const LABELS: usize = 0x78;
 pub(super) const STATE: usize = 0x80;
@@ -81,6 +81,10 @@ pub(super) fn release_owned_layer(m: &Memory, [indices, state, blend]: [usize; 3
         raw[17] = blend;
         let _ = RELEASE_LAYER.call(m, [raw.as_mut_ptr() as usize]);
     }
+}
+
+pub(super) fn release_native_layer(m: &Memory, layer: usize) {
+    let _ = RELEASE_LAYER.call(m, [layer]);
 }
 
 #[repr(C)]
@@ -315,6 +319,7 @@ pub(super) fn superseded() -> bool {
 
 replace_hook! {
     REBUILD(_ctx) => {
+        super::FORCE_MAP_NAMES_REBUILD.store(false, std::sync::atomic::Ordering::Release);
         invalidate();
         glyphs::before_rebuild(&eu4_harmony_core_native::hooked_memory());
         Replace::Original
