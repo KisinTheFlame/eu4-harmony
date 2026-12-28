@@ -4,22 +4,26 @@
 //!    verifies no-incident evaluation during `on_startup` does not crash and
 //!    returns false, then activates `incident_shadow_kingdom` (`qa_repairs.6`)
 //!    and verifies matching, non-matching, and `any` branches.
-//! 2. UTF-8 character-boundary color removal when hiring a mercenary company
+//! 2. Localisation key verification (`repairs/localisation_key.rs`):
+//!    fires `qa_repairs.7` whose UTF-8 literal title `"强力专制"` shares 32-bit
+//!    FNV-1 hash `0x33766eb6` with `flavor_vij.EVTDESC9`, verifying the title
+//!    stays `"强力专制"` while `desc = "flavor_vij.EVTDESC9"` still resolves.
+//! 3. UTF-8 character-boundary color removal when hiring a mercenary company
 //!    whose localized name contains both color markers and multi-byte UTF-8
 //!    continuation byte `0xA7` (`"§Y大佣兵团§!"` -> `"大佣兵团"`), verified in the
 //!    written plain-text save and across an in-game reload.
-//! 3. Reformation-center conversion reference cleanup when a province being
+//! 4. Reformation-center conversion reference cleanup when a province being
 //!    converted by center A becomes center B and center A is then removed,
 //!    verified through continued daily updates, save state and in-game reload.
-//! 4. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
+//! 5. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
 //!    with multiple supporters is released (`qa_repairs.4`), verified through
 //!    daily ticks, save and reload.
-//! 5. War overview sorting and header repairs (`repairs/war_overview.rs`):
+//! 6. War overview sorting and header repairs (`repairs/war_overview.rs`):
 //!    starts a deterministic FRA-vs-BUR war (`qa_repairs.5`) with two 12:1 land
 //!    skirmishes and 5 war exhaustion on Nevers, verifying tied participant
 //!    stability across daily refreshes, `sort_them_war_exhaustion` reordering,
 //!    non-empty battle list sorting and stability, and zero fallback to vanilla.
-//! 6. Timeline history playback (`repairs/timeline.rs`) on a late save
+//! 7. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
 use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
@@ -46,6 +50,7 @@ pub struct Repairs;
 const MOD: &str = "qa-repairs";
 const MERC_KEY: &str = "merc__local_grand_company";
 const EXPECTED_MERC_NAME: &str = "大佣兵团";
+const COLLIDING_UTF8_TITLE: &str = "强力专制";
 const CENTER_A_PROVINCE: u32 = 50;
 
 impl Scenario for Repairs {
@@ -54,7 +59,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: imperial incident evaluation, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
+        "targeted native repairs: imperial incident evaluation, localisation key verification, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -102,7 +107,24 @@ impl Scenario for Repairs {
             },
         });
 
-        // 2. UTF-8 color-code removal during mercenary company hiring.
+        // 2. Localisation key check: UTF-8 "强力专制" collides on 32-bit FNV-1
+        // (0x33766eb6) with `flavor_vij.EVTDESC9` and must stay intact while
+        // the real key still resolves.
+        game.console("event qa_repairs.7")?;
+        std::thread::sleep(Duration::from_millis(200));
+        let questions: Vec<Question> = game.ask(&QuestionRequest::List {})?;
+        let loc_q = questions.iter().find(|q| q.event == "qa_repairs.7").ok_or_else(|| Stop::Failed("qa_repairs.7 question did not appear".into()))?;
+        let title_preserved = loc_q.title == COLLIDING_UTF8_TITLE;
+        let real_key_resolved = loc_q.description.contains("Sri Krishna Deva Raya");
+        game.check(title_preserved, format!("qa_repairs.7 title collided or changed: expected {COLLIDING_UTF8_TITLE:?}, got {:?}", loc_q.title))?;
+        game.check(real_key_resolved, format!("qa_repairs.7 desc for flavor_vij.EVTDESC9 did not resolve: {:?}", loc_q.description))?;
+        answer_all_questions(game)?;
+        record["localisation_key"] = json!({
+            "title_preserved": title_preserved,
+            "real_key_resolved": real_key_resolved,
+        });
+
+        // 3. UTF-8 color-code removal during mercenary company hiring.
         game.console("cash 500")?;
         let companies: Vec<Company> = game.ask(&MercenaryRequest::List {})?;
         let grand = companies.iter().find(|c| c.company == MERC_KEY).ok_or_else(|| Stop::Failed(format!("{MERC_KEY} not listed in mercenary.list")))?;
@@ -125,7 +147,7 @@ impl Scenario for Repairs {
             "preserved_after_reload": has_merc_after,
         });
 
-        // 3. Reformation-center detach when a targeted province becomes a new center.
+        // 4. Reformation-center detach when a targeted province becomes a new center.
         fire_event(game, &format!("event qa_repairs.1 {CENTER_A_PROVINCE}"))?;
         let mut target_province = None;
         for _ in 0..5 {
@@ -160,7 +182,7 @@ impl Scenario for Repairs {
             "reloaded_and_advanced": true,
         });
 
-        // 4. Independence-supporter teardown when a supported vassal (ORL) is released.
+        // 5. Independence-supporter teardown when a supported vassal (ORL) is released.
         let fra_before: Country = game.ask(&CountryRequest::Get { country: CountryTag(*b"FRA") })?;
         let orl_was_subject = fra_before.relations.iter().any(|r| r.kind == RelationKind::Subject && r.country == CountryTag(*b"ORL"));
         game.check(orl_was_subject, "expected ORL to be a subject of FRA before qa_repairs.4")?;
@@ -179,7 +201,7 @@ impl Scenario for Repairs {
             "reloaded_and_advanced": true,
         });
 
-        // 5. War overview sorting and header repairs (`repairs/war_overview.rs`).
+        // 6. War overview sorting and header repairs (`repairs/war_overview.rs`).
         // Start a deterministic FRA-vs-BUR war (avoiding ENG's Surrender of Maine
         // RNG), give BUR's subject NEV 5 war exhaustion, and resolve two 12:1 land
         // skirmishes in Paris and Champagne so `"us"`, `"them"`, and `"battles"`
@@ -336,7 +358,7 @@ impl Scenario for Repairs {
             "fell_back": fell_back,
         });
 
-        // 6. Timeline history playback on a late save (`repairs/timeline.rs`).
+        // 7. Timeline history playback on a late save (`repairs/timeline.rs`).
         let core_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -412,6 +434,11 @@ impl Scenario for Repairs {
                 "Imperial incident evaluation: no-incident check {}, active-incident check {}.",
                 text(&record["imperial_incident"]["no_incident"]),
                 text(&record["imperial_incident"]["active_incident"])
+            ),
+            format!(
+                "Localisation key check: colliding UTF-8 title preserved {}, real key resolved {}.",
+                text(&record["localisation_key"]["title_preserved"]),
+                text(&record["localisation_key"]["real_key_resolved"])
             ),
             format!(
                 "UTF-8 mercenary color-code preservation ({}): before reload {}, after reload {}.",

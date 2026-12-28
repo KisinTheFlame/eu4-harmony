@@ -138,3 +138,19 @@ country_event = {
 		}
 	}
 }
+
+# Verifies localisation key verification (`repairs/localisation_key.rs`):
+# the UTF-8 literal title "强力专制" has signed 32-bit FNV-1 hash 0x33766eb6,
+# colliding with vanilla key `flavor_vij.EVTDESC9`. The title must remain
+# "强力专制" while `desc = "flavor_vij.EVTDESC9"` must still resolve its text.
+country_event = {
+	id = qa_repairs.7
+	title = "强力专制"
+	desc = "flavor_vij.EVTDESC9"
+	picture = COURT_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_repairs.7.a"
+	}
+}

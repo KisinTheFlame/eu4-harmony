@@ -20,7 +20,7 @@
 //! directly via `0x95110`, forwarding `$`-bearing hits to native `0x14b34a0`.
 use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::game_string::{self, CLEAR_STORE, FIND_TEXT, LOCALISATION, LOCALIZE_AT};
+use eu4_harmony_core_native::game_string::{self, CLEAR_STORE, FIND_TEXT, LOCALISATION, LOCALISATION_ARENA, LOCALISATION_ARENA_END, LOCALIZE_AT};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -33,7 +33,6 @@ const LOAD_FOLDER: usize = 0x14b4320;
 /// `0x14b3bf0(lang_file, ...)`: clears/recreates `[0x2357b20]`.
 const INIT_STORE: usize = 0x14b3bf0;
 
-const STORE_ARENA: usize = 0x20;
 const COL_ENTRIES_BEGIN: usize = 0x20;
 const COL_ENTRIES_END: usize = 0x28;
 const ENTRY_SIZE: usize = 16;
@@ -82,7 +81,7 @@ fn points() -> Vec<Point> {
         )
         .uses(&[COL_ENTRIES_BEGIN, COL_ENTRIES_END]),
         Point::keep(0x16fb09busize, "48 8b 05 7e ca c5 00 41 8b 48 08 48 03 48 20 48 8b c1 c3", "localisation lookup resolves arena offset")
-            .uses(&[LOCALISATION, STORE_ARENA]),
+            .uses(&[LOCALISATION, LOCALISATION_ARENA]),
         Point::replace(
             LOCALIZE_AT,
             "44 89 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48",
@@ -285,7 +284,7 @@ unsafe fn fast_find(collection: usize, hash: u64) -> Option<usize> {
     };
     match offset {
         Some(offset) => {
-            let arena = *(store.wrapping_add(STORE_ARENA) as *const usize);
+            let arena = *(store.wrapping_add(LOCALISATION_ARENA) as *const usize);
             Some(arena.wrapping_add(offset as usize))
         }
         None => Some(0),
@@ -359,6 +358,18 @@ unsafe extern "C" fn lookup_string(out: usize, key: *const c_char, p3: usize, p4
     let (hash, key_len) = hash_key_cstr(key as *const u8);
     let Some(found_ptr) = fast_find(collection, u64::from(hash)) else {
         return ORIGINAL_LOOKUP_STRING.get()(out, key, p3, p4);
+    };
+    let found_ptr = if found_ptr != 0 {
+        let arena_begin = *(store.wrapping_add(LOCALISATION_ARENA) as *const usize);
+        let arena_end = *(store.wrapping_add(LOCALISATION_ARENA_END) as *const usize);
+        let key_bytes = std::slice::from_raw_parts(key as *const u8, key_len);
+        if game_string::localisation_key_matches(arena_begin, arena_end, found_ptr, key_bytes) {
+            found_ptr
+        } else {
+            0
+        }
+    } else {
+        0
     };
     let (src_ptr, src_len) = if found_ptr == 0 {
         (key as *const u8, key_len)

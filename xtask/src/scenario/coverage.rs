@@ -237,6 +237,7 @@ mod tests {
             ("trade_nodes", Target::Scenario("quarantine")),
             ("estates", Target::Scenario("quarantine")),
             ("list_entries", Target::Scenario("quarantine")),
+            ("localisation_key", Target::Scenario("repairs")),
             ("new_start", Target::Scenario("sessions")),
             ("pages", Target::Scenario("sessions")),
             ("province_view", Target::Scenario("quarantine")),

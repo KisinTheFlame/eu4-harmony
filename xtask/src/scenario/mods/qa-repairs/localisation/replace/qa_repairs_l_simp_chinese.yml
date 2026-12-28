@@ -18,3 +18,4 @@
  qa_repairs.6.t:0 "QA 帝国事件检查"
  qa_repairs.6.d:0 "启动一个帝国事件并验证 active_imperial_incident 的各分支结果。"
  qa_repairs.6.a:0 "OK"
+ qa_repairs.7.a:0 "OK"
