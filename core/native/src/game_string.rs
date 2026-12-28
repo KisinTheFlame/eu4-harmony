@@ -54,9 +54,12 @@ const VALUE_KIND: usize = 0x28;
 pub const VALUE_TEXT: usize = 0x30;
 /// [`VALUE_KIND`] of a value given as text.
 const TEXT_KIND: u64 = 1;
-/// The localisation, its clear routine, and its lookup `(table, hash)` of a
-/// key's text, which [`LOCALIZE_AT`] calls first.
+/// The localisation, its clear routine, its shared text arena bounds inside
+/// `[LOCALISATION]`, and its lookup `(table, hash)` of a key's text, which
+/// [`LOCALIZE_AT`] calls first.
 pub const LOCALISATION: usize = 0x2357b20;
+pub const LOCALISATION_ARENA: usize = 0x20;
+pub const LOCALISATION_ARENA_END: usize = 0x28;
 pub const CLEAR_STORE: usize = 0x16fb7c0;
 pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x16fb030);
 
@@ -87,6 +90,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x14b34beusize, "48 8b 05 5b 46 ea 00", "localisation table").uses(&[LOCALISATION]),
         Point::keep(0x14b34fbusize, "41 8b d2 e8 2d 7b 24 00", "localisation text by hash"),
         Point::keep(FIND_TEXT, "4c 8b 41 20 4c 8b d2 48 8b 41 28 49 2b c0 48 c1 f8 04 48 85 c0 75 01 c3", "find a localisation text"),
+        Point::keep(0x16fa969usize, "41 8b 48 28 41 2b 48 20", "localisation arena begin and end offsets").uses(&[LOCALISATION_ARENA, LOCALISATION_ARENA_END]),
     ]
 }
 
@@ -347,13 +351,19 @@ pub fn localized_with(m: &Memory, key: usize, values: &[(&std::ffi::CStr, &[u8])
 
 /// The localisation's text for `key` as its file has it, its values such as
 /// `$COST$` not given, which [`localized`] leaves out; empty for a key it
-/// does not have. The lookup finds a key by the FNV-1a hash of its bytes in
-/// the table at [`LOCALISATION`].
+/// does not have. The lookup finds a key by the FNV-1 hash of its bytes in
+/// the table at [`LOCALISATION`] and verifies the stored key in the arena.
 pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
     let hash = key.bytes().fold(0x811c_9dc5u32, |h, b| (h.wrapping_mul(0x0100_0193)) ^ (b as i8 as i32 as u32));
-    let table = m.ptr(m.ptr(m.at(LOCALISATION))?)?;
+    let store = m.ptr(m.at(LOCALISATION))?;
+    let table = m.ptr(store)?;
     let text = FIND_TEXT.call(m, [table, hash as usize])?;
     if text == 0 {
+        return Ok(Vec::new());
+    }
+    let arena_begin = m.ptr(store + LOCALISATION_ARENA)?;
+    let arena_end = m.ptr(store + LOCALISATION_ARENA_END)?;
+    if !localisation_key_matches_checked(m, arena_begin, arena_end, text, key.as_bytes())? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -364,6 +374,86 @@ pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
         }
     }
     Err(format!("the text for {key} runs on"))
+}
+
+/// SEH-guarded counterpart of [`localisation_key_matches`] using [`Memory`]
+/// reads, used by [`unformatted`].
+fn localisation_key_matches_checked(m: &Memory, arena_begin: usize, arena_end: usize, val_ptr: usize, key: &[u8]) -> Result<bool> {
+    if key.contains(&0) || arena_begin == 0 || arena_end <= arena_begin || val_ptr < arena_begin || val_ptr >= arena_end {
+        return Ok(false);
+    }
+    let Some(needed) = key.len().checked_add(1) else {
+        return Ok(false);
+    };
+    let offset = val_ptr - arena_begin;
+    if offset < needed {
+        return Ok(false);
+    }
+    let key_start = val_ptr - needed;
+    if m.u8(val_ptr - 1)? != 0 {
+        return Ok(false);
+    }
+    if offset > needed && m.u8(key_start - 1)? != 0 {
+        return Ok(false);
+    }
+    if key.is_empty() {
+        return Ok(true);
+    }
+    Ok(m.bytes(key_start, key.len())? == key)
+}
+
+/// Whether a localisation value pointer `val_ptr` inside the shared arena
+/// `arena_begin..arena_end` (`[LOCALISATION] + 0x20..+0x28`) belongs to `key`.
+///
+/// Every writer into the localisation store (`0x16fa8d0`, `0x16faae0`,
+/// `0x16fb940`) appends `key\0val\0` consecutively to the arena and records
+/// `val_offset = key_offset + key.len() + 1`. Checking the bytes immediately
+/// preceding `val_ptr` rejects 32-bit FNV-1 false collisions (such as
+/// double-localized UTF-8 display text colliding with an unrelated key's hash)
+/// in O(`key.len()`) time with zero extra memory.
+///
+/// # Safety
+/// When `arena_begin != 0` and `arena_begin < arena_end`, `arena_begin..arena_end`
+/// must be readable memory belonging to the localisation arena.
+#[inline]
+pub unsafe fn localisation_key_matches(arena_begin: usize, arena_end: usize, val_ptr: usize, key: &[u8]) -> bool {
+    debug_assert!(!key.contains(&0), "localisation keys are NUL-terminated C strings and cannot contain interior NUL");
+    if arena_begin == 0 || arena_end <= arena_begin || val_ptr < arena_begin || val_ptr >= arena_end {
+        return false;
+    }
+    let Some(needed) = key.len().checked_add(1) else {
+        return false;
+    };
+    let offset = val_ptr - arena_begin;
+    if offset < needed {
+        return false;
+    }
+    let key_start = val_ptr - needed;
+    // The stored key must terminate with NUL immediately before `val_ptr`.
+    if *((val_ptr - 1) as *const u8) != 0 {
+        return false;
+    }
+    // Either this is the first entry in the arena, or the preceding entry's
+    // value ended with NUL (prevents suffix false matches such as `bar`
+    // matching `foo_bar`).
+    if offset > needed && *((key_start - 1) as *const u8) != 0 {
+        return false;
+    }
+    std::slice::from_raw_parts(key_start as *const u8, key.len()) == key
+}
+
+/// C-string wrapper around [`localisation_key_matches`].
+///
+/// # Safety
+/// Same as [`localisation_key_matches`], plus `key` must be null or point to a
+/// valid NUL-terminated byte string.
+#[inline]
+pub unsafe fn localisation_key_matches_cstr(arena_begin: usize, arena_end: usize, val_ptr: usize, key: *const u8) -> bool {
+    if key.is_null() {
+        return false;
+    }
+    let key_bytes = std::ffi::CStr::from_ptr(key.cast()).to_bytes();
+    localisation_key_matches(arena_begin, arena_end, val_ptr, key_bytes)
 }
 
 /// Builds `text` in `slot`, a string nothing has constructed yet; whoever
@@ -477,5 +567,75 @@ mod tests {
         let empty = empty();
         assert!(untouched(&m, empty.as_ptr() as usize).unwrap());
         assert!(!untouched(&m, string.as_ptr() as usize).unwrap());
+    }
+
+    #[test]
+    fn localisation_key_matches_rejects_false_collisions_and_suffixes() {
+        // Arena with three consecutive `key\0val\0` entries:
+        // 1. First entry at offset 0 (`key_offset == 0`): "foo_bar\0val1\0"
+        // 2. Real issue #519 colliding key: "flavor_vij.EVTDESC9\0Sri Krishna...\0"
+        // 3. Empty key entry: "\0empty_val\0"
+        let mut arena = Vec::new();
+        let mut push_entry = |k: &[u8], v: &[u8]| -> usize {
+            arena.extend_from_slice(k);
+            arena.push(0);
+            let val_off = arena.len();
+            arena.extend_from_slice(v);
+            arena.push(0);
+            val_off
+        };
+        let off_first = push_entry(b"foo_bar", b"val1");
+        let off_vij = push_entry(b"flavor_vij.EVTDESC9", b"Sri Krishna Deva Raya");
+        let off_trade = push_entry(b"INCOME_IN_TRADE", b"We made $VAL$ in trade.");
+        let off_empty = push_entry(b"", b"empty_val");
+
+        let begin = arena.as_ptr() as usize;
+        let end = begin + arena.len();
+        let m = Memory { base: 0 };
+
+        unsafe {
+            // Exact matches at offset 0, mid-arena, and empty key.
+            assert!(localisation_key_matches(begin, end, begin + off_first, b"foo_bar"));
+            assert!(localisation_key_matches(begin, end, begin + off_vij, b"flavor_vij.EVTDESC9"));
+            assert!(localisation_key_matches(begin, end, begin + off_trade, b"INCOME_IN_TRADE"));
+            assert!(localisation_key_matches(begin, end, begin + off_empty, b""));
+
+            // Issue #519: UTF-8 "强力专制" has the same 32-bit FNV-1 hash (0x33766eb6)
+            // as "flavor_vij.EVTDESC9", and "全屏模式" shares 0xcac08589 with
+            // `$`-bearing "INCOME_IN_TRADE"; both must be rejected as key mismatches.
+            let colliding_utf8 = "强力专制".as_bytes();
+            assert!(!localisation_key_matches(begin, end, begin + off_vij, colliding_utf8));
+            assert!(!localisation_key_matches_cstr(begin, end, begin + off_vij, c"强力专制".as_ptr().cast()));
+            assert!(localisation_key_matches_cstr(begin, end, begin + off_vij, c"flavor_vij.EVTDESC9".as_ptr().cast()));
+            assert!(!localisation_key_matches(begin, end, begin + off_trade, "全屏模式".as_bytes()));
+            assert!(!localisation_key_matches_cstr(begin, end, begin + off_trade, c"全屏模式".as_ptr().cast()));
+
+            // Suffix of a stored key must not match (preceding byte is '_', not NUL).
+            assert!(!localisation_key_matches(begin, end, begin + off_first, b"bar"));
+            assert!(!localisation_key_matches(begin, end, begin + off_first, b""));
+            // Prefix / longer string must not match.
+            assert!(!localisation_key_matches(begin, end, begin + off_first, b"xfoo_bar"));
+            assert!(!localisation_key_matches(begin, end, begin + off_vij, b"xflavor_vij.EVTDESC9"));
+
+            // Out-of-bounds, null, and unaligned value pointers are rejected.
+            assert!(!localisation_key_matches(0, end, begin + off_vij, b"flavor_vij.EVTDESC9"));
+            assert!(!localisation_key_matches(begin, begin, begin + off_vij, b"flavor_vij.EVTDESC9"));
+            assert!(!localisation_key_matches(begin, end, 0, b"flavor_vij.EVTDESC9"));
+            assert!(!localisation_key_matches(begin, end, end, b"flavor_vij.EVTDESC9"));
+            assert!(!localisation_key_matches(begin, end, begin + off_first + 1, b"foo_bar"));
+            assert!(!localisation_key_matches_cstr(begin, end, begin + off_vij, std::ptr::null()));
+        }
+
+        // SEH-guarded helper used by `unformatted` agrees across exact matches,
+        // false collisions (including `$`-bearing entries), suffixes, and bounds.
+        assert!(localisation_key_matches_checked(&m, begin, end, begin + off_first, b"foo_bar").unwrap());
+        assert!(localisation_key_matches_checked(&m, begin, end, begin + off_vij, b"flavor_vij.EVTDESC9").unwrap());
+        assert!(localisation_key_matches_checked(&m, begin, end, begin + off_trade, b"INCOME_IN_TRADE").unwrap());
+        assert!(localisation_key_matches_checked(&m, begin, end, begin + off_empty, b"").unwrap());
+        assert!(!localisation_key_matches_checked(&m, begin, end, begin + off_vij, "强力专制".as_bytes()).unwrap());
+        assert!(!localisation_key_matches_checked(&m, begin, end, begin + off_trade, "全屏模式".as_bytes()).unwrap());
+        assert!(!localisation_key_matches_checked(&m, begin, end, begin + off_first, b"bar").unwrap());
+        assert!(!localisation_key_matches_checked(&m, begin, end, begin + off_vij, b"val1\0flavor_vij.EVTDESC9").unwrap());
+        assert!(!localisation_key_matches_checked(&m, 0, end, begin + off_vij, b"flavor_vij.EVTDESC9").unwrap());
     }
 }

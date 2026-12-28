@@ -31,6 +31,7 @@ mod history_lists;
 mod imperial_incident;
 mod interface_parts;
 mod list_entries;
+mod localisation_key;
 mod masks;
 mod modifiers;
 mod names;
@@ -277,6 +278,7 @@ repair_table! {
     trade_nodes::REPAIR,
     estates::REPAIR,
     list_entries::REPAIR,
+    localisation_key::REPAIR,
     new_start::REPAIR,
     pages::REPAIR,
     province_view::REPAIR,
