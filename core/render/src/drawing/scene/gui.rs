@@ -1,10 +1,12 @@
 use super::*;
 use crate::drawing::publication::PublicationSeq;
-use eu4_harmony_core_native::objects::{application::globals::SETTINGS, CameraViews};
+use eu4_harmony_core_native::objects::application::globals::SETTINGS;
 use units::UnitAnimState;
 mod direct;
 mod moving;
-pub(in crate::drawing) use direct::{has_pending_floating_text, FloatingMapTextItem, FloatingMapTextQueue};
+#[cfg(feature = "dev")]
+pub(in crate::drawing) use direct::has_pending_floating_text;
+pub(in crate::drawing) use direct::{step_floating_texts_on_draw, FloatingMapTextItem, FloatingMapTextQueue};
 
 #[derive(Default)]
 struct State {
@@ -55,7 +57,6 @@ struct Frame<'a> {
     flags: &'a flags::Snapshot,
     previous: &'a flags::Snapshot,
     views: [Option<Frustum>; 3],
-    addresses: [usize; 3],
     dt: f32,
 }
 pub(in crate::drawing) fn reconcile_published_scene(
@@ -81,7 +82,6 @@ pub(in crate::drawing) fn reconcile_published_scene(
     let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
     let camera = m.ptr(idler + 0x1200)?;
     let views = meshes::projection::views(m, camera)?;
-    let addresses = CameraViews::read(m, camera)?.all_addrs();
     if scene.rnw_generating || m.u32(map + MARKER_COUNT)? as usize != scene.provinces.len() {
         return Err("scene geometry changed".into());
     }
@@ -99,7 +99,7 @@ pub(in crate::drawing) fn reconcile_published_scene(
         state = State { lifetime: Some(lifetime), ..Default::default() };
     }
     let previous = state.flags.clone();
-    let frame = Frame { m, map, data, scene, sequence: publication.sequence(), flags, previous: &previous, views, addresses, dt: dt.clamp(0., 0.1) };
+    let frame = Frame { m, map, data, scene, sequence: publication.sequence(), flags, previous: &previous, views, dt: dt.clamp(0., 0.1) };
     let result = frame.apply(idler, geometry, &mut state, publication.map_units());
     if result.is_ok() {
         state.sequence = Some(frame.sequence);
@@ -239,7 +239,7 @@ impl Frame<'_> {
         let mut active = vec![false; geometry.len()];
         let routes = self.caravans(&mut state.caravans, &state.owners, &mut owners)?;
         state.markers.resize_with(geometry.len(), Marker::default);
-        direct::drain(idler, geometry.len(), state.lifetime.unwrap())?;
+        direct::drain(m, markers, idler, geometry.len(), state.lifetime.unwrap())?;
         for (i, geom) in geometry.iter().enumerate().skip(1) {
             let proj = geom.project(self.views.iter().enumerate().filter_map(|(i, v)| Some((i, v.as_ref()?))));
             let forced = geom.forced && state.sequence != Some(self.sequence);

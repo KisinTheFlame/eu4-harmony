@@ -343,6 +343,12 @@ thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
 }
 
+impl Snapshot {
+    pub(super) fn is_current(&self) -> bool {
+        cache().as_ref().is_some_and(|v| Arc::ptr_eq(&v.batch, &self.batch))
+    }
+}
+
 pub(super) fn activate(frame: &Snapshot) -> Result<impl Drop> {
     struct Restore(Option<Active>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {

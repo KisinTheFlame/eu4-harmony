@@ -19,6 +19,12 @@ pub(super) struct WorldSnapshot {
 #[derive(Clone)]
 pub struct PublishedLayers(Arc<MapLayersSnapshot>);
 
+impl PublishedLayers {
+    pub(in crate::drawing) fn label_resources_current(&self) -> bool {
+        self.0.label_resources_current()
+    }
+}
+
 impl std::fmt::Debug for PublishedLayers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("PublishedLayers").field(&Arc::as_ptr(&self.0)).finish()
@@ -148,6 +154,10 @@ impl WorldSnapshot {
 }
 
 impl MapLayersSnapshot {
+    pub(super) fn label_resources_current(&self) -> bool {
+        self.glyphs.is_current() && self.names.is_current()
+    }
+
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
         self.images.submit(m)?;
         super::prepare::apply_weather_fade(m, self.weather_fade_gen)?;

@@ -249,6 +249,10 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
+pub(super) fn has_pending_hit(owner: usize, hit: usize) -> bool {
+    hit != 0 && TIMING.with_borrow(|timing| timing.owner == owner && timing.pending_fade.is_some_and(|pending| pending.hit == hit))
+}
+
 /// Keep the original delta unless a display turn already spent part of it.
 pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
     let owner = m.ptr(idler + IDLER_TOOLTIPS).unwrap_or(0);

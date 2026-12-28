@@ -68,6 +68,7 @@ pub(super) const EMPTY_RECORD: usize = 0x2458dc0;
 pub(super) const COIN_X: usize = 0x1d76cc8;
 pub(super) const COIN_Z: usize = 0x1d76ca8;
 pub(super) const TEXT_CLASS: usize = 0x1d99da8;
+pub(super) const FLOATING_TEXT_VIEW_LISTS: usize = 0x2368060;
 use eu4_harmony_core_native::points::Point;
 pub(in crate::drawing) fn points() -> Vec<Point> {
     let mut points = super::map_icons::badges::points();
@@ -367,6 +368,8 @@ pub(in crate::drawing) fn points() -> Vec<Point> {
         Point::method(TEXT_CLASS, 0, 0x15ab7a0, "Destroy floating text"),
         Point::method(TEXT_CLASS, 8, 0x15a1eb0, "Test floating text visibility"),
         Point::method(TEXT_CLASS, 0x78, 0x15abc40, "Submit floating text"),
+        Point::keep(0x15abc40, "48 83 ec 28 48 8b 41 08 4c 8b d1 48 89 4c 24 30 48 8d 0d 09 c4 db 00", "Floating text view lists")
+            .uses(&[FLOATING_TEXT_VIEW_LISTS]),
     ]);
     points
 }

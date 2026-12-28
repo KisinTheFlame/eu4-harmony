@@ -48,13 +48,12 @@ pub(in crate::drawing) fn sync_published_frame(m: &Memory, idler: usize, executo
     let Ok(lease) = SceneLease::acquire() else { return };
     let Ok(Some(source)) = lease.source() else { return };
     let Some(p) = lease.published() else { return };
-    if p.scene.is_none() || p.flags.is_none() || p.layers.is_none() {
+    if p.scene.is_none() || p.flags.is_none() || !p.layers.as_ref().is_some_and(snapshot::PublishedLayers::label_resources_current) {
         return;
     }
     let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
     if (current().is_none_or(|f| f.data.source != Some(source))
         || crate::drawing::meshes::needs_mesh_release(p.mesh_stamp)
-        || crate::drawing::scene::has_pending_floating_text()
         || crate::drawing::gui_queue::needs_gui_pass())
         && prepare_published_frame(m, idler).is_none()
     {
@@ -73,12 +72,14 @@ pub(super) fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
     let lease = SceneLease::acquire().ok()?;
     let source = lease.source().ok()??;
     let p = lease.published()?;
-    p.layers.as_ref()?;
+    if !p.layers.as_ref().is_some_and(snapshot::PublishedLayers::label_resources_current) {
+        return None;
+    }
     p.scene.as_ref()?;
     let flags = p.flags.as_ref()?;
-    let old = FRAMES.matching(idler, source.root, source.device).filter(|f| {
-        f.data.world.meshes.current() && !crate::drawing::scene::has_pending_floating_text() && !crate::drawing::meshes::needs_mesh_release(p.mesh_stamp)
-    });
+    let old = FRAMES
+        .matching(idler, source.root, source.device)
+        .filter(|f| f.data.world.meshes.current() && !crate::drawing::meshes::needs_mesh_release(p.mesh_stamp));
     let mut draft = if let Some(ref frame) = old { FRAMES.refresh(frame)? } else { FRAMES.begin(idler)? };
     draft.source = Some(source);
     let draft_seq = draft.sequence;

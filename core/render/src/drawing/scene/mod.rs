@@ -26,7 +26,9 @@ use eu4_harmony_core_native::{
     points::GameFunction,
 };
 use eu4_harmony_core_world::{self as game, Tag};
-pub(super) use gui::{has_pending_floating_text, reconcile_published_scene, FloatingMapTextItem, FloatingMapTextQueue};
+#[cfg(feature = "dev")]
+pub(super) use gui::has_pending_floating_text;
+pub(super) use gui::{reconcile_published_scene, step_floating_texts_on_draw, FloatingMapTextItem, FloatingMapTextQueue};
 pub(super) use points::points;
 use std::{
     collections::{HashMap, HashSet},

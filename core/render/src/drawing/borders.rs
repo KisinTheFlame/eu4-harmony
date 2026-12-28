@@ -6,7 +6,7 @@ mod classify;
 mod segments;
 
 use super::{interaction, is_prepared_draw, snapshot};
-pub(super) use capture::Snapshot;
+pub(super) use capture::{clear_temporary_marks, Snapshot};
 use classify::{Lists, Visible};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;

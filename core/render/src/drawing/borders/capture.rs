@@ -25,6 +25,7 @@ const COUNTRY_LIMIT: usize = 0x300;
 const SELECTED_ID: usize = 0x308;
 const SHOW_GROUP: usize = 0x30c;
 const ALTERNATE: usize = 0x30d;
+const KEEP_TEMPORARY: usize = MARKS + 0x256;
 const SPECIAL_PROVINCE: usize = 0x110;
 const SPECIAL_COLOR: usize = 0x120;
 const INDEX_SPACE: usize = u16::MAX as usize + 1;
@@ -36,7 +37,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(REBUILD, "48 89 4c 24 08 53 55 56 57 41 55", "province border records rebuilt"),
         Point::keep(FRAME_DRAWN, "49 8d 8d b8 00 00 00 e8 53 53 60 00", "temporary map highlights cleared after drawing").uses(&[MARKS]),
         Point::keep(0xe1ac80, "48 83 ec 28 80 b9 56 02 00 00 00 4c 8b d9 75 25 ba 04 00 00 00 e8 96 03 00 00 49 63 43 44 33 d2 49 8b 4b 38", "temporary map highlights cleared")
-            .uses(&[COUNTRIES - MARKS, COUNTRY_WORDS - MARKS, 4]),
+            .uses(&[KEEP_TEMPORARY - MARKS, COUNTRIES - MARKS, COUNTRY_WORDS - MARKS, 4]),
         Point::keep(0xe1b030, "48 8b 41 08 45 33 d2 4c 63 41 14", "temporary province highlight bit cleared").uses(&[FLAGS - MARKS, FLAG_COUNT - MARKS]),
         Point::keep(0x12dda90, "4c 63 42 20 49 8b c8 49 03 8b c0 00 00 00 80 7a 18 00 0f b6 01 74 0d 0c 01 88 01 45 89 83 08 03 00 00 eb 04 24 fe 88 01 48 81 c2 10 2e 00 00 49 3b d1 75 cc", "selection projected into province marks")
             .uses(&[Province::ID, FLAGS, Province::SELECTED, SELECTED_ID, Province::SIZE]),
@@ -121,6 +122,55 @@ impl Marks {
         self.special_color = m.u8(layer + SPECIAL_COLOR)?;
         Ok(())
     }
+}
+
+/// Clears temporary province core flags (`0xe1b030`, bit `0x04`) and country
+/// border highlight words (`0xe1ac80`) after a GUI draw unless `[idler + 0x30e]`
+/// retains them, matching vanilla post-draw `0x815928`.
+pub(in crate::drawing) fn clear_temporary_marks(m: &Memory, idler: usize) -> Result<()> {
+    if idler == 0 || m.u8(idler + KEEP_TEMPORARY)? != 0 {
+        return Ok(());
+    }
+    let flag_count = m.u32(idler + FLAG_COUNT)? as usize;
+    if flag_count > INDEX_SPACE {
+        return Err("invalid temporary border flag count".into());
+    }
+    let flags = m.ptr(idler + FLAGS)?;
+    if flags != 0 && flag_count != 0 {
+        let mut batch = [0u8; 256];
+        for start in (0..flag_count).step_by(batch.len()) {
+            let len = batch.len().min(flag_count - start);
+            m.read_into(flags + start, &mut batch[..len])?;
+            let mut dirty = false;
+            for byte in &mut batch[..len] {
+                if *byte & 4 != 0 {
+                    *byte &= !4;
+                    dirty = true;
+                }
+            }
+            if dirty {
+                m.write(flags + start, &batch[..len])?;
+            }
+        }
+    }
+    let words = m.u32(idler + COUNTRY_WORDS)? as usize;
+    if words > INDEX_SPACE {
+        return Err("invalid temporary border country word count".into());
+    }
+    let countries = m.ptr(idler + COUNTRIES)?;
+    if countries != 0 && words != 0 {
+        let mut batch = [0u8; 256];
+        let total = words * 4;
+        for start in (0..total).step_by(batch.len()) {
+            let len = batch.len().min(total - start);
+            m.read_into(countries + start, &mut batch[..len])?;
+            if batch[..len].iter().any(|&b| b != 0) {
+                batch[..len].fill(0);
+                m.write(countries + start, &batch[..len])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Snapshot {
@@ -408,5 +458,49 @@ mod tests {
         field(&mut idler, COUNTRY_LIMIT, 1u32.to_le_bytes());
         assert!(frame.capture_marks(&m, at, 1, 2).err().unwrap().contains("country words"));
         assert_eq!(m.u32(at + SELECTED_ID).unwrap(), 7);
+    }
+
+    #[test]
+    fn temporary_marks_render_for_one_draw_and_clear_unless_retained() {
+        let m = Memory { base: 0 };
+        let mut idler = [0u8; KEEP_TEMPORARY + 1];
+        let mut flags = [0u8, 1, 6, 5];
+        let mut words = [0x12u32, 0x8000_0001];
+        field(&mut idler, FLAGS, (flags.as_mut_ptr() as usize).to_le_bytes());
+        field(&mut idler, FLAG_COUNT, 4u32.to_le_bytes());
+        field(&mut idler, COUNTRIES, (words.as_mut_ptr() as usize).to_le_bytes());
+        field(&mut idler, COUNTRY_WORDS, 2u32.to_le_bytes());
+        field(&mut idler, COUNTRY_LIMIT, 64u32.to_le_bytes());
+        let layer = [0u8; SPECIAL_COLOR + 1];
+        let at = idler.as_mut_ptr() as usize;
+        let layer = layer.as_ptr() as usize;
+        let mut frame = Snapshot::default();
+        frame.marks.provinces = vec![Mark::default(); 4];
+        let mut gui = Marks::default();
+
+        // Draw 1 sees both temporary country bits and province bit 0x04.
+        let first = gui.for_draw(&m, at, layer, &frame, ProvinceId::new(1)).unwrap();
+        assert_eq!(first.countries, &[0x12, 0x8000_0001]);
+        assert_eq!(first.provinces[2].flags, 6);
+        assert_eq!(first.provinces[3].flags, 4);
+
+        // When `[idler + 0x30e] != 0`, `0xe1ac80` retains temporary marks.
+        m.write(at + KEEP_TEMPORARY, &[1]).unwrap();
+        clear_temporary_marks(&m, at).unwrap();
+        assert_eq!(flags, [0, 1, 6, 5]);
+        assert_eq!(words, [0x12, 0x8000_0001]);
+
+        // Normal GUI frames (`[idler + 0x30e] == 0`) clear bit 0x04 and country words,
+        // preserving selection/other flag bits (`0x01` and `0x02`).
+        m.write(at + KEEP_TEMPORARY, &[0]).unwrap();
+        clear_temporary_marks(&m, at).unwrap();
+        assert_eq!(flags, [0, 1, 2, 1]);
+        assert_eq!(words, [0, 0]);
+
+        let second = gui.for_draw(&m, at, layer, &frame, ProvinceId::new(1)).unwrap();
+        assert_eq!(second.countries, &[0, 0]);
+        assert_eq!(second.provinces[1].flags, 1);
+        assert_eq!(second.provinces[2].flags, 2);
+        assert_eq!(second.provinces[3].flags, 0);
     }
 }

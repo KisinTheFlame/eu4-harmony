@@ -303,6 +303,16 @@ impl PresentationSubs for LiveSubs<'_> {
         } else {
             snapshot::flush_inline(self.m);
         }
+        if ordered {
+            if let Ok(scene) = SceneLease::acquire() {
+                if let Some(p) = scene.published() {
+                    let dt = f32::from_bits(self.m.u32(idler + super::IDLER_FRAME_INTERVAL).unwrap_or(0));
+                    if let Err(e) = super::scene::step_floating_texts_on_draw(self.m, idler, p, dt) {
+                        log_once!("drawing: floating map text unavailable: {e}");
+                    }
+                }
+            }
+        }
         let arrows = ordered
             .then(|| {
                 panels::with_active_lease(|lease| {
@@ -315,7 +325,13 @@ impl PresentationSubs for LiveSubs<'_> {
             .and_then(|result| result.map_err(|e| log_once!("drawing: movement arrows unavailable: {e}")).ok());
         let _arrows = arrows.as_ref().and_then(|v| super::arrows::activate(v, false));
         let _flags = super::flags::inline(self.m, idler);
+        if ordered {
+            tooltip::sync_before_draw(self.m, idler);
+        }
         unsafe { direct1(self.m, DRAWING)(idler) };
+        if ordered {
+            let _ = borders::clear_temporary_marks(self.m, idler);
+        }
     }
 
     fn follow_camera(&mut self, frame: &Frame) -> bool {
@@ -402,6 +418,7 @@ impl PresentationSubs for LiveSubs<'_> {
         let _names = super::names::activate(&layers.names)?;
         let published;
         let arrows = if let Some(p) = scene.published() {
+            super::scene::step_floating_texts_on_draw(self.m, idler, p, length)?;
             published = super::arrows::reconcile_published(self.m, idler, p, &selected, length)?;
             &published
         } else {
@@ -441,11 +458,26 @@ impl PresentationSubs for LiveSubs<'_> {
         }
         if panels::uses_ordered_inputs() {
             prepare::ambient(self.m, idler)?;
+            tooltip::sync_before_draw(self.m, idler);
         }
+        struct ClearTemporaryMarks<'a> {
+            m: &'a Memory,
+            idler: usize,
+            active: bool,
+        }
+        impl Drop for ClearTemporaryMarks<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let _ = borders::clear_temporary_marks(self.m, self.idler);
+                }
+            }
+        }
+        let _clear_marks = ClearTemporaryMarks { m: self.m, idler, active: panels::uses_ordered_inputs() };
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
         let _gui = super::gui::enter(is_display, &FRAMES.generation, lease.data.sequence);
         unsafe { direct1(self.m, DRAWING)(idler) };
         drop(_gui);
+        drop(_clear_marks);
         eu4_harmony_core_native::probes::drawing_frame_ends(watched);
         Ok(())
     }

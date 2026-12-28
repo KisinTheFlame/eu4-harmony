@@ -567,6 +567,10 @@ pub(super) fn capture() -> Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn is_current(&self) -> bool {
+        STORE.lock().revision == self.revision
+    }
+
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
         if !super::on_main() {
             return Err("map labels require main thread submission".into());

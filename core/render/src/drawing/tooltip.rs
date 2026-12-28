@@ -74,8 +74,9 @@ pub(in crate::drawing) fn bind_shields(sequence: PublicationSeq, host: HostWindo
     ROWS.replace(Some(ShieldRows { sequence, host, entries }));
 }
 
-// Keep only the bits this hover added. The normal clear at 0x815928 may
-// already have run. Always read the current arrays, never saved pointers.
+// Keep only the bits this hover added. The post-draw clear at `clear_temporary_marks`
+// (`0xe1ac80`) wipes `idler + 0xb8` after each GUI draw, so `sync_before_draw`
+// re-asserts the active hover's marks while its target remains hovered.
 struct Applied {
     memory: Memory,
     idler: usize,
@@ -134,6 +135,16 @@ impl Applied {
         applied
     }
 
+    fn write(&self) {
+        let m = &self.memory;
+        if let Some(index) = self.country {
+            let _ = country_bit(m, self.idler, index, true);
+        }
+        for &id in &self.cores {
+            let _ = core_bit(m, self.idler, id, true);
+        }
+    }
+
     fn clear(self) {
         let m = &self.memory;
         if let Some(index) = self.country {
@@ -142,6 +153,30 @@ impl Applied {
         for id in self.cores {
             let _ = core_bit(m, self.idler, id, false);
         }
+    }
+}
+
+pub(super) fn sync_before_draw(m: &Memory, idler: usize) {
+    if idler == 0 || !panels::on_gui_thread() {
+        return;
+    }
+    let keep = APPLIED.with_borrow(|applied| {
+        let Some(applied) = applied.as_ref() else { return true };
+        if applied.idler != idler || applied.hit.is_null() {
+            return false;
+        }
+        let Ok(owner) = m.ptr(idler + IDLER_TOOLTIPS) else { return false };
+        if owner == 0 {
+            return false;
+        }
+        let active = m.ptr(owner + published::TARGET).ok() == Some(applied.hit.addr()) || published::has_pending_hit(owner, applied.hit.addr());
+        if active {
+            applied.write();
+        }
+        active
+    });
+    if !keep {
+        clear_highlight();
     }
 }
 
@@ -236,6 +271,39 @@ pub fn invalidate_hover_window(host: HostWindowId) {
 const INVALIDATE: usize = 0x1414e50;
 const DELETE_OWNER: usize = 0x1414b60;
 const DELETE_HOLDER: usize = 0x15a1240;
+const SET_TEMPORARY_HIGHLIGHT: usize = 0xe1acc0;
+
+replace_hook! {
+    TEMPORARY_HIGHLIGHT_HOOK(ctx) => {
+        if !super::panels::uses_ordered_inputs() {
+            return Replace::Original;
+        }
+        // Simulation-thread hover evaluations must never mutate or reallocate
+        // the GUI-owned `idler + 0xb8` temporary mark buffers across threads.
+        if !on_main() {
+            return Replace::Return;
+        }
+        let m = eu4_harmony_core_native::hooked_memory();
+        let idler = panels::gui_idler_addr();
+        let tag = eu4_harmony_core_world::Tag(ctx.rcx as u64);
+        let show_cores = (ctx.rdx as u8) != 0;
+        if idler != 0 {
+            panels::with_active_lease(|lease| {
+                if let Some(summary) = lease.countries().find_by_tag(tag) {
+                    let _ = Applied::apply(
+                        &m,
+                        idler,
+                        DisplayedObjectId::NONE,
+                        ShieldHighlight { tag, show_cores },
+                        summary.owned_provinces,
+                        lease.countries().unowned_cores(tag),
+                    );
+                }
+            });
+        }
+        Replace::Return
+    }
+}
 fn observe_owner(call: &mut eu4_harmony_core_native::hooks::Call) {
     owner_invalidated(call.arg(0));
 }
@@ -247,6 +315,12 @@ pub use eu4_harmony_core_panels::TooltipContent;
 
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![
+        Point::replace_hook(
+            SET_TEMPORARY_HIGHLIGHT,
+            "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57",
+            "temporary country and core highlights",
+            &TEMPORARY_HIGHLIGHT_HOOK,
+        ),
         Point::keep(GROW, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "grow the country highlight bitset"),
         Point::keep(0xe1ad18, "39 96 00 03 00 00 73 0c 48 8d 8e e8 00 00 00 e8 54 3f c1 ff 48 8b 86 f0 00 00 00", "country highlight storage")
             .uses(const { &[LIMIT, COUNTRY_BITS, GROW.rva(), WORDS] }),
