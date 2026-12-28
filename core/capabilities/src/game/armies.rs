@@ -8,7 +8,7 @@
 //! (ADR remote-control-uses-capabilities).
 use super::{army, geography, orders, signals, thousandths, with_state, Caller, GResult, Session};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Province, Unit};
+use eu4_harmony_core_native::objects::{campaign::functions::ARMY_STRENGTH, Province, ProvinceGeometry, Unit};
 use eu4_harmony_remote::checks::armies as checks;
 use eu4_harmony_remote::armies::{self as remote, args, ArmyKind, Blocked, RouteBy};
 use eu4_harmony_remote::ArmyId;
@@ -235,6 +235,26 @@ pub fn travel_time(Session { m, ctx, caller, .. }: Session, args::TravelTime { a
     })
 }
 
+pub fn power(Session { m, ctx, .. }: Session, args::Power { army: ArmyId(id), province: ProvinceId(goal) }: args::Power) -> GResult<remote::ArmyPower> {
+    let unit = army::own_land(m, &ctx, id)?;
+    if unit.fleet(m)?.is_some() {
+        return super::fail(super::Status::Unavailable, "power requires an army on land");
+    }
+    let target = Province::from_addr(with_state(|state| state.geography.province_address(m, &ctx, goal))?).ok_or_else(|| "null province".to_string())?;
+    if goal == 0 || target.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?.terrain(m)? & ProvinceGeometry::LAND == 0 {
+        return super::fail(super::Status::Unavailable, "power requires a land province");
+    }
+    if let Some(parent) = unit.attached_to(m)? {
+        if parent.location(m)? == unit.location(m)? {
+            return Ok(remote::ArmyPower { strength: 0.0, leader_pips: 0 });
+        }
+    }
+    let mut strength = 0i64;
+    let mut leader_pips = 0i32;
+    ARMY_STRENGTH.call(m, [unit.addr(), std::ptr::from_mut(&mut strength) as usize, target.addr(), 0, 1, std::ptr::from_mut(&mut leader_pips) as usize])?;
+    Ok(remote::ArmyPower { strength: strength as f64 / 32_768.0, leader_pips })
+}
+
 /// Orders an own army or fleet along the game's route to `goal`. Done means
 /// the route is installed, not that the army has arrived. An extension's
 /// order is [`Status::NotReady`] while the game is paused; remote control's
@@ -292,6 +312,7 @@ crate::catalogue::bind! {
     At => in_province;
     RouteTo => find_route;
     TravelTime => travel_time;
+    Power => power;
     CanStep => can_step;
     CanAttack => can_attack_seen;
     Move => move_to;
@@ -681,6 +702,43 @@ mod tests {
         assert_eq!(shown_assaulting.blocked, [Blocked::Assaulting]);
         assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is assaulting a fort".into()));
         assert_eq!(refused(move_to(some.session, ordered(11, 2))), (Status::Rejected, "army is assaulting a fort".into()));
+    }
+
+    #[test]
+    fn power_uses_the_support_check_arguments_and_keeps_leader_pips_separate() {
+        extern "C" fn evaluate(unit: usize, out: *mut i64, target: usize, first: usize, second: usize, pips: *mut i32) -> *mut i64 {
+            unsafe {
+                *out = if (first, second) == (0, 1) { 81_920 } else { 0 };
+                *pips = if unit != 0 && target != 0 { 7 } else { 0 };
+            }
+            out
+        }
+        let some = units(2, false);
+        some._image.function(ARMY_STRENGTH.rva(), evaluate as *const ());
+        let estimate = |id, goal| power(some.session, args::Power { army: ArmyId(id), province: ProvinceId(goal) });
+        assert_eq!(estimate(11, 2).unwrap(), remote::ArmyPower { strength: 2.5, leader_pips: 7 });
+        assert!(estimate(12, 2).is_err());
+        assert!(estimate(21, 2).is_err());
+        assert!(estimate(11, 0).is_err());
+        assert!(estimate(11, 999).is_err());
+        let memory = some.session.m;
+        let geometry = memory.ptr(some._provinces.province(2) + Province::GEOMETRY).unwrap();
+        memory.write(geometry + ProvinceGeometry::TERRAIN, &[0]).unwrap();
+        assert!(estimate(11, 2).is_err());
+    }
+
+    #[test]
+    fn power_skips_an_attached_army_with_its_parent_and_refuses_transports() {
+        let some = units(2, false);
+        let Session { m, ctx, .. } = some.session;
+        let army = army::own_land(m, &ctx, 11).unwrap();
+        let parent = Object::new(0x290).u64(Unit::LOCATION, some._provinces.province(1) as u64);
+        let estimate = || power(some.session, args::Power { army: ArmyId(11), province: ProvinceId(2) });
+        m.write(army.addr() + Unit::ATTACHED_TO, &(parent.at() as u64).to_le_bytes()).unwrap();
+        assert_eq!(estimate().unwrap(), remote::ArmyPower { strength: 0.0, leader_pips: 0 });
+        let fleet = army::own(m, &ctx, 12).unwrap();
+        m.write(army.addr() + Unit::FLEET, &(fleet.addr() as u64).to_le_bytes()).unwrap();
+        assert_eq!(estimate().unwrap_err().status, Status::Unavailable);
     }
 
     #[test]

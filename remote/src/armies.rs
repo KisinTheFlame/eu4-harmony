@@ -4,6 +4,15 @@
 use crate::{choices::Choice, recruiting::UnitKind, ArmyId, ArmyList, CountryTag, ProvinceId};
 use serde::{Deserialize, Serialize};
 
+/// One army's contribution to the game's support check before travel time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, crate::shape::Shaped)]
+pub struct ArmyPower {
+    /// Relative fighting strength, not a head count or a chance of winning.
+    pub strength: f64,
+    /// Fire plus shock, which the support check compares separately.
+    pub leader_pips: i32,
+}
+
 /// An overland march starting today, without issuing an order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
 pub struct MarchEstimate {
@@ -59,6 +68,16 @@ group! {
         /// Where the army would march.
         province: ProvinceId,
     } -> MarchEstimate, "estimated days and arrival_date for an overland march starting now, and the route in order, without giving an order";
+    /// Estimates an army's fighting strength at a land province as the game's
+    /// support check does, without checking a route or discounting for travel.
+    /// An attached army in the same province as the army it follows contributes
+    /// zero. This does not predict a battle's outcome.
+    country Power "power" {
+        /// The player's land army, not aboard a fleet.
+        army: ArmyId,
+        /// The land province to evaluate it in.
+        province: ProvinceId,
+    } -> ArmyPower, "strength (relative fighting strength, not the troop count in army.get) and leader_pips (fire plus shock, zero without a leader)";
     /// Whether an army of the player's may go from a province to a
     /// neighboring one now: military access and terrain, and the strait
     /// between them, if any, open to it; forts are not considered.
