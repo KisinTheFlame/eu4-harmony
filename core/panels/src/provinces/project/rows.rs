@@ -215,11 +215,7 @@ impl Pass<'_, '_> {
             host.edicts_window = Some(EdictsWindow { window: GuiWindow::from_addr(win).unwrap(), list: GuiListBox::from_addr(list_at).unwrap() });
         }
         let win = host.edicts_window.as_ref().unwrap().window.addr();
-        if let Some(prov_root) = GuiWindow::from_addr(self.live.root.addr()) {
-            let [x, y] = prov_root.position().read_array(m)?;
-            let packed = x as u32 as usize | ((y as u32 as usize) << 32);
-            self.w.set(win, GuiWindow::SET_POSITION, &[win, packed])?;
-        }
+
         if m.u8(win + GuiWindow::OPEN)? == 0 {
             let gui = win + GuiWindow::GUI;
             self.w.set(gui, window_gui::SHOW, &[gui])?;
