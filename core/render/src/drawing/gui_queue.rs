@@ -131,14 +131,22 @@ pub(super) fn post_save(interface: usize) {
 pub(super) fn request_cache_trim() {
     CACHE_TRIM_REQUESTED.store(true, Ordering::Release);
 }
+static PANEL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(super) fn request_panel_pass() {
+    PANEL_PASS_REQUESTED.store(true, Ordering::Release);
+}
 /// Presentation only. Even a repeated publication can have new windows.
 pub(super) fn needs_gui_pass() -> bool {
-    CACHE_TRIM_REQUESTED.load(Ordering::Acquire) || !SOUNDS.lock().unwrap().0.is_empty() || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty()
+    CACHE_TRIM_REQUESTED.load(Ordering::Acquire)
+        || PANEL_PASS_REQUESTED.load(Ordering::Acquire)
+        || !SOUNDS.lock().unwrap().0.is_empty()
+        || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty()
 }
 pub(super) fn clear() {
     SOUNDS.lock().unwrap().0.clear();
     super::audio::reset();
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
+    PANEL_PASS_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if retired.pressured() {
         WORLD_EXECUTOR.capacity_released();
@@ -175,6 +183,7 @@ pub(super) fn drain(m: &Memory, idler: usize) {
     if CACHE_TRIM_REQUESTED.swap(false, Ordering::AcqRel) {
         trim(m);
     }
+    let panel_pass_requested = PANEL_PASS_REQUESTED.swap(false, Ordering::AcqRel);
     let sounds = SOUNDS.lock().unwrap().take();
     sounds.deliver(owner, |_, item| {
         if let Err(e) = item.play(m) {
@@ -216,7 +225,7 @@ pub(super) fn drain(m: &Memory, idler: usize) {
             }
         }
     });
-    if changed {
+    if changed || panel_pass_requested {
         panels::scene_changed();
         panels::pass::invalidate_projection();
     }

@@ -201,6 +201,7 @@ pub struct DrawingHooks {
     pub close_extension_panels: fn(),
     pub refresh_army_panel: fn(&Memory, usize),
     pub set_selected_army_id: fn(Option<u64>),
+    pub army_panel_extensions_ready: fn(Option<u64>, bool) -> bool,
     /// Submit a diplomatic redraw once the outermost participant batch has
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),

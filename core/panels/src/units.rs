@@ -370,8 +370,18 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         [id] if id.kind == MapUnitKind::Army && p.map_units().iter().any(|unit| unit.id == *id && Some(unit.owner) == p.player().actor_country) => Some(id.id),
         _ => None,
     };
+    let single_eligible = host_state.interface_shown
+        && !host_state.macrobuilder_open
+        && host_state.single_allowed
+        && host_state.bar_root != 0
+        && host_state.single_root != 0
+        && windows.reorg == 0
+        && state.pending_reorg.is_none()
+        && windows.combat == 0
+        && !host_state.siege_open;
+    let target_army = army.filter(|_| single_eligible);
     let displayed = |w: Windows| army.filter(|_| w.single != 0 && w.combat == 0 && !host_state.siege_open);
-    set_selected_army_id(displayed(windows).filter(|_| state.selection.cards == gui_selected));
+    set_selected_army_id(target_army);
     state.context = Some(lease.root());
     state.hosts.retain(|&root, _| {
         let live = windows.roots().any(|r| r == root);
@@ -394,7 +404,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         query.basis = state.basis.clone();
     }
     DEMAND.request((), lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Units(query))).map_err(|e| format!("unit demand: {e:?}"))?;
-    let Some(ResolvedDemand::Units(page)) = DEMAND.read(&(), lease) else {
+    let extensions_ready = crate::host().army_panel_extensions_ready(target_army, lease.root().viewer.is_observing());
+    let Some(ResolvedDemand::Units(page)) = DEMAND.read(&(), lease).filter(|_| extensions_ready) else {
         if windows.reorg != 0 {
             state.pending_reorg = state.selection.cards.as_slice().try_into().ok();
             rename::retire(m, |t| matches!(t, Target::Reorganize(_)))?;
@@ -623,6 +634,182 @@ mod tests {
         selection.apply(&Local::Sort(Skill::Fire));
         assert_eq!(selection.sorted(&leaders)[0].id, 1);
         assert_eq!(leaders[0].id, 1);
+    }
+
+    #[test]
+    fn single_army_panel_waits_for_extensions_in_player_mode_and_never_blocks_observe_mode() {
+        use crate::host::MapInteraction as _;
+        use crate::publication::{PublishedMapUnit, PublishedMapUnits, PublishedPlayerState, Revision, SessionId, Viewer};
+        use crate::testing::TEST_HOST;
+        use eu4_harmony_core_domain::Tip;
+        use eu4_harmony_core_native::{
+            objects::{campaign::classes, ArmyPanel, UnitView},
+            test_image::{Image, Object},
+        };
+        use std::cell::{Cell, RefCell};
+
+        thread_local! {
+            static SHOWN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            static STOP_AFTER_RAISE: Cell<bool> = const { Cell::new(false) };
+        }
+        extern "C" fn slide_show(window: usize) -> usize {
+            SHOWN.with(|v| v.borrow_mut().push(window));
+            let _ = (Memory { base: 0 }).write(window + GuiWindow::OPEN, &[1]);
+            0
+        }
+        extern "C" fn find_none(_: usize, _: usize, _: usize) -> usize {
+            0
+        }
+        extern "C" fn raise_node(_: usize) -> usize {
+            STOP_AFTER_RAISE.set(true);
+            0
+        }
+
+        let _guard = panels::test_publication_lock();
+        DEMAND.reset();
+        eu4_harmony_core_native::points::register_checked(&crate::testing::declared());
+        let actor = Tag(0x0100_0001_0041_5246);
+        let unit = PublishedMapUnit {
+            id: army(42),
+            owner: actor,
+            province: ProvinceId::new(1).unwrap(),
+            next_path_province: None,
+            in_combat: false,
+            displayable_battle: None,
+            displayable_siege: None,
+            stack_slot: 1,
+            world_pos: [0; 3],
+            sort_key: panels::UnitSortKey { regiment_count: 1, strength_milli: 1000 },
+            selectable: true,
+            embarked: false,
+            retreating: false,
+            locked: false,
+            transport_capacity: 0,
+            aboard: Box::default(),
+            aboard_complete: true,
+        };
+        let query = Query {
+            mission: None,
+            areas: Box::default(),
+            selected: Box::new([army(42)]),
+            combat: None,
+            leaders: false,
+            cards: Box::default(),
+            basis: Box::default(),
+        };
+        let card = Card {
+            display: Default::default(),
+            id: army(42),
+            next: None,
+            previous: None,
+            name: GameText::default(),
+            company: false,
+            yellow_morale: false,
+            leader_tip: Tip::default(),
+            locked: false,
+            exiled: false,
+            morale: 0,
+            drill: None,
+            leader: None,
+            rows: Box::default(),
+            choices: Box::default(),
+        };
+        let snapshot = Snapshot { selection: Box::new([army(42)]), cards: Box::new([card]), ..Default::default() };
+
+        let image = Image::new();
+        let m = image.memory();
+        let win_vt = Object::new(GuiWindow::SLIDE_SHOW.max(GuiWindow::FIND_WINDOW).max(GuiWindow::RAISE_NODE) + 8)
+            .u64(GuiWindow::SLIDE_SHOW, slide_show as *const () as usize as u64)
+            .u64(GuiWindow::FIND_WINDOW, find_none as *const () as usize as u64)
+            .u64(GuiWindow::RAISE_NODE, raise_node as *const () as usize as u64);
+        let bar = Object::new(GuiWindow::SLIDE_STATE + 16).u64(0, win_vt.at() as u64);
+        let single = Object::new(GuiWindow::SLIDE_STATE + 16).u64(0, win_vt.at() as u64);
+        let army_panel = Object::new(0x50).u64(ArmyPanel::WINDOW, single.at() as u64);
+        let view = Object::new(UnitView::SELECTION_BAR + 0x40)
+            .u64(0, m.at(classes::UNIT_VIEW) as u64)
+            .u64(0x18, army_panel.at() as u64)
+            .u64(UnitView::SELECTION_BAR, bar.at() as u64)
+            .u8(0x48, 1)
+            .u8(0x4a, 1);
+        let idler = Object::new(0x5bb0).points_to(0x5ba0, view);
+
+        // 1. Player mode: initial pass registers the `Units` demand and publishes
+        // `selected_army_id = Some(42)` up front; even after the `Units` demand
+        // resolves, `single_unitpanel` stays closed while extensions are not ready.
+        let root = TEST_HOST.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap().root();
+        TEST_HOST.select_map_unit(root, army(42));
+        TEST_HOST.set_army_extensions_ready(Some(false));
+        let publish_units = |sender: Tag| {
+            TEST_HOST
+                .publish_initial(Revision::new(1), |b| {
+                    b.set_player(PublishedPlayerState {
+                        actor_country: Some(actor),
+                        session_sender: sender,
+                        map_units: PublishedMapUnits { entries: Box::new([unit.clone()]), complete: true },
+                        ..Default::default()
+                    })?;
+                    b.insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::Units(query.clone())), ResolvedDemand::Units(Box::new(snapshot.clone())))
+                })
+                .unwrap();
+        };
+        publish_units(actor);
+
+        SHOWN.with(|v| v.borrow_mut().clear());
+        STOP_AFTER_RAISE.set(false);
+        let mut state = State { views: native::SelectionViews::for_selection(&[army(42)], std::slice::from_ref(&unit)), ..Default::default() };
+        {
+            let lease = TEST_HOST.acquire().unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+            update(m, idler.at(), &lease, &|| !STOP_AFTER_RAISE.get(), &mut state).unwrap();
+        }
+        assert_eq!(TEST_HOST.selected_army_id(), Some(42));
+        publish_units(actor);
+        {
+            let lease = TEST_HOST.acquire().unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+            update(m, idler.at(), &lease, &|| !STOP_AFTER_RAISE.get(), &mut state).unwrap();
+        }
+        assert_eq!(TEST_HOST.selected_army_id(), Some(42));
+        assert!(SHOWN.with(|v| v.borrow().is_empty()), "single_unitpanel must not open before army extensions are ready");
+        assert_eq!(m.u8(single.at() + GuiWindow::OPEN), Ok(0));
+
+        // Once the same-turn sim safe point finishes evaluating army 42's extensions,
+        // both the selection bar and `single_unitpanel` open on the same pass.
+        TEST_HOST.set_army_extensions_ready(Some(true));
+        {
+            let lease = TEST_HOST.acquire().unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+            let _ = update(m, idler.at(), &lease, &|| !STOP_AFTER_RAISE.get(), &mut state);
+        }
+        assert_eq!(SHOWN.with(|v| v.borrow().clone()), vec![bar.at(), single.at()]);
+        assert_eq!(m.u8(single.at() + GuiWindow::OPEN), Ok(1));
+
+        // 2. Observer mode: never blocks `single_unitpanel` on hosted army extensions.
+        DEMAND.reset();
+        let _ = m.write(bar.at() + GuiWindow::OPEN, &[0]);
+        let _ = m.write(single.at() + GuiWindow::OPEN, &[0]);
+        SHOWN.with(|v| v.borrow_mut().clear());
+        STOP_AFTER_RAISE.set(false);
+        let obs_root =
+            TEST_HOST.install_world(true, SessionId::FIRST, Viewer::Observe { session_sender: Tag(0), country_in_view: Some(actor) }).unwrap().root();
+        TEST_HOST.select_map_unit(obs_root, army(42));
+        TEST_HOST.set_army_extensions_ready(Some(false));
+        publish_units(Tag(0));
+        let mut obs_state = State { views: native::SelectionViews::for_selection(&[army(42)], std::slice::from_ref(&unit)), ..Default::default() };
+        {
+            let lease = TEST_HOST.acquire().unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+            update(m, idler.at(), &lease, &|| !STOP_AFTER_RAISE.get(), &mut obs_state).unwrap();
+        }
+        publish_units(Tag(0));
+        {
+            let lease = TEST_HOST.acquire().unwrap();
+            let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+            let _ = update(m, idler.at(), &lease, &|| !STOP_AFTER_RAISE.get(), &mut obs_state);
+        }
+        assert_eq!(SHOWN.with(|v| v.borrow().clone()), vec![bar.at(), single.at()]);
+        DEMAND.reset();
+        TEST_HOST.reset_world(true);
     }
 }
 

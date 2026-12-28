@@ -244,7 +244,10 @@ impl<'a> WidgetPass<'a> {
 
     pub fn subwindow(&self, window: usize, name: &[u8]) -> Result<usize> {
         self.check()?;
-        game_string::with_string(self.m, name, |at| self.call(window, GuiWindow::FIND_WINDOW, &[window, at, 0]))
+        if window == 0 {
+            return Ok(0);
+        }
+        game_string::with_borrowed(name, |at| self.call(window, GuiWindow::FIND_WINDOW, &[window, at, 0]))
     }
 
     pub fn child_window(&self, window: usize, name: &[u8]) -> Result<usize> {

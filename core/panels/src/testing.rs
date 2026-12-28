@@ -315,7 +315,12 @@ impl Presentation for TestPanelHost {
 impl Extensions for TestPanelHost {
     fn refresh_army_panel(&self, _m: &Memory, _panel: usize) {}
     fn close_extension_panels(&self) {}
-    fn set_selected_army_id(&self, _id: Option<u64>) {}
+    fn set_selected_army_id(&self, id: Option<u64>) {
+        self.state().selected_army_id = id;
+    }
+    fn army_panel_extensions_ready(&self, _target: Option<u64>, observing: bool) -> bool {
+        observing || self.state().army_extensions_ready.unwrap_or(true)
+    }
 }
 
 pub fn declared() -> Vec<Point> {
@@ -383,6 +388,8 @@ struct State {
     province: Option<ProvinceId>,
     centered: Option<ProvinceId>,
     units: Vec<MapUnitId>,
+    selected_army_id: Option<u64>,
+    army_extensions_ready: Option<bool>,
     voice: bool,
     played: usize,
 }
@@ -467,6 +474,12 @@ impl TestPanelHost {
     }
     pub fn selected_units(&self) -> Vec<MapUnitId> {
         self.state().units.clone()
+    }
+    pub fn selected_army_id(&self) -> Option<u64> {
+        self.state().selected_army_id
+    }
+    pub fn set_army_extensions_ready(&self, ready: Option<bool>) {
+        self.state().army_extensions_ready = ready;
     }
     pub fn set_voice_active(&self, active: bool) {
         self.state().voice = active;

@@ -111,6 +111,7 @@ mod tests {
                 close_extension_panels: || {},
                 refresh_army_panel: |_, _| {},
                 set_selected_army_id: |_| {},
+                army_panel_extensions_ready: |_, _| true,
                 recheck_input: |_, _| Ok(()),
                 missing_color_is_silent: |_| false,
             },

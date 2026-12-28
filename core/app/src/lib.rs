@@ -113,7 +113,9 @@ fn wire_all() {
             sim_safe_point: safe_point::sim_game_frame,
             reconcile_extensions: |m| {
                 interface::windows::frame();
-                interface::ui::poll_clicks(m);
+                if interface::ui::frame(m) {
+                    render::drawing::invalidate_extension_windows();
+                }
                 interface::ui::has_clicks() || interface::windows::has_pending_frame_work()
             },
             after_participants: speed::after_participants,
@@ -127,6 +129,7 @@ fn wire_all() {
             close_extension_panels: interface::windows::close_extension_panels,
             refresh_army_panel: interface::ui::refresh_army_panel,
             set_selected_army_id: interface::ui::set_selected_army_id,
+            army_panel_extensions_ready: interface::ui::army_panel_extensions_ready,
             recheck_input: interface::recheck_input,
             missing_color_is_silent: repairs::missing_color_is_silent,
         },

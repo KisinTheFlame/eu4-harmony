@@ -17,6 +17,7 @@ pub struct HostedElement {
 #[derive(Clone, Default, Debug)]
 pub struct HostedElements {
     strict_default: bool,
+    revision: u64,
     /// Declared elements per extension (`name -> is_button`).
     /// When present for an extension (or when `strict_default` is true),
     /// undeclared elements are refused with the same error as the running game.
@@ -31,14 +32,25 @@ impl HostedElements {
         Self { strict_default: true, ..Self::default() }
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Registers the elements spliced for `extension`, each as `(name, is_button)`.
     pub fn declare(&mut self, extension: usize, elements: impl IntoIterator<Item = (String, bool)>) {
-        self.declared.insert(extension, elements.into_iter().collect());
+        let next: BTreeMap<String, bool> = elements.into_iter().collect();
+        if self.declared.get(&extension) != Some(&next) {
+            self.declared.insert(extension, next);
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn clear(&mut self) {
-        self.declared.clear();
-        self.by_key.clear();
+        if !self.declared.is_empty() || !self.by_key.is_empty() {
+            self.declared.clear();
+            self.by_key.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     fn is_declared(&self, extension: usize, element: &str) -> Result<bool, String> {
@@ -54,14 +66,19 @@ impl HostedElements {
     pub fn set(&mut self, extension: usize, element: &str, value: Element) -> Result<(), String> {
         self.is_declared(extension, element)?;
         let state = self.by_key.entry((extension, element.to_string())).or_default();
-        match value {
-            Element::Visible(on) => state.visible = Some(on),
-            Element::Enabled(on) => state.enabled = Some(on),
-            Element::Text(text) => state.text = Some(text),
+        let changed = match value {
+            Element::Visible(on) => state.visible.replace(on) != Some(on),
+            Element::Enabled(on) => state.enabled.replace(on) != Some(on),
+            Element::Text(text) => state.text.replace(text.clone()) != Some(text),
             Element::Tooltip(text) => {
+                let changed = !state.tooltip_set || state.tooltip != text;
                 state.tooltip = text;
                 state.tooltip_set = true;
+                changed
             }
+        };
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
     }
@@ -91,19 +108,30 @@ impl HostedElements {
     }
 
     pub fn forget(&mut self, extension: usize) {
+        let before = self.by_key.len();
         self.by_key.retain(|(e, _), _| *e != extension);
+        if self.by_key.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn hide(&mut self, extension: usize) {
+        let mut changed = false;
         if let Some(names) = self.declared.get(&extension).map(|m| m.keys().cloned().collect::<Vec<_>>()) {
             for name in names {
-                self.by_key.entry((extension, name)).or_default().visible = Some(false);
+                let state = self.by_key.entry((extension, name)).or_default();
+                if state.visible.replace(false) != Some(false) {
+                    changed = true;
+                }
             }
         }
         for ((e, _), state) in &mut self.by_key {
-            if *e == extension {
-                state.visible = Some(false);
+            if *e == extension && state.visible.replace(false) != Some(false) {
+                changed = true;
             }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 }
@@ -136,5 +164,12 @@ mod tests {
 
         hosted.hide(1);
         assert_eq!(hosted.get(1, "other").and_then(|s| s.visible), Some(false), "hide covers never-mutated declared elements");
+        let rev_after_hide = hosted.revision();
+        hosted.hide(1);
+        assert_eq!(hosted.revision(), rev_after_hide, "idempotent hide does not advance revision");
+        hosted.set(1, "other", Element::Visible(false)).unwrap();
+        assert_eq!(hosted.revision(), rev_after_hide, "idempotent set does not advance revision");
+        hosted.set(1, "other", Element::Visible(true)).unwrap();
+        assert_eq!(hosted.revision(), rev_after_hide + 1);
     }
 }

@@ -13,6 +13,11 @@ pub fn invalidate_extension_windows() {
     staged::bump_gui_reuse_epoch();
 }
 
+pub fn request_gui_panel_pass() {
+    gui_queue::request_panel_pass();
+    wake_main_loop();
+}
+
 pub fn with_sim_map_refresh(f: &mut dyn FnMut()) {
     if on_sim() && in_staged_game_session() {
         snapshot::produce(f);

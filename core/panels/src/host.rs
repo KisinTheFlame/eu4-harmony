@@ -163,4 +163,5 @@ pub trait Extensions {
     fn refresh_army_panel(&self, m: &Memory, panel: usize);
     fn close_extension_panels(&self);
     fn set_selected_army_id(&self, id: Option<u64>);
+    fn army_panel_extensions_ready(&self, target: Option<u64>, observing: bool) -> bool;
 }

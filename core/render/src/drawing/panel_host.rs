@@ -487,4 +487,7 @@ impl Extensions for RenderPanelHost {
             (hooks.set_selected_army_id)(id);
         }
     }
+    fn army_panel_extensions_ready(&self, target: Option<u64>, observing: bool) -> bool {
+        super::HOOKS.get().is_none_or(|hooks| (hooks.army_panel_extensions_ready)(target, observing))
+    }
 }

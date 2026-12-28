@@ -225,6 +225,7 @@ pub fn needs_sim_safe_point() -> bool {
         || LISTENERS.has_missed()
         || remote::needs_sim_game_safe_point()
         || lua::needs_safe_frame()
+        || eu4_harmony_core_interface::ui::needs_sim_safe_point()
         || game::signals::has_changes()
         || eu4_harmony_core_script::needs_frame()
 }
@@ -272,6 +273,7 @@ pub fn game_frame() {
 
 fn frame(m: eu4_harmony_core_native::memory::Memory) {
     let sim = eu4_harmony_core_base::is_sim_thread();
+    let ui_eval = eu4_harmony_core_interface::ui::begin_sim_evaluation();
     RETRY_FRAME.store(false, Ordering::Release);
     match game::begin_frame(&m) {
         Ok(frame) => {
@@ -296,6 +298,7 @@ fn frame(m: eu4_harmony_core_native::memory::Memory) {
             eu4_harmony_core_dev::frame_tick();
             remote::record_heard(&heard);
             LISTENERS.frame(frame.session(), &heard);
+            eu4_harmony_core_interface::ui::finish_sim_evaluation(ui_eval);
             eu4_harmony_core_dev::frame_tick();
         }
         // A frame the game is not ready in comes and goes: the frame's
@@ -309,6 +312,7 @@ fn frame(m: eu4_harmony_core_native::memory::Memory) {
             eu4_harmony_core_speed::on_game_frame();
             sessions::set_at(At::Game);
             let failed = sessions::frame_failed();
+            eu4_harmony_core_interface::ui::finish_sim_evaluation(ui_eval);
             if sim {
                 RETRY_FRAME.store(!failed, Ordering::Release);
                 remote::sim_unavailable(failed.then_some(fail));
