@@ -31,6 +31,39 @@ pub(super) fn caption(w: &WidgetPass, b: crate::widgets::Button, value: &GameTex
     game_string::with_string(w.m, value.as_bytes(), |s| w.set(b.0, CAPTION, &[b.0, s, 0]))
 }
 
+pub(super) fn sync_closed_popups(w: &WidgetPass, root: usize, page: Page, state: &State) -> Result<()> {
+    let hide = |name: &[u8]| w.window(w.subwindow(root, name)?, false);
+    match page {
+        Page::Diplomacy => {
+            if !state.menu.is_open(Menu::Rivals) {
+                hide(b"select_rivals_window")?;
+            }
+            if !state.menu.is_open(Menu::Vassals) {
+                hide(b"vassal_select_window")?;
+            }
+        }
+        Page::Trade => {
+            if state.merchant.is_closed() {
+                hide(b"send_merchant_window")?;
+                hide(b"trade_node_list_window")?;
+            }
+        }
+        Page::Subjects => {
+            if !state.menu.is_open(Menu::Colonies) {
+                hide(b"colony_select_window")?;
+            }
+            if !state.menu.is_open(Menu::Focus) {
+                hide(b"subject_military_focus_window")?;
+            }
+            if state.subject().is_none() {
+                hide(b"subject_interaction_window")?;
+                hide(b"selected_subject_window")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl View<'_, '_> {
     fn disable(&mut self, names: &[&CStr]) -> Result<()> {
         for name in names {

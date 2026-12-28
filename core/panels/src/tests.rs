@@ -292,9 +292,16 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
         .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
     let id = idler.at();
     let bus = panel_bus();
-    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let ctx = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    development::ensure_demand(m, id, 0, ctx.root()).unwrap();
+    let econ_key = publication::DemandKey::new(
+        publication::DemandScope::Viewer,
+        publication::PureOperation::Development(eu4_harmony_core_domain::development::Query::Economy { preview: None }),
+    );
+    let econ_val = ResolvedDemand::Development(Box::new(eu4_harmony_core_domain::development::Snapshot::Empty));
     bus.publish_initial(Revision::new(1), |b| {
         b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        b.insert_demand(econ_key.clone(), econ_val.clone())?;
         Ok(())
     })
     .unwrap();
@@ -477,6 +484,180 @@ fn native_navigation_commits_once_before_leaving_economy_without_a_native_world(
     assert_eq!(m.u8(id + COUNTRY_VIEW_LOCKED).unwrap(), 0);
     for b in [&shield, &economy, &missions] {
         assert_eq!(m.i32(b.at() + 0x124).unwrap(), 0);
+    }
+}
+
+#[test]
+fn country_pages_defer_reveal_until_demand_ready_retain_within_session_and_retire_on_close() {
+    use eu4_harmony_core_native::{
+        objects::GuiButton,
+        test_image::{Image, Object},
+    };
+    const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
+    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+        let name = unsafe { CStr::from_ptr(name) };
+        let offset = match name {
+            n if n == c"player_shield" => 8,
+            n if n == c"tab_economy" => 16,
+            n if n == c"tab_court" => 24,
+            n if n == c"close_button" => 32,
+            n if n == c"raise_wartaxes" => 40,
+            _ => return 0,
+        };
+        *out = Memory { base: 0 }.ptr(root + offset).unwrap();
+        1
+    }
+    extern "C" fn visit(_: usize, _: usize) {}
+    extern "C" fn show(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[1]).unwrap();
+    }
+    extern "C" fn hide(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    }
+    extern "C" fn show_gui(gui: usize) {
+        show(gui - GuiWindow::GUI);
+    }
+    extern "C" fn hide_gui(gui: usize) {
+        hide(gui - GuiWindow::GUI);
+    }
+    extern "C" fn noop(_: usize) {}
+
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ()).function(scene::VISIT.rva(), visit as *const ());
+    image.u64(classes::BUTTON + eu4_harmony_core_native::objects::gui::GuiElement::FRAME, 0);
+    for slot in [GuiWindow::SHOW_ROOT, GuiWindow::SLIDE_SHOW, GuiWindow::SLIDE_SHOW_ROOT] {
+        image.u64(classes::WINDOW + slot, show as *const () as usize as u64);
+    }
+    for slot in [GuiWindow::HIDE_ROOT, GuiWindow::SLIDE_HIDE_ROOT] {
+        image.u64(classes::WINDOW + slot, hide as *const () as usize as u64);
+    }
+    image
+        .u64(classes::WINDOW + GuiWindow::RAISE_NODE, noop as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::SHOW, show_gui as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::HIDE, hide_gui as *const () as usize as u64);
+    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
+    let root = || {
+        let node = Object::new(0x200);
+        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        node.set(OWNER, &(w.at() + GuiWindow::GUI).to_le_bytes());
+        w.points_to(GuiWindow::NODE, node)
+    };
+    let close_0 = button();
+    let close_2 = button();
+    let war = button();
+    let mut pages: Vec<_> = (0..14).map(|_| Object::new(0x700).points_to(ROOT, root())).collect();
+    pages[0] = Object::new(0x700).u64(0, m.at(economy::CLASS) as u64).points_to(ROOT, root().u64(32, close_0.at() as u64).u64(40, war.at() as u64));
+    pages[2] = Object::new(0x700).u64(0, m.at(0x1d3a168usize) as u64).points_to(ROOT, root().u64(32, close_2.at() as u64));
+    let shield = button();
+    let tab_econ = button();
+    let tab_court = button();
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
+        .points_to(COMMON, root().u64(16, tab_econ.at() as u64).u64(24, tab_court.at() as u64))
+        .points_to(scene::FRONT, root())
+        .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
+        .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
+    let id = idler.at();
+
+    let bus = panel_bus();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(1), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+
+    let panels_t0 = prepare(m, id, 1).unwrap();
+    let common = m.ptr(id + COMMON).unwrap();
+    let econ_root = m.ptr(pages[0].at() + ROOT).unwrap();
+    let court_root = m.ptr(pages[2].at() + ROOT).unwrap();
+    assert_eq!(bus.metrics().tracked_demands, 0);
+
+    // 1. Opening `F1` (`shield`) at T0 when Economy demand is not yet published:
+    //    `common` and `econ_root` remain visually closed (`OPEN == 0`) while `Query::Economy` is registered.
+    {
+        let _guard = enter(m, id, &panels_t0).unwrap();
+        let action = Action::resolve(id, shield.at()).unwrap();
+        let cred = action.credential(m, DisplayedObjectId::from_addr(shield.at())).unwrap();
+        action.apply(m, id, cred.press_stamp).unwrap();
+        assert_eq!(m.u8(common + GuiWindow::OPEN), Ok(0));
+        assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(0));
+        assert!(has_pending_country_transition());
+        assert_eq!(bus.metrics().tracked_demands, 1);
+    }
+
+    // 2. Simulation publishes Economy at T1 -> `prepare` atomically opens `common` + `econ_root`.
+    let econ_key = publication::DemandKey::new(
+        publication::DemandScope::Viewer,
+        publication::PureOperation::Development(eu4_harmony_core_domain::development::Query::Economy { preview: None }),
+    );
+    let econ_val = ResolvedDemand::Development(Box::new(eu4_harmony_core_domain::development::Snapshot::Empty));
+    bus.publish_initial(Revision::new(2), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        b.insert_demand(econ_key.clone(), econ_val.clone())?;
+        Ok(())
+    })
+    .unwrap();
+    let panels_t1 = prepare(m, id, 2).unwrap();
+    assert!(!has_pending_country_transition());
+    assert_eq!(m.u8(common + GuiWindow::OPEN), Ok(1));
+    assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(1));
+
+    // 3. Switching `Economy (0) -> Court (2)` when Court demand is not yet published:
+    //    `econ_root` stays visually open (`OPEN == 1`), `court_root` stays closed (`OPEN == 0`),
+    //    and both `Economy` and `Court` demands remain tracked (`tracked_demands == 2`).
+    {
+        let _guard = enter(m, id, &panels_t1).unwrap();
+        let action = Action::resolve(id, tab_court.at()).unwrap();
+        let cred = action.credential(m, DisplayedObjectId::from_addr(tab_court.at())).unwrap();
+        action.apply(m, id, cred.press_stamp).unwrap();
+        assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.u8(court_root + GuiWindow::OPEN), Ok(0));
+        assert!(has_pending_country_transition());
+        assert_eq!(bus.metrics().tracked_demands, 2);
+    }
+
+    // 4. Simulation publishes Court (retaining Economy) at T2 -> switches atomically to Court.
+    let court_key = publication::DemandKey::new(
+        publication::DemandScope::Viewer,
+        publication::PureOperation::Governance(eu4_harmony_core_domain::governance::Query::Court),
+    );
+    let court_val = ResolvedDemand::Governance(Box::new(eu4_harmony_core_domain::governance::Snapshot::Empty));
+    bus.publish_initial(Revision::new(3), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        b.insert_demand(econ_key.clone(), econ_val.clone())?;
+        b.insert_demand(court_key.clone(), court_val.clone())?;
+        Ok(())
+    })
+    .unwrap();
+    let panels_t2 = prepare(m, id, 3).unwrap();
+    assert!(!has_pending_country_transition());
+    assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(0));
+    assert_eq!(m.u8(court_root + GuiWindow::OPEN), Ok(1));
+    assert_eq!(bus.metrics().tracked_demands, 2);
+
+    // 5. Revisiting `Economy (0)` from `Court (2)` switches immediately in 0 wait frames.
+    {
+        let _guard = enter(m, id, &panels_t2).unwrap();
+        let action = Action::resolve(id, tab_econ.at()).unwrap();
+        let cred = action.credential(m, DisplayedObjectId::from_addr(tab_econ.at())).unwrap();
+        action.apply(m, id, cred.press_stamp).unwrap();
+        assert!(!has_pending_country_transition());
+        assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.u8(court_root + GuiWindow::OPEN), Ok(0));
+    }
+
+    // 6. Closing `F1` (`close_0`) closes immediately and retires ALL country tab demands (`tracked_demands == 0`).
+    let panels_t3 = prepare(m, id, 4).unwrap();
+    {
+        let _guard = enter(m, id, &panels_t3).unwrap();
+        let action = Action::resolve(id, close_0.at()).unwrap();
+        let cred = action.credential(m, DisplayedObjectId::from_addr(close_0.at())).unwrap();
+        action.apply(m, id, cred.press_stamp).unwrap();
+        assert_eq!(m.u8(common + GuiWindow::OPEN), Ok(0));
+        assert_eq!(m.u8(econ_root + GuiWindow::OPEN), Ok(0));
+        assert_eq!(bus.metrics().tracked_demands, 0);
     }
 }
 

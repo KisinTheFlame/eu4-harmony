@@ -268,8 +268,13 @@ impl Drop for Guard {
 pub(super) fn reset() {
     GENERATION.set(GENERATION.get().wrapping_add(1));
     DEMANDS.reset();
+    let Some(&m) = eu4_harmony_core_native::memory() else {
+        for (_, mut display) in PAGES.take() {
+            display.canvas.retire(&Memory { base: 0 }, false);
+        }
+        return;
+    };
     for (kind, mut display) in PAGES.take() {
-        let m = hooked_memory();
         let page = display.page;
         let live = super::on_gui_thread()
             && display.canvas.owner().is_some_and(|(host, _)| {
@@ -475,14 +480,69 @@ pub(super) fn maintenance_changed(m: &Memory, idler: usize) -> bool {
     sliders::read_control_slots(m, page) != Ok(previous.controls) || sliders::read_slider_values(m, page) != Ok(previous.sliders)
 }
 
-pub(super) fn ready_to_reveal(index: usize, lease: &PublicationLease<'_>) -> bool {
-    let page = match index {
-        0 => Page::Economy,
-        1 => Page::Technology,
-        9 => Page::Ideas,
-        _ => return false,
+fn page_from_index(index: usize) -> Option<Page> {
+    match index {
+        0 => Some(Page::Economy),
+        1 => Some(Page::Technology),
+        9 => Some(Page::Ideas),
+        _ => None,
+    }
+}
+
+fn live_page(m: &Memory, idler: usize, kind: Page) -> Option<(usize, usize)> {
+    let first = super::pages(m, idler).ok()?;
+    let page = m.ptr(first + 8 * kind as usize).ok()?;
+    if page == 0 || m.ptr(page).ok() != Some(m.at(kind.class())) {
+        return None;
+    }
+    let root = m.ptr(page + ROOT).ok()?;
+    (root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0)).then_some((page, root))
+}
+
+pub(super) fn ensure_demand(m: &Memory, idler: usize, index: usize, context: PublicationRoot) -> Result<bool> {
+    let Some(kind) = page_from_index(index) else { return Ok(false) };
+    if live_page(m, idler, kind).is_none() {
+        return Ok(false);
+    }
+    let base = match kind {
+        Page::Economy => Query::Economy { preview: None },
+        Page::Ideas => Query::Ideas { picker: false },
+        Page::Technology => Query::Technology,
     };
-    DEMANDS.ready_to_reveal(&page, lease)
+    DEMANDS.request(kind, context, key(base)).map_err(|e| format!("country demand failed: {e:?}"))?;
+    let awaiting = super::with_active_lease(|l| DEMANDS.awaiting_publication(&kind, l))
+        .or_else(|| crate::host().acquire().filter(|l| !l.is_revoked()).map(|l| DEMANDS.awaiting_publication(&kind, l.as_ref())))
+        .unwrap_or(true);
+    if awaiting {
+        super::note_world_dirty(context.revision.next());
+    }
+    Ok(true)
+}
+
+pub(super) fn ready_to_reveal(m: &Memory, idler: usize, index: usize, lease: &PublicationLease<'_>) -> bool {
+    let Some(kind) = page_from_index(index) else { return false };
+    if live_page(m, idler, kind).is_none() {
+        return true;
+    }
+    DEMANDS.ready_to_reveal(&kind, lease)
+}
+
+pub(super) fn freeze_bindings(index: usize) {
+    let Some(kind) = page_from_index(index) else { return };
+    PAGES.with_borrow_mut(|pages| {
+        if let Some(display) = pages.get_mut(&kind) {
+            display.canvas.clear_bindings();
+        }
+    });
+}
+
+pub(super) fn retire_demands() {
+    DEMANDS.reset();
+    PAGES.with_borrow_mut(|pages| {
+        for display in pages.values_mut() {
+            display.state.detail.reset();
+        }
+    });
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
@@ -494,13 +554,18 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         return valid();
     };
     let mut success = true;
+    let pending_target = super::pending_country_page(idler);
     for kind in [Page::Economy, Page::Technology, Page::Ideas] {
         if !valid() {
             return false;
         }
-        let page = m.ptr(first + 8 * kind as usize).unwrap_or(0);
+        let index = kind as usize;
+        let page = m.ptr(first + 8 * index).unwrap_or(0);
         let root = if page != 0 && m.ptr(page) == Ok(m.at(kind.class())) { m.ptr(page + ROOT).unwrap_or(0) } else { 0 };
         if root == 0 || m.u8(root + GuiWindow::DEAD) != Ok(0) || !super::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1)) {
+            if pending_target == Some(index) {
+                continue;
+            }
             if kind == Page::Ideas && PAGES.with_borrow(|pages| pages.get(&kind).is_some_and(|s| s.state.picker_visible)) {
                 let w = WidgetPass::new(m, valid);
                 if let Err(error) = ideas::hide_picker(&w, idler, root) {
@@ -529,6 +594,10 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
                     PAGES.with_borrow_mut(|pages| pages.insert(kind, display));
                 }
             }
+            continue;
+        }
+        if pending_target.is_some_and(|target| target != index) {
+            freeze_bindings(index);
             continue;
         }
         if let Err(error) = show(m, kind, page, lease, valid, None) {

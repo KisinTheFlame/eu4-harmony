@@ -112,20 +112,114 @@ pub(super) fn adopt_viewer(m: &Memory, idler: usize, root: PublicationRoot) -> R
     Ok(())
 }
 
-fn country_page_ready_to_reveal(index: usize, target: usize, lease: &PublicationLease<'_>) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingCountryTransition {
+    idler: usize,
+    player: Tag,
+    target_page: usize,
+    seeded_economy: bool,
+}
+
+thread_local! {
+    static PENDING_COUNTRY_TRANSITION: Cell<Option<PendingCountryTransition>> = const { Cell::new(None) };
+}
+
+pub(super) fn clear_pending_country_transition() {
+    PENDING_COUNTRY_TRANSITION.set(None);
+}
+
+pub(super) fn pending_country_page(idler: usize) -> Option<usize> {
+    PENDING_COUNTRY_TRANSITION.get().filter(|p| idler == 0 || p.idler == idler).map(|p| p.target_page)
+}
+
+pub(super) fn any_country_page_open() -> bool {
+    LAST_VISIBILITY.get().flatten().is_some() || PENDING_COUNTRY_TRANSITION.get().is_some()
+}
+
+pub(super) fn has_pending_country_transition() -> bool {
+    PENDING_COUNTRY_TRANSITION.get().is_some()
+}
+
+pub(super) fn retire_country_demands() {
+    development::retire_demands();
+    governance::retire_demands();
+    foreign::retire_demands();
+    internal::retire_demands();
+}
+
+fn freeze_country_page_bindings(index: usize) {
     match index {
-        0 | 1 | 9 => development::ready_to_reveal(index, lease),
-        2 | 3 | 13 => governance::ready_to_reveal(target, lease),
-        4 | 5 | 12 => foreign::ready_to_reveal(index, lease),
-        6 | 7 | 8 | 10 | 11 => internal::ready_to_reveal(target, lease),
+        0 | 1 | 9 => development::freeze_bindings(index),
+        2 | 3 | 13 => governance::freeze_bindings(index),
+        4 | 5 | 12 => foreign::freeze_bindings(index),
+        6 | 7 | 8 | 10 | 11 => internal::freeze_bindings(index),
+        _ => {}
+    }
+}
+
+fn ensure_country_page_demand(m: &Memory, idler: usize, index: usize, root: PublicationRoot) -> Result<bool> {
+    match index {
+        0 | 1 | 9 => development::ensure_demand(m, idler, index, root),
+        2 | 3 | 13 => governance::ensure_demand(m, idler, index, root),
+        4 | 5 | 12 => foreign::ensure_demand(m, idler, index, root),
+        6 | 7 | 8 | 10 | 11 => internal::ensure_demand(m, idler, index, root),
+        _ => Ok(false),
+    }
+}
+
+fn country_page_ready_to_reveal(m: &Memory, idler: usize, index: usize, lease: &PublicationLease<'_>) -> bool {
+    match index {
+        0 | 1 | 9 => development::ready_to_reveal(m, idler, index, lease),
+        2 | 3 | 13 => governance::ready_to_reveal(m, idler, index, lease),
+        4 | 5 | 12 => foreign::ready_to_reveal(m, idler, index, lease),
+        6 | 7 | 8 | 10 | 11 => internal::ready_to_reveal(m, idler, index, lease),
         _ => false,
     }
+}
+
+fn country_page_ready_now(m: &Memory, idler: usize, index: usize) -> bool {
+    if !uses_ordered_inputs() {
+        return true;
+    }
+    with_active_lease(|lease| country_page_ready_to_reveal(m, idler, index, lease))
+        .or_else(|| host().acquire().filter(|l| !l.is_revoked()).map(|lease| country_page_ready_to_reveal(m, idler, index, lease.as_ref())))
+        .unwrap_or(false)
+}
+
+pub(super) fn advance_pending_country_transition(m: &Memory, idler: usize) {
+    let Some(pending) = PENDING_COUNTRY_TRANSITION.get() else { return };
+    if !uses_ordered_inputs() || !on_gui_thread() || idler == 0 || pending.idler != idler {
+        return;
+    }
+    if player() != Some(pending.player) {
+        PENDING_COUNTRY_TRANSITION.set(None);
+        return;
+    }
+    if !country_page_ready_now(m, idler, pending.target_page) {
+        if let Some(root) = ordered_root() {
+            let _ = ensure_country_page_demand(m, idler, pending.target_page, root);
+        }
+        return;
+    }
+    let _pass = GuiPassGuard::enter(m, Some(idler));
+    if PENDING_COUNTRY_TRANSITION.get() != Some(pending) {
+        return;
+    }
+    PENDING_COUNTRY_TRANSITION.set(None);
+    let Ok(p) = navigation_scene(m, idler) else { return };
+    if !p.navigation.ready.get(pending.target_page).copied().unwrap_or(false) {
+        return;
+    }
+    let Ok(before) = displayed_selection(m, idler) else { return };
+    let after = Selection { last: pending.target_page, open: true };
+    let _ = commit_country_transition(m, idler, &p, Intent { player: pending.player, before, after, binding: p.navigation.binding }, pending.seeded_economy);
 }
 
 pub(super) fn ensure_open_country_page_elements(m: &Memory, idler: usize) {
     if !uses_ordered_inputs() || !on_gui_thread() || idler == 0 {
         return;
     }
+    advance_pending_country_transition(m, idler);
     let Ok(now) = displayed_selection(m, idler) else { return };
     let Some(index) = now.selected() else { return };
     let Ok(first) = pages(m, idler) else { return };
@@ -138,7 +232,7 @@ pub(super) fn ensure_open_country_page_elements(m: &Memory, idler: usize) {
         return;
     }
     let Some(lease) = host().acquire().filter(|l| !l.is_revoked()) else { return };
-    if !country_page_ready_to_reveal(index, target, lease.as_ref()) {
+    if !country_page_ready_to_reveal(m, idler, index, lease.as_ref()) {
         return;
     }
     let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
@@ -276,9 +370,17 @@ pub fn open_country_page(m: &Memory, idler: usize, page: CountryPageIndex) -> Re
 }
 
 fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) -> Result<bool> {
+    let had_pending = PENDING_COUNTRY_TRANSITION.take();
     let controls = controls(m, idler)?;
     let was_open = controls.roots.selected.is_some() || m.u8(controls.roots.common + GuiWindow::OPEN)? != 0;
     if !was_open {
+        if let Some(pending) = had_pending {
+            if pending.seeded_economy {
+                let _ = preview(Selection { last: pending.target_page, open: false }, EconomyPricingAction::VisibilityOnly);
+            }
+            retire_country_demands();
+            return Ok(true);
+        }
         return Ok(false);
     }
     let missions_open = controls.selection().selected() == Some(7) || (controls.roots.pages[7] != 0 && m.u8(controls.roots.pages[7] + GuiWindow::OPEN)? != 0);
@@ -300,6 +402,7 @@ fn close_open_country_roots(m: &Memory, idler: usize, valid: &dyn Fn() -> bool) 
     if missions_open {
         internal::leave_missions(m, idler);
     }
+    retire_country_demands();
     clear_country_navigation();
     pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
@@ -318,6 +421,15 @@ pub fn close_country_pages(m: &Memory, idler: usize) -> Result<bool> {
     let nav = &p.navigation;
     let mut before = displayed_selection(m, idler)?;
     if !before.open && m.u8(nav.controls.roots.common + GuiWindow::OPEN)? == 0 {
+        if let Some(pending) = PENDING_COUNTRY_TRANSITION.take() {
+            if pending.seeded_economy {
+                let _ = preview(Selection { last: pending.target_page, open: false }, EconomyPricingAction::VisibilityOnly);
+            }
+            retire_country_demands();
+            pass::invalidate_projection();
+            crate::host().bump_gui_reuse_epoch();
+            return Ok(true);
+        }
         return Ok(false);
     }
     before.open = true;
@@ -385,8 +497,8 @@ pub fn open_diplomacy(m: &Memory, idler: usize, target: Tag) -> Result<()> {
     if with_active_lease(|lease| lease.countries().contains_tag(target)) != Some(true) {
         return Ok(());
     }
-    open_country_page(m, idler, CountryPageIndex::try_from_usize(4).unwrap())?;
-    foreign::select_diplomacy_target(m, idler, target)
+    foreign::select_diplomacy_target(m, idler, target)?;
+    open_country_page(m, idler, CountryPageIndex::try_from_usize(4).unwrap())
 }
 
 pub fn refresh_army_panel(m: &Memory, panel_addr: usize) {
@@ -466,9 +578,7 @@ fn show_country_page(pass: &widgets::WidgetPass<'_>, p: &Prepared, index: usize,
     // The game's initial slide hide also hid the controls. Restore them once
     // per page once its initial on-demand snapshot is ready so opening a fresh
     // tab never flashes unpopulated `.gui` placeholders before projection runs.
-    let ready_now = with_active_lease(|lease| country_page_ready_to_reveal(index, target, lease))
-        .or_else(|| host().acquire().filter(|l| !l.is_revoked()).map(|lease| country_page_ready_to_reveal(index, target, lease.as_ref())))
-        .unwrap_or(false);
+    let ready_now = country_page_ready_now(m, idler, index);
     if ready_now && INITIALIZED_PAGES.with_borrow(|init| init[index] != target) {
         scene::show_open_page_elements(pass, target)?;
         INITIALIZED_PAGES.with_borrow_mut(|init| init[index] = target);
@@ -505,10 +615,44 @@ fn show_country_page(pass: &widgets::WidgetPass<'_>, p: &Prepared, index: usize,
 
 fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<()> {
     if intent.after == intent.before {
+        if PENDING_COUNTRY_TRANSITION.take().is_some() {
+            pass::invalidate_projection();
+            crate::host().bump_gui_reuse_epoch();
+        }
+        if let Some((index, root)) = intent.after.selected().zip(ordered_root()) {
+            let _ = ensure_country_page_demand(m, idler, index, root);
+        }
+        return Ok(());
+    }
+    if let Some(index) = intent.after.selected() {
+        let has_demand = ordered_root().map(|root| ensure_country_page_demand(m, idler, index, root)).transpose()?.unwrap_or(false);
+        if has_demand && !country_page_ready_now(m, idler, index) {
+            let already_seeded =
+                PENDING_COUNTRY_TRANSITION.get().is_some_and(|prev| prev.idler == idler && prev.player == intent.player && prev.seeded_economy);
+            let mut seeded_economy = already_seeded;
+            if index == 0 && !already_seeded {
+                preview(intent.after, EconomyPricingAction::SeedFromCountrySettings { actor: intent.player })?;
+                seeded_economy = true;
+            }
+            PENDING_COUNTRY_TRANSITION.set(Some(PendingCountryTransition { idler, player: intent.player, target_page: index, seeded_economy }));
+            if let Some(prev_idx) = intent.before.selected() {
+                freeze_country_page_bindings(prev_idx);
+            }
+            return Ok(());
+        }
+    }
+    let prior_pending = PENDING_COUNTRY_TRANSITION.take();
+    let already_seeded =
+        prior_pending.is_some_and(|prev| prev.idler == idler && prev.player == intent.player && prev.seeded_economy && intent.after.selected() == Some(0));
+    commit_country_transition(m, idler, p, intent, already_seeded)
+}
+
+fn commit_country_transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent, already_seeded_economy: bool) -> Result<()> {
+    if intent.after == intent.before {
         return Ok(());
     }
     let roots = &p.navigation.controls.roots;
-    local_preview(m, idler, intent)?;
+    local_preview(m, idler, intent, already_seeded_economy)?;
     let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
     if intent.after.open {
         clear_map_views(m, idler)?;
@@ -546,6 +690,9 @@ fn transition(m: &Memory, idler: usize, p: &Prepared, intent: Intent) -> Result<
     }
     if intent.before.selected() == Some(7) && intent.after.selected() != Some(7) {
         internal::leave_missions(m, idler);
+    }
+    if !intent.after.open {
+        retire_country_demands();
     }
     // Local navigation changes the displayed hosts even on a pinned publication.
     pass::invalidate_projection();
@@ -621,13 +768,16 @@ pub(super) fn preview(now: Selection, action: EconomyPricingAction) -> Result<()
     Ok(())
 }
 
-fn local_preview(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
+fn local_preview(m: &Memory, idler: usize, intent: Intent, already_seeded_economy: bool) -> Result<()> {
     if !uses_ordered_inputs() {
         return Ok(());
     }
     if intent.before.selected() == Some(0) && intent.after.selected() != Some(0) {
         let page = m.ptr(pages(m, idler)?)?;
         sliders::commit(m, page).map_err(|e| format!("maintenance skipped: {e:?}"))?;
+    }
+    if already_seeded_economy && intent.after.selected() == Some(0) {
+        return Ok(());
     }
     let action = if intent.after.selected() == Some(0) {
         EconomyPricingAction::SeedFromCountrySettings { actor: intent.player }

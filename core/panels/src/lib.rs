@@ -39,7 +39,10 @@ mod projection;
 use navigation::displayed_selection;
 #[cfg(any(feature = "dev", test))]
 use navigation::selection;
-use navigation::{adopt_viewer, after_visibility, capture, controls, ensure_open_country_page_elements, pages, preview, submit_preview, tabs};
+use navigation::{
+    adopt_viewer, advance_pending_country_transition, after_visibility, any_country_page_open, capture, clear_pending_country_transition, controls,
+    ensure_open_country_page_elements, has_pending_country_transition, pages, pending_country_page, preview, retire_country_demands, submit_preview, tabs,
+};
 pub use navigation::{
     apply, clear_map_views, close_conflicting_panels, close_country_pages, close_extension_panels, navigation_changed, open_country_page, open_diplomacy,
     refresh_army_panel, resolve, sync_country_view_lock, Context,
@@ -112,6 +115,10 @@ fn panel_bus() -> &'static dyn host::PanelBus {
 #[cfg(test)]
 fn panel_bus() -> &'static testing::TestPanelHost {
     &testing::TEST_HOST
+}
+
+pub(crate) fn note_world_dirty(revision: publication::Revision) {
+    panel_bus().note_world_dirty(revision);
 }
 
 pub fn request_rebuild() {
@@ -470,10 +477,26 @@ fn reset_navigation() {
 // Closing a country page during projection must preserve the last viewer
 // until the GUI can compare it with the next publication.
 fn clear_country_navigation() {
+    clear_pending_country_transition();
+    retire_country_demands();
     PREVIOUS.lock().unwrap().take();
     LAST_VISIBILITY.set(None);
     INITIALIZED_PAGES.replace([0; TABS.len()]);
     clear_layout();
+}
+
+pub fn has_pending_transition() -> bool {
+    if !uses_ordered_inputs() || !on_gui_thread() {
+        return false;
+    }
+    if has_pending_country_transition() {
+        return true;
+    }
+    let lease = host().acquire().filter(|l| !l.is_revoked());
+    if provinces::has_pending_transition(lease.as_deref()) {
+        return true;
+    }
+    lease.as_deref().is_some_and(foreign::has_pending_transition)
 }
 
 fn previous() -> Option<Arc<Prepared>> {

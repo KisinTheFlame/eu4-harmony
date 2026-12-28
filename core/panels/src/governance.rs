@@ -32,6 +32,7 @@ const PICKER_ROOT: usize = 0x28;
 pub(super) fn points() -> Vec<Point> {
     let mut p = hooks::points();
     p.extend(land::points());
+    p.extend(privileges::points());
     p.extend(pages::points());
     p.extend(modifier_boxes::points());
     p.extend(pie::points());
@@ -106,8 +107,10 @@ type View<'a, 'm> = Scope<'a, 'm, Intent>;
 #[derive(Default)]
 struct Display {
     state: State,
+    visible: bool,
     canvas: HostReconciler<Intent>,
     interaction_bases: BTreeMap<(DisplayedObjectId, Vec<u8>), i32>,
+    scrollbars: privileges::PrivilegeScrollbars,
     pie: Option<pie::Chart>,
 }
 impl Display {
@@ -116,20 +119,27 @@ impl Display {
         if let Some(old) = self.canvas.attach(m, host, context) {
             if !same_incarnation {
                 self.interaction_bases.clear();
+                self.scrollbars.retire(m, false);
             }
             self.clear_pie();
             DEMANDS.remove(&old);
+            self.visible = false;
             self.state = State::default();
         }
     }
     fn hide(&mut self, m: &Memory, live: bool) {
         self.clear_pie();
-        self.state.menu.close();
-        self.canvas.hide(m, live);
+        if self.visible {
+            self.visible = false;
+            self.state.menu.close();
+            self.canvas.hide(m, live);
+        }
     }
     fn retire(&mut self, m: &Memory, live: bool) {
         self.interaction_bases.clear();
+        self.scrollbars.retire(m, live);
         self.clear_pie();
+        self.visible = false;
         if let Some((host, _)) = self.canvas.owner() {
             DEMANDS.remove(&host);
         }
@@ -152,11 +162,13 @@ fn close_pool(_: &Memory, _: usize) {
 }
 pub(super) fn reset() {
     DEMANDS.reset();
-    if panels::on_gui_thread() {
-        for mut display in DISPLAYS.take().into_values() {
-            let m = eu4_harmony_core_native::hooked_memory();
+    let live_memory = eu4_harmony_core_native::memory().copied();
+    for mut display in DISPLAYS.take().into_values() {
+        if let Some(m) = live_memory.filter(|_| panels::on_gui_thread()) {
             let live = display.canvas.owner().is_some_and(|(host, _)| m.u8(host.addr() + GuiWindow::DEAD) == Ok(0));
             display.retire(&m, live);
+        } else {
+            display.retire(&Memory { base: 0 }, false);
         }
     }
 }
@@ -238,6 +250,7 @@ fn project(
     let context = lease.root();
     let host = HostWindowId::from_addr(root);
     display.attach(m, host, context);
+    display.visible = true;
     DEMANDS.request(host, context, key(q)).map_err(|_| "governance demand refused")?;
     display.clear_pie();
     let Some(ResolvedDemand::Governance(snapshot)) = DEMANDS.read(&host, lease) else {
@@ -253,7 +266,7 @@ fn project(
         Snapshot::Government(c) => view.government(page, c, state, &mut display.interaction_bases)?,
         Snapshot::Estates(c) => {
             display.pie = pie::project(&w, page, c, lease.sequence())?;
-            view.estates(idler, page, c, state.menu)?;
+            view.estates(idler, page, c, state.menu, &mut display.scrollbars)?;
         }
         Snapshot::Empty => return Err("missing page data".into()),
     }
@@ -278,8 +291,34 @@ fn project(
         Intent::Order(order) => button.command(viewer, DomainCommand::Governance(order)),
     })
 }
-pub(super) fn ready_to_reveal(root: usize, lease: &PublicationLease<'_>) -> bool {
-    DEMANDS.ready_to_reveal(&HostWindowId::from_addr(root), lease)
+pub(super) fn ensure_demand(m: &Memory, idler: usize, index: usize, context: PublicationRoot) -> Result<bool> {
+    let Some(selection) = lookup(m, idler, index) else { return Ok(false) };
+    let host = HostWindowId::from_addr(selection.root);
+    DEMANDS.request(host, context, key(selection.query)).map_err(|_| "governance demand refused")?;
+    let awaiting = panels::with_active_lease(|l| DEMANDS.awaiting_publication(&host, l))
+        .or_else(|| crate::host().acquire().filter(|l| !l.is_revoked()).map(|l| DEMANDS.awaiting_publication(&host, l.as_ref())))
+        .unwrap_or(true);
+    if awaiting {
+        panels::note_world_dirty(context.revision.next());
+    }
+    Ok(true)
+}
+
+pub(super) fn ready_to_reveal(m: &Memory, idler: usize, index: usize, lease: &PublicationLease<'_>) -> bool {
+    let Some(selection) = lookup(m, idler, index) else { return true };
+    DEMANDS.ready_to_reveal(&HostWindowId::from_addr(selection.root), lease)
+}
+
+pub(super) fn freeze_bindings(index: usize) {
+    DISPLAYS.with_borrow_mut(|pages| {
+        if let Some(display) = pages.get_mut(&index) {
+            display.canvas.clear_bindings();
+        }
+    });
+}
+
+pub(super) fn retire_demands() {
+    DEMANDS.reset();
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
@@ -287,12 +326,20 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         return valid();
     }
     let active = selected(m, idler);
+    let pending_target = panels::pending_country_page(idler);
     let mut success = true;
     for index in [2, 3, 13] {
         if !valid() {
             return false;
         }
         let current = lookup(m, idler, index);
+        if current.filter(|s| Some(*s) == active).is_some() && pending_target.is_some_and(|target| target != index) {
+            freeze_bindings(index);
+            continue;
+        }
+        if current.filter(|s| Some(*s) == active).is_none() && pending_target == Some(index) {
+            continue;
+        }
         let previous = DISPLAYS.with_borrow_mut(|pages| pages.remove(&index));
         let mut display = if let Some((selection, viewer)) = current.filter(|s| Some(*s) == active).zip(lease.root().viewer.acting_country()) {
             let mut d = previous.unwrap_or_default();

@@ -233,6 +233,7 @@ struct Metrics {
 #[derive(Default)]
 struct Display {
     owner: usize,
+    has_projected: bool,
     canvas: HostReconciler<Binding>,
     state: State,
     metrics: Metrics,
@@ -282,8 +283,12 @@ fn close_child(root: panels::PublicationRoot, page: Page, action: Local) {
 impl Display {
     fn attach(&mut self, m: &Memory, page: Page, host: HostWindowId, root: panels::PublicationRoot) {
         let prior = self.canvas.owner();
+        let same_incarnation = prior.is_some_and(|(old, old_root)| old == host && old_root.incarnation == root.incarnation);
         if self.canvas.attach(m, host, root).is_some() || prior.is_none() {
             DEMANDS.remove(&page);
+            if !same_incarnation {
+                self.has_projected = false;
+            }
             if prior.is_none_or(|(old, _)| old != host) {
                 self.metrics = Metrics::default();
             }
@@ -303,7 +308,11 @@ pub fn select_diplomacy_target(m: &Memory, idler: usize, tag: Tag) -> Result<()>
     if page == 0 {
         return Err("missing diplomacy page".into());
     }
-    select(m, page, tag)
+    select(m, page, tag)?;
+    if let Some(root) = panels::ordered_root() {
+        let _ = ensure_demand(m, idler, 4, root);
+    }
+    Ok(())
 }
 
 fn target_tab(current: i32, own: bool) -> i32 {
@@ -340,7 +349,7 @@ fn select(m: &Memory, page: usize, tag: Tag) -> Result<()> {
         m.write(page + diplomacy_page::TARGET, &tag.0.to_le_bytes())?;
         DISPLAYS.with_borrow_mut(|map| {
             if let Some(d) = map.get_mut(&Page::Diplomacy) {
-                d.canvas.discard();
+                d.canvas.clear_bindings();
                 d.state.change(&Local::Select(tag));
             }
         });
@@ -354,7 +363,7 @@ fn local(m: &Memory, page: Page, host: HostWindowId, action: &Local) -> Result<A
         let d = map.get_mut(&page).filter(|d| d.canvas.owner().is_some_and(|(h, _)| h == host))?;
         // A rebuilt page may reuse a row for another recipient. Invalidate
         // its receiver before returning control to the input loop.
-        d.canvas.discard();
+        d.canvas.clear_bindings();
         d.state.change(action);
         Some(d.owner)
     });
@@ -435,6 +444,62 @@ fn register(
 fn key(query: Query) -> DemandKey {
     DemandKey::new(DemandScope::Viewer, PureOperation::Foreign(query))
 }
+fn page_from_index(index: usize) -> Option<Page> {
+    match index {
+        4 => Some(Page::Diplomacy),
+        5 => Some(Page::Trade),
+        12 => Some(Page::Subjects),
+        _ => None,
+    }
+}
+
+fn live_page(m: &Memory, idler: usize, page: Page) -> Result<Option<(usize, usize)>> {
+    let first = m.ptr(idler + panels::FIRST)?;
+    let bytes = m.ptr(idler + panels::END)?.saturating_sub(first);
+    let offset = 8 * page as usize;
+    let owner = if first != 0 && bytes >= offset + 8 { m.ptr(first + offset)? } else { 0 };
+    let root = if owner != 0 && m.ptr(owner)? == m.at(page.class()) { m.ptr(owner + panels::ROOT)? } else { 0 };
+    Ok((root != 0 && m.u8(root + GuiWindow::DEAD)? == 0).then_some((owner, root)))
+}
+
+fn resolve_query(m: &Memory, page: Page, owner: usize, viewer: Tag, state: &mut State) -> Result<(Tag, Query)> {
+    let mut target = viewer;
+    let query = match page {
+        Page::Diplomacy => {
+            target = Tag(m.u64(owner + diplomacy_page::TARGET)?);
+            if !target.normal() || m.u64(owner + panels::scripted::DIPLOMACY_FROM_COUNTRY)? != viewer.0 {
+                target = viewer;
+                state.change(&Local::Select(viewer));
+                select(m, owner, viewer)?;
+            }
+            let mut raw_tab = m.i32(owner + diplomacy_page::TAB)?;
+            if target == viewer && raw_tab == 0 {
+                raw_tab = 1;
+                m.write(owner + diplomacy_page::TAB, &raw_tab.to_le_bytes())?;
+            }
+            let tab = match raw_tab {
+                1 => Tab::Opinions,
+                2 => Tab::Feedback,
+                _ => Tab::Actions,
+            };
+            Query::Diplomacy {
+                target: Target::new(target),
+                tab,
+                rivals: state.menu.is_open(Menu::Rivals).then(|| Target::new(state.replace_rival.unwrap_or(Tag::NONE))),
+            }
+        }
+        Page::Trade => Query::Trade,
+        Page::Subjects => {
+            target = Tag::NONE;
+            match (state.subject(), state.interaction) {
+                (Some(tag), Some(interaction)) => Query::SubjectOptions { subject: Target::new(tag), interaction },
+                (selected, _) => Query::Subjects { selected: selected.map(Target::new) },
+            }
+        }
+    };
+    Ok((target, query))
+}
+
 fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, page: Page, owner: usize, root: usize) -> Result<()> {
     let viewer = lease.root().viewer.seen_as();
     let host = HostWindowId::from_addr(root);
@@ -443,60 +508,53 @@ fn project(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn F
     d.owner = owner;
     let current = || valid() && m.ptr(owner + panels::ROOT) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
     let result = (|| {
-        let mut target = viewer;
-        let query = match page {
-            Page::Diplomacy => {
-                target = Tag(m.u64(owner + diplomacy_page::TARGET)?);
-                if !target.normal() || m.u64(owner + panels::scripted::DIPLOMACY_FROM_COUNTRY)? != viewer.0 {
-                    target = viewer;
-                    d.state.change(&Local::Select(viewer));
-                    select(m, owner, viewer)?;
-                }
-                let mut raw_tab = m.i32(owner + diplomacy_page::TAB)?;
-                if target == viewer && raw_tab == 0 {
-                    raw_tab = 1;
-                    m.write(owner + diplomacy_page::TAB, &raw_tab.to_le_bytes())?;
-                }
-                let tab = match raw_tab {
-                    1 => Tab::Opinions,
-                    2 => Tab::Feedback,
-                    _ => Tab::Actions,
-                };
-                Query::Diplomacy {
-                    target: Target::new(target),
-                    tab,
-                    rivals: d.state.menu.is_open(Menu::Rivals).then(|| Target::new(d.state.replace_rival.unwrap_or(Tag::NONE))),
-                }
-            }
-            Page::Trade => Query::Trade,
-            Page::Subjects => match (d.state.subject(), d.state.interaction) {
-                (Some(tag), Some(interaction)) => Query::SubjectOptions { subject: Target::new(tag), interaction },
-                (selected, _) => Query::Subjects { selected: selected.map(Target::new) },
-            },
-        };
+        let (target, query) = resolve_query(m, page, owner, viewer, &mut d.state)?;
         DEMANDS.request(page, lease.root(), key(query.clone())).map_err(|e| format!("foreign demand: {e:?}"))?;
         let w = WidgetPass::new(m, &current);
-        let mut view = d.canvas.begin_pass(&w, IdlerId::from_addr(idler))?;
         if page == Page::Subjects {
-            target = Tag::NONE;
             m.write(owner + SUBJECT_VIEWER, &viewer.0.to_le_bytes())?;
         }
-        if let Some(ResolvedDemand::Foreign(data)) = DEMANDS.read(&page, lease) {
+        let resolved = DEMANDS.read(&page, lease).filter(|ans| match (&query, ans) {
+            (Query::Diplomacy { .. }, ResolvedDemand::Foreign(s)) => matches!(s.as_ref(), Snapshot::Diplomacy(snap) if snap.target == target),
+            (Query::Trade, ResolvedDemand::Foreign(s)) => matches!(s.as_ref(), Snapshot::Trade(_)),
+            (Query::Subjects { .. } | Query::SubjectOptions { .. }, ResolvedDemand::Foreign(s)) => matches!(s.as_ref(), Snapshot::Subjects(_)),
+            _ => false,
+        });
+        if let Some(ResolvedDemand::Foreign(data)) = resolved {
+            let mut view = d.canvas.begin_pass(&w, IdlerId::from_addr(idler))?;
             match (&query, data.as_ref()) {
-                (Query::Diplomacy { tab, .. }, Snapshot::Diplomacy(s)) if s.target == target => view.diplomacy(owner, *tab, s, &mut d.state)?,
+                (Query::Diplomacy { tab, .. }, Snapshot::Diplomacy(s)) => view.diplomacy(owner, *tab, s, &mut d.state)?,
                 (Query::Trade, Snapshot::Trade(s)) => view.trade(s, &d.state)?,
                 (Query::Subjects { .. } | Query::SubjectOptions { .. }, Snapshot::Subjects(s)) => {
                     view.subjects(s, &mut d.state, &mut d.metrics, lease.root())?
                 }
                 _ => return Err("foreign demand mismatch".into()),
             }
+            if page == Page::Subjects {
+                m.write(owner + SELECTED_SUBJECT, &d.state.subject().unwrap_or(Tag::NONE).0.to_le_bytes())?;
+            }
+            d.canvas.commit_target(&w, viewer, target, Some(lease.sequence()), |button, binding| register(page, host, lease.root(), button, binding))?;
+            d.has_projected = true;
         } else {
-            view.pending(page)?;
+            panels::note_world_dirty(lease.root().revision.next());
+            if d.has_projected {
+                // Keep the currently rendered projection visible in place while
+                // the new country or sub-tab demand is in flight, retiring only
+                // clickable bindings and closing dismissed popups.
+                d.canvas.clear_bindings();
+                view::sync_closed_popups(&w, root, page, &d.state)?;
+                if page == Page::Subjects {
+                    m.write(owner + SELECTED_SUBJECT, &d.state.subject().unwrap_or(Tag::NONE).0.to_le_bytes())?;
+                }
+            } else {
+                let mut view = d.canvas.begin_pass(&w, IdlerId::from_addr(idler))?;
+                view.pending(page)?;
+                if page == Page::Subjects {
+                    m.write(owner + SELECTED_SUBJECT, &d.state.subject().unwrap_or(Tag::NONE).0.to_le_bytes())?;
+                }
+                d.canvas.commit_target(&w, viewer, target, Some(lease.sequence()), |button, binding| register(page, host, lease.root(), button, binding))?;
+            }
         }
-        if page == Page::Subjects {
-            m.write(owner + SELECTED_SUBJECT, &d.state.subject().unwrap_or(Tag::NONE).0.to_le_bytes())?;
-        }
-        d.canvas.commit_target(&w, viewer, target, Some(lease.sequence()), |button, binding| register(page, host, lease.root(), button, binding))?;
         w.check()
     })();
     if result.is_err() || !current() {
@@ -526,12 +584,14 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     }
     let first = m.ptr(idler + panels::FIRST)?;
     let bytes = m.ptr(idler + panels::END)?.saturating_sub(first);
+    let pending_target = panels::pending_country_page(idler);
     let mut first_error = None;
     for page in [Page::Diplomacy, Page::Trade, Page::Subjects] {
         if !valid() {
             return Ok(());
         }
-        let offset = 8 * page as usize;
+        let index = page as usize;
+        let offset = 8 * index;
         let owner = if first != 0 && bytes >= offset + 8 { m.ptr(first + offset)? } else { 0 };
         let root = if owner != 0 && m.ptr(owner)? == m.at(page.class()) { m.ptr(owner + panels::ROOT)? } else { 0 };
         let live = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0;
@@ -544,12 +604,18 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
             m.write(owner + diplomacy_page::TARGET, &viewer.0.to_le_bytes())?;
         }
         if live && viewer.normal() && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
+            if pending_target.is_some_and(|target| target != index) {
+                freeze_bindings(index);
+                continue;
+            }
             if let Err(error) = project(m, idler, lease, valid, page, owner, root) {
                 if !valid() || lease.is_revoked() {
                     return Err(error);
                 }
                 first_error.get_or_insert(error);
             }
+        } else if pending_target == Some(index) {
+            continue;
         } else if let Some(mut old) = DISPLAYS.with_borrow_mut(|map| map.remove(&page)) {
             if live && old.canvas.owner().is_some_and(|(h, _)| h.addr() == root) {
                 old.attach(m, page, HostWindowId::from_addr(root), lease.root());
@@ -568,14 +634,74 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
     Ok(())
 }
 
-pub(super) fn ready_to_reveal(index: usize, lease: &PublicationLease<'_>) -> bool {
-    let page = match index {
-        4 => Page::Diplomacy,
-        5 => Page::Trade,
-        12 => Page::Subjects,
-        _ => return false,
-    };
-    DEMANDS.ready_to_reveal(&page, lease)
+pub(super) fn ensure_demand(m: &Memory, idler: usize, index: usize, context: panels::PublicationRoot) -> Result<bool> {
+    let Some(page) = page_from_index(index) else { return Ok(false) };
+    let Some((owner, root)) = live_page(m, idler, page)? else { return Ok(false) };
+    let viewer = context.viewer.seen_as();
+    if !viewer.normal() {
+        return Ok(false);
+    }
+    if page == Page::Diplomacy && !Tag(m.u64(owner + diplomacy_page::TARGET)?).normal() {
+        m.write(owner + diplomacy_page::TARGET, &viewer.0.to_le_bytes())?;
+    }
+    let host = HostWindowId::from_addr(root);
+    let mut d = DISPLAYS.with_borrow_mut(|map| map.remove(&page)).unwrap_or_default();
+    d.attach(m, page, host, context);
+    d.owner = owner;
+    let res = resolve_query(m, page, owner, viewer, &mut d.state);
+    DISPLAYS.with_borrow_mut(|map| map.insert(page, d));
+    let (_, query) = res?;
+    DEMANDS.request(page, context, key(query)).map_err(|e| format!("foreign demand: {e:?}"))?;
+    let awaiting = panels::with_active_lease(|l| DEMANDS.awaiting_publication(&page, l))
+        .or_else(|| crate::host().acquire().filter(|l| !l.is_revoked()).map(|l| DEMANDS.awaiting_publication(&page, l.as_ref())))
+        .unwrap_or(true);
+    if awaiting {
+        panels::note_world_dirty(context.revision.next());
+    }
+    Ok(true)
+}
+
+pub(super) fn ready_to_reveal(m: &Memory, idler: usize, index: usize, lease: &PublicationLease<'_>) -> bool {
+    let Some(page) = page_from_index(index) else { return false };
+    let Ok(Some((owner, _))) = live_page(m, idler, page) else { return true };
+    if !DEMANDS.ready_to_reveal(&page, lease) {
+        return false;
+    }
+    let Some(ResolvedDemand::Foreign(data)) = DEMANDS.read(&page, lease) else { return false };
+    match (page, data.as_ref()) {
+        (Page::Diplomacy, Snapshot::Diplomacy(s)) => {
+            let viewer = lease.root().viewer.seen_as();
+            let raw = Tag(m.u64(owner + diplomacy_page::TARGET).unwrap_or(0));
+            let expected = if raw.normal() && m.u64(owner + panels::scripted::DIPLOMACY_FROM_COUNTRY).ok() == Some(viewer.0) { raw } else { viewer };
+            s.target == expected
+        }
+        (Page::Trade, Snapshot::Trade(_)) => true,
+        (Page::Subjects, Snapshot::Subjects(_)) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn freeze_bindings(index: usize) {
+    let Some(page) = page_from_index(index) else { return };
+    DISPLAYS.with_borrow_mut(|map| {
+        if let Some(d) = map.get_mut(&page) {
+            d.canvas.clear_bindings();
+        }
+    });
+}
+
+pub(super) fn retire_demands() {
+    DEMANDS.reset();
+}
+
+pub(super) fn has_pending_transition(lease: &PublicationLease<'_>) -> bool {
+    DISPLAYS.with_borrow(|map| {
+        map.iter().any(|(page, d)| {
+            d.canvas.owner().is_some_and(|(host, ctx)| {
+                ctx.same_context(&lease.root()) && panels::displayed_open(host.addr(), false) && DEMANDS.awaiting_publication(page, lease)
+            })
+        })
+    })
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {

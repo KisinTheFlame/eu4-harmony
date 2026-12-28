@@ -114,6 +114,9 @@ thread_local! {
 pub(super) fn cancel_open() {
     OPENING.set(None);
 }
+pub(super) fn has_opening() -> bool {
+    OPENING.get().is_some()
+}
 fn slide_trade_message_icons(w: &WidgetPass, idler: usize, opening: bool) -> Result<()> {
     if idler == 0 || w.m.base == 0 || w.m.u8(w.m.at(OTHER_CAMERA))? == 0 {
         return Ok(());
@@ -363,10 +366,15 @@ fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Re
         w.slide_hide_root(province_root)?;
         w.slide_hide(colony_root)?;
     } else if changed {
+        let province_was_open = w.is_sliding_open(province_root)?;
         super::retire_edicts_on_gui(m);
         panels::dialogs::rename::flush_places(m)?;
         cancel_open();
-        w.hide_root(province_root)?;
+        if province_was_open {
+            super::freeze_view_bindings(View::Province);
+        } else {
+            w.hide_root(province_root)?;
+        }
         w.slide_hide(colony_root)?;
     }
     // The reference is copied only between the GUI controllers. No world
@@ -430,6 +438,9 @@ replace_hook! {
 fn choose_trade(m: &Memory, owner: usize, node: usize) -> Result<()> {
     if !panels::on_gui_thread() {
         return Ok(());
+    }
+    if m.ptr(owner + TRADE_SELECTION)? != node {
+        super::freeze_view_bindings(View::Trade);
     }
     m.write(owner + TRADE_SELECTION, &node.to_ne_bytes())?;
     m.write(owner + project::PICKING_MERCHANT, &[0])?;

@@ -62,6 +62,7 @@ struct BoostPrompt {
 }
 struct Host {
     live: Live,
+    projected_live: Option<Live>,
     context: PublicationRoot,
     canvas: HostReconciler<Intent>,
     display: Display,
@@ -102,9 +103,21 @@ impl Host {
     fn new(m: &Memory, live: Live, context: PublicationRoot) -> Self {
         let mut canvas = HostReconciler::default();
         canvas.attach(m, live.root, context);
-        Self { live, context, canvas, right_clicks: BTreeMap::new(), display: Display { local: Self::initial_settings(live), ..Display::default() } }
+        Self {
+            live,
+            projected_live: None,
+            context,
+            canvas,
+            right_clicks: BTreeMap::new(),
+            display: Display { local: Self::initial_settings(live), ..Display::default() },
+        }
+    }
+    fn freeze_bindings(&mut self) {
+        self.right_clicks.clear();
+        self.canvas.clear_bindings();
     }
     fn discard(&mut self) {
+        self.projected_live = None;
         self.display.building_art.clear();
         self.right_clicks.clear();
         self.display.center_sprite = None;
@@ -149,6 +162,20 @@ pub(super) fn retire_edicts_on_gui(m: &Memory) {
             let _ = host.retire_edicts_window(m);
         }
     });
+}
+pub(super) fn freeze_view_bindings(view: View) {
+    HOSTS.with_borrow_mut(|hosts| {
+        if let Some(host) = hosts.get_mut(&view) {
+            host.freeze_bindings();
+        }
+    });
+}
+pub(super) fn has_pending_transition(lease: Option<&PublicationLease<'_>>) -> bool {
+    if controllers::has_opening() {
+        return true;
+    }
+    let Some(lease) = lease else { return false };
+    HOSTS.with_borrow(|hosts| hosts.keys().any(|view| DEMANDS.awaiting_publication(view, lease)))
 }
 pub fn building_choice(button: DisplayedObjectId) -> bool {
     HOSTS.with_borrow(|hosts| {
@@ -285,23 +312,36 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let mut preserved_local = None;
         if old.as_ref().is_some_and(|h| Some(h.live) != live || !h.context.same_context(&lease.root())) {
             let mut stale = old.take().unwrap();
-            if view == View::Province && live.is_some() && stale.context.same_context(&lease.root()) {
-                preserved_local = Some(stale.display.local.preserved_across_selection());
-            }
-            DEMANDS.remove(&view);
-            stale.discard();
-            if live == Some(stale.live) && stale.context.incarnation == lease.root().incarnation {
+            let in_place_switch = matches!(view, View::Province | View::Trade)
+                && live.is_some_and(|next| next.root == stale.live.root)
+                && stale.context.same_context(&lease.root())
+                && stale.projected_live.is_some();
+            if in_place_switch {
+                let next_live = live.unwrap();
                 stale.retire_edicts_window(m)?;
-                stale.canvas.attach(m, stale.live.root, lease.root());
-                stale.context = lease.root();
-                stale.display.local = Host::initial_settings(stale.live);
-                stale.display.garrison_cache = None;
-                stale.display.trade_income_cache = 0;
+                stale.live = next_live;
+                stale.display.local = if view == View::Province { stale.display.local.preserved_across_selection() } else { Host::initial_settings(next_live) };
+                stale.freeze_bindings();
                 old = Some(stale);
-            } else if view == View::Province {
-                stale.retire_windows(m, idler)?;
-            } else if live.is_some_and(|v| v.root == stale.live.root) {
-                stale.canvas.retire(m, true);
+            } else {
+                if view == View::Province && live.is_some() && stale.context.same_context(&lease.root()) {
+                    preserved_local = Some(stale.display.local.preserved_across_selection());
+                }
+                DEMANDS.remove(&view);
+                stale.discard();
+                if live == Some(stale.live) && stale.context.incarnation == lease.root().incarnation {
+                    stale.retire_edicts_window(m)?;
+                    stale.canvas.attach(m, stale.live.root, lease.root());
+                    stale.context = lease.root();
+                    stale.display.local = Host::initial_settings(stale.live);
+                    stale.display.garrison_cache = None;
+                    stale.display.trade_income_cache = 0;
+                    old = Some(stale);
+                } else if view == View::Province {
+                    stale.retire_windows(m, idler)?;
+                } else if live.is_some_and(|v| v.root == stale.live.root) {
+                    stale.canvas.retire(m, true);
+                }
             }
         }
         let Some(live) = live else {
@@ -348,10 +388,17 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                             host = Host::new(m, switched, lease.root());
                             host.display.local = local;
                         }
+                        if host.projected_live != Some(live_cell.get()) {
+                            host.display.center_sprite = None;
+                            host.display.garrison_cache = None;
+                            host.display.trade_income_cache = 0;
+                            host.display.row_selector = None;
+                        }
                         if view != View::Province {
                             controllers::reveal(&pass, live_cell.get())?;
                         }
                         project::run(&pass, idler, lease, &mut host, page)?;
+                        host.projected_live = Some(live_cell.get());
                         if view == View::Province {
                             controllers::reveal(&pass, live_cell.get())?;
                         }
@@ -371,11 +418,16 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     _ => {}
                 }
             }
-            host.discard();
-            if view == View::Siege {
-                project::pending_siege(&pass, idler, &mut host)?;
-            } else if view == View::Colony {
-                project::pending_colony(&pass, idler, &mut host)?;
+            panels::note_world_dirty(lease.root().revision.next());
+            if matches!(view, View::Province | View::Trade) && host.projected_live.is_some() {
+                host.freeze_bindings();
+            } else {
+                host.discard();
+                if view == View::Siege {
+                    project::pending_siege(&pass, idler, &mut host)?;
+                } else if view == View::Colony {
+                    project::pending_colony(&pass, idler, &mut host)?;
+                }
             }
             Ok(())
         })();

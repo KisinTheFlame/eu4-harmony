@@ -269,12 +269,21 @@ impl State {
         }
         self.visible = false;
         if self.decisions.take().is_some() {
-            DEMANDS.remove(&self.host);
+            if panels::any_country_page_open() {
+                let _ = DEMANDS.request(self.host, self.context, demand(Query::Decisions));
+            } else {
+                DEMANDS.remove(&self.host);
+            }
         }
         self.selection.popup.close();
         if self.missions_page.is_some() {
             self.selection.target = None;
             self.missions = None;
+            if panels::any_country_page_open() {
+                if let Some(viewer) = self.context.viewer.acting_country() {
+                    let _ = DEMANDS.request(self.host, self.context, demand(Query::Missions(MissionTarget::new(viewer))));
+                }
+            }
         }
         self.canvas.hide(&self.memory, live && panels::on_gui_thread());
         let m = &self.memory;
@@ -355,8 +364,69 @@ pub(super) fn missionary_hit(owner: DisplayedObjectId) -> Option<DisplayedObject
     })
 }
 
-pub(super) fn ready_to_reveal(root: usize, lease: &PublicationLease<'_>) -> bool {
+fn live_page(m: &Memory, idler: usize, index: usize) -> Option<(usize, usize)> {
+    let page = PAGES.iter().find(|p| p.index == index)?;
+    let first = panels::pages(m, idler).ok()?;
+    let at = m.ptr(first + 8 * page.index).ok()?;
+    if at == 0 || m.ptr(at).ok() != Some(m.at(page.class)) {
+        return None;
+    }
+    let root = m.ptr(at + panels::ROOT).ok()?;
+    (root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0)).then_some((at, root))
+}
+
+pub(super) fn ensure_demand(m: &Memory, idler: usize, index: usize, context: PublicationRoot) -> Result<bool> {
+    let Some((at, root)) = live_page(m, idler, index) else { return Ok(false) };
+    let Some(viewer) = context.viewer.acting_country() else { return Ok(false) };
+    let host = HostWindowId::from_addr(root);
+    let query = VISITED.with_borrow(|pages| {
+        let existing = pages.get(&index).filter(|s| s.host == host && s.context.same_context(&context));
+        match index {
+            6 if existing.is_some_and(|s| s.selection.subjects) => Ok::<_, String>(Query::ReligionWithSubjects),
+            6 => Ok(Query::Religion),
+            7 => {
+                let from = Tag(m.u64(at + scripted::MISSIONS_FROM_COUNTRY)?);
+                let prior = Tag(m.u64(at + scripted::MISSIONS_TARGET_COUNTRY)?);
+                let target = existing.and_then(|s| s.selection.target).unwrap_or(if from == viewer && prior.valid() { prior } else { viewer });
+                Ok(Query::Missions(MissionTarget::new(target)))
+            }
+            8 => Ok(existing.and_then(|s| s.decisions).map_or(Query::Decisions, Query::BoundDecisions)),
+            10 if existing.is_some_and(|s| s.selection.subject_revolts) => Ok(Query::StabilityWithSubjects),
+            10 => Ok(Query::Stability),
+            11 => Ok(Query::Military),
+            _ => unreachable!(),
+        }
+    })?;
+    DEMANDS.request(host, context, demand(query)).map_err(|e| format!("page demand failed: {e:?}"))?;
+    let awaiting = panels::with_active_lease(|l| DEMANDS.awaiting_publication(&host, l))
+        .or_else(|| crate::host().acquire().filter(|l| !l.is_revoked()).map(|l| DEMANDS.awaiting_publication(&host, l.as_ref())))
+        .unwrap_or(true);
+    if awaiting {
+        panels::note_world_dirty(context.revision.next());
+    }
+    Ok(true)
+}
+
+pub(super) fn ready_to_reveal(m: &Memory, idler: usize, index: usize, lease: &PublicationLease<'_>) -> bool {
+    let Some((_, root)) = live_page(m, idler, index) else { return true };
     DEMANDS.ready_to_reveal(&HostWindowId::from_addr(root), lease)
+}
+
+pub(super) fn freeze_bindings(index: usize) {
+    VISITED.with_borrow_mut(|pages| {
+        if let Some(state) = pages.get_mut(&index) {
+            state.canvas.clear_bindings();
+        }
+    });
+}
+
+pub(super) fn retire_demands() {
+    DEMANDS.reset();
+    VISITED.with_borrow_mut(|pages| {
+        for state in pages.values_mut() {
+            state.decisions = None;
+        }
+    });
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
@@ -364,6 +434,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         return valid();
     }
     let first = panels::pages(m, idler).unwrap_or(0);
+    let pending_target = panels::pending_country_page(idler);
     let mut success = true;
     for page in &PAGES {
         if !valid() {
@@ -372,6 +443,14 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, 
         let at = if first == 0 { 0 } else { m.ptr(first + 8 * page.index).unwrap_or(0) };
         let root = if at != 0 && m.ptr(at) == Ok(m.at(page.class)) { m.ptr(at + panels::ROOT).unwrap_or(0) } else { 0 };
         let live = root != 0 && m.u8(root + GuiWindow::DEAD) == Ok(0);
+        let is_open = live && panels::displayed_open(root, m.u8(root + GuiWindow::OPEN) == Ok(1));
+        if is_open && pending_target.is_some_and(|target| target != page.index) {
+            freeze_bindings(page.index);
+            continue;
+        }
+        if !is_open && pending_target == Some(page.index) {
+            continue;
+        }
         let mut previous = VISITED.with_borrow_mut(|pages| pages.remove(&page.index));
         if let Some(old) = previous.as_mut() {
             if live && old.host.addr() == root {

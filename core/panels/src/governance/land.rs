@@ -48,7 +48,14 @@ impl View<'_, '_> {
         }
         Ok(())
     }
-    pub(super) fn estates(&mut self, idler: usize, page: usize, c: &data::Estates, menu: Subpanel<Menu>) -> Result<()> {
+    pub(super) fn estates(
+        &mut self,
+        idler: usize,
+        page: usize,
+        c: &data::Estates,
+        menu: Subpanel<Menu>,
+        scrollbars: &mut privileges::PrivilegeScrollbars,
+    ) -> Result<()> {
         self.effects("crown_land_", &c.effects, &c.modifier_tip, c.has_crown_range)?;
         self.field(LabelNode::new(c"agenda_title", None, &c.agenda_title))?;
         let agenda = c.agenda.as_ref();
@@ -69,7 +76,9 @@ impl View<'_, '_> {
             }
             Ok(())
         })?;
+        let mut active_rows = std::collections::BTreeSet::new();
         self.page_grid(self.memory().ptr(page + ESTATE_GRID)?, b"estate_item", c.estates.len(), |row, i| {
+            active_rows.insert(row.window().addr());
             let item = &c.estates[i];
             row.label_tip(c"name", &item.name, &item.name_tip)?;
             row.icon(c"icon", Some(item.icon), &item.name_tip)?;
@@ -82,8 +91,9 @@ impl View<'_, '_> {
                 row.image(IconNode::new(icon, tip))?;
             }
             row.effects("", &item.effects, &item.modifier_tip, true)?;
-            row.granted(item, &c.manage)
+            row.granted(item, &c.manage, scrollbars)
         })?;
+        scrollbars.retain_active(self.memory(), &active_rows);
         self.picker(idler, c, menu)
     }
 }

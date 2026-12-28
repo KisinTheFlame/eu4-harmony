@@ -284,6 +284,7 @@ impl GuiPassGuard {
                 if !host().prepare_windows(m, projected_idler, lease, frame && known_idler == Some(projected_idler), &|| generation == GENERATION.get()) {
                     return;
                 }
+                super::advance_pending_country_transition(m, projected_idler);
             }
             if projected_idler != 0
                 && ordered_root().is_some()
