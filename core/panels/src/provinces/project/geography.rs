@@ -12,6 +12,7 @@ static IMAGE: CheckedCall<5> = CheckedCall::direct(0x1341e8a, "e8 b1 69 21 00", 
 pub(super) fn points() -> Vec<Point> {
     vec![
         LOOKUP.point(),
+        Point::keep(0xe37c32, "0f 10 05 97 21 ef 00", "colonisation terrain sprite prefix"),
         Point::keep(0x13471a3, "48 8b 8a 88 04 00 00 48 c1 e9 20", "Province background height").uses(&[GuiScene::VIEWPORT]),
         IMAGE.point(),
         Point::keep(0x1347e93, "ff 92 b8 02 00 00", "current terrain sprite").uses(&[TERRAIN_NAME]),
@@ -112,10 +113,19 @@ impl Pass<'_, '_> {
         if let Some(icon) = w.icon(root, c"province_terrain")? {
             let name = value(self.page, TerrainSprite);
             if !name.is_empty() && m.ptr(icon.0)? == m.at(classes::ICON) {
+                let colony_name = match (self.page.query.view, name.strip_prefix(b"GFX_terrain_")) {
+                    (View::Colony, Some(suffix)) => {
+                        let candidate = [b"GFX_colony_terrain_".as_slice(), suffix].concat();
+                        let found = game_string::with_string(m, &candidate, |n| LOOKUP.target().call(m, [graphics, n]))?;
+                        (found != 0).then_some(candidate)
+                    }
+                    _ => None,
+                };
+                let name = colony_name.as_deref().unwrap_or(name);
                 let current = w.call(icon.0, TERRAIN_NAME, &[icon.0])?;
                 if current == 0 || game_string::read(m, current)? != name {
                     game_string::with_string(m, name, |n| {
-                        if LOOKUP.target().call(m, [graphics, n])? != 0 {
+                        if colony_name.is_some() || LOOKUP.target().call(m, [graphics, n])? != 0 {
                             w.set(icon.0, SET_TERRAIN, &[icon.0, n])?
                         }
                         Ok(())
