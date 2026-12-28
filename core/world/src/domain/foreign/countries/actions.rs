@@ -19,18 +19,23 @@ use eu4_harmony_core_native::{
     game_heap, game_string,
     layout::{NativeObject, ValVec},
     memory::Memory,
-    objects::{gui::diplomacy_page, DiplomaticAction, Province},
+    objects::{campaign::classes, gui::diplomacy_page, DiplomaticAction, Province},
     points::{GameFunction, Point},
 };
 
 const TOP_LEVEL: u32 = DiplomaticAction::TYPE_ACTION;
 const DECLARE: u32 = 0x293b;
+const CTA_WAR: usize = 0x4c;
 const MAINTAINED: usize = 0xf8;
 const ACTION: usize = 0x140;
 const PAGE: usize = 0x58;
+const CALLER_OVERLORD: usize = 0x18f0;
 const EXPANDED: usize = 0x2468;
 const UNLAWFUL_PROVINCE: usize = 0x40;
+const ENEMY_NODE_NEXT: usize = 0x10;
+const ENEMY_NODE_SIZE: usize = 0x20;
 const HOVER: GameFunction<3> = GameFunction::at(0xef21e0);
+static CALL_ALLY_ENEMIES: CheckedCall<8> = CheckedCall::direct(0xef2db1, "e8 5a a9 64 ff", "Enemies joined against a pending call to arms");
 static OTHER_CBS: CheckedCall<3> = CheckedCall::direct(0xef2e98, "e8 b3 bf ea ff", "Casus belli from subjects");
 static DIRECT_CB: CheckedCall<2> = CheckedCall::direct(0xef2ef4, "e8 e7 9b 39 ff", "Casus belli of the sender");
 pub(in crate::domain) static UNLAWFUL: CheckedCall<3> = CheckedCall::direct(0xef303d, "e8 0e 56 4c ff", "Provinces considered for unlawful territory");
@@ -41,12 +46,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xef2276, "49 8b 8c 24 40 01 00 00", "Diplomatic action on the entry").uses(&[ACTION]),
         Point::keep(0xef29aa, "49 8b 44 24 58 48 8b 80 38 01 00 00", "Target for unlawful territory").uses(&[PAGE, diplomacy_page::TARGET]),
         Point::keep(0xef1eed, "ff 90 f8 00 00 00", "Action keeps a diplomat").uses(&[MAINTAINED]),
+        Point::keep(0xef2d4f, "48 8b 80 f0 18 00 00", "Skip pending call-to-arms check for caller's overlord").uses(&[CALLER_OVERLORD]),
+        Point::keep(0xef2d8a, "8b 47 4c", "War on a pending call to arms").uses(&[CTA_WAR]),
+        Point::keep(0xef2de8, "48 8d 05 59 55 d4 00", "Empty reason sink for pending call-to-arms check").uses(&[classes::POINTER_ARRAY]),
+        Point::keep(0xef2e10, "48 8b 7e 10 ba 20 00 00 00", "Enemy tag node layout in pending call-to-arms check").uses(&[ENEMY_NODE_NEXT, ENEMY_NODE_SIZE]),
         Point::keep(0xef3070, "89 4e 40", "Unlawful province on the current action").uses(&[UNLAWFUL_PROVINCE]),
         Point::keep(0xf0c33d, "48 81 c2 68 24 00 00", "Expanded diplomacy categories").uses(&[EXPANDED]),
         Point::keep(0xf0c6f9, "41 81 3c 0e 65 01 00 00", "Actions outside a category").uses(&[TOP_LEVEL as usize]),
         Point::keep(0xf1d741, "81 fd c7 29 00 00 7f 4e 74 45 8b cd 81 e9 2e 28 00 00 74 34 83 e9 01 74 28 81 e9 ae 00 00 00 74 19 83 e9 5c 74 0d 81 f9 8b 00 00 00 75 50 8d 51 93 eb 73 ba 5a 00 00 00 eb 6c ba 0a 00 00 00 eb 65 ba 46 00 00 00 eb 5e ba 32 00 00 00 eb 57 ba 64 00 00 00 eb 50", "First six diplomacy category weights"),
         Point::keep(0xf1d797, "81 fd eb 29 00 00 74 43 81 fd 81 2a 00 00 74 34 81 fd b4 2b 00 00 74 25 81 fd c9 32 00 00 74 16 81 fd 3a 34 00 00 74 07 ba e8 03 00 00 eb 21 ba 50 00 00 00 eb 1a ba 4b 00 00 00 eb 13 ba 28 00 00 00 eb 0c ba 14 00 00 00 eb 05 ba 3c 00 00 00", "Remaining diplomacy category weights"),
-        OTHER_CBS.point(), DIRECT_CB.point(), UNLAWFUL.point(),
+        CALL_ALLY_ENEMIES.point(), OTHER_CBS.point(), DIRECT_CB.point(), UNLAWFUL.point(),
     ]
 }
 
@@ -146,7 +155,7 @@ fn template(token: u32, offer: bool) -> &'static [u8] {
     }
 }
 
-fn route(m: &Memory, sender: Tag, target: Tag, a: DiplomaticAction, token: u32, caption: &GameText) -> GResult<Outgoing> {
+pub(in crate::domain) fn route(m: &Memory, sender: Tag, target: Tag, a: DiplomaticAction, token: u32, caption: &GameText) -> GResult<Outgoing> {
     Ok(match token {
         DECLARE => Outgoing::Declare { sender, target, title: caption.clone() },
         0x293c => Outgoing::Peace { sender, target },
@@ -157,10 +166,51 @@ fn route(m: &Memory, sender: Tag, target: Tag, a: DiplomaticAction, token: u32, 
     })
 }
 
+fn blocked_by_pending_cta(m: &Memory, ctx: &Ctx, target: Tag) -> GResult<bool> {
+    for cta in crate::domain::dialogs::offers::incoming(m, ctx.country)? {
+        if cta.kind_token(m)? != CALL_TO_ARMS {
+            continue;
+        }
+        let caller = cta.from(m)?;
+        let called = cta.to(m)?;
+        let Ok(caller_country) = crate::country(m, ctx, caller) else { continue };
+        if called.index() == Tag(m.u64(caller_country.addr() + CALLER_OVERLORD)?).index() {
+            continue;
+        }
+        let war_id = m.u32(cta.addr() + CTA_WAR)? as usize;
+        let mut list = [0usize; 3];
+        let mut sink = [m.at(classes::POINTER_ARRAY), 0, 0];
+        let call_result = CALL_ALLY_ENEMIES
+            .target()
+            .call(m, [caller.0 as usize, called.0 as usize, Tag::NONE.0 as usize, list.as_mut_ptr() as usize, 1, war_id, 1, sink.as_mut_ptr() as usize]);
+        let mut matched = false;
+        let mut cur = list[0];
+        let mut steps = 0usize;
+        while cur != 0 && steps < 4096 {
+            let next = m.ptr(cur + ENEMY_NODE_NEXT).unwrap_or(0);
+            if !matched && m.u64(cur).is_ok_and(|raw| Tag(raw).index() == target.index()) {
+                matched = true;
+            }
+            let _ = game_heap::delete(m, cur, ENEMY_NODE_SIZE);
+            cur = next;
+            steps += 1;
+        }
+        if sink[1] != 0 {
+            let _ = game_heap::delete(m, sink[1], 0);
+        }
+        call_result?;
+        if matched {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn entry(m: &Memory, ctx: &Ctx, target: Tag, a: DiplomaticAction, category: Option<u32>) -> GResult<Entry> {
     let token = a.kind_token(m)?;
     let caption = text(game_string::written(m, |s| m.call(a.vslot(m, outgoing::TITLE)?, &[a.addr(), s]))?.1)?;
-    let enabled = m.call(a.vslot(m, DiplomaticAction::OFFERED)?, &[a.addr(), 0, 0])? as u8 != 0;
+    let enabled =
+        !(token == DECLARE && blocked_by_pending_cta(m, ctx, target)?) && m.call(a.vslot(m, DiplomaticAction::OFFERED)?, &[a.addr(), 0, 0])? as u8 != 0;
     let allowed = enabled && m.call(a.vslot(m, DiplomaticAction::ALLOWED)?, &[a.addr(), 0, 0])? as u8 != 0;
     let maintained = m.call(a.vslot(m, MAINTAINED)?, &[a.addr()])? as u8 != 0;
     let mut page = Values::<40>::new(m);

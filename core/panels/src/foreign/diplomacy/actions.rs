@@ -36,6 +36,10 @@ fn visible_rows(groups: impl IntoIterator<Item = (u32, bool)>, entries: impl Ite
     rows
 }
 
+fn action_button_style(a: &eu4_harmony_core_domain::foreign::countries::actions::Entry) -> (bool, i32) {
+    (a.enabled, if a.category.is_some() { 1 } else { 2 })
+}
+
 impl View<'_, '_> {
     pub(super) fn actions(&mut self, s: &Diplomacy, state: &State) -> Result<()> {
         let expanded = &state.expanded;
@@ -62,8 +66,9 @@ impl View<'_, '_> {
                 }
                 Row::Action(index) => {
                     let a = &s.actions.entries[index];
-                    let click = Click::Action { enabled: a.category.is_none() || a.enabled, intent: Binding::Outgoing(a.outgoing.clone()) };
-                    let node = ButtonNode::new(name, click, &a.button).frame(if a.category.is_some() || a.allowed { 1 } else { 2 });
+                    let (enabled, frame) = action_button_style(a);
+                    let click = Click::Action { enabled, intent: Binding::Outgoing(a.outgoing.clone()) };
+                    let node = ButtonNode::new(name, click, &a.button).frame(frame);
                     view.button_at(button, node, |w, b| super::super::view::caption(w, b, &a.caption))?;
                     view.action_sprite(c"action_icon", &a.sprite)?;
                     view.action_indicator(c"diplomat", a.diplomat.as_ref(), 1)?;
@@ -124,5 +129,28 @@ mod tests {
         let expanded = visible_rows([(1, true), (2, false), (3, true)], entries.into_iter());
         use Row::{Action, Category};
         assert_eq!(expanded, [Action(2), Category(1), Action(1), Category(2), Category(3), Action(0), Action(3)]);
+    }
+
+    #[test]
+    fn top_level_actions_use_red_frame_and_honor_enablement() {
+        use eu4_harmony_core_domain::foreign::{countries::actions::Entry, Outgoing};
+        let make = |category, enabled, allowed| Entry {
+            category,
+            caption: GameText::empty(),
+            sprite: GameText::empty(),
+            enabled,
+            allowed,
+            button: Tip::default(),
+            diplomat: None,
+            casus_belli: None,
+            acceptance: None,
+            outgoing: Outgoing::Peace { sender: Tag(1), target: Tag(2) },
+        };
+        for allowed in [false, true] {
+            assert_eq!(action_button_style(&make(None, true, allowed)), (true, 2));
+            assert_eq!(action_button_style(&make(None, false, allowed)), (false, 2));
+            assert_eq!(action_button_style(&make(Some(0x28dd), true, allowed)), (true, 1));
+            assert_eq!(action_button_style(&make(Some(0x28dd), false, allowed)), (false, 1));
+        }
     }
 }
