@@ -405,6 +405,10 @@ impl Container {
                     w.set(at, overlapping::ADD, &[at, entry.entry.addr(), 1])?;
                     row.root = entry.root.addr();
                 }
+                // Scripted visibility in the row reads its window's open state.
+                if !rows.is_empty() {
+                    groups::format_group(w, at)?;
+                }
             }
         }
         self.rows = rows;
@@ -641,9 +645,7 @@ impl<I> Scope<'_, '_, I> {
             .clone();
         let mut c = cell.borrow_mut();
         c.update(self, at, &spec, rows, initialize)?;
-        if spec.kind == Kind::NamedOverlap {
-            groups::format_group(self.w, at)?;
-        }
+
         if let Some(anchor) = spec.center.filter(|_| !c.rows.is_empty()) {
             center_mechanics(self.w, at, anchor)?;
         }
@@ -660,6 +662,9 @@ impl<I> Scope<'_, '_, I> {
                 _ => None,
             };
             render(&mut Scope { entry, root: row.root, buttons: self.buttons, tree: &mut row.tree, targets: self.targets, ..*self }, i)?;
+        }
+        if matches!(spec.kind, Kind::Overlap | Kind::NamedOverlap | Kind::ShieldGroup) && !rows.is_empty() {
+            groups::format_group(self.w, at)?;
         }
         Ok(())
     }

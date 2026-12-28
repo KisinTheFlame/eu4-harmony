@@ -22,8 +22,7 @@ impl<I> Scope<'_, '_, I> {
         if at == 0 {
             return Ok(());
         }
-        self.populate(at, ListSpec::overlap(name), &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), &|_, _| Ok(()), render)?;
-        format_group(self.w, at)
+        self.populate(at, ListSpec::overlap(name), &rows.into_iter().take(LIMIT + 1).collect::<Vec<_>>(), &|_, _| Ok(()), render)
     }
 
     /// The war strip constructs its entries with the idler's shield helper.
