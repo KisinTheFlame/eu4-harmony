@@ -54,13 +54,25 @@ pub(in crate::drawing::arrows) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Motion {
     sweep: f32,
     current: f32,
 }
 
 impl Motion {
+    fn reconcile_route(&mut self, old_provinces: &[i32], old_total_len: u32, route: &PublishedUnitArrow) {
+        if !route.provinces.is_empty() && old_provinces.ends_with(&route.provinces) {
+            if old_provinces.len() > route.provinces.len() {
+                let old_len = f32::from_bits(old_total_len).max(0.0);
+                let new_len = f32::from_bits(route.total_len).max(0.0);
+                self.current = (self.current - (old_len - new_len).max(0.0)).max(0.0);
+            }
+        } else {
+            *self = Self::default();
+        }
+    }
+
     fn advance(&mut self, route: &PublishedUnitArrow, dt: f32, sweep_rate: f32, progress_rate: f32) -> Progress {
         let length = f32::from_bits(route.total_len).max(0.0);
         self.sweep = (self.sweep + dt * length * sweep_rate).clamp(0.0, length);
@@ -96,6 +108,8 @@ struct CachedArrow {
     m: Memory,
     address: usize,
     name: Box<[u8]>,
+    provinces: Box<[i32]>,
+    total_len: u32,
     path: Box<[[u32; 3]]>,
     anchor: [u32; 3],
     motion: Motion,
@@ -120,7 +134,7 @@ impl CachedArrow {
         if address == 0 {
             return Err("cannot create movement arrow".into());
         }
-        Ok(Self { m: *m, address, name: name.into(), path: Box::default(), anchor: [0; 3], motion: Motion::default() })
+        Ok(Self { m: *m, address, name: name.into(), provinces: Box::default(), total_len: 0, path: Box::default(), anchor: [0; 3], motion: Motion::default() })
     }
 
     fn geometry(&mut self, route: &PublishedUnitArrow, style: usize) -> Result<()> {
@@ -208,15 +222,21 @@ impl Cache {
         for id in selected {
             let Some(route) = by_id.remove(id) else { continue };
             let mut cached = match previous.remove(id) {
-                Some(arrow) if arrow.name == route.style_name => arrow,
+                Some(mut arrow) if arrow.name == route.style_name => {
+                    arrow.motion.reconcile_route(&arrow.provinces, arrow.total_len, route);
+                    arrow
+                }
                 old => {
                     let mut arrow = CachedArrow::create(m, &route.style_name)?;
                     if let Some(old) = old {
                         arrow.motion = old.motion;
+                        arrow.motion.reconcile_route(&old.provinces, old.total_len, route);
                     }
                     arrow
                 }
             };
+            cached.provinces.clone_from(&route.provinces);
+            cached.total_len = route.total_len;
             let address = cached.address;
             let style = m.ptr(address + STYLE)?;
             let index = m.u16(style + STYLE_INDEX)? as i16;
@@ -256,6 +276,7 @@ mod tests {
         PublishedUnitArrow {
             id: MapUnitId { id: 9, kind },
             style_name: b"moveArrow".as_slice().into(),
+            provinces: Box::new([10, 20, 30]),
             path_points: Box::new([[1; 3], [2; 3], [3; 3], [4; 3]]),
             anchor: [1; 3],
             total_len: 100.0f32.to_bits(),
@@ -264,6 +285,33 @@ mod tests {
             target_progress: 15.0f32.to_bits(),
             raw_advance: 10.0f32.to_bits(),
             flag: 1,
+        }
+    }
+
+    #[test]
+    fn route_tail_progression_preserves_sweep_while_redirect_resets_motion() {
+        let mut motion = Motion { sweep: 100.0, current: 45.0 };
+        let mut next = route(MapUnitKind::Army);
+        next.provinces = Box::new([20, 30]);
+        next.total_len = 65.0f32.to_bits();
+        next.target_progress = 12.0f32.to_bits();
+        next.at_origin = true;
+
+        // Advancing along the remaining tail [20, 30] of [10, 20, 30] shifts
+        // `current` by the completed 35.0 segment and keeps `sweep` full.
+        motion.reconcile_route(&[10, 20, 30], 100.0f32.to_bits(), &next);
+        assert_eq!(motion, Motion { sweep: 100.0, current: 10.0 });
+        let step = motion.advance(&next, 0.1, 1.0, 10.0);
+        assert_eq!(f32::from_bits(step.first), 65.0);
+        assert!((f32::from_bits(step.current) - 11.0).abs() < 1e-4);
+
+        // Redirecting to a different destination [20, 40], shortening [10, 20],
+        // or extending [20, 30, 50] resets both `sweep` and `current` to 0.0.
+        for replacement in [Box::new([20, 40]) as Box<[i32]>, Box::new([10, 20]), Box::new([20, 30, 50])] {
+            let mut redirected = Motion { sweep: 65.0, current: 11.0 };
+            next.provinces = replacement;
+            redirected.reconcile_route(&[20, 30], 65.0f32.to_bits(), &next);
+            assert_eq!(redirected, Motion::default());
         }
     }
 

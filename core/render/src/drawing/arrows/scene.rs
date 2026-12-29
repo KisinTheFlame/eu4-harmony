@@ -218,6 +218,11 @@ impl Resident {
         Arc::ptr_eq(&self.frame, &snapshot.0)
     }
 
+    #[cfg(test)]
+    pub(in crate::drawing::arrows) fn test_empty() -> Self {
+        Self::bind(Frame::default(), Vec::new())
+    }
+
     fn bind(frame: Frame, meshes: Vec<usize>) -> Self {
         debug_assert_eq!(frame.arrows.len(), meshes.len());
         let frame = Arc::new(frame);

@@ -89,10 +89,11 @@ impl<'a> Capture<'a> {
     fn sample(&mut self, u: Unit, id: MapUnitId, province: ProvinceId, place: usize, slot: u8) -> GResult<()> {
         let m = self.m;
         let path = m.ptr(place + PATH)?;
+        let path_bytes = m.ptr(place + PATH + 8)?.saturating_sub(path);
         let spline = m.ptr(place + SPLINE)?;
         let end = m.ptr(place + SPLINE + 8)?;
         let sample_bytes = end.saturating_sub(spline);
-        if path == 0 || m.ptr(place + PATH + 8)?.saturating_sub(path) < 4 || spline == 0 || sample_bytes < 0x14 || !sample_bytes.is_multiple_of(0x14) {
+        if path == 0 || path_bytes < 4 || !path_bytes.is_multiple_of(4) || spline == 0 || sample_bytes < 0x14 || !sample_bytes.is_multiple_of(0x14) {
             return Ok(());
         }
         let first = m.i32(path)?;
@@ -114,15 +115,22 @@ impl<'a> Capture<'a> {
         m.call(sample, &[place, self.path.as_mut_ptr() as usize])?;
         let [start, finish, capacity] = self.path;
         let bytes = finish.saturating_sub(start);
-        if start == 0 || finish > capacity || bytes == 0 || !bytes.is_multiple_of(12) || bytes > MAX_PUBLICATION_VARIABLE_BYTES - self.bytes {
+        let total_bytes = bytes.saturating_add(path_bytes);
+        if start == 0 || finish > capacity || bytes == 0 || !bytes.is_multiple_of(12) || total_bytes > MAX_PUBLICATION_VARIABLE_BYTES - self.bytes {
             return Ok(());
         }
+        let mut provinces = Vec::with_capacity(path_bytes / 4);
+        for offset in (0..path_bytes).step_by(4) {
+            provinces.push(m.i32(path + offset)?);
+        }
+        let provinces = provinces.into_boxed_slice();
         // The game vector is private to this capture and reused only after the copy.
         let path_points = unsafe { std::slice::from_raw_parts(start as *const [u32; 3], bytes / 12) }.into();
-        self.bytes += bytes;
+        self.bytes += total_bytes;
         self.arrows.push(PublishedUnitArrow {
             id,
             style_name,
+            provinces,
             path_points,
             anchor: [m.u32(anchor)?, m.u32(anchor + 4)?, m.u32(anchor + 8)?],
             total_len: m.u32(end - 0x14 + LENGTH)?,
@@ -317,6 +325,7 @@ mod tests {
         let [route] = &*arrows.entries else { panic!("expected one owned route") };
         assert_eq!(route.id, id);
         assert_eq!(&*route.style_name, b"moveArrow");
+        assert_eq!(&*route.provinces, &[1, 2]);
         assert_eq!(route.anchor, [1, 2, 3]);
         assert_eq!(&*route.path_points, &[[12, 0, 0], [0, 0, 0], [0, 0, 34]]);
         assert_eq!(route.total_len, 45);

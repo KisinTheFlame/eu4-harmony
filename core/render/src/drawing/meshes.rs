@@ -158,6 +158,10 @@ pub(super) fn retire(resource: usize) {
     store().retire(resource);
 }
 
+pub(super) fn clear_frame() {
+    store().reset();
+}
+
 pub(super) fn reset() {
     store().reset();
     // Native destruction can reenter retire. Never hold STORE here.

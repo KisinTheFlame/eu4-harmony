@@ -275,12 +275,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn draw_staged_frame(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool {
         camera_sync::sync_from_main(self.m, current);
-        let length = MAIN_LOOP.with(|s| {
-            let mut s = s.borrow_mut();
-            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
-            s.last_frame = draw_started;
-            dt
-        });
+        let length = take_main_draw_dt(draw_started);
         let prepare_frame = || {
             if panels::uses_ordered_inputs() {
                 staged::sync_published_frame(self.m, current, &WORLD_EXECUTOR);
@@ -450,12 +445,7 @@ impl FrameHost for LiveHost<'_> {
         staged::finish_uploads(self.m, frame);
     }
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool {
-        let length = MAIN_LOOP.with(|s| {
-            let mut s = s.borrow_mut();
-            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
-            s.last_frame = draw_started;
-            dt
-        });
+        let length = take_main_draw_dt(draw_started);
         if !run_prepared_draw(self.m, frame, length, false) {
             return false;
         }

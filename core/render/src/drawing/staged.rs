@@ -258,7 +258,7 @@ impl PresentationSubs for LiveSubs<'_> {
     /// Discard staged navigation and the frame snapshot while keeping the GUI projection.
     fn clear_snapshot(&mut self) {
         panels::reset();
-        snapshot::reset();
+        snapshot::clear_frame();
     }
 
     /// Clear the frame snapshot and force reprojection after device resources are released.
@@ -303,10 +303,10 @@ impl PresentationSubs for LiveSubs<'_> {
         } else {
             snapshot::flush_inline(self.m);
         }
+        let dt = super::take_main_draw_dt(Instant::now());
         if ordered {
             if let Ok(scene) = SceneLease::acquire() {
                 if let Some(p) = scene.published() {
-                    let dt = f32::from_bits(self.m.u32(idler + super::IDLER_FRAME_INTERVAL).unwrap_or(0));
                     if let Err(e) = super::scene::step_floating_texts_on_draw(self.m, idler, p, dt) {
                         log_once!("drawing: floating map text unavailable: {e}");
                     }
@@ -318,7 +318,7 @@ impl PresentationSubs for LiveSubs<'_> {
                 panels::with_active_lease(|lease| {
                     let p = lease.publication();
                     let selected = super::interaction::gui_selected_units(p);
-                    super::arrows::reconcile_published(self.m, idler, p, &selected, 0.0)
+                    super::arrows::reconcile_published(self.m, idler, p, &selected, dt)
                 })
             })
             .flatten()

@@ -576,6 +576,15 @@ impl MainLoopState {
     }
 }
 
+pub(super) fn take_main_draw_dt(now: Instant) -> f32 {
+    MAIN_LOOP.with(|s| {
+        let mut s = s.borrow_mut();
+        let dt = now.saturating_duration_since(s.last_frame).as_secs_f32().min(0.1);
+        s.last_frame = now;
+        dt
+    })
+}
+
 mid_hook! {
     GUI_WALK_GATE_HOOK(ctx) -> Walk = GuiScene::FIRST_SCENE_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
         let setup: unsafe extern "C" fn(usize) =

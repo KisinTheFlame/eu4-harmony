@@ -189,6 +189,15 @@ impl MapLayersSnapshot {
     }
 }
 
+/// Clear per-frame draft bindings without invalidating session-scoped scene
+/// entities, floating map text, weather fade generations, or cached movement
+/// arrow sweeps.
+pub(super) fn clear_frame() {
+    arrows::clear_frame();
+    meshes::clear_frame();
+    routes::reset();
+}
+
 pub(super) fn reset() {
     super::prepare::reset_weather_fade();
     super::scene::reset();

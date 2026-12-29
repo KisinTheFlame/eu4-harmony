@@ -147,6 +147,17 @@ fn collect(m: &Memory) {
     }
 }
 
+pub(super) fn clear_frame() {
+    {
+        let mut state = store();
+        state.current = None;
+        state.fresh = false;
+    }
+    if let Some(m) = eu4_harmony_core_native::memory::memory() {
+        collect(m);
+    }
+}
+
 pub(super) fn reset() {
     {
         let mut state = store();
@@ -156,6 +167,50 @@ pub(super) fn reset() {
     }
     if let Some(m) = eu4_harmony_core_native::memory::memory() {
         collect(m);
+    }
+}
+
+#[cfg(test)]
+mod frame_clear_tests {
+    use super::*;
+    use crate::drawing::publication::{PublicationRoot, Revision, SessionId, Viewer, ViewerSerial, WorldIncarnation};
+    use eu4_harmony_core_world::Tag;
+
+    #[test]
+    fn frame_clear_retires_active_resident_without_invalidating_cached_sweeps() {
+        let _lock = crate::drawing::panels::test_publication_lock();
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(Tag(1)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(1),
+        };
+        let generation = {
+            let mut state = store();
+            let g = state.generation;
+            state.current = Some(Arc::new(Resident::test_empty()));
+            state.fresh = true;
+            state.cache = Some(published::Cache::new(g, 0x100, root));
+            g
+        };
+
+        crate::drawing::snapshot::clear_frame();
+        {
+            let state = store();
+            assert!(state.current.is_none());
+            assert!(!state.fresh);
+            assert_eq!(state.generation, generation);
+            assert!(state.cache.as_ref().is_some_and(|c| c.matches(generation, 0x100, root)));
+        }
+
+        crate::drawing::snapshot::reset();
+        {
+            let mut state = store();
+            assert_eq!(state.generation, generation.wrapping_add(1));
+            assert!(state.cache.as_ref().is_none_or(|c| !c.matches(state.generation, 0x100, root)));
+            state.cache = None;
+        }
     }
 }
 

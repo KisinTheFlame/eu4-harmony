@@ -6,6 +6,7 @@ pub const MAX_PUBLISHED_ARROWS: usize = 512;
 pub struct PublishedUnitArrow {
     pub id: MapUnitId,
     pub style_name: Box<[u8]>,
+    pub provinces: Box<[i32]>,
     pub path_points: Box<[[u32; 3]]>,
     pub anchor: [u32; 3],
     pub total_len: u32,
@@ -23,7 +24,7 @@ pub struct PublishedMovementArrows {
 
 impl PublishedMovementArrows {
     pub fn variable_bytes(&self) -> usize {
-        size_of_val(&*self.entries) + self.entries.iter().map(|a| a.style_name.len() + size_of_val(&*a.path_points)).sum::<usize>()
+        size_of_val(&*self.entries) + self.entries.iter().map(|a| a.style_name.len() + size_of_val(&*a.provinces) + size_of_val(&*a.path_points)).sum::<usize>()
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

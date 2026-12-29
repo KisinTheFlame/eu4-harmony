@@ -49,7 +49,7 @@ pub(in crate::drawing) fn invalidate() {
     FRAMES.clear();
     panels::invalidate_device();
     resources::reset();
-    snapshot::reset();
+    snapshot::clear_frame();
 }
 
 pub(in crate::drawing) fn bump_gui_reuse_epoch() {
