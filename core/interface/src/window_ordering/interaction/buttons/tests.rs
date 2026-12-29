@@ -450,3 +450,125 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
         }
     }
 }
+
+#[test]
+fn local_action_map_icon_button_with_zero_mask_never_arms_marquee_selection() {
+    use crate::window_ordering::interaction::events;
+    use eu4_harmony_core_native::{
+        game_heap,
+        objects::{gui::events::NEXT as EVENT_NEXT, list, InGameIdler},
+    };
+    use eu4_harmony_core_render::drawing::interaction::{self, Progress};
+    use std::rc::Rc;
+
+    const EVENT_SIZE: usize = 0x70;
+
+    thread_local! {
+        static TEST_MEM: Cell<Memory> = const { Cell::new(Memory { base: 0 }) };
+        static HIT_BUTTON: Cell<usize> = const { Cell::new(0) };
+    }
+
+    extern "C" fn free_node(_: usize, _: usize) -> usize {
+        0
+    }
+    extern "C" fn noop_dismiss(_: usize, _: usize) -> usize {
+        0
+    }
+    extern "C" fn manager_input(_manager: usize, _a: usize, _b: usize, queue: usize) -> usize {
+        let m = TEST_MEM.get();
+        let owner = HIT_BUTTON.get();
+        let mut node = m.ptr(queue + list::HEAD).unwrap();
+        while node != 0 {
+            if m.u32(node + MouseInput::DEVICE).unwrap() == MouseInput::MOUSE && matches!(m.u32(node + MouseInput::KIND).unwrap(), 3 | 4) {
+                match native_handler(&m, owner, node).unwrap() {
+                    Dispatch::ClaimedPress => {
+                        // Native `0x1592bd0` sets `STATE = 1` and ORs `MASK` (0);
+                        // `DISPATCH` then claims the press and cancels marquee state.
+                        m.write(owner + GuiButton::STATE, &1i32.to_le_bytes()).unwrap();
+                        claim_press_event(&m, node).unwrap();
+                    }
+                    Dispatch::Receiver(press) => {
+                        apply_local(&m, node, &press).unwrap();
+                    }
+                    Dispatch::Pass | Dispatch::Reject => {}
+                }
+                native_end(&m, node).unwrap();
+            }
+            node = m.ptr(node + EVENT_NEXT).unwrap();
+        }
+        0
+    }
+
+    let _lock = panels::test_publication_lock();
+    events::forget_input();
+    let image = image();
+    image.function(game_heap::DELETE.rva(), free_node as *const ()).function(0x6e9370, noop_dismiss as *const ());
+    let m = image.memory();
+    TEST_MEM.set(*m);
+
+    let actor = Tag(0x0100_0001_0041_5246);
+    let bus = world_executor();
+    bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(actor)).unwrap();
+    bus.publish_initial(panels::Revision::new(1), |_| Ok(())).unwrap();
+
+    let manager_vtable = Object::new(0xe0).u64(0xd0, manager_input as *const () as u64);
+    let manager = Object::new(0x250).u64(0, manager_vtable.at() as u64);
+    image.u64(globals::MANAGER, manager.at() as u64);
+
+    let selection = Object::new(0x180).u8(InGameIdler::SELECTION_ACTIVE, 1).i32(0x1c, 777).i32(0x20, 888);
+    let idler = Object::new(0x2000).u64(0x58, manager.at() as u64).u64(InGameIdler::SELECTION, selection.at() as u64);
+
+    // Map-icon badge buttons (`unit_panel_bg`) carry no native `CEventCallback`, so `MASK == 0`.
+    let badge = control(m, &manager).u8(MASK, 0);
+    let badge_node = node(&badge);
+    HIT_BUTTON.set(badge.at());
+
+    let clicked = Rc::new(Cell::new(false));
+    let clicked_cb = clicked.clone();
+    let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+    let _local = panels::local_actions::register(HostWindowId::from_addr(badge_node.at()), DisplayedObjectId::from_addr(badge.at()), move |_, _| {
+        clicked_cb.set(true);
+        Ok(ApplyOutcome::Handled)
+    })
+    .expect("registered local map-icon action");
+
+    let push_single = |ev: &Object| {
+        let q = idler.at() + InGameIdler::EVENTS;
+        m.write(q + list::HEAD, &ev.at().to_le_bytes()).unwrap();
+        m.write(q + list::TAIL, &ev.at().to_le_bytes()).unwrap();
+        m.write(q + list::COUNT, &1i32.to_le_bytes()).unwrap();
+    };
+
+    // 1. LeftDown on the zero-mask badge must mark the event handled, cancel any
+    //    active marquee, and never fall through to `map::edge` -> `map_mouse(press = true)`.
+    let down = Object::new(EVENT_SIZE).u32(MouseInput::DEVICE, MouseInput::MOUSE).u32(MouseInput::KIND, MouseInput::PRESSED).u32(MouseInput::BUTTON, 1);
+    push_single(&down);
+    let mut progress = Progress::default();
+    events::ordered(m, idler.at(), &mut progress).unwrap();
+    assert_eq!(m.u16(down.at() + native::HANDLED).unwrap(), u16::MAX);
+    assert_eq!(m.i32(idler.at() + InGameIdler::EVENTS + list::COUNT).unwrap(), 0);
+    assert_eq!(m.u8(selection.at() + InGameIdler::SELECTION_ACTIVE).unwrap(), 0);
+    assert!(!interaction::map_held(1));
+    assert!(!clicked.get());
+
+    // 2. LeftUp executes the local action and keeps marquee selection inactive.
+    let up = Object::new(EVENT_SIZE).u32(MouseInput::DEVICE, MouseInput::MOUSE).u32(MouseInput::KIND, 4).u32(MouseInput::BUTTON, 1);
+    push_single(&up);
+    let mut progress = Progress::default();
+    events::ordered(m, idler.at(), &mut progress).unwrap();
+    assert!(clicked.get());
+    assert_eq!(m.i32(idler.at() + InGameIdler::EVENTS + list::COUNT).unwrap(), 0);
+    assert_eq!(m.u8(selection.at() + InGameIdler::SELECTION_ACTIVE).unwrap(), 0);
+    assert!(!interaction::map_held(1));
+
+    // 3. Subsequent MouseMove must not stretch a marquee box after release.
+    let motion = Object::new(EVENT_SIZE).u32(MouseInput::DEVICE, MouseInput::MOUSE).u32(MouseInput::KIND, 1).i32(0x20, 320).i32(0x24, 240);
+    push_single(&motion);
+    let mut progress = Progress::default();
+    events::ordered(m, idler.at(), &mut progress).unwrap();
+    assert_eq!(m.u8(selection.at() + InGameIdler::SELECTION_ACTIVE).unwrap(), 0);
+    assert_eq!(m.i32(selection.at() + 0x1c).unwrap(), 777);
+    assert_eq!(m.i32(selection.at() + 0x20).unwrap(), 888);
+    assert!(!interaction::map_held(1));
+    events::forget_input();
+}

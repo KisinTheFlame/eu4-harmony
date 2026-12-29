@@ -275,6 +275,13 @@ eu4_harmony_core_native::replace_hook! {
         };
         match native_handler(&m, ctx.rcx, ctx.rdx) {
             Ok(Dispatch::Pass) => Replace::Original,
+            Ok(Dispatch::ClaimedPress) => {
+                original();
+                if let Err(error) = claim_press_event(&m, ctx.rdx) {
+                    log!("ui: button press capture failed: {error}");
+                }
+                Replace::Return
+            }
             Ok(Dispatch::Reject) => Replace::Return,
             Ok(Dispatch::Receiver(press)) => {
                 if let Some(order) = press.action.receiver_order().filter(|_| !press.action.is_local_gui()) {
@@ -292,9 +299,14 @@ eu4_harmony_core_native::replace_hook! {
     }
 }
 
+fn claim_press_event(m: &Memory, event: usize) -> Result<()> {
+    m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+    eu4_harmony_core_render::drawing::interaction::cancel_map_marquee(m, panels::gui_idler_addr())
+}
+
 fn apply_local(m: &Memory, event: usize, press: &Press) -> Result<()> {
     // Navigation may destroy the owner. Release the latch before applying it.
-    m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+    claim_press_event(m, event)?;
     m.write(press.key + pointer::RELEASING, &[0])?;
     if m.i32(press.key + pointer::STATE)? == 1 {
         m.write(press.key + pointer::STATE, &0i32.to_le_bytes())?;
@@ -420,13 +432,15 @@ fn activate_toggle(m: &Memory, owner: usize, event: usize) -> Result<ToggleDispa
     let id = DisplayedObjectId::from_addr(owner);
     let idler = panels::gui_idler_addr();
     if let Some(held) = panels::PanelPress::capture_toggle(id) {
+        eu4_harmony_core_render::drawing::interaction::cancel_map_marquee(m, idler)?;
         held.release(m, panels::IdlerId::from_addr(idler))?;
         m.write(owner + TOGGLE_CHANGED, &[1])?;
-        or_toggle_mask(m, owner, event)?;
+        m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
         panels::scene_changed();
         return Ok(ToggleDispatch::Handled);
     }
     if let Some(action) = Action::resolve(idler, owner) {
+        eu4_harmony_core_render::drawing::interaction::cancel_map_marquee(m, idler)?;
         let press = Press::capture(m, owner, action)?;
         if let Some((manager, layout)) = native::scene(m)? {
             let scene = Scene { manager: manager.addr(), scene: layout.addr(), gui_cursor: eu4_harmony_core_render::input::GuiPos::new(0, 0) };
@@ -435,7 +449,7 @@ fn activate_toggle(m: &Memory, owner: usize, event: usize) -> Result<ToggleDispa
             press.action.apply(m, idler, press.credential.press_stamp)?;
         }
         m.write(owner + TOGGLE_CHANGED, &[1])?;
-        or_toggle_mask(m, owner, event)?;
+        m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
         panels::scene_changed();
         return Ok(ToggleDispatch::Handled);
     }
@@ -497,6 +511,7 @@ fn toggle_handler(m: &Memory, owner: usize, event: usize) -> Result<ToggleDispat
 
 enum Dispatch {
     Pass,
+    ClaimedPress,
     Reject,
     Receiver(Box<Press>),
 }
@@ -571,7 +586,7 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
         if let Some(press) = direct.filter(|_| down) {
             super::events::remember_press(event, press);
         }
-        return Ok(Dispatch::Pass);
+        return Ok(if down { Dispatch::ClaimedPress } else { Dispatch::Pass });
     }
     // 0x1593c80 uses state 1 for the left release. The right
     // release tests its separate latch at 0x1592e44.

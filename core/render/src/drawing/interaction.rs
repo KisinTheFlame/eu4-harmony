@@ -253,6 +253,7 @@ impl MapInput {
 
     fn selection_changed(&mut self) {
         self.last_group = None;
+        self.left = None;
         self.right = None;
         panels::scene_changed();
     }
@@ -491,6 +492,17 @@ fn drag_distance(a: GameCursor, b: GameCursor) -> bool {
 
 pub fn cancel_map_press() {
     MAP_INPUT.with_borrow_mut(|s| s.left = None);
+}
+
+pub fn cancel_map_marquee(m: &Memory, idler: usize) -> Result<()> {
+    cancel_map_press();
+    if idler != 0 {
+        let selection = m.ptr(idler + InGameIdler::SELECTION)?;
+        if selection != 0 {
+            m.write(selection + InGameIdler::SELECTION_ACTIVE, &[0])?;
+        }
+    }
+    Ok(())
 }
 
 fn right_click_actor(p: &Publication) -> Option<eu4_harmony_core_world::Tag> {

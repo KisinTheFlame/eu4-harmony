@@ -244,6 +244,9 @@ pub(super) fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>)
             native::move_cursor(m, scene.scene, scene.gui_cursor)?;
             let Some(owners) = pointer::candidates(m, scene)? else { return Ok(false) };
             if buttons::panel_edge(m, idler, &owners, press, button == 2)? {
+                if button == 1 {
+                    interaction::cancel_map_marquee(m, idler)?;
+                }
                 if !press {
                     scene.rebuild(m)?;
                 }
@@ -255,7 +258,7 @@ pub(super) fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>)
         }
     }
     if button == 1 && native_picker(m, idler)? {
-        interaction::cancel_map_press();
+        interaction::cancel_map_marquee(m, idler)?;
         return Ok(false);
     }
     let modifiers = crate::native_gui::modifiers();
