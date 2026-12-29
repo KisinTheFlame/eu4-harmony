@@ -369,7 +369,7 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         return culture_menu(m, ctx, actor);
     }
     if q == Query::Companies {
-        return companies::list(m, c);
+        return companies::list(m, ctx, c);
     }
     let title = page_title(m, ctx, c, actor, q)?;
     let overextension =

@@ -9,6 +9,7 @@ pub use buildings::BuildingSlot;
 pub use catalog::Table;
 pub use companies::Company;
 pub use companies::CompanyId;
+pub use companies::CompanyModifier;
 pub use diplomacy::ActionId;
 pub use diplomacy::ActionMenu;
 pub use diplomacy::Candidate;
@@ -267,7 +268,7 @@ impl Snapshot {
             Self::Estates(s) => s.variable_bytes(),
             Self::Templates(items) => size_of_val(&**items) + items.iter().map(|t| t.name.byte_len()).sum::<usize>(),
             Self::Diplomacy(menu) => menu.variable_bytes(),
-            Self::Companies(items) => size_of_val(&**items) + items.iter().map(|c| c.name.byte_len() + c.tooltip.byte_len()).sum::<usize>(),
+            Self::Companies(items) => size_of_val(&**items) + items.iter().map(Company::bytes).sum::<usize>(),
             Self::Land(menu) => menu.variable_bytes(),
             Self::Designer(designer) => designer.bytes(),
             Self::Navy(menu) => menu.bytes(),

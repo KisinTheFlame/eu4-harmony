@@ -192,7 +192,7 @@ pub(super) fn details(m: &Memory, ctx: &World, p: &mut Page, at: usize, emperor:
     // permission check can bind an order, even when observing another court.
     let in_force = m.ptr(at + ce::IN_FORCE)?;
     for (i, (key, item)) in ce::offered_decrees(m, emperor)?.into_iter().enumerate() {
-        let mut row = Row::new(Group::Decrees, i as u64, localized(m, &key)?);
+        let mut row = Row::new(Group::Decrees, i as u64, GameText::empty());
         row.selected = in_force == item;
         let (may, help) = game_string::written(m, |out| ce::MAY_ENACT.call(m, [item, p.actor.0 as usize, out]))?;
         row.choice = p.choice(&key, may as u8 != 0 && p.actor == emperor, GameText::empty(), ce::written_enact(&key))?;
@@ -247,6 +247,7 @@ pub(super) fn reform(m: &Memory, p: &Page, item: usize, reasons: Vec<u8>, row: &
 fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<()> {
     use celestial_empire::decree::{COST, DURATION};
     let mut header = game_string::written(m, |out| DECREE_HEADER.call(m, [item, out]))?.1;
+    row.name = text(&header)?;
     let mut delayed = localized(m, "ENACT_DECREE_ONLY_ONE")?.into_bytes();
     if row.choice.command.is_some() {
         let mut body = economy::localized(m, c"ARE_YOU_SURE_PASS_DECREE", [(c"TITLE", Value::Text(&header))])?.into_bytes();
@@ -259,7 +260,7 @@ fn decree(m: &Memory, item: usize, reasons: Vec<u8>, row: &mut Row) -> GResult<(
             [(c"MERITOCRACYCOST", Value::Fixed(m.i32(item + COST)?)), (c"YEARS", Value::Fixed(years)), (c"EFFECTS", Value::Text(&effects))],
         )?;
         body.extend_from_slice(cost.as_bytes());
-        row.choice.prompt = Some(ConfirmPrompt::new(text(&header)?, text(body)?));
+        row.choice.prompt = Some(ConfirmPrompt::new(row.name.clone(), text(body)?));
     }
     if !header.is_empty() {
         header.push(b'\n');
@@ -435,5 +436,33 @@ mod tests {
             history(image.memory(), empire.at()).unwrap().as_bytes(),
             b"Past\n\xa7YMongolia\xa7! - \xa7YJ\xf6\xa7!, 1260 - 1368\n\xa7YMing\xa7! - \xa7YYu\xa7!, 1368"
         );
+    }
+
+    #[test]
+    fn decree_populates_row_name_from_localized_decree_header() {
+        extern "C" fn header(_: usize, out: *mut u8) -> usize {
+            unsafe { game_string::set_inline(out, b"Census Decree") };
+            out as usize
+        }
+        extern "C" fn effects(_: usize, out: *mut u8) -> usize {
+            unsafe { game_string::set_inline(out, b"+10% Tax") };
+            out as usize
+        }
+        extern "C" fn localize(out: *mut u8, _: usize, _: usize, _: usize) {
+            unsafe { game_string::set_inline(out, b"Only one.") }
+        }
+        extern "C" fn destroy(_: usize) {}
+        let image = Image::new();
+        image
+            .function(DECREE_HEADER.rva(), header as *const ())
+            .function(DECREE_EFFECTS.rva(), effects as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), localize as *const ())
+            .function(game_string::DESTROY_AT.rva(), destroy as *const ());
+        let item = Object::new(0x120);
+        let mut row = Row::new(Group::Decrees, 0, GameText::empty());
+        decree(image.memory(), item.at(), b"Need 20 Meritocracy".to_vec(), &mut row).unwrap();
+        assert_eq!(row.name.as_bytes(), b"Census Decree");
+        assert_eq!(row.choice.tooltip.as_bytes(), b"Census Decree\nNeed 20 Meritocracy");
+        assert_eq!(row.choice.delayed.as_bytes(), b"Only one.+10% Tax");
     }
 }

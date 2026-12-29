@@ -729,14 +729,49 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
 
         return p.at_window(panel).page_rows(b"mercenary_company_list", host.query, b"mercenary_company_entry", 0..items.len(), |p, i| {
             let c = &items[i];
+            let is_odd = i % 2 == 1;
             p.text(c"list_item_label", c.name.as_bytes())?;
-            p.text(c"hiring_cost", amount(c.price))?;
-            for (name, value) in [(c"infantry_count", c.infantry), (c"cavalry_count", c.cavalry), (c"artillery_count", c.artillery), (c"manpower", c.manpower)]
-            {
+            p.text(c"origin", c.origin.as_bytes())?;
+            p.text(c"company_leader", c.leader.as_bytes())?;
+            p.text(c"company_leader_skill", c.leader_skill.as_bytes())?;
+            p.image(IconNode::new(c"available_time", c.cooldown_tooltip.as_ref()).show(RowScripted(c.cooldown_tooltip.is_some())))?;
+            for (slot, icon_name, text_name) in [
+                (0, c"modifier_1_icon", c"modifier_1_text"),
+                (1, c"modifier_2_icon", c"modifier_2_text"),
+                (2, c"modifier_3_icon", c"modifier_3_text"),
+                (3, c"modifier_4_icon", c"modifier_4_text"),
+            ] {
+                if let Some(modifier) = &c.modifiers[slot] {
+                    p.image(IconNode::new(icon_name, TipSpec::Empty).texture(Some(modifier.texture.as_bytes())).show(RowScripted(true)))?;
+                    p.text(text_name, modifier.value.as_bytes())?;
+                } else {
+                    p.image(IconNode::new(icon_name, TipSpec::Empty).show(RowScripted(false)))?;
+                    p.text(text_name, b"")?;
+                }
+            }
+            for (name, value) in [(c"infantry_count", c.infantry), (c"cavalry_count", c.cavalry), (c"artillery_count", c.artillery)] {
                 p.text(name, value.to_string())?;
             }
-            for name in [c"list_button1", c"list_button2"] {
-                p.button(ButtonNode::new(name, click(c.available.then_some(Intent::Local(Local::Select(Query::Hire(c.id))))), &c.tooltip))?;
+            p.field(LabelNode::new(c"manpower", Some(c.manpower_text.as_bytes()), &c.manpower_tooltip).row())?;
+            p.image(IconNode::new(c"manpower_icon", &c.manpower_tooltip))?;
+            let upkeep = amount(c.upkeep);
+            p.field(LabelNode::new(c"maintenance_cost", Some(upkeep.as_bytes()), &c.upkeep_tooltip).row())?;
+            p.image(IconNode::new(c"maintenance_cost_icon", &c.upkeep_tooltip))?;
+            let price = amount(c.price);
+            p.field(LabelNode::new(c"hiring_cost", Some(price.as_bytes()), &c.price_tooltip).row())?;
+            p.image(IconNode::new(c"hiring_cost_icon", &c.price_tooltip))?;
+            for (name, active) in [(c"list_button1", !is_odd), (c"list_button2", is_odd)] {
+                let button_click = if active { click(c.available.then_some(Intent::Local(Local::Select(Query::Hire(c.id))))) } else { Click::Inactive };
+                let tip = if active {
+                    if c.delayed_tooltip.is_empty() {
+                        TipSpec::from(&c.tooltip)
+                    } else {
+                        TipSpec::from((&c.tooltip, &c.delayed_tooltip))
+                    }
+                } else {
+                    TipSpec::Empty
+                };
+                p.button(ButtonNode::new(name, button_click, tip).show(RowScripted(active)))?;
             }
             Ok(())
         });

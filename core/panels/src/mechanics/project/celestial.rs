@@ -192,7 +192,7 @@ impl Mechanic<'_, '_> {
             Group::Decrees => {
                 // The seal blocks left clicks without graying the button.
                 let binding = choice_intent(self.actor(), help).map_or(Click::Inactive, Click::Bound);
-                self.paint_button(ButtonNode::new(c"select_button", binding, help), |w, b| {
+                self.paint_button(ButtonNode::new(c"select_button", binding, help).caption(&row.name), |w, b| {
                     w.set(b.0, GuiButton::SET_LEFT_CLICK, &[b.0, usize::from(help.command.is_some())])?;
                     if help.command.is_some() {
                         w.set(b.0, GuiElement::ENABLE_INPUT, &[b.0])?;
