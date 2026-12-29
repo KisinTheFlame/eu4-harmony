@@ -24,7 +24,7 @@
 //! straight to `0x869061`. Normal gameplay (`working_years >= 0`) takes
 //! `jns 0x869058` at `0x868f62` and never executes this hook.
 use eu4_harmony_core_native::{memory::Memory, mid_hook::MidContext, points::Point};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `test edi, edi; jns 0x869058` in `0x868e80`: branches past the negative
 /// working-years error log whenever `working_years >= 0`.
@@ -45,35 +45,28 @@ const NEGATIVE_YEARS_LOG_END: usize = 0x869056;
 /// both `working_years < 0` and `0 <= working_years < 5`.
 const EARLY_RETURN_NOT_DEAD: usize = 0x869061;
 
-/// Lock-free per-session gate allowing the first negative working-years log
-/// through to vanilla's `StackWalk64` + `error.log` writer and counting
-/// suppressed repeats until the next world reset.
+/// Lock-free per-session gate allowing the first negative working-years hit
+/// through to vanilla's single-line `error.log` write at `0x868fa0` (without
+/// `StackWalk64`) and counting suppressed repeats until the next world reset.
 struct SessionGate {
-    logged: AtomicBool,
-    suppressed: AtomicU64,
+    hits: AtomicU64,
 }
 
 impl SessionGate {
     const fn new() -> Self {
-        Self { logged: AtomicBool::new(false), suppressed: AtomicU64::new(0) }
+        Self { hits: AtomicU64::new(0) }
     }
 
     /// Returns `true` only on the first call since creation or [`Self::reset`].
     #[inline]
     fn should_log(&self) -> bool {
-        if !self.logged.swap(true, Ordering::AcqRel) {
-            true
-        } else {
-            self.suppressed.fetch_add(1, Ordering::Relaxed);
-            false
-        }
+        self.hits.fetch_add(1, Ordering::Relaxed) == 0
     }
 
     /// Resets the gate for a new session and returns the number of suppressed
     /// repeated logs since the previous reset.
     fn reset(&self) -> u64 {
-        self.logged.store(false, Ordering::Release);
-        self.suppressed.swap(0, Ordering::AcqRel)
+        self.hits.swap(0, Ordering::AcqRel).saturating_sub(1)
     }
 }
 
@@ -153,10 +146,15 @@ mod tests {
     #[test]
     fn session_gate_allows_exactly_one_winner_under_concurrent_access() {
         let gate = std::sync::Arc::new(SessionGate::new());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let gate = std::sync::Arc::clone(&gate);
-                std::thread::spawn(move || (0..256).filter(|_| gate.should_log()).count())
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    (0..256).filter(|_| gate.should_log()).count()
+                })
             })
             .collect();
         let winners: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();

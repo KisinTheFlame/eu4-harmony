@@ -26,8 +26,8 @@
 //! 7. Negative leader working-years error-log deduplication
 //!    (`repairs/leader_date_log.rs`): jumps the date to `1400.1.1` via the
 //!    `date` console command, advances 10 days, and verifies the negative
-//!    working-years stack-trace error is logged once while repeats are
-//!    suppressed and reported on the next world reset.
+//!    working-years warning is logged once without a `StackWalk64` trace while
+//!    repeats are suppressed and reported on the next world reset.
 //! 8. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
@@ -368,29 +368,41 @@ impl Scenario for Repairs {
         // negative working years. Vanilla captures a 100-frame StackWalk64 and
         // writes error.log ~4,400 times per game day (~20 s and ~120 MiB over 10 days).
         let leader_log_mark = Mark::of(&user);
+        let error_log_path = user.path().join("logs").join("error.log");
+        let error_log_before_len = fs::metadata(&error_log_path).map(|m| m.len() as usize).unwrap_or(0);
         game.console("date 1400.1.1")?;
         let pre1444_began = Instant::now();
         game.run(10)?;
         let pre1444_ms = pre1444_began.elapsed().as_millis() as u64;
-        let error_log_bytes = fs::read(user.path().join("logs").join("error.log")).unwrap_or_default();
-        let error_log_text = String::from_utf8_lossy(&error_log_bytes);
-        let neg_leader_logs = error_log_text.matches("Leader with negative working years").count();
+        let error_log_bytes = fs::read(&error_log_path).map_err(|e| Stop::Failed(format!("cannot read {}: {e}", error_log_path.display())))?;
+        let error_log_delta = String::from_utf8_lossy(error_log_bytes.get(error_log_before_len..).unwrap_or(&error_log_bytes));
+        let neg_leader_logs = error_log_delta.matches("Leader with negative working years").count();
+        let has_stack_frames = error_log_delta.contains("(filename not available)");
         game.check(
             neg_leader_logs == 1,
             format!("expected exactly 1 negative leader working-years entry in error.log after 10 days at 1400.1.1, found {neg_leader_logs}"),
         )?;
+        game.check(!has_stack_frames, "negative leader working-years entry still included StackWalk64 frames in error.log")?;
 
         // 8. Timeline history playback on a late save (`repairs/timeline.rs`).
         let core_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
         let leader_log_msgs = leader_log_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
-        let skipped_logged = leader_log_msgs.iter().any(|m| m.contains("repair: skipped ") && m.contains("repeated negative leader working-years error logs"));
-        game.check(skipped_logged, "leader_date_log did not report suppressed negative working-years logs across world reset")?;
+        let skipped_count = leader_log_msgs.iter().find_map(|m| {
+            let rest = m.split("repair: skipped ").nth(1)?;
+            let count_str = rest.split(" repeated negative leader working-years error logs").next()?;
+            count_str.parse::<u64>().ok()
+        });
+        game.check(
+            skipped_count.is_some_and(|n| n > 1_000),
+            format!("leader_date_log did not report suppressed negative working-years logs across world reset (parsed={skipped_count:?})"),
+        )?;
         record["leader_date_log"] = json!({
             "days": 10,
             "elapsed_ms": pre1444_ms,
             "error_log_entries": neg_leader_logs,
-            "reset_summary_logged": skipped_logged,
+            "stack_frames_omitted": !has_stack_frames,
+            "skipped_count": skipped_count.unwrap_or(0),
         });
         let () = game.ask(&TimeRequest::Pause {})?;
         // Switch out of observe mode into a living country so the regular
@@ -504,10 +516,11 @@ impl Scenario for Repairs {
                 text(&record["war_overview"]["fell_back"])
             ),
             format!(
-                "Negative leader working-years log deduplication: 10 days at 1400.1.1 in {} ms, {} error.log entry, reset summary logged {}.",
+                "Negative leader working-years log deduplication: 10 days at 1400.1.1 in {} ms, {} error.log entry, stack frames omitted {}, {} repeats skipped.",
                 text(&record["leader_date_log"]["elapsed_ms"]),
                 text(&record["leader_date_log"]["error_log_entries"]),
-                text(&record["leader_date_log"]["reset_summary_logged"])
+                text(&record["leader_date_log"]["stack_frames_omitted"]),
+                text(&record["leader_date_log"]["skipped_count"])
             ),
             format!(
                 "Timeline playback ({}): built cleanly {}, playback frame diff ratio {}.",
