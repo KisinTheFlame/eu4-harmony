@@ -1,6 +1,10 @@
 //! Provinces.
 use crate::{Code, Error};
 
+pub fn none_selected() -> Error {
+    Error::new(Code::NotFound, "no province selected")
+}
+
 /// The refusal of a number that names no province.
 pub fn not_found(id: u32) -> Error {
     Error::new(Code::NotFound, format!("no province {id}"))

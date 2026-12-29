@@ -7,6 +7,7 @@ use super::{commands, modifiers, player::Eyes, signals, thousandths, with_state,
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{gui, world::{ProvincePanel, ProvinceView}, InGameIdler};
 use eu4_harmony_core_native::objects::{
     campaign::{classes, functions::SUPPLY_LIMIT},
     list, Building, CenterOfTrade, CenterOfTradeData, Construction as NativeConstruction, Country as NativeCountry, Culture, EdictDefinition, Institution,
@@ -25,6 +26,26 @@ use eu4_harmony_remote::{
 
 pub use super::army::UnitKind;
 pub use super::geography::Province;
+
+fn selected(session: WorldSession) -> GResult<ProvinceId> {
+    let memory = session.m;
+    let manager = InGameIdler::from_addr(super::map_manager(memory, &session.world)?).ok_or_else(|| "unexpected map manager".to_string())?;
+    let missing = eu4_harmony_remote::checks::provinces::none_selected;
+    let view = manager.province_panel(memory)?.ok_or_else(missing)?.view(memory)?.ok_or_else(missing)?;
+    if !view.is_class(memory, ProvinceView::CLASS)? {
+        return Err("unexpected province view".to_string().into());
+    }
+    let window = view.window(memory)?.ok_or_else(missing)?;
+    if !window.is_class(memory, gui::classes::WINDOW)? || window.dead(memory)? || !window.open(memory)? {
+        return Err(missing().into());
+    }
+    let province = view.province(memory)?.ok_or_else(missing)?;
+    let id = u32::try_from(province.id(memory)?).map_err(|_| missing())?;
+    if id == 0 || session.readable_province(id)? != province.addr() {
+        return Err(missing().into());
+    }
+    Ok(ProvinceId(id))
+}
 
 /// The provinces asked for that there are, in their order, or every
 /// province. In the player's view a province the player has not discovered
@@ -140,6 +161,11 @@ const MOST_KINDS: usize = 10_000;
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x8025a0usize, "48 8b 81 20 12 00 00 c3", "map manager province panel").uses(&[InGameIdler::PROVINCE_PANEL]),
+        Point::keep(0x139be23usize, "e8 d8 73 fa ff 90 48 89 47 10", "province panel view").uses(&[ProvincePanel::VIEW]),
+        Point::keep(0x1343295usize, "48 8d 05 d4 61 a3 00", "province view class").uses(&[ProvinceView::CLASS]),
+        Point::keep(0x13446a1usize, "48 8b b9 a0 00 00 00", "province view window").uses(&[ProvinceView::WINDOW]),
+        Point::keep(0x1346e5fusize, "48 8b 86 58 09 00 00 8b 78 20", "province shown in the province view").uses(&[ProvinceView::PROVINCE, NativeProvince::ID]),
         Point::keep(CAN_RECRUIT, "44 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 55 53 56 57 41 54 41 55 41 56 41 57", "recruit check"),
         // It reads the unit type's kind: regiments may go anywhere.
         Point::keep(RECRUIT_PLACE, "40 57 48 83 ec 20 44 8b 42 10 4c 8b c9 45 85 c0 0f 84 f2 00 00 00", "recruit place check").uses(&[UnitType::KIND]),
@@ -616,6 +642,7 @@ mod tests {
 
 crate::catalogue::bind! {
     eu4_harmony_remote::provinces: ProvinceRequest => ProvinceAnswer;
+    Selected => selected;
     List => list;
     Neighbors => neighbors;
     Get => province;
