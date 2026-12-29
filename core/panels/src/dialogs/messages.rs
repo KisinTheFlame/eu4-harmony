@@ -283,7 +283,8 @@ fn is_plain_callback_dialog(m: &Memory, dialog: GuiDialog) -> Result<bool> {
 fn is_country_or_notice_dialog(m: &Memory, dialog: GuiDialog) -> Result<bool> {
     let vt = m.ptr(dialog.addr())?;
     Ok((vt == m.at(crate::layout::TABLE) || vt == m.at(crate::layout::NOTICE_TABLE))
-        && dialog.vslot(m, super::DIALOG_UPDATE_SLOT)? == m.at(super::incoming::DIALOG_UPDATE))
+        && dialog.vslot(m, super::DIALOG_UPDATE_SLOT)? == m.at(super::incoming::DIALOG_UPDATE)
+        && !panels::map_prompts::is_managed_dialog(m, dialog))
 }
 
 pub(super) fn can_dismiss(m: &Memory, dialog: GuiDialog, decline: bool) -> Result<bool> {

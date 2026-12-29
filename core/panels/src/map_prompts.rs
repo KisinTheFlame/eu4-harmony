@@ -77,7 +77,7 @@ pub(super) fn owns_button(hit: usize) -> bool {
     eu4_harmony_core_native::memory::memory().is_some_and(|m| owns_live_button(m, hit))
 }
 
-pub(crate) fn is_managed_dialog(m: &Memory, dialog: GuiDialog) -> bool {
+pub fn is_managed_dialog(m: &Memory, dialog: GuiDialog) -> bool {
     let storage = dialog.addr() + AGREE_STORAGE;
     CONFIRMATIONS.with_borrow(|dialogs| dialogs.contains_key(&storage)) && m.ptr(storage + FUNCTION_TARGET) == Ok(storage)
 }

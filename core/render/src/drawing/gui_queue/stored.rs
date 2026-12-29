@@ -117,10 +117,13 @@ pub(in crate::drawing) fn accept_country_message(m: &Memory, at: usize) -> Resul
     m.write(at + 0x114, &[1])?;
     Ok(())
 }
+fn should_intercept_country_agree(m: &Memory, at: usize) -> bool {
+    m.ptr(at) == Ok(m.at(TABLE)) && !eu4_harmony_core_native::objects::GuiDialog::from_addr(at).is_some_and(|d| panels::map_prompts::is_managed_dialog(m, d))
+}
 replace_hook! {
     AGREE(ctx) => {
         let m = hooked_memory();
-        if !settings::ordered() || m.ptr(ctx.rcx) != Ok(m.at(TABLE)) {
+        if !settings::ordered() || !should_intercept_country_agree(&m, ctx.rcx) {
             return Replace::Original;
         }
         let _ = accept_country_message(&m, ctx.rcx);
@@ -271,4 +274,14 @@ fn only_the_simulation_or_a_quiescent_clear_releases_actions() {
     assert_eq!(RELEASED.load(Ordering::Relaxed), 7);
     assert!(ACTIONS.lock().unwrap().is_empty());
     assert!(StoredActionId::take_retired().is_empty());
+}
+
+#[test]
+fn country_agree_intercepts_queued_messages_without_swallowing_managed_prompts() {
+    use eu4_harmony_core_native::test_image::{Image, Object};
+    let image = Image::new();
+    let m = image.memory();
+    let vtable = m.at(TABLE) as u64;
+    let queued = Object::new(0x1c0).u64(0, vtable);
+    assert!(should_intercept_country_agree(m, queued.at()));
 }
