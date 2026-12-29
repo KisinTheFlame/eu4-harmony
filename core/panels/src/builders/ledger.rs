@@ -30,8 +30,8 @@ pub(super) use panels::widgets::LABEL_POS;
 const HEADER_POS: usize = 0x288;
 pub(super) const LABEL: GameFunction<3> = GameFunction::at(0x117b080);
 const HEADER: GameFunction<5> = GameFunction::at(0x117b430);
-const TEXT_ALIGN: usize = 0x194;
-const RENDER_ALIGN: usize = 0x244;
+pub(super) const TEXT_ALIGN: usize = 0x194;
+pub(super) const RENDER_ALIGN: usize = 0x244;
 const RIGHT_MARGIN: usize = 0x233e838;
 const BASELINE: usize = 0x233e83c;
 const SHIELDS_SIZE: usize = 0xd0;
@@ -39,7 +39,7 @@ const SHIELDS_POS: usize = 0x2d8;
 static SHIELDS: CheckedCall<2> = CheckedCall::direct(0x118e7c8, "e8 33 cb fe ff", "Find or create an overlapping ledger column");
 const SEND_BACK: usize = 0x108;
 static BACKGROUND: CheckedCall<4> = CheckedCall::direct(0x118efe0, "e8 db c6 3b 00", "Create ledger viewer highlight");
-static LABEL_WIDTH: CheckedCall<2> = CheckedCall::direct(0x118fdfb, "e8 d0 b3 39 00", "Set the width of a ledger label");
+pub(super) static LABEL_WIDTH: CheckedCall<2> = CheckedCall::direct(0x118fdfb, "e8 d0 b3 39 00", "Set the width of a ledger label");
 static WIDTH: CheckedCall<2> = CheckedCall::direct(0x118d41a, "e8 01 2f f3 ff", "Ledger list size");
 pub(super) fn points() -> Vec<Point> {
     vec![

@@ -1,7 +1,7 @@
 //! The graph owns its icons. Only the selected series send sample vectors.
 use super::*;
 use eu4_harmony_core_domain::builders::{Cell, Ledger};
-use eu4_harmony_core_native::points::CheckedCall;
+use eu4_harmony_core_native::{objects::GuiTextBox, points::CheckedCall};
 pub(super) static ICON: CheckedCall<4> = CheckedCall::direct(0x1191bb4, "e8 07 96 fe ff", "Find ledger graph by index");
 static SAMPLES: CheckedCall<2> = CheckedCall::direct(0x1191e97, "e8 94 b9 3f 00", "Copy ledger graph samples");
 const COLOR_METHODS: usize = 0x119197b;
@@ -11,10 +11,19 @@ use panels::widgets::ICON_SIZE as GRAPH_SIZE;
 const GRAPH_ORIGIN: usize = 0x98;
 pub(super) const LABEL_SIZE: usize = 0x270;
 const GET_CHART: usize = 0x360;
+const CHART_EXTENTS: usize = 0x180;
+const CHART_RESIZE: usize = 0x1d0;
 const CHART_RANGE: usize = 0x1f0;
 const CHART_SIZE: usize = 0x158;
 const PLACE: usize = 0x38;
+const PIE_COLS_ONE: usize = 0x1d65250;
+const LIST_BOX_WIDTH: usize = 0x1c0;
+const LIST_SET_POS: usize = 0x90;
+const LIST_SHOW: usize = 0xa0;
+const LIST_REFRESH: usize = 0xd8;
 pub(super) static ENTRY: CheckedCall<3> = CheckedCall::direct(0x11923d0, "e8 6b 94 fe ff", "Ledger pie entry");
+static CENTER_PIE_ICON: CheckedCall<2> = CheckedCall::direct(0x1192571, "e8 9a 37 3f 00", "Center ledger pie icon");
+static RESIZE_LIST_BOX: CheckedCall<2> = CheckedCall::direct(0x119288f, "e8 dc aa 55 ff", "Resize ledger pie legend list");
 static PIE: CheckedCall<2> = CheckedCall::direct(0x1192da5, "e8 06 ba 3f 00", "Copy ledger pie weights and colors");
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -25,8 +34,17 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(COLOR_METHODS, "48 8d 05 1e 73 ab 00", "Ledger color methods"),
         Point::keep(0x119196b, "4c 8b 81 f0 00 00 00", "Ledger legend color").uses(&[COLOR_SLOT]),
         Point::keep(0x11919ab, "c6 83 de 01 00 00 00", "Retain legend color").uses(&[LEGEND_DEFAULT]),
+        Point::keep(0x1192303, "48 8d 15 46 2f bd 00 44 8b 44 82 fc", "Ledger pie column count table").uses(&[PIE_COLS_ONE]),
         ENTRY.point(),
+        Point::keep(0x11924bb, "49 8b 9c 24 c0 01 00 00", "Ledger pie legend list width").uses(&[LIST_BOX_WIDTH]),
+        Point::keep(0x119254b, "4c 8b 81 d0 01 00 00", "Resize ledger pie graphic").uses(&[CHART_RESIZE]),
+        CENTER_PIE_ICON.point(),
+        Point::keep(0x1192865, "ff 90 80 01 00 00", "Ledger pie graphic extents").uses(&[CHART_EXTENTS]),
+        RESIZE_LIST_BOX.point(),
+        Point::keep(0x1192897, "4c 8b b0 90 00 00 00", "Position ledger pie legend list").uses(&[LIST_SET_POS]),
+        Point::keep(0x11928fc, "ff 90 a0 00 00 00", "Show ledger pie legend list").uses(&[LIST_SHOW]),
         PIE.point(),
+        Point::keep(0x1192dd8, "ff 90 d8 00 00 00", "Refresh ledger pie legend list").uses(&[LIST_REFRESH]),
         Point::keep(0x1192396, "4c 8b 81 58 01 00 00", "Chart host dimensions").uses(&[CHART_SIZE]),
         Point::keep(0x1192512, "ff 50 38", "Position chart window").uses(&[PLACE]),
         Point::keep(0x119253e, "ff 92 60 03 00 00", "Ledger pie graphic").uses(&[GET_CHART]),
@@ -91,44 +109,109 @@ struct Sample {
 }
 const _: () = assert!(size_of::<Sample>() == 0x30 && std::mem::offset_of!(Color, rgba) == 0x10);
 
+fn pack_i32_pair(x: i32, y: i32) -> usize {
+    (x as u32 as usize) | ((y as u32 as usize) << 32)
+}
+
+fn pie_grid_geometry(count: usize, cols: i32, parent_w: i32, entry_size: [i32; 2], legend_w: i32, index: usize) -> (i32, [i32; 2]) {
+    let cols = cols.max(1);
+    let div = ((count as i32) / cols).max(cols);
+    let radius = ((parent_w / div) as f32 * 0.2) as i32;
+    let row = (index as i32) / cols;
+    let col = (index as i32) % cols;
+    let span = radius as f32 * 2.5;
+    let x = ((legend_w as f32 + span) * (col as f32) + (entry_size[0] + radius) as f32) as i32;
+    let y = (entry_size[1] as f32 + (row as f32) * span) as i32;
+    (radius, [x, y])
+}
+
 pub(super) fn pies(p: &mut Pass, h: &Host, parent: Option<GuiWindow>, data: &Ledger) -> Result<()> {
     let Some(parent) = parent.map(|v| v.addr()) else { return Ok(()) };
+    let headers = [c"LEDGER_PIE_RELIGON", c"LEDGER_PIE_PRODUCTION", c"LEDGER_PIE_CULTURES", c"LEDGER_PIE_PROVINCES"];
+    let count = data.lines.len().min(headers.len());
+    if count == 0 {
+        return Ok(());
+    }
+    p.at_window(GuiWindow::from_addr(parent).unwrap()).image(IconNode::new(c"ledger_piechart_bg", TipSpec::Empty).show(Element(true)))?;
     let w = p.widgets();
+    let cols = if count <= 11 { w.m.i32(w.m.at(PIE_COLS_ONE) + (count - 1) * 4)? } else { 3 }.max(1);
     let mut size = [0i32; 2];
     w.call(parent, CHART_SIZE, &[parent, size.as_mut_ptr() as usize])?;
-    let headers = [c"LEDGER_PIE_RELIGON", c"LEDGER_PIE_PRODUCTION", c"LEDGER_PIE_CULTURES", c"LEDGER_PIE_PROVINCES"];
-    for (i, (line, title)) in data.lines.iter().zip(headers).enumerate() {
+    let pair = |at, method| -> Result<[i32; 2]> {
+        let mut out = [0i32; 2];
+        let ptr = w.call(at, method, &[at, out.as_mut_ptr() as usize])?;
+        if ptr != 0 && ptr != out.as_mut_ptr() as usize {
+            Ok([w.m.i32(ptr)?, w.m.i32(ptr + 4)?])
+        } else {
+            Ok(out)
+        }
+    };
+    for (i, (line, title)) in data.lines.iter().zip(headers).take(count).enumerate() {
         let root = ENTRY.target().call(w.m, [i, parent, c"ledger_piechart_entry".as_ptr() as usize])?;
         w.check()?;
         if root == 0 {
             continue;
         }
-        let x = (size[0] / 2) * (i as i32 % 2) + size[0] / 10;
-        let y = (size[1] / 2) * (i as i32 / 2);
-        let pos = (x as u32 as usize) | ((y as u32 as usize) << 32);
-        w.set(root, PLACE, &[root, pos])?;
+        let legend_list = w.listbox(root, b"legend_list")?;
+        let legend_w = if legend_list != 0 { w.m.i32(legend_list + LIST_BOX_WIDTH)? } else { 0 };
+        let entry_size = pair(root, CHART_SIZE)?;
+        let (radius, [x, y]) = pie_grid_geometry(count, cols, size[0], entry_size, legend_w, i);
+        w.set(root, PLACE, &[root, pack_i32_pair(x, y)])?;
         w.window(root, true)?;
 
         let mut p = p.at_window(GuiWindow::from_addr(root).unwrap());
-        p.text(c"ledger_piechart_header", game_string::localized(w.m, title.as_ptr() as usize)?)?;
-        p.page_rows(b"legend_list", h.query, b"ledger_legend_piechart_entry", 0..line.cells.len(), |p, i| {
-            let c = &line.cells[i];
-            Color::new(w, c)?.legend(p)?;
-            p.text(c"ledger_default_textbox", c.text.as_bytes())
-        })?;
-        p.paint(IconNode::new(c"ledger_piechart", TipSpec::Empty), |w, icon| {
+        let mut pie_icon_and_chart = (0usize, 0usize);
+        p.paint(IconNode::new(c"ledger_piechart", TipSpec::Empty).show(Element(true)), |w, icon| {
             let chart = w.call(icon.0, GET_CHART, &[icon.0])?;
             if chart == 0 {
                 return Ok(());
             }
+            w.set(chart, CHART_RESIZE, &[chart, pack_i32_pair(radius, radius)])?;
+            CENTER_PIE_ICON.target().call(w.m, [icon.0, 0])?;
+            w.check()?;
             let samples = line.cells.iter().map(|c| Ok(Sample { value: c.number, reserved: 0, color: Color::new(w, c)? })).collect::<Result<Vec<_>>>()?;
             let span = samples.as_ptr_range();
             let vector = [span.start, span.end, span.end];
             PIE.target().call(w.m, [chart, vector.as_ptr() as usize])?;
             w.check()?;
-
+            pie_icon_and_chart = (icon.0, chart);
             Ok(())
         })?;
+
+        p.text(c"ledger_piechart_header", game_string::localized(w.m, title.as_ptr() as usize)?)?;
+        let (icon_addr, chart_addr) = pie_icon_and_chart;
+        if icon_addr != 0 {
+            let [icon_x, icon_y] = pair(icon_addr, GRAPH_ORIGIN)?;
+            let header = w.find(root, GuiWindow::FIND_TEXT, c"ledger_piechart_header")?;
+            if header != 0 {
+                let [header_w, header_h] = pair(header, LABEL_SIZE)?;
+                let pos = eu4_harmony_core_domain::input::GuiPos::new((icon_x as f32 - header_w as f32 * 0.5) as i32, icon_y - header_h);
+                w.set(header, ledger::LABEL_POS, &[header, std::ptr::from_ref(&pos) as usize])?;
+                ledger::LABEL_WIDTH.target().call(w.m, [header, header_w as usize])?;
+                w.check()?;
+                let renderer = w.m.ptr(header + GuiTextBox::RENDERER)?;
+                w.m.write(header + ledger::TEXT_ALIGN, &2u32.to_ne_bytes())?;
+                if renderer != 0 {
+                    w.m.write(renderer + ledger::RENDER_ALIGN, &2u32.to_ne_bytes())?;
+                }
+            }
+            if legend_list != 0 && chart_addr != 0 {
+                let [rx, ry] = pair(chart_addr, CHART_EXTENTS)?;
+                let list_h = (ry as f32 + ry as f32) as i32;
+                RESIZE_LIST_BOX.target().call(w.m, [legend_list, pack_i32_pair(legend_w, list_h)])?;
+                w.check()?;
+                w.set(legend_list, LIST_SET_POS, &[legend_list, pack_i32_pair(icon_x + rx, icon_y)])?;
+                w.set(legend_list, LIST_SHOW, &[legend_list])?;
+            }
+        }
+        p.page_rows(b"legend_list", h.query, b"ledger_legend_piechart_entry", 0..line.cells.len(), |p, i| {
+            let c = &line.cells[i];
+            Color::new(w, c)?.legend(p)?;
+            p.text(c"ledger_default_textbox", c.text.as_bytes())
+        })?;
+        if legend_list != 0 {
+            w.set(legend_list, LIST_REFRESH, &[legend_list])?;
+        }
     }
     Ok(())
 }
@@ -256,4 +339,14 @@ fn series_groups_and_individual_choices_use_country_identity() {
     assert!(chart.choices.values().all(|v| !v.0));
     chart.clear();
     assert!(chart.choices.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn pie_charts_scale_radius_and_grid_positions_by_column_count() {
+    // 4 pie charts use 2 columns (`div = 2`), `radius = (800 / 2) * 0.2 = 80`, `span = 200`.
+    assert_eq!(pie_grid_geometry(4, 2, 800, [90, 90], 180, 0), (80, [170, 90]));
+    assert_eq!(pie_grid_geometry(4, 2, 800, [90, 90], 180, 1), (80, [550, 90]));
+    assert_eq!(pie_grid_geometry(4, 2, 800, [90, 90], 180, 2), (80, [170, 290]));
+    assert_eq!(pie_grid_geometry(4, 2, 800, [90, 90], 180, 3), (80, [550, 290]));
 }
