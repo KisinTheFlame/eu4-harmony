@@ -16,6 +16,7 @@ const PROJECT_FIRST: usize = 0xe0;
 const PROJECT_ROOT: usize = 0x60;
 const HIDE_ROW_WINDOW: usize = 0x1f0;
 const ALLOW_ROW_WINDOW: usize = 0x1f8;
+const ICON_TRANSPARENT: usize = 0x1e2;
 pub(super) const OVERLAY_POS_SLOT: usize = 0x260;
 pub(super) const POS_READ_SLOT: usize = 0x20;
 static NEW: CheckedCall<3> = CheckedCall::direct(0x1398cd0, "e8 0b 9e 1e 00", "great project row window");
@@ -59,6 +60,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1399e2c, "ff 90 80 00 00 00", "Great project tier state").uses(&[GuiElement::ENABLE]),
         Point::keep(0x139a0ee, "4c 8b 90 80 00 00 00", "Great project picture state").uses(&[GuiElement::ENABLE]),
         Point::keep(0x138a160, "b2 01 ff 90 68 01 00 00", "reset plot left-click state").uses(&[eu4_harmony_core_native::objects::GuiButton::SET_LEFT_CLICK]),
+        Point::keep(0x1157b06, "44 88 b8 e2 01 00 00", "clear holy order icon click-through in read-only mode").uses(&[ICON_TRANSPARENT]),
     ]
 }
 impl Pass<'_, '_> {
@@ -349,14 +351,31 @@ impl Pass<'_, '_> {
                 }
                 StateView::Janissaries => pass.choice(window, c"create_janissaries_button", Action::CreateJanissaries)?,
                 StateView::HolyOrders => {
-                    let orders = pass.page.rows.iter().filter(|row| matches!(row.choice, Some(Action::HolyOrder(_))));
-                    let keys = orders.clone().map(|r| r.identity).collect::<Vec<_>>();
-                    let orders = orders.collect::<Vec<_>>();
+                    let founder = pass.page.holy_order_founder.as_ref().map_or(&[][..], |t| t.as_bytes());
+                    pass.at(window).field(LabelNode::new(c"founder", Some(founder), TipSpec::Empty).show(Visibility::Scripted(!founder.is_empty())))?;
+                    let keys = pass.page.holy_orders.iter().map(|r| r.identity).collect::<Vec<_>>();
                     pass.list(window, b"holy_orders_list", b"holy_order_item", &keys, |pass, at, i| {
-                        let row = orders[i];
-                        pass.scope.label(c"description", &row.name)?;
-                        if let Some(action) = row.choice {
-                            pass.choice(at, c"button", action)?;
+                        let row = &pass.page.holy_orders[i];
+                        pass.scope.label(c"description", &row.description)?;
+                        if row.selectable {
+                            if let Some(action) = row.action {
+                                let node = choice_node(pass.page, c"button", action)?.show(Visibility::Scripted(true));
+                                pass.at(at).button(node)?;
+                            }
+                            let icon = IconNode::new(c"icon", TipSpec::Empty).show(Visibility::Element(true)).frame(Some(row.icon_frame));
+                            pass.scope.paint(icon, |w, icon| {
+                                sprite_if_changed(w, icon.0, row.sprite.as_bytes())?;
+                                w.m.write(icon.0 + ICON_TRANSPARENT, &[1])
+                            })?;
+                        } else {
+                            pass.at(at).button(
+                                ButtonNode::new(c"button", Click::Bound(Intent::Disabled), TipSpec::Empty).show(Visibility::Scripted(false)).keep_receiver(),
+                            )?;
+                            let icon = IconNode::new(c"icon", row.icon_tip.as_ref()).show(Visibility::Element(true)).frame(Some(row.icon_frame));
+                            pass.scope.paint(icon, |w, icon| {
+                                sprite_if_changed(w, icon.0, row.sprite.as_bytes())?;
+                                w.m.write(icon.0 + ICON_TRANSPARENT, &[0])
+                            })?;
                         }
                         Ok(())
                     })?;

@@ -687,6 +687,23 @@ impl EdictRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HolyOrderRow {
+    pub identity: u64,
+    pub sprite: GameText,
+    pub description: GameText,
+    pub icon_frame: i32,
+    pub selectable: bool,
+    pub action: Option<Action>,
+    pub icon_tip: Option<Tip>,
+}
+
+impl HolyOrderRow {
+    pub fn bytes(&self) -> usize {
+        self.sprite.byte_len() + self.description.byte_len() + self.icon_tip.as_ref().map_or(0, Tip::bytes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstitutionRow {
     pub index: u32,
     pub sprite: GameText,
@@ -727,6 +744,8 @@ pub struct Page {
     pub state_cores_confirm: Option<ConfirmPrompt>,
     pub state_provinces: Vec<StateProvinceRow>,
     pub edicts: Vec<EdictRow>,
+    pub holy_order_founder: Option<GameText>,
+    pub holy_orders: Vec<HolyOrderRow>,
     pub institutions: Vec<InstitutionRow>,
     pub client_setup: ClientSetup,
     pub recruiting: Recruitment,
@@ -796,6 +815,8 @@ impl Page {
             state_cores_confirm: None,
             state_provinces: vec![],
             edicts: vec![],
+            holy_order_founder: None,
+            holy_orders: vec![],
             institutions: vec![],
             client_setup: ClientSetup::default(),
             recruiting: Recruitment::default(),
@@ -867,6 +888,9 @@ impl Page {
             + self.state_provinces.iter().map(StateProvinceRow::bytes).sum::<usize>()
             + self.edicts.capacity() * size_of::<EdictRow>()
             + self.edicts.iter().map(EdictRow::bytes).sum::<usize>()
+            + self.holy_order_founder.as_ref().map_or(0, GameText::byte_len)
+            + self.holy_orders.capacity() * size_of::<HolyOrderRow>()
+            + self.holy_orders.iter().map(HolyOrderRow::bytes).sum::<usize>()
             + self.institutions.capacity() * size_of::<InstitutionRow>()
             + self.institutions.iter().map(InstitutionRow::bytes).sum::<usize>()
             + self.statuses.capacity() * size_of::<DiplomaticStatus>()

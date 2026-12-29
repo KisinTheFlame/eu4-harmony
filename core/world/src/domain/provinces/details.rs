@@ -161,7 +161,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GR
     if page.query.detail.has_state() {
         state_members(m, ctx, p, page)?;
         state::capture(m, ctx, p, page)?;
-        if page.state_views.contains(&StateView::HolyOrders) && actor == page.owner {
+        if page.state_views.contains(&StateView::HolyOrders) {
             if let Some(state) = p.state(m)? {
                 holy_orders(m, ctx, p, state.addr(), page)?;
             }
@@ -255,49 +255,152 @@ fn conversions(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
     }
     Ok(())
 }
+fn can_manage_holy_orders(m: &Memory, ctx: &Ctx, viewer: Tag, owner: Tag) -> GResult<bool> {
+    use crate::domain::internal::denominations as orders;
+    if owner.index() == viewer.index() {
+        return Ok(true);
+    }
+    let Ok(owner_country) = crate::country(m, ctx, owner) else {
+        return Ok(false);
+    };
+    let overlord = owner_country.overlord(m)?;
+    if !overlord.valid() || overlord.index() != viewer.index() {
+        return Ok(false);
+    }
+    Ok(orders::SUBJECT_BLOCKS_OVERLORD_ORDER.call(m, [owner_country.addr()])? as u8 == 0)
+}
+
 fn holy_orders(m: &Memory, ctx: &Ctx, p: Province, state: usize, page: &mut Page) -> GResult<()> {
     use crate::domain::internal::denominations as orders;
-    let (_, area_name) = prompts::area_and_name(m, p)?;
+    let viewer = ctx.player;
+    let can_manage = can_manage_holy_orders(m, ctx, viewer, page.owner)?;
     let current = m.ptr(state + orders::STATE_ORDER)?;
-    let (allowed, reasons) = game_string::written(m, |out| orders::MAY_ORDER_STATE.call(m, [state, ctx.player.0 as usize, out]))?;
+    let founder = Tag(m.u64(state + orders::STATE_ORDER_FOUNDER)?);
+    let eval_tag = if current != 0 {
+        founder
+    } else if can_manage {
+        viewer
+    } else {
+        page.owner
+    };
+    if !eval_tag.valid() {
+        return Ok(());
+    }
+    page.holy_order_founder = if current != 0 && founder.valid() {
+        let founder_name = country_name(m, founder)?;
+        Some(text(game_string::localized_with(m, c"HOLY_ORDER_ESTABLISHED_BY".as_ptr() as usize, &[(c"COUNTRY", &founder_name)])?)?)
+    } else {
+        None
+    };
+
+    let selectable = current == 0 && can_manage;
+    let (_, area_name) = if selectable { prompts::area_and_name(m, p)? } else { (0, Vec::new()) };
+    let (allowed, reasons) =
+        if selectable { game_string::written(m, |out| orders::MAY_ORDER_STATE.call(m, [state, viewer.0 as usize, out]))? } else { (0, Vec::new()) };
+    let viewer_can_use_orders = if !selectable && can_manage {
+        let db = orders::HOLY_ORDERS_DB.call(m, [])?;
+        db != 0 && orders::COUNTRY_HAS_HOLY_ORDERS.call(m, [db, viewer.0 as usize])? as u8 != 0
+    } else {
+        false
+    };
+    let separator = game_string::read(m, m.at(crate::domain::internal::missionaries::PROGRESS_SEPARATOR))?;
+
     for (key, order) in orders::holy_orders(m)? {
-        if order == 0 || (current != 0 && current != order) {
+        if order == 0 || !crate::conditions::holds(m, order + orders::ORDER_TRIGGER, eval_tag, 0)? {
             continue;
         }
         let identity = KEYS.hash_one(&key);
-        let action = Action::HolyOrder(identity);
+        let sprite = text(game_string::read(m, order + orders::ORDER_SPRITE)?)?;
+        let mod_set = order + orders::ORDER_MODIFIERS;
+        let (_, mod_summary) = game_string::written(m, |out| m.call(m.vslot(mod_set, orders::ORDER_MODIFIER_SUMMARY)?, &[mod_set, out, 0, 0, 0, 0x2d2d2d, 0]))?;
+        let description = text(mod_summary)?;
         let label = name(m, &key)?;
         let main = game_string::with_string(m, label.as_bytes(), |s| game_string::written(m, |out| TITLE.target().call(m, [out, s])))?.1;
-        let actor = ctx.player.0 as usize;
-        let (cost, modifiers) = game_string::written(m, |out| orders::ORDER_COST.call(m, [order, actor, out]))?;
-        let (_, benefits) = game_string::written(m, |out| BENEFITS.target().call(m, [order, out, actor, 1]))?;
-        let (_, mut delayed) = game_string::written(m, |out| DESCRIPTION.target().call(m, [order, out]))?;
-        let separator = game_string::read(m, m.at(crate::domain::internal::missionaries::PROGRESS_SEPARATOR))?;
-        delayed.extend(&separator);
-        delayed.extend(&separator);
-        delayed.extend(modifiers);
-        delayed.extend(&separator);
-        delayed.extend(&benefits);
-        let power = match m.u32(order + orders::ORDER_POWER)? {
-            1 => ctx.country.power_dip(m)?,
-            2 => ctx.country.power_mil(m)?,
-            _ => ctx.country.power(m)?,
-        };
-        let refusal = if power < cost as i32 {
-            let short = name(m, &format!("{}_short", game_string::key(m, order + POWER_KEY)?))?;
-            game_string::localized_with(m, c"HOLY_ORDER_CANNOT_AFFORD".as_ptr() as usize, &[(c"TYPESHORT", short.as_bytes())])?
+        let actor = viewer.0 as usize;
+
+        if selectable {
+            let action = Action::HolyOrder(identity);
+            let (cost, modifiers) = game_string::written(m, |out| orders::ORDER_COST.call(m, [order, actor, out]))?;
+            let (_, benefits) = game_string::written(m, |out| BENEFITS.target().call(m, [order, out, actor, 1]))?;
+            let (_, mut delayed) = game_string::written(m, |out| DESCRIPTION.target().call(m, [order, out]))?;
+            delayed.extend(&separator);
+            delayed.extend(&separator);
+            delayed.extend(modifiers);
+            delayed.extend(&separator);
+            delayed.extend(&benefits);
+            let power = match m.u32(order + orders::ORDER_POWER)? {
+                1 => ctx.country.power_dip(m)?,
+                2 => ctx.country.power_mil(m)?,
+                _ => ctx.country.power(m)?,
+            };
+            let refusal = if allowed as u8 == 0 {
+                reasons.clone()
+            } else if power < cost as i32 {
+                let short = name(m, &format!("{}_short", game_string::key(m, order + POWER_KEY)?))?;
+                game_string::localized_with(m, c"HOLY_ORDER_CANNOT_AFFORD".as_ptr() as usize, &[(c"TYPESHORT", short.as_bytes())])?
+            } else {
+                Vec::new()
+            };
+            if !refusal.is_empty() {
+                delayed.extend(&separator);
+                delayed.extend(&separator);
+                delayed.extend(refusal);
+            }
+            let enabled = allowed as u8 != 0 && power >= cost as i32;
+            let confirm = enabled.then(|| prompts::holy_order(m, order, label.as_bytes(), &area_name, &benefits)).transpose()?;
+            page.offer(
+                action,
+                Tip::new(text(main)?, text(delayed)?),
+                enabled.then(|| orders::holy_order_text(page.actor, page.province.get(), &key)),
+                confirm,
+            )?;
+            page.holy_orders.push(HolyOrderRow {
+                identity,
+                sprite,
+                description,
+                icon_frame: if enabled { 1 } else { 4 },
+                selectable: true,
+                action: Some(action),
+                icon_tip: None,
+            });
         } else {
-            reasons.clone()
-        };
-        if !refusal.is_empty() {
+            let is_established = current == order;
+            let (_, benefits) = game_string::written(m, |out| BENEFITS.target().call(m, [order, out, actor, usize::from(viewer_can_use_orders)]))?;
+            let (_, mut delayed) = game_string::written(m, |out| DESCRIPTION.target().call(m, [order, out]))?;
             delayed.extend(&separator);
             delayed.extend(&separator);
-            delayed.extend(refusal);
+            delayed.extend(&benefits);
+            let icon_frame = if !is_established {
+                if viewer_can_use_orders {
+                    delayed.extend(&separator);
+                    delayed.extend(&separator);
+                    delayed.extend(game_string::localized(m, c"HOLY_ORDER_ALREADY_ESTABLISHED".as_ptr() as usize)?);
+                }
+                4
+            } else {
+                let active = orders::STATE_ORDER_ACTIVE.call(m, [state])? as u8 != 0;
+                let (owns_all, not_owning) = game_string::written(m, |out| orders::STATE_ORDER_OWNS_ALL.call(m, [state, out]))?;
+                if owns_all as u8 == 0 && !not_owning.is_empty() {
+                    delayed.extend(&separator);
+                    delayed.extend(&separator);
+                    delayed.extend(not_owning);
+                }
+                if active && owns_all as u8 != 0 {
+                    2
+                } else {
+                    3
+                }
+            };
+            page.holy_orders.push(HolyOrderRow {
+                identity,
+                sprite,
+                description,
+                icon_frame,
+                selectable: false,
+                action: None,
+                icon_tip: Some(Tip::new(text(main)?, text(delayed)?)),
+            });
         }
-        let enabled = current == 0 && allowed as u8 != 0 && orders::order_choice(m, ctx.player, ctx.country, order)?.can;
-        let confirm = enabled.then(|| prompts::holy_order(m, order, label.as_bytes(), &area_name, &benefits)).transpose()?;
-        page.offer(action, Tip::new(text(main)?, text(delayed)?), enabled.then(|| orders::holy_order_text(page.actor, page.province.get(), &key)), confirm)?;
-        page.rows.push(Row { identity, name: label, amount: GameText::empty(), effect: GameText::empty(), progress: 0, choice: Some(action) });
     }
     Ok(())
 }

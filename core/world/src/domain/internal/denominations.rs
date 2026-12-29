@@ -173,26 +173,49 @@ pub const GROUP_TOKEN: u32 = 0x2988;
 pub const SCHOOL_TOKEN: u32 = 0x3724;
 
 /// The holy orders' database, made on first use by its getter
-/// (`0x7ee9b0`): an `std::unordered_map` of the orders by key, its list's
-/// head at `+0x20`, each node's key a `std::string` at `+0x10` and the order
-/// at `+0x30`, as the lookup (`0x70f9b0`) reads them.
+/// (`0x7ee9b0`): its file-order array at `+0x08` (count at `+0x14`) and an
+/// `std::unordered_map` of the orders by key, its list's head at `+0x20`,
+/// each node's key a `std::string` at `+0x10` and the order at `+0x30`, as
+/// the lookup (`0x70f9b0`) reads them.
 pub const HOLY_ORDERS: usize = 0x242bcb0;
+pub const HOLY_ORDERS_DB: GameFunction<0> = GameFunction::at(0x7ee9b0);
+pub const ORDERS_DATA: usize = containers::ARRAY_DATA;
+pub const ORDERS_COUNT: usize = containers::ARRAY_COUNT;
 pub const ORDERS_HEAD: usize = 0x20;
 pub const ORDER_NODE_KEY: usize = 0x10;
 pub const ORDER_NODE_VALUE: usize = 0x30;
-/// An order's `trigger`, a content trigger, and the kind of monarch power
-/// it costs (0 administrative, 1 diplomatic, 2 military), as the
+/// An order's key, sprite name, modifier set (with its summary formatter
+/// slot), `trigger`, and the kind of monarch power it costs (0
+/// administrative, 1 diplomatic, 2 military), as the province view and the
 /// establish command's check and execute read them.
+pub const ORDER_KEY: usize = 0x10;
+pub const ORDER_SPRITE: usize = 0x30;
 pub const ORDER_TRIGGER: usize = 0xc0;
+pub const ORDER_MODIFIERS: usize = 0x138;
+pub const ORDER_MODIFIER_SUMMARY: usize = 0x50;
 pub const ORDER_POWER: usize = 0x2e8;
+/// Whether any holy order in the database is available to `tag`:
+/// `(database, tag) -> bool`.
+pub const COUNTRY_HAS_HOLY_ORDERS: GameFunction<2> = GameFunction::at(0x7ef100);
+/// Whether a subject's dependency type forbids its overlord from managing
+/// holy orders in its states: `(subject_country) -> bool`.
+pub const SUBJECT_BLOCKS_OVERLORD_ORDER: GameFunction<1> = GameFunction::at(0x2f1c90);
 /// An order's cost to a country, in whole points: `(order, tag, 0) -> i32`.
 pub const ORDER_COST: GameFunction<3> = GameFunction::at(0x7eff60);
 /// Whether a state of a country's may take a holy order: `(state, tag,
 /// text) -> bool`, writing the province view's lines (the owner, every
 /// province of the state).
 pub const MAY_ORDER_STATE: GameFunction<3> = GameFunction::at(0xac0350);
-/// The holy order established in a state, a pointer, null for none.
+/// Whether an established holy order's founder and trigger still hold in
+/// `state`: `(state) -> bool`.
+pub const STATE_ORDER_ACTIVE: GameFunction<1> = GameFunction::at(0xabff60);
+/// Whether `state`'s owner owns every province in the area, writing the
+/// refusal line into `text` when non-null: `(state, text) -> bool`.
+pub const STATE_ORDER_OWNS_ALL: GameFunction<2> = GameFunction::at(0xac0670);
+/// The holy order established in a state (a pointer, null for none) and
+/// the tag of the country that established it.
 pub const STATE_ORDER: usize = 0x38;
+pub const STATE_ORDER_FOUNDER: usize = 0x40;
 
 /// The religions a country may take as its secondary one, as the religion
 /// view lists them for its convert button: `(country, vector, 1) -> count`,
@@ -328,13 +351,24 @@ pub fn points() -> Vec<Point> {
         // node's order, as the lookup reads them; an order's trigger, as the
         // establish command's check reads it; its power and cost, as the
         // execute reads them; the state's order, as the check reads it.
+        Point::keep(HOLY_ORDERS_DB, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 20 48", "holy orders database getter"),
         Point::keep(0x7ee9bfusize, "48 8b 05 ea d2 c3 01", "holy orders database").uses(&[HOLY_ORDERS]),
+        Point::keep(0x115955busize, "4c 8b 60 08 48 63 40 14", "holy orders array and count").uses(&[ORDERS_DATA, ORDERS_COUNT]),
         Point::keep(0x70fa13usize, "48 8b 43 20", "holy orders' list").uses(&[ORDERS_HEAD]),
         Point::keep(0x70fa1dusize, "48 8b 40 30", "holy order node's order").uses(&[ORDER_NODE_VALUE]),
+        Point::keep(0x11584f9usize, "48 83 c2 10", "holy order key").uses(&[ORDER_KEY]),
+        Point::keep(0x1157ab6usize, "48 8d 55 30", "holy order icon sprite").uses(&[ORDER_SPRITE]),
         Point::keep(0xab2abcusize, "48 8b b8 c8 00 00 00 48 63 80 d4 00 00 00", "holy order's trigger").uses(&[ORDER_TRIGGER + 8]),
+        Point::keep(0x1157b11usize, "48 8d 8d 38 01 00 00", "holy order modifier set").uses(&[ORDER_MODIFIERS]),
+        Point::keep(0x1157b39usize, "ff 50 50", "holy order modifier summary").uses(&[ORDER_MODIFIER_SUMMARY]),
         Point::keep(0xac08d3usize, "41 8b 95 e8 02 00 00", "holy order's power").uses(&[ORDER_POWER]),
+        Point::keep(COUNTRY_HAS_HOLY_ORDERS, "48 89 54 24 10 57 48 83 ec 20 80 3d 23 0e b5 01", "country has holy orders available"),
+        Point::keep(SUBJECT_BLOCKS_OVERLORD_ORDER, "48 83 ec 28 e8 57 5d 0e 00 48 85 c0 74 3d 80 b8", "subject blocks overlord holy order"),
         Point::keep(ORDER_COST, "48 89 5c 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 e0 fe ff ff 48 81 ec 20 02 00 00", "holy order's cost"),
         Point::keep(0xab2b0dusize, "49 83 7e 38 00", "state's holy order").uses(&[STATE_ORDER]),
+        Point::keep(0x1159544usize, "48 8b 58 40", "state holy order founder").uses(&[STATE_ORDER_FOUNDER]),
+        Point::keep(STATE_ORDER_ACTIVE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "established holy order active in state"),
+        Point::keep(STATE_ORDER_OWNS_ALL, "48 89 5c 24 08 57 48 83 ec 60 48 8b fa 48 8b d9", "state owner owns all area provinces for holy order"),
         Point::keep(
             MAY_ORDER_STATE,
             "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 60 49 8b f8 48 8b da 48 8b e9",
@@ -581,13 +615,21 @@ pub fn scholar_text(m: &Memory, country: Tag, school: usize) -> GResult<String> 
 
 /// Every holy order the game has, by key, in the database's order.
 pub fn holy_orders(m: &Memory) -> GResult<Vec<(String, usize)>> {
-    let database = m.ptr(m.at(HOLY_ORDERS))?;
+    let database = HOLY_ORDERS_DB.call(m, [])?;
     if database == 0 {
         return Ok(Vec::new());
     }
-    let mut out = Vec::new();
-    for node in containers::linked(m, m.ptr(database + ORDERS_HEAD)?, containers::MOST)? {
-        out.push((game_string::key(m, node + ORDER_NODE_KEY)?, m.ptr(node + ORDER_NODE_VALUE)?));
+    let data = m.ptr(database + ORDERS_DATA)?;
+    let count = containers::bounded(m.i32(database + ORDERS_COUNT)?, containers::MOST)?;
+    if data == 0 || count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let order = m.ptr(data + i * size_of::<usize>())?;
+        if order != 0 {
+            out.push((game_string::key(m, order + ORDER_KEY)?, order));
+        }
     }
     Ok(out)
 }

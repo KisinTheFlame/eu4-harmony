@@ -2,9 +2,9 @@
 //! and publish values and orders with the exact same province identity.
 use crate::domain::alerts::ReadTradeNode;
 pub use eu4_harmony_core_domain::provinces::{
-    Action, BuildingSlot, Category, Choice, Command, CountryRow, CultureRow, Detail, DiplomaticStatus, EdictRow, Field, InstitutionRow, Integration,
-    Investment, Modifier, ModifierIcon, NodeCompany, Order, Overview, Page, ProgressBar, Query, Row, Snapshot, StateHeader, StateProvinceRow, StateView,
-    SupplyDepots, TradeColor, TradeShares, View,
+    Action, BuildingSlot, Category, Choice, Command, CountryRow, CultureRow, Detail, DiplomaticStatus, EdictRow, Field, HolyOrderRow, InstitutionRow,
+    Integration, Investment, Modifier, ModifierIcon, NodeCompany, Order, Overview, Page, ProgressBar, Query, Row, Snapshot, StateHeader, StateProvinceRow,
+    StateView, SupplyDepots, TradeColor, TradeShares, View,
 };
 mod actions;
 pub(super) use actions::DEVELOP;
