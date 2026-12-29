@@ -90,6 +90,13 @@ pub(crate) fn on_app_frame_after(call: &mut Call) {
         stop();
         return;
     }
+    if !WORLD_EXECUTOR.sim_transition_in_progress() {
+        if let Some(mode) = take_pending_main_transition_mode() {
+            probes::thread_boundary_disarm_main();
+            let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
+            TURN.with(|t| t.complete_deferred_main_transition(&mut host, mode));
+        }
+    }
     // Menus can present without entering the in-game scheduler. A
     // capped frame or incomplete scene can still have persistent writes.
     // A full queue keeps those writes ahead of the next frame.

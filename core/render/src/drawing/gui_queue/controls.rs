@@ -66,7 +66,7 @@ pub(super) fn building<T>(at: usize, data: Arc<EvaluatedEvent>, make: impl FnOnc
 }
 
 fn remove_tips(gui: HostWindowId) {
-    if !gui.is_null() && panels::on_gui_thread() {
+    if !gui.is_null() {
         tooltips::retire_host(gui);
     }
 }

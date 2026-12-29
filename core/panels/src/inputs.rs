@@ -7,6 +7,7 @@ use eu4_harmony_core_native::memory::Memory;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 type Retry = dyn Fn(&Memory, usize, InputSerial, u64) -> Result<(), SubmitRefusal>;
@@ -32,9 +33,20 @@ pub enum Admission<T> {
 
 pub struct GuiInputs;
 
+static CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
     static PENDING: RefCell<VecDeque<PendingInput>> = const { RefCell::new(VecDeque::new()) };
     static BUSY: Cell<Option<Reservation>> = const { Cell::new(None) };
+    static OBSERVED_CLEAR: Cell<u64> = const { Cell::new(0) };
+}
+
+fn sync_cleared() {
+    let epoch = CLEAR_EPOCH.load(Ordering::Acquire);
+    if OBSERVED_CLEAR.get() != epoch {
+        OBSERVED_CLEAR.set(epoch);
+        PENDING.take();
+    }
 }
 
 struct Drain;
@@ -52,13 +64,18 @@ fn current(root: PublicationRoot) -> bool {
 
 impl GuiInputs {
     pub fn has_pending() -> bool {
+        sync_cleared();
         // Native code may reenter while the head is outside the queue.
         BUSY.get().is_some() || PENDING.with_borrow(|queue| !queue.is_empty())
     }
 
     // Called under the mailbox lock. The same transition clears its GUI head.
     pub fn clear() {
-        PENDING.take();
+        let epoch = CLEAR_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        if super::on_gui_thread() {
+            OBSERVED_CLEAR.set(epoch);
+            PENDING.take();
+        }
     }
 
     /// Only the serial currently being attempted owns the reserved position.
@@ -85,6 +102,7 @@ impl GuiInputs {
         now: impl FnOnce(u64) -> Result<T, SubmitRefusal>,
         retry: impl Fn(&Memory, usize, InputSerial, u64) -> Result<(), SubmitRefusal> + 'static,
     ) -> Result<Admission<T>, SubmitRefusal> {
+        sync_cleared();
         if !current(root) {
             return Err(SubmitRefusal::Expired);
         }
@@ -104,6 +122,7 @@ impl GuiInputs {
                 Err(SubmitRefusal::Full) => {}
                 result => return result.map(Admission::Accepted),
             }
+            sync_cleared();
             if !current(root) {
                 return Err(SubmitRefusal::Expired);
             }
@@ -136,6 +155,7 @@ impl GuiInputs {
     }
 
     pub fn retry(m: &Memory, idler: usize) {
+        sync_cleared();
         if BUSY.get().is_some() {
             return;
         }
@@ -170,6 +190,33 @@ impl GuiInputs {
 
     #[cfg(any(test, feature = "testing"))]
     pub fn pending_serial() -> Option<InputSerial> {
+        sync_cleared();
         PENDING.with_borrow(|q| q.front().map(|p| p.serial))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{test_publication_lock, Revision, SessionId, Tag, Viewer};
+
+    #[test]
+    fn off_gui_clear_retires_deferred_gui_inputs() {
+        let _guard = test_publication_lock();
+        let bus = panel_bus();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        GuiInputs::fill_for_test(root);
+        assert!(GuiInputs::has_pending());
+
+        std::thread::spawn(|| {
+            assert!(!crate::on_gui_thread());
+            GuiInputs::clear();
+        })
+        .join()
+        .unwrap();
+
+        assert!(!GuiInputs::has_pending());
+        assert!(GuiInputs::pending_serial().is_none());
     }
 }

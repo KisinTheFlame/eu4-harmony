@@ -20,8 +20,10 @@ use panels::{
     topbar::{IDLER, SPEED},
     PublicationLease, PublicationRoot,
 };
-use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 // The game initializes pause text with a word store and toggles it with
 // the console command. Mirror both writes, never read W+0x74e1 in the GUI.
@@ -87,7 +89,7 @@ pub(super) fn points() -> Vec<Point> {
 mid_hook! {
     SPEED_RECEIVERS(ctx) -> Next = 0x14374d0 => {
         ctx.rcx = hooked_memory().ptr(ctx.rsi + SPEED).unwrap_or_default();
-        SPEED_HOST.set(HostWindowId::from_addr(ctx.rsi));
+        SPEED_HOST.store(ctx.rsi, Ordering::Release);
         invalidate();
         Exit::Next
     }
@@ -110,6 +112,7 @@ mid_hook! {
 }
 
 struct Controls {
+    generation: u64,
     display: Option<(Display, bool, bool, bool, bool)>,
     date: Option<i32>,
     root: PublicationRoot,
@@ -129,27 +132,29 @@ struct Widgets {
     timeline: DisplayedObjectId,
 }
 
+static SPEED_HOST: AtomicUsize = AtomicUsize::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
-    static SPEED_HOST: Cell<HostWindowId> = const { Cell::new(HostWindowId::NONE) };
     static CONTROLS:RefCell<Option<Controls>>=const{RefCell::new(None)};
-    static GENERATION:Cell<u64>=const{Cell::new(0)};
 }
 
 pub(in crate::drawing) fn invalidate() {
-    GENERATION.set(GENERATION.get().wrapping_add(1));
-    CONTROLS.take();
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    if panels::on_gui_thread() {
+        CONTROLS.take();
+    }
 }
 
 fn rebuild(_: &mut Call) {
     panels::topbar::invalidate();
-    SPEED_HOST.set(HostWindowId::NONE);
+    SPEED_HOST.store(0, Ordering::Release);
     invalidate();
 }
 
 impl Controls {
-    fn bind(m: &Memory, root: PublicationRoot, top: HostWindowId, speed: HostWindowId) -> Result<Self> {
-        let generation = GENERATION.get();
-        let valid = || GENERATION.get() == generation;
+    fn bind(m: &Memory, root: PublicationRoot, top: HostWindowId, speed: HostWindowId, generation: u64) -> Result<Self> {
+        let valid = || GENERATION.load(Ordering::Acquire) == generation;
         let pass = WidgetPass::new(m, &valid);
         let mut receivers = Vec::new();
         let mut button = |name, control| {
@@ -164,7 +169,7 @@ impl Controls {
         let indicator = button(c"speed_indicator", TimeControl::Toggle)?;
         let play = button(c"button_play", TimeControl::Toggle)?;
         let pause = button(c"button_pause_tablet", TimeControl::Toggle)?;
-        let faster = if SPEED_HOST.get() == top {
+        let faster = if HostWindowId::from_addr(SPEED_HOST.load(Ordering::Acquire)) == top {
             let faster = button(c"button_speedup", TimeControl::Faster)?;
             button(c"button_speeddown", TimeControl::Slower)?;
             faster
@@ -174,6 +179,7 @@ impl Controls {
         let achievements = DisplayedObjectId::from_addr(pass.button(speed.addr(), c"button_achievements")?.map_or(0, |b| b.0));
         let timeline = DisplayedObjectId::from_addr(pass.button(speed.addr(), c"button_timeline")?.map_or(0, |b| b.0));
         Ok(Self {
+            generation,
             date: None,
             display: None,
             root,
@@ -226,8 +232,8 @@ pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
     let idler = idler.addr();
     let Ok(top) = m.ptr(idler + panels::TOP).map(HostWindowId::from_addr) else { return };
     if !top.is_null() && m.ptr(top.addr() + IDLER) == Ok(idler) {
-        let generation = GENERATION.get();
-        let _ = banners(m, top, None, || generation == GENERATION.get());
+        let generation = GENERATION.load(Ordering::Acquire);
+        let _ = banners(m, top, None, || generation == GENERATION.load(Ordering::Acquire));
     }
 }
 
@@ -247,8 +253,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         invalidate();
         return Ok(());
     }
-    let generation = GENERATION.get();
-    let valid = || generation == GENERATION.get() && !lease.is_revoked();
+    let generation = GENERATION.load(Ordering::Acquire);
+    let valid = || generation == GENERATION.load(Ordering::Acquire) && !lease.is_revoked();
     banners(m, top, banner_time(m, idler, lease.publication()), valid)?;
     if !valid() {
         return Ok(());
@@ -258,18 +264,19 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         invalidate();
         return Ok(());
     }
-    let current = CONTROLS.with_borrow(|slot| slot.as_ref().is_some_and(|c| c.top == top && c.speed == speed && c.root.same_context(&root)));
+    let current = CONTROLS
+        .with_borrow(|slot| slot.as_ref().is_some_and(|c| c.generation == generation && c.top == top && c.speed == speed && c.root.same_context(&root)));
     if !current {
         invalidate();
-        let generation = GENERATION.get();
-        let controls = Controls::bind(m, root, top, speed)?;
-        if lease.is_revoked() || GENERATION.get() != generation {
+        let generation = GENERATION.load(Ordering::Acquire);
+        let controls = Controls::bind(m, root, top, speed, generation)?;
+        if lease.is_revoked() || GENERATION.load(Ordering::Acquire) != generation {
             return Ok(());
         }
         CONTROLS.replace(Some(controls));
     }
-    let generation = GENERATION.get();
-    let valid = || generation == GENERATION.get() && !lease.is_revoked();
+    let generation = GENERATION.load(Ordering::Acquire);
+    let valid = || generation == GENERATION.load(Ordering::Acquire) && !lease.is_revoked();
     let pass = WidgetPass::new(m, &valid);
     let time = lease.publication().time();
     let date = time.date.raw();
@@ -341,9 +348,9 @@ replace_hook! {
         let m = hooked_memory();
         let Some(idler) = ordered_idler(&m, ctx.rcx) else { return Replace::Original };
         let top = HostWindowId::from_addr(ctx.rcx);
-        let generation = GENERATION.get();
+        let generation = GENERATION.load(Ordering::Acquire);
         let time = panels::with_interface_session(|p| banner_time(&m, idler, p), || None).flatten();
-        let _ = banners(&m, top, time, || generation == GENERATION.get());
+        let _ = banners(&m, top, time, || generation == GENERATION.load(Ordering::Acquire));
         Replace::Return
     }
 }
@@ -527,7 +534,7 @@ mod tests {
         let pass = || drop(GuiPassGuard::enter(m, Some(idler.at())));
         pass();
         assert!(buttons[3..5].iter().all(|b| published(DisplayedObjectId::from_addr(b.at())).is_none()));
-        SPEED_HOST.set(HostWindowId::from_addr(top.at()));
+        SPEED_HOST.store(top.at(), Ordering::Release);
         invalidate();
         pass();
         let first = published(DisplayedObjectId::from_addr(buttons[0].at())).unwrap();

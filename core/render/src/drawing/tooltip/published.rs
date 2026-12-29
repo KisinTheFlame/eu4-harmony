@@ -15,6 +15,7 @@ use eu4_harmony_core_native::{
 
 use std::{
     cell::{Cell, RefCell},
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 
@@ -223,6 +224,9 @@ impl Timing {
     }
 }
 
+static RESET_EPOCH: AtomicU64 = AtomicU64::new(0);
+static REJECT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
     // Never borrow a frame across the native call. Even reentry after the
     // request has been consumed cannot fall through to world providers.
@@ -231,9 +235,10 @@ thread_local! {
     static NATIVE_HIT: Cell<Option<usize>> = const { Cell::new(None) };
     static TIMING: RefCell<Timing> = const { RefCell::new(Timing::new(0)) };
     static RESTORED_ELAPSED: Cell<Option<f32>> = const { Cell::new(None) };
+    static OBSERVED_EPOCHS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
-pub(super) fn reset() {
+fn reset_local() {
     if STAGE.get() != Stage::Native {
         STAGE.set(Stage::Cancelled);
         REQUEST.set(None);
@@ -243,18 +248,70 @@ pub(super) fn reset() {
     TIMING.replace(Timing::new(0));
 }
 
+fn reject_local() {
+    if !matches!(STAGE.get(), Stage::Native | Stage::Cancelled) {
+        REQUEST.set(None);
+        STAGE.set(Stage::Rejected);
+    }
+}
+
+fn cross_thread_off_main() -> bool {
+    !crate::drawing::on_main_or_test_gui() && (eu4_harmony_core_base::main_thread() != 0 || eu4_harmony_core_base::is_sim_thread())
+}
+
+fn sync_cross_thread_state() {
+    if !crate::drawing::on_main_or_test_gui() {
+        return;
+    }
+    let reset = RESET_EPOCH.load(Ordering::Acquire);
+    let reject = REJECT_EPOCH.load(Ordering::Acquire);
+    let (seen_reset, seen_reject) = OBSERVED_EPOCHS.get();
+    if seen_reset == reset && seen_reject == reject {
+        return;
+    }
+    OBSERVED_EPOCHS.set((reset, reject));
+    if seen_reset != reset {
+        reset_local();
+    } else if seen_reject != reject {
+        reject_local();
+    }
+}
+
+pub(super) fn revoke_shared() {
+    RESET_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(super) fn reset() {
+    if crate::drawing::on_main_or_test_gui() {
+        let reset = RESET_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        OBSERVED_EPOCHS.set((reset, REJECT_EPOCH.load(Ordering::Acquire)));
+        reset_local();
+    } else if cross_thread_off_main() {
+        revoke_shared();
+    } else {
+        reset_local();
+    }
+}
+
 pub(super) fn owner_invalidated(owner: usize) {
+    if cross_thread_off_main() {
+        revoke_shared();
+        return;
+    }
+    sync_cross_thread_state();
     if owner == 0 || TIMING.with_borrow(|timing| timing.owner == owner) {
-        reset();
+        reset_local();
     }
 }
 
 pub(super) fn has_pending_hit(owner: usize, hit: usize) -> bool {
+    sync_cross_thread_state();
     hit != 0 && TIMING.with_borrow(|timing| timing.owner == owner && timing.pending_fade.is_some_and(|pending| pending.hit == hit))
 }
 
 /// Keep the original delta unless a display turn already spent part of it.
 pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
+    sync_cross_thread_state();
     let owner = m.ptr(idler + IDLER_TOOLTIPS).unwrap_or(0);
     TIMING.with_borrow_mut(|timing| {
         timing.select(owner);
@@ -263,6 +320,7 @@ pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
 }
 
 pub(super) fn placed(changed: bool, moved: bool) {
+    sync_cross_thread_state();
     if tooltip_supplied() {
         STAGE.set(Stage::Placed { changed, moved });
     }
@@ -272,15 +330,27 @@ pub(super) fn placed(changed: bool, moved: bool) {
 /// certify its hit. Invalidation still forbids touching the retired owner.
 pub fn reject_nested_tooltip() {
     super::retained::invalidate();
-    if !matches!(STAGE.get(), Stage::Native | Stage::Cancelled) {
-        REQUEST.set(None);
-        STAGE.set(Stage::Rejected);
+    if crate::drawing::on_main_or_test_gui() {
+        let reject = REJECT_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let (seen_reset, _) = OBSERVED_EPOCHS.get();
+        let reset = RESET_EPOCH.load(Ordering::Acquire);
+        OBSERVED_EPOCHS.set((reset, reject));
+        if seen_reset != reset {
+            reset_local();
+        } else {
+            reject_local();
+        }
+    } else if cross_thread_off_main() {
+        REJECT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    } else {
+        reject_local();
     }
 }
 
 /// The aggregate contains both strings from the exact hit. Only the
 /// framework's own suppression takes priority.
 pub fn tooltip_supplied() -> bool {
+    sync_cross_thread_state();
     matches!(STAGE.get(), Stage::Supplied { .. })
 }
 
@@ -485,7 +555,8 @@ mid_hook! {
             NATIVE_HIT.set(None);
             return Exit::Native;
         }
-        match STAGE.get() {
+        sync_cross_thread_state();
+    match STAGE.get() {
             Stage::Native => {
                 let m = eu4_harmony_core_native::hooked_memory();
                 // The final content observer can supply managed text even
@@ -542,6 +613,7 @@ mid_hook! {
 /// The temporary string is complete but the cached text and texture have
 /// not changed. Release the selection if recording has to wait.
 fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>, bool) -> Result<bool>) -> bool {
+    sync_cross_thread_state();
     match STAGE.get() {
         Stage::Native => {
             let Some(hit) = NATIVE_HIT.get() else { return true };
@@ -584,6 +656,7 @@ fn commit_selected_text(m: &Memory, owner: usize, text: &[u8]) -> bool {
         Ok(readiness::check(m, holder, text, owner_for_cache)?.ready())
     });
     if !accepted {
+        sync_cross_thread_state();
         match STAGE.get() {
             Stage::Pending { hit } => note_pending_fade(m, owner, hit),
             Stage::Native => {
@@ -613,6 +686,7 @@ mid_hook! {
 /// A false result can also mean unchanged text. Only a rejected
 /// selection skips placement and the writes to the owner's strings and hit.
 fn can_place() -> bool {
+    sync_cross_thread_state();
     match STAGE.get() {
         Stage::Native => NATIVE_HIT.take().is_none(),
         Stage::Supplied { .. } => true,
@@ -685,6 +759,7 @@ pub fn display_tooltip(
     was_local: impl FnOnce(usize) -> bool,
     progress: &mut Progress,
 ) -> Result<bool> {
+    sync_cross_thread_state();
     if !crate::drawing::panels::uses_ordered_inputs() || STAGE.get() != Stage::Native || !on_main() || !flags::input_active() || m.u8(m.at(OTHER_CAMERA))? != 0
     {
         return Ok(false);
@@ -749,6 +824,7 @@ pub fn display_tooltip(
 /// At 0x81f020 a null hit asks the map for content. Keep a GUI hit
 /// intact when the map under it moves. Never call the map provider here.
 pub(in crate::drawing) fn dismiss_map(m: &Memory, idler: usize) -> Result<bool> {
+    sync_cross_thread_state();
     if STAGE.get() != Stage::Native || m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(false);
     }
@@ -767,6 +843,7 @@ pub(in crate::drawing) fn dismiss_map(m: &Memory, idler: usize) -> Result<bool> 
 /// Immediately dismisses any visible tooltip owned by `idler` when its target
 /// control was rebound or left, without invoking any world provider.
 pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
+    sync_cross_thread_state();
     if STAGE.get() != Stage::Native || m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(false);
     }
@@ -1343,6 +1420,49 @@ mod tests {
         restore_pending_fade(m, owner.at(), hit);
         let restored = f32::from_bits(m.u32(owner.at() + ELAPSED).unwrap());
         assert!(restored >= 0.010, "expected restored fade >= 10ms, got {restored}");
+        reset();
+    }
+
+    #[test]
+    fn off_main_rejection_and_owner_invalidation_sync_to_main_published_tooltip() {
+        struct SimThreadScope;
+        impl Drop for SimThreadScope {
+            fn drop(&mut self) {
+                eu4_harmony_core_base::set_sim_thread(0);
+            }
+        }
+
+        let _lock = crate::drawing::panels::test_publication_lock();
+        let _scope = Scope;
+        reset();
+
+        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: true });
+        assert!(tooltip_supplied());
+        std::thread::spawn(|| {
+            let _sim = SimThreadScope;
+            eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
+            reject_nested_tooltip();
+        })
+        .join()
+        .unwrap();
+        assert!(!tooltip_supplied());
+        assert!(STAGE.get() == Stage::Rejected);
+
+        let m = Memory { base: 0 };
+        let idler = Object::new(IDLER_TOOLTIPS + 8).u64(IDLER_TOOLTIPS, 7);
+        assert_eq!(full_delta(&m, idler.at(), 0.5), 0.5);
+        TIMING.with_borrow_mut(|timing| timing.display(Instant::now()));
+        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: true });
+        std::thread::spawn(|| {
+            let _sim = SimThreadScope;
+            eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
+            owner_invalidated(7);
+        })
+        .join()
+        .unwrap();
+        assert!(!tooltip_supplied());
+        assert!(STAGE.get() == Stage::Cancelled);
+        assert_eq!(full_delta(&m, idler.at(), 0.5), 0.5);
         reset();
     }
 }

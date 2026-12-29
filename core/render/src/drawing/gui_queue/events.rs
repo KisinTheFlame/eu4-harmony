@@ -43,16 +43,16 @@ fn can_defer_reopen_to_sim(m: &Memory, world: usize) -> bool {
     world != 0 && m.ptr(world + World::MAP_MANAGER).is_ok_and(|i| i != 0)
 }
 
+fn awaiting_session_bootstrap() -> bool {
+    !crate::drawing::on_sim() || WORLD_EXECUTOR.active_context().is_none_or(|ctx| ctx.session != crate::drawing::sim_loop::expected_session_id())
+}
+
 // Interface construction (`0x81af10`, both `on_startup` `0x76db10` and save
 // reopen `0x756cd0`) precedes installation of the session context on `sim_tid`.
 // Hold pending questions until `bootstrap` installs the context so every
 // player question enters `OPEN` and builds through `gui_queue`.
 pub(in crate::drawing) fn defer_until_bootstrap(m: &Memory, world: usize) -> bool {
-    if !crate::drawing::on_sim()
-        && panels::ordered_mode()
-        && WORLD_EXECUTOR.active_context().is_none_or(|ctx| ctx.session != crate::drawing::sim_loop::expected_session_id())
-        && can_defer_reopen_to_sim(m, world)
-    {
+    if panels::ordered_mode() && awaiting_session_bootstrap() && can_defer_reopen_to_sim(m, world) {
         PENDING_REOPEN_WORLD.store(world, Ordering::Release);
         return true;
     }
@@ -73,7 +73,7 @@ pub(in crate::drawing) fn reopen_pending_on_sim(m: &Memory, world: usize) {
 
 replace_hook! {
     REOPEN_HOOK(ctx) => {
-        if !crate::drawing::on_sim() && panels::ordered_mode() {
+        if panels::ordered_mode() && awaiting_session_bootstrap() {
             let world = ctx.rcx;
             let m = hooked_memory();
             if can_defer_reopen_to_sim(&m, world) {

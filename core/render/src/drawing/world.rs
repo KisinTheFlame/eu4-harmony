@@ -24,7 +24,7 @@ use super::publication::{
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -385,6 +385,7 @@ struct Mailbox {
     unseen_by_main_poll: bool,
     next: u64,
     drains: usize,
+    sim_transition_in_progress: bool,
     #[cfg(any(test, feature = "testing"))]
     initial_publishes_in_flight: usize,
     last_pure_attempt: Option<PureAttempt>,
@@ -424,6 +425,7 @@ pub struct Executor {
     mailbox: Mutex<Mailbox>,
     worker: Condvar,
     wake: OnceLock<isize>,
+    sim_transition: AtomicBool,
     next_binding: AtomicU64,
     next_serial: AtomicU64,
 }
@@ -451,9 +453,14 @@ impl Executor {
             mailbox: Mutex::new(Mailbox::new()),
             worker: Condvar::new(),
             wake: OnceLock::new(),
+            sim_transition: AtomicBool::new(false),
             next_binding: AtomicU64::new(0),
             next_serial: AtomicU64::new(1),
         }
+    }
+
+    pub(in crate::drawing) fn sim_transition_in_progress(&self) -> bool {
+        self.sim_transition.load(Ordering::Acquire)
     }
 
     fn lock(&self) -> MutexGuard<'_, Mailbox> {

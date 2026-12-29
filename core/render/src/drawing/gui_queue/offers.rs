@@ -14,11 +14,7 @@ use eu4_harmony_core_world::{
     },
     Tag,
 };
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    sync::atomic::AtomicUsize,
-};
+use std::{cell::Cell, collections::BTreeMap, sync::atomic::AtomicUsize};
 
 mod capture;
 mod cta;
@@ -48,8 +44,9 @@ const ACTIONS: [(usize, Rule); 9] = [
 
 pub(in crate::drawing) use eu4_harmony_core_panels::HostedDialog;
 
+static HOSTED: Mutex<BTreeMap<usize, HostedDialog>> = Mutex::new(BTreeMap::new());
+
 thread_local! {
-    static HOSTED:RefCell<BTreeMap<usize,HostedDialog>>=const{RefCell::new(BTreeMap::new())};
     static POLLING:Cell<Option<PollResult>>=const{Cell::new(None)};
 }
 
@@ -87,7 +84,7 @@ fn handle_once(seen: &Mutex<Handled>, current: Option<Owner>, actor: Tag, addres
     Ok(())
 }
 pub(in crate::drawing) fn hosted_dialog(at: usize) -> Option<HostedDialog> {
-    HOSTED.with_borrow(|h| h.get(&at).copied())
+    HOSTED.lock().unwrap_or_else(|e| e.into_inner()).get(&at).copied()
 }
 pub(in crate::drawing) fn hosted_offer(at: usize) -> Option<OfferId> {
     match hosted_dialog(at)? {
@@ -115,7 +112,7 @@ fn reset() {
 pub(super) fn clear() {
     reset();
     PENDING.store(0, Ordering::Release);
-    HOSTED.with_borrow_mut(|h| h.clear());
+    HOSTED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 pub fn staged_offers() -> Vec<StagedShownOffer> {
     let current = owner();
@@ -140,10 +137,9 @@ pub fn retire_staged_offer(key: OfferId) {
 }
 
 fn destroyed(at: usize) {
-    if panels::on_gui_thread() {
-        if let Some(HostedDialog::Action(key)) = HOSTED.with_borrow_mut(|h| h.remove(&at)) {
-            retire(key)
-        }
+    let removed = HOSTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
+    if let Some(HostedDialog::Action(key)) = removed {
+        retire(key);
     }
 }
 replace_hook! {DESTROY(ctx)=>{destroyed(ctx.rcx);Replace::Original}}
@@ -189,7 +185,9 @@ replace_hook! {CLEAR_ICONS(ctx)=>{
     Replace::Return
 }}
 replace_hook! {REOPEN_HOOK(ctx)=>{
-    if !on_sim() && panels::ordered_mode(){
+    if panels::ordered_mode()
+        && (!on_sim() || WORLD_EXECUTOR.active_context().is_none_or(|c| c.session != crate::drawing::sim_loop::expected_session_id()))
+    {
         let m=hooked_memory();
         let w=ctx.rcx;
         if w != 0 && m.ptr(w + World::MAP_MANAGER).is_ok_and(|i| i != 0) {

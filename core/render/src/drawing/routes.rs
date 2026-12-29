@@ -275,7 +275,9 @@ fn current() -> MutexGuard<'static, Option<Arc<Resident>>> {
 }
 
 pub(super) fn reset() {
-    BUILD.take();
+    if super::on_main() {
+        BUILD.take();
+    }
     *current() = None;
 }
 

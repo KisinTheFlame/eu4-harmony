@@ -103,6 +103,22 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
+pub(super) fn revoke_shared() {
+    reset_queue();
+    time::reset();
+    event::reset();
+    decision::reset();
+    panels::revoke_shared_on_world_reset();
+}
+
+pub(super) fn reset_gui_thread() {
+    reset_queue();
+    time::reset();
+    event::reset();
+    decision::reset();
+    panels::reset_gui_thread_state();
+}
+
 pub(super) fn reset() {
     reset_queue();
     time::reset();

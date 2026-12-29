@@ -31,12 +31,18 @@ pub(super) enum AutosaveCheckAction {
 
 /// Device suspension preserves the session. The other transitions end
 /// the lifetime of its interface and map resources.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum QuiesceMode {
     SuspendDevice,
     DrainSession,
     ReplaceIdler,
     Shutdown,
+}
+
+impl QuiesceMode {
+    pub(super) fn merge(self, other: Self) -> Self {
+        self.max(other)
+    }
 }
 
 /// The OS-facing operations of the scheduler. Frame stays on the creating
@@ -103,6 +109,12 @@ pub(super) trait FrameHost {
 
     fn drain_world(&mut self, on_main: bool, cleanup: QuiesceMode);
     fn cleanup_after_quiesce(&mut self, on_main: bool, mode: QuiesceMode);
+    fn take_pending_main_transition(&mut self) -> Option<QuiesceMode> {
+        None
+    }
+    fn complete_deferred_main_transition(&mut self, _mode: QuiesceMode) {}
+    fn enter_main_gui_pass(&self) {}
+    fn exit_main_gui_pass(&self) {}
 }
 
 /// Scoped facts read or set by the reentrant native hooks. A draft is
@@ -133,6 +145,18 @@ enum CameraInput {
     Hold,
     Inspect,
     SuppressEvents,
+}
+
+fn with_main_gui_pass<H: FrameHost, R>(host: &mut H, run: impl FnOnce(&mut H) -> R) -> R {
+    struct Guard<'a, H: FrameHost>(&'a mut H);
+    impl<H: FrameHost> Drop for Guard<'_, H> {
+        fn drop(&mut self) {
+            self.0.exit_main_gui_pass();
+        }
+    }
+    host.enter_main_gui_pass();
+    let guard = Guard(host);
+    run(guard.0)
 }
 
 struct Reset<'a>(&'a Scheduler);
@@ -183,20 +207,43 @@ impl Scheduler {
             host.wait_unavailable();
             return;
         }
+        if executor.sim_transition_in_progress() {
+            eu4_harmony_core_native::probes::thread_boundary_disarm_main();
+            self.paced_frame.set(true);
+            host.wait_unavailable();
+            return;
+        }
+        if let Some(mode) = host.take_pending_main_transition() {
+            eu4_harmony_core_native::probes::thread_boundary_disarm_main();
+            self.complete_deferred_main_transition(host, mode);
+            if host.current_idler() != idler {
+                self.paced_frame.set(true);
+                host.wait_unavailable();
+                return;
+            }
+        }
         self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
         if host.uses_unified_gui_frame(idler) {
-            #[cfg(feature = "dev")]
-            host.arm_thread_boundary(executor);
-            host.sync_published_frame(executor, idler);
-            return self.display(host, config, idler, submitted);
+            with_main_gui_pass(host, |host| {
+                #[cfg(feature = "dev")]
+                host.arm_thread_boundary(executor);
+                host.sync_published_frame(executor, idler);
+            });
+            if executor.sim_transition_in_progress() {
+                eu4_harmony_core_native::probes::thread_boundary_disarm_main();
+                self.paced_frame.set(true);
+                host.wait_unavailable();
+                return;
+            }
+            return self.display(executor, host, config, idler, submitted);
         }
         eu4_harmony_core_native::probes::thread_boundary_disarm_main();
         let needs_normal = host.needs_normal_frame(idler, self.reserved_for_native.get());
         let main_priority = needs_normal && host.requires_immediate_normal(idler);
         match executor.acquire_normal_with(needs_normal, main_priority) {
             ExplicitAccess::Normal { lease, completion } => self.normal(host, config, idler, lease, completion),
-            ExplicitAccess::Display => return self.display(host, config, idler, submitted),
+            ExplicitAccess::Display => return self.display(executor, host, config, idler, submitted),
             ExplicitAccess::Unavailable => host.note_frame_skipped(),
         }
         // The game may skip Present altogether during device loss, even
@@ -276,17 +323,27 @@ impl Scheduler {
         self.reserved_for_native.set(false);
     }
 
-    fn display(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, submitted: u64) {
+    fn display(&self, executor: &Executor, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, submitted: u64) {
         self.paced_frame.set(true);
-        host.poll_display_outside();
-        if host.uses_unified_gui_frame(idler) && !host.staged_active() {
+        let Some((input, inspected_input)) = with_main_gui_pass(host, |host| {
+            host.poll_display_outside();
+            if executor.sim_transition_in_progress() || (host.uses_unified_gui_frame(idler) && !host.staged_active()) {
+                host.acknowledge_display_poll();
+                host.note_frame_skipped();
+                return None;
+            }
+            let pair = self.local_input(host, idler);
             host.acknowledge_display_poll();
+            Some(pair)
+        }) else {
+            host.wait_unavailable();
+            return;
+        };
+        if executor.sim_transition_in_progress() {
             host.note_frame_skipped();
             host.wait_unavailable();
             return;
         }
-        let (input, inspected_input) = self.local_input(host, idler);
-        host.acknowledge_display_poll();
         match self.plan_frame(host, config) {
             WaitPlan::SkipDraw => {
                 host.note_frame_skipped();
@@ -297,49 +354,55 @@ impl Scheduler {
             }
             WaitPlan::Wait { until, wake_mode } => {
                 let wake = host.wait_for_frame_deadline(until, wake_mode);
-                if self.pacing.borrow_mut().apply_wake(until, wake_mode, wake) == PaceOutcome::SkipDraw {
+                if executor.sim_transition_in_progress() || self.pacing.borrow_mut().apply_wake(until, wake_mode, wake) == PaceOutcome::SkipDraw {
                     host.note_frame_skipped();
                     return;
                 }
             }
             WaitPlan::DrawNow => {}
         }
-        let started = host.now();
-        let drew = !self.native.get().cancelled && {
-            let current = host.current_idler();
-            let active = current == idler && host.staged_active() && !host.main_draws();
-            if !active {
-                host.reset_camera_dt();
+        with_main_gui_pass(host, |host| {
+            if executor.sim_transition_in_progress() {
+                host.note_frame_skipped();
+                return;
             }
-            if current == idler && !host.ordered_input() {
-                if let Some(state) = host.read_gui_camera_state(idler, active) {
-                    if state.camera_blocked || (active && matches!(input, CameraInput::Hold)) {
-                        if active {
-                            host.reset_camera_dt();
-                        }
-                    } else {
-                        let blocked = state.gui_blocks_wheel && state.has_wheel || state.edit_box_focused && state.has_arrow;
-                        if blocked {
-                            self.reserved_for_native.set(true);
-                        }
-                        if active {
-                            host.run_gui_camera_update(idler, blocked || matches!(input, CameraInput::SuppressEvents));
+            let started = host.now();
+            let drew = !self.native.get().cancelled && {
+                let current = host.current_idler();
+                let active = current == idler && host.staged_active() && !host.main_draws();
+                if !active {
+                    host.reset_camera_dt();
+                }
+                if current == idler && !host.ordered_input() {
+                    if let Some(state) = host.read_gui_camera_state(idler, active) {
+                        if state.camera_blocked || (active && matches!(input, CameraInput::Hold)) {
+                            if active {
+                                host.reset_camera_dt();
+                            }
+                        } else {
+                            let blocked = state.gui_blocks_wheel && state.has_wheel || state.edit_box_focused && state.has_arrow;
+                            if blocked {
+                                self.reserved_for_native.set(true);
+                            }
+                            if active {
+                                host.run_gui_camera_update(idler, blocked || matches!(input, CameraInput::SuppressEvents));
+                            }
                         }
                     }
                 }
+                // Input still has to be classified and offered to the live
+                // interface even when the drawing thread has no free slot.
+                let advance_input = inspected_input && !self.reserved_for_native.get();
+                let submitted = host.submitted();
+                current == idler && !host.drawing_queue_full() && host.draw_staged_frame(current, started, advance_input) && host.submitted() != submitted
+            };
+            if !drew {
+                host.note_frame_skipped();
             }
-            // Input still has to be classified and offered to the live
-            // interface even when the drawing thread has no free slot.
-            let advance_input = inspected_input && !self.reserved_for_native.get();
-            let submitted = host.submitted();
-            current == idler && !host.drawing_queue_full() && host.draw_staged_frame(current, started, advance_input) && host.submitted() != submitted
-        };
-        if !drew {
-            host.note_frame_skipped();
-        }
-        // Every missed presentation earns a deadline, including contention,
-        // stale resources and unlimited mode. Wait outside native locks.
-        self.note_presented(host, config, started, !drew);
+            // Every missed presentation earns a deadline, including contention,
+            // stale resources and unlimited mode. Wait outside native locks.
+            self.note_presented(host, config, started, !drew);
+        });
     }
 
     fn plan_frame(&self, host: &impl FrameHost, config: &FrameRateConfig) -> WaitPlan {
@@ -644,7 +707,28 @@ impl Scheduler {
         self.note_presented(host, config, started, !drew);
     }
 
-    pub(super) fn quiesce(&self, host: &mut impl FrameHost, on_main: bool, cleanup: QuiesceMode) {
+    pub(super) fn complete_deferred_main_transition(&self, host: &mut impl FrameHost, mode: QuiesceMode) {
+        if mode != QuiesceMode::SuspendDevice {
+            self.receipt.set(None);
+            self.unstaged_sync_budget.set(0);
+            self.reserved_for_native.set(false);
+        }
+        self.missed.set(false);
+        self.pacing.borrow_mut().clear();
+        if !self.running.get() {
+            self.native.set(NativeFrame::default());
+        } else {
+            self.native.set(NativeFrame { cancelled: true, ..Default::default() });
+        }
+        host.complete_deferred_main_transition(mode);
+    }
+
+    pub(super) fn quiesce(&self, host: &mut impl FrameHost, on_main: bool, mut cleanup: QuiesceMode) {
+        if on_main {
+            if let Some(pending) = host.take_pending_main_transition() {
+                cleanup = cleanup.merge(pending);
+            }
+        }
         let reset = cleanup != QuiesceMode::SuspendDevice;
         if on_main {
             if reset {

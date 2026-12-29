@@ -165,6 +165,9 @@ pub(in crate::drawing) fn try_queue_event(idler: usize, event: usize, scope: usi
             // window when `world + 0x74e0 == 0`.
             return true;
         }
+        if pending_id != 0 && events::defer_until_bootstrap(&m, world.addr()) {
+            return true;
+        }
         let opens_window = world.read_at::<u8>(&m, WORLD_EVENT_WINDOW_OPEN).unwrap_or(1) != 0;
         let copy_scope: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(SCOPE_COPY.rva())) };
         let owned_scope = unsafe {

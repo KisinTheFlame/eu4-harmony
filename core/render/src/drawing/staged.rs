@@ -619,14 +619,16 @@ fn draw_prepared_with(
 fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
     frames.clear();
     super::scene::reset();
-    resources::reset();
     subs.clear_all_icons();
     subs.reset_tooltip();
-    subs.invalidate_device_snapshot();
     if on_main {
+        resources::reset();
+        subs.invalidate_device_snapshot();
         reset_camera();
         subs.reset_slides();
         subs.reset_animations();
+    } else {
+        snapshot::reset();
     }
 }
 
@@ -785,12 +787,26 @@ fn with_frame<S: PresentationSubs>(frames: &Publication, subs: &mut S, frame: &F
     frames.valid(frame)
 }
 
+/// Revokes shared staged frames, icons, tooltip generations, and map-layer
+/// snapshots from a non-main thread without mutating main-thread TLS or calling
+/// native GUI/device destructors off the OS main thread.
+pub(super) fn revoke_shared() {
+    super::flags::reset();
+    FRAMES.clear();
+    super::scene::reset();
+    icons::clear();
+    tooltip::revoke_shared();
+    snapshot::reset();
+    snapshot::release_resources();
+}
+
 /// Clears every staged presentation artifact and resets camera/slide clocks.
 pub(super) fn reset_all(m: &Memory, on_main: bool) {
     super::flags::reset();
     let mut subs = LiveSubs { m };
     reset_all_with(&FRAMES, &mut subs, on_main, reset_camera_dt);
     if on_main {
+        icons::drain_retired(m);
         COMPLETED.set(Completed::None);
         super::cursor::reset();
         borders::reset();

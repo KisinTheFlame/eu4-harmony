@@ -599,7 +599,9 @@ pub(super) fn drain(m: &Memory) {
 
 pub(super) fn reset() {
     before_draw();
-    TEMPORARY.set(None);
+    if super::on_main() {
+        TEMPORARY.set(None);
+    }
     STORE.lock().reset();
 }
 

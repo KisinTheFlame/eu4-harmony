@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::panels::{self, DisplayedObjectId, HostWindowId};
-use super::publication::{ProvinceId, PublicationSeq};
+use super::publication::{ProvinceId, PublicationSeq, WorldIncarnation};
 use eu4_harmony_core_native::{objects::GuiButton, points::GameFunction};
 #[cfg(test)]
 use eu4_harmony_core_world::Tag;
@@ -72,7 +72,54 @@ thread_local! {
     static APPLIED: RefCell<Option<Applied>> = const { RefCell::new(None) };
 }
 
+#[derive(Default)]
+struct PendingMainInvalidation {
+    reset_all: bool,
+    elements: Vec<DisplayedObjectId>,
+    windows: Vec<HostWindowId>,
+}
+
+const MAX_PENDING_MAIN_INVALIDATIONS: usize = 64;
+static HAS_PENDING_MAIN_INVALIDATION: AtomicBool = AtomicBool::new(false);
+static PENDING_MAIN_INVALIDATION: Mutex<PendingMainInvalidation> =
+    Mutex::new(PendingMainInvalidation { reset_all: false, elements: Vec::new(), windows: Vec::new() });
+
+fn queue_main_invalidation(update: impl FnOnce(&mut PendingMainInvalidation)) {
+    let mut pending = PENDING_MAIN_INVALIDATION.lock().unwrap_or_else(|e| e.into_inner());
+    update(&mut pending);
+    HAS_PENDING_MAIN_INVALIDATION.store(true, Ordering::Release);
+}
+
+fn drain_pending_main_invalidation() {
+    if !HAS_PENDING_MAIN_INVALIDATION.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let pending = std::mem::take(&mut *PENDING_MAIN_INVALIDATION.lock().unwrap_or_else(|e| e.into_inner()));
+    if pending.reset_all {
+        clear_highlight();
+        ROWS.take();
+        return;
+    }
+    for host in pending.windows {
+        if ROWS.with_borrow(|rows| rows.as_ref().is_some_and(|r| r.host == host)) {
+            ROWS.take();
+            clear_highlight();
+        }
+    }
+    for hit in pending.elements {
+        if hit.is_null() || APPLIED.with_borrow(|a| a.as_ref().is_some_and(|a| a.hit == hit)) {
+            clear_highlight();
+        }
+        ROWS.with_borrow_mut(|rows| {
+            if let Some(rows) = rows {
+                rows.entries.remove(&hit);
+            }
+        });
+    }
+}
+
 pub(in crate::drawing) fn bind_shields(sequence: PublicationSeq, host: HostWindowId, entries: BTreeMap<DisplayedObjectId, ShieldHighlight>) {
+    drain_pending_main_invalidation();
     clear_highlight();
     ROWS.replace(Some(ShieldRows { sequence, host, entries }));
 }
@@ -83,6 +130,7 @@ pub(in crate::drawing) fn bind_shields(sequence: PublicationSeq, host: HostWindo
 struct Applied {
     memory: Memory,
     idler: usize,
+    incarnation: Option<WorldIncarnation>,
     hit: DisplayedObjectId,
     country: Option<usize>,
     cores: Vec<ProvinceId>,
@@ -160,8 +208,12 @@ fn clear_province_flag_bits(m: &Memory, idler: usize, mask: u8) -> eu4_harmony_c
 }
 
 impl Applied {
+    fn current_incarnation() -> Option<WorldIncarnation> {
+        super::WORLD_EXECUTOR.active_context().map(|ctx| ctx.incarnation)
+    }
+
     fn apply(m: &Memory, idler: usize, hit: DisplayedObjectId, shield: ShieldHighlight, owned: u32, cores: &[ProvinceId]) -> Self {
-        let mut applied = Self { memory: *m, idler, hit, country: None, cores: Vec::new() };
+        let mut applied = Self { memory: *m, idler, incarnation: Self::current_incarnation(), hit, country: None, cores: Vec::new() };
         if owned != 0 || shield.tag.kind() == 7 {
             applied.country = usize::try_from(shield.tag.index()).ok().filter(|&i| country_bit(m, idler, i, true) == Ok(true));
         }
@@ -175,12 +227,15 @@ impl Applied {
         if provinces.is_empty() || m.u8(idler + KEEP_TEMPORARY) != Ok(0) {
             return None;
         }
-        let mut applied = Self { memory: *m, idler, hit, country: None, cores: Vec::new() };
+        let mut applied = Self { memory: *m, idler, incarnation: Self::current_incarnation(), hit, country: None, cores: Vec::new() };
         applied.cores.extend(provinces.iter().copied().filter(|&id| core_bit(m, idler, id, true) == Ok(true)));
         Some(applied)
     }
 
     fn write(&self) {
+        if self.incarnation != Self::current_incarnation() {
+            return;
+        }
         let m = &self.memory;
         if let Some(index) = self.country {
             let _ = country_bit(m, self.idler, index, true);
@@ -193,6 +248,9 @@ impl Applied {
     }
 
     fn clear(self) {
+        if self.incarnation != Self::current_incarnation() {
+            return;
+        }
         let m = &self.memory;
         if let Some(index) = self.country {
             let _ = country_bit(m, self.idler, index, false);
@@ -289,9 +347,10 @@ pub(super) fn sync_before_draw(m: &Memory, idler: usize) {
     if idler == 0 || !panels::on_gui_thread() {
         return;
     }
+    drain_pending_main_invalidation();
     let keep = APPLIED.with_borrow(|applied| {
         let Some(applied) = applied.as_ref() else { return true };
-        if applied.idler != idler || applied.hit.is_null() {
+        if applied.idler != idler || applied.hit.is_null() || applied.incarnation != Applied::current_incarnation() {
             return false;
         }
         let Ok(owner) = m.ptr(idler + IDLER_TOOLTIPS) else { return false };
@@ -324,6 +383,7 @@ fn highlight(m: &Memory, hit: DisplayedObjectId) {
     if idler == 0 || hit.is_null() || !panels::on_gui_thread() {
         return;
     }
+    drain_pending_main_invalidation();
     if let Some(provinces) = panels::tooltips::lookup_provinces(hit) {
         if let Some(applied) = Applied::apply_provinces(m, idler, hit, &provinces) {
             APPLIED.replace(Some(applied));
@@ -365,6 +425,9 @@ pub fn display_tooltip(
     was_local: impl FnOnce(usize) -> bool,
     progress: &mut super::interaction::Progress,
 ) -> eu4_harmony_core_base::Result<bool> {
+    if panels::on_gui_thread() {
+        drain_pending_main_invalidation();
+    }
     if !can_hit || request.is_none() {
         clear_highlight();
     }
@@ -379,26 +442,66 @@ pub fn display_tooltip(
 }
 
 pub fn leave_hover() -> bool {
-    let cleared = clear_highlight();
+    let cleared = if panels::on_gui_thread() {
+        drain_pending_main_invalidation();
+        clear_highlight()
+    } else {
+        queue_main_invalidation(|pending| {
+            if !pending.reset_all {
+                if pending.elements.len() < MAX_PENDING_MAIN_INVALIDATIONS {
+                    pending.elements.push(DisplayedObjectId::NONE);
+                } else {
+                    pending.reset_all = true;
+                }
+            }
+        });
+        false
+    };
     coordinator::leave_hover() || cleared
 }
 
 pub fn invalidate_hover_element(hit: DisplayedObjectId) {
-    if APPLIED.with_borrow(|a| a.as_ref().is_some_and(|a| a.hit == hit)) {
-        clear_highlight();
-    }
-    ROWS.with_borrow_mut(|rows| {
-        if let Some(rows) = rows {
-            rows.entries.remove(&hit);
+    if panels::on_gui_thread() {
+        drain_pending_main_invalidation();
+        if hit.is_null() || APPLIED.with_borrow(|a| a.as_ref().is_some_and(|a| a.hit == hit)) {
+            clear_highlight();
         }
-    });
+        ROWS.with_borrow_mut(|rows| {
+            if let Some(rows) = rows {
+                rows.entries.remove(&hit);
+            }
+        });
+    } else {
+        queue_main_invalidation(|pending| {
+            if !pending.reset_all {
+                if pending.elements.len() < MAX_PENDING_MAIN_INVALIDATIONS {
+                    pending.elements.push(hit);
+                } else {
+                    pending.reset_all = true;
+                }
+            }
+        });
+    }
     coordinator::invalidate_hover_element(hit);
 }
 
 pub fn invalidate_hover_window(host: HostWindowId) {
-    if ROWS.with_borrow(|rows| rows.as_ref().is_some_and(|r| r.host == host)) {
-        ROWS.take();
-        clear_highlight();
+    if panels::on_gui_thread() {
+        drain_pending_main_invalidation();
+        if ROWS.with_borrow(|rows| rows.as_ref().is_some_and(|r| r.host == host)) {
+            ROWS.take();
+            clear_highlight();
+        }
+    } else {
+        queue_main_invalidation(|pending| {
+            if !pending.reset_all {
+                if pending.windows.len() < MAX_PENDING_MAIN_INVALIDATIONS {
+                    pending.windows.push(host);
+                } else {
+                    pending.reset_all = true;
+                }
+            }
+        });
     }
     coordinator::invalidate_hover_window(host);
 }
@@ -639,7 +742,26 @@ pub(super) fn clear() {
     *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+pub(super) fn revoke_shared() {
+    queue_main_invalidation(|pending| {
+        pending.reset_all = true;
+        pending.elements.clear();
+        pending.windows.clear();
+    });
+    retained::invalidate();
+    published::revoke_shared();
+    demands::clear();
+    coordinator::reset();
+    clear();
+}
+
 pub(super) fn reset() {
+    if !panels::on_gui_thread() {
+        revoke_shared();
+        return;
+    }
+    HAS_PENDING_MAIN_INVALIDATION.store(false, Ordering::Release);
+    *PENDING_MAIN_INVALIDATION.lock().unwrap_or_else(|e| e.into_inner()) = PendingMainInvalidation::default();
     clear_highlight();
     ROWS.take();
     retained::invalidate();
@@ -667,6 +789,7 @@ fn update_flags(idler: usize) -> Option<impl Drop> {
 }
 
 pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<Retained>> {
+    drain_pending_main_invalidation();
     let _pass = super::panels::GuiPassGuard::enter(m, Some(idler));
     if !enabled(m, idler)? {
         leave_hover();
@@ -709,7 +832,16 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
 pub(super) fn owner_invalidated(owner: usize) {
-    clear_highlight();
+    if panels::on_gui_thread() {
+        drain_pending_main_invalidation();
+        clear_highlight();
+    } else {
+        queue_main_invalidation(|pending| {
+            pending.reset_all = true;
+            pending.elements.clear();
+            pending.windows.clear();
+        });
+    }
     retained::invalidate();
     published::owner_invalidated(owner);
     invalidate_hover_element(super::panels::DisplayedObjectId::from_addr(owner));
@@ -927,8 +1059,8 @@ mod tests {
         let hit = DisplayedObjectId::from_addr(22);
         let p2 = ProvinceId::new(2).unwrap();
         let p4 = ProvinceId::new(4).unwrap();
-        let targets: std::rc::Rc<[ProvinceId]> = std::rc::Rc::from([p2, p4]);
-        assert!(panels::tooltips::publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, std::rc::Rc::clone(&targets))])));
+        let targets: std::sync::Arc<[ProvinceId]> = std::sync::Arc::from([p2, p4]);
+        assert!(panels::tooltips::publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, std::sync::Arc::clone(&targets))])));
 
         // Hover sets bit 0x04 while KEEP_TEMPORARY == 0 and clears it on leave.
         highlight(m, hit);
@@ -1014,6 +1146,7 @@ mod tests {
         use eu4_harmony_core_native::test_image::{Image, Object};
         use std::cell::Cell;
 
+        let _lock = panels::test_publication_lock();
         thread_local! {
             static GRAPHICS_ADDR: Cell<usize> = const { Cell::new(0) };
             static LAST_SET_PLACE: Cell<[i32; 2]> = const { Cell::new([0, 0]) };
@@ -1065,5 +1198,56 @@ mod tests {
         assert_eq!(m.u8(window.at() + GuiElement::VISIBLE), Ok(1));
         assert_eq!(PLACING.lock().unwrap().as_ref().map(|(_, set)| *set), Some(GuiPos::new(401, 302)));
         *PLACING.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn off_main_hover_invalidation_and_world_incarnation_guard_protect_idler_marks() {
+        use super::*;
+        use eu4_harmony_core_native::{objects::InGameIdler, test_image::Object};
+
+        let _lock = panels::test_publication_lock();
+        let m = &Memory { base: 0 };
+        let flags = Object::new(6);
+        let tooltip_owner = Object::new(published::TARGET + 8);
+        let idler = Object::new(InGameIdler::SELECTION.max(IDLER_TOOLTIPS) + 8)
+            .u32(FLAG_COUNT, 6)
+            .u64(PROVINCE_FLAGS, flags.at() as u64)
+            .u64(IDLER_TOOLTIPS, tooltip_owner.at() as u64);
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(crate::drawing::publication::Revision::new(1), |_| Ok(())).unwrap();
+        let seq = bus.acquire().unwrap().sequence();
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        let host = HostWindowId::from_addr(31);
+        let hit = DisplayedObjectId::from_addr(32);
+        tooltip_owner.set(published::TARGET, &hit.addr().to_le_bytes());
+        let p2 = ProvinceId::new(2).unwrap();
+        let targets: std::sync::Arc<[ProvinceId]> = std::sync::Arc::from([p2]);
+        assert!(panels::tooltips::publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, targets)])));
+
+        highlight(m, hit);
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+
+        // Off-main invalidation queues the main-thread highlight clear without mutating wrong-thread TLS.
+        std::thread::spawn(move || {
+            assert!(!panels::on_gui_thread());
+            invalidate_hover_element(hit);
+        })
+        .join()
+        .unwrap();
+
+        sync_before_draw(m, idler.at());
+        assert_eq!(m.u8(flags.at() + 2), Ok(0));
+
+        // Re-apply under incarnation A, then replace the world context (incarnation B)
+        // and simulate new-world highlight bits at the same `idler + 0xb8` address:
+        // main-thread reset must not overwrite the new world's bits.
+        highlight(m, hit);
+        assert_eq!(m.u8(flags.at() + 2), Ok(4));
+        bus.install_world(true, panels::SessionId::FIRST.next(), panels::Viewer::Player(Tag(1))).unwrap();
+        flags.set(2, &[0x04 | 0x01]);
+        reset();
+        assert_eq!(m.u8(flags.at() + 2), Ok(0x05));
+        panels::tooltips::reset();
     }
 }

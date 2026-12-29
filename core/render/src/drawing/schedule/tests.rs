@@ -56,6 +56,8 @@ struct MockHost<'a> {
     prepared: usize,
     finished_updates: usize,
     receipt_at_finish: Option<Session>,
+    pending_main_transition: Option<QuiesceMode>,
+    gui_pass_depth: Cell<usize>,
 
     events: Vec<&'static str>,
 }
@@ -110,6 +112,8 @@ impl<'a> MockHost<'a> {
             prepared: 0,
             finished_updates: 0,
             receipt_at_finish: None,
+            pending_main_transition: None,
+            gui_pass_depth: Cell::new(0),
             events: Vec::new(),
         }
     }
@@ -379,6 +383,26 @@ impl FrameHost for MockHost<'_> {
             QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler => "cleanup_after_quiesce",
             QuiesceMode::Shutdown => "shutdown",
         });
+    }
+    fn take_pending_main_transition(&mut self) -> Option<QuiesceMode> {
+        self.pending_main_transition.take()
+    }
+    fn complete_deferred_main_transition(&mut self, mode: QuiesceMode) {
+        assert_eq!(self.gui_pass_depth.get(), 0);
+        self.prepared = 0;
+        self.staged_active = false;
+        self.events.push(match mode {
+            QuiesceMode::SuspendDevice => "deferred_suspend_device",
+            QuiesceMode::DrainSession => "deferred_drain_session",
+            QuiesceMode::ReplaceIdler => "deferred_replace_idler",
+            QuiesceMode::Shutdown => "deferred_shutdown",
+        });
+    }
+    fn enter_main_gui_pass(&self) {
+        self.gui_pass_depth.set(self.gui_pass_depth.get() + 1);
+    }
+    fn exit_main_gui_pass(&self) {
+        self.gui_pass_depth.set(self.gui_pass_depth.get().checked_sub(1).expect("balanced main GUI pass"));
     }
 }
 
@@ -1002,4 +1026,80 @@ fn leaving_debug_and_main_save_use_the_native_frame() {
             assert!(h.events.contains(&"run_native_frame"));
         });
     }
+}
+
+#[test]
+fn off_main_sim_transition_revokes_world_fences_gui_and_drains_on_next_main_step() {
+    use crate::drawing::publication::{Revision, SessionId, SimulationCompletion, Viewer};
+    use std::sync::mpsc;
+
+    scenario(|h| {
+        h.ordered_input = true;
+        h.staged_active = true;
+        let world = h.executor;
+        let session = h.single_player_session(h.current_idler).unwrap();
+        world.install_world(true, SessionId::FIRST, Viewer::Player(eu4_harmony_core_world::Tag(1))).unwrap();
+        world.set_active_session(Some(session));
+        world.enable_safe_points();
+        world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        assert!(world.acquire().is_some());
+
+        // Dispatch a simulation safe-point task that triggers an off-main transition (such as in_game_load).
+        world.trigger_safe_point();
+        let dispatch = world.receive_simulation().unwrap();
+        assert!(matches!(dispatch.work, SimulationWork::SimSafePoint));
+
+        let handoff_ran = std::sync::atomic::AtomicBool::new(false);
+        let handoff_flag = &handoff_ran;
+        let (revoked_tx, revoked_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let sim = s.spawn(move || {
+                // Phase 1 on simulation thread: immediately revokes world context and publications.
+                world.revoke_world_from_sim();
+                revoked_tx.send(()).unwrap();
+                // Even during an active simulation transition, main-thread handoffs remain serviceable.
+                let handoff_value = world.run_on_main_from_sim(|| 42usize).unwrap();
+                handoff_flag.store(true, Ordering::Release);
+                assert_eq!(handoff_value, 42);
+                finish_rx.recv().unwrap();
+                world.complete_simulation(dispatch.token, SimulationCompletion::default());
+            });
+
+            revoked_rx.recv().unwrap();
+            assert!(world.sim_transition_in_progress());
+            assert!(world.acquire().is_none());
+            h.pending_main_transition = Some(QuiesceMode::DrainSession);
+
+            // Step 1 while `run_on_main_from_sim` is waiting: `poll_main_handoff` runs first without deadlocking.
+            for _ in 0..200 {
+                h.events.clear();
+                h.step();
+                if handoff_ran.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(handoff_ran.load(Ordering::Acquire));
+            // While simulation transition is still active, unified GUI steps remain fenced and Phase 2 waits.
+            h.events.clear();
+            h.step();
+            assert_eq!(h.sync_count, 0);
+            assert_eq!(h.events, vec!["wait_unavailable"]);
+            assert_eq!(h.pending_main_transition, Some(QuiesceMode::DrainSession));
+            assert_eq!(h.gui_pass_depth.get(), 0);
+
+            finish_tx.send(()).unwrap();
+            sim.join().unwrap();
+        });
+
+        assert!(!world.sim_transition_in_progress());
+        // Next main-thread step deterministically executes Phase 2 drain before unified GUI sync.
+        h.events.clear();
+        h.step();
+        assert_eq!(h.pending_main_transition, None);
+        assert_eq!(h.events.first(), Some(&"deferred_drain_session"));
+        assert_eq!(h.sync_count, 1);
+        assert_eq!(h.gui_pass_depth.get(), 0);
+    });
 }

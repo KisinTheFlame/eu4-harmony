@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
     objects::gui::functions::{SET_FIRST_SHIELD, SET_SECOND_SHIELD},
 };
 use eu4_harmony_core_world::domain::dialogs::offers::OfferIdExt;
-use std::ffi::CStr;
+use std::{cell::RefCell, ffi::CStr};
 
 type Table = [usize; 96];
 const DEFAULT_STYLE: usize = usize::MAX;

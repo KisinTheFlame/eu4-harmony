@@ -39,12 +39,24 @@ mid_hook! {
     }
 }
 
-thread_local! {
-    static MESHES: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
+struct RingStore {
+    active: [usize; 2],
+    retired: Vec<usize>,
+}
+
+static RINGS: Mutex<RingStore> = Mutex::new(RingStore { active: [0; 2], retired: Vec::new() });
+
+fn ring_store() -> MutexGuard<'static, RingStore> {
+    RINGS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(super) fn retire(resource: usize) {
-    MESHES.set(MESHES.get().map(|mesh| if mesh == resource { 0 } else { mesh }));
+    if resource == 0 {
+        return;
+    }
+    let mut store = ring_store();
+    store.active = store.active.map(|mesh| if mesh == resource { 0 } else { mesh });
+    store.retired.retain(|&mesh| mesh != resource);
 }
 
 fn release(m: &Memory, mesh: usize) {
@@ -53,18 +65,45 @@ fn release(m: &Memory, mesh: usize) {
     }
 }
 
-pub(super) fn reset() {
-    for mesh in MESHES.take() {
+fn queue_active_for_retire() {
+    let mut store = ring_store();
+    for mesh in std::mem::take(&mut store.active) {
+        if mesh != 0 && !store.retired.contains(&mesh) {
+            store.retired.push(mesh);
+        }
+    }
+}
+
+fn drain_retired_with(mut destroy: impl FnMut(usize)) {
+    let retired = std::mem::take(&mut ring_store().retired);
+    for mesh in retired {
         if mesh != 0 {
-            release(&eu4_harmony_core_native::hooked_memory(), mesh);
+            destroy(mesh);
+        }
+    }
+}
+
+pub(super) fn drain_retired(m: &Memory) {
+    if !crate::drawing::on_main_or_test_gui() {
+        return;
+    }
+    drain_retired_with(|mesh| release(m, mesh));
+}
+
+pub(super) fn reset() {
+    queue_active_for_retire();
+    if crate::drawing::on_main_or_test_gui() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
+            drain_retired(m);
         }
     }
 }
 
 pub(super) fn meshes(m: &Memory, map: usize) -> Result<[usize; 2]> {
-    debug_assert!(crate::drawing::on_main());
+    debug_assert!(crate::drawing::on_main_or_test_gui());
+    drain_retired(m);
     for (index, name) in [c"selection", c"selection_navy"].into_iter().enumerate() {
-        if MESHES.get()[index] != 0 {
+        if ring_store().active[index] != 0 {
             continue;
         }
         // 0x13234a7 passes the graphical map as the second argument of
@@ -89,11 +128,14 @@ pub(super) fn meshes(m: &Memory, map: usize) -> Result<[usize; 2]> {
             release(m, mesh);
             return Err(e);
         }
-        let mut meshes = MESHES.get();
-        meshes[index] = mesh;
-        MESHES.set(meshes);
+        let mut store = ring_store();
+        let replaced = std::mem::replace(&mut store.active[index], mesh);
+        if replaced != 0 && replaced != mesh && !store.retired.contains(&replaced) {
+            store.retired.push(replaced);
+        }
     }
-    Ok(MESHES.get())
+    drain_retired(m);
+    Ok(ring_store().active)
 }
 
 pub(super) fn transform(pos: [u32; 3]) -> [u32; 16] {
@@ -165,5 +207,61 @@ mod tests {
         assert_eq!(rings.iter().map(|ring| ring.pos[0]).collect::<Vec<_>>(), [1, 3, 4]);
         assert_eq!(rings[2].kind, MapUnitKind::Navy);
         assert_eq!([0, 1, 8, 9, 10, 11, 18, 19, 20].map(class), [5, 0, 0, 1, 2, 4, 4, 5, 3]);
+    }
+
+    #[test]
+    fn off_main_reset_and_retire_queue_and_scrub_selection_meshes_for_main_drain() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DESTROYED_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static LAST_DESTROYED: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn destroy_mesh(mesh: usize, _flags: u32) -> usize {
+            DESTROYED_COUNT.fetch_add(1, Ordering::AcqRel);
+            LAST_DESTROYED.store(mesh, Ordering::Release);
+            retire(mesh);
+            mesh
+        }
+
+        let _lock = panels::test_publication_lock();
+        DESTROYED_COUNT.store(0, Ordering::Release);
+        LAST_DESTROYED.store(0, Ordering::Release);
+        let image = Image::new();
+        let m = image.memory();
+        let vtable = Object::new(8).u64(0, destroy_mesh as *const () as usize as u64);
+        let army_ring = Object::new(16).u64(0, vtable.at() as u64);
+        let navy_ring = Object::new(16).u64(0, vtable.at() as u64);
+
+        {
+            let mut store = ring_store();
+            store.active = [army_ring.at(), navy_ring.at()];
+            store.retired.clear();
+        }
+
+        std::thread::spawn({
+            let army_addr = army_ring.at();
+            let navy_addr = navy_ring.at();
+            move || {
+                assert!(!crate::drawing::on_main_or_test_gui());
+                // Off-main reset queues both selection meshes without releasing them off-main.
+                reset();
+                assert_eq!(DESTROYED_COUNT.load(Ordering::Acquire), 0);
+                {
+                    let store = ring_store();
+                    assert_eq!(store.active, [0, 0]);
+                    assert_eq!(store.retired, vec![army_addr, navy_addr]);
+                }
+                // Off-main native destructor scrubs `army_ring` so main-thread drain will not double-free it.
+                retire(army_addr);
+                assert_eq!(ring_store().retired, vec![navy_addr]);
+            }
+        })
+        .join()
+        .unwrap();
+
+        drain_retired(m);
+        assert_eq!(DESTROYED_COUNT.load(Ordering::Acquire), 1);
+        assert_eq!(LAST_DESTROYED.load(Ordering::Acquire), navy_ring.at());
+        assert!(ring_store().retired.is_empty());
     }
 }

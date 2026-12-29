@@ -27,7 +27,7 @@ pub use state::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::CStr,
-    rc::Rc,
+    sync::Arc,
 };
 
 pub(super) fn points() -> Vec<Point> {
@@ -47,7 +47,7 @@ struct Targets<I> {
     wanted: BTreeMap<DisplayedObjectId, I>,
     hits: BTreeMap<DisplayedObjectId, DisplayedObjectId>,
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
-    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+    highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
     external: BTreeSet<usize>,
     slides: BTreeSet<(SessionId, usize)>,
     previous: BTreeSet<(SessionId, usize)>,
@@ -439,7 +439,7 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
     fn provinces(&mut self, at: usize, provinces: Option<&[ProvinceId]>) {
         if at != 0 {
             if let Some(ids) = provinces.filter(|ids| !ids.is_empty()) {
-                self.targets.highlights.insert(DisplayedObjectId::from_addr(at), Rc::from(ids));
+                self.targets.highlights.insert(DisplayedObjectId::from_addr(at), Arc::from(ids));
             }
         }
     }

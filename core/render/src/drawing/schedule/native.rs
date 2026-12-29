@@ -519,6 +519,47 @@ impl FrameHost for LiveHost<'_> {
             crate::present::drain();
         }
     }
+
+    fn take_pending_main_transition(&mut self) -> Option<QuiesceMode> {
+        take_pending_main_transition_mode()
+    }
+
+    fn complete_deferred_main_transition(&mut self, mode: QuiesceMode) {
+        crate::present::drain();
+        if mode != QuiesceMode::SuspendDevice {
+            actions::reset_gui_thread();
+        }
+        gui::release_projection(self.m);
+        if matches!(mode, QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler) {
+            snapshot::drain(self.m);
+        } else {
+            snapshot::release_resources();
+        }
+        if mode != QuiesceMode::SuspendDevice {
+            if let Err(e) = minimap::release_sim_stub(self.m) {
+                log_once!("drawing: minimap cleanup failed: {e}");
+            }
+        }
+        GUI_CLOCK.set(None);
+        staged::reset_all(self.m, true);
+        if mode != QuiesceMode::SuspendDevice {
+            meshes::free_meshes(self.m);
+        }
+        if matches!(mode, QuiesceMode::DrainSession | QuiesceMode::ReplaceIdler) {
+            crate::present::drain();
+        }
+        if mode == QuiesceMode::ReplaceIdler {
+            reset_main_loop_idler_stats();
+        }
+    }
+
+    fn enter_main_gui_pass(&self) {
+        enter_main_gui_fence();
+    }
+
+    fn exit_main_gui_pass(&self) {
+        exit_main_gui_fence();
+    }
 }
 
 fn finish_input(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {

@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
     points::GameFunction,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -149,13 +149,21 @@ fn acquire(m: &Memory, key: IconKey) -> Result<Window> {
         GameFunction::at(rva).call(m, [w])?;
         pass.check()?;
     }
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).scrubbed.remove(&Window(w));
     Ok(Window(w))
 }
 
-fn retire(m: &Memory, key: IconKey, active: ActiveIconWindow) -> Result<()> {
-    let Window(w) = active.window;
+fn queue_retire(pending: &mut Vec<(IconKey, Window)>, key: IconKey, active: ActiveIconWindow) {
+    let window = active.window;
     drop(active);
-    super::retire_map_icon(w);
+    if window.0 != 0 && !pending.iter().any(|&(_, w)| w == window) {
+        pending.push((key, window));
+    }
+}
+
+fn retire_window(m: &Memory, key: IconKey, window: Window) -> Result<()> {
+    let Window(w) = window;
+    super::retire_frame_window(window);
     if !live(m, w) {
         return Ok(());
     }
@@ -180,6 +188,12 @@ fn retire(m: &Memory, key: IconKey, active: ActiveIconWindow) -> Result<()> {
         m.write(vector + 8, &(end + 8).to_le_bytes())?;
     }
     Ok(())
+}
+
+fn retire(m: &Memory, key: IconKey, active: ActiveIconWindow) -> Result<()> {
+    let window = active.window;
+    drop(active);
+    retire_window(m, key, window)
 }
 
 struct Binding {
@@ -277,31 +291,62 @@ impl Table {
         Ok(())
     }
 }
-// Only the GUI thread touches native windows. A reset on another thread
-// can drop the values and revoke all action lifetimes without calling the game.
-static ACTIVE: LazyLock<Mutex<Table>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct Store {
+    table: Table,
+    pending_retire: Vec<(IconKey, Window)>,
+    reconciling: bool,
+    scrubbed: HashSet<Window>,
+}
+
+// Only the GUI thread touches native windows. A reset or destruction on
+// another thread revokes action lifetimes immediately and queues surviving
+// native windows for main-thread pool return.
+static ACTIVE: LazyLock<Mutex<Store>> = LazyLock::new(Mutex::default);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) fn forget(window: Window) {
-    if drawing::on_main() {
-        ACTIVE.lock().unwrap().windows.retain(|_, a| a.window != window);
+    let mut store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    store.table.windows.retain(|_, a| a.window != window);
+    store.pending_retire.retain(|&(_, w)| w != window);
+    if store.reconciling {
+        store.scrubbed.insert(window);
     }
 }
-pub(super) fn clear() {
-    let generation = GENERATION.fetch_add(1, Ordering::AcqRel);
-    let old = std::mem::take(&mut *ACTIVE.lock().unwrap());
-    if !drawing::on_main() || old.generation != generation || old.windows.is_empty() {
+
+pub(in crate::drawing) fn drain_retired(m: &Memory) {
+    if !drawing::on_main_or_test_gui() {
         return;
     }
-    let m = eu4_harmony_core_native::hooked_memory();
-    if m.ptr(m.at(globals::MANAGER)).unwrap_or(0) == 0 {
+    let has_pending = !ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).pending_retire.is_empty();
+    if !has_pending || m.base == 0 || m.ptr(m.at(globals::MANAGER)).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut retired = std::mem::take(&mut ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).pending_retire);
+    if retired.is_empty() {
         return;
     }
     let _pass = MarkerPass::enter();
-    let mut windows = old.windows.into_iter().collect::<Vec<_>>();
-    windows.sort_unstable_by_key(|(key, _)| holder_order(*key));
-    for (key, a) in windows {
-        if let Err(e) = retire(&m, key, a) {
+    retired.sort_unstable_by_key(|(key, _)| holder_order(*key));
+    for (key, window) in retired {
+        if let Err(e) = retire_window(m, key, window) {
             log_once!("drawing: could not return icon window: {e}");
+        }
+    }
+}
+
+pub(super) fn clear() {
+    let generation = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    {
+        let mut store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::take(&mut store.table);
+        for (key, active) in old.windows {
+            queue_retire(&mut store.pending_retire, key, active);
+        }
+        store.table.generation = generation;
+    }
+    if drawing::on_main_or_test_gui() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
+            drain_retired(m);
         }
     }
 }
@@ -705,6 +750,7 @@ fn contains_hit(m: &Memory, window: Window) -> Result<bool> {
 }
 
 pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publication) -> Result<Snapshot> {
+    drain_retired(m);
     let _scope = MarkerPass::enter();
     let scene = p.scene.as_ref().ok_or("missing map icons")?;
     let icons = &scene.icons;
@@ -732,29 +778,59 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let army = (!open).then(|| selected.first().and_then(|id| icons.armies.get(id))).flatten();
         extra.extend(icons.forts.iter().filter_map(|fort| fort_icon(fort, army, hovered == fort.province.get(), forts_enabled_now)));
     }
+    struct ReconcileScope<'a> {
+        m: &'a Memory,
+        old: Table,
+        next: Table,
+        committed: bool,
+    }
+    impl Drop for ReconcileScope<'_> {
+        fn drop(&mut self) {
+            if self.committed {
+                return;
+            }
+            {
+                let mut store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+                let scrubbed = std::mem::take(&mut store.scrubbed);
+                store.reconciling = false;
+                for (key, active) in self.old.windows.drain().chain(self.next.windows.drain()) {
+                    if !scrubbed.contains(&active.window) {
+                        queue_retire(&mut store.pending_retire, key, active);
+                    }
+                }
+            }
+            drain_retired(self.m);
+        }
+    }
     let generation = GENERATION.load(Ordering::Acquire);
     let incarnation = Some(p.root().incarnation);
-    let mut old = std::mem::take(&mut *ACTIVE.lock().unwrap());
-    if old.generation != generation {
-        old = Table { generation, incarnation, ..Default::default() };
-    } else if old.incarnation != incarnation {
-        let mut expired = old.windows.into_iter().collect::<Vec<_>>();
+    let old = {
+        let mut store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        store.reconciling = true;
+        store.scrubbed.clear();
+        std::mem::take(&mut store.table)
+    };
+    let mut scope = ReconcileScope { m, old, next: Table { generation, incarnation, sequence: Some(p.sequence()), ..Default::default() }, committed: false };
+    if scope.old.generation != generation || scope.old.incarnation != incarnation {
+        let mut expired = scope.old.windows.drain().collect::<Vec<_>>();
         expired.sort_unstable_by_key(|(key, _)| holder_order(*key));
         for (key, active) in expired {
             retire(m, key, active)?;
         }
-        old = Table { generation, incarnation, ..Default::default() };
+        scope.old = Table { generation, incarnation, ..Default::default() };
     }
-    old.reset_markers(m, &icons.resets)?;
-    let mut next = Table { generation, incarnation, sequence: Some(p.sequence()), reset_serial: old.reset_serial, ..Default::default() };
+    scope.old.reset_markers(m, &icons.resets)?;
+    scope.next.reset_serial = scope.old.reset_serial;
     let selected_province = interaction::selected_province();
     state().frames.begin(camera);
     let mut sizes = [None; 33];
     let mut pending = icons.items.iter().chain(&extra).collect::<Vec<_>>();
     pending.sort_by_key(|icon| holder_order(icon.key));
-    let mut previous = old.windows.keys().copied().collect::<Vec<_>>();
+    let mut previous = scope.old.windows.keys().copied().collect::<Vec<_>>();
     previous.sort_unstable_by_key(|&key| holder_order(key));
     let mut previous = previous.into_iter().peekable();
+    let old_sequence = scope.old.sequence;
+    let next_sequence = scope.next.sequence;
     let preserve_unreleased_fort = |key: IconKey, mut active: ActiveIconWindow, next: &mut Table| -> Result<Option<ActiveIconWindow>> {
         if key.pool.0 != 19 || !live(m, active.window.0) {
             return Ok(Some(active));
@@ -767,7 +843,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let Some(mut province) = icons.geometry.get(key.province.get() as usize).copied() else {
             return Ok(Some(active));
         };
-        province.forced &= old.sequence != next.sequence;
+        province.forced &= old_sequence != next_sequence;
         let (near, far) = depth(key.pool);
         let anchor = Anchor { point: point.0, near, far, province: Some(province), route: None };
         let in_frustum = camera.project(anchor, active.size).is_some();
@@ -803,8 +879,8 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             return Err("map was reset".into());
         }
         while let Some(expired) = previous.next_if(|&old| holder_order(old) < holder_order(key)) {
-            if let Some(active) = old.windows.remove(&expired) {
-                if let Some(active) = preserve_unreleased_fort(expired, active, &mut next)? {
+            if let Some(active) = scope.old.windows.remove(&expired) {
+                if let Some(active) = preserve_unreleased_fort(expired, active, &mut scope.next)? {
                     retire(m, expired, active)?;
                 }
             }
@@ -812,7 +888,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let (near, far) = depth(key.pool);
         let Some(mut province) = icons.geometry.get(key.province.get() as usize).copied() else { continue };
         // Bit six allows one placement outside the usual province frustum.
-        province.forced &= old.sequence != next.sequence;
+        province.forced &= old_sequence != next_sequence;
         let anchor = Anchor { point: icon.anchor.0, near, far, province: Some(province), route: icon.route };
         let size = sizes[pool].unwrap_or(Size { width: 0, height: 0 });
         let Some(projected) = camera.project(anchor, size) else { continue };
@@ -820,7 +896,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         if !keep_offscreen && sizes[pool].is_some() && !projected.position.intersects(size, camera.viewport) {
             continue;
         }
-        let mut active = match old.windows.remove(&key).filter(|a| live(m, a.window.0)) {
+        let mut active = match scope.old.windows.remove(&key).filter(|a| live(m, a.window.0)) {
             Some(a) => a,
             None => match ActiveIconWindow::obtain(m, key) {
                 Ok(a) => a,
@@ -860,7 +936,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
                 if m.u8(active.window.0 + GuiWindow::OPEN)? != 0 {
                     m.call(m.vslot(active.window.0, GuiWindow::HIDE_ROOT)?, &[active.window.0])?;
                 }
-                next.windows.insert(key, active);
+                scope.next.windows.insert(key, active);
             } else {
                 retire(m, key, active)?;
             }
@@ -876,14 +952,14 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         active.anchor = Some(icon.anchor);
         active.hovered = matches!(pool, 0 | 1) && contains_hit(m, active.window)?;
         state().frames.building.insert(active.window, placement);
-        next.windows.insert(key, active);
+        scope.next.windows.insert(key, active);
     }
     for key in previous {
         if generation != GENERATION.load(Ordering::Acquire) {
             return Err("scene retired".into());
         }
-        if let Some(active) = old.windows.remove(&key) {
-            if let Some(active) = preserve_unreleased_fort(key, active, &mut next)? {
+        if let Some(active) = scope.old.windows.remove(&key) {
+            if let Some(active) = preserve_unreleased_fort(key, active, &mut scope.next)? {
                 retire(m, key, active)?;
             }
         }
@@ -892,11 +968,15 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         return Err("scene retired".into());
     }
     {
-        let mut table = ACTIVE.lock().unwrap();
+        let mut store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if generation != GENERATION.load(Ordering::Acquire) {
             return Err("scene retired".into());
         }
-        *table = next;
+        let scrubbed = std::mem::take(&mut store.scrubbed);
+        scope.next.windows.retain(|_, a| !scrubbed.contains(&a.window));
+        store.table = std::mem::take(&mut scope.next);
+        store.reconciling = false;
+        scope.committed = true;
     }
     let batch = state().frames.before_sort().ok_or("retired map icons")?;
     presentation::repeat(m, &batch, &camera)?;
@@ -1171,5 +1251,77 @@ mod tests {
         assert_eq!(selected_unit_strength(&army_icon, &[army_a], &land_units).unwrap().as_bytes(), b"10k");
         assert_eq!(selected_unit_strength(&army_icon, &[army_b], &land_units).unwrap().as_bytes(), b"3.5k");
         assert_eq!(selected_unit_strength(&army_icon, &[army_a, army_b], &land_units).unwrap().as_bytes(), b"13.5k");
+    }
+
+    #[test]
+    fn off_main_clear_and_forget_queue_and_scrub_windows_until_main_drain() {
+        let _lock = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let key_a = IconKey { pool: PoolId(19), province: ProvinceId::new(101).unwrap(), index: 0 };
+        let key_b = IconKey { pool: PoolId(19), province: ProvinceId::new(102).unwrap(), index: 0 };
+        let key_c = IconKey { pool: PoolId(19), province: ProvinceId::new(103).unwrap(), index: 0 };
+        let header = POOLS + 19 * 24;
+        let win_a = Object::new(0x200).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        let win_b = Object::new(0x200).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        let win_c = Object::new(0x200).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        let list = Object::new(24);
+        image.u64(globals::MANAGER, 1).u64(header, list.at() as u64).u64(header + 8, list.at() as u64).u64(header + 16, (list.at() + 24) as u64);
+        for slot in [0x2c0, 0x48] {
+            image.u64(classes::WINDOW + slot, noop as *const () as u64);
+        }
+
+        let mk_active = |w: usize| ActiveIconWindow {
+            window: Window(w),
+            hovered: false,
+            selected: Selection::default(),
+            size: Size { width: 30, height: 15 },
+            anchor: None,
+            bindings: HashMap::new(),
+            fields: vec![],
+        };
+        {
+            let mut store = ACTIVE.lock().unwrap();
+            *store = Store::default();
+            store.table.generation = GENERATION.load(Ordering::Acquire);
+            store.table.windows.insert(key_a, mk_active(win_a.at()));
+            store.table.windows.insert(key_b, mk_active(win_b.at()));
+            store.table.windows.insert(key_c, mk_active(win_c.at()));
+        }
+
+        // Off-main native destruction scrubs active windows immediately, off-main
+        // clear() queues surviving windows without touching native pools off-main,
+        // and subsequent off-main forget() scrubs pending-retire entries too.
+        std::thread::spawn({
+            let a = Window(win_a.at());
+            let b = Window(win_b.at());
+            let c = Window(win_c.at());
+            move || {
+                assert!(!drawing::on_main_or_test_gui());
+                forget(c);
+                assert!(!ACTIVE.lock().unwrap().table.windows.contains_key(&key_c));
+                clear();
+                {
+                    let store = ACTIVE.lock().unwrap();
+                    assert!(store.table.windows.is_empty());
+                    assert_eq!(store.pending_retire.len(), 2);
+                }
+                forget(a);
+                {
+                    let store = ACTIVE.lock().unwrap();
+                    assert_eq!(store.pending_retire, vec![(key_b, b)]);
+                }
+            }
+        })
+        .join()
+        .unwrap();
+
+        // Pool pointer is still untouched until main-thread drain_retired(m) runs.
+        assert_eq!(m.ptr(pool(m, PoolId(19)).unwrap() + 8).unwrap(), list.at());
+        drain_retired(m);
+        assert!(ACTIVE.lock().unwrap().pending_retire.is_empty());
+        assert_eq!(m.ptr(pool(m, PoolId(19)).unwrap() + 8).unwrap(), list.at() + 8);
+        assert_eq!(m.ptr(list.at()).unwrap(), win_b.at());
     }
 }

@@ -6,7 +6,7 @@ mod builder;
 mod presentation;
 mod published;
 pub(super) mod values;
-pub(super) use published::reconcile_published;
+pub(super) use published::{drain_retired, reconcile_published};
 mod projection;
 pub(super) mod province;
 mod scaling;
@@ -136,11 +136,15 @@ pub fn begin_map_icons(m: &Memory, idler: usize) {
     }
 }
 
+fn retire_frame_window(window: Window) {
+    state().frames.retire(window);
+}
+
 /// Called at both ends of a window's useful lifetime, including an icon
 /// returned alive to the pool. Reusing its address never revives an old key.
 pub fn retire_map_icon(window: usize) {
     if window != 0 {
-        state().frames.retire(Window(window));
+        retire_frame_window(Window(window));
         published::forget(Window(window));
     }
 }

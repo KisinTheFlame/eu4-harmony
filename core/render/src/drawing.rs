@@ -684,6 +684,11 @@ fn on_main() -> bool {
     eu4_harmony_core_base::is_main_thread()
 }
 
+#[inline]
+fn on_main_or_test_gui() -> bool {
+    on_main() || (cfg!(test) && panels::on_gui_thread())
+}
+
 fn on_sim() -> bool {
     eu4_harmony_core_base::is_sim_thread()
 }

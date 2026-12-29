@@ -26,6 +26,7 @@ impl Mailbox {
             unseen_by_main_poll: false,
             next: 0,
             drains: 0,
+            sim_transition_in_progress: false,
             #[cfg(any(test, feature = "testing"))]
             initial_publishes_in_flight: 0,
             last_pure_attempt: None,

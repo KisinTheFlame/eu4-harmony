@@ -95,6 +95,8 @@ impl Executor {
     }
 
     fn replace_context(&self, m: &mut Mailbox, session: SessionId, viewer: Viewer, revision: Revision) -> Option<crate::drawing::Autosave> {
+        m.sim_transition_in_progress = false;
+        self.sim_transition.store(false, Ordering::Release);
         m.incarnation = m.incarnation.next();
         m.viewer_serial = m.viewer_serial.next();
         self.clear_context_callbacks();
@@ -318,6 +320,8 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return;
         }
+        m.sim_transition_in_progress = false;
+        self.sim_transition.store(false, Ordering::Release);
         m.incarnation = m.incarnation.next();
         m.viewer_serial = m.viewer_serial.next();
         self.clear_context_callbacks();
@@ -339,6 +343,34 @@ impl Executor {
 }
 
 impl Executor {
+    /// Immediately revokes the active world context, publications, demands, inputs,
+    /// and tickets from inside an active simulation task without self-deadlocking
+    /// on `Owner::Running`, while fencing main-thread unified GUI frames until the
+    /// simulation task completes and Phase 2 drains on the OS main thread.
+    pub(in crate::drawing) fn revoke_world_from_sim(&self) {
+        let mut m = self.lock();
+        if matches!(m.owner, Owner::Stopped) {
+            return;
+        }
+        m.sim_transition_in_progress = true;
+        self.sim_transition.store(true, Ordering::Release);
+        m.incarnation = m.incarnation.next();
+        m.viewer_serial = m.viewer_serial.next();
+        self.clear_context_callbacks();
+        let posts = std::mem::take(&mut m.deferred_native_posts);
+        let dropped_save = m.reset_session_fields();
+        m.context = None;
+        let worker_active = m.owner.busy();
+        m.ring.revoke_all_and_release_storage(worker_active);
+        m.demands.revoke_and_release();
+        m.inputs.clear_and_release();
+        m.retire_events(false);
+        self.sync_wake(&m);
+        self.worker.notify_all();
+        self.destroy_posts(m, posts);
+        drop(dropped_save);
+    }
+
     pub(in crate::drawing) fn transition_session_on_sim(&self, session: SessionId, viewer: Viewer) {
         let mut m = self.lock();
         let Some(ctx) = m.context.as_mut() else { return };

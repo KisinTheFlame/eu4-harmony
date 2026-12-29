@@ -281,20 +281,9 @@ fn should_log_summary(cleanup: QuiesceMode, active: bool, counts: economy::Expen
     cleanup == QuiesceMode::Shutdown || (cleanup == QuiesceMode::DrainSession && (active || counts != economy::ExpenseHookCounts::default()))
 }
 
-pub(super) fn transition(on_main: bool, cleanup: QuiesceMode) {
-    #[cfg(feature = "dev")]
-    let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
-    match cleanup {
-        // The caller holds dispatch through the entire device reset.
-        QuiesceMode::SuspendDevice => return,
-        QuiesceMode::ReplaceIdler => {
-            WORLD_EXECUTOR.replace_idler(on_main);
-        }
-        QuiesceMode::DrainSession => {
-            WORLD_EXECUTOR.reset_world(on_main);
-        }
-        QuiesceMode::Shutdown => WORLD_EXECUTOR.shutdown(on_main),
-    }
+fn clear_session_tracking(active: bool, cleanup: QuiesceMode) {
+    #[cfg(not(feature = "dev"))]
+    let _ = (active, cleanup);
     super::MAIN_SAVE.store(false, Ordering::Release);
     super::camera_sync::clear();
     super::actions::clear_world_event_state();
@@ -324,6 +313,37 @@ pub(super) fn transition(on_main: bool, cleanup: QuiesceMode) {
             CAPTURES.reset();
         }
     }
+}
+
+pub(super) fn revoke_from_sim(cleanup: QuiesceMode) {
+    if cleanup == QuiesceMode::SuspendDevice {
+        return;
+    }
+    #[cfg(feature = "dev")]
+    let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
+    #[cfg(not(feature = "dev"))]
+    let active = false;
+    WORLD_EXECUTOR.revoke_world_from_sim();
+    clear_session_tracking(active, cleanup);
+}
+
+pub(super) fn transition(on_main: bool, cleanup: QuiesceMode) {
+    #[cfg(feature = "dev")]
+    let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
+    #[cfg(not(feature = "dev"))]
+    let active = false;
+    match cleanup {
+        // The caller holds dispatch through the entire device reset.
+        QuiesceMode::SuspendDevice => return,
+        QuiesceMode::ReplaceIdler => {
+            WORLD_EXECUTOR.replace_idler(on_main);
+        }
+        QuiesceMode::DrainSession => {
+            WORLD_EXECUTOR.reset_world(on_main);
+        }
+        QuiesceMode::Shutdown => WORLD_EXECUTOR.shutdown(on_main),
+    }
+    clear_session_tracking(active, cleanup);
 }
 
 fn apply_pause(m: &Memory, ctx: &game::World, ticket: Ticket, op: PauseInput) -> bool {

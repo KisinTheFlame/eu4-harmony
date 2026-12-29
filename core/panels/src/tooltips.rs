@@ -1,7 +1,10 @@
 //! Published text follows the displayed frame, even when a newer publication is available.
 use super::{on_gui_thread, pass, DisplayedObjectId, GameText, HostWindowId, ProvinceId, PublicationRoot, PublicationSeq, TooltipContent};
 use crate::publication::{HoverContent, MAX_PUBLICATION_VARIABLE_BYTES};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 pub(super) trait HoverSource {
     fn hover(&self) -> HoverContent;
@@ -122,17 +125,19 @@ enum Lifetime {
 struct Host {
     lifetime: Lifetime,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
-    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+    highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
     bytes: usize,
 }
 
-thread_local! {
-    static HOSTS: RefCell<BTreeMap<HostWindowId, Host>> = const { RefCell::new(BTreeMap::new()) };
+static HOSTS: Mutex<BTreeMap<HostWindowId, Host>> = Mutex::new(BTreeMap::new());
+
+fn hosts() -> std::sync::MutexGuard<'static, BTreeMap<HostWindowId, Host>> {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(feature = "dev")]
 pub(super) fn host_windows() -> Vec<HostWindowId> {
-    HOSTS.with_borrow(|hosts| hosts.keys().copied().collect())
+    hosts().keys().copied().collect()
 }
 
 pub fn publish_host(host: HostWindowId, sequence: PublicationSeq, elements: BTreeMap<DisplayedObjectId, HoverContent>) -> bool {
@@ -143,7 +148,7 @@ pub fn publish_host_with_highlights(
     host: HostWindowId,
     sequence: PublicationSeq,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
-    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+    highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
 ) -> bool {
     publish(host, Lifetime::Frame(sequence), elements, highlights)
 }
@@ -156,7 +161,7 @@ pub fn publish_window_host_with_highlights(
     host: HostWindowId,
     root: PublicationRoot,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
-    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+    highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
 ) -> bool {
     publish(host, Lifetime::Window(root), elements, highlights)
 }
@@ -169,50 +174,47 @@ fn publish(
     host: HostWindowId,
     lifetime: Lifetime,
     elements: BTreeMap<DisplayedObjectId, HoverContent>,
-    highlights: BTreeMap<DisplayedObjectId, Rc<[ProvinceId]>>,
+    highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
 ) -> bool {
     if !on_gui_thread() || host.is_null() {
         return false;
     }
-    HOSTS.with_borrow_mut(|hosts| {
-        hosts.remove(&host);
-        if elements.is_empty() && highlights.is_empty() {
-            return true;
-        }
-        let count = elements.len().saturating_add(highlights.len());
-        let existing_count = hosts.values().map(|h| h.elements.len().saturating_add(h.highlights.len())).sum::<usize>();
-        if hosts.len() >= MAX_HOSTS || count.saturating_add(existing_count) > MAX_ELEMENTS {
-            return false;
-        }
-        let bytes = elements.values().map(HoverContent::variable_bytes).sum::<usize>() + highlights.values().map(|ids| highlight_bytes(ids)).sum::<usize>();
-        if bytes + hosts.values().map(|h| h.bytes).sum::<usize>() > MAX_PUBLICATION_VARIABLE_BYTES {
-            return false;
-        }
-        hosts.insert(host, Host { lifetime, elements, highlights, bytes });
-        true
-    })
+    let mut hosts = hosts();
+    hosts.remove(&host);
+    if elements.is_empty() && highlights.is_empty() {
+        return true;
+    }
+    let count = elements.len().saturating_add(highlights.len());
+    let existing_count = hosts.values().map(|h| h.elements.len().saturating_add(h.highlights.len())).sum::<usize>();
+    if hosts.len() >= MAX_HOSTS || count.saturating_add(existing_count) > MAX_ELEMENTS {
+        return false;
+    }
+    let bytes = elements.values().map(HoverContent::variable_bytes).sum::<usize>() + highlights.values().map(|ids| highlight_bytes(ids)).sum::<usize>();
+    if bytes + hosts.values().map(|h| h.bytes).sum::<usize>() > MAX_PUBLICATION_VARIABLE_BYTES {
+        return false;
+    }
+    hosts.insert(host, Host { lifetime, elements, highlights, bytes });
+    true
 }
 
 pub(super) fn retire_element(element: DisplayedObjectId) {
-    HOSTS.with_borrow_mut(|hosts| {
-        hosts.retain(|_, host| {
-            if let Some(content) = host.elements.remove(&element) {
-                host.bytes -= content.variable_bytes();
-            }
-            if let Some(ids) = host.highlights.remove(&element) {
-                host.bytes -= highlight_bytes(&ids);
-            }
-            !host.elements.is_empty() || !host.highlights.is_empty()
-        });
+    hosts().retain(|_, host| {
+        if let Some(content) = host.elements.remove(&element) {
+            host.bytes -= content.variable_bytes();
+        }
+        if let Some(ids) = host.highlights.remove(&element) {
+            host.bytes -= highlight_bytes(&ids);
+        }
+        !host.elements.is_empty() || !host.highlights.is_empty()
     });
 }
 
 pub fn retire_host(host: HostWindowId) {
-    HOSTS.with_borrow_mut(|hosts| hosts.remove(&host));
+    hosts().remove(&host);
 }
 
 pub fn reset() {
-    HOSTS.take();
+    hosts().clear();
 }
 
 fn host_visible(lifetime: &Lifetime, sequence: Option<PublicationSeq>, root: Option<PublicationRoot>) -> bool {
@@ -228,25 +230,21 @@ pub fn lookup(hit: DisplayedObjectId) -> Option<TooltipContent> {
     }
     let sequence = pass::display_sequence();
     let root = pass::projected_root().or_else(super::ordered_root);
-    HOSTS.with_borrow(|hosts| {
-        hosts.values().find_map(|host| {
-            let content = host.elements.get(&hit)?;
-            host_visible(&host.lifetime, sequence, root).then(|| content.clone().into())
-        })
+    hosts().values().find_map(|host| {
+        let content = host.elements.get(&hit)?;
+        host_visible(&host.lifetime, sequence, root).then(|| content.clone().into())
     })
 }
 
-pub fn lookup_provinces(hit: DisplayedObjectId) -> Option<Rc<[ProvinceId]>> {
+pub fn lookup_provinces(hit: DisplayedObjectId) -> Option<Arc<[ProvinceId]>> {
     if !on_gui_thread() {
         return None;
     }
     let sequence = pass::display_sequence();
     let root = pass::projected_root().or_else(super::ordered_root);
-    HOSTS.with_borrow(|hosts| {
-        hosts.values().find_map(|host| {
-            let ids = host.highlights.get(&hit)?;
-            host_visible(&host.lifetime, sequence, root).then(|| Rc::clone(ids))
-        })
+    hosts().values().find_map(|host| {
+        let ids = host.highlights.get(&hit)?;
+        host_visible(&host.lifetime, sequence, root).then(|| Arc::clone(ids))
     })
 }
 
@@ -330,21 +328,54 @@ mod tests {
         let seq = bus.acquire().unwrap().sequence();
         let host = HostWindowId::from_addr(11);
         let hit = DisplayedObjectId::from_addr(12);
-        let targets: Rc<[ProvinceId]> = Rc::from([151, 183].map(|id| ProvinceId::new(id).unwrap()));
+        let targets: Arc<[ProvinceId]> = Arc::from([151, 183].map(|id| ProvinceId::new(id).unwrap()));
         let m = Memory { base: 0 };
         let pass = GuiPassGuard::enter(&m, None);
-        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Arc::clone(&targets))])));
         assert_eq!(lookup_provinces(hit).as_deref(), Some(&*targets));
         retire_element(hit);
         assert!(lookup_provinces(hit).is_none());
-        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Arc::clone(&targets))])));
         retire_host(host);
         assert!(lookup_provinces(hit).is_none());
-        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Rc::clone(&targets))])));
+        assert!(publish_host_with_highlights(host, seq, BTreeMap::new(), BTreeMap::from([(hit, Arc::clone(&targets))])));
         drop(pass);
         bus.publish_initial(Revision::new(2), |_| Ok(())).unwrap();
         let _pass = GuiPassGuard::enter(&m, None);
         assert!(lookup_provinces(hit).is_none());
         reset();
+    }
+
+    #[test]
+    fn off_gui_retire_host_and_element_remove_published_tips() {
+        let _guard = test_publication_lock();
+        let bus = panel_bus();
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+        bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let seq = bus.acquire().unwrap().sequence();
+        let m = Memory { base: 0 };
+        let _pass = GuiPassGuard::enter(&m, None);
+        let host = HostWindowId::from_addr(41);
+        let hit_a = DisplayedObjectId::from_addr(42);
+        let hit_b = DisplayedObjectId::from_addr(43);
+        let tip = HoverContent::new(GameText::from_bytes(b"cross-thread").unwrap(), GameText::empty());
+        assert!(publish_host(host, seq, BTreeMap::from([(hit_a, tip.clone()), (hit_b, tip.clone())])));
+        assert!(lookup(hit_a).is_some() && lookup(hit_b).is_some());
+
+        std::thread::spawn(move || {
+            assert!(!on_gui_thread());
+            retire_element(hit_a);
+        })
+        .join()
+        .unwrap();
+        assert!(lookup(hit_a).is_none() && lookup(hit_b).is_some());
+
+        std::thread::spawn(move || {
+            assert!(!on_gui_thread());
+            retire_host(host);
+        })
+        .join()
+        .unwrap();
+        assert!(lookup(hit_b).is_none());
     }
 }

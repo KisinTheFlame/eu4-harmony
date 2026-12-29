@@ -14,9 +14,13 @@ impl Executor {
         };
         assert!(task.number == token.number && task.kind == token.kind, "mismatched simulation task token");
 
+        let was_transitioning = std::mem::replace(&mut m.sim_transition_in_progress, false);
+        if was_transitioning {
+            self.sim_transition.store(false, Ordering::Release);
+        }
         let mut dropped_posts = VecDeque::new();
         self.finish_task(&mut m, task, completion, &mut dropped_posts);
-        let wake = m.unseen_by_main_poll;
+        let wake = m.unseen_by_main_poll || was_transitioning;
         self.destroy_posts(m, dropped_posts);
         if wake && std::ptr::eq(self, &crate::drawing::WORLD_EXECUTOR) {
             crate::drawing::wake_main_loop();

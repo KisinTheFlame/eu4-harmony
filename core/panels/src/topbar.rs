@@ -127,8 +127,10 @@ thread_local! {
 
 pub fn invalidate() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
-    DISPLAY.take();
-    camera::reset();
+    if super::on_gui_thread() {
+        DISPLAY.take();
+        camera::reset();
+    }
 }
 
 #[derive(Clone, Copy)]

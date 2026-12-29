@@ -394,7 +394,8 @@ fn release_through(through: MeshStamp) {
     }
 }
 
-pub(super) fn free_meshes(_m: &Memory) {
+pub(super) fn free_meshes(m: &Memory) {
+    rings::drain_retired(m);
     release_through(MeshStamp(u64::MAX));
 }
 

@@ -239,37 +239,121 @@ pub(super) fn needs_startup_session_step(m: &Memory, session: usize) -> bool {
     GameSession::from_addr(session).is_some_and(|s| m.u8(session + SESSION_ACTIVE_B).is_ok_and(|b| b != 0) && s.starting(m) == Ok(true))
 }
 
-/// Quiesces the simulation thread back to `Idle` and clears staged presentation
-/// artifacts before world-replacing transitions, idler switches, device resets,
-/// or shutdown.
-pub(super) fn quiesce_simulation(cleanup: QuiesceMode) {
-    if on_main() {
-        probes::thread_boundary_disarm_main();
-    }
-    if on_sim() || on_sim_work() {
-        return;
-    }
-    let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
-    TURN.with(|t| t.quiesce(&mut host, on_main(), cleanup));
+const PENDING_TRANSITION_NONE: u8 = 0;
+const PENDING_TRANSITION_DRAIN_SESSION: u8 = 1;
+const PENDING_TRANSITION_REPLACE_IDLER: u8 = 2;
+static PENDING_MAIN_TRANSITION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PENDING_TRANSITION_NONE);
+
+struct MainGuiFence {
+    depth: Mutex<usize>,
+    idle: std::sync::Condvar,
 }
 
-pub(super) fn idler_switches() {
-    probes::thread_boundary_disarm_main();
-    quiesce_simulation(QuiesceMode::ReplaceIdler);
+static MAIN_GUI_FENCE: MainGuiFence = MainGuiFence { depth: Mutex::new(0), idle: std::sync::Condvar::new() };
+
+pub(super) fn enter_main_gui_fence() {
+    if on_main() {
+        *MAIN_GUI_FENCE.depth.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    }
+}
+
+pub(super) fn exit_main_gui_fence() {
+    if on_main() {
+        let mut depth = MAIN_GUI_FENCE.depth.lock().unwrap_or_else(|e| e.into_inner());
+        *depth = depth.saturating_sub(1);
+        if *depth == 0 {
+            MAIN_GUI_FENCE.idle.notify_all();
+        }
+    }
+}
+
+fn wait_for_main_gui_fence_idle() {
+    debug_assert!(!on_main());
+    let mut depth = MAIN_GUI_FENCE.depth.lock().unwrap_or_else(|e| e.into_inner());
+    while *depth != 0 {
+        depth = MAIN_GUI_FENCE.idle.wait(depth).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+fn record_pending_main_transition(mode: QuiesceMode) {
+    let code = match mode {
+        QuiesceMode::SuspendDevice => PENDING_TRANSITION_NONE,
+        QuiesceMode::DrainSession => PENDING_TRANSITION_DRAIN_SESSION,
+        QuiesceMode::ReplaceIdler | QuiesceMode::Shutdown => PENDING_TRANSITION_REPLACE_IDLER,
+    };
+    if code != PENDING_TRANSITION_NONE {
+        PENDING_MAIN_TRANSITION.fetch_max(code, Ordering::AcqRel);
+    }
+}
+
+pub(super) fn take_pending_main_transition_mode() -> Option<QuiesceMode> {
+    match PENDING_MAIN_TRANSITION.swap(PENDING_TRANSITION_NONE, Ordering::AcqRel) {
+        PENDING_TRANSITION_DRAIN_SESSION => Some(QuiesceMode::DrainSession),
+        PENDING_TRANSITION_REPLACE_IDLER => Some(QuiesceMode::ReplaceIdler),
+        _ => None,
+    }
+}
+
+pub(super) fn reset_main_loop_idler_stats() {
     PRESENT_TIMING.reset();
     STATS.inline_drawn.store(0, Ordering::Relaxed);
     STATS.frames_skipped.store(0, Ordering::Relaxed);
     STATS.async_saves.store(0, Ordering::Relaxed);
-    MAIN_LOOP.with(|s| {
-        if let Ok(mut state) = s.try_borrow_mut() {
-            state.frame_times.reset();
-            state.logged = Instant::now();
-            state.last_gui_drawn = STATS.gui_drawn.load(Ordering::Relaxed);
-            state.last_native_drawn = STATS.native_drawn.load(Ordering::Relaxed);
+    if on_main() {
+        MAIN_LOOP.with(|s| {
+            if let Ok(mut state) = s.try_borrow_mut() {
+                state.frame_times.reset();
+                state.logged = Instant::now();
+                state.last_gui_drawn = STATS.gui_drawn.load(Ordering::Relaxed);
+                state.last_native_drawn = STATS.native_drawn.load(Ordering::Relaxed);
+            }
+        });
+        eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
+    }
+}
+
+/// Quiesces the simulation thread back to `Idle` and clears staged presentation
+/// artifacts before world-replacing transitions, idler switches, device resets,
+/// or shutdown. When invoked off the OS main thread, revokes publications and
+/// shared state immediately (Phase 1), waits for any non-blocking main-thread
+/// GUI pass to exit, and arms deterministic Phase 2 main-thread resource drain.
+pub(super) fn quiesce_simulation(cleanup: QuiesceMode) {
+    if on_main() {
+        let m = eu4_harmony_core_native::hooked_memory();
+        probes::thread_boundary_disarm_main();
+        let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
+        TURN.with(|t| t.quiesce(&mut host, true, cleanup));
+        return;
+    }
+    record_pending_main_transition(cleanup);
+    if on_sim() || on_sim_work() {
+        sim_loop::revoke_from_sim(cleanup);
+    } else {
+        sim_loop::transition(false, cleanup);
+    }
+    if cleanup != QuiesceMode::SuspendDevice {
+        gui_queue::clear();
+        map_dirty::clear();
+        actions::revoke_shared();
+        if on_sim() {
+            if let Some(m) = eu4_harmony_core_native::memory() {
+                if let Err(e) = minimap::release_sim_stub(m) {
+                    log_once!("drawing: minimap cleanup failed: {e}");
+                }
+            }
         }
-    });
-    eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
+    }
+    staged::revoke_shared();
+    wait_for_main_gui_fence_idle();
+    wake_main_loop();
+}
+
+pub(super) fn idler_switches() {
+    if on_main() {
+        probes::thread_boundary_disarm_main();
+    }
+    quiesce_simulation(QuiesceMode::ReplaceIdler);
+    reset_main_loop_idler_stats();
 }
 
 /// Finish the current batch and drain the outgoing session.

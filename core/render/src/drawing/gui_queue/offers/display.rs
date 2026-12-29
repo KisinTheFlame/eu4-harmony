@@ -214,13 +214,14 @@ impl QueuedOffer {
         if self.table == CTA {
             resize_cta(m, window)?
         }
-        HOSTED.with_borrow_mut(|h| {
+        {
+            let mut h = HOSTED.lock().unwrap_or_else(|e| e.into_inner());
             if h.len() >= 3 * LIMIT {
                 return Err("too many hosted diplomacy dialogs".into());
             }
             h.insert(at, self.payload);
-            Ok(())
-        })
+        }
+        Ok(())
     }
     fn deliver(&self, m: &Memory, at: usize, idler: usize) -> Result<()> {
         match self.delivery {

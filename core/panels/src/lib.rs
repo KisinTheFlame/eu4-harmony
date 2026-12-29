@@ -440,9 +440,15 @@ pub fn invalidate_device() {
     pass::invalidate_projection();
 }
 
-/// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
-pub fn on_world_reset() {
-    host().clear_gui_queue();
+/// Revoke shared receiver, tooltip, and scripted-control registries from any thread.
+pub fn revoke_shared_on_world_reset() {
+    actions::reset_panel_receivers();
+    tooltips::reset();
+    scripted::reset();
+}
+
+/// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls on the GUI thread.
+pub fn reset_gui_thread_state() {
     map_prompts::reset();
     let known_idler = pass::idler();
     topbar::invalidate();
@@ -464,9 +470,13 @@ pub fn on_world_reset() {
     builders::reset();
     dialogs::reset();
     local_actions::reset();
-    actions::reset_panel_receivers();
-    tooltips::reset();
-    scripted::reset();
+    revoke_shared_on_world_reset();
+}
+
+/// Retire the outgoing world's GUI queue, passes, projection, navigation, tooltips, and scripted controls.
+pub fn on_world_reset() {
+    host().clear_gui_queue();
+    reset_gui_thread_state();
 }
 
 fn reset_navigation() {
