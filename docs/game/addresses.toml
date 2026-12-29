@@ -2836,6 +2836,7 @@
 "0x7a01c0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x7a15b0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x7a1ae0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
+"0x7a42e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x7a4a29" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x7a6020" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0x7a73c0" = { kind = "function", notes = ["game/countries/countries.md", "game/scripts/triggers.md"] }
@@ -6376,6 +6377,7 @@
 "0x1054a20" = { kind = "function", name = "check panel root visibility and slide state", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10555ae" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1056d90" = { kind = "function", name = "reform chooser deleting destructor", notes = ["game/interface/main-menu.md"] }
+"0x1058c10" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x105abf0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x105aeac" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x105af3d" = { kind = "code", notes = ["game/scripts/triggers.md"] }
@@ -8520,7 +8522,11 @@
 "0x14ada90" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/day/frame-scheduling.md", "game/program/architecture.md"] }
 "0x14b3000" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x14b34a0" = { kind = "function", name = "localisation lookup", notes = ["game/countries/achievements.md", "game/countries/names.md", "game/countries/power-spending.md", "game/diplomacy/diplomacy.md", "game/interface/main-menu.md", "game/military/leaders.md", "game/military/mercenary-names.md", "game/military/sieges.md", "game/military/units.md", "game/program/localisation-loading.md", "game/program/saves.md", "game/provinces/provinces.md", "game/provinces/trade.md", "game/scripts/runtime.md", "game/scripts/scripted-gui.md"] }
+"0x14b34cc" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x14b34fe" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
+"0x14b3503" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
+"0x14b350f" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
+"0x14b3672" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x14b36a4" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x14b36c0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x14b3940" = { kind = "function", notes = ["game/interface/unicode-text.md", "game/program/localisation-loading.md"] }
@@ -8539,6 +8545,7 @@
 "0x14b7331" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x14b7690" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x14b8b60" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
+"0x14b9130" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x14b9190" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x14b9370" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x14ba500" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
@@ -10062,6 +10069,7 @@
 "0x16fb590" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x16fb7c0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x16fb890" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
+"0x16fb940" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x16fc3d0" = { kind = "function", name = "localisation YAML parser", notes = ["game/interface/unicode-text.md"] }
 "0x16fc40f" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x16fc4d5" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
