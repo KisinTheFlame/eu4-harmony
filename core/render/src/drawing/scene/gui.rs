@@ -195,7 +195,7 @@ fn transform_scaled(m: &Memory, entity: usize, pos: [f32; 3], yaw: f32, scale: f
     let s = s * scale;
     let c = c * scale;
     let [x, y, z] = pos;
-    let matrix = [c, 0., -s, 0., 0., scale, 0., 0., s, 0., c, 0., x, y, z, 1.];
+    let matrix = [c, 0., s, 0., 0., scale, 0., 0., -s, 0., c, 0., x, y, z, 1.];
     GameFunction::at(points::SET_TRANSFORM).call(m, [entity, matrix.as_ptr() as usize])?;
     let has_children = ENTITY_CHILDREN.into_iter().any(|list| m.ptr(entity + list).ok() != m.ptr(entity + list + 8).ok());
     if has_children {
@@ -651,5 +651,42 @@ mod tests {
         transform_scaled(m, parent.at(), [1., 2., 3.], 0., 1.).unwrap();
         assert_eq!(m.u8(anim.at() + ANIM_POSE_VISIBLE).unwrap(), 0);
         assert_eq!(&*EVENTS.lock().unwrap(), &["update_now", "set_transform", "update_world"]);
+    }
+
+    #[test]
+    fn transform_scaled_matches_clausewitz_y_rotation_and_travel_heading() {
+        let image = Image::new();
+        let m = image.memory();
+        image.function(points::SET_TRANSFORM, pose as *const ());
+        let entity = Object::new(0x1b0);
+
+        let yaw = -std::f32::consts::FRAC_PI_4;
+        let scale = 2.0f32;
+        transform_scaled(m, entity.at(), [3., 4., 5.], yaw, scale).unwrap();
+        let read_row = |row: usize| -> [f32; 4] { std::array::from_fn(|col| float(m, entity.at() + 0x170 + (row * 4 + col) * 4).unwrap()) };
+        let (s, c) = yaw.sin_cos();
+        let assert_close = |actual: [f32; 4], expected: [f32; 4]| {
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!((a - e).abs() < 1e-6, "matrix mismatch: actual {actual:?} vs expected {expected:?}");
+            }
+        };
+        assert_close(read_row(0), [c * scale, 0., s * scale, 0.]);
+        assert_close(read_row(1), [0., scale, 0., 0.]);
+        assert_close(read_row(2), [-s * scale, 0., c * scale, 0.]);
+        assert_close(read_row(3), [3., 4., 5., 1.]);
+
+        // Both unit facing (`atan2(dz, dx) + FRAC_PI_2` at 0x14490d0) and caravan/envoy
+        // heading (`atan2(dx, -dz)` matching 0x1095aa0 on `[-dx, 0, -dz]`) orient the
+        // entity's local -Z forward axis along `[dx, 0, dz]`.
+        let (dx, dz) = (3.0f32, 4.0f32);
+        let len = dx.hypot(dz);
+        let unit_yaw = dz.atan2(dx) + std::f32::consts::FRAC_PI_2;
+        let travel_yaw = moving::heading_yaw(dx, dz);
+        let caravan_seed_yaw = moving::native_caravan_yaw(dz.atan2(dx) + std::f32::consts::PI);
+        for heading in [unit_yaw, travel_yaw, caravan_seed_yaw] {
+            transform_scaled(m, entity.at(), [0., 0., 0.], heading, 1.0).unwrap();
+            assert_close(read_row(0), [-dz / len, 0., dx / len, 0.]);
+            assert_close(read_row(2), [-dx / len, 0., -dz / len, 0.]);
+        }
     }
 }

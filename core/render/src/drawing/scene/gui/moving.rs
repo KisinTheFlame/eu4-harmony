@@ -35,11 +35,23 @@ impl Caravan {
                 direction: if m.i32(at + 0x84)? > 0 { 1 } else { -1 },
                 pos: position(m, at + 0x14)?,
                 t: float(m, at + 0x58)?,
-                yaw: float(m, at + 0x48)?,
+                yaw: native_caravan_yaw(float(m, at + 0x48)?),
             },
-            turn: if m.u8(at + 0x88)? != 0 { Some(Turn { from: float(m, at + 0x4c)?, to: float(m, at + 0x54)? }) } else { None },
+            turn: if m.u8(at + 0x88)? != 0 {
+                Some(Turn { from: native_caravan_yaw(float(m, at + 0x4c)?), to: native_caravan_yaw(float(m, at + 0x54)?) })
+            } else {
+                None
+            },
         })
     }
+}
+
+pub(super) fn heading_yaw(dx: f32, dz: f32) -> f32 {
+    dx.atan2(-dz)
+}
+
+pub(super) fn native_caravan_yaw(angle: f32) -> f32 {
+    angle - std::f32::consts::FRAC_PI_2
 }
 impl Default for Cursor {
     fn default() -> Self {
@@ -72,7 +84,7 @@ impl Cursor {
         let dx = next[0] - self.pos[0];
         let dz = next[2] - self.pos[2];
         if dx != 0. || dz != 0. {
-            self.yaw = dx.atan2(dz);
+            self.yaw = heading_yaw(dx, dz);
         }
         next[1] = height(m, frame.data, next[0], next[2]).max(19.);
         self.pos = next;
