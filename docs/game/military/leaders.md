@@ -147,4 +147,8 @@ A hired company is an army: the unit view disbands it with the ordinary `disband
 
 ## Death and dismissal
 
-The leader death paths at `0x2f0f14` and `0x90dd98` call `0x3071b0` after `0x866e00`. Other callers include dismissal and destruction of rebel placeholders.
+- **Daily death check** (`0x868e80(leader, out_result, rand)`): called once per game day for every country leader from `0x2ee280` (`0x2f0291`) and for every mercenary company's leader from `0x8fe350` (`0x8fecf7`). It computes `working_years = world->year - year(leader->activation_date)` (reading `leader+0x80` and `[g_world+0x1ddc]`, storing the difference in `edi`) and tests `working_years < 0` at `0x868f60`:
+  - When `working_years < 0` (for example after using the `date` console command to move the current date earlier than 1444 while existing and mercenary leaders keep their 1444 activation dates), `0x868f68..0x869056` captures a 100-frame `StackWalk64` trace via `0x14d6110`, writes `"[leader.cpp:1409]: Leader with negative working years %i, Current %i - Activation %i Total %i, %s %s"` to `error.log` via `0x17122a0`, and then jumps at `0x869056` to the shared early-return block at `0x869061` (`{ died = false, reason = "" }`).
+  - When `0 <= working_years < 5` (`0x869058`), it takes the same early-return block at `0x869061`.
+  - When `working_years >= 5` (`0x8690fa`), it computes the death chance from `working_years`, active unit/siege/combat state, and `rand`.
+- The leader death paths at `0x2f0f14` and `0x90dd98` call `0x3071b0` after `0x866e00`. Other callers include dismissal and destruction of rebel placeholders.

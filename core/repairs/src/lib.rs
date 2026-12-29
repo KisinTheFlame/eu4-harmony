@@ -30,6 +30,7 @@ mod histories;
 mod history_lists;
 mod imperial_incident;
 mod interface_parts;
+mod leader_date_log;
 mod list_entries;
 mod localisation_key;
 mod masks;
@@ -253,6 +254,7 @@ repair_table! {
     canal_text::REPAIR,
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
+    leader_date_log::REPAIR,
     great_project_triggers::REPAIR,
     imperial_incident::REPAIR,
     cursor::REPAIR,

@@ -23,7 +23,12 @@
 //!    skirmishes and 5 war exhaustion on Nevers, verifying tied participant
 //!    stability across daily refreshes, `sort_them_war_exhaustion` reordering,
 //!    non-empty battle list sorting and stability, and zero fallback to vanilla.
-//! 7. Timeline history playback (`repairs/timeline.rs`) on a late save
+//! 7. Negative leader working-years error-log deduplication
+//!    (`repairs/leader_date_log.rs`): jumps the date to `1400.1.1` via the
+//!    `date` console command, advances 10 days, and verifies the negative
+//!    working-years stack-trace error is logged once while repeats are
+//!    suppressed and reported on the next world reset.
+//! 8. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
 use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
@@ -59,7 +64,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: imperial incident evaluation, localisation key verification, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
+        "targeted native repairs: imperial incident evaluation, localisation key verification, UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, negative leader working-years log deduplication, and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -358,9 +363,35 @@ impl Scenario for Repairs {
             "fell_back": fell_back,
         });
 
-        // 7. Timeline history playback on a late save (`repairs/timeline.rs`).
+        // 7. Negative leader working-years error-log deduplication (`repairs/leader_date_log.rs`).
+        // Jumping the date before 1444 leaves all starting/mercenary leaders with
+        // negative working years. Vanilla captures a 100-frame StackWalk64 and
+        // writes error.log ~4,400 times per game day (~20 s and ~120 MiB over 10 days).
+        let leader_log_mark = Mark::of(&user);
+        game.console("date 1400.1.1")?;
+        let pre1444_began = Instant::now();
+        game.run(10)?;
+        let pre1444_ms = pre1444_began.elapsed().as_millis() as u64;
+        let error_log_bytes = fs::read(user.path().join("logs").join("error.log")).unwrap_or_default();
+        let error_log_text = String::from_utf8_lossy(&error_log_bytes);
+        let neg_leader_logs = error_log_text.matches("Leader with negative working years").count();
+        game.check(
+            neg_leader_logs == 1,
+            format!("expected exactly 1 negative leader working-years entry in error.log after 10 days at 1400.1.1, found {neg_leader_logs}"),
+        )?;
+
+        // 8. Timeline history playback on a late save (`repairs/timeline.rs`).
         let core_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
+        let leader_log_msgs = leader_log_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        let skipped_logged = leader_log_msgs.iter().any(|m| m.contains("repair: skipped ") && m.contains("repeated negative leader working-years error logs"));
+        game.check(skipped_logged, "leader_date_log did not report suppressed negative working-years logs across world reset")?;
+        record["leader_date_log"] = json!({
+            "days": 10,
+            "elapsed_ms": pre1444_ms,
+            "error_log_entries": neg_leader_logs,
+            "reset_summary_logged": skipped_logged,
+        });
         let () = game.ask(&TimeRequest::Pause {})?;
         // Switch out of observe mode into a living country so the regular
         // `speed_controls` bar with `button_timeline` is shown and enabled.
@@ -471,6 +502,12 @@ impl Scenario for Repairs {
                 text(&record["war_overview"]["battles_day0_to_day1_diff"]),
                 text(&record["war_overview"]["battles_day1_to_day2_diff"]),
                 text(&record["war_overview"]["fell_back"])
+            ),
+            format!(
+                "Negative leader working-years log deduplication: 10 days at 1400.1.1 in {} ms, {} error.log entry, reset summary logged {}.",
+                text(&record["leader_date_log"]["elapsed_ms"]),
+                text(&record["leader_date_log"]["error_log_entries"]),
+                text(&record["leader_date_log"]["reset_summary_logged"])
             ),
             format!(
                 "Timeline playback ({}): built cleanly {}, playback frame diff ratio {}.",
