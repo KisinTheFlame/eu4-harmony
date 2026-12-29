@@ -489,10 +489,22 @@ pub fn apply(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
     transition(m, idler, &p, intent)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptMapPanel {
+    Province,
+    Trade,
+    Siege,
+    MacroBuilder,
+}
+
 pub fn close_conflicting_panels(m: &Memory, idler: usize) -> Result<()> {
+    close_conflicting_panels_keeping(m, idler, None)
+}
+
+pub fn close_conflicting_panels_keeping(m: &Memory, idler: usize, keep: Option<KeptMapPanel>) -> Result<()> {
     let _pass = GuiPassGuard::enter(m, Some(idler));
     close_country_pages(m, idler)?;
-    clear_map_views(m, idler)?;
+    clear_map_views_keeping(m, idler, keep)?;
     mechanics::close_all_on_gui(m, idler)
 }
 
@@ -514,11 +526,31 @@ pub fn close_extension_panels() {
 }
 
 pub fn clear_map_views(m: &Memory, idler: usize) -> Result<()> {
+    clear_map_views_keeping(m, idler, None)
+}
+
+fn clear_map_views_keeping(m: &Memory, idler: usize, keep: Option<KeptMapPanel>) -> Result<()> {
     if let Some(root) = pass::input_root() {
         host().clear_map(m, idler, root)?;
     }
-    provinces::close_all_on_gui(m, idler)?;
-    builders::close_all_on_gui(m, idler)?;
+    match keep {
+        None | Some(KeptMapPanel::MacroBuilder) => provinces::close_all_on_gui(m, idler)?,
+        Some(KeptMapPanel::Province) => {
+            provinces::close_map_panels(m, idler)?;
+        }
+        Some(KeptMapPanel::Trade) => {
+            provinces::close_province_panels(m, idler)?;
+            provinces::close_siege(m, idler)?;
+        }
+        Some(KeptMapPanel::Siege) => {
+            provinces::close_province_panels(m, idler)?;
+            provinces::close_trade(m, idler)?;
+        }
+    }
+    match keep {
+        Some(KeptMapPanel::MacroBuilder) => builders::close_other_builders_on_gui(m, idler)?,
+        _ => builders::close_all_on_gui(m, idler)?,
+    }
     close_extension_panels();
     Ok(())
 }

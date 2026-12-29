@@ -44,8 +44,8 @@ use navigation::{
     ensure_open_country_page_elements, has_pending_country_transition, pages, pending_country_page, preview, retire_country_demands, submit_preview, tabs,
 };
 pub use navigation::{
-    apply, clear_map_views, close_conflicting_panels, close_country_pages, close_extension_panels, navigation_changed, open_country_page, open_diplomacy,
-    refresh_army_panel, resolve, sync_country_view_lock, Context,
+    apply, clear_map_views, close_conflicting_panels, close_conflicting_panels_keeping, close_country_pages, close_extension_panels, navigation_changed,
+    open_country_page, open_diplomacy, refresh_army_panel, resolve, sync_country_view_lock, Context, KeptMapPanel,
 };
 pub use press::PanelPress;
 #[cfg(test)]

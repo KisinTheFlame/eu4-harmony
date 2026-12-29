@@ -182,14 +182,20 @@ pub(super) fn open_trade_node_at(m: &Memory, idler: usize, publication: &Publica
     if idler == 0 || fleet_picker_active(m, idler)? {
         return Ok(());
     }
-    panels::close_conflicting_panels(m, idler)?;
+    panels::close_conflicting_panels_keeping(m, idler, Some(panels::KeptMapPanel::Trade))?;
     let owner = m.ptr(idler + TRADE_VIEW)?;
     if owner == 0 || node == 0 {
         return Ok(());
     }
     choose_trade(m, owner, node)?;
     m.write(owner + TRADE_SLIDE_CLOSE, &[0])?;
-    OPENING.set(Query::selected(View::Trade, node));
+    let w = WidgetPass::new(m, &panels::uses_ordered_inputs);
+    let trade_root = m.ptr(owner + TRADE_ROOT)?;
+    if !w.is_sliding_open(trade_root)? {
+        OPENING.set(Query::selected(View::Trade, node));
+    } else if OPENING.get().is_some_and(|q| q.view == View::Trade) {
+        cancel_open();
+    }
     if let Some(location) = center {
         crate::host().center(m, idler, location)?;
     }
@@ -198,7 +204,7 @@ pub(super) fn open_trade_node_at(m: &Memory, idler: usize, publication: &Publica
 
 pub fn select_province_on_gui(m: &Memory, idler: usize, publication: &Publication, id: ProvinceId) -> Result<()> {
     let Some(reference) = publication.provinces().province_controller_slot(id) else { return Ok(()) };
-    panels::close_conflicting_panels(m, idler)?;
+    panels::close_conflicting_panels_keeping(m, idler, Some(panels::KeptMapPanel::Province))?;
     crate::host().select_map_province(publication.root(), id);
     let manager = m.ptr(idler + PROVINCE_MANAGER)?;
     if manager != 0 {
@@ -232,6 +238,10 @@ pub fn close_province_panels(m: &Memory, idler: usize) -> Result<bool> {
 
 pub fn close_siege(m: &Memory, idler: usize) -> Result<()> {
     close_views(m, idler, &[View::Siege]).map(drop)
+}
+
+pub fn close_trade(m: &Memory, idler: usize) -> Result<()> {
+    close_views(m, idler, &[View::Trade]).map(drop)
 }
 pub fn close_map_panels(m: &Memory, idler: usize) -> Result<bool> {
     close_views(m, idler, &[View::Trade, View::Siege])
@@ -373,6 +383,7 @@ fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Re
         w.slide_hide(colony_root)?;
     } else if changed {
         let province_was_open = w.is_sliding_open(province_root)?;
+        let colony_was_open = w.is_sliding_open(colony_root)?;
         super::retire_edicts_on_gui(m);
         panels::dialogs::rename::flush_places(m)?;
         cancel_open();
@@ -381,7 +392,11 @@ fn select_province(m: &Memory, owner: usize, reference: usize, show: bool) -> Re
         } else {
             w.hide_root(province_root)?;
         }
-        w.slide_hide(colony_root)?;
+        if colony_was_open {
+            super::freeze_view_bindings(View::Colony);
+        } else {
+            w.slide_hide(colony_root)?;
+        }
     }
     // The reference is copied only between the GUI controllers. No world
     // object is read while deciding whether to request a new page.
@@ -744,5 +759,93 @@ mod tests {
         assert!(native(true, false));
         assert!(native(false, false));
         assert!(!native(false, true));
+    }
+
+    #[test]
+    fn switching_within_an_open_map_panel_family_does_not_replay_slide_open() {
+        use eu4_harmony_core_native::{objects::gui::window_gui, test_image::Image, test_image::Object};
+        extern "C" fn hide_gui(gui: usize) -> usize {
+            let root = gui - GuiWindow::GUI;
+            (Memory { base: 0 }).write(root + GuiWindow::OPEN, &[0]).unwrap();
+            0
+        }
+        extern "C" fn hide_root(window: usize) {
+            let m = Memory { base: 0 };
+            m.write(window + GuiWindow::OPEN, &[0]).unwrap();
+        }
+        extern "C" fn slide_hide(window: usize, _animate: usize) {
+            let m = Memory { base: 0 };
+            m.write(window + GuiWindow::SLIDE_STATE, &GuiWindow::SLIDE_CLOSING.to_ne_bytes()).unwrap();
+        }
+        extern "C" fn set_pos(_window: usize, _packed: usize) {}
+        let _lock = panels::test_publication_lock();
+        panels::panel_bus().install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(panels::Tag(1))).unwrap();
+        eu4_harmony_core_native::points::register_checked(&crate::testing::declared());
+        let image = Image::new();
+        let gui_mgr = Object::new(0x1000);
+        image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, gui_mgr.at() as u64);
+        image.i32(OTHER_CAMERA, 0);
+        let m = image.memory();
+
+        let win_vtbl = Object::new(GuiWindow::SLIDE_HIDE_ROOT + 8)
+            .u64(WINDOW_SET_POS, set_pos as *const () as u64)
+            .u64(GuiWindow::HIDE_ROOT, hide_root as *const () as u64)
+            .u64(GuiWindow::SLIDE_HIDE, slide_hide as *const () as u64)
+            .u64(GuiWindow::SLIDE_HIDE_ROOT, slide_hide as *const () as u64);
+        let gui_vtbl =
+            Object::new(window_gui::HIDE.max(0x108) + 8).u64(window_gui::HIDE, hide_gui as *const () as u64).u64(0x108, hide_gui as *const () as u64);
+
+        let province_root = Object::new(0xb00).u64(0, win_vtbl.at() as u64).u8(GuiWindow::OPEN, 1).u64(GuiWindow::GUI, gui_vtbl.at() as u64);
+        let colony_root = Object::new(0xb00).u64(0, win_vtbl.at() as u64).u8(GuiWindow::OPEN, 0).u64(GuiWindow::GUI, gui_vtbl.at() as u64);
+        let trade_root = Object::new(0xb00).u64(0, win_vtbl.at() as u64).u8(GuiWindow::OPEN, 1).u64(GuiWindow::GUI, gui_vtbl.at() as u64);
+        let siege_root = Object::new(0xb00).u64(0, win_vtbl.at() as u64).u8(GuiWindow::OPEN, 1).u64(GuiWindow::GUI, gui_vtbl.at() as u64);
+
+        let colony_owner = Object::new(COLONY_SELECTION + 8).u64(COLONY_ROOT, colony_root.at() as u64).u64(COLONY_SELECTION, 100);
+        let province_owner = Object::new(PROVINCE_SELECTION + 8)
+            .u64(PROVINCE_ROOT, province_root.at() as u64)
+            .u64(PROVINCE_SELECTION, 100)
+            .u64(COLONY_VIEW, colony_owner.at() as u64);
+        let province_mgr = Object::new(PROVINCE_VIEW + 8).u64(PROVINCE_VIEW, province_owner.at() as u64);
+        let trade_owner = Object::new(0x520).u64(TRADE_ROOT, trade_root.at() as u64).u64(TRADE_SELECTION, 300);
+        let siege_owner = Object::new(SIEGE_IDLER + 8).u64(0x30, 2).u64(SIEGE_ROOT, siege_root.at() as u64).u64(SIEGE_COMBAT, 400);
+        let idler = Object::new(0x10000)
+            .u8(SHOW_SIEGE, 1)
+            .u64(PROVINCE_MANAGER, province_mgr.at() as u64)
+            .u64(TRADE_VIEW, trade_owner.at() as u64)
+            .u64(SIEGE_VIEW, siege_owner.at() as u64);
+        m.write(siege_owner.at() + SIEGE_IDLER, &idler.at().to_ne_bytes()).unwrap();
+
+        let _pass = panels::GuiPassGuard::enter(m, Some(idler.at()));
+        cancel_open();
+
+        // Province A -> Province B closes Trade and Siege, keeps Province open without re-arming OPENING.
+        panels::close_conflicting_panels_keeping(m, idler.at(), Some(panels::KeptMapPanel::Province)).unwrap();
+        select_province(m, province_owner.at(), 200, true).unwrap();
+        assert_eq!(m.u8(province_root.at() + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.i32(province_root.at() + GuiWindow::SLIDE_STATE), Ok(0));
+        assert_eq!(m.ptr(province_owner.at() + PROVINCE_SELECTION), Ok(200));
+        assert_eq!(OPENING.get(), None);
+        assert_eq!(m.u8(trade_root.at() + GuiWindow::OPEN), Ok(0));
+        assert_eq!(m.i32(siege_root.at() + GuiWindow::SLIDE_STATE), Ok(GuiWindow::SLIDE_CLOSING));
+
+        // Colony A -> Colony B keeps Colony open without re-arming OPENING.
+        m.write(province_root.at() + GuiWindow::OPEN, &[0]).unwrap();
+        m.write(colony_root.at() + GuiWindow::OPEN, &[1]).unwrap();
+        m.write(colony_root.at() + GuiWindow::SLIDE_STATE, &0i32.to_ne_bytes()).unwrap();
+        panels::close_conflicting_panels_keeping(m, idler.at(), Some(panels::KeptMapPanel::Province)).unwrap();
+        select_province(m, province_owner.at(), 201, true).unwrap();
+        assert_eq!(m.u8(colony_root.at() + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.i32(colony_root.at() + GuiWindow::SLIDE_STATE), Ok(0));
+        assert_eq!(m.ptr(colony_owner.at() + COLONY_SELECTION), Ok(201));
+        assert_eq!(OPENING.get(), None);
+
+        // Siege A -> Siege B closes Colony, keeps Siege open without re-arming OPENING.
+        m.write(siege_root.at() + GuiWindow::OPEN, &[1]).unwrap();
+        m.write(siege_root.at() + GuiWindow::SLIDE_STATE, &0i32.to_ne_bytes()).unwrap();
+        panels::close_conflicting_panels_keeping(m, idler.at(), Some(panels::KeptMapPanel::Siege)).unwrap();
+        assert_eq!(m.i32(colony_root.at() + GuiWindow::SLIDE_STATE), Ok(GuiWindow::SLIDE_CLOSING));
+        assert_eq!(m.u8(siege_root.at() + GuiWindow::OPEN), Ok(1));
+        assert_eq!(m.i32(siege_root.at() + GuiWindow::SLIDE_STATE), Ok(0));
+        assert_eq!(OPENING.get(), None);
     }
 }

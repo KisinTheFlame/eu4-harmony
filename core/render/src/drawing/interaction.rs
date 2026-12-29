@@ -663,7 +663,7 @@ fn finish_left_release(
     use panels::provinces::{SHOW_SIEGE, SIEGE_VIEW};
     if let Some(siege) = summary.displayable_siege {
         if m.u8(idler + SHOW_SIEGE)? != 0 {
-            panels::close_conflicting_panels(m, idler)?;
+            panels::close_conflicting_panels_keeping(m, idler, Some(panels::KeptMapPanel::Siege))?;
             select_map_province(p.root(), id);
             let view = m.ptr(idler + SIEGE_VIEW)?;
             if view != 0 {

@@ -394,9 +394,8 @@ pub fn toggle_ledger_on_gui(m: &Memory, idler: usize) -> Result<bool> {
     Ok(true)
 }
 
-pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
+pub fn close_other_builders_on_gui(m: &Memory, idler: usize) -> Result<()> {
     flagship::close(m, idler)?;
-    close_builder_on_gui(m, idler, false)?;
     let ledger = m.ptr(idler + Kind::Ledger.owner_offset())?;
     if ledger != 0 {
         let root = m.ptr(ledger + Kind::Ledger.root())?;
@@ -407,13 +406,18 @@ pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
     Ok(())
 }
 
+pub fn close_all_on_gui(m: &Memory, idler: usize) -> Result<()> {
+    close_builder_on_gui(m, idler, false)?;
+    close_other_builders_on_gui(m, idler)
+}
+
 pub(super) fn open_companies(m: &Memory, idler: usize, context: PublicationRoot) -> Result<()> {
     open_tab_on_gui(m, idler, Tab::Land as u32)?;
     COMPANIES.replace(Some(context));
     Ok(())
 }
 pub fn open_tab_on_gui(m: &Memory, idler: usize, tab: u32) -> Result<()> {
-    panels::close_conflicting_panels(m, idler)?;
+    panels::close_conflicting_panels_keeping(m, idler, Some(panels::KeptMapPanel::MacroBuilder))?;
     open_builder_on_gui(m, m.ptr(idler + MACRO)?, tab)
 }
 pub(super) fn reopen_on_gui(m: &Memory, idler: usize) -> Result<()> {

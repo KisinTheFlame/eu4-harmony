@@ -13,7 +13,7 @@ use super::{
 };
 use crate::publication::{DemandKey, DemandScope, HoverContent, ProvinceId, PureOperation, ScriptedHostScope, ScriptedProvince};
 use crate::reconciler::{HostReconciler, Subpanel, TableSort};
-pub use controllers::{close_all_on_gui, close_siege, open_trade_node_on_gui, select_province_on_gui};
+pub use controllers::{close_all_on_gui, close_siege, close_trade, open_trade_node_on_gui, select_province_on_gui};
 pub use controllers::{close_map_panels, close_province_panels};
 pub use controllers::{OPEN_SIEGE, SHOW_SIEGE, SIEGE_VIEW};
 use eu4_harmony_core_base::Result;
@@ -312,7 +312,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
         let mut preserved_local = None;
         if old.as_ref().is_some_and(|h| Some(h.live) != live || !h.context.same_context(&lease.root())) {
             let mut stale = old.take().unwrap();
-            let in_place_switch = matches!(view, View::Province | View::Trade)
+            let in_place_switch = matches!(view, View::Province | View::Colony | View::Trade | View::Siege)
                 && live.is_some_and(|next| next.root == stale.live.root)
                 && stale.context.same_context(&lease.root())
                 && stale.projected_live.is_some();
@@ -419,7 +419,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                 }
             }
             panels::note_world_dirty(lease.root().revision.next());
-            if matches!(view, View::Province | View::Trade) && host.projected_live.is_some() {
+            if matches!(view, View::Province | View::Colony | View::Trade | View::Siege) && host.projected_live.is_some() {
                 host.freeze_bindings();
             } else {
                 host.discard();
