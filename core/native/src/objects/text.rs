@@ -111,12 +111,16 @@ native_object! {
     pub struct GraphicalMap {
         /// Font used to draw country names on the map (`BitmapFont*`).
         names_font: Option<BitmapFont> @ 0x4d0,
+        /// Active country-label mode cached by `0x10a9be0` ([`Self::NO_NAMES_LEVEL`] when none are built).
+        mut names_level: u32 @ 0x638,
         /// Nonzero when map names must be rebuilt on the next draw.
         mut names_due: bool @ 0x25a0,
     }
 }
 
 impl GraphicalMap {
+    /// Sentinel stored in [`Self::NAMES_LEVEL`] before any country labels are built (`0x10a2fc3`, `0x10a5b6d`).
+    pub const NO_NAMES_LEVEL: u32 = 0xf;
     /// Rebuilds every country's map name mesh when [`Self::NAMES_FONT`] is set
     /// and marks map names due for refresh: `(map)`.
     pub const REBUILD_NAMES: GameFunction<1> = GameFunction::at(0x10a4680);
@@ -245,6 +249,8 @@ pub fn points() -> Vec<Point> {
             "map names built again",
         )
         .uses(&[GraphicalMap::NAMES_FONT]),
+        Point::keep(0x10a2fc3usize, "48 c7 83 38 06 00 00 0f 00 00 00", "graphical map initial names level")
+            .uses(&[GraphicalMap::NAMES_LEVEL, GraphicalMap::NO_NAMES_LEVEL as usize]),
         // Presenting a frame through the renderer's device.
         Point::keep(0x16d4db6usize, "48 8b d9 48 c7 44 24 20 00 00 00 00 48 8b 49 08 45 33 c9 45 33 c0 33 d2 48 8b 01 ff 90 88 00 00 00", "renderer device")
             .uses(&[Renderer::DEVICE]),

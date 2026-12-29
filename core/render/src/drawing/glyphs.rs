@@ -12,7 +12,7 @@ pub(super) const CREATE_VERTICES: GameFunction<6> = GameFunction::at(0x16d5f20);
 pub(super) const RELEASE_VERTICES: GameFunction<1> = GameFunction::at(0x16d65d0);
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 const STRIDE: usize = 20;
@@ -223,6 +223,7 @@ struct State {
     scheduled: usize,
     retry: bool,
     layers: Vec<usize>,
+    tainted_native_layers: BTreeSet<usize>,
     page_counts: BTreeMap<usize, usize>,
     owned_pages: BTreeMap<usize, Vec<usize>>,
     owned_layers: BTreeMap<usize, [usize; 3]>,
@@ -307,6 +308,7 @@ impl State {
             m.write(slot, &0usize.to_ne_bytes())?;
         }
         self.owned_layers.insert(layer, handles);
+        self.tainted_native_layers.insert(layer);
         self.layers.retain(|&l| l != layer);
         self.changed();
         Ok(())
@@ -322,6 +324,7 @@ impl State {
     }
 
     fn defer_layer(&mut self, layer: usize) {
+        self.tainted_native_layers.insert(layer);
         if !self.owned_layers.contains_key(&layer) && !self.layers.contains(&layer) {
             self.layers.push(layer);
             self.changed();
@@ -361,6 +364,7 @@ impl State {
         let layer = first.wrapping_sub(FIRST_VECTOR);
         let banks = [first, first + VECTOR_BYTES];
         let mut changed = self.layers.contains(&layer);
+        self.tainted_native_layers.remove(&layer);
         self.layers.retain(|&l| l != layer);
         for pages in banks {
             changed |= self.page_counts.remove(&pages).is_some();
@@ -382,7 +386,8 @@ impl State {
 
     fn has_staged_layer(&self, layer: usize) -> bool {
         let banks = [layer + FIRST_VECTOR, layer + FIRST_VECTOR + VECTOR_BYTES];
-        self.owned_layers.contains_key(&layer)
+        self.tainted_native_layers.contains(&layer)
+            || self.owned_layers.contains_key(&layer)
             || self.layers.contains(&layer)
             || banks.into_iter().any(|p| self.owned_pages.contains_key(&p) || self.page_counts.contains_key(&p))
     }
@@ -393,6 +398,7 @@ impl State {
         *self = Self {
             revision: self.revision.wrapping_add(1),
             published: self.published,
+            tainted_native_layers: std::mem::take(&mut self.tainted_native_layers),
             retired_pages: std::mem::take(&mut self.retired_pages),
             retired_layers: std::mem::take(&mut self.retired_layers),
             ..Self::default()
@@ -652,25 +658,37 @@ pub(super) fn before_rebuild(m: &Memory) {
 pub(super) fn release_staged_map_layers(m: &Memory) {
     PREPARING.set(false);
     if !super::on_main() {
+        if !STORE.lock().tainted_native_layers.is_empty() {
+            super::FORCE_MAP_NAMES_REBUILD.store(true, std::sync::atomic::Ordering::Release);
+        }
         reset();
         return;
     }
     let map =
         m.ptr(m.at(super::APP)).ok().filter(|&app| app != 0).and_then(|app| m.ptr(app + eu4_harmony_core_native::objects::Application::MAP).ok()).unwrap_or(0);
     let mut released_any = false;
+    let mut released_country = false;
     if map != 0 {
+        let country_layer = map + names::COUNTRY;
         let staged_layers: Vec<usize> = {
             let state = STORE.lock();
-            [map + names::LOCAL, map + names::COUNTRY].into_iter().filter(|&layer| state.has_staged_layer(layer)).collect()
+            [map + names::LOCAL, country_layer].into_iter().filter(|&layer| state.has_staged_layer(layer)).collect()
         };
         for layer in staged_layers {
             names::release_native_layer(m, layer);
+            STORE.lock().tainted_native_layers.remove(&layer);
             released_any = true;
+            released_country |= layer == country_layer;
         }
     }
     STORE.lock().reset();
     drain_retired(m);
+    if released_country {
+        use eu4_harmony_core_native::objects::GraphicalMap;
+        let _ = m.write(map + GraphicalMap::NAMES_LEVEL, &GraphicalMap::NO_NAMES_LEVEL.to_ne_bytes());
+    }
     if released_any {
+        let _ = m.write(map + eu4_harmony_core_native::objects::GraphicalMap::NAMES_DUE, &[1]);
         super::FORCE_MAP_NAMES_REBUILD.store(true, std::sync::atomic::Ordering::Release);
     }
 }
@@ -1110,6 +1128,24 @@ mod tests {
 
         state.note_layer_pages(country, country + FIRST_VECTOR, 2);
         assert!(!state.has_staged_layer(local));
+        assert!(state.has_staged_layer(country));
+
+        state.retire(country + FIRST_VECTOR);
+        assert!(!state.has_staged_layer(country));
+    }
+
+    #[test]
+    fn staged_layer_taint_survives_reset_until_native_layer_is_retired() {
+        let mut state = State::default();
+        let country = 0x10_0000 + names::COUNTRY;
+        state.note_layer_pages(country, country + FIRST_VECTOR, 1);
+        assert!(state.has_staged_layer(country));
+
+        // An intermediate reset (such as a device reset or non-main teardown)
+        // clears staged queues but must keep the native layer marked tainted
+        // until main-thread native layer release runs.
+        state.reset();
+        assert!(state.layers.is_empty() && state.page_counts.is_empty());
         assert!(state.has_staged_layer(country));
 
         state.retire(country + FIRST_VECTOR);

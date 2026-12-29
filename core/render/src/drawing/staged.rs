@@ -791,6 +791,7 @@ pub(super) fn reset_all(m: &Memory, on_main: bool) {
     let mut subs = LiveSubs { m };
     reset_all_with(&FRAMES, &mut subs, on_main, reset_camera_dt);
     if on_main {
+        COMPLETED.set(Completed::None);
         super::cursor::reset();
         borders::reset();
     }

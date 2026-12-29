@@ -2,7 +2,7 @@
 //! outside a load, whose save sets it again: put back as a new start has it.
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{Achievements, Religion, ReligionDatabase, World},
+    objects::{Achievements, Application, GraphicalMap, Religion, ReligionDatabase, World},
     points::{GameFunction, Point},
 };
 use std::sync::Mutex;
@@ -152,6 +152,30 @@ fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<boo
     Ok(false)
 }
 
+/// Resets the graphical map's cached country-name level (`map + 0x638`) back
+/// to [`GraphicalMap::NO_NAMES_LEVEL`] (`0xf`, as a fresh process initializes
+/// it at `0x10a2fc3`) after a history reset (`0x210000`).
+///
+/// `0x210000` rebuilds province and sea labels (`0x10af270`), leaving
+/// `map + 0x638` at the outgoing session's mode (typically `1` after
+/// `take_the_interface_down` `0x8220dd`), so the main menu's non-forced
+/// `0x10a9be0(map, 1, 0)` calls (`0x6ebb5a`, `0x10d428b`) would otherwise see
+/// `1 == [map + 0x638]` and skip rebuilding country names for the reset world.
+fn reset_country_map_names_level(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
+    let Some(app) = Application::current(m)? else {
+        return Ok(false);
+    };
+    let Some(map) = app.map(m)? else {
+        return Ok(false);
+    };
+    if map.names_level(m)? != GraphicalMap::NO_NAMES_LEVEL {
+        map.set_names_level(m, GraphicalMap::NO_NAMES_LEVEL)?;
+        map.set_names_due(m, true)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// After a world reset that read the game's history: the Empire's history
 /// sets its emperors on countries that still have the old session's
 /// religions, and the game then takes the Empire's religious status and
@@ -173,6 +197,11 @@ fn after_history(m: &Memory) {
         Ok(true) => log!("repair: cleared the expected achievement player tag after history reset"),
         Ok(false) => {}
         Err(e) => log!("repair: the expected achievement player tag was not cleared: {e}"),
+    }
+    match reset_country_map_names_level(m) {
+        Ok(true) => log!("repair: reset the graphical map's country name level after history reset"),
+        Ok(false) => {}
+        Err(e) => log!("repair: the graphical map's country name level was not reset: {e}"),
     }
 }
 
@@ -202,5 +231,20 @@ mod tests {
         let no_ach = Image::new();
         no_ach.u64(globals::ACHIEVEMENTS, 0);
         assert!(!clear_achievement_player_tag(no_ach.memory()).unwrap());
+    }
+
+    #[test]
+    fn reset_country_map_names_level_restores_initial_sentinel() {
+        let map = Object::new(GraphicalMap::NAMES_DUE + 8).u32(GraphicalMap::NAMES_LEVEL, 1).u8(GraphicalMap::NAMES_DUE, 0);
+        let app = Object::new(Application::MAP + 8).points_to(Application::MAP, map);
+        let image = Image::new();
+        image.u64(eu4_harmony_core_native::objects::application::globals::APP, app.at() as u64);
+        let m = image.memory();
+
+        assert!(reset_country_map_names_level(m).unwrap());
+        let gmap = Application::current(m).unwrap().unwrap().map(m).unwrap().unwrap();
+        assert_eq!(gmap.names_level(m).unwrap(), GraphicalMap::NO_NAMES_LEVEL);
+        assert!(gmap.names_due(m).unwrap());
+        assert!(!reset_country_map_names_level(m).unwrap());
     }
 }
