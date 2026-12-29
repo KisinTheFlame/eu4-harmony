@@ -41,7 +41,7 @@ use eu4_harmony_core_native::{
 };
 pub use ledger::{Cell, Ledger, Line, Nation};
 pub(super) use templates::{has_local_template, local_templates, ARMY_CLASS, NAVY_CLASS};
-pub use templates::{Composition, Template};
+pub use templates::{Composition, Template, TemplateSummary};
 
 pub(in crate::domain) trait BuildCommand: Sized {
     fn written(&self) -> Option<String>;
@@ -60,6 +60,7 @@ impl BuildCommand for Command {
             Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::Train(_) | Action::Automate(_) => return None,
             Action::Develop(skill) => crate::power::written(tag, 7, *[PowerKind::Adm, PowerKind::Dip, PowerKind::Mil].get(*skill as usize)?, id as i32),
             Action::Core => crate::power::written(tag, 17, PowerKind::Adm, id as i32),
+            Action::CancelCore => commands::write("cancel_build_core", country().word("province", id)),
             Action::Exploit(skill) if *skill < 3 => {
                 commands::write("exploit_development", Block::new().block("members", Block::new().tag("dummy", tag).word("dummy", skill).word("dummy", id)))
             }
@@ -154,7 +155,10 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
         return flagship::navy(m, country, rows);
     }
     if let Query::Tab(tab @ (Tab::ArmyTemplate | Tab::FleetTemplate)) = query {
-        return templates::page(m, crate::country(m, ctx, actor)?, *tab == Tab::FleetTemplate);
+        return templates::page(m, crate::country(m, ctx, actor)?, Composition::new(*tab == Tab::FleetTemplate));
+    }
+    if let Query::TemplateEditor(plan) = query {
+        return templates::page(m, crate::country(m, ctx, actor)?, *plan);
     }
     if matches!(query, Query::Tab(Tab::Diplomacy) | Query::DiplomacyGroup(_) | Query::Diplomacy(_, _)) {
         return diplomacy::capture(m, ctx, actor, *query).map(Snapshot::Diplomacy);

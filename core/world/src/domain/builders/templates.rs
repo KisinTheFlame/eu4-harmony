@@ -2,16 +2,61 @@
 //! both kinds at dispatch and reject any lossy serialization.
 use super::*;
 use eu4_harmony_core_domain::builders::templates::safe;
-pub use eu4_harmony_core_domain::builders::templates::{Composition, Template};
+pub use eu4_harmony_core_domain::builders::templates::{Composition, Template, TemplateSummary};
 use eu4_harmony_core_native::containers;
 const SYNCED: usize = 0x2300;
 const LOCAL: usize = 0x22e8;
+const OWNED_POOL: usize = 0x14b0;
+const CAVALRY_TYPE: usize = 0xd50;
+const ARTILLERY_TYPE: usize = 0xd58;
+const HEAVY_TYPE: usize = 0xd60;
+const LIGHT_TYPE: usize = 0xd68;
+const GALLEY_TYPE: usize = 0xd70;
+const TRANSPORT_TYPE: usize = 0xd78;
+const PORT_FILTER_DEFINE: usize = 0x233e0c8;
 pub(in crate::domain) const ARMY_CLASS: usize = 0x1c4e6c8;
 pub(in crate::domain) const NAVY_CLASS: usize = 0x1c4e620;
 static CHECK: CheckedCall<5> = CheckedCall::direct(0x11c7a6a, "e8 e1 d3 ba ff", "Recruit template in a province");
+static LANDLOCKED: CheckedCall<1> = CheckedCall::direct(0x120d25c, "e8 4f 00 20 ff", "Country has no coastal provinces");
+static COST: CheckedCall<5> = CheckedCall::direct(0x11d2c42, "e8 f9 1a ba ff", "Template recruitment cost");
+static MANPOWER: CheckedCall<2> = CheckedCall::direct(0x11d2c72, "e8 49 20 ba ff", "Army template manpower in thousands");
+static DAYS: CheckedCall<3> = CheckedCall::direct(0x11d2c93, "e8 08 1d ba ff", "Template estimated recruitment days");
+static PORTS: CheckedCall<5> = CheckedCall::direct(0x120d6cb, "e8 e0 2e 14 ff", "Closest owned coastal port for fleet template");
+static CANNONS: CheckedCall<1> = CheckedCall::direct(0x120d728, "e8 93 8d b6 ff", "Fleet template total cannons");
 pub(super) fn points() -> Vec<Point> {
     vec![
         CHECK.point(),
+        LANDLOCKED.point(),
+        COST.point(),
+        MANPOWER.point(),
+        DAYS.point(),
+        PORTS.point(),
+        CANNONS.point(),
+        Point::method(ARMY_CLASS, 0x58, 0xd75d00, "Army template monthly maintenance"),
+        Point::method(NAVY_CLASS, 0x58, 0xd761f0, "Fleet template monthly maintenance"),
+        Point::keep(0x11d2c34, "4d 8b 8f b0 14 00 00", "Country owned province pool for template").uses(&[OWNED_POOL]),
+        Point::keep(0x350a29, "8b 05 99 d6 fe 01", "Fleet template port distance filter define").uses(&[PORT_FILTER_DEFINE]),
+        Point::keep(
+            0x11d28b9,
+            "48 0f bf c9 48 8b 80 18 01 00 00 48 8b 0c c8 4c 8b a1 50 0d 00 00 49 8b 04 24 49 8b cc ff 50 68",
+            "Cavalry unit type unlock check",
+        )
+        .uses(&[CAVALRY_TYPE, 0x68]),
+        Point::keep(
+            0x11d29fc,
+            "48 0f bf c9 48 8b 80 18 01 00 00 48 8b 0c c8 4c 8b a1 58 0d 00 00 49 8b 04 24 49 8b cc ff 50 68",
+            "Artillery unit type unlock check",
+        )
+        .uses(&[ARTILLERY_TYPE, 0x68]),
+        Point::keep(0x120d4a7, "4d 8b bd 60 0d 00 00 49 8b 07 49 8b cf ff 50 68", "Heavy ship unit type unlock check").uses(&[HEAVY_TYPE, 0x68]),
+        Point::keep(0x120d374, "4d 8b bd 68 0d 00 00 49 8b 07 49 8b cf ff 50 68", "Light ship unit type unlock check").uses(&[LIGHT_TYPE, 0x68]),
+        Point::keep(0x120d241, "4d 8b bd 70 0d 00 00 49 8b 07 49 8b cf ff 50 68", "Galley unit type unlock check").uses(&[GALLEY_TYPE, 0x68]),
+        Point::keep(
+            0x120d10d,
+            "48 0f bf c9 48 8b 80 18 01 00 00 48 8b 0c c8 4c 8b a1 78 0d 00 00 49 8b 04 24 49 8b cc ff 50 68",
+            "Transport unit type unlock check",
+        )
+        .uses(&[TRANSPORT_TYPE, 0x68]),
         Point::keep(0x14887cb, "ff 50 68", "Template is for armies").uses(&[0x68]),
         Point::keep(0x268228, "48 8d 0d f1 63 9e 01", "Fleet template class").uses(&[NAVY_CLASS]),
         Point::keep(0x268292, "48 8d 0d 2f 64 9e 01", "Army template class").uses(&[ARMY_CLASS]),
@@ -87,8 +132,63 @@ pub(super) fn all(m: &Memory, c: Country) -> GResult<Vec<Template>> {
         Ok(synced)
     }
 }
-pub(super) fn page(m: &Memory, c: Country, fleet: bool) -> GResult<Snapshot> {
-    Ok(Snapshot::Templates(all(m, c)?.into_iter().filter(|t| t.plan.fleet == fleet).collect()))
+pub(super) fn page(m: &Memory, c: Country, mut plan: Composition) -> GResult<Snapshot> {
+    let actor = c.tag(m)?;
+    let templates: Box<[Template]> = all(m, c)?.into_iter().filter(|t| t.plan.fleet == plan.fleet).collect();
+    let unit_unlocked = |offset: usize| -> GResult<bool> {
+        let u = m.ptr(c.addr() + offset)?;
+        Ok(u != 0 && m.call(m.vslot(u, 0x68)?, &[u])? as u8 != 0)
+    };
+    let owned_count = c.owned_count(m)?.clamp(0, i32::from(u16::MAX)) as u16;
+    let capital = m.ptr(c.addr() + OWNED_POOL)?;
+    let (unlocked, max_provinces, pool) = if plan.fleet {
+        let coastal = LANDLOCKED.target().call(m, [c.addr()])? as u8 == 0;
+        let unlocked = if coastal {
+            [unit_unlocked(HEAVY_TYPE)?, unit_unlocked(LIGHT_TYPE)?, unit_unlocked(GALLEY_TYPE)?, unit_unlocked(TRANSPORT_TYPE)?]
+        } else {
+            [false; 4]
+        };
+        let mut port_filter = m.i32(m.at(PORT_FILTER_DEFINE))?;
+        let port = if coastal && capital != 0 { PORTS.target().call(m, [c.addr(), capital, (&raw mut port_filter) as usize, 0, 1])? } else { 0 };
+        (unlocked, if coastal { owned_count } else { 0 }, port)
+    } else {
+        let unlocked = [true, unit_unlocked(CAVALRY_TYPE)?, unit_unlocked(ARTILLERY_TYPE)?, false];
+        (unlocked, owned_count, capital)
+    };
+    for (i, &ok) in unlocked.iter().enumerate() {
+        if !ok {
+            plan.counts[i] = 0;
+        }
+    }
+    let total = plan.counts.iter().fold(0u16, |a, &b| a.saturating_add(b));
+    plan.provinces = if total > 0 && max_provinces > 0 { plan.provinces.clamp(1, total.min(max_provinces)) } else { 1 };
+    let methods = m.at(if plan.fleet { NAVY_CLASS } else { ARMY_CLASS });
+    let mut native = NativePlan {
+        methods,
+        kind: 0x165,
+        name: game_string::empty(),
+        provinces: u32::from(plan.provinces),
+        option: u32::from(plan.option),
+        counts: plan.counts.map(u32::from),
+    };
+    let native_ptr = std::ptr::from_mut(&mut native) as usize;
+    let cannons = if plan.fleet { CANNONS.target().call(m, [native_ptr])? as i32 } else { 0 };
+    let manpower = if plan.fleet { 0 } else { (MANPOWER.target().call(m, [native_ptr, actor.0 as usize])? as i32).saturating_mul(1000) };
+    let (mut cost, mut maintenance, mut days) = (0i32, 0i32, 0i32);
+    if pool != 0 && total > 0 {
+        let cost_ptr = COST.target().call(m, [native_ptr, (&raw mut cost) as usize, actor.0 as usize, pool, 0])?;
+        if cost_ptr != 0 {
+            cost = m.i32(cost_ptr)?;
+        }
+        let maint_fn = m.vslot(native_ptr, 0x58)?;
+        let maint_ptr = m.call(maint_fn, &[native_ptr, (&raw mut maintenance) as usize, pool])?;
+        if maint_ptr != 0 {
+            maintenance = m.i32(maint_ptr)?;
+        }
+        days = DAYS.target().call(m, [native_ptr, actor.0 as usize, pool])? as i32;
+    }
+    let days_unit = text(game_string::localized(m, c"DAYS".as_ptr() as usize)?)?;
+    Ok(Snapshot::Templates(Box::new(TemplateSummary { templates, unlocked, max_provinces, cost, maintenance, manpower, cannons, days, days_unit })))
 }
 fn block(m: &Memory, plan: Composition, name: &str) -> Option<Block> {
     let key = |t| commands::type_name(m, t);
@@ -176,5 +276,8 @@ fn templates_preserve_both_kinds_and_reject_conflicting_edits() {
     assert_eq!(replacement(vec![fleet], synced), None);
     let command = army.save(Tag(1)).unwrap();
     assert_eq!(command.bytes(), 5);
-    assert_eq!(Snapshot::Templates(Box::new([army])).variable_bytes(), size_of::<Template>() + 5);
+    assert_eq!(
+        Snapshot::Templates(Box::new(TemplateSummary { templates: Box::new([army]), ..Default::default() })).variable_bytes(),
+        size_of::<TemplateSummary>() + size_of::<Template>() + 5
+    );
 }

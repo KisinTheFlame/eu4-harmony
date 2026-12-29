@@ -90,7 +90,7 @@ pub fn map_rows<'a>(m: &Memory, idler: usize, lease: Option<&'a PublicationLease
         if host.owner != owner || host.root.addr() != root || !host.context.same_context(&lease.root()) {
             return None;
         }
-        let query = construction::demand(host.query?, host.groups);
+        let query = construction::demand(host.query?, host.groups, &host.plans);
         let tab = construction::tab(query)?;
         let rows = match DEMANDS.read(&Kind::Builder, lease) {
             Some(ResolvedDemand::Builders(data)) => data.rows().unwrap_or_default(),

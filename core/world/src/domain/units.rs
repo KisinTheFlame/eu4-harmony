@@ -31,7 +31,7 @@ mod orders;
 pub use orders::templates::BuildCommand as TemplateOrders;
 pub(in crate::domain) use orders::{checked_unit, merge_order, merge_refusal};
 mod tooltips;
-pub use combat::{BattleView, Formation, ShipDeployment, Side, ViewBinding};
+pub use combat::{BattleModifier, BattleView, Formation, ShipDeployment, Side, ViewBinding};
 pub use orders::missions::regions::{MissionDialog, MissionRegion};
 pub use orders::{build_command, Action, Choice, Command, Mission, MissionNode};
 pub(in crate::domain) use tooltips::FORMAT_REASON_LINE;

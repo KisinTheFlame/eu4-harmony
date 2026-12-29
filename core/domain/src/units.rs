@@ -3,6 +3,7 @@ use super::Tip;
 use crate::economy::GameText;
 use crate::internal::leaders as native_leaders;
 use crate::{ConfirmPrompt, Tag};
+pub use combat::BattleModifier;
 pub use combat::BattleView;
 pub use combat::Formation;
 pub use combat::ShipDeployment;

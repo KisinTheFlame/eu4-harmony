@@ -135,12 +135,22 @@ values! {
 }
 
 values! {
+    CultureModifier {
+        texture: GameText,
+        label: GameText,
+        tip: Tip,
+    }
+    assimilated: bool,
+}
+
+values! {
     CultureRow {
         name_tip: Tip,
         dev_tip: Tip,
         status_tip: Tip,
         name: GameText,
         dev: GameText,
+        modifier: Option<CultureModifier>,
         primary: Option<Action>,
         promote: Option<Action>,
         demote: Option<Action>,

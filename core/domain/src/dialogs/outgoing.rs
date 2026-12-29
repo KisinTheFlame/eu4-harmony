@@ -1,5 +1,5 @@
 use super::*;
-use crate::ProvinceId;
+use crate::{ProvinceId, Tip};
 pub use countries::Candidate;
 pub use countries::Picker;
 pub use forms::Adjustment;
@@ -108,10 +108,15 @@ pub struct Claim {
     pub development: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Faction {
     pub id: u64,
+    pub crest: u32,
     pub name: GameText,
+    pub provinces: GameText,
+    pub risk: GameText,
+    pub enabled: bool,
+    pub select_tip: Tip,
     pub progress: i32,
     pub cost: i32,
 }
@@ -127,6 +132,9 @@ pub struct Verdict {
     pub candidates: Box<[Candidate]>,
     pub claims: Box<[Claim]>,
     pub factions: Box<[Faction]>,
+    pub rebel_efficiency: GameText,
+    pub rebel_efficiency_tip: Tip,
+    pub rebel_cost_tip: Tip,
     pub steps: Option<Steps>,
     pub land_choice: bool,
     pub sender_name: GameText,
@@ -160,7 +168,10 @@ impl Verdict {
             + size_of_val(self.claims.as_ref())
             + self.claims.iter().map(|c| len(&c.name)).sum::<usize>()
             + size_of_val(self.factions.as_ref())
-            + self.factions.iter().map(|f| len(&f.name)).sum::<usize>()
+            + self.factions.iter().map(|f| len(&f.name) + len(&f.provinces) + len(&f.risk) + f.select_tip.bytes()).sum::<usize>()
+            + len(&self.rebel_efficiency)
+            + self.rebel_efficiency_tip.bytes()
+            + self.rebel_cost_tip.bytes()
             + len(&self.sender_name)
             + len(&self.recipient_name)
             + len(&self.wording)

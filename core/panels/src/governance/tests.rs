@@ -84,6 +84,7 @@ fn culture_order_is_stable_and_local_to_each_mode_and_list() {
         name_tip: data::Tip::default(),
         dev_tip: data::Tip::default(),
         status_tip: data::Tip::default(),
+        modifier: None,
         primary: None,
         promote: None,
         demote: None,

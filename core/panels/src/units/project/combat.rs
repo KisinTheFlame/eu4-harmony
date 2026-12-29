@@ -1,7 +1,21 @@
 use super::*;
+use eu4_harmony_core_native::objects::GuiElement;
+
+const MODIFIER_SLOTS: &[(&[u8], i32)] =
+    &[(b"dice", 1), (b"shock", 2), (b"fire", 3), (b"terrain", 4), (b"crossing", 5), (b"navy_dice_bonus", 6), (b"dice_bonus", 7), (b"own_territory_bonus", 8)];
+
+fn lookup_anchor(w: &WidgetPass, manager: usize, key: &[u8]) -> Result<Option<Anchor>> {
+    let positions = manager + 0xc8;
+    let at = game_string::with_string(w.m, key, |name| w.call(positions, 8, &[positions, name]))?;
+    if at == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Anchor { x: w.m.i32(at + 0xe0)?, y: w.m.i32(at + 0xe4)? }))
+}
 
 impl View<'_, '_> {
     pub(super) fn combat(&mut self, b: &BattleView) -> Result<()> {
+        self.button(ButtonNode::new(c"closebutton", Click::Inactive, TipSpec::Empty).keep_receiver())?;
         self.marker(c"combat_may_retreat", !b.may_retreat, &b.retreat_help)?;
         for key in [c"retreat_button", c"retreat"] {
             self.button(ButtonNode::new(
@@ -11,42 +25,117 @@ impl View<'_, '_> {
             ))?;
         }
         self.text(c"label_battlename", b.location.as_bytes())?;
-        self.text(c"phase_name", b.phase_name.as_bytes())?;
+        self.field(LabelNode::new(c"phase_name", (!b.naval).then_some(b.phase_name.as_bytes()), TipSpec::Empty).row().show(Element(!b.naval)))?;
+        self.image(IconNode::new(c"phase_naval", &b.location).frame(b.naval.then_some(if b.phase == 1 { 2 } else { 1 })).show(Element(b.naval)))?;
         self.marker(c"combat_width", !b.naval, &b.width_help)?;
         self.marker(c"combat_bg", !b.naval, &b.location)?;
         self.marker(c"combat_naval_bg", b.naval, &b.location)?;
-        self.marker(c"phase_naval", b.naval, &b.location)?;
+        let show_terrain = !b.naval && !b.terrain_sprite.is_empty();
+        let mut terrain_icon = IconNode::new(c"combat_terrain", TipSpec::Empty).show(Element(show_terrain));
+        terrain_icon.sprite = show_terrain.then_some(b.terrain_sprite.as_bytes());
+        self.image(terrain_icon)?;
+        self.image(IconNode::new(c"combat_terrain_frame", (!b.naval).then_some(&b.terrain_tip)).show(Element(!b.naval)))?;
         for (key, side) in [(c"flagship_1", &b.attacker), (c"flagship_2", &b.defender)] {
             let flagship = side.troops.iter().find(|s| s.flagship);
             self.marker(key, flagship.is_some(), flagship.map_or(&b.location, |s| &s.name))?;
         }
 
+        let naval_pos = if b.naval {
+            let w = self.widgets();
+            match GuiManager::current(w.m)? {
+                Some(mgr) => lookup_anchor(w, mgr.addr(), b"naval_attacker_position")?,
+                None => None,
+            }
+        } else {
+            None
+        };
         let naval = self.subwindow(b"naval", Some(b.naval))?.map(|v| v.window());
         for (name, list, s) in [(b"attacker".as_slice(), b"left_side".as_slice(), &b.attacker), (b"defender", b"right_side", &b.defender)] {
             let Some(mut v) = self.subwindow(name, None)? else { continue };
+            if name == b"attacker" {
+                if let Some(pos) = naval_pos {
+                    let side_win = v.window().addr();
+                    v.widgets().set(side_win, 0x30, &[side_win, pos.packed()])?;
+                }
+            }
             v.diplomatic_shield(c"shield", s.country, false, None)?;
-            v.text(c"leader_name", s.leader.as_ref().map_or(&[][..], |l| l.name.as_bytes()))?;
+            let leader_name = match &s.leader {
+                Some(l) => l.name.as_bytes(),
+                None if !s.troops.is_empty() => b.no_commander.as_bytes(),
+                None => &[],
+            };
+            let leader_tip = (!s.leader_tip.main.is_empty() || !s.leader_tip.delayed.is_empty()).then_some(&s.leader_tip);
+            v.field(LabelNode::new(c"leader_name", Some(leader_name), leader_tip).row())?;
+            v.image(IconNode::new(c"leader_icon", leader_tip).frame(s.leader.as_ref().map(|l| l.frame)))?;
+            let personality = s.leader.as_ref().and_then(|l| l.personality.as_ref());
+            v.image(
+                IconNode::new(c"leader_personality", personality.map(|p| &p.tip))
+                    .texture(personality.map(|p| p.texture.as_bytes()))
+                    .show(Scripted(personality.is_some())),
+            )?;
             let t = Totals::of(&s.troops);
             v.text(c"morale_label", b.morale_label.as_bytes())?;
-
             v.icon(c"morale", Some(s.morale_percent.clamp(0, 100)), TipSpec::Empty)?;
-            if !b.naval {
-                v.text(c"maxmorale_value", format!("{:.2}", s.max_morale as f64 / 1000.0))?;
-                v.text(c"militarytactics_value", format!("{:.1}", s.tactics as f64 / 1000.0))?;
+            v.text(c"maxmorale_value", format!("{:.2}", s.max_morale as f64 / 1000.0))?;
 
-                v.field(LabelNode::new(c"dicipline_value", Some(format!("{:.0}%", s.discipline as f64 / 10.0).as_bytes()), &s.discipline_help))?;
-            }
-            v.text(c"modifier_value", s.roll.to_string())?;
+            let tactics = (!b.naval).then(|| format!("{:.1}", s.tactics as f64 / 1000.0));
+            v.image(IconNode::new(c"militarytactics_icon", TipSpec::Empty).show(Element(!b.naval)))?;
+            v.field(LabelNode::new(c"militarytactics_value", tactics.as_deref().map(str::as_bytes), TipSpec::Empty).row().show(Element(!b.naval)))?;
+
+            let disc = (!b.naval).then(|| format!("{:.0}%", s.discipline as f64 / 10.0));
+            v.image(IconNode::new(c"dicipline_icon", (!b.naval).then_some(&s.discipline_help)).show(Element(!b.naval)))?;
             v.field(
-                LabelNode::new(c"engagement_width_value", b.naval.then_some(s.engagement_width.to_string().as_bytes()), TipSpec::Empty).show(Element(b.naval)),
+                LabelNode::new(c"dicipline_value", disc.as_deref().map(str::as_bytes), (!b.naval).then_some(&s.discipline_help)).row().show(Element(!b.naval)),
             )?;
-            if b.naval {
-                for (i, key) in
-                    [c"unit_type_1_value_naval", c"unit_type_2_value_naval", c"unit_type_3_value_naval", c"unit_type_4_value_naval"].into_iter().enumerate()
-                {
-                    v.text(key, ship_counts(s.ships[i]))?;
-                }
 
+            for (i, (icon, val)) in
+                [(c"unit_type_1", c"unit_type_1_value"), (c"unit_type_2", c"unit_type_2_value"), (c"unit_type_3", c"unit_type_3_value")].into_iter().enumerate()
+            {
+                let amount = (!b.naval).then(|| t.strength[i].to_string());
+                v.image(IconNode::new(icon, TipSpec::Empty).frame((!b.naval).then_some(i as i32 + 1)).show(Element(!b.naval)))?;
+                v.field(LabelNode::new(val, amount.as_deref().map(str::as_bytes), TipSpec::Empty).row().show(Element(!b.naval)))?;
+            }
+            v.image(
+                IconNode::new(c"combined_arms_bonus", TipSpec::Empty)
+                    .frame((!b.naval).then_some(if s.insufficient_support { 2 } else { 1 }))
+                    .show(Element(!b.naval)),
+            )?;
+            v.image(
+                IconNode::new(c"combat_nomads_bonus", TipSpec::Empty)
+                    .frame(s.nomad_shock.map(|bonus| if bonus { 1 } else { 2 }))
+                    .show(Element(!b.naval && s.nomad_shock.is_some())),
+            )?;
+
+            let width = b.naval.then(|| s.engagement_width.to_string());
+            v.image(IconNode::new(c"engagement_width_icon", TipSpec::Empty).show(Element(b.naval)))?;
+            v.field(LabelNode::new(c"engagement_width_value", width.as_deref().map(str::as_bytes), TipSpec::Empty).row().show(Element(b.naval)))?;
+
+            let captured = b.naval.then(|| s.captured_ships.to_string());
+            v.image(IconNode::new(c"captured_ships_icon", b.naval.then_some(&s.captured_ships_tip)).show(Element(b.naval)))?;
+            v.field(
+                LabelNode::new(c"captured_ships", captured.as_deref().map(str::as_bytes), b.naval.then_some(&s.captured_ships_tip))
+                    .row()
+                    .show(Element(b.naval)),
+            )?;
+
+            for (i, (icon, val)) in [
+                (c"unit_type_1_naval", c"unit_type_1_value_naval"),
+                (c"unit_type_2_naval", c"unit_type_2_value_naval"),
+                (c"unit_type_3_naval", c"unit_type_3_value_naval"),
+                (c"unit_type_4_naval", c"unit_type_4_value_naval"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let counts = b.naval.then(|| ship_counts(s.ships[i]));
+                v.image(IconNode::new(icon, TipSpec::Empty).frame(b.naval.then_some(i as i32 + 4)).show(Element(b.naval)))?;
+                v.field(LabelNode::new(val, counts.as_deref().map(str::as_bytes), TipSpec::Empty).row().show(Element(b.naval)))?;
+            }
+            v.image(IconNode::new(c"galley_bonus", TipSpec::Empty).frame(b.naval.then_some(if b.inland_sea { 2 } else { 1 })).show(Element(b.naval)))?;
+
+            v.modifiers(s)?;
+
+            if b.naval {
                 let Some(naval) = naval else { continue };
                 let mut order: Vec<_> = s.formation.back.iter().flatten().copied().collect();
                 let engaged: std::collections::BTreeSet<_> = order.iter().copied().collect();
@@ -69,11 +158,52 @@ impl View<'_, '_> {
                     Ok(())
                 })?;
             } else {
-                for (i, key) in [c"unit_type_1_value", c"unit_type_2_value", c"unit_type_3_value"].into_iter().enumerate() {
-                    v.text(key, t.strength[i].to_string())?;
-                }
                 v.ranks(s, name == b"attacker")?;
             }
+        }
+        Ok(())
+    }
+
+    fn modifiers(&mut self, side: &Side) -> Result<()> {
+        let w = self.widgets();
+        let window = self.window().addr();
+        let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
+        let manager = manager.addr();
+        let start = lookup_anchor(w, manager, b"modifier_start")?;
+        let step = lookup_anchor(w, manager, b"modifier_offset")?;
+        let gui = window + GuiWindow::GUI;
+        for &(key, _) in MODIFIER_SLOTS {
+            if side.modifiers.iter().any(|m| m.key.as_bytes() == key) {
+                continue;
+            }
+            let elem = game_string::with_string(w.m, key, |s| w.call(gui, window_gui::FIND_ELEMENT, &[gui, s]))?;
+            if elem != 0 {
+                w.set(elem, GuiElement::HIDE, &[elem])?;
+            }
+        }
+        let mut active_idx = 0usize;
+        for item in &side.modifiers {
+            let Some(&(key, frame)) = MODIFIER_SLOTS.iter().find(|(k, _)| *k == item.key.as_bytes()) else { continue };
+            let mut elem = game_string::with_string(w.m, key, |s| w.call(gui, window_gui::FIND_ELEMENT, &[gui, s]))?;
+            if elem == 0 {
+                let child = game_string::with_string(w.m, b"combat_modifier", |s| w.call(manager, 0x48, &[manager, s]))?;
+                if child == 0 {
+                    continue;
+                }
+                elem = child + GuiWindow::GUI;
+                game_string::with_string(w.m, key, |s| w.set(window, 0x148, &[window, s, elem]))?;
+            }
+            let child = elem - GuiWindow::GUI;
+            if let (Some(start), Some(step)) = (start, step) {
+                w.set(child, 0x260, &[child, start.step(step, active_idx)])?;
+            }
+            w.set(elem, GuiElement::SHOW, &[elem])?;
+            if let Some(child_win) = GuiWindow::from_addr(child) {
+                let mut mv = self.at_window(child_win);
+                mv.image(IconNode::new(c"modifier_icon", &item.tip).frame(Some(frame)))?;
+                mv.text(c"modifier_value", item.value.to_string())?;
+            }
+            active_idx += 1;
         }
         Ok(())
     }
@@ -83,16 +213,8 @@ impl View<'_, '_> {
         let window = self.window().addr();
         let Some(manager) = GuiManager::current(w.m)? else { return Ok(()) };
         let manager = manager.addr();
-        let anchor = |key: &[u8]| -> Result<Option<Anchor>> {
-            let positions = manager + 0xc8;
-            let at = game_string::with_string(w.m, key, |name| w.call(positions, 8, &[positions, name]))?;
-            if at == 0 {
-                return Ok(None);
-            }
-            Ok(Some(Anchor { x: w.m.i32(at + 0xe0)?, y: w.m.i32(at + 0xe4)? }))
-        };
-        let start = anchor(if attacker { b"counter_start" } else { b"counter_start2" })?;
-        let step = anchor(if attacker { b"counter_offset" } else { b"counter_offset2" })?;
+        let start = lookup_anchor(w, manager, if attacker { b"counter_start" } else { b"counter_start2" })?;
+        let step = lookup_anchor(w, manager, if attacker { b"counter_offset" } else { b"counter_offset2" })?;
 
         let gui = window + GuiWindow::GUI;
         for (rank, cells) in [("front", &side.formation.front), ("back", &side.formation.back)] {
@@ -186,10 +308,18 @@ struct Anchor {
     y: i32,
 }
 impl Anchor {
+    fn packed(self) -> usize {
+        self.x as u32 as usize | ((self.y as u32 as usize) << 32)
+    }
+    fn step(self, step: Self, index: usize) -> usize {
+        let x = self.x.saturating_add(step.x.saturating_mul(index as i32));
+        let y = self.y.saturating_add(step.y.saturating_mul(index as i32));
+        Self { x, y }.packed()
+    }
     fn cell(self, step: Self, column: usize, back: bool) -> usize {
         let x = self.x.saturating_add(step.x.saturating_mul(column as i32));
         let y = self.y.saturating_add(if back { step.y } else { 0 });
-        x as u32 as usize | ((y as u32 as usize) << 32)
+        Self { x, y }.packed()
     }
 }
 #[test]

@@ -2,8 +2,8 @@
 //! simulation thread. Commands carry the displayed subject across a rebind.
 use crate::{commands::NativeCommand, economy::GameText, Ctx, GResult, Tag, World};
 pub use eu4_harmony_core_domain::governance::{
-    Action, AdvisorOrder, Command, CultureRow, Government, Interaction, MechanicRow, Modifier, PowerBar, Query, RankModifier, Reform, ReformModifier, Slice,
-    Snapshot, Tier,
+    Action, AdvisorOrder, Command, CultureModifier, CultureRow, Government, Interaction, MechanicRow, Modifier, PowerBar, Query, RankModifier, Reform,
+    ReformModifier, Slice, Snapshot, Tier,
 };
 use eu4_harmony_core_native::{game_string, memory::Memory, objects::GameSession, points::Point};
 use std::ffi::CString;

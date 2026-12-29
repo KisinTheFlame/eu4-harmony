@@ -4,7 +4,8 @@ use super::{
     reforms as r, *,
 };
 use crate::{
-    domain::{dialogs::hover::topbar::REFORM_PROGRESS, CheckedCall},
+    domain::{development, dialogs::hover::topbar::REFORM_PROGRESS, CheckedCall},
+    economy::{localized as fill, Value},
     power,
 };
 use eu4_harmony_core_native::{
@@ -28,6 +29,11 @@ const LOCAL_UNREST_MOD_ID: i32 = 10;
 const DEMOTE_UNREST_YEARS: usize = 0x233e28c;
 const HAS_VALUES: usize = 0x90;
 const DESCRIBE: usize = 0x50;
+static PROVINCE_SHARE: CheckedCall<4> = CheckedCall::direct(0xf31730, "e8 1b ed 34 ff", "Owned and total province counts of a culture");
+static ASSIMILATED_GROUP: CheckedCall<2> = CheckedCall::direct(0xf318ec, "e8 af ca 87 ff", "Assimilation modifier entry for a culture group");
+static REFORM_ASSIMILATION: CheckedCall<1> = CheckedCall::direct(0xf31d99, "e8 12 14 88 ff", "Assimilation entries of a government reform");
+const ASSIMILATION_MODIFIER: usize = 0x30;
+const GROUP_KEY: usize = 0x38;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -35,6 +41,11 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[KINGDOM_PRESTIGE, EMPIRE_PRESTIGE]),
         Point::keep(UNION_RANK_LOAD, "8b 0d d9 2b 40 01", "Rank required for a cultural union"),
         PRESTIGE_TEXT.point(),
+        PROVINCE_SHARE.point(),
+        ASSIMILATED_GROUP.point(),
+        REFORM_ASSIMILATION.point(),
+        Point::keep(0xf31907, "49 8d 50 30 48 8d 4d a0", "Assimilation static modifier").uses(&[ASSIMILATION_MODIFIER]),
+        Point::keep(0xf31e33, "4d 8d 79 38 48 8d 5f 10", "Culture group and reform keys for assimilation").uses(&[GROUP_KEY, r::REFORM_KEY]),
         Point::keep(0xf2f0cd, "48 81 c1 58 02 00 00", "Culture modifiers for provinces").uses(&[CULTURE_PROVINCE]),
         Point::keep(0xf2f193, "48 81 c1 70 02 00 00", "Culture group modifiers for provinces").uses(&[GROUP_PROVINCE]),
         Point::keep(0xf2f259, "48 81 c1 e0 00 00 00", "Primary culture modifiers for countries").uses(&[CULTURE_COUNTRY]),
@@ -236,7 +247,6 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         let enabled = if matches!(kind, CultureActionKind::Demote) { demote_enabled } else { can as u8 != 0 };
         let mut act = action(enabled, tooltip, cu::written(c.player, kind, id))?;
         if enabled {
-            use crate::economy::{localized as fill, Value};
             let prompt = match kind {
                 CultureActionKind::SetPrimary => {
                     let cost = power::cost(m, c.player, cu::SET_PRIMARY, PowerKind::Dip, id)?;
@@ -291,10 +301,98 @@ fn row(m: &Memory, c: &Ctx, item: Culture, membership: Membership) -> GResult<Cu
         demote_frame: if related || primary == Some(item) { 2 } else { 1 },
         demote_enabled,
         status,
+        modifier: None,
         primary: promoted.then(|| button(CultureActionKind::SetPrimary)).transpose()?,
         promote: (membership == Membership::Other).then(|| button(CultureActionKind::Promote)).transpose()?,
         demote: promoted.then(|| button(CultureActionKind::Demote)).transpose()?,
         name,
+    })
+}
+
+fn group_row(m: &Memory, c: &Ctx, gov: usize, adopted: &[usize], id: i32, group: usize) -> GResult<CultureRow> {
+    let group_name = game_string::read(m, group + NAME)?;
+    let mut owned = 0i32;
+    let mut total = 0i32;
+    let mut members = loc(m, c"CULTURE_VIEW_GROUP_CONTAINS", &[(c"GROUP", &group_name)])?.into_bytes();
+    if !members.is_empty() && !members.ends_with(b"\n") {
+        members.push(b'\n');
+    }
+    for node in containers::chain(m, m.ptr(group + MEMBERS)?, cu::ACCEPTED_NEXT, 10_000)? {
+        let culture = m.ptr(node)?;
+        if culture == 0 {
+            continue;
+        }
+        let mut counts = [0i32; 2];
+        PROVINCE_SHARE.target().call(m, [culture, counts.as_mut_ptr() as usize, c.player.0 as usize, 0])?;
+        owned = owned.saturating_add(counts[0]);
+        total = total.saturating_add(counts[1]);
+        let member_name = game_string::read(m, culture + cu::culture::NAME)?;
+        if !member_name.is_empty() {
+            let yellow = loc(m, c"YELLOW_TEXT", &[(c"NAME", &member_name)])?;
+            append_line(&mut members, yellow.as_bytes());
+        }
+    }
+    let ratio_milli = if total <= 0 { -1 } else { ((i64::from(owned) * 1000) / i64::from(total)) as i32 };
+    let percent = if ratio_milli < 0 { 0 } else { (ratio_milli * 100) / 1000 };
+    let share_main = fill(
+        m,
+        c"CULTURE_VIEW_GROUP_NOT_ASSIMILATED",
+        [(c"PROVINCES", Value::Integer(total)), (c"OWNED", Value::Integer(owned)), (c"PERC", Value::Fixed(ratio_milli.max(0)))],
+    )?;
+    let dev_tip = Tip::new(share_main.clone(), text(members)?);
+    let assimilated = total > 0 && owned >= total;
+    let progress_delayed = if assimilated { GameText::empty() } else { share_main };
+    let entry = if gov == 0 { 0 } else { ASSIMILATED_GROUP.target().call(m, [gov + r::STACK, group])? };
+    let (name_tip, modifier) = if entry != 0 {
+        let mut owner_reform = 0;
+        for &reform in adopted {
+            let list = REFORM_ASSIMILATION.target().call(m, [reform])?;
+            if list != 0 && containers::array(m, list, 256)?.contains(&entry) {
+                owner_reform = reform;
+                break;
+            }
+        }
+        let (header, desc) = if owner_reform != 0 {
+            let reform_key = game_string::key(m, owner_reform + r::REFORM_KEY)?;
+            let group_key = game_string::key(m, group + GROUP_KEY)?;
+            let title = local(m, &format!("{reform_key}_{group_key}_assimilated"))?;
+            let body = local(m, &format!("{reform_key}_{group_key}_assimilated_desc"))?;
+            (loc(m, c"ASSIMILATED_CULTURE_HEADER", &[(c"TITLE", title.as_bytes())])?, body)
+        } else {
+            (loc(m, c"ASSIMILATED_CULTURE_HEADER", &[(c"TITLE", &group_name)])?, GameText::empty())
+        };
+        let set = entry + ASSIMILATION_MODIFIER;
+        let effects = describe(m, set, false)?;
+        let mod_tip = Tip::new(lines(&[header.as_bytes(), &effects])?, progress_delayed.clone());
+        let modifier = if development::texture_count(m, set)? > 0 {
+            let texture = development::texture(m, set, 0)?;
+            let (_, value) = game_string::written(m, |out| reform_tips::MODIFIER_VALUE.target().call(m, [set, out, 0]))?;
+            Some(CultureModifier { texture, label: text(value)?, tip: mod_tip, assimilated })
+        } else {
+            None
+        };
+        (Tip::new(lines(&[header.as_bytes(), desc.as_bytes()])?, progress_delayed), modifier)
+    } else {
+        let header = loc(m, c"ASSIMILATED_CULTURE_HEADER", &[(c"TITLE", &group_name)])?;
+        let body = local(m, "ASSIMILATED_CULTURE_NO_BENEFIT")?;
+        (Tip::new(lines(&[header.as_bytes(), body.as_bytes()])?, progress_delayed), None)
+    };
+    let status = i32::from(modifier.is_some()) + i32::from(assimilated);
+    Ok(CultureRow {
+        id,
+        name_tip,
+        dev_tip,
+        status_tip: Tip::default(),
+        name: text(group_name)?,
+        whole: percent,
+        dev: text(format!("{percent}%"))?,
+        demote_frame: 1,
+        demote_enabled: false,
+        status,
+        modifier,
+        primary: None,
+        promote: None,
+        demote: None,
     })
 }
 
@@ -323,29 +421,10 @@ pub(super) fn lists(m: &Memory, c: &Ctx, assimilation: bool) -> GResult<Lists> {
             }
             first.push(entry)
         }
+        let gov = country.government(m)?;
+        let adopted = if gov != 0 { r::adopted(m, gov)? } else { Vec::new() };
         for (id, group) in groups.into_iter().enumerate() {
-            let mut whole = 0i32;
-            for node in containers::chain(m, m.ptr(group + MEMBERS)?, cu::ACCEPTED_NEXT, 10000)? {
-                let mut n = 0i32;
-                let mut share = 0i32;
-                DEVELOPMENT.call(m, [country.addr(), m.ptr(node)?, (&raw mut n) as usize, (&raw mut share) as usize])?;
-                whole = whole.saturating_add(n)
-            }
-            second.push(CultureRow {
-                id: id as i32,
-                name_tip: Tip::default(),
-                dev_tip: Tip::default(),
-                status_tip: Tip::default(),
-                name: text(game_string::read(m, group + NAME)?)?,
-                whole,
-                dev: text(whole.to_string())?,
-                demote_frame: 1,
-                demote_enabled: false,
-                status: 0,
-                primary: None,
-                promote: None,
-                demote: None,
-            })
+            second.push(group_row(m, c, gov, &adopted, id as i32, group)?);
         }
     } else {
         let group = GROUP.call(m, [country.addr()])?;

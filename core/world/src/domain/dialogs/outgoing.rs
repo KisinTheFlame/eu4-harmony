@@ -10,7 +10,10 @@ use crate::{
 };
 use eu4_harmony_core_domain::dialogs::outgoing::pick;
 pub use eu4_harmony_core_domain::dialogs::outgoing::{Action, Claim, Detail, Exchange, Faction, InsultPick, Scornful, ScornfulEnemy, Steps, Verdict};
-use eu4_harmony_core_native::{layout::NativeObject, objects::DiplomaticAction};
+use eu4_harmony_core_native::{
+    layout::NativeObject,
+    objects::{DiplomaticAction, ProvinceGeometry, RebelFaction},
+};
 
 use crate::domain::CheckedCall;
 const FEDERATION_LINK: usize = 0x48;
@@ -42,6 +45,7 @@ static WORDS: CheckedCall<4> = CheckedCall::direct(0xee9b0a, "e8 f1 f8 96 ff", "
 const SURRENDER: u32 = 0x33c4;
 static LAND_CHOICE: CheckedCall<0> = CheckedCall::direct(0xeec3b3, "e8 58 8d a8 ff", "land and favor rules for calling allies");
 static SUPPORT_COST: CheckedCall<4> = CheckedCall::direct(0xeef49e, "e8 1d 81 bb ff", "cost of supporting a faction");
+static FACTION_UPRISING_TIP: CheckedCall<2> = CheckedCall::direct(0xeee712, "e8 29 11 bb ff", "rebel faction uprising breakdown in support window");
 const EXCHANGE: u32 = 0x3bd3;
 const DETAILS: usize = 0x40;
 const SECOND_DETAIL: usize = 0x44;
@@ -71,6 +75,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xee9a16,"8b 40 10 89 47 40","selected insult identity").uses(&[INSULT_ID,DETAILS]),
         Point::keep(0x85a4c1,"69 45 78 fd 43 03 00 05 c3 9e 26 00 8b c8 c1 e9 10 69 c0 fd 43 03 00 05 c3 9e 26 00 c1 e8 10 25 ff 7f 00 00 c1 e0 0f 81 e1 ff 7f 00 00 03 c1 99 41 f7 fa","select an insult from the displayed date"),
         SUPPORT_COST.point(),
+        FACTION_UPRISING_TIP.point(),
+        Point::method(0x1c7c248, VALID, 0x5836f0, "validate rebel faction support choice"),
+        Point::keep(0xeee46d, "48 8b 4b 20 8b 51 38 f7 d2", "rebel faction type crest index").uses(&[RebelFaction::TYPE, 0x38]),
         LAND_CHOICE.point(),
         Point::keep(0xeebd5d, "41 8b 51 40 45 8b 41 44", "favors paid and trust gained").uses(&[DETAILS, SECOND_DETAIL]),
         Point::keep(0xedf089, "ff 50 58", "action title").uses(&[TITLE]),
@@ -329,6 +336,23 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
         _ => return Ok((result, None)),
     }
     if key.selects_faction() {
+        if !post {
+            let eff_id = crate::modifiers::indices(m, &[String::from("rebel_support_efficiency")])?[0];
+            let mod_values = crate::modifiers::values(m, ctx.country.addr())?;
+            let eff = crate::modifiers::value(m, mod_values, eff_id)?;
+            let total_milli = eff.saturating_mul(100).saturating_add(100_000);
+            result.rebel_efficiency = text(format!("{:.1}%", f64::from(total_milli) / 1000.0).into_bytes())?;
+            let eff_main = text(game_string::localized(m, c"REBEL_SUPPORT_EFFICIENCY_DESC".as_ptr() as usize)?)?;
+            let base_label = game_string::localized(m, c"BASE".as_ptr() as usize)?;
+            let base_scale = 1000i32;
+            let (_, breakdown) = game_string::written(m, |out| {
+                crate::economy::FORMAT_MODIFIER_BREAKDOWN.call(m, [mod_values, out, eff_id as usize, (&raw const base_scale) as usize, 0, 0])
+            })?;
+            let eff_delayed = text([base_label.as_slice(), b" \xa7G+100.0%\xa7!\n", &breakdown].concat())?;
+            result.rebel_efficiency_tip = crate::domain::Tip::new(eff_main, eff_delayed);
+            result.rebel_cost_tip = crate::domain::Tip::from(text(game_string::localized(m, c"REBEL_SUPPORT_MONEY_DESC".as_ptr() as usize)?)?);
+        }
+        let map = crate::province_array(m, ctx.world)?;
         let mut choices = Vec::new();
         let mut selected = None;
         for faction in recipient.rebel_factions().read(m, 1024)? {
@@ -337,17 +361,67 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
                 continue;
             }
             let mut cost = 0i32;
-            SUPPORT_COST.target().call(m, [faction.addr(), (&mut cost as *mut i32) as usize, actor.0 as usize, 0])?;
+            let (_, cost_breakdown) =
+                game_string::written(m, |out| SUPPORT_COST.target().call(m, [faction.addr(), (&raw mut cost) as usize, actor.0 as usize, out]))?;
+            if cost <= 0 {
+                continue;
+            }
             if !post {
-                choices.push(Faction { id, name: text(faction.name().read(m)?)?, progress: faction.progress(m)?, cost });
+                let crest = match faction.r#type(m)? {
+                    Some(kind) => !m.u32(kind.addr() + 0x38)?,
+                    None => !0,
+                };
+                let faction_name = faction.name().read(m)?;
+                let owner_idx = faction.owner(m)?.index();
+                let mut joined = Vec::new();
+                let mut prov_count = 0usize;
+                for prov_id in faction.provinces().read(m, 4096)? {
+                    let Some(p) = usize::try_from(prov_id).ok().and_then(|idx| map.get(idx)) else { continue };
+                    if p.owner(m)?.index() != owner_idx {
+                        continue;
+                    }
+                    let pname = match p.geometry(m)? {
+                        Some(g) => game_string::read(m, g.addr() + ProvinceGeometry::NAME)?,
+                        None => p.id(m)?.to_string().into_bytes(),
+                    };
+                    if !joined.is_empty() {
+                        joined.extend_from_slice(b", ");
+                    }
+                    joined.extend_from_slice(&pname);
+                    prov_count += 1;
+                }
+                let provinces = if prov_count > 4 {
+                    crate::economy::localized(m, c"REBELSUPP_FACTION_LIST", [(c"VAL", crate::economy::Value::Integer(prov_count as i32))])?
+                } else {
+                    text(joined.clone())?
+                };
+                let progress = faction.progress(m)?;
+                let mut risk_bytes = format!("{:.2}%", f64::from(progress) / 1000.0).into_bytes();
+                if faction.active_revolt(m)? {
+                    risk_bytes.extend_from_slice(b" (");
+                    risk_bytes.extend_from_slice(&game_string::localized(m, c"SUPPORTREBELS_REBELREVOLTED".as_ptr() as usize)?);
+                    risk_bytes.push(b')');
+                }
+                m.write(a.addr() + DETAILS, &faction.addr().to_le_bytes())?;
+                let check = a.vslot(m, VALID)?;
+                let (can, refusal) = game_string::written(m, |s| m.call(check, &[a.addr(), s, 0]))?;
+                let enabled = can as u8 != 0;
+                let delayed = if enabled { game_string::written(m, |out| FACTION_UPRISING_TIP.target().call(m, [faction.addr(), out]))?.1 } else { refusal };
+                let main = if joined.is_empty() { faction_name.clone() } else { [faction_name.as_slice(), b"\n", &joined].concat() };
+                let select_tip = crate::domain::Tip::new(text(main)?, text(delayed)?);
+                choices.push(Faction { id, crest, name: text(faction_name)?, provinces, risk: text(risk_bytes)?, enabled, select_tip, progress, cost });
             }
             if Some(id) == key.faction {
-                selected = Some((faction, cost));
+                selected = Some((faction, cost, cost_breakdown));
             }
         }
+        m.write(a.addr() + DETAILS, &0usize.to_le_bytes())?;
         result.factions = choices.into_boxed_slice();
-        let Some((faction, cost)) = selected else { return Ok((result, None)) };
-        valid = cost >= 0 && ctx.country.treasury(m)? >= cost;
+        let Some((faction, cost, cost_breakdown)) = selected else { return Ok((result, None)) };
+        if !post {
+            result.rebel_cost_tip.delayed = text(cost_breakdown)?;
+        }
+        valid = cost > 0 && ctx.country.treasury(m)? >= cost;
         m.write(a.addr() + DETAILS, &faction.addr().to_le_bytes())?;
     }
     if let Some(choice) = key.exchange {
@@ -369,7 +443,8 @@ fn resolve(m: &Memory, ctx: &World, key: &Action, post: bool, name: Option<&Game
         };
     }
     if valid {
-        let needs_choice_check = matches!(key.detail, Detail::Country(Picker::Intervene | Picker::Enforce, _) | Detail::Insult(Some(_)));
+        let needs_choice_check =
+            matches!(key.detail, Detail::Country(Picker::Intervene | Picker::Enforce, _) | Detail::Insult(Some(_))) || key.selects_faction();
         let mut allowed = true;
         for method_offset in needs_choice_check.then_some(VALID).into_iter().chain([DiplomaticAction::OFFERED, DiplomaticAction::ALLOWED]) {
             let check = a.vslot(m, method_offset)?;
@@ -488,7 +563,7 @@ mod tests {
     #[test]
     fn verdict_counts_each_faction_and_its_name() {
         let name = GameText::from_bytes("Nobles").unwrap();
-        let row = Faction { id: 5, name: name.clone(), progress: 0, cost: 500 };
+        let row = Faction { id: 5, name: name.clone(), progress: 0, cost: 500, ..Faction::default() };
         let verdict = Verdict { title: name, factions: Box::new([row]), ..Verdict::default() };
         assert_eq!(Snapshot::Action(Box::new(verdict)).variable_bytes(), size_of::<Verdict>() + size_of::<Faction>() + 12);
     }

@@ -146,6 +146,16 @@ fn culture_progress(m: &Memory, p: Province) -> GResult<Option<i32>> {
     let thousandths = if returned == 0 { 0 } else { m.i32(returned)? };
     Ok(Some(((i64::from(thousandths) * 100_000 / 1000) / 1000) as i32))
 }
+fn core_progress(m: &Memory, p: Province, actor: Tag) -> GResult<Option<(bool, i32)>> {
+    for job in p.constructions().read(m, 4096)? {
+        if job.kind(m)? == 0x2dfd {
+            let ours = job.country(m)? == actor;
+            let pct = (job.progress(m)? / 10).clamp(0, 100);
+            return Ok(Some((ours, pct)));
+        }
+    }
+    Ok(None)
+}
 fn page_title(m: &Memory, ctx: &World, c: Country, actor: Tag, q: Query) -> GResult<GameText> {
     let key = match q {
         Query::Tab(Tab::Cores) => c"CV_BUILD_CORE",
@@ -268,6 +278,7 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
                 cost = crate::power::Spending::about_province(m, 17, province, 0)?.cost(m, actor)?;
                 CORE.target().call(m, [country, province, out, 0, 0, 1])? as u8 != 0
             }
+            Action::CancelCore => cmd.owner == actor && core_progress(m, p, actor)?.is_some_and(|(ours, _)| ours),
             Action::Exploit(skill) => {
                 gain = exploit_gain(m, province, *skill)?;
                 EXPLOIT.target().call(m, [country, *skill as usize, province, out])? as u8 != 0
@@ -315,6 +326,11 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
             Action::Build(_) | Action::Manufactory(_) => false,
         })
     })?;
+    let button_caption = if matches!(cmd.action, Action::Missionary(false)) {
+        localized(m, c"PW_SEND_MISSIONARY_COST", [(c"COST", Value::Fixed(cost))])?
+    } else {
+        GameText::empty()
+    };
     Ok(Choice {
         confirm: None,
         improvement_value: 0,
@@ -323,6 +339,7 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
         tooltip: text(why)?,
         order: allowed.then_some(cmd),
         label: GameText::empty(),
+        button_caption,
         delayed: GameText::empty(),
         modifier: GameText::empty(),
         modifier_delayed: GameText::empty(),
@@ -337,6 +354,7 @@ fn confirmation(m: &Memory, request: Confirmation<'_>, territory: bool, province
             if territory { c"CONFIRMAKETERRITORIALCORETEXT" } else { c"CONFIRMAKECORETEXT" },
             Some((c"CONFIRMAKECORECOST", c"MON_ADM_LONG")),
         ),
+        Confirmation::CancelCore => (c"CONFIRMCANCELMAKECORE", c"CONFIRMCANCELMAKECOREDESC", None),
         Confirmation::Missionary { recall: false } => (c"CONFIRMMISSIONTITLE", c"CONFIRMMISSIONTEXT", None),
         Confirmation::Missionary { recall: true } => (c"CONFIRMCANCELMISSIONTITLE", c"CONFIRMCANCELMISSIONTEXT", None),
         Confirmation::Culture(key) => {
@@ -402,7 +420,9 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         let mut culture_status_frame = None;
         let mut culture_tooltip = GameText::empty();
         let mut culture_delayed = GameText::empty();
+        let mut coring_progress = None;
         let mut converting_progress = None;
+        let mut active_missionary = false;
         let actions = match q {
             Query::Tab(Tab::Development) => (0..3).map(Action::Develop).collect(),
             Query::Tab(Tab::Exploit) => (0..3).map(Action::Exploit).collect(),
@@ -411,7 +431,14 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
                 if p.cores().read(m, 32768)?.contains(&actor) {
                     continue;
                 }
-                vec![Action::Core]
+                let mut list = vec![Action::Core];
+                if let Some((ours, pct)) = core_progress(m, p, actor)? {
+                    coring_progress = Some(pct);
+                    if ours {
+                        list.push(Action::CancelCore);
+                    }
+                }
+                list
             }
             Query::Tab(Tab::Culture) | Query::Culture(_) => {
                 let mut destination = None;
@@ -438,9 +465,10 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             Query::Tab(Tab::Missionaries) => {
                 let active = missionaries::CONSTRUCTION.call(m, [p.addr()])?;
                 let recall = active != 0 && m.u64(active + missionaries::SENDER)? == actor.0;
-                if !recall && p.religion(m)? == local.state_religion(m)? {
+                if active == 0 && p.religion(m)? == local.state_religion(m)? {
                     continue;
                 }
+                active_missionary = active != 0;
                 if let Some(religion) = p.religion(m)? {
                     detail = text(game_string::read(m, religion.addr() + 0xb0)?)?;
                 }
@@ -519,11 +547,11 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
             _ => 0,
         };
         let progress = match q {
-            Query::Tab(Tab::Missionaries) => p.missionary_progress(m)?.into(),
+            Query::Tab(Tab::Cores) => coring_progress,
+            Query::Tab(Tab::Missionaries) if active_missionary => Some(p.missionary_progress(m)?),
             Query::Tab(Tab::Culture) | Query::Culture(_) => converting_progress,
             _ => None,
-        }
-        .filter(|&v| v > 0 || matches!(q, Query::Tab(Tab::Culture) | Query::Culture(_)));
+        };
         let territory = match q {
             Query::Tab(Tab::Cores) => p.state(m)?.is_none(),
             Query::Tab(Tab::Development | Tab::Exploit) => match p.state(m)? {

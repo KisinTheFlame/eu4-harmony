@@ -134,8 +134,20 @@ impl View<'_, '_> {
                 let v = sorted[i];
                 row.label_tip(c"name", &v.name, &v.name_tip)?;
                 row.label_tip(c"dev", &v.dev, &v.dev_tip)?;
-                let frame = culture_frame(v.status);
-                row.image(IconNode::new(c"acceptance_level_icon", frame.map(|_| &v.status_tip)).frame(frame).show(RowScripted(frame.is_some())))?;
+                if template == "gov_view_presentculturegroupviewitem" {
+                    let m = v.modifier.as_ref();
+                    let mut icon =
+                        IconNode::new(c"culture_modifier_icon", m.map(|x| &x.tip)).texture(m.map(|x| x.texture.as_bytes())).show(RowScripted(m.is_some()));
+                    icon.input = m.map(|x| x.assimilated);
+                    row.image(icon)?;
+                    row.field(
+                        LabelNode::new(c"culture_modifier_label", m.map(|x| x.label.as_bytes()), m.map(|x| &x.tip)).row().show(RowScripted(m.is_some())),
+                    )?;
+                    row.field(LabelNode::new(c"culture_modifier_background", None, m.map(|x| &x.tip)).row())?;
+                } else {
+                    let frame = culture_frame(v.status);
+                    row.image(IconNode::new(c"acceptance_level_icon", frame.map(|_| &v.status_tip)).frame(frame).show(RowScripted(frame.is_some())))?;
+                }
                 if !c.assimilation {
                     for (key, order) in [(c"select_button", &v.primary), (c"promote_button", &v.promote)] {
                         row.button(ButtonNode::action(key, order.as_ref()).show(RowScripted(order.is_some())).hidden(HiddenEnablement::ForceDisabled))?;

@@ -44,6 +44,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x146543f, "48 8b 88 c8 00 00 00 48 8b 99 80 00 00 00", "Unit name editor and text setter").uses(&[GuiEditBox::EDITOR, 0x80]),
         Point::keep(0x1052a99, "48 8b 98 e8 01 00 00", "Battle counter lookup").uses(&[window_gui::FIND_ELEMENT]),
         Point::keep(0x1052b86, "49 8d 4c 24 30 ff d3", "Battle side GUI").uses(&[GuiWindow::GUI]),
+        Point::keep(0x104761b, "49 8b 06 4c 8b 40 30", "Place naval attacker subwindow").uses(&[0x30]),
+        Point::keep(0x1051970, "49 8b 7d 58 48 8b 07 48 8b 58 48", "Create combat modifier child window").uses(&[0x58, 0x48]),
+        Point::keep(0x10519a6, "49 8b 0c 24 4c 8b 89 48 01 00 00 4c 8d 43 30", "Register combat modifier child window").uses(&[0x148, GuiWindow::GUI]),
+        Point::keep(0x1053a4a, "49 8b 06 48 8b d7 49 8b ce ff 90 60 02 00 00", "Position combat modifier child window").uses(&[0x260]),
     ]
     .into_iter()
     .chain(regions::points())

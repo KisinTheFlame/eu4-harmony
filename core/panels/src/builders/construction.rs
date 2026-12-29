@@ -150,6 +150,13 @@ const TABS: [&CStr; 13] = [
 pub(super) fn tab(q: Query) -> Option<Tab> {
     Some(match q {
         Query::Tab(t) => t,
+        Query::TemplateEditor(plan) => {
+            if plan.fleet {
+                Tab::FleetTemplate
+            } else {
+                Tab::ArmyTemplate
+            }
+        }
         Query::Train(plan) => {
             if plan.fleet {
                 Tab::Navy
@@ -210,12 +217,15 @@ pub(super) fn initial_sort(query: Option<Query>) -> Sort {
         _ => Sort::default(),
     }
 }
-pub(super) fn demand(q: Query, groups: u16) -> Query {
+pub(super) fn demand(q: Query, groups: u16, plans: &[Composition; 2]) -> Query {
     match q {
         Query::Building(index) if groups & BUILD_SUBJECTS != 0 => Query::BuildingWithSubjects(index),
         Query::Manufactory if groups & BUILD_SUBJECTS != 0 => Query::ManufactoryWithSubjects,
         Query::Tab(Tab::Development) if groups & DEVELOP_SUBJECTS != 0 => Query::DevelopmentWithSubjects,
         Query::Tab(Tab::Missionaries) if groups & MISSION_SUBJECTS != 0 => Query::MissionariesWithSubjects,
+        Query::Tab(Tab::ArmyTemplate) => Query::TemplateEditor(plans[0]),
+        Query::Tab(Tab::FleetTemplate) => Query::TemplateEditor(plans[1]),
+        Query::TemplateEditor(plan) => Query::TemplateEditor(plans[usize::from(plan.fleet)]),
         _ => q,
     }
 }
@@ -249,20 +259,23 @@ fn filters(p: &mut Pass, t: Tab, groups: u16) -> Result<()> {
 fn province_filters_stay_with_the_selected_tool() {
     let development = Query::Tab(Tab::Development);
     let missions = Query::Tab(Tab::Missionaries);
+    let plans = [Composition::new(false), Composition::new(true)];
     let filters = DEVELOP_SUBJECTS | SHOW_EXPLOIT_TERRITORIES;
-    assert_eq!(demand(development, filters), Query::DevelopmentWithSubjects);
-    assert_eq!(demand(missions, filters), missions);
-    assert_eq!(demand(missions, MISSION_SUBJECTS), Query::MissionariesWithSubjects);
-    assert_eq!(demand(Query::Building(9), BUILD_SUBJECTS), Query::BuildingWithSubjects(9));
-    assert_eq!(demand(Query::Manufactory, BUILD_SUBJECTS), Query::ManufactoryWithSubjects);
+    assert_eq!(demand(development, filters, &plans), Query::DevelopmentWithSubjects);
+    assert_eq!(demand(missions, filters, &plans), missions);
+    assert_eq!(demand(missions, MISSION_SUBJECTS, &plans), Query::MissionariesWithSubjects);
+    assert_eq!(demand(Query::Building(9), BUILD_SUBJECTS, &plans), Query::BuildingWithSubjects(9));
+    assert_eq!(demand(Query::Manufactory, BUILD_SUBJECTS, &plans), Query::ManufactoryWithSubjects);
+    assert_eq!(demand(Query::Tab(Tab::ArmyTemplate), 0, &plans), Query::TemplateEditor(plans[0]));
+    assert_eq!(demand(Query::Tab(Tab::FleetTemplate), 0, &plans), Query::TemplateEditor(plans[1]));
     for query in [Query::Manufactory, Query::ManufactoryWithSubjects] {
         assert!(map_tool(query));
         assert_eq!(tab(query), Some(Tab::Buildings));
     }
-    assert_eq!(demand(Query::Tab(Tab::Buildings), BUILD_SUBJECTS), Query::Tab(Tab::Buildings));
+    assert_eq!(demand(Query::Tab(Tab::Buildings), BUILD_SUBJECTS, &plans), Query::Tab(Tab::Buildings));
     assert!(!territories(Tab::Development, filters));
     assert!(territories(Tab::Exploit, filters));
-    assert_eq!(demand(development, SHOW_DEVELOP_TERRITORIES), development);
+    assert_eq!(demand(development, SHOW_DEVELOP_TERRITORIES, &plans), development);
 }
 fn total(row: &Row) -> i32 {
     let d = &row.development;
@@ -425,6 +438,23 @@ fn content(p: &mut Pass, host: &mut Host, list: &[u8], active: Tab, rows: &[Row]
                 if let Some(c) = row.choices.first() {
                     p.text(c"overextension", format!("{}%", amount(c.gain)))?;
                 }
+                let coring = row.progress.is_some();
+                for (key, frame) in [(c"province_coreprogress_bar", row.progress), (c"province_coreprogress_frame", None)] {
+                    p.image(IconNode::new(key, TipSpec::Empty).show(RowScripted(coring)).frame(frame))?;
+                }
+                let intent = row.choices.get(1).and_then(|c| {
+                    let cmd = c.order.clone()?;
+                    Some(match &c.confirm {
+                        Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
+                        None => Intent::Order(p.actor(), cmd),
+                    })
+                });
+                let can_cancel = intent.is_some();
+                p.button(
+                    ButtonNode::new(c"province_coreprogress_cancel", click(intent), TipSpec::Empty)
+                        .show(RowScripted(coring))
+                        .hidden(HiddenEnablement::Sync(can_cancel)),
+                )?;
             }
             Tab::Missionaries => {
                 p.text(c"religion", row.detail.as_bytes())?;
@@ -433,6 +463,25 @@ fn content(p: &mut Pass, host: &mut Host, list: &[u8], active: Tab, rows: &[Row]
                     let text = value.as_ref().map_or_else(|| if c.label.is_empty() { c.modifier.as_bytes() } else { c.label.as_bytes() }, |s| s.as_bytes());
                     p.field(LabelNode::new(c"time", Some(text), (&c.delayed, &c.tooltip)).row())?;
                 }
+                let converting = row.progress.is_some();
+                let bar_frame = row.progress.map(|n| (n / 1000).clamp(0, 100));
+                for (key, frame) in [(c"missionary_progress", bar_frame), (c"missionary_progress_frame", None)] {
+                    p.image(IconNode::new(key, TipSpec::Empty).show(RowScripted(converting)).frame(frame))?;
+                }
+                let cancel_choice = row.choices.first().filter(|_| converting);
+                let intent = cancel_choice.and_then(|c| {
+                    let cmd = c.order.clone()?;
+                    Some(match &c.confirm {
+                        Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
+                        None => Intent::Order(p.actor(), cmd),
+                    })
+                });
+                let can_cancel = intent.is_some();
+                p.button(
+                    ButtonNode::new(c"province_missionaryprogress_cancel", click(intent), cancel_choice.map_or(TipSpec::Empty, choice_tip))
+                        .show(RowScripted(converting))
+                        .hidden(HiddenEnablement::Sync(can_cancel)),
+                )?;
             }
             Tab::Culture => {
                 let tip = (&row.culture_tooltip, &row.culture_delayed);
@@ -474,20 +523,26 @@ fn content(p: &mut Pass, host: &mut Host, list: &[u8], active: Tab, rows: &[Row]
             _ => (),
         }
         for (name, choice) in buttons.iter().zip(&row.choices) {
+            let in_progress = matches!(active, Tab::Cores | Tab::Missionaries | Tab::Culture) && row.progress.is_some();
             let intent = choice.order.clone().map(|cmd| match &choice.confirm {
                 Some(prompt) => Intent::Prompt(p.actor(), cmd, prompt.clone()),
                 None => Intent::Order(p.actor(), cmd),
             });
-            let mut node = ButtonNode::new(name, click(intent), choice_tip(choice));
-            if active == Tab::Culture {
-                node.visibility = RowScripted(row.progress.is_none());
+            let button_click = if active == Tab::Missionaries && in_progress { Click::Inactive } else { click(intent) };
+            let tip = if active == Tab::Missionaries && in_progress { TipSpec::Empty } else { choice_tip(choice) };
+            let mut node = ButtonNode::new(name, button_click, tip);
+            if active == Tab::Missionaries && !choice.button_caption.is_empty() {
+                node = node.caption(&choice.button_caption);
+            }
+            if matches!(active, Tab::Cores | Tab::Missionaries | Tab::Culture) {
+                node.visibility = RowScripted(!in_progress);
                 node.keep_receiver = true;
             }
             p.paint_button(node, |w, b| {
                 if active == Tab::Buildings {
                     w.set(b.0, eu4_harmony_core_native::objects::GuiButton::SET_RIGHT_CLICK, &[b.0, usize::from(choice.order.is_some())])?;
                 }
-                if host.query.is_some_and(map_tool) {
+                if host.query.is_some_and(map_tool) && !in_progress {
                     host.targets.insert(row.province.get(), DisplayedObjectId::from_addr(b.0));
                 }
                 Ok(())
@@ -546,7 +601,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
         if matches!(t, Tab::ArmyTemplate | Tab::FleetTemplate) {
             let back = if t == Tab::ArmyTemplate { Tab::Land } else { Tab::Navy };
             p.local(c"back_template_button", Local::Select(Query::Tab(back)), TipSpec::Empty)?;
-            templates::edit(p, host, t == Tab::FleetTemplate)?;
+            templates::edit(p, host, t == Tab::FleetTemplate, data)?;
         } else if t == Tab::Land {
             land::header(p, host, data)?;
         } else if t == Tab::Culture {
@@ -640,8 +695,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
             Some(Tab::Missionaries) => Some(c"CONFIRMMISSIONTITLE"),
             Some(Tab::Autonomy) => Some(c"local_autonomy"),
             Some(Tab::Culture) => Some(c"CHANGE_CULTURE"),
-            Some(Tab::ArmyTemplate) => Some(c"MACRO_ARMY_BUILDER"),
-            Some(Tab::FleetTemplate) => Some(c"MACRO_NAVY_BUILDER"),
+            Some(Tab::ArmyTemplate | Tab::FleetTemplate) => Some(c"MACRO_ARMY_BUILDER"),
             Some(Tab::Development) => Some(c"DEVELOP_PROVINCE"),
             Some(Tab::States) => Some(c"HEADER_STATES"),
             Some(Tab::Diplomacy) => Some(c"HEADER_DIPLOMACY"),

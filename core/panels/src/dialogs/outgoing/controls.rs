@@ -111,16 +111,25 @@ pub(super) fn factions(view: &mut View, pick: Option<u64>, v: &Verdict) -> Resul
     let rows: Vec<_> = entries.values().copied().collect();
     view.list(b"rebels", b"SupportRebelsDiplomacyDialogue_rebelentry", rows.iter().map(|entry| entry.id as usize), |row, i| {
         let entry = rows[i];
+        let crest = entry.crest as usize;
+        row.paint_button(ButtonNode::new(c"shield", Click::Inactive, TipSpec::Empty), |w, b| w.set(b.0, panels::provinces::SET_REBEL_FLAG, &[b.0, crest]))?;
         row.field(LabelNode::new(c"name", Some(entry.name.as_bytes()), TipSpec::Empty).row())?;
-        let risk = format!("{:.1}%", f64::from(entry.progress) / 1000.0);
-        row.field(LabelNode::new(c"revoltrisk", Some(risk.as_bytes()), TipSpec::Empty).row())?;
-        row.button(ButtonNode::new(c"select", Click::Bound(Choice::Faction(entry.id)), TipSpec::Empty).frame(1 + i32::from(pick == Some(entry.id))))?;
+        row.field(LabelNode::new(c"provinces", Some(entry.provinces.as_bytes()), TipSpec::Empty).row())?;
+        let risk = if entry.risk.is_empty() { format!("{:.2}%", f64::from(entry.progress) / 1000.0).into_bytes() } else { entry.risk.as_bytes().to_vec() };
+        row.field(LabelNode::new(c"revoltrisk", Some(&risk), TipSpec::Empty).row())?;
+        row.button(
+            ButtonNode::new(c"select", enabled(Choice::Faction(entry.id), entry.enabled), &entry.select_tip).frame(1 + i32::from(pick == Some(entry.id))),
+        )?;
         Ok(())
     })?;
     view.field(LabelNode::new(c"no_rebels_explanation", None, TipSpec::Empty).show(Visibility::Element(rows.is_empty())))?;
+    view.field(LabelNode::new(c"rebel_supporteff_label", None, &v.rebel_efficiency_tip))?;
+    let eff = if v.rebel_efficiency.is_empty() { b"100.0%".as_slice() } else { v.rebel_efficiency.as_bytes() };
+    view.field(LabelNode::new(c"rebel_supporteff_value", Some(eff), &v.rebel_efficiency_tip))?;
+    view.field(LabelNode::new(c"rebel_money_label", None, &v.rebel_cost_tip))?;
     let cost = pick.and_then(|id| entries.get(&id)).map_or(0, |row| row.cost);
-    let value = format!("{:.2}", f64::from(cost) / 1000.);
-    view.field(LabelNode::new(c"rebel_money_value", Some(value.as_bytes()), TipSpec::Empty))?;
+    let value = [format!("{:.2}", f64::from(cost) / 1000.).as_bytes(), b"\xa4"].concat();
+    view.field(LabelNode::new(c"rebel_money_value", Some(&value), &v.rebel_cost_tip))?;
     Ok(())
 }
 

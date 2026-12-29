@@ -22,6 +22,25 @@ pub struct Template {
     pub plan: Composition,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TemplateSummary {
+    pub templates: Box<[Template]>,
+    pub unlocked: [bool; 4],
+    pub max_provinces: u16,
+    pub cost: i32,
+    pub maintenance: i32,
+    pub manpower: i32,
+    pub cannons: i32,
+    pub days: i32,
+    pub days_unit: GameText,
+}
+
+impl TemplateSummary {
+    pub fn bytes(&self) -> usize {
+        size_of_val(&*self.templates) + self.templates.iter().map(|t| t.name.byte_len()).sum::<usize>() + self.days_unit.byte_len()
+    }
+}
+
 impl Template {
     pub fn save(&self, actor: Tag) -> Option<Command> {
         if !self.plan.valid() || safe(&self.name).is_none() {

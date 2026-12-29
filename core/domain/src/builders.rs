@@ -30,6 +30,7 @@ pub use ledger::Line;
 pub use ledger::Nation;
 pub use templates::Composition;
 pub use templates::Template;
+pub use templates::TemplateSummary;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Tab {
@@ -83,6 +84,7 @@ pub enum Query {
     Cultures,
     Culture(u32),
     Invest(i32),
+    TemplateEditor(Composition),
     Train(Composition),
     Recruit(u8),
     Flagship,
@@ -115,7 +117,7 @@ pub enum Snapshot {
     Provinces(ProvincePage),
     Menu(Box<[Selection]>),
     Companies(Box<[Company]>),
-    Templates(Box<[Template]>),
+    Templates(Box<TemplateSummary>),
     Diplomacy(ActionMenu),
 }
 
@@ -160,6 +162,7 @@ pub struct Row {
 impl Choice {
     pub fn bytes(&self) -> usize {
         self.label.byte_len()
+            + self.button_caption.byte_len()
             + self.confirm.as_ref().map_or(0, |p| size_of::<ConfirmPrompt>() + p.bytes())
             + self.delayed.byte_len()
             + self.modifier.byte_len()
@@ -173,6 +176,7 @@ impl Choice {
 pub struct Choice {
     pub confirm: Option<Box<ConfirmPrompt>>,
     pub label: GameText,
+    pub button_caption: GameText,
     pub delayed: GameText,
     pub modifier: GameText,
     pub modifier_delayed: GameText,
@@ -200,6 +204,7 @@ pub enum Action {
     Automate(improve::Order),
     Develop(u8),
     Core,
+    CancelCore,
     Exploit(u8),
     Autonomy(bool),
     Missionary(bool),
@@ -219,6 +224,7 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Confirmation<'a> {
     Core,
+    CancelCore,
     Missionary { recall: bool },
     Culture(&'a GameText),
     CancelCulture,
@@ -228,6 +234,7 @@ impl Command {
     pub fn confirmation(&self) -> Option<Confirmation<'_>> {
         match &self.action {
             Action::Core => Some(Confirmation::Core),
+            Action::CancelCore => Some(Confirmation::CancelCore),
             Action::Missionary(recall) => Some(Confirmation::Missionary { recall: *recall }),
             Action::Culture(key) => Some(Confirmation::Culture(key)),
             Action::CancelCulture => Some(Confirmation::CancelCulture),
@@ -266,7 +273,7 @@ impl Snapshot {
             Self::Ledger(l) => l.variable_bytes(),
             Self::Areas(a) => size_of_val(&**a) + a.iter().map(Area::bytes).sum::<usize>(),
             Self::Estates(s) => s.variable_bytes(),
-            Self::Templates(items) => size_of_val(&**items) + items.iter().map(|t| t.name.byte_len()).sum::<usize>(),
+            Self::Templates(summary) => size_of::<TemplateSummary>() + summary.bytes(),
             Self::Diplomacy(menu) => menu.variable_bytes(),
             Self::Companies(items) => size_of_val(&**items) + items.iter().map(Company::bytes).sum::<usize>(),
             Self::Land(menu) => menu.variable_bytes(),
