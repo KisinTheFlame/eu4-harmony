@@ -20,7 +20,7 @@ steps:
    capability had no answer, and each handler you changed has a test.
 
 a world, which answers session.get, country.get, hostile, opinion and
-opinions, province.get, list and neighbors, army.get, list, at, selected,
+opinions, province.get, list, selected and neighbors, army.get, list, at, selected,
 route_to, can_step, can_attack, move and stop, and the script group's flags
 and variables, kept as the mod sets them (a flag on the world's date):
 
@@ -34,6 +34,7 @@ and variables, kept as the mod sets them (a flag on the world's date):
     },
     armies = { { id = 1, owner = "CAS", province = 217, regiments = 10 } },
     selected = 1,
+    selected_province = 219,
     opinions = { { of = "GRA", toward = "CAS", opinion = -50, trust = 30 } },
   }
 

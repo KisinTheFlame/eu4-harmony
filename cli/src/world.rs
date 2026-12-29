@@ -52,6 +52,8 @@ pub struct World {
     armies: Vec<Army>,
     #[serde(default)]
     selected: Option<u64>,
+    #[serde(default)]
+    selected_province: Option<u32>,
     /// The flags and variables the mod set, by their scope and name: a
     /// flag's day, in Lua's form, and a variable's value.
     #[serde(skip)]
@@ -524,6 +526,12 @@ impl World {
                 };
                 Ok(Value::Array(self.known_countries().iter().filter(|of| **of != toward).map(row).collect()))
             }
+            Request::Province(ProvinceRequest::Selected {}) => self
+                .selected_province
+                .filter(|id| *id != 0)
+                .ok_or_else(province_checks::none_selected)
+                .and_then(|id| self.province(id))
+                .map(|place| json!(place.id)),
             Request::Province(ProvinceRequest::List { provinces }) => {
                 let row = |p: &Place| json!({"id": p.id, "kind": p.kind, "visible": p.visible, "owner": p.owner, "controller": p.controller.clone().or_else(|| p.owner.clone())});
                 Ok(Value::Array(match provinces {
@@ -696,6 +704,7 @@ mod tests {
                 {"id": 2, "owner": "GRA", "province": 223, "regiments": 6, "route": [219]},
             ],
             "selected": 1,
+            "selected_province": 219,
         }))
         .unwrap()
     }
@@ -722,6 +731,17 @@ mod tests {
     }
 
     #[test]
+    fn selected_province_is_independent_of_the_army_and_clears_on_close() {
+        let mut world = spain();
+        assert_eq!(ask(&mut world, "province.selected", json!({})).unwrap(), json!(219));
+        world.selected_province = Some(217);
+        assert_eq!(ask(&mut world, "province.selected", json!({})).unwrap(), json!(217));
+        world.selected_province = None;
+        assert_eq!(ask(&mut world, "province.selected", json!({})).unwrap_err().code, Code::NotFound);
+        assert_eq!(ask(&mut world, "army.selected", json!({})).unwrap(), json!(1));
+    }
+
+    #[test]
     fn the_world_answers_with_the_game_s_shapes() {
         let mut w = spain();
         let cases = [
@@ -731,6 +751,7 @@ mod tests {
             ("country.opinion", json!({"of": "CAS", "toward": "GRA"})),
             ("country.opinions", json!({"toward": "CAS"})),
             ("province.list", json!({})),
+            ("province.selected", json!({})),
             ("province.get", json!({"province": 219})),
             ("province.neighbors", json!({"province": 219})),
             ("army.get", json!({"army": 1})),

@@ -169,6 +169,7 @@ native_object! {
         panel_buttons: Option<GuiWindow> @ 0x1198,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
+        province_panel: Option<ProvincePanel> @ 0x1220,
         /// Nonzero when returning to the main menu on the next frame.
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
@@ -176,6 +177,23 @@ native_object! {
         /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
     }
+}
+
+native_object! {
+    pub struct ProvincePanel {
+        view: Option<ProvinceView> @ 0x10,
+    }
+}
+
+native_object! {
+    pub struct ProvinceView {
+        window: Option<GuiWindow> @ 0xa0,
+        province: Option<Province> @ 0x958,
+    }
+}
+
+impl ProvinceView {
+    pub const CLASS: usize = 0x1d79470;
 }
 
 impl InGameIdler {

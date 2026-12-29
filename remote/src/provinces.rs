@@ -12,6 +12,9 @@ group! {
     /// Provinces and their neighbors.
     "province": ProvinceRequest, ProvinceAnswer;
 
+    #[doc = "The province shown in the open province panel. Closing the panel clears the selection, even if the camera stays there."]
+    world Selected "selected" {} -> ProvinceId, "the province's id";
+
     /// Every province, or those named. In the player's view a province the
     /// player has not discovered has no owner or controller, as the map
     /// shows terra incognita.
