@@ -137,6 +137,12 @@ impl<'m> View<'_, 'm> {
         child.local(c"back_button", Action::Local(Subpanel::Closed), TipSpec::Empty)?;
         Ok(Some(child))
     }
+
+    fn raised_drawer(&mut self, name: &[u8], open: bool) -> Result<Option<View<'_, 'm>>> {
+        let Some(mut child) = self.raised_subwindow(name, open)? else { return Ok(None) };
+        child.local(c"back_button", Action::Local(Subpanel::Closed), TipSpec::Empty)?;
+        Ok(Some(child))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

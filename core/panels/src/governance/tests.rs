@@ -128,7 +128,7 @@ fn reform_templates_follow_the_capacity_of_the_loaded_interface() {
 }
 
 #[test]
-fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
+fn empty_hints_preserve_shortcuts_and_an_open_picker_raises_only_on_open_transition() {
     extern "C" fn raise(window: usize) -> usize {
         unsafe {
             *((window + 8) as *mut u32) += 1;
@@ -143,16 +143,23 @@ fn empty_hints_preserve_shortcuts_and_an_open_picker_is_raised_again() {
     let mut canvas = HostReconciler::<Intent>::default();
     canvas.attach(m, HostWindowId::from_addr(1), context);
     let w = WidgetPass::new(m, &|| true);
-    let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
-    let hint = GameText::from_bytes("Delayed").unwrap();
-    view.window_tip(&GameText::empty());
-    view.window_tip((&GameText::empty(), &hint));
-    view.window_tip(&GameText::empty());
     let vt = Object::new(0x100).u64(GuiWindow::RAISE_NODE, raise as *const () as u64);
     let window = Object::new(0x400).u8(GuiWindow::OPEN, 1).points_to(0, vt);
-    assert!(view.external_popup(GuiWindow::from_addr(window.at()), true).unwrap().is_some());
-    assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
-    assert_eq!(canvas.pending_tip(DisplayedObjectId::from_addr(1)).unwrap().delayed, hint);
+    {
+        let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        let hint = GameText::from_bytes("Delayed").unwrap();
+        view.window_tip(&GameText::empty());
+        view.window_tip((&GameText::empty(), &hint));
+        view.window_tip(&GameText::empty());
+        assert!(view.external_popup(GuiWindow::from_addr(window.at()), true).unwrap().is_some());
+        assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
+        assert_eq!(canvas.pending_tip(DisplayedObjectId::from_addr(1)).unwrap().delayed, hint);
+    }
+    {
+        let mut view = canvas.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        assert!(view.external_popup(GuiWindow::from_addr(window.at()), true).unwrap().is_some());
+        assert_eq!(m.u32(window.at() + 8).unwrap(), 1);
+    }
 }
 
 #[test]

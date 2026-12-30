@@ -327,12 +327,6 @@ impl View<'_, '_> {
 impl<'m> View<'_, 'm> {
     fn picker(&mut self, page: usize, offset: usize, open: bool) -> Result<Option<View<'_, 'm>>> {
         let at = self.memory().ptr(page + offset)?;
-        let Some(window) = GuiWindow::from_addr(at) else { return Ok(None) };
-        self.widgets().window(at, open)?;
-        if !open {
-            return Ok(None);
-        }
-        self.widgets().set(at, GuiWindow::RAISE_NODE, &[at])?;
-        Ok(Some(self.at_window(window)))
+        self.popup_window(GuiWindow::from_addr(at), open)
     }
 }

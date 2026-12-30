@@ -299,7 +299,7 @@ fn publish_and_revoke_receivers_and_hover_together_then_close_popups() {
     draw(&mut host, 2);
     assert!(host.commit_pass(&w, Tag(1), None, |_, _| Err("refused".into())).is_err());
     assert!(actions::published(hit).is_none() && tooltips::lookup(hit).is_none());
-    assert_eq!(m.u8(window.at() + 8), Ok(3));
+    assert_eq!(m.u8(window.at() + 8), Ok(1));
     draw(&mut host, 3);
     let large = HoverContent::new(tip.clone(), GameText::empty());
     host.targets.tips.extend((1..=16_385).map(|i| (DisplayedObjectId::from_addr(i), large.clone())));
@@ -309,9 +309,70 @@ fn publish_and_revoke_receivers_and_hover_together_then_close_popups() {
     assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
     window.set(GuiWindow::OPEN, &[1]);
     draw(&mut host, 1);
+    assert_eq!(m.u8(window.at() + 8), Ok(2));
     host.retire(m, true);
     assert_eq!(m.u8(window.at() + GuiWindow::OPEN), Ok(0));
     assert!(host.owner().is_none());
+}
+
+#[test]
+fn popups_and_raised_subwindows_raise_only_on_open_transitions() {
+    use eu4_harmony_core_native::objects::gui::window_gui;
+    extern "C" fn open_gui(gui: usize) {
+        unsafe {
+            *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 1;
+        }
+    }
+    extern "C" fn close_gui(gui: usize) {
+        unsafe {
+            *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 0;
+        }
+    }
+    extern "C" fn find_subwindow(root: usize, _: usize) -> usize {
+        unsafe { *((root + 16) as *const usize) }
+    }
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let root = controls(&image);
+    let gui_vt = Object::new(0x100).u64(window_gui::SHOW, open_gui as *const () as u64).u64(window_gui::HIDE, close_gui as *const () as u64);
+    let win_vt = Object::new(0x200).u64(GuiWindow::RAISE_NODE, show as *const () as u64).u64(GuiWindow::FIND_WINDOW, find_subwindow as *const () as u64);
+    root.set(0, &win_vt.at().to_ne_bytes());
+    let popup = Object::new(0x400).u64(0, win_vt.at() as u64).u64(GuiWindow::GUI, gui_vt.at() as u64);
+    let drawer = Object::new(0x400).u64(0, win_vt.at() as u64).u64(GuiWindow::GUI, gui_vt.at() as u64);
+    root.set(16, &drawer.at().to_ne_bytes());
+    let mut host = host(&image, &root);
+    let w = WidgetPass::new(m, &|| true);
+    let pass = |host: &mut HostReconciler<u8>, open: bool| {
+        let mut scope = host.begin_pass(&w, IdlerId::from_addr(1)).unwrap();
+        assert_eq!(scope.external_popup(GuiWindow::from_addr(popup.at()), open).unwrap().is_some(), open);
+        assert_eq!(scope.raised_subwindow(b"institutions_window", open).unwrap().is_some(), open);
+    };
+
+    // Initial closed -> open raises each window once.
+    pass(&mut host, true);
+    assert_eq!(m.u8(popup.at() + 8), Ok(1));
+    assert_eq!(m.u8(drawer.at() + 8), Ok(1));
+
+    // Steady-state open -> open reprojections never re-raise over confirmation dialogs.
+    pass(&mut host, true);
+    pass(&mut host, true);
+    assert_eq!(m.u8(popup.at() + 8), Ok(1));
+    assert_eq!(m.u8(drawer.at() + 8), Ok(1));
+
+    // Closing and re-opening raises once on the new open transition.
+    pass(&mut host, false);
+    assert_eq!(m.u8(popup.at() + GuiWindow::OPEN), Ok(0));
+    assert_eq!(m.u8(drawer.at() + GuiWindow::OPEN), Ok(0));
+    pass(&mut host, true);
+    assert_eq!(m.u8(popup.at() + 8), Ok(2));
+    assert_eq!(m.u8(drawer.at() + 8), Ok(2));
+
+    // If a tracked window is closed natively (e.g. Escape) before the next pass re-opens it, raise once again.
+    popup.set(GuiWindow::OPEN, &[0]);
+    pass(&mut host, true);
+    assert_eq!(m.u8(popup.at() + 8), Ok(3));
+    assert_eq!(m.u8(drawer.at() + 8), Ok(2));
 }
 
 #[test]

@@ -174,11 +174,8 @@ impl View<'_, '_> {
                 self.window()
             };
             let mut parent = self.at_window(parent);
-            let Some(mut popup) = parent.subwindow(p.screen, Some(show))? else { continue };
-            if kind == Harmonize {
-                let win = popup.window().addr();
-                popup.widgets().set(win, GuiWindow::RAISE_NODE, &[win])?;
-            }
+            let popup = if kind == Harmonize { parent.raised_subwindow(p.screen, show)? } else { parent.subwindow(p.screen, Some(show))? };
+            let Some(mut popup) = popup else { continue };
             any_open = true;
             let Some(group) = selected.and_then(options) else { continue };
             harmonize_open |= group.kind == Harmonize;

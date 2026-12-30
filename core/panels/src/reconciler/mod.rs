@@ -49,6 +49,8 @@ struct Targets<I> {
     tips: BTreeMap<DisplayedObjectId, HoverContent>,
     highlights: BTreeMap<DisplayedObjectId, Arc<[ProvinceId]>>,
     external: BTreeSet<usize>,
+    raised: BTreeMap<usize, bool>,
+    previous_raised: BTreeMap<usize, bool>,
     slides: BTreeSet<(SessionId, usize)>,
     previous: BTreeSet<(SessionId, usize)>,
     text: BTreeMap<usize, CachedText>,
@@ -75,6 +77,8 @@ impl<I> Default for HostReconciler<I> {
                 tips: BTreeMap::new(),
                 highlights: BTreeMap::new(),
                 external: BTreeSet::new(),
+                raised: BTreeMap::new(),
+                previous_raised: BTreeMap::new(),
                 slides: BTreeSet::new(),
                 previous: BTreeSet::new(),
                 text: BTreeMap::new(),
@@ -150,6 +154,7 @@ impl<I: Clone + Eq> HostReconciler<I> {
         let manager = GuiManager::current(w.m)?.ok_or("missing GUI manager")?;
         let targets = &mut self.targets;
         targets.previous = std::mem::take(&mut targets.slides);
+        targets.previous_raised = std::mem::take(&mut targets.raised);
         targets.hits.clear();
         targets.wanted.clear();
         targets.tips.clear();
@@ -303,6 +308,8 @@ impl<I: Clone + Eq> HostReconciler<I> {
         self.discard();
         self.targets.slides.clear();
         self.targets.previous.clear();
+        self.targets.raised.clear();
+        self.targets.previous_raised.clear();
         for window in std::mem::take(&mut self.targets.external) {
             if live && m.u8(window + GuiWindow::DEAD) == Ok(0) {
                 let _ = WidgetPass::new(m, &crate::on_gui_thread).window(window, false);
@@ -394,6 +401,29 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
     fn child(&mut self, root: usize) -> Scope<'_, 'm, I> {
         Scope { root, entry: None, buttons: self.buttons, tree: self.tree, targets: self.targets, ..*self }
     }
+    fn open_and_raise_once(&mut self, at: usize, open: bool) -> Result<bool> {
+        if at == 0 {
+            return Ok(false);
+        }
+        if !open {
+            self.targets.raised.remove(&at);
+            self.w.window(at, false)?;
+            return Ok(false);
+        }
+        let prior = self.targets.previous_raised.get(&at).copied();
+        let open_before = self.w.m.u8(at + GuiWindow::OPEN)? != 0;
+        self.w.window(at, true)?;
+        let open_after = self.w.m.u8(at + GuiWindow::OPEN)? != 0;
+        let already_open = match prior {
+            Some(observed_open) => !observed_open || open_before,
+            None => false,
+        };
+        self.targets.raised.insert(at, open_after);
+        if !already_open {
+            self.w.set(at, GuiWindow::RAISE_NODE, &[at])?;
+        }
+        Ok(true)
+    }
     pub fn subwindow(&mut self, name: &[u8], open: Option<bool>) -> Result<Option<Scope<'_, 'm, I>>> {
         let window = self.w.subwindow(self.root, name)?;
         if let Some(show) = open {
@@ -401,17 +431,24 @@ impl<'a, 'm, I> Scope<'a, 'm, I> {
         }
         Ok((window != 0 && open != Some(false)).then(|| self.child(window)))
     }
+    pub fn raised_subwindow(&mut self, name: &[u8], open: bool) -> Result<Option<Scope<'_, 'm, I>>> {
+        let window = self.w.subwindow(self.root, name)?;
+        Ok(self.open_and_raise_once(window, open)?.then(|| self.child(window)))
+    }
+    pub fn popup_window(&mut self, window: Option<GuiWindow>, open: bool) -> Result<Option<Scope<'_, 'm, I>>> {
+        let Some(window) = window else { return Ok(None) };
+        let at = window.addr();
+        Ok(self.open_and_raise_once(at, open)?.then(|| self.child(at)))
+    }
     pub fn external_popup(&mut self, window: Option<GuiWindow>, open: bool) -> Result<Option<Scope<'_, 'm, I>>> {
         let Some(window) = window else { return Ok(None) };
         let at = window.addr();
-        self.w.window(at, open)?;
-        if !open {
+        if open {
+            self.targets.external.insert(at);
+        } else {
             self.targets.external.remove(&at);
-            return Ok(None);
         }
-        self.targets.external.insert(at);
-        self.w.set(at, GuiWindow::RAISE_NODE, &[at])?;
-        Ok(Some(self.child(at)))
+        self.popup_window(Some(window), open)
     }
     /// A secondary click needs a press lifetime even without a primary action.
     pub(crate) fn fallback_binding(&mut self, id: DisplayedObjectId, intent: I) {

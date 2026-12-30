@@ -85,7 +85,9 @@ pub(in super::super) fn ensure_root(w: &WidgetPass, owner: usize) -> Result<()> 
     if m.ptr(slot)? != root {
         return Ok(());
     }
-    w.set(root, GuiWindow::RAISE_NODE, &[root])?;
+    if m.u8(root + GuiWindow::OPEN)? == 0 {
+        w.set(root, GuiWindow::RAISE_NODE, &[root])?;
+    }
     let gui = root + GuiWindow::GUI;
     game_string::with_string(m, b"papacy_window", |name| w.set(gui, window_gui::SET_TOOLTIP_GROUP, &[gui, name]))
 }
@@ -320,5 +322,8 @@ mod tests {
         assert_eq!(m.u8(manager.at() + 16).unwrap(), 1);
         assert_eq!(m.u8(window.at() + 16).unwrap(), 2);
         assert_eq!(m.u8(window.at() + GuiWindow::OPEN).unwrap(), 0);
+        window.set(GuiWindow::OPEN, &[1]);
+        ensure_root(&pass, owner.at()).unwrap();
+        assert_eq!(m.u8(window.at() + 16).unwrap(), 2);
     }
 }

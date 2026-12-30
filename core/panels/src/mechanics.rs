@@ -296,7 +296,7 @@ impl Local {
                 let parent = if owner == 0 { 0 } else { m.ptr(owner + HRE.root)? };
                 if live_window(m, parent)? && m.u8(parent + GuiWindow::OPEN)? != 0 && vote_box(m, owner)? == root && live_window(m, root)? {
                     let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
-                    if show {
+                    if show && m.u8(root + GuiWindow::OPEN)? == 0 {
                         pass.set(root, GuiWindow::RAISE_NODE, &[root])?;
                     }
                     pass.window(root, show)?;
@@ -331,7 +331,12 @@ impl Local {
                 let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
                 let window = pass.subwindow(parent.addr(), name)?;
                 if window != 0 && (next.is_closed() || next.is_open(HostWindowId::from_addr(window))) {
-                    pass.window(window, !next.is_closed())?;
+                    let show = !next.is_closed();
+                    let opening = show && m.u8(window + GuiWindow::OPEN)? == 0;
+                    pass.window(window, show)?;
+                    if opening {
+                        pass.set(window, GuiWindow::RAISE_NODE, &[window])?;
+                    }
                 }
             }
             Self::Diplomacy(tag) => {
