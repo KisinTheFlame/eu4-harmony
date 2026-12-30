@@ -175,7 +175,10 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     }
     if let Action::Estate(choice) = &command.action {
         let governance::Snapshot::Estates(s) = governance::evaluate(m, ctx, &governance::Query::Estates).ok()? else { return None };
-        let mut valid = s.interactions.iter().map(|v| &v.action).chain(s.estates.iter().flat_map(|e| e.privileges.iter().map(|v| &v.action)));
+        let mut valid =
+            s.interactions.iter().map(|v| &v.action).chain(
+                s.estates.iter().flat_map(|e| e.privileges.iter().flat_map(|v| std::iter::once(&v.action).chain(v.picker.as_deref().map(|p| &p.action)))),
+            );
         if !valid.any(|a| a.enabled && &a.command == choice) {
             return None;
         }

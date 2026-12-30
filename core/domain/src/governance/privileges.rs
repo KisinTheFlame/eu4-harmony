@@ -18,6 +18,7 @@ values! {
         modifiers: GameText,
         effects: GameText,
         cooldown: GameText,
+        action: Action,
         impacts: [Impact; 4],
     }
 }

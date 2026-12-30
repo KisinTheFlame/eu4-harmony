@@ -117,7 +117,11 @@ impl View<'_, '_> {
             let mut button = if index == taken {
                 ButtonNode::local(c"button", Local::Back, TipSpec::Empty)
             } else {
-                choice_closing(c"button", &item.choice, AfterConfirm::CloseTeaching)
+                let click = click(item.choice.command.clone().map(|cmd| match &item.choice.confirm {
+                    Some(prompt) => Action::PickTeaching(cmd, prompt.clone()),
+                    None => Action::Post(cmd),
+                }));
+                ButtonNode::new(c"button", click, &item.choice)
             };
             // Preserve the complete teaching tooltip, including delayed text.
             if let Some(tip) = tip.filter(|t| !t.is_empty()) {

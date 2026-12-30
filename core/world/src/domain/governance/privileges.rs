@@ -116,7 +116,7 @@ impl Picker<'_> {
         ])
     }
 
-    fn row(&self, at: usize, name: &[u8], description: GameText) -> GResult<Box<PickerRow>> {
+    fn row(&self, at: usize, name: &[u8], description: GameText, action: Action) -> GResult<Box<PickerRow>> {
         let m = self.m;
         let mut scope = conditions::Scope::new(m, self.country.player, 0)?;
         // The two picker columns are also their delayed tooltips.
@@ -144,8 +144,44 @@ impl Picker<'_> {
             modifiers,
             effects,
             cooldown,
+            action,
             impacts: self.impacts(at)?,
         }))
+    }
+
+    fn grant_action(&self, at: usize, estate_id: usize, id: usize, name: &[u8], summary: &mut Option<Vec<u8>>) -> GResult<Action> {
+        let m = self.m;
+        let tag = self.country.player;
+        let (can, reasons) = game_string::written(m, |out| e::CAN_GRANT.call(m, [self.entry.addr(), (&raw const tag.0) as usize, at, out]))?;
+        let enabled = can as u8 != 0;
+        let button = if enabled { local(m, "GRANT_PRIVILEGE_DESC")? } else { loc(m, c"CANNOT_GRANT_PRIVILEGE", &[(c"REASON", &reasons)])? };
+        let mut act = action(enabled, button, e::written("grant_privilege", tag, estate_id, id))?;
+        if enabled {
+            let effect = match summary {
+                Some(s) => s.as_slice(),
+                None => {
+                    let mut scope = conditions::Scope::new(m, tag, 0)?;
+                    let (_, s) = game_string::written(m, |out| SUMMARY.call(m, [at, out, scope.address(), self.entry.addr(), 0]))?;
+                    summary.insert(s).as_slice()
+                }
+            };
+            let cost = m.i32(m.at(GRANT_PRIVILEGE_COST))?.wrapping_mul(1000);
+            let key = if cost != 0 { c"CONFIRM_GRANT_PRIVILEGE_DESC" } else { c"CONFIRM_GRANT_PRIVILEGE_DESC_NO_COST" };
+            act.confirm = Some(crate::domain::ConfirmPrompt::country_message(
+                local(m, "CONFIRM_GRANT_PRIVILEGE_TITLE")?,
+                localized(
+                    m,
+                    key,
+                    [
+                        (c"PRIVILEGE", Value::Text(name)),
+                        (c"ESTATE", Value::Text(self.estate.as_bytes())),
+                        (c"COST", Value::Fixed(cost)),
+                        (c"EFFECT", Value::Text(effect)),
+                    ],
+                )?,
+            ));
+        }
+        Ok(act)
     }
 
     fn capture(&self, at: usize, estate_id: usize, granted: bool, visible: bool) -> GResult<Privilege> {
@@ -160,44 +196,27 @@ impl Picker<'_> {
         let name = format(NAME)?;
         let description = format(DESCRIPTION)?;
         let heading = [b"\xa7Y".as_slice(), &name, b"\xa7!\n"].concat();
-        let (can, reasons) = game_string::written(m, |out| {
-            if granted {
-                e::CAN_REVOKE.call(m, [self.entry.addr(), tag.0 as usize, at, 0, out])
-            } else {
-                e::CAN_GRANT.call(m, [self.entry.addr(), (&raw const tag.0) as usize, at, out])
-            }
-        })?;
-        let enabled = can as u8 != 0;
-        let button = match (granted, enabled) {
-            (true, true) => local(m, "REVOKE_PRIVILEGE_DESC")?,
-            (false, true) => local(m, "GRANT_PRIVILEGE_DESC")?,
-            (true, false) => loc(m, c"CANNOT_REVOKE_PRIVILEGE", &[(c"REASON", &reasons)])?,
-            (false, false) => loc(m, c"CANNOT_GRANT_PRIVILEGE", &[(c"REASON", &reasons)])?,
-        };
-        let command = e::written(if granted { "revoke_privilege" } else { "grant_privilege" }, tag, estate_id, id);
-        let picker = if visible { Some(self.row(at, &name, text([&heading[..], &description].concat())?)?) } else { None };
-        let granted_tip = if granted {
+        let mut summary = None;
+        let (act, granted_tip, picker) = if granted {
+            let (can, reasons) = game_string::written(m, |out| e::CAN_REVOKE.call(m, [self.entry.addr(), tag.0 as usize, at, 0, out]))?;
+            let enabled = can as u8 != 0;
+            let button = if enabled { local(m, "REVOKE_PRIVILEGE_DESC")? } else { loc(m, c"CANNOT_REVOKE_PRIVILEGE", &[(c"REASON", &reasons)])? };
             let mut scope = conditions::Scope::new(m, tag, 0)?;
-            let mut main = heading;
-            main.extend(game_string::written(m, |out| SUMMARY.call(m, [at, out, scope.address(), self.entry.addr(), 0]))?.1);
+            let (_, effect) = game_string::written(m, |out| SUMMARY.call(m, [at, out, scope.address(), self.entry.addr(), 0]))?;
+            let mut main = heading.clone();
+            main.extend_from_slice(&effect);
             main.extend(game_string::written(m, |out| EFFECTS.call(m, [at, out, scope.address(), at, 0, 1]))?.1);
             if !reasons.is_empty() {
                 main.extend_from_slice(local(m, "TO_REVOKE_PRIVILEGE_INTRO")?.as_bytes());
                 main.push(b'\n');
-                main.extend(reasons);
+                main.extend_from_slice(&reasons);
             }
-            Tip::new(text(main)?, text(description)?)
-        } else {
-            Tip::default()
-        };
-        let mut act = action(enabled, button, command)?;
-        if enabled {
-            let mut scope = conditions::Scope::new(m, tag, 0)?;
-            let (_, effect) = game_string::written(m, |out| SUMMARY.call(m, [at, out, scope.address(), self.entry.addr(), 0]))?;
-            let prompt = if granted {
+            let granted_tip = Tip::new(text(main)?, text(&description)?);
+            let mut act = action(enabled, button, e::written("revoke_privilege", tag, estate_id, id))?;
+            if enabled {
                 let mut val = 0i32;
                 REVOKE_LOYALTY_COST.call(m, [self.country.country.addr(), &raw mut val as usize])?;
-                crate::domain::ConfirmPrompt::country_message(
+                act.confirm = Some(crate::domain::ConfirmPrompt::country_message(
                     local(m, "CONFIRM_REVOKE_PRIVILEGE_TITLE")?,
                     localized(
                         m,
@@ -209,26 +228,21 @@ impl Picker<'_> {
                             (c"VAL", Value::Fixed(val)),
                         ],
                     )?,
-                )
+                ));
+            }
+            summary = Some(effect);
+            let picker = if visible {
+                let picker_act = self.grant_action(at, estate_id, id, &name, &mut summary)?;
+                Some(self.row(at, &name, text([&heading[..], &description].concat())?, picker_act)?)
             } else {
-                let cost = m.i32(m.at(GRANT_PRIVILEGE_COST))?.wrapping_mul(1000);
-                let key = if cost != 0 { c"CONFIRM_GRANT_PRIVILEGE_DESC" } else { c"CONFIRM_GRANT_PRIVILEGE_DESC_NO_COST" };
-                crate::domain::ConfirmPrompt::country_message(
-                    local(m, "CONFIRM_GRANT_PRIVILEGE_TITLE")?,
-                    localized(
-                        m,
-                        key,
-                        [
-                            (c"PRIVILEGE", Value::Text(&name)),
-                            (c"ESTATE", Value::Text(self.estate.as_bytes())),
-                            (c"COST", Value::Fixed(cost)),
-                            (c"EFFECT", Value::Text(&effect)),
-                        ],
-                    )?,
-                )
+                None
             };
-            act.confirm = Some(prompt);
-        }
+            (act, granted_tip, picker)
+        } else {
+            let act = self.grant_action(at, estate_id, id, &name, &mut summary)?;
+            let picker = if visible { Some(self.row(at, &name, text([&heading[..], &description].concat())?, act.clone())?) } else { None };
+            (act, Tip::default(), picker)
+        };
         Ok(Privilege { id, name: text(name)?, sprite: text(game_string::read(m, at + SPRITE)?)?, action: act, granted_tip, granted, picker })
     }
 }

@@ -329,7 +329,7 @@ impl View<'_, '_> {
                 row.label_tip(key, value, (&item.description, delayed))?;
             }
             for name in BUTTONS {
-                let mut button = ButtonNode::action(name, Some(&p.action)).show(Visibility::Keep);
+                let mut button = ButtonNode::action(name, Some(&item.action)).show(Visibility::Keep);
                 if name == BUTTONS[0] {
                     button = button.sprite(p.sprite.as_bytes());
                 }
@@ -490,5 +490,34 @@ mod tests {
         }
         assert_eq!(m.u8(bar.at() + GuiElement::VISIBLE), Ok(0));
         display.retire(m, true);
+    }
+
+    #[test]
+    fn granted_privileges_stay_disabled_in_picker_even_when_revocation_is_enabled() {
+        let revoke_cmd = data::Command::Written(GameText::from_bytes("revoke_privilege={}").unwrap());
+        let grant_cmd = data::Command::Written(GameText::from_bytes("grant_privilege={}").unwrap());
+        let slot_revoke = data::Action::new(true, GameText::from_bytes("Revoke").unwrap(), revoke_cmd.clone())
+            .confirmed(GameText::from_bytes("Confirm Revoke").unwrap(), GameText::from_bytes("Body").unwrap());
+        let picker_grant_disabled = data::Action::new(false, GameText::from_bytes("Already granted").unwrap(), grant_cmd.clone());
+        let privilege = data::Privilege {
+            id: 7,
+            name: GameText::from_bytes("Land Rights").unwrap(),
+            sprite: GameText::from_bytes("GFX_privilege").unwrap(),
+            action: slot_revoke,
+            granted_tip: data::Tip::default(),
+            granted: true,
+            picker: Some(Box::new(data::PickerRow {
+                title: GameText::from_bytes("Land Rights").unwrap(),
+                description: GameText::from_bytes("Desc").unwrap(),
+                modifiers: GameText::empty(),
+                effects: GameText::empty(),
+                cooldown: GameText::empty(),
+                action: picker_grant_disabled,
+                impacts: std::array::from_fn(|_| data::Impact { value: GameText::empty(), tooltip: GameText::empty(), texture: GameText::empty() }),
+            })),
+        };
+        assert!(matches!(privilege.action.click(), Click::Action { enabled: true, intent: Intent::Prompt(c, _) } if c == revoke_cmd));
+        let picker_row = privilege.picker.as_ref().unwrap();
+        assert!(matches!(picker_row.action.click(), Click::Action { enabled: false, intent: Intent::Order(c) } if c == grant_cmd));
     }
 }

@@ -150,7 +150,6 @@ impl Selection {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AfterConfirm {
     ClosePopup,
-    CloseTeaching,
 }
 
 #[derive(PartialEq, Eq, Clone)]
@@ -162,6 +161,7 @@ enum Action {
     HolySite(ProvinceId),
     Highlight(std::rc::Rc<[ProvinceId]>),
     PickAncestor(Box<Choice>),
+    PickTeaching(Command, ConfirmPrompt),
     Recruit(panels::map_prompts::leader::Request),
     Confirm(Command, ConfirmPrompt, Option<AfterConfirm>),
     ResolveRebel(rebels::Resolve),
@@ -182,20 +182,6 @@ fn close_popup(_: &Memory, _: usize) {
             }
         }
     });
-}
-
-fn close_teaching(m: &Memory, _: usize) {
-    let picker = VISITED.with_borrow_mut(|pages| {
-        let state = pages.get_mut(&6)?;
-        state.selection.apply(Local::Back);
-        state.canvas.clear_bindings();
-        panels::pass::invalidate_projection();
-        crate::host().bump_gui_reuse_epoch();
-        Some(state.faith.teaching_picker)
-    });
-    if let Some(window) = picker.filter(|w| *w != 0) {
-        let _ = WidgetPass::new(m, &panels::on_gui_thread).window(window, false);
-    }
 }
 fn submit_cores(root: PublicationRoot, actor: Tag, orders: &[Command]) -> Result<()> {
     use crate::publication::{panel_bus, InputPayload, OrderedCommand, OrderedInput, MAX_ORDERED_INPUTS};
@@ -649,12 +635,24 @@ impl State {
             Action::ResolveRebel(resolve) => resolve.register(button, root, actor),
             Action::Recruit(request) => button.local(move |_, idler| panels::map_prompts::leader::open(idler, root, actor, request)),
             Action::Confirm(command, prompt, after) => {
-                let close = match after {
-                    Some(AfterConfirm::ClosePopup) => Some(close_popup as fn(&Memory, usize)),
-                    Some(AfterConfirm::CloseTeaching) => Some(close_teaching as fn(&Memory, usize)),
-                    None => None,
-                };
+                let close = after.map(|AfterConfirm::ClosePopup| close_popup as fn(&Memory, usize));
                 button.confirm(root, actor, DomainCommand::Internal(command), prompt, close)
+            }
+            Action::PickTeaching(command, prompt) => {
+                let command = DomainCommand::Internal(command);
+                button.local(move |m, idler| {
+                    panels::map_prompts::confirm_domain(m, idler.addr(), root, actor, command.clone(), prompt.clone(), None)?;
+                    let picker = VISITED.with_borrow_mut(|pages| {
+                        let state = pages.get_mut(&6).filter(|s| s.host == host && s.context.same_context(&root))?;
+                        state.selection.apply(Local::Back);
+                        state.canvas.clear_bindings();
+                        Some(state.faith.teaching_picker)
+                    });
+                    if let Some(window) = picker.filter(|w| *w != 0) {
+                        WidgetPass::new(m, &panels::on_gui_thread).window(window, false)?;
+                    }
+                    Ok(ApplyOutcome::Rebuild)
+                })
             }
             Action::PickAncestor(pick) => {
                 let Choice { title, detail: body, command, .. } = *pick;

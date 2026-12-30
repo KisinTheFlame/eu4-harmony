@@ -14,6 +14,16 @@ fn a_confirmed_order_keeps_the_command_and_both_tooltip_strings() {
     assert!(matches!(confirmed.click(), Click::Action { enabled: false, intent: Intent::Prompt(c, p) }
         if c == command && Some(&p) == confirmed.confirm.as_ref()));
     assert!(matches!(confirmed.tip(), TipSpec::Pair(a,b) if a==&main && b==&delayed));
+    assert!(after_prompt_accept(&command).is_some());
+    for keep_open in [
+        data::Command::Advisor { seat: 0, occupant: Some(3), order: data::AdvisorOrder::Fire },
+        data::Command::Advisor { seat: 0, occupant: None, order: data::AdvisorOrder::Dismiss(3) },
+        data::Command::Written(GameText::from_bytes("grant_privilege={}").unwrap()),
+        data::Command::Written(GameText::from_bytes("revoke_privilege={}").unwrap()),
+        data::Command::Written(GameText::from_bytes("crown_land_interaction={}").unwrap()),
+    ] {
+        assert!(after_prompt_accept(&keep_open).is_none());
+    }
 }
 
 #[test]

@@ -160,14 +160,8 @@ fn close_pool(_: &Memory, _: usize) {
     panels::pass::invalidate_projection();
     crate::host().bump_gui_reuse_epoch();
 }
-fn close_privileges(_: &Memory, _: usize) {
-    DISPLAYS.with_borrow_mut(|pages| {
-        if let Some(d) = pages.get_mut(&13).filter(|d| matches!(d.state.menu.current(), Some(Menu::Privileges(_)))) {
-            d.state.menu.close();
-        }
-    });
-    panels::pass::invalidate_projection();
-    crate::host().bump_gui_reuse_epoch();
+fn after_prompt_accept(order: &data::Command) -> Option<fn(&Memory, usize)> {
+    matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. }).then_some(close_pool as fn(&Memory, usize))
 }
 pub(super) fn reset() {
     DEMANDS.reset();
@@ -294,13 +288,7 @@ fn project(
             Ok(ApplyOutcome::Rebuild)
         }),
         Intent::Prompt(order, text) => {
-            let after = if matches!(order, data::Command::Advisor { order: data::AdvisorOrder::Hire(_), .. }) {
-                Some(close_pool as fn(&Memory, usize))
-            } else if q == Query::Estates {
-                Some(close_privileges as fn(&Memory, usize))
-            } else {
-                None
-            };
+            let after = after_prompt_accept(&order);
             button.confirm(context, viewer, DomainCommand::Governance(order), text, after)
         }
         Intent::Order(order) => button.command(viewer, DomainCommand::Governance(order)),
