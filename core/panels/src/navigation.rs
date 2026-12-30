@@ -81,6 +81,9 @@ pub(super) fn adopt_viewer(m: &Memory, idler: usize, root: PublicationRoot) -> R
         return Ok(());
     }
     let prior = LAST_ADOPTED_VIEWER.replace(Some(current));
+    if m.ptr(idler) == Ok(m.at(eu4_harmony_core_native::objects::campaign::classes::MAP_MANAGER)) {
+        let _ = m.write(idler + builders::OBSERVER_SELECT_COUNTRY, &[0]);
+    }
     let pass = widgets::WidgetPass::new(m, &uses_ordered_inputs);
     let interface = m.ptr(idler + 0x1178)?;
     if interface != 0 {

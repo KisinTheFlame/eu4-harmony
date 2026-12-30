@@ -145,10 +145,50 @@ mid_hook! {
     }
 }
 
+fn refresh_after_controller_change(m: &Memory, world: usize) {
+    if world == 0 {
+        return;
+    }
+    let _ = game::player::clear_in_view_tag(m, world);
+    if let Err(error) = FOG.target().call(m, []) {
+        log_once!("drawing: controller visibility unavailable: {error}");
+    }
+    if let Ok(idler) = m.ptr(world + World::MAP_MANAGER) {
+        if idler != 0 && m.ptr(idler) == Ok(m.at(MAP_MANAGER)) {
+            if let Ok(list) = m.ptr(idler + InGameIdler::REFRESH_LIST) {
+                let _ = m.write(idler + InGameIdler::REFRESH_LIST + 8, &list.to_le_bytes());
+            }
+            let _ = m.write(idler + crate::drawing::prepare::IDLER_PASSES, &[1]);
+            let _ = m.write(idler + crate::drawing::prepare::IDLER_PASSES + 2, &[1, 1]);
+            if let Ok(mask) = m.u32(idler + InGameIdler::REFRESH_MASK) {
+                let _ = m.write(idler + InGameIdler::REFRESH_MASK, &(mask | 0x80).to_le_bytes());
+            }
+            let _ = m.write(idler + InGameIdler::REFRESH_FLAG, &[1]);
+            if let Ok(mode) = m.u32(idler + InGameIdler::MODE) {
+                if mode == 5 || mode == 0x12 {
+                    let _ = eu4_harmony_core_native::objects::map_rva::REFRESH.call(m, [idler, mode as usize, 0, 1]);
+                }
+            }
+            if let Err(error) = selection::schedule_current_map_colors(m, idler) {
+                log_once!("drawing: controller map colors unavailable: {error}");
+            }
+            let _ = m.write(idler + crate::drawing::prepare::IDLER_COLORS_AT, &0u64.to_ne_bytes());
+        }
+    }
+    if let Ok(map) = m.ptr(m.at(APP)).and_then(|app| if app != 0 { m.ptr(app + Application::MAP) } else { Ok(0) }) {
+        if map != 0 {
+            let _ = m.write(map + eu4_harmony_core_native::objects::GraphicalMap::NAMES_DUE, &[1]);
+            crate::drawing::FORCE_MAP_NAMES_REBUILD.store(true, Ordering::Release);
+        }
+    }
+}
+
 mid_hook! {
     TABS(ctx) -> Native = 0x278a9a, Local = 0x278bc3 => {
         if local(ctx.rsi) {
-            SWITCH.set(None);
+            if let Some(change) = SWITCH.replace(None) {
+                refresh_after_controller_change(&hooked_memory(), change.pair.world);
+            }
             return Exit::Local;
         }
         ctx.rax = hooked_memory().ptr(ctx.rsi).unwrap_or(0);
@@ -163,9 +203,6 @@ mid_hook! {
         if local(ctx.rsi) {
             if let (Some(change), Some(context), Ok(tag)) = (SWITCH.get(), WORLD_EXECUTOR.active_context(), m.u64(ctx.r12)) {
                 super::super::panels::map_prompts::colony::switching(context.root(), Tag(tag), change.colony);
-            }
-            if let Err(error) = FOG.target().call(&m, []) {
-                log_once!("drawing: controller visibility unavailable: {error}");
             }
             ctx.rax = ctx.rsi;
             return Exit::Local;
@@ -228,4 +265,108 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x76b8b3, "48 8b 01 ff 90 80 00 00 00", "new country session"),
         Point::keep(0x76b8bc, "40 38 78 54", "new country session flags"),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::{
+        objects::{campaign::tag, GraphicalMap},
+        test_image::{Image, Object},
+    };
+    use std::cell::RefCell;
+
+    fn tag_of(letters: &[u8; 3], index: i16, kind: u8, valid: bool) -> Tag {
+        let mut bytes = [0u8; 8];
+        bytes[..3].copy_from_slice(letters);
+        let raw = u64::from_le_bytes(bytes) | (index as u16 as u64) << tag::INDEX | (kind as u64) << tag::KIND | (valid as u64) << tag::VALID;
+        Tag(raw)
+    }
+
+    #[test]
+    fn controller_switch_clears_stale_country_in_view_before_fog_and_schedules_map_layers() {
+        thread_local! {
+            static FOG_SEEN: RefCell<Vec<game::player::Player>> = const { RefCell::new(Vec::new()) };
+            static WORLD_ADDR: Cell<usize> = const { Cell::new(0) };
+            static IMAGE_BASE: Cell<usize> = const { Cell::new(0) };
+        }
+        extern "C" fn fog() -> usize {
+            let m = Memory { base: IMAGE_BASE.get() };
+            let w = World::from_addr(WORLD_ADDR.get()).unwrap();
+            FOG_SEEN.with_borrow_mut(|seen| seen.push(game::player::read(&m, w).unwrap()));
+            0
+        }
+        extern "C" fn schedule_colors(idler: usize, _: usize) -> usize {
+            let m = Memory { base: IMAGE_BASE.get() };
+            let _ = m.write(idler + crate::drawing::prepare::IDLER_COLORS_AT, &99_999u64.to_ne_bytes());
+            0
+        }
+
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let (observer, fra, tim, hab) =
+            (tag_of(b"O00", 900, World::OBSERVE, true), tag_of(b"FRA", 42, 0, true), tag_of(b"TIM", 77, 0, true), tag_of(b"HAB", 12, 0, true));
+        let image = Image::new();
+        let m = image.memory();
+        IMAGE_BASE.set(m.base);
+        image.function(FOG.target().rva(), fog as *const ()).function(0x6ea0b0, schedule_colors as *const ()).function(0x6ebbc0, schedule_colors as *const ());
+
+        let map = Object::new(GraphicalMap::NAMES_DUE + 8);
+        let app = Object::new(Application::MAP + 8).u64(Application::MAP, map.at() as u64);
+        image.u64(APP, app.at() as u64);
+
+        let idler = Object::new(InGameIdler::SELECTION + 8)
+            .u64(0, m.at(MAP_MANAGER) as u64)
+            .u32(InGameIdler::MODE, 1)
+            .u64(InGameIdler::REFRESH_LIST, 0x1234_0000)
+            .u64(InGameIdler::REFRESH_LIST + 8, 0x1234_0040);
+        let world = Object::new(World::IN_VIEW + 8).u64(World::MAP_MANAGER, idler.at() as u64).u64(World::PLAYER, fra.0).u64(World::IN_VIEW, 0x2d2d2d);
+        WORLD_ADDR.set(world.at());
+        let native_world = World::from_addr(world.at()).unwrap();
+
+        let switch_controller = |next: Tag| {
+            m.write(world.at() + World::PLAYER, &next.0.to_le_bytes()).unwrap();
+            m.write(idler.at() + InGameIdler::REFRESH_LIST + 8, &0x1234_0040usize.to_le_bytes()).unwrap();
+            m.write(idler.at() + crate::drawing::prepare::IDLER_PASSES, &[0, 0, 0, 0]).unwrap();
+            m.write(idler.at() + InGameIdler::REFRESH_MASK, &0u32.to_le_bytes()).unwrap();
+            m.write(idler.at() + InGameIdler::REFRESH_FLAG, &[0]).unwrap();
+            m.write(map.at() + GraphicalMap::NAMES_DUE, &[0]).unwrap();
+            crate::drawing::FORCE_MAP_NAMES_REBUILD.store(false, Ordering::Release);
+
+            refresh_after_controller_change(m, world.at());
+
+            assert_eq!(m.ptr(idler.at() + InGameIdler::REFRESH_LIST + 8), Ok(0x1234_0000));
+            assert_eq!(m.u8(idler.at() + crate::drawing::prepare::IDLER_PASSES), Ok(1));
+            assert_eq!(m.u8(idler.at() + crate::drawing::prepare::IDLER_PASSES + 2), Ok(1));
+            assert_eq!(m.u8(idler.at() + crate::drawing::prepare::IDLER_PASSES + 3), Ok(1));
+            assert_eq!(m.u32(idler.at() + InGameIdler::REFRESH_MASK), Ok(0x80));
+            assert_eq!(m.u8(idler.at() + InGameIdler::REFRESH_FLAG), Ok(1));
+            assert_eq!(m.u64(idler.at() + crate::drawing::prepare::IDLER_COLORS_AT), Ok(0));
+            assert_eq!(m.u8(map.at() + GraphicalMap::NAMES_DUE), Ok(1));
+            assert!(crate::drawing::FORCE_MAP_NAMES_REBUILD.swap(false, Ordering::AcqRel));
+        };
+
+        // FRA -> observe (None) -> put TIM in view -> tag HAB -> observe (None)
+        switch_controller(observer);
+        assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: None });
+
+        m.write(world.at() + World::IN_VIEW, &tim.0.to_le_bytes()).unwrap();
+        assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: Some(tim) });
+
+        switch_controller(hab);
+        assert_eq!(native_world.in_view(m).unwrap(), Tag(0x2d2d2d));
+        assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Plays(hab));
+
+        switch_controller(observer);
+        assert_eq!(native_world.in_view(m).unwrap(), Tag(0x2d2d2d));
+        assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: None });
+
+        assert_eq!(
+            FOG_SEEN.take(),
+            vec![
+                game::player::Player::Observes { own: observer, in_view: None },
+                game::player::Player::Plays(hab),
+                game::player::Player::Observes { own: observer, in_view: None },
+            ]
+        );
+    }
 }

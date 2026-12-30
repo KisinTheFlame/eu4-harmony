@@ -200,7 +200,7 @@ const PASSES_ASKED_GO_ON: usize = 0x81889f;
 const PASSES_SUFFIX: usize = 0x12dac1d;
 const PASSES_SUFFIX_GO_ON: usize = 0x12dac24;
 const PASSES_SUFFIX_EPILOGUE: usize = 0x12dac7a;
-const IDLER_PASSES: usize = 0x338;
+pub(in crate::drawing) const IDLER_PASSES: usize = 0x338;
 
 mid_hook! {
     PASSES_SUFFIX_HOOK(ctx) -> GoesOn = PASSES_SUFFIX_GO_ON, Epilogue = PASSES_SUFFIX_EPILOGUE => {
@@ -250,12 +250,16 @@ pub(super) enum Completed {
 /// For a prepared frame drawn concurrently with simulation, in the drawing's
 /// order: the first steps, the off-screen passes' rebuilds and map names.
 pub(super) fn frame(m: &Memory, idler: usize, done: &mut Completed) -> eu4_harmony_core_base::Result<()> {
-    if super::on_sim() && super::panels::uses_ordered_inputs() {
+    let staged_sim = super::on_sim() && super::panels::uses_ordered_inputs();
+    if staged_sim {
         refresh_map(m, idler)?;
     }
     first_steps(m, idler)?;
     *done = Completed::Colors;
     passes(m, idler)?;
+    if staged_sim {
+        finish_minimap_refresh(m, idler)?;
+    }
     *done = Completed::Passes;
     make_names(m)?;
     *done = Completed::Names;
@@ -354,6 +358,11 @@ fn refresh_map(m: &Memory, idler: usize) -> Result<()> {
         let list = idler + InGameIdler::REFRESH_LIST;
         m.write(list + 8, &m.ptr(list)?.to_le_bytes())?;
     }
+    finish_minimap_refresh(m, idler)
+}
+
+fn finish_minimap_refresh(m: &Memory, idler: usize) -> Result<()> {
+    let flags = idler + IDLER_PASSES;
     if m.u8(flags + 2)? == 0 && m.u8(flags + 3)? == 1 {
         m.write(flags + 3, &[0])?;
         super::minimap::redraw_on_sim(m, 0)?;

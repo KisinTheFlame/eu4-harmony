@@ -39,8 +39,7 @@ const SHOW_PAGE: GameFunction<3> = GameFunction::at(0x10daf60);
 const CHOOSE_SAVE: GameFunction<1> = GameFunction::at(0x1130f40);
 /// `(setup, true)`: starts the game as the continue box does.
 const CONTINUE: GameFunction<2> = GameFunction::at(0x1120740);
-/// `(world, tag)`: makes the country the player's.
-const SET_PLAYER: GameFunction<2> = GameFunction::at(0x763840);
+use eu4_harmony_core_world::player::SET_PLAYER;
 /// `(world, &tag, kind)`: the tag of that kind for the letters.
 const KIND_TAG: GameFunction<3> = GameFunction::at(0x76ee40);
 /// (setup, date in hours). Posts the native history commands.
@@ -674,7 +673,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(SHOW_PAGE, "48 89 5c 24 10 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 e0 48", "main menu show page"),
         Point::keep(CHOOSE_SAVE, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec", "single player setup choose save"),
         Point::keep(CONTINUE, "48 89 5c 24 08 55 56 57 41 56 41 57 48 8d 6c 24 c9 48 81 ec 00 01 00 00", "single player setup continue"),
-        Point::keep(SET_PLAYER, "40 57 48 83 ec 20 48 8b c2 48 89 91 60 1e 00 00 48 c1 e8 38 48 8b f9 84", "world set player").uses(&[World::PLAYER]),
+        // `0x763840` (`SET_PLAYER`) is observed in `eu4_harmony_core_world::player::points`.
         Point::keep(HISTORY_DATE, "48 8b c4 89 50 10 53 56 48 83 ec 68 8b da 48 8b f1 39 91 d8 02 00 00", "Select a history date in single player setup"),
         Point::keep(BOOKMARKS_LIST, "48 83 ec 28 48 8b 05 35 cf 24 02 48 85 c0 75 50", "bookmark list singleton"),
         Point::keep(0x110e765usize, "e8 d6 03 0d ff 48 8b f8 83 78 10 00", "single player setup initial bookmark count").uses(&[BOOKMARK_COUNT]),

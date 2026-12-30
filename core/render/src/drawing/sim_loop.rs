@@ -221,10 +221,17 @@ pub(super) fn on_sim_session_began(m: &Memory, session: u64) {
 }
 
 pub fn on_country_in_view_changed(m: &Memory) {
-    if on_sim() && WORLD_EXECUTOR.in_safe_point() {
-        if let Some(active) = WORLD_EXECUTOR.active_context() {
-            if game::world_context_any(m).is_ok_and(|ctx| Viewer::from_player(ctx.player) != active.viewer) {
-                on_sim_session_began(m, CURRENT_SESSION_NUMBER.load(Ordering::Acquire).max(1));
+    if on_sim() {
+        if let Ok(idler) = game::world_context_any(m).and_then(|ctx| game::map_manager(m, &ctx)) {
+            if idler != 0 && m.ptr(idler) == Ok(m.at(MAP_MANAGER)) {
+                let _ = m.write(idler + super::prepare::IDLER_COLORS_AT, &0u64.to_ne_bytes());
+            }
+        }
+        if WORLD_EXECUTOR.in_safe_point() {
+            if let Some(active) = WORLD_EXECUTOR.active_context() {
+                if game::world_context_any(m).is_ok_and(|ctx| Viewer::from_player(ctx.player) != active.viewer) {
+                    on_sim_session_began(m, CURRENT_SESSION_NUMBER.load(Ordering::Acquire).max(1));
+                }
             }
         }
         return;
