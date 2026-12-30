@@ -50,6 +50,7 @@ pub mod classes {
     pub const GRID_ENTRY: usize = 0x1d62628;
     pub const OVERLAPPING_BOX: usize = 0x1da4910;
     pub const SCROLLBAR: usize = 0x1d93748;
+    pub const EXTENDED_SCROLLBAR: usize = 0x1da4cf8;
     /// The prepared sprite node and the resource it uses to draw.
     pub const IMAGE: usize = 0x1d9b568;
     pub const IMAGE_TYPE: usize = 0x1d952d8;
@@ -1375,6 +1376,7 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::WINDOW_GUI, window_gui::FIND_ELEMENT, 0x1548040, "find a window child GUI interface by name"),
         Point::method(classes::BUTTON, GuiButton::SET_CONSTRUCTING, 0xfaab60, "mark a building under construction"),
         Point::keep(0x152cb2d, "48 8d 05 94 34 86 00 48 89 01", "toggle class").uses(&[classes::TOGGLE]),
+        Point::keep(0x163db76, "48 8d 05 7b 71 76 00 48 89 01", "extended scrollbar class").uses(&[classes::EXTENDED_SCROLLBAR]),
         Point::method(classes::TOGGLE, GuiElement::ENABLE, 0x10b3b60, "enable a toggle"),
         Point::keep(0x152d670, "48 8b 89 10 01 00 00 0f bf d2", "Read the toggle sprite before setting its frame").uses(&[checkbox::SPRITE]),
         Point::method(classes::TOGGLE, GuiElement::FRAME, 0x152d670, "Set the sprite frame of a toggle"),

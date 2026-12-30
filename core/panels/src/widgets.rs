@@ -407,6 +407,24 @@ impl<'a> WidgetPass<'a> {
     }
 
     pub fn visible(&self, object: usize, show: bool) -> Result<()> {
+        self.check()?;
+        if object == 0 {
+            return Ok(());
+        }
+        if crate::scrollbars::is_scrollbar(self.m, object)? {
+            if show {
+                crate::scrollbars::set_hidden(object, false);
+                if self.m.u8(object + GuiElement::VISIBLE)? == 0 {
+                    self.set(object, GuiElement::SHOW, &[object])?;
+                }
+            } else {
+                let newly_hidden = crate::scrollbars::set_hidden(object, true);
+                if newly_hidden || self.m.u8(object + GuiElement::VISIBLE)? != 0 {
+                    self.set(object, GuiElement::HIDE, &[object])?;
+                }
+            }
+            return Ok(());
+        }
         self.set(object, if show { GuiElement::SHOW } else { GuiElement::HIDE }, &[object])
     }
 

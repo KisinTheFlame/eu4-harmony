@@ -54,6 +54,7 @@ pub use provinces::building_choice;
 pub mod reconciler;
 mod scene;
 pub mod scripted;
+mod scrollbars;
 pub mod sliders;
 pub mod tooltips;
 pub mod topbar;
@@ -302,6 +303,7 @@ pub fn points() -> Vec<Point> {
     points.extend(topbar::points());
     points.extend(sliders::points());
     points.extend(scripted::points());
+    points.extend(scrollbars::points());
     points.extend(scene::points());
     points
 }
@@ -445,6 +447,7 @@ pub fn revoke_shared_on_world_reset() {
     actions::reset_panel_receivers();
     tooltips::reset();
     scripted::reset();
+    scrollbars::reset();
 }
 
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls on the GUI thread.

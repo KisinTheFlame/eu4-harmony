@@ -267,9 +267,7 @@ impl View<'_, '_> {
         let capacity = privilege_list_capacity(w, list)?;
         let link = scrollbars.bind(w, root, scrollbar, list)?;
         if list != 0 && capacity > 0 && total_rows > capacity {
-            if w.m.u8(scrollbar + GuiElement::VISIBLE)? == 0 {
-                w.visible(scrollbar, true)?;
-            }
+            w.visible(scrollbar, true)?;
             if link.configured != Some((total_rows, capacity)) {
                 let slider = scrollbar + lists::SLIDER;
                 let max_val = ((total_rows - capacity) * 1000) as i32;
@@ -292,9 +290,7 @@ impl View<'_, '_> {
             }
         } else {
             link.configured = None;
-            if w.m.u8(scrollbar + GuiElement::VISIBLE)? != 0 {
-                w.visible(scrollbar, false)?;
-            }
+            w.visible(scrollbar, false)?;
         }
         Ok(())
     }

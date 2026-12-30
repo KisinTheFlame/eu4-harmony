@@ -61,7 +61,7 @@ pub(crate) fn show_open_page_elements(pass: &WidgetPass<'_>, page_root: usize) -
                 if m.u8(child + GuiWindow::OPEN)? != 0 && m.u8(child + GuiWindow::DEAD)? == 0 && m.u8(child + super::super::PROHIBITED)? == 0 {
                     show(pass, child, depth + 1)?;
                 }
-            } else if m.vslot(owner, GuiElement::SHOW)? != 0 {
+            } else if !crate::scrollbars::is_hidden(owner) && m.vslot(owner, GuiElement::SHOW)? != 0 {
                 pass.visible(owner, true)?;
             }
         }
