@@ -39,6 +39,7 @@ const MAX_PRIVILEGES: GameFunction<3> = GameFunction::at(0x71e9b0);
 const AGENDA: GameFunction<3> = GameFunction::at(0x727710);
 const AGENDA_HIGHLIGHTS: usize = 0x1a0;
 const AGENDA_REWARD: usize = 0x3e0;
+const INTERACTION_EFFECT: usize = 0xb0;
 // R8 is the acting tag, retained from the caller's country lookup.
 const INTERACTION: GameFunction<3> = GameFunction::at(0x7279f0);
 static SHARE: CheckedCall<2> = CheckedCall::direct(0xf24e80, "e8 bb ec 7d 00", "exact estate land share");
@@ -100,6 +101,10 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[AGENDA_REWARD, classes::MODIFIER_SET]),
         Point::method(classes::MODIFIER_SET, STATIC_MODIFIER_DESCRIBE_SLOT, 0x8e7da0, "describe the agenda reward"),
         Point::keep(INTERACTION, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "crown land interaction results"),
+        Point::keep(0xf2732e, "89 45 98", "crown land share in interaction scope"),
+        Point::keep(0xf27376, "89 45 9c 89 45 a0", "crown land share copies in interaction scope"),
+        Point::keep(0xf273e7, "48 81 c1 b0 00 00 00", "crown land interaction effect block").uses(&[INTERACTION_EFFECT]),
+        Point::keep(0xf27422, "ff 50 58", "describe crown land interaction effect").uses(&[DESCRIBE_SCALED]),
     ]
 }
 // Crown land lists the whole range. Each estate instead fills three slots
@@ -203,7 +208,7 @@ fn meter(m: &Memory, entry: usize, write: GameFunction<2>) -> GResult<Tip> {
     Ok(Tip::new(text(main)?, text(delayed)?))
 }
 
-fn interactions(m: &Memory, c: &Ctx) -> GResult<Box<[Interaction]>> {
+fn interactions(m: &Memory, c: &Ctx, remaining: i32) -> GResult<Box<[Interaction]>> {
     let mut interactions = Vec::new();
     for (index, at) in e::interactions(m)?.into_iter().enumerate() {
         let key = game_string::key(m, at + e::INTERACTION_KEY)?;
@@ -214,7 +219,20 @@ fn interactions(m: &Memory, c: &Ctx) -> GResult<Box<[Interaction]>> {
             game_string::append_checked(m, out, &[b"\xa7Y", name.as_bytes(), b"\xa7!\n", &results, b"\n"].concat())?;
             e::CAN_INTERACT.call(m, [c.country.addr(), at, out])
         })?;
-        let action = action(can as u8 != 0, text(main)?, e::written_interaction(c.player, index))?;
+        let allowed = can as u8 != 0;
+        let mut action = action(allowed, text(main)?, e::written_interaction(c.player, index))?;
+        if allowed {
+            let mut scope = conditions::Scope::new(m, c.player, 0)?;
+            scope.set_crown_land_share(remaining);
+            let scope_at = scope.address();
+            let effect = at + INTERACTION_EFFECT;
+            let describe = m.vslot(effect, DESCRIBE_SCALED)?;
+            let (_, effect_bytes) =
+                game_string::with_string(m, b"", |indent| game_string::written(m, |out| m.call(describe, &[effect, out, scope_at, 0, indent, 0, 0])))?;
+            let title = loc(m, c"CONFIRM_CROWN_LAND_INTERACTION", &[(c"TITLE", name.as_bytes())])?;
+            let body = loc(m, c"CONFIRM_CROWN_LAND_INTERACTION_DESC", &[(c"NAME", name.as_bytes()), (c"EFFECT", &effect_bytes)])?;
+            action = action.confirmed_country_message(title, body);
+        }
         interactions.push(Interaction { name, action, sprite: text(format!("GFX_{key}"))?, template: GameText::empty(), bar: None, center: false })
     }
     Ok(interactions.into_boxed_slice())
@@ -333,7 +351,7 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<Estates> {
         picker_title: local(m, "PRIVILEGE_PICKER_TITLE")?,
         agenda: agenda(m, c)?,
         agenda_title: local(m, "AGENDA_EXPLANATION_TOOLTIP")?,
-        interactions: interactions(m, c)?,
+        interactions: interactions(m, c, remaining)?,
         estates: estates.into_boxed_slice(),
     })
 }

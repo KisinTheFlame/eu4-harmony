@@ -1,7 +1,10 @@
 use super::*;
 mod descriptions;
 mod special;
-use crate::domain::CheckedCall;
+use crate::{
+    domain::CheckedCall,
+    economy::{localized, Value},
+};
 pub(super) use descriptions::{
     adjective, income_header, income_line, tips, EDICT_EFFECT, INVESTMENTS, POWER_PRICE, REDUCTION, REFORM_PRICE, TRADE_COMPANY, YEARS,
 };
@@ -12,6 +15,7 @@ static SELECT: CheckedCall<3> = CheckedCall::direct(0x1351760, "e8 6b 66 78 ff",
 static DATABASE: CheckedCall<0> = CheckedCall::direct(0x13c6f97, "e8 c4 b8 77 ff", "trade company investment definitions");
 static MAY: CheckedCall<5> = CheckedCall::direct(0x13c5f03, "e8 18 a6 77 ff", "trade company investment requirements");
 pub(in crate::domain) static PRICE: CheckedCall<5> = CheckedCall::direct(0x1343cfc, "e8 7f b8 7f ff", "trade company investment price");
+static MODS: CheckedCall<5> = CheckedCall::direct(0x1343d59, "e8 32 a8 7f ff", "trade company investment modifiers");
 static NAME: CheckedCall<3> = CheckedCall::direct(0x13c5a8d, "e8 2e 83 77 ff", "trade company investment title");
 const FIRST: usize = 0x88;
 const COUNT: usize = 0x94;
@@ -26,7 +30,9 @@ pub(super) fn points() -> Vec<Point> {
         DATABASE.point(),
         MAY.point(),
         PRICE.point(),
+        MODS.point(),
         NAME.point(),
+        Point::keep(0x1343d48, "4d 8b 89 a8 08 00 00", "province trade company region").uses(&[companies::PROVINCE_REGION]),
         Point::keep(0x13517f3, "81 f9 11 39 00 00", "metropolitan view type"),
         Point::keep(0x1351805, "81 e9 a6 2f 00 00 74 79 81 e9 53 09 00 00", "investment and holy order view types"),
         Point::keep(0x1351815, "83 f9 17", "banner view after holy orders"),
@@ -123,10 +129,35 @@ fn investments(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
         let (allowed, reasons) = game_string::written(m, |out| MAY.target().call(m, [tag, at, p.addr(), &raw mut made as usize, out]))?;
         let mut cost = 0i32;
         PRICE.target().call(m, [at, &raw mut cost as usize, tag, area, 0])?;
-        let (_, mut tip) = game_string::written(m, |out| NAME.target().call(m, [at, out, tag]))?;
+        let (_, inv_name) = game_string::written(m, |out| NAME.target().call(m, [at, out, tag]))?;
+        let mut tip = inv_name.clone();
         tip.push(b'\n');
         tip.extend_from_slice(&reasons);
-        page.choice(Action::Invest(index), tip, (allowed as u8 != 0 && made == 0).then(|| invest(ctx.player, index, page.province)))?;
+        if allowed as u8 != 0 && made == 0 {
+            let area_name = game_string::read(m, area + reads::AREA_NAME)?;
+            let region = m.ptr(p.addr() + companies::PROVINCE_REGION)?;
+            let (_, mods) = game_string::written(m, |out| MODS.target().call(m, [at, out, tag, region, area]))?;
+            let cost_str = format!("{}{}.{:02}", if cost < 0 { "-" } else { "" }, cost.unsigned_abs() / 1000, (cost.unsigned_abs() % 1000) / 10);
+            let title = localized(m, c"CONFIRM_TRADE_COMPANY_INVESTMENT", [])?;
+            let body = localized(
+                m,
+                c"CONFIRM_TRADE_COMPANY_INVESTMENT_DESC",
+                [
+                    (c"NAME", Value::Text(&inv_name)),
+                    (c"AREA", Value::Text(&area_name)),
+                    (c"COST", Value::Text(cost_str.as_bytes())),
+                    (c"MODS", Value::Text(&mods)),
+                ],
+            )?;
+            page.offer(
+                Action::Invest(index),
+                Tip::from(text(tip)?),
+                Some(invest(ctx.player, index, page.province)),
+                Some(ConfirmPrompt::country_message(title, body)),
+            )?;
+        } else {
+            page.choice(Action::Invest(index), tip, None)?;
+        }
         let item = Investment { index, made: made != 0, price: text(format!("{:.2}", crate::thousandths(cost)))? };
         if let Some(group) = page.categories.iter_mut().find(|group| group.id == id) {
             group.items.push(item);

@@ -23,6 +23,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x12a7d5d, "ff 50 70", "Construction class").uses(&[0x70]),
         Point::keep(0x12aca23, "49 8b 97 80 00 00 00 48 83 c2 30", "Great project display name").uses(&[Construction::MAKES, 0x30]),
         Point::keep(0x12aaead, "44 8b 76 08 41 81 fe c6 28 00 00 74 51 41 81 fe 15 39 00 00", "Settlement and expulsion jobs").uses(&[0x28c6, 0x3915]),
+        Point::keep(0x12aa93a, "81 fb c6 28 00 00 74 1f 81 fb a2 38 00 00", "Cancelable colonist and settlement growth jobs").uses(&[0x28c6, 0x38a2]),
     ]
 }
 
@@ -124,20 +125,23 @@ impl Capture {
     }
 
     pub(super) fn colonists(&mut self, m: &Memory, ctx: &World, c: Country) -> GResult<()> {
+        let actor = c.tag(m)?;
         let pool = pool::published_entries(m, c, Kind::Colonist)?;
         for assignment in containers::items(m, c.addr() + 0x110, MAX_ITEMS)? {
             let Some(p) = Province::from_addr(m.ptr(assignment + Construction::PROVINCE)?) else { continue };
             let Some(province) = province_id(m, p)? else { continue };
             let Some(job) = Construction::from_addr(COLONIST.target().call(m, [p.addr()])?) else { continue };
             let at = job.addr();
-            let mut target = Target::Province(province);
+            let mut envoy_id = None;
             for &envoy in &pool {
                 if envoy != 0 && m.ptr(envoy + 0x10)? == assignment {
-                    target = Target::Envoy { province, id: m.u32(envoy + 0x44)? };
+                    envoy_id = Some(m.u32(envoy + 0x44)?);
                     break;
                 }
             }
             let kind = job.kind(m)?;
+            let target = Target::Colonist { province, id: envoy_id, kind };
+            let row_key = OutlinerRowKey { category: ColonistsEnroute, target };
             let traveling = m.call(m.vslot(at, 0xc0)?, &[at])? as u8 != 0;
             let info = if traveling {
                 number(format!("{}d", days(job.end(m)?, ctx.date)))?
@@ -152,7 +156,11 @@ impl Capture {
             };
             self.push(ColonistsEnroute, target, name(m, p)?, info, None, Open::Province(province))?;
             if kind == 0x3915 && !traveling {
-                self.decorate(OutlinerRowKey { category: ColonistsEnroute, target }, name(m, p)?, 1);
+                self.decorate(row_key, name(m, p)?, 1);
+            }
+            if matches!(kind, 0x28c6 | 0x38a2) {
+                let confirm = super::cancel_confirmation(m, ctx, p, actor, kind)?;
+                self.set_confirmation(row_key, confirm)?;
             }
         }
         Ok(())

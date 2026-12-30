@@ -205,7 +205,13 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page, job: 
     } else {
         let country = if page.owner.valid() { details::country_name(m, page.owner)? } else { Vec::new() };
         let tip = localized(m, c"ABANDONCOLONY", [(c"COUNTRY", Value::Text(&country))])?;
-        page.choice(Action::AbandonColony, tip.as_bytes(), abandon(page.actor, page.owner, page.province))?;
+        let written = abandon(page.actor, page.owner, page.province);
+        let prompt = if written.is_some() {
+            Some(ConfirmPrompt::country_message(localized(m, c"CONFIRM_ABANDON_COLONY", [])?, localized(m, c"CONFIRM_ABANDON_COLONY_DESC", [])?))
+        } else {
+            None
+        };
+        page.offer(Action::AbandonColony, Tip::from(tip), written, prompt)?;
     }
     page.colony.settled = SETTLED.target().call(m, [p.addr()])? as u8 != 0;
     let holder = Tag(m.u64(p.addr() + Province::TRIBAL_OWNER)?);

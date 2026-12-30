@@ -48,6 +48,9 @@ pub(super) fn limits(p: &mut Pass, title: &GameText, limit: &GameText, productio
     Ok(())
 }
 pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<()> {
+    if matches!(host.query, Some(Query::Train(plan)) if !plan.fleet && !menu.templates.iter().any(|t| t.plan == plan)) {
+        host.select(Some(Query::Tab(Tab::Land)));
+    }
     limits(p, &menu.title, &menu.limit, &menu.production)?;
     let templates = host.templates;
     let banner: &[u8] = if templates { b"build_category_entry_land_template" } else { b"build_category_entry_land" };
@@ -73,6 +76,10 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
                 for (j, field) in [c"inf", c"cav", c"art"].into_iter().enumerate() {
                     p.text(field, item.map(|t| t.plan.counts[j].to_string()).unwrap_or_default())?;
                 }
+                let delete = item
+                    .zip(menu.template_deletes.get(i))
+                    .and_then(|(t, prompt)| t.delete(p.actor()).map(|cmd| Intent::Prompt(p.actor(), cmd, Box::new(prompt.clone()))));
+                p.button(ButtonNode::new(c"delete_button", click(delete), TipSpec::Empty).show(Scripted(item.is_some())))?;
                 let query = item.map_or(Query::Tab(Tab::ArmyTemplate), |t| Query::Train(t.plan));
 
                 p.toggle_build(false, Local::Select(query), TipSpec::Empty, false, None)?;

@@ -201,6 +201,7 @@ pub enum Action {
     Estate(governance::Command),
     Train(Composition),
     Save(Template),
+    DeleteTemplate(Template),
     Automate(improve::Order),
     Develop(u8),
     Core,
@@ -247,7 +248,7 @@ impl Command {
     }
     pub fn bytes(&self) -> usize {
         match &self.action {
-            Action::Save(template) => template.name.byte_len(),
+            Action::Save(template) | Action::DeleteTemplate(template) => template.name.byte_len(),
             Action::Flagship(order) => order.bytes(),
             Action::Estate(governance::Command::Written(s)) => s.byte_len(),
             Action::Recruit { unit, .. } | Action::SpecialLand { unit, .. } | Action::SpecialNavy { unit, .. } | Action::Culture(unit) => unit.byte_len(),

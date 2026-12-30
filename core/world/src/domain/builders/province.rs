@@ -267,7 +267,7 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
         let country = c.addr();
         let province = p.addr();
         Ok(match &cmd.action {
-            Action::Automate(_) | Action::Area(_) | Action::Estate(_) | Action::Save(_) => false,
+            Action::Automate(_) | Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::DeleteTemplate(_) => false,
             Action::Train(plan) => templates::allowed(m, *plan, actor, p, out)?,
             Action::Develop(skill) => {
                 let kind = *skill as usize;

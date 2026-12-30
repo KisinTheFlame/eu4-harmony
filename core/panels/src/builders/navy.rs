@@ -78,6 +78,9 @@ impl Section {
 
 pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &NavyMenu) -> Result<()> {
     use Section::*;
+    if matches!(host.query, Some(Query::Train(plan)) if plan.fleet && !menu.templates.iter().any(|t| t.plan == plan)) {
+        host.select(Some(Query::Tab(Tab::Navy)));
+    }
     let title = localized(p.memory(), c"MACRO_NAVAL_UNITS")?;
     land::limits(p, &title, &menu.limit, &menu.production)?;
     let keys = menu.units.iter().map(|u| land::unit_key(u.kind, u.category));
@@ -146,7 +149,10 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &NavyMenu) -> Result<
                     for (j, field) in [c"heavy", c"light", c"galley", c"transport"].into_iter().enumerate() {
                         p.text(field, item.map(|t| t.plan.counts[j].to_string()).unwrap_or_default())?;
                     }
-                    p.button(ButtonNode::new(c"delete_button", Click::Inactive, TipSpec::Empty).show(Scripted(!create)))?;
+                    let delete = item
+                        .zip(menu.template_deletes.get(i))
+                        .and_then(|(t, prompt)| t.delete(p.actor()).map(|cmd| Intent::Prompt(p.actor(), cmd, Box::new(prompt.clone()))));
+                    p.button(ButtonNode::new(c"delete_button", click(delete), TipSpec::Empty).show(Scripted(!create)))?;
                     if let Some(item) = item {
                         p.ship_choice(host, menu, Query::Train(item.plan), TipSpec::Empty, None)
                     } else {

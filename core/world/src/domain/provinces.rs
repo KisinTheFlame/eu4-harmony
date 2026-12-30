@@ -154,7 +154,10 @@ impl CapturePage for Page {
                 | Action::TradePost
                 | Action::JoinCompany
                 | Action::LeaveCompany
+                | Action::Invest(_)
+                | Action::Policy(_)
                 | Action::Abandon
+                | Action::AbandonColony
                 | Action::Settle
                 | Action::SettlementGrowth { .. }
                 | Action::Migrate
@@ -743,6 +746,9 @@ mod tests {
             Action::Sortie,
             Action::Frontier,
             Action::Company(false),
+            Action::AbandonColony,
+            Action::Invest(3),
+            Action::Policy(1),
         ] {
             assert!(page.choice(action, b"tip", Some("order".into())).is_err(), "{action:?} must require ConfirmPrompt");
             page.offer(action, Tip::default(), Some("order".into()), Some(prompt.clone())).unwrap();

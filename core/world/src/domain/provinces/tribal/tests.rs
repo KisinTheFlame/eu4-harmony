@@ -31,6 +31,8 @@ fn image() -> Image {
                 }
             }
             (b"COLONIST_WORKING", 0) => b"working",
+            (b"CONFIRM_ABANDON_COLONY", 0) => b"Abandon Colony",
+            (b"CONFIRM_ABANDON_COLONY_DESC", 0) => b"Lose progress?",
             (b"CONFIRM_MIGRATE_TEXT", 1) => b"move?",
             (b"MIGRATE_PROVINCE_COST", 2) => b"cost",
             (b"ADD_TRIBAL_LAND_DESC", 2) => b"details",
@@ -76,18 +78,20 @@ fn context(country: &Object, world: &Object) -> Ctx {
 }
 
 #[test]
-fn only_the_owner_can_abandon_immediately() {
+fn only_the_owner_can_abandon_with_a_country_message_confirmation() {
     let id = ProvinceId::new(2).unwrap();
     assert!(abandon(ACTOR, Tag::NONE, id).is_none());
     assert!(abandon(ACTOR, Tag(ACTOR.0 + (1 << 32)), id).is_none());
     let written = abandon(ACTOR, Tag(ACTOR.0 ^ 1), id);
     assert_eq!(written.as_deref(), Some(r#"abandon_colony={ country="FRA" location=2 }"#));
     let mut result = page(Province::from_addr(1).unwrap());
-    result.choice(Action::AbandonColony, [], written).unwrap();
-    assert!(result.choices[0].command.is_some() && result.choices[0].confirm.is_none());
-    for action in [Action::Migrate, Action::AddTribalLand] {
+    for action in [Action::AbandonColony, Action::Migrate, Action::AddTribalLand] {
         assert!(result.choice(action, [], Some("order".into())).is_err());
     }
+    let prompt = ConfirmPrompt::country_message(text("Abandon Colony").unwrap(), text("Lose progress?").unwrap());
+    result.offer(Action::AbandonColony, Tip::default(), written, Some(prompt.clone())).unwrap();
+    assert_eq!(result.choices[0].confirm.as_ref(), Some(&prompt));
+    assert!(result.choices[0].confirm.as_ref().unwrap().is_country_message());
 }
 
 #[test]

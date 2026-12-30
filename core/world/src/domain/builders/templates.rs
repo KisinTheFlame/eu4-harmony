@@ -86,7 +86,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 pub(in crate::domain) fn has_local_template(m: &Memory, country: Country, army: bool) -> GResult<bool> {
-    let list = country.addr() + LOCAL;
+    let list = country.addr() + SYNCED;
     let start = m.ptr(list)?;
     for i in 0..containers::span(start, m.ptr(list + 8)?, 8, 512)? {
         let template = m.ptr(start + i * 8)?;
@@ -122,15 +122,15 @@ fn read(m: &Memory, c: Country, offset: usize) -> GResult<Vec<Template>> {
     Ok(items)
 }
 pub(in crate::domain) fn local_templates(m: &Memory, c: Country) -> GResult<Vec<Template>> {
-    read(m, c, LOCAL)
+    read(m, c, SYNCED)
 }
 pub(super) fn all(m: &Memory, c: Country) -> GResult<Vec<Template>> {
-    let synced = read(m, c, SYNCED)?;
-    if synced.is_empty() {
-        read(m, c, LOCAL)
-    } else {
-        Ok(synced)
-    }
+    read(m, c, SYNCED)
+}
+pub(super) fn delete_prompt(m: &Memory, t: &Template) -> GResult<ConfirmPrompt> {
+    let title = text(game_string::localized(m, c"DELETE_TEMPLATE_DIALOG_TITLE".as_ptr() as usize)?)?;
+    let body = crate::economy::localized(m, c"DELETE_TEMPLATE_DIALOG_DESC", [(c"NAME", crate::economy::Value::Text(t.name.as_bytes()))])?;
+    Ok(if t.plan.fleet { ConfirmPrompt::country_message(title, body) } else { ConfirmPrompt::new(title, body) })
 }
 pub(super) fn page(m: &Memory, c: Country, mut plan: Composition) -> GResult<Snapshot> {
     let actor = c.tag(m)?;
@@ -204,31 +204,27 @@ fn block(m: &Memory, plan: Composition, name: &str) -> Option<Block> {
     }
     Some(block)
 }
-// Allow the synchronized list to contain earlier additions still absent
-// from the editor. An edit or deletion on either side needs reconciliation.
-fn replacement(local: Vec<Template>, synced: Vec<Template>) -> Option<Vec<Template>> {
-    if synced.is_empty() {
-        Some(local)
-    } else if synced.starts_with(&local) {
-        Some(synced)
-    } else {
-        None
-    }
-}
-pub(super) fn save(m: &Memory, c: Country, actor: Tag, new: &Template) -> Option<String> {
-    let local = read(m, c, LOCAL).ok()?;
-    let synced = read(m, c, SYNCED).ok()?;
-    let mut items = replacement(local, synced)?;
-    if !new.plan.valid() || items.len() >= 512 || items.iter().any(|t| t.name == new.name && t.plan.fleet == new.plan.fleet) {
-        return None;
-    }
-    items.push(new.clone());
+fn serialize_list(m: &Memory, actor: Tag, items: &[Template]) -> Option<String> {
     let mut body = Block::new().tag(&commands::type_name(m, 0x2a05)?, actor.letters());
     for t in items {
         let token = if t.plan.fleet { 0x3249 } else { 0x3248 };
         body = body.block(&commands::type_name(m, token)?, block(m, t.plan, safe(&t.name)?)?)
     }
     Some(commands::write(&commands::type_name(m, 0x3252)?, body))
+}
+pub(super) fn save(m: &Memory, c: Country, actor: Tag, new: &Template) -> Option<String> {
+    let mut items = read(m, c, SYNCED).ok()?;
+    if !new.plan.valid() || items.len() >= 512 || items.iter().any(|t| t.name == new.name && t.plan.fleet == new.plan.fleet) {
+        return None;
+    }
+    items.push(new.clone());
+    serialize_list(m, actor, &items)
+}
+pub(super) fn delete(m: &Memory, c: Country, actor: Tag, target: &Template) -> Option<String> {
+    let mut items = read(m, c, SYNCED).ok()?;
+    let index = items.iter().position(|t| t == target)?;
+    items.remove(index);
+    serialize_list(m, actor, &items)
 }
 pub(super) fn train(m: &Memory, actor: Tag, p: ProvinceId, plan: Composition) -> Option<String> {
     let token = if plan.fleet { 0x3089 } else { 0x3088 };
@@ -266,16 +262,17 @@ pub(super) fn allowed(m: &Memory, plan: Composition, actor: Tag, p: Province, ou
 
 #[cfg(test)]
 #[test]
-fn templates_preserve_both_kinds_and_reject_conflicting_edits() {
+fn templates_preserve_both_kinds_and_support_deletion() {
     let mut army = Template { name: text("First").unwrap(), plan: Composition::new(false) };
     assert!(army.save(Tag(1)).is_none());
+    assert!(army.delete(Tag(1)).is_none());
     army.plan.counts[0] = 5;
-    let fleet = Template { name: text("Second").unwrap(), plan: Composition::new(true) };
-    let synced = vec![army.clone(), fleet.clone()];
-    assert_eq!(replacement(vec![army.clone()], synced.clone()), Some(synced.clone()));
-    assert_eq!(replacement(vec![fleet], synced), None);
+    let mut fleet = Template { name: text("Second").unwrap(), plan: Composition::new(true) };
+    fleet.plan.counts[0] = 2;
     let command = army.save(Tag(1)).unwrap();
     assert_eq!(command.bytes(), 5);
+    let delete_command = fleet.delete(Tag(1)).unwrap();
+    assert_eq!(delete_command.bytes(), 6);
     assert_eq!(
         Snapshot::Templates(Box::new(TemplateSummary { templates: Box::new([army]), ..Default::default() })).variable_bytes(),
         size_of::<TemplateSummary>() + size_of::<Template>() + 5

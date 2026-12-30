@@ -26,6 +26,8 @@ pub mod provinces;
 mod units;
 pub use inputs::{Admission, GuiInputs};
 #[cfg(test)]
+mod confirmation_contract_tests;
+#[cfg(test)]
 mod gui_contract_tests;
 pub mod lists;
 pub mod local_actions;

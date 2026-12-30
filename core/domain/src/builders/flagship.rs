@@ -24,6 +24,7 @@ pub struct NavyMenu {
     pub flagship: bool,
     pub templates_dlc: bool,
     pub templates: Box<[Template]>,
+    pub template_deletes: Box<[ConfirmPrompt]>,
     pub rows: Box<[Row]>,
     pub base_cost: GameText,
     pub sailors: GameText,
@@ -49,6 +50,8 @@ impl NavyMenu {
                 .sum::<usize>()
             + size_of_val(&*self.templates)
             + self.templates.iter().map(|t| t.name.byte_len()).sum::<usize>()
+            + size_of_val(&*self.template_deletes)
+            + self.template_deletes.iter().map(ConfirmPrompt::bytes).sum::<usize>()
             + self.limit.byte_len()
             + self.production.byte_len()
             + self.base_cost.byte_len()

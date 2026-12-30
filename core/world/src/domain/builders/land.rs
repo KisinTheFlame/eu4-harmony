@@ -271,6 +271,8 @@ pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
         units.push(unit(m, c, u, kind, category, queued)?);
         Ok(())
     })?;
+    let templates: Box<[Template]> = templates::all(m, c)?.into_iter().filter(|t| !t.plan.fleet).collect();
+    let template_deletes = templates.iter().map(|t| templates::delete_prompt(m, t)).collect::<GResult<Box<[_]>>>()?;
     Ok(LandMenu {
         title: lookup(m, c"MACRO_LAND_UNITS")?,
         limit,
@@ -281,7 +283,8 @@ pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
         stats: [lookup(m, c"FIRE")?, lookup(m, c"SHOCK")?, lookup(m, c"MORALE")?],
         classes: [lookup(m, c"INFANTRY")?, lookup(m, c"CAVALRY")?, lookup(m, c"ARTILLERY")?],
         units: units.into_boxed_slice(),
-        templates: templates::all(m, c)?.into_iter().filter(|t| !t.plan.fleet).collect(),
+        templates,
+        template_deletes,
         destinations: Box::new([]),
     })
 }

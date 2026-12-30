@@ -8,7 +8,7 @@ use super::{
     alerts::{AlertSlotId, TradeNodeId},
     bar::text,
     foreign::merchants,
-    CheckedCall, GameText, MapUnitId, MapUnitKind, ProvinceId, Tag,
+    CheckedCall, ConfirmPrompt, GameText, MapUnitId, MapUnitKind, ProvinceId, Tag,
 };
 use crate::{
     commands::movement,
@@ -78,6 +78,18 @@ impl Capture {
         }
     }
 
+    fn set_confirmation(&mut self, key: OutlinerRowKey, confirmation: Option<ConfirmPrompt>) -> GResult<()> {
+        if let Some(row) = self.rows[index(key.category)].last_mut().filter(|r| r.key == key) {
+            self.bytes -= row.bytes();
+            row.confirmation = confirmation;
+            self.bytes += row.bytes();
+            if self.bytes > MAX_BYTES {
+                return Err("outliner publication exceeds its limit".to_string().into());
+            }
+        }
+        Ok(())
+    }
+
     fn place(&mut self, m: &Memory, p: Province, category: OutlinerCategory) -> GResult<()> {
         let Some(id) = province_id(m, p)? else { return Ok(()) };
         let (info, progress) = match category {
@@ -91,7 +103,7 @@ impl Capture {
         self.push(category, Target::Province(id), name(m, p)?, info, progress, Open::Province(id))
     }
 
-    fn constructions(&mut self, m: &Memory, p: Province, actor: Tag, list: ProvinceList, date: i32) -> GResult<()> {
+    fn constructions(&mut self, m: &Memory, ctx: &World, p: Province, actor: Tag, list: ProvinceList) -> GResult<()> {
         let Some(province) = province_id(m, p)? else { return Ok(()) };
         let controlled = list == ProvinceList::Controlled;
         let owned = !controlled && p.owner(m)?.index() == actor.index();
@@ -137,14 +149,27 @@ impl Capture {
                 None
             };
             let target = Target::Construction { province, kind, start: c.start(m)?, owner: p.owner(m)?, building };
+            let row_key = OutlinerRowKey { category, target };
             let progress = c.progress(m)?.clamp(0, 1000) as u16;
             let name = name(m, p)?;
-            let fields = projects::fields(m, p, c, category, &name, date)?;
+            let fields = projects::fields(m, p, c, category, &name, ctx.date)?;
             if matches!(category, ArmyRecruitments | NavyRecruitments) {
-                self.sort_values.insert(OutlinerRowKey { category, target }, projects::days(c.end(m)?, date));
+                self.sort_values.insert(row_key, projects::days(c.end(m)?, ctx.date));
             }
             self.push(category, target, fields.label, fields.info, Some(progress), Open::Province(province))?;
-            self.decorate(OutlinerRowKey { category, target }, name, fields.frame);
+            self.decorate(row_key, name, fields.frame);
+            let dialog_kind = match category {
+                ArmyRecruitments => Some(0x2c82),
+                NavyRecruitments => Some(0x2c81),
+                MissionaryConstructions => Some(0x28c9),
+                CultureConstructions => Some(0x2dfe),
+                CoreConstructions => Some(0x2dfd),
+                _ => None,
+            };
+            if let Some(dialog_kind) = dialog_kind {
+                let confirm = cancel_confirmation(m, ctx, p, actor, dialog_kind)?;
+                self.set_confirmation(row_key, confirm)?;
+            }
         }
         Ok(())
     }
@@ -191,6 +216,54 @@ fn name(m: &Memory, p: Province) -> GResult<GameText> {
         None => number(p.id(m)?),
     }
 }
+fn owner_religion_name(m: &Memory, ctx: &World, p: Province) -> GResult<Vec<u8>> {
+    let owner = p.owner(m)?;
+    if !owner.normal() {
+        return Ok(Vec::new());
+    }
+    let Ok(country) = crate::country(m, ctx, owner) else { return Ok(Vec::new()) };
+    let Some(faith) = country.state_religion(m)? else { return Ok(Vec::new()) };
+    Ok(game_string::read(m, faith.addr() + eu4_harmony_core_native::objects::Religion::NAME)?)
+}
+pub(super) fn cancel_confirmation(m: &Memory, ctx: &World, p: Province, actor: Tag, dialog_kind: u32) -> GResult<Option<ConfirmPrompt>> {
+    use crate::economy::{localized, Value};
+    let (title_key, desc_key) = match dialog_kind {
+        0x2c82 => (c"CANCEL_ARMY_DIALOG_TITLE", c"CANCEL_ARMY_DIALOG_DESC"),
+        0x2c81 => (c"CANCEL_NAVY_DIALOG_TITLE", c"CANCEL_NAVY_DIALOG_DESC"),
+        0x28c6 => (c"CANCEL_COLONY_DIALOG_TITLE", c"CANCEL_COLONY_DIALOG_DESC"),
+        0x38a2 => (c"CANCEL_SETTLEMENT_GROWTH_DIALOG_TITLE", c"CANCEL_SETTLEMENT_GROWTH_DIALOG_DESC"),
+        0x28c9 => (c"CANCEL_MISSIONARY_DIALOG_TITLE", c"CANCEL_MISSIONARY_DIALOG_DESC"),
+        0x2dfe => (c"CANCEL_CULTURE_DIALOG_TITLE", c"CANCEL_CULTURE_DIALOG_DESC"),
+        0x2dfd => (c"CANCEL_CORE_DIALOG_TITLE", c"CANCEL_CORE_DIALOG_DESC"),
+        _ => return Ok(None),
+    };
+    let mut count = 0i32;
+    for job in p.constructions().read(m, 4096)? {
+        let at = job.addr();
+        let class = m.call(m.vslot(at, 0x70)?, &[at])? as u8;
+        let kind_matches = match dialog_kind {
+            0x2c82 => class == 2,
+            0x2c81 => class == 3,
+            _ => job.kind(m)? == dialog_kind,
+        };
+        if !kind_matches {
+            continue;
+        }
+        let sponsor = if class == 5 { Tag(job.makes(m)? as u64) } else { job.country(m)? };
+        if sponsor.index() == actor.index() {
+            count += 1;
+        }
+    }
+    if count <= 0 {
+        return Ok(None);
+    }
+    let prov_name = name(m, p)?;
+    let religion_name = owner_religion_name(m, ctx, p)?;
+    let title = localized(m, title_key, [(c"PROV", Value::Text(prov_name.as_bytes())), (c"NUM", Value::Integer(count))])?;
+    let body =
+        localized(m, desc_key, [(c"PROV", Value::Text(prov_name.as_bytes())), (c"NUM", Value::Integer(count)), (c"RELIGION", Value::Text(&religion_name))])?;
+    Ok(Some(ConfirmPrompt::new(title, body)))
+}
 fn owned(m: &Memory, c: Country, map: crate::ProvinceArray) -> GResult<Vec<Province>> {
     let data = c.owned(m)?;
     let n = containers::bounded(c.owned_count(m)?, MAX_ITEMS)?;
@@ -223,10 +296,10 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
         if !p.is_city(m)? && p.colony_size(m)? > 0 {
             cap.place(m, p, Colonies)?;
         }
-        cap.constructions(m, p, actor, ProvinceList::Controlled, ctx.date)?;
+        cap.constructions(m, ctx, p, actor, ProvinceList::Controlled)?;
     }
     for p in owned(m, c, map)? {
-        cap.constructions(m, p, actor, ProvinceList::Owned, ctx.date)?;
+        cap.constructions(m, ctx, p, actor, ProvinceList::Owned)?;
     }
     let mut units = Vec::new();
     for unit in c.units().read(m, MAX_ITEMS)? {
@@ -267,11 +340,11 @@ pub fn evaluate(m: &Memory, ctx: &World, actor: Tag, disabled: &[(AlertSlotId, G
         }
         for node in containers::nodes(m, subject.addr() + 0x1348, MAX_ITEMS)? {
             if let Some(p) = map.get(node.item as u32 as usize) {
-                cap.constructions(m, p, actor, ProvinceList::Controlled, ctx.date)?;
+                cap.constructions(m, ctx, p, actor, ProvinceList::Controlled)?;
             }
         }
         for p in owned(m, subject, map)? {
-            cap.constructions(m, p, actor, ProvinceList::Owned, ctx.date)?;
+            cap.constructions(m, ctx, p, actor, ProvinceList::Owned)?;
         }
     }
     for estate in c.estates().read(m, 4096)? {
@@ -333,10 +406,33 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
     match key.target {
         Target::Construction { province, kind, start, owner, building } => {
             let Some(p) = map.get(province.get() as usize) else { return Ok(None) };
-            if p.owner(m)? != owner || !owner.normal() || province_id(m, p)? != Some(province) {
+            if province_id(m, p)? != Some(province) {
                 return Ok(None);
             }
             let location = province.get();
+            if matches!(order, Order::CancelArmyRecruitment | Order::CancelNavyRecruitment) {
+                let expected_class = if order == Order::CancelArmyRecruitment { 2 } else { 3 };
+                let has_queued = p.constructions().read(m, 4096)?.into_iter().any(|job| {
+                    job.kind(m) == Ok(0x28c8)
+                        && job.country(m).is_ok_and(|c| c.index() == actor.index())
+                        && m.vslot(job.addr(), 0x70).and_then(|fn_addr| m.call(fn_addr, &[job.addr()])).is_ok_and(|v| v as u8 == expected_class)
+                });
+                if !has_queued {
+                    return Ok(None);
+                }
+                let token = |n| crate::commands::type_name(m, n);
+                let (Some(unit_key), Some(index_key), Some(type_key)) = (token(0x28a6), token(0x29ed), token(0xe1)) else { return Ok(None) };
+                let fields = crate::commands::Block::new()
+                    .tag("country", letters)
+                    .word("province", location)
+                    .quoted(&unit_key, "")
+                    .word(&index_key, -1)
+                    .word(&type_key, i32::from(expected_class));
+                return Ok(Some(crate::commands::write("cancel_unit", fields)));
+            }
+            if p.owner(m)? != owner || !owner.normal() {
+                return Ok(None);
+            }
             for job in p.constructions().read(m, 4096)? {
                 if job.kind(m)? != kind || job.start(m)? != start {
                     continue;
@@ -369,14 +465,59 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
             }
         }
         Target::Diplomat { .. } => return envoys::recall(m, country, key.target, &tag),
+        Target::Colonist { province, id, kind } => {
+            if order != Order::RecallColonist || !matches!(kind, 0x28c6 | 0x38a2) {
+                return Ok(None);
+            }
+            let Some(p) = map.get(province.get() as usize) else { return Ok(None) };
+            if province_id(m, p)? != Some(province) {
+                return Ok(None);
+            }
+            if let Some(id) = id {
+                let mut matched = false;
+                for envoy in pool::published_entries(m, country, Kind::Colonist)? {
+                    if envoy == 0 || m.u32(envoy + merchants::ENVOY_ID)? != id || m.call(m.vslot(envoy, 0x40)?, &[envoy])? as u8 == 0 {
+                        continue;
+                    }
+                    let job = m.ptr(envoy + 0x10)?;
+                    if job != 0 && containers::items(m, country.addr() + 0x110, MAX_ITEMS)?.contains(&job) && Province::from_addr(m.ptr(job + 0x38)?) == Some(p)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    return Ok(None);
+                }
+            } else {
+                let assigned = containers::items(m, country.addr() + 0x110, MAX_ITEMS)?
+                    .into_iter()
+                    .any(|job| job != 0 && m.ptr(job + 0x38).ok().and_then(Province::from_addr) == Some(p));
+                if !assigned {
+                    return Ok(None);
+                }
+            }
+            let has_job =
+                p.constructions().read(m, 4096)?.into_iter().any(|job| job.kind(m) == Ok(kind) && job.country(m).is_ok_and(|c| c.index() == actor.index()));
+            if !has_job {
+                return Ok(None);
+            }
+            if kind == 0x38a2 {
+                let growth = crate::commands::type_name(m, 0x38a2).unwrap_or_else(|| "settlement_growth".to_owned());
+                return Ok(Some(format!(r#"cancel_colonist={{ country="{tag}" location={} {growth}=yes }}"#, province.get())));
+            }
+            return Ok(Some(format!(r#"cancel_colonist={{ country="{tag}" location={} }}"#, province.get())));
+        }
         Target::Envoy { province, id } => {
-            let merchant = order == Order::RecallMerchant;
-            for envoy in pool::published_entries(m, country, if merchant { Kind::Merchant } else { Kind::Colonist })? {
+            if order != Order::RecallMerchant {
+                return Ok(None);
+            }
+            for envoy in pool::published_entries(m, country, Kind::Merchant)? {
                 if envoy == 0 || m.u32(envoy + merchants::ENVOY_ID)? != id || m.call(m.vslot(envoy, 0x40)?, &[envoy])? as u8 == 0 {
                     continue;
                 }
                 let job = m.ptr(envoy + 0x10)?;
-                if job == 0 || (!merchant && !containers::items(m, country.addr() + 0x110, MAX_ITEMS)?.contains(&job)) {
+                if job == 0 {
                     continue;
                 }
                 let Some(p) = Province::from_addr(m.ptr(job + 0x38)?) else {
@@ -385,30 +526,27 @@ pub fn written(m: &Memory, ctx: &World, actor: Tag, key: OutlinerRowKey, order: 
                 if province_id(m, p)? != Some(province) {
                     continue;
                 }
-                if merchant {
-                    if m.u8(envoy + pool::AWAY)? != 2 {
-                        continue;
-                    }
-                    let node = m.ptr(job + merchants::MISSION_NODE)?;
-                    if node == 0 || m.i32(job + merchants::PHASE)? == merchants::RETURNING {
-                        continue;
-                    }
-                    let Some(trade) = p.trade_node(m)? else {
-                        continue;
-                    };
-                    let Some(definition) = trade.definition(m)? else {
-                        continue;
-                    };
-                    if node != trade.addr() {
-                        continue;
-                    }
-                    let location = m.u32(definition.addr() + merchants::LOCATION)?;
-                    if location == 0 {
-                        continue;
-                    }
-                    return Ok(Some(format!("cancel_merchant={{ node={} country=\"{tag}\" }}", location)));
+                if m.u8(envoy + pool::AWAY)? != 2 {
+                    continue;
                 }
-                return Ok(Some(format!("cancel_colonist={{ country=\"{tag}\" location={} }}", province.get())));
+                let node = m.ptr(job + merchants::MISSION_NODE)?;
+                if node == 0 || m.i32(job + merchants::PHASE)? == merchants::RETURNING {
+                    continue;
+                }
+                let Some(trade) = p.trade_node(m)? else {
+                    continue;
+                };
+                let Some(definition) = trade.definition(m)? else {
+                    continue;
+                };
+                if node != trade.addr() {
+                    continue;
+                }
+                let location = m.u32(definition.addr() + merchants::LOCATION)?;
+                if location == 0 {
+                    continue;
+                }
+                return Ok(Some(format!("cancel_merchant={{ node={} country=\"{tag}\" }}", location)));
             }
         }
         _ => {}
@@ -492,6 +630,14 @@ mod tests {
         let merchant = |target| OutlinerRowKey { category: MerchantConstructions, target };
         assert_eq!(merchant(Target::Available { province, id: 1 }).order(), None);
         assert_eq!(merchant(Target::Envoy { province, id: 1 }).order(), Some(Order::RecallMerchant));
+        let colonist = |kind| OutlinerRowKey { category: ColonistsEnroute, target: Target::Colonist { province, id: Some(1), kind } };
+        assert_eq!(colonist(0x28c6).order(), Some(Order::RecallColonist));
+        assert_eq!(colonist(0x38a2).order(), Some(Order::RecallColonist));
+        assert_eq!(colonist(0x3915).order(), None);
+        let recruit =
+            |category| OutlinerRowKey { category, target: Target::Construction { province, kind: 0x28c8, start: 5, owner: Tag::default(), building: None } };
+        assert_eq!(recruit(ArmyRecruitments).order(), Some(Order::CancelArmyRecruitment));
+        assert_eq!(recruit(NavyRecruitments).order(), Some(Order::CancelNavyRecruitment));
     }
 
     #[test]

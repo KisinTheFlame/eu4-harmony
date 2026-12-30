@@ -69,6 +69,7 @@ pub enum Target {
     Alert(AlertSlotId),
     Construction { province: ProvinceId, kind: u32, start: i32, owner: Tag, building: Option<u32> },
     Envoy { province: ProvinceId, id: u32 },
+    Colonist { province: ProvinceId, id: Option<u32>, kind: u32 },
     Faction { country: Tag, id: u64 },
     Available { province: ProvinceId, id: u32 },
     Diplomat { id: u32, province: ProvinceId, mission: Option<u32>, automated: bool },
@@ -94,6 +95,8 @@ pub enum Open {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
+    CancelArmyRecruitment,
+    CancelNavyRecruitment,
     RecallMissionary,
     CancelBuilding,
     RecallMerchant,
@@ -159,11 +162,13 @@ impl PublishedOutliner {
 impl OutlinerRowKey {
     pub fn order(self) -> Option<Order> {
         match (self.category, self.target) {
+            (ArmyRecruitments, Target::Construction { kind: 0x28c8, .. }) => Some(Order::CancelArmyRecruitment),
+            (NavyRecruitments, Target::Construction { kind: 0x28c8, .. }) => Some(Order::CancelNavyRecruitment),
             (BuildingConstructions, Target::Construction { kind: 0x28c7, building: Some(_), .. }) => Some(Order::CancelBuilding),
             (MissionaryConstructions, Target::Construction { kind: 0x28c9, .. }) => Some(Order::RecallMissionary),
             (CoreConstructions, Target::Construction { kind: 0x2dfd, .. }) => Some(Order::CancelCore),
             (CultureConstructions, Target::Construction { kind: 0x2dfe, .. }) => Some(Order::CancelCulture),
-            (ColonistsEnroute, Target::Envoy { .. }) => Some(Order::RecallColonist),
+            (ColonistsEnroute, Target::Colonist { kind: 0x28c6 | 0x38a2, .. }) => Some(Order::RecallColonist),
             (MerchantConstructions, Target::Envoy { .. }) => Some(Order::RecallMerchant),
             (DiplomacyConstructions, Target::Diplomat { automated: true, .. }) => Some(Order::StopAutomation),
             (DiplomacyConstructions, Target::Diplomat { mission: Some(_), .. }) => Some(Order::RecallDiplomat),

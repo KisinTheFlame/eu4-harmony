@@ -39,6 +39,7 @@ const DEATH_YEARS: usize = 0x233d9f4;
 const FLAVOR: usize = 0x80;
 const DISPLAY: usize = 0x48;
 const BENEFITS: usize = 0x1d8;
+const ADVISOR_POOL_MODIFIER: i32 = 0x74;
 const SKILL_MODIFIERS: [usize; 3] = [0x11e, 0x11f, 0x120];
 
 pub(super) fn points() -> Vec<Point> {
@@ -64,6 +65,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xecbfcausize, "ff 90 80 00 00 00", "Advisor type description").uses(&[FLAVOR]),
         Point::keep(0xecae79usize, "49 8b 4f 48", "Advisor selection modifier").uses(&[DISPLAY]),
         Point::keep(0xecbf65usize, "48 81 c1 d8 01 00 00", "Advisor tooltip modifier").uses(&[BENEFITS]),
+        Point::keep(0xec8f86usize, "83 38 74", "Advisor pool size modifier").uses(&[ADVISOR_POOL_MODIFIER as usize]),
         Point::keep(0xecedb6usize, "41 be 1e 01 00 00", "Administrative skill modifier").uses(&[SKILL_MODIFIERS[0]]),
         Point::keep(0xecedd5usize, "41 be 1f 01 00 00", "Diplomatic skill modifier").uses(&[SKILL_MODIFIERS[1]]),
         Point::keep(0xecedcdusize, "41 be 20 01 00 00", "Military skill modifier").uses(&[SKILL_MODIFIERS[2]]),
@@ -162,11 +164,16 @@ fn sack(m: &Memory, name: &GameText, command: Command, can: bool, tip: GameText)
 
 fn hire(m: &Memory, c: &Ctx, row: &mut Advisor, at: usize, current: Option<u32>, salary: i32) -> GResult<()> {
     let command = |order| Command::Advisor { seat: row.seat, occupant: current, order };
+    let now = a::cost(m, a::HIRE_COST, at, c.player)?;
     let (can, why) = game_string::written(m, |out| DISMISS.call(m, [c.country.addr(), at, out]))?;
     if can as u8 != 0 || !why.is_empty() {
-        row.fire = Some(sack(m, &row.name, command(AdvisorOrder::Dismiss(row.id)), can as u8 != 0, text(why)?)?);
+        let dismiss_cost = format!("{}{}.{:02}", if now < 0 { "-" } else { "" }, now.unsigned_abs() / 1000, now.unsigned_abs() % 1000 / 10);
+        let pool_size = (modifiers::value(m, modifiers::values(m, c.country.addr())?, ADVISOR_POOL_MODIFIER)? / 1000).to_string();
+        let dismiss_body =
+            loc(m, c"CONFIRMDISMISSDESC", &[(c"NAME", row.name.as_bytes()), (c"COST", dismiss_cost.as_bytes()), (c"SIZE", pool_size.as_bytes())])?;
+        row.fire =
+            Some(Action::new(can as u8 != 0, text(why)?, command(AdvisorOrder::Dismiss(row.id))).confirmed(local(m, "CONFIRMDISMISSTITLE")?, dismiss_body));
     }
-    let now = a::cost(m, a::HIRE_COST, at, c.player)?;
     let price = now as f32 / 1000.;
     let cost = format!("{price:.1}");
     row.price = text([cost.as_bytes(), b"\xa4"].concat())?;

@@ -12,6 +12,7 @@ use eu4_harmony_core_native::{
 };
 pub(super) mod details;
 const CURRENT_GURU: usize = 0x48;
+const GURU_ID: usize = 0x10;
 const GURU_KEY: usize = 0x18;
 const GURU_MODIFIERS: usize = 0xe8;
 const TEACHING_NAME: usize = 0x18;
@@ -24,6 +25,7 @@ pub(super) const AVAILABLE: GameFunction<1> = GameFunction::at(0xa7b6d0);
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0x105e3fa, "4c 8b 6a 48", "Current guru in the state of the religion").uses(&[CURRENT_GURU]),
+        Point::keep(0x1060699, "8b 70 10", "Guru identifier in deselect teaching command").uses(&[GURU_ID]),
         Point::keep(0x105ff48, "48 8d 57 18 48 83 7a 18 10 72 03 48 8b 12", "Guru localisation key").uses(&[GURU_KEY]),
         Point::keep(0x105ff95, "48 8d 8f e8 00 00 00", "Guru modifier set").uses(&[GURU_MODIFIERS]),
         Point::keep(0x105d7db, "ff 50 58", "Describe a guru teaching modifier").uses(&[TEACHING_DESCRIBE]),
@@ -108,7 +110,20 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, faith: Faith) -> GResult<Box<[Optio
             let title = text(game_string::read(m, item.addr() + TEACHING_NAME)?)?;
             let mut detail = teaching_effect(item)?;
             detail.extend(game_string::unformatted(m, "UNSET_TEACHING")?);
-            let choice = Choice::new(title, text(detail)?, None)?;
+            let mut owner_guru = None;
+            for &guru in &gurus {
+                if guru != 0 && containers::array(m, guru + d::GURU_TEACHINGS, containers::MOST)?.contains(&item.addr()) {
+                    owner_guru = Some(m.i32(guru + GURU_ID)?);
+                    break;
+                }
+            }
+            let choice = if let Some(guru_id) = owner_guru {
+                let order = write("deselect_teaching", Block::new().block("members", Block::new().tag("dummy", t.letters()).word("dummy", guru_id)));
+                let body = crate::economy::localized(m, c"CONFIRM_DESELECT_TEACHING_DESC", [(c"NAME", crate::economy::Value::Text(title.as_bytes()))])?;
+                Choice::new(title, text(detail)?, Some(order))?.confirmed_country_message(localized(m, "CONFIRM_DESELECT_TEACHING")?, body)
+            } else {
+                Choice::new(title, text(detail)?, None)?
+            };
             teaching_items.push(Entry { id: teaching_items.len() as u64, frame: 2, choice, values: Box::default() });
             teaching_tips.push(Tip::default());
         }

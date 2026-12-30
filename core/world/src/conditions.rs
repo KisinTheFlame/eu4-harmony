@@ -99,6 +99,15 @@ impl<'m> Scope<'m> {
         self.bytes.as_mut_ptr() as usize
     }
 
+    /// Writes the country's remaining crown land share (`0..=100_000`) into
+    /// offsets `+0x38`, `+0x3c`, and `+0x40`, matching `0xf27270` before
+    /// describing a crown land interaction's effect block.
+    pub fn set_crown_land_share(&mut self, share: i32) {
+        let raw = share as u32 as u64;
+        self.bytes[0x38 / 8] = raw | (raw << 32);
+        self.bytes[0x40 / 8] = (self.bytes[0x40 / 8] & !0xffff_ffff) | raw;
+    }
+
     /// Whether the content trigger block at `trigger` holds in this scope.
     pub fn holds(&mut self, trigger: usize) -> GResult<bool> {
         let at = self.address();

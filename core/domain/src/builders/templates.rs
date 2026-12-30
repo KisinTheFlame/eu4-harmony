@@ -48,6 +48,13 @@ impl Template {
         }
         Some(Command { actor, owner: actor, province: None, action: Action::Save(self.clone()) })
     }
+
+    pub fn delete(&self, actor: Tag) -> Option<Command> {
+        if !self.plan.valid() || safe(&self.name).is_none() {
+            return None;
+        }
+        Some(Command { actor, owner: actor, province: None, action: Action::DeleteTemplate(self.clone()) })
+    }
 }
 
 pub fn safe(name: &GameText) -> Option<&str> {

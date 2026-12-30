@@ -57,7 +57,7 @@ impl BuildCommand for Command {
             (!s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))).then(|| s.to_owned())
         };
         Some(match &self.action {
-            Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::Train(_) | Action::Automate(_) => return None,
+            Action::Area(_) | Action::Estate(_) | Action::Save(_) | Action::DeleteTemplate(_) | Action::Train(_) | Action::Automate(_) => return None,
             Action::Develop(skill) => crate::power::written(tag, 7, *[PowerKind::Adm, PowerKind::Dip, PowerKind::Mil].get(*skill as usize)?, id as i32),
             Action::Core => crate::power::written(tag, 17, PowerKind::Adm, id as i32),
             Action::CancelCore => commands::write("cancel_build_core", country().word("province", id)),
@@ -187,6 +187,11 @@ pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, acto
     if let Action::Save(template) = &command.action {
         let country = crate::country(m, ctx, command.actor).ok()?;
         let written = templates::save(m, country, command.actor, template)?;
+        return NativeCommand::from_written(m, &written).ok();
+    }
+    if let Action::DeleteTemplate(template) = &command.action {
+        let country = crate::country(m, ctx, command.actor).ok()?;
+        let written = templates::delete(m, country, command.actor, template)?;
         return NativeCommand::from_written(m, &written).ok();
     }
     let province = command.province?;

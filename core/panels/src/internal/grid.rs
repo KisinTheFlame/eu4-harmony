@@ -94,7 +94,9 @@ impl View<'_, '_> {
                 cell.button(ButtonNode::new(c"frame_button", Click::Inactive, tip).show(Scripted(true)))?;
                 let action = click(can_pick.then_some(Local::Rite(Rite::Teaching).into()));
                 cell.button(ButtonNode::new(c"add_button", action, tip).show(Scripted(add)))?;
-                cell.button(ButtonNode::new(c"button", Click::Inactive, (i < taken).then(|| &teaching_items[i].choice)).show(Scripted(i < taken)))?;
+                let taken_choice = (i < taken).then(|| &teaching_items[i].choice);
+                let taken_click = taken_choice.map_or(Click::Inactive, PanelAction::click);
+                cell.button(ButtonNode::new(c"button", taken_click, taken_choice).show(Scripted(i < taken)))?;
                 if add && can_pick {
                     anchor = Some(cell.window());
                 }

@@ -129,8 +129,9 @@ pub(super) fn navy(m: &Memory, c: Country, rows: Box<[Row]>) -> GResult<Snapshot
         Ok(())
     })?;
     let templates_dlc = TEMPLATES_DLC.target().call(m, [])? as u8 != 0;
-    let templates = if templates_dlc { templates::all(m, c)?.into_iter().filter(|t| t.plan.fleet).collect() } else { Box::default() };
-    let mut menu = NavyMenu { limit, production, templates_dlc, templates, rows, ..NavyMenu::default() };
+    let templates: Box<[Template]> = if templates_dlc { templates::all(m, c)?.into_iter().filter(|t| t.plan.fleet).collect() } else { Box::default() };
+    let template_deletes = templates.iter().map(|t| templates::delete_prompt(m, t)).collect::<GResult<Box<[_]>>>()?;
+    let mut menu = NavyMenu { limit, production, templates_dlc, templates, template_deletes, rows, ..NavyMenu::default() };
     if !units.is_empty() && unlocked(m, c)? {
         menu.flagship = true;
         let (allowed, reason) = game_string::written(m, |out| recruit::FLAG_ALLOWED.target().call(m, [c.addr(), 0, 3, out]))?;

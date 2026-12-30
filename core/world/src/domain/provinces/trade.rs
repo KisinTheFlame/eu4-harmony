@@ -27,6 +27,16 @@ static OTHER: CheckedCall<5> = CheckedCall::direct(0x13c8060, "e8 bb 7c 79 ff", 
 static ARRIVAL_DAYS: CheckedCall<2> = CheckedCall::direct(0x13d0ce2, "e8 19 ad e8 fe", "merchant travel days remaining");
 static RECALL_DAYS: CheckedCall<3> = CheckedCall::direct(0x13cb44c, "e8 0f 11 e9 fe", "merchant recall travel days");
 static POLICY_TIP: CheckedCall<5> = CheckedCall::direct(0x13cc717, "e8 24 b5 96 ff", "trading policy tooltip");
+static POLICY_EFFECT: CheckedCall<3> = CheckedCall::direct(0x13cbdd9, "e8 92 a8 96 ff", "trading policy confirmation summary");
+static DEFAULT_POLICY: CheckedCall<2> = CheckedCall::direct(0x13cc00b, "e8 20 d7 96 ff", "default trading policy for country");
+static CHILD_CONDITIONS: CheckedCall<6> = CheckedCall::direct(0x13cc193, "e8 c8 c0 7c ff", "trading policy child conditions");
+const POLICY_KEY: usize = 0x10;
+const POLICY_COOLDOWN: usize = 0x57;
+const POLICY_COOLDOWN_MONTHS: usize = 0x233f364;
+const POLICY_BUTTON_TRIGGER: usize = 0x3c0;
+const POLICY_BUTTON_COUNT: usize = 0x3d4;
+const POLICY_MAINTAIN_TRIGGER: usize = 0x438;
+const POLICY_MAINTAIN_COUNT: usize = 0x44c;
 const RETAIN: usize = 0xe0;
 const PULL: usize = 0xdc;
 const COLOR_KIND: usize = 0x24f0;
@@ -70,6 +80,16 @@ pub(super) fn points() -> Vec<Point> {
         ARRIVAL_DAYS.point(),
         RECALL_DAYS.point(),
         POLICY_TIP.point(),
+        POLICY_EFFECT.point(),
+        DEFAULT_POLICY.point(),
+        CHILD_CONDITIONS.point(),
+        Point::keep(0x13cbdfc, "48 83 c2 10", "trading policy localisation key").uses(&[POLICY_KEY]),
+        Point::keep(0x13cbdf2, "44 38 7a 57", "trading policy cooldown flag").uses(&[POLICY_COOLDOWN]),
+        Point::keep(0x13cbef3, "8b 05 6b 34 f7 00", "trading policy cooldown months define").uses(&[POLICY_COOLDOWN_MONTHS]),
+        Point::keep(0x13cc020, "83 b9 4c 04 00 00 00", "trading policy maintain trigger count").uses(&[POLICY_MAINTAIN_COUNT]),
+        Point::keep(0x13cc02d, "48 81 c1 38 04 00 00", "trading policy maintain trigger").uses(&[POLICY_MAINTAIN_TRIGGER]),
+        Point::keep(0x13cc169, "83 b9 d4 03 00 00 01", "trading policy button trigger count").uses(&[POLICY_BUTTON_COUNT]),
+        Point::keep(0x13cc176, "48 81 c1 c0 03 00 00", "trading policy button trigger").uses(&[POLICY_BUTTON_TRIGGER]),
         Point::keep(0x13d786c, "4c 63 81 e0 00 00 00 48 63 b9 dc 00 00 00", "retention and pull power").uses(&[RETAIN, PULL]),
         Point::keep(0x13d7dce, "8b 82 f0 24 00 00 0f 10 82 f8 24 00 00 0f b6 8a 08 25 00 00", "trade share colors").uses(&[COLOR_KIND, CHANNELS, COLOR_FLAGS]),
         Point::keep(0x13d3ddc, "8b 88 bc 00 00 00", "outgoing value").uses(&[OUTGOING]),
@@ -376,6 +396,8 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, n: &merchants::Node, p
     }
     let current = m.ptr(entry + merchants::POLICY)?;
     let definition = m.i32(n.definition + t::INDEX)?;
+    let node_name = game_string::read(m, n.definition + t::NAME)?;
+    let node_location = m.u32(n.definition + merchants::LOCATION)?;
     for i in 0..len as usize {
         let policy = m.ptr(list + 8 * i)?;
         if policy == 0 {
@@ -391,15 +413,49 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, n: &merchants::Node, p
         let enabled = if active { has_merchant } else { allowed };
         let tip = tooltip(m, |out| POLICY_TIP.target().call(m, [policy, ctx.country.addr(), node, usize::from(active), out]))?;
         page.trade_details.policies.push(TradePolicy { index, sprite, active, enabled });
+        let can_select = has_merchant && !active && allowed;
+        let prompt = if can_select { Some(policy_confirmation(m, db, policy, actor, who, &node_name, node_location)?) } else { None };
         page.offer(
             Action::Policy(index),
             tip,
-            (has_merchant && !active && allowed).then(|| {
+            can_select.then(|| {
                 let members = Block::new().tag("dummy", actor.letters()).word("dummy", definition).word("dummy", index);
                 write("select_trading_policy", Block::new().block("members", members))
             }),
-            None,
+            prompt,
         )?;
     }
     Ok(())
+}
+
+fn policy_confirmation(m: &Memory, db: usize, policy: usize, actor: Tag, who: usize, node_name: &[u8], node_location: u32) -> GResult<ConfirmPrompt> {
+    let policy_key = std::ffi::CString::new(game_string::key(m, policy + POLICY_KEY)?).map_err(|e| e.to_string())?;
+    let title = localized(m, &policy_key, [])?;
+    let (_, mut body) = game_string::written(m, |out| POLICY_EFFECT.target().call(m, [policy, out, who]))?;
+    let desc = if m.u8(policy + POLICY_COOLDOWN)? == 0 {
+        localized(m, c"CONFIRM_SELECT_TRADING_POLICY_DESC_NO_COOLDOWN", [(c"NAME", Text(title.as_bytes())), (c"NODE", Text(node_name))])?
+    } else {
+        let months = m.i32(m.at(POLICY_COOLDOWN_MONTHS))?;
+        localized(m, c"CONFIRM_SELECT_TRADING_POLICY_DESC", [(c"NAME", Text(title.as_bytes())), (c"NODE", Text(node_name)), (c"MONTHS", Integer(months))])?
+    };
+    body.extend_from_slice(desc.as_bytes());
+    let default_policy = DEFAULT_POLICY.target().call(m, [db, who])?;
+    if default_policy != 0 {
+        let (_from, mut scope) = crate::conditions::Scope::with_province_from(m, actor, node_location)?;
+        let scope_at = scope.address();
+        let if_lines = if m.i32(policy + POLICY_MAINTAIN_COUNT)? != 0 {
+            game_string::written(m, |out| crate::conditions::LINES.call(m, [policy + POLICY_MAINTAIN_TRIGGER, out, scope_at, 0, 0, 0]))?.1
+        } else if m.i32(policy + POLICY_BUTTON_COUNT)? > 1 {
+            game_string::written(m, |out| CHILD_CONDITIONS.target().call(m, [policy + POLICY_BUTTON_TRIGGER, out, scope_at, 0, 0, 0]))?.1
+        } else {
+            Vec::new()
+        };
+        if !if_lines.is_empty() {
+            let def_key = std::ffi::CString::new(game_string::key(m, default_policy + POLICY_KEY)?).map_err(|e| e.to_string())?;
+            let def_name = localized(m, &def_key, [])?;
+            let maintained = localized(m, c"TRADING_POLICY_MAINTAINED_IF", [(c"DEFAULT", Text(def_name.as_bytes())), (c"IF", Text(&if_lines))])?;
+            body.extend_from_slice(maintained.as_bytes());
+        }
+    }
+    Ok(ConfirmPrompt::country_message(title, text(body)?))
 }
