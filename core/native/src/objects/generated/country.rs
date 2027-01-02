@@ -93,9 +93,13 @@ impl AiAgent {
 native_object! {
     /// Top-level country AI controller (`CAIKing`).
     pub struct AiKing {
+        /// Country tag controlled by this AI king (`Tag`).
+        tag: Tag @ 0x20,
         /// Working child agents (`list` of agent pointers).
         #[cfg(feature = "dev")]
         addr children @ 0x40,
+        /// Exponential moving average update duration (`f64`).
+        ema_time: f64 @ 0x88,
         /// Agents retired since the last update (`list` of agent pointers).
         addr retired @ 0xac8,
         /// Agents started by this king (`list` of agent pointers).
@@ -131,6 +135,24 @@ native_object! {
 }
 
 native_object! {
+    /// Battle history record (`0x1d210b8`).
+    pub struct BattleHistoryRecord {
+        /// Owned battle pointer (`Battle*`).
+        battle: Option<Battle> @ 0x40,
+    }
+}
+
+native_object! {
+    /// Settled battle result shown in the war overview (`CBattleResult`).
+    pub struct BattleResult {
+        /// Province where the battle occurred.
+        province: Option<Province> @ 0x110,
+        /// Battle display name (`std::string`).
+        sub battle_name: NativeString @ 0x118,
+    }
+}
+
+native_object! {
     /// One side in an active battle.
     pub struct BattleSide {
         /// Participating units (`list` of `CUnit*`).
@@ -139,6 +161,22 @@ native_object! {
         count: i32 @ 0xf8,
         /// Participating countries in game order.
         sub countries: StructVec<BattleCountry> @ 0x100,
+    }
+}
+
+native_object! {
+    /// Country capital change history entry.
+    pub struct CapitalHistoryEntry {
+        /// New capital province ID (`i32`).
+        province: i32 @ 0x40,
+    }
+}
+
+native_object! {
+    /// Country `changed_tag_from` history entry.
+    pub struct ChangedTagHistoryEntry {
+        /// Previous country tag (`Tag`).
+        tag: Tag @ 0x40,
     }
 }
 
@@ -321,6 +359,8 @@ native_object! {
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
         sub modifiers: CountryCachedData @ 0x28c0,
+        /// Completed missions set (`std::set<CMission*>`).
+        sub completed_missions: NativeMap @ 0x9998,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
@@ -478,6 +518,10 @@ native_object! {
         loyalty: i32 @ 0x18,
         /// Estate land share (`i32` thousandths).
         land: i32 @ 0x20,
+        /// Estate loyalty modifier pointers (`std::vector`).
+        sub loyalty_modifiers: ValVec<usize> @ 0x58,
+        /// Estate influence modifier pointers (`std::vector`).
+        sub influence_modifiers: ValVec<usize> @ 0x70,
         /// Embedded `std::map` header of granted privileges.
         sub granted: NativeMap @ 0x90,
     }
@@ -565,6 +609,18 @@ native_object! {
 }
 
 native_object! {
+    /// Country `change_country_color` history entry.
+    pub struct MapColorHistoryEntry {
+        /// Color metadata (`u32`).
+        meta: u32 @ 0x70,
+        /// RGBA color payload (`[u8; 16]`).
+        sub rgba: InlineArray<u8, 16> @ 0x78,
+        /// Nonzero when resetting to default color.
+        is_null: bool @ 0x88,
+    }
+}
+
+native_object! {
     /// A mercenary company.
     pub struct MercenaryCompany {
         /// Owned leader pointer (`CLeader*`, null leader, or null).
@@ -579,6 +635,14 @@ native_object! {
         sub key: NativeString @ 0x00,
         /// Modifier index (`i32`).
         index: i32 @ 0x54,
+    }
+}
+
+native_object! {
+    /// Monarch history record (`0x1c51630`) holding up to 4 [`Person`] pointers.
+    pub struct MonarchHistoryRecord {
+        /// Four person slots (`+0x40..=+0x58`).
+        sub persons: InlineArray<Option<Person>, 4> @ 0x40,
     }
 }
 
@@ -619,6 +683,8 @@ native_object! {
 native_object! {
     /// A ruler, heir, or consort (`CMonarch`).
     pub struct Person {
+        /// Persistent person ID (`u64`).
+        id: u64 @ 0x10,
         /// Given name including regnal number (`std::string`).
         sub given_name: NativeString @ 0x28,
         /// Administrative skill (`i32`).
@@ -643,6 +709,14 @@ impl Person {
     pub const PRESENT: usize = 0x58;
     /// Vtable offset answering whether this person is a consort regent.
     pub const IS_CONSORT_REGENT: usize = 0x60;
+}
+
+native_object! {
+    /// Heir/consort history record (`0x1c51220`/`0x1c512f0`) holding 2 [`Person`] pointers.
+    pub struct PersonHistoryRecord {
+        /// Two person slots (`+0x40`, `+0x48`).
+        sub persons: InlineArray<Option<Person>, 2> @ 0x40,
+    }
 }
 
 native_object! {
@@ -793,6 +867,14 @@ impl Siege {
 }
 
 native_object! {
+    /// Country name/adjective change history entry.
+    pub struct StringHistoryEntry {
+        /// New name or adjective text (`std::string`).
+        sub text: NativeString @ 0x60,
+    }
+}
+
+native_object! {
     /// One inline entry in `CountryDiplomacy::SUBJECTS` (`0x10` bytes).
     pub struct SubjectEntry (size = 0x10) {
         /// Target country tag index (`i32`).
@@ -867,6 +949,8 @@ native_object! {
         location: Option<Province> @ 0xe8,
         /// Planned movement path (`list` of province IDs `i32`).
         sub path: ValList<i32> @ 0x100,
+        /// Graphical map placement/spline controller ([`UnitPlace`]).
+        place: Option<UnitPlace> @ 0x1a8,
         /// Current task pointer (`globals::IDLE_TASK` or null when idle).
         task: usize @ 0x1f8,
         /// Nonzero once movement into the next province is locked.
@@ -905,6 +989,16 @@ impl Unit {
     pub const MILITARY_TAG: usize = 0x138;
     /// Vtable offset of `CArmy::CanConsolidate` on `ARMY`.
     pub const MAY_CONSOLIDATE: usize = 0x148;
+}
+
+native_object! {
+    /// Graphical map placement/spline controller for a [`Unit`] (`CUnitPlace`).
+    pub struct UnitPlace {
+        /// Spline province path (`std::vector<i32>`).
+        sub provinces: ValVec<i32> @ 0x58,
+        /// Attached 3D unit model pointer.
+        model: usize @ 0x70,
+    }
 }
 
 native_object! {

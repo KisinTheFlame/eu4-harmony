@@ -101,8 +101,17 @@ fields = [
   { offset = 0x5e4, name = "tier", type = "u8", doc = "Current tier (`u8`, `0..=3`)." },
 ]
 
+[structs.GreatProjectDatabase]
+doc = "Global great projects definition database (`CGreatProjectDatabase`)."
+fields = [
+  { offset = 0x40, name = "array", kind = "sub", type = "PtrCArray<GreatProjectDef>", doc = "Embedded `CArray` header (`data` at `+0x48`, `count` at `+0x54`)." },
+  { offset = 0x48, name = "data", type = "usize", ghidra_omit = true, doc = "Convenience alias for `array.data` (`+0x48`)." },
+  { offset = 0x54, name = "count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `array.count` (`+0x54`)." },
+]
+
 [structs.GreatProjectDef]
-doc = "A great project definition (`common/great_projects`)."
+doc = "A great project definition (`common/great_projects`, `0x1d38` bytes)."
+size = 0x1d38
 fields = [
   { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Project key (`std::string`, e.g. `great_wall_of_china`)." },
   { offset = 0x1d30, name = "site", type = "i32", doc = "Starting province ID (`i32`, `0` for none)." },
@@ -110,11 +119,27 @@ fields = [
   { offset = 0x1d36, name = "kind", type = "u8", doc = "Kind (`u8`: `1` canal, `2` monument)." },
 ]
 
+[vtables.HistoryEntry]
+doc = "CHistoryEntry virtual dispatch table."
+slots = [
+  { offset = 0x80, name = "get_token", doc = "Vtable offset returning the history entry's save/script token ID.", sig = "u32(HistoryEntry* self)" },
+]
+
 [structs.HistoryEntry]
-doc = "A province owner/core history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`)."
+doc = "A province/country history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`)."
+vtable = "HistoryEntry"
 fields = [
   { offset = 0x10, name = "date", type = "i32", doc = "Game date (`i32`) of the history record." },
+  { offset = 0x20, name = "children_head", type = "usize", doc = "Child history entries list head (`list::HEAD`)." },
   { offset = 0x58, name = "tag", type = "Tag", doc = "Country tag (`Tag`) recorded by the history entry." },
+  { offset = 0x79, name = "fake_owner", type = "bool", doc = "Nonzero for fake-owner timeline history entries." },
+]
+
+[structs.ReformationCenter]
+doc = "A center of reformation (`Province::CONVERTING_CENTER`, `Province::CENTER`)."
+fields = [
+  { offset = 0x10, name = "province", type = "Option<Province>", doc = "Origin province of this center of reformation." },
+  { offset = 0x20, name = "target", kind = "mut", type = "Option<Province>", doc = "Province currently targeted for conversion." },
 ]
 
 [structs.Institution]
@@ -166,6 +191,8 @@ fields = [
   { offset = 0x00, name = "vtable", type = "void*", analysis_only = true },
   { offset = 0x20, name = "id", type = "i32", doc = "Province ID (`i32`)." },
   { offset = 0x28, name = "geometry", type = "Option<ProvinceGeometry>", doc = "Map geometry data pointer (`ProvinceGeometry*`)." },
+  { offset = 0x30, name = "history", kind = "sub", type = "History", doc = "Embedded province history container (`CHistory`, `list::HEAD` at `+0x50`)." },
+  { offset = 0x50, name = "history_head", type = "usize", ghidra_omit = true, doc = "Convenience alias for `history.children` list head (`+0x50`)." },
   { offset = 0x88, name = "owner_history", kind = "sub", type = "PtrVec<HistoryEntry>", doc = "Owner-change history vector (`std::vector<HistoryEntry*>`)." },
   { offset = 0xa0, name = "core_history", kind = "sub", type = "PtrVec<HistoryEntry>", doc = "Core-change history vector (`std::vector<HistoryEntry*>`)." },
   { offset = 0xd0, name = "institutions", kind = "sub", type = "ValVec<i32>", doc = "Institution progress vector (`std::vector<i32>`, fixed-point thousandths)." },
@@ -186,6 +213,7 @@ fields = [
   { offset = 0x458, name = "trade_good", type = "Option<TradeGood>", doc = "Trade good pointer." },
   { offset = 0x468, name = "owner", type = "Tag", doc = "Owner country tag." },
   { offset = 0x470, name = "controller", type = "Tag", doc = "Controller country tag." },
+  { offset = 0x488, name = "tribal_owner", type = "Tag", doc = "Tribal land owner tag (`Tag`)." },
   { offset = 0x490, name = "cores", kind = "sub", type = "ValVec<Tag>", doc = "Countries holding a core (`std::vector<Tag>`)." },
   { offset = 0x4c0, name = "claims", kind = "sub", type = "ValList<Tag>", doc = "Countries holding a claim (`list` of `Tag`)." },
   { offset = 0x4d8, name = "constructions", kind = "sub", type = "PtrList<Construction>", doc = "Active constructions (`list` of `Construction*`)." },
@@ -244,6 +272,12 @@ fields = [
 doc = "A trade good definition (`Province::TRADE_GOOD`)."
 fields = [
   { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
+]
+
+[structs.TradeNodeDatabase]
+doc = "Global trade node database (`CTradeNodeDatabase`)."
+fields = [
+  { offset = 0x00, name = "nodes", kind = "sub", type = "PtrVec<TradeNode>", doc = "All trade node pointers (`std::vector<CTradeNode*>`)." },
 ]
 
 [structs.TradeNode]

@@ -15,7 +15,7 @@
 //! hold, at any depth, is deleted first, unless something it holds is the
 //! second's too, or one of the first's others holds it.
 use super::LettingGo;
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{hooks::Call, memory::Memory, objects::History, points::Point};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -26,10 +26,10 @@ const EMPTY_LIST: usize = 0x7e7f20;
 /// the second lists and empties it.
 const FIRST_EMPTIED: [usize; 3] = [0x2e37de, 0x2cc06b, 0x463795];
 /// The second history, from the first.
-const SECOND: usize = 0x40;
+const SECOND: usize = History::SIZE;
 /// A history's list, a [`eu4_harmony_core_native::objects::list`] of objects, a node taken
 /// out marked removed, its object deleted.
-const LIST: usize = 0x20;
+const LIST: usize = History::CHILDREN;
 /// At most this many objects are followed under one history, against a
 /// list that loops.
 const MOST: usize = 1 << 20;

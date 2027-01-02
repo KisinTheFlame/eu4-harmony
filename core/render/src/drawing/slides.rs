@@ -18,7 +18,7 @@ use super::staged::{DtOverrideGuard, WallClockDt};
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
-use eu4_harmony_core_native::objects::{GuiWindow, InGameIdler};
+use eu4_harmony_core_native::objects::{list, GuiWindow, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,25 +31,25 @@ const SLIDE_LENGTH: usize = 0x6ea41f;
 const SLIDE_LENGTH_TAKEN: usize = 0x6ea429;
 
 /// `CInGameIdler` frame-time (`f32`) read by `0x6ea380` at `0x6ea41f`.
-const IDLER_SLIDE_TIME: usize = 0x310;
+const IDLER_SLIDE_TIME: usize = InGameIdler::SLIDE_TIME;
 /// Head pointer of the idler's doubly-linked list of animated `CWindow` roots.
-const IDLER_SLIDE_WINDOWS: usize = 0x90;
+const IDLER_SLIDE_WINDOWS: usize = InGameIdler::WINDOWS;
 /// `next` pointer in a `0x20`-byte node of `idler + 0x90`.
-const SLIDE_NODE_NEXT: usize = 0x10;
+const SLIDE_NODE_NEXT: usize = list::NEXT;
 /// `CWindow` embedded `CGuiObject::dead` flag (`+0x30 + 0xc4 = +0xf4`).
-const WINDOW_DEAD: usize = 0xf4;
+const WINDOW_DEAD: usize = GuiWindow::DEAD;
 /// `CWindow` vtable slot for `SetPosition` (`0x15472e0`).
-const WINDOW_SET_POSITION_SLOT: usize = 0x30;
+const WINDOW_SET_POSITION_SLOT: usize = GuiWindow::SET_POSITION;
 /// `CWindow` vtable slot for per-frame slide update (`0x1546ac0`).
-const WINDOW_UPDATE_SLOT: usize = 0x238;
+const WINDOW_UPDATE_SLOT: usize = GuiWindow::UPDATE;
 /// `CWindow::Update` (`0x1546ac0`).
 const WINDOW_SLIDE_UPDATE: usize = 0x1546ac0;
 /// `CWindow` slide state fields read/written by `0x1546ac0`.
-const WINDOW_SLIDE_DONE: usize = 0x528;
-const WINDOW_SLIDE_DURATION: usize = 0x554;
-const WINDOW_SLIDE_ELAPSED: usize = 0x558;
+const WINDOW_SLIDE_DONE: usize = GuiWindow::SLIDE_DONE;
+const WINDOW_SLIDE_DURATION: usize = GuiWindow::SLIDE_DURATION;
+const WINDOW_SLIDE_ELAPSED: usize = GuiWindow::SLIDE_ELAPSED;
 /// `CWindow` packed `(x, y)` position updated by `0x15472e0`.
-const WINDOW_PLACE: usize = 0x598;
+const WINDOW_PLACE: usize = GuiWindow::POSITION;
 
 /// Upper bound on nodes walked per L1 frame to guard against corrupted links.
 const MAX_SLIDE_NODES: usize = 2048;

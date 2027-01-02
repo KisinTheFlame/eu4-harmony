@@ -26,7 +26,12 @@
 //! destroyed during loading, and rewrite `trigger + 0x78` against the final
 //! `*(db + 0x48)` once `0x7daaa0` returns—leaving zero heap allocated after
 //! startup.
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{script::HasConstructionTrigger, GreatProjectDatabase, GreatProjectDef},
+    points::Point,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -40,16 +45,16 @@ const HAS_CONSTRUCTION_PARSE: usize = 0xcc6e40;
 const HAS_CONSTRUCTION_DTOR: usize = 0xcc6e00;
 
 /// `CGreatProjectDatabase` fields (`0x7db307` / `0x7db40c`).
-const DB_ARRAY: usize = 0x48;
-const DB_COUNT: usize = 0x54;
+const DB_ARRAY: usize = GreatProjectDatabase::DATA;
+const DB_COUNT: usize = GreatProjectDatabase::COUNT;
 /// Size of one `CGreatProject` definition element inside `*(db + DB_ARRAY)`.
-const GREAT_PROJECT_STRIDE: usize = 0x1d38;
+const GREAT_PROJECT_STRIDE: usize = GreatProjectDef::SIZE;
 /// `CGreatProject` kind byte (1 = canal, 2 = monument), read at `0xcc7862`.
-const PROJECT_KIND: usize = 0x1d36;
+const PROJECT_KIND: usize = GreatProjectDef::KIND;
 
 /// `CHasConstructionTrigger` fields (`0xcc74de` / `0xcc7859`).
-const TRIGGER_KIND: usize = 0x68;
-const TRIGGER_PROJECT: usize = 0x78;
+const TRIGGER_KIND: usize = HasConstructionTrigger::KIND;
+const TRIGGER_PROJECT: usize = HasConstructionTrigger::PROJECT;
 /// Construction kind byte for great projects (generic or specific).
 const KIND_GREAT_PROJECT: usize = 8;
 

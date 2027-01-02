@@ -5,7 +5,7 @@
 //! Complete that detach at the two writes, before the new center is installed,
 //! using the game's setter so conversion progress and map colors follow it.
 use eu4_harmony_core_native::{
-    objects::Province,
+    objects::{Province, ReformationCenter},
     points::{GameFunction, Point},
 };
 
@@ -18,7 +18,7 @@ const POLICY_DETACHED: usize = 0xd37b1f;
 const SET_CONVERSION: GameFunction<3> = GameFunction::at(0xa16a50);
 const PROGRESS: usize = Province::REFORMATION_PROGRESS;
 const CONVERTING_CENTER: usize = Province::CONVERTING_CENTER;
-const CENTER_TARGET: usize = 0x20;
+const CENTER_TARGET: usize = ReformationCenter::TARGET;
 
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
 
@@ -37,7 +37,7 @@ mid_hook! {
     CREATE_DETACH_HOOK(ctx) -> Done = CREATE_DETACHED => {
         unsafe { *((ctx.rax + CENTER_TARGET) as *mut usize) = ctx.rcx };
         detached(ctx.rbp);
-        ctx.rbx = unsafe { *((ctx.rdi + 0x10) as *const usize) };
+        ctx.rbx = unsafe { *((ctx.rdi + ReformationCenter::PROVINCE) as *const usize) };
         Exit::Done
     }
 }
@@ -49,7 +49,7 @@ mid_hook! {
     POLICY_DETACH_HOOK(ctx) -> Done = POLICY_DETACHED => {
         unsafe { *((ctx.rax + CENTER_TARGET) as *mut usize) = ctx.rdx };
         detached(ctx.rdi);
-        ctx.rbp = unsafe { *((ctx.rsi + 0x10) as *const usize) };
+        ctx.rbp = unsafe { *((ctx.rsi + ReformationCenter::PROVINCE) as *const usize) };
         Exit::Done
     }
 }

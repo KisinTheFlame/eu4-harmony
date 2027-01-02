@@ -24,8 +24,100 @@ fields = [
 [structs.GraphicalMap]
 doc = "The graphical map (`Application::MAP`): builds country/province name meshes from [`Self::NAMES_FONT`]."
 fields = [
+  { offset = 0x120, name = "ambient_buckets", kind = "addr", doc = "16 ambient-object spatial buckets ([`AmbientBucket`])." },
+  { offset = 0x4a0, name = "ambient_instances", kind = "sub", type = "PtrVec<AmbientObjectInstance>", doc = "Active ambient object instances (`std::vector<CAmbientObjectInstance*>`)." },
   { offset = 0x4d0, name = "names_font", type = "Option<BitmapFont>", doc = "Font used to draw country names on the map (`BitmapFont*`)." },
+  { offset = 0x530, name = "tooltips_on", type = "bool", doc = "Nonzero while map tooltips are enabled." },
+  { offset = 0x638, name = "names_level", kind = "mut", type = "u32", doc = "Map-names detail level (`u32`)." },
   { offset = 0x25a0, name = "names_due", kind = "mut", type = "bool", doc = "Nonzero when map names must be rebuilt on the next draw." },
+]
+
+[structs.AnimationManager]
+doc = "3D animation manager (`CAnimationManager`, `EngineServices::ANIM_MGR`)."
+fields = [
+  { offset = 0x00, name = "instances", kind = "sub", type = "ValVec<usize>", doc = "Active animation instances (`std::vector`)." },
+  { offset = 0x18, name = "time", kind = "mut", type = "f64", doc = "Accumulated animation clock (`f64`)." },
+]
+
+[structs.ParticleSystemManager]
+doc = "3D particle system manager (`CPdxParticleSystemManager`, `EngineServices::PARTICLE_MGR`)."
+fields = [
+  { offset = 0x00, name = "time", kind = "mut", type = "f64", doc = "Accumulated particle clock (`f64`)." },
+  { offset = 0x08, name = "instances", kind = "sub", type = "PtrVec<ParticleInstance>", doc = "Active particle instances (`std::vector<ParticleInstance*>`)." },
+  { offset = 0x38, name = "max_particles", type = "u32", doc = "Maximum particle count (`u32`)." },
+  { offset = 0x3c, name = "cull_flag", type = "bool", doc = "Nonzero when particle culling is active." },
+]
+
+[structs.ParticleInstance]
+doc = "One 3D particle system instance (`ParticleSystemManager::INSTANCES`)."
+fields = [
+  { offset = 0x54, name = "active", type = "bool", doc = "Nonzero while the particle instance is active." },
+  { offset = 0x55, name = "visible", kind = "mut", type = "bool", doc = "Nonzero while visible to the camera." },
+]
+
+[structs.AmbientBucket]
+doc = "One spatial bucket (`0x38` bytes) in [`GraphicalMap::AMBIENT_BUCKETS`]."
+size = 0x38
+fields = [
+  { offset = 0x18, name = "objects", kind = "sub", type = "PtrVec<AmbientObject>", doc = "Ambient objects in this bucket (`std::vector<AmbientObject*>`)." },
+]
+
+[structs.AmbientObjectInstance]
+doc = "One spawned ambient object instance (`0x28` bytes, `GraphicalMap::AMBIENT_INSTANCES`)."
+size = 0x28
+fields = [
+  { offset = 0x00, name = "object", type = "Option<AmbientObject>", doc = "Owning ambient object definition." },
+  { offset = 0x08, name = "entity", type = "Option<Entity3d>", doc = "3D entity handle (`CPdxEntity*`)." },
+]
+
+[structs.AmbientObject]
+doc = "Placed ambient map object (`AmbientBucket::OBJECTS`)."
+fields = [
+  { offset = 0x58, name = "kind", type = "Option<AmbientObjectType>", doc = "Ambient object type definition." },
+  { offset = 0x60, name = "spawned", kind = "mut", type = "bool", doc = "Nonzero once spawned into [`GraphicalMap::AMBIENT_INSTANCES`]." },
+  { offset = 0x68, name = "hidden", type = "bool", doc = "Nonzero while hidden." },
+]
+
+[structs.AmbientObjectType]
+doc = "Static definition of an ambient map object (`AmbientObject::KIND`)."
+fields = [
+  { offset = 0x80, name = "max_count", type = "i32", doc = "Maximum active instances (`i32`)." },
+  { offset = 0x84, name = "always_visible", type = "bool", doc = "Nonzero when visible regardless of zoom." },
+  { offset = 0x88, name = "count", kind = "mut", type = "i32", doc = "Current spawned instance count (`i32`)." },
+]
+
+[structs.Entity3d]
+doc = "3D scene entity (`CPdxEntity`)."
+fields = [
+  { offset = 0x10, name = "mesh", type = "Option<MeshObject>", doc = "Attached mesh object (`CPdxMeshObject*`)." },
+  { offset = 0xe8, name = "visible", type = "bool", doc = "Nonzero when visible." },
+]
+
+[vtables.MeshObject]
+rva = "0x1d92408"
+doc = "CPdxMeshObject vtable."
+slots = [
+  { offset = 0x78, name = "submit", doc = "Vtable offset submitting this mesh for rendering.", sig = "void(MeshObject* self)", rva = "0x15400a0" },
+]
+
+[structs.MeshObject]
+doc = "3D renderable mesh object (`CPdxMeshObject`, vtable `0x1d92408`)."
+vtable = "MeshObject"
+fields = [
+  { offset = 0x50, name = "flags", type = "u8", doc = "Mesh visibility/render flags byte (`u8`)." },
+]
+
+[structs.MeshDrawItem]
+doc = "One queued mesh submission item (`0x50` bytes) in the per-view mesh draw vectors."
+size = 0x50
+fields = [
+  { offset = 0x08, name = "mesh", type = "Option<MeshObject>", doc = "Mesh object pointer." },
+]
+
+[structs.GfxCreateDeviceParams]
+doc = "Device creation parameters passed to the D3D9 renderer initializer."
+fields = [
+  { offset = 0x1c, name = "vsync", type = "bool", doc = "Nonzero when creating the device with vsync enabled." },
 ]
 
 [structs.GraphicsContext]
@@ -56,6 +148,9 @@ fields = [
 doc = "The renderer: the game's bridge to Direct3D 9."
 fields = [
   { offset = 0x08, name = "device", type = "usize", doc = "The `IDirect3DDevice9` pointer." },
+  { offset = 0x6c, name = "presentation_interval", type = "u32", doc = "`D3DPRESENT_PARAMETERS.PresentationInterval` (`u32`)." },
+  { offset = 0x108, name = "declaration", type = "usize", doc = "Active `IDirect3DVertexDeclaration9` pointer." },
+  { offset = 0x132, name = "presented", kind = "mut", type = "bool", doc = "Nonzero once the current frame has presented." },
 ]
 
 [structs.TextTexture]

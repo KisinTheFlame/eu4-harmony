@@ -21,25 +21,26 @@
 //! local autosaves calling `0x4708d0`).
 use eu4_harmony_core_base::{called_by_game, current_thread_role, main_thread, ThreadRole};
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::application::{InputManager, Mouse, SdlCursor};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 /// `CMouse` vtable (`0x1da3530`), its `SetCursor(int)` slot (`+0x20`), and the
 /// method itself (`0x162e410`).
 const MOUSE_VTABLE: usize = 0x1da3530;
-const MOUSE_SET_CURSOR_SLOT: usize = 0x20;
+const MOUSE_SET_CURSOR_SLOT: usize = Mouse::SET_CURSOR;
 const MOUSE_SET_CURSOR: usize = 0x162e410;
 /// `CMouse` fields: current cursor index (`+0xf0`) and table of `CURSOR_COUNT`
 /// loaded `HCURSOR` handles (`+0x150`, `0xe0` bytes zeroed in `0x162e540`).
-const MOUSE_CURSOR_INDEX: usize = 0xf0;
-const MOUSE_CURSORS: usize = 0x150;
+const MOUSE_CURSOR_INDEX: usize = Mouse::CURSOR_INDEX;
+const MOUSE_CURSORS: usize = Mouse::CURSORS;
 const CURSOR_COUNT: usize = 28;
 const CURSOR_TABLE_BYTES: usize = CURSOR_COUNT * 8;
 
 /// `CInput` global (`0x23494e8`) and its `CMouse*` field (`+0x8`), read by
 /// `0x470860` and `0x4708d0`.
 const INPUT_GLOBAL: usize = 0x23494e8;
-const INPUT_MOUSE: usize = 0x8;
+const INPUT_MOUSE: usize = InputManager::MOUSE;
 
 /// Global pointer to the last applied `HCURSOR` slot (`&mouse->cursors[idx]`),
 /// read and written only by `0x14c2dd9`, `0x14c2e07`, and `0x162e467`.
@@ -54,7 +55,7 @@ const APP_RUN_CURSOR_DONE: usize = 0x14c2e0e;
 /// SDL cursor functions and Windows backend state.
 const SDL_GET_CURSOR: usize = 0x17344f0;
 const SDL_SET_CURSOR: usize = 0x17357e0;
-const SDL_CURSOR_DRIVERDATA: usize = 0x8;
+const SDL_CURSOR_DRIVERDATA: usize = SdlCursor::DRIVERDATA;
 const SDL_WIN_SHOW_CURSOR: usize = 0x1767930;
 const SDL_WIN_WM_SETCURSOR: usize = 0x173b0cb;
 const SDL_WIN_CURSOR: usize = 0x2336140;

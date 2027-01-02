@@ -3,13 +3,78 @@
 [structs.Application]
 doc = "The global application singleton (`CEU4Application`, at [`crate::objects::application::globals::APP`])."
 fields = [
+  { offset = 0x40, name = "idler", type = "usize", doc = "Active base idler pointer (`CIdler*`)." },
   { offset = 0x48, name = "switch_pending", type = "bool", doc = "Nonzero when an idler switch is pending on the next frame." },
   { offset = 0x83, name = "quits", kind = "mut", type = "u8", doc = "Quit flag (`u8`; `+0x84` is the adjacent restart flag)." },
+  { offset = 0xb8, name = "focus", type = "bool", doc = "Nonzero while the application window has focus." },
+  { offset = 0x2f8, name = "pump_quits", type = "bool", doc = "Nonzero when the OS message pump requested quit." },
+  { offset = 0x2f9, name = "minimized", type = "bool", doc = "Nonzero while the application window is minimized." },
+  { offset = 0x348, name = "services", type = "Option<EngineServices>", doc = "Engine graphics/animation services holder." },
   { offset = 0x350, name = "main_menu_arg_a", type = "usize", doc = "First extra argument passed to the main menu constructor at startup." },
   { offset = 0x358, name = "main_menu_arg_b", type = "usize", doc = "Second extra argument passed to the main menu constructor at startup." },
   { offset = 0x360, name = "map", type = "Option<GraphicalMap>", doc = "The graphical map (`GraphicalMap*`)." },
+  { offset = 0x370, name = "session", type = "Option<GameSession>", doc = "Active game session (`CSession*`)." },
   { offset = 0x5d0, name = "continue_task", type = "usize", doc = "Startup task that populates [`Self::CONTINUE_INFO`]." },
   { offset = 0x5d8, name = "continue_info", type = "usize", doc = "Continue-game metadata copied by `0x210a80`." },
+]
+
+[structs.EngineServices]
+doc = "Engine graphics/animation services container (`Application::SERVICES`)."
+fields = [
+  { offset = 0x08, name = "anim_mgr", type = "Option<AnimationManager>", doc = "Animation manager (`CAnimationManager*`)." },
+  { offset = 0x18, name = "particle_mgr", type = "Option<ParticleSystemManager>", doc = "Particle system manager (`CPdxParticleSystemManager*`)." },
+]
+
+[structs.InputManager]
+doc = "Global input manager (`CInput`, at `0x23494e0` / `INPUT_GLOBAL`)."
+fields = [
+  { offset = 0x08, name = "mouse", type = "Option<Mouse>", doc = "Mouse cursor controller ([`Mouse`])." },
+]
+
+[vtables.Mouse]
+rva = "0x1da3530"
+doc = "CMouse vtable."
+slots = [
+  { offset = 0x20, name = "set_cursor", doc = "Vtable offset setting the active cursor index.", sig = "void(Mouse* self, i32 idx)", rva = "0x162e410" },
+]
+
+[structs.Mouse]
+doc = "Mouse cursor controller (`CMouse`, `InputManager::MOUSE`)."
+vtable = "Mouse"
+fields = [
+  { offset = 0xf0, name = "cursor_index", kind = "mut", type = "i32", doc = "Currently selected cursor slot index (`i32`)." },
+  { offset = 0x150, name = "cursors", kind = "sub", type = "InlineArray<usize, 28>", doc = "Inline table of 28 `SDL_Cursor*` handles." },
+]
+
+[structs.SdlCursor]
+doc = "SDL2 `SDL_Cursor` wrapper."
+fields = [
+  { offset = 0x08, name = "driverdata", kind = "mut", type = "usize", doc = "Win32 `HCURSOR` handle (`driverdata`)." },
+]
+
+[structs.ParallelWorkSet]
+doc = "Parallel short-task work set (`0xc0` bytes, allocated by `0x17a070`)."
+size = 0xc0
+fields = [
+  { offset = 0x10, name = "impl_ptr", type = "usize", doc = "Work-set implementation pointer." },
+  { offset = 0x38, name = "callback", type = "usize", doc = "Per-chunk worker callback pointer." },
+  { offset = 0x48, name = "done_count_ptr", type = "usize", doc = "Atomic completed-chunk counter pointer." },
+  { offset = 0x50, name = "exhausted", type = "u8", doc = "Nonzero once all chunks have been claimed." },
+  { offset = 0x58, name = "callback_done_ptr", type = "usize", doc = "Atomic callback-completion counter pointer." },
+  { offset = 0xa8, name = "end_idx", type = "i32", doc = "Exclusive upper item index (`i32`)." },
+]
+
+[structs.PdxSettings]
+doc = "Embedded `CPdxSettings` section inside [`GameSettings`]."
+size = 0x30
+fields = [
+  { offset = 0x18, name = "entries", kind = "addr", doc = "Settings entry list passed to `0x1574960`." },
+]
+
+[structs.GraphicsSettings]
+doc = "Graphics settings sub-object (`CGraphicsSettings`)."
+fields = [
+  { offset = 0xd5, name = "vsync", kind = "mut", type = "bool", doc = "Nonzero when vertical sync is enabled." },
 ]
 
 [structs.AudioSettingsHolder]
@@ -36,6 +101,8 @@ fields = [
 [structs.GameSettings]
 doc = "Game settings object (`CEU4Settings` / `CSystemSettings`, at `application::globals::SETTINGS`)."
 fields = [
+  { offset = 0x10, name = "pdx_settings", kind = "addr", ghidra_type = "PdxSettings", doc = "Embedded `CPdxSettings` section." },
+  { offset = 0x40, name = "graphics", type = "Option<GraphicsSettings>", doc = "Graphics settings pointer ([`GraphicsSettings`])." },
   { offset = 0xb4, name = "master_volume", type = "f32", doc = "Master audio volume (`f32`)." },
   { offset = 0xb8, name = "volume_factor", type = "f32", doc = "Global volume scale factor (`f32`)." },
   { offset = 0xbc, name = "effects_volume", type = "f32", doc = "Sound effects volume (`f32`)." },

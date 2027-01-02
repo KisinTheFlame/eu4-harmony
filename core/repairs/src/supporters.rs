@@ -172,7 +172,7 @@ fn listed(country: Country) -> String {
     while node != 0 && tags.len() < 32 {
         let Ok(tag) = m.u64(node) else { break };
         tags.push(String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned());
-        node = m.ptr(node + 0x10).unwrap_or(0);
+        node = m.ptr(node + eu4_harmony_core_native::objects::list::NEXT).unwrap_or(0);
     }
     tags.join(" ")
 }

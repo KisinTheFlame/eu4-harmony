@@ -7,8 +7,9 @@ use crate::{
         camera::Camera,
         campaign::Tag,
         country::{Age, Country},
-        gui::{GuiDialog, GuiWindow, MessageIconHolder},
+        gui::{FlagshipDesigner, GuiDialog, GuiWindow, MessageIconHolder, TooltipManager},
         script::EventScope,
+        text::GraphicalMap,
     },
 };
 use eu4_harmony_core_macros::native_object;
@@ -115,34 +116,86 @@ native_object! {
         mode: i32 @ 0x2c,
         /// Previous map mode (`i32`).
         previous_mode: i32 @ 0x30,
+        /// Nonzero when map-mode province colors need rebuilding.
+        mut colors_due: bool @ 0x34,
+        /// Timestamp/counter for scheduled map color rebuild (`i64`).
+        mut colors_at: i64 @ 0x38,
+        /// Current map mode argument (`u32`).
+        map_mode_arg: u32 @ 0x40,
+        /// Nonzero when a deferred map color refresh was requested.
+        mut colors_asked: bool @ 0x44,
+        /// Second camera update argument pointer.
+        camera_b: usize @ 0x60,
+        /// First camera update argument pointer.
+        camera_a: usize @ 0x68,
         /// Open popup windows (`list` of `GuiWindow*`).
         sub popups: PtrList<GuiWindow> @ 0x78,
         /// Per-frame active GUI windows (`list` of `GuiWindow*`).
         sub windows: PtrList<GuiWindow> @ 0x90,
+        /// Embedded map border-highlight marks ([`MapMarks`]).
+        sub marks: MapMarks @ 0xb8,
+        /// Country highlight bit limit for border classifier (`u32`).
+        country_limit: u32 @ 0x300,
+        /// First border classifier display flag (`u8`).
+        border_display_a: u8 @ 0x30c,
+        /// Second border classifier display flag (`u8`).
+        border_display_b: u8 @ 0x30d,
+        /// Elapsed frame time used by sliding windows and tooltips (`f32`).
+        slide_time: f32 @ 0x310,
         /// The application pointer, as every idler keeps it.
         application: Option<Application> @ application::idler::APPLICATION,
+        /// Embedded render-pass enable flag bytes (`+0..+5`, skipping `+3`).
+        addr passes @ 0x338,
         /// Open diplomatic dialogs (`list` of `GuiDialog*`).
         sub open_dialogs: PtrList<GuiDialog> @ 0x370,
+        /// Tooltip manager / secondary camera-hold controller ([`TooltipManager`]).
+        tooltips: Option<TooltipManager> @ 0x3b0,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Nonzero while map mode refresh is suppressed during load transition.
         skip_map_mode_refresh: bool @ 0x460,
         /// Menubar message windows (`list` of `MessageWindow*`).
         sub message_windows: PtrList<MessageWindow> @ 0x4b8,
+        /// Nonzero when an autosave is queued.
+        mut autosave_requested: bool @ 0x588,
+        /// Nonzero while the autosaving banner is shown.
+        mut autosave_showing: bool @ 0x59c,
+        /// Embedded map ambient sound object.
+        addr sound @ 0x5a0,
         /// Minimap window pointer.
         minimap: Option<GuiWindow> @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
         panel_buttons: Option<GuiWindow> @ 0x1198,
+        /// Graphical map / graphic database pointer.
+        map: Option<GraphicalMap> @ 0x11c0,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
+        /// Embedded intrusive input event list header (`crate::objects::list`).
+        addr events @ 0x1208,
+        /// Papacy panel holder pointer.
+        papacy: usize @ 0x1298,
+        /// Country history panel holder pointer.
+        country_history: usize @ 0x12b8,
         /// Nonzero when returning to the main menu on the next frame.
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: Option<GuiWindow> @ 0x12f0,
         /// Diplomatic message icon holder ([`MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
+        /// Diplomatic message icons container window.
+        mut message_icons_window: Option<GuiWindow> @ 0x1410,
         /// Session-scoped outliner panel ([`Outliner`]).
         mut outliner: Option<Outliner> @ 0x1418,
+        /// Flagship designer panel ([`FlagshipDesigner`]).
+        flagship_designer: Option<FlagshipDesigner> @ 0x1430,
+        /// In-game right-click context menu window.
+        mut right_click_menu: Option<GuiWindow> @ 0x1448,
+        /// Shortcut picker window inside the embedded picker at `+0x1460`.
+        mut shortcut_picker_window: Option<GuiWindow> @ 0x1468,
+        /// Latest frame delta time in seconds (`f32`).
+        frame_length: f32 @ 0x1658,
+        /// Primary camera-hold UI sub-object pointer.
+        holds_camera: usize @ 0x1b80,
         /// Session-scoped map modes panel ([`MapModesPanel`]).
         mut map_modes_panel: Option<MapModesPanel> @ 0x2448,
         /// Selected unit view panel ([`UnitView`]).
@@ -159,6 +212,12 @@ impl InGameIdler {
     pub const REFRESH: usize = 0xc8;
     /// Vtable offset of `CInGameIdler::ShowEvent`.
     pub const SHOW_EVENT: usize = 0x108;
+    /// Vtable offset of the interface's daily refresh.
+    pub const DAILY_REFRESH: usize = 0x2a8;
+    /// Vtable offset of the interface's monthly refresh.
+    pub const MONTHLY_REFRESH: usize = 0x2b0;
+    /// Vtable offset answering whether the idler is currently in game.
+    pub const IS_IN_GAME: usize = 0x388;
 }
 
 native_object! {
@@ -178,10 +237,58 @@ native_object! {
 }
 
 native_object! {
+    /// Embedded map border-highlight arrays inside [`InGameIdler::MARKS`].
+    pub struct MapMarks (size = 0x48) {
+        /// Province highlight byte array data pointer (`u8*`).
+        provinces: usize @ 0x08,
+        /// Province highlight array length (`i32`).
+        province_count: i32 @ 0x14,
+        /// Country highlight bitset data pointer (`u32*`).
+        countries: usize @ 0x38,
+        /// Country highlight bitset word count (`i32`).
+        country_words: i32 @ 0x44,
+    }
+}
+
+native_object! {
     /// The map modes panel (at `InGameIdler + 0x2448`).
     pub struct MapModesPanel {
         /// Backing GUI window pointer.
         window: Option<GuiWindow> @ 0x08,
+    }
+}
+
+native_object! {
+    /// Queued game message (`CMessage`, `0x90` bytes, vtable `0x1c426e0`).
+    pub struct Message (size = 0x90) {
+        /// Message parameter list destroyed by `0x1af710`.
+        addr params @ 0x10,
+        /// Message text (`std::string`).
+        sub text: NativeString @ 0x60,
+    }
+}
+
+native_object! {
+    /// Global message handler (`CMessageHandler`).
+    pub struct MessageHandler {
+        /// Nonzero while message dispatch is enabled.
+        enabled: bool @ 0x48,
+    }
+}
+
+native_object! {
+    /// Per-message-type display settings (`CMessageSettings`).
+    pub struct MessageSettings {
+        /// Show on map.
+        map: bool @ 0x10,
+        /// Show in message log.
+        log: bool @ 0x11,
+        /// Show as popup.
+        popup: bool @ 0x12,
+        /// Auto-pause on popup.
+        pause: bool @ 0x13,
+        /// Show as message icon.
+        icon: bool @ 0x14,
     }
 }
 
@@ -284,6 +391,38 @@ native_object! {
 }
 
 native_object! {
+    /// Campaign timeline replay controller (`CTimeline`).
+    pub struct Timeline {
+        /// Timeline playback speed (`f32`).
+        speed: f32 @ 0x10,
+        /// Current timeline state pointer.
+        state: Option<TimelineState> @ 0x18,
+        /// Embedded default timeline state ([`TimelineState`]).
+        sub default_state: TimelineState @ 0x20,
+    }
+}
+
+native_object! {
+    /// Timeline events and snapshots storage (`CTimelineData`).
+    pub struct TimelineData {
+        /// Timeline event pointer vector (`begin@0x00, end@0x08, cap@0x10`).
+        sub events: ValVec<usize> @ 0x00,
+        /// Timeline state snapshots (`std::vector<TimelineState>`).
+        sub snapshots: StructVec<TimelineState> @ 0x18,
+    }
+}
+
+native_object! {
+    /// One timeline date snapshot (`CTimelineState`, `0x80` bytes).
+    pub struct TimelineState (size = 0x80) {
+        /// Snapshot date (`i32`).
+        date: i32 @ 0x00,
+        /// Per-province owner tag vector (`begin@0x08, end@0x10`).
+        sub owners: ValVec<Tag> @ 0x08,
+    }
+}
+
+native_object! {
     /// The selected-units panel (`CUnitView`, at `InGameIdler + 0x5ba0`).
     pub struct UnitView {
         /// Owning in-game map manager (`CInGameIdler*`).
@@ -300,6 +439,8 @@ native_object! {
     /// its presence alone does not indicate an active campaign
     /// (`docs/game/day/safe-points.md`).
     pub struct World {
+        /// Embedded Mersenne Twister random generator (`CRandomGenerator`).
+        addr generator @ 0xb90,
         /// All province pointer slots (`std::vector<CProvince*>` begin).
         province_slots_begin: usize @ 0x1c90,
         /// All province pointer slots (`std::vector<CProvince*>` end).
@@ -332,6 +473,8 @@ native_object! {
         date: i32 @ 0x1dd0,
         /// Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
+        /// Campaign start date (`i32`).
+        start_date: i32 @ 0x1df4,
         /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
         mut day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
@@ -340,6 +483,8 @@ native_object! {
         mut speed: i32 @ 0x1e08,
         /// Nonzero while `CWorld::DailyUpdate` is running.
         mut daily_update: bool @ 0x1e10,
+        /// Nonzero while mid-day simulation is running.
+        mut in_mid_day: bool @ 0x1e18,
         /// Active wars array (`CWar**` data pointer).
         wars: usize @ 0x1e30,
         /// Number of active wars (`i32`).
@@ -372,9 +517,13 @@ native_object! {
         mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
         mut cloud_ironman: bool @ 0x7481,
+        /// Nonzero once an active in-game session is running (checked by `CEventWindow` and `CWorld::DailyUpdate`).
+        active_game: bool @ 0x7484,
         /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.
         mut clearing: bool @ 0x7485,
         /// Nonzero when the game allows an observer with no country to run time.
         observer_runs_time: bool @ 0x74dc,
+        /// Nonzero while world message dispatch is active.
+        messages_active: bool @ 0x74e0,
     }
 }

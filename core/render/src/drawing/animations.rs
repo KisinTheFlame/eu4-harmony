@@ -30,7 +30,7 @@ use super::on_main;
 use super::staged::WallClockDt;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Application, InGameIdler};
+use eu4_harmony_core_native::objects::{application::EngineServices, AnimationManager, Application, InGameIdler, ParticleInstance, ParticleSystemManager};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -38,9 +38,9 @@ use std::time::Instant;
 
 /// `CApplication` engine-services table pointer (`[app + 0x348]`), holding
 /// `CAnimationManager` at `+0x08` and `CPdxParticleSystemManager` at `+0x18`.
-const APP_SERVICES: usize = 0x348;
-const SERVICES_ANIM_MGR: usize = 0x08;
-const SERVICES_PARTICLE_MGR: usize = 0x18;
+const APP_SERVICES: usize = Application::SERVICES;
+const SERVICES_ANIM_MGR: usize = EngineServices::ANIM_MGR;
+const SERVICES_PARTICLE_MGR: usize = EngineServices::PARTICLE_MGR;
 
 /// Engine globals gating `0x169bd80` and `0x16b57b0` in `CApplication::Update`.
 const ANIM_ENABLED: usize = 0x1fc23db;
@@ -57,9 +57,9 @@ static ORIGINAL_ANIM_UPDATE: Function<AnimUpdate> = Function::new();
 const ANIM_STEP_ONE: usize = 0x169bf90;
 /// `CAnimationManager` layout: `std::vector<AnimInstance*>` at `+0x00..+0x10`,
 /// accumulated `f64` clock at `+0x18`.
-const ANIM_MGR_BEGIN: usize = 0x00;
-const ANIM_MGR_END: usize = 0x08;
-const ANIM_MGR_TIME: usize = 0x18;
+const ANIM_MGR_BEGIN: usize = AnimationManager::INSTANCES;
+const ANIM_MGR_END: usize = AnimationManager::INSTANCES + 0x08;
+const ANIM_MGR_TIME: usize = AnimationManager::TIME;
 
 /// `CPdxParticleSystemManager::Update(mgr, dt_f64, cam_pos, cam_dir)` (`0x16b57b0`),
 /// sole caller `0x14c5a78`.
@@ -75,16 +75,16 @@ const PARTICLE_SORT_RANGE: usize = 0x16b16a0;
 /// `CPdxParticleSystemManager` layout: accumulated `f64` clock at `+0x00`,
 /// `std::vector<ParticleInstance*>` at `+0x08..+0x18`, max particle scratch
 /// count (`u32`) at `+0x38`, visibility-cull update flag (`u8`) at `+0x3c`.
-const PARTICLE_MGR_TIME: usize = 0x00;
-const PARTICLE_MGR_BEGIN: usize = 0x08;
-const PARTICLE_MGR_END: usize = 0x10;
-const PARTICLE_MGR_MAX_PARTICLES: usize = 0x38;
-const PARTICLE_MGR_CULL_FLAG: usize = 0x3c;
+const PARTICLE_MGR_TIME: usize = ParticleSystemManager::TIME;
+const PARTICLE_MGR_BEGIN: usize = ParticleSystemManager::INSTANCES;
+const PARTICLE_MGR_END: usize = ParticleSystemManager::INSTANCES + 0x08;
+const PARTICLE_MGR_MAX_PARTICLES: usize = ParticleSystemManager::MAX_PARTICLES;
+const PARTICLE_MGR_CULL_FLAG: usize = ParticleSystemManager::CULL_FLAG;
 /// `ParticleInstance` flags: active (`+0x54`) and rendered-visible latch
 /// (`+0x55`, set during full-frame `0x14f5c40` -> `0x15a75d0` and cleared by
 /// `0x16b1570`).
-const PARTICLE_INST_ACTIVE: usize = 0x54;
-const PARTICLE_INST_VISIBLE: usize = 0x55;
+const PARTICLE_INST_ACTIVE: usize = ParticleInstance::ACTIVE;
+const PARTICLE_INST_VISIBLE: usize = ParticleInstance::VISIBLE;
 
 /// Sanity cap on instance vector lengths walked during L1 frames.
 const MAX_INSTANCES: usize = 65_536;

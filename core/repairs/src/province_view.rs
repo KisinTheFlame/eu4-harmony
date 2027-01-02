@@ -28,15 +28,15 @@ use eu4_harmony_core_native::{
     hooks::Call,
     layout::NativeObject,
     memory::Memory,
-    objects::{gui::classes, GuiEditBox, GuiElement, GuiWindow},
+    objects::{gui::classes, GuiEditBox, GuiElement, GuiWindow, ProvinceView},
     points::{GameFunction, Point},
 };
 use std::ffi::CStr;
 
 /// `CProvinceView` update slot (`+0x50`) and window pointers.
-const PROVINCE_VIEW_UPDATE_SLOT: usize = 0x50;
-const PROVINCE_WINDOW: usize = 0xa0;
-const TOP_SECTION_WINDOW: usize = 0xa8;
+const PROVINCE_VIEW_UPDATE_SLOT: usize = ProvinceView::UPDATE;
+const PROVINCE_WINDOW: usize = ProvinceView::PROVINCE_WINDOW;
+const TOP_SECTION_WINDOW: usize = ProvinceView::TOP_SECTION_WINDOW;
 
 /// `CProvinceView` state-tab show, hide, update, and `state_window` lookup.
 const SHOW_STATE_VIEW: usize = 0x1353580;

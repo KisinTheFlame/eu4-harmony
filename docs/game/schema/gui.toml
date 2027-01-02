@@ -200,13 +200,67 @@ doc = "A list box inside a window."
 vtable = "GuiListBox"
 fields = [
   { offset = 0x08, name = "element", kind = "addr", ghidra_type = "void*", doc = "Embedded visual element interface (`Self::ELEMENT_CLASS`)." },
+  { offset = 0x60, name = "told", type = "usize", doc = "Owner/listener pointer propagated to elements by `SET_TOLD`." },
+  { offset = 0xe0, name = "entries_list", kind = "sub", type = "PtrList<GuiListEntry>", doc = "Embedded doubly-linked list (`crate::objects::list`) of row entries." },
 ]
+
+[vtables.GuiListBoxElement]
+rva = "0x1d90840"
+doc = "Embedded visual element interface on a list box (`GuiListBox::ELEMENT`)."
+slots = [
+  { offset = 0x220, name = "set_told", doc = "Vtable offset propagating listener pointer.", sig = "void(GuiListBoxElement* self, void* listener)", rva = "0xfbf490" },
+]
+
+[structs.GuiListBoxElement]
+doc = "Embedded visual element interface of a list box (vtable `0x1d90840`)."
+vtable = "GuiListBoxElement"
+fields = []
 
 [structs.GuiListEntry]
 doc = "One row owned by a [`GuiListBox`] (`0x50` bytes of game heap)."
 size = 0x50
 fields = [
+  { offset = 0x38, name = "part", kind = "addr", doc = "Embedded list-item sub-object (`entry + 0x38`)." },
   { offset = 0x40, name = "window", type = "Option<GuiWindow>", doc = "Window built for this row (`GuiWindow*`)." },
+]
+
+[vtables.GuiScrollList]
+rva = "0x1da4910"
+doc = "CList / scroll list vtable."
+slots = [
+  { offset = 0x78, name = "kill", doc = "Vtable offset destroying the scroll list.", sig = "void(GuiScrollList* self)", rva = "0x163d6f0" },
+]
+
+[structs.GuiScrollList]
+doc = "Scrollable GUI list (`CList`, vtable `0x1da4910`)."
+vtable = "GuiScrollList"
+fields = [
+  { offset = 0xf0, name = "signal", kind = "sub", type = "GuiConnectionSignal", doc = "Embedded connection signal ([`GuiConnectionSignal`])." },
+]
+
+[structs.GuiConnectionSignal]
+doc = "Embedded connection signal on [`GuiScrollList::SIGNAL`]."
+size = 0x18
+fields = [
+  { offset = 0x10, name = "connections", type = "usize", doc = "Head of connection linked list (`crate::objects::list`)." },
+]
+
+[structs.DiplomacyShieldEntry]
+doc = "Diplomacy view shield list entry (`0x198` bytes, vtable `0x1d3a778`)."
+size = 0x198
+fields = [
+  { offset = 0x68, name = "text_a", kind = "sub", type = "NativeString", doc = "First owned text field (`std::string`)." },
+  { offset = 0x88, name = "text_b", kind = "sub", type = "NativeString", doc = "Second owned text field (`std::string`)." },
+]
+
+[structs.DiplomacyShieldEntry2]
+doc = "Secondary diplomacy view shield list entry (`0x1d8` bytes, vtable `0x1d3a648`)."
+size = 0x1d8
+fields = [
+  { offset = 0x68, name = "text_a", kind = "sub", type = "NativeString", doc = "First owned text field (`std::string`)." },
+  { offset = 0x88, name = "text_b", kind = "sub", type = "NativeString", doc = "Second owned text field (`std::string`)." },
+  { offset = 0x198, name = "text_c", kind = "sub", type = "NativeString", doc = "Third owned text field (`std::string`)." },
+  { offset = 0x1b8, name = "text_d", kind = "sub", type = "NativeString", doc = "Fourth owned text field (`std::string`)." },
 ]
 
 [structs.GuiManager]
@@ -226,20 +280,24 @@ fields = [
 ]
 
 [structs.GuiScene]
-doc = "The GUI scene (`GuiManager::SCENE`)."
+doc = "The GUI scene (`GuiManager::SCENE`, `CGraphics`)."
 fields = [
   { offset = 0x48, name = "cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Live cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
   { offset = 0x50, name = "prepared_cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Prepared-frame cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
   { offset = 0x58, name = "hit_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-test node vector (`std::vector<Node*>`)." },
   { offset = 0x70, name = "owner_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-owner vector (`std::vector<GuiElement*>`)." },
+  { offset = 0x88, name = "renderer", type = "Option<Renderer>", doc = "Direct3D 9 renderer (`Renderer*`)." },
   { offset = 0x110, name = "root", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded primary GUI scene root node." },
   { offset = 0x298, name = "draw_list", kind = "sub", type = "ValVec<usize>", doc = "Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`)." },
+  { offset = 0x2b0, name = "second_root", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded secondary GUI scene root node (tooltips)." },
   { offset = 0x488, name = "viewport", kind = "sub", type = "InlineArray<i32, 2>", doc = "Active viewport dimensions `[width, height]` in pixels (`[i32; 2]`)." },
   { offset = 0x490, name = "size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Screen width and height in GUI units (`[i32; 2]`)." },
   { offset = 0x4d8, name = "cursor_scale_x", type = "f32", doc = "Client cursor pixels to GUI units, horizontal (`f32`, `0x14debe0`)." },
   { offset = 0x4dc, name = "cursor_scale_y", type = "f32", doc = "Client cursor pixels to GUI units, vertical (`f32`, `0x14debe0`)." },
   { offset = 0x4e0, name = "clip_scale_x", type = "f32", doc = "GUI units to scissor-clip pixels, horizontal (`f32`, `0x14dda50`)." },
   { offset = 0x4e4, name = "clip_scale_y", type = "f32", doc = "GUI units to scissor-clip pixels, vertical (`f32`, `0x14dda50`)." },
+  { offset = 0x508, name = "settings", type = "Option<GraphicsSettings>", doc = "Graphics settings pointer ([`crate::objects::application::GraphicsSettings`])." },
+  { offset = 0x530, name = "present_ok", type = "bool", doc = "Nonzero when the D3D9 device is ready to present." },
 ]
 
 [structs.GuiScrollbar]
@@ -252,6 +310,8 @@ fields = [
 doc = "CSceneNode virtual dispatch table."
 slots = [
   { offset = 0xe0, name = "detach", doc = "Vtable offset detaching this node from its parent.", sig = "void(SceneNode* self)", rva = "0x1562390" },
+  { offset = 0x168, name = "set_place", doc = "Vtable offset setting a scene node's placement.", sig = "void(SceneNode* self, i64 place)" },
+  { offset = 0x180, name = "get_size", doc = "Vtable offset querying a scene node's size.", sig = "i64*(SceneNode* self, i64* out)" },
   { offset = 0x270, name = "children_visible", doc = "Vtable offset answering whether this node's children are visible.", sig = "bool(SceneNode* self)" },
 ]
 
@@ -265,6 +325,22 @@ fields = [
   { offset = 0x108, name = "last_child", type = "Option<SceneNode>", doc = "Last child node pointer." },
   { offset = 0x110, name = "parent", type = "Option<SceneNode>", doc = "Parent node pointer." },
   { offset = 0x178, name = "children_shown", type = "bool", doc = "Nonzero while child nodes of a window container are shown." },
+]
+
+[structs.TooltipManager]
+doc = "Tooltip manager (`InGameIdler::TOOLTIPS`)."
+fields = [
+  { offset = 0x08, name = "window", type = "Option<TooltipWindow>", doc = "Active tooltip window pointer." },
+  { offset = 0x20, name = "manager", type = "Option<GuiManager>", doc = "Owning GUI manager pointer." },
+]
+
+[structs.TooltipWindow]
+doc = "Tooltip popup window (`TooltipManager::WINDOW`, subclass of [`GuiElement`])."
+fields = [
+  { offset = 0xd0, name = "gui", type = "Option<SceneNode>", doc = "Embedded/attached tooltip scene node." },
+  { offset = 0x154, name = "place", kind = "mut", type = "u64", doc = "Packed `[x, y]` placement (`u64`)." },
+  { offset = 0x168, name = "orientation", type = "u32", doc = "Tooltip orientation enum (`u32`)." },
+  { offset = 0x16c, name = "anchor", kind = "addr", doc = "Anchor point passed to orientation resolver." },
 ]
 
 [structs.TooltipHitResult]
@@ -374,6 +450,9 @@ fields = [
   { offset = 0xf4, name = "dead", type = "bool", doc = "Nonzero once killed by `WINDOW_KILL`." },
   { offset = 0xf5, name = "open", type = "bool", doc = "Nonzero while the window is open." },
   { offset = 0x520, name = "background", type = "Option<GuiButton>", doc = "Background button (`backGround` in `.gui`), or null when none." },
+  { offset = 0x528, name = "slide_done", type = "bool", doc = "Nonzero once a sliding window has finished its animation." },
+  { offset = 0x554, name = "slide_duration", type = "f32", doc = "Slide animation total duration (`f32`)." },
+  { offset = 0x558, name = "slide_elapsed", type = "f32", doc = "Slide animation elapsed time (`f32`)." },
   { offset = 0x598, name = "position", kind = "sub", type = "InlineArray<i32, 2>", doc = "Window position `[x, y]` in GUI units from screen top-left (`[i32; 2]`)." },
   { offset = 0x958, name = "subwindows", kind = "sub", type = "StructVec<SubwindowEntry>", doc = "Subwindow table (`std::vector<SubwindowEntry>`)." },
   { offset = 0xa30, name = "node", type = "Option<SceneNode>", doc = "Window container scene node pointer." },
@@ -395,6 +474,7 @@ fields = [
   { offset = 0x714, name = "launch_accepted", kind = "mut", type = "bool", doc = "Nonzero once the start of a game was accepted (its start command ran)." },
   { offset = 0x715, name = "launch", type = "bool", doc = "Nonzero when the game will start on the main menu's next frame." },
   { offset = 0x720, name = "intro_elapsed", kind = "mut", type = "f32", doc = "Elapsed intro fade-in time in seconds (`f32`)." },
+  { offset = 0x7c8, name = "right_click_menu", kind = "mut", type = "Option<GuiWindow>", doc = "Main menu right-click context menu window." },
   { offset = 0x8e8, name = "pages", type = "usize", doc = "Array of page interface pointers indexed by page number." },
   { offset = 0x900, name = "page", type = "u32", doc = "Active page index (`u32`: [`Self::FIRST_PAGE`], [`Self::SETUP_PAGE`], etc.)." },
   { offset = 0x910, name = "continuing", kind = "mut", type = "bool", doc = "Nonzero when entering single-player setup to continue a save." },
@@ -421,12 +501,198 @@ fields = [
 ]
 
 [structs.MouseInput]
-doc = "Mouse input event passed to [`GuiElement::INPUT`]."
+doc = "Intrusive input event node (`SInputEvent`, `0x70` bytes) passed to [`GuiElement::INPUT`]."
+size = 0x70
 fields = [
   { offset = 0x14, name = "kind", kind = "mut", type = "u32", doc = "Event kind (`u32`: [`Self::PRESSED`], [`Self::DOUBLE`], etc.)." },
-  { offset = 0x18, name = "button", type = "u32", doc = "Mouse button ID (`u32`: [`Self::RIGHT`] for right button)." },
+  { offset = 0x18, name = "button", type = "u32", doc = "Mouse button / subtype ID (`u32`: [`Self::RIGHT`] for right button)." },
+  { offset = 0x28, name = "xrel", kind = "mut", type = "i32", doc = "Relative X delta (`i32`)." },
+  { offset = 0x2c, name = "yrel", kind = "mut", type = "i32", doc = "Relative Y delta (`i32`)." },
   { offset = 0x50, name = "device", type = "u32", doc = "Input device ID (`u32`: [`Self::MOUSE`] for mouse)." },
   { offset = 0x54, name = "handled", type = "u16", doc = "Nonzero once an input listener has consumed this event (`u16`)." },
+  { offset = 0x58, name = "prev", kind = "mut", type = "usize", doc = "Previous intrusive input-event node pointer." },
+  { offset = 0x60, name = "next", kind = "mut", type = "usize", doc = "Next intrusive input-event node pointer." },
+  { offset = 0x68, name = "pending_delete", type = "bool", doc = "Nonzero when marked for deferred deletion." },
+]
+
+[structs.MessagePopup]
+doc = "In-game message popup dialog (`CMessagePopup`, vtable `0x1cc1df8`)."
+fields = [
+  { offset = 0x10, name = "idler", type = "Option<InGameIdler>", doc = "Owning in-game idler pointer." },
+  { offset = 0x1c8, name = "message_type", type = "Option<MessageType>", doc = "Message type definition ([`MessageType`])." },
+]
+
+[structs.MessageType]
+doc = "Message type definition (`CMessageType`, `MessagePopup::MESSAGE_TYPE`)."
+fields = [
+  { offset = 0x58, name = "kind", type = "i32", doc = "Message popup category (`i32`)." },
+]
+
+[structs.TutorialHints]
+doc = "Tutorial hints controller."
+fields = [
+  { offset = 0xe0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Hints window pointer." },
+]
+
+[structs.BuildInterface]
+doc = "Macro-builder build interface panel."
+fields = [
+  { offset = 0x08, name = "tabs", kind = "sub", type = "ValVec<usize>", doc = "Vector of 13 `BuildTab*` pointers." },
+]
+
+[vtables.BuildingTab]
+rva = "0x1d68050"
+doc = "Macro-builder building tab vtable."
+slots = [
+  { offset = 0x08, name = "dtor", rust_const = "DELETE_SLOT", doc = "Vtable offset deleting a build tab.", sig = "void(BuildingTab* self, u32 flags)", rva = "0x11ff8e0" },
+]
+
+[structs.BuildingTab]
+doc = "Macro-builder building tab (`0x790` bytes, vtable `0x1d68050`)."
+size = 0x790
+vtable = "BuildingTab"
+fields = [
+  { offset = 0x20, name = "list_box", type = "Option<GuiListBox>", doc = "Building list box pointer." },
+]
+
+[structs.Ledger]
+doc = "In-game ledger controller."
+fields = [
+  { offset = 0x38, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Ledger window pointer." },
+]
+
+[structs.GotoBox]
+doc = "Find / goto province search box controller."
+fields = [
+  { offset = 0x30, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Goto box window pointer." },
+]
+
+[structs.TradeInterface]
+doc = "Trade node interface controller (vtable `0x1d81c18`)."
+fields = [
+  { offset = 0xb0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Trade company window pointer." },
+]
+
+[structs.SaveMenu]
+doc = "In-game save menu controller."
+fields = [
+  { offset = 0x30, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Save menu window pointer." },
+]
+
+[structs.DomesticMilitaryView]
+doc = "Domestic military view panel (vtable `0x1d47778`)."
+fields = [
+  { offset = 0x660, name = "unit_select", kind = "mut", type = "Option<GuiWindow>", doc = "Unit type selector window." },
+  { offset = 0x668, name = "doctrine_select", kind = "mut", type = "Option<GuiWindow>", doc = "Naval doctrine selector window." },
+]
+
+[structs.GovernmentView]
+doc = "Domestic government view panel (vtable `0x1d41a48`)."
+fields = [
+  { offset = 0x500, name = "reform_select", kind = "mut", type = "Option<ReformSelect>", doc = "Government reform selector panel." },
+]
+
+[vtables.ReformSelect]
+rva = "0x1d52598"
+doc = "Government reform selector vtable."
+slots = [
+  { offset = 0x08, name = "dtor", rust_const = "DELETE_SLOT", doc = "Vtable offset deleting the reform selector.", sig = "void(ReformSelect* self, u32 flags)", rva = "0x1056d90" },
+]
+
+[structs.ReformSelect]
+doc = "Government reform selector panel (vtable `0x1d52598`)."
+vtable = "ReformSelect"
+fields = [
+  { offset = 0x10, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Reform selector window." },
+]
+
+[structs.InGameLobby]
+doc = "Multiplayer in-game lobby controller."
+fields = [
+  { offset = 0xc0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Lobby window pointer." },
+]
+
+[structs.HotJoinView]
+doc = "Multiplayer hot-join dialog controller."
+fields = [
+  { offset = 0x50, name = "map_manager", type = "Option<InGameIdler>", doc = "Owning map manager pointer." },
+  { offset = 0xc0, name = "request", kind = "mut", type = "Option<GuiWindow>", doc = "Hot-join request window." },
+  { offset = 0xc8, name = "lost", type = "Option<GuiWindow>", doc = "Hot-join lost window." },
+]
+
+[vtables.ProvinceView]
+rva = "0x1d79470"
+doc = "CProvinceView vtable."
+slots = [
+  { offset = 0x50, name = "update", doc = "Vtable offset updating the province view.", sig = "void(ProvinceView* self)", rva = "0x13468d0" },
+]
+
+[structs.ProvinceView]
+doc = "Province view panel (`CProvinceView`, vtable `0x1d79470`)."
+vtable = "ProvinceView"
+fields = [
+  { offset = 0xa0, name = "province_window", type = "Option<GuiWindow>", doc = "Main province view window." },
+  { offset = 0xa8, name = "top_section_window", type = "Option<GuiWindow>", doc = "Province view top section window." },
+  { offset = 0x2f0, name = "colonisation", kind = "mut", type = "Option<ColonisationPanel>", doc = "Attached colonisation panel." },
+]
+
+[structs.ColonisationPanel]
+doc = "Province colonisation panel (vtable `0x1d2a028`)."
+fields = [
+  { offset = 0x558, name = "window", type = "Option<GuiWindow>", doc = "Colonisation panel window." },
+]
+
+[structs.EndGameSummary]
+doc = "End-game summary screen (vtable `0x1d562b0`)."
+fields = [
+  { offset = 0x1b8, name = "stats", kind = "mut", type = "Option<SummaryStats>", doc = "Embedded/owned stats sub-panel." },
+]
+
+[structs.SummaryStats]
+doc = "End-game summary statistics sub-panel (vtable `0x1d284c8`)."
+fields = [
+  { offset = 0x28, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Summary statistics window." },
+]
+
+[structs.FlagshipDesigner]
+doc = "Flagship designer panel (`InGameIdler::FLAGSHIP_DESIGNER`)."
+fields = [
+  { offset = 0x570, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Flagship designer window." },
+]
+
+[structs.WarOverview]
+doc = "Active war overview dialog (`CWarOverview`)."
+fields = [
+  { offset = 0x30, name = "window", type = "Option<GuiWindow>", doc = "Main war overview window." },
+  { offset = 0x40, name = "battles_window", type = "Option<GuiWindow>", doc = "Battles sub-window." },
+  { offset = 0x3a0, name = "us_sort_column", type = "u32", doc = "Our side participant sort column (`u32`)." },
+  { offset = 0x3a4, name = "us_sort_reverse", type = "bool", doc = "Our side participant sort reverse flag." },
+  { offset = 0x3a8, name = "them_sort_column", type = "u32", doc = "Enemy side participant sort column (`u32`)." },
+  { offset = 0x3ac, name = "them_sort_reverse", type = "bool", doc = "Enemy side participant sort reverse flag." },
+  { offset = 0x3b0, name = "battle_sort_column", type = "u32", doc = "Battles list sort column (`u32`)." },
+  { offset = 0x3b4, name = "battle_sort_reverse", type = "bool", doc = "Battles list sort reverse flag." },
+]
+
+[structs.WarParticipantItem]
+doc = "War overview participant row item (`waroverview_countryItem + 0x38`)."
+fields = [
+  { offset = 0x30, name = "tag", type = "Tag", doc = "Participant country tag (`Tag`)." },
+  { offset = 0x118, name = "war_enthusiasm", type = "i32", doc = "War enthusiasm (`i32`)." },
+  { offset = 0x178, name = "war_exhaustion", type = "i32", doc = "War exhaustion (`i32`)." },
+  { offset = 0x1c0, name = "stability", type = "i32", doc = "Stability (`i32`)." },
+  { offset = 0x1e8, name = "economy", type = "i32", doc = "Economy score (`i32`)." },
+  { offset = 0x210, name = "participation", type = "i32", doc = "War participation (`i32`)." },
+  { offset = 0x258, name = "is_war_leader", type = "bool", doc = "Nonzero when this participant is the side's war leader." },
+]
+
+[structs.WarBattleItem]
+doc = "War overview battle row item (`waroverview_battleItem + 0x38`)."
+fields = [
+  { offset = 0x18, name = "battle", type = "Option<BattleResult>", doc = "Settled battle result ([`crate::objects::country::BattleResult`])." },
+  { offset = 0x21, name = "won", type = "bool", doc = "Nonzero when our side won the battle." },
+  { offset = 0x28, name = "numbers", kind = "sub", type = "NativeString", doc = "Formatted casualty/force numbers (`std::string`)." },
+  { offset = 0x48, name = "score", type = "i32", doc = "Warscore contribution (`i32`)." },
+  { offset = 0x54, name = "index", type = "i32", doc = "Chronological battle index (`i32`)." },
 ]
 
 [vtables.SpriteType]
@@ -490,4 +756,5 @@ doc = "CGui vtable."
 slots = [
   { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(GuiManager* self, u32 flags)" },
   { offset = 0x48, name = "create_window", doc = "Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
+  { offset = 0x78, name = "graphics", doc = "Vtable offset returning the graphics scene (`GuiScene*`).", sig = "GuiScene*(GuiManager* self)" },
 ]

@@ -83,22 +83,105 @@ vtable = "InGameIdler"
 fields = [
   { offset = 0x2c, name = "mode", type = "i32", doc = "Current map mode (`i32`)." },
   { offset = 0x30, name = "previous_mode", type = "i32", doc = "Previous map mode (`i32`)." },
+  { offset = 0x34, name = "colors_due", kind = "mut", type = "bool", doc = "Nonzero when map-mode province colors need rebuilding." },
+  { offset = 0x38, name = "colors_at", kind = "mut", type = "i64", doc = "Timestamp/counter for scheduled map color rebuild (`i64`)." },
+  { offset = 0x40, name = "map_mode_arg", type = "u32", doc = "Current map mode argument (`u32`)." },
+  { offset = 0x44, name = "colors_asked", kind = "mut", type = "bool", doc = "Nonzero when a deferred map color refresh was requested." },
+  { offset = 0x60, name = "camera_b", type = "usize", doc = "Second camera update argument pointer." },
+  { offset = 0x68, name = "camera_a", type = "usize", doc = "First camera update argument pointer." },
   { offset = 0x78, name = "popups", kind = "sub", type = "PtrList<GuiWindow>", doc = "Open popup windows (`list` of `GuiWindow*`)." },
   { offset = 0x90, name = "windows", kind = "sub", type = "PtrList<GuiWindow>", doc = "Per-frame active GUI windows (`list` of `GuiWindow*`)." },
+  { offset = 0xb8, name = "marks", kind = "sub", type = "MapMarks", doc = "Embedded map border-highlight marks ([`MapMarks`])." },
+  { offset = 0x300, name = "country_limit", type = "u32", doc = "Country highlight bit limit for border classifier (`u32`)." },
+  { offset = 0x30c, name = "border_display_a", type = "u8", doc = "First border classifier display flag (`u8`)." },
+  { offset = 0x30d, name = "border_display_b", type = "u8", doc = "Second border classifier display flag (`u8`)." },
+  { offset = 0x310, name = "slide_time", type = "f32", doc = "Elapsed frame time used by sliding windows and tooltips (`f32`)." },
   { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
+  { offset = 0x338, name = "passes", kind = "addr", doc = "Embedded render-pass enable flag bytes (`+0..+5`, skipping `+3`)." },
   { offset = 0x370, name = "open_dialogs", kind = "sub", type = "PtrList<GuiDialog>", doc = "Open diplomatic dialogs (`list` of `GuiDialog*`)." },
+  { offset = 0x3b0, name = "tooltips", type = "Option<TooltipManager>", doc = "Tooltip manager / secondary camera-hold controller ([`TooltipManager`])." },
   { offset = 0x418, name = "pause", type = "Option<PauseState>", doc = "Pause state pointer (`PauseState*`)." },
   { offset = 0x460, name = "skip_map_mode_refresh", type = "bool", doc = "Nonzero while map mode refresh is suppressed during load transition." },
   { offset = 0x4b8, name = "message_windows", kind = "sub", type = "PtrList<MessageWindow>", doc = "Menubar message windows (`list` of `MessageWindow*`)." },
+  { offset = 0x588, name = "autosave_requested", kind = "mut", type = "bool", doc = "Nonzero when an autosave is queued." },
+  { offset = 0x59c, name = "autosave_showing", kind = "mut", type = "bool", doc = "Nonzero while the autosaving banner is shown." },
+  { offset = 0x5a0, name = "sound", kind = "addr", doc = "Embedded map ambient sound object." },
   { offset = 0x10e0, name = "minimap", type = "Option<GuiWindow>", doc = "Minimap window pointer." },
   { offset = 0x1198, name = "panel_buttons", type = "Option<GuiWindow>", doc = "Panel button strip (`floating_buttons` window pointer)." },
+  { offset = 0x11c0, name = "map", type = "Option<GraphicalMap>", doc = "Graphical map / graphic database pointer." },
   { offset = 0x1200, name = "camera", type = "Option<Camera>", doc = "Active map camera (`CCamera*`)." },
+  { offset = 0x1208, name = "events", kind = "addr", ghidra_type = "List", doc = "Embedded intrusive input event list header (`crate::objects::list`)." },
+  { offset = 0x1298, name = "papacy", type = "usize", doc = "Papacy panel holder pointer." },
+  { offset = 0x12b8, name = "country_history", type = "usize", doc = "Country history panel holder pointer." },
   { offset = 0x12e9, name = "return", kind = "mut", type = "bool", ghidra_name = "return_to_menu", doc = "Nonzero when returning to the main menu on the next frame." },
   { offset = 0x12f0, name = "menu", type = "Option<GuiWindow>", doc = "Top-level in-game menu container window pointer." },
   { offset = 0x1400, name = "message_icon_holder", type = "Option<MessageIconHolder>", doc = "Diplomatic message icon holder ([`MessageIconHolder`])." },
+  { offset = 0x1410, name = "message_icons_window", kind = "mut", type = "Option<GuiWindow>", doc = "Diplomatic message icons container window." },
   { offset = 0x1418, name = "outliner", kind = "mut", type = "Option<Outliner>", doc = "Session-scoped outliner panel ([`Outliner`])." },
+  { offset = 0x1430, name = "flagship_designer", type = "Option<FlagshipDesigner>", doc = "Flagship designer panel ([`FlagshipDesigner`])." },
+  { offset = 0x1448, name = "right_click_menu", kind = "mut", type = "Option<GuiWindow>", doc = "In-game right-click context menu window." },
+  { offset = 0x1468, name = "shortcut_picker_window", kind = "mut", type = "Option<GuiWindow>", doc = "Shortcut picker window inside the embedded picker at `+0x1460`." },
+  { offset = 0x1658, name = "frame_length", type = "f32", doc = "Latest frame delta time in seconds (`f32`)." },
+  { offset = 0x1b80, name = "holds_camera", type = "usize", doc = "Primary camera-hold UI sub-object pointer." },
   { offset = 0x2448, name = "map_modes_panel", kind = "mut", type = "Option<MapModesPanel>", doc = "Session-scoped map modes panel ([`MapModesPanel`])." },
   { offset = 0x5ba0, name = "unit_view", kind = "mut", type = "Option<UnitView>", doc = "Selected unit view panel ([`UnitView`])." },
+]
+
+[structs.MapMarks]
+doc = "Embedded map border-highlight arrays inside [`InGameIdler::MARKS`]."
+size = 0x48
+fields = [
+  { offset = 0x08, name = "provinces", type = "usize", doc = "Province highlight byte array data pointer (`u8*`)." },
+  { offset = 0x14, name = "province_count", type = "i32", doc = "Province highlight array length (`i32`)." },
+  { offset = 0x38, name = "countries", type = "usize", doc = "Country highlight bitset data pointer (`u32*`)." },
+  { offset = 0x44, name = "country_words", type = "i32", doc = "Country highlight bitset word count (`i32`)." },
+]
+
+[structs.MessageHandler]
+doc = "Global message handler (`CMessageHandler`)."
+fields = [
+  { offset = 0x48, name = "enabled", type = "bool", doc = "Nonzero while message dispatch is enabled." },
+]
+
+[structs.MessageSettings]
+doc = "Per-message-type display settings (`CMessageSettings`)."
+fields = [
+  { offset = 0x10, name = "map", type = "bool", doc = "Show on map." },
+  { offset = 0x11, name = "log", type = "bool", doc = "Show in message log." },
+  { offset = 0x12, name = "popup", type = "bool", doc = "Show as popup." },
+  { offset = 0x13, name = "pause", type = "bool", doc = "Auto-pause on popup." },
+  { offset = 0x14, name = "icon", type = "bool", doc = "Show as message icon." },
+]
+
+[structs.Message]
+doc = "Queued game message (`CMessage`, `0x90` bytes, vtable `0x1c426e0`)."
+size = 0x90
+fields = [
+  { offset = 0x10, name = "params", kind = "addr", doc = "Message parameter list destroyed by `0x1af710`." },
+  { offset = 0x60, name = "text", kind = "sub", type = "NativeString", doc = "Message text (`std::string`)." },
+]
+
+[structs.Timeline]
+doc = "Campaign timeline replay controller (`CTimeline`)."
+fields = [
+  { offset = 0x10, name = "speed", type = "f32", doc = "Timeline playback speed (`f32`)." },
+  { offset = 0x18, name = "state", type = "Option<TimelineState>", doc = "Current timeline state pointer." },
+  { offset = 0x20, name = "default_state", kind = "sub", type = "TimelineState", doc = "Embedded default timeline state ([`TimelineState`])." },
+]
+
+[structs.TimelineData]
+doc = "Timeline events and snapshots storage (`CTimelineData`)."
+fields = [
+  { offset = 0x00, name = "events", kind = "sub", type = "ValVec<usize>", doc = "Timeline event pointer vector (`begin@0x00, end@0x08, cap@0x10`)." },
+  { offset = 0x18, name = "snapshots", kind = "sub", type = "StructVec<TimelineState>", doc = "Timeline state snapshots (`std::vector<TimelineState>`)." },
+]
+
+[structs.TimelineState]
+doc = "One timeline date snapshot (`CTimelineState`, `0x80` bytes)."
+size = 0x80
+fields = [
+  { offset = 0x00, name = "date", type = "i32", doc = "Snapshot date (`i32`)." },
+  { offset = 0x08, name = "owners", kind = "sub", type = "ValVec<Tag>", doc = "Per-province owner tag vector (`begin@0x08, end@0x10`)." },
 ]
 
 [vtables.PopupWindow]
@@ -200,6 +283,7 @@ fields = [
 [structs.World]
 doc = "The campaign world (`CWorld`, at [`crate::objects::campaign::globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
 fields = [
+  { offset = 0xb90, name = "generator", kind = "addr", doc = "Embedded Mersenne Twister random generator (`CRandomGenerator`)." },
   { offset = 0x1c90, name = "province_slots_begin", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` begin)." },
   { offset = 0x1c98, name = "province_slots_end", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` end)." },
   { offset = 0x1ca8, name = "provinces", type = "usize", ghidra_type = "Province*", doc = "Contiguous `CProvince` storage base (`Province::SIZE` bytes each, by ID).", comment = "contiguous array of 0x2e10-byte Province structs" },
@@ -216,10 +300,12 @@ fields = [
   { offset = 0x1da0, name = "peace_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last peace offer (`Tag`)." },
   { offset = 0x1dd0, name = "date", type = "i32", ghidra_type = "Date", doc = "Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`)." },
   { offset = 0x1dd8, name = "play_on", kind = "mut", type = "bool", doc = "Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`]." },
+  { offset = 0x1df4, name = "start_date", type = "i32", doc = "Campaign start date (`i32`)." },
   { offset = 0x1df8, name = "day_accumulator", kind = "mut", type = "f32", doc = "Frame-time accumulator (`f32` seconds since last posted `DailyTick`)." },
   { offset = 0x1e00, name = "map_manager", type = "Option<InGameIdler>", doc = "The in-game map manager / idler (`CInGameIdler*`)." },
   { offset = 0x1e08, name = "speed", kind = "mut", type = "i32", doc = "Current game speed (`0` for speed 1 .. `4` for speed 5)." },
   { offset = 0x1e10, name = "daily_update", kind = "mut", type = "bool", doc = "Nonzero while `CWorld::DailyUpdate` is running." },
+  { offset = 0x1e18, name = "in_mid_day", kind = "mut", type = "bool", doc = "Nonzero while mid-day simulation is running." },
   { offset = 0x1e30, name = "wars", type = "usize", doc = "Active wars array (`CWar**` data pointer)." },
   { offset = 0x1e3c, name = "war_count", type = "i32", doc = "Number of active wars (`i32`)." },
   { offset = 0x1e60, name = "player", type = "Tag", doc = "Player's own tag (or observer tag `O00` in observe mode)." },
@@ -236,8 +322,10 @@ fields = [
   { offset = 0x25b0, name = "great_projects", type = "Option<GreatProjects>", doc = "Great projects manager." },
   { offset = 0x747c, name = "multiplayer", kind = "mut", type = "i32", doc = "`0` in single player (`i32`)." },
   { offset = 0x7481, name = "cloud_ironman", kind = "mut", type = "bool", doc = "Nonzero when ironman saves to Steam Cloud rather than local disk." },
+  { offset = 0x7484, name = "active_game", type = "bool", doc = "Nonzero once an active in-game session is running (checked by `CEventWindow` and `CWorld::DailyUpdate`)." },
   { offset = 0x7485, name = "clearing", kind = "mut", type = "bool", doc = "Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world." },
   { offset = 0x74dc, name = "observer_runs_time", type = "bool", doc = "Nonzero when the game allows an observer with no country to run time." },
+  { offset = 0x74e0, name = "messages_active", type = "bool", doc = "Nonzero while world message dispatch is active." },
 ]
 
 [vtables.InGameIdler]
@@ -249,6 +337,9 @@ slots = [
   { offset = 0x80, name = "session", doc = "Vtable offset of the method returning the session ([`crate::objects::GameSession`]).", sig = "GameSession*(InGameIdler* self)", rva = "0x811aa0" },
   { offset = 0xc8, name = "refresh", doc = "Vtable offset of the refresh method.", sig = "void(InGameIdler* self, i32 mode, bool a, bool b)", rva = "0x821ff0" },
   { offset = 0x108, name = "show_event", doc = "Vtable offset of `CInGameIdler::ShowEvent`.", sig = "void(InGameIdler* self, Event* event, void* scope, i32 pending_id)", rva = "0x828c00" },
+  { offset = 0x2a8, name = "daily_refresh", doc = "Vtable offset of the interface's daily refresh.", sig = "void(InGameIdler* self)", rva = "0x8339f0" },
+  { offset = 0x2b0, name = "monthly_refresh", doc = "Vtable offset of the interface's monthly refresh.", sig = "void(InGameIdler* self)", rva = "0x81e280" },
+  { offset = 0x388, name = "is_in_game", doc = "Vtable offset answering whether the idler is currently in game.", sig = "bool(InGameIdler* self)" },
 ]
 
 [globals]

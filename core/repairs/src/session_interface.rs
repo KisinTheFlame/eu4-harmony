@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     hooks::Call,
     layout::NativeObject,
     memory::Memory,
-    objects::{campaign::classes, GuiWindow, InGameIdler, MessageWindow, World},
+    objects::{campaign::classes, GuiWindow, InGameIdler, MessagePopup, MessageType, MessageWindow, World},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,14 +39,14 @@ const MESSAGE_WINDOW_DESTRUCTOR: usize = 0x123ff50;
 /// `CMessagePopup` vtable RVA (`0x8c1fcb`).
 const MESSAGE_POPUP_CLASS: usize = 0x1cc1df8;
 /// Owning `CInGameIdler` (`map_manager`) stored on `CMessagePopup` (`0x10a0607`).
-const POPUP_IDLER: usize = 0x10;
+const POPUP_IDLER: usize = MessagePopup::IDLER;
 /// `CMessageType*` stored on `CMessagePopup` (`0x8cc1ec`).
-const POPUP_MESSAGE_TYPE: usize = 0x1c8;
+const POPUP_MESSAGE_TYPE: usize = MessagePopup::MESSAGE_TYPE;
 /// Message popup kind `i32` on `CMessageType` (`0x8cc1f3`): kinds `3..=6`
 /// (`NewColony*`, `NewColonialCountryPopup`, `NewClientVassalPopup`,
 /// `NameHeirDialog`) post rename/name-heir commands in `~CMessagePopup`; kind
 /// `1` (`EndOfLandCombatPopup`) hides the shared 3D combat preview entities.
-const MESSAGE_TYPE_KIND: usize = 0x58;
+const MESSAGE_TYPE_KIND: usize = MessageType::KIND;
 const LAND_COMBAT_POPUP_KIND: i32 = 1;
 const COMMAND_POSTING_POPUP_KINDS: std::ops::RangeInclusive<i32> = 3..=6;
 

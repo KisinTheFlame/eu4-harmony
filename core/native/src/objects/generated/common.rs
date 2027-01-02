@@ -22,6 +22,14 @@ impl FileStream {
 }
 
 native_object! {
+    /// Embedded history list container (`CHistory`, `0x40` bytes; e.g. `Country` holds two consecutive instances at `+0x11a8` and `+0x11e8`, and `Province` holds one at `+0x30`).
+    pub struct History (size = 0x40) {
+        /// Embedded doubly-linked list (`crate::objects::list`) of history records.
+        addr children @ 0x20,
+    }
+}
+
+native_object! {
     /// The game's memory stream (`0x58` bytes, vtables [`Self::VTABLE`] and [`Self::ALT_VTABLE`]).
     ///
     /// With no growing part it writes into the fixed buffer at [`Self::BUFFER`] of

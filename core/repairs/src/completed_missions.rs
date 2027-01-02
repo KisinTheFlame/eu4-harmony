@@ -21,17 +21,17 @@
 //! a false `MissionCompleted` signal either). See docs/game/countries/government.md.
 use eu4_harmony_core_native::layout::NativeString;
 use eu4_harmony_core_native::mid_hook::MidContext;
-use eu4_harmony_core_native::objects::campaign::COMPLETE_MISSION_EPILOGUE;
+use eu4_harmony_core_native::objects::{campaign::COMPLETE_MISSION_EPILOGUE, script::CompleteMissionEffect, Country};
 use eu4_harmony_core_native::points::Point;
 
 /// `CCompleteMissionEffect`'s resolved `CMission*` pointer (`this + 0x38`).
-const EFFECT_MISSION: usize = 0x38;
+const EFFECT_MISSION: usize = CompleteMissionEffect::MISSION;
 /// `CCompleteMissionEffect`'s parsed mission key `std::string` (`this + 0x40`).
-const EFFECT_KEY: usize = 0x40;
+const EFFECT_KEY: usize = CompleteMissionEffect::KEY;
 /// Stack argument slot (`[rbp + 0xb8]`) holding the `CMission*` passed to `0x429ad0`.
 const MISSION_ARG: isize = 0xb8;
 /// `CCountry`'s `completed_missions` set offset (`country + 0x9998`).
-const COMPLETED_MISSIONS: usize = 0x9998;
+const COMPLETED_MISSIONS: usize = Country::COMPLETED_MISSIONS;
 /// In `0x6b9110`: `mov rax, [rdi + 0x38]; mov [rbp + 0xb8], rax`.
 const MISSION_LOAD: usize = 0x6b9439;
 /// Next instruction after [`MISSION_LOAD`]: `shr rdx, 0x20; movsx rdx, dx`.

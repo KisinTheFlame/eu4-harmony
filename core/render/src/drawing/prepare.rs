@@ -21,7 +21,10 @@
 //!   rebuilds requested.
 use super::{direct1, direct3, is_prepared_draw, IDLER_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Application, Camera, GraphicalMap, InGameIdler};
+use eu4_harmony_core_native::objects::{
+    application::GameSettings, AmbientBucket, AmbientObject, AmbientObjectInstance, AmbientObjectType, Application, Camera, Entity3d, GraphicalMap,
+    InGameIdler, MeshDrawItem, MeshObject,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -130,7 +133,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 /// The graphical map's names' level, which the names are made for.
-const MAP_NAMES_LEVEL: usize = 0x638;
+const MAP_NAMES_LEVEL: usize = GraphicalMap::NAMES_LEVEL;
 /// The map's names made again (rcx the graphical map, edx the level, r8b
 /// whether even for the level they have): from the countries and the
 /// provinces, their meshes through the back end. The 3D map's drawing does
@@ -152,7 +155,7 @@ mid_hook! {
 }
 /// The settings' master volume, and the floor above which the ambient sound
 /// is worked out.
-const MASTER_VOLUME: usize = 0xb4;
+const MASTER_VOLUME: usize = GameSettings::MASTER_VOLUME;
 const VOLUME_FLOOR: usize = 0x1dc19d8;
 /// The ambient sound: the idler's sound object, the graphical map, the camera.
 const AMBIENT: GameFunction<3> = GameFunction::at(0x6e7a50);
@@ -162,12 +165,12 @@ const COLORS: GameFunction<3> = GameFunction::at(eu4_harmony_core_native::object
 /// argument and returns it.
 const CLOCK: GameFunction<1> = GameFunction::at(0x5bf840);
 /// The in-game idler's fields the first steps read.
-const IDLER_SOUND: usize = 0x5a0;
-const IDLER_COLORS_DUE: usize = 0x34;
-const IDLER_COLORS_ASKED: usize = 0x44;
-const IDLER_COLORS_AT: usize = 0x38;
-const IDLER_MAP_MODE: usize = 0x2c;
-const IDLER_MAP_MODE_ARG: usize = 0x40;
+const IDLER_SOUND: usize = InGameIdler::SOUND;
+const IDLER_COLORS_DUE: usize = InGameIdler::COLORS_DUE;
+const IDLER_COLORS_ASKED: usize = InGameIdler::COLORS_ASKED;
+const IDLER_COLORS_AT: usize = InGameIdler::COLORS_AT;
+const IDLER_MAP_MODE: usize = InGameIdler::MODE;
+const IDLER_MAP_MODE_ARG: usize = InGameIdler::MAP_MODE_ARG;
 /// The off-screen passes (`0x10a51e0`: the graphical map, the camera, and
 /// pointers to five of the idler's bytes from `+0x338`: `+0x338`, `+0x339`,
 /// `+0x33a`, `+0x33c`, `+0x33d`), which the drawing calls before its scene:
@@ -197,7 +200,7 @@ const PASSES_SUFFIX_GO_ON: usize = 0x12dac24;
 const PASSES_SUFFIX_EPILOGUE: usize = 0x12dac7a;
 /// Thread ID currently running main-thread `prepare::passes`, or 0.
 static SKIP_PASSES_SUFFIX_THREAD: AtomicU32 = AtomicU32::new(0);
-const IDLER_PASSES: usize = 0x338;
+const IDLER_PASSES: usize = InGameIdler::PASSES;
 
 mid_hook! {
     PASSES_SUFFIX_HOOK(ctx) -> GoesOn = PASSES_SUFFIX_GO_ON, Epilogue = PASSES_SUFFIX_EPILOGUE => {
@@ -224,11 +227,11 @@ mid_hook! {
             ctx.r10 = base + 3;
             ctx.rax = base + 4;
         } else {
-            ctx.r8 = ctx.r15 + 0x338;
-            ctx.r9 = ctx.r15 + 0x339;
-            ctx.r11 = ctx.r15 + 0x33a;
-            ctx.r10 = ctx.r15 + 0x33c;
-            ctx.rax = ctx.r15 + 0x33d;
+            ctx.r8 = ctx.r15 + IDLER_PASSES;
+            ctx.r9 = ctx.r15 + IDLER_PASSES + 1;
+            ctx.r11 = ctx.r15 + IDLER_PASSES + 2;
+            ctx.r10 = ctx.r15 + IDLER_PASSES + 4;
+            ctx.rax = ctx.r15 + IDLER_PASSES + 5;
         }
         Exit::Done
     }
@@ -345,29 +348,29 @@ fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
 /// next full frame. Pre-spawning unspawned `always_visible` ambient objects
 /// (once per map, ~22 static border meshes) and ensuring each is present in
 /// all three views' mesh render lists eliminates the red gap with zero L1 work.
-const MAP_AMBIENT_BUCKETS: usize = 0x120;
+const MAP_AMBIENT_BUCKETS: usize = GraphicalMap::AMBIENT_BUCKETS;
 const MAP_AMBIENT_BUCKET_COUNT: usize = 16;
-const AMBIENT_BUCKET_STRIDE: usize = 0x38;
-const AMBIENT_BUCKET_OBJECTS: usize = 0x18;
-const AMBIENT_BUCKET_OBJECTS_END: usize = 0x20;
-const MAP_AMBIENT_INSTANCES: usize = 0x4a0;
-const AMBIENT_INSTANCE_SIZE: usize = 0x28;
-const AMBIENT_INSTANCE_ENTITY: usize = 0x08;
-const AMBIENT_OBJECT_TYPE: usize = 0x58;
-const AMBIENT_OBJECT_SPAWNED: usize = 0x60;
-const AMBIENT_OBJECT_HIDDEN: usize = 0x68;
-const AMBIENT_TYPE_MAX: usize = 0x80;
-const AMBIENT_TYPE_ALWAYS_VISIBLE: usize = 0x84;
-const AMBIENT_TYPE_COUNT: usize = 0x88;
-const ENTITY_MESH: usize = 0x10;
-const ENTITY_VISIBLE: usize = 0xe8;
-const MESH_FLAGS: usize = 0x50;
-const MESH_SUBMIT_SLOT: usize = 0x78;
+const AMBIENT_BUCKET_STRIDE: usize = AmbientBucket::SIZE;
+const AMBIENT_BUCKET_OBJECTS: usize = AmbientBucket::OBJECTS;
+const AMBIENT_BUCKET_OBJECTS_END: usize = AmbientBucket::OBJECTS + 0x8;
+const MAP_AMBIENT_INSTANCES: usize = GraphicalMap::AMBIENT_INSTANCES;
+const AMBIENT_INSTANCE_SIZE: usize = AmbientObjectInstance::SIZE;
+const AMBIENT_INSTANCE_ENTITY: usize = AmbientObjectInstance::ENTITY;
+const AMBIENT_OBJECT_TYPE: usize = AmbientObject::KIND;
+const AMBIENT_OBJECT_SPAWNED: usize = AmbientObject::SPAWNED;
+const AMBIENT_OBJECT_HIDDEN: usize = AmbientObject::HIDDEN;
+const AMBIENT_TYPE_MAX: usize = AmbientObjectType::MAX_COUNT;
+const AMBIENT_TYPE_ALWAYS_VISIBLE: usize = AmbientObjectType::ALWAYS_VISIBLE;
+const AMBIENT_TYPE_COUNT: usize = AmbientObjectType::COUNT;
+const ENTITY_MESH: usize = Entity3d::MESH;
+const ENTITY_VISIBLE: usize = Entity3d::VISIBLE;
+const MESH_FLAGS: usize = MeshObject::FLAGS;
+const MESH_SUBMIT_SLOT: usize = MeshObject::SUBMIT;
 const MESH_OPAQUE_LISTS: usize = 0x2358840;
 const MESH_TRANSPARENT_LISTS: usize = 0x23588d0;
 const MESH_VIEW_STRIDE: usize = 0x18;
-const MESH_DRAW_ITEM_MESH: usize = 0x08;
-const MESH_DRAW_ITEM_SIZE: usize = 0x50;
+const MESH_DRAW_ITEM_MESH: usize = MeshDrawItem::MESH;
+const MESH_DRAW_ITEM_SIZE: usize = MeshDrawItem::SIZE;
 /// `CAmbientObjectInstance(mem, obj, bucket) -> inst`.
 const AMBIENT_INSTANCE_CTOR: GameFunction<3> = GameFunction::at(0xe14cc0);
 /// `mesh->vtbl[+0x78](mesh, view_idx, camera_view)`.

@@ -28,39 +28,22 @@ pub mod text;
 pub mod world;
 
 pub use crate::layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrTree, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
-pub use application::Application;
-pub use camera::{Camera, CameraViews};
-pub use console::ConsoleResult;
-pub use country::{
-    Age, AgeAbility, AiKing, Battle, BattleCountry, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation,
-    Dynasty, EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier,
-    OpinionModifierType, Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, Siege, SubjectEntry,
-    SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
-};
-pub use diplomacy::{
-    AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
-    PeaceTreaty, ScriptedTreaty, SendDiplomacyWindow, WarEntry, WarGoal, WarGoalList, WarGoalType, WarSide, WarSides,
-};
+pub use camera::CameraViews;
+pub use generated::application::*;
+pub use generated::camera::*;
 pub use generated::common;
 pub use generated::common::*;
+pub use generated::console::*;
+pub use generated::country::*;
+pub use generated::diplomacy::*;
+pub use generated::gui::*;
+pub use generated::province::*;
 pub use generated::script;
-pub use gui::{
-    ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
-    GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
-    MessageIconHolder, MouseInput, SpriteType, SubwindowEntry, TransparencyMask,
-};
-pub use province::{
-    Adjacency, Building, BuildingSlot, CenterOfTrade, CenterOfTradeData, Construction, Culture, EdictDefinition, GreatProject, GreatProjectDef, HistoryEntry,
-    Institution, Map, ModifierSet, Province, ProvinceEdict, ProvinceGeometry, ProvinceState, Terrain, TradeGood, TradeNode, TradeNodeDefinition,
-    TradeNodeEntry,
-};
-pub use session::GameSession;
-pub use setup::GameSetup;
-pub use text::{BitmapFont, GraphicalMap, GraphicsContext, Renderer, TextTexture, TextureEntry, TextureManager};
-pub use world::{
-    Achievements, CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, LoadRequest, MapModesPanel, MessageWindow,
-    Outliner, OutlinerCategory, PauseState, PendingEvent, ReligionState, ReligionStates, UnitView, World,
-};
+pub use generated::script::*;
+pub use generated::session::*;
+pub use generated::setup::*;
+pub use generated::text::*;
+pub use generated::world::*;
 
 /// The game's doubly linked lists: a header with the first and the last
 /// node, their count (i32) and a byte set while the list is being walked,

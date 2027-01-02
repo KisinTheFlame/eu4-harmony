@@ -155,6 +155,13 @@ slots = [
   { offset = 0x98, name = "checksum_sum", rust_const = "SUM_SLOT", doc = "Vtable offset computing stream checksum sum.", sig = "u32(FileStream* self, i32 count)", rva = "0x1710c00" },
 ]
 
+[structs.History]
+doc = "Embedded history list container (`CHistory`, `0x40` bytes; e.g. `Country` holds two consecutive instances at `+0x11a8` and `+0x11e8`, and `Province` holds one at `+0x30`)."
+size = 0x40
+fields = [
+  { offset = 0x20, name = "children", kind = "addr", ghidra_type = "List", doc = "Embedded doubly-linked list (`crate::objects::list`) of history records." },
+]
+
 [structs.FileStream]
 doc = "File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`)."
 vtable = "FileStream"

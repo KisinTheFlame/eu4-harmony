@@ -17,6 +17,7 @@ use super::waiting::{Kind, Moment, Waiting};
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
+    objects::TradeNodeDatabase,
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const REPLACE_DATABASE: usize = 0xb682f0;
 /// The database in place, and its vector of nodes (begin, end).
 const DATABASE: usize = 0x242be48;
-const NODES: usize = 0;
+const NODES: usize = TradeNodeDatabase::NODES;
 /// The node that is none, made once in the image and first in every
 /// database.
 const NO_NODE: usize = 0x2462c90;

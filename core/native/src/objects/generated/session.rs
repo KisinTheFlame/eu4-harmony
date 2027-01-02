@@ -57,15 +57,40 @@ native_object! {
         state: u32 @ 0x48,
         /// Session mode (`u32`): commands' pre/post steps run in modes 4, 6, and 7.
         mode: u32 @ 0x50,
+        /// Session active flag A.
+        active_a: bool @ 0x54,
+        /// Session active flag B.
+        active_b: bool @ 0x55,
+        /// Local command handler pointer ([`LocalCommandHandler`]).
+        handler: Option<LocalCommandHandler> @ 0x58,
         /// Tick number stamped onto posted commands (`i32`).
         tick: i32 @ 0x68,
         /// Sender ID stamped onto posted commands (`i32`).
         sender: i32 @ 0x8c,
         /// Nonzero while a command is executing.
         mut executing: bool @ 0x7d4,
+        /// Session update callback context pointer.
+        mut callback_ctx: usize @ 0x830,
+        /// Session update callback function pointer.
+        mut callback_fn: usize @ 0x838,
         /// Nonzero when the update must start the session's next stage first in [`Self::RUNNING`].
         starting: bool @ 0x840,
         /// Nonzero while commands are held back (e.g. during a hot join).
         held: bool @ 0x841,
     }
+}
+
+native_object! {
+    /// Local command handler (`GameSession::HANDLER`, vtable `0x1d96178`).
+    pub struct LocalCommandHandler {
+        /// Queued command list count (`u32`).
+        list_count: u32 @ 0xd8,
+        /// Backing TBB concurrent queue pointer.
+        queue: usize @ 0x118,
+    }
+}
+
+impl LocalCommandHandler {
+    /// Vtable offset updating the local command handler.
+    pub const UPDATE: usize = 0x40;
 }

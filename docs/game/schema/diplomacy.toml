@@ -74,6 +74,12 @@ fields = [
   { offset = 0x50, name = "action", type = "Option<DiplomaticAction>", doc = "Owned copy of the diplomatic action (`DiplomaticAction*`)." },
 ]
 
+[structs.DiplomacyHistoryRecord]
+doc = "Diplomacy history record holding a [`DiplomaticRelation`] pointer."
+fields = [
+  { offset = 0x40, name = "relation", type = "Option<DiplomaticRelation>", doc = "Owned diplomatic relation pointer." },
+]
+
 [structs.DiplomaticRelation]
 doc = "A bilateral diplomatic relation (`CRelation`: guarantee, subsidy, access, or subject base)."
 fields = [

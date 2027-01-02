@@ -5,11 +5,31 @@ doc = "The active Clausewitz session (`CSession`, vtable [`Self::CLASS`])."
 fields = [
   { offset = 0x48, name = "state", type = "u32", doc = "Session state (`u32`): runs queued commands in [`Self::RUNS_QUEUE`] states and [`Self::RUNNING`]." },
   { offset = 0x50, name = "mode", type = "u32", doc = "Session mode (`u32`): commands' pre/post steps run in modes 4, 6, and 7." },
+  { offset = 0x54, name = "active_a", type = "bool", doc = "Session active flag A." },
+  { offset = 0x55, name = "active_b", type = "bool", doc = "Session active flag B." },
+  { offset = 0x58, name = "handler", type = "Option<LocalCommandHandler>", doc = "Local command handler pointer ([`LocalCommandHandler`])." },
   { offset = 0x68, name = "tick", type = "i32", doc = "Tick number stamped onto posted commands (`i32`)." },
   { offset = 0x8c, name = "sender", type = "i32", doc = "Sender ID stamped onto posted commands (`i32`)." },
   { offset = 0x7d4, name = "executing", kind = "mut", type = "bool", doc = "Nonzero while a command is executing." },
+  { offset = 0x830, name = "callback_ctx", kind = "mut", type = "usize", doc = "Session update callback context pointer." },
+  { offset = 0x838, name = "callback_fn", kind = "mut", type = "usize", doc = "Session update callback function pointer." },
   { offset = 0x840, name = "starting", type = "bool", doc = "Nonzero when the update must start the session's next stage first in [`Self::RUNNING`]." },
   { offset = 0x841, name = "held", type = "bool", doc = "Nonzero while commands are held back (e.g. during a hot join)." },
+]
+
+[vtables.LocalCommandHandler]
+rva = "0x1d96178"
+doc = "CLocalCommandHandler vtable."
+slots = [
+  { offset = 0x40, name = "update", doc = "Vtable offset updating the local command handler.", sig = "void(LocalCommandHandler* self)" },
+]
+
+[structs.LocalCommandHandler]
+doc = "Local command handler (`GameSession::HANDLER`, vtable `0x1d96178`)."
+vtable = "LocalCommandHandler"
+fields = [
+  { offset = 0xd8, name = "list_count", type = "u32", doc = "Queued command list count (`u32`)." },
+  { offset = 0x118, name = "queue", type = "usize", doc = "Backing TBB concurrent queue pointer." },
 ]
 
 [vtables.Command]

@@ -136,9 +136,69 @@ fields = [
 [structs.AiKing]
 doc = "Top-level country AI controller (`CAIKing`)."
 fields = [
+  { offset = 0x20, name = "tag", type = "Tag", doc = "Country tag controlled by this AI king (`Tag`)." },
   { offset = 0x40, name = "children", kind = "addr", ghidra_type = "List", cfg = "feature = \"dev\"", doc = "Working child agents (`list` of agent pointers)." },
+  { offset = 0x88, name = "ema_time", type = "f64", doc = "Exponential moving average update duration (`f64`)." },
   { offset = 0xac8, name = "retired", kind = "addr", ghidra_type = "List", doc = "Agents retired since the last update (`list` of agent pointers)." },
   { offset = 0xc50, name = "agents", kind = "addr", ghidra_type = "List", doc = "Agents started by this king (`list` of agent pointers)." },
+]
+
+[structs.BattleHistoryRecord]
+doc = "Battle history record (`0x1d210b8`)."
+fields = [
+  { offset = 0x40, name = "battle", type = "Option<Battle>", doc = "Owned battle pointer (`Battle*`)." },
+]
+
+[structs.BattleResult]
+doc = "Settled battle result shown in the war overview (`CBattleResult`)."
+fields = [
+  { offset = 0x110, name = "province", type = "Option<Province>", doc = "Province where the battle occurred." },
+  { offset = 0x118, name = "battle_name", kind = "sub", type = "NativeString", doc = "Battle display name (`std::string`)." },
+]
+
+[structs.CapitalHistoryEntry]
+doc = "Country capital change history entry."
+fields = [
+  { offset = 0x40, name = "province", type = "i32", doc = "New capital province ID (`i32`)." },
+]
+
+[structs.ChangedTagHistoryEntry]
+doc = "Country `changed_tag_from` history entry."
+fields = [
+  { offset = 0x40, name = "tag", type = "Tag", doc = "Previous country tag (`Tag`)." },
+]
+
+[structs.MapColorHistoryEntry]
+doc = "Country `change_country_color` history entry."
+fields = [
+  { offset = 0x70, name = "meta", type = "u32", doc = "Color metadata (`u32`)." },
+  { offset = 0x78, name = "rgba", kind = "sub", type = "InlineArray<u8, 16>", doc = "RGBA color payload (`[u8; 16]`)." },
+  { offset = 0x88, name = "is_null", type = "bool", doc = "Nonzero when resetting to default color." },
+]
+
+[structs.StringHistoryEntry]
+doc = "Country name/adjective change history entry."
+fields = [
+  { offset = 0x60, name = "text", kind = "sub", type = "NativeString", doc = "New name or adjective text (`std::string`)." },
+]
+
+[structs.MonarchHistoryRecord]
+doc = "Monarch history record (`0x1c51630`) holding up to 4 [`Person`] pointers."
+fields = [
+  { offset = 0x40, name = "persons", kind = "sub", type = "InlineArray<Option<Person>, 4>", doc = "Four person slots (`+0x40..=+0x58`)." },
+]
+
+[structs.PersonHistoryRecord]
+doc = "Heir/consort history record (`0x1c51220`/`0x1c512f0`) holding 2 [`Person`] pointers."
+fields = [
+  { offset = 0x40, name = "persons", kind = "sub", type = "InlineArray<Option<Person>, 2>", doc = "Two person slots (`+0x40`, `+0x48`)." },
+]
+
+[structs.UnitPlace]
+doc = "Graphical map placement/spline controller for a [`Unit`] (`CUnitPlace`)."
+fields = [
+  { offset = 0x58, name = "provinces", kind = "sub", type = "ValVec<i32>", doc = "Spline province path (`std::vector<i32>`)." },
+  { offset = 0x70, name = "model", type = "usize", doc = "Attached 3D unit model pointer." },
 ]
 
 [vtables.Battle]
@@ -266,6 +326,7 @@ fields = [
   { offset = 0x278c, name = "golden_era_months", type = "i32", doc = "Months the golden era has been extended (`i32`)." },
   { offset = 0x28b8, name = "school", type = "usize", doc = "Islamic school pointer (`0` for none)." },
   { offset = 0x28c0, name = "modifiers", kind = "sub", type = "CountryCachedData", doc = "Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`)." },
+  { offset = 0x9998, name = "completed_missions", kind = "sub", type = "NativeMap", doc = "Completed missions set (`std::set<CMission*>`)." },
   { offset = 0x9a78, name = "native", type = "usize", doc = "Native tribe object pointer (`0` for non-natives)." },
   { offset = 0x9aa8, name = "teachings", kind = "sub", type = "PtrCArray<GuruTeaching>", doc = "Sikh guru teachings (`CArray` of `GuruTeaching*`)." },
 ]
@@ -334,6 +395,8 @@ fields = [
   { offset = 0x10, name = "estate", type = "usize", doc = "Estate definition pointer." },
   { offset = 0x18, name = "loyalty", type = "i32", doc = "Estate loyalty (`i32` thousandths)." },
   { offset = 0x20, name = "land", type = "i32", doc = "Estate land share (`i32` thousandths)." },
+  { offset = 0x58, name = "loyalty_modifiers", kind = "sub", type = "ValVec<usize>", doc = "Estate loyalty modifier pointers (`std::vector`)." },
+  { offset = 0x70, name = "influence_modifiers", kind = "sub", type = "ValVec<usize>", doc = "Estate influence modifier pointers (`std::vector`)." },
   { offset = 0x90, name = "granted", kind = "sub", type = "NativeMap", doc = "Embedded `std::map` header of granted privileges." },
 ]
 
@@ -432,6 +495,7 @@ slots = [
 doc = "A ruler, heir, or consort (`CMonarch`)."
 vtable = "Person"
 fields = [
+  { offset = 0x10, name = "id", type = "u64", doc = "Persistent person ID (`u64`)." },
   { offset = 0x28, name = "given_name", kind = "sub", type = "NativeString", doc = "Given name including regnal number (`std::string`)." },
   { offset = 0x48, name = "adm", type = "i32", doc = "Administrative skill (`i32`)." },
   { offset = 0x4c, name = "dip", type = "i32", doc = "Diplomatic skill (`i32`)." },
@@ -590,6 +654,7 @@ fields = [
   { offset = 0xf8, name = "return_location", type = "Province*", analysis_only = true },
   { offset = 0x100, name = "path", kind = "sub", type = "ValList<i32>", doc = "Planned movement path (`list` of province IDs `i32`)." },
   { offset = 0x188, name = "rebel_faction", type = "RebelFaction*", analysis_only = true },
+  { offset = 0x1a8, name = "place", type = "Option<UnitPlace>", doc = "Graphical map placement/spline controller ([`UnitPlace`])." },
   { offset = 0x1f8, name = "task", type = "usize", ghidra_type = "UnitTask*", doc = "Current task pointer (`globals::IDLE_TASK` or null when idle)." },
   { offset = 0x202, name = "movement_locked", type = "bool", doc = "Nonzero once movement into the next province is locked." },
   { offset = 0x203, name = "retreating", kind = "sub", type = "InlineArray<bool, 2>", doc = "Retreating flags (`[bool; 2]`)." },

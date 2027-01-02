@@ -73,6 +73,14 @@ native_object! {
 }
 
 native_object! {
+    /// Diplomacy history record holding a [`DiplomaticRelation`] pointer.
+    pub struct DiplomacyHistoryRecord {
+        /// Owned diplomatic relation pointer.
+        relation: Option<DiplomaticRelation> @ 0x40,
+    }
+}
+
+native_object! {
     /// A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever
     /// makes it: the player's own, which diplomacy sends, and one made to the
     /// player, an offer, which the country it is made to keeps

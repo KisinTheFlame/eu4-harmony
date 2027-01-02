@@ -277,7 +277,8 @@ fn emit_crate_use(out: &mut String, cfg: Option<&str>, imports: &ModuleImports) 
             let items: Vec<&str> = names.iter().map(String::as_str).collect();
             obj_parts.push(format_use_group(other_mod, &items, child_indent, child_prefix_len, child_suffix_len));
         }
-        obj_parts.sort();
+        // Match rustfmt's import sort order: lowercase modules before CamelCase items.
+        obj_parts.sort_by_key(|s| (s.chars().next().is_some_and(|c| c.is_ascii_uppercase()), s.clone()));
         let refs: Vec<&str> = obj_parts.iter().map(String::as_str).collect();
         crate_parts.push(format_use_group("objects", &refs, group_indent, group_prefix_len, group_suffix_len));
     }

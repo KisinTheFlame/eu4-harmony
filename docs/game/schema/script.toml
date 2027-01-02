@@ -13,6 +13,20 @@ fields = [
   { offset = 0x4b, name = "override_valid", type = "bool", ghidra_omit = true, doc = "Nonzero (`u8`) when [`Self::OVERRIDE_TAG`] overrides [`Self::TAG`] (byte 7 of `override_tag`)." },
 ]
 
+[structs.CompleteMissionEffect]
+doc = "Script `complete_mission` effect (`CCompleteMissionEffect`)."
+fields = [
+  { offset = 0x38, name = "mission", type = "usize", doc = "Resolved `CMission*` pointer (null when the key was unknown)." },
+  { offset = 0x40, name = "key", kind = "sub", type = "NativeString", doc = "Raw mission key string (`std::string`)." },
+]
+
+[structs.HasConstructionTrigger]
+doc = "Script `has_construction` trigger (`CHasConstructionTrigger`)."
+fields = [
+  { offset = 0x68, name = "kind", type = "u8", doc = "Construction kind enum (`8` for great project)." },
+  { offset = 0x78, name = "project", kind = "mut", type = "Option<GreatProjectDef>", doc = "Target great project definition pointer." },
+]
+
 [structs.AcceptRebelDemandsCommand]
 doc = "Command accepting rebel faction demands."
 fields = [

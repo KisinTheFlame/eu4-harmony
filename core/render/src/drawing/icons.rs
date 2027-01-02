@@ -7,7 +7,7 @@
 //! active views, parking behind-camera icons off-screen.
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
-use eu4_harmony_core_native::objects::{GuiScale, GuiScene, GuiWindow, InGameIdler};
+use eu4_harmony_core_native::objects::{CameraView, GuiScale, GuiScene, GuiWindow, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 
@@ -32,19 +32,19 @@ const PLACED_GOES_ON: usize = 0x132e5cc;
 /// `+0xb0`, the last times the constant at `0x1dc25c0` (all ones); x and y
 /// over w.
 const PROJECTION: usize = 0x132e210;
-const MATRIX: usize = 0x80;
+const MATRIX: usize = CameraView::MATRIX;
 /// The screen's place from the projection: x × 0.5 + 0.5 and y × −0.5 + 0.5
 /// (`0x1d99d94`, `0x1dc19fc`), times the screen's size in pixels at the
 /// graphics object's `+0x490` (two i32), the object that also scales the
 /// GUI's units ([`GRAPHICS`]).
 const HALF: usize = 0x1d99d94;
 const MINUS_HALF: usize = 0x1dc19fc;
-const SCREEN_SIZE: usize = 0x490;
+const SCREEN_SIZE: usize = GuiScene::SIZE;
 /// The window's slot that puts it at a place (`0x132e58c`).
-const SET_PLACE: usize = 0x30;
+const SET_PLACE: usize = GuiWindow::SET_POSITION;
 /// `CFixedWindow`'s embedded `CGuiObject::dead` flag (`+0x30 + 0xc4 = +0xf4`),
 /// checked when retiring a map icon (`0x132e11d`).
-const ICON_DEAD: usize = 0xf4;
+const ICON_DEAD: usize = GuiWindow::DEAD;
 
 /// One icon placed: its window, where the window was put originally, where the
 /// drawing thread last moved it, where the point showed on the screen, the

@@ -22,7 +22,8 @@ use eu4_harmony_core_native::objects::{
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
-    Application, Camera, GraphicalMap, InGameIdler, World,
+    script::EventScope,
+    Application, Camera, GraphicalMap, GuiElement, GuiWindow, InGameIdler, Message, MessageHandler, MessageSettings, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
@@ -256,10 +257,11 @@ pub(super) fn points() -> Vec<Point> {
         // mov rcx, [r13 + 0x1e00]; test rcx, rcx; je; mov rax, [rcx];
         // call [rax + 0x2a8]: the day's call of the interface's daily refresh.
         Point::keep(0x75c5e7, "49 8b 8d 00 1e 00 00 48 85 c9 74 09 48 8b 01 ff 90 a8 02 00 00", "the day's daily refresh of the interface")
-            .uses(&[WORLD_INTERFACE, 0x2a8]),
+            .uses(&[WORLD_INTERFACE, InGameIdler::DAILY_REFRESH]),
         // mov rcx, [rsi + 0x1e00]; mov rax, [rcx]; call [rax + 0x2b0]: the
         // day's call of the interface's monthly refresh (`0x81e280`).
-        Point::keep(0x758c1f, "48 8b 8e 00 1e 00 00 48 8b 01 ff 90 b0 02 00 00", "the day's monthly refresh of the interface").uses(&[WORLD_INTERFACE, 0x2b0]),
+        Point::keep(0x758c1f, "48 8b 8e 00 1e 00 00 48 8b 01 ff 90 b0 02 00 00", "the day's monthly refresh of the interface")
+            .uses(&[WORLD_INTERFACE, InGameIdler::MONTHLY_REFRESH]),
         Point::replace(
             SAVE_ERROR_POPUP,
             "48 89 5c 24 08 55 48 8b ec 48 83 ec 60 33 db 48",
@@ -468,9 +470,9 @@ static ORIGINAL_SAVE_ERROR_POPUP: Function<SaveErrorPopup> = Function::new();
 const SAVE_POST_UI: usize = 0x5cc055;
 const SAVE_POST_GOES_ON: usize = 0x5cc05c;
 const SAVE_POST_SKIP: usize = 0x5cc095;
-const IDLER_IS_IN_GAME_SLOT: usize = 0x388;
-const SAVE_DIALOG_GUI: usize = 0x30;
-const SAVE_DIALOG_HIDE: usize = 0x90;
+const IDLER_IS_IN_GAME_SLOT: usize = InGameIdler::IS_IN_GAME;
+const SAVE_DIALOG_GUI: usize = GuiWindow::GUI;
+const SAVE_DIALOG_HIDE: usize = GuiElement::HIDE;
 
 /// `CMessageHandler` message dispatch (`0x8c07b0(handler, msg_by_val, action_ref)`,
 /// `messagehandler.cpp`): the sole caller of message popup construction
@@ -494,17 +496,17 @@ const MESSAGE_ACTION_CLONE: usize = 0x8d2e20;
 const MESSAGE_ACTION_DESTROY: usize = 0x9b210;
 const MESSAGE_LIST_DESTROY: usize = 0x1af710;
 const MESSAGE_LOG_FILE_ENABLED: usize = 0x233fc30;
-const WORLD_OBSERVER_STATE: usize = 0x1e66;
-const WORLD_MESSAGES_ACTIVE: usize = 0x74e0;
-const MESSAGE_HANDLER_ENABLED: usize = 0x48;
-const MESSAGE_SETTINGS_MAP: usize = 0x10;
-const MESSAGE_SETTINGS_LOG: usize = 0x11;
-const MESSAGE_SETTINGS_POPUP: usize = 0x12;
-const MESSAGE_SETTINGS_PAUSE: usize = 0x13;
-const MESSAGE_SETTINGS_ICON: usize = 0x14;
-const MESSAGE_LIST_OFFSET: usize = 0x10;
-const MESSAGE_STRING_OFFSET: usize = 0x60;
-const MESSAGE_SIZE: usize = 0x90;
+const WORLD_OBSERVER_STATE: usize = World::PLAYER + 6;
+const WORLD_MESSAGES_ACTIVE: usize = World::MESSAGES_ACTIVE;
+const MESSAGE_HANDLER_ENABLED: usize = MessageHandler::ENABLED;
+const MESSAGE_SETTINGS_MAP: usize = MessageSettings::MAP;
+const MESSAGE_SETTINGS_LOG: usize = MessageSettings::LOG;
+const MESSAGE_SETTINGS_POPUP: usize = MessageSettings::POPUP;
+const MESSAGE_SETTINGS_PAUSE: usize = MessageSettings::PAUSE;
+const MESSAGE_SETTINGS_ICON: usize = MessageSettings::ICON;
+const MESSAGE_LIST_OFFSET: usize = Message::PARAMS;
+const MESSAGE_STRING_OFFSET: usize = Message::TEXT;
+const MESSAGE_SIZE: usize = Message::SIZE;
 const ACTION_SIZE: usize = 0x40;
 /// `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`):
 /// constructs a `CEventWindow` and adds it to the idler's popup list.
@@ -512,9 +514,9 @@ type ShowEvent = unsafe extern "C" fn(usize, usize, usize, u32);
 static ORIGINAL_SHOW_EVENT: Function<ShowEvent> = Function::new();
 /// World flag checked by `CEventWindow`'s constructor (`0x10b9eeb`) before
 /// opening the window (`+0x124 = 1`), building its GUI, and auto-pausing.
-const WORLD_EVENT_WINDOW_OPEN: usize = 0x7484;
+const WORLD_EVENT_WINDOW_OPEN: usize = World::ACTIVE_GAME;
 /// Byte size of `CEventScope` (`EventWindow::PENDING - EventWindow::SCOPE`).
-const EVENT_SCOPE_SIZE: usize = 0xd0;
+const EVENT_SCOPE_SIZE: usize = EventScope::SIZE;
 
 #[repr(C, align(16))]
 struct RawMessageStorage {

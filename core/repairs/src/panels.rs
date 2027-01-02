@@ -19,7 +19,11 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{GuiWindow, InGameIdler},
+    objects::{
+        list, BuildInterface, BuildingTab, ColonisationPanel, DomesticMilitaryView, EndGameSummary, FlagshipDesigner, GameSetup, GotoBox, GovernmentView,
+        GuiListBox, GuiListBoxElement, GuiListEntry, GuiWindow, HotJoinView, InGameIdler, InGameLobby, Ledger, MainMenu, ProvinceView, ReformSelect, SaveMenu,
+        SetupStartPanel, SummaryStats, TradeInterface, TutorialHints,
+    },
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,10 +73,10 @@ fn going(m: Memory, what: &str, f: impl FnOnce(&Memory) -> eu4_harmony_core_base
 /// (`IronmanSaveSelectDialog`); each one's deleting destructor kills its
 /// window, the chooser first, as it holds the panel.
 const SETUP_DESTRUCTOR: usize = 0x110cdf0;
-const SETUP_START_PANEL: usize = 0x2ca8;
+const SETUP_START_PANEL: usize = GameSetup::START_PANEL;
 const START_PANEL: usize = 0x1d7ff70;
 const START_PANEL_DELETE: GameFunction<2> = GameFunction::at(0x13b68e0);
-const START_PANEL_IRONMAN_CHOOSER: usize = 0x298;
+const START_PANEL_IRONMAN_CHOOSER: usize = SetupStartPanel::IRONMAN_CHOOSER;
 const IRONMAN_CHOOSER: usize = 0x1d7ff88;
 const IRONMAN_CHOOSER_DELETE: GameFunction<2> = GameFunction::at(0x13b7910);
 
@@ -107,7 +111,7 @@ fn setup_going(call: &mut Call) {
 /// menu's tutorial page and of the map manager's, which deletes their
 /// entries and not their window (`tutorial_minimized`).
 const HINTS_DELETE: usize = 0x140c210;
-const HINTS_WINDOW: usize = 0xe0;
+const HINTS_WINDOW: usize = TutorialHints::WINDOW;
 
 fn hints_going(call: &mut Call) {
     let hints = call.arg(0);
@@ -118,7 +122,7 @@ fn hints_going(call: &mut Call) {
 /// deletes its pages, and not its right click menu, which each main menu
 /// shown makes again.
 const MAIN_MENU_OUT: usize = 0x10d8330;
-const MAIN_MENU_RIGHT_CLICK_MENU: usize = 0x7c8;
+const MAIN_MENU_RIGHT_CLICK_MENU: usize = MainMenu::RIGHT_CLICK_MENU;
 
 fn main_menu_out(call: &mut Call) {
     let menu = call.arg(0);
@@ -136,27 +140,27 @@ fn main_menu_out(call: &mut Call) {
 /// are taken out of it first, as the tab's own hide takes them out, and the
 /// list box forgets the tab it tells.
 const BUILD_INTERFACE_DELETE: usize = 0x81dcf0;
-const BUILD_TABS: usize = 8;
+const BUILD_TABS: usize = BuildInterface::TABS;
 /// The tabs' sizes, by their place among the tabs, as the build makes them.
-const BUILD_TAB_SIZES: [usize; 13] = [0x668, 0x940, 0x790, 0xc0, 0xd0, 0xc0, 0x148, 0x5e0, 0x738, 0x158, 0x168, 0x1e0, 0x130];
-const BUILD_TAB_DELETE_SLOT: usize = 8;
+const BUILD_TAB_SIZES: [usize; 13] = [0x668, 0x940, BuildingTab::SIZE, 0xc0, 0xd0, 0xc0, 0x148, 0x5e0, 0x738, 0x158, 0x168, 0x1e0, 0x130];
+const BUILD_TAB_DELETE_SLOT: usize = BuildingTab::DELETE_SLOT;
 const BUILDING_TAB: usize = 2;
 const BUILDING_TAB_CLASS: usize = 0x1d68050;
 const BUILDING_TAB_DELETE: usize = 0x11ff8e0;
 /// A tab's list box (`content_list`), the list of its entries, each node
 /// holding an entry's part at [`ENTRY_PART`] in it, and the tab it tells,
 /// set through its window part at [`LIST_BOX_PART`].
-const TAB_LIST_BOX: usize = 0x20;
+const TAB_LIST_BOX: usize = BuildingTab::LIST_BOX;
 const LIST_BOX: usize = 0x1d90748;
-const LIST_BOX_ENTRIES: usize = 0xe0;
-const LIST_BOX_NODE_NEXT: usize = 0x10;
-const ENTRY_PART: usize = 0x38;
-const LIST_BOX_DETACH_SLOT: usize = 0x48;
+const LIST_BOX_ENTRIES: usize = GuiListBox::ENTRIES_LIST;
+const LIST_BOX_NODE_NEXT: usize = list::NEXT;
+const ENTRY_PART: usize = GuiListEntry::PART;
+const LIST_BOX_DETACH_SLOT: usize = GuiListBox::DETACH_ENTRIES;
 const LIST_BOX_DETACH: GameFunction<1> = GameFunction::at(0x1530640);
-const LIST_BOX_PART: usize = 8;
+const LIST_BOX_PART: usize = GuiListBox::ELEMENT;
 const LIST_BOX_PART_CLASS: usize = 0x1d90840;
-const LIST_BOX_TOLD: usize = 0x60;
-const SET_TOLD_SLOT: usize = 0x220;
+const LIST_BOX_TOLD: usize = GuiListBox::TOLD;
+const SET_TOLD_SLOT: usize = GuiListBoxElement::SET_TOLD;
 const SET_TOLD: GameFunction<2> = GameFunction::at(0xfbf490);
 
 fn build_interface_going(call: &mut Call) {
@@ -222,20 +226,20 @@ fn build_interface_going(call: &mut Call) {
 /// `(ledger, flags)`: the ledger's deleting destructor. Its window's kill
 /// takes its bookmarks and filters with it, through their list boxes.
 const LEDGER_DELETE: usize = 0x118a6f0;
-const LEDGER_WINDOW: usize = 0x38;
+const LEDGER_WINDOW: usize = Ledger::WINDOW;
 /// `(goto box, flags)`: the goto box's deleting destructor.
 const GOTO_BOX_DELETE: usize = 0x1142e70;
-const GOTO_BOX_WINDOW: usize = 0x30;
+const GOTO_BOX_WINDOW: usize = GotoBox::WINDOW;
 /// `(trade interface, flags)`: the trade interface's deleting destructor,
 /// which kills its window and not the trade company's, which its rebuild
 /// kills.
 const TRADE_INTERFACE_DELETE: usize = 0x13cd510;
 const TRADE_INTERFACE: usize = 0x1d81c18;
-const TRADE_COMPANY_WINDOW: usize = 0xb0;
+const TRADE_COMPANY_WINDOW: usize = TradeInterface::WINDOW;
 /// `(menu)`: the load and save windows' base destructor (`menu_load`,
 /// `menu_save`).
 const SAVE_MENU_DESTRUCTOR: usize = 0x1172a90;
-const SAVE_MENU_WINDOW: usize = 0x30;
+const SAVE_MENU_WINDOW: usize = SaveMenu::WINDOW;
 
 fn ledger_going(call: &mut Call) {
     let ledger = call.arg(0);
@@ -268,29 +272,29 @@ fn save_menu_going(call: &mut Call) {
 /// kills its own window and not the two choosers it makes apart.
 const DOMESTIC_VIEW_DELETE: usize = 0xfaeca0;
 const DOMESTIC_VIEW: usize = 0x1d47778;
-const DOMESTIC_UNIT_SELECT: usize = 0x660;
-const DOMESTIC_DOCTRINE_SELECT: usize = 0x668;
+const DOMESTIC_UNIT_SELECT: usize = DomesticMilitaryView::UNIT_SELECT;
+const DOMESTIC_DOCTRINE_SELECT: usize = DomesticMilitaryView::DOCTRINE_SELECT;
 /// `(view, flags)`: the government view's deleting destructor, which leaves
 /// its reform chooser, a 0x500-byte object with its window at
 /// [`REFORM_SELECT_WINDOW`] and its deleting destructor in its second slot.
 const GOVERNMENT_VIEW_DELETE: usize = 0xf33470;
 const GOVERNMENT_VIEW: usize = 0x1d41a48;
-const GOVERNMENT_REFORM_SELECT: usize = 0x500;
+const GOVERNMENT_REFORM_SELECT: usize = GovernmentView::REFORM_SELECT;
 const REFORM_SELECT: usize = 0x1d52598;
 const REFORM_SELECT_DELETE: GameFunction<2> = GameFunction::at(0x1056d90);
-const REFORM_SELECT_DELETE_SLOT: usize = 8;
-const REFORM_SELECT_WINDOW: usize = 0x10;
+const REFORM_SELECT_DELETE_SLOT: usize = ReformSelect::DELETE_SLOT;
+const REFORM_SELECT_WINDOW: usize = ReformSelect::WINDOW;
 /// `(lobby, flags)`: the in-game lobby's deleting destructor; its window's
 /// kill takes the chat's lines with it.
 const LOBBY_DELETE: usize = 0x83a2c0;
-const LOBBY_WINDOW: usize = 0xc0;
+const LOBBY_WINDOW: usize = InGameLobby::WINDOW;
 /// `(hot join, flags)`: the hot join's deleting destructor, which hides its
 /// lost window and kills neither: its remake kills the lost window, takes
 /// the request off the map manager's windows and kills it.
 const HOT_JOIN_DELETE: usize = 0x9054b0;
-const HOT_JOIN_MAP_MANAGER: usize = 0x50;
-const HOT_JOIN_REQUEST: usize = 0xc0;
-const HOT_JOIN_LOST: usize = 0xc8;
+const HOT_JOIN_MAP_MANAGER: usize = HotJoinView::MAP_MANAGER;
+const HOT_JOIN_REQUEST: usize = HotJoinView::REQUEST;
+const HOT_JOIN_LOST: usize = HotJoinView::LOST;
 
 fn domestic_view_going(call: &mut Call) {
     let view = call.arg(0);
@@ -357,10 +361,10 @@ fn hot_join_gone(call: &mut Call) {
 /// windows and kills it not, as the province view's rebuild deletes it too.
 const PROVINCE_VIEW_DELETE: usize = 0x1343bd0;
 pub(super) const PROVINCE_VIEW: usize = 0x1d79470;
-const PROVINCE_VIEW_COLONISATION: usize = 0x2f0;
+const PROVINCE_VIEW_COLONISATION: usize = ProvinceView::COLONISATION;
 const COLONISATION_DELETE: GameFunction<2> = GameFunction::at(0xe31150);
 const COLONISATION: usize = 0x1d2a028;
-const COLONISATION_WINDOW: usize = 0x558;
+const COLONISATION_WINDOW: usize = ColonisationPanel::WINDOW;
 
 /// The colonisation panel's window, killed once the panel is gone.
 static COLONISATION_WINDOW_GOING: InFlight<GuiWindow> = InFlight::new();
@@ -397,10 +401,10 @@ fn colonisation_gone(call: &mut Call) {
 /// destructor kills not their window (`campaign_stats_win`).
 const SUMMARY_DELETE: usize = 0x1088cc0;
 const SUMMARY: usize = 0x1d562b0;
-const SUMMARY_STATS: usize = 0x1b8;
+const SUMMARY_STATS: usize = EndGameSummary::STATS;
 const STATS: usize = 0x1d284c8;
 const STATS_DELETE: GameFunction<2> = GameFunction::at(0xe25030);
-const STATS_WINDOW: usize = 0x28;
+const STATS_WINDOW: usize = SummaryStats::WINDOW;
 
 fn summary_going(call: &mut Call) {
     let summary = call.arg(0);
@@ -434,16 +438,16 @@ fn summary_going(call: &mut Call) {
 /// game's own close of each; its constructor's right click menu, a window
 /// (`+0x1448`), shortcut picker (`+0x1460`, its window at `+8`) and
 /// flagship designer (`+0x1430`, its window at `+0x570`).
-const COUNTRY_HISTORY: usize = 0x12b8;
+const COUNTRY_HISTORY: usize = InGameIdler::COUNTRY_HISTORY;
 const CLOSE_COUNTRY_HISTORY: GameFunction<1> = GameFunction::at(0x1045640);
-const PAPACY: usize = 0x1298;
+const PAPACY: usize = InGameIdler::PAPACY;
 const CLOSE_PAPACY: GameFunction<1> = GameFunction::at(0x12d0a80);
-const RIGHT_CLICK_MENU: usize = 0x1448;
+const RIGHT_CLICK_MENU: usize = InGameIdler::RIGHT_CLICK_MENU;
 /// The diplomatic message icons' window, among the map manager's windows.
-const MESSAGE_ICONS_WINDOW: usize = 0x1410;
-const SHORTCUT_PICKER_WINDOW: usize = 0x1468;
-const FLAGSHIP_DESIGNER: usize = 0x1430;
-const FLAGSHIP_DESIGNER_WINDOW: usize = 0x570;
+const MESSAGE_ICONS_WINDOW: usize = InGameIdler::MESSAGE_ICONS_WINDOW;
+const SHORTCUT_PICKER_WINDOW: usize = InGameIdler::SHORTCUT_PICKER_WINDOW;
+const FLAGSHIP_DESIGNER: usize = InGameIdler::FLAGSHIP_DESIGNER;
+const FLAGSHIP_DESIGNER_WINDOW: usize = FlagshipDesigner::WINDOW;
 
 /// As the map manager an in-process return lets go is going: the last made
 /// first. The country history and the papacy are closed first, as the
