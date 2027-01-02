@@ -1,0 +1,209 @@
+# Verified world object layouts for `core/native/src/objects/generated/world.rs` and `cargo xtask decompile`.
+
+[structs.Achievements]
+doc = "The campaign's achievements manager (`globals::ACHIEVEMENTS`)."
+fields = [
+  { offset = 0x02, name = "vanilla_game_checksum", kind = "mut", type = "bool", doc = "Nonzero when the startup game checksum matches vanilla (`u8`)." },
+  { offset = 0x38, name = "when_possible", kind = "sub", type = "ValVec<i16>", doc = "Achievements still earnable in this campaign (`std::vector<i16>`)." },
+  { offset = 0x50, name = "completed", kind = "sub", type = "ValVec<i16>", doc = "Completed achievements (`std::vector<i16>`)." },
+  { offset = 0x80, name = "player_tag", kind = "mut", type = "Tag", doc = "Expected player tag for achievement eligibility (`Tag`)." },
+  { offset = 0x88, name = "when_not", kind = "sub", type = "ValVec<i16>", doc = "Achievements saved while ineligible (`std::vector<i16>`)." },
+]
+
+[structs.CountryManager]
+doc = "The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`])."
+fields = [
+  { offset = 0x110, name = "array", kind = "sub", type = "PtrCArray<Country>", doc = "Embedded `CArray<CCountry*>` header (`0x110..0x128`)." },
+  { offset = 0x118, name = "list", type = "Option<CountryTable>", ghidra_omit = true, doc = "Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index." },
+  { offset = 0x124, name = "count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `array.count` (`+0x124`): number of slots in [`Self::LIST`] (`i32`)." },
+]
+
+[structs.CountryTable]
+doc = "Backing pointer table (`CCountry**`) indexed by country tag index."
+fields = []
+
+[structs.Event]
+doc = "A game event definition."
+fields = [
+  { offset = 0x14, name = "number", type = "u32", doc = "Numeric event ID (`u32`), used in event logs and trigger counters." },
+  { offset = 0x20, name = "name", kind = "sub", type = "NativeString", doc = "Event ID in script files (`std::string`, e.g. `flavor_fra.1`)." },
+  { offset = 0x40, name = "trigger", kind = "addr", doc = "Embedded event trigger (`game::conditions`)." },
+  { offset = 0x790, name = "options", kind = "sub", type = "PtrVec<EventOption>", doc = "Event options (`std::vector<CEventOption*>`)." },
+  { offset = 0x7e0, name = "title", kind = "sub", type = "NativeString", doc = "Localisation key of the event title (`std::string`)." },
+]
+
+[structs.EventOption]
+doc = "One option of a game event."
+fields = [
+  { offset = 0x88, name = "name", kind = "sub", type = "NativeString", doc = "Localisation key of the option text (`std::string`)." },
+  { offset = 0xa8, name = "trigger", kind = "addr", doc = "Embedded option trigger (`game::conditions`)." },
+]
+
+[structs.EventWindow]
+doc = "An open event popup window (`CEventWindow`)."
+fields = [
+  { offset = 0x48, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
+  { offset = 0x50, name = "scope", kind = "addr", doc = "Embedded event scope (`CEventScope`, `0xd0` bytes)." },
+  { offset = 0x120, name = "pending", type = "i32", doc = "Matching pending event ID (`i32`)." },
+  { offset = 0x124, name = "open", type = "bool", doc = "Nonzero while the window is open." },
+]
+
+[structs.GreatProjects]
+doc = "The world's great-projects manager (`World::GREAT_PROJECTS`)."
+fields = [
+  { offset = 0x58, name = "data", type = "usize", doc = "Contiguous array of `CGreatProject` entries (`great_project::SIZE` bytes each)." },
+  { offset = 0x64, name = "count", type = "i32", doc = "Number of entries in [`Self::DATA`]." },
+]
+
+[structs.InGameIdler]
+doc = "The in-game map manager / idler (`CInGameIdler`, vtable [`crate::objects::campaign::classes::MAP_MANAGER`])."
+vtable = "InGameIdler"
+fields = [
+  { offset = 0x2c, name = "mode", type = "i32", doc = "Current map mode (`i32`)." },
+  { offset = 0x30, name = "previous_mode", type = "i32", doc = "Previous map mode (`i32`)." },
+  { offset = 0x78, name = "popups", kind = "sub", type = "PtrList<GuiWindow>", doc = "Open popup windows (`list` of `GuiWindow*`)." },
+  { offset = 0x90, name = "windows", kind = "sub", type = "PtrList<GuiWindow>", doc = "Per-frame active GUI windows (`list` of `GuiWindow*`)." },
+  { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
+  { offset = 0x370, name = "open_dialogs", kind = "sub", type = "PtrList<GuiDialog>", doc = "Open diplomatic dialogs (`list` of `GuiDialog*`)." },
+  { offset = 0x418, name = "pause", type = "Option<PauseState>", doc = "Pause state pointer (`PauseState*`)." },
+  { offset = 0x4b8, name = "message_windows", kind = "sub", type = "PtrList<MessageWindow>", doc = "Menubar message windows (`list` of `MessageWindow*`)." },
+  { offset = 0x10e0, name = "minimap", type = "Option<GuiWindow>", doc = "Minimap window pointer." },
+  { offset = 0x1198, name = "panel_buttons", type = "Option<GuiWindow>", doc = "Panel button strip (`floating_buttons` window pointer)." },
+  { offset = 0x1200, name = "camera", type = "Option<Camera>", doc = "Active map camera (`CCamera*`)." },
+  { offset = 0x12e9, name = "return", kind = "mut", type = "bool", ghidra_name = "return_to_menu", doc = "Nonzero when returning to the main menu on the next frame." },
+  { offset = 0x12f0, name = "menu", type = "Option<GuiWindow>", doc = "Top-level in-game menu container window pointer." },
+  { offset = 0x1400, name = "message_icon_holder", type = "Option<MessageIconHolder>", doc = "Diplomatic message icon holder ([`super::MessageIconHolder`])." },
+]
+
+[structs.LoadRequest]
+doc = "Stack-built in-game load request (`0x50` bytes)."
+size = 0x50
+fields = [
+  { offset = 0x00, name = "name", kind = "sub", type = "NativeString", doc = "Save name without `.eu4` (`std::string`)." },
+  { offset = 0x20, name = "folders", kind = "sub", type = "StructVec<NativeString>", doc = "Subfolders below `save games` (`std::vector<std::string>`)." },
+  { offset = 0x38, name = "map_manager", type = "Option<InGameIdler>", doc = "Active map manager (`CInGameIdler*`)." },
+  { offset = 0x40, name = "cloud", type = "bool", doc = "Nonzero when loading from Steam Cloud." },
+  { offset = 0x48, name = "context", type = "usize", doc = "Context pointer returned by `0x8bf160` (may be null)." },
+]
+
+[structs.MapModesPanel]
+doc = "The map modes panel (at `InGameIdler + 0x2448`)."
+fields = [
+  { offset = 0x08, name = "window", type = "Option<GuiWindow>", doc = "Backing GUI window pointer." },
+]
+
+[structs.MessageWindow]
+doc = "One of the menubar's message windows."
+fields = [
+  { offset = 0x130, name = "popup", kind = "mut", type = "Option<GuiWindow>", doc = "Owned popup window pointer." },
+  { offset = 0x1d0, name = "closing", kind = "mut", type = "bool", doc = "Nonzero once closed." },
+]
+
+[structs.Outliner]
+doc = "The outliner (at `InGameIdler + 0x1418`)."
+fields = [
+  { offset = 0x18, name = "categories", kind = "addr", doc = "Inline category headers (`CATEGORY_COUNT` entries of [`OutlinerCategory`])." },
+  { offset = 0x4b0, name = "view", type = "usize", doc = "Outliner view object pointer." },
+]
+
+[structs.OutlinerCategory]
+doc = "One inline category entry in [`Outliner::CATEGORIES`] (`0x28` bytes)."
+size = 0x28
+fields = [
+  { offset = 0x08, name = "entries", kind = "addr", doc = "Linked-list header of entries in this category." },
+]
+
+[structs.PauseState]
+doc = "The map manager's pause state (`InGameIdler::PAUSE`)."
+fields = [
+  { offset = 0x48, name = "player_paused", kind = "mut", type = "bool", doc = "Nonzero when the player (or remote control/extension) paused the game." },
+  { offset = 0x50, name = "manager", type = "Option<InGameIdler>", doc = "Owning in-game map manager (`CInGameIdler*`)." },
+]
+
+[structs.PendingEvent]
+doc = "A pending event shown to a player (`0x28` bytes, in [`World::PENDING_EVENTS`])."
+size = 0x28
+fields = [
+  { offset = 0x10, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
+  { offset = 0x20, name = "deadline", type = "i32", doc = "Last date to answer (`i32`)." },
+  { offset = 0x24, name = "id", type = "i32", doc = "Save-unique pending event ID (`i32`)." },
+]
+
+[structs.ReligionState]
+doc = "One inline per-religion world state record (`0x50` bytes, in [`ReligionStates::DATA`])."
+size = 0x50
+fields = [
+  { offset = 0x34, name = "defender", type = "Tag", doc = "Defender of the faith country tag (`Tag`)." },
+]
+
+[structs.ReligionStates]
+doc = "Per-religion world state table (`World::RELIGION_STATES`)."
+fields = [
+  { offset = 0x30, name = "data", type = "usize", doc = "Contiguous array of [`ReligionState`] records by religion index minus one." },
+]
+
+[structs.UnitView]
+doc = "The selected-units panel (`CUnitView`, at `InGameIdler + 0x5ba0`)."
+fields = [
+  { offset = 0x08, name = "map_manager", type = "Option<InGameIdler>", doc = "Owning in-game map manager (`CInGameIdler*`)." },
+  { offset = 0x200, name = "selection_bar", type = "Option<GuiWindow>", doc = "`multi_unitpanel` selection bar window pointer." },
+]
+
+[structs.World]
+doc = "The campaign world (`CWorld`, at [`globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
+fields = [
+  { offset = 0x1c90, name = "province_slots_begin", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` begin)." },
+  { offset = 0x1c98, name = "province_slots_end", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` end)." },
+  { offset = 0x1ca8, name = "provinces", type = "usize", ghidra_type = "Province*", doc = "Contiguous `CProvince` storage base (`Province::SIZE` bytes each, by ID).", comment = "contiguous array of 0x2e10-byte Province structs" },
+  { offset = 0x1cd8, name = "province_ptrs", type = "usize", doc = "Active province pointers array (`CArray<CProvince*>` data)." },
+  { offset = 0x1ce4, name = "province_ptrs_count", type = "i32", doc = "Number of active province pointers in [`Self::PROVINCE_PTRS`] (`i32`)." },
+  { offset = 0x1ce8, name = "all_countries_begin", type = "usize", doc = "All countries pointer vector (`std::vector<CCountry*>` begin)." },
+  { offset = 0x1cf0, name = "all_countries_end", type = "usize", doc = "All countries pointer vector (`std::vector<CCountry*>` end)." },
+  { offset = 0x1d08, name = "countries", type = "usize", doc = "Active countries array (`CCountry**` data pointer)." },
+  { offset = 0x1d14, name = "countries_count", type = "i32", doc = "Number of active countries in [`Self::COUNTRIES`] (`i32`)." },
+  { offset = 0x1d48, name = "humans", kind = "sub", type = "ValVec<i32>", doc = "Per-country human-player flags (`std::vector<i32>`, indexed by country tag index)." },
+  { offset = 0x1d90, name = "alliance_offer_date", kind = "mut", type = "i32", doc = "Date of the player's last alliance-family offer (`i32`)." },
+  { offset = 0x1d94, name = "alliance_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last alliance-family offer (`Tag`, unaligned)." },
+  { offset = 0x1d9c, name = "peace_offer_date", kind = "mut", type = "i32", doc = "Date of the player's last peace offer (`i32`)." },
+  { offset = 0x1da0, name = "peace_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last peace offer (`Tag`)." },
+  { offset = 0x1dd0, name = "date", type = "i32", ghidra_type = "Date", doc = "Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`)." },
+  { offset = 0x1dd8, name = "play_on", kind = "mut", type = "bool", doc = "Nonzero once the player chose to play past [`globals::END_DATE`]." },
+  { offset = 0x1df8, name = "day_accumulator", kind = "mut", type = "f32", doc = "Frame-time accumulator (`f32` seconds since last posted `DailyTick`)." },
+  { offset = 0x1e00, name = "map_manager", type = "Option<InGameIdler>", doc = "The in-game map manager / idler (`CInGameIdler*`)." },
+  { offset = 0x1e08, name = "speed", kind = "mut", type = "i32", doc = "Current game speed (`0` for speed 1 .. `4` for speed 5)." },
+  { offset = 0x1e10, name = "daily_update", kind = "mut", type = "bool", doc = "Nonzero while `CWorld::DailyUpdate` is running." },
+  { offset = 0x1e30, name = "wars", type = "usize", doc = "Active wars array (`CWar**` data pointer)." },
+  { offset = 0x1e3c, name = "war_count", type = "i32", doc = "Number of active wars (`i32`)." },
+  { offset = 0x1e60, name = "player", type = "Tag", doc = "Player's own tag (or observer tag `O00` in observe mode)." },
+  { offset = 0x1e68, name = "in_view", type = "Tag", doc = "Country in view in observe mode (valid when its high byte is nonzero)." },
+  { offset = 0x1ea0, name = "pending_events", type = "usize", doc = "Pending events array (`pending_event` records)." },
+  { offset = 0x1eac, name = "pending_event_count", type = "i32", doc = "Number of pending events (`i32`)." },
+  { offset = 0x22a0, name = "institutions", kind = "sub", type = "ValVec<i32>", doc = "Institution appearance flags (`std::vector<i32>`)." },
+  { offset = 0x23a6, name = "fog", type = "bool", doc = "Nonzero while fog of war is active." },
+  { offset = 0x23b4, name = "setup", kind = "mut", type = "i32", doc = "Set to `1` before entering single-player setup to continue a save." },
+  { offset = 0x2418, name = "hre_religion_status", kind = "mut", type = "u32", doc = "HRE religious status (`hre_religion_status`, `0` at a new start)." },
+  { offset = 0x2420, name = "age", type = "Option<Age>", doc = "Current age pointer." },
+  { offset = 0x24d0, name = "ironman", type = "bool", doc = "Nonzero when the session is ironman." },
+  { offset = 0x25a8, name = "religion_states", type = "Option<ReligionStates>", doc = "Per-religion world state table (defender of the faith, etc.)." },
+  { offset = 0x25b0, name = "great_projects", type = "Option<GreatProjects>", doc = "Great projects manager." },
+  { offset = 0x747c, name = "multiplayer", kind = "mut", type = "i32", doc = "`0` in single player (`i32`)." },
+  { offset = 0x7481, name = "cloud_ironman", kind = "mut", type = "bool", doc = "Nonzero when ironman saves to Steam Cloud rather than local disk." },
+  { offset = 0x7485, name = "clearing", kind = "mut", type = "bool", doc = "Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world." },
+  { offset = 0x74dc, name = "observer_runs_time", type = "bool", doc = "Nonzero when the game allows an observer with no country to run time." },
+]
+
+[vtables.InGameIdler]
+rva = "0x1cb8460"
+doc = "CInGameIdler (map manager) vtable."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(InGameIdler* self, u32 flags)" },
+  { offset = 0x20, name = "update", sig = "void(InGameIdler* self, bool is_normal)", rva = "0x8137c0" },
+  { offset = 0x80, name = "session", sig = "GameSession*(InGameIdler* self)", rva = "0x811aa0" },
+  { offset = 0xc8, name = "refresh", sig = "void(InGameIdler* self)" },
+  { offset = 0x108, name = "show_event", sig = "void(InGameIdler* self, Event* event, void* scope, i32 pending_id)", rva = "0x828c00" },
+]
+
+[globals]
+"0x233fe78" = { name = "g_world", type = "World*" }
+"0x233fed8" = { name = "g_map", type = "Map*" }
+"0x233d8a4" = { name = "g_rebel_country_index", type = "i32" }

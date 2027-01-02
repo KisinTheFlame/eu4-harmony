@@ -1,0 +1,214 @@
+# Verified province object layouts for `core/native/src/objects/generated/province.rs` and `cargo xtask decompile`.
+
+[structs.Adjacency]
+doc = "A connection to a neighboring province (`0x24` bytes)."
+size = 0x24
+fields = [
+  { offset = 0x00, name = "to", type = "i32", doc = "Destination province ID (`i32`)." },
+  { offset = 0x04, name = "from", type = "i32", doc = "Source province ID (`i32`)." },
+  { offset = 0x08, name = "through", type = "i32", doc = "Sea zone crossed by a strait (`i32`)." },
+  { offset = 0x1c, name = "kind", type = "i32", ghidra_type = "AdjacencyKind", doc = "Connection kind (`i32`: `LAND`, `STRAIT`, `RIVER`, `CANAL`)." },
+]
+
+[structs.Building]
+doc = "A kind of building (`common/buildings`)."
+fields = [
+  { offset = 0x14, name = "index", type = "i32", doc = "Index in the building database (`i32`; `0` for the none placeholder)." },
+  { offset = 0x28, name = "name", kind = "sub", type = "NativeString", doc = "Building key (`std::string`, e.g. `marketplace`)." },
+  { offset = 0x75c, name = "manufactory_goods_count", type = "i32", doc = "Number of eligible trade goods." },
+  { offset = 0x77b, name = "not_generic_manufactory", type = "u8", doc = "Exclusion from generic manufactory resolution." },
+]
+
+[structs.BuildingSlot]
+doc = "An inline building slot (`0x10` bytes) in `Province::BUILDINGS`."
+size = 0x10
+fields = [
+  { offset = 0x00, name = "building", type = "Option<Building>", doc = "Building definition pointer (`None` when empty)." },
+]
+
+[structs.CenterOfTrade]
+doc = "A province's center of trade (`Province::CENTER_OF_TRADE`)."
+fields = [
+  { offset = 0x08, name = "data", type = "Option<CenterOfTradeData>", doc = "Static center-of-trade data pointer." },
+]
+
+[structs.CenterOfTradeData]
+doc = "Static data of a center of trade (`CenterOfTrade::DATA`)."
+fields = [
+  { offset = 0x14, name = "level", type = "i32", doc = "Center of trade level (`i32`, `1..=3`)." },
+]
+
+[structs.Construction]
+doc = "An active province construction (`CConstruction`)."
+fields = [
+  { offset = 0x08, name = "kind", type = "u32", doc = "Construction kind token (`u32`, e.g. `building_construction`)." },
+  { offset = 0x20, name = "start", type = "i32", doc = "Start date (`i32`)." },
+  { offset = 0x24, name = "end", type = "i32", doc = "Expected completion date (`i32`)." },
+  { offset = 0x30, name = "progress", type = "i32", doc = "Completion progress (`i32`, fixed-point thousandths from 0 to 1000)." },
+  { offset = 0x38, name = "province", type = "Option<Province>", doc = "Province hosting this construction." },
+  { offset = 0x40, name = "country", type = "Tag", doc = "Owning country tag (`Tag`)." },
+  { offset = 0x80, name = "makes", type = "usize", doc = "Pointer to what is being constructed (`CBuilding`, `CUnitType`, or great project definition)." },
+  { offset = 0x88, name = "builder", type = "Tag", doc = "Builder country tag (`Tag`, checked by great project cancel/boost commands)." },
+]
+
+[structs.Culture]
+doc = "A culture definition (`CCulture`, pointed to by `Province::CULTURE`, `Country::PRIMARY_CULTURE`, `Person::CULTURE`)."
+fields = [
+  { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
+]
+
+[structs.EdictDefinition]
+doc = "Static definition of a state edict (`ProvinceEdict::DEFINITION`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "State edict key (`std::string`)." },
+]
+
+[structs.GreatProject]
+doc = "A great project instance (`0x5e8` bytes, in [`crate::objects::GreatProjects`])."
+size = 0x5e8
+fields = [
+  { offset = 0x10, name = "definition", type = "Option<GreatProjectDef>", doc = "Great project definition pointer." },
+  { offset = 0x5e0, name = "province", type = "i32", doc = "Province ID it stands in (`i32`, `0` when absent)." },
+  { offset = 0x5e4, name = "tier", type = "u8", doc = "Current tier (`u8`, `0..=3`)." },
+]
+
+[structs.GreatProjectDef]
+doc = "A great project definition (`common/great_projects`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Project key (`std::string`, e.g. `great_wall_of_china`)." },
+  { offset = 0x1d30, name = "site", type = "i32", doc = "Starting province ID (`i32`, `0` for none)." },
+  { offset = 0x1d34, name = "movable", type = "bool", doc = "Nonzero when the project can be built/moved anywhere." },
+  { offset = 0x1d36, name = "kind", type = "u8", doc = "Kind (`u8`: `1` canal, `2` monument)." },
+]
+
+[structs.HistoryEntry]
+doc = "A province owner/core history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`)."
+fields = [
+  { offset = 0x10, name = "date", type = "i32", doc = "Game date (`i32`) of the history record." },
+  { offset = 0x58, name = "tag", type = "Tag", doc = "Country tag (`Tag`) recorded by the history entry." },
+]
+
+[structs.Institution]
+doc = "An institution definition (`common/institutions`)."
+fields = [
+  { offset = 0x10, name = "index", type = "i32", doc = "Index in the institution arrays (`i32`)." },
+  { offset = 0x18, name = "key", kind = "sub", type = "NativeString", doc = "Institution key (`std::string`, e.g. `feudalism`)." },
+]
+
+[structs.Map]
+doc = "The map singleton (`CMap`, at [`globals::MAP`])."
+fields = [
+  { offset = 0x10, name = "grid_ids", type = "usize", doc = "Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`])." },
+  { offset = 0x28, name = "grid_width", type = "i32", doc = "Map pixel width (`i32`)." },
+  { offset = 0x2c, name = "grid_height", type = "i32", doc = "Map pixel height (`i32`)." },
+  { offset = 0x6f0, name = "provinces", kind = "sub", type = "StructVec<Province>", doc = "Contiguous province storage (`std::vector<Province>`)." },
+  { offset = 0x758, name = "terrains", kind = "sub", type = "PtrVec<Terrain>", doc = "Terrain definitions (`std::vector<Terrain*>`)." },
+]
+
+[structs.ModifierSet]
+doc = "A set of modifiers (`CModifierSet`)."
+fields = [
+  { offset = 0x10, name = "by_modifier", type = "bool", doc = "Nonzero when values are indexed directly by modifier ID rather than stored as `(id, value)` pairs." },
+  { offset = 0x38, name = "added", kind = "sub", type = "PtrVec<ModifierSet>", doc = "Added modifier sets (`std::vector<CModifierSet*>`)." },
+  { offset = 0x58, name = "pairs", kind = "mut", type = "usize", doc = "Backing array of `(id: i32, value: i32)` pairs." },
+  { offset = 0x64, name = "count", kind = "mut", type = "i32", doc = "Number of active entries in [`Self::PAIRS`] (`i32`)." },
+  { offset = 0x158, name = "name", kind = "sub", type = "NativeString", doc = "Named modifier set key (`std::string`)." },
+]
+
+[structs.Province]
+doc = "A province (`CProvince`, `Province::SIZE` bytes per element in `World::PROVINCES`)."
+size = 0x2e10
+fields = [
+  { offset = 0x00, name = "vtable", type = "void*", analysis_only = true },
+  { offset = 0x20, name = "id", type = "i32", doc = "Province ID (`i32`)." },
+  { offset = 0x28, name = "geometry", type = "Option<ProvinceGeometry>", doc = "Map geometry data pointer (`ProvinceGeometry*`)." },
+  { offset = 0x88, name = "owner_history", kind = "sub", type = "PtrVec<HistoryEntry>", doc = "Owner-change history vector (`std::vector<HistoryEntry*>`)." },
+  { offset = 0xa0, name = "core_history", kind = "sub", type = "PtrVec<HistoryEntry>", doc = "Core-change history vector (`std::vector<HistoryEntry*>`)." },
+  { offset = 0xd0, name = "institutions", kind = "sub", type = "ValVec<i32>", doc = "Institution progress vector (`std::vector<i32>`, fixed-point thousandths)." },
+  { offset = 0xe8, name = "trade_node", type = "Option<TradeNode>", doc = "Trade node pointer." },
+  { offset = 0x2e0, name = "state", type = "Option<ProvinceState>", doc = "Owner's country state in this area (`None` when not in a state)." },
+  { offset = 0x2f0, name = "named_modifiers", kind = "sub", type = "PtrVec<NamedModifier>", doc = "Scripted named modifiers (`std::vector<CNamedModifier*>`)." },
+  { offset = 0x350, name = "units", kind = "sub", type = "PtrList<Unit>", doc = "Units currently located in this province (`list` of `CUnit*`)." },
+  { offset = 0x3b0, name = "buildings", kind = "sub", type = "StructVec<BuildingSlot>", doc = "Building slots (`std::vector` of `BuildingSlot`)." },
+  { offset = 0x3e0, name = "base_manpower", type = "i32", doc = "Base manpower (`i32` thousandths)." },
+  { offset = 0x3e4, name = "base_tax", type = "i32", doc = "Base tax (`i32` thousandths)." },
+  { offset = 0x3e8, name = "base_production", type = "i32", doc = "Base production (`i32` thousandths)." },
+  { offset = 0x3f8, name = "colony_size", type = "i32", doc = "Colony size in settlers (`i32` thousandths)." },
+  { offset = 0x42c, name = "devastation", type = "i32", doc = "Devastation in percent (`i32` thousandths)." },
+  { offset = 0x440, name = "culture", type = "Option<Culture>", doc = "Culture definition pointer." },
+  { offset = 0x448, name = "religion", type = "Option<Religion>", doc = "Religion (`CReligion*`)." },
+  { offset = 0x458, name = "trade_good", type = "Option<TradeGood>", doc = "Trade good pointer." },
+  { offset = 0x468, name = "owner", type = "Tag", doc = "Owner country tag." },
+  { offset = 0x470, name = "controller", type = "Tag", doc = "Controller country tag." },
+  { offset = 0x490, name = "cores", kind = "sub", type = "ValVec<Tag>", doc = "Countries holding a core (`std::vector<Tag>`)." },
+  { offset = 0x4c0, name = "claims", kind = "sub", type = "ValList<Tag>", doc = "Countries holding a claim (`list` of `Tag`)." },
+  { offset = 0x4d8, name = "constructions", kind = "sub", type = "PtrList<Construction>", doc = "Active constructions (`list` of `Construction*`)." },
+  { offset = 0x5a0, name = "separatism", type = "i32", doc = "Years of separatism left (`i32`, saved as `nationalism`)." },
+  { offset = 0x5e0, name = "discovered_by", type = "usize", doc = "Discovery bitset (`u32*`, indexed by country tag index)." },
+  { offset = 0x894, name = "missionary_progress", type = "i32", doc = "Missionary progress (`i32` thousandths, `100_000` when done)." },
+  { offset = 0x8a0, name = "colonial_region", type = "usize", doc = "Colonial region (`CColonialRegion*`, `0` outside colonial regions)." },
+  { offset = 0x8f4, name = "mothball", type = "u8", doc = "Fort mothball state (`MOTHBALLED` when mothballed)." },
+  { offset = 0x958, name = "hidden", type = "u8", doc = "Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`)." },
+  { offset = 0x959, name = "fogged", type = "u8", doc = "Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`)." },
+  { offset = 0x960, name = "center_of_trade", type = "Option<CenterOfTrade>", doc = "Center of trade pointer (`None` for none)." },
+  { offset = 0x998, name = "modifiers", kind = "sub", type = "ModifierSet", doc = "Embedded modifier set (`CModifierSet`)." },
+  { offset = 0x2ddc, name = "fort_level_mothballed", type = "i32", doc = "Residual fort level while mothballed (`i32`)." },
+  { offset = 0x2de0, name = "fort_level", type = "i32", doc = "Active fort level (`i32`)." },
+  { offset = 0x2df0, name = "min_autonomy", type = "i32", analysis_only = true },
+  { offset = 0x2df4, name = "max_autonomy", type = "i32", analysis_only = true },
+]
+
+[structs.ProvinceEdict]
+doc = "Active state edict instance (`ProvinceState::EDICT`)."
+fields = [
+  { offset = 0x10, name = "definition", type = "Option<EdictDefinition>", doc = "Static definition pointer." },
+]
+
+[structs.ProvinceGeometry]
+doc = "A province's map geometry data (at [`Province::GEOMETRY`])."
+fields = [
+  { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Province display name (`std::string`)." },
+  { offset = 0x30, name = "terrain_type", type = "Option<Terrain>", doc = "Terrain type (`CTerrain*`)." },
+  { offset = 0x150, name = "id", type = "i32", doc = "Province ID (`i32`)." },
+  { offset = 0x168, name = "adjacent", kind = "sub", type = "StructVec<Adjacency>", doc = "Neighbor adjacency records (`std::vector<Adjacency>`)." },
+  { offset = 0x228, name = "terrain", type = "u8", doc = "Land and lake bitflags (`u8`)." },
+  { offset = 0x229, name = "climate", type = "u8", doc = "Climate bitflags (`u8`, including [`Self::IMPASSABLE`])." },
+]
+
+[structs.ProvinceState]
+doc = "Owner's country state for an area (`Province::STATE`)."
+fields = [
+  { offset = 0x18, name = "prosperity", type = "i32", doc = "State prosperity (`i32` thousandths)." },
+  { offset = 0x28, name = "edict", type = "Option<ProvinceEdict>", doc = "Active state edict pointer (`None` when no edict is active)." },
+]
+
+[structs.Terrain]
+doc = "A terrain type (`map/terrain.txt`)."
+fields = [
+  { offset = 0x118, name = "name", kind = "sub", type = "NativeString", doc = "Terrain key (`std::string`, e.g. `farmlands`)." },
+]
+
+[structs.TradeGood]
+doc = "A trade good definition (`Province::TRADE_GOOD`)."
+fields = [
+  { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
+]
+
+[structs.TradeNode]
+doc = "A trade node (`Province::TRADE_NODE`)."
+fields = [
+  { offset = 0xa8, name = "definition", type = "Option<TradeNodeDefinition>", doc = "Static definition pointer." },
+]
+
+[structs.TradeNodeDefinition]
+doc = "Static definition of a trade node (`TradeNode::DEFINITION`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Trade node key (`std::string`)." },
+]
+
+[structs.TradeNodeEntry]
+doc = "A country's entry in the trade node's country array."
+fields = [
+  { offset = 0x10, name = "country", type = "Tag" },
+  { offset = 0xb0, name = "policy", type = "usize", doc = "Current trading policy pointer, or null before assignment." },
+]

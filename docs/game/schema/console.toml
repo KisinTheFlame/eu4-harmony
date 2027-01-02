@@ -1,0 +1,9 @@
+# Verified console object layouts for `core/native/src/objects/generated/console.rs` and `cargo xtask decompile`.
+
+[structs.ConsoleResult]
+doc = "Result returned by running a game console command (`0x28` bytes)."
+size = 0x28
+fields = [
+  { offset = 0x00, name = "succeeded", type = "bool", doc = "Nonzero when the command succeeded." },
+  { offset = 0x08, name = "text", kind = "sub", type = "NativeString", doc = "Console output text (`std::string`, game text)." },
+]

@@ -1,0 +1,201 @@
+# Verified diplomacy object layouts for `core/native/src/objects/generated/diplomacy.rs` and `cargo xtask decompile`.
+
+[structs.AcceptanceFactor]
+doc = "One AI acceptance factor (`0x30` bytes) returned in a breakdown or `ACCEPTS` vector."
+size = 0x30
+fields = [
+  { offset = 0x00, name = "value", type = "i32", doc = "Signed acceptance weight (`i32`)." },
+  { offset = 0x08, name = "text", kind = "sub", type = "NativeString", doc = "Localized factor label (`std::string`)." },
+]
+
+[structs.ActionList]
+doc = "The diplomacy panel's list of actions offered toward a country (`classes::ACTION_LIST`)."
+fields = [
+  { offset = 0x08, name = "items", type = "usize", doc = "Pointer to array of owned `DiplomaticAction*` pointers." },
+  { offset = 0x10, name = "capacity", type = "i32", doc = "Capacity of [`Self::ITEMS`] (`i32`)." },
+  { offset = 0x14, name = "count", type = "i32", doc = "Number of actions currently stored (`i32`)." },
+  { offset = 0x18, name = "inline", kind = "addr", doc = "Inline pointer buffer starting immediately after [`Self::COUNT`]." },
+]
+
+[structs.CasusBelli]
+doc = "A casus belli type definition from `common/cb_types`."
+fields = [
+  { offset = 0x18, name = "key", kind = "sub", type = "NativeString", doc = "Script key such as `cb_claim` (`std::string`)." },
+  { offset = 0x159, name = "exclusive", type = "bool", doc = "Nonzero for `exclusive = yes` (hides non-exclusive CBs and no-CB war)." },
+]
+
+[structs.ColonialRegion]
+doc = "A colonial region definition referenced by a peace term."
+fields = [
+  { offset = 0x138, name = "key", kind = "sub", type = "NativeString", doc = "Colonial region script key (`std::string`)." },
+]
+
+[structs.ColonialRegionRef]
+doc = "Wrapper stored on a colonial-region peace term pointing to [`ColonialRegion`]."
+fields = [
+  { offset = 0x10, name = "object", type = "Option<ColonialRegion>", doc = "Pointer to the [`ColonialRegion`] definition." },
+]
+
+[structs.DeclareWarAction]
+doc = "A declaration of war action (`CDeclareWarAction`, subclass of [`DiplomaticAction`])."
+size = 0x98
+fields = [
+  { offset = 0x48, name = "war_goal", type = "Option<WarGoal>", doc = "Owned war goal pointer (`WarGoal*`)." },
+  { offset = 0x50, name = "called", kind = "sub", type = "ValVec<Tag>", doc = "Allies called (`attacker` in a save, `std::vector<Tag>`)." },
+  { offset = 0x68, name = "promised_land", kind = "sub", type = "ValVec<Tag>", doc = "Allies promised land (`promised_land`, `std::vector<Tag>`)." },
+]
+
+[structs.DiplomaticAction]
+doc = "A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever\nmakes it: the player's own, which diplomacy sends, and one made to the\nplayer, an offer, which the country it is made to keeps\n([`super::DiplomacyDialog`])."
+vtable = "DiplomaticAction"
+fields = [
+  { offset = 0x08, name = "object_type", type = "u32", doc = "Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action)." },
+  { offset = 0x10, name = "from", type = "Tag", doc = "Country that makes the action (`Tag`)." },
+  { offset = 0x18, name = "actor", type = "Tag", doc = "Acting country (`Tag`, the maker again in actions the framework builds)." },
+  { offset = 0x20, name = "to", type = "Tag", doc = "Recipient country (`Tag`)." },
+  { offset = 0x28, name = "made", kind = "mut", type = "i32", doc = "Date when the action was made (`i32`; updated on send)." },
+  { offset = 0x2c, name = "sent", type = "i32", doc = "Date when the action was sent (`i32`)." },
+  { offset = 0x30, name = "plan", type = "i32", doc = "AI plan index (`i32`, `-1` for none)." },
+  { offset = 0x34, name = "state", type = "i32", doc = "Answer state (`i32`: [`Self::UNANSWERED`], [`Self::DECLINED`], or [`Self::ACCEPTED`])." },
+  { offset = 0x38, name = "offer", type = "bool", doc = "Nonzero when starting something (an alliance, a war), `0` when ending it\n(the trailing byte at `+0x39` is also zeroed by the game's constructor)." },
+  { offset = 0x3c, name = "id", type = "u32", doc = "Offer ID assigned when reaching a human player (`u32`, `0` until then)." },
+]
+
+[structs.DiplomaticCommand]
+doc = "Command carrying a diplomatic action to the session (`classes::ACTION_COMMAND`)."
+vtable = "DiplomaticCommand"
+fields = [
+  { offset = 0x50, name = "action", type = "Option<DiplomaticAction>", doc = "Owned copy of the diplomatic action (`DiplomaticAction*`)." },
+]
+
+[structs.PeaceAction]
+doc = "A peace offer action (`CRequestPeaceAction`, subclass of [`DiplomaticAction`])."
+size = 0x210
+fields = [
+  { offset = 0x48, name = "treaty", kind = "sub", type = "PeaceTreaty", doc = "Embedded peace treaty (`PeaceTreaty`, [`PeaceTreaty::SIZE`] bytes)." },
+]
+
+[structs.PeaceTerm]
+doc = "One peace treaty term (\"peace option\", `po_*`): one class per kind.\n\nOffset `+0x30` ([`Self::PAYLOAD`]) is polymorphic across term subclasses\n(`taker`, `gold`, `region`, or `scripted` depending on the term's kind)."
+vtable = "PeaceTerm"
+fields = [
+  { offset = 0x20, name = "chosen", type = "bool", doc = "Nonzero when the player selected this term." },
+  { offset = 0x30, name = "payload", kind = "addr", doc = "Polymorphic subclass payload slot (`Tag` taker, `i32` gold,\n`ColonialRegionRef*`, or `ScriptedTreaty*`)." },
+  { offset = 0x38, name = "province", type = "Option<Province>", doc = "Province pointer for kinds in [`Self::WITH_PROVINCE`]." },
+]
+
+[structs.PeaceTreaty]
+doc = "A peace treaty (`CPeaceTreaty`), held inside [`PeaceAction::TREATY`]."
+size = 0x1c0
+fields = [
+  { offset = 0x20, name = "demand", type = "bool", doc = "Nonzero when demanding terms (`0` when offering terms)." },
+  { offset = 0x88, name = "terms", kind = "sub", type = "PtrVec<PeaceTerm>", doc = "Every term offered by the peace view (`std::vector<CPeaceTerm*>`)." },
+  { offset = 0xe8, name = "effects", kind = "addr", doc = "Embedded accumulated effects passed to [`PeaceTerm::APPLY`]." },
+]
+
+[structs.ScriptedTreaty]
+doc = "A scripted peace treaty definition (`po_*`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Script key (`std::string`)." },
+]
+
+[structs.SendDiplomacyWindow]
+doc = "Outgoing diplomacy send window (default diplomacy window / declare war window).\n\nDistinct from incoming offer dialogs ([`super::DiplomacyDialog`], action at `+0x238`).\n`SIZE` covers the prefix read by the declare-war ally-call check."
+size = 0x1c8
+fields = [
+  { offset = 0x1c0, name = "action", type = "Option<DiplomaticAction>", doc = "Action being sent (`DiplomaticAction*`)." },
+]
+
+[structs.WarEntry]
+doc = "One ally/enemy entry in the declare war window (`0x80` bytes read by the ally check)."
+size = 0x80
+fields = [
+  { offset = 0x50, name = "window", type = "Option<SendDiplomacyWindow>", doc = "Owning declare war window (`SendDiplomacyWindow*`)." },
+  { offset = 0x60, name = "side", kind = "sub", type = "WarSide", doc = "Embedded copy of the entry's [`WarSide`] item." },
+  { offset = 0x78, name = "ally", type = "bool", doc = "Nonzero in the allies list (`0` in the enemies list)." },
+  { offset = 0x79, name = "promise_box", type = "bool", doc = "Promise-land checkbox flag (`1` when created)." },
+]
+
+[structs.WarGoal]
+doc = "A war goal (`CWarGoal`): what a war is declared for, under a casus belli."
+vtable = "WarGoal"
+fields = [
+  { offset = 0x10, name = "kind", type = "Option<WarGoalType>", doc = "War goal type definition (`WarGoalType*`)." },
+  { offset = 0x18, name = "province", type = "i32", doc = "Target province ID (`i32`, `-1` for none)." },
+  { offset = 0x1c, name = "target", type = "Tag", doc = "Target country tag (unaligned; valid when [`Self::TARGET_VALID`] is nonzero)." },
+  { offset = 0x23, name = "target_valid", type = "bool", ghidra_omit = true, doc = "High validity byte of [`Self::TARGET`]." },
+  { offset = 0x40, name = "casus_belli", type = "Option<CasusBelli>", doc = "Casus belli type (`CasusBelli*`, null for no CB)." },
+]
+
+[structs.WarGoalList]
+doc = "Owned list of [`WarGoal`] pointers returned for a declaration of war (`classes::WAR_GOALS`)."
+size = 0x18
+fields = [
+  { offset = 0x08, name = "items", type = "usize", doc = "Pointer to array of `WarGoal*` pointers." },
+  { offset = 0x14, name = "count", type = "i32", doc = "Number of war goals (`i32`)." },
+]
+
+[structs.WarGoalType]
+doc = "A war goal type definition from `common/wargoal_types`."
+fields = [
+  { offset = 0x18, name = "key", kind = "sub", type = "NativeString", doc = "Script key such as `take_claim` (`std::string`)." },
+]
+
+[structs.WarSide]
+doc = "One country entry gathered for a side of a declaration of war (`0x18` bytes)."
+size = 0x18
+fields = [
+  { offset = 0x00, name = "country", type = "Tag", doc = "Country tag." },
+  { offset = 0x08, name = "reason", type = "i32", doc = "Reason code for joining (`i32`)." },
+  { offset = 0x0c, name = "through", type = "Tag", doc = "Country through which it is called (unaligned `Tag`)." },
+  { offset = 0x14, name = "joins", type = "bool", doc = "Nonzero when joining automatically without being called." },
+]
+
+[structs.WarSides]
+doc = "Countries gathered on both sides of a declaration of war (`0x38` bytes)."
+size = 0x38
+fields = [
+  { offset = 0x00, name = "declarer", kind = "sub", type = "StructVec<WarSide>", doc = "Declarer's side (`std::vector<WarSide>`)." },
+  { offset = 0x18, name = "other", kind = "sub", type = "StructVec<WarSide>", doc = "Target's side (`std::vector<WarSide>`)." },
+]
+
+[vtables.DiplomaticAction]
+doc = "Shared CDiplomaticAction virtual dispatch table."
+slots = [
+  { offset = 0x00, name = "destroy", sig = "void(DiplomaticAction* self, u32 flags)" },
+  { offset = 0x40, name = "make_command", sig = "void(DiplomaticAction* self, DiplomaticCommand** out)" },
+  { offset = 0x88, name = "allowed", sig = "bool(DiplomaticAction* self, void* reasons, bool skip)" },
+  { offset = 0x90, name = "offered", sig = "bool(DiplomaticAction* self, void* reasons, bool skip)" },
+  { offset = 0x98, name = "kind", sig = "u32(DiplomaticAction* self)" },
+  { offset = 0xb8, name = "accepts", sig = "bool(DiplomaticAction* self, void* factors)" },
+  { offset = 0xd0, name = "needs_answer", sig = "bool(DiplomaticAction* self)" },
+  { offset = 0xe8, name = "name", sig = "StdString*(DiplomaticAction* self, StdString* out)" },
+  { offset = 0x120, name = "acceptance", sig = "i32(DiplomaticAction* self, void* breakdown, bool keep)" },
+]
+
+[vtables.DiplomaticCommand]
+rva = "0x1c814b0"
+doc = "CDiplomaticActionCommand vtable."
+slots = [
+  { offset = 0x00, name = "destroy", sig = "void(DiplomaticCommand* self, u32 flags)" },
+  { offset = 0x40, name = "is_valid", sig = "bool(DiplomaticCommand* self)", rva = "0xd5e450" },
+  { offset = 0x48, name = "carry_out", sig = "void(DiplomaticCommand* self)", rva = "0xd5e1a0" },
+]
+
+[vtables.WarGoal]
+doc = "CWarGoal vtable."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(WarGoal* self, u32 flags)" },
+  { offset = 0x40, name = "name", sig = "StdString*(WarGoal* self, StdString* out)" },
+]
+
+[vtables.PeaceTerm]
+doc = "CPeaceTerm virtual dispatch table."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(PeaceTerm* self, u32 flags)" },
+  { offset = 0x78, name = "kind", sig = "void*(PeaceTerm* self, void* out)" },
+  { offset = 0xa0, name = "token", sig = "u32(PeaceTerm* self)" },
+  { offset = 0x100, name = "name", sig = "StdString*(PeaceTerm* self, StdString* out, PeaceTreaty* treaty)" },
+  { offset = 0x118, name = "apply", sig = "void(PeaceTerm* self, void* effects, bool demand, bool undo)" },
+  { offset = 0x128, name = "cost", sig = "i32(PeaceTerm* self, PeaceTreaty* treaty, i32 mode)" },
+]

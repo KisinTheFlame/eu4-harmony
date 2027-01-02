@@ -42,16 +42,16 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
      cargo xtask decompile --sig "bool(Unit* unit, Province* prov)" 0xd447d0
      cargo xtask decompile --module pops_api.dll 0x6bd70
      ```
-   - For `eu4.exe`, verified structs, globals, and function signatures in `docs/game/types.toml` are applied in memory automatically so Ghidra propagates field names (e.g. `unit->exiled`, `province->controller`) without mutating the cached `.gpr` project; pass `--no-types` to compare against raw untyped pseudocode. When exploring an unannotated function, probe parameter/return types temporarily with `--type` (`param_1=Unit*`, `param_2=Province*:prov`, `return=bool`) or `--sig` (rolled back after the query), then promote confirmed layouts/signatures into `docs/game/types.toml`.
+   - For `eu4.exe`, verified structs, vtables, globals, and function signatures in `docs/game/schema/*.toml` are applied in memory automatically so Ghidra propagates field names and vtable methods (e.g. `unit->exiled`, `province->controller`, `action->vtable->accepts(...)`) without mutating the cached `.gpr` project; pass `--no-types` to compare against raw untyped pseudocode. When exploring an unannotated function, probe parameter/return types temporarily with `--type` (`param_1=Unit*`, `param_2=Province*:prov`, `return=bool`) or `--sig` (rolled back after the query), then promote confirmed layouts/vtables/signatures into `docs/game/schema/*.toml` (and run `cargo xtask schema gen` if adding Rust fields).
    - Interior RVAs automatically highlight matching C line(s) with `>>>` and `<== RVA (+offset)`. Use `--addrs` to display per-line minimum RVAs (making it trivial to jump to exact `disasm RVA:N` / `bytes:` sites), `--context <n>` to slice large functions around crash/hook/write-watch sites, and `--lines <start..end>` to page through very large functions without truncating output.
    - Queries run against an auto-started read-only warm Ghidra server on `127.0.0.1` (15-minute idle exit, auto-restarting if the bridge script changes), so consecutive queries finish in under a second.
-   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes and RVAs for symbols renamed by `docs/game/types.toml` are overlaid live (scoped to displayed lines when sliced).
+   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes and RVAs for symbols renamed by `docs/game/schema/` are overlaid live (scoped to displayed lines when sliced).
 4. **Verify exact instructions and dependency-point bytes (`disasm`)**:
    - Extract bytes and confirm calling conventions or hook sites with `uses:RVA:VALUE...`, `bytes:RVA:N`, `args:RVA`, or targeted disassembly `RVA:N` (note the colon, e.g. `0x8fa80:24`).
 5. **Record what you establish**:
    - Document verified behavior, RVAs, callers, state ownership, and limits in the relevant topic under `docs/game/`.
    - Run `cargo xtask addresses` to refresh `docs/game/addresses.toml`, and fill in learned `name` entries by hand.
-   - Add newly verified high-value struct fields, globals, or function signatures to `docs/game/types.toml` (checked by `cargo test -p xtask`).
+   - Add newly verified struct fields, vtables, globals, or function signatures to `docs/game/schema/*.toml` and run `cargo xtask schema gen` / `cargo xtask schema check` (also verified by `cargo test -p xtask`).
 
 ## Setup and server management
 

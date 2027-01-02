@@ -1,0 +1,12 @@
+# Verified application object layouts for `core/native/src/objects/generated/application.rs` and `cargo xtask decompile`.
+
+[structs.Application]
+doc = "The global application singleton (`CEU4Application`, at [`globals::APP`])."
+fields = [
+  { offset = 0x48, name = "switch_pending", type = "bool", doc = "Nonzero when an idler switch is pending on the next frame." },
+  { offset = 0x350, name = "main_menu_arg_a", type = "usize", doc = "First extra argument passed to the main menu constructor at startup." },
+  { offset = 0x358, name = "main_menu_arg_b", type = "usize", doc = "Second extra argument passed to the main menu constructor at startup." },
+  { offset = 0x360, name = "map", type = "Option<GraphicalMap>", doc = "The graphical map (`GraphicalMap*`)." },
+  { offset = 0x5d0, name = "continue_task", type = "usize", doc = "Startup task that populates [`Self::CONTINUE_INFO`]." },
+  { offset = 0x5d8, name = "continue_info", type = "usize", doc = "Continue-game metadata copied by `0x210a80`." },
+]

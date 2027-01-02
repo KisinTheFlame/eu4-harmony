@@ -2,10 +2,9 @@
 //! switches between the main menu and a game by its idler switch
 //! (docs/game/interface/main-menu.md, docs/game/interface/window-construction.md).
 //! Every idler keeps it at [`idler::APPLICATION`].
-use super::GraphicalMap;
+pub use super::generated::application::*;
 use crate::{memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_macros::native_object;
 
 /// Globals, by RVA.
 pub mod globals {
@@ -43,24 +42,6 @@ pub mod functions {
 pub mod idler {
     /// The application.
     pub const APPLICATION: usize = 0x330;
-}
-
-native_object! {
-    /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
-    pub struct Application {
-        /// Nonzero when an idler switch is pending on the next frame.
-        switch_pending: bool @ 0x48,
-        /// First extra argument passed to the main menu constructor at startup.
-        main_menu_arg_a: usize @ 0x350,
-        /// Second extra argument passed to the main menu constructor at startup.
-        main_menu_arg_b: usize @ 0x358,
-        /// The graphical map (`GraphicalMap*`).
-        map: Option<GraphicalMap> @ 0x360,
-        /// Startup task that populates [`Self::CONTINUE_INFO`].
-        continue_task: usize @ 0x5d0,
-        /// Continue-game metadata copied by `0x210a80`.
-        continue_info: usize @ 0x5d8,
-    }
 }
 
 impl Application {

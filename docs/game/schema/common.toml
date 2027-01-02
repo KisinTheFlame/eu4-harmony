@@ -1,0 +1,114 @@
+# Core engine layout primitives, shared enums, and stream types.
+# Single source of truth for `core/native/src/objects/generated/` and `cargo xtask decompile`.
+
+[typedefs]
+Date = "i32"
+
+[enums.AdjacencyKind]
+size = 4
+values = { LAND = 0, STRAIT = 1, RIVER = 2, IMPASSABLE = 3, CANAL = 4 }
+
+[structs.StdString]
+size = 0x20
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "buf_or_ptr", type = "u8[16]", comment = "inline SSO buffer when capacity < 16, else char* heap pointer" },
+  { offset = 0x10, name = "len", type = "usize" },
+  { offset = 0x18, name = "capacity", type = "usize" },
+]
+
+[structs.RawVec]
+size = 0x18
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "begin", type = "void*" },
+  { offset = 0x08, name = "end", type = "void*" },
+  { offset = 0x10, name = "cap_end", type = "void*" },
+]
+
+[structs.ListNode]
+size = 0x20
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "item", type = "void*" },
+  { offset = 0x08, name = "prev", type = "ListNode*" },
+  { offset = 0x10, name = "next", type = "ListNode*" },
+  { offset = 0x18, name = "removed", type = "u8" },
+]
+
+[structs.List]
+size = 0x18
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "head", type = "ListNode*" },
+  { offset = 0x08, name = "tail", type = "ListNode*" },
+  { offset = 0x10, name = "count", type = "i32" },
+  { offset = 0x14, name = "changing", type = "u8" },
+]
+
+[structs.RawCArray]
+size = 0x18
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "vtable", type = "void*" },
+  { offset = 0x08, name = "data", type = "void*" },
+  { offset = 0x10, name = "capacity", type = "i32" },
+  { offset = 0x14, name = "count", type = "i32" },
+]
+
+[structs.StdMap]
+size = 0x10
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "head", type = "void*" },
+  { offset = 0x08, name = "size", type = "usize" },
+]
+
+[structs.Tag]
+size = 0x08
+analysis_only = true
+fields = [
+  { offset = 0x00, name = "letters", type = "char[4]" },
+  { offset = 0x04, name = "index", type = "i16" },
+  { offset = 0x06, name = "kind", type = "u8" },
+  { offset = 0x07, name = "valid", type = "u8" },
+]
+
+[structs.UnitTask]
+analysis_only = true
+fields = []
+
+[vtables.MemoryStream]
+rva = "0x1dc0358"
+doc = "Primary vtable for MemoryStream."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(MemoryStream* self, u32 flags)" },
+  { offset = 0x08, name = "get_char", sig = "i32(MemoryStream* self)", rva = "0x171ee10" },
+  { offset = 0x20, name = "read_bytes", sig = "usize(MemoryStream* self, void* dst, usize len)" },
+  { offset = 0x50, name = "write_bytes", sig = "usize(MemoryStream* self, const void* src, usize len)" },
+  { offset = 0x58, name = "is_not_eof", sig = "bool(MemoryStream* self)", rva = "0x153d4b0" },
+  { offset = 0x60, name = "seek", sig = "bool(MemoryStream* self, i64 offset, i32 origin)" },
+  { offset = 0x80, name = "position", sig = "i64(MemoryStream* self)" },
+  { offset = 0x88, name = "size", sig = "i64(MemoryStream* self)", rva = "0x1f0d70" },
+]
+
+[structs.MemoryStream]
+doc = "The game's memory stream (`0x58` bytes, vtables [`Self::VTABLE`] and [`Self::ALT_VTABLE`]).\n\nWith no growing part it writes into the fixed buffer at [`Self::BUFFER`] of\n[`Self::CAPACITY`] bytes up to [`Self::AT`] (keeping [`Self::KEPT`]) and sets\n[`Self::FULL`] instead of writing past its end; past the fixed buffer bytes\ngo into [`Self::GROWING`] (a byte `std::vector`)."
+size = 0x58
+vtable = "MemoryStream"
+fields = [
+  { offset = 0x08, name = "line", kind = "mut", type = "i32", doc = "Current text line number (`i32`)." },
+  { offset = 0x0c, name = "last_char", kind = "mut", type = "u8", doc = "Last character read (`u8`)." },
+  { offset = 0x0d, name = "putback", kind = "mut", type = "u8", doc = "Putback character (`u8`)." },
+  { offset = 0x10, name = "mode", type = "u32", doc = "Stream open mode (`u32`)." },
+  { offset = 0x14, name = "writing", type = "u32", doc = "Nonzero when open for writing (`u32`)." },
+  { offset = 0x18, name = "name", kind = "sub", type = "NativeString", doc = "Stream name (`std::string`)." },
+  { offset = 0x38, name = "growing", type = "usize", doc = "Optional growing byte vector pointer (`std::vector<u8>*`)." },
+  { offset = 0x40, name = "buffer", type = "usize", doc = "Fixed backing buffer pointer (`*mut u8`)." },
+  { offset = 0x48, name = "kept", kind = "mut", type = "i32", doc = "Bytes currently held in [`Self::BUFFER`] (`i32`)." },
+  { offset = 0x4c, name = "at", kind = "mut", type = "i32", doc = "Current read/write cursor offset inside [`Self::BUFFER`] (`i32`)." },
+  { offset = 0x50, name = "capacity", type = "i32", doc = "Fixed buffer capacity in bytes (`i32`)." },
+  { offset = 0x54, name = "full", kind = "mut", type = "bool", doc = "Nonzero once writing hit [`Self::CAPACITY`] with no growing vector." },
+  { offset = 0x55, name = "owns_buffer", type = "bool", doc = "Nonzero when destructor frees [`Self::BUFFER`]." },
+  { offset = 0x56, name = "owns_growing", type = "bool", doc = "Nonzero when destructor frees [`Self::GROWING`]." },
+]

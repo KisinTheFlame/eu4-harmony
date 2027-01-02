@@ -1,0 +1,262 @@
+# Verified gui object layouts for `core/native/src/objects/generated/gui.rs` and `cargo xtask decompile`.
+
+[structs.ArmyPanel]
+doc = "The selected-army panel (`classes::ARMY_PANEL`)."
+fields = [
+  { offset = 0x10, name = "interface", kind = "addr", doc = "Embedded second interface passed to rebuild (`panel + 0x10`)." },
+  { offset = 0x38, name = "window", type = "Option<GuiWindow>", doc = "Panel window (`GuiWindow*`)." },
+  { offset = 0x40, name = "army", type = "Option<Unit>", doc = "Army currently displayed (`Unit*`)." },
+]
+
+[structs.DiplomacyDialog]
+doc = "A diplomacy offer dialog (subclass of [`GuiDialog`]).\n\nIdentified by its embedded callback mark (`classes::CALLBACK`, `self`,\n`functions::DIPLOMACY_POPUP`); those about a diplomatic action accept\nwith `functions::ACTION_DIALOG_ACCEPT`."
+fields = [
+  { offset = 0x1c0, name = "mark", type = "usize", doc = "Callback mark vtable (`classes::CALLBACK`)." },
+  { offset = 0x1c8, name = "mark_context", type = "usize", doc = "Callback mark context (equals dialog address)." },
+  { offset = 0x1d0, name = "mark_function", type = "usize", doc = "Callback mark function (`functions::DIPLOMACY_POPUP`)." },
+  { offset = 0x238, name = "action", type = "Option<DiplomaticAction>", doc = "Owned copy of the diplomatic action ([`DiplomaticAction`])." },
+]
+
+[structs.EditBoxShiftHolder]
+doc = "Object pointed to by [`GuiEditBox::SHIFT_HOLDER`] holding the caret shift."
+fields = [
+  { offset = 0x32604, name = "shift", kind = "sub", type = "InlineArray<i32, 2>", doc = "`[x, y]` caret shift in GUI units (`[i32; 2]`)." },
+]
+
+[structs.GuiButton]
+doc = "A GUI button (`classes::BUTTON`)."
+fields = [
+  { offset = 0xc8, name = "signal", kind = "sub", type = "GuiSignal", doc = "Embedded click signal ([`GuiSignal`])." },
+  { offset = 0x161, name = "right_click", type = "bool", doc = "Nonzero when the button reports right clicks." },
+  { offset = 0x162, name = "double_click", type = "bool", doc = "Nonzero when the button reports double clicks." },
+]
+
+[structs.GuiCallback]
+doc = "Callback object invoked by a [`GuiSignal`] (`0x78` bytes, `classes::CALLBACK`)."
+size = 0x78
+fields = [
+  { offset = 0x08, name = "context", type = "usize", doc = "Context pointer forwarded to callback functions." },
+  { offset = 0x40, name = "clicked", type = "usize", doc = "Function pointer invoked on left click (and double click when [`Self::DOUBLE_CLICKED`] is null)." },
+  { offset = 0x48, name = "right_click", type = "usize", doc = "Function pointer invoked on right click." },
+  { offset = 0x50, name = "double_clicked", type = "usize", doc = "Function pointer invoked on double click." },
+]
+
+[structs.GuiDialog]
+doc = "Base dialog with agree and decline buttons."
+fields = [
+  { offset = 0x08, name = "window", type = "Option<GuiWindow>", doc = "Dialog window (`GuiWindow*`)." },
+  { offset = 0x114, name = "done", kind = "mut", type = "bool", doc = "Nonzero once answered and closing." },
+]
+
+[structs.GuiEditBox]
+doc = "An edit box (`classes::EDIT_BOX`)."
+fields = [
+  { offset = 0xc8, name = "editor", kind = "sub", type = "GuiEditor", doc = "Embedded text editor ([`GuiEditor`])." },
+  { offset = 0x1d0, name = "listener", kind = "addr", doc = "Embedded keyboard listener interface (`classes::EDIT_BOX_LISTENER`)." },
+  { offset = 0x1e0, name = "shift_holder", type = "Option<EditBoxShiftHolder>", doc = "Pointer to object holding the caret shift ([`EditBoxShiftHolder`])." },
+  { offset = 0x1e8, name = "text_node", type = "usize", doc = "Text drawing node (`CTextBoxRenderer` or standalone text node)." },
+  { offset = 0x1f0, name = "caret_sprite", type = "usize", doc = "Caret sprite pointer." },
+  { offset = 0x200, name = "texture_name", kind = "sub", type = "NativeString", doc = "Texture name argument passed to [`Self::TEXT_NODE_SET_TEXT`] (`std::string`)." },
+  { offset = 0x220, name = "font_name", kind = "sub", type = "NativeString", doc = "Font name argument passed to [`Self::TEXT_NODE_SET_TEXT`] (`std::string`)." },
+  { offset = 0x240, name = "inset_x_inner", type = "i32", doc = "Inner horizontal caret inset (`i32`, second entry of [`Self::INSET_X`])." },
+  { offset = 0x244, name = "inset_y_inner", type = "i32", doc = "Inner vertical caret inset (`i32`, second entry of [`Self::INSET_Y`])." },
+  { offset = 0x258, name = "text_size_x", type = "i32", doc = "Text box X size argument passed to [`Self::TEXT_NODE_SET_TEXT`] (`i32`)." },
+  { offset = 0x25c, name = "text_size_y", type = "i32", doc = "Text box Y size argument passed to [`Self::TEXT_NODE_SET_TEXT`] (`i32`)." },
+  { offset = 0x260, name = "focused", type = "bool", doc = "Nonzero while the edit box has keyboard focus." },
+  { offset = 0x262, name = "password", type = "bool", doc = "Nonzero when masking characters with `*`." },
+  { offset = 0x28c, name = "inset_x_outer", type = "i32", doc = "Outer horizontal caret inset (`i32`, first entry of [`Self::INSET_X`])." },
+  { offset = 0x290, name = "inset_y_outer", type = "i32", doc = "Outer vertical caret inset (`i32`, first entry of [`Self::INSET_Y`])." },
+  { offset = 0x2d0, name = "mask_len", type = "usize", doc = "Length field of custom mask string (`0` for ordinary boxes)." },
+  { offset = 0x2f0, name = "masked_text_len", type = "usize", doc = "Length field of masked-text string (`0` for ordinary boxes)." },
+]
+
+[structs.GuiEditor]
+doc = "Text editor embedded inside a [`GuiEditBox`] (`classes::EDITOR`)."
+fields = [
+  { offset = 0x30, name = "text", kind = "sub", type = "NativeString", doc = "Text buffer (`std::string`)." },
+  { offset = 0x54, name = "column", kind = "mut", type = "u16", doc = "Caret byte column within its line (`u16`)." },
+  { offset = 0x56, name = "line", kind = "mut", type = "u16", doc = "Caret line index (`u16`)." },
+  { offset = 0x68, name = "width", type = "u16", doc = "Inner drawing width minus border (`u16`)." },
+  { offset = 0x6a, name = "height", type = "u16", doc = "Inner drawing height minus border (`u16`)." },
+  { offset = 0x92, name = "selection_column", type = "u16", doc = "Selection anchor byte column (`u16`)." },
+  { offset = 0x94, name = "selection_line", type = "u16", doc = "Selection anchor line index (`u16`)." },
+  { offset = 0x98, name = "font", type = "Option<BitmapFont>", doc = "Font used for measuring and drawing ([`BitmapFont`])." },
+  { offset = 0xa2, name = "caret_offset_cache", kind = "mut", type = "u32", doc = "Cached caret pixel offset (packed `x` low16 | `y` high16)." },
+  { offset = 0xa6, name = "selection_offset_cache", kind = "mut", type = "u32", doc = "Cached selection pixel offset (packed `x` low16 | `y` high16)." },
+  { offset = 0xaa, name = "caret_cache_key", kind = "mut", type = "u32", doc = "Cache key `(col, line)` for [`Self::CARET_OFFSET_CACHE`]." },
+  { offset = 0xae, name = "selection_cache_key", kind = "mut", type = "u32", doc = "Cache key `(col, line)` for [`Self::SELECTION_OFFSET_CACHE`]." },
+  { offset = 0xd8, name = "newline_on_enter", type = "bool", doc = "Nonzero when Enter inserts a newline." },
+  { offset = 0xd9, name = "multiline", type = "bool", doc = "Nonzero for multiline layout." },
+  { offset = 0xda, name = "no_wrap", kind = "mut", type = "bool", doc = "Nonzero when width wrapping is disabled." },
+  { offset = 0xdc, name = "max_lines", type = "i32", doc = "Maximum line count (`i32`, `-1` for unlimited)." },
+  { offset = 0xe4, name = "formatting", type = "bool", doc = "Nonzero when font formatting codes are parsed during width measurement." },
+]
+
+[structs.GuiElement]
+doc = "Base fields shared by GUI buttons, icons, and text boxes (`CGuiObject`)."
+fields = [
+  { offset = 0x90, name = "animations", kind = "sub", type = "StructVec<GuiElementAnimation>", doc = "Animations attached to this element (`std::vector<GuiElementAnimation>`)." },
+  { offset = 0xc4, name = "dead", type = "bool", doc = "Nonzero once the element is marked dead." },
+  { offset = 0xc5, name = "visible", type = "bool", doc = "Nonzero while the element is visible." },
+]
+
+[structs.GuiElementAnimation]
+doc = "One entry in [`GuiElement::ANIMATIONS`] (`0x10` bytes)."
+size = 0x10
+fields = [
+  { offset = 0x00, name = "animation", type = "usize", doc = "Animation pointer." },
+  { offset = 0x08, name = "owned", type = "bool", doc = "Nonzero when the element deletes the animation on teardown." },
+]
+
+[structs.GuiListBox]
+doc = "A list box inside a window."
+fields = [
+  { offset = 0x08, name = "element", kind = "addr", doc = "Embedded visual element interface (`Self::ELEMENT_CLASS`)." },
+]
+
+[structs.GuiListEntry]
+doc = "One row owned by a [`GuiListBox`] (`0x50` bytes of game heap)."
+size = 0x50
+fields = [
+  { offset = 0x40, name = "window", type = "Option<GuiWindow>", doc = "Window built for this row (`GuiWindow*`)." },
+]
+
+[structs.GuiManager]
+doc = "The GUI manager (`CGui`, at [`globals::MANAGER`])."
+vtable = "GuiManager"
+fields = [
+  { offset = 0xc0, name = "scene", type = "Option<GuiScene>", doc = "Scene in which windows are drawn ([`GuiScene`])." },
+  { offset = 0x210, name = "focused_listener", type = "usize", doc = "Keyboard listener holding focus (an edit box's [`GuiEditBox::LISTENER`], or null).\nThe game may leave it set after the box lets go, so check [`GuiEditBox::FOCUSED`] too." },
+]
+
+[structs.GuiScale]
+doc = "GUI-units-to-window-pixels scale holder (`globals::SCALE`)."
+fields = [
+  { offset = 0x4e0, name = "across", type = "f32", doc = "Horizontal scale (`f32`, window pixels per GUI unit)." },
+  { offset = 0x4e4, name = "down", type = "f32", doc = "Vertical scale (`f32`, window pixels per GUI unit)." },
+]
+
+[structs.GuiScene]
+doc = "The GUI scene (`GuiManager::SCENE`)."
+fields = [
+  { offset = 0x298, name = "draw_list", kind = "sub", type = "ValVec<usize>", doc = "Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`)." },
+  { offset = 0x490, name = "size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Screen width and height in GUI units (`[i32; 2]`)." },
+  { offset = 0x4d8, name = "cursor_scale_x", type = "f32", doc = "Client cursor pixels to GUI units, horizontal (`f32`, `0x14debe0`)." },
+  { offset = 0x4dc, name = "cursor_scale_y", type = "f32", doc = "Client cursor pixels to GUI units, vertical (`f32`, `0x14debe0`)." },
+  { offset = 0x4e0, name = "clip_scale_x", type = "f32", doc = "GUI units to scissor-clip pixels, horizontal (`f32`, `0x14dda50`)." },
+  { offset = 0x4e4, name = "clip_scale_y", type = "f32", doc = "GUI units to scissor-clip pixels, vertical (`f32`, `0x14dda50`)." },
+]
+
+[structs.GuiSignal]
+doc = "A click signal (`classes::SIGNAL`): callbacks subscribed to a button."
+fields = [
+  { offset = 0x08, name = "listeners", kind = "sub", type = "PtrList<GuiCallback>", doc = "Embedded doubly-linked listener list (`crate::objects::list`, `0x18` bytes)." },
+  { offset = 0x20, name = "after_listeners", type = "usize", doc = "Pointer immediately after the listeners list (null on every bound button signal)." },
+]
+
+[structs.GuiTextBox]
+doc = "A text box (`classes::TEXT_BOX`)."
+fields = [
+  { offset = 0x118, name = "renderer", type = "Option<GuiTextRenderer>", doc = "Graphical text renderer node (`GuiTextRenderer*`)." },
+  { offset = 0x170, name = "text", kind = "sub", type = "NativeString", doc = "Full un-truncated text (`std::string`)." },
+  { offset = 0x1a0, name = "scrollbar", type = "usize", doc = "Scrollbar element pointer (null when non-scrolling)." },
+  { offset = 0x210, name = "animation", type = "usize", doc = "Owned animation pointer (present in [`GuiElement::ANIMATIONS`] only while playing)." },
+]
+
+[structs.GuiTextRenderer]
+doc = "A text box's graphical node (`classes::TEXT_RENDERER`)."
+fields = [
+  { offset = 0xdc, name = "world_tx", type = "f32", doc = "Accumulated scene transform X translation (`f32`, `0x14dd010`/`0x15f44e0`)." },
+  { offset = 0xe0, name = "world_ty", type = "f32", doc = "Accumulated scene transform Y translation (`f32`, `0x14dd010`/`0x15f44e0`)." },
+  { offset = 0x118, name = "owner", type = "Option<GuiElement>", doc = "Owning GUI element pointer (for a text box, its `classes::TEXT_BOX`)." },
+  { offset = 0x128, name = "clip_rect", kind = "sub", type = "InlineArray<i16, 4>", doc = "Active scissor clip box `[left, top, right, bottom]` in clip pixels (`[i16; 4]`)." },
+  { offset = 0x130, name = "clip_enabled", type = "bool", doc = "Nonzero when [`Self::CLIP_RECT`] clips hits and drawing." },
+  { offset = 0x220, name = "pos", kind = "sub", type = "InlineArray<i32, 2>", doc = "Oriented local position `[x, y]` (`[i32; 2]`)." },
+  { offset = 0x238, name = "width", type = "i32", doc = "Box `maxWidth` in GUI units (`i32`)." },
+  { offset = 0x23c, name = "height", type = "i32", doc = "Box `maxHeight` in GUI units (`i32`)." },
+  { offset = 0x240, name = "orientation", type = "u32", doc = "Orientation enum (`0..=8`, `u32`, `0x152dce0`)." },
+  { offset = 0x24c, name = "parent_size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Parent reference size `[width, height]` used by orientation resolution (`[i32; 2]`)." },
+  { offset = 0x270, name = "transparent", type = "bool", doc = "Nonzero when hits pass through (`alwaystransparent = yes`)." },
+  { offset = 0x281, name = "truncated", type = "bool", doc = "Set to `1` by `0x159f510` when `0x15f42c0` ellipsizes text (`...`)." },
+]
+
+[structs.GuiWindow]
+doc = "A GUI window (`classes::WINDOW`)."
+fields = [
+  { offset = 0x30, name = "gui", kind = "addr", doc = "Embedded `classes::WINDOW_GUI` interface." },
+  { offset = 0xf4, name = "dead", type = "bool", doc = "Nonzero once killed by `WINDOW_KILL`." },
+  { offset = 0xf5, name = "open", type = "bool", doc = "Nonzero while the window is open." },
+  { offset = 0x520, name = "background", type = "Option<GuiButton>", doc = "Background button (`backGround` in `.gui`), or null when none." },
+  { offset = 0x598, name = "position", kind = "sub", type = "InlineArray<i32, 2>", doc = "Window position `[x, y]` in GUI units from screen top-left (`[i32; 2]`)." },
+  { offset = 0x958, name = "subwindows", kind = "sub", type = "StructVec<SubwindowEntry>", doc = "Subwindow table (`std::vector<SubwindowEntry>`)." },
+]
+
+[structs.MainMenu]
+doc = "The main menu idler (`classes::MAIN_MENU`)."
+fields = [
+  { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
+  { offset = 0x714, name = "launch_accepted", kind = "mut", type = "bool", doc = "Nonzero once the start of a game was accepted (its start command ran)." },
+  { offset = 0x715, name = "launch", type = "bool", doc = "Nonzero when the game will start on the main menu's next frame." },
+  { offset = 0x8e8, name = "pages", type = "usize", doc = "Array of page interface pointers indexed by page number." },
+  { offset = 0x900, name = "page", type = "u32", doc = "Active page index (`u32`: [`Self::FIRST_PAGE`], [`Self::SETUP_PAGE`], etc.)." },
+  { offset = 0x910, name = "continuing", kind = "mut", type = "bool", doc = "Nonzero when entering single-player setup to continue a save." },
+]
+
+[structs.MainMenuFirstPage]
+doc = "Main menu page 0 (`classes::MAIN_MENU_FIRST_PAGE`)."
+fields = [
+  { offset = 0x20, name = "window", type = "Option<GuiWindow>", doc = "Root `mainmenu` window (`GuiWindow*`)." },
+]
+
+[structs.MessageIcon]
+doc = "A diplomatic message icon shown until clicked to open its [`GuiDialog`]."
+fields = [
+  { offset = 0x20, name = "dialog", type = "Option<GuiDialog>", doc = "Dialog opened when clicked (null once opened)." },
+  { offset = 0x140, name = "done", kind = "mut", type = "bool", doc = "Nonzero once finished and ready to be removed." },
+]
+
+[structs.MessageIconHolder]
+doc = "Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`)."
+fields = [
+  { offset = 0x4c78, name = "icons", kind = "sub", type = "PtrList<MessageIcon>", doc = "Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers." },
+]
+
+[structs.MouseInput]
+doc = "Mouse input event passed to [`GuiElement::INPUT`]."
+fields = [
+  { offset = 0x14, name = "kind", kind = "mut", type = "u32", doc = "Event kind (`u32`: [`Self::PRESSED`], [`Self::DOUBLE`], etc.)." },
+  { offset = 0x18, name = "button", type = "u32", doc = "Mouse button ID (`u32`: [`Self::RIGHT`] for right button)." },
+  { offset = 0x50, name = "device", type = "u32", doc = "Input device ID (`u32`: [`Self::MOUSE`] for mouse)." },
+]
+
+[structs.SpriteType]
+doc = "A sprite type defined in `.gfx` files (`classes::SPRITE_TYPE`, `spritetype.cpp`)."
+fields = [
+  { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Sprite name (`GFX_...`, `std::string`)." },
+  { offset = 0x44, name = "loaded", kind = "mut", type = "bool", doc = "Nonzero while its graphics group has loaded it (`group` u32 sits at `+0x40`)." },
+  { offset = 0x258, name = "texture", type = "i32", doc = "Texture ID (`i32`, `-1` while unloaded)." },
+  { offset = 0x288, name = "shown", type = "u32", doc = "Number of currently shown sprites referencing this type (`u32`)." },
+  { offset = 0x28c, name = "lazy", type = "bool", doc = "Nonzero when loaded lazily on first shown sprite and unloaded on last hide." },
+]
+
+[structs.SubwindowEntry]
+doc = "One entry in [`GuiWindow::SUBWINDOWS`] (`0x28` bytes)."
+size = 0x28
+fields = [
+  { offset = 0x00, name = "name", kind = "sub", type = "NativeString", doc = "Subwindow name (`std::string`)." },
+  { offset = 0x20, name = "window", type = "Option<GuiWindow>", doc = "Subwindow pointer (`GuiWindow*`)." },
+]
+
+[structs.TransparencyMask]
+doc = "A texture's transparency hit-test mask (`std::vector<bool>`)."
+fields = [
+  { offset = 0x00, name = "words", kind = "sub", type = "ValVec<u32>", doc = "Backing word vector (`std::vector<u32>`: begin@0, end@8, capacity@0x10)." },
+  { offset = 0x18, name = "bits", kind = "mut", type = "usize", doc = "Logical length in bits (`usize`)." },
+]
+
+[vtables.GuiManager]
+doc = "CGui vtable."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(GuiManager* self, u32 flags)" },
+  { offset = 0x48, name = "create_window", sig = "GuiWindow*(GuiManager* self, void* def)" },
+]

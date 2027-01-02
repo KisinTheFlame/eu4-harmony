@@ -2,7 +2,7 @@
 mod bridge;
 pub(crate) mod config;
 mod format;
-mod types;
+pub(crate) mod types;
 
 use crate::{addresses, disasm, Result};
 use bridge::DecompileTarget;

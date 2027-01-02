@@ -343,6 +343,16 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                     activeOverlayTypes.put(name, added);
                 }
             }
+            if (overlay.has("vtables") && overlay.get("vtables").isJsonArray()) {
+                for (JsonElement elem : overlay.getAsJsonArray("vtables")) {
+                    JsonObject obj = elem.getAsJsonObject();
+                    String typeName = requireString(obj, "type_name");
+                    int size = obj.get("size").getAsInt();
+                    StructureDataType shell = new StructureDataType(HARMONY_CATEGORY, typeName, size, dtm);
+                    DataType added = dtm.addDataType(shell, DataTypeConflictHandler.REPLACE_HANDLER);
+                    activeOverlayTypes.put(typeName, added);
+                }
+            }
 
             // Pass 2: typedefs (already topologically ordered by Rust).
             if (overlay.has("typedefs") && overlay.get("typedefs").isJsonArray()) {
@@ -374,6 +384,45 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                             ? f.get("comment").getAsString()
                             : null;
                         struct.replaceAtOffset(offset, fdt, fdt.getLength(), fname, comment);
+                    }
+                }
+            }
+
+            // Pass 3b: vtable slot function pointers and optional .rdata labels.
+            if (overlay.has("vtables") && overlay.get("vtables").isJsonArray()) {
+                for (JsonElement elem : overlay.getAsJsonArray("vtables")) {
+                    JsonObject vt = elem.getAsJsonObject();
+                    String name = requireString(vt, "name");
+                    String typeName = requireString(vt, "type_name");
+                    Structure vstruct = (Structure) activeOverlayTypes.get(typeName);
+                    if (vstruct != null) {
+                        for (JsonElement se : vt.getAsJsonArray("slots")) {
+                            JsonObject s = se.getAsJsonObject();
+                            int offset = s.get("offset").getAsInt();
+                            String sname = requireString(s, "name");
+                            DataType retType = resolveWireType(s.getAsJsonObject("return_type"), dtm);
+                            JsonArray paramsArr = s.getAsJsonArray("params");
+                            ParameterDefinition[] pdefs = new ParameterDefinition[paramsArr.size()];
+                            for (int i = 0; i < paramsArr.size(); i++) {
+                                JsonObject p = paramsArr.get(i).getAsJsonObject();
+                                pdefs[i] = new ParameterDefinitionImpl(requireString(p, "name"), resolveWireType(p.getAsJsonObject("type"), dtm), null);
+                            }
+                            FunctionDefinitionDataType fdef = new FunctionDefinitionDataType(HARMONY_CATEGORY, typeName + "_" + sname, dtm);
+                            fdef.setReturnType(retType);
+                            fdef.setArguments(pdefs);
+                            PointerDataType fnPtr = new PointerDataType(fdef, dtm);
+                            vstruct.replaceAtOffset(offset, fnPtr, fnPtr.getLength(), sname, null);
+                        }
+                    }
+                    if (vt.has("rva") && !vt.get("rva").isJsonNull()) {
+                        long rva = vt.get("rva").getAsLong();
+                        Address addr = imageBase.add(rva);
+                        if (currentProgram.getMemory().getBlock(addr) != null) {
+                            Symbol sym = currentProgram.getSymbolTable().createLabel(addr, "vtable_" + name, SourceType.USER_DEFINED);
+                            if (sym != null) {
+                                sym.setPrimary();
+                            }
+                        }
                     }
                 }
             }

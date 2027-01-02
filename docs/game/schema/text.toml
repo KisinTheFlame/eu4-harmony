@@ -1,0 +1,74 @@
+# Verified text object layouts for `core/native/src/objects/generated/text.rs` and `cargo xtask decompile`.
+
+[structs.BitmapFont]
+doc = "A bitmap font (`CBitmapFont`, vtable [`Self::CLASS`])."
+vtable = "BitmapFont"
+fields = [
+  { offset = 0x18, name = "name", kind = "sub", type = "NativeString", doc = "Font name in `.gfx` files (`vic_18`, `std::string`)." },
+  { offset = 0x38, name = "offset_x", type = "i32", doc = "Caret/selection pixel X offset (`i32`)." },
+  { offset = 0x3c, name = "offset_y", type = "i32", doc = "Caret/selection pixel Y offset (`i32`)." },
+  { offset = 0x48, name = "context", type = "Option<GraphicsContext>", doc = "Graphics context holding the texture manager (`GraphicsContext*`)." },
+  { offset = 0x58, name = "color", type = "u32", doc = "Text tint color (`0xAARRGGBB`, `u32`; `0` when unspecified in `.gfx`)." },
+  { offset = 0xe0, name = "base_name", kind = "sub", type = "NativeString", doc = "Base `.fnt` stem (`std::string`)." },
+  { offset = 0x100, name = "hidpi_name", kind = "sub", type = "NativeString", doc = "HiDPI `.fnt` stem (`std::string`), used when interface scale `>= 1.1` and non-empty." },
+  { offset = 0x120, name = "own_glyphs", kind = "sub", type = "InlineArray<usize, 256>", doc = "Inline table of 256 glyph record pointers (`*const FontGlyph`)." },
+  { offset = 0x920, name = "kerning_map", kind = "addr", doc = "Embedded `std::unordered_map<u32, Kerning>` keyed by `(first << 16) | second`." },
+  { offset = 0x960, name = "line_height", kind = "mut", type = "i32", doc = "Line height in texture pixels (`i32`); multiplied by [`Self::SCALE`] for GUI units." },
+  { offset = 0x964, name = "base", kind = "mut", type = "i32", doc = "Baseline offset in pixels (`i32`)." },
+  { offset = 0x968, name = "scale", kind = "mut", type = "f32", doc = "GUI units per texture pixel (`f32`, `1.0` when created)." },
+  { offset = 0x970, name = "page_index", type = "i32", doc = "Texture page index in [`TextureManager::ENTRIES`] (`i32`)." },
+  { offset = 0x978, name = "page_size", kind = "sub", type = "InlineArray<u32, 2>", doc = "Texture page width and height (`[u32; 2]`)." },
+  { offset = 0x3a28, name = "text_keys", kind = "sub", type = "InlineArray<i32, 40>", doc = "Cached main-text vertex-buffer slot hash keys (`[i32; 40]`, `0` when free)." },
+]
+
+[structs.GraphicalMap]
+doc = "The graphical map (`Application::MAP`): builds country/province name meshes from [`Self::NAMES_FONT`]."
+fields = [
+  { offset = 0x4d0, name = "names_font", type = "Option<BitmapFont>", doc = "Font used to draw country names on the map (`BitmapFont*`)." },
+  { offset = 0x25a0, name = "names_due", kind = "mut", type = "bool", doc = "Nonzero when map names must be rebuilt on the next draw." },
+]
+
+[structs.GraphicsContext]
+doc = "The graphics context (`BitmapFont::CONTEXT`)."
+fields = [
+  { offset = 0x480, name = "texture_manager", type = "Option<TextureManager>", doc = "Texture manager pointer (`TextureManager*`)." },
+  { offset = 0x32600, name = "interface_scale", type = "f32", doc = "Interface scale (`f32`) as fonts load: window pixels per GUI unit." },
+]
+
+[structs.Renderer]
+doc = "The renderer: the game's bridge to Direct3D 9."
+fields = [
+  { offset = 0x08, name = "device", type = "usize", doc = "The `IDirect3DDevice9` pointer." },
+]
+
+[structs.TextTexture]
+doc = "Embedded text-texture fields on GUI elements that render text into a\ndedicated texture (buttons, instant text boxes, tooltips)."
+fields = [
+  { offset = 0x278, name = "texture", type = "usize", doc = "Backing texture wrapper pointer (its `IDirect3DTexture9` is at `+0`; `0` until drawn)." },
+  { offset = 0x280, name = "size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Text width and height in GUI units (`[i32; 2]`)." },
+  { offset = 0x2c8, name = "corner", kind = "sub", type = "InlineArray<f32, 2>", doc = "Mesh bottom-left corner `(x, y)` in GUI units (`[f32; 2]`)." },
+  { offset = 0x2d0, name = "extent", kind = "sub", type = "InlineArray<f32, 2>", doc = "Mesh extent `(dx, dy)` to top-right in GUI units (`[f32; 2]`)." },
+]
+
+[structs.TextureEntry]
+doc = "One entry in [`TextureManager::ENTRIES`] (`0x48` bytes)."
+size = 0x48
+fields = [
+  { offset = 0x00, name = "wrapper", type = "usize", doc = "Backing texture wrapper pointer." },
+  { offset = 0x28, name = "dimensions", kind = "sub", type = "InlineArray<u32, 2>", doc = "Texture width and height (`[u32; 2]`)." },
+]
+
+[structs.TextureManager]
+doc = "The texture manager (`GraphicsContext::TEXTURE_MANAGER`)."
+fields = [
+  { offset = 0x08, name = "entries", kind = "sub", type = "StructVec<TextureEntry>", doc = "Texture entries (`std::vector` of [`TextureEntry`])." },
+  { offset = 0x60, name = "renderer", type = "Option<Renderer>", doc = "The renderer used to create textures (`Renderer*`)." },
+]
+
+[vtables.BitmapFont]
+rva = "0x1d99120"
+doc = "CBitmapFont vtable."
+slots = [
+  { offset = 0x00, name = "dtor", sig = "void(BitmapFont* self, u32 flags)" },
+  { offset = 0x60, name = "get_width", sig = "i32(BitmapFont* self, const char* text, i32 len, bool formatting)", rva = "0x159b7c0" },
+]

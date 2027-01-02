@@ -16,6 +16,7 @@ mod profile;
 mod release;
 mod saves;
 mod scenario;
+mod schema;
 mod sym;
 mod workshop;
 
@@ -143,12 +144,18 @@ usage:
       Interior RVAs highlight their matching C line(s); --addrs prints per-line
       RVAs, --context <n> slices around matched interior lines, and --lines
       <start..end> slices by line number. For eu4.exe, verified layouts,
-      globals, and signatures in docs/game/types.toml are applied in memory
-      (--no-types disables them); --type and --sig apply temporary single-query
-      overrides that roll back immediately. Rewrites Ghidra default VA symbols
-      and VA literals to RVAs for every module, and annotates eu4.exe addresses
-      named in docs/game/addresses.toml (plus optional local 1.37.5 Linux
-      aligned symbols when installed).
+      vtables, globals, and signatures in docs/game/schema/ are applied in
+      memory (--no-types disables them); --type and --sig apply temporary
+      single-query overrides that roll back immediately. Rewrites Ghidra
+      default VA symbols and VA literals to RVAs for every module, and
+      annotates eu4.exe addresses named in docs/game/addresses.toml (plus
+      optional local 1.37.5 Linux aligned symbols when installed).
+  cargo xtask schema <gen|check|stats>
+      Manages docs/game/schema/*.toml, the single source of truth for verified
+      game structs, enums, typedefs, vtables, globals, and function signatures:
+      gen regenerates core/native/src/objects/generated/*.rs, check validates
+      the schema and checks zero drift against generated Rust, and stats prints
+      coverage counts.
   cargo xtask sym <status|rebuild|find|class|file|vtable|getters|win> [...]
       Queries the optional local cross-platform symbol index built from the
       installed Windows 1.37.5 eu4.exe and the official Steam 1.37.5 Linux
@@ -595,6 +602,7 @@ fn main() {
         Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),
         Some("disasm") => disasm::run(rest),
         Some("decompile") => decompile::run(rest),
+        Some("schema") => schema::run(rest),
         Some("sym") => sym::run(rest),
         Some("verify-binaries") => Args::parse(rest, &[], &["dir"]).and_then(|a| files::verify_binaries(&a)),
         // A player's build's offline checks across every core crate that declares
