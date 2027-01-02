@@ -243,6 +243,11 @@ native_object! {
     }
 }
 
+impl Country {
+    /// Vtable offset of `CPersistent::Write` (`(object, writer)`).
+    pub const WRITE_SLOT: usize = 0x08;
+}
+
 native_object! {
     /// Embedded country cached-modifier wrapper (`CCountryCachedData`, at [`Country::MODIFIERS`]).
     pub struct CountryCachedData {
@@ -372,6 +377,12 @@ native_object! {
         /// Unit currently led by this leader (`CUnit*`).
         unit: Option<Unit> @ 0x58,
     }
+}
+
+impl Leader {
+    /// Vtable offset of the method answering whether this is a real leader (the
+    /// game's null leader answers false).
+    pub const REAL: usize = 0x50;
 }
 
 native_object! {

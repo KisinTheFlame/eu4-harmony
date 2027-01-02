@@ -40,3 +40,15 @@ native_object! {
         owns_growing: bool @ 0x56,
     }
 }
+
+impl MemoryStream {
+    pub const GET_CHAR_SLOT: usize = 0x08;
+    pub const SET_MODE_SLOT: usize = 0x18;
+    pub const READ_BYTES_SLOT: usize = 0x20;
+    pub const WRITE_SLOT: usize = 0x50;
+    pub const IS_NOT_EOF_SLOT: usize = 0x58;
+    pub const SEEK_SLOT: usize = 0x60;
+    pub const TO_START_SLOT: usize = 0x70;
+    pub const POSITION_SLOT: usize = 0x80;
+    pub const SIZE_SLOT: usize = 0x88;
+}

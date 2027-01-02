@@ -250,6 +250,39 @@ fields = [
     }
 
     #[test]
+    fn codegen_emits_vtable_slot_consts_and_rejects_collisions() {
+        let ok_toml = r#"
+[vtables.Thing]
+slots = [
+    { offset = 0x00, name = "dtor", rust_omit = true },
+    { offset = 0x08, name = "ping", doc = "Ping slot." },
+    { offset = 0x10, name = "size", rust_const = "SIZE_SLOT" },
+]
+[structs.Thing]
+size = 0x18
+vtable = "Thing"
+fields = [{ offset = 0x08, name = "flag", kind = "ro", type = "u32" }]
+"#;
+        let bundle = SchemaBundle::parse_files(&[(String::from("sample"), ok_toml.into())]).expect("parse");
+        let rendered = codegen::render_generated_files(&bundle);
+        let rs = &rendered["sample.rs"];
+        assert!(rs.contains("impl Thing {\n    /// Ping slot.\n    pub const PING: usize = 0x08;\n    pub const SIZE_SLOT: usize = 0x10;\n}"), "{rs}");
+        assert!(!rs.contains("DTOR"), "{rs}");
+
+        let collision = r#"
+[vtables.Thing]
+slots = [{ offset = 0x08, name = "flag" }]
+[structs.Thing]
+vtable = "Thing"
+fields = [{ offset = 0x08, name = "flag", kind = "ro", type = "u32" }]
+"#;
+        assert!(SchemaBundle::parse_files(&[(String::from("sample"), collision.into())]).unwrap_err().contains("collides with a field"));
+
+        let orphan = "[vtables.Ghost]\nslots = [{ offset = 0x00, name = \"dtor\" }]\n";
+        assert!(SchemaBundle::parse_files(&[(String::from("sample"), orphan.into())]).unwrap_err().contains("without a matching [structs.Ghost]"));
+    }
+
+    #[test]
     fn repo_schema_is_valid_and_generated_code_is_in_sync() {
         let root = repo();
         let bundle =

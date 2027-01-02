@@ -97,12 +97,42 @@ native_object! {
     }
 }
 
+impl DiplomaticAction {
+    /// Vtable offset of the destructor `(action, flags)` (flag `1` frees it).
+    pub const DESTROY: usize = 0x00;
+    /// Vtable offset of `(action, out)` making the command that sends a copy of it.
+    pub const MAKE_COMMAND: usize = 0x40;
+    /// Vtable offset of `(action, reasons, skip)` checking the action's and player's conditions.
+    pub const ALLOWED: usize = 0x88;
+    /// Vtable offset of `(action, reasons, skip)` checked by the diplomacy panel before opening the send window.
+    pub const OFFERED: usize = 0x90;
+    /// Vtable offset of `(action) -> u32` returning the save token of the action's kind.
+    pub const KIND: usize = 0x98;
+    /// Vtable offset of `(action, factors)` checking whether the AI would accept it.
+    pub const ACCEPTS: usize = 0xb8;
+    /// Vtable offset of `(action) -> u8` answering whether it needs the recipient's answer.
+    pub const NEEDS_ANSWER: usize = 0xd0;
+    /// Vtable offset of `(action, out std::string)` returning its name localisation key.
+    pub const NAME: usize = 0xe8;
+    /// Vtable offset of `(action, breakdown, keep) -> i32` scoring AI acceptance (`>= 1` accepts).
+    pub const ACCEPTANCE: usize = 0x120;
+}
+
 native_object! {
     /// Command carrying a diplomatic action to the session (`classes::ACTION_COMMAND`).
     pub struct DiplomaticCommand {
         /// Owned copy of the diplomatic action (`DiplomaticAction*`).
         action: Option<DiplomaticAction> @ 0x50,
     }
+}
+
+impl DiplomaticCommand {
+    /// Vtable offset of the destructor `(command, flags)` (flag `1` frees it and its action).
+    pub const DESTROY: usize = 0x00;
+    /// Vtable offset of `(command) -> bool` validating the command.
+    pub const IS_VALID: usize = 0x40;
+    /// Vtable offset of `(command)` executing the command.
+    pub const CARRY_OUT: usize = 0x48;
 }
 
 native_object! {
@@ -127,6 +157,19 @@ native_object! {
         /// Province pointer for kinds in [`Self::WITH_PROVINCE`].
         province: Option<Province> @ 0x38,
     }
+}
+
+impl PeaceTerm {
+    /// Vtable offset of `(term, out)` returning kind metadata (starts with `i32` kind).
+    pub const KIND: usize = 0x78;
+    /// Vtable offset of `(term) -> u32` returning the save token.
+    pub const TOKEN: usize = 0xa0;
+    /// Vtable offset of `(term, out std::string, treaty)` formatting its display name.
+    pub const NAME: usize = 0x100;
+    /// Vtable offset of `(term, effects, demand, undo)` applying or reverting effects.
+    pub const APPLY: usize = 0x118;
+    /// Vtable offset of `(term, treaty, 1) -> i32` returning whole war-score points.
+    pub const COST: usize = 0x128;
 }
 
 native_object! {
@@ -188,6 +231,11 @@ native_object! {
         /// Casus belli type (`CasusBelli*`, null for no CB).
         casus_belli: Option<CasusBelli> @ 0x40,
     }
+}
+
+impl WarGoal {
+    /// Vtable offset of `(war_goal, out std::string)` formatting its display name.
+    pub const NAME: usize = 0x40;
 }
 
 native_object! {

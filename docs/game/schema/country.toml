@@ -436,22 +436,22 @@ fields = [
 rva = "0x1c574a0"
 doc = "CCountry primary CPersistent vtable."
 slots = [
-  { slot = 0, name = "dtor", sig = "void(Country* self, u32 flags)", rva = "0x286510" },
-  { slot = 1, name = "write", sig = "void(Country* self, void* writer)", rva = "0xd2f410" },
-  { slot = 2, name = "write_members", sig = "void(Country* self, void* writer)", rva = "0x2dc6b0" },
-  { slot = 3, name = "read", sig = "void(Country* self, void* reader)", rva = "0x17068b0" },
-  { slot = 4, name = "read_member", sig = "void(Country* self, void* reader, i32 token)", rva = "0x2d2fc0" },
-  { slot = 5, name = "init_post_read_file", sig = "void(Country* self, StdString* path, i32 a, i32 b)", rva = "0x955a0" },
-  { slot = 6, name = "init_post_read", sig = "void(Country* self)", rva = "0x2e14c0" },
-  { slot = 7, name = "on_error", sig = "void(Country* self, void* reader)", rva = "0x1707670" },
+  { slot = 0, name = "dtor", rust_omit = true, sig = "void(Country* self, u32 flags)", rva = "0x286510" },
+  { slot = 1, name = "write", rust_const = "WRITE_SLOT", doc = "Vtable offset of `CPersistent::Write` (`(object, writer)`).", sig = "void(Country* self, void* writer)", rva = "0xd2f410" },
+  { slot = 2, name = "write_members", rust_omit = true, sig = "void(Country* self, void* writer)", rva = "0x2dc6b0" },
+  { slot = 3, name = "read", rust_omit = true, sig = "void(Country* self, void* reader)", rva = "0x17068b0" },
+  { slot = 4, name = "read_member", rust_omit = true, sig = "void(Country* self, void* reader, i32 token)", rva = "0x2d2fc0" },
+  { slot = 5, name = "init_post_read_file", rust_omit = true, sig = "void(Country* self, StdString* path, i32 a, i32 b)", rva = "0x955a0" },
+  { slot = 6, name = "init_post_read", rust_omit = true, sig = "void(Country* self)", rva = "0x2e14c0" },
+  { slot = 7, name = "on_error", rust_omit = true, sig = "void(Country* self, void* reader)", rva = "0x1707670" },
 ]
 
 [vtables.Leader]
 rva = "0x1cbc1b8"
 doc = "CLeader vtable."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(Leader* self, u32 flags)" },
-  { offset = 0x50, name = "is_real", sig = "bool(Leader* self)" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(Leader* self, u32 flags)" },
+  { offset = 0x50, name = "is_real", rust_const = "REAL", doc = "Vtable offset of the method answering whether this is a real leader (the\ngame's null leader answers false).", sig = "bool(Leader* self)" },
 ]
 
 [functions]

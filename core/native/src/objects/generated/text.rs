@@ -38,6 +38,11 @@ native_object! {
     }
 }
 
+impl BitmapFont {
+    /// Vtable offset of `(font, text, len, formatting) -> width`.
+    pub const GET_WIDTH: usize = 0x60;
+}
+
 native_object! {
     /// The graphical map (`Application::MAP`): builds country/province name meshes from [`Self::NAMES_FONT`].
     pub struct GraphicalMap {

@@ -74,6 +74,9 @@ pub struct SchemaStruct {
 pub struct SchemaVtableSlot {
     pub offset: usize,
     pub name: String,
+    pub rust_const: Option<String>,
+    pub rust_omit: bool,
+    pub doc: Option<String>,
     pub sig: Option<String>,
     pub rva: Option<u64>,
 }
@@ -85,6 +88,7 @@ pub struct SchemaVtable {
     pub name: String,
     pub doc: Option<String>,
     pub rva: Option<u64>,
+    pub analysis_only: bool,
     pub slots: Vec<SchemaVtableSlot>,
 }
 
@@ -206,7 +210,7 @@ impl SchemaBundle {
                     }
                     let tbl = val.as_table().ok_or_else(|| format!("{src_label}: [vtables.{name}] must be a table"))?;
                     for k in tbl.keys() {
-                        if !matches!(k.as_str(), "rva" | "doc" | "slots") {
+                        if !matches!(k.as_str(), "rva" | "doc" | "analysis_only" | "slots") {
                             return Err(format!("{src_label}: [vtables.{name}]: unknown key {k:?}"));
                         }
                     }
@@ -221,6 +225,10 @@ impl SchemaBundle {
                             Some(parse_eu4_rva(s, &format!("{src_label}: [vtables.{name}].rva"))?)
                         }
                     };
+                    let analysis_only = match tbl.get("analysis_only") {
+                        None => false,
+                        Some(v) => v.as_bool().ok_or_else(|| format!("{src_label}: [vtables.{name}].analysis_only must be a bool"))?,
+                    };
                     let items = tbl.get("slots").and_then(toml::Value::as_array).ok_or_else(|| format!("{src_label}: [vtables.{name}] needs a slots array"))?;
                     if items.is_empty() {
                         return Err(format!("{src_label}: [vtables.{name}].slots must not be empty"));
@@ -228,10 +236,11 @@ impl SchemaBundle {
                     let mut slots = Vec::with_capacity(items.len());
                     let mut seen_offsets = BTreeSet::new();
                     let mut seen_names = BTreeSet::new();
+                    let mut seen_rust_consts = BTreeSet::new();
                     for (idx, item) in items.iter().enumerate() {
                         let stbl = item.as_table().ok_or_else(|| format!("{src_label}: [vtables.{name}].slots[{idx}] must be an inline table"))?;
                         for k in stbl.keys() {
-                            if !matches!(k.as_str(), "slot" | "offset" | "name" | "sig" | "rva") {
+                            if !matches!(k.as_str(), "slot" | "offset" | "name" | "rust_const" | "rust_omit" | "doc" | "sig" | "rva") {
                                 return Err(format!("{src_label}: [vtables.{name}].slots[{idx}]: unknown key {k:?}"));
                             }
                         }
@@ -268,6 +277,35 @@ impl SchemaBundle {
                         if !seen_names.insert(sname.to_string()) {
                             return Err(format!("{src_label}: [vtables.{name}] has duplicate slot name {sname:?}"));
                         }
+                        let rust_const = match stbl.get("rust_const") {
+                            None => None,
+                            Some(v) => {
+                                let rc = v.as_str().ok_or_else(|| format!("{src_label}: [vtables.{name}].slots[{idx}].rust_const must be a string"))?;
+                                validate_field_ident(rc, false, &format!("{src_label}: [vtables.{name}].slots[{idx}].rust_const"))?;
+                                Some(rc.to_string())
+                            }
+                        };
+                        let rust_omit = match stbl.get("rust_omit") {
+                            None => false,
+                            Some(v) => v.as_bool().ok_or_else(|| format!("{src_label}: [vtables.{name}].slots[{idx}].rust_omit must be a bool"))?,
+                        };
+                        if rust_omit && rust_const.is_some() {
+                            return Err(format!("{src_label}: [vtables.{name}].slots[{idx}]: rust_omit cannot be combined with rust_const"));
+                        }
+                        if !analysis_only && !rust_omit {
+                            let cname = rust_const.clone().unwrap_or_else(|| sname.to_ascii_uppercase());
+                            validate_field_ident(&cname, false, &format!("{src_label}: [vtables.{name}].slots[{idx}]"))?;
+                            if matches!(cname.as_str(), "SIZE" | "MIN_SIZE") {
+                                return Err(format!("{src_label}: [vtables.{name}].slots[{idx}]: constant name {cname:?} conflicts with NativeObject associated constants (set rust_const = \"..._SLOT\")"));
+                            }
+                            if !seen_rust_consts.insert(cname.clone()) {
+                                return Err(format!("{src_label}: [vtables.{name}] has duplicate Rust slot constant {cname:?}"));
+                            }
+                        }
+                        let sdoc = match stbl.get("doc") {
+                            None => None,
+                            Some(v) => Some(v.as_str().ok_or_else(|| format!("{src_label}: [vtables.{name}].slots[{idx}].doc must be a string"))?.to_string()),
+                        };
                         let sig = match stbl.get("sig") {
                             None => None,
                             Some(v) => Some(v.as_str().ok_or_else(|| format!("{src_label}: [vtables.{name}].slots[{idx}].sig must be a string"))?.to_string()),
@@ -279,10 +317,10 @@ impl SchemaBundle {
                                 Some(parse_eu4_rva(s, &format!("{src_label}: [vtables.{name}].slots[{idx}].rva"))?)
                             }
                         };
-                        slots.push(SchemaVtableSlot { offset, name: sname.to_string(), sig, rva: slot_rva });
+                        slots.push(SchemaVtableSlot { offset, name: sname.to_string(), rust_const, rust_omit, doc: sdoc, sig, rva: slot_rva });
                     }
                     slots.sort_by_key(|s| s.offset);
-                    schema_vtables.insert(name.clone(), SchemaVtable { module: module.clone(), name: name.clone(), doc, rva, slots });
+                    schema_vtables.insert(name.clone(), SchemaVtable { module: module.clone(), name: name.clone(), doc, rva, analysis_only, slots });
                 }
             } else if root.contains_key("vtables") {
                 return Err(format!("{src_label}: [vtables] must be a table"));
@@ -480,6 +518,44 @@ impl SchemaBundle {
                 }
             } else if root.contains_key("functions") {
                 return Err(format!("{src_label}: [functions] must be a table"));
+            }
+        }
+
+        // Validate Rust-emitted vtable slot constants against their owning struct.
+        for (vt_name, vt) in &schema_vtables {
+            if vt.analysis_only || vt.slots.iter().all(|s| s.rust_omit) {
+                continue;
+            }
+            let Some(st) = schema_structs.get(vt_name) else {
+                return Err(format!(
+                    "{SCHEMA_DIR}/{}.toml: [vtables.{vt_name}] emits Rust slot constants without a matching [structs.{vt_name}] (add [structs.{vt_name}] or set analysis_only = true)",
+                    vt.module
+                ));
+            };
+            if st.analysis_only {
+                return Err(format!(
+                    "{SCHEMA_DIR}/{}.toml: [vtables.{vt_name}] cannot emit Rust slot constants because [structs.{vt_name}] is analysis_only (set analysis_only = true on the vtable)",
+                    vt.module
+                ));
+            }
+            if st.module != vt.module {
+                return Err(format!(
+                    "{SCHEMA_DIR}/{}.toml: [vtables.{vt_name}] must live in the same schema file as [structs.{vt_name}] ({SCHEMA_DIR}/{}.toml)",
+                    vt.module, st.module
+                ));
+            }
+            let field_consts: BTreeSet<String> = st.fields.iter().filter(|f| !f.analysis_only).map(|f| f.name.to_ascii_uppercase()).collect();
+            for slot in &vt.slots {
+                if slot.rust_omit {
+                    continue;
+                }
+                let cname = slot.rust_const.clone().unwrap_or_else(|| slot.name.to_ascii_uppercase());
+                if field_consts.contains(&cname) {
+                    return Err(format!(
+                        "{SCHEMA_DIR}/{}.toml: [vtables.{vt_name}].{} constant {cname:?} collides with a field on [structs.{vt_name}] (set rust_const = \"..._SLOT\")",
+                        vt.module, slot.name
+                    ));
+                }
             }
         }
 

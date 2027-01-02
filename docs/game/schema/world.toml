@@ -196,11 +196,11 @@ fields = [
 rva = "0x1cb8460"
 doc = "CInGameIdler (map manager) vtable."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(InGameIdler* self, u32 flags)" },
-  { offset = 0x20, name = "update", sig = "void(InGameIdler* self, bool is_normal)", rva = "0x8137c0" },
-  { offset = 0x80, name = "session", sig = "GameSession*(InGameIdler* self)", rva = "0x811aa0" },
-  { offset = 0xc8, name = "refresh", sig = "void(InGameIdler* self, i32 mode, bool a, bool b)", rva = "0x821ff0" },
-  { offset = 0x108, name = "show_event", sig = "void(InGameIdler* self, Event* event, void* scope, i32 pending_id)", rva = "0x828c00" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(InGameIdler* self, u32 flags)" },
+  { offset = 0x20, name = "update", rust_const = "UPDATE_SLOT", doc = "Vtable offset of `CInGameIdler::Update`.", sig = "void(InGameIdler* self, bool is_normal)", rva = "0x8137c0" },
+  { offset = 0x80, name = "session", doc = "Vtable offset of the method returning the session ([`crate::objects::GameSession`]).", sig = "GameSession*(InGameIdler* self)", rva = "0x811aa0" },
+  { offset = 0xc8, name = "refresh", doc = "Vtable offset of the refresh method.", sig = "void(InGameIdler* self, i32 mode, bool a, bool b)", rva = "0x821ff0" },
+  { offset = 0x108, name = "show_event", doc = "Vtable offset of `CInGameIdler::ShowEvent`.", sig = "void(InGameIdler* self, Event* event, void* scope, i32 pending_id)", rva = "0x828c00" },
 ]
 
 [globals]

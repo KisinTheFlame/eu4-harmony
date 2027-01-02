@@ -93,14 +93,16 @@ fields = [
 rva = "0x1dc0358"
 doc = "Primary vtable for MemoryStream."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(MemoryStream* self, u32 flags)" },
-  { offset = 0x08, name = "get_char", sig = "u8(MemoryStream* self)", rva = "0x171ee10" },
-  { offset = 0x20, name = "read_bytes", sig = "bool(MemoryStream* self, void* dst, i32 len)", rva = "0x171eed0" },
-  { offset = 0x50, name = "write_bytes", sig = "void(MemoryStream* self, const void* src, usize len)", rva = "0x171f290" },
-  { offset = 0x58, name = "is_not_eof", sig = "bool(MemoryStream* self)", rva = "0x153d4b0" },
-  { offset = 0x60, name = "seek", sig = "bool(MemoryStream* self, i32 offset)", rva = "0x171efb0" },
-  { offset = 0x80, name = "position", sig = "i64(MemoryStream* self)", rva = "0x153d4a0" },
-  { offset = 0x88, name = "size", sig = "i32(MemoryStream* self)", rva = "0x1f0d70" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(MemoryStream* self, u32 flags)" },
+  { offset = 0x08, name = "get_char", rust_const = "GET_CHAR_SLOT", sig = "u8(MemoryStream* self)", rva = "0x171ee10" },
+  { offset = 0x18, name = "set_mode", rust_const = "SET_MODE_SLOT", sig = "void(MemoryStream* self, u32 mode)", rva = "0x171ed90" },
+  { offset = 0x20, name = "read_bytes", rust_const = "READ_BYTES_SLOT", sig = "bool(MemoryStream* self, void* dst, i32 len)", rva = "0x171eed0" },
+  { offset = 0x50, name = "write_bytes", rust_const = "WRITE_SLOT", sig = "void(MemoryStream* self, const void* src, usize len)", rva = "0x171f290" },
+  { offset = 0x58, name = "is_not_eof", rust_const = "IS_NOT_EOF_SLOT", sig = "bool(MemoryStream* self)", rva = "0x153d4b0" },
+  { offset = 0x60, name = "seek", rust_const = "SEEK_SLOT", sig = "bool(MemoryStream* self, i32 offset)", rva = "0x171efb0" },
+  { offset = 0x70, name = "to_start", rust_const = "TO_START_SLOT", sig = "void(MemoryStream* self)" },
+  { offset = 0x80, name = "position", rust_const = "POSITION_SLOT", sig = "i64(MemoryStream* self)", rva = "0x153d4a0" },
+  { offset = 0x88, name = "size", rust_const = "SIZE_SLOT", sig = "i32(MemoryStream* self)", rva = "0x1f0d70" },
 ]
 
 [structs.MemoryStream]

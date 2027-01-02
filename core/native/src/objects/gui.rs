@@ -57,9 +57,6 @@ impl GuiScale {
 }
 
 impl GuiManager {
-    /// Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).
-    pub const CREATE_WINDOW: usize = 0x48;
-
     /// Reads the live GUI manager singleton from [`globals::MANAGER`].
     #[inline]
     pub fn current(m: &Memory) -> Result<Option<Self>> {

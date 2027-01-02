@@ -51,9 +51,6 @@ impl IdeaGroup {
 }
 
 impl Leader {
-    /// Vtable offset of the method answering whether this is a real leader (the
-    /// game's null leader answers false).
-    pub const REAL: usize = 0x50;
     /// ID type value stored at [`Self::ID`] for every leader.
     pub const TYPE: u32 = 49;
 

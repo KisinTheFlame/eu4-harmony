@@ -208,6 +208,11 @@ native_object! {
     }
 }
 
+impl GuiManager {
+    /// Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).
+    pub const CREATE_WINDOW: usize = 0x48;
+}
+
 native_object! {
     /// GUI-units-to-window-pixels scale holder (`globals::SCALE`).
     pub struct GuiScale {

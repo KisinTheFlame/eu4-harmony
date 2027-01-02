@@ -17,8 +17,6 @@ impl Renderer {
 impl BitmapFont {
     /// Vtable RVA of `CBitmapFont`.
     pub const CLASS: usize = 0x1d99120;
-    /// Vtable offset of `(font, text, len, formatting) -> width`.
-    pub const GET_WIDTH: usize = 0x60;
     /// RVA of `CBitmapFont::GetWidth`.
     pub const GET_WIDTH_FN: usize = 0x159b7c0;
     /// Byte length field of [`Self::HIDPI_NAME`] (`std::string::_Mysize`).

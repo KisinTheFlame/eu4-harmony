@@ -30,12 +30,6 @@ impl Outliner {
 }
 
 impl InGameIdler {
-    /// Vtable offset of the refresh method.
-    pub const REFRESH: usize = 0xc8;
-    /// Vtable offset of the method returning the session ([`super::GameSession`]).
-    pub const SESSION: usize = 0x80;
-    /// Vtable offset of `CInGameIdler::ShowEvent`.
-    pub const SHOW_EVENT: usize = 0x108;
     /// Vtable offset of a popup window's `Update` method answering whether it stays.
     pub const POPUP_UPDATE: usize = 0x18;
     /// Session-scoped interface windows allocated by rebuild (`0x81af10`) and

@@ -69,6 +69,6 @@ fields = [
 rva = "0x1d99120"
 doc = "CBitmapFont vtable."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(BitmapFont* self, u32 flags)" },
-  { offset = 0x60, name = "get_width", sig = "i32(BitmapFont* self, const char* text, i32 len, bool formatting)", rva = "0x159b7c0" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(BitmapFont* self, u32 flags)" },
+  { offset = 0x60, name = "get_width", doc = "Vtable offset of `(font, text, len, formatting) -> width`.", sig = "i32(BitmapFont* self, const char* text, i32 len, bool formatting)", rva = "0x159b7c0" },
 ]

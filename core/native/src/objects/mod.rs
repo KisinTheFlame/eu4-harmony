@@ -41,7 +41,8 @@ pub use diplomacy::{
     AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
     PeaceTreaty, ScriptedTreaty, SendDiplomacyWindow, WarEntry, WarGoal, WarGoalList, WarGoalType, WarSide, WarSides,
 };
-pub use generated::common::MemoryStream;
+pub use generated::common;
+pub use generated::common::*;
 pub use gui::{
     ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
     GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
@@ -81,14 +82,7 @@ impl MemoryStream {
     pub const FILE_VTABLE: usize = 0x1dbfa98;
     pub const VTABLE: usize = 0x1dc0358;
     pub const ALT_VTABLE: usize = 0x1d92200;
-    pub const GET_CHAR_SLOT: usize = 0x08;
-    pub const READ_BYTES_SLOT: usize = 0x20;
     pub const MAKE: GameFunction<8> = GameFunction::at(0x171ebc0);
-    pub const WRITE_SLOT: usize = 0x50;
-    pub const IS_NOT_EOF_SLOT: usize = 0x58;
-    pub const SEEK_SLOT: usize = 0x60;
-    pub const POSITION_SLOT: usize = 0x80;
-    pub const SIZE_SLOT: usize = 0x88;
     pub const WRITE_FN: usize = 0x171f290;
 
     fn points() -> Vec<Point> {

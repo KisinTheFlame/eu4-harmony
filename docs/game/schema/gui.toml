@@ -258,6 +258,6 @@ fields = [
 rva = "0x1d58108"
 doc = "CGui vtable."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(GuiManager* self, u32 flags)" },
-  { offset = 0x48, name = "create_window", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(GuiManager* self, u32 flags)" },
+  { offset = 0x48, name = "create_window", doc = "Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
 ]

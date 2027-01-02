@@ -129,6 +129,17 @@ native_object! {
     }
 }
 
+impl InGameIdler {
+    /// Vtable offset of `CInGameIdler::Update`.
+    pub const UPDATE_SLOT: usize = 0x20;
+    /// Vtable offset of the method returning the session ([`crate::objects::GameSession`]).
+    pub const SESSION: usize = 0x80;
+    /// Vtable offset of the refresh method.
+    pub const REFRESH: usize = 0xc8;
+    /// Vtable offset of `CInGameIdler::ShowEvent`.
+    pub const SHOW_EVENT: usize = 0x108;
+}
+
 native_object! {
     /// Stack-built in-game load request (`0x50` bytes).
     pub struct LoadRequest (size = 0x50) {
