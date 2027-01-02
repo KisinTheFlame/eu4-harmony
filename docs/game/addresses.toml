@@ -6594,7 +6594,8 @@
 "0x10a57ad" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a5850" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0x10a59a0" = { kind = "function", name = "draw the 3D map, names and scene", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md", "game/interface/rendering-architecture.md"] }
-"0x10a5ac2" = { kind = "code", notes = ["game/interface/map-labels.md"] }
+"0x10a5ac2" = { kind = "code", notes = ["game/interface/map-drawing-reads.md", "game/interface/map-labels.md"] }
+"0x10a5b29" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a5b55" = { kind = "code", name = "the map's names due", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a5b7f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a5bb0" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -6623,6 +6624,9 @@
 "0x10a6e70" = { kind = "code", name = "check live marker windows before prepending them", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6e95" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x10a6ec0" = { kind = "function", name = "update trade routes and branch icons", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
+"0x10a6f0d" = { kind = "code", name = "test whether graphical map trade routes are constructed", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a6f26" = { kind = "code", name = "construct trade routes once in game", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a6f40" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a71da" = { kind = "code", name = "check source marker eligibility for a trade branch label", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x10a72da" = { kind = "code", name = "place a trade branch label", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a74c0" = { kind = "function", name = "project province shapes", notes = ["game/day/threads.md", "game/interface/frame-lifecycle.md"] }
@@ -6676,6 +6680,7 @@
 "0x10af990" = { kind = "leaf", name = "the map told of a province's new owner", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10af9e0" = { kind = "function", name = "clear trade routes", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10afa70" = { kind = "function", name = "build trade routes", notes = ["game/interface/map-drawing-reads.md", "game/program/loading.md"] }
+"0x10afa92" = { kind = "code", name = "skip trade route construction during random new world generation", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10b06b0" = { kind = "leaf", name = "dispatch province marker projection", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10b06e0" = { kind = "function", name = "sort projected marker records by depth", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x10b2830" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
@@ -7679,6 +7684,11 @@
 "0x1321a62" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x1321a98" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x1321ba8" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
+"0x1321c73" = { kind = "code", name = "gate city candidate collection on discovery rather than clear fog", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1321c9b" = { kind = "code", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1321f2c" = { kind = "code", name = "zero only province construction count under fog of war", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1321f42" = { kind = "code", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x13221f3" = { kind = "code", name = "rebuild province city and building entities", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x132277c" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x1322cd7" = { kind = "code", name = "install the special idle infantry model", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1322ecb" = { kind = "code", name = "install the special attacking infantry model", notes = ["game/interface/scene-mesh-submission.md"] }
@@ -7717,7 +7727,12 @@
 "0x1329ba0" = { kind = "function", name = "clear province marker graphics", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132b1b0" = { kind = "function", name = "show and update the province's reformation-center icon", notes = ["game/provinces/reformation-centers.md"] }
 "0x132b23e" = { kind = "code", notes = ["game/provinces/reformation-centers.md"] }
-"0x132b650" = { kind = "function", name = "update province trade node and coin marker graphics", notes = ["game/program/loading.md"] }
+"0x132b650" = { kind = "function", name = "update province trade node and coin marker graphics", notes = ["game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
+"0x132b6ba" = { kind = "code", name = "gate province coin stacks on discovery", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x132bb14" = { kind = "code", name = "read trade node graphics switch", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x132bb4a" = { kind = "code", name = "gate trade node entity on discovery or frontend", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x132bbdf" = { kind = "code", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x132bd4b" = { kind = "code", name = "store home-province trade node entity on marker", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x132c050" = { kind = "function", name = "update a province record for the map mode", notes = ["game/interface/timeline.md", "game/provinces/map-modes.md"] }
 "0x132c3c0" = { kind = "function", name = "update traveling envoys at a province marker", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x132e0c0" = { kind = "function", name = "retire map icon holder", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
@@ -8059,6 +8074,8 @@
 "0x13f9694" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x13f9c80" = { kind = "function", name = "append a trade route to a view by style", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13f9ce0" = { kind = "function", name = "build a trade route mesh", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13fae0f" = { kind = "code", name = "create and upload trade route static vertex buffer", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13fae7f" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13fb0a0" = { kind = "function", name = "test a trade route box against four view planes", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13fd5f0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x13ff1a0" = { kind = "function", name = "construct a trade route style", notes = ["game/interface/map-drawing-reads.md"] }
@@ -9792,7 +9809,7 @@
 "0x15ba630" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15ba760" = { kind = "function", name = "test a GUI sprite against its type", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd0d0" = { kind = "function", name = "create a mesh vertex buffer", notes = ["game/interface/gui-drawing.md", "game/interface/movement-arrows.md"] }
-"0x15bd120" = { kind = "function", name = "fill a mesh vertex buffer", notes = ["game/interface/gui-drawing.md", "game/interface/movement-arrows.md"] }
+"0x15bd120" = { kind = "function", name = "fill a mesh vertex buffer", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md"] }
 "0x15bd180" = { kind = "function", name = "submit the text mesh drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/message-button-drawing.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
 "0x15bd3f0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd460" = { kind = "function", name = "show a counted sprite", notes = ["game/interface/drawing-boundaries.md", "game/interface/main-menu.md", "game/interface/text-input.md"] }
@@ -11286,6 +11303,7 @@
 "0x233e770" = { kind = "data", notes = ["game/interface/camera.md"] }
 "0x233e774" = { kind = "data", name = "GUI_START_MOVE_TIME", notes = ["game/interface/main-menu.md"] }
 "0x233e778" = { kind = "data", name = "FADE_IN_DONE_TIME", notes = ["game/interface/main-menu.md"] }
+"0x233e808" = { kind = "data", name = "trade node graphics switch", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x233e840" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x233e844" = { kind = "data", notes = ["game/interface/camera.md"] }
 "0x233e84c" = { kind = "data", notes = ["game/interface/timeline.md"] }
@@ -11359,7 +11377,7 @@
 "0x233fe90" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x233fe98" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x233fe9c" = { kind = "data", notes = ["game/interface/main-menu.md"] }
-"0x233fe9d" = { kind = "data", notes = ["game/program/headless.md"] }
+"0x233fe9d" = { kind = "data", notes = ["game/interface/map-drawing-reads.md", "game/program/headless.md"] }
 "0x233fe9e" = { kind = "data", notes = ["game/program/headless.md"] }
 "0x233fea0" = { kind = "data", notes = ["game/countries/country-knowledge.md", "game/interface/main-menu.md", "game/interface/timeline.md", "game/program/startup.md"] }
 "0x233fea8" = { kind = "data", notes = ["game/countries/government.md", "game/countries/power-spending.md", "game/interface/main-menu.md", "game/military/armies.md", "game/military/leaders.md", "game/provinces/provinces.md"] }

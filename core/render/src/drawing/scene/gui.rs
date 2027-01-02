@@ -8,10 +8,21 @@ mod moving;
 pub(in crate::drawing) use direct::has_pending_floating_text;
 pub(in crate::drawing) use direct::{step_floating_texts_on_draw, FloatingMapTextItem, FloatingMapTextQueue};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProvinceViewState {
+    active: bool,
+    show: bool,
+    detail: bool,
+}
+
 #[derive(Default)]
 struct State {
     lifetime: Option<Lifetime>,
     sequence: Option<PublicationSeq>,
+    cities: Option<bool>,
+    views: Option<[Option<Frustum>; 3]>,
+    province_views: Vec<ProvinceViewState>,
+    route_views: Vec<bool>,
     flags: flags::Snapshot,
     markers: Vec<Marker>,
     trips: HashMap<EnvoyTripKey, moving::Tracker>,
@@ -104,10 +115,73 @@ pub(in crate::drawing) fn reconcile_published_scene(
     let result = frame.apply(idler, geometry, &mut state, publication.map_units());
     if result.is_ok() {
         state.sequence = Some(frame.sequence);
+        state.views = Some(views);
         state.flags = flags.clone();
     }
     *STATE.lock().unwrap() = state;
     result
+}
+
+pub(in crate::drawing) fn needs_camera_reconcile(m: &Memory, idler: usize, publication: &Publication) -> bool {
+    assert!(panels::on_gui_thread());
+    let Some(scene) = publication.scene.as_deref() else { return false };
+    if scene.rnw_generating {
+        return false;
+    }
+    let check = || -> Result<bool> {
+        let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
+        let camera = m.ptr(idler + 0x1200)?;
+        let views = meshes::projection::views(m, camera)?;
+        let cities = m.u8(m.ptr(m.at(SETTINGS))? + CITY_SETTING)? != 0;
+        let range = float(m, m.at(meshes::DETAIL_RANGE))?;
+        let range_sq = range * range;
+        let geometry = &scene.icons.geometry;
+        if geometry.len() != scene.provinces.len() || m.u32(map + MARKER_COUNT)? as usize != scene.provinces.len() {
+            return Ok(false);
+        }
+        let lifetime = Lifetime::from(publication.root());
+        let sequence = publication.sequence();
+        let mut state = STATE.lock().unwrap();
+        if state.lifetime != Some(lifetime) || state.sequence != Some(sequence) || state.cities != Some(cities) || state.province_views.len() != geometry.len()
+        {
+            return Ok(true);
+        }
+        if state.views.as_ref() == Some(&views) {
+            return Ok(false);
+        }
+        for (i, geom) in geometry.iter().enumerate().skip(1) {
+            let proj = geom.project(views.iter().enumerate().filter_map(|(idx, v)| Some((idx, v.as_ref()?))));
+            let current = ProvinceViewState {
+                active: proj.intersects,
+                show: proj.intersects || !scene.provinces[i].units.is_empty(),
+                detail: proj.distance_squared < range_sq,
+            };
+            if state.province_views[i] != current {
+                return Ok(true);
+            }
+        }
+        let routes = containers::pointers(m, map + 0x4b8, containers::MOST)?;
+        if !routes.is_empty() && routes.len() != scene.routes.len() {
+            return Ok(true);
+        }
+        if state.route_views.len() != routes.len() {
+            return Ok(true);
+        }
+        for ((&route, value), &prior) in routes.iter().zip(&scene.routes).zip(&state.route_views) {
+            let advance = if route == 0 {
+                false
+            } else {
+                let bounds = routes::Bounds::read(m, route)?;
+                value.visible && value.mode != 0 && views.iter().flatten().any(|v| bounds.intersects(v))
+            };
+            if advance != prior {
+                return Ok(true);
+            }
+        }
+        state.views = Some(views);
+        Ok(false)
+    };
+    check().unwrap_or(true)
 }
 fn destroy(m: &Memory, entity: usize) -> Result<()> {
     if entity != 0 {
@@ -238,7 +312,9 @@ impl Frame<'_> {
         let cities = m.u8(m.ptr(m.at(SETTINGS))? + CITY_SETTING)? != 0;
         let mut owners = HashMap::new();
         let mut active = vec![false; geometry.len()];
-        let routes = self.caravans(&mut state.caravans, &state.owners, &mut owners)?;
+        let mut route_views = Vec::new();
+        let routes = self.caravans(&mut state.caravans, &state.owners, &mut owners, &mut route_views)?;
+        let mut province_views = vec![ProvinceViewState::default(); geometry.len()];
         state.markers.resize_with(geometry.len(), Marker::default);
         direct::drain(m, markers, idler, geometry.len(), state.lifetime.unwrap())?;
         for (i, geom) in geometry.iter().enumerate().skip(1) {
@@ -258,6 +334,7 @@ impl Frame<'_> {
             // A held publication can cross a seam before the next world update.
             // Mesh submission performs the per-view sphere and province tests.
             let show = active[i] || !p.units.is_empty();
+            province_views[i] = ProvinceViewState { active: active[i], show, detail };
             let mut bind = |offset, desc, owner| self.bind(marker + offset, desc, owner, &state.owners, &mut owners);
             let flag = bind(8, self.scene.flag.filter(|_| p.flag_owner.is_some()), p.flag_owner)?;
             if flag.entity != 0 && flag.created {
@@ -331,6 +408,9 @@ impl Frame<'_> {
         }
         self.envoys(&mut state.trips, &active)?;
         state.owners = owners;
+        state.cities = Some(cities);
+        state.province_views = province_views;
+        state.route_views = route_views;
         GameFunction::at(points::UPDATE_AMBIENT).call(m, [self.map])?;
         let mut meshes = meshes::Snapshot::default();
         meshes.capture_reconciled(m, self.map, units)?;
@@ -688,5 +768,176 @@ mod tests {
             assert_close(read_row(0), [-dz / len, 0., dx / len, 0.]);
             assert_close(read_row(2), [-dx / len, 0., -dz / len, 0.]);
         }
+    }
+
+    #[test]
+    fn camera_pan_and_zoom_on_a_held_publication_materialize_flags_ports_and_cities_on_demand() {
+        extern "C" fn append_entity(list: usize, item: *const usize) -> usize {
+            unsafe {
+                let slot = *((list + 8) as *const usize);
+                *(slot as *mut usize) = *item;
+                *((list + 8) as *mut usize) = slot + 8;
+            }
+            0
+        }
+        let _lock = panels::test_publication_lock();
+        reset();
+        routes::reset();
+        meshes::reset();
+        let image = Image::new();
+        let m = image.memory();
+        let nodes = Object::new(48);
+        let trees = Object::new(4 * 40);
+        for i in 1..4 {
+            trees.set(i * 40 + 16, &nodes.at().to_le_bytes());
+            trees.set(i * 40 + 24, &(nodes.at() + 48).to_le_bytes());
+        }
+        let manager = Object::new(64).u64(24, trees.at() as u64).u64(32, (trees.at() + 160) as u64);
+        let settings = Object::new(0x150).u8(CITY_SETTING, 1).u8(0x147, 7);
+        let shapes = Object::new(3 * SHAPE_SIZE);
+        let city_buf_1 = Object::new(16);
+        let city_buf_2 = Object::new(16);
+        let house_list_off = 0x728 + city::CityEntityList::House as usize * 24;
+        let markers = Object::new(3 * MARKER_SIZE)
+            .u64(MARKER_SIZE + 0x2c8, (shapes.at() + SHAPE_SIZE) as u64)
+            .u64(MARKER_SIZE + house_list_off, city_buf_1.at() as u64)
+            .u64(MARKER_SIZE + house_list_off + 8, city_buf_1.at() as u64)
+            .u64(MARKER_SIZE + house_list_off + 16, (city_buf_1.at() + 16) as u64)
+            .u64(2 * MARKER_SIZE + 0x2c8, (shapes.at() + 2 * SHAPE_SIZE) as u64)
+            .u64(2 * MARKER_SIZE + house_list_off, city_buf_2.at() as u64)
+            .u64(2 * MARKER_SIZE + house_list_off + 8, city_buf_2.at() as u64)
+            .u64(2 * MARKER_SIZE + house_list_off + 16, (city_buf_2.at() + 16) as u64);
+        let data = Object::new(SHAPES + 24).points_to(0x10, Object::new(8).i32(0, 1)).i32(0x28, 1).i32(0x2c, 1).u64(SHAPES, shapes.at() as u64);
+        let map = Object::new(0x700).u64(0x30, data.at() as u64).u64(MARKERS, markers.at() as u64).u32(MARKER_COUNT, 3);
+        let graphics = Object::new(0xa8);
+        let app = Object::new(0x368).points_to(0x348, Object::new(0x30).u64(0x28, graphics.at() as u64)).u64(0x360, map.at() as u64);
+        let camera = Object::new(0x800);
+        let idler = Object::new(0x1208).u64(0x330, app.at() as u64).u64(0x1200, camera.at() as u64);
+        image
+            .u64(WORLD, 0)
+            .u64(panels::scripted::FLAG_PATTERN_CATALOG, 0)
+            .u64(0x233d8d0, 0)
+            .u64(APP, app.at() as u64)
+            .u64(SETTINGS, settings.at() as u64)
+            .u64(0x2349518, manager.at() as u64)
+            .u64(0x2367f40, 0)
+            .i32(0x233ea7c, 100f32.to_bits() as i32)
+            .i32(0x233ea1c, 1f32.to_bits() as i32);
+        for rva in [0x10a69e0, 0x13290d0, 0x13290f0, 0x158b590, 0x14fbc80, 0x14fcd70, 0x14f2f70, 0x10a8180, 0x1094f10, 0x14f0c90, 0x17394f0] {
+            image.function(rva, noop as *const ());
+        }
+        image
+            .function(0x14fa340, make as *const ())
+            .function(0x14fc0b0, material as *const ())
+            .function(0x14fb200, pose as *const ())
+            .function(0x14fc550, show as *const ())
+            .function(0x10afea0, set_bit as *const ())
+            .function(points::APPEND_ENTITY, append_entity as *const ())
+            .function(0x8905b0, ground as *const ());
+
+        let set_frustum = |xmin: f32, xmax: f32, zmin: f32, zmax: f32, eye_y: f32| {
+            let eye = [(xmin + xmax) * 0.5, eye_y, (zmin + zmax) * 0.5];
+            let planes: [[f32; 4]; 4] = [[-1., 0., 0., xmin], [1., 0., 0., -xmax], [0., 0., -1., zmin], [0., 0., 1., -zmax]];
+            for (i, v) in eye.into_iter().enumerate() {
+                camera.set(0x30 + 0x180 + i * 4, &v.to_bits().to_le_bytes());
+            }
+            for (r, plane) in planes.into_iter().enumerate() {
+                for (c, v) in plane.into_iter().enumerate() {
+                    camera.set(0x30 + 0x1b8 + (r * 4 + c) * 4, &v.to_bits().to_le_bytes());
+                }
+            }
+        };
+
+        let entity = || {
+            let e = Object::new(0x1b0);
+            e.set(0, &e.at().to_le_bytes());
+            e
+        };
+        let flag_desc = entity();
+        let port_1 = entity();
+        let port_2 = entity();
+        let house_1 = entity();
+        let house_2 = entity();
+        let design = flags::Snapshot::with_test_colony(1);
+        let owner = design.test_colony();
+        let make_prov = |port: &Object, house: &Object, pos: [f32; 3]| PublishedProvinceScene {
+            owner: Some(owner),
+            flag_owner: Some(owner),
+            port_desc: Address::new(port.at()),
+            city_entities: Arc::from([CityEntitySpec {
+                list: city::CityEntityList::House,
+                desc: Address::new(house.at()).unwrap(),
+                pos,
+                yaw: 0.,
+                apply_owner_flag: false,
+                play_idle: false,
+            }]),
+            land: true,
+            discovered: true,
+            under_fog: true,
+            ..Default::default()
+        };
+        let geom_1 = crate::drawing::icons::province::Province { center: [150, 150], bounds: [100, 100, 100, 100], forced: false };
+        let geom_2 = crate::drawing::icons::province::Province { center: [1050, 1050], bounds: [1000, 1000, 100, 100], forced: false };
+        let mut publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
+        publication.scene = Some(Arc::new(PublishedScene {
+            icons: crate::drawing::icons::values::PublishedMapIcons { geometry: vec![Default::default(), geom_1, geom_2], ..Default::default() },
+            in_game_world: true,
+            rnw_generating: false,
+            map_mode: 0,
+            speed: GameSpeedStep::new(0),
+            trade_nodes_enabled: false,
+            papal_smoke_province: None,
+            flag: Address::new(flag_desc.at()),
+            provinces: vec![Default::default(), make_prov(&port_1, &house_1, [150., 19., 150.]), make_prov(&port_2, &house_2, [1050., 19., 1050.])],
+            envoys: vec![],
+            routes: vec![],
+        }));
+
+        // Start paused looking at Province 1 close-up (`eye_y = 80`, below `DETAIL_RANGE = 100`).
+        set_frustum(50., 250., 50., 250., 80.);
+        assert!(needs_camera_reconcile(m, idler.at(), &publication));
+        reconcile_published_scene(m, idler.at(), &publication, &design, 0.016).unwrap();
+        assert!(!needs_camera_reconcile(m, idler.at(), &publication));
+
+        let marker_1 = markers.at() + MARKER_SIZE;
+        let marker_2 = markers.at() + 2 * MARKER_SIZE;
+        assert_eq!(m.u8(marker_1 + MARKER_STATE).unwrap() & 0x20, 0x20);
+        assert_eq!(m.ptr(marker_1 + 0x10).unwrap(), port_1.at());
+        assert_eq!(m.ptr(marker_1 + house_list_off + 8).unwrap(), city_buf_1.at() + 8);
+        assert_eq!(m.u8(house_1.at() + 0xe8).unwrap(), 1);
+        assert_eq!(m.u8(marker_2 + MARKER_STATE).unwrap() & 0x20, 0);
+        assert_eq!(m.ptr(marker_2 + 0x10).unwrap(), 0);
+        assert_eq!(m.ptr(marker_2 + house_list_off + 8).unwrap(), city_buf_2.at());
+
+        // Intra-province pan that keeps only Province 1 in view and below `DETAIL_RANGE` does not force a reconcile.
+        set_frustum(55., 255., 55., 255., 80.);
+        assert!(!needs_camera_reconcile(m, idler.at(), &publication));
+
+        // Panning on the same held `PublicationSeq(1)` to Province 2 zoomed out (`eye_y = 400`, above `DETAIL_RANGE`)
+        // triggers reconciliation, activating Province 2's flag & port and creating its city entities hidden.
+        set_frustum(950., 1150., 950., 1150., 400.);
+        assert!(needs_camera_reconcile(m, idler.at(), &publication));
+        reconcile_published_scene(m, idler.at(), &publication, &design, 0.016).unwrap();
+        assert!(!needs_camera_reconcile(m, idler.at(), &publication));
+        assert_eq!(m.u8(marker_1 + MARKER_STATE).unwrap() & 0x20, 0);
+        assert_eq!(m.ptr(marker_1 + 0x10).unwrap(), 0);
+        assert_eq!(m.u8(marker_2 + MARKER_STATE).unwrap() & 0x20, 0x20);
+        assert_eq!(m.ptr(marker_2 + 8).unwrap(), flag_desc.at());
+        assert_eq!(m.ptr(marker_2 + 0x10).unwrap(), port_2.at());
+        assert_eq!(m.u8(port_2.at() + 0xe8).unwrap(), 1);
+        assert_eq!(m.ptr(marker_2 + house_list_off + 8).unwrap(), city_buf_2.at() + 8);
+        assert_eq!(m.u8(house_2.at() + 0xe8).unwrap(), 0);
+
+        // Zooming in on Province 2 below `DETAIL_RANGE` on the same held `PublicationSeq(1)` reveals its 3D city models.
+        set_frustum(950., 1150., 950., 1150., 80.);
+        assert!(needs_camera_reconcile(m, idler.at(), &publication));
+        reconcile_published_scene(m, idler.at(), &publication, &design, 0.016).unwrap();
+        assert!(!needs_camera_reconcile(m, idler.at(), &publication));
+        assert_eq!(m.u8(house_2.at() + 0xe8).unwrap(), 1);
+
+        reset();
+        routes::reset();
+        meshes::reset();
     }
 }

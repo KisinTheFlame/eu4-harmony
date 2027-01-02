@@ -334,7 +334,8 @@ impl Frame<'_> {
             let x = x - 0.8;
             let z = z + 0.8;
             let pos = [x, height(m, self.data, x, z).max(19.) + float(m, m.at(points::CAPITAL_OFFSET))?, z];
-            let scale = (self.views[view].unwrap().eye[1] / float(m, m.at(meshes::CAPITAL_HEIGHT))?).max(1.);
+            let capital_height = float(m, m.at(meshes::CAPITAL_HEIGHT))?;
+            let scale = self.views[view].as_ref().or_else(|| self.views.iter().flatten().next()).map_or(1., |v| (v.eye[1] / capital_height).max(1.));
             let entry = GameFunction::at(points::FIND_DIRECT).call(m, [marker, 10, i])?;
             if entry == 0 {
                 let mesh = self.mesh(c"capital_indicator")?;

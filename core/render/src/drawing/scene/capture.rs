@@ -189,13 +189,13 @@ pub(in crate::drawing) fn capture(m: &Memory, ctx: &game::World, publication: &P
                     None
                 },
             };
-            if land && !fog && m.i32(shape + 0x15c)? != 0 && m.i32(shape + 0x160)? != 0 {
+            if land && m.i32(shape + 0x15c)? != 0 && m.i32(shape + 0x160)? != 0 {
                 let city = city::City { src: &src, p, marker, id };
-                let signature = city.signature(tag, c, kind)?;
+                let signature = city.signature(tag, c, kind, fog, scene.in_game_world)?;
                 value.city_entities = city::cached(&mut cache.cities[i], signature, revision, |sig| city.build(sig))?;
             }
         }
-        if visible {
+        if seen {
             let node = m.ptr(p + 0xe8)?;
             if node != 0 && land && bits & (1 << 27) != 0 {
                 let power = m.i32(node + 0xe4)? as i64;
@@ -254,12 +254,33 @@ fn capture_owns_fog_discovery_and_blockade_across_changes_to_the_province() {
         static TABLE: [u64; 2] = [0; 2];
         TABLE.as_ptr() as usize
     }
+    #[called_by_game]
+    extern "C" fn valid_node(_: usize) -> usize {
+        1
+    }
+    #[called_by_game]
+    extern "C" fn lookup_entity(_: usize, _: usize) -> usize {
+        0x5000
+    }
     let _lock = panels::test_publication_lock();
     let image = Image::new();
-    let shape = Object::new(0x230).u8(0x228, 12);
-    let provinces = Object::new(2 * Province::SIZE).u32(Province::SIZE + 0x20, 1).u64(Province::SIZE + 0x28, shape.at() as u64).u8(Province::SIZE + 0x958, 64);
-    let map = Object::new(0x710).u64(0x6f0, provinces.at() as u64).u64(0x6f8, (provinces.at() + 2 * Province::SIZE) as u64);
-    let graphics = Object::new(0x500).u64(0x30, map.at() as u64).u32(MARKER_COUNT, 2).points_to(MARKERS, Object::new(MARKER_SIZE * 2));
+    let active_node = Object::new(0x100).points_to(0, Object::new(0x48).u64(0x40, valid_node as *const () as usize as u64)).u32(0xdc, 2);
+    let trade_node =
+        Object::new(0x100).points_to(0, Object::new(0x48).u64(0x40, valid_node as *const () as usize as u64)).u64(0xa8, active_node.at() as u64).i32(0xe4, 100);
+    let land_shape = Object::new(0x230).i32(0x15c, 10).i32(0x160, 10).u8(0x228, 12);
+    let sea_shape = Object::new(0x230).u8(0x228, 4);
+    let provinces = Object::new(3 * Province::SIZE)
+        .u32(Province::SIZE + 0x20, 1)
+        .u64(Province::SIZE + 0x28, land_shape.at() as u64)
+        .u64(Province::SIZE + 0xe8, trade_node.at() as u64)
+        .i32(Province::SIZE + 0x890, 40)
+        .u8(Province::SIZE + 0x958, 64)
+        .u32(2 * Province::SIZE + 0x20, 2)
+        .u64(2 * Province::SIZE + 0x28, sea_shape.at() as u64)
+        .u64(2 * Province::SIZE + 0xe8, trade_node.at() as u64);
+    let map = Object::new(0x710).u64(0x6f0, provinces.at() as u64).u64(0x6f8, (provinces.at() + 3 * Province::SIZE) as u64);
+    let markers = Object::new(MARKER_SIZE * 3).u32(MARKER_SIZE, 1 << 27);
+    let graphics = Object::new(0x500).u64(0x30, map.at() as u64).u32(MARKER_COUNT, 3).u64(MARKERS, markers.at() as u64);
     let idler = Object::new(0x338).points_to(0x330, Object::new(0x368).u64(0x360, graphics.at() as u64));
     let world = Object::new(0x7500).u8(0x7484, 1).u64(0x1ca8, provinces.at() as u64).u64(0x1e00, idler.at() as u64);
     let ctx = game::World {
@@ -271,9 +292,10 @@ fn capture_owns_fog_discovery_and_blockade_across_changes_to_the_province() {
     image
         .u64(globals::MAP, map.at() as u64)
         .u64(meshes::MANAGER, 0)
-        .i32(points::TRADE_NODES, 0)
-        .function(functions::RELIGION_TABLE.rva(), religions as *const ());
-    for rva in [points::CULTURES, points::FIND_CULTURE, points::LAND_CARAVAN, points::NAVAL_CARAVAN, crate::drawing::ambient::LOOKUP.rva()] {
+        .i32(points::TRADE_NODES, 1)
+        .function(functions::RELIGION_TABLE.rva(), religions as *const ())
+        .function(crate::drawing::ambient::LOOKUP.rva(), lookup_entity as *const ());
+    for rva in [points::CULTURES, points::FIND_CULTURE, points::LAND_CARAVAN, points::NAVAL_CARAVAN] {
         image.function(rva, empty as *const ());
     }
     let publication = Publication::new_placeholder(test_root(), PublicationSeq::new(1));
@@ -286,10 +308,16 @@ fn capture_owns_fog_discovery_and_blockade_across_changes_to_the_province() {
     assert_eq!(a.icons.resets.since(ProvinceId::new(1).unwrap(), 0), Some(1));
     assert_eq!(image.memory().ptr(graphics.at() + points::PENDING_MARKERS + 8).unwrap(), start);
     provinces.set(Province::SIZE + 0x959, &[32]);
+    provinces.set(2 * Province::SIZE + 0x959, &[32]);
     let b = read();
     assert!(Arc::ptr_eq(&a.icons.resets, &b.icons.resets));
     assert!(a.provinces[1].port_blockade && a.provinces[1].discovered);
-    assert!(!a.provinces[1].under_fog);
+    assert_eq!(a.provinces[1].coin_count, 2);
+    assert_eq!(a.provinces[2].trade_node_desc, Address::new(0x5000));
+    assert!(!a.provinces[1].under_fog && !a.provinces[2].under_fog);
     assert!(b.provinces[1].under_fog && !b.provinces[1].port_blockade);
+    assert_eq!(b.provinces[1].coin_count, 2);
+    assert!(b.provinces[2].under_fog);
+    assert_eq!(b.provinces[2].trade_node_desc, Address::new(0x5000));
     super::reset();
 }

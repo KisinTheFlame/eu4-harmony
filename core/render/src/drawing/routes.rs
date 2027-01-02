@@ -1,8 +1,13 @@
 //! The simulation publishes route visibility and effects. The GUI binds
 //! graphics and repeats the box test for each camera view.
-use super::{icons::province::Frustum, Application, APP, WORLD};
+use super::{glyphs, icons::province::Frustum, producing_layers, vertices, Application, APP, WORLD};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{containers, memory::Memory, objects::Camera, points::Point};
+use eu4_harmony_core_native::{
+    containers,
+    memory::Memory,
+    objects::{gui::globals::SCALE as GRAPHICS_CONTEXT, Camera},
+    points::{GameFunction, Point},
+};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -20,10 +25,27 @@ const CONSTANTS: usize = 0x70;
 const BOX: usize = 0xe0;
 const LISTS: usize = 0x2358730;
 const DEBUG: usize = 0x233ff32;
+const BUILD_ROUTES: GameFunction<1> = GameFunction::at(0x10afa70);
+const RENDERER_OFFSET: usize = 0x88;
+const MANAGED_OFFSET: usize = 0x30d;
+const PRELOAD_SLOT: usize = 0x48;
+const ROUTE_VERTEX_STRIDE: usize = 0x20;
+const WORLD_IN_GAME: usize = 0x7484;
+const WORLD_RNW_GENERATING: usize = 0x7485;
+const FRONTEND_TRADE_ROUTES: usize = 0x233fe9d;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x10a6d5c, "e8 5f 01 00 00 4c 8b c3 0f 28 ce 48 8b cd e8 21 0d 00 00", "trade route update before the province markers"),
+        Point::keep(0x10a6f26, "80 ba 84 74 00 00 00 75 09 80 3d 67 8f 29 01 00", "construct trade routes once in game")
+            .uses(&[WORLD_IN_GAME, FRONTEND_TRADE_ROUTES]),
+        Point::keep(BUILD_ROUTES, "48 89 4c 24 08 53 55 56 57 41 54 41 55 41 56 41 57", "build trade routes"),
+        Point::keep(0x10afa92, "80 b8 85 74 00 00 00", "skip trade route construction during random new world generation")
+            .uses(&[WORLD_RNW_GENERATING]),
+        Point::mid_hook(0x13fae0f, "48 8b 5e 60 48 8b 05 9e e6 f4 00", "stage trade route mesh vertices off the main thread", &STAGE_MESH)
+            .uses(&[MESH, GRAPHICS_CONTEXT]),
+        Point::keep(0x13fae1a, "4c 8b 15 87 63 bd 00", "create trade route vertex buffer"),
+        Point::keep(0x13fae80, "48 8b 9d a0 07 00 00", "epilogue of trade route mesh build"),
         Point::keep(0x10a6f47, "48 8b 57 20 80 ba 78 07 00 00 00 48 8d 42 30 48 89 44 24 40 74 1a 48 8d 82 48 02 00 00 48 89 44 24 48 48 8d 82 60 04 00 00 48 89 44 24 50", "trade routes use both wrap views when the map wraps").uses(&[CAMERA]),
         Point::mid_hook(0x10a6f80, "48 2b 8f b8 04 00 00", "begin the complete trade route list after construction", &BEGIN).uses(&[ROUTES]),
         Point::keep(0x10a6f87, "48 c1 f9 03 48 63 c1 48 89 44 24 58 85 c9 0f 8e 0b 05 00 00", "test for an empty route list after beginning capture"),
@@ -268,22 +290,195 @@ impl Resident {
     }
 }
 
+struct PendingMesh {
+    mesh: usize,
+    count: usize,
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Staging {
+    pending: Vec<PendingMesh>,
+    retired_handles: Vec<usize>,
+}
+
+static STAGING: Mutex<Staging> = Mutex::new(Staging { pending: Vec::new(), retired_handles: Vec::new() });
+
+fn stage_pending_mesh(m: &Memory, mesh: usize, count: usize, vertices_ptr: usize) {
+    if mesh == 0 || count == 0 {
+        return;
+    }
+    let Some(bytes) = count.checked_mul(ROUTE_VERTEX_STRIDE).and_then(|n| m.bytes(vertices_ptr, n).ok()) else {
+        return;
+    };
+    let _ = m.write(mesh, &(count as u32).to_le_bytes());
+    let _ = m.write(mesh + 0x08, &(ROUTE_VERTEX_STRIDE as u32).to_le_bytes());
+    let _ = m.write(mesh + 0x10, &0usize.to_le_bytes());
+    let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    staging.pending.retain(|p| p.mesh != mesh);
+    staging.pending.push(PendingMesh { mesh, count, data: bytes });
+}
+
+mid_hook! {
+    STAGE_MESH(ctx) -> Native = 0x13fae1a, Epilogue = 0x13fae80 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let mesh = unsafe { *((ctx.rsi + MESH) as *const usize) };
+        ctx.rbx = mesh;
+        if !producing_layers() {
+            ctx.rax = unsafe { *(m.at(GRAPHICS_CONTEXT) as *const usize) };
+            return Exit::Native;
+        }
+        stage_pending_mesh(&m, mesh, ctx.r12d() as usize, ctx.rdi);
+        Exit::Epilogue
+    }
+}
+
+pub(super) fn ensure_constructed(m: &Memory, map: usize) -> Result<()> {
+    if map == 0 {
+        return Ok(());
+    }
+    let begin = m.ptr(map + ROUTES)?;
+    let end = m.ptr(map + ROUTES + 8)?;
+    if end.wrapping_sub(begin) >= 8 {
+        return Ok(());
+    }
+    let world = m.ptr(m.at(WORLD))?;
+    if world == 0 || m.u8(world + WORLD_RNW_GENERATING)? != 0 {
+        return Ok(());
+    }
+    if m.u8(world + WORLD_IN_GAME)? == 0 && m.u8(m.at(FRONTEND_TRADE_ROUTES))? == 0 {
+        return Ok(());
+    }
+    STAGING.lock().unwrap_or_else(|e| e.into_inner()).pending.clear();
+    BUILD_ROUTES.call(m, [map])?;
+    Ok(())
+}
+
+fn drain_retired_handles(m: &Memory) {
+    debug_assert!(super::on_main());
+    let handles = {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        if staging.retired_handles.is_empty() {
+            return;
+        }
+        std::mem::take(&mut staging.retired_handles)
+    };
+    for handle in handles {
+        if handle != 0 {
+            if let Err(e) = glyphs::RELEASE_VERTICES.call(m, [handle]) {
+                log_once!("drawing: releasing retired trade route vertex buffer failed: {e}");
+            }
+        }
+    }
+}
+
+pub(super) fn submit_pending(m: &Memory) -> Result<()> {
+    if !super::on_main() {
+        return Ok(());
+    }
+    drain_retired_handles(m);
+    let pending = {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        if staging.pending.is_empty() {
+            return Ok(());
+        }
+        std::mem::take(&mut staging.pending)
+    };
+    let restore = |items: Vec<PendingMesh>| {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut merged = items;
+        merged.retain(|p| !staging.pending.iter().any(|n| n.mesh == p.mesh));
+        merged.append(&mut staging.pending);
+        staging.pending = merged;
+    };
+    let context = m.ptr(m.at(GRAPHICS_CONTEXT)).unwrap_or(0);
+    let renderer = if context != 0 { m.ptr(context + RENDERER_OFFSET).unwrap_or(0) } else { 0 };
+    if renderer == 0 {
+        restore(pending);
+        return Err("missing trade route renderer".into());
+    }
+    let managed = m.u8(renderer + MANAGED_OFFSET)? != 0;
+    let mut iter = pending.into_iter();
+    while let Some(item) = iter.next() {
+        let install = || -> Result<()> {
+            let handle = glyphs::CREATE_VERTICES.call(m, [renderer, 0, item.count, ROUTE_VERTEX_STRIDE, 0, 0])?;
+            if handle == 0 {
+                return Err("trade route vertex buffer creation failed".into());
+            }
+            if let Err(e) = vertices::upload(m, handle, 0, ROUTE_VERTEX_STRIDE, &item.data, 0).and_then(|()| {
+                if managed {
+                    let buffer = m.ptr(handle)?;
+                    m.call(m.vslot(buffer, PRELOAD_SLOT)?, &[buffer])?;
+                }
+                if let Ok(old) = m.ptr(item.mesh + 0x10) {
+                    if old != 0 {
+                        let _ = glyphs::RELEASE_VERTICES.call(m, [old]);
+                    }
+                }
+                m.write(item.mesh + 0x10, &handle.to_le_bytes())?;
+                m.write(item.mesh + 0x08, &(ROUTE_VERTEX_STRIDE as u32).to_le_bytes())?;
+                m.write(item.mesh, &(item.count as u32).to_le_bytes())
+            }) {
+                let _ = glyphs::RELEASE_VERTICES.call(m, [handle]);
+                return Err(e);
+            }
+            Ok(())
+        };
+        if let Err(e) = install() {
+            let mut remaining = Vec::with_capacity(1 + iter.len());
+            remaining.push(item);
+            remaining.extend(iter);
+            restore(remaining);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 static CURRENT: Mutex<Option<Arc<Resident>>> = Mutex::new(None);
 
 fn current() -> MutexGuard<'static, Option<Arc<Resident>>> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn reset() {
+pub(super) fn clear_frame() {
     if super::on_main() {
         BUILD.take();
     }
     *current() = None;
 }
 
+pub(super) fn reset() {
+    clear_frame();
+    if super::on_main() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
+            drain_retired_handles(m);
+        }
+    }
+}
+
+fn retire_route(m: &Memory, route_addr: usize) {
+    let mesh = if route_addr != 0 { m.ptr(route_addr + MESH).unwrap_or(0) } else { 0 };
+    if mesh != 0 {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        staging.pending.retain(|p| p.mesh != mesh);
+        if !super::on_main() {
+            if let Ok(handle) = m.ptr(mesh + 0x10) {
+                if handle != 0 && m.write(mesh + 0x10, &0usize.to_le_bytes()).is_ok() {
+                    staging.retired_handles.push(handle);
+                }
+            }
+        }
+    }
+    clear_frame();
+    if super::on_main() {
+        drain_retired_handles(m);
+    }
+}
+
 replace_hook! {
-    RELEASE(_ctx) => {
-        reset();
+    RELEASE(ctx) => {
+        retire_route(&eu4_harmony_core_native::hooked_memory(), ctx.rcx);
         Replace::Original
     }
 }
@@ -294,6 +489,7 @@ pub(super) fn capture() -> Result<Snapshot> {
     install(resident)
 }
 pub(super) fn capture_reconciled<'a>(m: &Memory, map: usize, routes: impl Iterator<Item = (usize, &'a super::scene::PublishedTradeRoute)>) -> Result<Snapshot> {
+    submit_pending(m)?;
     let mut builder = Builder::default();
     for (route, value) in routes {
         if route != 0 && value.visible {
@@ -500,5 +696,33 @@ mod tests {
         check([None; 3], &[vec![], vec![], vec![]]);
         check([Some(view(100.)), Some(view(0.)), None], &[distant.clone(), near.clone(), vec![]]);
         check([Some(view(0.)), Some(view(-100.)), Some(view(100.))], &[near, vec![], distant]);
+    }
+
+    #[test]
+    fn staged_route_meshes_survive_frame_clear_and_retire_cleanly_on_destruction() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let _guard = super::super::panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let mesh_a = Object::new(0x28);
+        let mesh_b = Object::new(0x28).u64(0x10, 0x999);
+        let route_a = Object::new(0x100).u64(MESH, mesh_a.at() as u64);
+        let route_b = Object::new(0x100).u64(MESH, mesh_b.at() as u64);
+        let raw_vertices = [7u8; ROUTE_VERTEX_STRIDE * 3];
+        stage_pending_mesh(m, mesh_a.at(), 3, raw_vertices.as_ptr() as usize);
+        assert_eq!(m.u32(mesh_a.at()).unwrap(), 3);
+        assert_eq!(m.u32(mesh_a.at() + 0x08).unwrap(), ROUTE_VERTEX_STRIDE as u32);
+        assert_eq!(m.ptr(mesh_a.at() + 0x10).unwrap(), 0);
+        // Transient frame clears must not discard unsubmitted route meshes.
+        clear_frame();
+        assert_eq!(STAGING.lock().unwrap().pending.len(), 1);
+        // Destroying `route_a` removes its unsubmitted mesh immediately.
+        retire_route(m, route_a.at());
+        assert!(STAGING.lock().unwrap().pending.is_empty());
+        // Destroying `route_b` off the main thread detaches its D3D9 handle for main-thread release.
+        retire_route(m, route_b.at());
+        assert_eq!(m.ptr(mesh_b.at() + 0x10).unwrap(), 0);
+        assert_eq!(STAGING.lock().unwrap().retired_handles.pop(), Some(0x999));
+        reset();
     }
 }

@@ -37,12 +37,16 @@ const fn glide(to: View) -> View {
 }
 
 const PARIS: View = view(2842, 1494, 120);
+const CONSTANTINOPLE_HIGH: View = view(3254, 1344, 1300);
+const CONSTANTINOPLE: View = view(3254, 1344, 115);
 const WEST: View = view(5610, 325, 260);
 const EAST: View = view(22, 325, 260);
 const AFTER_SAVE: &[View] = &[PARIS, WEST, glide(EAST), glide(WEST), PARIS];
 const ROUTE: &[View] = &[
     PARIS,
     glide(view(2806, 1548, 120)), // London
+    CONSTANTINOPLE_HIGH,          // Discovered city/port outside initial frustum, above DETAIL_RANGE
+    glide(CONSTANTINOPLE),        // Zoom-in across DETAIL_RANGE to city/flag/port/trade-node height
     view(4928, 1232, 120),        // Kyoto
     view(4928, 1232, 1300),
     glide(view(4928, 1232, 180)),
@@ -78,7 +82,9 @@ fn start(game: &mut Game, fog: bool) -> Played<()> {
 fn look(game: &mut Game, view: View) -> Played<()> {
     let _: Camera = game.ask(&CameraRequest::LookAt { province: None, x: Some(view.x), y: Some(view.y), glide: None })?;
     let _: Camera = game.ask(&CameraRequest::Zoom { height: view.height })?;
-    std::thread::sleep(Duration::from_millis(400));
+    // Map label and trade-route fades (`0x10a5a28..0x10a5b29`) ramp at 1.0/s;
+    // wait past 1.0 s so reference captures steady-state `{0.0, 1.0}` opacity.
+    std::thread::sleep(Duration::from_millis(1200));
     let now: Camera = game.ask(&CameraRequest::Get {})?;
     game.check(now.x == view.x && now.y == view.y && now.height == view.height, format!("unexpected camera {now:?}"))
 }
@@ -176,7 +182,7 @@ impl TypedScenario for CameraTour {
             let expected = screenshot(&out.join(format!("reference-{i}.png")))?;
             let actual = screenshot(&held.join(format!("{i}.png")))?;
             let comparison = compare(&expected, &actual);
-            let check = game.check(comparison.agrees(frame), format!("stop {i}: differs from the game: {comparison:?}"));
+            let check = game.check(comparison.agrees(frame, ROUTE[i]), format!("stop {i}: differs from the game: {comparison:?}"));
             record.comparisons.push(comparison);
             check?;
         }
@@ -190,8 +196,8 @@ impl TypedScenario for CameraTour {
             .zip(&record.comparisons)
             .map(|(row, diff)| {
                 format!(
-                    "- Frame {} on publication {} at ({}, {}), height {}: {} unit models, {} strength windows, {} matching labels.",
-                    row.submitted, row.sequence, row.x, row.y, row.height, row.units, row.strength_windows, diff.matched
+                    "- Frame {} on publication {} at ({}, {}), height {}: {} 3D meshes ({} unit models), {} strength windows, {} matching labels, map ROI diff {:.4}.",
+                    row.submitted, row.sequence, row.x, row.y, row.height, row.meshes, row.units, row.strength_windows, diff.matched, diff.map_roi_diff
                 )
             })
             .collect()
@@ -251,6 +257,13 @@ fn verify(frames: &[Submission], route: &[View], fog: bool) -> Result<(), String
         if !(fog && goal.x == 2806) && ((f.units == 0) != hidden || (f.strength_windows == 0) != hidden) {
             return Err(format!("stop {i} has unexpected unit visibility: {f:?}"));
         }
+        // Discovered close-range city/port stops (`height <= 180`) must submit
+        // non-unit 3D meshes (province flags, 3D city/town buildings, ports, and
+        // trade nodes), even when Fog of War conceals foreign units (`f.units == 0`).
+        let discovered_city = goal.height <= 180 && (!fog || matches!(goal.x, 2842 | 2806 | 3254));
+        if discovered_city && f.meshes <= f.units + 4 {
+            return Err(format!("stop {i} is missing province flag, city, or port 3D meshes: {f:?}"));
+        }
         // The same wrapped copy can stay active on either side of the seam.
         if (goal.x == WEST.x || goal.x == EAST.x) && f.left + f.right != 1 {
             return Err("the glide lost its wrap view".into());
@@ -262,6 +275,7 @@ fn verify(frames: &[Submission], route: &[View], fog: bool) -> Result<(), String
 #[derive(Debug, Serialize, Deserialize)]
 struct Comparison {
     scene_diff: f64,
+    map_roi_diff: f64,
     expected: usize,
     shown: usize,
     matched: usize,
@@ -269,11 +283,13 @@ struct Comparison {
 }
 
 impl Comparison {
-    fn agrees(&self, frame: &Submission) -> bool {
-        self.scene_diff < 0.10
+    fn agrees(&self, frame: &Submission, goal: View) -> bool {
+        let on_seam = goal.x == WEST.x || goal.x == EAST.x;
+        self.scene_diff < 0.035
+            && self.map_roi_diff < 0.035
             && self.expected == self.matched
             && self.shown == self.expected
-            && if frame.strength_windows == 0 { self.expected == 0 } else { self.expected > 0 && (!matches!(frame.index, 5 | 6) || self.both_sides) }
+            && if frame.strength_windows == 0 { self.expected == 0 } else { self.expected > 0 && (!on_seam || self.both_sides) }
     }
 }
 
@@ -340,8 +356,15 @@ fn compare(reference: &Frame, held: &Frame) -> Comparison {
         }
     }
     let same_size = reference.width == held.width && reference.height == held.height;
+    let map_roi_diff = if same_size {
+        let (w, h) = (reference.width, reference.height);
+        reference.region_diff_ratio(held, w / 5, h / 5, w * 4 / 5, h * 4 / 5, 110).unwrap_or(1.0)
+    } else {
+        1.0
+    };
     Comparison {
         scene_diff: if same_size { reference.diff_ratio(held, 110) } else { 1.0 },
+        map_roi_diff,
         expected: expected.len(),
         shown: actual.len(),
         matched,
@@ -357,22 +380,25 @@ mod tests {
         ROUTE
             .iter()
             .enumerate()
-            .map(|(index, v)| Submission {
-                index,
-                sequence: 7,
-                batch: 19,
-                submitted: index as u64 * 10,
-                x: v.x,
-                y: v.y,
-                height: v.height,
-                left: u8::from(index == 5),
-                right: u8::from(index == 6),
-                units: usize::from(index != 3),
-                meshes: 10,
-                icons: 10,
-                strength_windows: usize::from(index != 3),
-                draw_us: 1000,
-                glide_frames: usize::from(v.glide) * 5,
+            .map(|(index, v)| {
+                let zoomed_out = v.height == 1300;
+                Submission {
+                    index,
+                    sequence: 7,
+                    batch: 19,
+                    submitted: index as u64 * 10,
+                    x: v.x,
+                    y: v.y,
+                    height: v.height,
+                    left: u8::from(v.x == WEST.x),
+                    right: u8::from(v.x == EAST.x),
+                    units: usize::from(!zoomed_out),
+                    meshes: if zoomed_out { 0 } else { 12 },
+                    icons: 10,
+                    strength_windows: usize::from(!zoomed_out),
+                    draw_us: 1000,
+                    glide_frames: usize::from(v.glide) * 5,
+                }
             })
             .collect()
     }
@@ -382,18 +408,26 @@ mod tests {
         let mut stops = frames();
         assert!(verify(&stops, ROUTE, false).is_ok());
         assert!(verify(&stops, ROUTE, true).is_err());
-        stops[6].sequence += 1;
+        let seam = ROUTE.iter().position(|v| v.x == EAST.x).unwrap();
+        stops[seam].sequence += 1;
         assert!(verify(&stops, ROUTE, false).is_err());
-        stops[6].sequence -= 1;
-        stops[6].right = 0;
+        stops[seam].sequence -= 1;
+        stops[seam].right = 0;
+        assert!(verify(&stops, ROUTE, false).is_err());
+        stops[seam].right = 1;
+        // Missing province flags / city buildings (`meshes <= units + 4`) at a close-range city stop fails `verify`.
+        let city_stop = ROUTE.iter().position(|v| v.x == CONSTANTINOPLE.x && v.height == CONSTANTINOPLE.height).unwrap();
+        stops[city_stop].meshes = stops[city_stop].units;
         assert!(verify(&stops, ROUTE, false).is_err());
     }
 
     #[test]
     fn identical_terrain_cannot_hide_a_missing_label() {
         let mut scene = Frame { width: 400, height: 64, frame_width: 400, frame_height: 64, bgr: vec![0; 400 * 64 * 3] };
-        let frame = &frames()[2];
-        assert!(!compare(&scene, &scene).agrees(frame));
+        let city_stop = ROUTE.iter().position(|v| v.x == 4928 && v.height == 120).unwrap();
+        let frame = &frames()[city_stop];
+        let goal = ROUTE[city_stop];
+        assert!(!compare(&scene, &scene).agrees(frame, goal));
         let draw_bar = |scene: &mut Frame, x: usize| {
             let p = (20 * 400 + x) * 3;
             scene.bgr[p + 2] = 25;
@@ -404,10 +438,12 @@ mod tests {
         draw_bar(&mut scene, 120);
         let mut reference = scene.clone();
         draw_bar(&mut reference, 280);
-        assert!(compare(&reference, &reference).agrees(frame));
-        assert!(!compare(&reference, &scene).agrees(frame));
+        assert!(compare(&reference, &reference).agrees(frame, goal));
+        assert!(!compare(&reference, &scene).agrees(frame, goal));
         let mut changed = reference.clone();
-        changed.bgr[(20 * 400 + 250) * 3..(20 * 400 + 270) * 3].fill(255);
-        assert!(!compare(&reference, &changed).agrees(frame));
+        for y in 16..48 {
+            changed.bgr[(y * 400 + 180) * 3..(y * 400 + 220) * 3].fill(255);
+        }
+        assert!(!compare(&reference, &changed).agrees(frame, goal));
     }
 }

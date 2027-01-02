@@ -525,6 +525,13 @@ pub(super) fn initial_scene(m: &Memory) -> eu4_harmony_core_base::Result<Publica
     let mut p = Publication::new_placeholder(root, PublicationSeq::new(0));
     let mut places = super::scene::PlacePass::default();
     populate_publication(m, &ctx, current_sp_session(), &mut PublicationBuilder::wrap(&mut p), &[], &mut places).map_err(|e| format!("{e:?}"))?;
+    if let Ok(app) = m.ptr(m.at(APP)) {
+        if app != 0 {
+            if let Ok(map) = m.ptr(app + Application::MAP) {
+                super::routes::ensure_constructed(m, map)?;
+            }
+        }
+    }
     p.scene = Some(super::scene::capture(m, &ctx, &p, &mut places)?);
     Ok(p)
 }

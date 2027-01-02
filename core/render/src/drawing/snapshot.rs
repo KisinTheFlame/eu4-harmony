@@ -93,7 +93,8 @@ pub(super) fn capture_layers(m: &Memory) -> Result<PublishedLayers> {
                     return Err(e);
                 }
             }
-            super::prepare::frame(m, idler, &mut super::prepare::Completed::None)
+            super::prepare::frame(m, idler, &mut super::prepare::Completed::None)?;
+            routes::ensure_constructed(m, map)
         })?;
         let mut layers = Arc::<MapLayersSnapshot>::default();
         let data = Arc::get_mut(&mut layers).unwrap();
@@ -166,6 +167,7 @@ impl MapLayersSnapshot {
         self.canals.submit(m)?;
         self.minimap.submit(m)?;
         self.glyphs.submit(m)?;
+        routes::submit_pending(m)?;
         if self.device.is_some() {
             self.mode.adopt(m, self.idler)?;
         }
@@ -195,7 +197,7 @@ impl MapLayersSnapshot {
 pub(super) fn clear_frame() {
     arrows::clear_frame();
     meshes::clear_frame();
-    routes::reset();
+    routes::clear_frame();
 }
 
 pub(super) fn reset() {

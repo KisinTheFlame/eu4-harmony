@@ -143,19 +143,24 @@ impl Frame<'_> {
         trackers: &mut HashMap<usize, Caravan>,
         prior: &HashMap<usize, Tag>,
         owners: &mut HashMap<usize, Tag>,
+        route_views: &mut Vec<bool>,
     ) -> Result<routes::Snapshot> {
         let m = self.m;
         let routes = containers::pointers(m, self.map + 0x4b8, containers::MOST)?;
         if !routes.is_empty() && routes.len() != self.scene.routes.len() {
             return Err("trade routes changed".into());
         }
+        route_views.clear();
+        route_views.reserve(routes.len());
         let mut live = HashSet::new();
         for (&route, value) in routes.iter().zip(&self.scene.routes) {
             if route == 0 {
+                route_views.push(false);
                 continue;
             }
             let bounds = routes::Bounds::read(m, route)?;
             let advance = value.visible && value.mode != 0 && self.views.iter().flatten().any(|v| bounds.intersects(v));
+            route_views.push(advance);
             let points = if advance { span(m, route + 0x88, 12)?.map(|at| position(m, at)).collect::<Result<Vec<_>>>()? } else { vec![] };
             for at in span(m, route + 0xa0, 0x90)? {
                 use std::collections::hash_map::Entry;

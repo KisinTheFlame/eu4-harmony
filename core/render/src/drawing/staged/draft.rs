@@ -52,6 +52,7 @@ pub(in crate::drawing) fn sync_published_frame(m: &Memory, idler: usize, executo
     let current = || FRAMES.matching(idler, source.root, source.device).filter(|f| f.data.world.meshes.current() && f.data.icons.active());
     if (current().is_none_or(|f| f.data.source != Some(source))
         || crate::drawing::meshes::needs_mesh_release(p.mesh_stamp)
+        || crate::drawing::scene::needs_camera_reconcile(m, idler, p)
         || crate::drawing::gui_queue::needs_gui_pass())
         && prepare_published_frame(m, idler).is_none()
     {
@@ -75,6 +76,7 @@ pub(super) fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
     }
     p.scene.as_ref()?;
     let flags = p.flags.as_ref()?;
+    let camera_dirty = crate::drawing::scene::needs_camera_reconcile(m, idler, p);
     let old = FRAMES
         .matching(idler, source.root, source.device)
         .filter(|f| f.data.world.meshes.current() && !crate::drawing::meshes::needs_mesh_release(p.mesh_stamp));
@@ -83,7 +85,7 @@ pub(super) fn prepare_published_frame(m: &Memory, idler: usize) -> Option<()> {
     let draft_seq = draft.sequence;
     let prepare = || -> Result<()> {
         flags::install_published(idler, flags);
-        if old.is_none() {
+        if old.is_none() || camera_dirty {
             draft.world = reconcile_world(m, idler, p, flags)?;
         }
         if !FRAMES.owns(&draft) {

@@ -16,7 +16,7 @@ use std::{
     fmt::Write,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct CameraStop {
@@ -99,6 +99,8 @@ struct Tour {
     view: Option<View>,
     gliding_from: Option<View>,
     glide_frames: usize,
+    settled_fades: Option<[u32; 3]>,
+    settle_started: Option<Instant>,
     frames: String,
     windows: String,
 }
@@ -111,6 +113,8 @@ impl Tour {
             view: None,
             gliding_from: None,
             glide_frames: 0,
+            settled_fades: None,
+            settle_started: None,
             frames: "index\tsequence\tbatch\tsubmitted\tx\ty\theight\tleft\tright\tunits\tmeshes\ticons\tstrength_windows\tdraw_us\tglide_frames\tparticles\n"
                 .into(),
             windows: "index\tx\ty\twidth\theight\n".into(),
@@ -134,40 +138,58 @@ impl Route for Tour {
         if camera == 0 || m.ptr(camera)? != m.at(Camera::CLASS) || m.u8(camera + Camera::LOCKED)? != 0 {
             return Err("missing or locked camera".into());
         }
-        if stop.input {
-            if !self.playback.advance(at.index, m, camera)? {
-                return Ok(false);
-            }
-        } else if at.index != 0 {
-            if let Some(origin) = self.gliding_from {
-                let current = View::read(m, camera)?;
-                if !current.near(stop) {
-                    if current != origin {
-                        self.glide_frames += 1;
+        if self.settled_fades.is_none() {
+            if stop.input {
+                if !self.playback.advance(at.index, m, camera)? {
+                    return Ok(false);
+                }
+            } else if at.index != 0 {
+                if let Some(origin) = self.gliding_from {
+                    let current = View::read(m, camera)?;
+                    if !current.near(stop) {
+                        if current != origin {
+                            self.glide_frames += 1;
+                        }
+                        return Ok(false);
                     }
-                    return Ok(false);
+                    if self.glide_frames == 0 {
+                        return Err("glide reached its destination without an intermediate view".into());
+                    }
+                    self.gliding_from = None;
+                } else {
+                    // The game's own goal setter picks the nearest wrapped copy.
+                    // No province lookup, manual matrix updates or synthetic dt.
+                    functions::LOOK_AT_POSITION.call(m, [idler, stop.x as usize, stop.y as usize])?;
+                    let x = f32::from_bits(m.u32(camera + Camera::GOAL_LOOK_AT)?);
+                    let goal = [x, stop.height as f32, stop.y as f32];
+                    functions::LOOK_FROM.call(m, [camera, goal.as_ptr() as usize])?;
+                    if stop.glide {
+                        self.gliding_from = Some(View::read(m, camera)?);
+                        return Ok(false);
+                    }
                 }
-                if self.glide_frames == 0 {
-                    return Err("glide reached its destination without an intermediate view".into());
-                }
-                self.gliding_from = None;
-            } else {
-                // The game's own goal setter picks the nearest wrapped copy.
-                // No province lookup, manual matrix updates or synthetic dt.
-                functions::LOOK_AT_POSITION.call(m, [idler, stop.x as usize, stop.y as usize])?;
-                let x = f32::from_bits(m.u32(camera + Camera::GOAL_LOOK_AT)?);
-                let goal = [x, stop.height as f32, stop.y as f32];
-                functions::LOOK_FROM.call(m, [camera, goal.as_ptr() as usize])?;
-                if stop.glide {
-                    self.gliding_from = Some(View::read(m, camera)?);
-                    return Ok(false);
-                }
+                functions::SETTLE.call(m, [camera])?;
             }
-            functions::SETTLE.call(m, [camera])?;
         }
         let view = View::read(m, camera)?;
         if !stop.input && !view.near(stop) {
             return Err(format!("stop {}: camera is at {view:?}", at.index));
+        }
+        if !stop.input {
+            // Map label and trade-route fades (`map + 0x63c`, `+0x640`, `+0x100`)
+            // ramp at 1.0 per second across draw frames (`0x10a5a28..0x10a5b29`)
+            // until clamping to `0.0` or `1.0`. Hold on the same publication
+            // until those fades reach their steady-state endpoints regardless of
+            // display refresh rate, matching the reference stop.
+            let map = m.ptr(m.ptr(idler + 0x330)? + 0x360)?;
+            let fades = [m.u32(map + 0x63c)?, m.u32(map + 0x640)?, m.u32(map + 0x100)?];
+            let endpoints = fades.into_iter().all(|bits| bits == 0 || bits == 1f32.to_bits());
+            let stable = self.settled_fades == Some(fades) && endpoints;
+            self.settled_fades = Some(fades);
+            let started = *self.settle_started.get_or_insert_with(Instant::now);
+            if !stable && started.elapsed() < Duration::from_millis(1500) {
+                return Ok(false);
+            }
         }
         self.view = Some(view);
         DRAW.set(Some(Counts::default()));
@@ -213,6 +235,8 @@ impl Route for Tour {
         )
         .unwrap();
         self.glide_frames = 0;
+        self.settled_fades = None;
+        self.settle_started = None;
         Ok(())
     }
 }

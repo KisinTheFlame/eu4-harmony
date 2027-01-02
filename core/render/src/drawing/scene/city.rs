@@ -79,7 +79,7 @@ fn constructions(m: &Memory, p: usize) -> Result<Vec<usize>> {
     result
 }
 impl City<'_> {
-    pub fn signature(&self, owner: Tag, c: usize, kind: usize) -> Result<CitySignature> {
+    pub fn signature(&self, owner: Tag, c: usize, kind: usize, under_fog: bool, in_game_world: bool) -> Result<CitySignature> {
         let Self { src, p, .. } = *self;
         let m = src.m;
         let mut tmp = 0i32;
@@ -106,10 +106,14 @@ impl City<'_> {
                 buildings.push(src.resolve(|out| GameFunction::at(points::BUILDING_NAME).call(m, [out, b, p]))?);
             }
         }
-        let constructions = constructions(m, p)?
-            .into_iter()
-            .map(|b| src.resolve(|out| GameFunction::at(points::CONSTRUCTION_NAME).call(m, [out, b, p])))
-            .collect::<Result<_>>()?;
+        let constructions = if under_fog {
+            vec![]
+        } else {
+            constructions(m, p)?
+                .into_iter()
+                .map(|b| src.resolve(|out| GameFunction::at(points::CONSTRUCTION_NAME).call(m, [out, b, p])))
+                .collect::<Result<_>>()?
+        };
         let read = |base, offset| if base == 0 { Ok(0) } else { m.ptr(base + offset) };
         let local = m.ptr(p + 0x440)?;
         let primary = m.ptr(c + 0x1228)?;
@@ -124,7 +128,8 @@ impl City<'_> {
             read(group, 0x30)?,
             src.western,
         ];
-        Ok(CitySignature { owner, city_size, tiers, inland, has_siege: m.ptr(p + 0x388)? != 0, reformation, buildings, constructions, house_gfx_chain })
+        let has_siege = (!under_fog || in_game_world) && m.ptr(p + 0x388)? != 0;
+        Ok(CitySignature { owner, city_size, tiers, inland, has_siege, reformation, buildings, constructions, house_gfx_chain })
     }
     pub fn build(&self, s: &CitySignature) -> Result<Vec<CityEntitySpec>> {
         let m = self.src.m;
@@ -290,54 +295,120 @@ fn placement(m: &Memory, map: usize, id: ProvinceId, center: [f32; 3], yaw: f32,
     Ok(Some([x, z]))
 }
 
-#[test]
-fn city_footprints_follow_both_masks_and_cache_by_signature_and_canal_revision() {
-    use eu4_harmony_core_native::test_image::{Image, Object};
-    let image = Image::new();
-    let m = image.memory();
-    let pixels = Object::new(128);
-    pixels.set(0, &[1u16.to_le_bytes(); 64].concat());
-    let mask = || {
-        let bytes = Object::new(64);
-        bytes.set(0, &[100; 64]);
-        Object::new(48).i32(0x10, 1).i32(0x1c, 8).points_to(0x28, bytes)
-    };
-    let map = Object::new(0x308).i32(0x28, 8).i32(0x2c, 8).points_to(0x10, pixels).points_to(0x2f8, mask()).points_to(0x300, mask());
-    let mut search = Search::new();
-    let mut outer = Search::new();
-    assert_eq!(outer.next(true), Some(Cell { x: -1, z: 0 }));
-    assert_eq!(outer.next(true), Some(Cell { x: -2, z: 0 }));
-    let first = search.next(false).unwrap();
-    let sample = || placement(m, map.at(), ProvinceId::new(1).unwrap(), [3., 0., 3.], 0., first).unwrap();
-    assert_eq!(sample(), Some([3., 4.]));
-    let mut seen = HashSet::from([(first.x, first.z)]);
-    while let Some(cell) = search.next(false) {
-        assert!(seen.insert((cell.x, cell.z)));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn city_footprints_follow_both_masks_and_cache_by_signature_and_canal_revision() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let image = Image::new();
+        let m = image.memory();
+        let pixels = Object::new(128);
+        pixels.set(0, &[1u16.to_le_bytes(); 64].concat());
+        let mask = || {
+            let bytes = Object::new(64);
+            bytes.set(0, &[100; 64]);
+            Object::new(48).i32(0x10, 1).i32(0x1c, 8).points_to(0x28, bytes)
+        };
+        let map = Object::new(0x308).i32(0x28, 8).i32(0x2c, 8).points_to(0x10, pixels).points_to(0x2f8, mask()).points_to(0x300, mask());
+        let mut search = Search::new();
+        let mut outer = Search::new();
+        assert_eq!(outer.next(true), Some(Cell { x: -1, z: 0 }));
+        assert_eq!(outer.next(true), Some(Cell { x: -2, z: 0 }));
+        let first = search.next(false).unwrap();
+        let sample = || placement(m, map.at(), ProvinceId::new(1).unwrap(), [3., 0., 3.], 0., first).unwrap();
+        assert_eq!(sample(), Some([3., 4.]));
+        let mut seen = HashSet::from([(first.x, first.z)]);
+        while let Some(cell) = search.next(false) {
+            assert!(seen.insert((cell.x, cell.z)));
+        }
+        assert_eq!(seen.len(), 2600);
+        for offset in [0x2f8, 0x300] {
+            let cell = m.ptr(m.ptr(map.at() + offset).unwrap() + 0x28).unwrap() + 26;
+            m.write(cell, &[99]).unwrap();
+            assert_eq!(sample(), None);
+            m.write(cell, &[100]).unwrap();
+        }
+        let mut slot = None;
+        let mut get = |size, revision| {
+            cached(&mut slot, CitySignature { city_size: size, ..Default::default() }, revision, |_| {
+                Ok(vec![CityEntitySpec {
+                    list: CityEntityList::House,
+                    desc: Address::new(1).unwrap(),
+                    pos: [3., 19., 4.],
+                    yaw: 0.,
+                    apply_owner_flag: false,
+                    play_idle: false,
+                }])
+            })
+            .unwrap()
+        };
+        let a = get(1, 1);
+        assert!(Arc::ptr_eq(&a, &get(1, 1)));
+        let b = get(2, 1);
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&b, &get(2, 2)));
     }
-    assert_eq!(seen.len(), 2600);
-    for offset in [0x2f8, 0x300] {
-        let cell = m.ptr(m.ptr(map.at() + offset).unwrap() + 0x28).unwrap() + 26;
-        m.write(cell, &[99]).unwrap();
-        assert_eq!(sample(), None);
-        m.write(cell, &[100]).unwrap();
+
+    #[test]
+    fn city_signature_suppresses_only_constructions_under_fog_of_war() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        use game::{player::Player, CountryTable, NativeWorld};
+        extern "C" fn dev(_: usize, out: *mut i32) -> usize {
+            unsafe { *out = 10_000 };
+            0
+        }
+        extern "C" fn noop_fn() -> usize {
+            0
+        }
+        extern "C" fn fill_constructions(_: usize, vec_at: usize) -> usize {
+            static ITEM: usize = 0x7000;
+            unsafe {
+                *((vec_at + 8) as *mut usize) = std::ptr::from_ref(&ITEM) as usize;
+                *((vec_at + 0x10) as *mut u32) = 1;
+                *((vec_at + 0x14) as *mut u32) = 1;
+            }
+            0
+        }
+        extern "C" fn lookup_fn(_: usize, _: usize) -> usize {
+            0x9000
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image
+            .u64(meshes::MANAGER, 0)
+            .i32(points::CITY_SCALE, 1f32.to_bits() as i32)
+            .function(points::DEVELOPMENT, dev as *const ())
+            .function(points::TAX, dev as *const ())
+            .function(points::PRODUCTION, dev as *const ())
+            .function(points::MANPOWER, dev as *const ())
+            .function(points::INIT_CONSTRUCTIONS, noop_fn as *const ())
+            .function(points::CONSTRUCTIONS, fill_constructions as *const ())
+            .function(points::DROP_CONSTRUCTIONS, noop_fn as *const ())
+            .function(points::CONSTRUCTION_NAME, noop_fn as *const ())
+            .function(game_string::DESTROY_AT.rva(), noop_fn as *const ())
+            .function(crate::drawing::ambient::LOOKUP.rva(), lookup_fn as *const ());
+        let prov = Object::new(Province::SIZE).u64(0x388, 0x1234);
+        let country = Object::new(0x1900).u64(0x1890, 0x4444);
+        let world_obj = Object::new(8);
+        let ctx = game::World {
+            world: NativeWorld::from_addr(world_obj.at()).unwrap(),
+            countries: CountryTable::from_addr(world_obj.at()).unwrap(),
+            date: 0,
+            player: Player::Observes { own: Tag(0), in_view: None },
+        };
+        let src = Source { m, ctx: &ctx, map: 0, data: 0, viewer: Tag(0), provinces: prov.at(), count: 1, western: 0x1111 };
+        let city = City { src: &src, p: prov.at(), marker: 0, id: ProvinceId::new(1).unwrap() };
+        let clear_sig = city.signature(Tag(1), country.at(), 0, false, true).unwrap();
+        let fog_sig = city.signature(Tag(1), country.at(), 0, true, true).unwrap();
+        assert_eq!(clear_sig.city_size, 5_000);
+        assert_eq!(clear_sig.tiers, [2, 2, 2]);
+        assert!(clear_sig.has_siege);
+        assert_eq!(clear_sig.constructions, vec![Address::new(0x9000)]);
+        assert_eq!(fog_sig.city_size, 5_000);
+        assert_eq!(fog_sig.tiers, [2, 2, 2]);
+        assert!(fog_sig.has_siege);
+        assert!(fog_sig.constructions.is_empty());
     }
-    let mut slot = None;
-    let mut get = |size, revision| {
-        cached(&mut slot, CitySignature { city_size: size, ..Default::default() }, revision, |_| {
-            Ok(vec![CityEntitySpec {
-                list: CityEntityList::House,
-                desc: Address::new(1).unwrap(),
-                pos: [3., 19., 4.],
-                yaw: 0.,
-                apply_owner_flag: false,
-                play_idle: false,
-            }])
-        })
-        .unwrap()
-    };
-    let a = get(1, 1);
-    assert!(Arc::ptr_eq(&a, &get(1, 1)));
-    let b = get(2, 1);
-    assert!(!Arc::ptr_eq(&a, &b));
-    assert!(!Arc::ptr_eq(&b, &get(2, 2)));
 }
