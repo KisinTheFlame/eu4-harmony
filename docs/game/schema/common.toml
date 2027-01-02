@@ -74,9 +74,93 @@ fields = [
   { offset = 0x07, name = "valid", type = "u8" },
 ]
 
-[structs.UnitTask]
+[structs.StdMapNode]
+size = 0x28
 analysis_only = true
+fields = [
+  { offset = 0x00, name = "left", type = "StdMapNode*" },
+  { offset = 0x08, name = "parent", type = "StdMapNode*" },
+  { offset = 0x10, name = "right", type = "StdMapNode*" },
+  { offset = 0x19, name = "is_nil", type = "u8" },
+  { offset = 0x20, name = "value", type = "u64" },
+]
+
+[vtables.UnitTask]
+rva = "0x1d1e800"
+doc = "CUnitMission / idle task virtual dispatch table."
+slots = [
+  { offset = 0x50, name = "get_type", rust_const = "KIND", doc = "Vtable offset of `CUnitMission::GetType` (`0x50`).", sig = "i32(UnitTask* self)" },
+  { offset = 0x78, name = "idle_78", doc = "Idle task shared vtable slot (`0x78`)." },
+  { offset = 0x80, name = "idle_80", doc = "Idle task shared vtable slot (`0x80`)." },
+]
+
+[structs.UnitTask]
+doc = "Unit task / mission (`CUnitMission`, vtable `classes::IDLE_TASK`)."
+vtable = "UnitTask"
 fields = []
+
+[structs.Token]
+doc = "Game parser token (`CToken`, `0x208` bytes): kind, 512-byte text buffer, and quoted flag."
+size = 0x208
+fields = [
+  { offset = 0x00, name = "kind", kind = "mut", type = "i32", doc = "Token kind (`i32`, e.g. EOF `0x13`)." },
+  { offset = 0x04, name = "text", kind = "addr", ghidra_type = "u8[512]", doc = "Inline 512-byte NUL-terminated token text buffer." },
+  { offset = 0x204, name = "is_quoted", kind = "mut", type = "u8", doc = "Nonzero when the token was quoted." },
+]
+
+[vtables.TextLexer]
+rva = "0x1dbf958"
+doc = "CTextLexer vtable."
+slots = [
+  { offset = 0x00, name = "dtor", rust_const = "DESTROY", doc = "Vtable offset of the lexer destructor.", sig = "void(TextLexer* self, u32 flags)", rva = "0x170ccb0" },
+  { offset = 0x08, name = "next_token", rust_const = "NEXT_TOKEN", doc = "Vtable offset advancing to the next token (`bool(TextLexer*)`).", sig = "bool(TextLexer* self)" },
+]
+
+[structs.TextLexer]
+doc = "Text tokenizer (`CTextLexer`, `0x220` bytes, vtable `0x1dbf958`)."
+size = 0x220
+vtable = "TextLexer"
+fields = [
+  { offset = 0x08, name = "stream", type = "Option<MemoryStream>", doc = "Backing stream pointer (`MemoryStream*`)." },
+  { offset = 0x10, name = "last_result", kind = "mut", type = "i32", doc = "Last `next_token` return value (`i32`)." },
+  { offset = 0x14, name = "token", kind = "sub", type = "Token", doc = "Embedded current token ([`Token`])." },
+  { offset = 0x21c, name = "peeked", kind = "mut", type = "u8", doc = "Nonzero when [`Self::TOKEN`] was peeked ahead." },
+]
+
+[structs.SaveWriter]
+doc = "Save/command block writer (`CWriter`, `0x20` bytes, vtable `commands_rva::WRITER_VTABLE`)."
+size = 0x20
+fields = [
+  { offset = 0x08, name = "depth", type = "i32", doc = "Current nested block depth (`i32`)." },
+  { offset = 0x10, name = "stream", kind = "mut", type = "usize", doc = "Backing output stream pointer." },
+  { offset = 0x18, name = "binary", kind = "mut", type = "bool", doc = "Nonzero when writing binary token format." },
+]
+
+[structs.SaveReader]
+doc = "Save/command block reader (`CReader`, `0x6a8` bytes)."
+size = 0x6a8
+fields = [
+  { offset = 0x28, name = "tokenizer", type = "Option<TextLexer>", doc = "Tokenizer reading tokens from the stream ([`TextLexer`])." },
+  { offset = 0x30, name = "key_token", kind = "sub", type = "Token", doc = "Current entry key token (`u32` kind at `+0x30`, text at `+0x34`)." },
+  { offset = 0x440, name = "value_type", type = "u32", doc = "Current value token type (`u32`)." },
+]
+
+[vtables.FileStream]
+rva = "0x1dbfa98"
+doc = "CFileStream vtable."
+slots = [
+  { offset = 0x00, name = "dtor", rust_const = "DESTROY", doc = "Vtable offset of the file stream destructor.", sig = "void(FileStream* self, u32 flags)", rva = "0x1710510" },
+  { offset = 0x80, name = "position", rust_const = "POSITION_SLOT", doc = "Vtable offset returning stream position.", sig = "i64(FileStream* self)", rva = "0x1710c10" },
+  { offset = 0x88, name = "size", rust_const = "SIZE_SLOT", doc = "Vtable offset returning stream size.", sig = "i32(FileStream* self)", rva = "0x1710bd0" },
+  { offset = 0x98, name = "checksum_sum", rust_const = "SUM_SLOT", doc = "Vtable offset computing stream checksum sum.", sig = "u32(FileStream* self, i32 count)", rva = "0x1710c00" },
+]
+
+[structs.FileStream]
+doc = "File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`)."
+vtable = "FileStream"
+fields = [
+  { offset = 0x38, name = "file_holder", type = "usize", doc = "Pointer to PhysFS file handle holder." },
+]
 
 [structs.CModifierSetBase]
 size = 0xc0

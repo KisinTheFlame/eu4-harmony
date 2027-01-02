@@ -52,7 +52,7 @@ impl DiplomaticAction {
     pub const ACCEPTED: i32 = 2;
 
     /// Allocation size of an alliance action (`classes::ALLIANCE`).
-    pub const ALLIANCE_SIZE: usize = 0x40;
+    pub const ALLIANCE_SIZE: usize = AllianceAction::SIZE;
 
     /// Calls [`Self::KIND`] to read the save token of this action's kind.
     #[inline]

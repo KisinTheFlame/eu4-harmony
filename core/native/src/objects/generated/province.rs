@@ -87,6 +87,25 @@ native_object! {
     pub struct Culture {
         /// Save/script token ID (`u32`).
         token: u32 @ 0x10,
+        /// Culture script key (`std::string`).
+        sub key: NativeString @ 0x48,
+        /// Owning culture group pointer.
+        group: Option<CultureGroup> @ 0x88,
+        /// Culture database index (`i32`).
+        index: i32 @ 0x90,
+    }
+}
+
+impl Culture {
+    /// Vtable offset answering whether a culture or religion object is real/valid.
+    pub const VALID: usize = 0x40;
+}
+
+native_object! {
+    /// A culture group (`CCultureGroup`, `Culture::GROUP`).
+    pub struct CultureGroup {
+        /// Culture group script key (`std::string`).
+        sub key: NativeString @ 0x38,
     }
 }
 
@@ -145,6 +164,14 @@ native_object! {
 }
 
 native_object! {
+    /// Global institution database (`CInstitutionManager`).
+    pub struct InstitutionDatabase {
+        /// Vector of all institution definitions (`std::vector<CInstitution*>`).
+        sub institutions: PtrVec<Institution> @ 0x10,
+    }
+}
+
+native_object! {
     /// The map singleton (`CMap`, at [`crate::objects::campaign::globals::MAP`]).
     pub struct Map {
         /// Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`]).
@@ -157,6 +184,16 @@ native_object! {
         sub provinces: StructVec<Province> @ 0x6f0,
         /// Terrain definitions (`std::vector<Terrain*>`).
         sub terrains: PtrVec<Terrain> @ 0x758,
+    }
+}
+
+native_object! {
+    /// One `(modifier_id, value)` pair (`0x08` bytes) stored in [`ModifierSet::PAIRS`].
+    pub struct ModifierPair (size = 0x8) {
+        /// Modifier type ID (`i32`).
+        id: i32 @ 0x00,
+        /// Fixed-point modifier value (`i32`).
+        value: i32 @ 0x04,
     }
 }
 

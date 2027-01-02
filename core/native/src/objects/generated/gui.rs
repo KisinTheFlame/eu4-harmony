@@ -17,6 +17,21 @@ native_object! {
     }
 }
 
+impl ArmyPanel {
+    /// Vtable offset returning the selected army.
+    pub const SELECTED_ARMY: usize = 0x08;
+}
+
+native_object! {
+    /// Character event target object (`events::POST`).
+    pub struct CharEventTarget {}
+}
+
+impl CharEventTarget {
+    /// Vtable offset posting typed character events.
+    pub const POST: usize = 0x18;
+}
+
 native_object! {
     /// A diplomacy offer dialog (subclass of [`GuiDialog`]).
     ///
@@ -55,6 +70,15 @@ native_object! {
     }
 }
 
+impl GuiButton {
+    /// Vtable offset of enabling/disabling double-click reporting.
+    pub const SET_DOUBLE_CLICK: usize = 0x160;
+    /// Vtable offset of enabling/disabling right-click reporting.
+    pub const SET_RIGHT_CLICK: usize = 0x170;
+    /// Vtable offset setting a flag button's country (`(button, &tag, 1, 0)`).
+    pub const SET_COUNTRY: usize = 0x218;
+}
+
 native_object! {
     /// Callback object invoked by a [`GuiSignal`] (`0x78` bytes, `classes::CALLBACK`).
     pub struct GuiCallback (size = 0x78) {
@@ -69,6 +93,15 @@ native_object! {
     }
 }
 
+impl GuiCallback {
+    /// Vtable offset of the left-click method.
+    pub const CLICKED_METHOD: usize = 0x10;
+    /// Vtable offset of the double-click method.
+    pub const DOUBLE_CLICK_METHOD: usize = 0x58;
+    /// Vtable offset of the right-click method.
+    pub const RIGHT: usize = 0x68;
+}
+
 native_object! {
     /// Base dialog with agree and decline buttons.
     pub struct GuiDialog {
@@ -77,6 +110,15 @@ native_object! {
         /// Nonzero once answered and closing.
         mut done: bool @ 0x114,
     }
+}
+
+impl GuiDialog {
+    /// Vtable offset invoked by the agree button.
+    pub const ACCEPT: usize = 0x50;
+    /// Vtable offset invoked by the decline button.
+    pub const DECLINE: usize = 0x58;
+    /// Vtable offset answering whether the dialog is still valid to answer (`u8`).
+    pub const VALID: usize = 0x60;
 }
 
 native_object! {
@@ -119,6 +161,13 @@ native_object! {
     }
 }
 
+impl GuiEditBox {
+    /// Vtable offset releasing keyboard focus.
+    pub const BLUR: usize = 0xc0;
+    /// Vtable offset reading screen place `(x, y)`.
+    pub const PLACE: usize = 0xd8;
+}
+
 native_object! {
     /// Text editor embedded inside a [`GuiEditBox`] (`classes::EDITOR`).
     pub struct GuiEditor {
@@ -159,6 +208,15 @@ native_object! {
     }
 }
 
+impl GuiEditor {
+    /// Vtable offset selecting one character left.
+    pub const SELECT_LEFT: usize = 0xd0;
+    /// Vtable offset selecting one character right.
+    pub const SELECT_RIGHT: usize = 0xe0;
+    /// Vtable offset invoked after caret movement.
+    pub const CARET_MOVED: usize = 0x208;
+}
+
 native_object! {
     /// Base fields shared by GUI buttons, icons, and text boxes (`CGuiObject`).
     pub struct GuiElement {
@@ -169,6 +227,29 @@ native_object! {
         /// Nonzero while the element is visible.
         visible: bool @ 0xc5,
     }
+}
+
+impl GuiElement {
+    /// Vtable offset of the mouse input handler (takes [`MouseInput`]).
+    pub const INPUT: usize = 0x48;
+    /// Vtable offset of enable (`(element, bool)`).
+    pub const ENABLE: usize = 0x80;
+    /// Vtable offset of show.
+    pub const SHOW: usize = 0x88;
+    /// Vtable offset of hide.
+    pub const HIDE: usize = 0x90;
+    /// Vtable offset of resolved place (`(element, out i64)`).
+    pub const PLACED: usize = 0x98;
+    /// Vtable offset returning the element name (`std::string*`).
+    pub const NAME: usize = 0xa0;
+    /// Vtable offset setting frame index (`i32`, 1-based) or progress bar value (`0..=100`).
+    pub const FRAME: usize = 0xa8;
+    /// Vtable offset returning the attached scene node parent.
+    pub const PARENT_NODE: usize = 0xe8;
+    /// Vtable offset setting flag country index (`i32`).
+    pub const INDEX: usize = 0x1b0;
+    /// Vtable offset setting oriented place (`i64`, `x | (y << 32)`).
+    pub const PLACE: usize = 0x288;
 }
 
 native_object! {
@@ -187,6 +268,19 @@ native_object! {
         /// Embedded visual element interface (`Self::ELEMENT_CLASS`).
         addr element @ 0x08,
     }
+}
+
+impl GuiListBox {
+    /// Vtable offset adding a [`GuiListEntry`] row (`(list, entry, layout)`).
+    pub const ADD: usize = 0x20;
+    /// Vtable offset detaching rows from the list box.
+    pub const DETACH_ENTRIES: usize = 0x48;
+    /// Vtable offset returning the first linked-list node of entries (`entry` at `+0`, `next` at `+0x10`).
+    pub const ENTRIES: usize = 0x58;
+    /// Vtable offset deleting every row (`(list)`).
+    pub const CLEAR: usize = 0xb8;
+    /// Vtable offset refreshing list box row layout (`CListBox::UpdateLayout`).
+    pub const UPDATE_LAYOUT: usize = 0xd8;
 }
 
 native_object! {
@@ -251,6 +345,13 @@ native_object! {
     }
 }
 
+impl GuiSignal {
+    /// Vtable offset of subscribe (`(signal, callback)`).
+    pub const SUBSCRIBE: usize = 0x08;
+    /// Vtable offset of unsubscribe (`(signal, callback)`).
+    pub const UNSUBSCRIBE: usize = 0x10;
+}
+
 native_object! {
     /// A text box (`classes::TEXT_BOX`).
     pub struct GuiTextBox {
@@ -263,6 +364,11 @@ native_object! {
         /// Owned animation pointer (present in [`GuiElement::ANIMATIONS`] only while playing).
         animation: usize @ 0x210,
     }
+}
+
+impl GuiTextBox {
+    /// Vtable offset setting a text box's place.
+    pub const PLACE: usize = 0x260;
 }
 
 native_object! {
@@ -295,6 +401,11 @@ native_object! {
     }
 }
 
+impl GuiTextRenderer {
+    /// Vtable offset updating the displayed string on a text renderer node.
+    pub const SET_TEXT: usize = 0x1b8;
+}
+
 native_object! {
     /// A GUI window (`classes::WINDOW`).
     pub struct GuiWindow {
@@ -313,9 +424,40 @@ native_object! {
     }
 }
 
+impl GuiWindow {
+    /// Vtable offset setting window position (`i64`, `x | (y << 32)`).
+    pub const SET_POSITION: usize = 0x30;
+    /// Vtable offset finding a button by NUL-terminated name.
+    pub const FIND_BUTTON: usize = 0x68;
+    /// Vtable offset finding a text box by NUL-terminated name.
+    pub const FIND_TEXT: usize = 0x98;
+    /// Vtable offset finding an edit box by NUL-terminated name.
+    pub const FIND_EDIT_BOX: usize = 0xb8;
+    /// Vtable offset finding an icon by NUL-terminated name.
+    pub const FIND_ICON: usize = 0xc8;
+    /// Vtable offset starting window teardown.
+    pub const KILL: usize = 0x130;
+    /// Vtable offset finding a [`GuiListBox`] by `std::string*` name.
+    pub const FIND_LIST_BOX: usize = 0x1a8;
+    /// Vtable offset finding a subwindow by `std::string*` name.
+    pub const FIND_WINDOW: usize = 0x1c0;
+    /// Vtable offset updating a sliding window.
+    pub const UPDATE: usize = 0x238;
+}
+
+native_object! {
+    /// Input recorder object (`events::RECORD`).
+    pub struct InputRecorder {}
+}
+
+impl InputRecorder {
+    /// Vtable offset recording an SDL input event.
+    pub const RECORD: usize = 0x20;
+}
+
 native_object! {
     /// The main menu idler (`classes::MAIN_MENU`).
-    pub struct MainMenu {
+    pub struct MainMenu (size = 0xb48) {
         /// The application pointer, as every idler keeps it.
         application: Option<Application> @ application::idler::APPLICATION,
         /// Nonzero once the start of a game was accepted (its start command ran).
@@ -329,6 +471,11 @@ native_object! {
         /// Nonzero when entering single-player setup to continue a save.
         mut continuing: bool @ 0x910,
     }
+}
+
+impl MainMenu {
+    /// Vtable offset activating the main menu idler.
+    pub const TAKE_OVER: usize = 0x30;
 }
 
 native_object! {
@@ -351,7 +498,7 @@ native_object! {
 
 native_object! {
     /// Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`).
-    pub struct MessageIconHolder {
+    pub struct MessageIconHolder (size = 0x7000) {
         /// Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers.
         sub icons: PtrList<MessageIcon> @ 0x4c78,
     }
@@ -383,6 +530,11 @@ native_object! {
         /// Nonzero when loaded lazily on first shown sprite and unloaded on last hide.
         lazy: bool @ 0x28c,
     }
+}
+
+impl SpriteType {
+    /// Vtable offset of the group unload method (`functions::SPRITE_TYPE_UNLOAD`).
+    pub const UNLOAD: usize = 0x48;
 }
 
 native_object! {

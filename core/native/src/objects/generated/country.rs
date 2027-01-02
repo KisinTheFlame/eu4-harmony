@@ -9,6 +9,47 @@ use crate::{
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// An active estate agenda (`Country::ACTIVE_AGENDA`).
+    pub struct ActiveAgenda {
+        /// Estate agenda definition pointer.
+        definition: usize @ 0x00,
+        /// Agenda expiration date (`i32`).
+        expires: i32 @ 0x08,
+    }
+}
+
+native_object! {
+    /// Country's active policies holder (`Country::ACTIVE_POLICIES`).
+    pub struct ActivePolicies (size = 0xa0) {
+        /// Three category policy slots (`ActivePolicySlot::SIZE` bytes apart: ADM, DIP, MIL).
+        addr lists @ 0x10,
+    }
+}
+
+native_object! {
+    /// An active policy instance.
+    pub struct ActivePolicy {
+        /// Policy definition pointer.
+        definition: usize @ 0x10,
+    }
+}
+
+native_object! {
+    /// One monarch-power category slot (`0x30` bytes) inside [`ActivePolicies::LISTS`].
+    pub struct ActivePolicySlot (size = 0x30) {}
+}
+
+native_object! {
+    /// A court or pool advisor (`CAdvisor`).
+    pub struct Advisor {}
+}
+
+impl Advisor {
+    /// Vtable offset answering whether this is a real advisor (not null placeholder).
+    pub const REAL: usize = 0x50;
+}
+
+native_object! {
     /// A historical age (`World::AGE`, `AgeAbility::AGE`).
     pub struct Age {
         /// Age key (`std::string`, e.g. `age_of_discovery`).
@@ -25,6 +66,14 @@ native_object! {
         age: Option<Age> @ 0x18,
         /// Ability key (`std::string`, e.g. `ab_justified_wars`).
         sub key: NativeString @ 0x98,
+    }
+}
+
+native_object! {
+    /// Global ages database (`CAgeDatabase`).
+    pub struct AgeDatabase {
+        /// Vector of all ages' abilities (`std::vector<CAgeAbility*>`).
+        sub abilities: PtrVec<AgeAbility> @ 0x60,
     }
 }
 
@@ -96,6 +145,8 @@ native_object! {
         absolutism: i32 @ 0x4c,
         /// Army professionalism (`i64` fixed-point with 15 fractional bits).
         army_professionalism: i64 @ 0x50,
+        /// Three lists of active policies (administrative, diplomatic, and military).
+        sub active_policies: ActivePolicies @ 0x140,
         /// Scripted named modifiers (`list` of `CNamedModifier*`).
         sub named_modifiers: PtrList<NamedModifier> @ 0x1f0,
         /// Special-unit modifier entries (`data` pointer).
@@ -202,6 +253,8 @@ native_object! {
         sub leaders: PtrList<Leader> @ 0x1468,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
+        /// Three seated advisor pointers (ADM, DIP, MIL).
+        sub advisor_seats: InlineArray<usize, 3> @ 0x14e0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
         sub diplomacy: CountryDiplomacy @ 0x14f8,
         /// Relation records by other country index (`std::vector<CountryRelation>`).
@@ -222,7 +275,9 @@ native_object! {
         sub subjects: ValVec<Tag> @ 0x1a18,
         /// Estates (`std::vector` of `EstateEntry`).
         sub estates: StructVec<EstateEntry> @ 0x21b0,
-        /// Head of rival node chain.
+        /// Active estate agenda pointer ([`ActiveAgenda`]).
+        active_agenda: Option<ActiveAgenda> @ 0x21c8,
+        /// Head of rival node chain ([`RivalNode`]).
         rivals: usize @ 0x2248,
         /// Technology state (`CTechnology*`).
         technology: Option<Technology> @ 0x2440,
@@ -311,6 +366,11 @@ native_object! {
     }
 }
 
+impl Dynasty {
+    /// Vtable offset of the method answering whether this is a real dynasty.
+    pub const VALID: usize = 0x08;
+}
+
 native_object! {
     /// An inline entry in `Country::ESTATES` (`0xa8` bytes per estate).
     pub struct EstateEntry (size = 0xa8) {
@@ -336,8 +396,15 @@ native_object! {
 }
 
 native_object! {
+    /// One hostility record (`0x10` bytes) in `Country::HOSTILE`.
+    pub struct HostilityRecord (size = 0x10) {}
+}
+
+native_object! {
     /// An idea group definition.
     pub struct IdeaGroup {
+        /// Vector of idea definition pointers (`std::vector<CIdea*>`).
+        sub ideas: ValVec<usize> @ 0x30,
         /// Nonzero for national ideas, which take no idea group slot.
         free: bool @ 0x568,
         /// Token ID whose type name is the idea group key (`u32`).
@@ -469,6 +536,13 @@ native_object! {
     }
 }
 
+impl Person {
+    /// Vtable offset of the method answering whether this is a present person (not null monarch).
+    pub const PRESENT: usize = 0x58;
+    /// Vtable offset answering whether this person is a consort regent.
+    pub const IS_CONSORT_REGENT: usize = 0x60;
+}
+
 native_object! {
     /// A rebel faction (`Country::REBEL_FACTIONS`).
     pub struct RebelFaction {
@@ -546,6 +620,18 @@ native_object! {
 }
 
 native_object! {
+    /// One node in a country's rivals linked chain (`Country::RIVALS`).
+    pub struct RivalNode {
+        /// Rival country tag (`Tag`).
+        tag: Tag @ 0x10,
+        /// Next rival node pointer.
+        next: Option<RivalNode> @ 0x28,
+        /// Nonzero once this rival entry has been removed.
+        removed: bool @ 0x30,
+    }
+}
+
+native_object! {
     /// Stack-built options passed to `functions::ROUTE_QUERY` (`0x48` bytes).
     pub struct RouteOptions (size = 0x48) {
         /// Single-hop shortcut flag byte (`u8`); multi-flag callers may also
@@ -568,6 +654,12 @@ native_object! {
         /// Nonzero while a fort assault is in progress.
         assault: bool @ 0x74,
     }
+}
+
+impl Siege {
+    /// Vtable offset of `CSiege` slot `+0x70` (`0x2192d0`): answers whether a
+    /// besieging unit may move out (`assault == 0`).
+    pub const ALLOWS_MOVEMENT: usize = 0x70;
 }
 
 native_object! {
@@ -662,6 +754,27 @@ native_object! {
         /// Nonzero when a fleet is mothballed.
         mothballed: bool @ 0x281,
     }
+}
+
+impl Unit {
+    /// Vtable offset returning `CArmy*` for an army or null for a fleet.
+    pub const AS_ARMY: usize = 0x60;
+    /// Vtable offset answering whether this unit is an army.
+    pub const IS_ARMY: usize = 0x80;
+    /// Vtable offset answering whether this unit is a fleet.
+    pub const IS_FLEET: usize = 0x88;
+    /// Vtable offset answering whether this unit is hired (condottieri).
+    pub const IS_HIRED: usize = 0x90;
+    /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
+    pub const MAINTENANCE: usize = 0xb8;
+    /// Vtable offset of `CUnit::IsLockedInMovement` on `ARMY` (`0xd4f2a0`) and `FLEET` (`0x90f210`).
+    pub const LOCKED_IN_MOVE_SLOT: usize = 0x118;
+    /// Vtable offset of `CArmy::CanEnter` on `ARMY`.
+    pub const CAN_ENTER: usize = 0x120;
+    /// Vtable offset of `CArmy::GetMilitaryTag` on `ARMY`.
+    pub const MILITARY_TAG: usize = 0x138;
+    /// Vtable offset of `CArmy::CanConsolidate` on `ARMY`.
+    pub const MAY_CONSOLIDATE: usize = 0x148;
 }
 
 native_object! {

@@ -53,9 +53,24 @@ fields = [
 
 [structs.Culture]
 doc = "A culture definition (`CCulture`, pointed to by `Province::CULTURE`, `Country::PRIMARY_CULTURE`, `Person::CULTURE`)."
+vtable = "Culture"
 fields = [
   { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
-  { offset = 0x90, name = "index", type = "i32", analysis_only = true },
+  { offset = 0x48, name = "key", kind = "sub", type = "NativeString", doc = "Culture script key (`std::string`)." },
+  { offset = 0x88, name = "group", type = "Option<CultureGroup>", doc = "Owning culture group pointer." },
+  { offset = 0x90, name = "index", type = "i32", doc = "Culture database index (`i32`)." },
+]
+
+[structs.CultureGroup]
+doc = "A culture group (`CCultureGroup`, `Culture::GROUP`)."
+fields = [
+  { offset = 0x38, name = "key", kind = "sub", type = "NativeString", doc = "Culture group script key (`std::string`)." },
+]
+
+[vtables.Culture]
+doc = "CCulture / database object vtable."
+slots = [
+  { offset = 0x40, name = "is_valid", rust_const = "VALID", doc = "Vtable offset answering whether a culture or religion object is real/valid.", sig = "bool(Culture* self)" },
 ]
 
 [structs.EdictDefinition]
@@ -96,6 +111,12 @@ fields = [
   { offset = 0x18, name = "key", kind = "sub", type = "NativeString", doc = "Institution key (`std::string`, e.g. `feudalism`)." },
 ]
 
+[structs.InstitutionDatabase]
+doc = "Global institution database (`CInstitutionManager`)."
+fields = [
+  { offset = 0x10, name = "institutions", kind = "sub", type = "PtrVec<Institution>", doc = "Vector of all institution definitions (`std::vector<CInstitution*>`)." },
+]
+
 [structs.Map]
 doc = "The map singleton (`CMap`, at [`crate::objects::campaign::globals::MAP`])."
 fields = [
@@ -104,6 +125,14 @@ fields = [
   { offset = 0x2c, name = "grid_height", type = "i32", doc = "Map pixel height (`i32`)." },
   { offset = 0x6f0, name = "provinces", kind = "sub", type = "StructVec<Province>", doc = "Contiguous province storage (`std::vector<Province>`)." },
   { offset = 0x758, name = "terrains", kind = "sub", type = "PtrVec<Terrain>", doc = "Terrain definitions (`std::vector<Terrain*>`)." },
+]
+
+[structs.ModifierPair]
+doc = "One `(modifier_id, value)` pair (`0x08` bytes) stored in [`ModifierSet::PAIRS`]."
+size = 0x08
+fields = [
+  { offset = 0x00, name = "id", type = "i32", doc = "Modifier type ID (`i32`)." },
+  { offset = 0x04, name = "value", type = "i32", doc = "Fixed-point modifier value (`i32`)." },
 ]
 
 [structs.ModifierSet]

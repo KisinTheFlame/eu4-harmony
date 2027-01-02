@@ -13,20 +13,22 @@ pub const COMPLETE_MISSION_EPILOGUE: usize = 0x6b9476;
 /// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
 /// and `0x6f4f40` (`CEventManager::TriggerEvent`).
 pub mod scope_fields {
+    use crate::objects::script::EventScope;
+
     /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const ROOT: usize = 0x10;
+    pub const ROOT: usize = EventScope::ROOT;
     /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const FROM: usize = 0x18;
+    pub const FROM: usize = EventScope::FROM;
     /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const PREV: usize = 0x20;
+    pub const PREV: usize = EventScope::PREV;
     /// Province ID (`i32`, `0` when unset).
-    pub const PROVINCE: usize = 0x28;
+    pub const PROVINCE: usize = EventScope::PROVINCE;
     /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
-    pub const TAG: usize = 0x2c;
+    pub const TAG: usize = EventScope::TAG;
     /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
-    pub const OVERRIDE_TAG: usize = 0x44;
+    pub const OVERRIDE_TAG: usize = EventScope::OVERRIDE_TAG;
     /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
-    pub const OVERRIDE_VALID: usize = 0x4b;
+    pub const OVERRIDE_VALID: usize = EventScope::OVERRIDE_VALID;
 }
 
 /// Globals, by RVA.

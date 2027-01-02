@@ -8,6 +8,7 @@ use crate::{
         campaign::Tag,
         country::{Age, Country},
         gui::{GuiDialog, GuiWindow, MessageIconHolder},
+        script::EventScope,
     },
 };
 use eu4_harmony_core_macros::native_object;
@@ -76,8 +77,8 @@ native_object! {
     pub struct EventWindow {
         /// Event definition pointer.
         event: Option<Event> @ 0x48,
-        /// Embedded event scope (`CEventScope`, `0xd0` bytes).
-        addr scope @ 0x50,
+        /// Embedded event scope ([`crate::objects::script::EventScope`], `0xd0` bytes).
+        sub scope: EventScope @ 0x50,
         /// Matching pending event ID (`i32`).
         pending: i32 @ 0x120,
         /// Nonzero while the window is open.
@@ -126,6 +127,12 @@ native_object! {
         menu: Option<GuiWindow> @ 0x12f0,
         /// Diplomatic message icon holder ([`MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
+        /// Session-scoped outliner panel ([`Outliner`]).
+        mut outliner: Option<Outliner> @ 0x1418,
+        /// Session-scoped map modes panel ([`MapModesPanel`]).
+        mut map_modes_panel: Option<MapModesPanel> @ 0x2448,
+        /// Selected unit view panel ([`UnitView`]).
+        mut unit_view: Option<UnitView> @ 0x5ba0,
     }
 }
 
@@ -193,6 +200,16 @@ native_object! {
 }
 
 native_object! {
+    /// View interface held at [`Outliner::VIEW`].
+    pub struct OutlinerView {}
+}
+
+impl OutlinerView {
+    /// Vtable offset invoked when the outliner view is emptied.
+    pub const EMPTIED: usize = 0x48;
+}
+
+native_object! {
     /// The map manager's pause state (`InGameIdler::PAUSE`).
     pub struct PauseState {
         /// Nonzero when the player (or remote control/extension) paused the game.
@@ -212,6 +229,16 @@ native_object! {
         /// Save-unique pending event ID (`i32`).
         id: i32 @ 0x24,
     }
+}
+
+native_object! {
+    /// A popup window held in [`InGameIdler::POPUPS`].
+    pub struct PopupWindow {}
+}
+
+impl PopupWindow {
+    /// Vtable offset of a popup window's `Update` method answering whether it stays.
+    pub const UPDATE: usize = 0x18;
 }
 
 native_object! {

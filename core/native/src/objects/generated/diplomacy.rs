@@ -30,6 +30,11 @@ native_object! {
 }
 
 native_object! {
+    /// An alliance offer/dissolve action (`classes::ALLIANCE`, `0x40` bytes, subclass of [`DiplomaticAction`]).
+    pub struct AllianceAction (size = 0x40) {}
+}
+
+native_object! {
     /// A casus belli type definition from `common/cb_types`.
     pub struct CasusBelli {
         /// Script key such as `cb_claim` (`std::string`).

@@ -41,7 +41,7 @@ const MAY_DETACH_SPECIAL: GameFunction<3> = GameFunction::at(0x3454a0);
 const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// A unit's method `(unit, leave empty ones, text or null)`: whether it may
 /// consolidate its regiments.
-const MAY_CONSOLIDATE: usize = 0x148;
+const MAY_CONSOLIDATE: usize = Unit::MAY_CONSOLIDATE;
 /// A unit's mercenary company pointer offset.
 const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.

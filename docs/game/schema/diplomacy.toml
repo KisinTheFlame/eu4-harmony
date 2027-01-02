@@ -17,6 +17,12 @@ fields = [
   { offset = 0x18, name = "inline", kind = "addr", doc = "Inline pointer buffer starting immediately after [`Self::COUNT`]." },
 ]
 
+[structs.AllianceAction]
+doc = "An alliance offer/dissolve action (`classes::ALLIANCE`, `0x40` bytes, subclass of [`DiplomaticAction`])."
+size = 0x40
+vtable = "DiplomaticAction"
+fields = []
+
 [structs.CasusBelli]
 doc = "A casus belli type definition from `common/cb_types`."
 fields = [

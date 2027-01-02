@@ -43,6 +43,7 @@ pub use diplomacy::{
 };
 pub use generated::common;
 pub use generated::common::*;
+pub use generated::script;
 pub use gui::{
     ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
     GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
@@ -166,11 +167,11 @@ pub mod saves_rva {
     pub static WRITE_CLOSE_ADDR: AtomicUsize = AtomicUsize::new(0);
     pub const SKIP_BLOCK: usize = 0x170a4e0;
     pub static SKIP_BLOCK_FN: Function<unsafe extern "C" fn(usize)> = Function::new();
-    pub const WRITER_DEPTH: usize = 0x8;
-    pub const READER_TOKENIZER: usize = 0x28;
-    pub const READER_VALUE_TYPE: usize = 0x440;
-    pub const TOKENIZER_NEXT: usize = 0x8;
-    pub const TOKEN_TYPE: usize = 0x14;
+    pub const WRITER_DEPTH: usize = super::SaveWriter::DEPTH;
+    pub const READER_TOKENIZER: usize = super::SaveReader::TOKENIZER;
+    pub const READER_VALUE_TYPE: usize = super::SaveReader::VALUE_TYPE;
+    pub const TOKENIZER_NEXT: usize = super::TextLexer::NEXT_TOKEN;
+    pub const TOKEN_TYPE: usize = super::TextLexer::TOKEN;
     pub const EQUALS: u32 = 1;
     pub const NUMBER: u32 = 0xc;
     pub const TOKEN_TEXT_LEN: usize = 512;

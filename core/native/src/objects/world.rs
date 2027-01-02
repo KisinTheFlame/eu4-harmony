@@ -4,14 +4,14 @@ pub use super::generated::world::*;
 use crate::{
     layout::{self, PtrVec},
     memory::Memory,
-    objects::{campaign::globals, country::Country, province::Province},
+    objects::{campaign::globals, country::Country, gui::MessageIconHolder, province::Province},
     points::{GameFunction, Point},
 };
 use eu4_harmony_core_base::Result;
 
 impl Outliner {
     pub const CATEGORY_COUNT: usize = 0x1a;
-    pub const VIEW_EMPTIED: usize = 0x48;
+    pub const VIEW_EMPTIED: usize = OutlinerView::EMPTIED;
 
     /// Returns the typed handle for category `index` (`0..CATEGORY_COUNT`).
     #[inline(always)]
@@ -31,11 +31,30 @@ impl Outliner {
 
 impl InGameIdler {
     /// Vtable offset of a popup window's `Update` method answering whether it stays.
-    pub const POPUP_UPDATE: usize = 0x18;
+    pub const POPUP_UPDATE: usize = PopupWindow::UPDATE;
     /// Session-scoped interface windows allocated by rebuild (`0x81af10`) and
     /// never freed by `CInGameIdler`'s destructor.
-    pub const SESSION_WINDOWS: [usize; 19] =
-        [0x12e0, 0x558, 0x1450, 0x11b8, 0x11b0, 0x1b80, 0x5ba0, 0x1280, 0x1288, 0x1290, 0x1270, 0x1278, 0x12c0, 0x12a8, 0x12b0, 0x1228, 0x1230, 0x1408, 0x1458];
+    pub const SESSION_WINDOWS: [usize; 19] = [
+        0x12e0,
+        0x558,
+        0x1450,
+        0x11b8,
+        0x11b0,
+        0x1b80,
+        Self::UNIT_VIEW,
+        0x1280,
+        0x1288,
+        0x1290,
+        0x1270,
+        0x1278,
+        0x12c0,
+        0x12a8,
+        0x12b0,
+        0x1228,
+        0x1230,
+        0x1408,
+        0x1458,
+    ];
     /// Releases the outliner: `(outliner)`.
     pub const LET_OUTLINER_GO: GameFunction<1> = GameFunction::at(0x81dc30);
     /// Releases the map modes panel: `(panel)`.
@@ -43,9 +62,9 @@ impl InGameIdler {
     /// `(map_manager, window)`: removes a window from [`Self::WINDOWS`].
     pub const TAKE_WINDOW_OFF: GameFunction<2> = GameFunction::at(0x6ecc80);
     /// Session-scoped objects released via dedicated teardown functions.
-    pub const SESSION_OBJECTS: [(usize, GameFunction<1>); 2] = [(0x1418, Self::LET_OUTLINER_GO), (0x2448, Self::LET_MAP_MODES_GO)];
+    pub const SESSION_OBJECTS: [(usize, GameFunction<1>); 2] = [(Self::OUTLINER, Self::LET_OUTLINER_GO), (Self::MAP_MODES_PANEL, Self::LET_MAP_MODES_GO)];
     /// Byte size of [`Self::MESSAGE_ICON_HOLDER`].
-    pub const MESSAGE_ICON_HOLDER_SIZE: usize = 0x7000;
+    pub const MESSAGE_ICON_HOLDER_SIZE: usize = MessageIconHolder::SIZE;
 }
 
 impl Achievements {

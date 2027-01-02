@@ -3,6 +3,25 @@ use crate::layout::NativeString;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`).
+    pub struct FileStream {
+        /// Pointer to PhysFS file handle holder.
+        file_holder: usize @ 0x38,
+    }
+}
+
+impl FileStream {
+    /// Vtable offset of the file stream destructor.
+    pub const DESTROY: usize = 0x00;
+    /// Vtable offset returning stream position.
+    pub const POSITION_SLOT: usize = 0x80;
+    /// Vtable offset returning stream size.
+    pub const SIZE_SLOT: usize = 0x88;
+    /// Vtable offset computing stream checksum sum.
+    pub const SUM_SLOT: usize = 0x98;
+}
+
+native_object! {
     /// The game's memory stream (`0x58` bytes, vtables [`Self::VTABLE`] and [`Self::ALT_VTABLE`]).
     ///
     /// With no growing part it writes into the fixed buffer at [`Self::BUFFER`] of
@@ -51,4 +70,75 @@ impl MemoryStream {
     pub const TO_START_SLOT: usize = 0x70;
     pub const POSITION_SLOT: usize = 0x80;
     pub const SIZE_SLOT: usize = 0x88;
+}
+
+native_object! {
+    /// Save/command block reader (`CReader`, `0x6a8` bytes).
+    pub struct SaveReader (size = 0x6a8) {
+        /// Tokenizer reading tokens from the stream ([`TextLexer`]).
+        tokenizer: Option<TextLexer> @ 0x28,
+        /// Current entry key token (`u32` kind at `+0x30`, text at `+0x34`).
+        sub key_token: Token @ 0x30,
+        /// Current value token type (`u32`).
+        value_type: u32 @ 0x440,
+    }
+}
+
+native_object! {
+    /// Save/command block writer (`CWriter`, `0x20` bytes, vtable `commands_rva::WRITER_VTABLE`).
+    pub struct SaveWriter (size = 0x20) {
+        /// Current nested block depth (`i32`).
+        depth: i32 @ 0x08,
+        /// Backing output stream pointer.
+        mut stream: usize @ 0x10,
+        /// Nonzero when writing binary token format.
+        mut binary: bool @ 0x18,
+    }
+}
+
+native_object! {
+    /// Text tokenizer (`CTextLexer`, `0x220` bytes, vtable `0x1dbf958`).
+    pub struct TextLexer (size = 0x220) {
+        /// Backing stream pointer (`MemoryStream*`).
+        stream: Option<MemoryStream> @ 0x08,
+        /// Last `next_token` return value (`i32`).
+        mut last_result: i32 @ 0x10,
+        /// Embedded current token ([`Token`]).
+        sub token: Token @ 0x14,
+        /// Nonzero when [`Self::TOKEN`] was peeked ahead.
+        mut peeked: u8 @ 0x21c,
+    }
+}
+
+impl TextLexer {
+    /// Vtable offset of the lexer destructor.
+    pub const DESTROY: usize = 0x00;
+    /// Vtable offset advancing to the next token (`bool(TextLexer*)`).
+    pub const NEXT_TOKEN: usize = 0x08;
+}
+
+native_object! {
+    /// Game parser token (`CToken`, `0x208` bytes): kind, 512-byte text buffer, and quoted flag.
+    pub struct Token (size = 0x208) {
+        /// Token kind (`i32`, e.g. EOF `0x13`).
+        mut kind: i32 @ 0x00,
+        /// Inline 512-byte NUL-terminated token text buffer.
+        addr text @ 0x04,
+        /// Nonzero when the token was quoted.
+        mut is_quoted: u8 @ 0x204,
+    }
+}
+
+native_object! {
+    /// Unit task / mission (`CUnitMission`, vtable `classes::IDLE_TASK`).
+    pub struct UnitTask {}
+}
+
+impl UnitTask {
+    /// Vtable offset of `CUnitMission::GetType` (`0x50`).
+    pub const KIND: usize = 0x50;
+    /// Idle task shared vtable slot (`0x78`).
+    pub const IDLE_78: usize = 0x78;
+    /// Idle task shared vtable slot (`0x80`).
+    pub const IDLE_80: usize = 0x80;
 }

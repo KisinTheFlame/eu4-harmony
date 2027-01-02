@@ -3,12 +3,15 @@
 //! `CCountryDiplomacy`).
 pub use super::generated::country::*;
 use crate::{
+    containers,
     layout::{NativeObject, NativeString, PtrList},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
+        list,
         province::ModifierSet,
         world::World,
+        UnitTask,
     },
     points::Point,
 };
@@ -35,21 +38,6 @@ impl Technology {
     pub const MIL: usize = 0x233fff8;
 }
 
-impl Dynasty {
-    /// Vtable offset of the method answering whether this is a real dynasty.
-    pub const VALID: usize = 8;
-}
-
-impl Person {
-    /// Vtable offset of the method answering whether this is a present person (not null monarch).
-    pub const PRESENT: usize = 0x58;
-}
-
-impl IdeaGroup {
-    /// Vector of idea definition pointers.
-    pub const IDEAS: usize = 0x30;
-}
-
 impl Leader {
     /// ID type value stored at [`Self::ID`] for every leader.
     pub const TYPE: u32 = 49;
@@ -66,12 +54,6 @@ impl Leader {
     }
 }
 
-impl Siege {
-    /// Vtable offset of `CSiege` slot `+0x70` (`0x2192d0`): answers whether a
-    /// besieging unit may move out (`assault == 0`).
-    pub const ALLOWS_MOVEMENT: usize = 0x70;
-}
-
 impl RouteOptions {
     /// Raw tag bits naming no country (`---`).
     pub const NO_TAG: u64 = 0x2d2d2d;
@@ -84,7 +66,7 @@ impl ModifierType {
 
 impl AgeAbility {
     /// Offset of the database's vector of every age's abilities.
-    pub const DATABASE_LIST: usize = 0x60;
+    pub const DATABASE_LIST: usize = AgeDatabase::ABILITIES;
 }
 
 impl NamedModifier {
@@ -95,18 +77,10 @@ impl NamedModifier {
 impl Unit {
     /// On a fleet, the same offset as [`Self::FLEET`] holds the `list` of armies aboard.
     pub const ABOARD: usize = Self::FLEET;
-    /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
-    pub const MAINTENANCE: usize = 0xb8;
-    /// Vtable offset of `CUnit::IsLockedInMovement` on `ARMY` (`0xd4f2a0`) and `FLEET` (`0x90f210`).
-    pub const LOCKED_IN_MOVE_SLOT: usize = 0x118;
-    /// Vtable offset of `CArmy::CanEnter` on `ARMY`.
-    pub const CAN_ENTER: usize = 0x120;
-    /// Vtable offset of `CArmy::GetMilitaryTag` on `ARMY`.
-    pub const MILITARY_TAG: usize = 0x138;
     /// Vtable offset of `CUnitMission::GetType` (`0x50`).
-    pub const MISSION_KIND_SLOT: usize = 0x50;
+    pub const MISSION_KIND_SLOT: usize = UnitTask::KIND;
     /// Task vtable offsets that idle tasks share with `classes::IDLE_TASK`.
-    pub const IDLE_TASK_METHODS: [usize; 3] = [Self::MISSION_KIND_SLOT, 0x78, 0x80];
+    pub const IDLE_TASK_METHODS: [usize; 3] = [UnitTask::KIND, UnitTask::IDLE_78, UnitTask::IDLE_80];
 
     /// Typed view of the `list` of armies aboard a fleet (`+0x218`).
     #[inline(always)]
@@ -191,9 +165,9 @@ impl CountryRelation {
 }
 
 impl CountryDiplomacy {
-    pub const OPINIONS_SIZE: usize = 0x18;
-    pub const OPINIONS_LIST: usize = 8;
-    pub const OPINIONS_COUNT: usize = 0x14;
+    pub const OPINIONS_SIZE: usize = list::SIZE;
+    pub const OPINIONS_LIST: usize = containers::ARRAY_DATA;
+    pub const OPINIONS_COUNT: usize = containers::ARRAY_COUNT;
 }
 
 static WAITING_MODIFIERS_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -236,19 +210,15 @@ impl CountryModifiers {
 }
 
 impl Country {
-    pub const HOSTILE_SIZE: usize = 16;
+    pub const HOSTILE_SIZE: usize = HostilityRecord::SIZE;
     pub const UNIT_KINDS: usize = 7;
-    pub const ADVISOR_SEATS: usize = 0x14e0;
-    pub const ADVISOR_REAL: usize = 0x50;
-    /// Three lists of active policies (administrative, diplomatic and military).
-    pub const ACTIVE_POLICIES: usize = 0x140;
-    pub const POLICY_LISTS: usize = 0x10;
-    pub const POLICY_STRIDE: usize = 6 * size_of::<usize>();
-    pub const POLICY_DEFINITION: usize = 0x10;
-    pub const ACTIVE_AGENDA: usize = 0x21c8;
-    pub const AGENDA_EXPIRES: usize = 8;
-    pub const RIVAL_TAG: usize = 0x10;
-    pub const RIVAL_NEXT: usize = 0x28;
+    pub const ADVISOR_REAL: usize = Advisor::REAL;
+    pub const POLICY_LISTS: usize = ActivePolicies::LISTS;
+    pub const POLICY_STRIDE: usize = ActivePolicySlot::SIZE;
+    pub const POLICY_DEFINITION: usize = ActivePolicy::DEFINITION;
+    pub const AGENDA_EXPIRES: usize = ActiveAgenda::EXPIRES;
+    pub const RIVAL_TAG: usize = RivalNode::TAG;
+    pub const RIVAL_NEXT: usize = RivalNode::NEXT;
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
     pub const IDEA_GROUP_COUNT: usize = IdeaGroupEntry::COUNT;
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;

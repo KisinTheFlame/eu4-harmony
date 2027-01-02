@@ -35,6 +35,23 @@ fields = [
   { offset = 0x32600, name = "interface_scale", type = "f32", doc = "Interface scale (`f32`) as fonts load: window pixels per GUI unit." },
 ]
 
+[structs.LocalisationStore]
+doc = "Global localisation store (`CLocalisationManager`, at `game_string::LOCALISATION`)."
+fields = [
+  { offset = 0x08, name = "collections", kind = "sub", type = "ValVec<usize>", doc = "Loaded localisation collections (`std::vector<CLocalisationCollection*>`)." },
+  { offset = 0x20, name = "arena_begin", type = "usize", ghidra_type = "char*", doc = "Start of the shared localisation key/value text arena." },
+  { offset = 0x28, name = "arena_end", type = "usize", ghidra_type = "char*", doc = "End of the shared localisation key/value text arena." },
+]
+
+[structs.LocalisationValue]
+doc = "Variable substitution entry (`0x68` bytes) passed to `game_string::LOCALIZE_AT`."
+size = 0x68
+fields = [
+  { offset = 0x00, name = "name", type = "usize", ghidra_type = "const char*", doc = "Substitution key C string pointer." },
+  { offset = 0x28, name = "kind", kind = "mut", type = "u64", doc = "Substitution value kind (`1` for text)." },
+  { offset = 0x30, name = "text", kind = "sub", type = "NativeString", doc = "Substitution text (`std::string`)." },
+]
+
 [structs.Renderer]
 doc = "The renderer: the game's bridge to Direct3D 9."
 fields = [

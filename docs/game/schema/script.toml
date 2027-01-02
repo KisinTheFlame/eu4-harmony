@@ -1,0 +1,14 @@
+# Verified script engine object layouts for `core/native/src/objects/generated/script.rs` and `cargo xtask decompile`.
+
+[structs.EventScope]
+doc = "Script evaluation scope (`CEventScope`, `0xd0` bytes), verified against\n`0x6f7360` (`CEventScope::Write`) and `0x6f4f40` (`CEventManager::TriggerEvent`)."
+size = 0xd0
+fields = [
+  { offset = 0x10, name = "root", type = "usize", ghidra_type = "EventScope*", doc = "`ROOT` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x18, name = "from", kind = "mut", type = "usize", ghidra_type = "EventScope*", doc = "`FROM` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x20, name = "prev", type = "usize", ghidra_type = "EventScope*", doc = "`PREV` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x28, name = "province", type = "i32", doc = "Province ID (`i32`, `0` when unset)." },
+  { offset = 0x2c, name = "tag", type = "Tag", doc = "Primary country tag (`Tag`, unaligned)." },
+  { offset = 0x44, name = "override_tag", type = "Tag", doc = "Override country tag (`Tag`, unaligned), used when [`Self::OVERRIDE_VALID`] is nonzero." },
+  { offset = 0x4b, name = "override_valid", type = "bool", ghidra_omit = true, doc = "Nonzero (`u8`) when [`Self::OVERRIDE_TAG`] overrides [`Self::TAG`] (byte 7 of `override_tag`)." },
+]

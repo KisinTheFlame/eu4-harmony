@@ -43,7 +43,7 @@ fields = [
 doc = "An open event popup window (`CEventWindow`)."
 fields = [
   { offset = 0x48, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
-  { offset = 0x50, name = "scope", kind = "addr", ghidra_type = "u8[0xd0]", doc = "Embedded event scope (`CEventScope`, `0xd0` bytes)." },
+  { offset = 0x50, name = "scope", kind = "sub", type = "EventScope", doc = "Embedded event scope ([`crate::objects::script::EventScope`], `0xd0` bytes)." },
   { offset = 0x120, name = "pending", type = "i32", doc = "Matching pending event ID (`i32`)." },
   { offset = 0x124, name = "open", type = "bool", doc = "Nonzero while the window is open." },
 ]
@@ -73,7 +73,32 @@ fields = [
   { offset = 0x12e9, name = "return", kind = "mut", type = "bool", ghidra_name = "return_to_menu", doc = "Nonzero when returning to the main menu on the next frame." },
   { offset = 0x12f0, name = "menu", type = "Option<GuiWindow>", doc = "Top-level in-game menu container window pointer." },
   { offset = 0x1400, name = "message_icon_holder", type = "Option<MessageIconHolder>", doc = "Diplomatic message icon holder ([`MessageIconHolder`])." },
+  { offset = 0x1418, name = "outliner", kind = "mut", type = "Option<Outliner>", doc = "Session-scoped outliner panel ([`Outliner`])." },
+  { offset = 0x2448, name = "map_modes_panel", kind = "mut", type = "Option<MapModesPanel>", doc = "Session-scoped map modes panel ([`MapModesPanel`])." },
+  { offset = 0x5ba0, name = "unit_view", kind = "mut", type = "Option<UnitView>", doc = "Selected unit view panel ([`UnitView`])." },
 ]
+
+[vtables.PopupWindow]
+doc = "Popup window virtual dispatch table."
+slots = [
+  { offset = 0x18, name = "update", doc = "Vtable offset of a popup window's `Update` method answering whether it stays.", sig = "bool(PopupWindow* self)" },
+]
+
+[structs.PopupWindow]
+doc = "A popup window held in [`InGameIdler::POPUPS`]."
+vtable = "PopupWindow"
+fields = []
+
+[vtables.OutlinerView]
+doc = "Outliner view virtual dispatch table (`Outliner::VIEW`)."
+slots = [
+  { offset = 0x48, name = "emptied", doc = "Vtable offset invoked when the outliner view is emptied.", sig = "void(OutlinerView* self)" },
+]
+
+[structs.OutlinerView]
+doc = "View interface held at [`Outliner::VIEW`]."
+vtable = "OutlinerView"
+fields = []
 
 [structs.LoadRequest]
 doc = "Stack-built in-game load request (`0x50` bytes)."
