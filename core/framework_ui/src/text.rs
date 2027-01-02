@@ -47,7 +47,7 @@ struct Cache {
     overflowed: bool,
     /// Cached wrapped paragraphs keyed by `(text, size_bits, width_bits,
     /// scale_bits)` so per-frame drawing and mouse-move hit-testing do not
-    /// re-open ICU break iterators on every call.
+    /// recompute Unicode line breaks on every call.
     wraps: HashMap<(String, u32, u32, u32), Vec<String>>,
     /// Cached optical centers per explicit override face for the current
     /// language, avoiding per-frame allocations and mutex locks on `SystemFonts`.
@@ -290,18 +290,11 @@ impl Measure for UiFont {
         }
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
-            let breaks: Vec<usize> = match eu4_harmony_core_base::icu::load().and_then(|icu| icu.line_breaks(paragraph)) {
-                Ok(b) => b.into_iter().map(|b| b.offset).collect(),
-                Err(e) => {
-                    log_once!("framework UI: ICU line breaking failed, leaving paragraph unwrapped: {e}");
-                    vec![paragraph.len()]
-                }
-            };
             let fits = |from: usize, to: usize| self.width(paragraph[from..to].trim_end(), size) <= width;
             let before = lines.len();
             // `fit` is the furthest break the current line can end at.
             let (mut start, mut fit) = (0, 0);
-            for &end in &breaks {
+            for end in eu4_harmony_core_base::line_break::line_breaks(paragraph) {
                 if fits(start, end) {
                     fit = end;
                     continue;

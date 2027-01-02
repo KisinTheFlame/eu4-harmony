@@ -1,5 +1,5 @@
 ---
-status: superseded in part by game-text-in-system-fonts and player-language-in-the-settings
+status: superseded in part by game-text-in-system-fonts, player-language-in-the-settings, and bundled-unicode-line-breaking
 ---
 
 # A built-in Unicode module takes charge of the game's text

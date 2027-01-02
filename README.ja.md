@@ -159,7 +159,7 @@ eu4-harmony game menu return               # メインメニューへ復帰
 
 ### ソースからのビルド
 
-Windows 10 (1903+) x64、[rustup](https://rustup.rs/)（[rust-toolchain.toml](rust-toolchain.toml) を自動参照）、Visual Studio C++ ビルドツールが必要です。EU4 1.37.5 本体はフレームワーク実行・オフライン検証・テストゲーム実行時のみ必要です。
+Windows 10 x64、[rustup](https://rustup.rs/)（[rust-toolchain.toml](rust-toolchain.toml) を自動参照）、Visual Studio C++ ビルドツールが必要です。EU4 1.37.5 本体はフレームワーク実行・オフライン検証・テストゲーム実行時のみ必要です。
 
 ```powershell
 cargo build --release

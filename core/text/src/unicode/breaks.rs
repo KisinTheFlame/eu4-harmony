@@ -1,7 +1,8 @@
 //! Where text may wrap. The game's layout loops wrap only after a glyph with
 //! no height (a space), so Chinese, which has no spaces, would never wrap;
 //! they ask here after each character instead, and a line may also break
-//! wherever the Unicode rules (ICU) allow after a non-ASCII character.
+//! wherever the Unicode line breaking rules (UAX #14) allow after a non-ASCII
+//! character.
 //!
 //! A loop asks once per character, so the breaks of the text it walks are
 //! kept between questions. They are looked up anew whenever the text is not
@@ -14,18 +15,16 @@
 //!
 //! A frame lays out its texts one after another, and the next frame the same
 //! texts again, so the breaks of every text met are kept too, by its whole
-//! bytes ([`Kept`]), and ICU is asked only about a text not met before. A
-//! text's breaks depend on its characters alone (ICU's rules are those of the
-//! process's locale, which does not change), so a kept text answers what ICU
-//! would.
+//! bytes ([`Kept`]), and the line breaker runs only on a text not met before.
+//! A text's breaks depend on its characters alone, so a kept text answers what
+//! a fresh pass would.
 use super::costs;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_base::icu::{self, LineBreak, LineBreaker};
+use eu4_harmony_core_base::line_break;
 use eu4_harmony_core_native::game_text;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
-use std::sync::Once;
 
 /// How many bytes before and after the place asked about must be as they
 /// were for the breaks found to stand.
@@ -112,7 +111,7 @@ impl Kept {
         breaks
     }
 
-    /// [`Self::get_or_find`] with ICU.
+    /// [`Self::get_or_find`] with [`opportunities`].
     fn breaks(&mut self, text: &[u8]) -> Rc<[usize]> {
         self.get_or_find(text, |text| costs::BREAKS.time(|| opportunities(text)))
     }
@@ -121,16 +120,6 @@ impl Kept {
 thread_local! {
     static KNOWN: RefCell<Known> = RefCell::new(Known::default());
     static KEPT: RefCell<Kept> = RefCell::new(Kept::new(KEPT_BYTES));
-    /// ICU's line break iterator, opened at this thread's first text that is
-    /// not kept; None when it cannot be.
-    static BREAKER: RefCell<Option<LineBreaker>> = RefCell::new(icu::load().and_then(|icu| icu.line_breaker()).map_err(told).ok());
-}
-
-/// Logs, once, that ICU cannot find breaks: text then wraps only at spaces.
-fn told(e: String) -> String {
-    static TOLD: Once = Once::new();
-    TOLD.call_once(|| log!("breaks: ICU cannot find line breaks, text wraps only at spaces: {e}"));
-    e
 }
 
 /// The game's text as UTF-8, and where each character starts in both, the
@@ -146,20 +135,17 @@ fn utf8_of(text: &[u8]) -> (String, Vec<(usize, usize)>) {
     (utf8, starts)
 }
 
-/// ICU's breaks of the UTF-8, as byte offsets into the game's text.
-fn in_game_text(breaks: Vec<LineBreak>, starts: &[(usize, usize)]) -> Vec<usize> {
-    breaks.into_iter().filter_map(|b| starts.binary_search_by_key(&b.offset, |&(u, _)| u).ok().map(|i| starts[i].1)).collect()
+/// Line breaks of the UTF-8, as byte offsets into the game's text.
+fn in_game_text(breaks: impl IntoIterator<Item = usize>, starts: &[(usize, usize)]) -> Vec<usize> {
+    breaks.into_iter().filter_map(|offset| starts.binary_search_by_key(&offset, |&(u, _)| u).ok().map(|i| starts[i].1)).collect()
 }
 
 /// Where lines of `text` may break, by byte offset, ascending. The text is
-/// handed to ICU as UTF-8 and each break maps back to the game's bytes.
+/// handed to the Unicode line breaker as UTF-8 and each break maps back to the
+/// game's bytes.
 fn opportunities(text: &[u8]) -> Vec<usize> {
     let (utf8, starts) = utf8_of(text);
-    let breaks = BREAKER.with(|b| match b.borrow_mut().as_mut() {
-        Some(breaker) => breaker.line_breaks(&utf8).map_err(told).unwrap_or_default(),
-        None => Vec::new(),
-    });
-    in_game_text(breaks, &starts)
+    in_game_text(line_break::line_breaks(&utf8), &starts)
 }
 
 /// Whether a line may break before `text[end]`, when the character before it
@@ -292,31 +278,30 @@ mod tests {
     }
 
     /// Checks every line of `files` twice, the second time answered from
-    /// those kept, against ICU asked anew.
-    fn kept_breaks_are_icus(files: &[String]) {
-        let icu = icu::load().unwrap();
+    /// those kept, against a fresh line-break pass.
+    fn kept_breaks_match_fresh(files: &[String]) {
         let texts: Vec<Vec<u8>> = files.iter().flat_map(|file| file.lines()).map(game_text::from_str).collect();
         let mut kept = Kept::new(KEPT_BYTES);
         for _ in 0..2 {
             for text in &texts {
                 let (utf8, starts) = utf8_of(text);
-                let fresh = in_game_text(icu.line_breaks(&utf8).unwrap(), &starts);
+                let fresh = in_game_text(line_break::line_breaks(&utf8), &starts);
                 assert_eq!(&*kept.breaks(text), fresh, "{utf8}");
             }
         }
     }
 
     #[test]
-    fn breaks_kept_are_icus_for_the_frameworks_texts() {
+    fn breaks_kept_match_fresh_for_the_frameworks_texts() {
         let files = std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("localisation")).unwrap();
         let texts: Vec<String> = files.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok()).collect();
         assert!(texts.len() >= 5);
-        kept_breaks_are_icus(&texts);
+        kept_breaks_match_fresh(&texts);
     }
 
     #[test]
     #[ignore = "needs the game, EU4_GAME_DIR"]
-    fn breaks_kept_are_icus_for_the_games_texts() {
+    fn breaks_kept_match_fresh_for_the_games_texts() {
         let dir = std::path::Path::new(&std::env::var("EU4_GAME_DIR").expect("EU4_GAME_DIR")).join("localisation");
         let texts: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -325,7 +310,7 @@ mod tests {
             .filter_map(|p| std::fs::read_to_string(p).ok())
             .collect();
         assert!(!texts.is_empty());
-        kept_breaks_are_icus(&texts);
+        kept_breaks_match_fresh(&texts);
     }
 
     #[test]

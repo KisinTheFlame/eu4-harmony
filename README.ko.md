@@ -159,7 +159,7 @@ eu4-harmony game menu return               # 메인 메뉴로 복귀
 
 ### 소스에서 빌드
 
-Windows 10 (1903+) x64, [rustup](https://rustup.rs/)([rust-toolchain.toml](rust-toolchain.toml) 자동 인식), Visual Studio C++ 빌드 도구가 필요합니다. EU4 1.37.5 설치본은 프레임워크 실행, 오프라인 의존 지점 검사, 테스트 게임 실행 시에만 필요합니다.
+Windows 10 x64, [rustup](https://rustup.rs/)([rust-toolchain.toml](rust-toolchain.toml) 자동 인식), Visual Studio C++ 빌드 도구가 필요합니다. EU4 1.37.5 설치본은 프레임워크 실행, 오프라인 의존 지점 검사, 테스트 게임 실행 시에만 필요합니다.
 
 ```powershell
 cargo build --release
